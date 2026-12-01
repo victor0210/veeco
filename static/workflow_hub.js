@@ -1,13 +1,6 @@
 /* Unified 7-Stage ComfyUI Infinite Canvas Workflow Hub & Blank-Slate Interactive Onboarding */
 'use strict';
 
-const WF_DEFAULT_SAMPLES = {
-  smart_branch: '新增登录看板前端页面并调整后端鉴权接口，涉及改数据库 user 表字段迁移，完成后上线验证。',
-  feishu_req: '飞书研发群消息：把登录接口的报错信息改成带请求追踪号，同时补一组回归测试并总结排查手册。',
-  direct_brief: '整理本周 Q4 自动化覆盖率推进情况，找出阻塞项并给出下周排期建议。',
-  research_distill: '对比三家竞品的网页引导流程与首屏转化设计，形成结论报告并沉淀为团队检查清单。',
-};
-
 const WF_PRESET_GUARDRAILS = [
   '改数据库/迁移',
   '删除/覆盖文件',
@@ -15,44 +8,6 @@ const WF_PRESET_GUARDRAILS = [
   '涉及资金/付费',
   '改生产配置',
 ];
-
-const WF_STAGE_DEMO_IO = {
-  ingest: {
-    feishu_req: ['飞书群消息 / Webhook 原始推送', '标准化信号：提取发送人、群上下文与需求全文'],
-    direct_brief: ['主对话 / 快速交办输入（未接外部源）', '标准化信号：直接捕获个人文字与附件需求'],
-    research_distill: ['链接 / 群纪要 / 手动输入混合信号', '标准化信号：聚合多源参考材料并去重编码'],
-  },
-  triage: {
-    feishu_req: ['包含闲聊追问与正文的群消息流', '过滤噪声后提炼：「登录报错补 TraceID 与回归」+ 验收条件'],
-    direct_brief: ['口语化一句话交办', '结构化为待确认/执行卡，判定是否回复已有等待任务'],
-    research_distill: ['零散竞品链接与调研诉求', '识别为可独立验收调研单并补全输出规格'],
-  },
-  goal: {
-    feishu_req: ['已提炼任务卡片', '自动关联「研发稳定性与可观测性」目标，补齐衡量口径'],
-    direct_brief: ['周度进展盘点任务', '自动匹配本组织线「Q4 自动化覆盖率目标」'],
-    research_distill: ['竞品分析任务', '绑定「产品体验与转化优化」长期目标'],
-  },
-  plan: {
-    feishu_req: ['带目标口径的正式任务', '只读定位 server/auth 报错点与测试集，产出 3 步实施计划'],
-    direct_brief: ['Q4 进展盘点任务', '列出需拉取的数据表、历史交付物与阻塞分析框架'],
-    research_distill: ['竞品引导调研单', '拆解体验维度清单与证据采集计划'],
-  },
-  execute: {
-    feishu_req: ['分步改造方案', '改写报错返回结构、运行 pytest/unittest 并生成变更清单'],
-    direct_brief: ['盘点框架', '聚合近 7 天任务状态、识别卡点并草拟下周排期'],
-    research_distill: ['对比采集计划', '逐项核对首屏引导策略并输出对比表与建议'],
-  },
-  review: {
-    feishu_req: ['修改 diff + 测试输出', '独立核对 TraceID 字段与单测全部通过，不达标则自动打回'],
-    direct_brief: ['进展草稿报告', '校验每项阻塞是否均有真实任务状态与数据支撑'],
-    research_distill: ['竞品结论报告', '复核引用链接真实性与结论可操作性'],
-  },
-  distill: {
-    feishu_req: ['交付结果 + 验收轨迹', '沉淀检查项：「接口错误改动必须校验链路 TraceID 透传」'],
-    direct_brief: ['已交付周度排期结论', '提炼周期盘点模版，供下周定时任务直接复用'],
-    research_distill: ['已交付竞品体验报告', '将高质量框架写入工作流模板库并供同类任务注入'],
-  },
-};
 
 const WF_NODE_W = 236;
 const WF_PORT_Y = 46;
@@ -80,11 +35,6 @@ const workflowHubState = {
   inspSkillQuery: '',
   skillsLoading: false,
   skillsHydrated: false,
-  simOpen: false,
-  simSample: WF_DEFAULT_SAMPLES.smart_branch,
-  simResult: null,
-  simBusy: false,
-  simStepIdx: -1,
   ob: {
     open: false,
     autoPrompted: false,
@@ -114,12 +64,6 @@ const workflowHubState = {
     architectPrompt: '',
     architectPlan: null,
     architectBusy: false,
-    simOpen: false,
-    simScenario: 'smart_branch',
-    simSample: WF_DEFAULT_SAMPLES.smart_branch,
-    simResult: null,
-    simBusy: false,
-    simStepIdx: -1,
   },
 };
 
@@ -681,7 +625,7 @@ function _wfCubicBezier(x1, y1, x2, y2) {
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
-function _wfDrawComfyEdges(wrapEl, stages, edges, simSteps, simActiveIdx, draftWire = null) {
+function _wfDrawComfyEdges(wrapEl, stages, edges, draftWire = null) {
   const svg = wrapEl?.querySelector('svg.wf-comfy-edges');
   if (!svg) return;
   const ns = 'http://www.w3.org/2000/svg';
@@ -693,7 +637,6 @@ function _wfDrawComfyEdges(wrapEl, stages, edges, simSteps, simActiveIdx, draftW
     nodeMap.set(st.id, { x: pos.x, y: pos.y, w: WF_NODE_W, h });
   });
 
-  const seqMap = new Map((simSteps || []).map((s, i) => [s.id, i]));
   svg.setAttribute('width', '6000');
   svg.setAttribute('height', '4000');
   svg.setAttribute('viewBox', '-2000 -1000 6000 4000');
@@ -710,11 +653,7 @@ function _wfDrawComfyEdges(wrapEl, stages, edges, simSteps, simActiveIdx, draftW
     const d = _wfCubicBezier(x1, y1, x2, y2);
 
     const g = document.createElementNS(ns, 'g');
-    const lit = simActiveIdx >= 0 && (
-      (seqMap.get(edge.from) ?? -1) < simActiveIdx
-      || (seqMap.get(edge.to) ?? -1) === simActiveIdx
-    );
-    g.setAttribute('class', `wf-edge-grp ${lit ? 'is-lit' : ''}`);
+    g.setAttribute('class', 'wf-edge-grp');
     g.dataset.edgeId = edge.id;
 
     const hit = document.createElementNS(ns, 'path');
@@ -785,101 +724,27 @@ function _wfAgentPickerOptions(catalog, selectedAgent, includeAdd = false) {
   return opts;
 }
 
-function _wfRenderSimDrawerHtml(opts, catalog) {
-  if (!opts.simOpen) return '';
-  const isOb = opts.scope === 'ob';
-  const cmdClose = isOb ? 'wfobtogglesim' : 'wftogglesim';
-  const cmdPreset = isOb ? 'wfobsimpreset' : 'wfsimpreset';
-  const cmdRun = isOb ? 'wfobsimrun' : 'wfsimrun';
-  const inputId = isOb ? 'wfObSimSampleInput' : 'wfSimSampleInput';
-  const sampleVal = String(opts.simSample || WF_DEFAULT_SAMPLES.smart_branch || '');
-  const busy = Boolean(opts.simBusy);
-  const res = opts.simResult;
-  const steps = Array.isArray(res?.steps) ? res.steps : [];
-  const routedCount = Number(res?.routed_count ?? res?.summary?.routed_count ?? 0);
-  const blockedCount = Number(res?.blocked_count ?? res?.summary?.blocked_count ?? 0);
-
-  const presets = [
-    { key: 'smart_branch', label: '前端+后端+改库' },
-    { key: 'feishu_req', label: '群消息接单' },
-    { key: 'research_distill', label: '竞品调研闭环' },
-  ];
-
-  const stepsHtml = res ? `<div class="wf-sim-summary">
-    <div class="wf-sim-stats">
-      <span class="wf-sim-stat">推演 ${steps.length} 环</span>
-      ${routedCount ? `<span class="wf-sim-stat is-routed">命中分流 ${routedCount}</span>` : ''}
-      ${blockedCount ? `<span class="wf-sim-stat is-blocked">自动阻断 ${blockedCount}</span>` : '<span class="wf-sim-stat is-clear">未触发高危阻断</span>'}
-    </div>
-    <ul class="wf-sim-step-list">
-      ${steps.map((step, i) => {
-        const targets = Array.isArray(step.parallel_targets) && step.parallel_targets.length
-          ? step.parallel_targets.map(t => `${t.when ? `${t.when} → ` : ''}${_wfAgentLabel(t.agent, catalog)}`).join(' · ')
-          : _wfAgentLabel(step.agent || 'auto', catalog);
-        return `<li class="${step.blocked ? 'is-blocked' : ((step.matched_rules || []).length ? 'is-routed' : '')}">
-          <span class="wf-sim-step-idx">${i + 1}</span>
-          <div class="wf-sim-step-main">
-            <div class="wf-sim-step-top">
-              <strong>${esc(step.label)}</strong>
-              <span class="wf-sim-step-agent">${esc(targets)}</span>
-            </div>
-            ${step.blocked ? `<small class="wf-sim-block-msg">已阻断：${esc((step.block_reasons || []).join('；') || '等待审批')}</small>` : ''}
-            ${step.independent_reviewer ? '<small class="wf-sim-indep-msg">已开启独立核验（自动避开执行者同款）</small>' : ''}
-          </div>
-        </li>`;
-      }).join('')}
-    </ul>
-  </div>` : '<p class="hint wf-sim-empty">输入样本需求并点击试跑，画布将高亮显示命中的条件分流分支与自动阻断节点。</p>';
-
-  return `<aside class="wf-sim-drawer" role="dialog" aria-label="流程条件分流与阻断试跑">
-    <div class="wf-sim-head">
-      <strong>条件分流与阻断试跑</strong>
-      <button type="button" class="icon-btn-xs" data-cmd="${cmdClose}" title="关闭试跑面板" aria-label="关闭试跑面板">${ICONS.close}</button>
-    </div>
-    <div class="wf-sim-presets">
-      ${presets.map(p => `<button type="button" class="wf-mini-chip" data-cmd="${cmdPreset}" data-key="${p.key}">${p.label}</button>`).join('')}
-    </div>
-    <textarea id="${inputId}" class="wf-sim-input" rows="2" maxlength="600" placeholder="输入一条测试需求（如：新增前端看板并改数据库字段）…">${esc(sampleVal)}</textarea>
-    <div class="wf-sim-acts">
-      <button type="button" class="btn-sm primary" data-cmd="${cmdRun}" ${busy ? 'disabled' : ''}>${busy ? '推演中…' : '▶ 开始试跑推演'}</button>
-    </div>
-    ${stepsHtml}
-  </aside>`;
-}
-
 function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
   const scope = opts.scope || 'main';
   const isOb = scope === 'ob';
   const cmdSelect = opts.selectCmd || (isOb ? 'wfobselectstage' : 'wfselectstage');
   const cmdToggle = opts.toggleCmd || (isOb ? 'wfobtogglestage' : 'wftogglestage');
   const cmdAdd = opts.addCmd || (isOb ? 'wfobaddstage' : 'wfaddstage');
-  const cmdToggleSim = isOb ? 'wfobtogglesim' : 'wftogglesim';
   const cmdZoom = isOb ? 'wfobzoom' : 'wfzoom';
   const cmdFit = isOb ? 'wfobzoomfit' : 'wfzoomfit';
   const cmdFs = isOb ? 'wfobfullscreen' : 'wffullscreen';
-  const simSteps = opts.simSteps || [];
-  const simActiveIdx = Number(opts.simActiveIdx ?? -1);
   const telem = opts.telemetry || {};
-  const stepSeq = new Map(simSteps.map((s, i) => [s.id, i]));
-  const simById = new Map(simSteps.map(s => [s.id, s]));
   const zoomPct = Math.round(Number(vp?.zoom || 0.9) * 100);
   const health = opts.health || null;
   const drawerHtml = opts.drawerHtml || '';
-  const simDrawerHtml = _wfRenderSimDrawerHtml({ ...opts, scope }, catalog);
   const composerHtml = opts.composerHtml || '';
   const tplBarHtml = _wfRenderTemplateBarHtml({ template_id: opts.templateId || '', stages }, scope);
 
   const nodesHtml = (stages || []).map((st, idx) => {
     const isSel = st.id === selectedId;
     const isOff = !st.enabled;
-    const seqIdx = stepSeq.has(st.id) ? stepSeq.get(st.id) : idx;
-    const isPlaying = simActiveIdx >= 0 && seqIdx === simActiveIdx;
-    const isPassed = simActiveIdx >= 0 && seqIdx < simActiveIdx;
-    const simStep = simById.get(st.id);
-    const isSimBlocked = Boolean(simStep?.blocked);
-    const matchedIds = new Set((simStep?.matched_rules || []).map(m => String(m.id || m.when || '')));
-    const effAgent = simStep?.agent || st.agent || 'auto';
-    const effParams = simStep?.model_params || st.model_params || {};
+    const effAgent = st.agent || 'auto';
+    const effParams = st.model_params || {};
     const agentLbl = _wfAgentLabel(effAgent, catalog);
     const catalogScope = isOb ? 'wf-ob' : 'wf-main';
     const rules = Array.isArray(st.dispatch_rules) ? st.dispatch_rules : [];
@@ -928,8 +793,7 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
 
     const routesPreviewHtml = rules.length ? `<div class="wf-node-routes" data-wf-node-routes="${esc(st.id)}">
       ${rules.slice(0, 2).map(r => {
-        const isMatched = matchedIds.has(String(r.id || '')) || matchedIds.has(String(r.when || ''));
-        return `<div class="wf-node-route-row ${isMatched ? 'is-matched' : ''}" data-wf-route-row="${esc(r.id)}">
+        return `<div class="wf-node-route-row" data-wf-route-row="${esc(r.id)}">
           <span class="wf-route-cond truncate">${esc(r.when || '未填场景')}</span>
           <span class="wf-route-arrow" aria-hidden="true">→</span>
           <span class="wf-route-target truncate">${esc(_wfAgentLabel(r.agent || 'auto', catalog))}</span>
@@ -939,7 +803,7 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
       ${rules.length > 2 ? `<div class="wf-node-route-more">+${rules.length - 2} 条分流${st.parallel_dispatch ? ' · 并行拆单' : ''}</div>` : (st.parallel_dispatch && rules.length > 1 ? '<div class="wf-node-route-more">支持同时命中并行拆单</div>' : '')}
     </div>` : '';
 
-    return `<article class="wf-cnode is-phase-${esc(st.phase_group)} ${isSel ? 'is-selected' : ''} ${isOff ? 'is-bypassed' : ''} ${isPlaying ? 'is-sim-active' : ''} ${isPassed ? 'is-sim-passed' : ''} ${isSimBlocked ? 'is-sim-blocked' : ''}" data-wf-node-id="${esc(st.id)}">
+    return `<article class="wf-cnode is-phase-${esc(st.phase_group)} ${isSel ? 'is-selected' : ''} ${isOff ? 'is-bypassed' : ''}" data-wf-node-id="${esc(st.id)}">
       <button type="button" class="wf-port is-in" data-wf-port-in="${esc(st.id)}" title="输入接口" aria-label="输入接口"></button>
       <div class="wf-cnode-head" data-wf-drag-node="${esc(st.id)}" title="拖动调整节点位置，点击选中配置">
         <div class="wf-cnode-title-wrap">
@@ -956,15 +820,14 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
         </div>
         ${agentControlHtml}
         ${routesPreviewHtml}
-        ${isSimBlocked ? `<div class="wf-cnode-sim-block">已自动阻断：${esc((simStep.block_reasons || [])[0] || '触发审批红线')}</div>` : ''}
         ${st.skills?.length ? `<div class="wf-cnode-skills">${st.skills.slice(0, 2).map(sk => `<span>${esc(sk)}</span>`).join('')}${st.skills.length > 2 ? `<span>+${st.skills.length - 2}</span>` : ''}</div>` : ''}
-        <small class="wf-cnode-meta">${esc(simStep?.output_preview || _wfStageTelemetryHint(st, telem) || (st.prompt || '').slice(0, 48))}</small>
+        <small class="wf-cnode-meta">${esc(_wfStageTelemetryHint(st, telem) || (st.prompt || '').slice(0, 48))}</small>
       </div>
       <button type="button" class="wf-port is-out" data-wf-port-out="${esc(st.id)}" title="按住拖向其他节点输入口连线" aria-label="输出接口"></button>
     </article>`;
   }).join('');
 
-  return `<div class="wf-comfy-wrap ${opts.compact ? 'is-compact' : ''} ${drawerHtml ? 'has-drawer' : ''} ${simDrawerHtml ? 'has-sim' : ''}" data-wf-canvas-scope="${esc(scope)}">
+  return `<div class="wf-comfy-wrap ${opts.compact ? 'is-compact' : ''} ${drawerHtml ? 'has-drawer' : ''}" data-wf-canvas-scope="${esc(scope)}">
     <div class="wf-comfy-hud">
       <div class="wf-comfy-hud-group">
         <button type="button" class="wf-hud-btn" data-cmd="${cmdZoom}" data-key="-0.12" aria-label="缩小画布" title="缩小画布">−</button>
@@ -974,7 +837,6 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
         ${health ? `<span class="wf-health-pill ${health.ok ? 'is-ok' : 'is-warn'}" title="${esc(health.title)}">${esc(health.label)}</span>` : ''}
       </div>
       <div class="wf-comfy-hud-group">
-        <button type="button" class="wf-hud-btn wf-hud-sim-btn ${opts.simOpen ? 'is-active' : ''}" data-cmd="${cmdToggleSim}" title="用样本任务试跑命中哪个分流与是否阻断">▶ 试跑</button>
         ${!isOb && workflowHubState.dirty ? `<button type="button" class="wf-hud-icon-btn is-primary" data-cmd="wfsavedraft" title="保存画布配置" aria-label="保存画布配置">${ICONS.check}</button>` : ''}
         ${!opts.hideAdd && stages.length < 12 ? `<button type="button" class="wf-hud-icon-btn is-primary" data-cmd="${cmdAdd}" title="添加节点" aria-label="添加节点">${ICONS.plus}</button>` : ''}
         <button type="button" class="wf-hud-icon-btn desktop-only ${opts.fullscreen ? 'is-active' : ''}" data-cmd="${cmdFs}" title="${opts.fullscreen ? '退出全屏画布' : '全屏画布'}" aria-label="${opts.fullscreen ? '退出全屏画布' : '全屏画布'}">${opts.fullscreen ? WF_ICON_COMPRESS : ICONS.expand}</button>
@@ -986,7 +848,6 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
         <svg class="wf-comfy-edges" aria-hidden="true"></svg>
         <div class="wf-comfy-nodes">${nodesHtml}</div>
       </div>
-      ${simDrawerHtml}
       ${drawerHtml}
       ${composerHtml}
     </div>
@@ -1034,7 +895,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
     ctx.setVpInited(true);
   }
   _wfApplyViewportDom(wrapEl, vp);
-  _wfDrawComfyEdges(wrapEl, stages, edges, ctx.getSimSteps(), ctx.getSimActiveIdx());
+  _wfDrawComfyEdges(wrapEl, stages, edges);
   if (typeof syncAllApPickers === 'function') syncAllApPickers(wrapEl);
 
   if (!wrapEl.dataset.agentPickerBound) {
@@ -1078,7 +939,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
   if (!viewport) return;
 
   viewport.addEventListener('wheel', ev => {
-    if (ev.target.closest?.('.wf-node-drawer, .wf-sim-drawer, .wf-omni-dock, #apPopover')) return;
+    if (ev.target.closest?.('.wf-node-drawer, .wf-omni-dock, #apPopover')) return;
     ev.preventDefault();
     const curVp = ctx.getVp();
     const rect = viewport.getBoundingClientRect();
@@ -1101,7 +962,6 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
       target.closest?.('.wf-bypass-btn')
       || target.closest?.('.wf-omni-dock')
       || target.closest?.('.wf-node-drawer')
-      || target.closest?.('.wf-sim-drawer')
       || target.closest?.('.wf-node-agent-picker')
       || target.closest?.('[data-picker-trigger]')
     ) return;
@@ -1133,7 +993,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
         const rect = viewport.getBoundingClientRect();
         const wx = (mv.clientX - rect.left - curVp.x) / curVp.zoom;
         const wy = (mv.clientY - rect.top - curVp.y) / curVp.zoom;
-        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), ctx.getSimSteps(), ctx.getSimActiveIdx(), { x1, y1, x2: wx, y2: wy });
+        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), { x1, y1, x2: wx, y2: wy });
       };
       const onUp = up => {
         window.removeEventListener('pointermove', onMove);
@@ -1142,7 +1002,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
         const inPort = dropEl?.closest?.('[data-wf-port-in]') || dropEl?.closest?.('.wf-cnode[data-wf-node-id]');
         const toId = inPort?.dataset?.wfPortIn || inPort?.dataset?.wfNodeId || '';
         if (toId && toId !== fromId) ctx.onAddEdge(fromId, toId);
-        else _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), ctx.getSimSteps(), ctx.getSimActiveIdx());
+        else _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges());
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
@@ -1172,7 +1032,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
         st.pos = { x: Math.round(origX + dx), y: Math.round(origY + dy) };
         nodeEl.style.left = `${st.pos.x}px`;
         nodeEl.style.top = `${st.pos.y}px`;
-        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), ctx.getSimSteps(), ctx.getSimActiveIdx());
+        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges());
       };
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
@@ -1686,12 +1546,6 @@ function workflowHubView() {
           drawerHtml,
           composerHtml,
           telemetry: baseHub.telemetry,
-          simOpen: Boolean(workflowHubState.simOpen),
-          simSample: workflowHubState.simSample,
-          simResult: workflowHubState.simResult,
-          simBusy: workflowHubState.simBusy,
-          simSteps: workflowHubState.simResult?.steps || [],
-          simActiveIdx: workflowHubState.simStepIdx,
         })}
       </div>
     </div>`;
@@ -1818,20 +1672,6 @@ function _wfBindInspectorEvents(scopeEl, isOb) {
       });
     }
   }
-  const simIn = scopeEl.querySelector(isOb ? '#wfObSimSampleInput' : '#wfSimSampleInput');
-  if (simIn && !simIn.dataset.bound) {
-    simIn.dataset.bound = '1';
-    simIn.addEventListener('input', () => {
-      if (isOb) workflowHubState.ob.simSample = simIn.value;
-      else workflowHubState.simSample = simIn.value;
-    });
-    simIn.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
-        ev.preventDefault();
-        command(isOb ? 'wfobsimrun' : 'wfsimrun', '');
-      }
-    });
-  }
   const archIn = scopeEl.querySelector(isOb ? '#wfObArchInput' : '#wfArchitectInput');
   if (archIn && !archIn.dataset.bound) {
     archIn.dataset.bound = '1';
@@ -1905,8 +1745,6 @@ function wireWorkflowHubEvents(scopeEl) {
     getVp: () => workflowHubState.vp,
     isVpInited: () => workflowHubState.vpInited,
     setVpInited: v => { workflowHubState.vpInited = Boolean(v); },
-    getSimSteps: () => workflowHubState.simResult?.steps || [],
-    getSimActiveIdx: () => workflowHubState.simStepIdx,
     onSelectNode: nid => { workflowHubState.selectedId = nid; workflowHubState.inspectorOpen = true; workflowHubState.inspSkillQuery = ''; _wfEnsureFullSkillsLoaded(); render(); },
     onBlankClick: () => { if (workflowHubState.inspectorOpen) { workflowHubState.inspectorOpen = false; render(); } },
     onNodeMoved: () => { workflowHubState.dirty = true; },
@@ -2402,12 +2240,6 @@ function renderWorkflowOnboardingOverlay() {
           health,
           drawerHtml,
           composerHtml,
-          simOpen: Boolean(ob.simOpen),
-          simSample: ob.simSample,
-          simResult: ob.simResult,
-          simBusy: ob.simBusy,
-          simSteps: ob.simResult?.steps || [],
-          simActiveIdx: ob.simStepIdx,
         })}
       </div>
     </div>`;
@@ -2481,8 +2313,6 @@ function renderWorkflowOnboardingOverlay() {
       getVp: () => ob.vp,
       isVpInited: () => ob.vpInited,
       setVpInited: v => { ob.vpInited = Boolean(v); },
-      getSimSteps: () => ob.simResult?.steps || [],
-      getSimActiveIdx: () => ob.simStepIdx,
       onSelectNode: nid => { ob.selectedId = nid; ob.inspectorOpen = true; ob.inspSkillQuery = ''; renderWorkflowOnboardingOverlay(); },
       onBlankClick: () => { if (ob.inspectorOpen) { ob.inspectorOpen = false; renderWorkflowOnboardingOverlay(); } },
       onNodeMoved: () => { if (ob.draft) ob.draft.template_id = ''; },
@@ -2527,16 +2357,6 @@ function renderWorkflowOnboardingOverlay() {
   }
 }
 
-async function _wfAnimateSim(targetState, onTick) {
-  const steps = targetState.simResult?.steps || [];
-  if (!steps.length) return;
-  for (let i = 0; i < steps.length; i++) {
-    targetState.simStepIdx = i;
-    onTick();
-    await new Promise(r => setTimeout(r, 220));
-  }
-}
-
 function _wfEnsureStageContainers(st) {
   if (!Array.isArray(st.dispatch_rules)) st.dispatch_rules = [];
   if (!st.guardrails || typeof st.guardrails !== 'object') {
@@ -2567,32 +2387,6 @@ function _wfMutateStageScope(isOb, fn) {
   return true;
 }
 
-async function _wfRunSimScope(isOb) {
-  const target = isOb ? workflowHubState.ob : workflowHubState;
-  const redraw = () => (isOb ? renderWorkflowOnboardingOverlay() : render());
-  const draft = isOb ? target.draft : _wfEnsureDraft();
-  target.simBusy = true;
-  if (isOb) {
-    target.demoPlaying = false;
-    _wfStopObDemoTimer();
-  }
-  redraw();
-  try {
-    target.simResult = await api('/api/workflow/hub/simulate', {
-      scenario: (isOb ? target.simScenario : 'smart_branch') || 'smart_branch',
-      sample: String(target.simSample || WF_DEFAULT_SAMPLES.smart_branch || ''),
-      draft_config: draft,
-    });
-    await _wfAnimateSim(target, redraw);
-  } catch (err) {
-    toast(err?.message || '试跑失败');
-  } finally {
-    target.simBusy = false;
-    redraw();
-  }
-  return true;
-}
-
 function _wfHandleSharedStageCmd(cmd, key) {
   const isOb = cmd.startsWith('wfob');
   const norm = isOb ? `wf${cmd.slice(4)}` : cmd;
@@ -2602,18 +2396,6 @@ function _wfHandleSharedStageCmd(cmd, key) {
     case 'wfinspectortab': {
       target.inspectorTab = ['basic', 'routing', 'skills'].includes(key) ? key : 'basic';
       if (!isOb && target.inspectorTab === 'skills') _wfEnsureFullSkillsLoaded();
-      redraw();
-      return true;
-    }
-    case 'wftogglesim': {
-      target.simOpen = !target.simOpen;
-      redraw();
-      return true;
-    }
-    case 'wfsimpreset': {
-      const k = key || 'smart_branch';
-      if (isOb) target.simScenario = k;
-      target.simSample = WF_DEFAULT_SAMPLES[k] || WF_DEFAULT_SAMPLES.smart_branch;
       redraw();
       return true;
     }
@@ -2722,9 +2504,6 @@ function _wfHandleSharedStageCmd(cmd, key) {
 
 async function handleWorkflowHubCommand(cmd, key) {
   const ob = workflowHubState.ob;
-  if (cmd === 'wfsimrun' || cmd === 'wfobsimrun') {
-    return _wfRunSimScope(cmd === 'wfobsimrun');
-  }
   if (_wfHandleSharedStageCmd(cmd, key)) {
     return true;
   }
@@ -2735,8 +2514,6 @@ async function handleWorkflowHubCommand(cmd, key) {
       workflowHubState.selectedId = nextDraft.stages[0]?.id || 'decompose';
       workflowHubState.inspectorOpen = false;
       workflowHubState.architectPlan = null;
-      workflowHubState.simResult = null;
-      workflowHubState.simStepIdx = -1;
       workflowHubState.vpInited = false;
       workflowHubState.dirty = true;
       render();
@@ -2749,8 +2526,6 @@ async function handleWorkflowHubCommand(cmd, key) {
       ob.selectedId = nextDraft.stages[0]?.id || 'decompose';
       ob.inspectorOpen = false;
       ob.architectPlan = null;
-      ob.simResult = null;
-      ob.simStepIdx = -1;
       ob.vpInited = false;
       renderWorkflowOnboardingOverlay();
       toast(`✓ 已应用模板「${nextDraft.name}」（${nextDraft.stages.length} 环）`);
@@ -2968,8 +2743,6 @@ async function handleWorkflowHubCommand(cmd, key) {
     }
     case 'wfresethub': {
       await saveWorkflowHubDraft({ reset: true });
-      workflowHubState.simResult = null;
-      workflowHubState.simStepIdx = -1;
       workflowHubState.vpInited = false;
       render();
       return true;
@@ -3384,12 +3157,6 @@ async function handleWorkflowHubCommand(cmd, key) {
         if (ob.draft.stages?.length) ob.selectedId = ob.draft.stages[ob.draft.stages.length - 1].id;
         toast('✓ 已应用编排变更到沙盒画布');
       }
-      renderWorkflowOnboardingOverlay();
-      return true;
-    }
-    case 'wfobsimsc': {
-      ob.simScenario = key || 'smart_branch';
-      ob.simSample = WF_DEFAULT_SAMPLES[ob.simScenario] || WF_DEFAULT_SAMPLES.smart_branch;
       renderWorkflowOnboardingOverlay();
       return true;
     }

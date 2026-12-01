@@ -136,24 +136,14 @@ def main() -> None:
             )
             _shot(desk, out_dir, "02b-desktop-dark-skills-tab")
 
-            # Switch back to 'routing' tab before simulation highlight check
+            # Switch back to 'routing' tab and assert removed dry-run simulator controls stay absent
             drawer.locator("[data-cmd='wfinspectortab'][data-key='routing']").click()
+            assert desk.locator(".wf-hud-sim-btn, .wf-sim-drawer, [data-cmd='wftogglesim']").count() == 0, (
+                "Dry-run simulator controls must not render on main workflow canvas"
+            )
 
-            # Toggle dry-run simulator & verify blocked/matched highlight
-            desk.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
-            sim_drawer = desk.locator(".wf-sim-drawer")
-            sim_drawer.wait_for()
-            sim_drawer.locator("[data-cmd='wfsimrun']").click()
-            sim_drawer.locator(".wf-sim-summary").wait_for()
-            sim_text = sim_drawer.locator(".wf-sim-summary").inner_text()
-            assert "自动阻断" in sim_text, f"Expected blocked summary, got: {sim_text}"
-            assert "is-sim-blocked" in (exec_node.get_attribute("class") or ""), "Execute node must show blocked highlight"
-            assert exec_node.locator(".wf-node-route-row.is-matched").count() >= 1, "At least one route row should highlight as matched"
-            _shot(desk, out_dir, "03-desktop-dark-sim")
-
-            # Close drawer + simulator, test NL architect conditional + blocking command
+            # Close drawer, test NL architect conditional + blocking command
             desk.locator(".wf-node-drawer .wf-drawer-close").click()
-            desk.locator(".wf-sim-drawer [data-cmd='wftogglesim']").click()
             arch_in = desk.locator("#wfArchitectInput")
             arch_in.fill("前端页面给 Claude，后端接口给 Codex，涉及删文件自动阻断")
             arch_in.press("Enter")
@@ -162,12 +152,11 @@ def main() -> None:
             assert "条件分流" in diff_txt or "阻断" in diff_txt, f"Unexpected NL diff text: {diff_txt}"
             _shot(desk, out_dir, "04-desktop-dark-nl")
 
-            # 2. Desktop Light theme parity with inspector + sim visible
+            # 2. Desktop Light theme parity with inspector visible
             desk.evaluate("document.documentElement.dataset.theme = 'light'")
             desk.locator(".wf-omni-preview [data-cmd='wfarchitectclear']").click()
             exec_node.locator(".wf-cnode-body").click()
-            desk.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
-            desk.locator(".wf-sim-drawer").wait_for()
+            desk.locator(".wf-node-drawer").wait_for()
             _shot(desk, out_dir, "05-desktop-light")
 
             desk_overflow = desk.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
@@ -182,9 +171,9 @@ def main() -> None:
             next_btn.click()
             ob_scope = desk.locator("#workflowOnboardRoot")
             ob_scope.locator("[data-cmd='wfobapplytpl'][data-key='smart_branch']").click()
-            ob_scope.locator("[data-cmd='wfobtogglesim']").click()
-            ob_scope.locator("[data-cmd='wfobsimrun']").click()
-            ob_scope.locator(".wf-sim-drawer .wf-sim-summary").wait_for()
+            assert ob_scope.locator(".wf-hud-sim-btn, .wf-sim-drawer, [data-cmd='wfobtogglesim']").count() == 0, (
+                "Dry-run simulator controls must not render on onboarding step 2 canvas"
+            )
             _shot(desk, out_dir, "06-onboarding-step2")
 
             # 4. Mobile (390x844) parity check
@@ -192,6 +181,9 @@ def main() -> None:
             mob.evaluate("if (typeof switchMainMode === 'function') switchMainMode('workflow');")
             mob.locator(".wf-comfy-wrap[data-wf-canvas-scope='main']").wait_for()
             mob.locator("[data-cmd='wfapplytpl'][data-key='smart_branch']").click()
+            assert mob.locator(".wf-hud-sim-btn, .wf-sim-drawer, [data-cmd='wftogglesim']").count() == 0, (
+                "Dry-run simulator controls must not render on mobile workflow canvas"
+            )
             mob_exec = mob.locator(".wf-cnode[data-wf-node-id='execute']")
             mob_exec.wait_for()
             mob_exec.locator(".wf-cnode-body").click()
@@ -201,10 +193,7 @@ def main() -> None:
             _shot(mob, out_dir, "07-mobile-inspector")
 
             mob.locator(".wf-node-drawer .wf-drawer-close").click()
-            mob.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
-            mob.locator(".wf-sim-drawer [data-cmd='wfsimrun']").click()
-            mob.locator(".wf-sim-drawer .wf-sim-summary").wait_for()
-            _shot(mob, out_dir, "08-mobile-sim")
+            _shot(mob, out_dir, "08-mobile-canvas")
 
             assert not errors, f"Browser runtime/console errors detected: {errors}"
             print("PLAYWRIGHT_SMART_ROUTING_OK")
