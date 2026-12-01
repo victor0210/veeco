@@ -482,6 +482,109 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             self.assertIn("cli:slow_probe", final_by_id)
             self.assertEqual(final_by_id["cli:slow_probe"]["health_status"], "healthy")
 
+    def test_infer_custom_cli_from_keyword_preset_and_help(self) -> None:
+        fake_bin_dir = self.root / "fake_bin"
+        fake_bin_dir.mkdir()
+
+        # 1. Custom CLI exposing --prompt in --help
+        mybot = fake_bin_dir / "mybot"
+        mybot.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--version\" ]; then echo 'mybot 2.4.1'; exit 0; fi\n"
+            "if [ \"$1\" = \"--help\" ]; then echo 'Usage: mybot --prompt <text> --image <path>'; exit 0; fi\n"
+            "echo OK\n",
+            encoding="utf-8",
+        )
+        mybot.chmod(0o755)
+
+        # 2. Custom CLI exposing --message-file in --help (file prompt mode)
+        filebot = fake_bin_dir / "filebot"
+        filebot.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--version\" ]; then echo 'filebot 0.9.0'; exit 0; fi\n"
+            "if [ \"$1\" = \"--help\" ]; then echo 'Usage: filebot --message-file <path>'; exit 0; fi\n"
+            "echo OK\n",
+            encoding="utf-8",
+        )
+        filebot.chmod(0o755)
+
+        _, req_json = self._start_http()
+        with patch("workbench.server.desktop.owner_browser", return_value=True), \
+             patch.dict(os.environ, {"PATH": f"{fake_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            req_json("/api/desktop/session", {})
+
+            # Preset exact match
+            res_aider = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "aider"})
+            self.assertTrue(res_aider["ok"])
+            self.assertEqual(res_aider["matched_source"], "preset")
+            self.assertEqual(res_aider["draft"]["slug"], "aider")
+            self.assertEqual(res_aider["draft"]["command"], "aider")
+            self.assertEqual(res_aider["draft"]["prompt_mode"], "file")
+            self.assertIn("{prompt_file}", res_aider["draft"]["args"])
+
+            # Preset fuzzy match ("cursor" -> cursor_agent)
+            res_cursor = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "cursor"})
+            self.assertTrue(res_cursor["ok"])
+            self.assertEqual(res_cursor["matched_source"], "preset")
+            self.assertEqual(res_cursor["draft"]["slug"], "cursor_agent")
+
+            # Custom CLI --help parsing (--prompt + vision capability)
+            res_mybot = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "mybot"})
+            self.assertTrue(res_mybot["ok"])
+            self.assertTrue(res_mybot["installed"])
+            self.assertEqual(res_mybot["matched_source"], "help_parsed")
+            self.assertEqual(res_mybot["draft"]["slug"], "mybot")
+            self.assertEqual(res_mybot["draft"]["command"], "mybot")
+            self.assertEqual(res_mybot["draft"]["prompt_mode"], "arg")
+            self.assertEqual(res_mybot["draft"]["args"], ["--prompt", "{prompt}"])
+            self.assertIn("vision", res_mybot["draft"]["capabilities"])
+            self.assertIn("2.4.1", res_mybot["version"])
+            self.assertEqual(Path(res_mybot["resolved_bin"]).resolve(), mybot.resolve())
+
+            # Custom CLI --help parsing (--message-file -> file mode)
+            res_filebot = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "filebot"})
+            self.assertTrue(res_filebot["ok"])
+            self.assertTrue(res_filebot["installed"])
+            self.assertEqual(res_filebot["matched_source"], "help_parsed")
+            self.assertEqual(res_filebot["draft"]["prompt_mode"], "file")
+            self.assertEqual(res_filebot["draft"]["args"], ["--message-file", "{prompt_file}"])
+
+            # Prefix search in PATH ("myb" finds "mybot")
+            res_prefix = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "myb"})
+            self.assertTrue(res_prefix["ok"])
+            self.assertTrue(res_prefix["installed"])
+            self.assertEqual(res_prefix["draft"]["command"], "mybot")
+
+            # Save inferred draft directly -> marks already_added on next infer
+            d = res_mybot["draft"]
+            saved = req_json("/api/providers/agents/custom", {
+                "action": "save",
+                "slug": d["slug"],
+                "name": d["name"],
+                "command": d["command"],
+                "args": d["args"],
+                "prompt_mode": d["prompt_mode"],
+                "capabilities": d["capabilities"],
+                "description": d["description"],
+                "source": "manual",
+                "enabled": True,
+            })
+            self.assertTrue(saved["ok"])
+            res_again = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "mybot"})
+            self.assertTrue(res_again["already_added"])
+
+            # Non-existent CLI -> not_found draft
+            res_missing = req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "totally_nonexistent_cli_xyz99"})
+            self.assertTrue(res_missing["ok"])
+            self.assertFalse(res_missing["installed"])
+            self.assertEqual(res_missing["matched_source"], "not_found")
+            self.assertEqual(res_missing["draft"]["command"], "totally_nonexistent_cli_xyz99")
+
+            # Shell metacharacters rejected with 400
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "aider; rm -rf /"})
+            self.assertEqual(ctx.exception.code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

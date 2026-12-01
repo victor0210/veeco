@@ -4115,6 +4115,7 @@ async function command(cmd,key,triggerEl=null){
         if(bEl&&typeof renderAgentOnboardModal==='function'){bEl.outerHTML=renderAgentOnboardModal();if(typeof syncAllApPickers==='function')syncAllApPickers(modal);}
         if(onboardingUi.onboardTab==='scan'&&!onboardingUi.scanResult)await command('scanlocalagents','');
         else if(onboardingUi.onboardTab==='external'&&!onboardingUi.onboardingKit)await command('refreshonboardkit','');
+        else if(onboardingUi.onboardTab==='manual')requestAnimationFrame(()=>document.getElementById('onboardCliKeyword')?.focus());
       }
       break;}
     case 'scanlocalagents':{
@@ -4190,18 +4191,46 @@ async function command(cmd,key,triggerEl=null){
         if(idx>=0&&curCaps.length>1)curCaps.splice(idx,1);
         else if(idx<0)curCaps.push(key);
         onboardingUi.onboardCaps=curCaps;
-        const bEl=document.getElementById('agentOnboardBody');
-        if(bEl&&typeof renderAgentOnboardModal==='function'){bEl.outerHTML=renderAgentOnboardModal();if(typeof syncAllApPickers==='function')syncAllApPickers(modal);}
+        document.querySelectorAll('#agentOnboardBody [data-cmd="toggleonboardcap"]').forEach(btn=>{
+          const k=btn.getAttribute('data-key')||'';
+          btn.classList.toggle('is-saved',curCaps.includes(k));
+        });
       }
       break;}
+    case 'infercustomcli':{
+      const kw=String(key||document.getElementById('onboardCliKeyword')?.value||'').trim();
+      if(!kw){toast('请先输入 CLI 关键字，如 aider / kimi / goose');document.getElementById('onboardCliKeyword')?.focus();break;}
+      if(typeof onboardingUi!=='undefined'){
+        onboardingUi.inferKeyword=kw;
+        onboardingUi.inferBusy=true;
+        onboardingUi.inferAdvOpen=Boolean(document.getElementById('onboardAdvFold')?.open);
+      }
+      const b0=document.getElementById('agentOnboardBody');
+      if(b0&&typeof renderAgentOnboardModal==='function')b0.outerHTML=renderAgentOnboardModal();
+      try{
+        const res=await api('/api/providers/agents/custom',{action:'infer',keyword:kw});
+        if(typeof onboardingUi!=='undefined'){
+          onboardingUi.inferResult=res;
+          if(Array.isArray(res?.draft?.capabilities)&&res.draft.capabilities.length){
+            onboardingUi.onboardCaps=[...res.draft.capabilities];
+          }
+        }
+      }finally{
+        if(typeof onboardingUi!=='undefined')onboardingUi.inferBusy=false;
+      }
+      const b1=document.getElementById('agentOnboardBody');
+      if(b1&&typeof renderAgentOnboardModal==='function'){b1.outerHTML=renderAgentOnboardModal();if(typeof syncAllApPickers==='function')syncAllApPickers(modal);}
+      break;}
     case 'savemanualcustomagent':{
-      const nameVal=String(document.getElementById('onboardAgentName')?.value||'').trim();
-      const slugVal=String(document.getElementById('onboardAgentSlug')?.value||'').trim();
-      const cmdVal=String(document.getElementById('onboardAgentCmd')?.value||'').trim();
-      const argsVal=String(document.getElementById('onboardAgentArgs')?.value||'').trim();
-      const modeVal=String(document.getElementById('onboardAgentMode')?.value||'arg').trim();
-      const descVal=String(document.getElementById('onboardAgentDesc')?.value||'').trim();
-      if(!nameVal||!cmdVal){toast('请填写显示名称和可执行命令');break;}
+      const infDraft=typeof onboardingUi!=='undefined'?onboardingUi.inferResult?.draft:null;
+      const nameVal=String(document.getElementById('onboardAgentName')?.value||infDraft?.name||'').trim();
+      const slugVal=String(document.getElementById('onboardAgentSlug')?.value||infDraft?.slug||'').trim();
+      const cmdVal=String(document.getElementById('onboardAgentCmd')?.value||infDraft?.command||'').trim();
+      const argsRaw=document.getElementById('onboardAgentArgs')?.value;
+      const argsVal=String(argsRaw!==undefined?argsRaw:(Array.isArray(infDraft?.args)?infDraft.args.join(' '):'')).trim();
+      const modeVal=String(document.getElementById('onboardAgentMode')?.value||infDraft?.prompt_mode||'arg').trim();
+      const descVal=String(document.getElementById('onboardAgentDesc')?.value||infDraft?.description||'').trim();
+      if(!nameVal||!cmdVal){toast('请先输入 CLI 关键字点「智能识别」，或在高级参数填写名称与命令');break;}
       const res=await api('/api/providers/agents/custom',{
         action:'save',
         slug:slugVal||nameVal,
@@ -4209,18 +4238,21 @@ async function command(cmd,key,triggerEl=null){
         command:cmdVal,
         args:argsVal?argsVal.split(/\s+/):[],
         prompt_mode:modeVal,
-        capabilities:onboardingUi.onboardCaps||['code','analysis'],
+        capabilities:onboardingUi.onboardCaps||infDraft?.capabilities||['code','analysis'],
         description:descVal,
         source:'manual',
         enabled:true,
       });
-      if(typeof onboardingUi!=='undefined'&&onboardingUi.deletedAgentIds instanceof Set&&res.item?.id){
-        onboardingUi.deletedAgentIds.delete(res.item.id);
+      if(typeof onboardingUi!=='undefined'){
+        if(onboardingUi.deletedAgentIds instanceof Set&&res.item?.id)onboardingUi.deletedAgentIds.delete(res.item.id);
+        onboardingUi.inferKeyword='';
+        onboardingUi.inferResult=null;
+        onboardingUi.inferAdvOpen=false;
       }
       data=sanitizeCustomAgentState(res.state);
       close();
       render();
-      toast(`已保存自定义 Agent「${nameVal}」`);
+      toast(`✓ 已接入并启用「${nameVal}」`);
       break;}
     case 'approvecustomagent':{
       if(typeof onboardingUi!=='undefined'&&onboardingUi.deletedAgentIds instanceof Set){
@@ -5952,6 +5984,9 @@ document.addEventListener('keydown',e=>{
   }
   if(e.target?.id==='apMpCustomCtx'&&e.key==='Enter'&&!window.isImeEnter(e)){
     e.preventDefault();command('mparamcustomctx','');return;
+  }
+  if(e.target?.id==='onboardCliKeyword'&&e.key==='Enter'&&!window.isImeEnter(e)){
+    e.preventDefault();command('infercustomcli','');return;
   }
   if(e.key==='Escape'&&document.getElementById('apOverviewPopover')&&!window.isImeEnter(e)){
     e.preventDefault();

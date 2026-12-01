@@ -1750,6 +1750,13 @@ def handler(store, secure=False, *, local_desktop=False):
                     scan_res = custom_agents.scan_local_agent_candidates_unlocked(existing)
                     self.reply(200, scan_res, headers=headers)
                     return
+                if act == "infer":
+                    with store.tx() as db:
+                        self.session(db)
+                        existing = {a["id"]: a for a in custom_agents.list_custom_agents(db)}
+                    infer_res = custom_agents.infer_custom_cli_unlocked(str(data.get("keyword") or data.get("command") or ""), existing)
+                    self.reply(200, infer_res, headers=headers)
+                    return
                 if act == "test":
                     with store.tx() as db:
                         session = self.session(db)

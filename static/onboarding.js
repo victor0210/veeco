@@ -27,6 +27,10 @@ const onboardingUi = {
   deletedAgentIds: new Set(),
   repairingAgentId: '',
   onboardingKit: null,
+  inferKeyword: '',
+  inferBusy: false,
+  inferResult: null,
+  inferAdvOpen: false,
 };
 
 function getProvidersState() {
@@ -1930,7 +1934,7 @@ function renderProviderHubSection(opts = {}) {
       <div class="lw-agent-foot-right">
         <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="scan">扫描更多</button>
         <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="external">外部自助接入</button>
-        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="manual">+ 手动配置</button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="manual">+ 快捷接入</button>
       </div>
     </div>${renderLocalRuntimesHtml()}`;
   };
@@ -1955,7 +1959,7 @@ function renderProviderHubSection(opts = {}) {
       </div>`}
       ${allRowsHtml
         ? `<div class="lw-agent-list">${allRowsHtml}</div>`
-        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击「+ 手动配置」指定路径，或在「独立模型」接入 API。</div>`}
+        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击「+ 快捷接入」输入 CLI 关键字，或在「独立模型」接入 API。</div>`}
       ${renderUnifiedFooterHtml()}
     </div>
   </div>`;
@@ -1966,7 +1970,7 @@ function renderAgentOnboardModal() {
   const tabsHtml = `<div class="lw-wizard-tabs" role="tablist" aria-label="新 Agent 接入方式">
     <button type="button" role="tab" aria-selected="${tab === 'scan'}" class="lw-wizard-tab ${tab === 'scan' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="scan">内置 Agent 扫描发现</button>
     <button type="button" role="tab" aria-selected="${tab === 'external'}" class="lw-wizard-tab ${tab === 'external' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="external">外部 Agent 自助接入</button>
-    <button type="button" role="tab" aria-selected="${tab === 'manual'}" class="lw-wizard-tab ${tab === 'manual' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="manual">手动配置 CLI</button>
+    <button type="button" role="tab" aria-selected="${tab === 'manual'}" class="lw-wizard-tab ${tab === 'manual' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="manual">快捷接入 CLI</button>
   </div>`;
 
   let bodyHtml = '';
@@ -2031,35 +2035,85 @@ function renderAgentOnboardModal() {
     </div>`;
   } else {
     const pickerFn = typeof richPicker === 'function' ? richPicker : null;
+    const inf = onboardingUi.inferResult;
+    const d = inf?.draft || null;
     const caps = Array.isArray(onboardingUi.onboardCaps) ? onboardingUi.onboardCaps : ['code', 'analysis'];
     const allCaps = [['code', '代码研发'], ['analysis', '方案长文'], ['quick', '快速问答'], ['browser', '网页'], ['vision', '读图']];
+    const modeVal = d?.prompt_mode || 'arg';
+    const argsStr = Array.isArray(d?.args) ? d.args.join(' ') : '-p {prompt}';
+    const srcLabelMap = {
+      preset: '内置模板',
+      help_parsed: '自动解析 --help',
+      fallback: '通用模板',
+      not_found: '未找到命令',
+    };
+    const previewCmd = d
+      ? [d.command, ...(Array.isArray(d.args) ? d.args : [])].filter(Boolean).join(' ') + (d.prompt_mode === 'stdin' ? '  (stdin 输入)' : '')
+      : '';
+    const cands = Array.isArray(inf?.candidates) ? inf.candidates : [];
+    const quickHints = ['aider', 'kimi', 'goose', 'cline', 'qwen'];
     bodyHtml = `<div class="oa-pane">
-      <div class="lw-model-form-grid">
-        <label class="lw-field"><span>显示名称</span><input id="onboardAgentName" type="text" placeholder="如：Aider / Kimi CLI"></label>
-        <label class="lw-field"><span>Agent 标识 (slug)</span><input id="onboardAgentSlug" type="text" placeholder="纯英文，如 aider / kimi"></label>
-        <label class="lw-field"><span>可执行命令</span><input id="onboardAgentCmd" type="text" placeholder="命令名或绝对路径，如 aider"></label>
-        <label class="lw-field"><span>Prompt 传参方式</span>
-          ${pickerFn ? pickerFn({
-            id: 'onboardAgentMode', title: 'Prompt 传参方式', ariaLabel: 'Prompt 传参方式', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
-            options: [
-              { value: 'arg', label: '命令行参数 {prompt}', shortLabel: '参数 {prompt}', selected: true },
-              { value: 'file', label: '临时文件 {prompt_file}', shortLabel: '文件 {prompt_file}', selected: false },
-              { value: 'stdin', label: '标准输入 stdin', shortLabel: '标准输入 stdin', selected: false },
-            ],
-          }) : ''}
-        </label>
-        <label class="lw-field lw-field-span"><span>参数模板（空格分隔，支持 {prompt} / {prompt_file} / {workspace}）</span><input id="onboardAgentArgs" type="text" value="-p {prompt}" placeholder="-p {prompt}"></label>
-        <div class="lw-field lw-field-span">
-          <span>擅长领域标签</span>
-          <div class="oa-cap-row">
-            ${allCaps.map(([ck, cl]) => `<button type="button" class="rc-preset-btn ${caps.includes(ck) ? 'is-saved' : ''}" data-cmd="toggleonboardcap" data-key="${ck}">${esc(cl)}</button>`).join('')}
+      <div class="oa-infer-bar">
+        <input id="onboardCliKeyword" type="text" value="${esc(onboardingUi.inferKeyword || '')}" placeholder="输入 CLI 关键字即可，如 aider / kimi / goose / 自研命令名" autocomplete="off" autofocus>
+        <button type="button" class="btn-sm primary" data-cmd="infercustomcli" ${onboardingUi.inferBusy ? 'disabled' : ''}>${onboardingUi.inferBusy ? '识别中…' : '智能识别'}</button>
+      </div>
+      ${!inf ? `<div class="oa-infer-examples">
+        <span>试试：</span>
+        ${quickHints.map(k => `<button type="button" class="oa-infer-chip" data-cmd="infercustomcli" data-key="${esc(k)}">${esc(k)}</button>`).join('')}
+      </div>` : ''}
+      ${inf && d ? `<div class="oa-infer-card ${inf.installed ? 'is-found' : 'is-missing'}">
+        <div class="oa-infer-head">
+          <div class="oa-infer-title">
+            <strong>${esc(d.name)}</strong>
+            <span class="pill-status ${inf.installed ? 'pill-ok' : 'pill-warn'}">${inf.installed ? '✓ 本机已找到' : '未在本机找到'}</span>
+            <span class="chip">${esc(srcLabelMap[inf.matched_source] || '自动识别')}</span>
           </div>
+          ${inf.already_added ? '<span class="chip">已在列表中</span>' : ''}
         </div>
-        <label class="lw-field lw-field-span"><span>一句能力说明（可选）</span><input id="onboardAgentDesc" type="text" placeholder="如：擅长仓库重构与单测修复"></label>
-      </div>
-      <div class="oa-kit-foot">
-        <button type="button" class="btn-sm primary" data-cmd="savemanualcustomagent">保存并启用</button>
-      </div>
+        <div class="oa-infer-meta">
+          <div class="oa-infer-line"><span>调用方式</span><code>${esc(previewCmd)}</code></div>
+          ${inf.resolved_bin ? `<div class="oa-infer-line"><span>本机路径</span><code>${esc(inf.resolved_bin)}</code>${inf.version ? `<small>${esc(inf.version)}</small>` : ''}</div>` : ''}
+        </div>
+        ${cands.length > 1 ? `<div class="oa-infer-examples">
+          <span>多个匹配：</span>
+          ${cands.map(c => `<button type="button" class="oa-infer-chip ${c.command === d.command ? 'is-active' : ''}" data-cmd="infercustomcli" data-key="${esc(c.command)}">${esc(c.command)}</button>`).join('')}
+        </div>` : ''}
+        <p class="hint oa-infer-hint">${esc(inf.hint || '')}</p>
+        <div class="oa-kit-foot">
+          ${inf.installed
+            ? `<button type="button" class="btn-sm primary" data-cmd="savemanualcustomagent">${inf.already_added ? '更新并启用' : '保存并启用'}</button>`
+            : `<button type="button" class="btn-sm primary" data-cmd="dispatchagentscan">派内置 Agent 帮我找</button><button type="button" class="btn-sm" data-cmd="savemanualcustomagent">仍要保存配置</button>`}
+        </div>
+      </div>` : ''}
+      <details class="oa-adv-fold" id="onboardAdvFold" ${onboardingUi.inferAdvOpen ? 'open' : ''}>
+        <summary>高级参数（可选微调）</summary>
+        <div class="oa-adv-body">
+          <div class="lw-model-form-grid">
+            <label class="lw-field"><span>显示名称</span><input id="onboardAgentName" type="text" value="${esc(d?.name || '')}" placeholder="如：Aider CLI"></label>
+            <label class="lw-field"><span>Agent 标识 (slug)</span><input id="onboardAgentSlug" type="text" value="${esc(d?.slug || '')}" placeholder="纯英文，如 aider"></label>
+            <label class="lw-field"><span>可执行命令</span><input id="onboardAgentCmd" type="text" value="${esc(d?.command || '')}" placeholder="命令名或绝对路径，如 aider"></label>
+            <label class="lw-field"><span>Prompt 传参方式</span>
+              ${pickerFn ? pickerFn({
+                id: 'onboardAgentMode', title: 'Prompt 传参方式', ariaLabel: 'Prompt 传参方式', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
+                options: [
+                  { value: 'arg', label: '命令行参数 {prompt}', shortLabel: '参数 {prompt}', selected: modeVal === 'arg' },
+                  { value: 'file', label: '临时文件 {prompt_file}', shortLabel: '文件 {prompt_file}', selected: modeVal === 'file' },
+                  { value: 'stdin', label: '标准输入 stdin', shortLabel: '标准输入 stdin', selected: modeVal === 'stdin' },
+                ],
+              }) : ''}
+            </label>
+            <label class="lw-field lw-field-span"><span>参数模板（空格分隔，支持 {prompt} / {prompt_file} / {workspace}）</span><input id="onboardAgentArgs" type="text" value="${esc(argsStr)}" placeholder="-p {prompt}"></label>
+            <div class="lw-field lw-field-span">
+              <span>擅长领域标签</span>
+              <div class="oa-cap-row">
+                ${allCaps.map(([ck, cl]) => `<button type="button" class="rc-preset-btn ${caps.includes(ck) ? 'is-saved' : ''}" data-cmd="toggleonboardcap" data-key="${ck}">${esc(cl)}</button>`).join('')}
+              </div>
+            </div>
+            <label class="lw-field lw-field-span"><span>一句能力说明（可选）</span><input id="onboardAgentDesc" type="text" value="${esc(d?.description || '')}" placeholder="如：擅长仓库重构与单测修复"></label>
+          </div>
+          ${!inf ? `<div class="oa-kit-foot"><button type="button" class="btn-sm primary" data-cmd="savemanualcustomagent">保存并启用</button></div>` : ''}
+        </div>
+      </details>
     </div>`;
   }
   return `<div id="agentOnboardBody" class="oa-modal-body">${tabsHtml}${bodyHtml}</div>`;
@@ -2067,12 +2121,15 @@ function renderAgentOnboardModal() {
 
 function openAgentOnboardModal(initialTab = 'scan') {
   onboardingUi.onboardTab = ['scan', 'external', 'manual'].includes(initialTab) ? initialTab : 'scan';
+  onboardingUi.inferBusy = false;
   show('接入新 Agent', renderAgentOnboardModal());
   if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
   if (onboardingUi.onboardTab === 'scan' && !onboardingUi.scanResult) {
     command('scanlocalagents', '');
   } else if (onboardingUi.onboardTab === 'external' && !onboardingUi.onboardingKit) {
     command('refreshonboardkit', '');
+  } else if (onboardingUi.onboardTab === 'manual') {
+    requestAnimationFrame(() => document.getElementById('onboardCliKeyword')?.focus());
   }
 }
 

@@ -907,6 +907,303 @@ def scan_local_agent_candidates(db) -> dict:
     return scan_local_agent_candidates_unlocked(existing)
 
 
+def _find_host_cli_candidates(keyword: str, *, limit: int = 6) -> list[dict]:
+    """Search PATH + fallback bin dirs for executable filenames matching a short keyword."""
+    needle = re.sub(r"[^a-z0-9._-]+", "", str(keyword or "").strip().lower())
+    if len(needle) < 2:
+        return []
+    search_dirs: list[Path] = []
+    seen_dirs: set[str] = set()
+    for p_entry in (os.getenv("PATH") or "").split(os.pathsep):
+        if not p_entry:
+            continue
+        p = Path(p_entry)
+        key = str(p)
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            search_dirs.append(p)
+    for p in _cli_fallback_dirs():
+        key = str(p)
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            search_dirs.append(p)
+
+    exact: list[dict] = []
+    prefix: list[dict] = []
+    contains: list[dict] = []
+    seen_names: set[str] = set()
+    for d in search_dirs:
+        try:
+            if not d.is_dir():
+                continue
+            for child in d.iterdir():
+                nm = child.name
+                low = nm.lower()
+                if nm in seen_names or nm.startswith("."):
+                    continue
+                if needle not in low:
+                    continue
+                try:
+                    if not (child.is_file() and os.access(child, os.X_OK)):
+                        continue
+                except OSError:
+                    continue
+                seen_names.add(nm)
+                rec = {"command": nm, "resolved_bin": str(child)}
+                if low == needle:
+                    exact.append(rec)
+                elif low.startswith(needle):
+                    prefix.append(rec)
+                else:
+                    contains.append(rec)
+        except OSError:
+            continue
+    ordered = exact + sorted(prefix, key=lambda x: (len(x["command"]), x["command"])) + sorted(contains, key=lambda x: (len(x["command"]), x["command"]))
+    return ordered[:limit]
+
+
+def _human_cli_name(raw_cmd: str) -> str:
+    stem = Path(str(raw_cmd or "")).name
+    stem = re.sub(r"\.(?:sh|py|js|mjs|cjs|ts|exe|bin)$", "", stem, flags=re.I)
+    parts = [p for p in re.split(r"[-_.\s]+", stem) if p]
+    if not parts:
+        return "Custom CLI"
+    titled = " ".join(p.upper() if p.lower() in ("ai", "cli", "llm", "mcp", "pi") else p.capitalize() for p in parts)
+    if not re.search(r"\b(cli|agent|bot)\b", titled, re.I):
+        titled = f"{titled} CLI"
+    return titled[:40]
+
+
+def _parse_cli_help_invocation(help_text: str) -> tuple[str, list[str], list[str], str, bool]:
+    """Infer (prompt_mode, args, capabilities, description, parsed_confident) from `--help` text."""
+    cleaned = strip_ansi_text(help_text)
+    low = cleaned.lower()
+
+    prompt_mode = "arg"
+    args = ["-p", "{prompt}"]
+    confident = False
+
+    if re.search(r"--message-file\b", low):
+        prompt_mode = "file"
+        args = ["--message-file", "{prompt_file}"]
+        confident = True
+    elif re.search(r"--instructions\b", low):
+        prompt_mode = "file"
+        args = ["--instructions", "{prompt_file}"]
+        confident = True
+    elif re.search(r"--prompt-file\b", low):
+        prompt_mode = "file"
+        args = ["--prompt-file", "{prompt_file}"]
+        confident = True
+    elif re.search(r"(?:^|[\s,|])-p\b|--print\b", low):
+        prompt_mode = "arg"
+        args = ["--print", "{prompt}"] if ("--print" in low and not re.search(r"(?:^|[\s,|])-p\b", low)) else ["-p", "{prompt}"]
+        confident = True
+    elif re.search(r"--prompt\b", low):
+        prompt_mode = "arg"
+        args = ["--prompt", "{prompt}"]
+        confident = True
+    elif re.search(r"--message\b", low):
+        prompt_mode = "arg"
+        args = ["--message", "{prompt}"]
+        confident = True
+    elif re.search(r"(?:^|\n)\s{1,8}(exec|run|ask|chat)\s{2,}", low):
+        m_sub = re.search(r"(?:^|\n)\s{1,8}(exec|run|ask|chat)\s{2,}", low)
+        sub = m_sub.group(1) if m_sub else "run"
+        prompt_mode = "arg"
+        args = [sub, "{prompt}"]
+        confident = True
+    elif re.search(r"--stdin\b|\bstdin\b", low):
+        prompt_mode = "stdin"
+        args = []
+        confident = True
+
+    caps: list[str] = []
+    if any(k in low for k in ("code", "coding", "repo", "git", "diff", "edit", "refactor", "file", "shell", "command", "tool")):
+        caps.append("code")
+    if any(k in low for k in ("browser", "web", "playwright", "chrome", "url", "scrape")):
+        caps.append("browser")
+    if any(k in low for k in ("image", "vision", "screenshot", "photo", "multimodal")):
+        caps.append("vision")
+    if any(k in low for k in ("quick", "fast", "ask", "chat", "summar")):
+        caps.append("quick")
+    if "analysis" not in caps:
+        caps.append("analysis")
+    if "code" not in caps:
+        caps.insert(0, "code")
+
+    desc = ""
+    for raw_ln in cleaned.splitlines()[:14]:
+        ln = raw_ln.strip()
+        if not ln or len(ln) < 6:
+            continue
+        l_low = ln.lower()
+        if l_low.startswith(("usage:", "options:", "commands:", "arguments:", "flags:", "-", "http://", "https://")):
+            continue
+        if re.fullmatch(r"[\w./-]+\s+v?\d+\.\d+[\w.-]*", ln):
+            continue
+        desc = ln[:90]
+        break
+    if not desc:
+        desc = "本机自定义命令行 Agent"
+    return prompt_mode, args, caps[:4], desc, confident
+
+
+def infer_custom_cli_unlocked(keyword: str, existing: dict[str, dict] | None = None) -> dict:
+    """Infer a complete custom CLI agent manifest from a single keyword without holding DB locks."""
+    raw = str(keyword or "").strip()
+    if not raw:
+        raise Problem("请输入 CLI 关键字或命令名（如 aider / kimi / goose）", 400)
+    if SHELL_META_RE.search(raw):
+        raise Problem("关键字不能包含特殊 Shell 元字符（;|&`$<>）", 400)
+
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    cmd_token = (tokens[0] if tokens else raw).strip()
+    low_raw = raw.lower()
+    low_tok = cmd_token.lower()
+    existing_map = existing if isinstance(existing, dict) else {}
+
+    # 1. Check built-in ecosystem presets (exact match first, then fuzzy name/slug/command match)
+    preset = None
+    for spec in KNOWN_CLI_PROBES:
+        if low_tok in (spec["slug"].lower(), spec["command"].lower()) or low_raw == spec["name"].lower():
+            preset = spec
+            break
+    if preset is None and len(low_raw) >= 2 and os.sep not in raw:
+        for spec in KNOWN_CLI_PROBES:
+            if (
+                low_raw in spec["slug"].lower()
+                or low_raw in spec["command"].lower()
+                or low_raw in spec["name"].lower()
+            ):
+                preset = spec
+                break
+
+    if preset is not None:
+        resolved = _resolve_command(preset["command"])
+        version = ""
+        if resolved:
+            try:
+                vres = subprocess.run([resolved, "--version"], capture_output=True, text=True, timeout=2, check=False, shell=False)
+                vlines = strip_ansi_text((vres.stdout or "") or (vres.stderr or "")).splitlines()
+                if vlines:
+                    version = vlines[0][:80]
+            except Exception:
+                version = ""
+        aid = f"{CUSTOM_AGENT_PREFIX}{preset['slug']}"
+        return {
+            "ok": True,
+            "keyword": raw,
+            "matched_source": "preset",
+            "installed": bool(resolved),
+            "resolved_bin": resolved,
+            "version": version,
+            "already_added": aid in existing_map,
+            "candidates": [],
+            "draft": {
+                "id": aid,
+                "slug": preset["slug"],
+                "name": preset["name"],
+                "command": preset["command"],
+                "args": list(preset["args"]),
+                "prompt_mode": preset["prompt_mode"],
+                "capabilities": list(preset["capabilities"]),
+                "description": preset["description"],
+                "source": "manual",
+            },
+            "hint": "已匹配 Veeco 内置适配模板，可直接保存并启用。" if resolved else f"已匹配内置模板「{preset['name']}」，但本机 PATH 暂未找到 `{preset['command']}`。",
+        }
+
+    # 2. Resolve directly or fuzzy-search host PATH / fallback bin dirs
+    resolved = _resolve_command(cmd_token)
+    chosen_cmd = cmd_token
+    candidates: list[dict] = []
+    if not resolved and os.sep not in cmd_token:
+        candidates = _find_host_cli_candidates(cmd_token, limit=6)
+        if candidates:
+            chosen_cmd = candidates[0]["command"]
+            resolved = candidates[0]["resolved_bin"]
+
+    slug = _clean_slug(Path(chosen_cmd).stem) or "custom_cli"
+    aid = f"{CUSTOM_AGENT_PREFIX}{slug}"
+    name = _human_cli_name(chosen_cmd)
+    version = ""
+    help_text = ""
+
+    if resolved:
+        try:
+            vres = subprocess.run([resolved, "--version"], capture_output=True, text=True, timeout=2, check=False, shell=False)
+            vlines = strip_ansi_text((vres.stdout or "") or (vres.stderr or "")).splitlines()
+            if vlines:
+                version = vlines[0][:80]
+        except Exception:
+            version = ""
+        try:
+            hres = subprocess.run([resolved, "--help"], capture_output=True, text=True, timeout=3, check=False, shell=False)
+            help_text = ((hres.stdout or "") + "\n" + (hres.stderr or "")).strip()[:6000]
+        except Exception:
+            help_text = ""
+
+        prompt_mode, args, caps, desc, confident = _parse_cli_help_invocation(help_text)
+        return {
+            "ok": True,
+            "keyword": raw,
+            "matched_source": "help_parsed" if confident else "fallback",
+            "installed": True,
+            "resolved_bin": resolved,
+            "version": version,
+            "already_added": aid in existing_map,
+            "candidates": candidates if len(candidates) > 1 else [],
+            "draft": {
+                "id": aid,
+                "slug": slug,
+                "name": name,
+                "command": chosen_cmd,
+                "args": args,
+                "prompt_mode": prompt_mode,
+                "capabilities": caps,
+                "description": desc,
+                "source": "manual",
+            },
+            "hint": (
+                "已自动探测可执行文件并解析 --help 生成调用参数，可直接保存并启用。"
+                if confident
+                else "已在本机找到该命令，但未从 --help 识别出固定参数；已填通用模板 -p {prompt}，必要时可展开下方高级参数微调。"
+            ),
+        }
+
+    return {
+        "ok": True,
+        "keyword": raw,
+        "matched_source": "not_found",
+        "installed": False,
+        "resolved_bin": "",
+        "version": "",
+        "already_added": aid in existing_map,
+        "candidates": [],
+        "draft": {
+            "id": aid,
+            "slug": slug,
+            "name": name,
+            "command": chosen_cmd,
+            "args": ["-p", "{prompt}"],
+            "prompt_mode": "arg",
+            "capabilities": ["code", "analysis"],
+            "description": "本机自定义命令行 Agent",
+            "source": "manual",
+        },
+        "hint": f"本机暂未找到命令「{chosen_cmd}」；可输入绝对路径、确认已安装，或点下方「派内置 Agent 帮我找」。",
+    }
+
+
+def infer_custom_cli(db, keyword: str) -> dict:
+    existing = {a["id"]: a for a in list_custom_agents(db)}
+    return infer_custom_cli_unlocked(keyword, existing)
+
+
 def run_custom_cli_agent(manifest: dict, prompt: str, cwd: str | Path, timeout: int = 300) -> str:
     cmd = _resolve_command(str(manifest.get("command") or ""))
     if not cmd:
