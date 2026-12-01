@@ -38,6 +38,12 @@ PYTHONPATH=. python3 tests/verify_workflow_smart_routing_ui.py
 PYTHONPATH=. python3 tests/verify_workflow_skills_ui.py
 PYTHONPATH=. python3 tests/verify_waves_ui.py
 PYTHONPATH=. python3 tests/ui_model_params_smoke.py
+
+# 6 分支进程级隔离并行全流程走查（输出 report.md / ai_review_brief.md / summary.json + 分支截图）
+PYTHONPATH=. python3 tests/flow_review_parallel.py list
+PYTHONPATH=. python3 tests/flow_review_parallel.py run --workers 6 --out /tmp/veeco-flow-review --fail-on p0
+# 并行拉起隔离预置沙盒供人工或 AI 多视角实时走查（写 manifest.json，Ctrl-C 清理）
+PYTHONPATH=. python3 tests/flow_review_parallel.py serve --branches all --out /tmp/veeco-flow-sandboxes
 ```
 
 ### UI 硬断言核对清单
