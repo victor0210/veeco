@@ -75,8 +75,13 @@ def main():
                 pg.on("pageerror", lambda err, t=tag: errors.append(f"{t}:pageerror:{err}"))
                 pg.on("console", lambda msg, t=tag: errors.append(f"{t}:console:{msg.text}") if ("Content Security Policy" in msg.text or msg.type == "error") else None)
 
-            # Desktop checks: first test lightweight strategy creation directly from Office composer cascade popover
+            # Desktop checks: lands on Messages (agent) by default, rail order has agent #1, office in bottom foot, no #refresh
             b.goto(url + "/#pair=desk-secret", wait_until="domcontentloaded")
+            b.locator("#agentInput").wait_for(state="visible")
+            assert b.locator("#nav .sb-rail-btn").first.get_attribute("data-key") == "agent", "First rail item must be agent (messages)"
+            assert b.locator('#officeNav [data-cmd="page"][data-key="office"]').count() == 1, "Office button must sit in bottom rail foot"
+            assert b.locator("#refresh").count() == 0, "Bottom #refresh button must be removed"
+            b.locator('#officeNav [data-cmd="page"][data-key="office"]').click()
             b.locator("#officeCanvas").wait_for(state="visible")
             b.evaluate("document.documentElement.dataset.theme = 'dark'")
             b.locator('[data-picker-trigger="officeOmniAgent"]').click()

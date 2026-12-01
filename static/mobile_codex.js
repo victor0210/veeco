@@ -1332,7 +1332,15 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     if (!isMobileViewport() && (page === 'mhome' || page === 'mcompose' || mobileCodexState.drawerOpen || mobileCodexState.activePopover)) {
       mobileCodexState.drawerOpen = false;
       mobileCodexState.activePopover = '';
-      if (page === 'mhome' || page === 'mcompose') page = 'office';
+      if (page === 'mhome' || page === 'mcompose') {
+        page = 'agent';
+        if (typeof ensureActiveThread === 'function') {
+          ensureActiveThread(false, false).then(() => {
+            if (!activeThread && typeof makeDraftThread === 'function') activeThread = makeDraftThread(line);
+            if (typeof render === 'function' && data) render();
+          });
+        }
+      }
       if (typeof render === 'function' && data) render();
     }
   });

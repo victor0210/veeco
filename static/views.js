@@ -2870,7 +2870,7 @@ function renderSbTreeRow(it,orgTitle,selItemId,opts={}){
     :'';
   const moreBtn=`<button type="button" class="sb-row-act ${it.archived?'is-always':''}" data-cmd="itemmenu" data-key="${it.kind}:${esc(it.id)}" data-tip="更多操作" data-tip-pos="top" aria-label="更多操作 ${esc(it.title)}" aria-haspopup="menu" aria-expanded="false">${ICONS.moreVertical}</button>`;
   const actBtns=`<div class="sb-row-acts ${it.archived?'is-always':''}">${stopBtn}${unpinBtn}${archBtn}${restoreBtn}${moreBtn}</div>`;
-  const leadIcon=`<span class="sb-tree-lead" aria-hidden="true">${isThread?ICONS.chat:sbStatusIcon(it.tone)}</span>`;
+  const leadIcon=`<span class="sb-tree-lead" aria-hidden="true">${isThread?'':sbStatusIcon(it.tone)}</span>`;
   const rowCmd=isThread?'thread':'session';
   const rowKey=isThread?esc(it.id):`${it.kind}:${esc(it.id)}`;
   return `<div class="sb-tree-row ${it.archived?'is-archived':''} ${isSel?'is-active':''}" data-pinned="${it.pinned_at?'1':'0'}">`+
@@ -3000,12 +3000,12 @@ function renderAppTitlebar(){
   if(typeof renderBrowserTitlebarTabs==='function')renderBrowserTitlebarTabs();
 }
 function shell(opts={}){
-  $('#sidebar').hidden=false;$('#nav').hidden=false;$('#mobileNav').hidden=false;$('#refresh').hidden=false;
+  $('#sidebar').hidden=false;$('#nav').hidden=false;$('#mobileNav').hidden=false;
   const sbMob=$('#sbMobileConnect');
   if(sbMob){sbMob.hidden=false;sbMob.innerHTML=`${ICONS.phone}<span>${esc(tr('sidebar.connectMobile',{},'手机连接'))}</span>`;}
   if(!opts?.skipTitlebar)renderAppTitlebar();
   const refBtn=$('#refresh');
-  if(refBtn)refBtn.innerHTML=ICONS.refresh;
+  if(refBtn){refBtn.hidden=false;refBtn.innerHTML=ICONS.refresh;}
   const petBtn=$('#notchPetToggle');
   if(petBtn){
     const petOn=data?.notch_pet?.enabled!==false;
@@ -3031,7 +3031,7 @@ function shell(opts={}){
   }
   const g=groups();
   const todoCount=g.candidates.length+g.blocked.length+g.done.filter(t=>!t.acked_at).length;
-  const links=['office','workflow','agent','today','schedules','projects','skills','knowledge'];
+  const links=['agent','workflow','today','schedules','projects','skills','knowledge'];
   const badges={today:todoCount};
   const navLabels={
     office:tr('nav.office',{},menus.office),
@@ -3044,7 +3044,9 @@ function shell(opts={}){
     knowledge:tr('nav.knowledge',{},menus.knowledge),
     settings:tr('nav.settings',{},menus.settings),
   };
-  $('#nav').innerHTML=links.map(k=>railButton(navLabels[k],'page',k,k==='office'?ICONS.officeWork:ICONS[pageIcons[k]],k==='office'?(page==='office'||page==='skins'):k==='agent'?(page==='agent'||page==='session'):page===k,badges[k]||0,k==='office'?'is-work-featured':'')).join('');
+  $('#nav').innerHTML=links.map(k=>railButton(navLabels[k],'page',k,ICONS[pageIcons[k]],k==='agent'?(page==='agent'||page==='session'):page===k,badges[k]||0)).join('');
+  const officeNavEl=$('#officeNav');
+  if(officeNavEl)officeNavEl.innerHTML=railButton(navLabels.office,'page','office',ICONS.officeWork,page==='office'||page==='skins',0,'is-work-featured');
   $('#settingsNav').innerHTML=railButton(navLabels.settings,'page','settings',ICONS.settings,settingsOpen||page==='settings');
 
   const selItemId=page==='session'?sessionTarget?.id:(page==='office'?officeState?.selected?.id:(page==='agent'?activeThread?.id:''));
