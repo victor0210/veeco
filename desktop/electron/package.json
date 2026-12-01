@@ -2,12 +2,48 @@
   "name": "veeco-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Veeco Electron Desktop Shell with native 120Hz embedded Chromium WebContentsView + shared CDP",
+  "author": "Veeco",
+  "description": "Veeco Electron Desktop Shell with native 120Hz embedded Chromium WebContentsView, shared CDP, and Notch Pet",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "pack:mac": "electron-builder --mac dir --arm64 --config.mac.identity=null",
+    "pack:mac:x64": "electron-builder --mac dir --x64 --config.mac.identity=null",
+    "dist:mac": "electron-builder --mac dmg --arm64 --config.mac.identity=null",
+    "dist:linux": "electron-builder --linux AppImage deb"
   },
-  "dependencies": {
-    "electron": "^35.1.5"
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "ai.veeco.desktop",
+    "productName": "Veeco",
+    "files": [
+      "main.js",
+      "preload.js",
+      "notch_preload.js",
+      "notch.html",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "../../macos/ApliotApp/Resources/AppIcon.icns",
+      "target": [
+        "dir",
+        "dmg"
+      ],
+      "identity": null
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
   }
 }

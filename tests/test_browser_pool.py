@@ -1066,3 +1066,25 @@ class BrowserPoolTests(unittest.TestCase):
             act_t.join(timeout=3.0)
             self.assertTrue(rpc_holder.get("resp", {}).get("ok"))
             self.assertTrue(rpc_holder["resp"]["result"]["focused"])
+
+    def test_electron_shell_cdp_filter_and_group_open_control_routing(self) -> None:
+        raw_targets = [
+            {"id": "ui-1", "type": "page", "title": "Veeco", "url": "http://127.0.0.1:8765/?veeco_shell=1", "webSocketDebuggerUrl": "ws://127.0.0.1:9304/devtools/page/ui-1"},
+            {"id": "notch-1", "type": "page", "title": "Veeco Notch Pet", "url": "file:///app/notch.html", "webSocketDebuggerUrl": "ws://127.0.0.1:9304/devtools/page/notch-1"},
+            {"id": "web-1", "type": "page", "title": "GitHub", "url": "https://github.com/", "webSocketDebuggerUrl": "ws://127.0.0.1:9304/devtools/page/web-1"},
+        ]
+        with patch.object(browser_pool, "_http_json", return_value=raw_targets):
+            filtered = browser_pool._cdp_tabs(9304)
+        self.assertEqual([t["id"] for t in filtered], ["web-1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"APLIOT_BROWSER_POOL_DIR": tmp}, clear=False):
+                fake_st = {"slot": "shared", "port": 9304, "running": True, "mode": "embedded_electron", "tabs": []}
+                with patch.object(browser_pool, "get_slot_status", return_value=fake_st), \
+                     patch.object(browser_pool, "_electron_control_call", return_value={"ok": True, "id": "etab-9", "target_id": "web-1"}) as m_ctrl:
+                    res = browser_pool.open_group_tab("shared", "Codex", "https://github.com", color="green", agent="codex", owner="t:codex", activate=True)
+                self.assertEqual(res["electron_tab_id"], "etab-9")
+                self.assertEqual(res["target_id"], "web-1")
+                self.assertEqual(res["group"]["color"], "green")
+                self.assertEqual(res["lease"]["generation"], 1)
+                m_ctrl.assert_called_once()

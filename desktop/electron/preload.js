@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     pickDirectory: true,
     notify: true,
     openExternal: true,
+    notchPet: true,
   },
   invoke: (action, params) => ipcRenderer.invoke('veeco:native-invoke', String(action || ''), params || {}),
   onEvent: cb => {

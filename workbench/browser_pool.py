@@ -667,7 +667,11 @@ def _cdp_tabs(port: int, timeout: float = 0.8) -> list[dict]:
         if not isinstance(item, dict) or item.get("type") != "page":
             continue
         url = str(item.get("url") or "")
-        if url.startswith(("devtools://", "chrome-extension://")) or "veeco_shell=1" in url:
+        if (
+            url.startswith(("devtools://", "chrome-extension://"))
+            or "veeco_shell=1" in url
+            or url.endswith("/notch.html")
+        ):
             continue
         pages.append({
             "id": str(item.get("id") or ""),
@@ -1765,6 +1769,38 @@ def navigate(slot_name: str, url: str, target_id: str | None = None) -> dict:
     return get_slot_status(slot_name)
 
 
+def _electron_control_call(slot_name: str, method: str, path: str, body: dict | None = None, *, timeout: float = 4.0) -> dict | None:
+    """Call Electron's localhost-only tab control bridge when *slot_name* is hosted by embedded Electron."""
+    try:
+        spec = slot_spec(slot_name, create_custom=False)
+    except ValueError:
+        return None
+    st = _read_state_file(spec["state_file"])
+    if str(st.get("mode") or "") != "embedded_electron":
+        return None
+    pid = int(st.get("pid") or 0)
+    ctrl_url = str(st.get("control_url") or "").rstrip("/")
+    ctrl_tok = str(st.get("control_token") or "")
+    if not ctrl_url or not ctrl_tok or (pid > 0 and not _pid_alive(pid)):
+        return None
+    raw = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        f"{ctrl_url}{path}",
+        data=raw,
+        method=method,
+        headers={
+            "X-Veeco-Control-Token": ctrl_tok,
+            **({"Content-Type": "application/json"} if raw is not None else {}),
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            txt = resp.read().decode("utf-8", "replace")
+            return json.loads(txt) if txt.strip() else {"ok": True}
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError):
+        return None
+
+
 def new_tab(
     slot_name: str,
     url: str = "about:blank",
@@ -1781,6 +1817,33 @@ def new_tab(
     if not st["running"]:
         st = ensure_slot(slot_name, mode=default_bg_mode())
     safe_url = _normalize_url(url) or "about:blank"
+    el_res = _electron_control_call(
+        slot_name,
+        "POST",
+        "/tabs/open",
+        {
+            "url": safe_url,
+            "group_name": group_name or agent,
+            "color": _pick_group_color(group_name or agent, agent=agent, explicit=color) if (group_name or agent or color) else "",
+            "agent": agent,
+            "line": line,
+            "activate": activate,
+            "reuse_blank": False,
+        },
+    )
+    if isinstance(el_res, dict) and el_res.get("ok"):
+        tid = str(el_res.get("target_id") or "")
+        gid = ""
+        if tid and (group_name or agent):
+            grec = assign_tab_group(slot_name, tid, group_name or agent, color=color, agent=agent, line=line)
+            gid = grec["group_id"]
+        if tid and owner:
+            try:
+                acquire_tab_lease(slot_name, tid, owner, ttl=ttl, group_id=gid)
+            except LeaseConflictError:
+                pass
+        return get_slot_status(slot_name)
+
     q = urllib.parse.quote(safe_url, safe=":/?&=#")
     created = _http_json(f"http://127.0.0.1:{st['port']}/json/new?{q}", method="PUT")
     tid = str((created or {}).get("id") or "")
@@ -1824,12 +1887,35 @@ def open_group_tab(
     activate: bool = False,
     reuse_blank: bool = True,
 ) -> dict:
-    """Open (or reuse an idle blank tab in) a named Agent/org-line Tab Group on a shared Chrome process."""
+    """Open (or reuse an idle blank tab in) a named Agent/org-line Tab Group on a shared Chrome/Electron process."""
     st = get_slot_status(slot_name)
     if not st["running"]:
         st = ensure_slot(slot_name, mode=default_bg_mode())
     safe_url = _normalize_url(url) or "about:blank"
     gid = _slug_group_id(group_name or agent or "shared")
+    resolved_color = _pick_group_color(group_name or agent, agent=agent, explicit=color)
+
+    el_res = _electron_control_call(
+        slot_name,
+        "POST",
+        "/tabs/open",
+        {
+            "url": safe_url,
+            "group_id": gid,
+            "group_name": group_name or agent or "共享",
+            "color": resolved_color,
+            "agent": agent,
+            "line": line,
+            "activate": activate,
+            "reuse_blank": reuse_blank,
+        },
+    )
+    if isinstance(el_res, dict) and el_res.get("ok"):
+        tid = str(el_res.get("target_id") or "")
+        grec = assign_tab_group(slot_name, tid, group_name or agent, color=resolved_color, agent=agent, line=line) if tid else None
+        lrec = acquire_tab_lease(slot_name, tid, owner, ttl=ttl, group_id=grec["group_id"]) if (tid and owner and grec) else None
+        return {"slot": get_slot_status(slot_name), "target_id": tid, "electron_tab_id": el_res.get("id", ""), "group": grec, "lease": lrec}
+
     tid = ""
     if reuse_blank:
         for tb in (st.get("tabs") or []):
@@ -1870,6 +1956,13 @@ def close_group_tabs(slot_name: str, group_id: str) -> dict:
 
 
 def activate_tab(slot_name: str, target_id: str) -> dict:
+    el_res = _electron_control_call(slot_name, "POST", "/tabs/activate", {"target_id": target_id})
+    if isinstance(el_res, dict) and el_res.get("ok"):
+        sf = spec_file_for(slot_name)
+        sdata = _read_state_file(sf)
+        sdata["active_tab_id"] = target_id
+        _write_state_file(sf, sdata)
+        return get_slot_status(slot_name)
     spec = slot_spec(slot_name, create_custom=False)
     try:
         _http_json(f"http://127.0.0.1:{spec['port']}/json/activate/{urllib.parse.quote(target_id)}")
@@ -1886,6 +1979,9 @@ def activate_tab(slot_name: str, target_id: str) -> dict:
 
 
 def close_tab(slot_name: str, target_id: str) -> dict:
+    el_res = _electron_control_call(slot_name, "POST", "/tabs/close", {"target_id": target_id})
+    if isinstance(el_res, dict) and el_res.get("ok"):
+        return get_slot_status(slot_name)
     spec = slot_spec(slot_name, create_custom=False)
     tabs = _cdp_tabs(spec["port"])
     if len(tabs) <= 1:

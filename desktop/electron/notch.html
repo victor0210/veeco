@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Veeco Notch Pet</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    }
+    .wrap {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+    .island {
+      width: 248px;
+      min-height: 32px;
+      background: #0B0B0D;
+      color: #F4F4F5;
+      border-radius: 0 0 16px 16px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-top: 0;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+      transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms ease;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .island.is-expanded {
+      width: 344px;
+      border-radius: 0 0 20px 20px;
+    }
+    .bar {
+      height: 32px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .pet-canvas {
+      width: 20px;
+      height: 20px;
+      image-rendering: pixelated;
+      flex-shrink: 0;
+    }
+    .brand {
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: #F4F4F5;
+      white-space: nowrap;
+    }
+    .right {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: #A1A1AA;
+      white-space: nowrap;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #71717A;
+      flex-shrink: 0;
+    }
+    .dot.is-run { background: #34D399; animation: pulse 1.6s ease-in-out infinite; }
+    .dot.is-warn { background: #FBBF24; animation: pulse 1.2s ease-in-out infinite; }
+    .dot.is-idle { background: #60A5FA; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.84); }
+    }
+    .drawer {
+      display: none;
+      padding: 6px 10px 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .island.is-expanded .drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .task {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      text-align: left;
+      color: inherit;
+      cursor: pointer;
+      width: 100%;
+    }
+    .task:hover {
+      background: rgba(255, 255, 255, 0.11);
+    }
+    .task-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .task-title {
+      font-size: 12px;
+      font-weight: 560;
+      color: #F4F4F5;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .task-sub {
+      font-size: 10.5px;
+      color: #A1A1AA;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+    .badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.09);
+      color: #D4D4D8;
+      flex-shrink: 0;
+    }
+    .badge.is-run { color: #6EE7B7; background: rgba(16, 185, 129, 0.16); }
+    .badge.is-warn { color: #FCD34D; background: rgba(245, 158, 11, 0.16); }
+    .empty {
+      padding: 8px 4px;
+      font-size: 11.5px;
+      color: #A1A1AA;
+      text-align: center;
+    }
+    .foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 4px;
+      font-size: 10.5px;
+      color: #71717A;
+    }
+    .foot-btn {
+      border: 0;
+      background: rgba(255, 255, 255, 0.1);
+      color: #F4F4F5;
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      cursor: pointer;
+    }
+    .foot-btn:hover { background: rgba(255, 255, 255, 0.18); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="island" class="island">
+      <div id="bar" class="bar">
+        <div class="left">
+          <canvas id="petCanvas" class="pet-canvas" width="16" height="16"></canvas>
+          <span class="brand">Veeco</span>
+        </div>
+        <div class="right">
+          <i id="statusDot" class="dot is-idle"></i>
+          <span id="statusText">待命中</span>
+        </div>
+      </div>
+      <div id="drawer" class="drawer">
+        <div id="taskList"></div>
+        <div class="foot">
+          <span id="footSummary">⇧⌘V 唤起工作台</span>
+          <button id="openMainBtn" type="button" class="foot-btn">打开工作台</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    'use strict';
+    const island = document.getElementById('island');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const taskList = document.getElementById('taskList');
+    const footSummary = document.getElementById('footSummary');
+    const petCanvas = document.getElementById('petCanvas');
+    const pctx = petCanvas.getContext('2d');
+
+    let latest = { running_count: 0, attention_count: 0, pending_count: 0, blocked_count: 0, review_count: 0, tasks: [], ceo_avatar: { shirt: '#2563EB' } };
+    let expanded = false;
+    let collapseTimer = null;
+    let tick = 0;
+
+    function drawPet() {
+      pctx.clearRect(0, 0, 16, 16);
+      const isRun = (latest.running_count || 0) > 0;
+      const isWarn = (latest.attention_count || 0) > 0;
+      const bob = isRun ? (tick % 2 === 0 ? 0 : -1) : (tick % 6 === 0 ? -1 : 0);
+      const shirt = (latest.ceo_avatar && latest.ceo_avatar.shirt) || '#2563EB';
+      // Crown / top pixel
+      pctx.fillStyle = isWarn ? '#FBBF24' : '#FACC15';
+      pctx.fillRect(5, 1 + bob, 6, 1);
+      pctx.fillRect(5, 0 + bob, 1, 1);
+      pctx.fillRect(8, 0 + bob, 1, 1);
+      pctx.fillRect(10, 0 + bob, 1, 1);
+      // Hair
+      pctx.fillStyle = '#1E293B';
+      pctx.fillRect(4, 2 + bob, 8, 2);
+      // Face
+      pctx.fillStyle = '#FCD5B5';
+      pctx.fillRect(4, 4 + bob, 8, 5);
+      // Eyes (blink occasionally)
+      const blink = !isRun && (tick % 14 === 13);
+      pctx.fillStyle = '#0F172A';
+      if (blink) {
+        pctx.fillRect(5, 6 + bob, 2, 1);
+        pctx.fillRect(9, 6 + bob, 2, 1);
+      } else {
+        pctx.fillRect(6, 5 + bob, 1, 2);
+        pctx.fillRect(9, 5 + bob, 1, 2);
+      }
+      // Body / Shirt
+      pctx.fillStyle = isRun ? '#10B981' : (isWarn ? '#F59E0B' : shirt);
+      pctx.fillRect(3, 9 + bob, 10, 5);
+      // Hands / Feet
+      pctx.fillStyle = '#E4E4E7';
+      pctx.fillRect(5, 14, 2, 2);
+      pctx.fillRect(9, 14, 2, 2);
+    }
+
+    setInterval(() => { tick += 1; drawPet(); }, 340);
+    drawPet();
+
+    function esc(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function render(data) {
+      latest = data || latest;
+      const run = Number(latest.running_count || 0);
+      const attn = Number(latest.attention_count || 0);
+      const rev = Number(latest.review_count || 0);
+      statusDot.className = 'dot ' + (attn > 0 ? 'is-warn' : (run > 0 ? 'is-run' : 'is-idle'));
+      if (attn > 0) statusText.textContent = `需处理 · ${attn}`;
+      else if (run > 0) statusText.textContent = `执行中 · ${run}`;
+      else if (rev > 0) statusText.textContent = `待验收 · ${rev}`;
+      else statusText.textContent = '待命中';
+
+      const items = Array.isArray(latest.tasks) ? latest.tasks.slice(0, 4) : [];
+      if (!items.length) {
+        taskList.innerHTML = '<div class="empty">当前没有进行中或待处理任务</div>';
+      } else {
+        taskList.innerHTML = items.map(t => {
+          const isRun = t.bucket === 'running' || t.status === 'running';
+          const isWarn = t.bucket === 'pending' || t.bucket === 'blocked' || t.status === 'blocked';
+          const bLabel = isRun ? '执行中' : (t.bucket === 'pending' ? '待拍板' : (t.bucket === 'review' ? '待验收' : '阻塞'));
+          return `<button type="button" class="task" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}">
+            <div class="task-main">
+              <div class="task-title">${esc(t.title || '未命名任务')}</div>
+              <div class="task-sub">${esc(t.agent_label || t.agent || 'Agent')}${t.activity ? ' · ' + esc(t.activity) : ''}</div>
+            </div>
+            <span class="badge ${isRun ? 'is-run' : (isWarn ? 'is-warn' : '')}">${bLabel}</span>
+          </button>`;
+        }).join('');
+      }
+      footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 验收 ${rev}`;
+      drawPet();
+    }
+
+    function setOpen(next) {
+      if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+      if (expanded === next) return;
+      expanded = next;
+      island.classList.toggle('is-expanded', expanded);
+      window.veecoNotch?.setExpanded(expanded);
+    }
+
+    island.addEventListener('mouseenter', () => setOpen(true));
+    island.addEventListener('mouseleave', () => {
+      collapseTimer = setTimeout(() => setOpen(false), 260);
+    });
+    document.getElementById('bar').addEventListener('click', () => {
+      if (!expanded) setOpen(true);
+      else window.veecoNotch?.openMain();
+    });
+    document.getElementById('openMainBtn').addEventListener('click', e => {
+      e.stopPropagation();
+      window.veecoNotch?.openMain();
+    });
+    taskList.addEventListener('click', e => {
+      const btn = e.target.closest('[data-tid]');
+      if (!btn) return;
+      e.stopPropagation();
+      window.veecoNotch?.openTask(btn.dataset.tid, btn.dataset.kind || 'task');
+      setOpen(false);
+    });
+
+    window.veecoNotch?.onStatus(render);
+  </script>
+</body>
+</html>
