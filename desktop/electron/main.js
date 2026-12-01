@@ -16,7 +16,7 @@ const {
   session,
   shell,
 } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
@@ -516,6 +516,20 @@ function startControlServer() {
 }
 
 // --- Notch Pet Window (macOS MacBook Notch / Top-Center Dynamic Island) ---
+function hasNativeSwiftNotchHost() {
+  if (process.platform !== 'darwin') return false;
+  try {
+    const out = execFileSync('pgrep', ['-f', 'macos/build/Veeco\\.app/Contents/MacOS/Veeco'], {
+      encoding: 'utf8',
+      timeout: 800,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return Boolean(String(out || '').trim());
+  } catch {
+    return false;
+  }
+}
+
 function positionNotchWindow(expanded) {
   if (!notchWin || notchWin.isDestroyed()) return;
   const disp = screen.getPrimaryDisplay();
@@ -566,7 +580,8 @@ function createNotchWindow() {
 
 function setNotchEnabled(enabled) {
   notchEnabled = Boolean(enabled);
-  if (notchEnabled) {
+  const yieldToSwift = hasNativeSwiftNotchHost();
+  if (notchEnabled && !yieldToSwift) {
     createNotchWindow();
     if (notchWin && !notchWin.isDestroyed()) {
       positionNotchWindow(notchExpanded);
@@ -581,10 +596,16 @@ function setNotchEnabled(enabled) {
 async function pollNotchStatusOnce() {
   try {
     const data = await httpGetJson(`${VEECO_BASE}/api/notch/status`, 1800);
+    const yieldToSwift = hasNativeSwiftNotchHost();
+    if (yieldToSwift) {
+      if (notchWin && !notchWin.isDestroyed() && notchWin.isVisible()) notchWin.hide();
+      return;
+    }
     if (data && typeof data.enabled === 'boolean' && data.enabled !== notchEnabled) {
       setNotchEnabled(data.enabled);
     }
     if (notchWin && !notchWin.isDestroyed() && notchEnabled) {
+      if (!notchWin.isVisible()) notchWin.showInactive();
       notchWin.webContents.send('veeco:notch-data', data);
     }
   } catch {}
@@ -879,7 +900,9 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   setupTrayAndShortcuts();
   await createMainWindow();
-  createNotchWindow();
+  if (!hasNativeSwiftNotchHost()) {
+    createNotchWindow();
+  }
   startNotchPolling();
 
   screen.on('display-metrics-changed', () => positionNotchWindow(notchExpanded));

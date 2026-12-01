@@ -1158,7 +1158,8 @@ html[data-theme="dark"] .agent-hero-mark,.agent-workspace.skin-codex .agent-hero
 .session-composer-box:focus-within{border-color:var(--border-strong);background:var(--bg-card);box-shadow:0 0 0 2px rgba(15,23,42,0.06)}
 .session-composer-box textarea{border:0;padding:2px 4px;min-height:46px;max-height:170px;resize:none;outline:none;box-shadow:none;background:transparent;font-size:15px;line-height:1.56;color:var(--ink)}
 .session-composer-box textarea:focus-visible{outline:none}
-.session-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:2px;border-top:0;flex-wrap:wrap}
+.session-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;border-top:0;flex-wrap:nowrap;min-width:0}
+.session-composer-bar>.actions{display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:0;flex-wrap:nowrap;overflow:hidden}
 
 .msg-row{display:flex;flex-direction:column;gap:8px;min-width:0}
 .msg-user{align-items:flex-end}
@@ -1242,9 +1243,12 @@ html[data-theme="dark"] .omni-card textarea:focus,html[data-theme="dark"] .omni-
 html[data-theme="dark"] .mc-compose-card textarea:focus,html[data-theme="dark"] .mc-compose-card textarea:focus-visible{outline:none;border:0;border-color:transparent;box-shadow:none}
 html[data-theme="dark"] .composer-box,html[data-theme="dark"] .session-composer-box,.skin-codex .composer-box,.skin-codex .session-composer-box{border-color:rgba(255,255,255,0.10)}
 html[data-theme="dark"] .composer-box:focus-within,html[data-theme="dark"] .session-composer-box:focus-within,html[data-theme="dark"] .briefing-composer-card:focus-within,.skin-codex .composer-box:focus-within,.skin-codex .session-composer-box:focus-within{border-color:rgba(255,255,255,0.22);box-shadow:0 0 0 2px rgba(255,255,255,0.05)}
-.composer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:2px;border-top:0;flex-wrap:wrap}
-.composer-meta,.composer-actions{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
-.composer-plus-btn{width:30px;height:30px;min-height:30px;padding:0;border-radius:8px;border:0;background:transparent;color:var(--ink-3);display:grid;place-items:center;cursor:pointer;transition:background .12s ease,color .12s ease}
+.composer-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;border-top:0;flex-wrap:nowrap;min-width:0}
+.composer-meta{display:flex;align-items:center;gap:6px;flex:1 1 0;min-width:0;flex-wrap:nowrap;overflow:hidden}
+.composer-meta .select-pill,.session-composer-bar>.actions .select-pill{flex:0 1 auto;min-width:0;max-width:100%}
+.composer-meta .ap-picker-btn,.session-composer-bar>.actions .ap-picker-btn{min-width:0;max-width:100%}
+.composer-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-shrink:0;flex-wrap:nowrap;margin-left:auto}
+.composer-plus-btn{width:30px;height:30px;min-height:30px;padding:0;border-radius:8px;border:0;background:transparent;color:var(--ink-3);display:grid;place-items:center;cursor:pointer;flex-shrink:0;transition:background .12s ease,color .12s ease}
 .composer-plus-btn:hover,.composer-plus-btn.is-active{background:var(--bg-hover);color:var(--ink)}
 html[data-theme="dark"] .agent-workspace .composer-send-btn,.agent-workspace.skin-codex .composer-send-btn{background:#F4F4F5;border-color:#F4F4F5;color:#111215}
 html[data-theme="dark"] .agent-workspace .composer-send-btn:hover,.agent-workspace.skin-codex .composer-send-btn:hover{background:#FFFFFF;border-color:#FFFFFF}
