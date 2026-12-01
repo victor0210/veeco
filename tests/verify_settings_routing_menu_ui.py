@@ -221,6 +221,14 @@ def main():
             b.locator("#settingsModalRoot #routingAdvFold > summary").click()
             b.locator('#settingsModalRoot #set-sec-routing [data-cmd="openroutingfullscreen"]').wait_for(state="visible")
             assert b.locator("#settingsModalRoot #routingBriefPlanSwitch").get_attribute("aria-checked") == "true"
+            b.locator('#settingsModalRoot #set-sec-routing [data-cmd="openroutingfullscreen"]').scroll_into_view_if_needed()
+            b.wait_for_timeout(100)
+            b.screenshot(path=str(OUT_DIR / "03c-desktop-settings-routing-adv-dark.png"))
+            b.evaluate("document.documentElement.dataset.theme = 'light'")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "03d-desktop-settings-routing-adv-light.png"))
+            b.evaluate("document.documentElement.dataset.theme = 'dark'")
+            b.wait_for_timeout(60)
             b.locator("#settingsModalRoot #routingSimInput").fill("帮我改下登录接口并跑单元测试")
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing/simulate") and res.status == 200):
                 b.locator('#settingsModalRoot .rc-sim-input-row [data-cmd="simulaterouting"]').click()
