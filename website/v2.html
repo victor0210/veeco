@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-default-theme="dark" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Veeco — 面向团队成员的个人 AI 工作台与多 Agent 调度中枢</title>
+  <meta name="description" content="Veeco 用像素办公室、macOS 刘海屏桌宠与 7 环流水线统一调度 Codex、Claude Code、Antigravity 与任意模型。接入飞书、钉钉、邮箱与本地项目，新任务由你拍板，执行、接管、验收与经验沉淀自动闭环。" />
+  <link rel="icon" type="image/png" href="./assets/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&family=Noto+Serif+SC:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles-v2.css" />
+  <script src="./assets/sprites.js" defer></script>
+  <script src="./i18n.js" defer></script>
+  <script src="./office-preview.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <!-- N9: Edge-aligned minimal nav (wordmark left, vast space, actions right) -->
+  <header class="nav-edge" id="nav">
+    <div class="wrap nav-edge-in">
+      <a class="wordmark" href="#top">
+        <img class="brand-icon" src="./assets/icon.png" alt="veeco" width="22" height="22" />
+        <span>veeco</span>
+      </a>
+
+      <div class="nav-edge-right">
+        <a class="nav-ghost-link" href="./index.html" data-i18n="verShortA">版本 A</a>
+        <button class="nav-icon-btn" id="themeToggleBtn" type="button" aria-label="切换深浅外观" data-i18n-aria="themeTip">
+          <svg class="ico ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+          <svg class="ico ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+        </button>
+        <button class="nav-lang-btn" id="langToggleBtn" type="button">
+          <span data-i18n="langSwitch">EN</span>
+        </button>
+        <a class="cta-outline" href="#download" data-i18n="navDlShort">下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero: Blueprint Grid + Verb-Landmark Serif Title + Hand-Built SVG Apparatus -->
+    <section class="hero">
+      <div class="wrap hero-split">
+        <div class="hero-copy">
+          <p class="eyebrow">00 · LOCAL-FIRST ORCHESTRATOR</p>
+          <h1 class="hero-title">
+            <span data-i18n="v2HeroPre">让个人 ai 团队在你的桌面</span><em data-i18n="v2HeroVerb">有序</em><span data-i18n="v2HeroPost">运转</span>
+          </h1>
+          <p class="hero-sub" data-i18n="heroSub">用活的像素办公室与 7 环流水线，统一调度 Codex、Claude Code、Antigravity 与任意模型。接入飞书、钉钉、邮箱与本地项目，新任务由你拍板，执行、接管、验收与经验沉淀自动闭环。</p>
+
+          <div class="hero-actions">
+            <a class="btn-primary" href="#download" data-i18n="heroCtaPrimary">下载 macOS 版 (.dmg)</a>
+            <a class="btn-secondary" href="#download" data-i18n="heroCtaSecondary">Linux 与源码启动</a>
+          </div>
+          <p class="hero-meta mono" data-i18n="heroMeta">MACOS · LINUX · NOTCH PET · IOS / ANDROID PWA</p>
+        </div>
+
+        <!-- Single Hand-Built SVG Topology Apparatus (No Orbs) -->
+        <figure class="apparatus" aria-label="veeco multi-agent dispatch topology">
+          <svg class="apparatus-svg" viewBox="0 0 420 340" role="img" aria-hidden="true">
+            <g class="app-lines">
+              <line x1="210" y1="170" x2="90" y2="72" />
+              <line x1="210" y1="170" x2="328" y2="66" />
+              <line x1="210" y1="170" x2="72" y2="188" />
+              <line x1="210" y1="170" x2="348" y2="176" />
+              <line x1="210" y1="170" x2="108" y2="278" />
+              <line x1="210" y1="170" x2="314" y2="274" />
+            </g>
+            <rect class="app-ring" x="138" y="110" width="144" height="120" rx="14" />
+            <rect class="app-core" x="152" y="128" width="116" height="84" rx="10" />
+            <circle class="app-pulse" cx="210" cy="160" r="6" />
+            <text class="app-core-lbl" x="210" y="194" text-anchor="middle">127.0.0.1:8765</text>
+
+            <g class="app-node">
+              <rect x="34" y="48" width="96" height="32" rx="6" />
+              <text x="82" y="68" text-anchor="middle">CODEX</text>
+            </g>
+            <g class="app-node">
+              <rect x="282" y="42" width="96" height="32" rx="6" />
+              <text x="330" y="62" text-anchor="middle">CLAUDE</text>
+            </g>
+            <g class="app-node">
+              <rect x="18" y="172" width="106" height="32" rx="6" />
+              <text x="71" y="192" text-anchor="middle">ANTIGRAVITY</text>
+            </g>
+            <g class="app-node">
+              <rect x="296" y="160" width="106" height="32" rx="6" />
+              <text x="349" y="180" text-anchor="middle">CHROME #9301</text>
+            </g>
+            <g class="app-node">
+              <rect x="52" y="262" width="106" height="32" rx="6" />
+              <text x="105" y="282" text-anchor="middle">FEISHU / IMAP</text>
+            </g>
+            <g class="app-node">
+              <rect x="266" y="258" width="106" height="32" rx="6" />
+              <text x="319" y="278" text-anchor="middle">SQLITE · SHA256</text>
+            </g>
+          </svg>
+          <figcaption class="apparatus-callouts mono">
+            <span>6 DESKS · LIVE</span>
+            <span>7 STAGES · CLI</span>
+            <span>SLOTS · 9301–9304</span>
+            <span>GATE · HUMAN SIGN-OFF</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Lumen Signature #5: Meter Strip -->
+    <aside class="meter" aria-label="Workspace telemetry readout">
+      <p class="meter-label">WORKSPACE · 127.0.0.1:8765</p>
+      <svg class="meter-svg" viewBox="0 0 640 28" preserveAspectRatio="none" aria-hidden="true">
+        <line x1="5" y1="22" x2="5" y2="28" /><line x1="15" y1="18" x2="15" y2="28" /><line x1="25" y1="14" x2="25" y2="28" /><line x1="35" y1="19" x2="35" y2="28" />
+        <line x1="45" y1="12" x2="45" y2="28" /><line x1="55" y1="9" x2="55" y2="28" /><line x1="65" y1="15" x2="65" y2="28" /><line x1="75" y1="20" x2="75" y2="28" />
+        <line x1="85" y1="11" x2="85" y2="28" /><line x1="95" y1="6" x2="95" y2="28" /><line x1="105" y1="10" x2="105" y2="28" /><line x1="115" y1="17" x2="115" y2="28" />
+        <line x1="125" y1="21" x2="125" y2="28" /><line x1="135" y1="13" x2="135" y2="28" /><line x1="145" y1="8" x2="145" y2="28" /><line x1="155" y1="4" x2="155" y2="28" />
+        <line x1="165" y1="9" x2="165" y2="28" /><line x1="175" y1="15" x2="175" y2="28" /><line x1="185" y1="20" x2="185" y2="28" /><line x1="195" y1="12" x2="195" y2="28" />
+        <line x1="205" y1="7" x2="205" y2="28" /><line x1="215" y1="3" x2="215" y2="28" /><line x1="225" y1="8" x2="225" y2="28" /><line x1="235" y1="14" x2="235" y2="28" />
+        <line x1="245" y1="19" x2="245" y2="28" /><line x1="255" y1="12" x2="255" y2="28" /><line x1="265" y1="6" x2="265" y2="28" /><line x1="275" y1="10" x2="275" y2="28" />
+        <line x1="285" y1="16" x2="285" y2="28" /><line x1="295" y1="22" x2="295" y2="28" /><line x1="305" y1="14" x2="305" y2="28" /><line x1="315" y1="5" x2="315" y2="28" />
+        <line x1="325" y1="2" x2="325" y2="28" /><line x1="335" y1="7" x2="335" y2="28" /><line x1="345" y1="13" x2="345" y2="28" /><line x1="355" y1="18" x2="355" y2="28" />
+        <line x1="365" y1="11" x2="365" y2="28" /><line x1="375" y1="6" x2="375" y2="28" /><line x1="385" y1="12" x2="385" y2="28" /><line x1="395" y1="17" x2="395" y2="28" />
+        <line x1="405" y1="21" x2="405" y2="28" /><line x1="415" y1="14" x2="415" y2="28" /><line x1="425" y1="8" x2="425" y2="28" /><line x1="435" y1="4" x2="435" y2="28" />
+        <line x1="445" y1="9" x2="445" y2="28" /><line x1="455" y1="15" x2="455" y2="28" /><line x1="465" y1="19" x2="465" y2="28" /><line x1="475" y1="11" x2="475" y2="28" />
+        <line x1="485" y1="7" x2="485" y2="28" /><line x1="495" y1="12" x2="495" y2="28" /><line x1="505" y1="18" x2="505" y2="28" /><line x1="515" y1="22" x2="515" y2="28" />
+        <line x1="525" y1="15" x2="525" y2="28" /><line x1="535" y1="9" x2="535" y2="28" /><line x1="545" y1="6" x2="545" y2="28" /><line x1="555" y1="12" x2="555" y2="28" />
+        <line x1="565" y1="18" x2="565" y2="28" /><line x1="575" y1="14" x2="575" y2="28" /><line x1="585" y1="10" x2="585" y2="28" /><line x1="595" y1="16" x2="595" y2="28" />
+        <line x1="605" y1="20" x2="605" y2="28" /><line x1="615" y1="14" x2="615" y2="28" /><line x1="625" y1="19" x2="625" y2="28" /><line x1="635" y1="23" x2="635" y2="28" />
+      </svg>
+      <p class="meter-label">ISOLATION · PER ORG LINE</p>
+    </aside>
+
+    <!-- Live Interactive Workbench Stage + Notch Pet Specimen -->
+    <section class="sec sec-stage reveal" id="workbench">
+      <div class="wrap">
+        <div class="stage-header">
+          <div class="stage-title-col">
+            <p class="eyebrow">01 · LIVE WORKBENCH &amp; NOTCH PET</p>
+            <h2 class="sec-h2" data-i18n="wbActiveViewLabelHeading">在网页里直接操作像素工位与 7 环流水线</h2>
+          </div>
+
+          <div class="notch-specimen" id="notchSpotlight">
+            <div class="notch-host" id="heroNotchHost">
+              <button class="notch-trigger" id="heroNotchToggle" type="button" aria-expanded="false" aria-controls="heroNotchDrawer">
+                <canvas id="heroNotchCanvas" width="310" height="34" aria-label="macOS 刘海屏桌宠"></canvas>
+              </button>
+              <div class="notch-drawer" id="heroNotchDrawer" hidden>
+                <div class="notch-drawer-head">
+                  <div class="notch-drawer-title">
+                    <span class="notch-live-dot"></span>
+                    <strong data-i18n="notchTitle">macOS 刘海屏灵动桌宠</strong>
+                  </div>
+                </div>
+                <div class="notch-drawer-body" id="heroNotchBody"></div>
+                <div class="notch-drawer-foot">
+                  <span data-i18n="notchDrawerHint">点击任务可直达对应工位汇报</span>
+                  <span class="mono">2S POLL</span>
+                </div>
+              </div>
+            </div>
+            <div class="notch-controls">
+              <div class="notch-mode-pills" role="group" aria-label="刘海屏状态演示">
+                <button type="button" class="notch-mode-btn is-active" data-notch-mode="active" data-i18n="notchModeActive">活跃中</button>
+                <button type="button" class="notch-mode-btn" data-notch-mode="blocked" data-i18n="notchModeBlocked">阻塞告警</button>
+                <button type="button" class="notch-mode-btn" data-notch-mode="idle" data-i18n="notchModeIdle">空闲休眠</button>
+              </div>
+              <button type="button" class="notch-tip-btn mono" id="notchHintTrigger" data-i18n="notchHint">悬停或点击刘海展开任务抽屉</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="window-stage" id="heroStage">
+          <div class="wb-bar">
+            <span class="wb-crumb">veeco · <strong id="wbActiveViewLabel" data-i18n="modeOffice">像素办公室</strong></span>
+            <div class="mode-seg" role="tablist" aria-label="工作台视图切换">
+              <button type="button" class="mode-btn is-active" role="tab" aria-selected="true" data-stage-mode="office" data-i18n="modeOffice">像素办公室</button>
+              <button type="button" class="mode-btn" role="tab" aria-selected="false" data-stage-mode="workflow" data-i18n="modeWorkflow">7 环流程编排</button>
+              <button type="button" class="mode-btn" role="tab" aria-selected="false" data-stage-mode="session" data-i18n="modeSession">专注会话 + 浏览器接管</button>
+            </div>
+            <span class="conn-pill mono"><i class="dot-ok"></i>127.0.0.1:8765</span>
+          </div>
+
+          <div class="stage-panel is-active" id="stagePanelOffice">
+            <div class="office-canvas-wrap">
+              <canvas id="heroOfficeCanvas" class="office-canvas"></canvas>
+              <div class="briefing-bubble" id="officeBriefingBubble" hidden>
+                <div class="briefing-head">
+                  <div>
+                    <span class="briefing-seat mono" id="briefingSeat">#1</span>
+                    <span class="briefing-line" id="briefingLine">官网研发</span>
+                    <span class="briefing-status-pill" id="briefingStatus">运行中</span>
+                  </div>
+                  <button type="button" class="briefing-close" id="briefingCloseBtn" aria-label="收起">×</button>
+                </div>
+                <h4 id="briefingTitle">官网交互与响应式适配</h4>
+                <p id="briefingSummary">正在执行第 5 环 · 已输出 3 套可切换预览并完成 DPR 像素校准。</p>
+                <div class="briefing-foot">
+                  <span class="mono" id="briefingMeta">codex · 01:42</span>
+                  <div class="briefing-actions" id="briefingActions"></div>
+                </div>
+              </div>
+            </div>
+            <div class="office-subbar">
+              <div class="skin-quick-row">
+                <span class="skin-quick-lbl" data-i18n="skinQuickLabel">切换办公室皮肤：</span>
+                <button type="button" class="skin-chip is-active" data-quick-skin="builtin-midnight-lab">深夜极客屋</button>
+                <button type="button" class="skin-chip" data-quick-skin="builtin-warm-oak">暖木工作室</button>
+                <button type="button" class="skin-chip" data-quick-skin="builtin-kyoto-matcha">京都抹茶茶室</button>
+                <button type="button" class="skin-chip" data-quick-skin="builtin-orbital-station">近地轨道空间站</button>
+                <button type="button" class="skin-chip" data-quick-skin="builtin-cyber-shinjuku">赛博新宿雨夜</button>
+              </div>
+              <span class="office-hint" data-i18n="deskClickHint">点击工位查看汇报 · 拖拽/换肤实时联动</span>
+            </div>
+          </div>
+
+          <div class="stage-panel" id="stagePanelWorkflow" hidden>
+            <div class="wf-shell">
+              <div class="wf-top">
+                <div>
+                  <h3 data-i18n="wfHeaderTitle">统一 7 环 Agent-Native 流水线</h3>
+                  <p data-i18n="wfHeaderSub">1–12 环自由增删、旁路或拖拽插拔任意本机 CLI 与独立模型，支持自然语言改装流水线。</p>
+                </div>
+                <button type="button" class="btn-primary" id="wfSimBtn" data-i18n="wfSimBtn">模拟 7 环试跑</button>
+              </div>
+              <div class="wf-track" id="wfTrack"></div>
+              <div class="wf-inspector" id="wfInspector"></div>
+            </div>
+          </div>
+
+          <div class="stage-panel" id="stagePanelSession" hidden>
+            <div class="sess-shell">
+              <div class="sess-head">
+                <div>
+                  <strong data-i18n="sessHeaderTitle">任务 #104 · 飞书后台数据导出与周报核对</strong>
+                  <div class="sess-badges">
+                    <span class="sess-badge" data-i18n="sessOrgBadge">组织线：产品交付</span>
+                    <span class="sess-badge is-accent" data-i18n="sessEngineBadge">Antigravity + 隔离浏览器 #9301</span>
+                  </div>
+                </div>
+                <span class="mono sess-rev">REV 4 · 03:18</span>
+              </div>
+              <div class="sess-grid">
+                <div class="sess-left">
+                  <div class="todo-card">
+                    <div class="todo-title" data-i18n="sessTodoTitle">Task Todolist · AI 大脑实时拆解监控（12s 节流）</div>
+                    <ul class="todo-list">
+                      <li class="is-done"><span class="todo-mark">✓</span><span data-i18n="sessTodo1">读取本周授权群聊快照并按消息 ID 去重</span></li>
+                      <li class="is-active" id="sessTodoStep2"><span class="todo-mark">●</span><span data-i18n="sessTodo2">打开隔离 Chrome 槽位 9301 导出后台统计 CSV</span></li>
+                      <li class="is-pending"><span class="todo-mark">○</span><span data-i18n="sessTodo3">生成差异对比表与 SHA-256 交付产物回执</span></li>
+                    </ul>
+                  </div>
+                  <div class="diff-card">
+                    <div class="diff-head">
+                      <span class="mono" data-i18n="sessDiffTitle">deliveries/weekly_digest.patch</span>
+                      <span class="mono diff-stat">+18 / -4</span>
+                    </div>
+                    <pre class="diff-body"><code><span class="d-ctx">  line: product_delivery · source: feishu_group_882</span>
+<span class="d-del">- [待核对] 导出任务未关联 message_id 幂等去重</span>
+<span class="d-add">+ [已去重] 38 条新反馈按消息 ID 聚合，跳过 4 条撤回</span>
+<span class="d-add">+ [产物] weekly_2026_w48.csv (sha256: 9f41...c82b)</span></code></pre>
+                  </div>
+                </div>
+                <div class="sess-right">
+                  <div class="takeover-card" id="sessTakeoverCard">
+                    <div class="takeover-screen">
+                      <div class="takeover-browser-bar">
+                        <span class="mono">CHROME-SLOT://9301 · 1280×820 · 2× CDP</span>
+                        <span class="takeover-badge mono" id="sessTakeoverBadge">PARKED</span>
+                      </div>
+                      <div class="takeover-viewport" id="sessTakeoverViewport">
+                        <div class="takeover-qr-mock">
+                          <div class="qr-grid" aria-hidden="true"></div>
+                          <p id="sessTakeoverViewportText">企业后台二次扫码验证 · 隔离环境独立 Cookie</p>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="takeover-bar">
+                      <div class="takeover-copy">
+                        <strong id="sessTakeoverTitle" data-i18n="sessTakeoverTitle">已停靠 · 等待人工完成登录验证（不触碰你的日常 Chrome）</strong>
+                        <span id="sessTakeoverSub" data-i18n="sessTakeoverSub">隔离端口 127.0.0.1:9301 · 2× Retina CDP 实时投屏中</span>
+                      </div>
+                      <div class="takeover-btns">
+                        <button type="button" class="btn-secondary" id="sessTakeoverPreviewBtn" data-i18n="sessTakeoverBtn">立即实时接管</button>
+                        <button type="button" class="btn-primary" id="sessResumeBtn" data-i18n="sessResumeBtn">✓ 我已完成，交回继续执行</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Alternating Split Studio Diptychs (Zero Bento Grid) -->
+    <section class="sec sec-diptychs reveal" id="capabilities">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="eyebrow">02 · ARCHITECTURE</p>
+          <h2 class="sec-h2" data-i18n="capTitle">为真实工作闭环打磨每一层</h2>
+          <p class="sec-sub" data-i18n="capSub">不是套壳聊天窗，而是把可视化调度、隔离边界、跨引擎编排与自动学习做进工作台底层。</p>
+        </div>
+
+        <div class="diptych-stack">
+          <!-- Diptych 1 -->
+          <div class="diptych">
+            <article class="emit-card">
+              <span class="eyebrow" data-i18n="c1Tag">VISUAL IDENTITY · MACOS NATIVE</span>
+              <h3 data-i18n="c1Title">活的像素办公室 + 刘海屏桌宠</h3>
+              <p data-i18n="c1Body">6 席固定工位与 CEO 行政套房实时映射任务状态；macOS 刘海两侧常驻 4 套像素小人，阻塞或完工自动向下冒泡，抬头一眼掌控全局。</p>
+              <div class="diptych-canvas-wrap">
+                <canvas id="bentoNotchCanvas" width="360" height="152" aria-label="macOS 刘海屏桌宠演示"></canvas>
+              </div>
+            </article>
+
+            <article class="emit-card">
+              <span class="eyebrow" data-i18n="c2Tag">AGENT-NATIVE PIPELINE</span>
+              <h3 data-i18n="c2Title">7 环编排 + 多 Agent 智能协同</h3>
+              <p data-i18n="c2Body">从消息接收、拆解、执行到验收沉淀 7 环自由插拔；多条指令自动判断合并延续、异构并行共享上下文，或写冲突自动排队唤醒。</p>
+              <div class="rule-list mono">
+                <div><span>PARALLEL_SHARED</span><span>#1 codex ↔ #4 gemini</span></div>
+                <div><span>SEQUENCE_CONFLICT</span><span>auto dependency edge</span></div>
+                <div><span>MERGE_INTO</span><span>idempotent continuation</span></div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Diptych 2 (Reversed order visually) -->
+          <div class="diptych is-flipped">
+            <article class="emit-card">
+              <span class="eyebrow" data-i18n="c4Tag">SANDBOXED · INTERACTIVE</span>
+              <h3 data-i18n="c4Title">专属浏览器池 + 风控一键接管</h3>
+              <p data-i18n="c4Body">任务永远运行在独立 Chrome 槽位（9301–9304），绝不污染个人浏览器；遇登录或验证码自动停靠并 2× Retina 投屏，桌面或手机点开接管完即交回。</p>
+              <div class="rule-list mono">
+                <div><span>CHROME #9301</span><span>2× retina cdp</span></div>
+                <div><span>CHROME #9302</span><span>engineering line</span></div>
+                <div><span>DAILY CHROME</span><span>0 touch · isolated</span></div>
+              </div>
+            </article>
+
+            <article class="emit-card">
+              <span class="eyebrow" data-i18n="c3Tag">OPEN ECOSYSTEM</span>
+              <h3 data-i18n="c3Title">全本机 CLI + 任意模型无缝插拔</h3>
+              <p data-i18n="c3Body">自动识别 Codex、Claude Code、Antigravity、Gemini CLI 及自定义 CLI，直连 7 大模型与 OpenRouter / Ollama 等网关，全站三级级联调思考深度。</p>
+              <div class="chip-cloud mono">
+                <span>codex</span><span>claude code</span><span>antigravity</span><span>gemini cli</span><span>deepseek</span><span>openrouter</span><span>ollama</span><span>cli:custom</span>
+              </div>
+            </article>
+          </div>
+
+          <!-- Diptych 3 -->
+          <div class="diptych">
+            <article class="emit-card">
+              <span class="eyebrow" data-i18n="c5Tag">COMMERCIAL GUARDRAILS</span>
+              <h3 data-i18n="c5Title">组织线强隔离 + 不可绕过的 CEO 拍板</h3>
+              <p data-i18n="c5Body">上下文、附件、凭证与浏览器槽位按组织线严格隔离；AI 只负责起草与执行，群聊回“同意”不放行，必须由你点击确认按钮并通过 SHA-256 对账交付。</p>
+              <div class="rule-list mono">
+                <div><span>SCOPEDTOOLBOX</span><span>confirm / publish blocked</span></div>
+                <div><span>RECEIPT</span><span>sha-256 verified</span></div>
+              </div>
+            </article>
+
+            <article class="emit-card">
+              <span class="eyebrow" data-i18n="c6Tag">SELF-IMPROVING · SKILLS</span>
+              <h3 data-i18n="c6Title">双向学习（RSI）+ 跨 Agent Skills 同步</h3>
+              <p data-i18n="c6Body">从验收退回自动提炼防踩坑检查项，连续 3 次一次通过转正、连续 2 次返工淘汰；跨目录扫描并一键软链同步 Skills 到各本机 Agent。</p>
+              <div class="rule-list mono">
+                <div><span>RSI GUARDRAIL</span><span>3/3 pass promote · 2x retire</span></div>
+                <div><span>SKILLS SYNC</span><span>~/.agents/skills ⇄ .codex .claude .gemini</span></div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Role Scenarios Split -->
+    <section class="sec sec-roles reveal" id="roles">
+      <div class="wrap split-block">
+        <div class="split-left">
+          <p class="eyebrow">03 · ORG LINES</p>
+          <h2 class="sec-h2" data-i18n="roleTitle">从研发、运营到客服，同一套工作台各管各的线</h2>
+          <p class="sec-sub" data-i18n="roleEyebrow">不止写代码 · 服务团队里的每一个人</p>
+          <div class="role-tabs" role="tablist" aria-label="岗位闭环示例">
+            <button type="button" class="role-tab is-active" role="tab" aria-selected="true" data-role="dev" data-i18n="role1Tab">研发工程师</button>
+            <button type="button" class="role-tab" role="tab" aria-selected="false" data-role="ops" data-i18n="role2Tab">产品与运营</button>
+            <button type="button" class="role-tab" role="tab" aria-selected="false" data-role="support" data-i18n="role3Tab">客服与交付</button>
+            <button type="button" class="role-tab" role="tab" aria-selected="false" data-role="indie" data-i18n="role4Tab">独立开发者</button>
+          </div>
+        </div>
+        <div class="role-card emit-card" id="roleScenarioCard"></div>
+      </div>
+    </section>
+
+    <!-- Mobile Companion Split -->
+    <section class="sec sec-mobile reveal" id="mobile">
+      <div class="wrap split-block">
+        <div class="split-left">
+          <p class="eyebrow">04 · MOBILE COMPANION</p>
+          <h2 class="sec-h2" data-i18n="mobTitle">离开电脑，拍板与接管不中断</h2>
+          <p class="sec-sub" data-i18n="mobSub">局域网自签 HTTPS 扫码秒配，外出通过用户态 Tailscale Serve 私网直连本机，零公网中转成本。只把需要你决定的事推到掌心。</p>
+          <div class="mobile-steps" role="tablist" aria-label="手机远程伴侣功能切换">
+            <button type="button" class="mob-step-btn is-active" role="tab" aria-selected="true" data-mobile-step="pair">
+              <span class="mono">01</span><strong data-i18n="mobStep1Label">扫码配对</strong>
+            </button>
+            <button type="button" class="mob-step-btn" role="tab" aria-selected="false" data-mobile-step="inbox">
+              <span class="mono">02</span><strong data-i18n="mobStep2Label">我的待办</strong>
+            </button>
+            <button type="button" class="mob-step-btn" role="tab" aria-selected="false" data-mobile-step="takeover">
+              <span class="mono">03</span><strong data-i18n="mobStep3Label">实时接管</strong>
+            </button>
+            <button type="button" class="mob-step-btn" role="tab" aria-selected="false" data-mobile-step="weekly">
+              <span class="mono">04</span><strong data-i18n="mobStep4Label">飞书周报</strong>
+            </button>
+            <button type="button" class="mob-step-btn" role="tab" aria-selected="false" data-mobile-step="goals">
+              <span class="mono">05</span><strong data-i18n="mobStep5Label">目标推进</strong>
+            </button>
+          </div>
+        </div>
+
+        <figure class="mobile-preview-panel emit-card" id="mobilePreviewPanel">
+          <div class="mobile-preview-head mono">
+            <span id="mobilePreviewKicker">01 · SCAN TO PAIR</span>
+            <span>IOS · ANDROID · TAILSCALE</span>
+          </div>
+          <h3 id="mobilePreviewTitle">连接桌面工作台</h3>
+          <div class="mobile-preview-body" id="mobilePreviewBody"></div>
+          <figcaption class="mobile-preview-cap" id="mobilePreviewCaption">桌面一键生成加密二维码，iOS / Android 扫码即连并自动完成设备会话配对。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Skins -->
+    <section class="sec sec-skins reveal" id="skins">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="eyebrow">05 · OFFICE SKINS &amp; DIY</p>
+          <h2 class="sec-h2" data-i18n="skinTitle">把工作台装成你喜欢的样子</h2>
+          <p class="sec-sub" data-i18n="skinSub">支持暖木、抹茶茶室、太空站、量化大厅等 30 套皮肤，无遮挡拖拽装修、30 步撤销，更支持上传任意图片自动抠底转 16×16 像素摆件。</p>
+        </div>
+        <div class="skin-grid" id="skinGalleryGrid"></div>
+      </div>
+    </section>
+
+    <!-- Philosophy + Roadmap + Download -->
+    <section class="sec sec-roadmap reveal" id="roadmap">
+      <div class="wrap">
+        <div class="phil-pair">
+          <article class="phil-stmt">
+            <h2 class="sec-h2" data-i18n="phil1Title">本地优先，边界清楚</h2>
+            <p data-i18n="phil1Body">SQLite 本地存储、凭证不入上下文、私网直连不经过第三方中继。AI 拥有强大的执行自由度，但任务录入、跨线引用与外部发布权永远掌握在你手里。</p>
+          </article>
+          <article class="phil-stmt">
+            <h2 class="sec-h2" data-i18n="phil2Title">越用越准，经验留在组织线</h2>
+            <p data-i18n="phil2Body">每次返工都在打磨团队的防踩坑清单，每次交付经验自动写回飞书、钉钉或本地 Markdown 文档。换新引擎接手，积累也不会归零。</p>
+          </article>
+        </div>
+
+        <div class="road-grid">
+          <article class="emit-card">
+            <span class="eyebrow" data-i18n="roadW1Tag">WAVE 1 · UP NEXT</span>
+            <h3 data-i18n="roadW1Title">用量洞察与无损协同</h3>
+            <ul>
+              <li data-i18n="roadW1Item1">Token 用量、缓存命中率与按组织线/模型成本面板</li>
+              <li data-i18n="roadW1Item2">任务运行中消息排队编辑 + 子代理交互问答内联卡</li>
+              <li data-i18n="roadW1Item3">跨 Agent / 跨模型同会话无损交接与上下文窗口明细</li>
+            </ul>
+          </article>
+          <article class="emit-card">
+            <span class="eyebrow" data-i18n="roadW2Tag">WAVE 2 · GUARDED</span>
+            <h3 data-i18n="roadW2Title">受控接管与真浏览器协作</h3>
+            <ul>
+              <li data-i18n="roadW2Item1">单标签页显式授权 Chrome 扩展（默认仍守隔离池防误操作）</li>
+              <li data-i18n="roadW2Item2">手机端按需低帧率单窗 / 整机受控远程接管通道</li>
+            </ul>
+          </article>
+          <article class="emit-card">
+            <span class="eyebrow" data-i18n="roadW3Tag">WAVE 3 · MULTI-NODE</span>
+            <h3 data-i18n="roadW3Title">Linux 原生壳与分布式节点</h3>
+            <ul>
+              <li data-i18n="roadW3Item1">platform_os 跨平台层 + Linux 原生桌面薄壳与顶部灵动浮条</li>
+              <li data-i18n="roadW3Item2">远程 SSH 执行节点（主库统一租约与隔离，远程跑 CLI 与 Skills）</li>
+              <li data-i18n="roadW3Item3">可选自托管加密中继与极薄 iOS / Android 原生推送壳</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec sec-dl reveal" id="download">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="eyebrow">06 · INSTALL</p>
+          <h2 class="sec-h2" data-i18n="dlTitle">优先支持 macOS &amp; Linux 桌面与 iOS / Android 移动端</h2>
+          <p class="sec-sub" data-i18n="dlSub">当前为商业产品内部试用阶段，所有核心工作台与本地调度引擎均可在本机独立运行。</p>
+        </div>
+        <div class="dl-grid">
+          <article class="emit-card is-primary">
+            <span class="eyebrow" data-i18n="dlMacBadge">PRIMARY · NOTCH PET</span>
+            <h3 data-i18n="dlMacTitle">macOS 原生桌面端</h3>
+            <p data-i18n="dlMacDesc">Swift 6 原生壳（WKWebView + 120Hz 内嵌浏览器 + QuickLook），自动托管 Python 后台与刘海屏灵动桌宠。</p>
+            <div class="dl-btn-col">
+              <button type="button" class="btn-primary dl-copy-btn" data-copy-cmd="bash macos/ApliotApp/build.sh" data-i18n="dlMacBtn1">下载 Apple Silicon (.dmg)</button>
+              <button type="button" class="btn-secondary dl-copy-btn" data-copy-cmd="open 打开Veeco桌面版.command" data-i18n="dlMacBtn2">下载 Intel x64 (.dmg)</button>
+            </div>
+          </article>
+          <article class="emit-card">
+            <span class="eyebrow" data-i18n="dlLinuxBadge">SOURCE · PYTHON 3.11+</span>
+            <h3 data-i18n="dlLinuxTitle">Linux 工作站 / 服务器</h3>
+            <p data-i18n="dlLinuxDesc">使用 Python 3.11+ 标准库零重依赖直接启动常驻工作台，支持浏览器访问与远程配对服务。</p>
+            <pre class="cli-box"><code>python3 app.py serve</code></pre>
+            <button type="button" class="btn-secondary dl-copy-btn" data-copy-cmd="python3 app.py serve" data-i18n="dlLinuxCopy">复制启动命令</button>
+          </article>
+          <article class="emit-card">
+            <span class="eyebrow" data-i18n="dlMobBadge">QR PWA · TAILSCALE</span>
+            <h3 data-i18n="dlMobTitle">iOS &amp; Android 移动伴侣</h3>
+            <p data-i18n="dlMobDesc">在桌面对话框点击「连接手机端」，用 iOS Safari 或 Android Chrome 扫码即可添加到主屏幕，外出支持 Tailscale 私网加密访问。</p>
+            <div class="dl-btn-col">
+              <button type="button" class="btn-secondary dl-copy-btn" data-copy-cmd="python3 app.py pair" data-i18n="dlMobBtn1">查看配对命令</button>
+              <button type="button" class="btn-secondary dl-copy-btn" data-copy-cmd="python3 remote_access.py pair" data-i18n="dlMobBtn2">Tailscale 私网命令</button>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Ft5: Statement Footer -->
+  <footer class="foot-stmt">
+    <div class="wrap foot-stmt-in">
+      <p class="foot-stmt-line" data-i18n="v2FootStmt">把调度权、上下文与验收标准留在你手里。</p>
+      <div class="foot-stmt-meta">
+        <span class="wordmark-sm">veeco · macos / linux / pwa</span>
+        <div class="foot-stmt-links">
+          <a class="foot-link" href="./index.html" data-i18n="verShortA">版本 A</a>
+          <button type="button" class="foot-link" id="openFeedbackBtn" data-i18n="footerFeedback">提个建议</button>
+          <a class="foot-link" href="#top" data-i18n="footerTop">回到顶部</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="feedbackDialog" class="fb-dialog" aria-labelledby="fbTitle">
+    <div class="fb-box">
+      <div class="fb-head">
+        <h2 id="fbTitle" data-i18n="modalTitle">给 Veeco 提个建议</h2>
+        <button type="button" class="fb-close" id="closeFeedbackBtn" aria-label="关闭">×</button>
+      </div>
+      <p class="fb-desc" id="fbDesc" data-i18n="modalDesc">产品定位、刘海屏桌宠、7 环编排或路线图需求，写一句就行。</p>
+      <form id="feedbackForm">
+        <textarea id="fbMessage" rows="3" required data-i18n-placeholder="modalPlaceholderInput" placeholder="你最希望 Veeco 优先打磨哪项能力？"></textarea>
+        <input id="fbContact" type="text" data-i18n-placeholder="modalPlaceholderContact" placeholder="联系方式或称呼（选填）" />
+        <div class="fb-actions">
+          <button type="button" class="btn-secondary" id="cancelFeedbackBtn" data-i18n="modalCancel">先这样</button>
+          <button type="submit" class="btn-primary" data-i18n="modalSubmit">提交建议</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="siteToast" class="site-toast" role="status" hidden></div>
+</body>
+</html>

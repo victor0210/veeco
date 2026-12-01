@@ -1,0 +1,111 @@
+/* Hallmark · tokens: Lumen · Night Foundry (default dark) + Day Foundry (light) */
+:root,
+:root[data-theme="dark"] {
+  --color-paper: oklch(13% 0.014 265);
+  --color-paper-2: oklch(17% 0.016 265);
+  --color-paper-3: oklch(21% 0.018 265);
+  --color-ink: oklch(96% 0.006 262);
+  --color-ink-2: oklch(78% 0.010 262);
+  --color-muted: oklch(62% 0.010 262);
+  --color-rule: oklch(26% 0.014 265);
+  --color-rule-2: oklch(34% 0.016 265);
+
+  --color-accent: oklch(76% 0.17 50);
+  --color-accent-hover: oklch(81% 0.15 50);
+  --color-accent-ink: oklch(14% 0.014 265);
+  --color-accent-2: oklch(68% 0.16 18);
+
+  --color-glow: oklch(80% 0.16 50 / 0.42);
+  --color-glow-soft: oklch(76% 0.17 50 / 0.10);
+  --color-paper-emit: oklch(76% 0.17 50 / 0.05);
+  --color-card-emit: oklch(76% 0.17 50 / 0.04);
+  --color-card-emit-hi: oklch(76% 0.17 50 / 0.10);
+  --rule-blueprint: oklch(96% 0.006 262 / 0.04);
+
+  --color-focus: oklch(76% 0.17 50);
+  --color-ok: oklch(68% 0.14 160);
+  --color-warn: oklch(76% 0.16 68);
+  --color-err: oklch(68% 0.16 24);
+  --color-scrim: oklch(8% 0.014 265 / 0.78);
+  --shadow-chrome: 0 24px 60px -28px oklch(0% 0 0 / 0.55);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --color-paper: oklch(97% 0.008 265);
+  --color-paper-2: oklch(94% 0.010 265);
+  --color-paper-3: oklch(91% 0.012 265);
+  --color-ink: oklch(18% 0.014 265);
+  --color-ink-2: oklch(34% 0.014 265);
+  --color-muted: oklch(48% 0.012 265);
+  --color-rule: oklch(86% 0.010 265);
+  --color-rule-2: oklch(76% 0.012 265);
+
+  --color-accent: oklch(46% 0.24 268);
+  --color-accent-hover: oklch(40% 0.24 268);
+  --color-accent-ink: oklch(98% 0.006 265);
+  --color-accent-2: oklch(60% 0.18 18);
+
+  --color-glow: oklch(58% 0.22 268 / 0.28);
+  --color-glow-soft: oklch(46% 0.24 268 / 0.08);
+  --color-paper-emit: oklch(46% 0.24 268 / 0.03);
+  --color-card-emit: oklch(46% 0.24 268 / 0.04);
+  --color-card-emit-hi: oklch(46% 0.24 268 / 0.10);
+  --rule-blueprint: oklch(18% 0.014 265 / 0.04);
+
+  --color-focus: oklch(46% 0.24 268);
+  --color-ok: oklch(50% 0.14 160);
+  --color-warn: oklch(64% 0.16 68);
+  --color-err: oklch(54% 0.18 24);
+  --color-scrim: oklch(14% 0.014 265 / 0.56);
+  --shadow-chrome: 0 20px 50px -28px oklch(20% 0.02 265 / 0.24);
+  color-scheme: light;
+}
+
+:root {
+  --font-display: "Instrument Serif", "Noto Serif SC", Georgia, serif;
+  --font-body: "Geist", "Noto Sans SC", "PingFang SC", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  --space-3xs: 0.125rem;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.5rem;
+  --space-2xl: 4rem;
+  --space-3xl: 6rem;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.125rem;
+  --text-lg: 1.375rem;
+  --text-xl: 1.75rem;
+  --text-2xl: 2.25rem;
+  --text-display-s: clamp(2rem, 3.6vw, 3rem);
+  --text-display: clamp(2.25rem, 3.85vw, 3.65rem);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-long: 420ms;
+  --dur-pulse: 4s;
+
+  --rule-hair: 1px;
+  --radius-sm: 4px;
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-pill: 999px;
+
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal: 400;
+  --z-toast: 500;
+}

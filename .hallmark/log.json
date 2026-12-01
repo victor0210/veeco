@@ -1,0 +1,21 @@
+[
+  {
+    "date": "2026-11-30",
+    "macrostructure": "Split Studio",
+    "theme": "lumen",
+    "drop": "night",
+    "nav": "N9",
+    "footer": "Ft5",
+    "enrichment": "E5 hand-built SVG apparatus",
+    "brief": "Veeco official website Version B (Lumen Night Foundry / Day Foundry)"
+  },
+  {
+    "date": "2026-11-30",
+    "macrostructure": "Workbench",
+    "theme": "cobalt",
+    "nav": "N13",
+    "footer": "Ft2",
+    "enrichment": "none",
+    "brief": "Veeco official website Version A (Cobalt Workbench + ⌘K palette)"
+  }
+]

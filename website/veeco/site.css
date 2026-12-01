@@ -1,0 +1,471 @@
+/* Veeco scoped visual CSS (strictly inside visuals & --p-h per tasteskill system.md / cards.md / sections-library.md) */
+
+/* Hero visual (split hero right frame holding silk-folds + interactive live window + Notch Pet) */
+.hero--split .hero__media.veeco-hero-stage {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+.veeco-hero-stage .veeco-hero-notch {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: color-mix(in oklab, var(--bg) 92%, transparent);
+  border: 1px solid var(--line);
+}
+.veeco-hero-notch canvas {
+  width: 310px;
+  max-width: 100%;
+  height: 36px;
+}
+.veeco-hero-ui {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+.veeco-hero-ui__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.veeco-hero-ui__rows {
+  padding: 10px 14px;
+  display: grid;
+  gap: 8px;
+}
+.veeco-hero-ui__row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--ink);
+}
+.veeco-hero-ui__row time {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.veeco-hero-stage .ly-float {
+  position: static;
+  width: 100%;
+  margin-top: auto;
+}
+@media (max-width: 639px) {
+  .hero--split .hero__media.veeco-hero-stage { padding: 14px; gap: 10px; }
+  .veeco-hero-stage .veeco-hero-ui { display: none; }
+}
+
+/* Section 2: app-frame recipe (sections-library.md) */
+.app.ui {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  margin-top: var(--s-6);
+  background: var(--u-bg);
+  border: 1px solid var(--u-border);
+  border-radius: var(--u-r);
+  box-shadow: var(--u-shadow);
+  min-height: 440px;
+  overflow: hidden;
+}
+.app > .app__pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.app > .app__pane + .app__pane {
+  border-left: 1px solid var(--u-line);
+}
+.app > .app__pane > .ui-panel {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  flex: 1 1 auto;
+}
+.app__list-foot {
+  padding: 10px 16px;
+  border-top: 1px solid var(--u-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--u-bg);
+}
+.app__pane--open {
+  background: var(--u-bg);
+}
+.veeco-stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--u-line);
+  background: var(--u-surface);
+}
+.veeco-stage-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.veeco-stage-btn {
+  padding: 4px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--u-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.veeco-stage-btn.is-active {
+  color: var(--u-ink);
+  border-bottom-color: var(--accent);
+}
+.veeco-stage-canvas-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 340px;
+}
+.veeco-canvas-fallback {
+  position: relative;
+  z-index: 0;
+  height: 100%;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-content: center;
+  background: var(--u-surface);
+}
+.veeco-fb-desk {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--u-border);
+  background: var(--u-bg);
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--u-ink);
+}
+.veeco-fb-desk span {
+  color: var(--u-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.veeco-stage-canvas-box canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+.veeco-stage-canvas-box .loop-pause {
+  z-index: 3;
+}
+.veeco-skin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--u-line);
+  background: var(--u-surface);
+}
+.veeco-skin-btn {
+  padding: 4px 0;
+  border: 0;
+  border-bottom: 1.5px solid transparent;
+  background: transparent;
+  color: var(--u-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.veeco-skin-btn.is-active {
+  color: var(--u-ink);
+  border-bottom-color: var(--accent);
+}
+.veeco-subview {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 1 auto;
+}
+.veeco-wf-rail {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.veeco-wf-node {
+  padding: 10px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--u-border);
+  background: var(--u-surface);
+  color: var(--u-ink);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+}
+.veeco-wf-node.is-active {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 16%, var(--u-surface));
+}
+.veeco-wf-node span {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--u-muted);
+}
+.veeco-wf-detail {
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--u-border);
+  background: var(--u-surface);
+  display: grid;
+  gap: 8px;
+}
+.veeco-wf-detail p { font-size: 14px; color: var(--u-ink); }
+.veeco-takeover-box {
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--u-border);
+  background: var(--u-surface);
+  display: grid;
+  gap: 12px;
+}
+.veeco-takeover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); }
+}
+@media (max-width: 1023px) {
+  .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 520px; }
+  .app > .app__pane--list { max-height: 210px; }
+  .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
+  .app .ui-win__side { display: none; }
+  .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+  .veeco-wf-rail { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 639px) {
+  #workbench .app.ui { min-height: 0; flex: 0 0 auto; height: auto; overflow: hidden; }
+  .app > .app__pane--list { display: none; }
+  .app > .app__pane + .app__pane { border-top: 0; }
+  .app > .app__pane--open { overflow: hidden; }
+  .veeco-stage-canvas-box { min-height: 200px; height: 200px; flex: 0 0 auto; }
+  .veeco-stage-bar { padding: 6px 10px; gap: 6px; }
+  .veeco-stage-modes { gap: 10px; }
+  .veeco-skin-bar { padding: 6px 10px; gap: 4px 10px; }
+  .veeco-stage-btn, .veeco-skin-btn { min-height: 32px; display: inline-flex; align-items: center; }
+  .veeco-wf-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Section 4: capabilities 2x2 panel height + Notch card canvas */
+#capabilities .panel { --p-h: 296px; }
+@media (min-width: 640px) and (max-width: 1023px) {
+  #capabilities .panel { --p-h: 220px; }
+}
+@media (max-width: 639px) {
+  #capabilities .panel { --p-h: 155px; }
+  #capabilities .card { --c-pad: 16px; }
+  #capabilities .stage { --fade-h: 40px; }
+  #ecosystem .panel { min-height: 230px !important; --p-h: 230px; }
+  #ecosystem .rows { display: none; }
+}
+.veeco-cap-notch {
+  position: relative;
+  z-index: 2;
+  padding: 16px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+}
+.veeco-cap-notch canvas {
+  width: 310px;
+  max-width: 100%;
+  height: 36px;
+}
+.veeco-cap-notch__list {
+  width: 100%;
+  max-width: 340px;
+  display: grid;
+  gap: 6px;
+}
+.veeco-cap-notch__item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+/* Section 6: mobile iris-opens safe gap + frame panels */
+#mobile.mo-io { --mo-gap: 24px; }
+.veeco-mob-screen {
+  position: relative;
+  z-index: 2;
+  padding: 24px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+}
+.veeco-mob-card {
+  padding: 16px;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 6px;
+}
+.veeco-mob-card strong { font-size: 15px; font-weight: 500; color: var(--ink); }
+.veeco-mob-card p { font-size: 14px; color: var(--muted); }
+.veeco-mob-tag {
+  display: inline-block;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+/* Section 7: download cards with visual panel + wrapped CLI */
+#download .panel {
+  --p-h: 164px;
+  min-height: 164px;
+  margin-top: 20px;
+}
+.veeco-dl-panel {
+  position: relative;
+  z-index: 2;
+  padding: 16px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+.veeco-dl-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.veeco-cli {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+.veeco-dl-actions {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+@media (max-width: 639px) {
+  #download .section-head { margin-bottom: 12px; }
+  #download .section-head .t-lead { display: none; }
+  #download .card { --c-pad: 14px; }
+  #download .card > p { display: none; }
+  #download .panel { --p-h: 94px; min-height: 94px; margin-top: 8px; }
+  #download .veeco-dl-panel { padding: 8px 10px; gap: 6px; }
+  #download .veeco-dl-meta { padding: 4px 8px; }
+  #download .veeco-cli { padding: 5px 8px; font-size: 12px; }
+  #download .veeco-dl-actions { margin-top: 8px; }
+}
+
+/* Section 8: FAQ left visual card */
+.veeco-faq-visual {
+  margin-top: var(--s-5);
+  padding: 16px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+.veeco-faq-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+/* Footer legal alignment */
+.footer__legal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s-4);
+  width: 100%;
+}

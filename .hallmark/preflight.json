@@ -1,0 +1,9 @@
+{
+  "scannedAt": "2026-11-30",
+  "target": "website/",
+  "fontStack": "custom (Space Grotesk + Geist + JetBrains Mono for A; Instrument Serif + Geist + JetBrains Mono for B)",
+  "palette": "OKLCH tokens in website/tokens.css and website/tokens-v2.css",
+  "motion": "motion-cut (CSS transitions + IntersectionObserver one-shot reveal)",
+  "spacing": "4pt scale (--space-3xs..--space-4xl)",
+  "framework": "vanilla HTML/CSS/JS"
+}
