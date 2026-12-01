@@ -1,0 +1,146 @@
+"""Optional self-hosted encrypted relay & mobile push dispatch (zero sensitive payloads)."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+from .store import Problem, now
+
+RELAY_META_KEY = "remote_relay:v1"
+
+DEFAULT_RELAY_CONFIG = {
+    "enabled": False,
+    "tailscale_preferred": True,
+    "relay_url": "",
+    "device_label": "Veeco Mobile",
+    "push_webhook_url": "",
+    "push_events": ["blocked", "done", "takeover"],
+    "updated": 0,
+}
+
+
+def _validate_endpoint_url(raw_url: str, *, allow_empty: bool = True) -> str:
+    s = str(raw_url or "").strip()
+    if not s:
+        if allow_empty:
+            return ""
+        raise Problem("地址不能为空")
+    u = urlsplit(s)
+    host = (u.hostname or "").strip().lower()
+    if not host:
+        raise Problem("无效 URL 地址")
+    is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    if u.scheme == "http" and not is_loopback:
+        raise Problem("非本机回环地址必须使用 https:// 加密传输")
+    if u.scheme not in ("http", "https"):
+        raise Problem("仅支持 https://（或本机 http://）协议")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_link_local or ip_obj.is_multicast:
+            raise Problem("禁止连接链路本地或组播保留地址（SSRF 防护）")
+    except ValueError:
+        if host.endswith(".internal") or host == "metadata.google.internal":
+            raise Problem("禁止连接云元数据内部域名（SSRF 防护）")
+    return s[:400]
+
+
+def get_relay_config(db) -> dict:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (RELAY_META_KEY,)).fetchone()
+    cfg = dict(DEFAULT_RELAY_CONFIG)
+    if row and row["value"]:
+        try:
+            loaded = json.loads(row["value"])
+            if isinstance(loaded, dict):
+                cfg.update({k: loaded[k] for k in DEFAULT_RELAY_CONFIG if k in loaded})
+        except (ValueError, TypeError):
+            pass
+    return cfg
+
+
+def save_relay_config(db, payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise Problem("配置格式无效")
+    cur = get_relay_config(db)
+    relay_url = _validate_endpoint_url(payload.get("relay_url", cur["relay_url"]))
+    push_url = _validate_endpoint_url(payload.get("push_webhook_url", cur["push_webhook_url"]))
+    events_raw = payload.get("push_events", cur["push_events"])
+    allowed_events = {"blocked", "done", "takeover", "agent_question"}
+    clean_events = [str(e) for e in (events_raw if isinstance(events_raw, list) else []) if str(e) in allowed_events]
+    next_cfg = {
+        "enabled": bool(payload.get("enabled", cur["enabled"])),
+        "tailscale_preferred": bool(payload.get("tailscale_preferred", cur["tailscale_preferred"])),
+        "relay_url": relay_url,
+        "device_label": str(payload.get("device_label", cur["device_label"]) or "Veeco Mobile").strip()[:60],
+        "push_webhook_url": push_url,
+        "push_events": clean_events or ["blocked", "done", "takeover"],
+        "updated": now(),
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (RELAY_META_KEY, json.dumps(next_cfg, ensure_ascii=False)),
+    )
+    return next_cfg
+
+
+def dispatch_push_with_config(
+    cfg: dict,
+    *,
+    event_kind: str,
+    title: str,
+    task_id: str = "",
+    line_id: str = "",
+    post_fn=None,
+) -> dict:
+    """Send compact, non-sensitive push notification outside any SQLite transaction."""
+    if not cfg.get("enabled") or not cfg.get("push_webhook_url"):
+        return {"sent": False, "reason": "disabled"}
+    if event_kind not in (cfg.get("push_events") or []):
+        return {"sent": False, "reason": "filtered"}
+
+    body = {
+        "app": "Veeco",
+        "event": str(event_kind),
+        "task_id": str(task_id or "")[:40],
+        "line": str(line_id or "")[:40],
+        "title": str(title or "需要你关注")[:80],
+        "device": cfg.get("device_label") or "Veeco Mobile",
+        "ts": now(),
+    }
+    url = cfg["push_webhook_url"]
+    if post_fn is not None:
+        return post_fn(url, body)
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return {"sent": 200 <= resp.status < 300, "status": resp.status}
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise Problem(f"移动推送投递失败：{type(exc).__name__}", 502) from None
+
+
+def dispatch_push(
+    db,
+    *,
+    event_kind: str,
+    title: str,
+    task_id: str = "",
+    line_id: str = "",
+    post_fn=None,
+) -> dict:
+    cfg = get_relay_config(db)
+    return dispatch_push_with_config(
+        cfg,
+        event_kind=event_kind,
+        title=title,
+        task_id=task_id,
+        line_id=line_id,
+        post_fn=post_fn,
+    )
