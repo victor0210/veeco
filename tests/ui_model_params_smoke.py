@@ -262,14 +262,16 @@ def main():
             pop.wait_for(state="visible")
             pop.locator('[data-cmd="opensettings"][data-key="set-sec-routing"]').click()
             pop.wait_for(state="detached")
-            b.locator("#settingsModalRoot #set-sec-ai .rc-profiles-bar").wait_for(state="visible")
-            b.locator('#settingsModalRoot .rc-prof-pill[data-cmd="selectroutingprofile"][data-key="combo_smart"]').click()
-            b.locator("#settingsModalRoot .rc-compose-editor").wait_for(state="visible")
-            raw_sel_count = b.locator("#settingsModalRoot #set-sec-ai select:not(.select-pill.is-custom-picker > select)").count()
-            assert raw_sel_count == 0, f"Unexpected raw <select> in routing settings: {raw_sel_count}"
-            assert b.locator("#settingsModalRoot .rc-compose-editor .ap-picker-btn").count() >= 2
+            b.locator("#settingsModalRoot #set-sec-routing .rc-profiles-card").wait_for(state="visible")
+            b.locator('#settingsModalRoot .rc-prof-row [data-cmd="editroutingprofile"][data-key="combo_smart"]').click()
+            b.locator("dialog#modal.routing-profile-modal .rc-compose-list").wait_for(state="visible")
+            raw_sel_count = b.locator("dialog#modal select:not(.select-pill.is-custom-picker > select)").count()
+            assert raw_sel_count == 0, f"Unexpected raw <select> in routing profile modal: {raw_sel_count}"
+            assert b.locator("dialog#modal .rc-compose-list .ap-picker-btn").count() >= 2
             b.wait_for_timeout(120)
             capture(b, "132-desktop-routing-multi-compose")
+            b.locator('dialog#modal [data-cmd="closemodal"]').click()
+            b.locator("dialog#modal").wait_for(state="hidden")
             b.locator("#settingsModalRoot .set-modal-close").click()
             b.locator("#settingsModalRoot").wait_for(state="hidden")
 

@@ -227,7 +227,7 @@ def main():
             b.locator("#settingsModalRoot .settings-dialog").wait_for()
             sm_box = b.locator("#settingsModalRoot .settings-dialog").bounding_box()
             assert sm_box and sm_box["width"] >= 1150 and sm_box["height"] >= 750, sm_box
-            assert b.locator("#settingsModalRoot .settings-nav-list .set-nav-item").count() == 7
+            assert b.locator("#settingsModalRoot .settings-nav-list .set-nav-item").count() == 8
             nav_clip = b.evaluate("""() => [...document.querySelectorAll('#settingsModalRoot .set-nav-label')].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.trim())""")
             assert nav_clip == [], f"Truncated settings nav labels: {nav_clip}"
             assert b.locator("#settingsModalRoot .set-diag-fold").count() == 1
@@ -2615,7 +2615,7 @@ def main():
                 b.locator('#settingsModalRoot #set-sec-ai [data-cmd="togglecliagent"][data-key="antigravity:0"]').wait_for()
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
             b.locator("#settingsModalRoot #set-sec-routing .lw-routing-box").wait_for()
-            # Test Smart Mode (strategy preset + NL preference + live simulator)
+            # Test Smart Mode (strategy preset + NL preference + live simulator inside Advanced fold)
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="setroutingstrategy"][data-key="fast"]').click()
             assert b.locator('#settingsModalRoot [data-cmd="setroutingstrategy"][data-key="fast"].is-active').count() == 1
@@ -2623,6 +2623,9 @@ def main():
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="saveroutingnl"]').click()
             assert b.locator("#settingsModalRoot .rc-parsed-chips .chip").count() >= 2
+            assert not b.locator("#settingsModalRoot #routingAdvFold").evaluate("el => el.open")
+            b.locator("#settingsModalRoot #routingAdvFold > summary").click()
+            b.locator("#settingsModalRoot #routingSimInput").wait_for(state="visible")
             b.locator("#settingsModalRoot #routingSimInput").fill("帮我改下登录接口并跑单元测试")
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing/simulate") and res.status == 200):
                 b.locator('#settingsModalRoot .rc-sim-input-row [data-cmd="simulaterouting"]').click()
@@ -2635,10 +2638,10 @@ def main():
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="setroutingstrategy"][data-key="balanced"]').click()
 
-            # Switch to Pipeline Canvas (role mode): verify 4 slots + richPicker (no redundant palette pool)
+            # Switch to Pipeline Canvas (role mode): verify 3 compact stage cards + richPicker (fallback & brief-plan inside Advanced fold)
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot .lw-mode-seg-btn[data-cmd="setroutingmode"][data-key="role"]').click()
-            assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 4
+            assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 3
             assert b.locator("#settingsModalRoot .rc-palette").count() == 0
             assert b.locator("#settingsModalRoot #routingBriefPlanSwitch").get_attribute("aria-checked") == "true"
             assert "Antigravity 思考 → Codex 执行" in b.locator("#settingsModalRoot .lw-routing-flow-pill strong").inner_text()
@@ -2655,11 +2658,11 @@ def main():
 
             # Verify + 添加环节 works directly inside Settings modal!
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
-                b.locator('#settingsModalRoot .rc-canvas-toolbar [data-cmd="addroutingstage"]').click()
+                b.locator('#settingsModalRoot .lw-routing-flow-pill [data-cmd="addroutingstage"]').click()
             assert b.locator("#settingsModalRoot .rc-stage-flow .lw-routing-slot").count() == 4
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="resetroutingstages"]').click()
-            assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 4
+            assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 3
 
             # Fullscreen Canvas Studio: add 4th stage, customize name/role/role_label/duty + save custom role, simulate, capture light & dark, Esc exits cleanly
             b.locator('#settingsModalRoot [data-cmd="openroutingfullscreen"]').click()
@@ -2696,10 +2699,10 @@ def main():
             b.keyboard.press("Escape")
             b.locator("#routingCanvasFsRoot").wait_for(state="hidden")
             assert b.locator("#settingsModalRoot .settings-dialog").is_visible()
-            # Reset custom stages back to standard 3+1 before capturing standard settings snapshots
+            # Reset custom stages back to standard 3 before capturing standard settings snapshots
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="resetroutingstages"]').click()
-            assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 4
+            assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 3
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-missing-wrap").count() == 0
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-agent-state").count() == 0
             agent_max_h = b.evaluate("""() => Array.from(document.querySelectorAll('#settingsModalRoot #set-sec-ai .lw-agent-card')).reduce((mx, el) => Math.max(mx, el.getBoundingClientRect().height), 0)""")

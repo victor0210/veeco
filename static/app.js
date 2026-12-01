@@ -266,7 +266,7 @@ function toast(t){
   toastTimer=setTimeout(()=>{el.textContent='';delete el.dataset.tone;},3500);
 }
 let _imgLbCleanup=null;
-function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','launch-wizard-modal','img-lightbox-modal');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');delete modal.dataset.material;delete modal.dataset.artifactTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
+function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','launch-wizard-modal','img-lightbox-modal','routing-profile-modal');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');delete modal.dataset.material;delete modal.dataset.artifactTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
 function _clearModalInert(){$('#workspace').inert=false;$('#mobileNav').inert=false;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=false;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=false;}
 function close(){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof closeApPicker==='function')closeApPicker();if(typeof closeItemMenu==='function')closeItemMenu();if(typeof closeAgentPlusMenu==='function')closeAgentPlusMenu();if(typeof closeOrgViewMenu==='function')closeOrgViewMenu();if(modal.open)modal.close();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}
 function renderZoomableImageStageHtml(url,label){
@@ -669,7 +669,7 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
       officeState.omniAgent=nextAgent;
       officeState.omniParams=nextParams;
     }
-    if(typeof syncExecCascadeTrigger==='function'){
+    if(triggerEl&&typeof syncExecCascadeTrigger==='function'){
       syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
     }else if(page==='office'&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace()){}
     else{render();}
@@ -746,6 +746,26 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
         keepOpen,
         triggerEl,
       });
+    }
+    return;
+  }
+
+  if(scope==='profile-modal-stage'||scope==='profile-modal-fallback'){
+    const st=window._routingProfileModalState;
+    if(st){
+      if(scope==='profile-modal-stage'){
+        const stage=(st.stages||[]).find(s=>s&&s.id===routingSlot);
+        if(stage){
+          stage.agent=nextAgent;
+          stage.model_params=compactParams;
+        }
+      }else if(scope==='profile-modal-fallback'){
+        st.executorFallback=nextAgent;
+        st.executorFallbackParams=compactParams;
+      }
+    }
+    if(typeof syncExecCascadeTrigger==='function'){
+      syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
     }
     return;
   }
@@ -1210,7 +1230,7 @@ async function refresh(quiet=false){
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
       ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.rc-profiles-bar,.rc-compose-editor'))
-      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput'].includes(document.activeElement?.id);
+      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput'].includes(document.activeElement?.id);
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
       const patchedOffice=quiet&&page==='office'&&changed&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace();
@@ -2320,23 +2340,16 @@ async function command(cmd,key,triggerEl=null){
     case 'opensettings':{
       closeSessionMenu();
       if(modal.open)close();
-      let openNewProfile=false;
+      if(key==='set-sec-routing:new'&&typeof openRoutingProfileModal==='function'){
+        openRoutingProfileModal();
+        break;
+      }
       let scrollRouting=false;
-      if(key==='set-sec-routing:new'){
-        settingsSection='set-sec-routing';
-        openNewProfile=true;
-        scrollRouting=true;
-      }else if(key==='set-sec-routing'){
+      if(key==='set-sec-routing'){
         settingsSection='set-sec-routing';
         scrollRouting=true;
       }else if(key){
         settingsSection=key;
-      }
-      if(openNewProfile&&window._routingUiState){
-        window._routingUiState.creatingProfile=true;
-        window._routingUiState.editingProfileId='';
-        window._routingUiState.profileNameDraft='';
-        window._routingUiState.profileKind=(data?.providers?.routing?.mode==='auto')?'auto':'pipeline';
       }
       if(typeof isMobileViewport==='function'&&isMobileViewport()){
         settingsOpen=false;
@@ -2350,30 +2363,12 @@ async function command(cmd,key,triggerEl=null){
       if(scrollRouting){
         document.querySelector('#settingsModalRoot .lw-routing-box,.settings-page .lw-routing-box')?.scrollIntoView({behavior:'auto',block:'start'});
       }
-      if(openNewProfile)document.getElementById('routingProfileName')?.focus();
       break;}
     case 'editroutingprofile':{
       closeSessionMenu();
-      if(modal.open)close();
-      settingsSection='set-sec-routing';
-      const pr=(data?.providers?.routing?.profiles||[]).find(x=>x&&x.id===key);
-      if(pr&&window._routingUiState){
-        window._routingUiState.creatingProfile=false;
-        window._routingUiState.editingProfileId=pr.id;
-        window._routingUiState.profileNameDraft=pr.name;
-        window._routingUiState.profileKind=pr.kind||'pipeline';
-        window._routingUiState.composeMode=pr.compose_mode||'route';
-        window._routingUiState.composeItems=(pr.compose_items||[]).map(it=>({...it}));
+      if(typeof openRoutingProfileModal==='function'){
+        openRoutingProfileModal({profileId:key});
       }
-      if(typeof isMobileViewport==='function'&&isMobileViewport()){
-        settingsOpen=false;
-        if(typeof officeState!=='undefined')officeState.theaterOpen=false;
-        canvasTask=null;leaveDetail();page='settings';render();resetPageScroll();
-      }else{
-        settingsOpen=true;
-        render();
-      }
-      document.querySelector('#settingsModalRoot .lw-routing-box,.settings-page .lw-routing-box')?.scrollIntoView({behavior:'auto',block:'start'});
       break;}
     case 'closesettings':{
       settingsOpen=false;
@@ -3558,7 +3553,12 @@ async function command(cmd,key,triggerEl=null){
       }
       render();
       break;}
-    case 'newroutingprofile':{
+    case 'newroutingprofile':
+    case 'newroutingprofilemodal':{
+      if(typeof openRoutingProfileModal==='function'&&!window._routingUiState?.fullscreen){
+        openRoutingProfileModal();
+        break;
+      }
       if(window._routingUiState){
         window._routingUiState.creatingProfile=true;
         window._routingUiState.editingProfileId='';
@@ -3569,9 +3569,18 @@ async function command(cmd,key,triggerEl=null){
       render();
       document.getElementById('routingProfileName')?.focus();
       break;}
+    case 'newroutingprofilepreset':{
+      if(typeof openRoutingProfileModal==='function'){
+        openRoutingProfileModal({preset:key});
+      }
+      break;}
     case 'newcompositeprofile':{
       const profs=data?.providers?.routing?.profiles||[];
       if(!profs.length){toast('请先创建至少 1 套基础调度策略');break;}
+      if(typeof openRoutingProfileModal==='function'&&!window._routingUiState?.fullscreen){
+        openRoutingProfileModal({kind:'composite'});
+        break;
+      }
       if(window._routingUiState){
         window._routingUiState.creatingProfile=true;
         window._routingUiState.editingProfileId='';
@@ -3582,6 +3591,182 @@ async function command(cmd,key,triggerEl=null){
       }
       render();
       document.getElementById('routingProfileName')?.focus();
+      break;}
+    case 'rpmapplypreset':{
+      if(typeof applyRoutingProfileModalPreset==='function')applyRoutingProfileModalPreset(key);
+      break;}
+    case 'rpmsetkind':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      st.kind=['pipeline','auto','composite'].includes(key)?key:'pipeline';
+      if(st.kind==='composite'&&(!Array.isArray(st.composeItems)||!st.composeItems.length)){
+        const other=(data?.providers?.routing?.profiles||[]).filter(p=>p&&p.id!==st.editingId);
+        st.composeItems=other.slice(0,2).map((p,i)=>({profile_id:p.id,domain:i===0?'code':'any',condition:'',label:''}));
+      }
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmsetstrategy':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      st.strategy=['quality','balanced','fast'].includes(key)?key:'balanced';
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmaddstage':{
+      const st=window._routingProfileModalState;
+      if(!st||!Array.isArray(st.stages)||st.stages.length>=8)break;
+      const newId='st_'+Math.random().toString(36).slice(2,8);
+      st.stages.push({id:newId,name:`环节 ${st.stages.length+1}`,role:'execute',role_label:'执行',duty:'',agent:'auto',model_params:{}});
+      st.editingStageId=newId;
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmremovestage':{
+      const st=window._routingProfileModalState;
+      if(!st||!Array.isArray(st.stages)||st.stages.length<=1)break;
+      st.stages=st.stages.filter(s=>s.id!==key);
+      if(st.editingStageId===key)st.editingStageId='';
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmtogglestageedit':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      st.editingStageId=st.editingStageId===key?'':key;
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmsetstagerole':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      const [sid,rk]=String(key||'').split(':');
+      const stage=(st.stages||[]).find(s=>s.id===sid);
+      if(stage&&['plan','execute','review'].includes(rk)){
+        stage.role=rk;
+        stage.role_label=rk==='plan'?'思考':(rk==='review'?'验收':'执行');
+      }
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmtogglebriefplan':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      st.briefPlan=!st.briefPlan;
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmsetcomposemode':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      st.composeMode=key==='chain'?'chain':'route';
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmaddcompose':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      const other=(data?.providers?.routing?.profiles||[]).filter(p=>p&&p.id!==st.editingId);
+      if(!other.length||st.composeItems.length>=8)break;
+      st.composeItems.push({profile_id:other[0].id,domain:'any',condition:'',label:''});
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmrmcompose':{
+      const st=window._routingProfileModalState;
+      const idx=Number(key);
+      if(!st||Number.isNaN(idx))break;
+      st.composeItems=(st.composeItems||[]).filter((_,i)=>i!==idx);
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'rpmmovecompose':{
+      const st=window._routingProfileModalState;
+      const [idxStr,deltaStr]=String(key||'').split(':');
+      const idx=Number(idxStr),delta=Number(deltaStr);
+      if(!st||Number.isNaN(idx)||Number.isNaN(delta))break;
+      const items=[...(st.composeItems||[])];
+      const nextIdx=idx+delta;
+      if(idx<0||nextIdx<0||nextIdx>=items.length)break;
+      const [it]=items.splice(idx,1);
+      items.splice(nextIdx,0,it);
+      st.composeItems=items;
+      if(typeof renderRoutingProfileModalBody==='function')renderRoutingProfileModalBody();
+      break;}
+    case 'saveroutingprofilemodal':{
+      const st=window._routingProfileModalState;
+      if(!st)break;
+      const nameInp=document.getElementById('routingProfileName');
+      const nameVal=String(nameInp?.value??st.name??'').trim();
+      if(!nameVal){toast('请输入策略名称');nameInp?.focus();break;}
+      const nlInp=document.getElementById('rpmNlPref');
+      if(nlInp)st.nlPreference=String(nlInp.value||'').trim();
+      let payload=null;
+      if(st.kind==='composite'){
+        const items=(st.composeItems||[]).map((it,i)=>{
+          const condEl=document.getElementById(`rpmCompCond_${i}`);
+          return {...it,condition:String(condEl?condEl.value:(it.condition||'')).trim()};
+        });
+        if(!items.length){toast('请至少添加 1 个子策略');break;}
+        payload={
+          ...(st.editingId?{id:st.editingId}:{}),
+          name:nameVal,
+          kind:'composite',
+          compose_mode:st.composeMode==='chain'?'chain':'route',
+          compose_items:items,
+        };
+      }else if(st.kind==='auto'){
+        payload={
+          ...(st.editingId?{id:st.editingId}:{}),
+          name:nameVal,
+          kind:'auto',
+          mode:'auto',
+          strategy:['quality','balanced','fast'].includes(st.strategy)?st.strategy:'balanced',
+          nl_preference:st.nlPreference||'',
+          brief_plan:st.briefPlan!==false,
+        };
+      }else{
+        const cleanStages=(st.stages||[]).map((s,idx)=>({
+          id:s.id||`st_${idx+1}`,
+          name:String(s.name||'').trim()||`环节 ${idx+1}`,
+          role:['plan','execute','review'].includes(s.role)?s.role:'execute',
+          role_label:String(s.role_label||'').trim()||(s.role==='plan'?'思考':(s.role==='review'?'验收':'执行')),
+          duty:String(s.duty||'').trim(),
+          agent:s.agent||'auto',
+          model_params:s.model_params||{},
+        }));
+        const planStage=cleanStages.find(s=>s.role==='plan')||cleanStages[0];
+        const execStage=cleanStages.find(s=>s.role==='execute')||cleanStages[Math.min(1,cleanStages.length-1)];
+        const revStage=cleanStages.find(s=>s.role==='review')||cleanStages[cleanStages.length-1];
+        payload={
+          ...(st.editingId?{id:st.editingId}:{}),
+          name:nameVal,
+          kind:'pipeline',
+          mode:'role',
+          strategy:'balanced',
+          nl_preference:'',
+          brief_plan:st.briefPlan!==false,
+          planner:planStage?.agent||'auto',
+          executor:execStage?.agent||'auto',
+          executor_fallback:st.executorFallback||'auto',
+          executor_fallback_params:st.executorFallbackParams||{},
+          reviewer:revStage?.agent||'auto',
+          stages:cleanStages,
+        };
+      }
+      const applyTarget=st.applyTarget;
+      const r=await api('/api/providers/routing',{save_profile:payload});
+      data=r.state;
+      const savedList=data?.providers?.routing?.profiles||[];
+      const saved=(st.editingId&&savedList.find(p=>p.id===st.editingId))||savedList.find(p=>p.name===nameVal)||savedList[savedList.length-1];
+      close();
+      render();
+      if(applyTarget&&applyTarget.scope&&saved?.id&&typeof commitExecCascadeSelection==='function'){
+        const trigEl=applyTarget.triggerId?document.querySelector(`[data-picker-trigger="${CSS.escape(applyTarget.triggerId)}"]`):null;
+        await commitExecCascadeSelection({
+          scope:applyTarget.scope,
+          taskId:applyTarget.taskId||'',
+          threadId:applyTarget.threadId||'',
+          routingSlot:'',
+          agent:'route:'+saved.id,
+          modelParams:typeof emptyModelParams==='function'?emptyModelParams():{},
+          triggerEl:trigEl,
+          keepOpen:false,
+        });
+        toast(`已保存并切换为「${nameVal}」`);
+      }else{
+        toast(`已保存调度策略「${nameVal}」`);
+      }
       break;}
     case 'selectroutingprofile':{
       const pr=(data?.providers?.routing?.profiles||[]).find(x=>x&&x.id===key);
@@ -3710,6 +3895,7 @@ async function command(cmd,key,triggerEl=null){
         window._routingUiState.profileNameDraft='';
         window._routingUiState.profileKind=(data?.providers?.routing?.mode==='auto')?'auto':'pipeline';
       }
+      if(modal.open&&modal.classList.contains('routing-profile-modal'))close();
       render();
       toast('已删除自定义调度策略');
       break;}
@@ -4465,6 +4651,20 @@ document.addEventListener('change',async e=>{
       }
     }catch(err){
       fail(err);
+    }
+    return;
+  }
+  if(e.target.id&&e.target.id.startsWith('rpmCompProf_')){
+    const idx=Number(e.target.id.slice('rpmCompProf_'.length));
+    if(window._routingProfileModalState&&Array.isArray(window._routingProfileModalState.composeItems)&&window._routingProfileModalState.composeItems[idx]){
+      window._routingProfileModalState.composeItems[idx].profile_id=String(e.target.value||'');
+    }
+    return;
+  }
+  if(e.target.id&&e.target.id.startsWith('rpmCompDom_')){
+    const idx=Number(e.target.id.slice('rpmCompDom_'.length));
+    if(window._routingProfileModalState&&Array.isArray(window._routingProfileModalState.composeItems)&&window._routingProfileModalState.composeItems[idx]){
+      window._routingProfileModalState.composeItems[idx].domain=String(e.target.value||'any');
     }
     return;
   }
@@ -5452,8 +5652,30 @@ document.addEventListener('input',e=>{
     const f=e.target.closest('form');
     if(f)f.classList.toggle('has-draft',Boolean(e.target.value.trim()));
   }
-  if(e.target?.id==='routingProfileName'&&window._routingUiState){
-    window._routingUiState.profileNameDraft=e.target.value;
+  if(e.target?.id==='routingProfileName'){
+    if(window._routingUiState)window._routingUiState.profileNameDraft=e.target.value;
+    if(window._routingProfileModalState)window._routingProfileModalState.name=e.target.value;
+  }
+  if(e.target?.id==='rpmNlPref'&&window._routingProfileModalState){
+    window._routingProfileModalState.nlPreference=e.target.value;
+  }
+  if(e.target?.dataset?.rpmStageId&&window._routingProfileModalState){
+    const sid=e.target.dataset.rpmStageId;
+    const fld=e.target.dataset.rpmStageField;
+    const stage=(window._routingProfileModalState.stages||[]).find(s=>s&&s.id===sid);
+    if(stage&&(fld==='name'||fld==='duty')){
+      stage[fld]=e.target.value;
+      if(fld==='name'){
+        const rowTitle=e.target.closest('.rpm-stage-item')?.querySelector('.rpm-stage-lead strong');
+        if(rowTitle)rowTitle.textContent=e.target.value.trim()||'环节';
+      }
+    }
+  }
+  if(e.target?.id&&e.target.id.startsWith('rpmCompCond_')&&window._routingProfileModalState){
+    const idx=Number(e.target.id.slice('rpmCompCond_'.length));
+    if(Array.isArray(window._routingProfileModalState.composeItems)&&window._routingProfileModalState.composeItems[idx]){
+      window._routingProfileModalState.composeItems[idx].condition=e.target.value;
+    }
   }
   if(e.target?.id&&e.target.id.startsWith('rcCompCond_')&&window._routingUiState){
     const idx=Number(e.target.id.slice('rcCompCond_'.length));
@@ -5464,6 +5686,14 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('toggle',e=>{
   const det=e.target;
+  if(det?.id==='routingAdvFold'&&window._routingUiState){
+    window._routingUiState.advOpen=Boolean(det.open);
+    return;
+  }
+  if(det?.id==='rpmAdvFold'&&window._routingProfileModalState){
+    window._routingProfileModalState.advOpen=Boolean(det.open);
+    return;
+  }
   if(!det?.classList?.contains('cf-work-details'))return;
   const wid=det.dataset.workId;
   if(wid&&typeof openWorkStreams!=='undefined'){

@@ -254,6 +254,7 @@ const _routingCanvasState = {
   simResult: null,
   simBusy: false,
   lanesOpen: false,
+  advOpen: false,
   fullscreen: false,
   selectedStageId: '',
   inlineEditOpen: false,
@@ -265,6 +266,407 @@ const _routingCanvasState = {
   composeItems: [],
 };
 if (typeof window !== 'undefined') window._routingUiState = _routingCanvasState;
+
+const _routingProfileModalState = {
+  editingId: '',
+  name: '',
+  kind: 'pipeline',
+  strategy: 'balanced',
+  nlPreference: '',
+  briefPlan: true,
+  executorFallback: 'auto',
+  executorFallbackParams: {},
+  stages: [],
+  editingStageId: '',
+  advOpen: false,
+  composeMode: 'route',
+  composeItems: [],
+  applyTarget: null,
+  lastPresetKey: '',
+};
+if (typeof window !== 'undefined') window._routingProfileModalState = _routingProfileModalState;
+
+function _defaultRoutingModalStages() {
+  return [
+    { id: 'planner', name: '任务拆解', role: 'plan', role_label: '思考', duty: '', agent: 'auto', model_params: {} },
+    { id: 'executor', name: '任务执行', role: 'execute', role_label: '执行', duty: '', agent: 'auto', model_params: {} },
+    { id: 'reviewer', name: '自动验收', role: 'review', role_label: '验收', duty: '', agent: 'auto', model_params: {} },
+  ];
+}
+
+function _buildRoutingProfilePreset(presetKey) {
+  const prov = getProvidersState();
+  const clis = Array.isArray(prov.cli_agents) ? prov.cli_agents : [];
+  const enabledSet = new Set(clis.filter(c => c && c.enabled).map(c => c.id));
+  const pickEnabled = (preferred) => {
+    for (const id of preferred) {
+      if (enabledSet.has(id)) return id;
+    }
+    return 'auto';
+  };
+  if (presetKey === 'code_delivery') {
+    return {
+      key: 'code_delivery',
+      name: '代码深度交付',
+      kind: 'pipeline',
+      strategy: 'quality',
+      nlPreference: '',
+      briefPlan: true,
+      executorFallback: 'auto',
+      executorFallbackParams: {},
+      stages: [
+        { id: 'planner', name: '任务拆解', role: 'plan', role_label: '思考', duty: '', agent: pickEnabled(['antigravity', 'claude']), model_params: {} },
+        { id: 'executor', name: '代码实现', role: 'execute', role_label: '执行', duty: '', agent: pickEnabled(['codex', 'claude']), model_params: {} },
+        { id: 'reviewer', name: '质量验收', role: 'review', role_label: '验收', duty: '', agent: pickEnabled(['claude', 'antigravity']), model_params: {} },
+      ],
+    };
+  }
+  if (presetKey === 'research_writing') {
+    return {
+      key: 'research_writing',
+      name: '调研与方案写作',
+      kind: 'auto',
+      strategy: 'quality',
+      nlPreference: '方案调研与长文写作优先 Claude，资料检索与整理自动择优',
+      briefPlan: true,
+      executorFallback: 'auto',
+      executorFallbackParams: {},
+      stages: _defaultRoutingModalStages(),
+    };
+  }
+  if (presetKey === 'quick_qa') {
+    return {
+      key: 'quick_qa',
+      name: '极速问答',
+      kind: 'auto',
+      strategy: 'fast',
+      nlPreference: '简单问题直接用最快模型直出，不做多余拆解',
+      briefPlan: false,
+      executorFallback: 'auto',
+      executorFallbackParams: {},
+      stages: _defaultRoutingModalStages(),
+    };
+  }
+  return null;
+}
+
+function applyRoutingProfileModalPreset(presetKey) {
+  const preset = _buildRoutingProfilePreset(presetKey);
+  if (!preset) return;
+  const st = _routingProfileModalState;
+  const prevPresetName = st.lastPresetKey ? (_buildRoutingProfilePreset(st.lastPresetKey)?.name || '') : '';
+  if (!st.name || st.name === prevPresetName) {
+    st.name = preset.name;
+  }
+  st.kind = preset.kind;
+  st.strategy = preset.strategy;
+  st.nlPreference = preset.nlPreference;
+  st.briefPlan = preset.briefPlan;
+  st.executorFallback = preset.executorFallback;
+  st.executorFallbackParams = {};
+  st.stages = preset.stages.map(s => ({ ...s, model_params: { ...(s.model_params || {}) } }));
+  st.editingStageId = '';
+  st.lastPresetKey = preset.key;
+  renderRoutingProfileModalBody();
+}
+
+function openRoutingProfileModal(opts = {}) {
+  const r = getProvidersState().routing || {};
+  const profiles = Array.isArray(r.profiles) ? r.profiles : [];
+  const existing = opts.profileId ? profiles.find(p => p && p.id === opts.profileId) : null;
+  const st = _routingProfileModalState;
+  st.applyTarget = opts.applyTarget || null;
+  st.editingStageId = '';
+  st.advOpen = false;
+  st.lastPresetKey = '';
+
+  if (existing) {
+    st.editingId = existing.id;
+    st.name = existing.name || '';
+    st.kind = existing.kind === 'composite' ? 'composite' : (existing.mode === 'auto' ? 'auto' : 'pipeline');
+    st.strategy = ['quality', 'balanced', 'fast'].includes(existing.strategy) ? existing.strategy : 'balanced';
+    st.nlPreference = existing.nl_preference || '';
+    st.briefPlan = existing.brief_plan !== false;
+    st.executorFallback = existing.executor_fallback || 'auto';
+    st.executorFallbackParams = { ...(existing.executor_fallback_params || {}) };
+    st.stages = Array.isArray(existing.stages) && existing.stages.length
+      ? existing.stages.map(s => ({ ...s, model_params: { ...(s.model_params || {}) } }))
+      : _defaultRoutingModalStages();
+    st.composeMode = existing.compose_mode === 'chain' ? 'chain' : 'route';
+    st.composeItems = Array.isArray(existing.compose_items) ? existing.compose_items.map(it => ({ ...it })) : [];
+  } else {
+    st.editingId = '';
+    st.name = '';
+    const requestedKind = opts.kind || 'pipeline';
+    st.kind = ['pipeline', 'auto', 'composite'].includes(requestedKind) ? requestedKind : 'pipeline';
+    st.strategy = 'balanced';
+    st.nlPreference = '';
+    st.briefPlan = true;
+    st.executorFallback = 'auto';
+    st.executorFallbackParams = {};
+    st.stages = _defaultRoutingModalStages();
+    st.composeMode = 'route';
+    st.composeItems = st.kind === 'composite'
+      ? profiles.slice(0, 2).map((p, i) => ({ profile_id: p.id, domain: i === 0 ? 'code' : 'any', condition: '', label: '' }))
+      : [];
+    if (opts.preset) {
+      const preset = _buildRoutingProfilePreset(opts.preset);
+      if (preset) {
+        st.name = preset.name;
+        st.kind = preset.kind;
+        st.strategy = preset.strategy;
+        st.nlPreference = preset.nlPreference;
+        st.briefPlan = preset.briefPlan;
+        st.stages = preset.stages.map(s => ({ ...s, model_params: { ...(s.model_params || {}) } }));
+        st.lastPresetKey = preset.key;
+      }
+    }
+  }
+
+  const title = existing ? '编辑自定义调度策略' : '新建自定义调度策略';
+  show(title, '<div id="routingProfileModalBody"></div>');
+  modal.classList.add('routing-profile-modal');
+  renderRoutingProfileModalBody();
+  document.getElementById('routingProfileName')?.focus({ preventScroll: true });
+}
+
+function renderRoutingProfileModalBody() {
+  const wrap = document.getElementById('routingProfileModalBody');
+  if (!wrap) return;
+  const st = _routingProfileModalState;
+  const r = getProvidersState().routing || {};
+  const otherProfiles = (Array.isArray(r.profiles) ? r.profiles : []).filter(p => p && p.id !== st.editingId);
+  const canComposite = otherProfiles.length >= 1 || st.kind === 'composite';
+  const pickerFn = typeof richPicker === 'function' ? richPicker : null;
+  const stages = Array.isArray(st.stages) && st.stages.length ? st.stages : _defaultRoutingModalStages();
+  if (!st.stages.length) st.stages = stages;
+
+  const presetsHtml = (!st.editingId && st.kind !== 'composite')
+    ? `<div class="rpm-presets">
+        <span class="rpm-presets-lbl">快速套用</span>
+        <div class="rpm-presets-row">
+          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'code_delivery' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="code_delivery">代码交付</button>
+          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'research_writing' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="research_writing">调研与写作</button>
+          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'quick_qa' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="quick_qa">极速问答</button>
+        </div>
+      </div>`
+    : '';
+
+  const modeSegHtml = `<div class="rpm-field">
+      <span class="rpm-lbl">调度方式</span>
+      <div class="lw-mode-seg rpm-mode-seg" role="group" aria-label="调度方式">
+        <button type="button" class="lw-mode-seg-btn ${st.kind === 'pipeline' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="pipeline" aria-pressed="${st.kind === 'pipeline'}">分工流水线</button>
+        <button type="button" class="lw-mode-seg-btn ${st.kind === 'auto' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="auto" aria-pressed="${st.kind === 'auto'}">一句话规则</button>
+        ${canComposite ? `<button type="button" class="lw-mode-seg-btn ${st.kind === 'composite' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="composite" aria-pressed="${st.kind === 'composite'}">多策略组合</button>` : ''}
+      </div>
+    </div>`;
+
+  let bodyHtml = '';
+  if (st.kind === 'pipeline') {
+    const roleChoices = [
+      ['plan', '思考'],
+      ['execute', '执行'],
+      ['review', '验收'],
+    ];
+    const stageRowsHtml = stages.map((sc, idx) => {
+      const roleInfo = ROUTING_ROLE_META[sc.role] || ROUTING_ROLE_META.execute;
+      const isEditingStage = st.editingStageId === sc.id;
+      const pickerHtml = typeof renderExecCascadePicker === 'function'
+        ? renderExecCascadePicker({
+            id: `rpmStagePicker_${sc.id}`,
+            name: 'agent',
+            scope: 'profile-modal-stage',
+            routingSlot: sc.id,
+            agentId: sc.agent || 'auto',
+            modelParams: sc.model_params || {},
+            hideCustomRouting: true,
+            includeAuto: true,
+            allowOfflineCli: true,
+            title: sc.name,
+            ariaLabel: sc.name,
+            align: 'right',
+            extraClass: 'is-block select-pill-form',
+            btnClass: 'ap-form-picker-btn',
+          })
+        : '';
+      const subEditHtml = isEditingStage
+        ? `<div class="rpm-stage-sub">
+            <div class="rpm-stage-sub-grid">
+              <label class="rpm-sub-field">
+                <span>环节名称</span>
+                <input id="rpmStageName_${esc(sc.id)}" type="text" maxlength="24" value="${esc(sc.name || '')}" data-rpm-stage-id="${esc(sc.id)}" data-rpm-stage-field="name" placeholder="如：安全审查">
+              </label>
+              <div class="rpm-sub-field">
+                <span>类型</span>
+                <div class="rc-role-seg" role="group" aria-label="环节类型">
+                  ${roleChoices.map(([rk, rlbl]) => `<button type="button" class="rc-role-opt ${sc.role === rk ? 'is-active' : ''}" data-cmd="rpmsetstagerole" data-key="${esc(sc.id)}:${rk}">${esc(rlbl)}</button>`).join('')}
+                </div>
+              </div>
+            </div>
+            <label class="rpm-sub-field">
+              <span>职责说明（可选）</span>
+              <input id="rpmStageDuty_${esc(sc.id)}" type="text" maxlength="160" value="${esc(sc.duty || '')}" data-rpm-stage-id="${esc(sc.id)}" data-rpm-stage-field="duty" placeholder="如：重点检查边界用例与权限安全">
+            </label>
+          </div>`
+        : '';
+      return `<div class="rpm-stage-item ${isEditingStage ? 'is-editing' : ''}">
+        <div class="rpm-stage-row">
+          <div class="rpm-stage-lead">
+            <span class="rc-step-badge">${idx + 1}</span>
+            <strong class="truncate">${esc(sc.name || roleInfo.label)}</strong>
+            <span class="rc-role-tag is-${esc(sc.role || 'execute')}">${esc(sc.role_label || roleInfo.label)}</span>
+          </div>
+          <div class="rpm-stage-picker">${pickerHtml}</div>
+          <div class="rpm-stage-acts">
+            <button type="button" class="icon-btn-xs" data-cmd="rpmtogglestageedit" data-key="${esc(sc.id)}" title="${isEditingStage ? '收起环节编辑' : '修改环节名称或职责'}">${ICONS.compose}</button>
+            ${stages.length > 1 ? `<button type="button" class="icon-btn-xs" data-cmd="rpmremovestage" data-key="${esc(sc.id)}" title="移除此环节">×</button>` : ''}
+          </div>
+        </div>
+        ${subEditHtml}
+      </div>`;
+    }).join('');
+
+    const fbPickerHtml = typeof renderExecCascadePicker === 'function'
+      ? renderExecCascadePicker({
+          id: 'rpmFallbackPicker',
+          name: 'executor_fallback',
+          scope: 'profile-modal-fallback',
+          routingSlot: 'executor_fallback',
+          agentId: st.executorFallback || 'auto',
+          modelParams: st.executorFallbackParams || {},
+          hideCustomRouting: true,
+          includeAuto: true,
+          includeNone: true,
+          allowOfflineCli: true,
+          title: '执行备选顺延',
+          ariaLabel: '执行备选顺延',
+          align: 'right',
+          extraClass: 'is-block select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+        })
+      : '';
+
+    bodyHtml = `<div class="rpm-field">
+        <div class="rpm-lbl-row">
+          <span class="rpm-lbl">各环节交给谁</span>
+          ${stages.length < 8 ? `<button type="button" class="btn-sm btn-ghost" data-cmd="rpmaddstage">+ 添加环节</button>` : ''}
+        </div>
+        <div class="rpm-stage-list">${stageRowsHtml}</div>
+      </div>
+      <details class="rpm-adv-fold" id="rpmAdvFold" ${st.advOpen ? 'open' : ''}>
+        <summary><span>更多选项</span><small>备选顺延 · 短任务先规划</small></summary>
+        <div class="rpm-adv-body">
+          <div class="rpm-adv-row">
+            <div class="rpm-adv-copy">
+              <strong>执行备选顺延</strong>
+              <small>主执行离线或忙时自动接力</small>
+            </div>
+            <div class="rpm-adv-ctrl">${fbPickerHtml}</div>
+          </div>
+          <div class="rpm-adv-row">
+            <div class="rpm-adv-copy">
+              <strong>短任务也先走思考规划</strong>
+              <small>关闭后，简单提问直接跳过拆解环节</small>
+            </div>
+            <button type="button" role="switch" aria-checked="${st.briefPlan ? 'true' : 'false'}" aria-label="短任务也先走思考规划" class="ap-switch ${st.briefPlan ? 'is-on' : ''}" data-cmd="rpmtogglebriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+          </div>
+        </div>
+      </details>`;
+  } else if (st.kind === 'auto') {
+    const tiers = [
+      ['balanced', '均衡（推荐）', '自动权衡质量与速度'],
+      ['quality', '质量优先', '优先强模型与完整拆解'],
+      ['fast', '极速省钱', '短问直出，优先轻量快模型'],
+    ];
+    bodyHtml = `<div class="rpm-field">
+        <span class="rpm-lbl">优先倾向</span>
+        <div class="rc-strategy-row rpm-tier-row" role="group" aria-label="智能调度档位">
+          ${tiers.map(([k, lbl, tip]) => `<button type="button" class="rc-strat-pill ${st.strategy === k ? 'is-active' : ''}" data-cmd="rpmsetstrategy" data-key="${k}" aria-pressed="${st.strategy === k}">
+            <strong>${esc(lbl)}</strong>
+            <small>${esc(tip)}</small>
+          </button>`).join('')}
+        </div>
+      </div>
+      <label class="rpm-field">
+        <span class="rpm-lbl">一句话规则（可选）</span>
+        <textarea id="rpmNlPref" rows="2" placeholder="例：改代码优先 Codex，写方案用 Claude，简单问答用 DeepSeek">${esc(st.nlPreference || '')}</textarea>
+      </label>`;
+  } else {
+    const compMode = st.composeMode === 'chain' ? 'chain' : 'route';
+    const items = Array.isArray(st.composeItems) ? st.composeItems : [];
+    const domOpts = [
+      ['any', '通用兜底'],
+      ['code', '代码与研发'],
+      ['analysis', '方案与长文'],
+      ['browser', '桌面与浏览器'],
+      ['vision', '多模态读图'],
+      ['quick', '短问直出'],
+    ];
+    const profOpts = otherProfiles.map(p => ({ value: p.id, label: p.name }));
+    const rowsHtml = items.map((ci, idx) => {
+      const selProfOpts = profOpts.map(o => ({ ...o, selected: o.value === ci.profile_id }));
+      const selDomOpts = domOpts.map(([v, l]) => ({ value: v, label: l, selected: v === (ci.domain || 'any') }));
+      return `<div class="rc-compose-row">
+        <span class="rc-compose-idx">${idx + 1}</span>
+        <div class="rc-compose-col is-prof">${pickerFn ? pickerFn({
+          id: `rpmCompProf_${idx}`,
+          title: '选择子策略',
+          ariaLabel: '选择子策略',
+          layout: 'compact',
+          extraClass: 'is-block select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+          options: selProfOpts,
+        }) : ''}</div>
+        ${compMode === 'route' ? `<div class="rc-compose-col is-dom">${pickerFn ? pickerFn({
+          id: `rpmCompDom_${idx}`,
+          title: '命中场景',
+          ariaLabel: '命中场景',
+          layout: 'compact',
+          extraClass: 'is-block select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+          options: selDomOpts,
+        }) : ''}</div>
+        <input id="rpmCompCond_${idx}" class="rc-compose-cond" type="text" value="${esc(ci.condition || '')}" placeholder="关键词（可选）">` : ''}
+        <div class="rc-compose-row-acts">
+          <button type="button" class="icon-btn-xs" data-cmd="rpmmovecompose" data-key="${idx}:-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+          <button type="button" class="icon-btn-xs" data-cmd="rpmmovecompose" data-key="${idx}:1" ${idx === items.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+          <button type="button" class="icon-btn-xs" data-cmd="rpmrmcompose" data-key="${idx}" title="移除">×</button>
+        </div>
+      </div>`;
+    }).join('');
+    bodyHtml = `<div class="rpm-field">
+        <div class="rc-compose-head">
+          <div class="lw-mode-seg" role="group" aria-label="组合方式">
+            <button type="button" class="lw-mode-seg-btn ${compMode === 'route' ? 'is-active' : ''}" data-cmd="rpmsetcomposemode" data-key="route">按场景分发</button>
+            <button type="button" class="lw-mode-seg-btn ${compMode === 'chain' ? 'is-active' : ''}" data-cmd="rpmsetcomposemode" data-key="chain">顺序串联</button>
+          </div>
+          <button type="button" class="btn-sm" data-cmd="rpmaddcompose" ${(!otherProfiles.length || items.length >= 8) ? 'disabled' : ''}>+ 添加子策略</button>
+        </div>
+        <div class="rc-compose-list">${rowsHtml || '<div class="hint">点击「+ 添加子策略」编排已有策略</div>'}</div>
+      </div>`;
+  }
+
+  const saveLabel = st.applyTarget ? '保存并使用' : (st.editingId ? '保存修改' : '保存策略');
+  wrap.innerHTML = `<div class="rpm-wrap">
+    ${presetsHtml}
+    <label class="rpm-field">
+      <span class="rpm-lbl">策略名称</span>
+      <input id="routingProfileName" type="text" maxlength="36" value="${esc(st.name || '')}" placeholder="如：代码深度交付、周报写作" autofocus>
+    </label>
+    ${modeSegHtml}
+    ${bodyHtml}
+    <div class="rpm-foot">
+      <div class="rpm-foot-left">
+        ${st.editingId ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(st.editingId)}">删除策略</button>` : ''}
+      </div>
+      <div class="rpm-foot-right">
+        <button type="button" class="btn-sm subtle" data-cmd="closemodal">取消</button>
+        <button type="button" class="btn-sm primary" data-cmd="saveroutingprofilemodal">${esc(saveLabel)}</button>
+      </div>
+    </div>
+  </div>`;
+  if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
+}
 
 const ROUTING_STAGE_PRESETS = [
   { key: 'research', name: '需求调研', role: 'plan', duty: '梳理背景资料、约束边界与参考样本，形成清晰判断依据' },
@@ -473,7 +875,7 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
   const pickerFn = typeof richPicker === 'function' ? richPicker : null;
   const isStandardThree = !isFs && !r.custom_stages && stages.length === 3;
   const canonicalIds = { planner: 'routingPlanner', executor: 'routingExecutor', reviewer: 'routingReviewer' };
-  const stepNums = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
+  const stepNums = ['1', '2', '3', '4', '5', '6', '7', '8'];
 
   const renderSlotCard = (sc, idx, extraCls) => {
     const pickerId = isFs
@@ -483,19 +885,31 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
     const roleTagText = sc.role_label || roleInfo.label;
     const simHit = Boolean(simStepsById[sc.id] || (simStepsById['__idx_' + idx] && simStepsById['__idx_' + idx].agent === sc.agent));
     const isSel = selectedId === sc.id;
-    return `<div class="lw-routing-slot rc-node ${extraCls} ${isSel ? 'is-selected' : ''} ${simHit ? 'is-sim-hit' : ''} ${armed ? 'is-arm-target' : ''}" data-rc-drop="stage:${esc(sc.id)}" data-rc-stage-id="${esc(sc.id)}">
-      <div class="lw-routing-slot-head rc-node-head">
-        <div class="rc-node-title-row">
-          <span class="rc-step-badge">${stepNums[idx] || (idx + 1)}</span>
-          <strong class="truncate">${esc(sc.name)}</strong>
-          <span class="rc-role-tag is-${esc(sc.role)}">${esc(roleTagText)}</span>
-        </div>
-        <small class="rc-node-duty">${esc(sc.duty || roleInfo.desc)}</small>
-        <div class="rc-node-acts">
-          <button type="button" class="rc-node-act" data-cmd="selectroutingstage" data-key="${esc(sc.id)}">${isSel ? '收起设置' : '编辑职能'}</button>
-          ${stages.length > 1 ? `<button type="button" class="rc-node-act is-danger" data-cmd="removeroutingstage" data-key="${esc(sc.id)}" title="移除环节">×</button>` : ''}
-        </div>
-      </div>
+    const headHtml = isFs
+      ? `<div class="lw-routing-slot-head rc-node-head">
+          <div class="rc-node-title-row">
+            <span class="rc-step-badge">${stepNums[idx] || (idx + 1)}</span>
+            <strong class="truncate">${esc(sc.name)}</strong>
+            <span class="rc-role-tag is-${esc(sc.role)}">${esc(roleTagText)}</span>
+          </div>
+          <small class="rc-node-duty">${esc(sc.duty || roleInfo.desc)}</small>
+          <div class="rc-node-acts">
+            <button type="button" class="rc-node-act" data-cmd="selectroutingstage" data-key="${esc(sc.id)}">${isSel ? '收起设置' : '编辑职能'}</button>
+            ${stages.length > 1 ? `<button type="button" class="rc-node-act is-danger" data-cmd="removeroutingstage" data-key="${esc(sc.id)}" title="移除环节">×</button>` : ''}
+          </div>
+        </div>`
+      : `<div class="lw-routing-slot-head rc-node-head is-compact-head">
+          <div class="rc-node-title-row">
+            <span class="rc-step-badge">${stepNums[idx] || (idx + 1)}</span>
+            <strong class="truncate">${esc(sc.name)}</strong>
+            <div class="rc-node-inline-acts">
+              <button type="button" class="icon-btn-xs ${isSel ? 'is-active' : ''}" data-cmd="selectroutingstage" data-key="${esc(sc.id)}" title="${isSel ? '收起环节设置' : '编辑环节名称与职责'}">${ICONS.compose}</button>
+              ${stages.length > 1 ? `<button type="button" class="icon-btn-xs" data-cmd="removeroutingstage" data-key="${esc(sc.id)}" title="移除环节">×</button>` : ''}
+            </div>
+          </div>
+        </div>`;
+    return `<div class="lw-routing-slot rc-node ${isFs ? '' : 'is-compact-node'} ${extraCls} ${isSel ? 'is-selected' : ''} ${simHit ? 'is-sim-hit' : ''} ${armed ? 'is-arm-target' : ''}" data-rc-drop="stage:${esc(sc.id)}" data-rc-stage-id="${esc(sc.id)}">
+      ${headHtml}
       ${typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
         id: pickerId,
         name: 'agent',
@@ -565,10 +979,19 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
 
   if (isStandardThree) {
     const colClasses = ['is-col1', 'is-col2', 'is-col3'];
-    return `<div class="rc-canvas is-role-canvas">
-      <div class="lw-routing-grid rc-canvas-grid">
+    return `<div class="rc-canvas is-role-canvas is-compact-canvas">
+      <div class="lw-routing-grid rc-canvas-grid is-three-row">
         ${stages.map((sc, idx) => renderSlotCard(sc, idx, colClasses[idx] || '')).join('')}
-        ${fallbackCardHtml}
+      </div>
+    </div>`;
+  }
+
+  if (!isFs) {
+    return `<div class="rc-canvas is-role-canvas is-flex-canvas is-compact-canvas">
+      <div class="lw-routing-grid rc-stage-flow">
+        ${stages.map((sc, idx) => `${idx > 0
+          ? `<div class="rc-connector" aria-hidden="true"><span class="rc-arrow">→</span></div>`
+          : ''}${renderSlotCard(sc, idx, 'is-flow-node')}`).join('')}
       </div>
     </div>`;
   }
@@ -705,13 +1128,6 @@ function renderRoutingPolicySection(opts = {}) {
     short_badge: '',
   };
   const profilesList = Array.isArray(r.profiles) ? r.profiles : [];
-  if (_routingCanvasState.editingProfileId && !profilesList.some(p => p && p.id === _routingCanvasState.editingProfileId)) {
-    _routingCanvasState.editingProfileId = '';
-    _routingCanvasState.profileNameDraft = '';
-    if (!_routingCanvasState.creatingProfile) {
-      _routingCanvasState.profileKind = r.mode === 'auto' ? 'auto' : 'pipeline';
-    }
-  }
   const meta = _routingRoleMeta(r);
   const { cliMap, stages } = meta;
   const isRole = r.mode === 'role';
@@ -740,24 +1156,22 @@ function renderRoutingPolicySection(opts = {}) {
   const expandIcon = '<svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
 
   let bodyHtml = '';
-  if ((_routingCanvasState.creatingProfile || _routingCanvasState.editingProfileId) && _routingCanvasState.profileKind === 'composite') {
-    bodyHtml = _renderCompositeProfileEditorHtml(r, pickerFn);
-  } else if (!isRole) {
+  if (!isRole) {
     const strategies = [
-      ['quality', '质量优先', '优先高阶模型与复杂任务拆解'],
-      ['balanced', '均衡（推荐）', '按能力、历史表现与负载自动选路'],
+      ['balanced', '均衡（推荐）', '按任务特点与负载自动选路'],
+      ['quality', '质量优先', '优先强模型与完整拆解'],
       ['fast', '极速省钱', '短问直出，优先轻量快模型'],
     ];
     const parsedRules = Array.isArray(r.parsed_rules) ? r.parsed_rules : [];
     bodyHtml = `<div class="rc-strategy-row" role="group" aria-label="智能调度档位">
-        ${strategies.map(([k, lbl, tip]) => `<button type="button" class="rc-strat-pill ${strategy === k ? 'is-active' : ''}" data-cmd="setroutingstrategy" data-key="${k}" data-tip="${esc(tip)}" data-tip-pos="top" aria-pressed="${strategy === k}">
+        ${strategies.map(([k, lbl, tip]) => `<button type="button" class="rc-strat-pill ${strategy === k ? 'is-active' : ''}" data-cmd="setroutingstrategy" data-key="${k}" aria-pressed="${strategy === k}">
           <strong>${esc(lbl)}</strong>
           <small>${esc(tip)}</small>
         </button>`).join('')}
       </div>
       <div class="rc-nl-box is-inline">
         <div class="rc-nl-head">
-          <label for="routingNlPref"><strong>自然语言偏好</strong></label>
+          <label for="routingNlPref"><strong>一句话偏好</strong></label>
           <span class="hint">可选 · 可直接点名已接入模型</span>
         </div>
         <div class="rc-nl-row">
@@ -768,30 +1182,62 @@ function renderRoutingPolicySection(opts = {}) {
       </div>`;
   } else {
     bodyHtml = `<div class="lw-routing-flow-pill">
-        <span class="lw-routing-flow-tag">${r.custom_stages ? '自定义流水线' : (r.effective ? '默认分工链路' : '待选分工角色')}</span>
-        <strong>${esc(r.summary || '自动均衡调度')}</strong>
-        ${inactiveSelected.length ? `<span class="lw-routing-warn">注意：${esc(inactiveSelected.map(x => meta.roleLabel[x] || x).join('、'))} 当前未开启，运行到对应阶段将顺延</span>` : ''}
-      </div>
-      <div class="rc-canvas-toolbar">
-        <span class="hint">当前共 ${stages.length} 个执行环节（最多 8 个）</span>
+        <div class="lw-routing-flow-main">
+          <strong>${esc(r.summary || '自动均衡调度')}</strong>
+          ${inactiveSelected.length ? `<span class="lw-routing-warn">（${esc(inactiveSelected.map(x => meta.roleLabel[x] || x).join('、'))} 未开启，将顺延）</span>` : ''}
+        </div>
         <div class="rc-toolbar-acts">
-          <button type="button" class="btn-sm" data-cmd="addroutingstage" ${stages.length >= 8 ? 'disabled' : ''}>+ 添加环节</button>
-          ${r.custom_stages ? `<button type="button" class="btn-sm btn-ghost" data-cmd="resetroutingstages">恢复默认 3 环节</button>` : ''}
-          <button type="button" class="btn-sm" data-cmd="openroutingfullscreen">${expandIcon}<span>全屏编辑</span></button>
-          <button type="button" class="btn-sm btn-ghost" data-cmd="page" data-key="workflow">7 环全景编排 →</button>
+          <button type="button" class="btn-sm btn-ghost" data-cmd="addroutingstage" ${stages.length >= 8 ? 'disabled' : ''}>+ 添加环节</button>
+          ${r.custom_stages ? `<button type="button" class="btn-sm btn-ghost" data-cmd="resetroutingstages">恢复默认</button>` : ''}
         </div>
       </div>
       ${_renderRoutingStageCanvasHtml(r, meta, simStepsById, { fullscreen: false })}
-      ${selectedStage ? _renderRoutingStageInspectorHtml(selectedStage, selectedStageIdx, stages.length, cliMap, false) : ''}
-      <div class="lw-routing-opt-row">
-        <div class="lw-routing-opt-copy">
-          <strong>短任务也先走思考规划</strong>
-          <small>开启后，快速交办会按画布先经前置规划拆解；未配置角色分工或同引擎直达时自动跳过。</small>
-        </div>
-        <button type="button" id="routingBriefPlanSwitch" role="switch" aria-checked="${briefPlanOn ? 'true' : 'false'}" aria-label="短任务也先走思考规划" class="ap-switch ${briefPlanOn ? 'is-on' : ''}" data-cmd="toggleroutingbriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
-      </div>`;
+      ${selectedStage ? _renderRoutingStageInspectorHtml(selectedStage, selectedStageIdx, stages.length, cliMap, false) : ''}`;
   }
 
+  // Block 2: Custom Dispatch Profiles (cleanly separated from global default routing)
+  const profRowsHtml = profilesList.length
+    ? `<div class="rc-prof-list">${profilesList.map(pr => {
+        const kindTag = pr.kind === 'composite' ? '多策略组合' : (pr.mode === 'auto' ? '一句话规则' : '分工流水线');
+        const summaryTxt = pr.summary || (pr.mode === 'auto' ? (pr.nl_preference || '智能自动选路') : '按环节派工');
+        return `<div class="rc-prof-row">
+          <div class="rc-prof-info">
+            <div class="rc-prof-title-row">
+              <strong class="truncate">${esc(pr.name)}</strong>
+              <span class="chip">${esc(kindTag)}</span>
+            </div>
+            <small class="truncate">${esc(summaryTxt)}</small>
+          </div>
+          <div class="rc-prof-row-acts">
+            <button type="button" class="btn-sm subtle" data-cmd="editroutingprofile" data-key="${esc(pr.id)}">编辑</button>
+            <button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(pr.id)}">删除</button>
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    : `<div class="rc-prof-empty">
+        <span class="hint">常用方案存为策略后，可在输入框引擎菜单一键切换。点模板快速新建：</span>
+        <div class="rc-prof-empty-presets">
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="code_delivery">+ 代码交付</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="research_writing">+ 调研与写作</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="quick_qa">+ 极速问答</button>
+        </div>
+      </div>`;
+
+  const profilesCardHtml = `<div class="rc-profiles-card">
+    <div class="rc-profiles-card-head">
+      <div>
+        <strong>自定义调度策略${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
+        <small>独立保存多套派工方案，互不影响默认配置</small>
+      </div>
+      <div class="rc-profiles-acts">
+        ${profilesList.length ? `<button type="button" class="btn-sm subtle" data-cmd="newcompositeprofile">+ 组合多策略</button>` : ''}
+        <button type="button" class="btn-sm ${profilesList.length ? '' : 'primary'}" data-cmd="newroutingprofile">+ 新建策略</button>
+      </div>
+    </div>
+    ${profRowsHtml}
+  </div>`;
+
+  // Block 3: Collapsed Advanced Options
   const lanes = r.lane_overrides || {};
   const laneParams = r.lane_override_params || {};
   const activeLaneCount = ['computer_use', 'code', 'analysis', 'quick'].filter(k => lanes[k] && lanes[k] !== 'auto').length;
@@ -801,67 +1247,114 @@ function renderRoutingPolicySection(opts = {}) {
     { id: 'routingLaneAnalysis', key: 'analysis', title: '分析与长文', val: lanes.analysis || 'auto', mp: laneParams.analysis || {} },
     { id: 'routingLaneQuick', key: 'quick', title: '短问答直出', val: lanes.quick || 'auto', mp: laneParams.quick || {} },
   ];
-  const lanesHtml = `<details class="rc-lanes-fold" ${_routingCanvasState.lanesOpen || activeLaneCount ? 'open' : ''}>
-    <summary><span>按场景通道特派</span><small>${activeLaneCount ? `已特派 ${activeLaneCount} 条` : '默认全部自动'}</small></summary>
-    <div class="rc-lanes-grid">
-      ${laneCards.map(lc => `<div class="rc-lane-item">
-        <span class="rc-lane-lbl">${esc(lc.title)}</span>
-        ${typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
-          id: lc.id,
-          name: lc.key,
-          scope: 'routing-lane',
-          routingSlot: lc.key,
-          agentId: lc.val,
-          modelParams: lc.mp,
-          hideCustomRouting: true,
-          includeAuto: true,
-          allowOfflineCli: true,
-          title: lc.title,
-          ariaLabel: lc.title,
-          align: 'left',
-          extraClass: 'is-block select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-        }) : (pickerFn ? pickerFn({
-          id: lc.id,
-          title: lc.title,
-          ariaLabel: lc.title,
-          layout: 'compact',
-          align: 'left',
-          extraClass: 'is-block select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-          options: routingSlotPickerOptions(lc.key, lc.val, cliMap),
-        }) : '')}
-      </div>`).join('')}
+  const fbPickerHtml = typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
+    id: 'routingFallback',
+    name: 'executor_fallback',
+    scope: 'routing-fallback',
+    routingSlot: 'executor_fallback',
+    agentId: r.executor_fallback || 'auto',
+    modelParams: r.executor_fallback_params || {},
+    hideCustomRouting: true,
+    includeAuto: true,
+    includeNone: true,
+    allowOfflineCli: true,
+    title: '执行备选顺延',
+    ariaLabel: '执行备选顺延',
+    align: 'right',
+    extraClass: 'is-block select-pill-form',
+    btnClass: 'ap-form-picker-btn',
+  }) : '';
+
+  const advOpen = Boolean(_routingCanvasState.advOpen);
+  const advSummaryHint = [
+    isRole ? '备选顺延 · 短任务规划' : '',
+    activeLaneCount ? `场景特派(${activeLaneCount})` : '场景特派',
+    '试跑 · 全屏编排',
+  ].filter(Boolean).join(' · ');
+
+  const advFoldHtml = `<details class="rc-adv-fold" id="routingAdvFold" ${advOpen ? 'open' : ''}>
+    <summary><span>高级选项</span><small>${esc(advSummaryHint)}</small></summary>
+    <div class="rc-adv-body">
+      ${isRole ? `<div class="rc-adv-row">
+        <div class="rc-adv-copy">
+          <strong>执行备选顺延</strong>
+          <small>主执行离线或同线并行忙时自动接力</small>
+        </div>
+        <div class="rc-adv-picker">${fbPickerHtml}</div>
+      </div>
+      <div class="rc-adv-row">
+        <div class="rc-adv-copy">
+          <strong>短任务也先走思考规划</strong>
+          <small>关闭后，简单提问直接跳过拆解环节</small>
+        </div>
+        <button type="button" id="routingBriefPlanSwitch" role="switch" aria-checked="${briefPlanOn ? 'true' : 'false'}" aria-label="短任务也先走思考规划" class="ap-switch ${briefPlanOn ? 'is-on' : ''}" data-cmd="toggleroutingbriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+      </div>` : ''}
+      <div class="rc-adv-section">
+        <div class="rc-adv-subhead">
+          <strong>按场景通道特派</strong>
+          <small>优先级：单次指定 &gt; 场景特派 &gt; 默认调度</small>
+        </div>
+        <div class="rc-lanes-grid">
+          ${laneCards.map(lc => `<div class="rc-lane-item">
+            <span class="rc-lane-lbl">${esc(lc.title)}</span>
+            ${typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
+              id: lc.id,
+              name: lc.key,
+              scope: 'routing-lane',
+              routingSlot: lc.key,
+              agentId: lc.val,
+              modelParams: lc.mp,
+              hideCustomRouting: true,
+              includeAuto: true,
+              allowOfflineCli: true,
+              title: lc.title,
+              ariaLabel: lc.title,
+              align: 'left',
+              extraClass: 'is-block select-pill-form',
+              btnClass: 'ap-form-picker-btn',
+            }) : (pickerFn ? pickerFn({
+              id: lc.id,
+              title: lc.title,
+              ariaLabel: lc.title,
+              layout: 'compact',
+              align: 'left',
+              extraClass: 'is-block select-pill-form',
+              btnClass: 'ap-form-picker-btn',
+              options: routingSlotPickerOptions(lc.key, lc.val, cliMap),
+            }) : '')}
+          </div>`).join('')}
+        </div>
+      </div>
+      <div class="rc-adv-section">
+        ${_renderRoutingSimBarHtml(sim, 'routingSimInput', { compact: true })}
+      </div>
+      <div class="rc-adv-links">
+        <button type="button" class="btn-sm" data-cmd="openroutingfullscreen">${expandIcon}<span>全屏画布编排</span></button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="page" data-key="workflow">7 环全景编排</button>
+      </div>
     </div>
-    <div class="rc-lanes-note">优先级：单次指定 &gt; 通道特派 &gt; 自定义画布 &gt; 智能偏好</div>
   </details>`;
 
-  const profilesBarHtml = _renderRoutingProfilesBarHtml(r, { compact: true });
-  const isCompositeMode = Boolean((_routingCanvasState.creatingProfile || _routingCanvasState.editingProfileId) && _routingCanvasState.profileKind === 'composite');
-  const headTitle = standalone
-    ? (isCompositeMode ? '组合策略编排' : (isRole ? '分工画布模式' : '智能调度模式'))
-    : '调度策略';
+  const headTitle = standalone ? '默认调度方式' : '调度策略';
 
-  return `<div class="lw-routing-box">
-    <div class="lw-routing-head">
-      <div>
-        <strong>${headTitle}</strong>
-        <small>${isCompositeMode ? '按场景自动分发或顺序串联多套策略' : (isRole ? '自由增删流水线环节与全屏画布编排' : '选定档位或写一句偏好，系统自动为任务择优派工')}</small>
+  return `<div class="rc-settings-stack">
+    <div class="lw-routing-box">
+      <div class="lw-routing-head">
+        <div>
+          <strong>${headTitle}</strong>
+          <small>${isRole ? '按步骤指派各环节的执行引擎' : '未指定引擎时，按档位与一句话偏好自动派工'}</small>
+        </div>
+        <div class="rc-head-ctrls">
+          <div class="lw-mode-seg" role="group" aria-label="调度模式切换">
+            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">智能调度</button>
+            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">分工画布</button>
+          </div>
+        </div>
       </div>
-      <div class="rc-head-ctrls">
-        ${(!isRole && !isCompositeMode) ? `<button type="button" class="btn-sm subtle" data-cmd="openroutingfullscreen">${expandIcon}<span>全屏编排</span></button>` : ''}
-        ${isCompositeMode ? '' : `<div class="lw-mode-seg" role="group" aria-label="调度模式切换">
-          <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">智能调度</button>
-          <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">分工画布</button>
-        </div>`}
-      </div>
+      ${bodyHtml}
     </div>
-    ${bodyHtml}
-    <div class="rc-util-stack">
-      ${profilesBarHtml}
-      ${isCompositeMode ? '' : lanesHtml}
-      ${_renderRoutingSimBarHtml(sim, 'routingSimInput', { compact: true })}
-    </div>
+    ${profilesCardHtml}
+    ${advFoldHtml}
   </div>`;
 }
 
