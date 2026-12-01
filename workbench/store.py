@@ -117,6 +117,8 @@ def task_stage_specs(db, task_id: str) -> list[dict]:
                         "role_label": str(it.get("role_label") or ""),
                         "duty": str(it.get("duty") or ""),
                         "agent": str(it.get("agent") or "auto"),
+                        "skill_mode": str(it.get("skill_mode") or "").strip().lower() if str(it.get("skill_mode") or "").strip().lower() in ("auto", "pin", "off") else ("pin" if isinstance(it.get("skills"), list) and it.get("skills") else "auto"),
+                        "skills": [str(s).strip()[:64] for s in (it.get("skills") or [])[:8] if str(s or "").strip()] if isinstance(it.get("skills"), list) else [],
                     }
                     for i, it in enumerate(parsed)
                     if isinstance(it, dict)
@@ -1293,7 +1295,7 @@ def claim(db, available, line=None, *, remote=False):
             except Exception:
                 handoff_ctx = None
         try:
-            from . import skills as skill_hub
+            from . import skills as skill_hub, workflow_hub
             skill_prompt_parts = [str(c["body"] or "")]
             for m_row in material:
                 if m_row.get("body"):
@@ -1302,7 +1304,25 @@ def claim(db, available, line=None, *, remote=False):
                 if tr.get("role") == "user" and tr.get("text"):
                     skill_prompt_parts.append(str(tr["text"]))
                     break
-            sk_ctx = skill_hub.prompt_skill_context(db, c["line"], prompt_text="\n".join(skill_prompt_parts))
+            stage_key = (stage_spec.get("id") if stage_spec else "") or ("plan" if is_plan else ("review" if is_review else "execute"))
+            live_stage = workflow_hub.get_stage_runtime(db, stage_key) if c["flow"] != "archive" else {}
+            stage_skill_mode = "auto"
+            stage_skills: list[str] = []
+            stage_label = str((stage_spec or {}).get("name") or (live_stage or {}).get("label") or phase_name or "")
+            if stage_spec and (stage_spec.get("skills") or stage_spec.get("skill_mode") in ("pin", "off")):
+                stage_skill_mode = str(stage_spec.get("skill_mode") or ("pin" if stage_spec.get("skills") else "auto"))
+                stage_skills = list(stage_spec.get("skills") or [])
+            elif isinstance(live_stage, dict) and (live_stage.get("skills") or live_stage.get("skill_mode") in ("pin", "off")):
+                stage_skill_mode = str(live_stage.get("skill_mode") or ("pin" if live_stage.get("skills") else "auto"))
+                stage_skills = list(live_stage.get("skills") or [])
+            sk_ctx = skill_hub.prompt_skill_context(
+                db,
+                c["line"],
+                prompt_text="\n".join(skill_prompt_parts),
+                extra_slugs=stage_skills,
+                stage_skill_mode=stage_skill_mode,
+                stage_label=stage_label,
+            )
             if sk_ctx:
                 proj_ctx = {**(proj_ctx if isinstance(proj_ctx, dict) else {}), **sk_ctx}
         except Exception:

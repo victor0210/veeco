@@ -356,7 +356,13 @@ _DEFAULT_STAGE_TEMPLATES = (
 def _default_routing_stages(planner: str, executor: str, reviewer: str) -> list[dict]:
     agents = (planner or "auto", executor or "auto", reviewer or "auto")
     return [
-        {**tmpl, "agent": normalize_agent_spec(ag) if is_valid_agent_spec(ag) else "auto", "model_params": {}}
+        {
+            **tmpl,
+            "agent": normalize_agent_spec(ag) if is_valid_agent_spec(ag) else "auto",
+            "skill_mode": "auto",
+            "skills": [],
+            "model_params": {},
+        }
         for tmpl, ag in zip(_DEFAULT_STAGE_TEMPLATES, agents)
     ]
 
@@ -412,6 +418,16 @@ def _normalize_routing_stages(
         while sid in seen_ids:
             sid = f"{raw_id or 'stage'}_{len(seen_ids) + 1}"[:32]
         seen_ids.add(sid)
+        raw_skills = item.get("skills") if isinstance(item.get("skills"), list) else []
+        skills_list: list[str] = []
+        for sk in raw_skills:
+            s_val = re.sub(r"[\x00-\x1f\x7f]", "", str(sk or "")).strip()[:64]
+            if s_val and s_val not in skills_list:
+                skills_list.append(s_val)
+            if len(skills_list) >= 8:
+                break
+        raw_sm = str(item.get("skill_mode") or "").strip().lower()
+        skill_mode = raw_sm if raw_sm in ("auto", "pin", "off") else ("pin" if skills_list else "auto")
         cleaned.append({
             "id": sid,
             "name": name,
@@ -419,6 +435,8 @@ def _normalize_routing_stages(
             "role_label": role_label,
             "duty": duty,
             "agent": agent,
+            "skill_mode": skill_mode,
+            "skills": skills_list,
             "model_params": st_params,
         })
 

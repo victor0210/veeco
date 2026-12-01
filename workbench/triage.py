@@ -37,6 +37,21 @@ def enrich_once(store):
                         WHERE t.line=? AND t.status='waiting' AND t.reason=? LIMIT 25""",
                        (c["line"],"source:"+c["source"]))
         others=rows(db,"SELECT id,title FROM candidates WHERE line=? AND status='pending' AND id!=? ORDER BY created DESC LIMIT 15",(c["line"],c["id"]))
+        triage_sk_ctx = {}
+        triage_sm = str(triage_cfg.get("skill_mode") or "auto").strip().lower()
+        triage_skills = list(triage_cfg.get("skills") or [])
+        if (triage_sm == "pin" and triage_skills) or triage_sm == "off":
+            try:
+                from . import skills as skill_hub
+                triage_sk_ctx = skill_hub.prompt_skill_context(
+                    db,
+                    c["line"],
+                    extra_slugs=triage_skills,
+                    stage_skill_mode=triage_sm,
+                    stage_label=str(triage_cfg.get("label") or "加工处理"),
+                )
+            except Exception:
+                triage_sk_ctx = {}
     def owned():
         with store.tx() as db:
             return bool(db.execute("""UPDATE triage SET after=? WHERE lease=? AND state='running'
@@ -52,6 +67,10 @@ def enrich_once(store):
     job={"title":"提取待确认的行动项","body":pack({"输入":c["body"],"等待任务":waiting,"其他候选":others}),
          "criteria":guide+'只输出 JSON 对象 {"items":[{"title":"...","body":"...","criteria":"..."}],"waiting_id":"","duplicate_id":""}。',
          "phase":"解析来源","runner":agent,"notes":[],"shared":[],"materials":[],"previous":[]}
+    if cfg_agent != "auto" and agent == cfg_agent and isinstance(triage_cfg.get("model_params"), dict) and triage_cfg["model_params"]:
+        job["model_params"] = dict(triage_cfg["model_params"])
+    if triage_sk_ctx:
+        job["project_context"] = triage_sk_ctx
     try:
         output=run_agent(job,owned)["output"].strip()
         if output.startswith("```") and output.endswith("```"):

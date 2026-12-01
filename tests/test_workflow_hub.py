@@ -253,6 +253,115 @@ class WorkflowHubTests(unittest.TestCase):
                     self.assertEqual(reloaded["stages"][0]["pos"], {"x": 120, "y": 240})
                     self.assertEqual(reloaded["edges"], custom_edges)
 
+                    # Full available_skills without 48-item truncation
+                    self.assertTrue(reloaded["skills_loaded"])
+                    self.assertGreater(len(reloaded["available_skills"]), 120)
+
+    def test_stage_skill_modes_nl_architect_and_runtime_prompt_injection(self):
+        with patch.dict(os.environ, {"APLIOT_DISABLE_LARK_PROBE": "1"}), tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home_dir = tmp_path / "home"
+            plug_skill = home_dir / ".gemini" / "config" / "plugins" / "chrome-devtools-plugin" / "skills" / "a11y-debugging"
+            plug_skill.mkdir(parents=True, exist_ok=True)
+            (plug_skill / "SKILL.md").write_text(
+                "---\nname: a11y-debugging\ndescription: Accessibility audit helper\n---\nAlways check contrast and ARIA labels.\n",
+                encoding="utf-8",
+            )
+            codex_skill = home_dir / ".codex" / "skills" / "sec-review"
+            codex_skill.mkdir(parents=True, exist_ok=True)
+            (codex_skill / "SKILL.md").write_text(
+                "---\nname: sec-review\ndescription: Security checklist\n---\nVerify auth boundaries.\n",
+                encoding="utf-8",
+            )
+
+            store = Store(tmp_path / "store")
+            with patch.object(Path, "home", return_value=home_dir), patch.dict(
+                os.environ, {"APLIOT_SKILLS_HOME": str(home_dir)}
+            ):
+                from workbench import agents, store as store_mod
+                with store.tx() as db:
+                    hub0 = workflow_hub.get_workflow_hub(db, store.root)
+                    self.assertEqual([s["skill_mode"] for s in hub0["stages"]], ["auto", "auto", "auto"])
+
+                    # NL architect supports pinning skill, setting auto, and turning off
+                    plan_pin = workflow_hub.plan_workflow_from_prompt(db, store.root, {
+                        "message": "自动验收环节挂载 a11y-debugging skill，任务拆解不挂载skill",
+                        "draft_config": hub0,
+                    })
+                    prop = plan_pin["proposed_config"]
+                    by_id = {s["id"]: s for s in prop["stages"]}
+                    self.assertEqual(by_id["verify"]["skill_mode"], "pin")
+                    self.assertEqual(by_id["verify"]["skills"], ["a11y-debugging"])
+                    self.assertEqual(by_id["decompose"]["skill_mode"], "off")
+                    self.assertEqual(by_id["decompose"]["skills"], [])
+
+                    saved = workflow_hub.save_workflow_hub(db, store.root, prop)
+                    saved_by_id = {s["id"]: s for s in saved["stages"]}
+                    self.assertEqual(saved_by_id["verify"]["skill_mode"], "pin")
+                    self.assertEqual(saved_by_id["verify"]["skills"], ["a11y-debugging"])
+
+                    # Confirm a task -> stage 0 (decompose) has skill_mode=off, stage 2 (verify) has pin=[a11y-debugging]
+                    cid = create_candidate(db, {
+                        "line": "personal",
+                        "title": "前端无障碍巡检",
+                        "body": "检查首页按钮可读性并完成验收",
+                        "criteria": "无障碍核验通过",
+                        "flow": "research",
+                        "agent": "auto",
+                        "reviewer": "auto",
+                    }, "manual", "sk1")
+                    confirm(db, [{"id": cid, "version": 1}])
+
+                    # Claim stage 0 (调研 / plan -> decompose, skill_mode=off)
+                    job0 = store_mod.claim(db, {"codex", "claude"})
+                    self.assertIsNotNone(job0)
+                    pctx0 = job0.get("project_context") or {}
+                    self.assertEqual(pctx0.get("stage_skill_mode"), "off")
+                    self.assertFalse(pctx0.get("stage_skills"))
+                    prompt0 = agents._build_prompt(job0, False, False, [])
+                    self.assertIn("不额外挂载 Skill", prompt0)
+
+                    # Advance directly to verify stage (stage=2, 验收 / review -> verify, pin=[a11y-debugging])
+                    db.execute("UPDATE tasks SET status='queued', lease='', expires=0, stage=2 WHERE id=?", (cid,))
+                    job2 = store_mod.claim(db, {"codex", "claude"})
+                    self.assertIsNotNone(job2)
+                    pctx2 = job2.get("project_context") or {}
+                    self.assertEqual(pctx2.get("stage_skill_mode"), "pin")
+                    self.assertEqual([s["slug"] for s in (pctx2.get("stage_skills") or [])], ["a11y-debugging"])
+                    prompt2 = agents._build_prompt(job2, False, True, [])
+                    self.assertIn("a11y-debugging", prompt2)
+                    self.assertIn("固定挂载了以下必用 Skill", prompt2)
+
+                    # Triage stage pinned skill injection
+                    full_tpl = next(t for t in hub0["templates"] if t["id"] == "full_7")
+                    t_stages = list(full_tpl["stages"])
+                    for st in t_stages:
+                        if st["id"] == "triage":
+                            st["skill_mode"] = "pin"
+                            st["skills"] = ["sec-review"]
+                    workflow_hub.save_workflow_hub(db, store.root, {"template_id": "full_7", "stages": t_stages})
+                    cid_t = create_candidate(db, {
+                        "line": "personal",
+                        "title": "安全工单",
+                        "body": "排查鉴权绕过问题",
+                        "criteria": "输出核验报告",
+                        "flow": "brief",
+                    }, "inbox", "sk_triage")
+                    triage.schedule(db, cid_t)
+
+                captured_triage = {}
+
+                def fake_triage_run(job, owned):
+                    captured_triage.update(job)
+                    return {"output": json.dumps({"items": [{"title": "核查鉴权", "body": "排查鉴权", "criteria": "通过"}], "waiting_id": "", "duplicate_id": ""})}
+
+                with patch.object(triage, "available", return_value={"codex", "claude"}), patch.object(
+                    triage, "run_agent", side_effect=fake_triage_run
+                ):
+                    self.assertTrue(triage.enrich_once(store))
+                t_pctx = captured_triage.get("project_context") or {}
+                self.assertEqual([s["slug"] for s in (t_pctx.get("stage_skills") or [])], ["sec-review"])
+
 
 if __name__ == "__main__":
     unittest.main()

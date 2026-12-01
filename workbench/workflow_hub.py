@@ -12,6 +12,7 @@ WORKFLOW_HUB_KEY = "workflow:hub:v1"
 PHASE_GROUPS = ("ingest", "triage", "goal", "plan", "execute", "review", "distill")
 GATE_MODES = ("auto", "confirm", "bypass")
 INGEST_MODES = ("hybrid", "manual_only")
+SKILL_MODES = ("auto", "pin", "off")
 
 PHASE_GROUP_META = {
     "ingest": {"label": "消息接收", "short": "接收"},
@@ -32,8 +33,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "auto",
         "prompt": "接收飞书/IM/文档/Webhook 或直接交办的原始信号；不接外部消息源时自动以手动交办为入口。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -45,8 +48,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "confirm",
         "prompt": "过滤无关闲聊，识别对等待任务的回复与重复事项，提炼短标题、清晰交付物和可检验标准。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -58,8 +63,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "auto",
         "prompt": "自动对齐当前组织线的长期目标，必要时将模糊需求转化为带验收口径的阶段目标。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -71,8 +78,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "auto",
         "prompt": "只读调研上下文、代码与附件材料，拆解分步可执行方案与前置风险点。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -84,8 +93,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "auto",
         "prompt": "按既定方案调度 CLI Agent、独立模型或工具链完成修改、验证并整理结构化交付物。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -97,8 +108,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "auto",
         "prompt": "对照验收标准与运行证据独立核验结果，若不达标自动附具体缺项打回返工。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -110,8 +123,10 @@ FULL_WORKFLOW_STAGES = (
         "enabled": True,
         "ingest_mode": "hybrid",
         "agent": "auto",
+        "model_params": {},
         "gate": "auto",
         "prompt": "从返工原因、验收通过样本与高价值产物中自动提炼检查项与可复用工作流模板，并在后续同类任务回注。",
+        "skill_mode": "auto",
         "skills": [],
         "custom": False,
     },
@@ -319,6 +334,7 @@ def _seed_from_routing(stages: list[dict], routing_policy: dict | None) -> list[
         agent = providers.normalize_agent_spec(str(rs.get("agent") or "auto"))
         if not providers.is_valid_agent_spec(agent) or agent == "local" or agent.startswith("route:"):
             agent = "auto"
+        st_params = {} if (agent == "auto" or agent.startswith("cli:")) else providers.compact_model_params(rs.get("model_params"))
         duty = _clean_text(rs.get("duty") or "", 600)
         rs_id = str(rs.get("id") or "")
         if role not in seen_default_roles and rs_id in ("planner", "executor", "reviewer", "decompose", "execute", "verify"):
@@ -327,6 +343,8 @@ def _seed_from_routing(stages: list[dict], routing_policy: dict | None) -> list[
             if target:
                 if agent != "auto":
                     target["agent"] = agent
+                if st_params:
+                    target["model_params"] = st_params
                 if duty and rs.get("name") != PHASE_GROUP_META[role]["label"]:
                     target["prompt"] = duty
                 if rs.get("name"):
@@ -340,8 +358,10 @@ def _seed_from_routing(stages: list[dict], routing_policy: dict | None) -> list[
                 "enabled": True,
                 "ingest_mode": "hybrid",
                 "agent": agent,
+                "model_params": st_params,
                 "gate": "auto",
                 "prompt": duty or FULL_WORKFLOW_STAGES[4]["prompt"],
+                "skill_mode": "auto",
                 "skills": [],
                 "custom": True,
             })
@@ -416,6 +436,12 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
                 raise Problem("无效的执行 Agent 或模型标识", 400)
             agent = "auto"
 
+        raw_mp = item.get("model_params")
+        if agent != "auto" and not agent.startswith("cli:") and isinstance(raw_mp, dict):
+            model_params = providers.compact_model_params(providers.normalize_model_params(raw_mp, strict=strict))
+        else:
+            model_params = {}
+
         gate = str(item.get("gate") or (base["gate"] if base else "auto")).strip().lower()
         if gate not in GATE_MODES:
             gate = "auto"
@@ -430,10 +456,18 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
 
         raw_skills = item.get("skills") if isinstance(item.get("skills"), list) else []
         skills_list: list[str] = []
-        for sk in raw_skills[:8]:
+        for sk in raw_skills:
             s_val = _clean_text(sk, 64)
             if s_val and s_val not in skills_list:
                 skills_list.append(s_val)
+            if len(skills_list) >= 8:
+                break
+
+        raw_skill_mode = str(item.get("skill_mode") or "").strip().lower()
+        if raw_skill_mode in SKILL_MODES:
+            skill_mode = raw_skill_mode
+        else:
+            skill_mode = "pin" if skills_list else "auto"
 
         cleaned.append({
             "id": sid,
@@ -443,8 +477,10 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
             "enabled": enabled,
             "ingest_mode": ingest_mode if pg == "ingest" else "hybrid",
             "agent": agent,
+            "model_params": model_params,
             "gate": gate,
             "prompt": prompt,
+            "skill_mode": skill_mode,
             "skills": skills_list,
             "pos": _normalize_pos(item.get("pos"), idx, total_stages),
             "custom": bool(item.get("custom", sid not in default_by_id)),
@@ -576,14 +612,17 @@ def get_workflow_hub(db, store_root: Path | str | None = None, *, fast: bool = F
             try:
                 from . import skills
                 sk_res = skills.discover_ecosystem_skills(db)
-                for it in (sk_res.get("items") or [])[:48]:
+                for it in (sk_res.get("items") or [])[:500]:
                     name = _clean_text(it.get("name") or it.get("id") or "", 48)
                     sid = _clean_text(it.get("id") or name, 64)
+                    desc = _clean_text(it.get("description") or "", 120)
                     if sid:
                         avail_skills.append({
                             "id": sid,
+                            "slug": _clean_text(it.get("slug") or sid, 64),
                             "name": name or sid,
-                            "summary": _clean_text(it.get("description") or "", 80),
+                            "summary": desc,
+                            "description": desc,
                             "sources": list(it.get("sources") or []),
                         })
             except Exception:
@@ -596,6 +635,7 @@ def get_workflow_hub(db, store_root: Path | str | None = None, *, fast: bool = F
         "recent_tips": recent_tips,
         "recent_workflows": recent_workflows,
         "available_skills": avail_skills,
+        "skills_loaded": not fast,
         "templates": list_workflow_templates(),
         "scenarios": [{"id": k, "label": v["label"], "sample": v["sample"]} for k, v in SCENARIO_SAMPLES.items()],
     }
@@ -608,17 +648,25 @@ def _sync_mid_stages_to_routing(db, store_root: Path | str | None, norm: dict) -
     routing_stages = []
     for st in mid:
         role = st["phase_group"]
+        st_agent = st["agent"]
+        st_mp = (
+            providers.compact_model_params(st.get("model_params"))
+            if (st_agent != "auto" and not st_agent.startswith("cli:"))
+            else {}
+        )
         routing_stages.append({
             "id": st["id"],
             "name": st["label"][:32],
             "role": role,
             "role_label": PHASE_GROUP_META[role]["label"],
             "duty": st["prompt"][:300],
-            "agent": st["agent"],
-            "model_params": {},
+            "agent": st_agent,
+            "skill_mode": st.get("skill_mode") or "auto",
+            "skills": list(st.get("skills") or [])[:8],
+            "model_params": st_mp,
         })
     cur_routing = providers.get_routing_policy(db)
-    has_non_auto = any(s["agent"] != "auto" for s in routing_stages)
+    has_non_auto = any(s["agent"] != "auto" or bool(s["model_params"]) for s in routing_stages)
     is_custom_len = len(routing_stages) != 3
     patch = {"stages": routing_stages}
     if has_non_auto or is_custom_len:
@@ -749,7 +797,38 @@ def plan_workflow_from_prompt(db, store_root: Path | str | None, data: dict) -> 
     stages = proposed["stages"]
     edges = proposed.setdefault("edges", _default_edges_for_stages(stages))
     catalog = _agent_candidates_catalog(db, store_root)
+    skill_catalog: list[dict] = []
+    if db is not None:
+        try:
+            from . import skills
+            skill_catalog = list((skills.discover_ecosystem_skills(db) or {}).get("items") or [])
+        except Exception:
+            skill_catalog = []
     changes: list[dict] = []
+
+    def _detect_skills_in_clause(clause_txt: str) -> list[dict]:
+        low_c = clause_txt.lower()
+        hits: list[dict] = []
+        seen_sk: set[str] = set()
+        for sk in skill_catalog:
+            sid = str(sk.get("id") or sk.get("slug") or "").strip()
+            sname = str(sk.get("name") or sid).strip()
+            if not sid or sid in seen_sk:
+                continue
+            for tok in (sid.lower(), sname.lower()):
+                if len(tok) < 3:
+                    continue
+                if re.search(r"^[a-z0-9_.-]+$", tok):
+                    matched_tok = bool(re.search(rf"(?<![a-z0-9_.-]){re.escape(tok)}(?![a-z0-9_.-])", low_c))
+                else:
+                    matched_tok = tok in low_c
+                if matched_tok:
+                    seen_sk.add(sid)
+                    hits.append({"id": sid, "name": sname})
+                    break
+            if len(hits) >= 8:
+                break
+        return hits
 
     clauses = [c.strip() for c in re.split(r"[，,；;。]+|\s*(?:然后|并且|同时|另外)\s*", message) if c.strip()]
     if not clauses:
@@ -790,8 +869,10 @@ def plan_workflow_from_prompt(db, store_root: Path | str | None, data: dict) -> 
                     "enabled": True,
                     "ingest_mode": "hybrid",
                     "agent": new_agent,
+                    "model_params": {},
                     "gate": "auto",
                     "prompt": f"围绕「{raw_name[:24]}」独立开展工作并在交付流转中给出清晰结论。",
+                    "skill_mode": "auto",
                     "skills": [],
                     "custom": True,
                 }
@@ -835,20 +916,26 @@ def plan_workflow_from_prompt(db, store_root: Path | str | None, data: dict) -> 
         confirm_hit = any(k in low for k in ("人工确认", "人工拍板", "待确认", "需确认"))
         auto_gate_hit = any(k in low for k in ("自动推进", "自动流转", "免确认", "直通"))
         prompt_m = re.search(r"(?:提示词|职责|指令|要求)\s*(?:设为|改为|写成|为|:|：)\s*[「\"']?([^」\"']{4,300})[」\"']?", clause)
+        mentions_skill_kw = any(k in low for k in ("skill", "技能", "挂载", "必用"))
+        skill_hits = _detect_skills_in_clause(clause) if (mentions_skill_kw or skill_catalog) else []
+        skill_auto_hit = mentions_skill_kw and not skill_hits and any(k in low for k in ("自动", "按需", "默认"))
+        skill_off_hit = mentions_skill_kw and not skill_hits and any(k in low for k in ("不挂载", "清空", "关闭skill", "禁用skill", "不用skill", "取消挂载"))
 
-        if not targets and agent_hit and any(k in low for k in ("全部", "所有", "全链路", "默认都")):
+        if not targets and (agent_hit or skill_hits or skill_auto_hit or skill_off_hit) and any(k in low for k in ("全部", "所有", "全链路", "默认都")):
             targets = list(range(len(stages)))
 
         for tidx in targets:
             st = stages[tidx]
-            if disable_hit:
+            if disable_hit and not mentions_skill_kw:
                 st["enabled"] = False
                 changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "toggle", "summary": f"停用/旁路环节「{st['label']}」"})
-            elif enable_hit:
+            elif enable_hit and not mentions_skill_kw:
                 st["enabled"] = True
                 changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "toggle", "summary": f"启用环节「{st['label']}」"})
 
             if agent_hit:
+                if st.get("agent") != agent_hit[0]:
+                    st["model_params"] = {}
                 st["agent"] = agent_hit[0]
                 st["enabled"] = True
                 changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "agent", "summary": f"「{st['label']}」插拔为 {agent_hit[1]}"})
@@ -859,6 +946,25 @@ def plan_workflow_from_prompt(db, store_root: Path | str | None, data: dict) -> 
             elif auto_gate_hit:
                 st["gate"] = "auto"
                 changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "gate", "summary": f"「{st['label']}」设自动流转"})
+
+            if skill_off_hit:
+                st["skill_mode"] = "off"
+                st["skills"] = []
+                changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "skill_mode", "summary": f"「{st['label']}」设为不挂载 Skills"})
+            elif skill_auto_hit:
+                st["skill_mode"] = "auto"
+                changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "skill_mode", "summary": f"「{st['label']}」设为自动按需匹配 Skills"})
+            elif skill_hits:
+                cur_sk = list(st.get("skills") or [])
+                added_names: list[str] = []
+                for sk_hit in skill_hits:
+                    if sk_hit["id"] not in cur_sk and len(cur_sk) < 8:
+                        cur_sk.append(sk_hit["id"])
+                        added_names.append(sk_hit["name"])
+                st["skill_mode"] = "pin"
+                st["skills"] = cur_sk
+                lbl_s = "、".join(added_names) if added_names else "、".join(s["name"] for s in skill_hits)
+                changes.append({"stage_id": st["id"], "stage_label": st["label"], "action": "skills", "summary": f"「{st['label']}」固定挂载必用 Skill：{lbl_s}"})
 
             if prompt_m:
                 new_p = prompt_m.group(1).strip()
@@ -971,8 +1077,11 @@ def simulate_workflow_hub(db, store_root: Path | str | None, data: dict) -> dict
             "status": "active" if enabled else "bypassed",
             "agent": eff_agent,
             "agent_label": _agent_label(eff_agent, full_map),
+            "model_params": dict(st.get("model_params") or {}),
             "gate": st.get("gate") or "auto",
             "ingest_mode": st.get("ingest_mode") or "hybrid",
+            "skill_mode": st.get("skill_mode") or "auto",
+            "skills": list(st.get("skills") or []),
             "input_summary": inp,
             "output_preview": out,
             "prompt_hint": (st.get("prompt") or "")[:96],
@@ -1001,6 +1110,15 @@ def discover_local_ecosystem(db, store_root: Path | str | None, *, home_dir: Pat
             "enabled": bool(c.get("enabled")),
             "path": c.get("path") or "",
             "desc": c.get("desc") or "",
+            "model": c.get("model") or "",
+            "local_default_model": c.get("local_default_model") or "",
+            "effort": c.get("effort") or "",
+            "speed": c.get("speed") or "",
+            "context_window": c.get("context_window") or "",
+            "capabilities": dict(c.get("capabilities") or {}),
+            "models": list(c.get("models") or []),
+            "supports_model_select": bool(c.get("supports_model_select")),
+            "supports_model_refresh": bool(c.get("supports_model_refresh")),
         }
         for c in (prov.get("cli_agents") or [])
     ]
@@ -1014,10 +1132,17 @@ def discover_local_ecosystem(db, store_root: Path | str | None, *, home_dir: Pat
     models = [
         {
             "id": m["id"],
+            "agent_id": m.get("agent_id") or f"model:{m['id']}",
             "label": m.get("label") or m["id"],
             "ready": bool(m.get("ready")),
             "worker_enabled": bool(m.get("worker_enabled")),
             "model": m.get("model") or "",
+            "models": list(m.get("models") or []),
+            "pinned_models": list(m.get("pinned_models") or []),
+            "effort": m.get("effort") or "",
+            "speed": m.get("speed") or "",
+            "context_window": m.get("context_window") or "",
+            "capabilities": dict(m.get("capabilities") or {}),
         }
         for m in (prov.get("items") or [])
         if m.get("manually_configured")

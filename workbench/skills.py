@@ -957,12 +957,76 @@ def _scan_single_slug(roots: dict[str, Path], slug: str) -> dict[str, dict]:
     return presences
 
 
+def _lookup_ecosystem_skill_by_slug(home: Path, slug: str) -> dict | None:
+    clean_slug = str(slug or "").strip()
+    if not clean_slug:
+        return None
+    candidate_dirs: list[Path] = [home / ".codex" / "skills" / ".system"]
+    plugins_dir = home / ".gemini" / "config" / "plugins"
+    try:
+        if plugins_dir.is_dir():
+            for plug in sorted(plugins_dir.iterdir(), key=lambda p: p.name.lower()):
+                if plug.name and not plug.name.startswith("."):
+                    candidate_dirs.append(plug / "skills")
+    except OSError:
+        pass
+    for _, rel_dir in (
+        ("codex", ".codex/skills"),
+        ("claude", ".claude/skills"),
+        ("antigravity", ".gemini/config/skills"),
+        ("agents", ".agents/skills"),
+        *_ECOSYSTEM_SKILL_ROOTS,
+    ):
+        candidate_dirs.append(home / rel_dir)
+
+    for root_dir in candidate_dirs:
+        if not root_dir.is_dir():
+            continue
+        direct = root_dir / clean_slug
+        entry: Path | None = None
+        if direct.is_dir() and _find_skill_md(direct) is not None:
+            entry = direct
+        else:
+            for found_slug, found_dir in _iter_skill_dirs(root_dir, max_depth=2):
+                if found_slug == clean_slug:
+                    entry = found_dir
+                    break
+        if entry is None:
+            continue
+        md_path = _find_skill_md(entry)
+        s_name, s_desc, _ = _read_skill_head(entry, clean_slug)
+        excerpt = ""
+        if md_path is not None:
+            try:
+                parsed = parse_frontmatter(md_path.read_text(encoding="utf-8", errors="replace"), fallback_slug=clean_slug)
+                excerpt = parsed["body"].strip()[:2400]
+            except OSError:
+                excerpt = ""
+        try:
+            cpath = str(entry.resolve())
+        except OSError:
+            cpath = str(entry)
+        return {
+            "id": f"ecosystem:{clean_slug}",
+            "slug": clean_slug,
+            "name": str(s_name or clean_slug),
+            "description": str(s_desc or "")[:280],
+            "scope": "ecosystem",
+            "path": cpath,
+            "skill_md_path": str(md_path) if md_path is not None else str(Path(cpath) / "SKILL.md"),
+            "excerpt": excerpt,
+        }
+    return None
+
+
 def _lookup_skill_by_slug(
     line_id: str,
     slug: str,
     disabled_ids: set[str],
     global_roots: dict[str, Path],
     proj: dict | None,
+    *,
+    home_dir: Path | str | None = None,
 ) -> dict | None:
     candidates: list[tuple[str, str, str, dict[str, Path]]] = []
     if proj:
@@ -1004,7 +1068,9 @@ def _lookup_skill_by_slug(
             "skill_md_path": str(md_path) if md_path is not None else str(cpath / "SKILL.md"),
             "excerpt": excerpt,
         }
-    return None
+    if f"global:{slug}" in disabled_ids or (line_id and f"line:{line_id}:{slug}" in disabled_ids):
+        return None
+    return _lookup_ecosystem_skill_by_slug(skills_home(home_dir), slug)
 
 
 def prompt_skill_context(
@@ -1012,12 +1078,25 @@ def prompt_skill_context(
     line_id: str,
     *,
     prompt_text: str = "",
+    extra_slugs: list[str] | tuple[str, ...] | None = None,
+    stage_skill_mode: str = "auto",
+    stage_label: str = "",
     home_dir: Path | str | None = None,
 ) -> dict:
-    """Compact project-level enabled skills, disabled slugs, and explicitly /selected skills for task prompt injection."""
+    """Compact project-level enabled skills, disabled slugs, explicitly /selected skills, and workflow-stage pinned skills."""
     clean_line = str(line_id or "").strip()
+    mode = str(stage_skill_mode or "auto").strip().lower()
+    if mode not in ("auto", "pin", "off"):
+        mode = "auto"
     selected_slugs = extract_slash_skill_slugs(prompt_text)
-    if not clean_line and not selected_slugs:
+    pinned_slugs: list[str] = []
+    if mode == "pin" and isinstance(extra_slugs, (list, tuple)):
+        seen_sel = set(selected_slugs)
+        for raw_s in extra_slugs[:8]:
+            s_val = str(raw_s or "").strip()
+            if s_val and s_val not in seen_sel and s_val not in pinned_slugs:
+                pinned_slugs.append(s_val)
+    if not clean_line and not selected_slugs and not pinned_slugs and mode != "off":
         return {}
     home = skills_home(home_dir)
     global_roots, projects = _scope_roots(db, home)
@@ -1032,7 +1111,7 @@ def prompt_skill_context(
         elif key.startswith("global:"):
             disabled_slugs.append(key[len("global:"):])
 
-    if proj:
+    if proj and mode != "off":
         p_slugs: dict[str, dict[str, dict]] = {}
         for ag, rpath in proj["roots"].items():
             _scan_root(rpath, ag, p_slugs)
@@ -1061,10 +1140,18 @@ def prompt_skill_context(
 
     selected_skills: list[dict] = []
     for slug in selected_slugs:
-        found = _lookup_skill_by_slug(clean_line, slug, disabled_ids, global_roots, proj)
+        found = _lookup_skill_by_slug(clean_line, slug, disabled_ids, global_roots, proj, home_dir=home)
         if found:
             selected_skills.append(found)
             if len(selected_skills) >= 6:
+                break
+
+    stage_skills: list[dict] = []
+    for slug in pinned_slugs:
+        found = _lookup_skill_by_slug(clean_line, slug, disabled_ids, global_roots, proj, home_dir=home)
+        if found:
+            stage_skills.append(found)
+            if len(stage_skills) >= 8:
                 break
 
     out: dict = {}
@@ -1074,6 +1161,15 @@ def prompt_skill_context(
         out["disabled_skills"] = disabled_slugs[:30]
     if selected_skills:
         out["selected_skills"] = selected_skills
+    if mode == "off":
+        out["stage_skill_mode"] = "off"
+        if stage_label:
+            out["stage_skill_label"] = str(stage_label).strip()[:32]
+    elif stage_skills:
+        out["stage_skills"] = stage_skills
+        out["stage_skill_mode"] = "pin"
+        if stage_label:
+            out["stage_skill_label"] = str(stage_label).strip()[:32]
     return out
 
 

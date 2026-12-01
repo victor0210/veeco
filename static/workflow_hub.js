@@ -66,6 +66,9 @@ const workflowHubState = {
   architectPlan: null,
   architectBusy: false,
   realTestBusy: false,
+  inspSkillQuery: '',
+  skillsLoading: false,
+  skillsHydrated: false,
   ob: {
     open: false,
     autoPrompted: false,
@@ -82,6 +85,7 @@ const workflowHubState = {
     selectedSkills: [],
     skillQuery: '',
     skillSource: 'all',
+    inspSkillQuery: '',
     inspectorOpen: false,
     vp: { x: 24, y: 20, zoom: 0.85 },
     vpInited: false,
@@ -135,13 +139,13 @@ function _wfDefaultSequentialEdges(stages) {
 }
 
 const _WF_CANONICAL_STAGE_MAP = {
-  ingest: { id: 'ingest', label: '消息接收', phase_group: 'ingest', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '接收飞书/IM/文档或直接交办信号；不接外部消息源时自动以手动交办为入口。', skills: [], custom: false },
-  triage: { id: 'triage', label: '加工处理', phase_group: 'triage', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'confirm', prompt: '过滤无关闲聊，识别对等待任务的回复与重复事项，提炼标题与可检验标准。', skills: [], custom: false },
-  goal: { id: 'goal', label: '目标定制', phase_group: 'goal', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动对齐当前组织线的长期目标，或将模糊需求转化为可衡量目标。', skills: [], custom: false },
-  decompose: { id: 'decompose', label: '任务拆解', phase_group: 'plan', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '只读调研上下文、代码与附件材料，拆解分步可执行方案与风险点。', skills: [], custom: false },
-  execute: { id: 'execute', label: '任务执行', phase_group: 'execute', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '按既定方案调度 Agent、模型或工具链完成修改、验证与交付。', skills: [], custom: false },
-  verify: { id: 'verify', label: '自动验收', phase_group: 'review', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '对照验收标准独立核验结果与依据，存在缺项自动打回返工。', skills: [], custom: false },
-  distill: { id: 'distill', label: '经验沉淀复用', phase_group: 'distill', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动提炼检查项与可复用工作流模板，并在后续同类任务回注。', skills: [], custom: false },
+  ingest: { id: 'ingest', label: '消息接收', phase_group: 'ingest', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '接收飞书/IM/文档或直接交办信号；不接外部消息源时自动以手动交办为入口。', skill_mode: 'auto', skills: [], custom: false },
+  triage: { id: 'triage', label: '加工处理', phase_group: 'triage', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'confirm', prompt: '过滤无关闲聊，识别对等待任务的回复与重复事项，提炼标题与可检验标准。', skill_mode: 'auto', skills: [], custom: false },
+  goal: { id: 'goal', label: '目标定制', phase_group: 'goal', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动对齐当前组织线的长期目标，或将模糊需求转化为可衡量目标。', skill_mode: 'auto', skills: [], custom: false },
+  decompose: { id: 'decompose', label: '任务拆解', phase_group: 'plan', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '只读调研上下文、代码与附件材料，拆解分步可执行方案与风险点。', skill_mode: 'auto', skills: [], custom: false },
+  execute: { id: 'execute', label: '任务执行', phase_group: 'execute', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '按既定方案调度 Agent、模型或工具链完成修改、验证与交付。', skill_mode: 'auto', skills: [], custom: false },
+  verify: { id: 'verify', label: '自动验收', phase_group: 'review', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '对照验收标准独立核验结果与依据，存在缺项自动打回返工。', skill_mode: 'auto', skills: [], custom: false },
+  distill: { id: 'distill', label: '经验沉淀复用', phase_group: 'distill', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动提炼检查项与可复用工作流模板，并在后续同类任务回注。', skill_mode: 'auto', skills: [], custom: false },
 };
 
 function _wfBuildTplStages(specs) {
@@ -347,6 +351,93 @@ function _wfObSelectedSkillsList(ob) {
   const discSkills = ob?.discovery?.skills?.items || [];
   const chosen = new Set(ob?.selectedSkills || []);
   return discSkills.filter(sk => chosen.has(sk.id));
+}
+
+function _wfStageSkillMode(st) {
+  const raw = String(st?.skill_mode || '').trim().toLowerCase();
+  if (raw === 'auto' || raw === 'pin' || raw === 'off') return raw;
+  return Array.isArray(st?.skills) && st.skills.length ? 'pin' : 'auto';
+}
+
+function _wfNormalizeSkillItem(sk) {
+  const id = String(sk?.id || sk?.slug || sk?.name || '').trim();
+  const name = String(sk?.name || id).trim();
+  const summary = String(sk?.summary || sk?.description || '').trim();
+  const sources = Array.isArray(sk?.sources) ? sk.sources : [];
+  return { id, name, summary, sources };
+}
+
+const _WF_PHASE_SKILL_KEYWORDS = {
+  ingest: ['im', 'feishu', 'lark', 'gmail', 'email', 'slack', 'fetch', 'sync', 'webhook', 'inbox', '消息', '接入', '邮件', '抓取'],
+  triage: ['triage', 'classify', 'filter', 'summarize', 'summary', 'extract', 'defuddle', '分拣', '去噪', '提炼', '摘要'],
+  goal: ['plan', 'goal', 'okr', 'prd', 'spec', 'roadmap', '目标', '对齐', '规划', '指标'],
+  plan: ['plan', 'architect', 'design', 'research', 'audit', 'seo-plan', 'grill', '拆解', '调研', '架构', '方案', '只读'],
+  execute: ['code', 'build', 'frontend', 'worker', 'cloudflare', 'cli', 'sql', 'video', 'image', 'write', '开发', '编码', '生成', '写作', '实现'],
+  review: ['a11y', 'audit', 'review', 'test', 'verify', 'debug', 'security', 'check', 'perf', '验收', '审计', '核验', '测试', '检查', '无障碍', '性能'],
+  distill: ['learn', 'skill', 'template', 'doc', 'memo', 'obsidian', 'humanizer', '沉淀', '复盘', '总结', '模板', '知识'],
+};
+
+function _wfExtractStageTokens(st) {
+  const txt = `${st?.label || ''} ${st?.prompt || ''}`.toLowerCase();
+  const toks = new Set();
+  const asciiMatches = txt.match(/[a-z0-9][a-z0-9_-]{2,}/g) || [];
+  asciiMatches.forEach(w => toks.add(w));
+  const cjkChunks = txt.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  cjkChunks.forEach(chunk => {
+    for (let i = 0; i <= chunk.length - 2; i++) {
+      toks.add(chunk.slice(i, i + 2));
+    }
+  });
+  return Array.from(toks).slice(0, 24);
+}
+
+function _wfRecommendSkillsForStage(st, availSkills) {
+  const phaseKws = _WF_PHASE_SKILL_KEYWORDS[st?.phase_group] || _WF_PHASE_SKILL_KEYWORDS.execute;
+  const stageToks = _wfExtractStageTokens(st);
+  const scoreMap = new Map();
+  const scored = [];
+  for (const rawSk of availSkills) {
+    const sk = _wfNormalizeSkillItem(rawSk);
+    if (!sk.id) continue;
+    const hay = `${sk.id} ${sk.name} ${sk.summary}`.toLowerCase();
+    let score = 0;
+    for (const kw of phaseKws) {
+      if (hay.includes(kw)) score += 2;
+    }
+    for (const tok of stageToks) {
+      if (hay.includes(tok)) score += 3;
+    }
+    scoreMap.set(sk.id, score);
+    if (score > 0) scored.push({ ...sk, _score: score });
+  }
+  scored.sort((a, b) => (b._score - a._score) || a.name.localeCompare(b.name));
+  return { recommended: scored.slice(0, 8), scoreMap };
+}
+
+async function _wfEnsureFullSkillsLoaded() {
+  const hub = data?.workflow_hub;
+  if (hub?.skills_loaded || workflowHubState.skillsHydrated || workflowHubState.skillsLoading) return;
+  workflowHubState.skillsLoading = true;
+  try {
+    const res = await api('/api/workflow/hub');
+    if (res && typeof res === 'object') {
+      if (!data.workflow_hub) data.workflow_hub = res;
+      else {
+        data.workflow_hub.available_skills = Array.isArray(res.available_skills) ? res.available_skills : [];
+        data.workflow_hub.skills_loaded = true;
+      }
+      workflowHubState.skillsHydrated = true;
+    }
+  } catch {
+    // Non-fatal: keep existing skills list
+  } finally {
+    workflowHubState.skillsLoading = false;
+    const active = document.activeElement;
+    const typingInInsp = active && (active.id === 'wfStageSkillSearch' || active.id === 'wfStageLabelInput' || active.id === 'wfStagePromptInput');
+    if (typeof page !== 'undefined' && page === 'workflow' && !typingInInsp && typeof render === 'function') {
+      render();
+    }
+  }
 }
 
 function _wfAgentLabel(spec, catalog) {
@@ -896,13 +987,26 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
   const st = stages[idx];
   if (!st) return '';
   const telem = baseHub.telemetry || {};
-  const availSkills = opts.skillsList || baseHub.available_skills || [];
+  const availSkillsRaw = opts.skillsList || baseHub.available_skills || [];
+  const availSkills = availSkillsRaw.map(_wfNormalizeSkillItem).filter(sk => sk.id);
+  const availById = new Map(availSkills.map(sk => [sk.id, sk]));
+  const skillMode = _wfStageSkillMode(st);
+  const pickedSkills = Array.isArray(st.skills) ? st.skills : [];
+  const pickedSet = new Set(pickedSkills);
+  const { recommended, scoreMap } = _wfRecommendSkillsForStage(st, availSkills);
+  const inspQuery = String(isOb ? workflowHubState.ob.inspSkillQuery : workflowHubState.inspSkillQuery || '').trim();
+  const inspQueryLow = inspQuery.toLowerCase();
 
   const formId = isOb ? 'wfObInspectorForm' : 'wfInspectorForm';
   const labelId = isOb ? 'wfObStageLabelInput' : 'wfStageLabelInput';
   const promptId = isOb ? 'wfObStagePrompt' : 'wfStagePromptInput';
+  const skillSearchId = isOb ? 'wfObStageSkillSearch' : 'wfStageSkillSearch';
+  const skillCountId = isOb ? 'wfObStageSkillCount' : 'wfStageSkillCount';
   const cmdIngest = isOb ? 'wfobingestmode' : 'wfsetingestmode';
   const cmdSkill = isOb ? 'wfobtoggleskill' : 'wftoggleskill';
+  const cmdSkillMode = isOb ? 'wfobsetskillmode' : 'wfsetskillmode';
+  const cmdPinSkill = isOb ? 'wfobpinskill' : 'wfpinskill';
+  const cmdClearSkills = isOb ? 'wfobclearskills' : 'wfclearskills';
   const cmdMove = isOb ? 'wfobmovestage' : 'wfmovestage';
   const cmdDel = isOb ? 'wfobdeletestage' : 'wfdeletestage';
   const cmdChip = isOb ? 'wfobappendprompt' : 'wfappendprompt';
@@ -990,6 +1094,86 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
   }
 
   const closeCmd = isOb ? 'wfobcloseinspector' : 'wfcloseinspector';
+  const skillStatusText = skillMode === 'pin'
+    ? `已绑 ${pickedSkills.length} / 8`
+    : (skillMode === 'off' ? '不挂载' : '自动按需');
+
+  let skillsBodyHtml = '';
+  if (skillMode === 'auto') {
+    const recTop = recommended.slice(0, 4);
+    const totalCountText = workflowHubState.skillsLoading && !availSkills.length
+      ? '正在同步本机全部 Skills…'
+      : (availSkills.length
+        ? `默认由执行引擎按任务内容与节点职责自动挑选本机 Skills（共 ${availSkills.length} 个可用），无需逐个手动勾选。`
+        : '暂未扫描到本机 Skills（可在第一步扫描本机或进入 Skills 页管理）。');
+    skillsBodyHtml = `<p class="hint wf-skill-mode-hint">${totalCountText}</p>
+      ${recTop.length ? `<div class="wf-skill-rec-box">
+        <span class="wf-skill-sub-label">契合本节点推荐（点选即固定必用）</span>
+        <div class="wf-skill-pills">
+          ${recTop.map(sk => {
+            const on = pickedSet.has(sk.id);
+            return `<button type="button" class="wf-skill-pill ${on ? 'is-on' : ''}" data-cmd="${cmdPinSkill}" data-key="${esc(sk.id)}" title="${esc(sk.summary || sk.name)}">${on ? '✓' : '＋'} ${esc(sk.name)}</button>`;
+          }).join('')}
+        </div>
+      </div>` : ''}
+      ${availSkills.length ? `<div class="wf-skill-auto-foot">
+        <button type="button" class="textlink" data-cmd="${cmdSkillMode}" data-key="pin">从全部 ${availSkills.length} 个中手动指定 ›</button>
+      </div>` : ''}`;
+  } else if (skillMode === 'off') {
+    skillsBodyHtml = '<p class="hint wf-skill-mode-hint">本节点已设为不额外挂载 Skill 上下文，仅按节点职责提示词执行（不影响用户对话中显式用 /skill 点名）。</p>';
+  } else {
+    const orderedSkills = availSkills.slice().sort((a, b) => {
+      const pa = pickedSet.has(a.id) ? 1 : 0;
+      const pb = pickedSet.has(b.id) ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      const sa = scoreMap.get(a.id) || 0;
+      const sb = scoreMap.get(b.id) || 0;
+      if (sa !== sb) return sb - sa;
+      return a.name.localeCompare(b.name);
+    });
+    let visCount = 0;
+    const rowsHtml = orderedSkills.map(sk => {
+      const picked = pickedSet.has(sk.id);
+      const isRec = !picked && (scoreMap.get(sk.id) || 0) > 0;
+      const topSrc = sk.sources[0] ? _wfSkillSourceLabel(sk.sources[0]) : '';
+      const hay = `${sk.id} ${sk.name} ${sk.summary} ${sk.sources.join(' ')}`.toLowerCase();
+      const matched = !inspQueryLow || hay.includes(inspQueryLow);
+      if (matched) visCount += 1;
+      return `<button type="button" class="wf-insp-skill-row ${picked ? 'is-on' : ''}${matched ? '' : ' is-filtered-out'}" data-cmd="${cmdSkill}" data-key="${esc(sk.id)}" data-skill-hay="${esc(hay)}" role="option" aria-selected="${picked ? 'true' : 'false'}" title="${esc(sk.summary || sk.name)}">
+        <span class="wf-check-box" aria-hidden="true">${picked ? _WF_CHECK_SVG : ''}</span>
+        <span class="wf-insp-skill-main">
+          <span class="wf-insp-skill-title-line">
+            <strong class="wf-insp-skill-name">${esc(sk.name)}</strong>
+            ${isRec ? '<span class="wf-insp-skill-rec-tag">推荐</span>' : ''}
+          </span>
+          ${sk.summary ? `<small class="wf-insp-skill-desc">${esc(sk.summary)}</small>` : ''}
+        </span>
+        ${topSrc ? `<span class="wf-skill-src">${esc(topSrc)}</span>` : ''}
+      </button>`;
+    }).join('');
+    const pinnedChipsHtml = pickedSkills.length ? `<div class="wf-skill-pinned-bar">
+      <div class="wf-skill-pills">
+        ${pickedSkills.map(sid => {
+          const skObj = availById.get(sid);
+          const lbl = skObj ? skObj.name : sid;
+          return `<button type="button" class="wf-skill-pill is-on" data-cmd="${cmdSkill}" data-key="${esc(sid)}" title="点击取消固定 ${esc(lbl)}">${esc(lbl)} <em>×</em></button>`;
+        }).join('')}
+      </div>
+      <button type="button" class="textlink wf-skill-clear-btn" data-cmd="${cmdClearSkills}">清空</button>
+    </div>` : '';
+    const countLabel = inspQueryLow ? `匹配 ${visCount} / ${availSkills.length}` : `共 ${availSkills.length} 个`;
+    skillsBodyHtml = `${pinnedChipsHtml}
+      ${availSkills.length ? `<div class="wf-insp-skill-search">
+        <span class="wf-skill-search-ico" aria-hidden="true">${_WF_SEARCH_SVG}</span>
+        <input id="${skillSearchId}" type="search" class="wf-insp-skill-search-in" value="${esc(inspQuery)}" placeholder="搜索全部 ${availSkills.length} 个 Skills（名称 / 说明 / 来源）…" aria-label="搜索可挂载 Skills" autocomplete="off" spellcheck="false">
+        <span id="${skillCountId}" class="wf-insp-skill-count">${countLabel}</span>
+      </div>
+      <div class="wf-insp-skill-list" role="listbox" aria-multiselectable="true" aria-label="全部可挂载 Skills">
+        ${rowsHtml}
+        <p class="hint wf-insp-skill-empty"${visCount > 0 ? ' hidden' : ''}>没有匹配的 Skill，换个关键词试试。</p>
+      </div>` : (workflowHubState.skillsLoading ? '<p class="hint wf-skill-mode-hint">正在加载全部本机 Skills…</p>' : '<p class="hint wf-skill-mode-hint">暂无可挂载 Skill（可在第一步扫描本机 Skills 或在 Skills 页创建）。</p>')}`;
+  }
+
   return `<form id="${formId}" class="wf-inspector" data-stage-id="${esc(st.id)}">
     <div class="wf-insp-head">
       <div>
@@ -1024,13 +1208,16 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
     </div>
 
     <div class="wf-skills-box">
-      <div class="wf-prompt-head"><strong>挂载 Skills（${st.skills?.length || 0} 已选）</strong></div>
-      ${availSkills.length ? `<div class="wf-skill-pills">
-        ${availSkills.slice(0, 16).map(sk => {
-          const picked = (st.skills || []).includes(sk.id);
-          return `<button type="button" class="wf-skill-pill ${picked ? 'is-on' : ''}" data-cmd="${cmdSkill}" data-key="${esc(sk.id)}" title="${esc(sk.summary || sk.name)}">${esc(sk.name)}</button>`;
-        }).join('')}
-      </div>` : '<p class="hint">暂无可挂载 Skill（可在第一步扫描本机 Skills 或在 Skills 页创建）。</p>'}
+      <div class="wf-prompt-head">
+        <strong>Skills 策略</strong>
+        <span class="wf-skill-status-pill ${skillMode === 'pin' && pickedSkills.length >= 8 ? 'is-limit' : ''}">${skillStatusText}</span>
+      </div>
+      <div class="wf-seg wf-skill-mode-seg" role="group" aria-label="节点 Skills 策略">
+        <button type="button" class="wf-seg-btn ${skillMode === 'auto' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="auto">自动按需</button>
+        <button type="button" class="wf-seg-btn ${skillMode === 'pin' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="pin">指定必用</button>
+        <button type="button" class="wf-seg-btn ${skillMode === 'off' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="off">不挂载</button>
+      </div>
+      ${skillsBodyHtml}
     </div>
 
     ${!isOb ? `<div class="wf-insp-foot">
@@ -1103,6 +1290,7 @@ function _wfRenderNodeDrawerHtml(draft, selectedId, catalog, baseHub, opts = {})
 }
 
 function workflowHubView() {
+  _wfEnsureFullSkillsLoaded();
   const draft = _wfEnsureDraft();
   const baseHub = _wfBaseHub();
   const catalog = _wfAgentCatalog();
@@ -1172,6 +1360,32 @@ function _wfBindInspectorEvents(scopeEl, isOb) {
       }
     });
   }
+  const skSearch = scopeEl.querySelector(isOb ? '#wfObStageSkillSearch' : '#wfStageSkillSearch');
+  if (skSearch && !skSearch.dataset.bound) {
+    skSearch.dataset.bound = '1';
+    skSearch.addEventListener('input', () => {
+      const qRaw = String(skSearch.value || '');
+      if (isOb) workflowHubState.ob.inspSkillQuery = qRaw;
+      else workflowHubState.inspSkillQuery = qRaw;
+      const q = qRaw.trim().toLowerCase();
+      const box = skSearch.closest('.wf-skills-box');
+      if (!box) return;
+      const rows = Array.from(box.querySelectorAll('.wf-insp-skill-row'));
+      let vis = 0;
+      rows.forEach(row => {
+        const hay = row.getAttribute('data-skill-hay') || '';
+        const hide = Boolean(q) && !hay.includes(q);
+        row.classList.toggle('is-filtered-out', hide);
+        if (!hide) vis += 1;
+      });
+      const countEl = box.querySelector(isOb ? '#wfObStageSkillCount' : '#wfStageSkillCount');
+      if (countEl) {
+        countEl.textContent = q ? `匹配 ${vis} / ${rows.length}` : `共 ${rows.length} 个`;
+      }
+      const emptyEl = box.querySelector('.wf-insp-skill-empty');
+      if (emptyEl) emptyEl.hidden = vis > 0;
+    });
+  }
   const form = scopeEl.querySelector(isOb ? '#wfObInspectorForm' : '#wfInspectorForm');
   if (form && !form.dataset.bound) {
     form.dataset.bound = '1';
@@ -1233,7 +1447,7 @@ function wireWorkflowHubEvents(scopeEl) {
     setVpInited: v => { workflowHubState.vpInited = Boolean(v); },
     getSimSteps: () => workflowHubState.simResult?.steps || [],
     getSimActiveIdx: () => workflowHubState.simStepIdx,
-    onSelectNode: nid => { workflowHubState.selectedId = nid; workflowHubState.inspectorOpen = true; render(); },
+    onSelectNode: nid => { workflowHubState.selectedId = nid; workflowHubState.inspectorOpen = true; workflowHubState.inspSkillQuery = ''; _wfEnsureFullSkillsLoaded(); render(); },
     onBlankClick: () => { if (workflowHubState.inspectorOpen) { workflowHubState.inspectorOpen = false; render(); } },
     onNodeMoved: () => { workflowHubState.dirty = true; },
     onAddEdge: (from, to) => {
@@ -1751,6 +1965,7 @@ function renderWorkflowOnboardingOverlay() {
   </div>`;
 
   const prevListScroll = rootEl.querySelector('.wf-skill-list')?.scrollTop || 0;
+  const prevInspSkillScroll = rootEl.querySelector('.wf-insp-skill-list')?.scrollTop || 0;
   rootEl.innerHTML = `<div class="wf-ob-backdrop" aria-hidden="true"></div>
     <section class="wf-ob-dialog ${step === 1 ? 'is-step1' : ''} ${ob.scanned ? 'is-scanned' : ''}" role="dialog" aria-modal="true" aria-label="Veeco 新用户引导与流程编排">
       ${sandboxBanner}
@@ -1788,6 +2003,8 @@ function renderWorkflowOnboardingOverlay() {
   }
 
   if (step === 2) {
+    const inspSkEl = rootEl.querySelector('.wf-insp-skill-list');
+    if (inspSkEl && prevInspSkillScroll) inspSkEl.scrollTop = prevInspSkillScroll;
     _wfBindInspectorEvents(rootEl, true);
     _wfMountComfyCanvas(rootEl, {
       scope: 'ob',
@@ -1798,7 +2015,7 @@ function renderWorkflowOnboardingOverlay() {
       setVpInited: v => { ob.vpInited = Boolean(v); },
       getSimSteps: () => [],
       getSimActiveIdx: () => -1,
-      onSelectNode: nid => { ob.selectedId = nid; ob.inspectorOpen = true; renderWorkflowOnboardingOverlay(); },
+      onSelectNode: nid => { ob.selectedId = nid; ob.inspectorOpen = true; ob.inspSkillQuery = ''; renderWorkflowOnboardingOverlay(); },
       onBlankClick: () => { if (ob.inspectorOpen) { ob.inspectorOpen = false; renderWorkflowOnboardingOverlay(); } },
       onNodeMoved: () => { if (ob.draft) ob.draft.template_id = ''; },
       onAddEdge: (from, to) => {
@@ -1910,6 +2127,8 @@ async function handleWorkflowHubCommand(cmd, key) {
     case 'wfselectstage': {
       workflowHubState.selectedId = key;
       workflowHubState.inspectorOpen = true;
+      workflowHubState.inspSkillQuery = '';
+      _wfEnsureFullSkillsLoaded();
       render();
       return true;
     }
@@ -1949,16 +2168,73 @@ async function handleWorkflowHubCommand(cmd, key) {
       if (st && key) { st.prompt = st.prompt ? `${st.prompt}\n${key}` : key; workflowHubState.dirty = true; render(); }
       return true;
     }
-    case 'wftoggleskill': {
+    case 'wfsetskillmode': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st && ['auto', 'pin', 'off'].includes(key)) {
+        st.skill_mode = key;
+        if (key === 'off') st.skills = [];
+        if (key === 'pin') _wfEnsureFullSkillsLoaded();
+        d.template_id = '';
+        workflowHubState.dirty = true;
+        render();
+      }
+      return true;
+    }
+    case 'wfpinskill': {
       const d = _wfEnsureDraft();
       const st = d.stages.find(s => s.id === workflowHubState.selectedId);
       if (st && key) {
         st.skills = Array.isArray(st.skills) ? st.skills.slice() : [];
         const i = st.skills.indexOf(key);
-        if (i >= 0) st.skills.splice(i, 1);
-        else if (st.skills.length < 8) st.skills.push(key);
+        if (i >= 0) {
+          st.skills.splice(i, 1);
+          st.skill_mode = st.skills.length ? 'pin' : 'auto';
+        } else if (st.skills.length >= 8) {
+          toast('单节点最多固定挂载 8 个必用 Skill，其余将由引擎自动按需匹配');
+          return true;
+        } else {
+          st.skills.push(key);
+          st.skill_mode = 'pin';
+        }
+        d.template_id = '';
         workflowHubState.dirty = true;
         render();
+      }
+      return true;
+    }
+    case 'wfclearskills': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st) {
+        st.skills = [];
+        d.template_id = '';
+        workflowHubState.dirty = true;
+        render();
+      }
+      return true;
+    }
+    case 'wftoggleskill': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st && key) {
+        const listEl = document.querySelector('.wf-node-drawer .wf-insp-skill-list');
+        const prevScroll = listEl ? listEl.scrollTop : 0;
+        st.skills = Array.isArray(st.skills) ? st.skills.slice() : [];
+        const i = st.skills.indexOf(key);
+        if (i >= 0) st.skills.splice(i, 1);
+        else if (st.skills.length >= 8) {
+          toast('单节点最多固定挂载 8 个必用 Skill，其余将由引擎自动按需匹配');
+          return true;
+        } else {
+          st.skills.push(key);
+        }
+        st.skill_mode = 'pin';
+        d.template_id = '';
+        workflowHubState.dirty = true;
+        render();
+        const nextList = document.querySelector('.wf-node-drawer .wf-insp-skill-list');
+        if (nextList && prevScroll) nextList.scrollTop = prevScroll;
       }
       return true;
     }
@@ -1979,6 +2255,7 @@ async function handleWorkflowHubCommand(cmd, key) {
         agent: 'auto',
         gate: 'auto',
         prompt: '自定义专业处理与协同产出。',
+        skill_mode: 'auto',
         skills: [],
         pos: { x: Math.round(((prevSt?.pos?.x || 200) + (nextSt?.pos?.x || 500)) / 2), y: 230 },
         custom: true,
@@ -2260,6 +2537,7 @@ async function handleWorkflowHubCommand(cmd, key) {
     case 'wfobselectstage': {
       ob.selectedId = key;
       ob.inspectorOpen = true;
+      ob.inspSkillQuery = '';
       renderWorkflowOnboardingOverlay();
       return true;
     }
@@ -2293,13 +2571,59 @@ async function handleWorkflowHubCommand(cmd, key) {
       if (st && key) { st.prompt = st.prompt ? `${st.prompt}\n${key}` : key; renderWorkflowOnboardingOverlay(); }
       return true;
     }
+    case 'wfobsetskillmode': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st && ['auto', 'pin', 'off'].includes(key)) {
+        st.skill_mode = key;
+        if (key === 'off') st.skills = [];
+        if (ob.draft) ob.draft.template_id = '';
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobpinskill': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st && key) {
+        st.skills = Array.isArray(st.skills) ? st.skills.slice() : [];
+        const i = st.skills.indexOf(key);
+        if (i >= 0) {
+          st.skills.splice(i, 1);
+          st.skill_mode = st.skills.length ? 'pin' : 'auto';
+        } else if (st.skills.length >= 8) {
+          toast('单节点最多固定挂载 8 个必用 Skill，其余将由引擎自动按需匹配');
+          return true;
+        } else {
+          st.skills.push(key);
+          st.skill_mode = 'pin';
+        }
+        if (ob.draft) ob.draft.template_id = '';
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobclearskills': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st) {
+        st.skills = [];
+        if (ob.draft) ob.draft.template_id = '';
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
     case 'wfobtoggleskill': {
       const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
       if (st && key) {
         st.skills = Array.isArray(st.skills) ? st.skills.slice() : [];
         const i = st.skills.indexOf(key);
         if (i >= 0) st.skills.splice(i, 1);
-        else if (st.skills.length < 8) st.skills.push(key);
+        else if (st.skills.length >= 8) {
+          toast('单节点最多固定挂载 8 个必用 Skill，其余将由引擎自动按需匹配');
+          return true;
+        } else {
+          st.skills.push(key);
+        }
+        st.skill_mode = 'pin';
+        if (ob.draft) ob.draft.template_id = '';
         renderWorkflowOnboardingOverlay();
       }
       return true;
@@ -2321,6 +2645,7 @@ async function handleWorkflowHubCommand(cmd, key) {
           agent: 'auto',
           gate: 'auto',
           prompt: '自定义专业处理环节。',
+          skill_mode: 'auto',
           skills: [],
           pos: { x: Math.round(((prevSt?.pos?.x || 200) + (nextSt?.pos?.x || 500)) / 2), y: 230 },
           custom: true,

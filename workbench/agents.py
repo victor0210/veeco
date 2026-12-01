@@ -374,11 +374,17 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             quick_ctx["title"] = t_str
         if len(job.get("conversation") or []) > 1:
             quick_ctx["conversation"] = job["conversation"]
-        if isinstance(proj_ctx, dict) and (proj_ctx.get("instructions") or proj_ctx.get("name") or proj_ctx.get("selected_skills")):
+        if isinstance(proj_ctx, dict) and (
+            proj_ctx.get("instructions")
+            or proj_ctx.get("name")
+            or proj_ctx.get("selected_skills")
+            or proj_ctx.get("stage_skills")
+            or proj_ctx.get("stage_skill_mode") == "off"
+        ):
             quick_ctx["project"] = {
                 k: v
                 for k, v in proj_ctx.items()
-                if k in ("name", "instructions", "selected_skills") and v
+                if k in ("name", "instructions", "selected_skills", "stage_skills", "stage_skill_mode", "stage_skill_label") and v
             }
         return (
             "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
@@ -449,11 +455,24 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         proj_note = "【项目上下文】请遵循 context.project 中的项目说明与默认要求。"
     else:
         proj_note = ""
-    if isinstance(proj_ctx, dict) and (proj_ctx.get("selected_skills") or proj_ctx.get("project_skills") or proj_ctx.get("disabled_skills")):
+    if isinstance(proj_ctx, dict) and (
+        proj_ctx.get("selected_skills")
+        or proj_ctx.get("stage_skills")
+        or proj_ctx.get("project_skills")
+        or proj_ctx.get("disabled_skills")
+        or proj_ctx.get("stage_skill_mode") == "off"
+    ):
         parts = []
         if proj_ctx.get("selected_skills"):
             snames = "、".join(str(s.get("slug") or s.get("name") or "") for s in proj_ctx["selected_skills"][:6])
             parts.append(f"用户本次手动指定了以下 Skill：{snames}（SKILL.md 路径与说明见 context.project.selected_skills，请优先阅读对应 SKILL.md 并严格遵循其规范执行）")
+        if proj_ctx.get("stage_skills"):
+            st_lbl = str(proj_ctx.get("stage_skill_label") or "").strip()
+            lbl_txt = f"「{st_lbl}」" if st_lbl else ""
+            st_names = "、".join(str(s.get("slug") or s.get("name") or "") for s in proj_ctx["stage_skills"][:8])
+            parts.append(f"当前工作流节点{lbl_txt}固定挂载了以下必用 Skill：{st_names}（SKILL.md 路径与说明见 context.project.stage_skills，请优先阅读对应 SKILL.md 并严格遵循其规范执行）")
+        elif proj_ctx.get("stage_skill_mode") == "off" and not proj_ctx.get("selected_skills"):
+            parts.append("当前工作流节点已配置为不额外挂载 Skill，请直接依据任务与节点职责执行")
         if proj_ctx.get("project_skills"):
             names = "、".join(str(s.get("slug") or s.get("name") or "") for s in proj_ctx["project_skills"][:12])
             parts.append(f"项目内可用 Skill：{names}（完整说明见 context.project.project_skills）")
