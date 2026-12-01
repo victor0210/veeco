@@ -184,6 +184,10 @@ def main():
             assert b.locator("#settingsModalRoot #set-sec-routing .lw-routing-head strong").inner_text().strip() != "调度策略"
             assert b.locator("#settingsModalRoot #set-sec-routing .rc-profiles-card .rc-prof-row").count() == 1
             assert not b.locator("#settingsModalRoot #routingAdvFold").evaluate("el => el.open"), "Advanced fold must be collapsed by default"
+            # Anti-slop monochrome & flat-hierarchy assertions (VEECO-UI-003)
+            assert b.locator("#settingsModalRoot #set-sec-routing .rc-sec-ico, #settingsModalRoot #set-sec-routing .rc-mini-ico, #settingsModalRoot #set-sec-routing .rc-row-ico, #settingsModalRoot #set-sec-routing .rc-role-ico").count() == 0, "Routing page must not render decorative rainbow icon boxes"
+            inactive_nav_colors = b.evaluate("""() => Array.from(document.querySelectorAll('#settingsModalRoot .set-nav-item:not(.is-active) .set-nav-ico')).map(el => getComputedStyle(el).color)""")
+            assert len(set(inactive_nav_colors)) == 1, f"Settings sidebar icons must stay uniform monochrome, got {set(inactive_nav_colors)}"
 
             # Switch to smart mode (auto) -> verify strategy preset, NL preference, and simulator inside Advanced fold
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):

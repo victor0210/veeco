@@ -450,9 +450,9 @@ function renderRoutingProfileModalBody() {
     ? `<div class="rpm-presets">
         <span class="rpm-presets-lbl">快速套用</span>
         <div class="rpm-presets-row">
-          <button type="button" class="rc-preset-btn is-preset-code ${st.lastPresetKey === 'code_delivery' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="code_delivery">${ICONS.code}<span>代码交付</span></button>
-          <button type="button" class="rc-preset-btn is-preset-research ${st.lastPresetKey === 'research_writing' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="research_writing">${ICONS.fileText}<span>调研与写作</span></button>
-          <button type="button" class="rc-preset-btn is-preset-quick ${st.lastPresetKey === 'quick_qa' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="quick_qa">${ICONS.bolt}<span>极速问答</span></button>
+          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'code_delivery' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="code_delivery">代码交付</button>
+          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'research_writing' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="research_writing">调研与写作</button>
+          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'quick_qa' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="quick_qa">极速问答</button>
         </div>
       </div>`
     : '';
@@ -514,15 +514,12 @@ function renderRoutingProfileModalBody() {
             </label>
           </div>`
         : '';
-      const roleKey = sc.role || 'execute';
-      const roleIcon = roleKey === 'plan' ? ICONS.target : (roleKey === 'review' ? ICONS.shield : ICONS.bolt);
-      return `<div class="rpm-stage-item is-role-${esc(roleKey)} ${isEditingStage ? 'is-editing' : ''}">
+      return `<div class="rpm-stage-item ${isEditingStage ? 'is-editing' : ''}">
         <div class="rpm-stage-row">
           <div class="rpm-stage-lead">
-            <span class="rc-step-badge is-${esc(roleKey)}">${idx + 1}</span>
-            <span class="rc-role-ico is-${esc(roleKey)}" aria-hidden="true">${roleIcon}</span>
+            <span class="rc-step-badge">${idx + 1}</span>
             <strong class="truncate">${esc(sc.name || roleInfo.label)}</strong>
-            <span class="rc-role-tag is-${esc(roleKey)}">${esc(sc.role_label || roleInfo.label)}</span>
+            <span class="rc-role-tag">${esc(sc.role_label || roleInfo.label)}</span>
           </div>
           <div class="rpm-stage-picker">${pickerHtml}</div>
           <div class="rpm-stage-acts">
@@ -582,15 +579,15 @@ function renderRoutingProfileModalBody() {
       </details>`;
   } else if (st.kind === 'auto') {
     const tiers = [
-      ['balanced', '均衡（推荐）', '自动权衡质量与速度', ICONS.sliders, 'sky'],
-      ['quality', '质量优先', '优先强模型与完整拆解', ICONS.crown, 'violet'],
-      ['fast', '极速省钱', '短问直出，优先轻量快模型', ICONS.bolt, 'amber'],
+      ['balanced', '均衡', '推荐', '自动权衡质量与速度'],
+      ['quality', '质量优先', '', '优先强模型与完整拆解'],
+      ['fast', '极速省钱', '', '短问直出，优先轻量快模型'],
     ];
     bodyHtml = `<div class="rpm-field">
         <span class="rpm-lbl">优先倾向</span>
         <div class="rc-strategy-row rpm-tier-row" role="group" aria-label="智能调度档位">
-          ${tiers.map(([k, lbl, tip, ico, tone]) => `<button type="button" class="rc-strat-pill is-tone-${tone} ${st.strategy === k ? 'is-active' : ''}" data-cmd="rpmsetstrategy" data-key="${k}" aria-pressed="${st.strategy === k}">
-            <span class="rc-strat-head"><span class="rc-mini-ico is-${tone}" aria-hidden="true">${ico}</span><strong>${esc(lbl)}</strong></span>
+          ${tiers.map(([k, lbl, rec, tip]) => `<button type="button" class="rc-strat-pill ${st.strategy === k ? 'is-active' : ''}" data-cmd="rpmsetstrategy" data-key="${k}" aria-pressed="${st.strategy === k}">
+            <strong><span>${esc(lbl)}${rec ? `<span class="rc-strat-rec">${esc(rec)}</span>` : ''}</span></strong>
             <small>${esc(tip)}</small>
           </button>`).join('')}
         </div>
@@ -755,7 +752,7 @@ function _renderRoutingSimBarHtml(sim, inputId, opts = {}) {
   if (compact) {
     return `<div class="rc-sim-bar is-compact">
       <div class="rc-sim-input-row">
-        <span class="rc-sim-lbl"><span class="rc-mini-ico is-sky" aria-hidden="true">${ICONS.play}</span><span>试跑</span></span>
+        <span class="rc-sim-lbl">试跑</span>
         <input id="${inputId}" type="text" value="${esc(_routingCanvasState.simText || '')}" placeholder="输入一句模拟任务，预览将派给哪个 Agent…">
         <button type="button" class="btn-sm rc-sim-go-btn" data-cmd="simulaterouting" ${_routingCanvasState.simBusy ? 'disabled' : ''}>${_routingCanvasState.simBusy ? '推演中…' : '试跑'}</button>
       </div>
@@ -893,15 +890,12 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
     const roleTagText = sc.role_label || roleInfo.label;
     const simHit = Boolean(simStepsById[sc.id] || (simStepsById['__idx_' + idx] && simStepsById['__idx_' + idx].agent === sc.agent));
     const isSel = selectedId === sc.id;
-    const roleKey = sc.role || 'execute';
-    const roleIcon = roleKey === 'plan' ? ICONS.target : (roleKey === 'review' ? ICONS.shield : ICONS.bolt);
     const headHtml = isFs
       ? `<div class="lw-routing-slot-head rc-node-head">
           <div class="rc-node-title-row">
-            <span class="rc-step-badge is-${esc(roleKey)}">${stepNums[idx] || (idx + 1)}</span>
-            <span class="rc-role-ico is-${esc(roleKey)}" aria-hidden="true">${roleIcon}</span>
+            <span class="rc-step-badge">${stepNums[idx] || (idx + 1)}</span>
             <strong class="truncate">${esc(sc.name)}</strong>
-            <span class="rc-role-tag is-${esc(roleKey)}">${esc(roleTagText)}</span>
+            <span class="rc-role-tag">${esc(roleTagText)}</span>
           </div>
           <small class="rc-node-duty">${esc(sc.duty || roleInfo.desc)}</small>
           <div class="rc-node-acts">
@@ -911,8 +905,7 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
         </div>`
       : `<div class="lw-routing-slot-head rc-node-head is-compact-head">
           <div class="rc-node-title-row">
-            <span class="rc-step-badge is-${esc(roleKey)}">${stepNums[idx] || (idx + 1)}</span>
-            <span class="rc-role-ico is-${esc(roleKey)}" aria-hidden="true">${roleIcon}</span>
+            <span class="rc-step-badge">${stepNums[idx] || (idx + 1)}</span>
             <strong class="truncate">${esc(sc.name)}</strong>
             <div class="rc-node-inline-acts">
               <button type="button" class="icon-btn-xs ${isSel ? 'is-active' : ''}" data-cmd="selectroutingstage" data-key="${esc(sc.id)}" title="${isSel ? '收起环节设置' : '编辑环节名称与职责'}">${ICONS.compose}</button>
@@ -920,7 +913,7 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
             </div>
           </div>
         </div>`;
-    return `<div class="lw-routing-slot rc-node is-role-${esc(roleKey)} ${isFs ? '' : 'is-compact-node'} ${extraCls} ${isSel ? 'is-selected' : ''} ${simHit ? 'is-sim-hit' : ''} ${armed ? 'is-arm-target' : ''}" data-rc-drop="stage:${esc(sc.id)}" data-rc-stage-id="${esc(sc.id)}">
+    return `<div class="lw-routing-slot rc-node ${isFs ? '' : 'is-compact-node'} ${extraCls} ${isSel ? 'is-selected' : ''} ${simHit ? 'is-sim-hit' : ''} ${armed ? 'is-arm-target' : ''}" data-rc-drop="stage:${esc(sc.id)}" data-rc-stage-id="${esc(sc.id)}">
       ${headHtml}
       ${typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
         id: pickerId,
@@ -1170,24 +1163,23 @@ function renderRoutingPolicySection(opts = {}) {
   let bodyHtml = '';
   if (!isRole) {
     const strategies = [
-      ['balanced', '均衡（推荐）', '按任务特点与负载自动选路', ICONS.sliders, 'sky'],
-      ['quality', '质量优先', '优先强模型与完整拆解', ICONS.crown, 'violet'],
-      ['fast', '极速省钱', '短问直出，优先轻量快模型', ICONS.bolt, 'amber'],
+      ['balanced', '均衡', '推荐', '按任务自动权衡质量与速度'],
+      ['quality', '质量优先', '', '优先强模型与完整拆解'],
+      ['fast', '极速省钱', '', '短问直出，优先轻量快模型'],
     ];
     const parsedRules = Array.isArray(r.parsed_rules) ? r.parsed_rules : [];
     bodyHtml = `<div class="rc-strategy-row" role="group" aria-label="智能调度档位">
-        ${strategies.map(([k, lbl, tip, ico, tone]) => `<button type="button" class="rc-strat-pill is-tone-${tone} ${strategy === k ? 'is-active' : ''}" data-cmd="setroutingstrategy" data-key="${k}" aria-pressed="${strategy === k}">
-          <span class="rc-strat-head"><span class="rc-mini-ico is-${tone}" aria-hidden="true">${ico}</span><strong>${esc(lbl)}</strong></span>
+        ${strategies.map(([k, lbl, rec, tip]) => `<button type="button" class="rc-strat-pill ${strategy === k ? 'is-active' : ''}" data-cmd="setroutingstrategy" data-key="${k}" aria-pressed="${strategy === k}">
+          <strong><span>${esc(lbl)}${rec ? `<span class="rc-strat-rec">${esc(rec)}</span>` : ''}</span></strong>
           <small>${esc(tip)}</small>
         </button>`).join('')}
       </div>
       <div class="rc-nl-box is-inline">
         <div class="rc-nl-head">
-          <label for="routingNlPref" class="rc-inline-heading"><span class="rc-mini-ico is-violet" aria-hidden="true">${ICONS.spark}</span><strong>一句话偏好</strong></label>
-          <span class="hint">可选 · 可直接点名已接入模型</span>
+          <label for="routingNlPref"><strong>一句话偏好</strong></label>
         </div>
         <div class="rc-nl-row">
-          <textarea id="routingNlPref" rows="1" placeholder="例：改代码优先 Codex，方案分析用 Claude，浏览器操作用 Antigravity">${esc(r.nl_preference || '')}</textarea>
+          <textarea id="routingNlPref" rows="1" placeholder="可选 · 例：改代码优先 Codex，方案分析用 Claude，浏览器操作用 Antigravity">${esc(r.nl_preference || '')}</textarea>
           <button type="button" class="btn-sm" data-cmd="saveroutingnl">保存</button>
         </div>
         ${parsedRules.length ? `<div class="rc-parsed-chips" aria-label="已识别偏好规则">${parsedRules.map(rule => `<span class="chip">${esc(rule)}</span>`).join('')}</div>` : ''}
@@ -1195,9 +1187,8 @@ function renderRoutingPolicySection(opts = {}) {
   } else {
     bodyHtml = `<div class="lw-routing-flow-pill">
         <div class="lw-routing-flow-main">
-          <span class="rc-mini-ico is-indigo" aria-hidden="true">${ICONS.flow}</span>
           <strong>${esc(r.summary || '自动均衡调度')}</strong>
-          ${inactiveSelected.length ? `<span class="lw-routing-warn">（${esc(inactiveSelected.map(x => meta.roleLabel[x] || x).join('、'))} 未开启，将顺延）</span>` : ''}
+          ${inactiveSelected.length ? `<span class="lw-routing-warn">${esc(inactiveSelected.map(x => meta.roleLabel[x] || x).join('、'))} 未开启，将顺延</span>` : ''}
         </div>
         <div class="rc-toolbar-acts">
           <button type="button" class="btn-sm btn-ghost" data-cmd="addroutingstage" ${stages.length >= 8 ? 'disabled' : ''}>+ 添加环节</button>
@@ -1213,16 +1204,13 @@ function renderRoutingPolicySection(opts = {}) {
     ? `<div class="rc-prof-list">${profilesList.map(pr => {
         const isComp = pr.kind === 'composite';
         const isAuto = !isComp && pr.mode === 'auto';
-        const kindCls = isComp ? 'composite' : (isAuto ? 'auto' : 'pipeline');
-        const kindIco = isComp ? ICONS.branch : (isAuto ? ICONS.spark : ICONS.flow);
         const kindTag = isComp ? '多策略组合' : (isAuto ? '一句话规则' : '分工流水线');
         const summaryTxt = pr.summary || (pr.mode === 'auto' ? (pr.nl_preference || '智能自动选路') : '按环节派工');
-        return `<div class="rc-prof-row is-kind-${kindCls}">
-          <span class="rc-sec-ico is-${isComp ? 'sky' : (isAuto ? 'violet' : 'indigo')}" aria-hidden="true">${kindIco}</span>
+        return `<div class="rc-prof-row">
           <div class="rc-prof-info">
             <div class="rc-prof-title-row">
               <strong class="truncate">${esc(pr.name)}</strong>
-              <span class="chip rc-kind-chip is-${kindCls}">${esc(kindTag)}</span>
+              <span class="rc-kind-chip">${esc(kindTag)}</span>
             </div>
             <small class="truncate">${esc(summaryTxt)}</small>
           </div>
@@ -1233,25 +1221,19 @@ function renderRoutingPolicySection(opts = {}) {
         </div>`;
       }).join('')}</div>`
     : `<div class="rc-prof-empty">
-        <span class="hint">常用方案存为策略后，可在输入框引擎菜单一键切换。点模板快速新建：</span>
+        <span class="hint">保存常用方案后可在输入框一键切换</span>
         <div class="rc-prof-empty-presets">
-          <button type="button" class="rc-preset-btn is-preset-code" data-cmd="newroutingprofilepreset" data-key="code_delivery">${ICONS.code}<span>+ 代码交付</span></button>
-          <button type="button" class="rc-preset-btn is-preset-research" data-cmd="newroutingprofilepreset" data-key="research_writing">${ICONS.fileText}<span>+ 调研与写作</span></button>
-          <button type="button" class="rc-preset-btn is-preset-quick" data-cmd="newroutingprofilepreset" data-key="quick_qa">${ICONS.bolt}<span>+ 极速问答</span></button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="code_delivery">+ 代码交付</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="research_writing">+ 调研与写作</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="quick_qa">+ 极速问答</button>
         </div>
       </div>`;
 
   const profilesCardHtml = `<div class="rc-profiles-card">
     <div class="rc-profiles-card-head">
-      <div class="rc-card-head-lead">
-        <span class="rc-sec-ico is-violet" aria-hidden="true">${ICONS.bookmark}</span>
-        <div>
-          <strong>自定义调度策略${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
-          <small>独立保存多套派工方案，互不影响默认配置</small>
-        </div>
-      </div>
+      <strong>自定义调度策略${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
       <div class="rc-profiles-acts">
-        ${profilesList.length ? `<button type="button" class="btn-sm subtle" data-cmd="newcompositeprofile">${ICONS.branch}<span>组合多策略</span></button>` : ''}
+        ${profilesList.length ? `<button type="button" class="btn-sm btn-ghost" data-cmd="newcompositeprofile">组合多策略</button>` : ''}
         <button type="button" class="btn-sm ${profilesList.length ? '' : 'primary'}" data-cmd="newroutingprofile">+ 新建策略</button>
       </div>
     </div>
@@ -1263,10 +1245,10 @@ function renderRoutingPolicySection(opts = {}) {
   const laneParams = r.lane_override_params || {};
   const activeLaneCount = ['computer_use', 'code', 'analysis', 'quick'].filter(k => lanes[k] && lanes[k] !== 'auto').length;
   const laneCards = [
-    { id: 'routingLaneComputerUse', key: 'computer_use', title: '桌面 / 浏览器', icon: ICONS.laptop, tone: 'sky', val: lanes.computer_use || 'auto', mp: laneParams.computer_use || {} },
-    { id: 'routingLaneCode', key: 'code', title: '代码研发', icon: ICONS.code, tone: 'emerald', val: lanes.code || 'auto', mp: laneParams.code || {} },
-    { id: 'routingLaneAnalysis', key: 'analysis', title: '分析与长文', icon: ICONS.fileText, tone: 'violet', val: lanes.analysis || 'auto', mp: laneParams.analysis || {} },
-    { id: 'routingLaneQuick', key: 'quick', title: '短问答直出', icon: ICONS.bolt, tone: 'amber', val: lanes.quick || 'auto', mp: laneParams.quick || {} },
+    { id: 'routingLaneComputerUse', key: 'computer_use', title: '桌面 / 浏览器', val: lanes.computer_use || 'auto', mp: laneParams.computer_use || {} },
+    { id: 'routingLaneCode', key: 'code', title: '代码研发', val: lanes.code || 'auto', mp: laneParams.code || {} },
+    { id: 'routingLaneAnalysis', key: 'analysis', title: '分析与长文', val: lanes.analysis || 'auto', mp: laneParams.analysis || {} },
+    { id: 'routingLaneQuick', key: 'quick', title: '短问答直出', val: lanes.quick || 'auto', mp: laneParams.quick || {} },
   ];
   const fbPickerHtml = typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
     id: 'routingFallback',
@@ -1288,42 +1270,36 @@ function renderRoutingPolicySection(opts = {}) {
 
   const advOpen = Boolean(_routingCanvasState.advOpen);
   const advSummaryHint = [
-    isRole ? '备选顺延 · 短任务规划' : '',
+    isRole ? '备选顺延' : '',
     activeLaneCount ? `场景特派(${activeLaneCount})` : '场景特派',
     '试跑 · 全屏编排',
   ].filter(Boolean).join(' · ');
 
   const advFoldHtml = `<details class="rc-adv-fold" id="routingAdvFold" ${advOpen ? 'open' : ''}>
-    <summary><span class="rc-adv-sum-lead"><span class="rc-mini-ico is-sky" aria-hidden="true">${ICONS.sliders}</span><span>高级选项</span></span><small>${esc(advSummaryHint)}</small></summary>
+    <summary><span>高级选项</span><small>${esc(advSummaryHint)}</small></summary>
     <div class="rc-adv-body">
       ${isRole ? `<div class="rc-adv-row">
-        <div class="rc-adv-copy-wrap">
-          <span class="rc-row-ico is-amber" aria-hidden="true">${ICONS.restore}</span>
-          <div class="rc-adv-copy">
-            <strong>执行备选顺延</strong>
-            <small>主执行离线或同线并行忙时自动接力</small>
-          </div>
+        <div class="rc-adv-copy">
+          <strong>执行备选顺延</strong>
+          <small>主执行离线或忙时自动接力</small>
         </div>
         <div class="rc-adv-picker">${fbPickerHtml}</div>
       </div>
       <div class="rc-adv-row">
-        <div class="rc-adv-copy-wrap">
-          <span class="rc-row-ico is-indigo" aria-hidden="true">${ICONS.branch}</span>
-          <div class="rc-adv-copy">
-            <strong>短任务也先走思考规划</strong>
-            <small>关闭后，简单提问直接跳过拆解环节</small>
-          </div>
+        <div class="rc-adv-copy">
+          <strong>短任务也先走思考规划</strong>
+          <small>关闭后，简单提问直接跳过拆解环节</small>
         </div>
         <button type="button" id="routingBriefPlanSwitch" role="switch" aria-checked="${briefPlanOn ? 'true' : 'false'}" aria-label="短任务也先走思考规划" class="ap-switch ${briefPlanOn ? 'is-on' : ''}" data-cmd="toggleroutingbriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
       </div>` : ''}
       <div class="rc-adv-section">
         <div class="rc-adv-subhead">
-          <strong class="rc-inline-heading"><span class="rc-mini-ico is-sky" aria-hidden="true">${ICONS.radar}</span><span>按场景通道特派</span></strong>
-          <small>优先级：单次指定 &gt; 场景特派 &gt; 默认调度</small>
+          <strong>按场景特派</strong>
+          <small>覆盖默认调度</small>
         </div>
         <div class="rc-lanes-grid">
-          ${laneCards.map(lc => `<div class="rc-lane-item is-lane-${esc(lc.tone)} ${lc.val && lc.val !== 'auto' ? 'is-active-lane' : ''}">
-            <span class="rc-lane-lbl"><span class="rc-mini-ico is-${esc(lc.tone)}" aria-hidden="true">${lc.icon}</span><span>${esc(lc.title)}</span></span>
+          ${laneCards.map(lc => `<div class="rc-lane-item ${lc.val && lc.val !== 'auto' ? 'is-active-lane' : ''}">
+            <span class="rc-lane-lbl">${esc(lc.title)}</span>
             ${typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
               id: lc.id,
               name: lc.key,
@@ -1356,8 +1332,8 @@ function renderRoutingPolicySection(opts = {}) {
         ${_renderRoutingSimBarHtml(sim, 'routingSimInput', { compact: true })}
       </div>
       <div class="rc-adv-links">
-        <button type="button" class="btn-sm rc-link-btn is-indigo" data-cmd="openroutingfullscreen">${expandIcon}<span>全屏画布编排</span></button>
-        <button type="button" class="btn-sm btn-ghost rc-link-btn is-violet" data-cmd="page" data-key="workflow">${ICONS.flow}<span>7 环全景编排</span></button>
+        <button type="button" class="btn-sm rc-link-btn" data-cmd="openroutingfullscreen">${expandIcon}<span>全屏画布编排</span></button>
+        <button type="button" class="btn-sm btn-ghost rc-link-btn" data-cmd="page" data-key="workflow">${ICONS.flow}<span>7 环全景编排</span></button>
       </div>
     </div>
   </details>`;
@@ -1367,17 +1343,11 @@ function renderRoutingPolicySection(opts = {}) {
   return `<div class="rc-settings-stack">
     <div class="lw-routing-box">
       <div class="lw-routing-head">
-        <div class="rc-card-head-lead">
-          <span class="rc-sec-ico is-indigo" aria-hidden="true">${ICONS.sliders}</span>
-          <div>
-            <strong>${headTitle}</strong>
-            <small>${isRole ? '按步骤指派各环节的执行引擎' : '未指定引擎时，按档位与一句话偏好自动派工'}</small>
-          </div>
-        </div>
+        <strong>${headTitle}</strong>
         <div class="rc-head-ctrls">
           <div class="lw-mode-seg" role="group" aria-label="调度模式切换">
-            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">${ICONS.spark}<span>智能调度</span></button>
-            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">${ICONS.branch}<span>分工画布</span></button>
+            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">智能调度</button>
+            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">分工画布</button>
           </div>
         </div>
       </div>
