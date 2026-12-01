@@ -67,6 +67,7 @@ const workflowHubState = {
   dirty: false,
   selectedId: 'decompose',
   inspectorOpen: false,
+  inspectorTab: 'basic',
   vp: { x: 24, y: 24, zoom: 0.9 },
   vpInited: false,
   fullscreen: false,
@@ -102,6 +103,7 @@ const workflowHubState = {
     skillSource: 'all',
     inspSkillQuery: '',
     inspectorOpen: false,
+    inspectorTab: 'basic',
     vp: { x: 24, y: 20, zoom: 0.85 },
     vpInited: false,
     fullscreen: false,
@@ -1421,7 +1423,7 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
     skillsBodyHtml = `${pinnedChipsHtml}
       ${availSkills.length ? `<div class="wf-insp-skill-search">
         <span class="wf-skill-search-ico" aria-hidden="true">${_WF_SEARCH_SVG}</span>
-        <input id="${skillSearchId}" type="search" class="wf-insp-skill-search-in" value="${esc(inspQuery)}" placeholder="搜索全部 ${availSkills.length} 个 Skills（名称 / 说明 / 来源）…" aria-label="搜索可挂载 Skills" autocomplete="off" spellcheck="false">
+        <input id="${skillSearchId}" type="text" class="wf-insp-skill-search-in" value="${esc(inspQuery)}" placeholder="搜索名称 / 说明 / 来源…" aria-label="搜索可挂载 Skills" autocomplete="off" spellcheck="false">
         <span id="${skillCountId}" class="wf-insp-skill-count">${countLabel}</span>
       </div>
       <div class="wf-insp-skill-list" role="listbox" aria-multiselectable="true" aria-label="全部可挂载 Skills">
@@ -1459,111 +1461,127 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
   const customGuardRules = guard.pre_block_rules.filter(r => !WF_PRESET_GUARDRAILS.includes(r));
   const blockCount = guard.pre_block_rules.length + (st.gate === 'confirm' ? 1 : 0);
   const rejectLoops = Number(guard.max_reject_loops || 3);
+  const cmdInspTab = isOb ? 'wfobinspectortab' : 'wfinspectortab';
+  const rawTab = isOb ? workflowHubState.ob.inspectorTab : workflowHubState.inspectorTab;
+  const activeTab = ['basic', 'routing', 'skills'].includes(rawTab) ? rawTab : 'basic';
+  const routingCount = rules.length + guard.pre_block_rules.length + (st.gate === 'confirm' ? 1 : 0) + (st.phase_group === 'review' && guard.independent_reviewer ? 1 : 0);
+  const skillsTabBadge = skillMode === 'pin' ? `${pickedSkills.length}` : (skillMode === 'off' ? '关' : '自动');
 
-  return `<form id="${formId}" class="wf-inspector" data-stage-id="${esc(st.id)}">
-    <div class="wf-insp-head">
-      <div>
-        <span class="wf-insp-kicker">选中节点 · 第 ${idx + 1} / ${stages.length} 环</span>
-        <h3>${esc(st.label)}</h3>
+  let tabBodyHtml = '';
+  if (activeTab === 'basic') {
+    tabBodyHtml = `${contextBar}
+      <div class="wf-form-grid">
+        <label class="wf-form-span2">节点名称<input id="${labelId}" name="label" type="text" maxlength="28" value="${esc(st.label)}" required></label>
+        <label>阶段类型${phasePicker}</label>
+        <label>默认 Agent / 模型${agentPicker}</label>
       </div>
-      <div class="wf-insp-head-acts">
-        <button type="button" class="btn-sm btn-ghost" data-cmd="${cmdMove}" data-key="${esc(st.id)}:-1" ${idx <= 0 ? 'disabled' : ''} title="前移">←</button>
-        <button type="button" class="btn-sm btn-ghost" data-cmd="${cmdMove}" data-key="${esc(st.id)}:1" ${idx >= stages.length - 1 ? 'disabled' : ''} title="后移">→</button>
-        ${stages.length > 1 && st.custom ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="${cmdDel}" data-key="${esc(st.id)}">删除</button>` : ''}
-        <button type="button" class="icon-btn-xs wf-drawer-close" data-cmd="${closeCmd}" title="关闭节点面板" aria-label="关闭节点面板">${ICONS.close}</button>
-      </div>
-    </div>
-
-    ${contextBar}
-
-    <div class="wf-form-grid">
-      <label class="wf-form-span2">节点名称<input id="${labelId}" name="label" type="text" maxlength="28" value="${esc(st.label)}" required></label>
-      <label>阶段类型${phasePicker}</label>
-      <label>默认兜底 Agent / 模型${agentPicker}</label>
-    </div>
-
-    <div class="wf-prompt-box">
-      <div class="wf-prompt-head">
-        <strong>节点职责与约束（自然语言，非固化规则）</strong>
-      </div>
-      <textarea id="${promptId}" name="prompt" rows="3" maxlength="2000">${esc(st.prompt || '')}</textarea>
-      <div class="wf-chip-row">
-        ${promptChips.map(pc => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(pc)}">＋ ${esc(pc)}</button>`).join('')}
-      </div>
-    </div>
-
-    <div class="wf-dispatch-box">
-      <div class="wf-prompt-head">
-        <strong>条件分流（按场景指派 A / B）</strong>
-        <div class="wf-dispatch-head-acts">
-          <button type="button" class="textlink" data-cmd="${cmdPresetFeBe}">一键前后端分流</button>
-          ${rules.length < 6 ? `<button type="button" class="btn-sm" data-cmd="${cmdAddRule}">＋ 添加条件</button>` : ''}
+      <div class="wf-prompt-box">
+        <div class="wf-prompt-head">
+          <strong>节点职责与约束</strong>
         </div>
-      </div>
-      <p class="hint wf-box-hint">未命中以下场景时，自动走节点默认 Agent（无需逐条穷举）。</p>
-      ${rules.length ? `<div class="wf-rule-list">${dispatchRulesHtml}</div>` : ''}
-      <button type="button" class="wf-check-row ${st.parallel_dispatch ? 'is-on' : ''}" data-cmd="${cmdToggleParallel}" role="switch" aria-checked="${st.parallel_dispatch ? 'true' : 'false'}">
-        <span>多条件同时命中时自动拆单并行执行</span>
-        <span class="wf-mini-switch" aria-hidden="true"></span>
-      </button>
-    </div>
-
-    <div class="wf-guard-box">
-      <div class="wf-prompt-head">
-        <strong>自动阻断与审核守卫</strong>
-        <span class="wf-skill-status-pill ${blockCount ? 'is-warn' : ''}">${blockCount ? `已设 ${blockCount} 项红线` : '自动流转'}</span>
-      </div>
-      <div class="wf-guard-sub">
-        <span class="wf-guard-label">流转门禁</span>
-        <div class="wf-seg wf-guard-gate-seg" role="group" aria-label="节点流转门禁">
-          <button type="button" class="wf-seg-btn ${st.gate === 'auto' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="auto">自动流转</button>
-          <button type="button" class="wf-seg-btn ${st.gate === 'confirm' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="confirm">执行前确认</button>
-          <button type="button" class="wf-seg-btn ${st.gate === 'bypass' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="bypass">旁路透传</button>
+        <textarea id="${promptId}" name="prompt" rows="4" maxlength="2000">${esc(st.prompt || '')}</textarea>
+        <div class="wf-chip-row">
+          ${promptChips.map(pc => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(pc)}">＋ ${esc(pc)}</button>`).join('')}
         </div>
-      </div>
-      <div class="wf-guard-sub">
-        <span class="wf-guard-label">高危自动阻断红线（命中即暂停待你确认）</span>
-        <div class="wf-guard-pills">
-          ${WF_PRESET_GUARDRAILS.map(gr => {
-            const on = guard.pre_block_rules.includes(gr);
-            return `<button type="button" class="wf-guard-pill ${on ? 'is-on' : ''}" data-cmd="${cmdGuardPreset}" data-key="${esc(gr)}">${on ? '✓ ' : '＋ '}${esc(gr)}</button>`;
-          }).join('')}
-          ${customGuardRules.map(gr => `<button type="button" class="wf-guard-pill is-on is-custom" data-cmd="${cmdGuardPreset}" data-key="${esc(gr)}" title="点击移除">${esc(gr)} <em>×</em></button>`).join('')}
-        </div>
-        <div class="wf-guard-add-row">
-          <input id="${guardInputId}" type="text" class="wf-guard-custom-in" maxlength="40" placeholder="自定义阻断关键词（如：修改权限），Enter 添加" aria-label="自定义阻断关键词">
-          <button type="button" class="btn-sm" data-cmd="${cmdGuardAdd}">添加</button>
-        </div>
-      </div>
-      ${st.phase_group === 'review' ? `<div class="wf-guard-sub wf-guard-review-sub">
-        <button type="button" class="wf-check-row ${guard.independent_reviewer ? 'is-on' : ''}" data-cmd="${cmdIndepReview}" role="switch" aria-checked="${guard.independent_reviewer ? 'true' : 'false'}">
-          <span>强制独立核验（禁用上一环同款 Agent/模型）</span>
-          <span class="wf-mini-switch" aria-hidden="true"></span>
-        </button>
-        <button type="button" class="wf-check-row ${guard.auto_reject ? 'is-on' : ''}" data-cmd="${cmdAutoReject}" role="switch" aria-checked="${guard.auto_reject ? 'true' : 'false'}">
-          <span>不达标自动打回原执行者返工</span>
-          <span class="wf-mini-switch" aria-hidden="true"></span>
-        </button>
-        <div class="wf-guard-loop-row">
-          <span class="wf-guard-label">连续打回挂起上限</span>
-          <div class="wf-seg wf-guard-loop-seg" role="group" aria-label="连续打回挂起上限">
-            ${[1, 2, 3, 5].map(n => `<button type="button" class="wf-seg-btn ${rejectLoops === n ? 'is-active' : ''}" data-cmd="${cmdRejectLoops}" data-key="${n}">${n} 次</button>`).join('')}
+      </div>`;
+  } else if (activeTab === 'routing') {
+    tabBodyHtml = `<div class="wf-dispatch-box">
+        <div class="wf-prompt-head">
+          <strong>条件分流</strong>
+          <div class="wf-dispatch-head-acts">
+            <button type="button" class="textlink" data-cmd="${cmdPresetFeBe}">前后端预设</button>
+            ${rules.length < 6 ? `<button type="button" class="btn-sm" data-cmd="${cmdAddRule}">＋ 添加</button>` : ''}
           </div>
         </div>
-      </div>` : ''}
+        <p class="hint wf-box-hint">按任务关键词指派给指定引擎，未命中时自动走默认 Agent。</p>
+        ${rules.length ? `<div class="wf-rule-list">${dispatchRulesHtml}</div>` : ''}
+        <button type="button" class="wf-check-row ${st.parallel_dispatch ? 'is-on' : ''}" data-cmd="${cmdToggleParallel}" role="switch" aria-checked="${st.parallel_dispatch ? 'true' : 'false'}">
+          <span>多条件同时命中时并行拆单执行</span>
+          <span class="wf-mini-switch" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="wf-guard-box">
+        <div class="wf-prompt-head">
+          <strong>阻断与审核守卫</strong>
+          <span class="wf-skill-status-pill ${blockCount ? 'is-warn' : ''}">${blockCount ? `已设 ${blockCount} 项` : '自动流转'}</span>
+        </div>
+        <div class="wf-guard-sub">
+          <span class="wf-guard-label">流转门禁</span>
+          <div class="wf-seg wf-guard-gate-seg" role="group" aria-label="节点流转门禁">
+            <button type="button" class="wf-seg-btn ${st.gate === 'auto' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="auto">自动流转</button>
+            <button type="button" class="wf-seg-btn ${st.gate === 'confirm' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="confirm">执行前确认</button>
+            <button type="button" class="wf-seg-btn ${st.gate === 'bypass' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="bypass">旁路透传</button>
+          </div>
+        </div>
+        <div class="wf-guard-sub">
+          <span class="wf-guard-label">高危自动阻断红线</span>
+          <div class="wf-guard-pills">
+            ${WF_PRESET_GUARDRAILS.map(gr => {
+              const on = guard.pre_block_rules.includes(gr);
+              return `<button type="button" class="wf-guard-pill ${on ? 'is-on' : ''}" data-cmd="${cmdGuardPreset}" data-key="${esc(gr)}">${on ? '✓ ' : '＋ '}${esc(gr)}</button>`;
+            }).join('')}
+            ${customGuardRules.map(gr => `<button type="button" class="wf-guard-pill is-on is-custom" data-cmd="${cmdGuardPreset}" data-key="${esc(gr)}" title="点击移除">${esc(gr)} <em>×</em></button>`).join('')}
+          </div>
+          <div class="wf-guard-add-row">
+            <input id="${guardInputId}" type="text" class="wf-guard-custom-in" maxlength="40" placeholder="自定义关键词，Enter 添加" aria-label="自定义阻断关键词">
+            <button type="button" class="btn-sm" data-cmd="${cmdGuardAdd}">添加</button>
+          </div>
+        </div>
+        ${st.phase_group === 'review' ? `<div class="wf-guard-sub wf-guard-review-sub">
+          <button type="button" class="wf-check-row ${guard.independent_reviewer ? 'is-on' : ''}" data-cmd="${cmdIndepReview}" role="switch" aria-checked="${guard.independent_reviewer ? 'true' : 'false'}">
+            <span>独立核验（禁用执行同款 Agent）</span>
+            <span class="wf-mini-switch" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="wf-check-row ${guard.auto_reject ? 'is-on' : ''}" data-cmd="${cmdAutoReject}" role="switch" aria-checked="${guard.auto_reject ? 'true' : 'false'}">
+            <span>不达标自动打回原执行者</span>
+            <span class="wf-mini-switch" aria-hidden="true"></span>
+          </button>
+          <div class="wf-guard-loop-row">
+            <span class="wf-guard-label">连续打回上限</span>
+            <div class="wf-seg wf-guard-loop-seg" role="group" aria-label="连续打回挂起上限">
+              ${[1, 2, 3, 5].map(n => `<button type="button" class="wf-seg-btn ${rejectLoops === n ? 'is-active' : ''}" data-cmd="${cmdRejectLoops}" data-key="${n}">${n} 次</button>`).join('')}
+            </div>
+          </div>
+        </div>` : ''}
+      </div>`;
+  } else {
+    tabBodyHtml = `<div class="wf-skills-box">
+        <div class="wf-prompt-head">
+          <strong>Skills 策略</strong>
+          <span class="wf-skill-status-pill ${skillMode === 'pin' && pickedSkills.length >= 8 ? 'is-limit' : ''}">${skillStatusText}</span>
+        </div>
+        <div class="wf-seg wf-skill-mode-seg" role="group" aria-label="节点 Skills 策略">
+          <button type="button" class="wf-seg-btn ${skillMode === 'auto' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="auto">自动按需</button>
+          <button type="button" class="wf-seg-btn ${skillMode === 'pin' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="pin">指定必用</button>
+          <button type="button" class="wf-seg-btn ${skillMode === 'off' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="off">不挂载</button>
+        </div>
+        ${skillsBodyHtml}
+      </div>`;
+  }
+
+  return `<form id="${formId}" class="wf-inspector" data-stage-id="${esc(st.id)}">
+    <div class="wf-insp-top">
+      <div class="wf-insp-head">
+        <div>
+          <span class="wf-insp-kicker">选中节点 · 第 ${idx + 1} / ${stages.length} 环</span>
+          <h3>${esc(st.label)}</h3>
+        </div>
+        <div class="wf-insp-head-acts">
+          <button type="button" class="btn-sm btn-ghost" data-cmd="${cmdMove}" data-key="${esc(st.id)}:-1" ${idx <= 0 ? 'disabled' : ''} title="前移">←</button>
+          <button type="button" class="btn-sm btn-ghost" data-cmd="${cmdMove}" data-key="${esc(st.id)}:1" ${idx >= stages.length - 1 ? 'disabled' : ''} title="后移">→</button>
+          ${stages.length > 1 && st.custom ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="${cmdDel}" data-key="${esc(st.id)}">删除</button>` : ''}
+          <button type="button" class="icon-btn-xs wf-drawer-close" data-cmd="${closeCmd}" title="关闭节点面板" aria-label="关闭节点面板">${ICONS.close}</button>
+        </div>
+      </div>
+      <div class="wf-insp-tabs" role="tablist" aria-label="节点配置分页">
+        <button type="button" role="tab" class="wf-insp-tab ${activeTab === 'basic' ? 'is-active' : ''}" aria-selected="${activeTab === 'basic' ? 'true' : 'false'}" data-cmd="${cmdInspTab}" data-key="basic">基础</button>
+        <button type="button" role="tab" class="wf-insp-tab ${activeTab === 'routing' ? 'is-active' : ''}" aria-selected="${activeTab === 'routing' ? 'true' : 'false'}" data-cmd="${cmdInspTab}" data-key="routing">分流与阻断${routingCount ? `<span class="wf-tab-cnt">${routingCount}</span>` : ''}</button>
+        <button type="button" role="tab" class="wf-insp-tab ${activeTab === 'skills' ? 'is-active' : ''}" aria-selected="${activeTab === 'skills' ? 'true' : 'false'}" data-cmd="${cmdInspTab}" data-key="skills">Skills<span class="wf-tab-cnt">${esc(skillsTabBadge)}</span></button>
+      </div>
     </div>
 
-    <div class="wf-skills-box">
-      <div class="wf-prompt-head">
-        <strong>Skills 策略</strong>
-        <span class="wf-skill-status-pill ${skillMode === 'pin' && pickedSkills.length >= 8 ? 'is-limit' : ''}">${skillStatusText}</span>
-      </div>
-      <div class="wf-seg wf-skill-mode-seg" role="group" aria-label="节点 Skills 策略">
-        <button type="button" class="wf-seg-btn ${skillMode === 'auto' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="auto">自动按需</button>
-        <button type="button" class="wf-seg-btn ${skillMode === 'pin' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="pin">指定必用</button>
-        <button type="button" class="wf-seg-btn ${skillMode === 'off' ? 'is-active' : ''}" data-cmd="${cmdSkillMode}" data-key="off">不挂载</button>
-      </div>
-      ${skillsBodyHtml}
+    <div class="wf-insp-tab-panel" role="tabpanel">
+      ${tabBodyHtml}
     </div>
 
     ${!isOb ? `<div class="wf-insp-foot">
@@ -2581,6 +2599,12 @@ function _wfHandleSharedStageCmd(cmd, key) {
   const redraw = () => (isOb ? renderWorkflowOnboardingOverlay() : render());
   const target = isOb ? workflowHubState.ob : workflowHubState;
   switch (norm) {
+    case 'wfinspectortab': {
+      target.inspectorTab = ['basic', 'routing', 'skills'].includes(key) ? key : 'basic';
+      if (!isOb && target.inspectorTab === 'skills') _wfEnsureFullSkillsLoaded();
+      redraw();
+      return true;
+    }
     case 'wftogglesim': {
       target.simOpen = !target.simOpen;
       redraw();

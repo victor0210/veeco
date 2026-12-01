@@ -89,10 +89,18 @@ def main() -> None:
             assert desk.locator(".wf-cnode[data-wf-node-id='verify'] .wf-cnode-guard").count() == 1, "Expected independent review badge on verify node"
             _shot(desk, out_dir, "01-desktop-dark-canvas")
 
-            # Open execute inspector drawer and verify controls + live focus preservation
+            # Open execute inspector drawer (defaults to 'basic' tab) and verify width + 3 tabs
             exec_node.locator(".wf-cnode-body").click()
             drawer = desk.locator(".wf-node-drawer")
             drawer.wait_for()
+            drawer_box = drawer.bounding_box()
+            assert drawer_box and drawer_box["width"] >= 420, f"Expected widened ~424px drawer, got {drawer_box}"
+            assert drawer.locator(".wf-insp-tab").count() == 3
+            assert drawer.locator(".wf-form-grid").count() == 1
+            _shot(desk, out_dir, "02a-desktop-dark-basic-tab")
+
+            # Switch to 'routing' tab and verify controls + live focus preservation
+            drawer.locator("[data-cmd='wfinspectortab'][data-key='routing']").click()
             bare_selects = desk.evaluate("""() => {
                 const els = Array.from(document.querySelectorAll('.wf-node-drawer select'));
                 return els.filter(el => !el.closest('.is-custom-picker') || getComputedStyle(el).opacity !== '0').length;
@@ -114,6 +122,22 @@ def main() -> None:
             guard_in.press("Enter")
             drawer.locator(".wf-guard-pill.is-on", has_text="修改权限").wait_for()
             _shot(desk, out_dir, "02-desktop-dark-inspector")
+
+            # Switch to 'skills' tab, pick 'pin', search, and verify count badge never overlaps search input
+            drawer.locator("[data-cmd='wfinspectortab'][data-key='skills']").click()
+            drawer.locator(".wf-seg-btn[data-cmd='wfsetskillmode'][data-key='pin']").click()
+            sk_in = drawer.locator("#wfStageSkillSearch")
+            sk_in.wait_for()
+            sk_in.fill("ui")
+            in_box = sk_in.bounding_box()
+            cnt_box = drawer.locator("#wfStageSkillCount").bounding_box()
+            assert in_box and cnt_box and (in_box["x"] + in_box["width"]) <= (cnt_box["x"] + 1), (
+                f"Skill search input overlaps count badge: input={in_box}, count={cnt_box}"
+            )
+            _shot(desk, out_dir, "02b-desktop-dark-skills-tab")
+
+            # Switch back to 'routing' tab before simulation highlight check
+            drawer.locator("[data-cmd='wfinspectortab'][data-key='routing']").click()
 
             # Toggle dry-run simulator & verify blocked/matched highlight
             desk.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
