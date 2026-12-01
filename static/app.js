@@ -1241,7 +1241,7 @@ function setConnectionState(tone,label,title){
   el.innerHTML=`<i class="conn-dot is-${esc(tone)}" aria-hidden="true"></i><span>${esc(label)}</span>`;
 }
 const onMacLoopback=document.documentElement.dataset.localDesktop==='on'&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname);
-function login(){data=null;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;$('#refresh').hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
+function login(){data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;$('#refresh').hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
   if(onMacLoopback){
     setConnectionState('warn', '本机工作台', '点击重新进入本机桌面工作台');
     root.innerHTML='<section class="login"><h1>在这台 Mac 上打开工作台</h1>'+hint('双击「打开电脑工作台.command」即可进入。')+button('重新进入','desktoplogin')+'</section>';return;
@@ -2375,9 +2375,15 @@ async function command(cmd,key,triggerEl=null){
       }
       document.querySelector('#settingsModalRoot .lw-routing-box,.settings-page .lw-routing-box')?.scrollIntoView({behavior:'auto',block:'start'});
       break;}
-    case 'closesettings':{settingsOpen=false;render();break;}
-    case 'togglesidebar':{setSidebarCollapsed(!isSidebarCollapsed());render();break;}
-    case 'navback':{if(settingsOpen){settingsOpen=false;render();break;}await navigateHistory(-1);break;}
+    case 'closesettings':{
+      settingsOpen=false;
+      const sm=document.getElementById('settingsModalRoot');
+      if(sm){sm.hidden=true;sm.innerHTML='';}
+      if(data)render();
+      else await refresh(true).catch(()=>{});
+      break;}
+    case 'togglesidebar':{setSidebarCollapsed(!isSidebarCollapsed());if(data)render();break;}
+    case 'navback':{if(settingsOpen){settingsOpen=false;const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}if(data)render();break;}await navigateHistory(-1);break;}
     case 'navforward':{await navigateHistory(1);break;}
     case 'tbofficeomni':{
       if((page==='office'||page==='skins')&&typeof officeState!=='undefined'){
