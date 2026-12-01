@@ -31,7 +31,6 @@ const workflowHubState = {
   architectPrompt: '',
   architectPlan: null,
   architectBusy: false,
-  realTestBusy: false,
   inspSkillQuery: '',
   skillsLoading: false,
   skillsHydrated: false,
@@ -1524,7 +1523,6 @@ function workflowHubView() {
   const headerActions = `
     ${typeof modeSwitcher === 'function' ? modeSwitcher('workflow') : ''}
     <span class="topbar-sep desktop-only" aria-hidden="true"></span>
-    <button type="button" class="btn-sm" data-cmd="wfrealtest" ${workflowHubState.realTestBusy ? 'disabled' : ''}>${ICONS.play}<span>${workflowHubState.realTestBusy ? '派发中…' : '实测一条任务'}</span></button>
     <button type="button" class="btn-sm" data-cmd="wfsimnewuser">${ICONS.spark}<span>模拟新用户引导</span></button>
     ${workflowHubState.dirty ? `<button type="button" class="btn-sm primary" data-cmd="wfsavedraft" ${workflowHubState.busy ? 'disabled' : ''}>${workflowHubState.busy ? '保存中…' : '保存画布'}</button>` : ''}
   `;
@@ -2259,8 +2257,7 @@ function renderWorkflowOnboardingOverlay() {
         : (isSandbox
           ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出（保持原数据不变）</button>
              <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit">应用扫描能力与画布到当前工作台 ✓</button>`
-          : `<button type="button" class="btn-sm" data-cmd="wfobcompleteandrun">应用并实测 1 条真实任务 →</button>
-             <button type="button" class="btn-sm primary" data-cmd="wfobcomplete">应用配置，开始使用 Veeco ✓</button>`)}
+          : `<button type="button" class="btn-sm primary" data-cmd="wfobcomplete">应用配置，开始使用 Veeco ✓</button>`)}
     </div>
   </div>`;
 
@@ -2782,48 +2779,6 @@ async function handleWorkflowHubCommand(cmd, key) {
       await saveWorkflowHubDraft(prop);
       return true;
     }
-    case 'wfrealtest': {
-      if (workflowHubState.dirty) {
-        const ok = await saveWorkflowHubDraft();
-        if (!ok) return true;
-      }
-      if (typeof ensureAgentReadyForAction === 'function' && !ensureAgentReadyForAction('请先开启至少 1 个本机 Agent 或独立模型再运行测试任务', () => command('wfrealtest', ''))) {
-        return true;
-      }
-      workflowHubState.realTestBusy = true;
-      render();
-      try {
-        const targetLine = (typeof line !== 'undefined' && line) ? line : 'personal';
-        const cRes = await api('/api/candidate', {
-          line: targetLine,
-          title: 'Workflow 实测首单 · 检查已就绪能力并生成 3 句工作简报',
-          body: '请按照当前工作流配置完成一次端到端实测：用 3 句话总结当前工作台可用 Agent 与推荐协作分工。',
-          criteria: '输出简洁清晰的 3 句简报并标注执行引擎，验证通过即交付。',
-          flow: 'brief',
-          agent: 'auto',
-          reviewer: 'auto',
-        });
-        const cid = cRes?.id || cRes?.candidate?.id;
-        if (cid) {
-          const conf = await api('/api/confirm', { items: [{ id: cid, version: Number(cRes?.version || 1) }] });
-          const tid = conf?.tasks?.[0]?.id || '';
-          if (conf?.state) data = conf.state;
-          else data = await api('/api/state');
-          toast('✓ 已按当前工作流派发真实测试任务');
-          if (tid && typeof openSession === 'function') {
-            openSession(tid);
-          } else if (typeof switchMainMode === 'function') {
-            await switchMainMode('office');
-          }
-        }
-      } catch (err) {
-        toast(err?.message || '派发测试任务失败');
-      } finally {
-        workflowHubState.realTestBusy = false;
-        render();
-      }
-      return true;
-    }
     /* ---------- Blank-Slate Interactive Onboarding & Sandbox ---------- */
     case 'wfsimnewuser': { openWorkflowOnboarding({ mode: 'sandbox', step: 1 }); return true; }
     case 'wfonboardlive': { openWorkflowOnboarding({ mode: 'live', step: 1 }); return true; }
@@ -3194,21 +3149,6 @@ async function handleWorkflowHubCommand(cmd, key) {
         toast('✓ 初始化完成，已进入 Veeco 流程画布');
       } catch (err) {
         toast(err?.message || '保存配置失败');
-      }
-      return true;
-    }
-    case 'wfobcompleteandrun': {
-      try {
-        await api('/api/workflow/hub/discover/apply', _wfObApplyPayloadFromState());
-        const res = await api('/api/onboarding', { completed: true, step: 2 });
-        if (res?.state) data = res.state;
-        workflowHubState.draft = null;
-        workflowHubState.dirty = false;
-        workflowHubState.vpInited = false;
-        closeWorkflowOnboarding();
-        await handleWorkflowHubCommand('wfrealtest', '');
-      } catch (err) {
-        toast(err?.message || '启动实测任务失败');
       }
       return true;
     }

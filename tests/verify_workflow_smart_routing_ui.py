@@ -136,10 +136,13 @@ def main() -> None:
             )
             _shot(desk, out_dir, "02b-desktop-dark-skills-tab")
 
-            # Switch back to 'routing' tab and assert removed dry-run simulator controls stay absent
+            # Switch back to 'routing' tab and assert removed dry-run simulator & real-test controls stay absent
             drawer.locator("[data-cmd='wfinspectortab'][data-key='routing']").click()
             assert desk.locator(".wf-hud-sim-btn, .wf-sim-drawer, [data-cmd='wftogglesim']").count() == 0, (
                 "Dry-run simulator controls must not render on main workflow canvas"
+            )
+            assert desk.locator("[data-cmd='wfrealtest'], [data-cmd='wfobcompleteandrun']").count() == 0, (
+                "Removed real-test buttons must not render on main workflow page"
             )
 
             # Close drawer, test NL architect conditional + blocking command
@@ -174,6 +177,9 @@ def main() -> None:
             assert ob_scope.locator(".wf-hud-sim-btn, .wf-sim-drawer, [data-cmd='wfobtogglesim']").count() == 0, (
                 "Dry-run simulator controls must not render on onboarding step 2 canvas"
             )
+            assert ob_scope.locator("[data-cmd='wfrealtest'], [data-cmd='wfobcompleteandrun']").count() == 0, (
+                "Removed real-test buttons must not render on onboarding step 2"
+            )
             _shot(desk, out_dir, "06-onboarding-step2")
 
             # 4. Mobile (390x844) parity check
@@ -183,6 +189,9 @@ def main() -> None:
             mob.locator("[data-cmd='wfapplytpl'][data-key='smart_branch']").click()
             assert mob.locator(".wf-hud-sim-btn, .wf-sim-drawer, [data-cmd='wftogglesim']").count() == 0, (
                 "Dry-run simulator controls must not render on mobile workflow canvas"
+            )
+            assert mob.locator("[data-cmd='wfrealtest'], [data-cmd='wfobcompleteandrun']").count() == 0, (
+                "Removed real-test buttons must not render on mobile workflow page"
             )
             mob_exec = mob.locator(".wf-cnode[data-wf-node-id='execute']")
             mob_exec.wait_for()
