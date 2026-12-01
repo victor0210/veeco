@@ -1929,14 +1929,10 @@ function renderProviderHubSection(opts = {}) {
     if (discoveredAgents.length) {
       leftItems.push(...discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">+ 接入 ${esc(a.name)}</button>`));
     }
-    return `<div class="lw-agent-foot-bar">
-      <div class="lw-agent-foot-left">${leftItems.join('')}</div>
-      <div class="lw-agent-foot-right">
-        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="scan">扫描更多</button>
-        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="external">外部自助接入</button>
-        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="manual">+ 快捷接入</button>
-      </div>
-    </div>${renderLocalRuntimesHtml()}`;
+    const footBar = leftItems.length
+      ? `<div class="lw-agent-foot-bar"><div class="lw-agent-foot-left">${leftItems.join('')}</div></div>`
+      : '';
+    return `${footBar}${renderLocalRuntimesHtml()}`;
   };
 
   const discoveredTotal = installedList.length + sortedCustomAgents.length + discoveredAgents.length;
@@ -1949,28 +1945,28 @@ function renderProviderHubSection(opts = {}) {
         <div class="lw-subhead">
           <div>
             <strong>本机可用 Agent</strong>
-            <small>${discoveredTotal ? `已发现 ${installedList.length + sortedCustomAgents.length} 个本机 Agent，打开开关即可派工` : '暂未检测到支持的本机 Agent，可重新扫描或手动指定 CLI 路径'}</small>
+            <small>${discoveredTotal ? `已发现 ${installedList.length + sortedCustomAgents.length} 个本机 Agent，打开开关即可派工` : '暂未检测到支持的本机 Agent，可重新扫描或点击「接入新 Agent +」'}</small>
           </div>
         </div>
         <div class="lw-cli-head-acts">
-          ${compact ? '<button type="button" class="btn-sm subtle" data-cmd="openagentonboard" data-key="manual">+ 手动添加</button>' : ''}
           <button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>
+          <button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="manual"><span>接入新 Agent +</span></button>
         </div>
       </div>`}
       ${allRowsHtml
         ? `<div class="lw-agent-list">${allRowsHtml}</div>`
-        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击「+ 快捷接入」输入 CLI 关键字，或在「独立模型」接入 API。</div>`}
+        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击右上角「接入新 Agent +」快速接入，或在「独立模型」接入 API。</div>`}
       ${renderUnifiedFooterHtml()}
     </div>
   </div>`;
 }
 
 function renderAgentOnboardModal() {
-  const tab = ['scan', 'external', 'manual'].includes(onboardingUi.onboardTab) ? onboardingUi.onboardTab : 'scan';
+  const tab = ['scan', 'external', 'manual'].includes(onboardingUi.onboardTab) ? onboardingUi.onboardTab : 'manual';
   const tabsHtml = `<div class="lw-wizard-tabs" role="tablist" aria-label="新 Agent 接入方式">
+    <button type="button" role="tab" aria-selected="${tab === 'manual'}" class="lw-wizard-tab ${tab === 'manual' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="manual">快捷接入 CLI</button>
     <button type="button" role="tab" aria-selected="${tab === 'scan'}" class="lw-wizard-tab ${tab === 'scan' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="scan">内置 Agent 扫描发现</button>
     <button type="button" role="tab" aria-selected="${tab === 'external'}" class="lw-wizard-tab ${tab === 'external' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="external">外部 Agent 自助接入</button>
-    <button type="button" role="tab" aria-selected="${tab === 'manual'}" class="lw-wizard-tab ${tab === 'manual' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="manual">快捷接入 CLI</button>
   </div>`;
 
   let bodyHtml = '';

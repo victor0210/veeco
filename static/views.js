@@ -4224,13 +4224,13 @@ function settingsView(opts={}){
   const checkAllBusy=typeof onboardingUi!=='undefined'&&Boolean(onboardingUi.checkAllBusy);
   const hasAnyLocalAgent=installedClis.length+customAgentList.length>0;
   const aiHeadActions=(hasAnyLocalAgent?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${checkAllBusy?'<span class="lw-health-spin" aria-hidden="true"></span>':ICONS.check}<span>${checkAllBusy?'检查中…':'健康检查'}</span></button>`:'')
-    +`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`;
+    +`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`
+    +`<button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="manual"><span>接入新 Agent +</span></button>`;
   const groups=[
     {id:'set-sec-ai',navLabel:'本机 Agent',navIcon:ICONS.terminal,navCount:totalHealthyAgentCount?String(totalHealthyAgentCount):'',
       title:'本机 Agent',desc:'自动发现本机已安装的 Agent，支持健康检查与模型设定；关闭或异常的不会接手任务',
       actions:aiHeadActions,
       customBody:pluggableSection,
-      diagSections:[['Agent 链路状态',agentRows()],['工位运行与交付回执',engineRows()],...(degradedSubs.length?[['后台通道隔离状态',degradedSubs]]:[])],
       sections:[],
       foot:''},
     {id:'set-sec-models',navLabel:'独立模型',navIcon:ICONS.server,navCount:enabledModels.length?String(enabledModels.length):'',
@@ -4279,7 +4279,7 @@ function settingsView(opts={}){
   }
   const allRows=groups.flatMap(g=>[...g.sections,...(g.diagSections||[])].flatMap(([,r])=>r));
   const warnRows=allRows.filter(r=>r.tone==='warn'),okCount=allRows.filter(r=>r.tone==='ok').length;
-  const effectiveOk=okCount+(provReady?1:0);
+  const effectiveOk=okCount+totalHealthyAgentCount+(provReady?1:0);
   const first=warnRows[0];
   const firstGroupId=first?(groups.find(g=>[...g.sections,...(g.diagSections||[])].some(([,r])=>r.includes(first)))?.id||''):'';
   const activeId=groups.some(g=>g.id===settingsSection)?settingsSection:groups[0].id;

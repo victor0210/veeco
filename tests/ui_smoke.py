@@ -2722,8 +2722,9 @@ def main():
             b.wait_for_timeout(100)
             capture(b, "95b-desktop-settings-agents-dark")
 
-            # Verify Extensible Agent Onboarding modal (external token prompt + manual CLI)
-            b.locator('#settingsModalRoot [data-cmd="openagentonboard"][data-key="external"]').click()
+            # Verify Extensible Agent Onboarding modal (unified header CTA -> external token prompt)
+            b.locator('#settingsModalRoot .set-pane-head-acts [data-cmd="openagentonboard"]').click()
+            b.locator('#agentOnboardBody [data-cmd="agentonboardtab"][data-key="external"]').click()
             b.locator("#agentOnboardBody #onboardPromptBox").wait_for(state="visible")
             assert "Authorization: Bearer" in b.locator("#agentOnboardBody #onboardPromptBox").input_value()
             capture(b, "95f-desktop-agent-onboard-dark")

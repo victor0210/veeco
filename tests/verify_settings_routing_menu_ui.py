@@ -204,6 +204,10 @@ def main():
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-err").count() == 2
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-muted").count() >= 1
             assert b.locator('#settingsModalRoot [data-cmd="checkallcustomagents"]').count() == 1
+            assert b.locator('#settingsModalRoot .set-pane-head-acts [data-cmd="openagentonboard"]').count() == 1
+            assert b.locator('#settingsModalRoot .set-pane-head-acts [data-cmd="openagentonboard"]').inner_text().strip() == "接入新 Agent +"
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-agent-foot-right").count() == 0, "Bottom 3 onboarding buttons must be merged into top header"
+            assert b.locator("#settingsModalRoot #set-sec-ai .set-diag-fold").count() == 0, "Underlying diagnostics fold must be removed from 本机 Agent"
             assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="repaircustomagent"]').count() == 1
             assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="logincustomagent"]').count() == 1
             assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="disableunhealthyagents"]').count() == 1
