@@ -118,11 +118,11 @@
 
 ## 4. 桌面端规范（`VEECO-DESK`）
 
-### `VEECO-DESK-001` · Electron 品牌一致性与原生资源规范
+### `VEECO-DESK-001` · Electron 品牌一致性、刘海贴顶与原生资源规范
 - **状态**：`active`
 - **适用范围**：`desktop/electron/`、`scripts/veeco-electron`
-- **规则**：应用名、菜单栏、Dock、关于面板与打包产物统一为 `Veeco`；托盘图标必须使用 PNG 模板文件（`trayTemplate.png` / `@2x`），禁止使用 `data:image/svg+xml`（Electron 无法稳定解析）；macOS 默认经 `scripts/veeco-electron` 增量打包启动 `Veeco.app`（`--dev` 仅用于调试裸进程）；防止刘海桌宠重复实例。
-- **验证方式**：`node --check desktop/electron/main.js`、`bash -n scripts/veeco-electron`、`npm run pack:mac` 及实机进程/菜单检查。
+- **规则**：应用名、菜单栏、Dock、关于面板与打包产物统一为 `Veeco`；托盘图标必须使用 PNG 模板文件（`trayTemplate.png` / `@2x`），禁止使用 `data:image/svg+xml`（Electron 无法稳定解析）；macOS 默认经 `scripts/veeco-electron` 增量打包启动 `Veeco.app`（`--dev` 仅用于调试裸进程）；防止刘海桌宠重复实例；macOS 刘海屏桌宠窗口必须启用 `type: 'panel'`、`enableLargerThanScreen: true` 与 `roundedCorners: false` 突破 AppKit 菜单栏下推约束（`Y = 0` 贴顶），并按 `NSScreen` 物理刘海尺寸在 `.bar` 预留居中 `.notch-gap` 避让区、折叠态禁用外溢阴影防止窗口裁切灰框。
+- **验证方式**：`node --check desktop/electron/main.js`、`bash -n scripts/veeco-electron`、`npm run pack:mac` 及实机 Quartz 窗口坐标（`Y = 0`）与真图复核。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)
 
 ---

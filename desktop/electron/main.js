@@ -547,6 +547,9 @@ function startControlServer() {
 }
 
 // --- Notch Pet Window (macOS MacBook Notch / Top-Center Dynamic Island) ---
+let cachedNotchGeo = null;
+let notchContentHeight = 0;
+
 function hasNativeSwiftNotchHost() {
   if (process.platform !== 'darwin') return false;
   try {
@@ -561,24 +564,146 @@ function hasNativeSwiftNotchHost() {
   }
 }
 
-function positionNotchWindow(expanded) {
+function queryMacScreensNotchInfo() {
+  if (process.platform !== 'darwin') return [];
+  const jxa = `
+ObjC.import("AppKit");
+const screens = $.NSScreen.screens;
+const out = [];
+for (let i = 0; i < screens.count; i++) {
+  const s = screens.objectAtIndex(i);
+  const f = s.frame;
+  const ins = s.safeAreaInsets;
+  const al = s.auxiliaryTopLeftArea;
+  const ar = s.auxiliaryTopRightArea;
+  out.push({
+    x: f.origin.x,
+    y: f.origin.y,
+    w: f.size.width,
+    h: f.size.height,
+    safeTop: ins.top,
+    auxLeftMaxX: al.origin.x + al.size.width,
+    auxRightX: ar.origin.x,
+    auxLeftW: al.size.width,
+    auxRightW: ar.size.width,
+  });
+}
+JSON.stringify(out);
+`;
+  try {
+    const raw = execFileSync('osascript', ['-l', 'JavaScript', '-e', jxa], {
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const parsed = JSON.parse(String(raw || '[]').trim());
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function computeNotchGeometry(forceRefresh = false) {
+  if (!forceRefresh && cachedNotchGeo) return cachedNotchGeo;
+  const displays = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay();
+  let targetDisp = primary;
+  let hasPhysicalNotch = false;
+  let safeTop = 0;
+  let hardwareNotchWidth = 0;
+  let centerScreenX = Math.round(primary.bounds.x + primary.bounds.width / 2);
+
+  if (process.platform === 'darwin') {
+    const macScreens = queryMacScreensNotchInfo();
+    const notched = macScreens.find(s => Number(s.safeTop || 0) >= 20);
+    if (notched) {
+      hasPhysicalNotch = true;
+      safeTop = Number(notched.safeTop || 0);
+      const matched = displays.find(
+        d => Math.abs(d.bounds.x - notched.x) <= 2 && Math.abs(d.bounds.width - notched.w) <= 2 && Math.abs(d.bounds.height - notched.h) <= 2
+      ) || displays.find(
+        d => Math.abs(d.bounds.width - notched.w) <= 2 && Math.abs(d.bounds.height - notched.h) <= 2
+      ) || primary;
+      targetDisp = matched;
+      const hasAux = Number(notched.auxLeftW || 0) > 0 && Number(notched.auxRightW || 0) > 0 && notched.auxRightX > notched.auxLeftMaxX;
+      const rawHwW = hasAux ? (notched.auxRightX - notched.auxLeftMaxX) : 180;
+      hardwareNotchWidth = Math.min(220, Math.max(150, Math.round(rawHwW)));
+      if (hasAux) {
+        const localMid = ((notched.auxLeftMaxX - notched.x) + (notched.auxRightX - notched.x)) / 2;
+        centerScreenX = Math.round(targetDisp.bounds.x + localMid);
+      } else {
+        centerScreenX = Math.round(targetDisp.bounds.x + targetDisp.bounds.width / 2);
+      }
+    }
+  }
+
+  const b = targetDisp.bounds;
+  const wingWidth = hasPhysicalNotch ? 78 : 0;
+  const collapsedWidth = hasPhysicalNotch
+    ? Math.min(Math.max(296, hardwareNotchWidth + wingWidth * 2), b.width - 24)
+    : 248;
+  const expandedWidth = hasPhysicalNotch
+    ? Math.min(Math.max(388, collapsedWidth + 72), b.width - 48)
+    : 344;
+  const barHeight = hasPhysicalNotch ? Math.max(30, Math.round(safeTop) + 2) : 32;
+
+  cachedNotchGeo = {
+    bounds: b,
+    hasPhysicalNotch,
+    safeTop,
+    hardwareNotchWidth,
+    centerScreenX,
+    collapsedWidth,
+    expandedWidth,
+    barHeight,
+  };
+  return cachedNotchGeo;
+}
+
+function sendNotchGeometry() {
   if (!notchWin || notchWin.isDestroyed()) return;
-  const disp = screen.getPrimaryDisplay();
-  const b = disp.bounds;
-  const w = expanded ? 364 : 268;
-  const h = expanded ? 256 : 40;
-  const x = Math.round(b.x + (b.width - w) / 2);
+  const geo = computeNotchGeometry(false);
+  try {
+    notchWin.webContents.send('veeco:notch-geometry', {
+      hasPhysicalNotch: geo.hasPhysicalNotch,
+      hardwareNotchWidth: geo.hardwareNotchWidth,
+      collapsedWidth: geo.collapsedWidth,
+      expandedWidth: geo.expandedWidth,
+      barHeight: geo.barHeight,
+    });
+  } catch {}
+}
+
+function positionNotchWindow(expanded, forceRefresh = false) {
+  if (!notchWin || notchWin.isDestroyed()) return;
+  const geo = computeNotchGeometry(forceRefresh);
+  const b = geo.bounds;
+  const islandW = expanded ? geo.expandedWidth : geo.collapsedWidth;
+  const padX = expanded ? 24 : 0;
+  const padBottom = expanded ? 26 : 0;
+  const w = islandW + padX * 2;
+  const rawExpH = notchContentHeight > geo.barHeight ? notchContentHeight : 230;
+  const h = expanded ? Math.min(340, Math.max(geo.barHeight + 92, rawExpH + padBottom)) : geo.barHeight;
+  const minX = b.x;
+  const maxX = b.x + b.width - w;
+  const x = Math.max(minX, Math.min(maxX, Math.round(geo.centerScreenX - w / 2)));
   const y = b.y;
   notchWin.setBounds({ x, y, width: w, height: h }, false);
 }
 
 function createNotchWindow() {
   if (notchWin && !notchWin.isDestroyed()) return;
+  const isMac = process.platform === 'darwin';
+  const geo = computeNotchGeometry(true);
   notchWin = new BrowserWindow({
-    width: 268,
-    height: 40,
+    x: Math.round(geo.centerScreenX - geo.collapsedWidth / 2),
+    y: geo.bounds.y,
+    width: geo.collapsedWidth,
+    height: geo.barHeight,
+    ...(isMac ? { type: 'panel' } : {}),
     frame: false,
     transparent: true,
+    roundedCorners: false,
     hasShadow: false,
     resizable: false,
     movable: false,
@@ -587,6 +712,8 @@ function createNotchWindow() {
     fullscreenable: false,
     skipTaskbar: true,
     focusable: false,
+    enableLargerThanScreen: true,
+    hiddenInMissionControl: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'notch_preload.js'),
@@ -596,13 +723,18 @@ function createNotchWindow() {
     },
   });
   notchWin.setAlwaysOnTop(true, 'screen-saver', 1);
-  if (process.platform === 'darwin') {
+  if (isMac) {
     notchWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   }
   positionNotchWindow(false);
+  notchWin.webContents.on('did-finish-load', () => {
+    sendNotchGeometry();
+    positionNotchWindow(notchExpanded);
+  });
   notchWin.loadFile(path.join(__dirname, 'notch.html')).catch(() => {});
   notchWin.once('ready-to-show', () => {
     if (notchEnabled && notchWin && !notchWin.isDestroyed()) {
+      positionNotchWindow(notchExpanded);
       notchWin.showInactive();
     }
   });
@@ -762,6 +894,9 @@ function showMainWindow() {
     return;
   }
   if (mainWin.isMinimized()) mainWin.restore();
+  if (process.platform === 'darwin') {
+    try { app.focus({ steal: true }); } catch {}
+  }
   mainWin.show();
   mainWin.focus();
 }
@@ -806,8 +941,15 @@ function setupTrayAndShortcuts() {
 }
 
 function registerIpcHandlers() {
-  ipcMain.on('veeco:notch-expand', (_ev, expanded) => {
-    notchExpanded = Boolean(expanded);
+  ipcMain.on('veeco:notch-expand', (_ev, payload) => {
+    if (payload && typeof payload === 'object') {
+      notchExpanded = Boolean(payload.expanded);
+      if (Number.isFinite(Number(payload.height)) && Number(payload.height) > 0) {
+        notchContentHeight = Math.ceil(Number(payload.height));
+      }
+    } else {
+      notchExpanded = Boolean(payload);
+    }
     positionNotchWindow(notchExpanded);
   });
   ipcMain.on('veeco:notch-open-main', () => showMainWindow());
@@ -1038,7 +1180,14 @@ app.whenReady().then(async () => {
   }
   startNotchPolling();
 
-  screen.on('display-metrics-changed', () => positionNotchWindow(notchExpanded));
+  const refreshNotchLayout = () => {
+    computeNotchGeometry(true);
+    sendNotchGeometry();
+    positionNotchWindow(notchExpanded, false);
+  };
+  screen.on('display-metrics-changed', refreshNotchLayout);
+  screen.on('display-added', refreshNotchLayout);
+  screen.on('display-removed', refreshNotchLayout);
 
   app.on('activate', async () => {
     showMainWindow();

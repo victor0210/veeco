@@ -14,6 +14,12 @@
       background: transparent;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
     }
+    :root {
+      --collapsed-w: 248px;
+      --expanded-w: 344px;
+      --bar-h: 32px;
+      --notch-gap: 0px;
+    }
     .wrap {
       width: 100%;
       display: flex;
@@ -21,39 +27,49 @@
       align-items: flex-start;
     }
     .island {
-      width: 248px;
-      min-height: 32px;
-      background: #0B0B0D;
+      width: var(--collapsed-w);
+      min-height: var(--bar-h);
+      background: #000000;
       color: #F4F4F5;
-      border-radius: 0 0 16px 16px;
+      border-radius: 0 0 14px 14px;
       border: 1px solid rgba(255, 255, 255, 0.08);
       border-top: 0;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
-      transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 180ms ease;
+      box-shadow: none;
+      transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 160ms ease;
       overflow: hidden;
       cursor: pointer;
     }
     .island.is-expanded {
-      width: 344px;
-      border-radius: 0 0 20px 20px;
+      width: var(--expanded-w);
+      border-radius: 0 0 18px 18px;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.46);
     }
     .bar {
-      height: 32px;
-      padding: 0 12px;
+      height: var(--bar-h);
+      padding: 0 11px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
     }
     .left {
+      flex: 1 1 0;
       display: flex;
       align-items: center;
-      gap: 7px;
+      justify-content: flex-start;
+      gap: 6px;
       min-width: 0;
+      overflow: hidden;
+    }
+    .notch-gap {
+      flex: 0 0 var(--notch-gap);
+      width: var(--notch-gap);
+      height: 100%;
+      pointer-events: none;
     }
     .pet-canvas {
-      width: 20px;
-      height: 20px;
+      width: 18px;
+      height: 18px;
       image-rendering: pixelated;
       flex-shrink: 0;
     }
@@ -63,14 +79,20 @@
       letter-spacing: -0.01em;
       color: #F4F4F5;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .right {
+      flex: 1 1 0;
       display: flex;
       align-items: center;
+      justify-content: flex-end;
       gap: 5px;
+      min-width: 0;
       font-size: 11px;
       color: #A1A1AA;
       white-space: nowrap;
+      overflow: hidden;
     }
     .dot {
       width: 6px;
@@ -177,6 +199,7 @@
           <canvas id="petCanvas" class="pet-canvas" width="16" height="16"></canvas>
           <span class="brand">Veeco</span>
         </div>
+        <div class="notch-gap" aria-hidden="true"></div>
         <div class="right">
           <i id="statusDot" class="dot is-idle"></i>
           <span id="statusText">待命中</span>
@@ -280,6 +303,26 @@
       }
       footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 验收 ${rev}`;
       drawPet();
+      if (expanded) syncExpandedHeight();
+    }
+
+    function applyGeometry(geo) {
+      if (!geo || typeof geo !== 'object') return;
+      const root = document.documentElement.style;
+      if (Number(geo.collapsedWidth) > 0) root.setProperty('--collapsed-w', `${Math.round(geo.collapsedWidth)}px`);
+      if (Number(geo.expandedWidth) > 0) root.setProperty('--expanded-w', `${Math.round(geo.expandedWidth)}px`);
+      if (Number(geo.barHeight) > 0) root.setProperty('--bar-h', `${Math.round(geo.barHeight)}px`);
+      const gap = geo.hasPhysicalNotch && Number(geo.hardwareNotchWidth) > 0 ? Math.round(geo.hardwareNotchWidth) : 0;
+      root.setProperty('--notch-gap', `${gap}px`);
+      island.classList.toggle('has-notch', Boolean(geo.hasPhysicalNotch));
+    }
+
+    function syncExpandedHeight() {
+      requestAnimationFrame(() => {
+        if (!expanded) return;
+        const h = Math.ceil(island.getBoundingClientRect().height);
+        if (h > 0) window.veecoNotch?.setExpanded(true, h);
+      });
     }
 
     function setOpen(next) {
@@ -287,7 +330,13 @@
       if (expanded === next) return;
       expanded = next;
       island.classList.toggle('is-expanded', expanded);
-      window.veecoNotch?.setExpanded(expanded);
+      if (expanded) {
+        const h = Math.ceil(island.getBoundingClientRect().height);
+        window.veecoNotch?.setExpanded(true, h);
+        syncExpandedHeight();
+      } else {
+        window.veecoNotch?.setExpanded(false);
+      }
     }
 
     island.addEventListener('mouseenter', () => setOpen(true));
@@ -310,6 +359,7 @@
       setOpen(false);
     });
 
+    window.veecoNotch?.onGeometry(applyGeometry);
     window.veecoNotch?.onStatus(render);
   </script>
 </body>
