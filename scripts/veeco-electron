@@ -2,6 +2,16 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CDP_PORT="${VEECO_CDP_PORT:-9304}"
+DEV_MODE=0
+PASS_ARGS=()
+
+for arg in "$@"; do
+  if [ "$arg" = "--dev" ]; then
+    DEV_MODE=1
+  else
+    PASS_ARGS+=("$arg")
+  fi
+done
 
 # Release port 9304 if an old background pool Chrome is holding it so Electron claims shared CDP cleanly
 python3 - "$ROOT" "$CDP_PORT" <<'PY' || true
@@ -17,4 +27,37 @@ cd "$ROOT/desktop/electron"
 if [ ! -d node_modules/electron ]; then
   npm install --no-audit --no-fund
 fi
-exec ./node_modules/.bin/electron . "$@"
+
+export VEECO_REPO_ROOT="$ROOT"
+
+# On macOS, launching the packaged Veeco.app bundle ensures macOS Menu Bar, Dock, Cmd+Tab,
+# and Activity Monitor display "Veeco" and the Veeco icon instead of "Electron".
+if [ "$(uname -s)" = "Darwin" ] && [ "$DEV_MODE" -eq 0 ]; then
+  ARCH="$(uname -m)"
+  if [ "$ARCH" = "arm64" ]; then
+    APP_BUNDLE="$ROOT/desktop/electron/dist/mac-arm64/Veeco.app"
+    PACK_SCRIPT="pack:mac"
+  else
+    APP_BUNDLE="$ROOT/desktop/electron/dist/mac/Veeco.app"
+    PACK_SCRIPT="pack:mac:x64"
+  fi
+  APP_BIN="$APP_BUNDLE/Contents/MacOS/Veeco"
+  APP_ASAR="$APP_BUNDLE/Contents/Resources/app.asar"
+  NEEDS_PACK=0
+  if [ ! -x "$APP_BIN" ] || [ ! -f "$APP_ASAR" ]; then
+    NEEDS_PACK=1
+  else
+    for src in main.js preload.js notch_preload.js notch.html package.json assets/icon.icns assets/icon.png assets/trayTemplate.png assets/trayTemplate@2x.png; do
+      if [ -f "$src" ] && [ "$src" -nt "$APP_ASAR" ]; then
+        NEEDS_PACK=1
+        break
+      fi
+    done
+  fi
+  if [ "$NEEDS_PACK" -eq 1 ]; then
+    npm run "$PACK_SCRIPT"
+  fi
+  exec "$APP_BIN" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+fi
+
+exec ./node_modules/.bin/electron . ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

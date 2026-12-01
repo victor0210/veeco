@@ -1,5 +1,6 @@
 {
   "name": "veeco-desktop",
+  "productName": "Veeco",
   "version": "0.1.0",
   "private": true,
   "author": "Veeco",
@@ -24,14 +25,19 @@
       "preload.js",
       "notch_preload.js",
       "notch.html",
-      "package.json"
+      "package.json",
+      "assets/*.png"
     ],
     "directories": {
       "output": "dist"
     },
     "mac": {
       "category": "public.app-category.productivity",
-      "icon": "../../macos/ApliotApp/Resources/AppIcon.icns",
+      "icon": "assets/icon.icns",
+      "extendInfo": {
+        "CFBundleName": "Veeco",
+        "CFBundleDisplayName": "Veeco"
+      },
       "target": [
         "dir",
         "dmg"
@@ -40,6 +46,8 @@
     },
     "linux": {
       "category": "Development",
+      "executableName": "veeco",
+      "icon": "assets/icon.png",
       "target": [
         "AppImage",
         "deb"

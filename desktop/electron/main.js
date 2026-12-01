@@ -52,12 +52,43 @@ const SHARED_STATE_FILE = path.join(STATE_DIR, 'shared.json');
 fs.mkdirSync(PROFILE_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 
+const APP_NAME = 'Veeco';
+const APP_VERSION = (() => {
+  try {
+    return String(require('./package.json').version || '0.1.0');
+  } catch {
+    return '0.1.0';
+  }
+})();
+
 // Persistent profile + real Chrome CDP port shared with all Agents (Playwright / connectOverCDP)
-app.setName('Veeco');
+app.setName(APP_NAME);
 app.setPath('userData', PROFILE_DIR);
 app.commandLine.appendSwitch('remote-debugging-port', String(CDP_PORT));
 app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+
+function resolveAssetPath(name) {
+  const candidates = [
+    path.join(__dirname, 'assets', name),
+    path.join(REPO_ROOT, 'desktop', 'electron', 'assets', name),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return '';
+}
+
+function loadAppIcon() {
+  const iconPath = resolveAssetPath('icon.png') || path.join(REPO_ROOT, 'static', 'icon-512.png');
+  if (iconPath && fs.existsSync(iconPath)) {
+    const img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) return img;
+  }
+  return null;
+}
 
 const CONTROL_TOKEN = crypto.randomBytes(20).toString('hex');
 let controlServer = null;
@@ -619,11 +650,110 @@ function startNotchPolling() {
 
 // --- System Tray & Global Hotkey ---
 function createTrayIcon() {
-  // Clean 16x16 monochrome "V" mark PNG (template image adapts automatically to macOS light/dark menu bar)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18"><rect x="1.5" y="1.5" width="15" height="15" rx="4" fill="none" stroke="black" stroke-width="1.6"/><path d="M5.5 6.2 L9 12.2 L12.5 6.2" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  const img = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
-  if (process.platform === 'darwin') img.setTemplateImage(true);
-  return img;
+  const trayPath = resolveAssetPath('trayTemplate.png');
+  if (trayPath) {
+    const img = nativeImage.createFromPath(trayPath);
+    if (!img.isEmpty()) {
+      if (process.platform === 'darwin') img.setTemplateImage(true);
+      return img;
+    }
+  }
+  const fallback = loadAppIcon();
+  if (fallback && !fallback.isEmpty()) {
+    return fallback.resize({ width: 18, height: 18, quality: 'best' });
+  }
+  return nativeImage.createEmpty();
+}
+
+function setupApplicationMenu() {
+  const isMac = process.platform === 'darwin';
+  const template = [
+    ...(isMac
+      ? [
+          {
+            label: APP_NAME,
+            submenu: [
+              { label: `关于 ${APP_NAME}`, role: 'about' },
+              { type: 'separator' },
+              { label: '服务', role: 'services' },
+              { type: 'separator' },
+              { label: `隐藏 ${APP_NAME}`, role: 'hide' },
+              { label: '隐藏其他', role: 'hideOthers' },
+              { label: '全部显示', role: 'unhide' },
+              { type: 'separator' },
+              {
+                label: `退出 ${APP_NAME}`,
+                accelerator: 'Command+Q',
+                click: () => {
+                  isQuitting = true;
+                  app.quit();
+                },
+              },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: '编辑',
+      submenu: [
+        { label: '撤销', role: 'undo' },
+        { label: '重做', role: 'redo' },
+        { type: 'separator' },
+        { label: '剪切', role: 'cut' },
+        { label: '复制', role: 'copy' },
+        { label: '粘贴', role: 'paste' },
+        { label: '全选', role: 'selectAll' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { label: '重新加载', role: 'reload' },
+        { label: '强制重新加载', role: 'forceReload' },
+        { label: '切换开发者工具', role: 'toggleDevTools' },
+        { type: 'separator' },
+        { label: '实际大小', role: 'resetZoom' },
+        { label: '放大', role: 'zoomIn' },
+        { label: '缩小', role: 'zoomOut' },
+        { type: 'separator' },
+        { label: '切换全屏', role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { label: '最小化', role: 'minimize' },
+        { label: '缩放', role: 'zoom' },
+        ...(isMac
+          ? [{ type: 'separator' }, { label: '前置全部窗口', role: 'front' }]
+          : [{ label: '关闭窗口', role: 'close' }]),
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+function applyAppBranding() {
+  app.setName(APP_NAME);
+  const appIcon = loadAppIcon();
+  if (process.platform === 'darwin') {
+    if (app.dock && appIcon && !appIcon.isEmpty()) {
+      app.dock.setIcon(appIcon);
+    }
+    const iconPath = resolveAssetPath('icon.png');
+    const aboutOpts = {
+      applicationName: APP_NAME,
+      applicationVersion: APP_VERSION,
+      copyright: 'Copyright © Veeco',
+    };
+    if (!app.isPackaged && iconPath && !iconPath.includes('.asar')) {
+      aboutOpts.iconPath = iconPath;
+    }
+    try {
+      app.setAboutPanelOptions(aboutOpts);
+    } catch {}
+  }
+  setupApplicationMenu();
 }
 
 function showMainWindow() {
@@ -858,13 +988,15 @@ async function createMainWindow() {
     .trim();
   if (cleanChromeUA) sharedSession.setUserAgent(cleanChromeUA);
 
+  const appIcon = loadAppIcon();
   mainWin = new BrowserWindow({
     width: 1460,
     height: 920,
     minWidth: 960,
     minHeight: 620,
     backgroundColor: '#121213',
-    title: 'Veeco',
+    title: APP_NAME,
+    ...(appIcon && !appIcon.isEmpty() ? { icon: appIcon } : {}),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 14, y: 12 } } : {}),
     autoHideMenuBar: process.platform !== 'darwin',
@@ -896,6 +1028,7 @@ async function createMainWindow() {
 }
 
 app.whenReady().then(async () => {
+  applyAppBranding();
   await startControlServer();
   registerIpcHandlers();
   setupTrayAndShortcuts();
