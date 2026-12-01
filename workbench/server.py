@@ -7,8 +7,10 @@ import os
 import platform
 import shutil
 import socket
+import struct
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -16,7 +18,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, goals_plans,
                handoff, knowledge, line_context, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
-               workflow_hub, workflows)
+               workflow_hub, workflows, ws_proto)
 from .application.im import weekly
 from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
                      validate_computer_use_assignment)
@@ -1015,7 +1017,7 @@ def handler(store, secure=False, *, local_desktop=False):
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Referrer-Policy","no-referrer")
             if "Content-Security-Policy" not in (headers or {}):
-                self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+                self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             for k,v in (headers or {}).items():
                 self.send_header(k,v)
             self.end_headers()
@@ -1074,6 +1076,165 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             if not post and path=="/health":
                 self.reply(200,{"ok":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
+                return
+            if not post and path.startswith("/api/browser/ws/"):
+                with store.tx() as db:
+                    self.session(db)
+                if not ws_proto.is_ws_upgrade(self.headers):
+                    self.reply(426, {"error": "需要 WebSocket Upgrade 协议"}, headers={"Upgrade": "websocket"})
+                    return
+                slot = path.removeprefix("/api/browser/ws/")
+                qs = parse_qs(parsed_url.query)
+                try:
+                    qs_w = int((qs.get("w") or [0])[0] or 0)
+                    qs_h = int((qs.get("h") or [0])[0] or 0)
+                    qs_dpr = float((qs.get("dpr") or [1.0])[0] or 1.0)
+                except (TypeError, ValueError):
+                    qs_w, qs_h, qs_dpr = 0, 0, 1.0
+                qs_q = str((qs.get("q") or ["smooth"])[0] or "smooth").strip().lower()
+                ws = ws_proto.WebSocketConn.accept(self)
+                stop_ev = threading.Event()
+
+                def _pack_frame(seq_num: int, frame_bytes: bytes, fw: int, fh: int) -> bytes:
+                    return struct.pack(
+                        "!IHH",
+                        int(seq_num) & 0xFFFFFFFF,
+                        max(1, min(65535, int(fw or browser_pool.VIEWPORT_W))),
+                        max(1, min(65535, int(fh or browser_pool.VIEWPORT_H))),
+                    ) + frame_bytes
+
+                try:
+                    with browser_pool.live_viewer(slot) as relay:
+                        if qs_q in ("smooth", "hd"):
+                            try:
+                                relay.set_quality_mode(qs_q)
+                            except Exception:
+                                pass
+                        if qs_w >= 360 and qs_h >= 320:
+                            try:
+                                relay.ensure_viewport(qs_w, qs_h, qs_dpr)
+                            except Exception:
+                                pass
+                        try:
+                            init_jpg, init_w, init_h = relay.capture_frame()
+                        except Exception:
+                            init_jpg, init_w, init_h = b"", browser_pool.VIEWPORT_W, browser_pool.VIEWPORT_H
+                        init_seq = relay.current_seq()
+                        if init_jpg:
+                            ws.send_binary(_pack_frame(init_seq, init_jpg, init_w, init_h))
+                        try:
+                            ws.send_text(pack({"type": "slot", "slot": browser_pool.get_slot_status(slot), "quality": getattr(relay, "_quality_mode", "smooth")}))
+                        except Exception:
+                            pass
+
+                        def _push_frames():
+                            seq = init_seq
+                            while not stop_ev.is_set() and not ws.closed:
+                                try:
+                                    nxt_seq, frame, fw, fh = relay.wait_frame(seq, timeout=0.5)
+                                except Exception:
+                                    break
+                                if stop_ev.is_set() or ws.closed:
+                                    break
+                                if nxt_seq > seq and frame:
+                                    try:
+                                        ws.send_binary(_pack_frame(nxt_seq, frame, fw, fh))
+                                        seq = nxt_seq
+                                    except OSError:
+                                        stop_ev.set()
+                                        break
+
+                        pusher = threading.Thread(target=_push_frames, daemon=True)
+                        pusher.start()
+
+                        tab_sync_lock = threading.Lock()
+                        tab_sync_state = {"timer": None, "before_ids": None}
+
+                        def _run_tab_sync():
+                            with tab_sync_lock:
+                                before_ids = tab_sync_state["before_ids"]
+                                tab_sync_state["timer"] = None
+                                tab_sync_state["before_ids"] = None
+                            if stop_ev.is_set() or ws.closed:
+                                return
+                            try:
+                                after_tabs = browser_pool._cdp_tabs(relay.port, timeout=0.5)
+                                if before_ids is not None:
+                                    new_tabs = [t for t in after_tabs if t["id"] not in before_ids]
+                                    if new_tabs:
+                                        st_upd = browser_pool.activate_tab(slot, new_tabs[-1]["id"])
+                                        ws.send_text(pack({"type": "slot", "slot": st_upd}))
+                                        return
+                                ws.send_text(pack({"type": "slot", "slot": browser_pool.get_slot_status(slot)}))
+                            except Exception:
+                                pass
+
+                        def _schedule_tab_sync():
+                            try:
+                                cur_ids = {t["id"] for t in browser_pool._cdp_tabs(relay.port, timeout=0.25)}
+                            except Exception:
+                                cur_ids = None
+                            with tab_sync_lock:
+                                old_t = tab_sync_state["timer"]
+                                if old_t is not None:
+                                    old_t.cancel()
+                                if tab_sync_state["before_ids"] is None:
+                                    tab_sync_state["before_ids"] = cur_ids
+                                tmr = threading.Timer(0.18, _run_tab_sync)
+                                tmr.daemon = True
+                                tab_sync_state["timer"] = tmr
+                                tmr.start()
+
+                        while not stop_ev.is_set() and not ws.closed:
+                            frm = ws.recv_frame()
+                            if frm is None:
+                                break
+                            op, payload_bytes = frm
+                            if op != ws_proto.OP_TEXT or not payload_bytes:
+                                continue
+                            try:
+                                msg = json.loads(payload_bytes.decode("utf-8"))
+                            except (ValueError, UnicodeDecodeError):
+                                continue
+                            if not isinstance(msg, dict):
+                                continue
+                            mtype = str(msg.get("type") or "").strip().lower()
+                            if mtype == "input":
+                                try:
+                                    inp_res = browser_pool.dispatch_input_fast(slot, msg.get("payload") if isinstance(msg.get("payload"), dict) else msg)
+                                    if inp_res.get("track_tabs"):
+                                        _schedule_tab_sync()
+                                except Exception:
+                                    pass
+                            elif mtype == "resize":
+                                try:
+                                    rw = int(msg.get("width") or 0)
+                                    rh = int(msg.get("height") or 0)
+                                    rdpr = float(msg.get("dpr") or 1.0)
+                                    if rw >= 360 and rh >= 320:
+                                        relay.set_viewport(rw, rh, rdpr)
+                                except Exception:
+                                    pass
+                            elif mtype == "quality":
+                                try:
+                                    q_applied = relay.set_quality_mode(str(msg.get("mode") or "smooth"))
+                                    ws.send_text(pack({"type": "quality", "mode": q_applied}))
+                                except Exception:
+                                    pass
+                            elif mtype == "ping":
+                                try:
+                                    ws.send_text(pack({"type": "pong", "t": msg.get("t")}))
+                                except OSError:
+                                    break
+                        stop_ev.set()
+                        with tab_sync_lock:
+                            if tab_sync_state["timer"] is not None:
+                                tab_sync_state["timer"].cancel()
+                        pusher.join(timeout=0.8)
+                except Exception:
+                    stop_ev.set()
+                finally:
+                    ws.send_close()
                 return
             if not post and path.startswith("/api/browser/stream/"):
                 with store.tx() as db:
@@ -1194,7 +1355,15 @@ def handler(store, secure=False, *, local_desktop=False):
             if not post and path == "/api/browser/slots":
                 with store.tx() as db:
                     self.session(db)
-                self.reply(200, {"available": browser_pool.chrome_available(), "slots": browser_pool.list_slots()}, headers=headers)
+                    line_rows = rows(db, "SELECT id, name FROM lines ORDER BY id")
+                line_slots = {}
+                for lr in line_rows:
+                    try:
+                        sp = browser_pool.slot_for_line(lr["id"], lr["name"], create=True)
+                        line_slots[lr["id"]] = sp["slot"]
+                    except Exception:
+                        pass
+                self.reply(200, {"available": browser_pool.chrome_available(), "slots": browser_pool.list_slots(), "line_slots": line_slots}, headers=headers)
                 return
             if not post and path.startswith("/api/browser/frame/"):
                 with store.tx() as db:

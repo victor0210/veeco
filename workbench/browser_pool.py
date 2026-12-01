@@ -115,6 +115,40 @@ def _sanitize_slot(name: str) -> str:
     return slot
 
 
+def line_slot_name(line_id: str) -> str:
+    """Map an organization line id deterministically to an isolated Chrome slot name."""
+    raw = str(line_id or "").strip().lower()
+    if raw.startswith("line_") and SLOT_NAME_RE.match(raw):
+        return raw
+    slug = re.sub(r"[^a-z0-9_-]+", "_", raw).strip("_-")
+    if not slug:
+        slug = "personal"
+    return f"line_{slug[:26]}"
+
+
+def slot_for_line(
+    line_id: str,
+    line_name: str = "",
+    *,
+    create: bool = True,
+    root: Path | None = None,
+) -> dict:
+    """Resolve or create an org-line isolated browser slot with friendly label."""
+    slot = line_slot_name(line_id)
+    spec = slot_spec(slot, create_custom=create, root=root)
+    clean_name = str(line_name or "").strip()[:24]
+    if clean_name:
+        desired_label = f"{clean_name} 浏览器"
+        if spec.get("label") != desired_label:
+            r, _, _ = _ensure_dirs(root)
+            reg = _load_registry(r)
+            if slot in reg and isinstance(reg[slot], dict):
+                reg[slot]["label"] = desired_label
+                _save_registry(r, reg)
+                spec["label"] = desired_label
+    return spec
+
+
 def _load_registry(root: Path) -> dict[str, dict]:
     reg_path = root / "registry.json"
     if not reg_path.is_file():
@@ -546,6 +580,7 @@ class CdpSlotSession:
         self._target_w = init_w
         self._target_h = init_h
         self._target_dpr = 1.0
+        self._quality_mode = "smooth"
         self._last_frame_at = 0.0
         self._last_auto_heal_at = 0.0
         self._auto_healing = False
@@ -737,6 +772,17 @@ class CdpSlotSession:
             raise RuntimeError(str(err.get("message") or err))
         return msg.get("result") or {}
 
+    def set_quality_mode(self, mode: str) -> str:
+        norm = "hd" if str(mode or "").strip().lower() == "hd" else "smooth"
+        restart = False
+        with self._lock:
+            if self._quality_mode != norm:
+                self._quality_mode = norm
+                restart = bool(self._screencasting and self._viewers > 0)
+        if restart:
+            self._ensure_screencast(force_restart=True)
+        return norm
+
     def _ensure_screencast(self, *, force_restart: bool = False) -> None:
         stop_first = False
         with self._lock:
@@ -746,8 +792,14 @@ class CdpSlotSession:
                 self._screencasting = False
                 stop_first = True
             self._screencasting = True
-            max_w = int(round(self._target_w * self._target_dpr))
-            max_h = int(round(self._target_h * self._target_dpr))
+            is_hd = self._quality_mode == "hd"
+            jpeg_q = 86 if is_hd else 74
+            raw_w = self._target_w * self._target_dpr
+            raw_h = self._target_h * self._target_dpr
+            cap_w = 1920.0 if is_hd else 1280.0
+            scale_down = min(1.0, cap_w / raw_w) if raw_w > cap_w else 1.0
+            max_w = int(round(raw_w * scale_down))
+            max_h = int(round(raw_h * scale_down))
         if stop_first:
             try:
                 self._send_nowait("Page.stopScreencast", {})
@@ -758,7 +810,7 @@ class CdpSlotSession:
                 "Page.startScreencast",
                 {
                     "format": "jpeg",
-                    "quality": 90,
+                    "quality": jpeg_q,
                     "maxWidth": max(360, max_w),
                     "maxHeight": max(320, max_h),
                     "everyNthFrame": 1,
@@ -1160,6 +1212,99 @@ def dispatch_input(slot_name: str, payload: dict) -> dict:
             relay.call("Input.insertText", {"text": key})
         return _finalize_interaction() if track_tabs else {"ok": True}
     raise ValueError(f"不支持的输入类型: {kind}")
+
+
+def dispatch_input_fast(slot_name: str, payload: dict) -> dict:
+    """Low-latency non-blocking CDP input dispatch for WebSocket interactive takeover (<1ms)."""
+    relay = _get_existing_relay(slot_name)
+    if relay is None:
+        relay = _get_relay(slot_name, auto_start=False)
+    relay._last_used = time.monotonic()
+    kind = str(payload.get("type") or "").strip().lower()
+    fw = float(relay._frame_w or VIEWPORT_W)
+    fh = float(relay._frame_h or VIEWPORT_H)
+
+    def _resolve_xy():
+        if payload.get("rx") is not None and payload.get("ry") is not None:
+            rx = max(0.0, min(1.0, float(payload.get("rx"))))
+            ry = max(0.0, min(1.0, float(payload.get("ry"))))
+            return round(rx * fw, 2), round(ry * fh, 2)
+        return (
+            max(0.0, min(fw, float(payload.get("x") or 0))),
+            max(0.0, min(fh, float(payload.get("y") or 0))),
+        )
+
+    if kind in ("click", "dblclick", "mousedown", "mouseup", "mousemove"):
+        x, y = _resolve_xy()
+        button = str(payload.get("button") or "left")
+        if button not in ("left", "right", "middle"):
+            button = "left"
+        buttons_mask = 1 if button == "left" else (2 if button == "right" else 4)
+        if kind in ("click", "dblclick"):
+            clicks = max(1, min(3, int(payload.get("clickCount") or (2 if kind == "dblclick" else 1))))
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0})
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": button, "buttons": buttons_mask, "clickCount": clicks})
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": button, "buttons": 0, "clickCount": clicks})
+            return {"ok": True, "x": x, "y": y, "track_tabs": True}
+        if kind == "mousedown":
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0})
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": button, "buttons": buttons_mask, "clickCount": 1})
+            return {"ok": True, "x": x, "y": y}
+        if kind == "mouseup":
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": button, "buttons": buttons_mask})
+            relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": button, "buttons": 0, "clickCount": 1})
+            return {"ok": True, "x": x, "y": y, "track_tabs": True}
+        btns = int(payload.get("buttons") or 0)
+        relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": btns})
+        return {"ok": True}
+    if kind == "wheel":
+        x, y = _resolve_xy() if (payload.get("rx") is not None or payload.get("x") is not None) else (fw / 2.0, fh / 2.0)
+        dx = max(-1200.0, min(1200.0, float(payload.get("deltaX") or 0)))
+        dy = max(-1200.0, min(1200.0, float(payload.get("deltaY") or 0)))
+        relay._send_nowait("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy})
+        return {"ok": True}
+    if kind == "text":
+        txt = str(payload.get("text") or "")
+        if txt:
+            relay._send_nowait("Input.insertText", {"text": txt})
+        return {"ok": True}
+    if kind == "key":
+        key = str(payload.get("key") or "")
+        mods = int(payload.get("modifiers") or 0)
+        if key in _SPECIAL_KEYS:
+            code, vk = _SPECIAL_KEYS[key]
+            relay._send_nowait("Input.dispatchKeyEvent", {"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": mods})
+            relay._send_nowait("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "modifiers": mods})
+        elif len(key) == 1 and mods:
+            vk = ord(key.upper())
+            relay._send_nowait("Input.dispatchKeyEvent", {"type": "keyDown", "key": key, "windowsVirtualKeyCode": vk, "modifiers": mods})
+            relay._send_nowait("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "windowsVirtualKeyCode": vk, "modifiers": mods})
+        elif len(key) == 1:
+            relay._send_nowait("Input.insertText", {"text": key})
+        return {"ok": True, "track_tabs": key in ("Enter", "Return")}
+    raise ValueError(f"不支持的输入类型: {kind}")
+
+
+def cleanup_idle_slots(max_idle_sec: float = 1800.0) -> list[str]:
+    """Stop idle headless browser slots with zero active viewers to conserve host RAM."""
+    stopped: list[str] = []
+    cutoff = time.monotonic() - max(60.0, float(max_idle_sec))
+    with _RELAYS_LOCK:
+        candidates = [
+            (slot, relay)
+            for slot, relay in list(_RELAYS.items())
+            if relay._viewers <= 0 and relay._last_used < cutoff
+        ]
+    for slot, relay in candidates:
+        st = _read_state_file(relay.state_file)
+        if str(st.get("mode") or "headless") == "visible":
+            continue
+        try:
+            stop_slot(slot)
+            stopped.append(slot)
+        except Exception:
+            pass
+    return stopped
 
 
 def is_challenge_url(url: str) -> bool:

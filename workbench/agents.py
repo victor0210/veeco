@@ -503,7 +503,11 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     want_cu = False if plan_readonly else (bool(computer_use) and (is_explicit_cu or _needs_desktop_hint(job) or want_browser or not job.get("flow")))
     cua_hint = "优先调用 `cua-driver`（MCP `cua-driver` 工具或 `cua-driver call` 命令行，支持后台不抢焦点读取桌面窗口控件树，操作浏览器时须严格遵守下文隔离规则），也可" if cua.driver_bin() else "可"
     runner = str(job.get("runner") or "codex").strip().lower()
-    slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+    explicit_slot = str(job.get("browser_slot") or "").strip().lower()
+    if explicit_slot:
+        slot_info = browser_pool.slot_spec(explicit_slot, create_custom=True)
+    else:
+        slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
     browser_note = (
         f"【浏览器强隔离规则（必守）】除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
         f"否则严禁连接、唤醒或探测用户个人 Chrome，禁用 `chrome-devtools` MCP 工具（如 `new_page`/`navigate_page`/`list_pages`/`take_screenshot`），"
@@ -1004,7 +1008,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         cur_path = f"{bd}{os.pathsep}{cur_path}" if cur_path else bd
                 if cur_path:
                     env["PATH"] = cur_path
-                runner_slot = browser_pool.slot_spec(job["runner"] if job["runner"] in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+                explicit_slot = str(job.get("browser_slot") or "").strip().lower()
+                if explicit_slot:
+                    runner_slot = browser_pool.slot_spec(explicit_slot, create_custom=True)
+                else:
+                    runner_slot = browser_pool.slot_spec(job["runner"] if job["runner"] in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
                 env["APLIOT_BROWSER_SLOT"] = runner_slot["slot"]
                 env["APLIOT_BROWSER_CDP_URL"] = runner_slot["cdp_url"]
                 if ws_raw:

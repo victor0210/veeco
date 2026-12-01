@@ -2499,7 +2499,12 @@ html[data-theme="dark"] .chip.is-cu,.skin-codex .chip.is-cu{background:rgba(56,1
 .ap-live-viewport{position:relative;width:100%;height:100%;border-radius:8px;overflow:hidden;border:1px solid var(--border);background:var(--bg-card);outline:none;cursor:crosshair}
 .ap-live-viewport.is-inline{border:0;border-radius:0}
 .ap-live-viewport:focus-visible{box-shadow:inset 0 0 0 2px var(--border-strong)}
-.ap-live-viewport img{display:block;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
+.ap-live-viewport img,.ap-live-canvas{display:block;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
+.ap-live-canvas{touch-action:none}
+.ap-live-viewport img[hidden],.ap-live-canvas[hidden]{display:none}
+.ap-live-fps-pill{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:99px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--ink-3);font-size:11px;font-family:var(--font-mono);white-space:nowrap;flex-shrink:0}
+.ap-live-fps-pill.is-live{color:var(--ok-ink,#047857);border-color:rgba(16,185,129,.28)}
+html[data-theme="dark"] .ap-live-fps-pill.is-live{color:#6EE7B7;border-color:rgba(110,231,183,.28)}
 .ap-live-ime-proxy{position:absolute;left:8px;bottom:8px;width:2px;height:2px;min-height:2px;padding:0;border:0;opacity:0;pointer-events:none;resize:none;overflow:hidden}
 .ap-live-start-card{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;background:var(--bg-card);z-index:2}
 .ap-live-start-card strong{font-size:14.5px;font-weight:600;color:var(--ink)}
@@ -3256,8 +3261,11 @@ progress.kb-prog::-moz-progress-bar {
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
-  color: #DBEAFE;
+  color: #1E3A8A;
   min-width: 0;
+}
+html[data-theme="dark"] .ap-live-taskbar-lead {
+  color: #DBEAFE;
 }
 .ap-live-taskbar-dot {
   width: 7px;
@@ -3274,11 +3282,21 @@ progress.kb-prog::-moz-progress-bar {
   flex-wrap: wrap;
 }
 .ap-live-taskbar-acts .btn-sm:not(.ap-live-handback-btn) {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(37, 99, 235, 0.28);
+  color: #1E293B;
+}
+.ap-live-taskbar-acts .btn-sm:not(.ap-live-handback-btn):hover {
+  background: #FFFFFF;
+  border-color: rgba(37, 99, 235, 0.48);
+  color: #0F172A;
+}
+html[data-theme="dark"] .ap-live-taskbar-acts .btn-sm:not(.ap-live-handback-btn) {
   background: rgba(255, 255, 255, 0.12);
   border-color: rgba(148, 163, 184, 0.36);
   color: #F8FAFC;
 }
-.ap-live-taskbar-acts .btn-sm:not(.ap-live-handback-btn):hover {
+html[data-theme="dark"] .ap-live-taskbar-acts .btn-sm:not(.ap-live-handback-btn):hover {
   background: rgba(255, 255, 255, 0.22);
   border-color: rgba(148, 163, 184, 0.55);
   color: #FFFFFF;

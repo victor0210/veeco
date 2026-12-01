@@ -1,14 +1,16 @@
 'use strict';
 
-let _apLiveSlot = 'antigravity';
+let _apLiveSlot = 'line_personal';
 let _apLiveMode = 'cdp';
 let _apLiveNativeState = { mode: 'native', tabs: [], active_tab_id: '', canGoBack: false, canGoForward: false, isLoading: false };
 let _apLiveOverlayObs = null;
 let _apLiveHostMode = 'inline';
-let _apLiveMeta = { available: true, slots: [] };
+let _apLiveMeta = { available: true, slots: [], line_slots: {} };
 let _apLiveTaskCtx = null;
 let _apLivePointer = null;
+let _apLiveTouch = null;
 let _apLiveLastMoveAt = 0;
+let _apLiveLastHoverAt = 0;
 let _apLiveInputQueue = Promise.resolve();
 let _apLiveSyncTimer = null;
 let _apLiveStarting = false;
@@ -23,6 +25,17 @@ let _apLiveWheelTimer = 0;
 let _apLiveWheelPending = null;
 let _apLiveWheelInFlight = false;
 let _apLiveSelfHealAt = 0;
+let _apLiveWs = null;
+let _apLiveWsSlot = '';
+let _apLiveWsActive = false;
+let _apLiveQuality = 'smooth';
+let _apLivePendingFrame = null;
+let _apLiveDecoding = false;
+let _apLiveCanvasW = 1280;
+let _apLiveCanvasH = 820;
+let _apLiveFpsCount = 0;
+let _apLiveFpsLastAt = 0;
+let _apLiveFps = 0;
 
 const _AP_LIVE_SLOT_NAMES = {
   antigravity: 'Antigravity',
@@ -42,30 +55,59 @@ const _AP_LIVE_QUICK_LINKS = [
 
 function liveSlotDisplayName(slotId, short = false) {
   const s = String(slotId || '').trim().toLowerCase();
+  if (s.startsWith('line_')) {
+    const metaSlot = (_apLiveMeta?.slots || []).find(x => x.slot === s);
+    if (metaSlot?.label) {
+      return short ? String(metaSlot.label).replace(/\s*(专属)?浏览器$/, '') : metaSlot.label;
+    }
+    const rawLineId = s.slice(5);
+    const lObj = (typeof data !== 'undefined' && Array.isArray(data?.lines))
+      ? data.lines.find(l => String(l.id || '').toLowerCase() === rawLineId || String(l.id || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '_') === rawLineId)
+      : null;
+    if (lObj?.name) return short ? lObj.name : `${lObj.name} 浏览器`;
+    return short ? rawLineId : `${rawLineId} 浏览器`;
+  }
   if (short && s === 'antigravity') return 'AGY';
   if (short && s === 'claude') return 'Claude';
   if (short && s === 'shared') return '通用';
   return _AP_LIVE_SLOT_NAMES[s] || slotId || '浏览器';
 }
 
+function resolveLineSlotId(lineId) {
+  const lid = String(lineId || '').trim();
+  if (lid && _apLiveMeta?.line_slots && _apLiveMeta.line_slots[lid]) {
+    return _apLiveMeta.line_slots[lid];
+  }
+  const slug = lid.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '');
+  return `line_${(slug || 'personal').slice(0, 26)}`;
+}
+
 function resolveDefaultBrowserSlot() {
-  let cand = '';
+  if (_apLiveTaskCtx?.slot) return String(_apLiveTaskCtx.slot).trim().toLowerCase();
+  let curLine = '';
   if (typeof page !== 'undefined') {
     if (page === 'session' && typeof sessionTarget !== 'undefined' && sessionTarget?.id && typeof data !== 'undefined' && data) {
       const task = (data.tasks || []).find(t => t.id === sessionTarget.id);
-      cand = String(task?.runner || task?.agent || '').trim().toLowerCase();
-    } else if (page === 'agent' && typeof activeThread !== 'undefined' && activeThread?.agent) {
-      cand = String(activeThread.agent || '').trim().toLowerCase();
+      if (task?.line) curLine = String(task.line);
+    } else if (page === 'agent' && typeof activeThread !== 'undefined' && activeThread?.line) {
+      curLine = String(activeThread.line);
     }
   }
-  const map = { claude_code: 'claude', claude: 'claude', codex: 'codex', antigravity: 'antigravity', deepseek: 'deepseek', shared: 'shared' };
-  if (map[cand]) return map[cand];
+  if (!curLine && typeof resolveActiveProjectLine === 'function') {
+    curLine = String(resolveActiveProjectLine() || '');
+  }
+  if (!curLine && typeof line !== 'undefined' && line) {
+    curLine = String(line);
+  }
+  if (curLine) {
+    return resolveLineSlotId(curLine);
+  }
   const poolSlots = Array.isArray(_apLiveMeta?.slots) && _apLiveMeta.slots.length
     ? _apLiveMeta.slots
     : (Array.isArray(typeof data !== 'undefined' ? data?.browser_pool?.slots : null) ? data.browser_pool.slots : []);
   const running = poolSlots.find(s => s.running);
   if (running?.slot) return running.slot;
-  return 'antigravity';
+  return 'line_personal';
 }
 
 function isNativeBrowserCapable() {
@@ -213,13 +255,175 @@ function clearBrowserWheelState() {
   _apLiveWheelPending = null;
 }
 
+function stopBrowserWs() {
+  const ws = _apLiveWs;
+  _apLiveWs = null;
+  _apLiveWsSlot = '';
+  _apLiveWsActive = false;
+  _apLivePendingFrame = null;
+  _apLiveDecoding = false;
+  _apLiveFpsCount = 0;
+  _apLiveFpsLastAt = 0;
+  _apLiveFps = 0;
+  if (ws) {
+    try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; ws.close(); } catch {}
+  }
+}
+
+function _updateLiveFpsBadge() {
+  const pill = document.getElementById('apLiveFpsPill');
+  if (!pill) return;
+  const cur = currentLiveSlotMeta();
+  if (cur?.mode === 'visible') {
+    pill.textContent = '桌面窗口';
+    pill.classList.remove('is-live');
+    return;
+  }
+  if (_apLiveWsActive) {
+    pill.textContent = _apLiveFps > 0 ? `静默后台 · ${_apLiveFps}fps` : '静默后台 · WS';
+    pill.classList.add('is-live');
+  } else {
+    pill.textContent = '静默后台';
+    pill.classList.remove('is-live');
+  }
+}
+
+function _activateMjpegFallback(slot, vp) {
+  const root = liveHostRoot();
+  const img = root?.querySelector('#apLiveStreamImg');
+  const canvas = root?.querySelector('#apLiveCanvas');
+  if (canvas) canvas.hidden = true;
+  if (img) {
+    img.hidden = false;
+    if (!img.getAttribute('src')) {
+      img.src = `/api/browser/stream/${encodeURIComponent(slot)}?w=${vp.width}&h=${vp.height}&dpr=${vp.dpr}&t=${Date.now()}`;
+    }
+  }
+  _updateLiveFpsBadge();
+}
+
+function _drainCanvasFrame() {
+  if (_apLiveDecoding || !_apLivePendingFrame) return;
+  const item = _apLivePendingFrame;
+  _apLivePendingFrame = null;
+  const canvas = document.getElementById('apLiveCanvas');
+  if (!canvas || typeof createImageBitmap !== 'function') return;
+  _apLiveDecoding = true;
+  createImageBitmap(item.blob)
+    .then(bmp => {
+      const target = document.getElementById('apLiveCanvas');
+      if (target) {
+        if (target.width !== bmp.width || target.height !== bmp.height) {
+          target.width = bmp.width;
+          target.height = bmp.height;
+        }
+        _apLiveCanvasW = item.fw || bmp.width || 1280;
+        _apLiveCanvasH = item.fh || bmp.height || 820;
+        const ctx = target.getContext('2d', { alpha: false });
+        if (ctx) ctx.drawImage(bmp, 0, 0);
+        if (target.hidden) target.hidden = false;
+        const img = document.getElementById('apLiveStreamImg');
+        if (img && !img.hidden) {
+          img.hidden = true;
+          img.removeAttribute('src');
+        }
+        _apLiveWsActive = true;
+        const nowMs = performance.now();
+        _apLiveFpsCount += 1;
+        if (!_apLiveFpsLastAt) _apLiveFpsLastAt = nowMs;
+        else if (nowMs - _apLiveFpsLastAt >= 1000) {
+          _apLiveFps = Math.round((_apLiveFpsCount * 1000) / (nowMs - _apLiveFpsLastAt));
+          _apLiveFpsCount = 0;
+          _apLiveFpsLastAt = nowMs;
+          _updateLiveFpsBadge();
+        }
+      }
+      bmp.close();
+    })
+    .catch(() => {})
+    .finally(() => {
+      _apLiveDecoding = false;
+      if (_apLivePendingFrame) {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(_drainCanvasFrame);
+        else _drainCanvasFrame();
+      }
+    });
+}
+
+function connectBrowserWs(slot, vp) {
+  stopBrowserWs();
+  if (typeof WebSocket === 'undefined' || typeof createImageBitmap !== 'function' || typeof location === 'undefined') {
+    _activateMjpegFallback(slot, vp);
+    return;
+  }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${proto}//${location.host}/api/browser/ws/${encodeURIComponent(slot)}?w=${vp.width}&h=${vp.height}&dpr=${vp.dpr}&q=${encodeURIComponent(_apLiveQuality)}`;
+  let ws = null;
+  try {
+    ws = new WebSocket(wsUrl);
+  } catch {
+    _activateMjpegFallback(slot, vp);
+    return;
+  }
+  ws.binaryType = 'arraybuffer';
+  _apLiveWs = ws;
+  _apLiveWsSlot = slot;
+  const fallbackTimer = setTimeout(() => {
+    if (_apLiveWs === ws && !_apLiveWsActive) {
+      _activateMjpegFallback(slot, vp);
+    }
+  }, 1400);
+
+  ws.onmessage = ev => {
+    if (_apLiveWs !== ws) return;
+    if (typeof ev.data === 'string') {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg?.type === 'slot' && msg.slot) syncBrowserLiveChrome(msg.slot);
+        else if (msg?.type === 'quality' && msg.mode) _apLiveQuality = msg.mode;
+      } catch {}
+      return;
+    }
+    if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 8) {
+      clearTimeout(fallbackTimer);
+      const dv = new DataView(ev.data);
+      const fw = dv.getUint16(4, false);
+      const fh = dv.getUint16(6, false);
+      const blob = new Blob([ev.data.slice(8)], { type: 'image/jpeg' });
+      _apLivePendingFrame = { blob, fw, fh };
+      if (!_apLiveDecoding) {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(_drainCanvasFrame);
+        else _drainCanvasFrame();
+      }
+    }
+  };
+  ws.onerror = () => {
+    clearTimeout(fallbackTimer);
+    if (_apLiveWs === ws && !_apLiveWsActive) {
+      _activateMjpegFallback(slot, vp);
+    }
+  };
+  ws.onclose = () => {
+    clearTimeout(fallbackTimer);
+    if (_apLiveWs === ws) {
+      const wasActive = _apLiveWsActive;
+      _apLiveWs = null;
+      _apLiveWsActive = false;
+      _updateLiveFpsBadge();
+      if (!wasActive) _activateMjpegFallback(slot, vp);
+    }
+  };
+}
+
 function detachBrowserLiveStream() {
+  stopBrowserWs();
   stopBrowserLiveSync();
   stopBrowserResizeObserver();
   stopNativeOverlayObserver();
   clearBrowserWheelState();
   closeBrowserLiveMenu();
   _apLivePointer = null;
+  _apLiveTouch = null;
   const img = document.getElementById('apLiveStreamImg');
   if (img) img.removeAttribute('src');
   if (isNativeBrowserCapable()) {
@@ -277,19 +481,24 @@ function currentLiveSlotMeta() {
   return slots.find(s => s.slot === _apLiveSlot) || slots[0] || null;
 }
 
-function browserLiveRenderedRect(img) {
-  if (!img) return null;
-  const r = img.getBoundingClientRect();
+function browserLiveRenderedRect(surface) {
+  if (!surface) return null;
+  const r = surface.getBoundingClientRect();
   if (!r.width || !r.height) return null;
   const cur = currentLiveSlotMeta();
-  const nw = Number(img.naturalWidth || cur?.viewport_w || 1280);
-  const nh = Number(img.naturalHeight || cur?.viewport_h || 820);
-  let vw = nw;
-  let vh = nh;
-  if (cur?.viewport_w && cur?.viewport_h && img.naturalWidth && img.naturalHeight) {
+  const isCanvas = surface.tagName === 'CANVAS';
+  const nw = isCanvas
+    ? Number(surface.width || _apLiveCanvasW || cur?.viewport_w || 1280)
+    : Number(surface.naturalWidth || cur?.viewport_w || 1280);
+  const nh = isCanvas
+    ? Number(surface.height || _apLiveCanvasH || cur?.viewport_h || 820)
+    : Number(surface.naturalHeight || cur?.viewport_h || 820);
+  let vw = isCanvas ? Number(_apLiveCanvasW || cur?.viewport_w || nw) : nw;
+  let vh = isCanvas ? Number(_apLiveCanvasH || cur?.viewport_h || nh) : nh;
+  if (!isCanvas && cur?.viewport_w && cur?.viewport_h && surface.naturalWidth && surface.naturalHeight) {
     const curRatio = cur.viewport_w / cur.viewport_h;
-    const imgRatioRaw = img.naturalWidth / img.naturalHeight;
-    if (Math.abs(curRatio - imgRatioRaw) < 0.02 && img.naturalWidth > cur.viewport_w * 1.1) {
+    const imgRatioRaw = surface.naturalWidth / surface.naturalHeight;
+    if (Math.abs(curRatio - imgRatioRaw) < 0.02 && surface.naturalWidth > cur.viewport_w * 1.1) {
       vw = Number(cur.viewport_w);
       vh = Number(cur.viewport_h);
     }
@@ -313,8 +522,10 @@ function browserLiveRenderedRect(img) {
 }
 
 function browserLivePoint(ev, imgOverride) {
-  const img = imgOverride || document.getElementById('apLiveStreamImg');
-  const rr = browserLiveRenderedRect(img);
+  const canvas = document.getElementById('apLiveCanvas');
+  const img = document.getElementById('apLiveStreamImg');
+  const surface = imgOverride || ((_apLiveWsActive && canvas && !canvas.hidden) ? canvas : (img && !img.hidden ? img : (canvas || img)));
+  const rr = browserLiveRenderedRect(surface);
   if (!rr || !rr.width || !rr.height) return { rx: 0.5, ry: 0.5, x: 640, y: 410, outside: false };
   const cx = Number(ev?.clientX ?? rr.left + rr.width / 2);
   const cy = Number(ev?.clientY ?? rr.top + rr.height / 2);
@@ -357,6 +568,16 @@ function syncBrowserLiveChrome(updatedSlot) {
   if (_apLiveHostMode === 'inline' && typeof refreshContextSideHead === 'function') {
     refreshContextSideHead();
   }
+}
+
+function sendLiveInputFast(payload) {
+  if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN && _apLiveWsSlot === (payload.slot || _apLiveSlot)) {
+    try {
+      _apLiveWs.send(JSON.stringify({ type: 'input', payload }));
+      return Promise.resolve({ ok: true, via: 'ws' });
+    } catch {}
+  }
+  return enqueueLiveInput(payload);
 }
 
 function enqueueLiveInput(payload) {
@@ -466,7 +687,10 @@ function _buildLiveBodyHtml(isInline) {
         <input id="apLiveUrlInput" type="text" value="${esc(curUrl)}" placeholder="输入网址后按 Enter 打开…" aria-label="网页地址">
       </form>
       <div class="ap-live-acts">
-        <button type="button" class="ap-live-slot-chip" data-live-menu="slots" title="${isNativeMode ? '原生极速渲染（120Hz）· 点击可切换 Agent 浏览器' : `切换 Agent 专属浏览器（端口 ${esc(cur.port || '')}）`}" aria-haspopup="menu">
+        ${!isNativeMode && cur?.running ? (cur.mode === 'visible'
+          ? `<button type="button" class="btn-sm" data-live-act="headless" title="收回后台静默运行，不占桌面窗口">收回后台</button>`
+          : `<span id="apLiveFpsPill" class="ap-live-fps-pill${_apLiveWsActive ? ' is-live' : ''}" title="静默后台运行 · 直接点击页面即可人工接管">${_apLiveWsActive && _apLiveFps > 0 ? `静默后台 · ${_apLiveFps}fps` : '静默后台'}</span>`) : ''}
+        <button type="button" class="ap-live-slot-chip" data-live-menu="slots" title="${isNativeMode ? '仅本地浏览（Agent 不可见）· 点击切换隔离浏览器' : `切换隔离浏览器槽位（端口 ${esc(cur.port || '')}）`}" aria-haspopup="menu">
           <i class="ap-opt-dot ${isNativeMode || cur.running ? 'dot-ok' : 'dot-off'}"></i>
           <span>${esc(slotShort)}</span>
           ${ICONS.chevronDown}
@@ -479,8 +703,8 @@ function _buildLiveBodyHtml(isInline) {
   if (_apLiveStarting) {
     stageHtml = `<div class="ap-live-empty is-loading">
       <span class="ap-live-spinner" aria-hidden="true"></span>
-      <strong>正在打开 ${esc(liveSlotDisplayName(cur.slot))} 浏览器…</strong>
-      <p class="hint">独立持久化 Profile 与登录态自动就绪，无需手动启动。</p>
+      <strong>正在静默启动 ${esc(liveSlotDisplayName(cur.slot))}…</strong>
+      <p class="hint">后台无弹窗运行，登录态按组织线持久化隔离，人机无缝共享。</p>
     </div>`;
   } else if (_apLiveError) {
     stageHtml = `<div class="ap-live-empty">
@@ -494,19 +718,20 @@ function _buildLiveBodyHtml(isInline) {
     stageHtml = `<div id="apLiveNativeHost" class="ap-live-native-host">
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
           <strong>在上方输入网址开始浏览</strong>
-          <p class="hint">当前使用 macOS 原生极速视图（Retina 120Hz 零延迟）；如需让 Agent 自动接管登录态，可点右上角切换专属槽位。</p>
+          <p class="hint">当前为纯本地只读预览（Agent 不可见）；如需与 Agent 共享登录态，请切回当前项目线隔离浏览器。</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
         </div>
       </div>`;
   } else if (cur?.running) {
-    stageHtml = `<div id="apLiveViewportWrap" class="ap-live-viewport ${isInline ? 'is-inline' : ''}" tabindex="0" aria-label="实时浏览器画面，支持点击、滚轮、拖拽与键盘输入">
-        <img id="apLiveStreamImg" src="${esc(streamSrc)}" alt="实时浏览器画面" draggable="false">
+    stageHtml = `<div id="apLiveViewportWrap" class="ap-live-viewport ${isInline ? 'is-inline' : ''}" tabindex="0" aria-label="实时浏览器画面，支持点击、悬停、滚轮、拖拽、粘贴与键盘输入">
+        <canvas id="apLiveCanvas" class="ap-live-canvas"></canvas>
+        <img id="apLiveStreamImg" hidden alt="实时浏览器画面" draggable="false">
         <textarea id="apLiveImeProxy" class="ap-live-ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="浏览器键盘输入代理"></textarea>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
-          <strong>在上方输入网址开始浏览</strong>
-          <p class="hint">当前使用 ${esc(liveSlotDisplayName(cur.slot))} 独立浏览器，登录态自动保留，不与个人浏览器冲突。</p>
+          <strong>在上方输入网址，或随时人工接管</strong>
+          <p class="hint">当前使用 ${esc(liveSlotDisplayName(cur.slot))}（静默后台运行不抢前台），登录态与同组织线所有 Agent 自动共享。</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
@@ -540,7 +765,7 @@ function renderBrowserLiveView() {
       <header class="ap-live-head">
         <div class="ap-live-title">
           ${ICONS.globe}
-          <strong>${esc(liveSlotDisplayName(_apLiveSlot))} 浏览器</strong>
+          <strong>${esc(liveSlotDisplayName(_apLiveSlot).replace(/\s*浏览器$/, ''))} 浏览器</strong>
         </div>
         <button type="button" class="icon-btn" data-live-cmd="close" title="关闭 (Esc)" aria-label="关闭">${ICONS.close}</button>
       </header>
@@ -556,7 +781,14 @@ function renderBrowserLiveView() {
   bindLiveImeProxyHandlers();
   bindLiveStreamSelfHeal();
   attachBrowserResizeObserver();
-  if (_apLiveMode === 'native' && _apLiveHostMode === 'inline' && isNativeBrowserCapable()) {
+  const curAfter = currentLiveSlotMeta();
+  if (_apLiveMode === 'cdp' && curAfter?.running && !_apLiveStarting && !_apLiveError) {
+    const vpNow = measureLiveStageViewport();
+    if (!_apLiveWs || _apLiveWsSlot !== curAfter.slot || _apLiveWs.readyState > WebSocket.OPEN) {
+      connectBrowserWs(curAfter.slot, vpNow);
+    }
+  } else if (_apLiveMode === 'native' && _apLiveHostMode === 'inline' && isNativeBrowserCapable()) {
+    stopBrowserWs();
     ensureNativeOverlayObserver();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => syncNativeEmbeddedBrowserFrame());
     else syncNativeEmbeddedBrowserFrame();
@@ -591,9 +823,15 @@ async function syncLiveViewportNow(force = false) {
   const vp = measureLiveStageViewport();
   if (!force && Math.abs(vp.width - _apLiveLastViewport.w) < 8 && Math.abs(vp.height - _apLiveLastViewport.h) < 8) return;
   _apLiveLastViewport = { w: vp.width, h: vp.height };
+  if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN && _apLiveWsSlot === _apLiveSlot) {
+    try {
+      _apLiveWs.send(JSON.stringify({ type: 'resize', ...vp }));
+      return;
+    } catch {}
+  }
   try {
     const res = await api('/api/browser/action', { slot: _apLiveSlot, action: 'resize', ...vp });
-    if (Array.isArray(res?.slots)) _apLiveMeta = { available: true, slots: res.slots };
+    if (Array.isArray(res?.slots)) _apLiveMeta = { ..._apLiveMeta, available: true, slots: res.slots };
   } catch {}
 }
 
@@ -612,7 +850,7 @@ function bindLiveImeProxyHandlers() {
     const txt = proxy.value;
     if (txt) {
       proxy.value = '';
-      enqueueLiveInput({ slot: _apLiveSlot, type: 'text', text: txt });
+      sendLiveInputFast({ slot: _apLiveSlot, type: 'text', text: txt });
     }
   });
   proxy.addEventListener('input', () => {
@@ -620,8 +858,14 @@ function bindLiveImeProxyHandlers() {
     const txt = proxy.value;
     if (txt) {
       proxy.value = '';
-      enqueueLiveInput({ slot: _apLiveSlot, type: 'text', text: txt });
+      sendLiveInputFast({ slot: _apLiveSlot, type: 'text', text: txt });
     }
+  });
+  proxy.addEventListener('paste', e => {
+    const txt = e.clipboardData?.getData?.('text') || '';
+    if (!txt) return;
+    e.preventDefault();
+    sendLiveInputFast({ slot: _apLiveSlot, type: 'text', text: txt });
   });
 }
 
@@ -641,9 +885,12 @@ function attachBrowserResizeObserver() {
       const vp = measureLiveStageViewport();
       if (Math.abs(vp.width - _apLiveLastViewport.w) < 12 && Math.abs(vp.height - _apLiveLastViewport.h) < 12) return;
       _apLiveLastViewport = { w: vp.width, h: vp.height };
+      if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN && _apLiveWsSlot === _apLiveSlot) {
+        try { _apLiveWs.send(JSON.stringify({ type: 'resize', ...vp })); return; } catch {}
+      }
       try {
         const res = await api('/api/browser/action', { slot: _apLiveSlot, action: 'resize', ...vp });
-        if (Array.isArray(res?.slots)) _apLiveMeta = { available: true, slots: res.slots };
+        if (Array.isArray(res?.slots)) _apLiveMeta = { ..._apLiveMeta, available: true, slots: res.slots };
       } catch {}
     }, 280);
   });
@@ -748,23 +995,29 @@ async function openBrowserLiveMenu(kind, triggerEl) {
   const cur = currentLiveSlotMeta();
   let html = '';
   if (kind === 'slots') {
-    const nativeOpt = isNativeBrowserCapable()
-      ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-slot="__native__">
-          <i class="ap-opt-dot dot-ok"></i>
-          <span>原生极速 (120Hz)</span>
-        </button><div class="ap-org-menu-sep" role="separator"></div>`
-      : '';
-    html = nativeOpt + slots.map(s => `<button type="button" class="ap-org-menu-item ${s.slot === _apLiveSlot ? 'is-active' : ''}" role="menuitem" data-live-slot="${esc(s.slot)}">
+    const lineSlots = slots.filter(s => String(s.slot || '').startsWith('line_'));
+    const otherSlots = slots.filter(s => !String(s.slot || '').startsWith('line_'));
+    const renderSlotItem = s => `<button type="button" class="ap-org-menu-item ${s.slot === _apLiveSlot ? 'is-active' : ''}" role="menuitem" data-live-slot="${esc(s.slot)}">
       <i class="ap-opt-dot ${s.running ? 'dot-ok' : 'dot-off'}"></i>
       <span>${esc(liveSlotDisplayName(s.slot))}</span>
       <small class="ap-live-menu-meta">:${esc(s.port || '')}</small>
       ${s.slot === _apLiveSlot ? ICONS.check : ''}
-    </button>`).join('');
+    </button>`;
+    const nativeOpt = isNativeBrowserCapable()
+      ? `<div class="ap-org-menu-sep" role="separator"></div><button type="button" class="ap-org-menu-item" role="menuitem" data-live-slot="__native__">
+          <i class="ap-opt-dot dot-off"></i>
+          <span>原生极速 (仅本地浏览 · Agent 不可见)</span>
+        </button>`
+      : '';
+    html = (lineSlots.length ? lineSlots.map(renderSlotItem).join('') + (otherSlots.length ? '<div class="ap-org-menu-sep" role="separator"></div>' : '') : '')
+      + otherSlots.map(renderSlotItem).join('')
+      + nativeOpt;
   } else {
     const inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
     const canDock = _apLiveHostMode === 'modal' && !document.fullscreenElement && !inOfficeFullStage && !(typeof isMobileViewport === 'function' && isMobileViewport());
-    html = `${cur?.running
-        ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="${cur.mode === 'visible' ? 'headless' : 'visible'}">${ICONS.external}<span>${cur.mode === 'visible' ? '切回右栏内嵌模式' : '切到桌面 Chrome 窗口'}</span></button>`
+    html = `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-quality="${_apLiveQuality === 'hd' ? 'smooth' : 'hd'}">${ICONS.bolt}<span>${_apLiveQuality === 'hd' ? '切换流畅优先 (推荐高帧率)' : '切换高清 Retina 画质'}</span></button>
+      ${cur?.running
+        ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="${cur.mode === 'visible' ? 'headless' : 'visible'}">${ICONS.external}<span>${cur.mode === 'visible' ? '收回后台静默运行' : '切到桌面 Chrome 窗口'}</span></button>`
         : `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="visible">${ICONS.external}<span>打开桌面 Chrome 窗口</span></button>`}
       ${_apLiveHostMode === 'inline'
         ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-cmd="popout">${ICONS.expand}<span>弹出独立大窗口</span></button>`
@@ -801,11 +1054,12 @@ async function openBrowserLive(slotId = '', opts = {}) {
     && !useModal
     && !opts.forceCdp
     && !(opts.taskCtx && opts.taskCtx.taskId)
-    && (slotId === '__native__' || !slotId)
+    && slotId === '__native__'
   );
   _apLiveMode = wantNative ? 'native' : 'cdp';
+  stopBrowserWs();
   if (slotId && slotId !== '__native__') _apLiveSlot = slotId;
-  else if (!_apLiveSlot) _apLiveSlot = resolveDefaultBrowserSlot();
+  else _apLiveSlot = resolveDefaultBrowserSlot();
   _apLiveTaskCtx = opts.taskCtx && opts.taskCtx.taskId ? opts.taskCtx : (_apLiveTaskCtx && opts.keepTaskCtx ? _apLiveTaskCtx : null);
   _apLiveError = '';
   _apLiveStarting = !wantNative;
@@ -1020,6 +1274,17 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
         return;
       }
     }
+    const qualBtn = e.target.closest?.('[data-live-quality]');
+    if (qualBtn) {
+      closeBrowserLiveMenu();
+      const nextQ = qualBtn.dataset.liveQuality === 'hd' ? 'hd' : 'smooth';
+      _apLiveQuality = nextQ;
+      if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN) {
+        try { _apLiveWs.send(JSON.stringify({ type: 'quality', mode: nextQ })); } catch {}
+      }
+      toast(nextQ === 'hd' ? '已切换高清 Retina 画质' : '已切换流畅优先高帧率模式');
+      return;
+    }
     const slotBtn = e.target.closest?.('[data-live-slot]');
     if (slotBtn) {
       closeBrowserLiveMenu();
@@ -1051,7 +1316,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     }
     const keyBtn = e.target.closest?.('[data-live-key]');
     if (keyBtn) {
-      await enqueueLiveInput({ slot: _apLiveSlot, type: 'key', key: keyBtn.dataset.liveKey });
+      await sendLiveInputFast({ slot: _apLiveSlot, type: 'key', key: keyBtn.dataset.liveKey });
       return;
     }
     const actBtn = e.target.closest?.('[data-live-act]');
@@ -1095,7 +1360,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       const inp = root?.querySelector('#apLiveTextInput');
       const txt = inp?.value || '';
       if (!txt) return;
-      const res = await enqueueLiveInput({ slot: _apLiveSlot, type: 'text', text: txt });
+      const res = await sendLiveInputFast({ slot: _apLiveSlot, type: 'text', text: txt });
       if (res) {
         if (inp) inp.value = '';
       } else {
@@ -1124,11 +1389,21 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
   });
 
   document.addEventListener('mousemove', e => {
-    if (!_apLivePointer) return;
+    if (!_apLivePointer) {
+      if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN && e.target.closest?.('#apLiveViewportWrap') && !e.target.closest?.('.ap-live-start-card')) {
+        const nowH = Date.now();
+        if (nowH - _apLiveLastHoverAt >= 28) {
+          _apLiveLastHoverAt = nowH;
+          const pt = browserLivePoint(e);
+          if (!pt.outside) sendLiveInputFast({ slot: _apLiveSlot, type: 'mousemove', rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y, buttons: 0 });
+        }
+      }
+      return;
+    }
     const dist = Math.hypot(e.clientX - _apLivePointer.startX, e.clientY - _apLivePointer.startY);
     if (!_apLivePointer.dragging && dist > 5) {
       _apLivePointer.dragging = true;
-      enqueueLiveInput({
+      sendLiveInputFast({
         slot: _apLiveSlot,
         type: 'mousedown',
         rx: _apLivePointer.startPt.rx,
@@ -1140,10 +1415,11 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     }
     if (!_apLivePointer.dragging) return;
     const nowMs = Date.now();
-    if (nowMs - _apLiveLastMoveAt < 50) return;
+    const minInterval = (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN) ? 16 : 50;
+    if (nowMs - _apLiveLastMoveAt < minInterval) return;
     _apLiveLastMoveAt = nowMs;
     const pt = browserLivePoint(e);
-    enqueueLiveInput({ slot: _apLiveSlot, type: 'mousemove', rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y, buttons: 1 });
+    sendLiveInputFast({ slot: _apLiveSlot, type: 'mousemove', rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y, buttons: 1 });
   });
 
   document.addEventListener('mouseup', e => {
@@ -1153,7 +1429,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     const pt = browserLivePoint(e);
     if (!p.dragging) {
       flashLiveRipple(e);
-      enqueueLiveInput({
+      sendLiveInputFast({
         slot: _apLiveSlot,
         type: 'click',
         rx: p.startPt.rx,
@@ -1164,7 +1440,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
         clickCount: p.detail >= 2 ? 2 : 1,
       });
     } else {
-      enqueueLiveInput({
+      sendLiveInputFast({
         slot: _apLiveSlot,
         type: 'mouseup',
         rx: pt.rx,
@@ -1176,6 +1452,42 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     }
   });
 
+  document.addEventListener('touchstart', e => {
+    const wrap = e.target.closest?.('#apLiveViewportWrap');
+    if (!wrap || e.target.closest?.('.ap-live-start-card') || !e.touches?.length) return;
+    const t = e.touches[0];
+    _apLiveTouch = { startX: t.clientX, startY: t.clientY, lastX: t.clientX, lastY: t.clientY, moved: false };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', e => {
+    if (!_apLiveTouch || !e.touches?.length || !e.target.closest?.('#apLiveViewportWrap')) return;
+    const t = e.touches[0];
+    const dx = _apLiveTouch.lastX - t.clientX;
+    const dy = _apLiveTouch.lastY - t.clientY;
+    if (Math.hypot(t.clientX - _apLiveTouch.startX, t.clientY - _apLiveTouch.startY) > 8) {
+      _apLiveTouch.moved = true;
+    }
+    _apLiveTouch.lastX = t.clientX;
+    _apLiveTouch.lastY = t.clientY;
+    if (_apLiveTouch.moved) {
+      e.preventDefault();
+      const pt = browserLivePoint({ clientX: t.clientX, clientY: t.clientY });
+      sendLiveInputFast({ slot: _apLiveSlot, type: 'wheel', rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y, deltaX: dx * 1.4, deltaY: dy * 1.4 });
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchend', e => {
+    if (!_apLiveTouch) return;
+    const tState = _apLiveTouch;
+    _apLiveTouch = null;
+    if (!tState.moved) {
+      const pt = browserLivePoint({ clientX: tState.startX, clientY: tState.startY });
+      if (!pt.outside) {
+        sendLiveInputFast({ slot: _apLiveSlot, type: 'click', rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      }
+    }
+  }, { passive: true });
+
   document.addEventListener('contextmenu', e => {
     if (e.target.closest?.('#apLiveViewportWrap')) e.preventDefault();
   });
@@ -1184,8 +1496,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     if (_apLiveWheelInFlight || !_apLiveWheelPending) return;
     const batch = _apLiveWheelPending;
     _apLiveWheelPending = null;
-    _apLiveWheelInFlight = true;
-    api('/api/browser/input', {
+    const payload = {
       slot: _apLiveSlot,
       type: 'wheel',
       rx: batch.rx,
@@ -1194,7 +1505,13 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       y: batch.y,
       deltaX: batch.dx,
       deltaY: batch.dy,
-    })
+    };
+    if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN && _apLiveWsSlot === _apLiveSlot) {
+      sendLiveInputFast(payload);
+      return;
+    }
+    _apLiveWheelInFlight = true;
+    api('/api/browser/input', payload)
       .catch(() => null)
       .finally(() => {
         _apLiveWheelInFlight = false;
@@ -1222,11 +1539,12 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     } else {
       _apLiveWheelPending = { dx: e.deltaX, dy: e.deltaY, rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y };
     }
+    const batchMs = (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN) ? 12 : 28;
     if (!_apLiveWheelTimer && !_apLiveWheelInFlight) {
       _apLiveWheelTimer = setTimeout(() => {
         _apLiveWheelTimer = 0;
         flushLiveWheel();
-      }, 28);
+      }, batchMs);
     }
   }, { passive: false });
 
@@ -1245,7 +1563,6 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     const mods = (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
     const isSpecial = ['Enter', 'Return', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key);
     if (activeId === 'apLiveImeProxy') {
-      // Let native paste/IME/text flow through input & compositionend; only intercept special keys or non-paste shortcuts.
       const lower = String(e.key || '').toLowerCase();
       if ((e.metaKey || e.ctrlKey) && ['v', 'c', 'x', 'a'].includes(lower) && !e.altKey) {
         if (lower === 'v') return;
@@ -1253,7 +1570,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       if (!isSpecial && !(e.metaKey || e.ctrlKey || e.altKey)) return;
     }
     e.preventDefault();
-    enqueueLiveInput({ slot: _apLiveSlot, type: 'key', key: e.key, modifiers: mods });
+    sendLiveInputFast({ slot: _apLiveSlot, type: 'key', key: e.key, modifiers: mods });
   }, true);
 }
 

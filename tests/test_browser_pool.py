@@ -102,8 +102,8 @@ class BrowserPoolTests(unittest.TestCase):
             ), patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
                 res = agents.run_agent(job, lambda: True)
             self.assertEqual(res["output"], "**核心结论**：已处理")
-            self.assertEqual(captured["env"].get("APLIOT_BROWSER_SLOT"), "codex")
-            self.assertEqual(captured["env"].get("APLIOT_BROWSER_CDP_URL"), "http://127.0.0.1:9302")
+            self.assertEqual(captured["env"].get("APLIOT_BROWSER_SLOT"), "line_personal")
+            self.assertTrue(str(captured["env"].get("APLIOT_BROWSER_CDP_URL") or "").startswith("http://127.0.0.1:93"))
             self.assertIn("本机电脑操作模式（Computer-Use）", captured["prompt"])
 
     def test_browser_pool_http_routes_require_session_and_dispatch(self) -> None:
@@ -698,3 +698,159 @@ class BrowserPoolTests(unittest.TestCase):
                     {"id": "t-2", "url": "https://www.google.com/search?q=video+translator"},
                 ]):
                     self.assertEqual(browser_pool.get_slot_active_url("antigravity"), "https://www.google.com/search?q=video+translator")
+
+    def test_ws_proto_handshake_framing_and_org_line_slots(self) -> None:
+        import struct
+        from workbench import agents, ws_proto
+        from workbench.store import confirm, create_candidate
+
+        # 1. RFC 6455 key derivation + masking roundtrip
+        self.assertEqual(
+            ws_proto.compute_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+        )
+        raw = b"hello veeco browser ws"
+        mask = b"\x37\xfa\x21\x3d"
+        masked = ws_proto.decode_masked_payload(raw, mask)
+        self.assertNotEqual(masked, raw)
+        self.assertEqual(ws_proto.decode_masked_payload(masked, mask), raw)
+        frame = ws_proto.encode_server_frame(ws_proto.OP_BINARY, b"\x01\x02\x03")
+        self.assertEqual(frame, b"\x82\x03\x01\x02\x03")
+
+        # 2. Org-line slot isolation + store.claim attaches browser_slot + agents._build_prompt honors it
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"APLIOT_BROWSER_POOL_DIR": tmp}, clear=False):
+                sp = browser_pool.slot_for_line("growth-cn", "增长业务线", create=True)
+                self.assertEqual(sp["slot"], "line_growth-cn")
+                self.assertEqual(sp["label"], "增长业务线 浏览器")
+                self.assertGreaterEqual(sp["port"], 9305)
+                s = Store(Path(tmp))
+                with s.tx() as db:
+                    cid = create_candidate(db, {"line": "personal", "title": "打开网页抓取", "body": "访问 https://example.com", "flow": "brief", "agent": "codex", "reviewer": "claude"})
+                    confirm(db, [{"id": cid, "version": 1}])
+                    from workbench.store import claim
+                    job = claim(db, ["codex", "claude"])
+                self.assertIsNotNone(job)
+                self.assertEqual(job["browser_slot"], "line_personal")
+                prompt = agents._build_prompt(job, full_local=True, last=False, prompt_atts=[], computer_use=False)
+                self.assertIn("apliot-browser ensure line_personal", prompt)
+
+    def test_dispatch_input_fast_quality_mode_and_live_ws_endpoint(self) -> None:
+        from contextlib import contextmanager
+        from http.server import ThreadingHTTPServer
+        import socket
+        import struct
+        import threading
+        import time
+        from workbench import ws_proto
+
+        sent_cdp: list[tuple[str, dict]] = []
+
+        class _FakeRelay:
+            def __init__(self):
+                self.port = 9305
+                self._ws = object()
+                self._frame_w = 1000
+                self._frame_h = 800
+                self._last_used = 0.0
+                self._quality_mode = "smooth"
+                self._seq = 1
+
+            def _send_nowait(self, method, params=None, *, ws=None):
+                sent_cdp.append((method, params or {}))
+
+            def set_quality_mode(self, mode):
+                self._quality_mode = "hd" if mode == "hd" else "smooth"
+                return self._quality_mode
+
+            def ensure_viewport(self, w, h, dpr=1.0):
+                self._frame_w, self._frame_h = w, h
+
+            def set_viewport(self, w, h, dpr=1.0):
+                self._frame_w, self._frame_h = w, h
+
+            def capture_frame(self):
+                return b"\xff\xd8WSINIT", self._frame_w, self._frame_h
+
+            def current_seq(self):
+                return self._seq
+
+            def wait_frame(self, after_seq, timeout=0.5):
+                time.sleep(0.05)
+                return self._seq, b"", self._frame_w, self._frame_h
+
+        fake_relay = _FakeRelay()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            raw_tok = "ws-tok-999"
+            with store.tx() as db:
+                db.execute(
+                    "INSERT INTO sessions(token, until, id, name) VALUES(?,?,?,?)",
+                    (digest(raw_tok), now() + 3600, "s-ws", "本机桌面"),
+                )
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            self.addCleanup(srv.shutdown)
+            self.addCleanup(srv.server_close)
+
+            @contextmanager
+            def _fake_viewer(slot):
+                yield fake_relay
+
+            with patch.object(browser_pool, "live_viewer", side_effect=_fake_viewer), \
+                 patch.object(browser_pool, "_get_existing_relay", return_value=fake_relay), \
+                 patch.object(browser_pool, "get_slot_status", return_value={"slot": "line_personal", "running": True, "mode": "headless", "tabs": []}):
+                sock = socket.create_connection(("127.0.0.1", srv.server_port), timeout=4.0)
+                self.addCleanup(sock.close)
+                sec_key = "dGhlIHNhbXBsZSBub25jZQ=="
+                req = (
+                    "GET /api/browser/ws/line_personal?w=900&h=600&dpr=1.5&q=smooth HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{srv.server_port}\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Key: {sec_key}\r\n"
+                    "Sec-WebSocket-Version: 13\r\n"
+                    f"Cookie: apliot={raw_tok}\r\n\r\n"
+                ).encode("ascii")
+                sock.sendall(req)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    buf += sock.recv(4096)
+                hdr_raw, rest = buf.split(b"\r\n\r\n", 1)
+                self.assertIn(b"101 Switching Protocols", hdr_raw)
+                self.assertIn(ws_proto.compute_accept_key(sec_key).encode("ascii"), hdr_raw)
+
+                # Read initial binary JPEG frame with 8-byte header
+                while len(rest) < 2:
+                    rest += sock.recv(4096)
+                op = rest[0] & 0x0F
+                plen = rest[1] & 0x7F
+                while len(rest) < 2 + plen:
+                    rest += sock.recv(4096)
+                payload = rest[2:2 + plen]
+                self.assertEqual(op, ws_proto.OP_BINARY)
+                seq_v, fw_v, fh_v = struct.unpack("!IHH", payload[:8])
+                self.assertEqual((seq_v, fw_v, fh_v), (1, 900, 600))
+                self.assertEqual(payload[8:], b"\xff\xd8WSINIT")
+
+                # Send masked JSON input frame (click + text) and verify fast CDP dispatch
+                def _send_client_text(obj):
+                    data = json.dumps(obj).encode("utf-8")
+                    mk = b"\x11\x22\x33\x44"
+                    masked = ws_proto.decode_masked_payload(data, mk)
+                    if len(data) < 126:
+                        hdr = struct.pack("!BB", 0x81, 0x80 | len(data))
+                    else:
+                        hdr = struct.pack("!BBH", 0x81, 0x80 | 126, len(data))
+                    sock.sendall(hdr + mk + masked)
+
+                _send_client_text({"type": "input", "payload": {"type": "click", "rx": 0.5, "ry": 0.25}})
+                _send_client_text({"type": "input", "payload": {"type": "text", "text": "hello"}})
+                _send_client_text({"type": "quality", "mode": "hd"})
+                time.sleep(0.15)
+                methods = [m for m, _ in sent_cdp]
+                self.assertIn("Input.dispatchMouseEvent", methods)
+                self.assertIn("Input.insertText", methods)
+                self.assertEqual(fake_relay._quality_mode, "hd")
