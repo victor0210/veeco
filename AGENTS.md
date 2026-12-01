@@ -10,4 +10,5 @@
 
 - 面向用户的预览和决策卡变更，除接口与按钮回归外，还要在桌面浏览器实际看首屏，并点开依据核对信息是否有助于决策。用混杂、缺证据和材料更新样例覆盖正常路径；核对真实候选时只读，测试输出和仓库文档避免收录私有群正文。
 - 研发与界面强制规范：动手改 UI/交互前必须先对照 [docs/设计规范.md](docs/设计规范.md)（全站下拉统一 `richPicker` + `#apPopover`、禁裸原生 `<select>`、克制中性配色、内容/输入区像素对齐、极简实时流）；开发完成后必须按 [docs/研发规范.md](docs/研发规范.md) 完成语法、单测、E2E 与真图视觉自检 Review 后再交付，除非用户明确说明「改了我来 review」。
+- 项目规范总控 Skill：长期迭代的编号规范注册表、演进机制与验证矩阵沉淀在 [.agents/skills/veeco-skill/SKILL.md](.agents/skills/veeco-skill/SKILL.md)（全局软链至 `~/.codex/skills/veeco-skill`）。新增或修订长期项目规范时，按 [norm-governance.md](.agents/skills/veeco-skill/references/norm-governance.md) 同步更新。
 - 默认提交规范：每次功能改动、缺陷修复或配置/文档更新完成验收后，默认在本地仓库新增 1 个清晰的 Git commit（保持仓库本地作者 `victor0210 <305945915@qq.com>`，仅暂存本次任务相关文件，严禁夹带 `.runtime/`、临时缓存、未授权他处改动或生产凭证；未经用户要求不主动 `git push`），除非用户明确说明暂不提交。
