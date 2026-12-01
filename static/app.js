@@ -2130,10 +2130,10 @@ async function refreshCliModelsForPopover(aid,{silent=false}={}){
 }
 async function command(cmd,key,triggerEl=null){
   if(typeof handleMobileCommand==='function'&&await handleMobileCommand(cmd,key))return;
-  if(!['toggletheme','settheme','bubbleskin','togglesidebar','togglesbsec','toggleorg','moreorg','togglearchived','martexpand','openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh','mparamcustommodel','mparamcustomctx'].includes(cmd)&&typeof closeMobileOverlays==='function'){
+  if(!['toggletheme','settheme','bubbleskin','togglesidebar','togglesbsec','toggleorg','moreorg','togglearchived','martexpand','openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh','mparamcustomctx'].includes(cmd)&&typeof closeMobileOverlays==='function'){
     closeMobileOverlays(true);
   }
-  if(!['openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh','mparamcustommodel','mparamcustomctx'].includes(cmd)&&typeof closeModelParamsPopover==='function')closeModelParamsPopover();
+  if(!['openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh','mparamcustomctx'].includes(cmd)&&typeof closeModelParamsPopover==='function')closeModelParamsPopover();
   if(cmd!=='artifacts'&&typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(cmd!=='itemmenu')closeItemMenu();
   if(cmd!=='sessionmenu')closeSessionMenu();
@@ -2191,20 +2191,6 @@ async function command(cmd,key,triggerEl=null){
         if(typeof refreshModelParamsPopoverInPlace==='function')refreshModelParamsPopoverInPlace();
       }
       toast('已恢复当前参数为默认');
-      break;}
-    case 'mparamcustommodel':{
-      const pop=document.getElementById('apModelParamsPopover');
-      const scope=pop?.dataset.scope||_apMparamsScope||'agent';
-      const inp=document.getElementById('apMpCustomModel');
-      const mid=String(inp?.value||'').trim();
-      if(!mid){toast('请输入模型 ID');inp?.focus();break;}
-      if(typeof getModelParamsForScope==='function'){
-        const cur=getModelParamsForScope(scope);
-        cur.model=mid;
-        setModelParamsForScope(scope,cur);
-        if(typeof refreshModelParamsPopoverInPlace==='function')refreshModelParamsPopoverInPlace();
-      }
-      toast(`已应用模型：${mid}`);
       break;}
     case 'mparamcustomctx':{
       const pop=document.getElementById('apModelParamsPopover');
@@ -5541,9 +5527,6 @@ document.addEventListener('keydown',e=>{
   }
   if(e.target?.id==='standalonePinInput'&&e.key==='Enter'&&!window.isImeEnter(e)){
     e.preventDefault();document.querySelector('[data-cmd="addpinnedmodel"]')?.click();return;
-  }
-  if(e.target?.id==='apMpCustomModel'&&e.key==='Enter'&&!window.isImeEnter(e)){
-    e.preventDefault();command('mparamcustommodel','');return;
   }
   if(e.target?.id==='apMpCustomCtx'&&e.key==='Enter'&&!window.isImeEnter(e)){
     e.preventDefault();command('mparamcustomctx','');return;

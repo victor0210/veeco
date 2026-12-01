@@ -1318,9 +1318,9 @@ function renderModelParamsPopoverHtml(scope,agentId){
             `<span class="ap-mp-opt-trail">${activeDepth?`<span class="ap-mp-depth-tag">${esc(EFFORT_META[activeDepth]?.short||activeDepth)}</span>`:''}${sel?`<span class="ap-mp-check">${ICONS.check}</span>`:''}${hasCascade?`<span class="ap-mp-chev" aria-hidden="true">${ICONS.chevronRight}</span>`:''}</span>`+
           `</button>`;
         }).join('')+
-        (families.length===0?`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到预设列表，可在下方直接输入模型 ID'}</div>`:'')+
+        (families.length===0?`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到预设列表，可前往「独立模型」接入自定义模型'}</div>`:'')+
       `</div>`+
-      `<div class="ap-cascade-custom-row"><input id="apMpCustomModel" class="ap-cascade-custom-input" type="text" placeholder="自定义模型 ID…" value="${esc(p.model||'')}" autocomplete="off"><button type="button" class="ap-cascade-custom-btn" data-cmd="mparamcustommodel">应用</button></div>`+
+      `<button type="button" class="ap-mp-manage" data-cmd="opensettings" data-key="set-sec-models">${ICONS.plus}<span>超出列表？添加独立模型…</span></button>`+
       `<button type="button" class="ap-mp-manage" data-cmd="opensettings" data-key="${settingsSec}">${ICONS.sliders}<span>管理模型与默认设置…</span></button>`+
     `</div>`+
     `<div class="ap-mp-col is-params">`+
@@ -1849,12 +1849,14 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     +`</div>`;
   }
   if(!families.length){
-    html+=`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到预设列表，可在下方输入模型 ID'}</div>`;
+    html+=`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到预设列表，可前往「独立模型」接入自定义模型'}</div>`;
   }
   html+=`</div>`;
-  html+=`<div class="ap-cascade-custom-row"><input class="ap-cascade-custom-input" data-cascade-l2-custom-input="${esc(agentId)}" type="text" placeholder="输入任意模型 ID…" value="${esc(isSelAgent?curP.model:'')}" autocomplete="off"><button type="button" class="ap-cascade-custom-btn" data-cascade-l2-custom-apply="${esc(agentId)}">应用</button></div>`;
-  const settingsSec=ctx.isProvider?'set-sec-models':'set-sec-ai';
-  html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="opensettings" data-key="${settingsSec}">${ICONS.sliders}<span>管理模型与默认设置…</span></button>`;
+  if(st.catalogScope!=='wf-ob'){
+    const footLabel=ctx.isProvider?'管理独立模型与连接…':'超出列表？添加独立模型…';
+    const footIcon=ctx.isProvider?ICONS.sliders:ICONS.plus;
+    html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="opensettings" data-key="set-sec-models">${footIcon}<span>${footLabel}</span></button>`;
+  }
   return html;
 }
 
@@ -2466,21 +2468,8 @@ function handleExecCascadeClick(e){
     return true;
   }
 
-  if(e.target.closest?.('[data-cascade-l2-custom-input],[data-cascade-l3-ctx-input]')){
+  if(e.target.closest?.('[data-cascade-l3-ctx-input]')){
     e.stopPropagation();
-    return true;
-  }
-
-  const l2CustomBtn=e.target.closest?.('[data-cascade-l2-custom-apply]');
-  if(l2CustomBtn){
-    e.preventDefault();e.stopPropagation();
-    const aid=l2CustomBtn.dataset.cascadeL2CustomApply||'auto';
-    const inp=l2CustomBtn.closest('.ap-cascade-custom-row')?.querySelector('[data-cascade-l2-custom-input]');
-    const mid=String(inp?.value||'').trim();
-    if(!mid){if(typeof toast==='function')toast('请先输入模型 ID');inp?.focus();return true;}
-    const base=(st.agent===aid)?{...st.params}:emptyModelParams();
-    base.model=mid;
-    _commitExecCascadeAndClose(aid,base);
     return true;
   }
 
