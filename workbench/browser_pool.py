@@ -667,7 +667,7 @@ def _cdp_tabs(port: int, timeout: float = 0.8) -> list[dict]:
         if not isinstance(item, dict) or item.get("type") != "page":
             continue
         url = str(item.get("url") or "")
-        if url.startswith(("devtools://", "chrome-extension://")):
+        if url.startswith(("devtools://", "chrome-extension://")) or "veeco_shell=1" in url:
             continue
         pages.append({
             "id": str(item.get("id") or ""),
@@ -2141,7 +2141,7 @@ def cleanup_idle_slots(max_idle_sec: float = 1800.0) -> list[str]:
         ]
     for slot, relay in candidates:
         st = _read_state_file(relay.state_file)
-        if str(st.get("mode") or "headless") == "visible":
+        if str(st.get("mode") or "headless") in ("visible", "embedded_electron"):
             continue
         if has_active_leases(slot):
             continue

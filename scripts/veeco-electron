@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CDP_PORT="${VEECO_CDP_PORT:-9304}"
+
+# Release port 9304 if an old background pool Chrome is holding it so Electron claims shared CDP cleanly
+python3 - "$ROOT" "$CDP_PORT" <<'PY' || true
+import sys
+sys.path.insert(0, sys.argv[1])
+from workbench import browser_pool
+st = browser_pool.get_slot_status("shared")
+if st.get("running") and st.get("mode") != "embedded_electron":
+    browser_pool.stop_slot("shared")
+PY
+
+cd "$ROOT/desktop/electron"
+if [ ! -d node_modules/electron ]; then
+  npm install --no-audit --no-fund
+fi
+exec ./node_modules/.bin/electron . "$@"

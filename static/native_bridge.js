@@ -90,6 +90,14 @@
     }
   };
 
+  if (isNative && typeof host.onEvent === 'function') {
+    host.onEvent((type, payload) => {
+      if (type === 'browser-event') window.__apliotNativeBrowserEvent(payload);
+      else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(Boolean(payload));
+      else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
+    });
+  }
+
   window.apliotNative = {
     isNative,
     platform,

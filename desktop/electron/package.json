@@ -1,0 +1,13 @@
+{
+  "name": "veeco-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Veeco Electron Desktop Shell with native 120Hz embedded Chromium WebContentsView + shared CDP",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^35.1.5"
+  }
+}

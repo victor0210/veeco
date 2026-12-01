@@ -110,6 +110,10 @@ function isNativeBrowserCapable() {
   return Boolean(typeof window !== 'undefined' && window.apliotNative?.isNative && window.apliotNative?.capabilities?.embeddedBrowser);
 }
 
+function isElectronChromiumCapable() {
+  return Boolean(isNativeBrowserCapable() && window.apliotNative?.capabilities?.embeddedChromiumCdp);
+}
+
 function stopNativeOverlayObserver() {
   if (_apLiveOverlayObs) {
     try { _apLiveOverlayObs.disconnect(); } catch {}
@@ -795,9 +799,12 @@ function _buildExtConsoleHtml() {
 function _buildLiveBodyHtml(isInline) {
   const isExtEngine = _apLiveEngine === 'ext';
   const { isNativeMode, cur, tabsSource, activeTab } = _resolveLiveTabsState(isInline);
+  const isElectronCdp = isNativeMode && isElectronChromiumCapable();
   const curUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
   const isBlank = !curUrl;
-  const slotShort = isNativeMode ? '原生极速' : liveSlotDisplayName(cur.slot, true);
+  const slotShort = isExtEngine
+    ? '本机 Chrome'
+    : (isElectronCdp ? '内置 Chromium' : (isNativeMode ? '原生极速' : liveSlotDisplayName(cur.slot, true)));
   const canBack = !isExtEngine && (isNativeMode ? Boolean(_apLiveNativeState.canGoBack) : Boolean(cur.running));
   const canForward = !isExtEngine && (isNativeMode ? Boolean(_apLiveNativeState.canGoForward) : Boolean(cur.running));
   const canReload = isExtEngine ? Boolean(_apExtState?.connected) : (isNativeMode ? true : Boolean(cur.running));
@@ -808,17 +815,12 @@ function _buildLiveBodyHtml(isInline) {
         <span>正在为任务 <strong>${esc(_apLiveTaskCtx.taskTitle || _apLiveTaskCtx.taskId)}</strong> 接管浏览器，完成验证/登录后点击交回</span>
       </div>
       <div class="ap-live-taskbar-acts">
-        ${!isExtEngine && cur?.running && cur.mode !== 'visible' ? '<button type="button" class="btn-sm" data-live-act="front">拉到前台接管</button>' : ''}
+        ${!isExtEngine && !isNativeMode && cur?.running && cur.mode !== 'visible' ? '<button type="button" class="btn-sm" data-live-act="front">拉到前台接管</button>' : ''}
         <button type="button" class="btn-sm ap-live-handback-btn" data-live-cmd="handback">✓ 我已完成，交回继续执行</button>
       </div>
     </div>` : '';
 
   const tabsHtml = isInline ? '' : `<div class="ap-live-tabs">${_buildBrowserTabsInnerHtml(false, tabsSource, activeTab)}</div>`;
-
-  const engineSegHtml = `<div class="ap-live-engine-seg" role="tablist" aria-label="浏览器引擎切换">
-      <button type="button" class="ap-live-eng-btn ${!isExtEngine ? 'is-active' : ''}" data-live-engine="pool" title="共享单进程真有头 Chrome · 稳态 Profile · 多 Agent Tab 组">共享池</button>
-      <button type="button" class="ap-live-eng-btn ${isExtEngine ? 'is-active' : ''}" data-live-engine="ext" title="本机日常 Chrome 扩展 · 专属 Veeco 彩色标签组"><i class="ap-opt-dot ${_apExtState?.connected ? 'dot-ok' : 'dot-off'}"></i>本机</button>
-    </div>`;
 
   const toolbarHtml = `<div class="ap-live-toolbar ${isInline ? 'is-inline' : ''}">
       ${!isExtEngine ? `<div class="ap-live-nav">
@@ -830,11 +832,11 @@ function _buildLiveBodyHtml(isInline) {
         <input id="apLiveUrlInput" type="text" value="${isExtEngine ? '' : esc(curUrl)}" placeholder="${isExtEngine ? `输入网址后台静默打开至「Veeco · ${_apExtActiveGroup}」…` : '输入网址后按 Enter 打开…'}" aria-label="网页地址">
       </form>
       <div class="ap-live-acts">
-        ${isExtEngine ? engineSegHtml : ''}
+        ${isExtEngine ? `<button type="button" class="btn-sm" data-live-engine="pool">返回内置浏览器</button>` : ''}
         ${!isExtEngine && !isNativeMode && cur?.running && cur.mode === 'visible'
           ? `<button type="button" class="btn-sm" data-live-act="park" title="零重启退回后台，不丢登录态与标签页">收回后台</button>`
           : ''}
-        ${!isExtEngine ? `<button type="button" class="ap-live-slot-chip" data-live-menu="slots" title="${isNativeMode ? '仅本地浏览（Agent 不可见）· 点击切换浏览器' : `切换浏览器进程槽位（端口 ${esc(cur.port || '')}）`}" aria-haspopup="menu">
+        ${!isExtEngine ? `<button type="button" class="ap-live-slot-chip" data-live-menu="slots" title="${isElectronCdp ? `内置 120Hz Chromium · 共享 CDP (${window.apliotNative?.capabilities?.cdpPort || 9304})` : (isNativeMode ? '原生极速浏览 · 点击切换引擎' : `切换浏览器引擎/槽位（端口 ${esc(cur.port || '')}）`)}" aria-haspopup="menu">
           <i class="ap-opt-dot ${isNativeMode || cur.running ? 'dot-ok' : 'dot-off'}"></i>
           <span>${esc(slotShort)}</span>
           ${ICONS.chevronDown}
@@ -843,31 +845,14 @@ function _buildLiveBodyHtml(isInline) {
       </div>
     </div>`;
 
-  const groupsBarHtml = (!isExtEngine && !isNativeMode) ? (() => {
-    const liveGroups = cur?.running && Array.isArray(cur.groups) ? cur.groups : [];
-    const chips = cur?.running ? [
-      `<button type="button" class="ap-live-grp-chip ${!_apLiveGroupFilter ? 'is-active' : ''}" data-live-group-filter="">全部 <em>${(cur.tabs || []).length}</em></button>`,
-      ...liveGroups.map(g => `<button type="button" class="ap-live-grp-chip ${_apLiveGroupFilter === g.group_id ? 'is-active' : ''}" data-live-group-filter="${esc(g.group_id)}" title="${esc(g.name)} (${g.tab_count} 页)"><i class="ap-grp-dot ${_grpColorClass(g.color)}"></i><span>${esc(g.name)}</span><em>${g.tab_count}</em></button>`),
-    ].join('') : '';
-    const quickAdds = cur?.running ? _AP_LIVE_QUICK_GROUPS
-      .filter(qg => !liveGroups.some(lg => lg.name.toLowerCase() === qg.name.toLowerCase()))
-      .slice(0, 2)
-      .map(qg => `<button type="button" class="ap-live-grp-add" data-live-group-new="${esc(qg.name)}" data-live-group-color="${esc(qg.color)}" data-live-group-agent="${esc(qg.agent)}" title="在共享真浏览器内新建 ${esc(qg.name)} Tab 组">+ ${esc(qg.name)}</button>`)
-      .join('') : '';
-    const statusPill = cur?.running && cur.mode !== 'visible'
-      ? `<span id="apLiveFpsPill" class="ap-live-fps-pill${_apLiveWsActive ? ' is-live' : ''}" title="真实有头后台 Chrome（不抢前台）· 静止自动无损 PNG">${cur.mode === 'headed_bg' ? (_apLiveFrameIsPng ? '真有头 · HD' : '真有头') : '后台'}</span>`
-      : '';
-    return `<div class="ap-live-groups-bar"><div class="ap-live-groups-list">${engineSegHtml}${chips}${quickAdds}</div><div class="ap-live-groups-quick">${statusPill}</div></div>`;
-  })() : '';
-
   let stageHtml = '';
   if (isExtEngine) {
     stageHtml = _buildExtConsoleHtml();
   } else if (_apLiveStarting) {
     stageHtml = `<div class="ap-live-empty is-loading">
       <span class="ap-live-spinner" aria-hidden="true"></span>
-      <strong>正在后台启动 ${esc(liveSlotDisplayName(cur.slot))}…</strong>
-      <p class="hint">采用真实有头 Chrome 稳态 Profile（不抢前台），全 Agent 共享进程并按 Tab 组隔离。</p>
+      <strong>正在启动 ${esc(liveSlotDisplayName(cur.slot))}…</strong>
+      <p class="hint">后台无窗运行，全 Agent 共享稳态 Profile。</p>
     </div>`;
   } else if (_apLiveError) {
     stageHtml = `<div class="ap-live-empty">
@@ -881,7 +866,9 @@ function _buildLiveBodyHtml(isInline) {
     stageHtml = `<div id="apLiveNativeHost" class="ap-live-native-host">
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
           <strong>在上方输入网址开始浏览</strong>
-          <p class="hint">当前为纯本地只读预览（Agent 不可见）；如需与 Agent 共享登录态，请切回共享真浏览器。</p>
+          <p class="hint">${isElectronCdp
+            ? `内置真实 Chromium（120Hz 原生渲染 · 共享 CDP :${esc(window.apliotNative?.capabilities?.cdpPort || 9304)}），所有 Agent 直接共用同一登录态。`
+            : '当前为原生只读预览；如需与 Agent 共享登录态，请切回共享真浏览器。'}</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
@@ -894,7 +881,7 @@ function _buildLiveBodyHtml(isInline) {
         <textarea id="apLiveImeProxy" class="ap-live-ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="浏览器键盘输入代理"></textarea>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
           <strong>在上方输入网址，或随时人工接管</strong>
-          <p class="hint">当前使用 ${esc(liveSlotDisplayName(cur.slot))}（真有头后台不抢焦点，静止自动无损高清帧），所有 Agent 共享稳态 Profile 并通过 Tab 组隔离。</p>
+          <p class="hint">当前使用 ${esc(liveSlotDisplayName(cur.slot))}（真有头后台无窗运行），所有 Agent 共享稳态 Profile。</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
@@ -917,7 +904,7 @@ function _buildLiveBodyHtml(isInline) {
       <button type="submit" class="btn-sm primary" ${cur.running ? '' : 'disabled'}>发送</button>
     </form>` : '';
 
-  return `${taskbarHtml}${tabsHtml}${toolbarHtml}${groupsBarHtml}<div id="apLiveStage" class="ap-live-stage ${isInline ? 'is-inline' : ''}">${stageHtml}</div>${imeBarHtml}`;
+  return `${taskbarHtml}${tabsHtml}${toolbarHtml}<div id="apLiveStage" class="ap-live-stage ${isInline ? 'is-inline' : ''}">${stageHtml}</div>${imeBarHtml}`;
 }
 
 function renderBrowserLiveView() {
@@ -1050,6 +1037,14 @@ function attachBrowserResizeObserver() {
   const root = liveHostRoot();
   const stage = root?.querySelector('#apLiveStage');
   if (!stage || typeof ResizeObserver !== 'function') return;
+  if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
+    _apLiveResizeObs = new ResizeObserver(() => {
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => syncNativeEmbeddedBrowserFrame());
+      else syncNativeEmbeddedBrowserFrame();
+    });
+    _apLiveResizeObs.observe(stage);
+    return;
+  }
   const cur = currentLiveSlotMeta();
   if (!cur?.running || cur.mode === 'visible') return;
   _apLiveResizeObs = new ResizeObserver(() => {
@@ -1128,12 +1123,16 @@ async function openBrowserLiveMenu(kind, triggerEl) {
 
   if (_apLiveMode === 'native' && isNativeBrowserCapable() && typeof window.apliotNative?.browserPopupMenu === 'function') {
     const r = triggerEl.getBoundingClientRect();
+    const isElectronCdp = isElectronChromiumCapable();
+    const cdpPort = window.apliotNative?.capabilities?.cdpPort || 9304;
+    const cdpUrl = window.apliotNative?.capabilities?.cdpUrl || `http://127.0.0.1:${cdpPort}`;
     let items = [];
     if (kind === 'slots') {
       items = [
-        { id: 'slot:__native__', label: '原生极速 (120Hz)', checked: true },
+        { id: 'slot:__native__', label: isElectronCdp ? `内置 Chromium (120Hz · CDP :${cdpPort})` : '原生极速 (120Hz)', checked: true },
+        { id: 'engine:ext', label: `本机 Chrome 扩展${_apExtState?.connected ? ' · 已连' : ''}`, checked: false },
         { type: 'separator' },
-        ...slots.map(s => ({
+        ...slots.filter(s => !(isElectronCdp && s.slot === 'shared')).map(s => ({
           id: `slot:${s.slot}`,
           label: `${liveSlotDisplayName(s.slot)}${s.running ? ' · 运行中' : ''} (:${s.port || ''})`,
           checked: false,
@@ -1141,10 +1140,11 @@ async function openBrowserLiveMenu(kind, triggerEl) {
       ];
     } else {
       items = [
-        { id: 'cmd:popout', label: '弹出独立大窗口 (Agent 浏览器)' },
-        { id: 'act:visible', label: '在桌面 Chrome 窗口打开当前页' },
+        ...(isElectronCdp ? [{ id: 'native:copycdp', label: `复制共享 CDP (${cdpUrl})` }] : []),
+        { id: 'cmd:popout', label: '弹出独立大窗口' },
+        ...(!isElectronCdp ? [{ id: 'act:visible', label: '在桌面 Chrome 窗口打开当前页' }] : []),
         { type: 'separator' },
-        { id: 'native:reset', label: '清空原生浏览器登录态与缓存' },
+        { id: 'native:reset', label: '清空内置浏览器登录态与缓存' },
       ];
     }
     const sel = await window.apliotNative.browserPopupMenu(items, r.left, r.bottom + 4).catch(() => null);
@@ -1153,6 +1153,16 @@ async function openBrowserLiveMenu(kind, triggerEl) {
     const activeNative = (_apLiveNativeState.tabs || []).find(t => t.id === _apLiveNativeState.active_tab_id) || _apLiveNativeState.tabs?.[0];
     const nativeUrl = activeNative?.url && activeNative.url !== 'about:blank' ? activeNative.url : '';
     if (pick === 'slot:__native__') return;
+    if (pick === 'engine:ext') {
+      _apLiveEngine = 'ext';
+      window.apliotNative.browserSync({ visible: false }).catch(() => {});
+      fetchExtBridgeStatus().then(() => renderBrowserLiveView()).catch(() => renderBrowserLiveView());
+      return;
+    }
+    if (pick === 'native:copycdp') {
+      try { await navigator.clipboard.writeText(cdpUrl); toast('已复制 CDP 地址 ' + cdpUrl); } catch { toast(cdpUrl); }
+      return;
+    }
     if (pick.startsWith('slot:')) {
       await openBrowserLive(pick.slice(5), { forceModal: _apLiveHostMode === 'modal', forceCdp: true, keepTaskCtx: true, ...(nativeUrl ? { url: nativeUrl } : {}) });
       return;
@@ -1169,7 +1179,7 @@ async function openBrowserLiveMenu(kind, triggerEl) {
     if (pick === 'native:reset') {
       const st = await window.apliotNative.browserReset().catch(() => null);
       if (st) _applyNativeBrowserState(st);
-      toast('已重置原生浏览器数据');
+      toast('已重置内置浏览器数据');
       return;
     }
     return;
@@ -1187,16 +1197,22 @@ async function openBrowserLiveMenu(kind, triggerEl) {
       <small class="ap-live-menu-meta">:${esc(s.port || '')}</small>
       ${s.slot === _apLiveSlot ? ICONS.check : ''}
     </button>`;
+    const extOpt = `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-engine="ext">
+        <i class="ap-opt-dot ${_apExtState?.connected ? 'dot-ok' : 'dot-off'}"></i>
+        <span>本机 Chrome 扩展 (专属标签组)</span>
+      </button>`;
     const nativeOpt = isNativeBrowserCapable()
-      ? `<div class="ap-org-menu-sep" role="separator"></div><button type="button" class="ap-org-menu-item" role="menuitem" data-live-slot="__native__">
-          <i class="ap-opt-dot dot-off"></i>
-          <span>原生极速 (仅本地浏览 · Agent 不可见)</span>
+      ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-slot="__native__">
+          <i class="ap-opt-dot dot-ok"></i>
+          <span>${isElectronChromiumCapable() ? '内置 Chromium (120Hz · 共享 CDP)' : '原生极速 (仅本地浏览)'}</span>
         </button>`
       : '';
-    html = (sharedSlot ? renderSlotItem(sharedSlot) + '<div class="ap-org-menu-sep" role="separator"></div>' : '')
+    html = (nativeOpt ? nativeOpt + '<div class="ap-org-menu-sep" role="separator"></div>' : '')
+      + (sharedSlot ? renderSlotItem(sharedSlot) : '')
+      + extOpt
+      + (lineSlots.length || otherSlots.length ? '<div class="ap-org-menu-sep" role="separator"></div>' : '')
       + (lineSlots.length ? lineSlots.map(renderSlotItem).join('') + (otherSlots.length ? '<div class="ap-org-menu-sep" role="separator"></div>' : '') : '')
-      + otherSlots.map(renderSlotItem).join('')
-      + nativeOpt;
+      + otherSlots.map(renderSlotItem).join('');
   } else {
     const inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
     const canDock = _apLiveHostMode === 'modal' && !document.fullscreenElement && !inOfficeFullStage && !(typeof isMobileViewport === 'function' && isMobileViewport());
@@ -1238,13 +1254,23 @@ async function openBrowserLive(slotId = '', opts = {}) {
   const mob = typeof isMobileViewport === 'function' && isMobileViewport();
   const inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
   const useModal = Boolean(opts.forceModal || document.fullscreenElement || inOfficeFullStage || mob);
-  const wantNative = Boolean(
-    isNativeBrowserCapable()
+  const electronAutoNative = Boolean(
+    isElectronChromiumCapable()
     && !useModal
     && !opts.forceCdp
-    && !(opts.taskCtx && opts.taskCtx.taskId)
-    && slotId === '__native__'
+    && (!slotId || slotId === 'shared' || slotId === '__native__')
   );
+  const wantNative = Boolean(
+    electronAutoNative
+    || (
+      isNativeBrowserCapable()
+      && !useModal
+      && !opts.forceCdp
+      && !(opts.taskCtx && opts.taskCtx.taskId)
+      && slotId === '__native__'
+    )
+  );
+  _apLiveEngine = 'pool';
   _apLiveMode = wantNative ? 'native' : 'cdp';
   stopBrowserWs();
   if (slotId && slotId !== '__native__') _apLiveSlot = slotId;
@@ -1382,6 +1408,11 @@ async function runBrowserPoolAction(action, extra = {}) {
 
 if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
   globalThis.__apBrowserLiveBound = true;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+      if (_apLiveMode === 'native' && isNativeBrowserCapable()) syncNativeEmbeddedBrowserFrame();
+    });
+  }
   document.addEventListener('pointerdown', e => {
     const menu = document.getElementById('apLiveMenu');
     if (menu && !menu.contains(e.target) && !e.target.closest?.('[data-live-menu]')) {
@@ -1396,15 +1427,23 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     }
     const engBtn = e.target.closest?.('[data-live-engine]');
     if (engBtn) {
+      closeBrowserLiveMenu();
       const nextEng = engBtn.dataset.liveEngine === 'ext' ? 'ext' : 'pool';
       if (_apLiveEngine !== nextEng) {
         _apLiveEngine = nextEng;
         if (nextEng === 'ext') {
           stopBrowserWs();
+          if (isNativeBrowserCapable()) {
+            window.apliotNative.browserSync({ visible: false }).catch(() => {});
+          }
           fetchExtBridgeStatus().then(() => renderBrowserLiveView()).catch(() => renderBrowserLiveView());
         } else {
           renderBrowserLiveView();
-          startBrowserLiveSyncLoop();
+          if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
+            syncNativeEmbeddedBrowserFrame();
+          } else {
+            startBrowserLiveSyncLoop();
+          }
         }
       }
       return;

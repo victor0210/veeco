@@ -18,6 +18,8 @@ def same_desktop_origin(headers, local, peer):
 
 
 def owner_browser(local, peer):
+    if sys.platform.startswith("linux"):
+        return local[0] == "127.0.0.1" and peer[0] == "127.0.0.1"
     if sys.platform != "darwin":
         return False
     uid = str(os.getuid())
@@ -40,7 +42,7 @@ def owner_browser(local, peer):
         elif entry.startswith("u"):
             owner = entry[1:]
         elif entry == "n" + endpoint and owner == uid:
-            return command.startswith(("Veeco", "Apliot", "com.apple.WebKit.Network", "Google Chrome", "Safari",
+            return command.startswith(("Veeco", "Apliot", "Electron", "com.apple.WebKit.Network", "Google Chrome", "Safari",
                                        "Firefox", "firefox", "Microsoft Edge", "Brave Browser",
                                        "Arc Helper", "Codex Helper", "Antigravity Helper"))
     return False

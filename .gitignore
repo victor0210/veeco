@@ -6,3 +6,5 @@ __pycache__/
 macos/build/
 .taste-skill/
 outputs/
+desktop/electron/node_modules/
+desktop/electron/dist/
