@@ -135,6 +135,17 @@ def _should_ignore_name(name: str) -> bool:
     return name in ("__pycache__", "node_modules")
 
 
+def _is_ignored_rel_path(rel_path: str) -> bool:
+    """Ignore internal runtime-materialized directories such as AGY SDK's `skills/system/`."""
+    norm = str(rel_path or "").replace("\\", "/").strip("/")
+    if not norm:
+        return True
+    parts = norm.split("/")
+    if any(_should_ignore_name(p) for p in parts):
+        return True
+    return len(parts) >= 2 and parts[0].lower() == "skills" and parts[1].lower() == "system"
+
+
 def _format_row(row: dict, store_root: Path, *, include_abs: bool = True) -> dict:
     aid = row["id"]
     ws = task_workspace(store_root, row["line"], row["task"], create=False)
@@ -226,6 +237,8 @@ def scan_and_sync_artifacts(
                 if not resolved.is_relative_to(ws) or not resolved.is_file():
                     continue
                 rel = resolved.relative_to(ws).as_posix()
+                if _is_ignored_rel_path(rel):
+                    continue
                 found[rel] = resolved
             if len(found) >= MAX_SCAN_FILES:
                 break
@@ -306,6 +319,8 @@ def list_task_artifacts(db, store_root: Path, tid: str, *, include_abs: bool = T
             )
     valid = []
     for r in indexed:
+        if _is_ignored_rel_path(r["rel_path"]):
+            continue
         full = (ws / r["rel_path"]).resolve()
         if full.is_relative_to(ws) and full.is_file():
             valid.append(_format_row(r, store_root, include_abs=include_abs))
@@ -333,6 +348,8 @@ def list_workspace_artifacts(
     raw_rows = rows(db, sql, (clean_line, clean_line, max(1, min(300, int(limit or 120)))))
     out = []
     for r in raw_rows:
+        if _is_ignored_rel_path(r["rel_path"]):
+            continue
         if q and q not in r["name"].lower() and q not in (r.get("task_title") or "").lower() and q not in r["rel_path"].lower():
             continue
         ws = task_workspace(store_root, r["line"], r["task"], create=False)
@@ -345,7 +362,10 @@ def list_workspace_artifacts(
 def artifacts_count_map(db) -> dict[str, int]:
     return {
         r["task"]: int(r["cnt"] or 0)
-        for r in rows(db, "SELECT task, count(*) AS cnt FROM task_artifacts GROUP BY task")
+        for r in rows(
+            db,
+            "SELECT task, count(*) AS cnt FROM task_artifacts WHERE lower(rel_path) NOT LIKE 'skills/system/%' AND lower(rel_path) != 'skills/system' GROUP BY task",
+        )
     }
 
 

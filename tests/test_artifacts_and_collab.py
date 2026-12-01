@@ -633,3 +633,50 @@ class ArtifactsAndCollabTests(unittest.TestCase):
         self.assertEqual(agents._clean_live_line("tokens used"), "")
         self.assertEqual(agents._clean_live_line("codex"), "")
         self.assertEqual(agents._clean_live_line("正在检查 static/agent.js"), "正在检查 static/agent.js")
+
+    def test_ignores_and_cleans_agy_sdk_materialized_system_skills(self):
+        from workbench import agy_core
+
+        with self.store.tx() as db:
+            cid = create_candidate(db, {"line": "personal", "title": "hello", "body": "hello", "flow": "quick"})
+            confirm(db, [{"id": cid, "version": 1}])
+            ws = artifacts.task_workspace(self.store.root, "personal", cid, create=True)
+            sys_skill = ws / "skills" / "system" / "run-workflow" / "SKILL.md"
+            sys_skill.parent.mkdir(parents=True, exist_ok=True)
+            sys_skill.write_text("---\nname: run-workflow\n---\n", encoding="utf-8")
+
+            # Scan skips SDK-materialized skills/system/* files
+            synced = artifacts.scan_and_sync_artifacts(db, self.store.root, "personal", cid)
+            self.assertEqual(synced, [])
+
+            # Historical pre-indexed rows under skills/system/* are hidden from lists and counts
+            stamp = now()
+            db.execute(
+                """INSERT INTO task_artifacts(id,task,line,rel_path,name,mime,kind,size,sha256,stage,round,created,updated)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("a" * 24, cid, "personal", "skills/system/run-workflow/SKILL.md", "SKILL.md", "text/markdown", "markdown", 100, "sha", 0, 1, stamp, stamp),
+            )
+            self.assertEqual(artifacts.list_task_artifacts(db, self.store.root, cid), [])
+            self.assertEqual(artifacts.list_workspace_artifacts(db, self.store.root, line="personal"), [])
+            self.assertEqual(artifacts.artifacts_count_map(db).get(cid, 0), 0)
+
+            # Genuine user skill files outside skills/system/ are still indexed normally
+            user_skill = ws / "skills" / "custom-helper" / "SKILL.md"
+            user_skill.parent.mkdir(parents=True, exist_ok=True)
+            user_skill.write_text("# custom skill\n", encoding="utf-8")
+            synced2 = artifacts.scan_and_sync_artifacts(db, self.store.root, "personal", cid)
+            self.assertEqual([x["rel_path"] for x in synced2], ["skills/custom-helper/SKILL.md"])
+            self.assertEqual(artifacts.artifacts_count_map(db).get(cid, 0), 1)
+
+            # Cleanup helper removes skills/system while preserving user sibling files, and removes empty skills/ dir
+            agy_core._cleanup_sdk_materialized_skills(ws, had_skills_dir=False, had_system_dir=False)
+            self.assertFalse((ws / "skills" / "system").exists())
+            self.assertTrue(user_skill.is_file())
+
+            with tempfile.TemporaryDirectory() as clean_ws:
+                cws = Path(clean_ws)
+                f = cws / "skills" / "system" / "run-workflow" / "SKILL.md"
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("sys", encoding="utf-8")
+                agy_core._cleanup_sdk_materialized_skills(cws, had_skills_dir=False, had_system_dir=False)
+                self.assertFalse((cws / "skills").exists())

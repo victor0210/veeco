@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import threading
 import time
 import urllib.error
@@ -433,6 +434,25 @@ def _run_agy_coroutine(coro, *, timeout: int = 300):
         return asyncio.run(_bounded())
 
 
+def _cleanup_sdk_materialized_skills(ws_path: Path, *, had_skills_dir: bool, had_system_dir: bool) -> None:
+    """Remove built-in `skills/system` files materialized by google-antigravity localharness."""
+    if had_system_dir:
+        return
+    try:
+        skills_dir = ws_path / "skills"
+        system_dir = skills_dir / "system"
+        if system_dir.is_dir() and not system_dir.is_symlink():
+            shutil.rmtree(system_dir, ignore_errors=True)
+        if not had_skills_dir and skills_dir.is_dir() and not skills_dir.is_symlink():
+            try:
+                if not any(skills_dir.iterdir()):
+                    skills_dir.rmdir()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def run_model_task_stage(
     job: dict,
     prompt: str,
@@ -466,6 +486,8 @@ def run_model_task_stage(
     tid = str((job or {}).get("id") or f"task-{secrets.token_hex(4)}")
     ws_path = Path(work_dir).expanduser() if work_dir else (Path.cwd() / ".runtime" / "agy_ws" / tid)
     ws_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    had_skills_dir = (ws_path / "skills").exists()
+    had_system_dir = (ws_path / "skills" / "system").exists()
     data_path = Path(app_data_dir).expanduser() if app_data_dir else (ws_path.parent / "_agy_sdk" / tid)
     data_path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -530,6 +552,12 @@ def run_model_task_stage(
         if secret:
             msg = msg.replace(secret, "[REDACTED]")
         raise Problem(f"AGY Agent Core 执行失败：{msg[:220]}", 502) from exc
+    finally:
+        _cleanup_sdk_materialized_skills(
+            ws_path,
+            had_skills_dir=had_skills_dir,
+            had_system_dir=had_system_dir,
+        )
 
     if not still_owned():
         raise Problem("任务已暂停或领取失效", 409)
