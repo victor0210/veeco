@@ -1,0 +1,253 @@
+"""Isolated Playwright E2E + visual screenshot self-review for Wave 1-3 capabilities."""
+import json
+import os
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from workbench import usage
+from workbench.server import handler
+from workbench.store import Store, claim, confirm, create_candidate, digest, finish, now
+
+OUT_DIR = Path(
+    os.environ.get(
+        "APLIOT_UI_SCREENSHOTS",
+        "/Users/humengtao/.gemini/antigravity/brain/8f34e542-b808-4f12-bf8a-77d1d66b202b/scratch/waves_review",
+    )
+)
+
+
+def _assert_no_bare_selects(page):
+    bad = page.evaluate("""() => Array.from(document.querySelectorAll('select')).filter(s => {
+        if (s.closest('.select-pill.is-custom-picker')) return false;
+        const r = s.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+    }).length""")
+    assert bad == 0, f"Found {bad} bare <select> element(s)"
+
+
+def main():
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(
+        os.environ,
+        {
+            "APLIOT_AGENT_MODE": "local",
+            "DEEPSEEK_API_KEY": "sk-waves-dummy",
+            "APLIOT_DISABLE_LARK_PROBE": "1",
+            "APLIOT_CEO_LLM_PLAN": "0",
+            "APLIOT_BROWSER_POOL_DIR": os.path.join(folder, "browser-pool"),
+            "APLIOT_SKILLS_HOME": os.path.join(folder, "skills-home"),
+        },
+    ), sync_playwright() as p:
+        s = Store(folder)
+        with s.tx() as db:
+            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", ("onboarding:state", json.dumps({"completed": True, "step": 2})))
+            # Seed 2 usage records: 1 cache-reported (66.7% hit) + 1 non-reporting
+            usage.record_usage(
+                db,
+                task_id="seed-1",
+                line_id="personal",
+                stage=0,
+                engine="model:anthropic",
+                model="claude-sonnet-4",
+                usage_data={
+                    "input_tokens": 500,
+                    "output_tokens": 120,
+                    "cache_read_tokens": 1500,
+                    "cache_write_tokens": 250,
+                    "cache_reported": True,
+                },
+            )
+            usage.record_usage(
+                db,
+                task_id="seed-2",
+                line_id="personal",
+                stage=0,
+                engine="codex",
+                model="gpt-5",
+                usage_data={"input_tokens": 4000, "output_tokens": 600, "cache_reported": False},
+            )
+            # Create running task for queue & context meter check
+            run_tid = create_candidate(db, {
+                "line": "personal",
+                "title": "Wave 1 运行中排队与交接验证",
+                "body": "第一阶段用 codex 调研架构",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "claude",
+                "criteria": "完整回应",
+            })
+            confirm(db, [{"id": run_tid, "version": 1}])
+            job_run = claim(db, {"codex"})
+            finish(db, job_run, {"output": "Codex 阶段 0 已完成：已梳理模块边界。"})
+            # Claim stage 1 with claude -> switches engine & stays running
+            job_run2 = claim(db, {"claude"})
+            assert job_run2 is not None
+
+            # Create another task that hits [VEECO_QUESTION]
+            qa_tid = create_candidate(db, {
+                "line": "personal",
+                "title": "子代理交互问答卡片验证",
+                "body": "导出数据格式待定",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "codex",
+                "criteria": "导出成功",
+            })
+            confirm(db, [{"id": qa_tid, "version": 1}])
+            job_qa = claim(db, {"codex"})
+            finish(db, job_qa, {
+                "output": '请拍板导出格式：\n[VEECO_QUESTION]{"question":"请选择本轮报表导出格式？","options":[{"label":"CSV 表格","recommended":true},{"label":"Markdown 摘要"}]}[/VEECO_QUESTION]'
+            })
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(s, local_desktop=True))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        browser = p.chromium.launch(channel="chrome", headless=True)
+        errors = []
+
+        def open_paired_page(width, height, code):
+            with s.tx() as db:
+                db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest(code), now() + 900))
+            ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=2)
+            page = ctx.new_page()
+            page.set_default_timeout(7000)
+            page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+            page.on("console", lambda m: errors.append(m.text) if ("Content Security Policy" in m.text or m.type == "error") else None)
+            page.goto(url + "/#pair=" + code)
+            page.locator(".mc-home-page" if width <= 760 else "#officeCanvas").wait_for()
+            return page
+
+        try:
+            b = open_paired_page(1440, 900, "waves-desktop")
+
+            # Ensure Dark theme first
+            if b.evaluate("document.documentElement.getAttribute('data-theme')") != "dark":
+                b.locator("#themeToggle").click()
+                b.wait_for_timeout(150)
+
+            # 1. Knowledge Usage & Cost Band (Dark + Light)
+            b.locator('#nav [data-key="knowledge"]').click()
+            b.locator("#kbUsageBand").wait_for()
+            usage_txt = b.locator("#kbUsageBand").inner_text()
+            assert "66.7%" in usage_txt, f"Expected 66.7% cache hit rate in: {usage_txt}"
+            assert "$" in usage_txt
+            _assert_no_bare_selects(b)
+            assert b.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            b.screenshot(path=str(OUT_DIR / "01-kb-usage-dark.png"))
+
+            # Test Custom Pricing Modal
+            b.locator('#kbUsageBand [data-cmd="usagepricing"]').click()
+            b.locator("#modal #usagepricingform").wait_for()
+            b.locator('#modal #usagepricingform button[type="submit"]').click()
+            b.wait_for_function("() => !document.getElementById('modal').open")
+
+            # Switch to Light theme and capture
+            b.locator("#themeToggle").click()
+            b.wait_for_timeout(180)
+            b.screenshot(path=str(OUT_DIR / "02-kb-usage-light.png"))
+            b.locator("#themeToggle").click()
+            b.wait_for_timeout(150)
+
+            # 2. Running Task Queue Bar + Context Meter Pill (with codex -> claude handoff badge)
+            b.evaluate(f"openSession('task', '{run_tid}')")
+            b.locator("#officeComposerForm").wait_for()
+            b.locator(".ap-ctx-pill").wait_for()
+            ctx_txt = b.locator(".ap-ctx-pill").inner_text()
+            assert "tokens" not in ctx_txt and "%" in ctx_txt, ctx_txt
+            b.locator("#officeComposerInput").fill("排队测试指令一")
+            b.locator('[data-cmd="queuecompose"]').click()
+            b.locator(".ap-queue-bar .ap-queue-item").wait_for()
+            assert "排队测试指令一" in b.locator(".ap-queue-bar").inner_text()
+            # Edit queued message
+            b.locator('.ap-queue-bar [data-cmd="queueedit"]').click()
+            b.locator("#modal #queueeditform textarea").fill("排队测试指令一（已编辑）")
+            b.locator('#modal #queueeditform button[type="submit"]').click()
+            b.wait_for_function("() => !document.getElementById('modal').open")
+            b.locator(".ap-queue-bar", has_text="排队测试指令一（已编辑）").wait_for()
+            # Check composer vs stream horizontal alignment <= 1.5px
+            align = b.evaluate("""() => {
+              const st = document.querySelector('.session-workspace .session-stream')?.getBoundingClientRect();
+              const comp = document.querySelector('#officeComposerForm')?.getBoundingClientRect();
+              const qbar = document.querySelector('.ap-queue-bar')?.getBoundingClientRect();
+              return {
+                l: st && comp ? Math.abs(st.left - comp.left) : 999,
+                r: st && comp ? Math.abs(st.right - comp.right) : 999,
+                ql: qbar && comp ? Math.abs(qbar.left - comp.left) : 999
+              };
+            }""")
+            assert align["l"] <= 1.5 and align["r"] <= 1.5 and align["ql"] <= 1.5, align
+            b.screenshot(path=str(OUT_DIR / "03-session-queue-ctx-dark.png"))
+            # Delete queued message
+            b.locator('.ap-queue-bar [data-cmd="queuedel"]').click()
+            b.wait_for_function("() => !document.querySelector('.ap-queue-bar')")
+
+            # 3. Interactive Subagent Q&A Card
+            b.evaluate(f"openSession('task', '{qa_tid}')")
+            b.locator(".ap-qa-card").wait_for()
+            assert "请选择本轮报表导出格式" in b.locator(".ap-qa-card").inner_text()
+            b.screenshot(path=str(OUT_DIR / "04-session-qa-card-dark.png"))
+            b.locator('.ap-qa-card [data-qa-opt="1"]').click()
+            b.locator('.ap-qa-card button[type="submit"]').click()
+            b.wait_for_function("() => !document.querySelector('.ap-qa-card')")
+
+            # 4. Settings: Computer & Tab Bridge + Remote Screen
+            b.locator('#settingsNav [data-cmd="page"][data-key="settings"]').click()
+            b.locator("#settingsModalRoot #set-sec-ai").wait_for()
+            b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-computer"]').click()
+            b.locator('#settingsModalRoot [data-cmd="tabgrant"]').first.click()
+            b.locator("#modal #tabgrantform").wait_for()
+            _assert_no_bare_selects(b)
+            b.locator('#modal #tabgrantform button[type="submit"]').click()
+            b.wait_for_function("() => !document.getElementById('modal').open")
+            b.locator('#settingsModalRoot [data-cmd="rscreenstart"]').click()
+            b.locator('#settingsModalRoot [data-cmd="rscreenstop"]').wait_for()
+            _assert_no_bare_selects(b)
+            b.screenshot(path=str(OUT_DIR / "05-settings-computer-dark.png"))
+            b.locator('#settingsModalRoot [data-cmd="rscreenstop"]').click()
+            b.locator('#settingsModalRoot [data-cmd="tabrevoke"]').click()
+
+            # 5. Settings: Devices + SSH Nodes + Relay/Push
+            b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-devices"]').click()
+            b.locator('#settingsModalRoot [data-cmd="sshnew"]').first.click()
+            b.locator("#modal #sshnodeform").wait_for()
+            _assert_no_bare_selects(b)
+            b.locator('#modal #sshnodeform button[type="submit"]').click()
+            b.wait_for_function("() => !document.getElementById('modal').open")
+            b.locator('#settingsModalRoot [data-cmd="relaycfg"]').click()
+            b.locator("#modal #relaycfgform").wait_for()
+            _assert_no_bare_selects(b)
+            b.locator('#modal #relaycfgform [name="push_webhook_url"]').fill("https://push.example.com/hook")
+            b.locator('#modal #relaycfgform button[type="submit"]').click()
+            b.wait_for_function("() => !document.getElementById('modal').open")
+            b.screenshot(path=str(OUT_DIR / "06-settings-devices-dark.png"))
+            b.locator('#settingsModalRoot [data-cmd="sshdel"]').click()
+            b.locator('#settingsModalRoot button[data-cmd="closesettings"]').click()
+
+            # 6. Mobile 390x844 Check
+            a = open_paired_page(390, 844, "waves-mobile")
+            a.evaluate("page = 'knowledge'; render();")
+            a.locator("#kbUsageBand").wait_for()
+            assert a.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            a.screenshot(path=str(OUT_DIR / "07-mobile-usage-390.png"))
+
+            # Re-open running task on mobile
+            a.evaluate(f"openSession('task', '{run_tid}')")
+            a.locator("#officeComposerForm").wait_for()
+            assert a.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            a.screenshot(path=str(OUT_DIR / "08-mobile-session-390.png"))
+
+            browser.close()
+        finally:
+            server.shutdown()
+
+    assert not errors, f"Console/CSP/Page errors: {errors}"
+    print("WAVES_UI_E2E_OK", len(list(OUT_DIR.glob("*.png"))), "screenshots saved")
+
+
+if __name__ == "__main__":
+    main()

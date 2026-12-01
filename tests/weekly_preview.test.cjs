@@ -1,0 +1,88 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const path=require('node:path');
+const box=vm.createContext({
+  esc:s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m]),
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/views.js'),'utf8'),box);
+const clues=(...messages)=>JSON.parse(JSON.stringify(box.issuePreview(messages)));
+
+test('mixed Feishu chat puts concrete signals ahead of IDs, attachments and usage digests',()=>{
+  const topics=clues('12345678901','![Image](img_v3_example) @测试 目前不支持的平台',
+    '【示例渠道用量日报】导出报错数量 9','<p>落地页提交报错 Lack of entitlements</p>',
+    '这个页面流量下降。多次出现报错弹窗：lack of entitlements。',
+    '其余任务完成了，这一个任务卡住了。','收到');
+  assert.equal(topics.length,2);
+  assert.deepEqual(topics[0].refs,[3,4]);
+  assert.match(topics[0].title,/权限报错/);
+  assert.match(topics[1].title,/卡住/);
+  assert.ok(topics.every(t=>!/[<>]|img_v3/.test(t.sentence)));
+});
+
+test('ticket evidence retains original indexes and distinct cases',()=>{
+  const topics=clues('001','甲方：A-101 导出超时。','已补充 A-101 日志','乙方：B-102 导出超时。');
+  assert.deepEqual(topics.map(t=>t.refs),[[1,2],[3]]);
+});
+
+test('no evidence, including explicit negatives, does not generate an issue',()=>{
+  assert.deepEqual(clues('123456789','![Image](img_v3_test)','看看哈','客户没有报错','https://example.invalid/foo','目前不支持的平台'),[]);
+});
+
+test('markdown auto-links backtick URLs, domains, and bare URLs without linking filenames or XSS schemes',()=>{
+  const out=box.markdown([
+    '- API：`https://api.x.ai/v1`，入口 `grok.com` 和 `api.x.ai/v1/models`',
+    '- 状态页：https://status.x.ai ，以及配置 `config.py` / `XAI_API_KEY` / `Python.app` / `javascript:alert(1)`',
+    '- 邮箱：`service@x.ai` 或 401 `401 unauthenticated`'
+  ].join('\n'));
+  assert.match(out,/<a class="md-code-link" href="https:\/\/api\.x\.ai\/v1" target="_blank" rel="noopener noreferrer"><code>https:\/\/api\.x\.ai\/v1<\/code>/);
+  assert.match(out,/<a class="md-code-link" href="https:\/\/grok\.com" target="_blank" rel="noopener noreferrer"><code>grok\.com<\/code>/);
+  assert.match(out,/<a class="md-code-link" href="https:\/\/api\.x\.ai\/v1\/models" target="_blank" rel="noopener noreferrer"><code>api\.x\.ai\/v1\/models<\/code>/);
+  assert.match(out,/<a class="md-link" href="https:\/\/status\.x\.ai" target="_blank" rel="noopener noreferrer">https:\/\/status\.x\.ai/);
+  assert.match(out,/<code class="md-inline-code">config\.py<\/code>/);
+  assert.match(out,/<code class="md-inline-code">XAI_API_KEY<\/code>/);
+  assert.match(out,/<code class="md-inline-code">Python\.app<\/code>/);
+  assert.match(out,/<code class="md-inline-code">javascript:alert\(1\)<\/code>/);
+  assert.match(out,/<code class="md-inline-code">service@x\.ai<\/code>/);
+  assert.doesNotMatch(out,/href="javascript:/i);
+});
+
+test('markdown table assigns col-compact, col-wide, and alignment classes',()=>{
+  const out=box.markdown([
+    '| 页/位次 | 产品名称 | 展示域名与路径 (`<cite>`) | 类型 | 核心定位（据页面摘要/评分） |',
+    '|:---:|---|---|---:|---|',
+    '| P1-#1 | HeyGen | `www.heygen.com` > translate | 自然结果 | 175+ 语言与方言 AI 视频翻译与配音，无需配音演员 |',
+    '| P1-#2 | HappyScribe | `www.happyscribe.com` > Transcription | 自然结果 | 80+ 语言视频翻译与转写，支持 MP4/MOV/YouTube 链接（4.6/1,426 · Free） |'
+  ].join('\n'));
+  assert.match(out,/<th class="col-center col-compact">页\/位次<\/th>/);
+  assert.match(out,/<td class="col-center col-compact">P1-#1<\/td>/);
+  assert.match(out,/<th class="col-right col-compact">类型<\/th>/);
+  assert.match(out,/<td class="col-right col-compact">自然结果<\/td>/);
+  assert.match(out,/<td class="col-wide">175\+ 语言与方言 AI 视频翻译与配音，无需配音演员<\/td>/);
+  assert.match(out,/<a class="md-code-link" href="https:\/\/www\.happyscribe\.com"/);
+});
+
+test('markdown wraps safe local inline images in imgpreview trigger',()=>{
+  const out=box.markdown('图标：![icon](/api/attachments/sample.png)');
+  assert.match(out,/<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="\/api\/attachments\/sample\.png" data-caption="icon"/);
+  assert.match(out,/<img class="md-img-inline" src="\/api\/attachments\/sample\.png"/);
+});
+
+test('extractResultDigest preserves long headline without truncation and keeps underscores',()=>{
+  const officeBox=vm.createContext({
+    window:{addEventListener(){},matchMedia:()=>({matches:false})},
+    document:{addEventListener(){}},
+    localStorage:{getItem:()=>null,setItem(){}},
+    navigator:{},
+    URL,
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/office.js'),'utf8'),officeBox);
+  const longText='**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、VMEG）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`。';
+  const digest=officeBox.extractResultDigest(longText);
+  assert.match(digest.headline,/按品类可分为 AI 视频配音/);
+  assert.match(digest.headline,/video_translator_google_top2\.csv。$/);
+  assert.doesNotMatch(digest.headline,/…$/);
+  assert.ok(digest.headlineShort.length<=150);
+  assert.ok(digest.headlineShort.endsWith('…'));
+});

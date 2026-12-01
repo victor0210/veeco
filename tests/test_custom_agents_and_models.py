@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import urllib.error
+import urllib.request
+
+from workbench import agents, custom_agents, providers
+from workbench.server import handler
+from workbench.store import Store, claim, confirm, create_candidate, finish
+
+
+class CustomAgentsAndModelsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.store = Store(self.root)
+        self._prev_env = {k: os.environ.get(k) for k in (
+            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+            "XAI_API_KEY", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL",
+            "APLIOT_ENABLED_AGENTS", "APLIOT_AGENT_DROPIN_DIR",
+        )}
+        for k in self._prev_env:
+            os.environ.pop(k, None)
+        os.environ["APLIOT_AGENT_DROPIN_DIR"] = str(self.root / "dropins")
+
+        def _cleanup_env() -> None:
+            for k, v in self._prev_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            providers._CLI_PROCESS_OVERRIDES.clear()
+
+        self.addCleanup(_cleanup_env)
+
+    def _start_http(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.store, local_desktop=True))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        base = f"http://127.0.0.1:{srv.server_port}"
+
+        def req_json(path: str, payload: dict | None = None, headers_extra: dict | None = None) -> dict:
+            raw = json.dumps(payload).encode("utf-8") if payload is not None else None
+            hdrs = {"Origin": base, **(headers_extra or {})}
+            if raw is not None:
+                hdrs["Content-Type"] = "application/json"
+            req = urllib.request.Request(
+                base + path,
+                data=raw,
+                headers=hdrs,
+                method="POST" if raw is not None else "GET",
+            )
+            with opener.open(req, timeout=5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        return base, req_json
+
+    def test_external_agent_token_registration_pending_approval_and_execution(self) -> None:
+        base, req_json = self._start_http()
+        with patch("workbench.server.desktop.owner_browser", return_value=True):
+            req_json("/api/desktop/session", {})
+            kit = req_json("/api/providers/agents/onboarding-kit")
+            self.assertIn("Authorization: Bearer", kit["prompt_text"])
+            token = kit["token"]
+
+            # Bad token is rejected
+            bad_req = urllib.request.Request(
+                base + "/api/providers/agents/register",
+                data=json.dumps({"slug": "bad", "name": "Bad", "command": sys.executable}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": "Bearer wrong-token"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_req, timeout=4)
+            self.assertEqual(ctx.exception.code, 403)
+
+            echo_script = self.root / "echo_agent.py"
+            echo_script.write_text(
+                "import sys, json\np = sys.stdin.read()\nprint(json.dumps({'pass': True, 'output': 'ECHO_OK:' + str(len(p))}))\n",
+                encoding="utf-8",
+            )
+
+            # External loopback client registers custom Python echo agent -> lands in pending
+            reg_req = urllib.request.Request(
+                base + "/api/providers/agents/register",
+                data=json.dumps({
+                    "slug": "ext_echo",
+                    "name": "Ext Echo CLI",
+                    "command": sys.executable,
+                    "args": [str(echo_script)],
+                    "prompt_mode": "stdin",
+                    "capabilities": ["code", "analysis"],
+                    "description": "Test external CLI runner",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+                method="POST",
+            )
+            with urllib.request.urlopen(reg_req, timeout=5) as resp:
+                reg_res = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(reg_res["ok"])
+            self.assertEqual(reg_res["status"], "pending")
+            self.assertNotIn("cli:ext_echo", agents.available())
+
+            # Approve in UI -> becomes active, passes shell=False test run, and runs in custom stage
+            app_res = req_json("/api/providers/agents/custom", {"action": "approve", "id": "cli:ext_echo"})
+            self.assertEqual(app_res["item"]["status"], "active")
+            self.assertIn("cli:ext_echo", agents.available())
+
+            tst = req_json("/api/providers/agents/custom", {"action": "test", "id": "cli:ext_echo"})
+            self.assertTrue(tst["ok"], tst)
+            self.assertIn("ECHO_OK:", tst["preview"])
+
+            # Custom role save + custom stage using cli:ext_echo
+            role_res = req_json("/api/providers/routing", {
+                "save_role": {"label": "安全审计", "role": "review", "duty": "独立做安全与合规审查"},
+            })
+            custom_roles = role_res["providers"]["routing"]["custom_roles"]
+            self.assertEqual(custom_roles[0]["label"], "安全审计")
+
+            rt_res = req_json("/api/providers/routing", {
+                "mode": "role",
+                "stages": [
+                    {"id": "s1", "name": "安全审计环节", "role": "review", "role_label": "安全审计", "duty": "核查安全红线", "agent": "cli:ext_echo"},
+                ],
+            })
+            self.assertIn("cli:ext_echo", rt_res["providers"]["enabled_custom_agents"])
+
+            with self.store.tx() as db:
+                cid = create_candidate(db, {"line": "personal", "title": "测试外部注册 CLI 实跑", "body": "请审阅此变更", "flow": "brief", "agent": "auto"})
+                confirm(db, [{"id": cid, "version": 1}])
+                j0 = claim(db, agents.available())
+                self.assertEqual(j0["runner"], "cli:ext_echo")
+                self.assertEqual(j0["stage_role_label"], "安全审计")
+                p0 = agents._build_prompt(j0, False, True, [])
+                self.assertIn("安全审计", p0)
+                self.assertIn("核查安全红线", p0)
+                cid2 = create_candidate(db, {"line": "personal", "title": "实际执行 ext_echo", "body": "请执行检查", "flow": "brief", "agent": "auto"})
+                confirm(db, [{"id": cid2, "version": 1}])
+
+            self.assertTrue(agents.work_once(self.store))
+            with self.store.tx() as db:
+                row = db.execute("SELECT status FROM tasks WHERE id=?", (cid2,)).fetchone()
+                self.assertEqual(row["status"], "done")
+
+            # Remove role and custom agent
+            req_json("/api/providers/routing", {"delete_role": custom_roles[0]["id"], "reset_stages": True})
+            del_res = req_json("/api/providers/agents/custom", {"action": "delete", "id": "cli:ext_echo"})
+            self.assertEqual(del_res["state"]["providers"]["custom_agents"], [])
+
+    def test_multi_connection_fetch_models_and_pinned_submodels(self) -> None:
+        _, req_json = self._start_http()
+        fake_models_resp = json.dumps({"data": [{"id": "anthropic/claude-sonnet-4"}, {"id": "google/gemini-2.5-pro"}, {"id": "deepseek/deepseek-r1"}]}).encode("utf-8")
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return fake_models_resp
+
+        with patch("workbench.server.desktop.owner_browser", return_value=True), \
+             patch("urllib.request.urlopen", return_value=_FakeResp()):
+            req_json("/api/desktop/session", {})
+
+            saved = req_json("/api/providers/save", {
+                "create_custom": True,
+                "slug": "openrouter",
+                "label": "OpenRouter",
+                "protocol": "openai",
+                "base_url": "https://openrouter.ai/api/v1",
+                "model": "anthropic/claude-sonnet-4",
+                "api_key": "sk-or-test-1234",
+                "pinned_models": ["google/gemini-2.5-pro"],
+            })
+            conn_item = next(it for it in saved["providers"]["items"] if it["id"].startswith("conn_"))
+            pid = conn_item["id"]
+            self.assertTrue(conn_item["ready"])
+            self.assertEqual(conn_item["pinned_models"], ["google/gemini-2.5-pro"])
+            model_aids = [m["agent_id"] for m in saved["providers"]["model_agents"]]
+            self.assertIn(f"model:{pid}", model_aids)
+            self.assertIn(f"model:{pid}:google/gemini-2.5-pro", model_aids)
+
+            fetched = req_json("/api/providers/models/fetch", {"id": pid})
+            self.assertTrue(fetched["ok"])
+            self.assertIn("deepseek/deepseek-r1", fetched["models"])
+
+            # Route stage specifically to pinned submodel and verify resolve_active_provider overrides model
+            pinned_aid = f"model:{pid}:google/gemini-2.5-pro"
+            rt = req_json("/api/providers/routing", {
+                "mode": "role",
+                "stages": [{"id": "s1", "name": "高阶分析", "role": "execute", "role_label": "分析", "duty": "用 Gemini Pro 输出", "agent": pinned_aid}],
+            })
+            sim = req_json("/api/providers/routing/simulate", {"text": "分析季度增长"})
+            self.assertEqual(sim["steps"][0]["agent"], pinned_aid)
+
+            with self.store.tx() as db:
+                resolved = providers.resolve_active_provider(db, self.store.root, f"{pid}:google/gemini-2.5-pro")
+                self.assertEqual(resolved["model"], "google/gemini-2.5-pro")
+
+            # Delete custom connection removes it cleanly
+            deleted = req_json("/api/providers/delete", {"id": pid})
+            self.assertFalse(any(it["id"] == pid for it in deleted["providers"]["items"]))
+
+    def test_scan_detects_omlx_without_leaking_keys_and_clears_env_hints(self) -> None:
+        from workbench import custom_agents, workflow_hub
+        fake_home = self.root / "omlx_home"
+        omlx_dir = fake_home / ".omlx"
+        mlx_models = fake_home / "mlx_models"
+        (mlx_models / "Qwen3-8B-4bit").mkdir(parents=True)
+        (mlx_models / "Qwen3-8B-4bit" / "config.json").write_text("{}", encoding="utf-8")
+        omlx_dir.mkdir(parents=True)
+        secret_tok = "omlx-super-secret-do-not-leak-9999"
+        (omlx_dir / "settings.json").write_text(json.dumps({
+            "server": {"host": "127.0.0.1", "port": 8011},
+            "model": {"model_dirs": [str(mlx_models)]},
+            "auth": {"api_key": secret_tok, "secret_key": "sec-xyz", "skip_api_key_verification": False},
+        }), encoding="utf-8")
+
+        with patch("workbench.custom_agents.Path.home", return_value=fake_home), \
+             patch("workbench.custom_agents._resolve_command", side_effect=lambda c: "/fake/bin/hermes" if c == "hermes" else ""), \
+             patch("workbench.custom_agents._probe_http_endpoint", return_value=("down", None)):
+            with self.store.tx() as db:
+                scan = custom_agents.scan_local_agent_candidates(db)
+                eco = workflow_hub.discover_local_ecosystem(db, self.store.root)
+
+        self.assertEqual(scan["env_hints"], [])
+        hermes_row = next(a for a in scan["agents"] if a["slug"] == "hermes")
+        self.assertTrue(hermes_row["installed"])
+        self.assertEqual(hermes_row["resolved_bin"], "/fake/bin/hermes")
+
+        omlx_row = next(m for m in scan["local_models"] if m["preset"] == "omlx")
+        self.assertTrue(omlx_row["installed"])
+        self.assertTrue(omlx_row["auth_required"])
+        self.assertFalse(omlx_row["key_optional"])
+        self.assertEqual(omlx_row["base_url"], "http://127.0.0.1:8011/v1")
+        self.assertIn("Qwen3-8B-4bit", omlx_row["models"])
+        # Critical security assertion: NEVER expose oMLX API key or secret key
+        dumped = json.dumps(scan, ensure_ascii=False) + json.dumps(eco, ensure_ascii=False)
+        self.assertNotIn(secret_tok, dumped)
+        self.assertNotIn("sec-xyz", dumped)
+        self.assertTrue(any(m["preset"] == "omlx" for m in eco["local_models"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
