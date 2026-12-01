@@ -81,8 +81,30 @@ def main():
             assert b.locator("#nav .sb-rail-btn").first.get_attribute("data-key") == "agent", "First rail item must be agent (messages)"
             assert b.locator('#officeNav [data-cmd="page"][data-key="office"]').count() == 1, "Office button must sit in bottom rail foot"
             assert b.locator("#refresh").count() == 0, "Bottom #refresh button must be removed"
+            office_idle_style = b.evaluate("""() => {
+                const el = document.querySelector('#officeNav .sb-rail-btn');
+                const cs = el ? getComputedStyle(el) : null;
+                return cs ? { bg: cs.backgroundColor, bgImg: cs.backgroundImage, border: cs.borderTopWidth, shadow: cs.boxShadow, active: el.classList.contains('active') } : null;
+            }""")
+            assert office_idle_style and not office_idle_style["active"], f"Office nav must not be active on default Messages page: {office_idle_style}"
+            assert office_idle_style["bg"] in ("rgba(0, 0, 0, 0)", "transparent") and office_idle_style["bgImg"] == "none", f"Idle office nav must not be highlighted: {office_idle_style}"
+            assert office_idle_style["border"] == "0px" and office_idle_style["shadow"] == "none", f"Idle office nav must have no border/shadow glow: {office_idle_style}"
+            pet_idle_bg = b.evaluate("getComputedStyle(document.querySelector('#notchPetToggle')).backgroundColor")
+            assert pet_idle_bg in ("rgba(0, 0, 0, 0)", "transparent"), f"Notch pet toggle should use dot only, no active tile highlight: {pet_idle_bg}"
+            b.evaluate("document.documentElement.dataset.theme = 'dark'")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "00a-desktop-rail-office-idle-dark.png"))
+            b.evaluate("document.documentElement.dataset.theme = 'light'")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "00a-desktop-rail-office-idle-light.png"))
             b.locator('#officeNav [data-cmd="page"][data-key="office"]').click()
             b.locator("#officeCanvas").wait_for(state="visible")
+            office_active_style = b.evaluate("""() => {
+                const el = document.querySelector('#officeNav .sb-rail-btn');
+                const cs = el ? getComputedStyle(el) : null;
+                return cs ? { bg: cs.backgroundColor, active: el.classList.contains('active') } : null;
+            }""")
+            assert office_active_style and office_active_style["active"] and office_active_style["bg"] not in ("rgba(0, 0, 0, 0)", "transparent"), f"Active office nav should highlight cleanly: {office_active_style}"
             b.evaluate("document.documentElement.dataset.theme = 'dark'")
             b.locator('[data-picker-trigger="officeOmniAgent"]').click()
             b.locator('#apPopover [data-cmd="newroutingprofilemodal"]').wait_for(state="visible")
