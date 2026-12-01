@@ -100,10 +100,16 @@ def main():
             b.locator("dialog#modal").wait_for(state="hidden")
             assert "代码深度交付" in b.locator('[data-picker-trigger="officeOmniAgent"]').inner_text()
 
-            # Seed mixed custom agents (healthy + auth_required + config_error) to verify unified 本机 Agent list & smart health UI
+            # Seed mixed built-in + custom agent health states to verify ALL 4 states (待联通测试/正常/异常/联通测试中)
             with s.tx() as db:
                 cfg_row = db.execute("SELECT value FROM meta WHERE key='providers:config'").fetchone()
                 cfg_obj = json.loads(cfg_row["value"]) if cfg_row and cfg_row["value"] else {}
+                cfg_obj["cli_health"] = {
+                    "codex": {
+                        "verified_at": now(), "last_checked_at": now(), "last_latency_ms": 2100,
+                        "health_status": "healthy", "health_summary": "", "last_error": "",
+                    },
+                }
                 cfg_obj["custom_agents"] = {
                     "cli:hermes": {
                         "id": "cli:hermes", "slug": "hermes", "name": "Hermes Agent",
@@ -132,11 +138,19 @@ def main():
                 }
                 db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('providers:config', ?)", (json.dumps(cfg_obj),))
             b.evaluate("() => refresh()")
-            # Now open Settings modal and check unified 本机 Agent list (NO separate 扩展 Agent 接入 box)
+            # Now open Settings modal and check unified 本机 Agent list (ALL rows have 4-state health badges!)
             b.get_by_role("button", name="接入与设置", exact=True).click()
             b.locator("#settingsModalRoot #set-sec-ai").wait_for(state="visible")
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-custom-agent-box").count() == 0, "Must merge into unified agent list"
-            assert b.locator("#settingsModalRoot #set-sec-ai .lw-agent-list .lw-agent-card.is-ext-agent").count() == 3
+            total_cards = b.locator("#settingsModalRoot #set-sec-ai .lw-agent-list .lw-agent-card").count()
+            total_badges = b.locator("#settingsModalRoot #set-sec-ai .lw-agent-list .lw-health-badge").count()
+            assert total_cards >= 5 and total_badges == total_cards, f"Every agent card must show a health badge ({total_badges}/{total_cards})"
+            # Verify loading state (联通测试中) renders cleanly on a built-in CLI row too
+            b.evaluate("() => { onboardingUi.checkingAgentIds.add('claude'); render(); }")
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-loading").count() == 1
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-ok").count() >= 2
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-err").count() == 2
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-muted").count() >= 1
             assert b.locator('#settingsModalRoot [data-cmd="checkallcustomagents"]').count() == 1
             assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="repaircustomagent"]').count() == 1
             assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="logincustomagent"]').count() == 1
@@ -154,7 +168,7 @@ def main():
             b.evaluate("document.documentElement.dataset.theme = 'light'")
             b.wait_for_timeout(80)
             b.screenshot(path=str(OUT_DIR / "01b-desktop-settings-ai-clean-light.png"))
-            b.evaluate("document.documentElement.dataset.theme = 'dark'")
+            b.evaluate("() => { onboardingUi.checkingAgentIds.clear(); document.documentElement.dataset.theme = 'dark'; render(); }")
 
             # Click 调度策略 menu item -> smart mode + canvas mode + collapsed advanced fold
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()

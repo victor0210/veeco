@@ -349,6 +349,19 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             self.assertTrue(by_id3["cli:hermes_ok"]["enabled"])
             self.assertTrue(by_id3["cli:claw_fix"]["enabled"])
 
+            # 3. Built-in CLI health check persists into cli_health and list_cli_agents()
+            fake_ok = {
+                "ok": True, "ms": 1230, "preview": "OK", "error": "",
+                "health_status": "healthy", "health_summary": "",
+                "fix_kind": "", "fix_label": "", "fix_command": "", "env_key_hint": "",
+            }
+            with patch("workbench.custom_agents._probe_builtin_cli", return_value=fake_ok):
+                b_res = req_json("/api/providers/agents/custom", {"action": "test", "id": "codex"})
+            self.assertTrue(b_res["ok"])
+            codex_item = next(c for c in b_res["state"]["providers"]["cli_agents"] if c["id"] == "codex")
+            self.assertEqual(codex_item["health_status"], "healthy")
+            self.assertEqual(codex_item["last_latency_ms"], 1230)
+
 
 if __name__ == "__main__":
     unittest.main()

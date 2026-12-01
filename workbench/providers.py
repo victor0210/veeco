@@ -573,7 +573,7 @@ def mask_secret(secret: str) -> str:
 
 def _load_config(db) -> dict:
     row = db.execute("SELECT value FROM meta WHERE key=?", (PROVIDER_CONFIG_KEY,)).fetchone()
-    base = {"active": "", "providers": {}, "cli_overrides": {}, "routing": {}}
+    base = {"active": "", "providers": {}, "cli_overrides": {}, "routing": {}, "custom_agents": {}, "cli_health": {}}
     if not row or not row["value"]:
         return base
     try:
@@ -588,6 +588,7 @@ def _load_config(db) -> dict:
         "cli_overrides": parsed.get("cli_overrides") if isinstance(parsed.get("cli_overrides"), dict) else {},
         "routing": parsed.get("routing") if isinstance(parsed.get("routing"), dict) else {},
         "custom_agents": parsed.get("custom_agents") if isinstance(parsed.get("custom_agents"), dict) else {},
+        "cli_health": parsed.get("cli_health") if isinstance(parsed.get("cli_health"), dict) else {},
     }
 
 
@@ -1449,6 +1450,7 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
         ("antigravity", "Antigravity CLI (agy)", agy_exe, "支持本机全能力、桌面 Cua 与专属 Chrome", True),
         ("gemini", "Gemini CLI", gemini_exe, "使用本机安装的 Google Gemini CLI (@google/gemini-cli)", True),
     ]
+    cli_health_map = cfg.get("cli_health") if isinstance(cfg.get("cli_health"), dict) else {}
     items = []
     for cid, label, exe, desc, worker_supported in specs:
         resolved = _find_cli_binary(exe)
@@ -1466,6 +1468,16 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
             local_default_model = ""
         if selected_model and not any(m["id"] == selected_model for m in model_choices):
             model_choices.insert(0, {"id": selected_model, "label": f"{selected_model} (自定义)"})
+        raw_h = cli_health_map.get(cid) if isinstance(cli_health_map.get(cid), dict) else {}
+        h_verified = int(raw_h.get("verified_at") or 0)
+        h_checked = int(raw_h.get("last_checked_at") or 0) or h_verified
+        h_ms = max(0, int(raw_h.get("last_latency_ms") or 0))
+        h_err = str(raw_h.get("last_error") or "")[:260]
+        h_status = str(raw_h.get("health_status") or "").strip().lower()
+        if not installed:
+            h_status = "missing"
+        elif h_status not in ("healthy", "untested", "auth_required", "config_error", "missing", "error"):
+            h_status = "error" if h_err else ("healthy" if h_verified > 0 else "untested")
         items.append({
             "id": cid,
             "label": label,
@@ -1485,6 +1497,16 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
             "models": model_choices,
             "supports_model_select": supports_model,
             "supports_model_refresh": supports_model,
+            "verified_at": h_verified,
+            "last_checked_at": h_checked,
+            "last_latency_ms": h_ms,
+            "health_status": h_status,
+            "health_summary": str(raw_h.get("health_summary") or "")[:120],
+            "last_error": h_err,
+            "fix_kind": str(raw_h.get("fix_kind") or ""),
+            "fix_label": str(raw_h.get("fix_label") or "")[:24],
+            "fix_command": str(raw_h.get("fix_command") or "")[:160],
+            "env_key_hint": str(raw_h.get("env_key_hint") or "")[:48],
         })
     return items
 

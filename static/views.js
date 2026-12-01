@@ -1722,11 +1722,13 @@ function _cascadeLevel1Html(st){
 
   html+=`<div class="ap-popover-sep" role="separator"></div>`;
   html+=`<div class="ap-cascade-sec-label">Agent · 直连三方</div>`;
+  const cliHealthById=Object.fromEntries((Array.isArray(data?.providers?.cli_agents)?data.providers.cli_agents:[]).filter(Boolean).map(c=>[c.id,c.health_status||'untested']));
   for(const aid of cliList){
     const ok=Boolean(avail[aid]);
     const clickable=ok||st.allowOfflineCli;
     const isSel=st.agent===aid;
     const isExp=st.activeL1===aid;
+    const cliBad=ok&&['auth_required','config_error','error','missing'].includes(cliHealthById[aid]);
     const alias=layout.profiles?.[aid]?.alias||(aid==='codex'?'Codex':(aid==='claude'?'Claude Code':(aid==='antigravity'?'Antigravity':(aid==='deepseek'?'DeepSeek':'Grok Bot'))));
     const ctx=resolveModelParamsContext(aid);
     const hasSub=clickable&&(['antigravity','codex','claude','gemini'].includes(aid)||ctx.models.length>0);
@@ -1734,8 +1736,8 @@ function _cascadeLevel1Html(st){
     const subTag=(isSel&&curSub&&curSub!==alias)?curSub.replace(alias+' · ',''):'';
     html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${ok?'':(st.allowOfflineCli?'':' is-disabled')}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
-        +`<span class="ap-opt-lead"><i class="ap-opt-dot dot-${ok?'ok':'off'}"></i></span>`
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${ok?'':`<span class="ap-opt-badge">${st.allowOfflineCli?'未开启':'未配置'}</span>`}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
+        +`<span class="ap-opt-lead"><i class="ap-opt-dot ${cliBad?'dot-err':(ok?'dot-ok':'dot-off')}"></i></span>`
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${!ok?`<span class="ap-opt-badge">${st.allowOfflineCli?'未开启':'未配置'}</span>`:(cliBad?`<span class="ap-opt-badge">异常</span>`:'')}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
       +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(alias)} 模型与参数">${ICONS.chevronRight}</button>`:'')
@@ -1751,8 +1753,8 @@ function _cascadeLevel1Html(st){
     const isSel=st.agent===aid;
     const hs=ca.health_status||'untested';
     const isBad=['auth_required','config_error','error','missing'].includes(hs);
-    const dotCls=isBad?'dot-warn':'dot-ok';
-    const hsBadge=hs==='auth_required'?'需登录':(hs==='config_error'?'配置异常':(hs==='error'?'异常':(hs==='missing'?'未安装':'')));
+    const dotCls=isBad?'dot-err':'dot-ok';
+    const hsBadge=isBad?'异常':'';
     html+=`<div class="ap-cascade-row-wrap">`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-leaf="1">`
         +`<span class="ap-opt-lead"><i class="ap-opt-dot ${dotCls}"></i></span>`
@@ -4208,11 +4210,13 @@ function settingsView(opts={}){
     label:relayCfg.enabled?'已启用':'默认直连',
     action:button('配置','relaycfg','','btn-sm')+(relayCfg.enabled&&relayCfg.push_webhook_url?button('测试推送','relaytest','','btn-sm'):''),
   };
+  const installedClis=(data?.providers?.cli_agents||[]).filter(c=>c&&c.installed);
   const customAgentList=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents:[];
   const healthyCustomOnCount=customAgentList.filter(ca=>ca&&ca.enabled&&!['auth_required','config_error','error','missing'].includes(ca.health_status)).length;
   const totalHealthyAgentCount=enabledClis.length+healthyCustomOnCount;
   const checkAllBusy=typeof onboardingUi!=='undefined'&&Boolean(onboardingUi.checkAllBusy);
-  const aiHeadActions=(customAgentList.length?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${ICONS.check}<span>${checkAllBusy?'检查中…':'健康检查'}</span></button>`:'')
+  const hasAnyLocalAgent=installedClis.length+customAgentList.length>0;
+  const aiHeadActions=(hasAnyLocalAgent?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${ICONS.check}<span>${checkAllBusy?'联通测试中…':'健康检查'}</span></button>`:'')
     +`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`;
   const groups=[
     {id:'set-sec-ai',navLabel:'本机 Agent',navIcon:ICONS.terminal,navCount:totalHealthyAgentCount?String(totalHealthyAgentCount):'',

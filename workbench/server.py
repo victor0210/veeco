@@ -1731,7 +1731,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         self.reply(200, {**test_res, "state": state}, headers=headers)
                         return
                     if act == "check_all":
-                        check_res = custom_agents.check_all_custom_agents(db)
+                        check_res = custom_agents.check_all_custom_agents(db, include_builtin=bool(data.get("include_builtin")))
                         state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                         self.reply(200, {**check_res, "state": state}, headers=headers)
                         return

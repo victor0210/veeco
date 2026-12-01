@@ -33,6 +33,10 @@ VALID_HEALTH_STATUSES = ("healthy", "untested", "auth_required", "config_error",
 UNHEALTHY_STATUSES = frozenset({"auth_required", "config_error", "missing", "error"})
 
 KNOWN_CLI_REMEDIATION: dict[str, dict[str, str]] = {
+    "codex": {"login_command": "codex login", "env_key": "OPENAI_API_KEY"},
+    "claude": {"login_command": "claude login", "env_key": "ANTHROPIC_API_KEY"},
+    "antigravity": {"login_command": "agy login"},
+    "gemini": {"login_command": "gemini", "env_key": "GEMINI_API_KEY"},
     "cursor_agent": {"login_command": "cursor-agent login", "env_key": "CURSOR_API_KEY"},
     "opencode": {"login_command": "opencode auth login"},
     "openclaw": {"login_command": "openclaw auth", "doctor_command": "openclaw doctor --fix"},
@@ -995,14 +999,113 @@ def _apply_probe_result_to_raw(entry: dict, res: dict, ts: int) -> None:
         entry["env_key_hint"] = str(res.get("env_key_hint") or "")[:48]
 
 
+BUILTIN_CLI_IDS = ("codex", "claude", "antigravity", "gemini")
+
+
+def _probe_builtin_cli(cli_item: dict, timeout: int = 20) -> dict:
+    cid = str(cli_item.get("id") or "").strip().lower()
+    bin_path = str(cli_item.get("path") or "").strip() or _resolve_command(str(cli_item.get("executable") or cid))
+    label = str(cli_item.get("label") or cid)
+    model = str(cli_item.get("model") or "").strip()
+    manifest = {"id": cid, "slug": cid, "name": label, "command": str(cli_item.get("executable") or cid)}
+    if not bin_path:
+        diag = diagnose_custom_agent_error(f"未找到本机命令：{manifest['command']}", manifest)
+        return {"ok": False, "ms": 0, "preview": "", "error": diag["last_error"], **diag}
+
+    prompt = "Reply with OK in one line."
+    stdin_text: str | None = None
+    if cid == "codex":
+        cmd_args = [bin_path, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--disable", "shell_tool"]
+        if model:
+            cmd_args.extend(["-m", model])
+        cmd_args.append("-")
+        stdin_text = prompt
+    elif cid == "claude":
+        cmd_args = [bin_path, "-p", prompt, "--output-format", "text", "--tools", ""]
+        if model:
+            cmd_args.extend(["--model", model])
+    elif cid == "antigravity":
+        cmd_args = [bin_path, "--sandbox", "--disable-slash-commands", "--print-timeout", f"{timeout}s"]
+        if model:
+            cmd_args.extend(["--model", model])
+        cmd_args.extend(["-p", prompt])
+    elif cid == "gemini":
+        cmd_args = [bin_path, "-p", prompt]
+        if model:
+            cmd_args.extend(["-m", model])
+    else:
+        raise Problem("不支持检查该内置 Agent", 400)
+
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix=f"veeco-cli-check-{cid}-") as td:
+        try:
+            res = subprocess.run(
+                cmd_args,
+                cwd=td,
+                input=stdin_text,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                shell=False,
+            )
+            ms = int((time.monotonic() - t0) * 1000)
+            out = strip_ansi_text(res.stdout or "")
+            err = strip_ansi_text(res.stderr or "")
+            if res.returncode != 0:
+                diag = diagnose_custom_agent_error(err or out or f"{label} 执行失败 ({res.returncode})", manifest)
+                return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
+            if not out and err:
+                # Some CLIs print warnings/errors to stderr with 0 exit code; only fail if it looks like auth/config error
+                low_err = err.lower()
+                if any(k in low_err for k in ("authentication required", "unauthorized", "not logged in", "expired", "invalid_api_key")):
+                    diag = diagnose_custom_agent_error(err, manifest)
+                    return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
+            return {
+                "ok": True,
+                "ms": ms,
+                "preview": (out or "OK")[:200],
+                "error": "",
+                "health_status": "healthy",
+                "health_summary": "",
+                "fix_kind": "",
+                "fix_label": "",
+                "fix_command": "",
+                "env_key_hint": "",
+            }
+        except subprocess.TimeoutExpired:
+            ms = int((time.monotonic() - t0) * 1000)
+            diag = diagnose_custom_agent_error(f"{label} 执行超时", manifest)
+            return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            diag = diagnose_custom_agent_error(str(exc), manifest)
+            return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
+
+
 def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
     aid = str(agent_id or "").strip().lower()
+    from . import providers
+    if aid in BUILTIN_CLI_IDS:
+        clis = {c["id"]: c for c in providers.list_cli_agents(db)}
+        cli_item = clis.get(aid)
+        if not cli_item:
+            raise Problem("未找到该 Agent", 404)
+        res = _probe_builtin_cli(cli_item, timeout=20)
+        cfg = providers._load_config(db)
+        h_map = dict(cfg.get("cli_health") or {})
+        entry = dict(h_map.get(aid) or {})
+        _apply_probe_result_to_raw(entry, res, now())
+        h_map[aid] = entry
+        cfg["cli_health"] = h_map
+        providers._save_config(db, cfg)
+        return {"id": aid, "name": cli_item.get("label") or aid, **res}
+
     entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
     manifest = entries.get(aid)
     if not manifest:
         raise Problem("未找到该 Agent", 404)
     res = _probe_single_manifest(manifest, timeout=15)
-    from . import providers
     cfg = providers._load_config(db)
     raw_map = dict(cfg.get("custom_agents") or {})
     if aid in raw_map and isinstance(raw_map[aid], dict):
@@ -1012,36 +1115,52 @@ def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None
     return {"id": aid, "name": manifest.get("name") or aid, **res}
 
 
-def check_all_custom_agents(db, *, dropin_dir: Path | str | None = None) -> dict:
-    targets = [a for a in list_custom_agents(db, dropin_dir=dropin_dir) if a.get("status") == "active"]
-    if not targets:
+def check_all_custom_agents(db, *, include_builtin: bool = False, dropin_dir: Path | str | None = None) -> dict:
+    from . import providers
+    builtin_targets = [c for c in providers.list_cli_agents(db) if c.get("installed")] if include_builtin else []
+    custom_targets = [a for a in list_custom_agents(db, dropin_dir=dropin_dir) if a.get("status") == "active"]
+    if not builtin_targets and not custom_targets:
         return {"ok": True, "total": 0, "healthy": 0, "unhealthy": 0, "results": []}
 
     results_by_id: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
-        fut_map = {pool.submit(_probe_single_manifest, m, 15): m for m in targets}
-        for fut, m in fut_map.items():
+    total_jobs = len(builtin_targets) + len(custom_targets)
+    with ThreadPoolExecutor(max_workers=min(4, max(1, total_jobs))) as pool:
+        fut_map = {}
+        for c in builtin_targets:
+            fut_map[pool.submit(_probe_builtin_cli, c, 20)] = ("builtin", c["id"], c.get("label") or c["id"], {"slug": c["id"], "command": c.get("executable") or c["id"]})
+        for m in custom_targets:
+            fut_map[pool.submit(_probe_single_manifest, m, 15)] = ("custom", m["id"], m.get("name") or m["id"], m)
+        for fut, (kind, aid, nm, m_ref) in fut_map.items():
             try:
-                results_by_id[m["id"]] = fut.result()
+                results_by_id[aid] = fut.result()
             except Exception as exc:
-                diag = diagnose_custom_agent_error(str(exc), m)
-                results_by_id[m["id"]] = {"ok": False, "ms": 0, "preview": "", "error": diag["last_error"], **diag}
+                diag = diagnose_custom_agent_error(str(exc), m_ref)
+                results_by_id[aid] = {"ok": False, "ms": 0, "preview": "", "error": diag["last_error"], **diag}
 
-    from . import providers
     cfg = providers._load_config(db)
     raw_map = dict(cfg.get("custom_agents") or {})
+    h_map = dict(cfg.get("cli_health") or {})
     ts = now()
     changed = False
-    for m in targets:
+    for c in builtin_targets:
+        aid = c["id"]
+        if aid in results_by_id:
+            ent = dict(h_map.get(aid) or {})
+            _apply_probe_result_to_raw(ent, results_by_id[aid], ts)
+            h_map[aid] = ent
+            changed = True
+    for m in custom_targets:
         aid = m["id"]
         if aid in raw_map and isinstance(raw_map[aid], dict) and aid in results_by_id:
             _apply_probe_result_to_raw(raw_map[aid], results_by_id[aid], ts)
             changed = True
     if changed:
+        cfg["cli_health"] = h_map
         cfg["custom_agents"] = raw_map
         providers._save_config(db, cfg)
 
-    out_list = [{"id": m["id"], "name": m.get("name") or m["id"], **results_by_id[m["id"]]} for m in targets if m["id"] in results_by_id]
+    ordered_ids = [(c["id"], c.get("label") or c["id"]) for c in builtin_targets] + [(m["id"], m.get("name") or m["id"]) for m in custom_targets]
+    out_list = [{"id": aid, "name": nm, **results_by_id[aid]} for aid, nm in ordered_ids if aid in results_by_id]
     healthy_cnt = sum(1 for r in out_list if r.get("ok"))
     return {
         "ok": True,
@@ -1093,12 +1212,19 @@ def repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = No
 
 def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
     aid = str(agent_id or "").strip().lower()
-    entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
-    manifest = entries.get(aid)
-    if not manifest:
-        raise Problem("未找到该 Agent", 404)
-    rem_meta = KNOWN_CLI_REMEDIATION.get(str(manifest.get("slug") or ""), {})
-    cmd_str = str(manifest.get("fix_command") or rem_meta.get("login_command") or "").strip()
+    if aid in BUILTIN_CLI_IDS:
+        from . import providers
+        cfg = providers._load_config(db)
+        h_ent = (cfg.get("cli_health") or {}).get(aid) or {}
+        rem_meta = KNOWN_CLI_REMEDIATION.get(aid, {})
+        cmd_str = str(h_ent.get("fix_command") or rem_meta.get("login_command") or "").strip()
+    else:
+        entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
+        manifest = entries.get(aid)
+        if not manifest:
+            raise Problem("未找到该 Agent", 404)
+        rem_meta = KNOWN_CLI_REMEDIATION.get(str(manifest.get("slug") or ""), {})
+        cmd_str = str(manifest.get("fix_command") or rem_meta.get("login_command") or "").strip()
     if not cmd_str or SHELL_META_RE.search(cmd_str):
         raise Problem("暂无可用的终端登录命令", 400)
     opened = False
@@ -1116,17 +1242,28 @@ def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = No
 def disable_unhealthy_custom_agents(db, *, dropin_dir: Path | str | None = None) -> dict:
     from . import providers
     items = list_custom_agents(db, dropin_dir=dropin_dir)
-    bad_ids = [a["id"] for a in items if a.get("enabled") and a.get("health_status") in UNHEALTHY_STATUSES]
-    if not bad_ids:
+    bad_custom_ids = [a["id"] for a in items if a.get("enabled") and a.get("health_status") in UNHEALTHY_STATUSES]
+    clis = providers.list_cli_agents(db)
+    bad_builtin_ids = [c["id"] for c in clis if c.get("enabled") and c.get("health_status") in UNHEALTHY_STATUSES]
+    if not bad_custom_ids and not bad_builtin_ids:
         return {"ok": True, "disabled_count": 0, "disabled_ids": []}
     cfg = providers._load_config(db)
-    raw_map = dict(cfg.get("custom_agents") or {})
-    for aid in bad_ids:
-        if aid in raw_map and isinstance(raw_map[aid], dict):
-            raw_map[aid]["enabled"] = False
-    cfg["custom_agents"] = raw_map
+    if bad_custom_ids:
+        raw_map = dict(cfg.get("custom_agents") or {})
+        for aid in bad_custom_ids:
+            if aid in raw_map and isinstance(raw_map[aid], dict):
+                raw_map[aid]["enabled"] = False
+        cfg["custom_agents"] = raw_map
+    if bad_builtin_ids:
+        ov = dict(cfg.get("cli_overrides") or {})
+        en_map = dict(ov.get("enabled_agents") or {})
+        for cid in bad_builtin_ids:
+            en_map[cid] = False
+        ov["enabled_agents"] = en_map
+        cfg["cli_overrides"] = ov
     providers._save_config(db, cfg)
-    return {"ok": True, "disabled_count": len(bad_ids), "disabled_ids": bad_ids}
+    all_bad = [*bad_builtin_ids, *bad_custom_ids]
+    return {"ok": True, "disabled_count": len(all_bad), "disabled_ids": all_bad}
 
 
 def issue_onboarding_kit(db, *, base_url: str = "http://127.0.0.1:8765", rotate: bool = False) -> dict:

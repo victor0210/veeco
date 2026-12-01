@@ -4191,28 +4191,63 @@ async function command(cmd,key,triggerEl=null){
       toast(flag==='1'?'已启用自定义 Agent':'已停用自定义 Agent');
       break;}
     case 'testcustomagent':{
-      if(typeof onboardingUi!=='undefined'){onboardingUi.checkingAgentId=key;render();}
+      if(typeof onboardingUi!=='undefined'){
+        if(!(onboardingUi.checkingAgentIds instanceof Set))onboardingUi.checkingAgentIds=new Set();
+        onboardingUi.checkingAgentIds.add(key);
+        render();
+      }
       try{
         const res=await api('/api/providers/agents/custom',{action:'test',id:key});
         if(res.state)data=res.state;
-        if(res.ok)toast(`✓ ${res.name||''} 健康检查通过 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
-        else toast(`${res.name||''} ${res.health_summary||res.error||'健康检查未通过'}`);
+        if(res.ok)toast(`✓ ${res.name||''} 联通正常 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
+        else toast(`${res.name||''} 联通异常：${res.health_summary||res.error||'请检查配置'}`);
       }finally{
-        if(typeof onboardingUi!=='undefined')onboardingUi.checkingAgentId='';
+        if(typeof onboardingUi!=='undefined'&&onboardingUi.checkingAgentIds instanceof Set){
+          onboardingUi.checkingAgentIds.delete(key);
+        }
         render();
       }
       break;}
     case 'checkallcustomagents':{
-      if(typeof onboardingUi!=='undefined'){onboardingUi.checkAllBusy=true;render();}
+      const cliTargets=(data?.providers?.cli_agents||[]).filter(c=>c&&c.installed).map(c=>c.id);
+      const customTargets=(data?.providers?.custom_agents||[]).filter(c=>c&&c.status==='active').map(c=>c.id);
+      const allIds=[...cliTargets,...customTargets];
+      if(!allIds.length){toast('暂无需要检查的 Agent');break;}
+      if(typeof onboardingUi!=='undefined'){
+        if(!(onboardingUi.checkingAgentIds instanceof Set))onboardingUi.checkingAgentIds=new Set();
+        onboardingUi.checkAllBusy=true;
+        allIds.forEach(id=>onboardingUi.checkingAgentIds.add(id));
+        render();
+      }
+      let okCnt=0,badCnt=0;
       try{
-        const res=await api('/api/providers/agents/custom',{action:'check_all'});
-        if(res.state)data=res.state;
-        const okCnt=Number(res.healthy||0),badCnt=Number(res.unhealthy||0);
-        if(!res.total)toast('暂无需要体检的 Agent');
-        else if(badCnt===0)toast(`✓ 健康检查完成：全部 ${okCnt} 个可用`);
-        else toast(`健康检查完成：${okCnt} 个可用，${badCnt} 个需处理`);
+        const queue=[...allIds];
+        const worker=async()=>{
+          while(queue.length){
+            const aid=queue.shift();
+            if(!aid)continue;
+            try{
+              const res=await api('/api/providers/agents/custom',{action:'test',id:aid});
+              if(res.state)data=res.state;
+              if(res.ok)okCnt++;else badCnt++;
+            }catch(_){
+              badCnt++;
+            }finally{
+              if(typeof onboardingUi!=='undefined'&&onboardingUi.checkingAgentIds instanceof Set){
+                onboardingUi.checkingAgentIds.delete(aid);
+              }
+              render();
+            }
+          }
+        };
+        await Promise.all(Array.from({length:Math.min(4,allIds.length)},()=>worker()));
+        if(badCnt===0)toast(`✓ 联通测试完成：全部 ${okCnt} 个正常`);
+        else toast(`联通测试完成：${okCnt} 个正常，${badCnt} 个异常`);
       }finally{
-        if(typeof onboardingUi!=='undefined')onboardingUi.checkAllBusy=false;
+        if(typeof onboardingUi!=='undefined'){
+          onboardingUi.checkAllBusy=false;
+          if(onboardingUi.checkingAgentIds instanceof Set)allIds.forEach(id=>onboardingUi.checkingAgentIds.delete(id));
+        }
         render();
       }
       break;}
@@ -4237,7 +4272,8 @@ async function command(cmd,key,triggerEl=null){
       else if(cmd)toast(`已复制登录命令「${cmd}」，请在终端运行后点「复检」`);
       break;}
     case 'copyagentfix':{
-      const ca=(data?.providers?.custom_agents||[]).find(x=>x&&x.id===key);
+      const ca=(data?.providers?.custom_agents||[]).find(x=>x&&x.id===key)
+        ||(data?.providers?.cli_agents||[]).find(x=>x&&x.id===key);
       const cmd=String(ca?.fix_command||'').trim();
       if(!cmd){toast('暂无可复制的命令');break;}
       if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(cmd).catch(()=>{});}
