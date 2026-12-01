@@ -548,6 +548,29 @@ function _wfRenderTemplateBarHtml(draft, scope) {
   </div>`;
 }
 
+function _wfAgentPickerOptions(catalog, selectedAgent, includeAdd = false) {
+  const cur = selectedAgent || 'auto';
+  const opts = (catalog || []).map(a => ({
+    value: a.id,
+    label: a.label,
+    shortLabel: a.label,
+    logo: a.id,
+    badge: a.kind === 'auto' ? '推荐' : (a.ready ? '' : '未启用'),
+    badgeTone: a.kind === 'auto' ? 'accent' : '',
+    selected: cur === a.id,
+  }));
+  if (includeAdd) {
+    opts.push({
+      value: '__add_agent__',
+      label: '扫描 / 接入更多 Agent…',
+      shortLabel: '+ 接入 Agent',
+      icon: 'plus',
+      sepBefore: true,
+    });
+  }
+  return opts;
+}
+
 function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
   const scope = opts.scope || 'main';
   const isOb = scope === 'ob';
@@ -576,32 +599,14 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
     const simStep = simSteps[seqIdx];
     const effAgent = simStep?.agent || st.agent || 'auto';
     const agentLbl = _wfAgentLabel(effAgent, catalog);
-    const nodeAgentOpts = (catalog || []).map(a => ({
-      value: a.id,
-      label: a.label,
-      shortLabel: a.label,
-      dot: a.id === 'auto' ? 'ok' : (a.ready ? 'ok' : 'muted'),
-      desc: a.desc,
-      badge: a.kind === 'auto' ? '推荐' : (a.ready ? '在线' : '未启用'),
-      badgeTone: a.ready ? 'accent' : '',
-      selected: effAgent === a.id,
-    }));
-    if (!isOb) {
-      nodeAgentOpts.push({
-        value: '__add_agent__',
-        label: '扫描 / 接入更多 Agent…',
-        shortLabel: '+ 接入 Agent',
-        icon: 'plus',
-        sepBefore: true,
-      });
-    }
+    const nodeAgentOpts = _wfAgentPickerOptions(catalog, effAgent, !isOb);
     const agentControlHtml = typeof richPicker === 'function'
       ? `<div class="wf-node-agent-picker" data-wf-node-agent="${esc(st.id)}">
           ${richPicker({
             id: `wfNodeAgent_${scope}_${st.id}`,
-            title: `${st.label} · 选择执行 Agent / 模型`,
+            title: `${st.label} · 选择 Agent / 模型`,
             ariaLabel: `${st.label} 执行 Agent 或模型`,
-            layout: 'detailed',
+            layout: 'dense',
             extraClass: 'is-block select-pill-inline wf-node-agent-pill',
             btnClass: 'wf-node-agent-btn',
             options: nodeAgentOpts,
@@ -939,19 +944,12 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
   const agentPicker = typeof richPicker === 'function' ? richPicker({
     id: isOb ? 'wfObStageAgentPicker' : 'wfStageAgentPicker',
     name: 'agent',
-    title: '插拔 Agent / 独立模型',
-    ariaLabel: '插拔 Agent 或独立模型',
-    layout: 'detailed',
+    title: '选择 Agent / 独立模型',
+    ariaLabel: '选择 Agent 或独立模型',
+    layout: 'dense',
     extraClass: 'is-block select-pill-form',
     btnClass: 'ap-form-picker-btn',
-    options: catalog.map(a => ({
-      value: a.id,
-      label: a.label,
-      desc: a.desc,
-      badge: a.kind === 'auto' ? '推荐' : (a.ready ? '在线' : '未启用'),
-      badgeTone: a.ready ? 'accent' : '',
-      selected: st.agent === a.id,
-    })),
+    options: _wfAgentPickerOptions(catalog, st.agent || 'auto', false),
   }) : '';
 
   const promptChips = {
@@ -1061,14 +1059,14 @@ function _wfRenderBottomComposerHtml(stateSlice, opts = {}) {
 
   const chips = stages.length <= 4
     ? [
-        '任务拆解用 Claude Code，任务执行用 Codex',
-        '新增一个「安全合规核查」环节放在验收前',
-        '自动验收设为人工确认再交付',
+        { label: '拆解用 Claude · 执行用 Codex', prompt: '任务拆解用 Claude Code，任务执行用 Codex' },
+        { label: '+ 验收前加安全合规核查', prompt: '新增一个「安全合规核查」环节放在验收前' },
+        { label: '验收改为人工确认', prompt: '自动验收设为人工确认再交付' },
       ]
     : [
-        '第 1 环仅手动交办，第 4 环用 Claude Code 拆解，第 5 环用 Codex 执行',
-        '新增一个「安全合规核查」环节放在验收前',
-        '第 2 环加工处理职责设为：先过滤闲聊，再提炼交付物与验收口径',
+        { label: '第 1 环仅手动 · 第 4 环用 Claude', prompt: '第 1 环仅手动交办，第 4 环用 Claude Code 拆解，第 5 环用 Codex 执行' },
+        { label: '+ 验收前加安全合规核查', prompt: '新增一个「安全合规核查」环节放在验收前' },
+        { label: '第 2 环过滤闲聊再提炼', prompt: '第 2 环加工处理职责设为：先过滤闲聊，再提炼交付物与验收口径' },
       ];
 
   const previewHtml = plan ? `<div class="wf-omni-preview">
@@ -1083,15 +1081,15 @@ function _wfRenderBottomComposerHtml(stateSlice, opts = {}) {
 
   return `<div class="wf-omni-dock" role="region" aria-label="对话自由编排">
     ${previewHtml}
+    <div class="wf-omni-chips">
+      ${chips.map(c => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(c.prompt)}" title="${esc(c.prompt)}">${esc(c.label)}</button>`).join('')}
+    </div>
     <div class="composer-box omni-card wf-omni-card">
       <div class="omni-input-row">
         <textarea id="${inputId}" class="omni-input wf-omni-input" rows="1" placeholder="用自然语言改流程、加节点或换 Agent…（Enter 生成变更预览）">${esc(val)}</textarea>
         <div class="composer-actions">
           <button type="button" class="btn-send omni-send" data-cmd="${cmdRun}" ${busy ? 'disabled' : ''} title="生成变更预览" aria-label="生成变更预览">${busy ? '…' : ICONS.send}</button>
         </div>
-      </div>
-      <div class="wf-omni-chips">
-        ${chips.map(c => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(c)}">${esc(c.slice(0, 22))}${c.length > 22 ? '…' : ''}</button>`).join('')}
       </div>
     </div>
   </div>`;

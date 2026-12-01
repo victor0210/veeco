@@ -647,7 +647,22 @@ function priorityPickerOptions(cur=1){
     {value:'0',label:'低优先级',shortLabel:'优先级 · 低',desc:'让位于高优与普通任务后再执行',dot:'off',selected:v==='0'},
   ];
 }
-function apLeadHtml(icon,dot){
+function apLeadHtml(icon,dot,logo){
+  if(logo){
+    const raw=String(logo).trim();
+    let ico='';
+    if(raw==='auto')ico=ICONS.spark;
+    else if(raw.startsWith('model:')){
+      const body=raw.slice(6);
+      const pid=body.split(':')[0]||'';
+      ico=typeof providerIcon==='function'?providerIcon(pid,body):ICONS.server;
+    }else if(typeof cliIcon==='function'){
+      ico=cliIcon(raw);
+    }else{
+      ico=ICONS.terminal;
+    }
+    return `<span class="ap-opt-lead ap-opt-logo">${ico}</span>`;
+  }
   if(dot)return `<span class="ap-opt-lead"><i class="ap-opt-dot dot-${esc(dot)}"></i></span>`;
   if(icon&&ICONS[icon])return `<span class="ap-opt-lead">${ICONS[icon]}</span>`;
   return '';
@@ -668,6 +683,7 @@ function richPicker(cfg){
       o.desc?`data-desc="${esc(o.desc)}"`:'',
       o.icon?`data-icon="${esc(o.icon)}"`:'',
       o.dot?`data-dot="${esc(o.dot)}"`:'',
+      o.logo?`data-logo="${esc(o.logo)}"`:'',
       o.sepBefore?'data-sep-before="1"':'',
     ].filter(Boolean).join(' ');
     return `<option ${attrs}>${esc(o.label)}</option>`;
@@ -681,7 +697,7 @@ function richPicker(cfg){
     cfg.disabled?'disabled':'',
   ].filter(Boolean).join(' ');
   const activeText=sel.shortLabel||sel.label||'';
-  const activeLead=apLeadHtml(sel.icon,sel.dot);
+  const activeLead=apLeadHtml(sel.icon,sel.dot,sel.logo);
   const caretSvg=(cfg?.extraClass&&String(cfg.extraClass).includes('select-pill-mc-ctx'))?ICONS.chevronsUD:ICONS.chevronDown;
   return `<span class="select-pill is-custom-picker ${esc(cfg.extraClass||'')}" data-picker-title="${esc(cfg.title||cfg.ariaLabel||'')}" data-picker-layout="${esc(cfg.layout||'compact')}" data-picker-align="${esc(cfg.align||'left')}">`
     +`<select ${attrs}>${optHtml}</select>`
@@ -710,7 +726,7 @@ function syncApPickerButton(selectEl){
     const textEl=btn.querySelector('.ap-picker-label');
     if(textEl)textEl.textContent=opt.dataset.short||opt.textContent||'';
     const oldLead=btn.querySelector('.ap-opt-lead');
-    const html=apLeadHtml(opt.dataset.icon||'',opt.dataset.dot||'');
+    const html=apLeadHtml(opt.dataset.icon||'',opt.dataset.dot||'',opt.dataset.logo||'');
     if(html){
       if(oldLead)oldLead.outerHTML=html;
       else btn.insertAdjacentHTML('afterbegin',html);
@@ -805,7 +821,7 @@ function openApPicker(trigger){
     const badge=opt.dataset.badge||'';
     const badgeTone=opt.dataset.badgeTone||'neutral';
     const desc=opt.dataset.desc||'';
-    const lead=apLeadHtml(opt.dataset.icon||'',opt.dataset.dot||'');
+    const lead=apLeadHtml(opt.dataset.icon||'',opt.dataset.dot||'',opt.dataset.logo||'');
     if(opt.dataset.sepBefore==='1')optsHtml+='<div class="ap-popover-sep" role="separator"></div>';
     optsHtml+=`<button type="button" class="ap-popover-opt${isSel?' is-selected is-highlighted':''}${isDis?' is-disabled':''}" role="option" aria-selected="${isSel?'true':'false'}" ${isDis?'disabled aria-disabled="true"':''} data-value="${esc(opt.value)}">`
       +lead
