@@ -221,8 +221,9 @@ function _otherOpenPaneWidth(pane){
     const ctxPane=(typeof ctxPanelMode!=='undefined'&&ctxPanelMode==='browser')?'ctxBrowser':'ctx';
     return Math.round(ctxEl.getBoundingClientRect().width||_readSavedPaneWidth(ctxPane)||PANE_RESIZE_CONFIG[ctxPane].def);
   }
-  if((pane==='ctx'||pane==='ctxBrowser')&&sbOpen){
-    return Math.round(sbEl.getBoundingClientRect().width||_readSavedPaneWidth('sidebar')||PANE_RESIZE_CONFIG.sidebar.def);
+  if(pane==='ctx'||pane==='ctxBrowser'){
+    if(sbOpen)return Math.round(sbEl.getBoundingClientRect().width||_readSavedPaneWidth('sidebar')||PANE_RESIZE_CONFIG.sidebar.def);
+    if(ws&&sbEl&&!sbEl.hidden)return 54;
   }
   return 0;
 }
@@ -430,17 +431,42 @@ if(typeof window!=='undefined'){
   window.setCtxMaximized=setCtxMaximized;
   window.isCtxMaximized=isCtxMaximized;
 }
+const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','skills','knowledge']);
+let _railOnlyPaneOpenPage='';
+function pageDefaultsRailOnly(p){
+  const cur=typeof p==='string'?p:(typeof page!=='undefined'?page:'');
+  return RAIL_ONLY_PAGES.has(String(cur||''));
+}
 function isSidebarCollapsed(){
   try{return localStorage.getItem(SIDEBAR_COLLAPSED_KEY)==='1';}catch{return false;}
 }
+function isSidebarPaneCollapsed(p){
+  const cur=String(typeof p==='string'?p:(typeof page!=='undefined'?page:''));
+  if(pageDefaultsRailOnly(cur))return _railOnlyPaneOpenPage!==cur;
+  return isSidebarCollapsed();
+}
 function setSidebarCollapsed(flag){
   const v=Boolean(flag);
+  if(v)_railOnlyPaneOpenPage='';
   try{localStorage.setItem(SIDEBAR_COLLAPSED_KEY,v?'1':'0');}catch{}
   if(typeof document!=='undefined'){
     const ws=document.getElementById('workspace');
-    if(ws)ws.classList.toggle('sidebar-collapsed',v);
+    if(ws)ws.classList.toggle('sidebar-collapsed',isSidebarPaneCollapsed());
   }
   return v;
+}
+function toggleSidebarPane(){
+  const cur=String(typeof page!=='undefined'?page:'');
+  if(pageDefaultsRailOnly(cur)){
+    _railOnlyPaneOpenPage=(_railOnlyPaneOpenPage===cur)?'':cur;
+    const collapsed=isSidebarPaneCollapsed(cur);
+    if(typeof document!=='undefined'){
+      const ws=document.getElementById('workspace');
+      if(ws)ws.classList.toggle('sidebar-collapsed',collapsed);
+    }
+    return collapsed;
+  }
+  return setSidebarCollapsed(!isSidebarCollapsed());
 }
 let ctxPanelMode='home',ctxBrowserOpen=false,ctxFilePreview=null,ctxTasksExpanded=false,ctxFilesExpanded=false,_ctxHeadCache='';
 function isCtxPanelOpen(){
@@ -2999,7 +3025,8 @@ function renderAppTitlebar(){
   if(!el)return;
   el.hidden=false;
   const ws=$('#workspace');
-  const collapsed=isSidebarCollapsed();
+  if(_railOnlyPaneOpenPage&&_railOnlyPaneOpenPage!==page)_railOnlyPaneOpenPage='';
+  const collapsed=isSidebarPaneCollapsed(page);
   if(ws)ws.classList.toggle('sidebar-collapsed',collapsed);
   let effectiveLine=line||'';
   let sessionObj=null;

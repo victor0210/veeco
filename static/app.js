@@ -1293,11 +1293,22 @@ async function refresh(quiet=false){
   finally{isLoading=false;}
 }
 function setConnectionState(tone,label,title){
+  const tip=title||label;
   const el=$('#connection');
-  if(!el)return;
-  el.className='conn-status';
-  el.title=title||label;
-  el.innerHTML=`<i class="conn-dot is-${esc(tone)}" aria-hidden="true"></i><span>${esc(label)}</span>`;
+  if(el){
+    el.className='conn-status';
+    el.dataset.tip=tip;
+    el.dataset.tipPos='top';
+    el.removeAttribute('title');
+    el.innerHTML=`<i class="conn-dot is-${esc(tone)}" aria-hidden="true"></i><span>${esc(label)}</span>`;
+  }
+  const railEl=$('#railConnection');
+  if(railEl){
+    railEl.dataset.tip=tip===label?label:`${label} · ${tip}`;
+    railEl.dataset.tipPos='right';
+    railEl.setAttribute('aria-label',`${label}：${tip}`);
+    railEl.innerHTML=`<i class="conn-dot is-${esc(tone)}" aria-hidden="true"></i>`;
+  }
 }
 const onMacLoopback=document.documentElement.dataset.localDesktop==='on'&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname);
 function login(){data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
@@ -2416,7 +2427,7 @@ async function command(cmd,key,triggerEl=null){
       if(data)render();
       else await refresh(true).catch(()=>{});
       break;}
-    case 'togglesidebar':{setSidebarCollapsed(!isSidebarCollapsed());if(data)render();break;}
+    case 'togglesidebar':{toggleSidebarPane();if(data)render();break;}
     case 'navback':{if(settingsOpen){settingsOpen=false;const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}if(data)render();break;}await navigateHistory(-1);break;}
     case 'navforward':{await navigateHistory(1);break;}
     case 'tbofficeomni':{
@@ -6119,7 +6130,7 @@ document.addEventListener('keydown',e=>{
   if(data&&!modal.open&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!['INPUT','TEXTAREA','SELECT'].includes(e.target?.tagName)&&!e.target?.isContentEditable){
     const k=e.key.toLowerCase();
     if(k==='b'&&e.shiftKey){e.preventDefault();command('tbrightpanel','');return;}
-    if(k==='b'){e.preventDefault();setSidebarCollapsed(!isSidebarCollapsed());render();return;}
+    if(k==='b'){e.preventDefault();toggleSidebarPane();render();return;}
     if(e.key==='['){e.preventDefault();navigateHistory(-1);return;}
     if(e.key===']'){e.preventDefault();navigateHistory(1);return;}
   }

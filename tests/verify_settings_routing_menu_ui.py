@@ -150,6 +150,33 @@ def main():
             b.screenshot(path=str(OUT_DIR / "00f-desktop-zoom-125-dark.png"))
             b.evaluate("delete document.documentElement.dataset.webZoom; delete document.documentElement.dataset.zoomPct; document.documentElement.classList.remove('is-native-app', 'is-native-macos');")
             b.wait_for_timeout(60)
+
+            # Rail-only contextual sidebar pane checks (schedules/workflow/today auto-collapse .sb-pane to 54px rail)
+            b.locator('#nav [data-cmd="page"][data-key="schedules"]').click()
+            b.locator("#workspace.sidebar-collapsed").wait_for(state="attached")
+            sched_sb = b.evaluate("""() => ({
+                sbW: Math.round(document.querySelector('#sidebar').getBoundingClientRect().width),
+                railW: Math.round(document.querySelector('.sb-rail').getBoundingClientRect().width),
+                paneDisplay: getComputedStyle(document.querySelector('.sb-pane')).display,
+                railConnDisplay: getComputedStyle(document.querySelector('#railConnection')).display,
+            })""")
+            assert sched_sb == {"sbW": 54, "railW": 54, "paneDisplay": "none", "railConnDisplay": "grid"}, f"Schedules must auto-collapse to 54px rail-only: {sched_sb}"
+            b.screenshot(path=str(OUT_DIR / "00g-desktop-schedules-rail-only-dark.png"))
+            b.evaluate("applyTheme('light'); render();")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "00h-desktop-schedules-rail-only-light.png"))
+            # Manual toggle on schedules temporarily opens .sb-pane, then returning to Messages restores open state
+            b.locator('#appTitlebar [data-cmd="togglesidebar"]').click()
+            b.wait_for_timeout(60)
+            assert b.evaluate("Math.round(document.querySelector('#sidebar').getBoundingClientRect().width)") >= 240, "Manual toggle on schedules should open .sb-pane"
+            b.locator('#nav [data-cmd="page"][data-key="today"]').click()
+            b.wait_for_timeout(60)
+            assert b.evaluate("Math.round(document.querySelector('#sidebar').getBoundingClientRect().width)") == 54, "Today page must default to 54px rail-only"
+            b.locator('#nav [data-cmd="page"][data-key="agent"]').click()
+            b.wait_for_timeout(60)
+            assert b.evaluate("Math.round(document.querySelector('#sidebar').getBoundingClientRect().width)") >= 240, "Returning to Messages must restore .sb-pane"
+            b.evaluate("applyTheme('dark'); render();")
+            b.wait_for_timeout(60)
             b.locator('#officeNav [data-cmd="page"][data-key="office"]').click()
             b.locator("#officeCanvas").wait_for(state="visible")
             office_active_style = b.evaluate("""() => {
