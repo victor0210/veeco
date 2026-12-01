@@ -905,11 +905,12 @@ class BrowserPoolTests(unittest.TestCase):
 
                 # 3. Zero-restart switch_mode between headed_bg and visible (no stop_slot call!)
                 spec = browser_pool.slot_spec("shared", create_custom=False)
-                browser_pool._write_state_file(spec["state_file"], {"slot": "shared", "port": spec["port"], "pid": 0, "mode": "headed_bg", "xvfb": False})
+                browser_pool._write_state_file(spec["state_file"], {"slot": "shared", "port": spec["port"], "pid": 43210, "mode": "headed_bg", "xvfb": False})
                 with patch.object(browser_pool, "get_slot_status", side_effect=[
                     {"slot": "shared", "port": spec["port"], "running": True, "mode": "headed_bg", "tabs": []},
                     {"slot": "shared", "port": spec["port"], "running": True, "mode": "visible", "tabs": []},
                 ]), patch.object(browser_pool, "_set_window_park_state", return_value=True) as m_park, \
+                    patch.object(browser_pool, "_macos_set_hidden", return_value=True) as m_hide, \
                     patch.object(browser_pool, "_macos_activate_pid") as m_act, \
                     patch.object(browser_pool, "stop_slot") as m_stop:
                     out = browser_pool.switch_mode("shared", "visible")
@@ -918,6 +919,21 @@ class BrowserPoolTests(unittest.TestCase):
                 self.assertFalse(m_park.call_args.kwargs["park"])
                 m_act.assert_called_once()
                 m_stop.assert_not_called()
+                if browser_pool.sys.platform == "darwin":
+                    m_hide.assert_called_once_with(43210, False)
+
+                # Zero-restart hide back into headed_bg on macOS
+                with patch.object(browser_pool, "get_slot_status", side_effect=[
+                    {"slot": "shared", "port": spec["port"], "running": True, "mode": "visible", "tabs": []},
+                    {"slot": "shared", "port": spec["port"], "running": True, "mode": "headed_bg", "tabs": []},
+                ]), patch.object(browser_pool, "_macos_set_hidden", return_value=True) as m_hide2, \
+                    patch.object(browser_pool, "_set_window_park_state", return_value=True), \
+                    patch.object(browser_pool, "stop_slot") as m_stop2:
+                    out2 = browser_pool.switch_mode("shared", "headed_bg")
+                self.assertEqual(out2["mode"], "headed_bg")
+                m_stop2.assert_not_called()
+                if browser_pool.sys.platform == "darwin":
+                    m_hide2.assert_called_once_with(43210, True)
 
     def test_ext_bridge_pair_ws_and_bidirectional_rpc(self) -> None:
         from http.server import ThreadingHTTPServer

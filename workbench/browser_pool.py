@@ -842,6 +842,25 @@ def _set_window_park_state(port: int, *, park: bool, width: int = VIEWPORT_W, he
         return False
 
 
+def _macos_set_hidden(pid: int, hidden: bool) -> bool:
+    """Hide (Cmd+H) or show a real headed Chrome process on macOS so zero window appears on any monitor."""
+    if sys.platform != "darwin" or not pid or pid <= 0:
+        return False
+    vis = "false" if hidden else "true"
+    try:
+        res = subprocess.run(
+            ["osascript", "-e", f'tell application "System Events" to set visible of (first process whose unix id is {int(pid)}) to {vis}'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def _macos_activate_pid(pid: int) -> None:
     """Best-effort bring Chrome window to foreground on macOS only when user requests visible takeover."""
     if sys.platform != "darwin" or not pid or pid <= 0:
@@ -929,7 +948,9 @@ def ensure_slot(
         args.append("--headless=new")
         args.append("--force-device-scale-factor=2")
     elif norm_mode == "headed_bg":
-        if not use_xvfb:
+        if sys.platform == "darwin":
+            args.append("--window-position=100,72")
+        elif not use_xvfb:
             args.append(f"--window-position={_PARK_LEFT},{_PARK_TOP}")
         args.append("--disable-background-timer-throttling")
         args.append("--disable-renderer-backgrounding")
@@ -960,13 +981,17 @@ def ensure_slot(
         "pid": proc.pid,
         "mode": norm_mode,
         "xvfb": use_xvfb,
+        "hidden": bool(norm_mode == "headed_bg" and sys.platform == "darwin"),
         "started_at": int(time.time()),
     })
 
     deadline = time.monotonic() + timeout
+    did_early_hide = False
     while time.monotonic() < deadline:
         if proc.poll() is not None and not _port_open(port, timeout=0.05):
             raise RuntimeError(f"启动 {spec['label']} 失败（Chrome 提前退出，退出码 {proc.returncode}）")
+        if norm_mode == "headed_bg" and sys.platform == "darwin" and not did_early_hide:
+            did_early_hide = _macos_set_hidden(proc.pid, True)
         if _cdp_version(port, timeout=0.4) is not None:
             tabs = _cdp_tabs(port)
             if not tabs:
@@ -975,9 +1000,12 @@ def ensure_slot(
                 except (urllib.error.URLError, OSError, ValueError):
                     pass
             if norm_mode == "headed_bg" and not use_xvfb:
-                _set_window_park_state(port, park=True)
+                if sys.platform == "darwin":
+                    _macos_set_hidden(proc.pid, True)
+                else:
+                    _set_window_park_state(port, park=True)
             return get_slot_status(spec["slot"])
-        time.sleep(0.15)
+        time.sleep(0.12)
     raise RuntimeError(f"等待 {spec['label']} CDP 端口 {port} 就绪超时")
 
 
@@ -1025,10 +1053,34 @@ def switch_mode(slot_name: str, mode: str) -> dict:
     if cur["running"] and cur["mode"] == target_mode:
         return cur
     spec = slot_spec(slot_name, create_custom=True)
-    # Zero-restart instant takeover / park-back when Chrome is already running headed!
+    # Zero-restart instant takeover / hide-back when Chrome is already running headed!
     if cur["running"] and cur["mode"] in ("headed_bg", "visible") and target_mode in ("headed_bg", "visible"):
         st = _read_state_file(spec["state_file"])
         if not st.get("xvfb"):
+            pid = int(st.get("pid") or 0)
+            if sys.platform == "darwin" and pid > 0:
+                if target_mode == "headed_bg":
+                    switched = _macos_set_hidden(pid, True)
+                else:
+                    _set_window_park_state(
+                        spec["port"],
+                        park=False,
+                        width=int(st.get("viewport_w") or VIEWPORT_W),
+                        height=int(st.get("viewport_h") or VIEWPORT_H),
+                    )
+                    switched = _macos_set_hidden(pid, False)
+                    _macos_activate_pid(pid)
+                if switched:
+                    st["mode"] = target_mode
+                    st["hidden"] = target_mode == "headed_bg"
+                    _write_state_file(spec["state_file"], st)
+                    relay = _get_existing_relay(spec["slot"])
+                    if relay is not None:
+                        if target_mode == "headed_bg":
+                            relay._ensure_hidden_pump()
+                        else:
+                            relay._stop_hidden_pump()
+                    return get_slot_status(spec["slot"])
             moved = _set_window_park_state(
                 spec["port"],
                 park=(target_mode == "headed_bg"),
@@ -1037,9 +1089,10 @@ def switch_mode(slot_name: str, mode: str) -> dict:
             )
             if moved:
                 st["mode"] = target_mode
+                st["hidden"] = False
                 _write_state_file(spec["state_file"], st)
                 if target_mode == "visible":
-                    _macos_activate_pid(int(st.get("pid") or 0))
+                    _macos_activate_pid(pid)
                 return get_slot_status(spec["slot"])
     active_url = "about:blank"
     if cur["running"]:
@@ -1125,6 +1178,10 @@ class CdpSlotSession:
         self._auto_healing = False
         self._png_timer: threading.Timer | None = None
         self._png_in_flight = False
+        self._pump_stop = threading.Event()
+        self._pump_wake = threading.Event()
+        self._pump_thread: threading.Thread | None = None
+        self._last_activity_at = 0.0
         self._last_used = time.monotonic()
 
     def _connect_target(self, target_id: str | None = None) -> str:
@@ -1210,8 +1267,101 @@ class CdpSlotSession:
             with self._lock:
                 self._png_in_flight = False
 
+    def _needs_hidden_pump(self) -> bool:
+        if sys.platform != "darwin":
+            return False
+        st = _read_state_file(self.state_file)
+        return str(st.get("mode") or "") == "headed_bg" and not st.get("xvfb")
+
+    def notify_activity(self) -> None:
+        self._last_activity_at = time.monotonic()
+        self._pump_wake.set()
+
+    def _ensure_hidden_pump(self) -> None:
+        with self._lock:
+            if self._viewers <= 0 or self._ws is None or not self._needs_hidden_pump():
+                return
+            if self._pump_thread is not None and self._pump_thread.is_alive() and not self._pump_stop.is_set():
+                self._pump_wake.set()
+                return
+            self._pump_stop.clear()
+            self._pump_wake.set()
+            t = threading.Thread(target=self._hidden_pump_loop, daemon=True)
+            self._pump_thread = t
+            t.start()
+
+    def _stop_hidden_pump(self) -> None:
+        self._pump_stop.set()
+        self._pump_wake.set()
+
+    def _hidden_pump_loop(self) -> None:
+        last_bytes = b""
+        png_settled = False
+        while not self._pump_stop.is_set():
+            with self._lock:
+                if self._viewers <= 0 or self._ws is None:
+                    break
+            if not self._needs_hidden_pump():
+                break
+            now_m = time.monotonic()
+            since_act = now_m - self._last_activity_at
+            if since_act < 1.35:
+                # Active interaction burst: fast JPEG frames (~14fps) while scrolling/clicking
+                png_settled = False
+                try:
+                    res = self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 76}, timeout=2.5)
+                    raw = base64.b64decode(res.get("data") or "")
+                    if raw and raw != last_bytes:
+                        last_bytes = raw
+                        with self._cond:
+                            self._frame_seq += 1
+                            self._frame_bytes = raw
+                            self._last_frame_at = time.monotonic()
+                            self._cond.notify_all()
+                except Exception:
+                    pass
+                self._pump_wake.clear()
+                self._pump_wake.wait(0.065)
+                continue
+
+            if not png_settled:
+                # Settled right after interaction: deliver 1 crisp lossless Retina PNG frame
+                png_settled = True
+                try:
+                    png_raw, _, _ = self.capture_png_frame()
+                    if png_raw:
+                        last_bytes = png_raw
+                except Exception:
+                    pass
+                self._pump_wake.clear()
+                self._pump_wake.wait(0.5)
+                continue
+
+            # Quiet background watch: zero traffic when idle; wakes in <5ms on input or polls Agent updates
+            self._pump_wake.clear()
+            woke = self._pump_wake.wait(0.85)
+            if self._pump_stop.is_set():
+                break
+            if woke:
+                continue
+            try:
+                res = self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 74}, timeout=2.5)
+                raw = base64.b64decode(res.get("data") or "")
+                if raw and raw != last_bytes:
+                    last_bytes = raw
+                    png_settled = False
+                    self._last_activity_at = time.monotonic() - 1.0
+                    with self._cond:
+                        self._frame_seq += 1
+                        self._frame_bytes = raw
+                        self._last_frame_at = time.monotonic()
+                        self._cond.notify_all()
+            except Exception:
+                pass
+
     def _close_ws_locked(self) -> None:
         self._cancel_png_timer_locked()
+        self._stop_hidden_pump()
         ws = self._ws
         self._ws = None
         self._screencasting = False
@@ -1419,7 +1569,7 @@ class CdpSlotSession:
             wid = int((win or {}).get("windowId") or 0)
             if wid > 0:
                 bounds = {"width": w, "height": h + 88, "windowState": "normal"}
-                if cur_mode == "headed_bg" and not st.get("xvfb"):
+                if cur_mode == "headed_bg" and not st.get("xvfb") and sys.platform != "darwin":
                     bounds["left"] = _PARK_LEFT
                     bounds["top"] = _PARK_TOP
                 self.call(
@@ -1508,6 +1658,7 @@ class CdpSlotSession:
             self._viewers += 1
         self._connect_target()
         self._ensure_screencast()
+        self._ensure_hidden_pump()
 
     def detach_viewer(self) -> None:
         stop_needed = False
@@ -1515,6 +1666,7 @@ class CdpSlotSession:
             self._viewers = max(0, self._viewers - 1)
             if self._viewers == 0:
                 self._cancel_png_timer_locked()
+                self._stop_hidden_pump()
             if self._viewers == 0 and self._screencasting:
                 self._screencasting = False
                 stop_needed = True
@@ -1609,6 +1761,7 @@ def navigate(slot_name: str, url: str, target_id: str | None = None) -> dict:
         raise ValueError("仅支持 http / https / about / file 地址")
     relay = _get_relay(slot_name, target_id=target_id)
     relay.call("Page.navigate", {"url": raw}, timeout=8.0, target_id=target_id)
+    relay.notify_activity()
     return get_slot_status(slot_name)
 
 
@@ -1728,6 +1881,7 @@ def activate_tab(slot_name: str, target_id: str) -> dict:
     _write_state_file(sf, sdata)
     relay = _get_relay(slot_name, target_id=target_id)
     relay._connect_target(target_id=target_id)
+    relay.notify_activity()
     return get_slot_status(slot_name)
 
 
@@ -1751,6 +1905,7 @@ def close_tab(slot_name: str, target_id: str) -> dict:
 def reload_tab(slot_name: str, target_id: str | None = None) -> dict:
     relay = _get_relay(slot_name, target_id=target_id)
     relay.call("Page.reload", {"ignoreCache": False}, timeout=5.0, target_id=target_id)
+    relay.notify_activity()
     return get_slot_status(slot_name)
 
 
@@ -1762,6 +1917,7 @@ def history_go(slot_name: str, delta: int, target_id: str | None = None) -> dict
     nxt = cur + int(delta)
     if 0 <= nxt < len(entries):
         relay.call("Page.navigateToHistoryEntry", {"entryId": entries[nxt]["id"]}, timeout=5.0, target_id=target_id)
+        relay.notify_activity()
     return get_slot_status(slot_name)
 
 
@@ -1906,6 +2062,9 @@ def dispatch_input_fast(slot_name: str, payload: dict) -> dict:
         relay = _get_relay(slot_name, auto_start=False)
     relay._last_used = time.monotonic()
     kind = str(payload.get("type") or "").strip().lower()
+    if kind != "mousemove" or int(payload.get("buttons") or 0) != 0:
+        if hasattr(relay, "notify_activity"):
+            relay.notify_activity()
     fw = float(relay._frame_w or VIEWPORT_W)
     fh = float(relay._frame_h or VIEWPORT_H)
 
