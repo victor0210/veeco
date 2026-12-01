@@ -413,6 +413,53 @@ class AgentCoreTests(unittest.TestCase):
         self.assertEqual(res["thread"]["exec_agent"], "model:gemini")
         self.assertEqual(res["thread"]["exec_params"], {"model": "gemini-2.5-pro", "effort": "high"})
 
+    def test_custom_provider_priority_prompt_and_stale_thread_fallback(self):
+        from workbench import providers
+        with self.store.tx() as db:
+            providers.save_provider(db, self.store.root, {
+                "id": "conn_ollama",
+                "create_custom": True,
+                "label": "本机 Ollama",
+                "base_url": "http://127.0.0.1:11434/v1",
+                "model": "qwen3:4b-instruct-2507-q4_K_M",
+                "models": ["qwen3:4b-instruct-2507-q4_K_M"],
+                "worker_enabled": True,
+                "set_active": True,
+            })
+            with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env-leak-test", "APLIOT_AGENT_MODE": "auto"}):
+                st = agent_core.agent_status(db, self.store.root)
+            self.assertEqual(st["preferred_runtime"], "provider-direct")
+            self.assertEqual(st["active_provider"], "conn_ollama")
+            self.assertEqual(st["active_provider_label"], "本机 Ollama")
+            self.assertEqual(st["default_model"], "qwen3:4b-instruct-2507-q4_K_M")
+
+            # Simulate an old thread whose saved exec_agent points to a disabled/unconfigured DeepSeek.
+            tid = agent_core.create_thread(db, line="personal", title="hello？", store_root=self.store.root)["id"]
+            db.execute("UPDATE agent_threads SET model=? WHERE id=?", ("deepseek-chat", tid))
+            agent_core._save_thread_exec(db, tid, "model:deepseek", {"model": "deepseek-chat", "effort": "high"})
+
+        seen = []
+
+        def fake_provider_chat(provider_cfg, payload):
+            seen.append((provider_cfg["id"], dict(payload)))
+            return {"choices": [{"message": {"content": "由本机 Ollama 回答。"}}]}
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env-leak-test", "APLIOT_AGENT_MODE": "auto"}), \
+             patch("workbench.providers.call_provider_chat", side_effect=fake_provider_chat):
+            res = agent_core.chat_turn(self.store, tid, "你是什么模型？")
+
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], "conn_ollama")
+        self.assertEqual(seen[0][1]["model"], "qwen3:4b-instruct-2507-q4_K_M")
+        sys_msg = seen[0][1]["messages"][0]["content"]
+        self.assertNotIn("Codex + DeepSeek", sys_msg)
+        self.assertIn("本机 Ollama", sys_msg)
+        self.assertIn("qwen3:4b-instruct-2507-q4_K_M", sys_msg)
+        self.assertEqual(res["assistant_message"]["runtime"], "provider-direct")
+        self.assertEqual(res["assistant_message"]["model"], "qwen3:4b-instruct-2507-q4_K_M")
+        self.assertEqual(res["thread"]["exec_agent"], "model:conn_ollama")
+        self.assertEqual(res["thread"]["exec_params"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

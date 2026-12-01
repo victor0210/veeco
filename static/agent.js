@@ -215,18 +215,14 @@ function agentView(){
     if(m&&m.role==='user')acc.push({id:`chat-u-${i}`,text:String(m.content||''),at:Number(m.created||0),kind:''});
     return acc;
   },[]);
-  const curExecAgent=isDraftNew
-    ?(thread.execAgent||'auto')
-    :(thread.execAgent||thread.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat'));
-  const curExecParams=isDraftNew
-    ?normalizeClientModelParams(thread.execParams)
-    :(thread.execParams
-      ?normalizeClientModelParams(thread.execParams)
-      :((thread.exec_params&&Object.keys(thread.exec_params).length)
-        ?normalizeClientModelParams(thread.exec_params)
-        :(curExecAgent.startsWith('model:')&&thread.model
-          ?normalizeClientModelParams({model:thread.model})
-          :emptyModelParams())));
+  const resolvedExec=(typeof resolveThreadExecState==='function')
+    ?resolveThreadExecState(thread,ac,isDraftNew)
+    :{
+      agent:isDraftNew?(thread.execAgent||'auto'):(thread.execAgent||thread.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat')),
+      params:isDraftNew?normalizeClientModelParams(thread.execParams):normalizeClientModelParams(thread.execParams||thread.exec_params),
+    };
+  const curExecAgent=resolvedExec.agent;
+  const curExecParams=resolvedExec.params;
   const willDispatchTask=curExecAgent!=='chat'&&(isDraftNew||!curExecAgent.startsWith('model:'));
   const execSelectorHtml=(typeof renderExecCascadePicker==='function')
     ?renderExecCascadePicker({

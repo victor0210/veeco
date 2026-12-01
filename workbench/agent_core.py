@@ -67,7 +67,7 @@ def agent_status(db, store_root: Path | str | None = None) -> dict:
         preferred = "deepseek-direct"
     elif mode == "codex-deepseek" and codex_bin and key_ok:
         preferred = "codex-deepseek"
-    elif active_prov and active_prov["id"] in ("openai", "anthropic", "gemini", "custom"):
+    elif active_prov and active_prov["id"] != "deepseek":
         preferred = "provider-direct"
     elif codex_bin and key_ok:
         preferred = "codex-deepseek"
@@ -371,7 +371,14 @@ def _format_project_prompt_block(store: Store, line: str, user_text: str = "") -
     return "\n".join(parts) + "\n"
 
 
-def _system_prompt(store: Store, line: str, user_text: str = "") -> str:
+def _system_prompt(
+    store: Store,
+    line: str,
+    user_text: str = "",
+    *,
+    runtime_label: str = "",
+    model_name: str = "",
+) -> str:
     brief = ScopedToolbox(store, line=line).call("get_workspace_briefing", {})
     counts = brief["counts"]
     cu = brief.get("computer_use") or {}
@@ -379,9 +386,20 @@ def _system_prompt(store: Store, line: str, user_text: str = "") -> str:
     cu_unsupported = "、".join(k for k, v in (cu.get("engines") or {}).items() if not v.get("supported")) or "deepseek、grokbot、local"
     scope_desc = f"单一组织线 `{line}`（严格隔离，禁止读取或操作其他组织线）" if line else "全部组织线只读总览（起草新任务未指定时默认归入 `personal`）"
     proj_block = _format_project_prompt_block(store, line, user_text=user_text)
+    rt = str(runtime_label or "").strip()
+    md = str(model_name or "").strip()
+    if rt and md:
+        runtime_line = f"当前底层由 {rt}（模型：`{md}`）驱动；若用户询问当前模型或引擎，请如实回答该真实名称，不要编造其他模型。\n"
+    elif rt:
+        runtime_line = f"当前底层由 {rt} 驱动；若用户询问当前模型或引擎，请如实回答，不要编造其他模型。\n"
+    elif md:
+        runtime_line = f"当前底层模型为 `{md}`；若用户询问当前模型，请如实回答，不要编造其他模型。\n"
+    else:
+        runtime_line = ""
     return (
-        "你是 Veeco 个人 AI 工作台的主协作智能体，运行在 Codex + DeepSeek 核心之上。\n"
-        f"当前组织线作用域：{scope_desc}。\n"
+        "你是 Veeco 个人 AI 工作台的主协作智能体。\n"
+        + runtime_line
+        + f"当前组织线作用域：{scope_desc}。\n"
         + proj_block +
         f"实时概览：待确认 {counts['pending_candidates']} 项、例外停靠 {counts['blocked']} 项、推进中 {counts['active']} 项、已交付 {counts['done']} 项。\n"
         f"本机 Computer-Use（授权操作电脑）探测：{'已就绪' if cu.get('enabled') else '未就绪'}；仅支持 {cu_supported}；不支持 {cu_unsupported}。\n"
@@ -446,7 +464,7 @@ def run_codex_deepseek_turn(store: Store, line: str, user_text: str, history: li
         role = "用户" if m["role"] == "user" else "助手"
         hist_lines.append(f"{role}：{m['content'][:500]}")
     prompt = (
-        _system_prompt(store, line)
+        _system_prompt(store, line, runtime_label="Codex + DeepSeek", model_name=model)
         + ("\n\n最近对话上下文：\n" + "\n".join(hist_lines) if hist_lines else "")
         + f"\n\n用户最新输入：\n{user_text}\n"
         "请优先使用 apliot MCP 工具核实工作台状态或起草候选，再用清晰简洁的中文回复。"
@@ -504,7 +522,8 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
     """Execute multi-round pluggable AI provider tool calling using ScopedToolbox."""
     caller = chat_fn or (lambda p: providers.call_provider_chat(provider_cfg, p))
     toolbox = ScopedToolbox(store, line=line)
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text)}]
+    prov_label = str((provider_cfg or {}).get("label") or (provider_cfg or {}).get("id") or "").strip()
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -562,7 +581,7 @@ def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: l
     """Execute multi-round DeepSeek Chat Completions tool calling using ScopedToolbox."""
     caller = chat_fn or call_deepseek_chat
     toolbox = ScopedToolbox(store, line=line)
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -830,11 +849,19 @@ def chat_turn(
         thread = one(db, "SELECT * FROM agent_threads WHERE id=?", (thread_id,))
         status = agent_status(db, store.root)
         saved_exec_agent, saved_exec_params = _load_thread_exec_map(db).get(thread_id, ("", {}))
+        explicit_pid = bool(clean_pid)
+        stale_saved_prov = False
         if not clean_pid and saved_exec_agent.startswith("model:"):
             clean_pid = saved_exec_agent.split(":", 1)[1]
         if model_params is None and saved_exec_params:
             norm_params = providers.normalize_model_params(saved_exec_params, strict=False)
         active_prov = providers.resolve_active_provider(db, store.root, clean_pid or None)
+        if not explicit_pid and clean_pid and active_prov is None:
+            stale_saved_prov = True
+            clean_pid = ""
+            if model_params is None:
+                norm_params = {"model": "", "effort": "", "speed": "", "context_window": ""}
+            active_prov = providers.resolve_active_provider(db, store.root)
         if line_override is not None and line_override.strip() != thread["line"]:
             raise Problem("该对话属于另一组织线，请切换或新建对应组织线的对话", 409)
         target_line = thread["line"]
@@ -845,7 +872,14 @@ def chat_turn(
         else:
             preferred = runtime_override or status["preferred_runtime"]
         prov_default = (active_prov["model"] if (active_prov and preferred == "provider-direct") else "") or status["default_model"]
-        chosen_model = (model or norm_params.get("model") or thread["model"] or prov_default or "deepseek-chat").strip()[:120]
+        thread_model = "" if stale_saved_prov else (thread["model"] or "")
+        if preferred == "provider-direct" and active_prov and thread_model and not model and not norm_params.get("model"):
+            known_models = [str(m).strip() for m in (active_prov.get("models") or []) if str(m).strip()]
+            if active_prov.get("model"):
+                known_models.append(str(active_prov["model"]).strip())
+            if known_models and thread_model not in known_models:
+                thread_model = ""
+        chosen_model = (model or norm_params.get("model") or thread_model or prov_default or "deepseek-chat").strip()[:120]
         if preferred in ("codex-deepseek", "deepseek-direct") and chosen_model not in DEEPSEEK_MODELS:
             if status["default_model"] in DEEPSEEK_MODELS:
                 chosen_model = status["default_model"]
@@ -864,8 +898,12 @@ def chat_turn(
             (user_msg_id, thread_id, "user", clean_text, "", "", "[]", "[]", stamp),
         )
         db.execute("DELETE FROM meta WHERE key=?", ("archive:thread:" + thread_id,))
-        if provider_id is not None or model_params is not None:
-            next_ea = f"model:{active_prov['id']}" if (clean_pid and active_prov) else ("chat" if str(provider_id or "").strip().lower() == "chat" else saved_exec_agent)
+        if provider_id is not None or model_params is not None or stale_saved_prov:
+            next_ea = (
+                f"model:{active_prov['id']}"
+                if ((clean_pid or stale_saved_prov) and active_prov and preferred == "provider-direct")
+                else ("chat" if str(provider_id or "").strip().lower() == "chat" else ("" if stale_saved_prov else saved_exec_agent))
+            )
             _save_thread_exec(db, thread_id, next_ea, norm_params)
         if chosen_model != thread["model"]:
             db.execute("UPDATE agent_threads SET model=?,updated=? WHERE id=?", (chosen_model, stamp, thread_id))

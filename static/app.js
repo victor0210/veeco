@@ -836,17 +836,21 @@ async function sendAgentMessage(text){
   const targetLine=activeThread.line||'';
   const threadId=creatingNew?'':activeThread.id;
   const ac=data?.agent_core||{};
-  const curExecAgent=activeThread.execAgent||activeThread.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat');
-  const curExecParams=typeof normalizeClientModelParams==='function'
-    ?normalizeClientModelParams(activeThread.execParams||activeThread.exec_params)
-    :{model:'',effort:'',speed:'',context_window:''};
+  const resolvedExec=(typeof resolveThreadExecState==='function')
+    ?resolveThreadExecState(activeThread,ac,creatingNew)
+    :{
+      agent:activeThread.execAgent||activeThread.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat'),
+      params:typeof normalizeClientModelParams==='function'?normalizeClientModelParams(activeThread.execParams||activeThread.exec_params):{model:'',effort:'',speed:'',context_window:''},
+    };
+  const curExecAgent=resolvedExec.agent;
+  const curExecParams=resolvedExec.params;
   const isModelProvider=curExecAgent.startsWith('model:');
   const providerId=isModelProvider?curExecAgent.slice(6):(curExecAgent==='chat'?'chat':'');
   const provCtx=(isModelProvider&&typeof resolveModelParamsContext==='function')?resolveModelParamsContext(curExecAgent):null;
   const modelEl=document.getElementById('agentModel');
   const model=(isModelProvider?(curExecParams.model||provCtx?.defaults?.model):'')
     ||(modelEl?modelEl.value:'')
-    ||activeThread?.model
+    ||(resolvedExec.stale?'':activeThread?.model)
     ||ac.default_model
     ||'deepseek-chat';
   const snippet=msg.split(/\r?\n/)[0].slice(0,24).trim();
@@ -5073,9 +5077,11 @@ document.addEventListener('submit',async e=>{
     const rawMsg=String(f.elements.message?.value||'').trim();
     const isDraft=!activeThread||activeThread.isDraft||!activeThread.id;
     const ac=data?.agent_core||{};
-    const curExecAgent=isDraft
-      ?(activeThread?.execAgent||'auto')
-      :(activeThread?.execAgent||activeThread?.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat'));
+    const curExecAgent=(typeof resolveThreadExecState==='function')
+      ?resolveThreadExecState(activeThread,ac,isDraft).agent
+      :(isDraft
+        ?(activeThread?.execAgent||'auto')
+        :(activeThread?.execAgent||activeThread?.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat')));
     const willDispatchTask=curExecAgent!=='chat'&&(isDraft||!curExecAgent.startsWith('model:'));
     if(rawMsg&&typeof dispatchSlashCommand==='function'){
       const tLine=(activeThread?.line!==undefined&&activeThread?.line!==null&&activeThread?.line!=='')?String(activeThread.line):(line||defaultFallbackLine());

@@ -1435,6 +1435,54 @@ function refreshModelParamsPopoverInPlace(){
 let _apCascadeState=null;
 let _apCascadeCloseTimer=0;
 
+function isExecModelProviderReady(agentId){
+  const aid=String(agentId||'').trim().toLowerCase();
+  if(!aid.startsWith('model:'))return true;
+  const pid=aid.slice(6).split(':')[0];
+  const provItems=Array.isArray(data?.providers?.items)?data.providers.items:[];
+  return provItems.some(p=>p&&p.id===pid&&p.ready);
+}
+
+function resolveThreadExecState(thread,ac,isDraftNew=false){
+  const t=thread||{};
+  const core=ac||data?.agent_core||{};
+  const empty=typeof emptyModelParams==='function'?emptyModelParams():{model:'',effort:'',speed:'',context_window:''};
+  const norm=typeof normalizeClientModelParams==='function'?normalizeClientModelParams:(()=>empty);
+  if(isDraftNew){
+    return {agent:t.execAgent||'auto',params:norm(t.execParams),stale:false};
+  }
+  const provItems=Array.isArray(data?.providers?.items)?data.providers.items:[];
+  const readyProviders=provItems.filter(p=>p&&p.ready);
+  const fallbackAgent=()=>{
+    const activePid=String(core.active_provider||'').trim().toLowerCase();
+    if(activePid&&isExecModelProviderReady('model:'+activePid))return 'model:'+activePid;
+    if(readyProviders.length)return readyProviders[0].agent_id||('model:'+readyProviders[0].id);
+    return 'chat';
+  };
+  const rawSaved=String(t.execAgent||t.exec_agent||'').trim().toLowerCase();
+  let agent=rawSaved;
+  let stale=false;
+  if(!agent){
+    agent=fallbackAgent();
+  }else if(!t.execAgent&&agent.startsWith('model:')&&!isExecModelProviderReady(agent)){
+    agent=fallbackAgent();
+    stale=true;
+  }
+  let params=empty;
+  if(t.execParams){
+    params=norm(t.execParams);
+  }else if(!stale&&t.exec_params&&Object.keys(t.exec_params).length){
+    params=norm(t.exec_params);
+  }else if(!stale&&agent.startsWith('model:')&&t.model){
+    const ctx=resolveModelParamsContext(agent);
+    const knownModels=Array.isArray(ctx?.models)?ctx.models:[];
+    if(!knownModels.length||knownModels.some(m=>m&&m.id===t.model)){
+      params=norm({model:t.model});
+    }
+  }
+  return {agent,params,stale};
+}
+
 function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   const aid=String(agentId||'auto').trim().toLowerCase()||'auto';
   const p=normalizeClientModelParams(rawParams);
@@ -1486,7 +1534,7 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     return {
       label:parts.join(' · '),
       icon:'',
-      dot:'ok',
+      dot:isExecModelProviderReady(aid)?'ok':'off',
       logo:logoFor,
       isFast:false,
       hasCustom:Boolean(p.model||p.effort||(supportsCtx&&p.context_window)),
