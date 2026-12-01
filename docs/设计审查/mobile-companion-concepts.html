@@ -1,0 +1,910 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Apliot 移动端遥控终端 · 4 套 UI &amp; 交互设计方案</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 36px 28px 56px;
+    background: #0B0D12;
+    color: #F4F4F5;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  .board-head {
+    max-width: 1720px;
+    margin: 0 auto 28px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+    padding-bottom: 18px;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+  }
+  .board-head h1 {
+    margin: 0 0 6px;
+    font-size: 24px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .board-head p {
+    margin: 0;
+    font-size: 13.5px;
+    color: #A1A1AA;
+  }
+  .board-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 99px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.05);
+    font-size: 12px;
+    color: #D4D4D8;
+  }
+  .board-badge i {
+    width: 7px; height: 7px; border-radius: 50%; background: #10B981; display: inline-block;
+  }
+
+  .grid-4 {
+    max-width: 1720px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(4, 390px);
+    gap: 28px;
+    justify-content: center;
+  }
+  .concept-col {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 390px;
+  }
+  .concept-caption {
+    padding: 0 4px;
+  }
+  .concept-caption h2 {
+    margin: 0 0 4px;
+    font-size: 15.5px;
+    font-weight: 620;
+    color: #FAFAFA;
+  }
+  .concept-caption p {
+    margin: 0;
+    font-size: 12.5px;
+    color: #9CA3AF;
+    line-height: 1.5;
+  }
+
+  /* iPhone 390x844 Frame */
+  .phone {
+    position: relative;
+    width: 390px;
+    height: 844px;
+    border-radius: 46px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 28px 80px rgba(0,0,0,0.65), 0 0 0 1px rgba(255,255,255,0.14);
+  }
+  .phone.is-dark {
+    background: #101216;
+    color: #F4F4F5;
+  }
+  .phone.is-light {
+    background: #F6F7F9;
+    color: #0F172A;
+    box-shadow: 0 28px 80px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.22);
+  }
+
+  /* Status Bar + Dynamic Island */
+  .ios-status {
+    height: 50px;
+    padding: 14px 24px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 4;
+  }
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 112px;
+    height: 30px;
+    border-radius: 99px;
+    background: #000000;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08);
+  }
+  .ios-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+  }
+  .ios-bat {
+    width: 22px; height: 11px; border-radius: 3px;
+    border: 1.3px solid currentColor;
+    padding: 1.5px;
+    display: flex;
+    align-items: center;
+    position: relative;
+  }
+  .ios-bat i {
+    display: block; width: 78%; height: 100%; border-radius: 1px; background: currentColor;
+  }
+  .ios-home-bar {
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .ios-home-bar span {
+    width: 134px;
+    height: 5px;
+    border-radius: 99px;
+    background: currentColor;
+    opacity: 0.28;
+  }
+
+  /* Shared tiny UI primitives */
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot-ok { background: #10B981; }
+  .dot-run { background: #3B82F6; }
+  .dot-warn { background: #F59E0B; }
+  .mono { font-family: var(--font-mono); }
+
+  /* ===========================================================
+     DIRECTION A: 随身指挥台 (Command Feed)
+     =========================================================== */
+  .dir-a .a-head {
+    padding: 8px 16px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  .a-term-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 11px;
+    border-radius: 99px;
+    background: #1A1D24;
+    border: 1px solid rgba(255,255,255,0.1);
+    font-size: 12.5px;
+    font-weight: 560;
+    color: #F4F4F5;
+  }
+  .a-term-pill small { color: #9CA3AF; font-weight: 450; font-size: 11px; }
+  .a-org-chip {
+    padding: 5px 10px;
+    border-radius: 99px;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.09);
+    font-size: 11.5px;
+    color: #D4D4D8;
+  }
+  .a-scroll {
+    flex: 1;
+    overflow: hidden;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .a-sec-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #8E929B;
+    letter-spacing: 0.02em;
+    display: flex;
+    justify-content: space-between;
+  }
+  .a-auth-card {
+    padding: 14px;
+    border-radius: 16px;
+    background: #181B22;
+    border: 1px solid rgba(245,158,11,0.34);
+    display: grid;
+    gap: 10px;
+  }
+  .a-auth-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .a-tag-warn {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; font-weight: 600; color: #FBBF24;
+  }
+  .a-auth-card h3 {
+    margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4;
+  }
+  .a-auth-meta {
+    font-size: 12.5px; color: #A1A1AA; line-height: 1.5;
+  }
+  .a-auth-btns {
+    display: grid;
+    grid-template-columns: 1fr 1.35fr;
+    gap: 8px;
+  }
+  .btn-dark-ghost {
+    height: 38px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.05); color: #E4E4E7; font-size: 13px; font-weight: 560;
+    display: grid; place-items: center;
+  }
+  .btn-dark-solid {
+    height: 38px; border-radius: 10px; border: 0;
+    background: #F4F4F5; color: #111216; font-size: 13px; font-weight: 620;
+    display: grid; place-items: center;
+  }
+  .a-live-card {
+    padding: 13px 14px;
+    border-radius: 15px;
+    background: #16181E;
+    border: 1px solid rgba(255,255,255,0.08);
+    display: grid;
+    gap: 8px;
+  }
+  .a-live-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 13px; font-weight: 580;
+  }
+  .a-stream-2line {
+    display: grid;
+    gap: 3px;
+    padding-left: 10px;
+    border-left: 2px solid rgba(59,130,246,0.45);
+  }
+  .a-stream-2line .l1 { font-size: 12px; color: #9CA3AF; display: flex; align-items: center; gap: 6px; }
+  .a-stream-2line .l2 { font-size: 13px; color: #E4E4E7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .a-art-row {
+    display: flex; gap: 6px; flex-wrap: wrap;
+  }
+  .art-pill-dark {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 9px; border-radius: 8px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1);
+    font-size: 11.5px; color: #E4E4E7;
+  }
+  .art-pill-dark small { color: #8E929B; font-family: var(--font-mono); font-size: 10.5px; }
+
+  .a-dock {
+    padding: 8px 12px 4px;
+    border-top: 1px solid rgba(255,255,255,0.07);
+    background: #13151B;
+    display: grid;
+    gap: 7px;
+  }
+  .a-collab-hint {
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: rgba(59,130,246,0.1);
+    border: 1px solid rgba(59,130,246,0.28);
+    font-size: 11.5px;
+    color: #BFDBFE;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .a-composer {
+    padding: 8px 10px;
+    border-radius: 14px;
+    background: #1B1E26;
+    border: 1px solid rgba(255,255,255,0.12);
+    display: grid;
+    gap: 8px;
+  }
+  .a-comp-text { font-size: 13.5px; color: #D4D4D8; line-height: 1.4; }
+  .a-comp-bar { display: flex; align-items: center; justify-content: space-between; }
+  .a-comp-pills { display: flex; gap: 6px; }
+  .mini-pill {
+    padding: 4px 8px; border-radius: 99px;
+    background: rgba(255,255,255,0.07);
+    font-size: 11px; color: #D4D4D8;
+  }
+  .send-circle-light {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: #F4F4F5; color: #111216;
+    display: grid; place-items: center; font-weight: 700; font-size: 14px;
+  }
+
+  /* ===========================================================
+     DIRECTION B: 掌上像素办公室 (Pocket Office)
+     =========================================================== */
+  .dir-b .b-head {
+    padding: 6px 16px 10px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .b-host-tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; color: #E4E4E7;
+  }
+  .b-host-sub { font-size: 11px; color: #8E929B; }
+  .b-office-stage {
+    margin: 0 14px;
+    height: 296px;
+    border-radius: 18px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background:
+      linear-gradient(to bottom, #1A2233 0%, #1A2233 27%, #141A26 27%, #141A26 100%);
+    position: relative;
+    overflow: hidden;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .b-wall-board {
+    height: 58px;
+    border-radius: 8px;
+    background: #0D131F;
+    border: 1px solid #2A3852;
+    padding: 7px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #93C5FD;
+  }
+  .b-wall-kpis { display: flex; gap: 10px; font-family: var(--font-mono); font-size: 11px; }
+  .b-desks-grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 12px;
+    z-index: 2;
+  }
+  .b-desk {
+    height: 82px;
+    border-radius: 10px;
+    background: #232E44;
+    border: 1px solid #364769;
+    padding: 7px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+  }
+  .b-desk.is-active { border-color: #60A5FA; box-shadow: 0 0 0 2px rgba(59,130,246,0.22); }
+  .b-desk.is-done { border-color: #34D399; box-shadow: 0 0 0 2px rgba(16,185,129,0.22); }
+  .b-desk.is-empty { opacity: 0.48; border-style: dashed; }
+  .b-sprite {
+    width: 24px; height: 24px; border-radius: 6px;
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 700; color: #fff;
+  }
+  .sp-agy { background: #D97706; }
+  .sp-cdx { background: #2563EB; }
+  .sp-ds { background: #0891B2; }
+  .b-desk-name { font-size: 10.5px; font-weight: 600; color: #E2E8F0; }
+  .b-desk-state { font-size: 9.5px; color: #94A3B8; }
+  .b-arc-svg {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3;
+  }
+  .b-drawer {
+    flex: 1;
+    margin-top: 12px;
+    border-radius: 24px 24px 0 0;
+    background: #17191F;
+    border-top: 1px solid rgba(255,255,255,0.12);
+    padding: 10px 16px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+  .b-handle { width: 38px; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.22); margin: 0 auto 2px; }
+  .b-sel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .b-sel-head strong { font-size: 14.5px; }
+  .b-sel-sub { font-size: 12px; color: #9CA3AF; line-height: 1.45; }
+  .b-csv-box {
+    border-radius: 10px;
+    border: 1px solid rgba(255,255,255,0.1);
+    background: #111318;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    display: grid;
+    gap: 5px;
+  }
+  .b-csv-row { display: grid; grid-template-columns: 32px 1fr; gap: 8px; color: #D4D4D8; font-family: var(--font-mono); font-size: 11px; }
+  .b-actions-bar { display: flex; gap: 8px; margin-top: auto; }
+  .b-actions-bar .btn-dark-ghost { flex: 1; height: 38px; }
+  .b-actions-bar .btn-dark-solid { flex: 1.4; height: 38px; }
+
+  /* ===========================================================
+     DIRECTION C: 单手决策流 (Triage Deck)
+     =========================================================== */
+  .dir-c .c-head {
+    padding: 8px 18px 10px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .c-title-wrap strong { display: block; font-size: 17px; font-weight: 680; letter-spacing: -0.02em; }
+  .c-title-wrap small { display: block; font-size: 11.5px; color: #64748B; }
+  .c-host-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 99px;
+    background: #FFFFFF; border: 1px solid #E2E8F0;
+    font-size: 11.5px; font-weight: 580; color: #0F172A;
+    box-shadow: 0 2px 6px rgba(15,23,42,0.04);
+  }
+  .c-body {
+    flex: 1; padding: 6px 16px 12px; display: flex; flex-direction: column; gap: 12px; overflow: hidden;
+  }
+  .c-pulse-bar {
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; color: #334155;
+  }
+  .c-card {
+    flex: 1;
+    border-radius: 20px;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    padding: 16px;
+    box-shadow: 0 12px 32px rgba(15,23,42,0.07);
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .c-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .c-chip { padding: 3px 8px; border-radius: 99px; background: #F1F5F9; color: #334155; font-size: 11px; font-weight: 600; }
+  .c-chip.is-warn { background: #FEF3C7; color: #B45309; }
+  .c-card h3 { margin: 0; font-size: 17px; font-weight: 660; line-height: 1.38; color: #0F172A; }
+  .c-lead { font-size: 13.5px; line-height: 1.58; color: #334155; }
+  .c-art-card {
+    padding: 10px 12px; border-radius: 12px; background: #F8FAFC; border: 1px solid #E2E8F0;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .c-art-card strong { display: block; font-size: 12.5px; color: #0F172A; }
+  .c-art-card small { font-size: 11px; color: #64748B; }
+  .c-collab-note {
+    padding: 8px 11px; border-radius: 10px; background: #F1F5F9;
+    font-size: 12px; color: #475569; line-height: 1.45;
+  }
+  .c-swipe-acts {
+    margin-top: auto;
+    display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px;
+  }
+  .btn-light-ghost {
+    height: 44px; border-radius: 12px; border: 1px solid #CBD5E1; background: #FFFFFF;
+    color: #334155; font-size: 13.5px; font-weight: 600; display: grid; place-items: center;
+  }
+  .btn-light-solid {
+    height: 44px; border-radius: 12px; border: 0; background: #0F172A;
+    color: #FFFFFF; font-size: 13.5px; font-weight: 620; display: grid; place-items: center;
+  }
+  .c-tabbar {
+    height: 54px; border-top: 1px solid #E2E8F0; background: #FFFFFF;
+    padding: 0 18px; display: flex; align-items: center; justify-content: space-between;
+    position: relative;
+  }
+  .c-tab { font-size: 11.5px; font-weight: 560; color: #64748B; display: grid; justify-items: center; gap: 2px; }
+  .c-tab.is-active { color: #0F172A; font-weight: 650; }
+  .c-fab {
+    padding: 8px 14px; border-radius: 99px; background: #0F172A; color: #fff;
+    font-size: 12.5px; font-weight: 620; box-shadow: 0 6px 16px rgba(15,23,42,0.22);
+  }
+
+  /* ===========================================================
+     DIRECTION D: 对话即终端 (Remote Thread)
+     =========================================================== */
+  .dir-d .d-head {
+    padding: 8px 16px 10px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .d-head-left strong { font-size: 17px; font-weight: 660; display: block; }
+  .d-head-left small { font-size: 11.5px; color: #9CA3AF; display: flex; align-items: center; gap: 5px; }
+  .d-list {
+    flex: 1; overflow: hidden; display: flex; flex-direction: column;
+  }
+  .d-row {
+    padding: 12px 16px;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; gap: 11px; align-items: flex-start;
+  }
+  .d-row.is-sel { background: rgba(255,255,255,0.045); }
+  .d-av {
+    width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #fff;
+  }
+  .d-row-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .d-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .d-row-top strong { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .d-row-top small { font-size: 11px; color: #71717A; flex-shrink: 0; }
+  .d-row-sub { font-size: 12px; color: #A1A1AA; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .d-row-tags { display: flex; gap: 5px; margin-top: 2px; }
+  .d-mini-badge {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+    background: rgba(255,255,255,0.07); color: #D4D4D8;
+  }
+  .d-mini-badge.warn { background: rgba(245,158,11,0.16); color: #FBBF24; }
+  .d-mini-badge.ok { background: rgba(16,185,129,0.16); color: #34D399; }
+  .d-dock {
+    padding: 10px 14px 4px;
+    border-top: 1px solid rgba(255,255,255,0.09);
+    background: #14161C;
+    display: grid; gap: 8px;
+  }
+  .d-quick-strip { display: flex; gap: 6px; overflow: hidden; }
+  .d-input-row {
+    height: 38px; border-radius: 99px; background: #1D2028;
+    border: 1px solid rgba(255,255,255,0.12);
+    padding: 0 6px 0 14px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; color: #9CA3AF;
+  }
+</style>
+</head>
+<body>
+  <header class="board-head">
+    <div>
+      <h1>Apliot Mobile Companion · 4 套交互与视觉方案</h1>
+      <p>定位：手机端不做本地模型重推理，通过安全私网 / 局域网实时遥控已绑定的桌面主机，完成派单、授权、看进展、预览产物。</p>
+    </div>
+    <div class="board-badge"><i></i>MacBook Pro 办公室主机已就绪 · 390×844 @2x 实寸设计稿</div>
+  </header>
+
+  <main class="grid-4" id="overviewBoard">
+    <!-- ==================== 方向 A: 随身指挥台 ==================== -->
+    <div class="concept-col">
+      <div class="concept-caption">
+        <h2>方向 A · 随身指挥台（Command Feed）</h2>
+        <p>延续桌面克制深色骨架。顶切受控 Mac 终端，中置授权拍板与两行实时思考流，底置单手快捷指令与智能协同提示。</p>
+      </div>
+      <section class="phone is-dark dir-a" data-dir="a">
+        <div class="ios-status">
+          <span>9:41</span>
+          <div class="dynamic-island"></div>
+          <div class="ios-icons"><span>5G</span><span class="ios-bat"><i></i></span></div>
+        </div>
+        <div class="a-head">
+          <div class="a-term-pill"><i class="dot dot-ok"></i><span>MacBook Pro</span><small>· 办公室 ▾</small></div>
+          <div class="a-org-chip">全部组织线 ▾</div>
+        </div>
+        <div class="a-scroll">
+          <div class="a-sec-label"><span>需你在手机授权 / 验收</span><span>1 项</span></div>
+          <article class="a-auth-card">
+            <div class="a-auth-top">
+              <span class="a-tag-warn"><i class="dot dot-warn"></i>Cua 电脑操控申请 · 个人工作</span>
+              <small class="mono" style="color:#8E929B">刚刚</small>
+            </div>
+            <h3>导出 transcription 前 5 页推荐词并保存 CSV</h3>
+            <div class="a-auth-meta">Antigravity 申请在 Mac 本地 Chrome (:9301) 访问页面并写入 <span class="mono">transcription_google_top5.csv</span>。</div>
+            <div class="a-auth-btns">
+              <div class="btn-dark-ghost">改为沙盒只读</div>
+              <div class="btn-dark-solid">授权 Mac 执行 ›</div>
+            </div>
+          </article>
+
+          <div class="a-sec-label"><span>Mac 主机实时动态</span><span>2 工位运行中</span></div>
+          <article class="a-live-card">
+            <div class="a-live-head">
+              <span>竞品官网定价页与文案对比</span>
+              <span class="mono" style="font-size:11.5px;color:#9CA3AF">18s</span>
+            </div>
+            <div class="a-stream-2line">
+              <div class="l1"><i class="dot dot-run"></i>Codex · 撰写报告</div>
+              <div class="l2">正在核对 pricing-diff.csv 的 12 条价格梯度…</div>
+            </div>
+            <div class="a-art-row">
+              <div class="art-pill-dark"><span>transcription_google_top5.csv</span><small>3.2KB</small></div>
+              <div class="art-pill-dark"><span>pricing_summary.md</span><small>1.8KB</small></div>
+            </div>
+          </article>
+
+          <article class="a-live-card">
+            <div class="a-live-head">
+              <span>本周飞书客户问题高频聚类</span>
+              <span style="font-size:11.5px;color:#34D399">已交付 · 待验收</span>
+            </div>
+            <div class="a-art-row">
+              <div class="art-pill-dark"><span>weekly_issues.csv</span><small>6.4KB</small></div>
+              <div class="art-pill-dark"><span>✓ 一键验收签收</span></div>
+            </div>
+          </article>
+        </div>
+        <div class="a-dock">
+          <div class="a-collab-hint">
+            <span>智能协同：命中进行中「竞品定价」，建议并行共享上下文</span>
+            <span style="font-weight:600">并行 ▾</span>
+          </div>
+          <div class="a-composer">
+            <div class="a-comp-text">帮我按刚刚的前 5 页结果再补一列月搜索量估…</div>
+            <div class="a-comp-bar">
+              <div class="a-comp-pills">
+                <span class="mini-pill">＋ 拍照/文件</span>
+                <span class="mini-pill">自动调度 ▾</span>
+                <span class="mini-pill">授权推进 ▾</span>
+              </div>
+              <div class="send-circle-light">↑</div>
+            </div>
+          </div>
+        </div>
+        <div class="ios-home-bar"><span></span></div>
+      </section>
+    </div>
+
+    <!-- ==================== 方向 B: 掌上像素办公室 ==================== -->
+    <div class="concept-col">
+      <div class="concept-caption">
+        <h2>方向 B · 掌上像素办公室（Pocket Office）</h2>
+        <p>强品牌感：上半屏实时竖版 2×3 像素工位与协作脉冲弧线，下半屏上拉抽屉查看实时流、预览 CSV 与一键验收。</p>
+      </div>
+      <section class="phone is-dark dir-b" data-dir="b">
+        <div class="ios-status">
+          <span>9:41</span>
+          <div class="dynamic-island"></div>
+          <div class="ios-icons"><span>5G</span><span class="ios-bat"><i></i></span></div>
+        </div>
+        <div class="b-head">
+          <div class="b-host-tag"><i class="dot dot-ok"></i>MacBook Pro · 暖木工作室</div>
+          <div class="b-host-sub">在线 · 6 工位 ▾</div>
+        </div>
+        <div class="b-office-stage">
+          <div class="b-wall-board">
+            <span>APLIOT TERMINAL · MAC</span>
+            <div class="b-wall-kpis"><span>RUN 2</span><span style="color:#34D399">DONE 1</span><span style="color:#FBBF24">WAIT 0</span></div>
+          </div>
+          <div class="b-desks-grid">
+            <div class="b-desk is-active">
+              <div class="b-sprite sp-agy">A</div>
+              <div class="b-desk-name">Antigravity #1</div>
+              <div class="b-desk-state">抓取 Top5 CSV</div>
+            </div>
+            <div class="b-desk is-active">
+              <div class="b-sprite sp-cdx">C</div>
+              <div class="b-desk-name">Codex #1</div>
+              <div class="b-desk-state">共享上下文中</div>
+            </div>
+            <div class="b-desk is-done">
+              <div class="b-sprite sp-ds">D</div>
+              <div class="b-desk-name">DeepSeek #1</div>
+              <div class="b-desk-state" style="color:#34D399">待你验收 ✓</div>
+            </div>
+            <div class="b-desk is-empty">
+              <div class="b-desk-name">工位 B1</div>
+              <div class="b-desk-state">空闲就绪</div>
+            </div>
+            <div class="b-desk is-empty">
+              <div class="b-desk-name">工位 B2</div>
+              <div class="b-desk-state">空闲就绪</div>
+            </div>
+            <div class="b-desk is-empty">
+              <div class="b-desk-name">工位 B3</div>
+              <div class="b-desk-state">空闲就绪</div>
+            </div>
+          </div>
+          <svg class="b-arc-svg" viewBox="0 0 362 296" fill="none">
+            <path d="M 65 92 Q 124 68 182 92" stroke="#60A5FA" stroke-width="1.8" stroke-dasharray="4 4"/>
+            <circle cx="124" cy="80" r="3.5" fill="#93C5FD"/>
+          </svg>
+        </div>
+        <div class="b-drawer">
+          <div class="b-handle"></div>
+          <div class="b-sel-head">
+            <strong>Antigravity #1 · transcription 前 5 页 CSV</strong>
+            <span class="mini-pill" style="background:rgba(59,130,246,0.18);color:#93C5FD;white-space:nowrap;flex-shrink:0">执行中 24s</span>
+          </div>
+          <div class="b-sel-sub">正通过上下文桥同步给 Codex #1：已保存 45 条自然排名至主机持久化目录。</div>
+          <div class="b-csv-box">
+            <div style="display:flex;justify-content:space-between;color:#9CA3AF;font-size:11px">
+              <span>📄 transcription_google_top5.csv</span><span>预览前 3 行 ›</span>
+            </div>
+            <div class="b-csv-row"><span>#1</span><span>rev.com</span></div>
+            <div class="b-csv-row"><span>#2</span><span>genome.gov</span></div>
+            <div class="b-csv-row"><span>#3</span><span>transcribe.com</span></div>
+          </div>
+          <div class="a-comp-bar" style="padding:7px 10px;border-radius:12px;background:#222631">
+            <span style="font-size:12.5px;color:#A1A1AA">给办公室下达新指令或追问…</span>
+            <span class="send-circle-light">↑</span>
+          </div>
+          <div class="b-actions-bar">
+            <div class="btn-dark-ghost">接管 Mac 浏览器</div>
+            <div class="btn-dark-solid">验收通过并签收</div>
+          </div>
+        </div>
+        <div class="ios-home-bar"><span></span></div>
+      </section>
+    </div>
+
+    <!-- ==================== 方向 C: 单手决策流 ==================== -->
+    <div class="concept-col">
+      <div class="concept-caption">
+        <h2>方向 C · 单手决策流（Triage Deck）</h2>
+        <p>效率至上（Linear Mobile 灵感）。聚焦通勤单手快速拍板：一屏一张决策卡（授权 / 验收 / 产物预览），底部双大按钮直达。</p>
+      </div>
+      <section class="phone is-light dir-c" data-dir="c">
+        <div class="ios-status">
+          <span>9:41</span>
+          <div class="dynamic-island"></div>
+          <div class="ios-icons"><span>5G</span><span class="ios-bat"><i></i></span></div>
+        </div>
+        <div class="c-head">
+          <div class="c-title-wrap">
+            <strong>待我拍板 (3)</strong>
+            <small>所有模型与浏览器均在绑定主机运行</small>
+          </div>
+          <div class="c-host-pill"><i class="dot dot-ok"></i>Mac 主机 ▾</div>
+        </div>
+        <div class="c-body">
+          <div class="c-pulse-bar">
+            <span style="display:flex;align-items:center;gap:6px"><i class="dot dot-run"></i>Mac 推进中 2 项 · Codex 写入 report.md</span>
+            <span class="mono" style="color:#64748B">18s ›</span>
+          </div>
+          <article class="c-card">
+            <div class="c-card-meta">
+              <span class="c-chip">第 1 / 3 张 · 交付待验收</span>
+              <span class="c-chip is-warn">高优先级</span>
+            </div>
+            <h3>transcription 前 5 页 Google 推荐与 CSV 导出</h3>
+            <div class="c-lead">已完成 5 页快照核对并生成持久化 CSV，共整理 45 条自然排名（唯一域名 42 个）。</div>
+            <div class="c-art-card">
+              <div>
+                <strong>transcription_google_top5.csv</strong>
+                <small>45 行 × 2 列 · 已落盘至 Mac 产物库</small>
+              </div>
+              <span class="c-chip">点按预览 ›</span>
+            </div>
+            <div style="border:1px solid #E2E8F0;border-radius:10px;background:#F8FAFC;padding:8px 11px;display:grid;gap:4px;font-family:var(--font-mono);font-size:11px;color:#334155">
+              <div style="display:flex;justify-content:space-between;color:#64748B;font-size:10.5px;border-bottom:1px solid #E2E8F0;padding-bottom:4px"><span>排行</span><span>域名 (前 3 条摘要)</span></div>
+              <div style="display:flex;justify-content:space-between"><span>1</span><span>rev.com</span></div>
+              <div style="display:flex;justify-content:space-between"><span>2</span><span>genome.gov</span></div>
+              <div style="display:flex;justify-content:space-between"><span>3</span><span>transcribe.com</span></div>
+            </div>
+            <div class="c-collab-note">
+              关联协同：本任务摘要已同步注入「竞品文案对照」并行工位（Codex），无需人工重复合并。
+            </div>
+            <div style="font-size:11.5px;color:#64748B;display:flex;justify-content:space-between">
+              <span>验收者：Codex 复核通过 · SHA-256 已校验</span>
+              <span>2 分钟前</span>
+            </div>
+            <div class="c-swipe-acts">
+              <div class="btn-light-ghost">驳回 · 补充要求</div>
+              <div class="btn-light-solid">✓ 验收通过</div>
+            </div>
+          </article>
+        </div>
+        <div class="c-tabbar">
+          <div class="c-tab is-active"><span>◉</span><span>拍板 (3)</span></div>
+          <div class="c-tab"><span>◎</span><span>动态 (2)</span></div>
+          <div class="c-tab"><span>◫</span><span>产物 (8)</span></div>
+          <div class="c-fab">＋ 交办给 Mac</div>
+        </div>
+        <div class="ios-home-bar"><span></span></div>
+      </section>
+    </div>
+
+    <!-- ==================== 方向 D: 对话即终端 ==================== -->
+    <div class="concept-col">
+      <div class="concept-caption">
+        <h2>方向 D · 对话即终端（Remote Thread）</h2>
+        <p>零学习门槛 IM 列表。按任务对话排列，副标题实时滚动最新思考行与产物角标，点击直进聊天详情或随时语音派单。</p>
+      </div>
+      <section class="phone is-dark dir-d" data-dir="d">
+        <div class="ios-status">
+          <span>9:41</span>
+          <div class="dynamic-island"></div>
+          <div class="ios-icons"><span>5G</span><span class="ios-bat"><i></i></span></div>
+        </div>
+        <div class="d-head">
+          <div class="d-head-left">
+            <strong>Apliot</strong>
+            <small><i class="dot dot-ok"></i>MacBook Pro 在线 · Tailscale 私网 ▾</small>
+          </div>
+          <div class="a-org-chip">终端切换</div>
+        </div>
+        <div class="d-list">
+          <div class="d-row is-sel">
+            <div class="d-av sp-agy">A</div>
+            <div class="d-row-main">
+              <div class="d-row-top"><strong>导出 transcription 前 5 页 CSV</strong><small>刚刚</small></div>
+              <div class="d-row-sub">等待授权：申请使用本机 Chrome (:9301) 写入 CSV</div>
+              <div class="d-row-tags">
+                <span class="d-mini-badge warn">需手机授权</span>
+                <span class="d-mini-badge">个人工作</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="d-row">
+            <div class="d-av sp-cdx">C</div>
+            <div class="d-row-main">
+              <div class="d-row-top"><strong>竞品定价页与转化文案对比</strong><small>18s</small></div>
+              <div class="d-row-sub">思考流：正比对 pricing_diff.csv 第 4–8 行差异…</div>
+              <div class="d-row-tags">
+                <span class="d-mini-badge" style="color:#93C5FD">并行 · 共享前序摘要</span>
+                <span class="d-mini-badge">CSV</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="d-row">
+            <div class="d-av sp-ds">D</div>
+            <div class="d-row-main">
+              <div class="d-row-top"><strong>本周飞书客户反馈聚类报告</strong><small>4m 前</small></div>
+              <div class="d-row-sub">已完成：共汇总 3 个工位结论与 2 份产物，请验收</div>
+              <div class="d-row-tags">
+                <span class="d-mini-badge ok">✓ 待验收</span>
+                <span class="d-mini-badge">weekly.csv</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="d-row">
+            <div class="d-av" style="background:#334155">汇总</div>
+            <div class="d-row-main">
+              <div class="d-row-top"><strong>AI 转写工具 Q4 市场调研总表</strong><small>昨天</small></div>
+              <div class="d-row-sub">已验收交付 · SHA-256 校验一致 · 保留 4 份产物</div>
+              <div class="d-row-tags">
+                <span class="d-mini-badge">已归档</span>
+                <span class="d-mini-badge">4 文件</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="d-row">
+            <div class="d-av sp-cdx">C</div>
+            <div class="d-row-main">
+              <div class="d-row-top"><strong>根据竞品对照改写官网落地页文案</strong><small>排队中</small></div>
+              <div class="d-row-sub">串行等待：待「竞品定价页对比」释放 landing.md 后开工</div>
+              <div class="d-row-tags">
+                <span class="d-mini-badge warn">等待前置依赖</span>
+                <span class="d-mini-badge">研发与产品</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="d-row">
+            <div class="d-av" style="background:#059669">本地</div>
+            <div class="d-row-main">
+              <div class="d-row-top"><strong>11 月个人工作日志逐字归档</strong><small>周三</small></div>
+              <div class="d-row-sub">本机逐字比对通过 · worklog_nov.md 已存</div>
+              <div class="d-row-tags">
+                <span class="d-mini-badge">已验收</span>
+                <span class="d-mini-badge">MD</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="d-dock">
+          <div class="d-quick-strip">
+            <span class="mini-pill">✦ 一键验收 (1)</span>
+            <span class="mini-pill">授权队列 (1)</span>
+            <span class="mini-pill">全部产物 (8)</span>
+          </div>
+          <div class="d-input-row">
+            <span>向 Mac 终端下达指令或按住说话…</span>
+            <span class="send-circle-light">↑</span>
+          </div>
+        </div>
+        <div class="ios-home-bar"><span></span></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,2549 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apliot · 商业产品高保真 UI 设计方案 V2（强层次 · 单焦点 · 全流程）</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background: #E8ECF2;
+    color: #0F172A;
+  }
+  body.export-mode {
+    background: transparent;
+    overflow: hidden;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; }
+
+  /* =========================================================
+     STUDIO BAR (Hidden in ?export= mode)
+     ========================================================= */
+  .studio-bar {
+    position: sticky;
+    top: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 20px;
+    background: rgba(11, 15, 25, 0.95);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    color: #F8FAFC;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+    font-size: 12px;
+  }
+  body.export-mode .studio-bar { display: none; }
+  .studio-brand { display: flex; align-items: center; gap: 10px; font-weight: 600; white-space: nowrap; }
+  .studio-brand-badge {
+    width: 24px; height: 24px; border-radius: 6px;
+    background: linear-gradient(135deg, #10B981, #059669);
+    display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+  }
+  .studio-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+  .studio-group {
+    display: flex; align-items: center; gap: 3px;
+    background: rgba(255,255,255,0.08);
+    padding: 3px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);
+  }
+  .studio-pill {
+    padding: 5px 10px; border-radius: 6px; font-size: 12px; color: #CBD5E1; font-weight: 500;
+    transition: all .14s ease; white-space: nowrap;
+  }
+  .studio-pill:hover { color: #FFFFFF; background: rgba(255,255,255,0.08); }
+  .studio-pill.active { background: #FFFFFF; color: #0F172A; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.25); }
+  .studio-swatch { display: inline-block; width: 8px; height: 8px; border-radius: 99px; margin-right: 5px; vertical-align: middle; }
+  .studio-stage { padding: 24px; display: flex; justify-content: center; align-items: flex-start; }
+  body.export-mode .studio-stage { padding: 0; display: block; }
+
+  /* =========================================================
+     FOUR DISTINCT VISUAL THEMES (Scoped to .apliot-root)
+     ========================================================= */
+  .apliot-root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+    --font-serif: "New York", "Songti SC", "STSong", Georgia, serif;
+    --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --org-support: #0D9488;
+    --org-rnd: #4F46E5;
+    --org-personal: #D97706;
+    font-family: var(--font-sans);
+    color: var(--ink);
+    background: var(--bg-canvas);
+  }
+
+  /* --- A: Porcelain (Ultra-crisp Modern Light SaaS) --- */
+  .apliot-root[data-theme="porcelain"] {
+    --bg-canvas: #F7F8FA;
+    --bg-sidebar: #F1F3F6;
+    --bg-rail: #F2F4F7;
+    --bg-card: #FFFFFF;
+    --bg-subtle: #F8FAFC;
+    --bg-inset: #EFF2F6;
+    --bg-hover: rgba(15, 23, 42, 0.045);
+    --bg-active-nav: #FFFFFF;
+    --sb-ink: #0F172A;
+    --sb-ink-2: #475569;
+    --sb-ink-3: #64748B;
+    --sb-border: rgba(15, 23, 42, 0.08);
+    --sb-active-bg: #FFFFFF;
+    --sb-active-ink: #0F172A;
+    --ink: #0F172A;
+    --ink-2: #475569;
+    --ink-3: #64748B;
+    --border: rgba(15, 23, 42, 0.08);
+    --border-strong: rgba(15, 23, 42, 0.14);
+    --accent: #0D6E55;
+    --accent-hover: #0A5844;
+    --accent-fg: #FFFFFF;
+    --accent-soft: #ECFDF5;
+    --accent-soft-ink: #065F46;
+    --accent-soft-border: #A7F3D0;
+    --ok: #059669;
+    --ok-soft: #ECFDF5;
+    --ok-ink: #047857;
+    --ok-border: #A7F3D0;
+    --info: #0284C7;
+    --info-soft: #F0F9FF;
+    --info-border: #BAE6FD;
+    --warn: #B45309;
+    --warn-soft: #FFFBEB;
+    --warn-border: #FCD34D;
+    --danger: #DC2626;
+    --danger-soft: #FEF2F2;
+    --shadow-focus: 0 1px 3px rgba(15,23,42,0.05), 0 12px 32px rgba(15,23,42,0.06);
+    --shadow-card: 0 1px 2px rgba(15,23,42,0.04), 0 4px 14px rgba(15,23,42,0.03);
+    --shadow-float: 0 20px 50px rgba(15,23,42,0.14), 0 4px 12px rgba(15,23,42,0.06);
+    --radius-card: 14px;
+    --radius-btn: 8px;
+    --radius-chip: 6px;
+    --heading-font: var(--font-sans);
+    --heading-weight: 650;
+    --focus-border: rgba(13, 110, 85, 0.22);
+    --focus-top-highlight: none;
+    --accent-glow: 0 2px 8px rgba(13, 110, 85, 0.20);
+    --canvas-glow: none;
+    --board-outer-bg: #ECEFF4;
+    --device-frame-bg: #18181B;
+  }
+
+  /* --- B: Editorial (Warm Linen Paper + Expressive Serif + Botanical Green) --- */
+  .apliot-root[data-theme="editorial"] {
+    --bg-canvas: #FAF7F0;
+    --bg-sidebar: #EFE9DC;
+    --bg-rail: #F3EDE0;
+    --bg-card: #FFFFFF;
+    --bg-subtle: #FBF8F2;
+    --bg-inset: #EDE6D8;
+    --bg-hover: rgba(45, 34, 18, 0.05);
+    --sb-ink: #1F1B16;
+    --sb-ink-2: #5C5347;
+    --sb-ink-3: #867B6C;
+    --sb-border: #E2D9C8;
+    --sb-active-bg: #FFFFFF;
+    --sb-active-ink: #1B5E4A;
+    --ink: #1F1B16;
+    --ink-2: #5B5246;
+    --ink-3: #857B6D;
+    --border: #E5DCCB;
+    --border-strong: #D2C6B0;
+    --accent: #1B5E4A;
+    --accent-hover: #144838;
+    --accent-fg: #FFFFFF;
+    --accent-soft: #ECF5F0;
+    --accent-soft-ink: #154B3B;
+    --accent-soft-border: #B6D7C7;
+    --ok: #059669;
+    --ok-soft: #ECFDF5;
+    --ok-ink: #047857;
+    --ok-border: #A7F3D0;
+    --info: #1D4ED8;
+    --info-soft: #EFF6FF;
+    --info-border: #BFDBFE;
+    --warn: #B85020;
+    --warn-soft: #FEF5EC;
+    --warn-border: #F5CBA7;
+    --danger: #B91C1C;
+    --danger-soft: #FEF2F2;
+    --shadow-focus: 0 2px 8px rgba(45,34,18,0.04), 0 16px 36px rgba(45,34,18,0.06);
+    --shadow-card: 0 2px 6px rgba(45,34,18,0.03), 0 8px 20px rgba(45,34,18,0.04);
+    --shadow-float: 0 24px 48px rgba(45,34,18,0.14), 0 4px 12px rgba(45,34,18,0.06);
+    --radius-card: 18px;
+    --radius-btn: 11px;
+    --radius-chip: 999px;
+    --heading-font: var(--font-serif);
+    --heading-weight: 700;
+    --focus-border: #D9CEBA;
+    --focus-top-highlight: none;
+    --accent-glow: 0 3px 10px rgba(27, 94, 74, 0.22);
+    --canvas-glow: none;
+    --board-outer-bg: #EAE3D5;
+    --device-frame-bg: #29231E;
+  }
+
+  /* --- C: Obsidian (Deep AI Command Center · Linear Dark / Raycast) --- */
+  .apliot-root[data-theme="obsidian"] {
+    --bg-canvas: #07090D;
+    --bg-sidebar: #0C0F16;
+    --bg-rail: #0B0E14;
+    --bg-card: #121721;
+    --bg-subtle: #161C28;
+    --bg-inset: #0A0D13;
+    --bg-hover: rgba(255, 255, 255, 0.05);
+    --sb-ink: #F3F4F6;
+    --sb-ink-2: #9CA3AF;
+    --sb-ink-3: #6B7280;
+    --sb-border: rgba(255, 255, 255, 0.08);
+    --sb-active-bg: rgba(255, 255, 255, 0.085);
+    --sb-active-ink: #FFFFFF;
+    --ink: #F3F4F6;
+    --ink-2: #9CA3AF;
+    --ink-3: #6B7280;
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --accent: #059669;
+    --accent-hover: #10B981;
+    --accent-fg: #FFFFFF;
+    --accent-soft: rgba(16, 185, 129, 0.14);
+    --accent-soft-ink: #34D399;
+    --accent-soft-border: rgba(16, 185, 129, 0.30);
+    --ok: #10B981;
+    --ok-soft: rgba(16, 185, 129, 0.14);
+    --ok-ink: #34D399;
+    --ok-border: rgba(16, 185, 129, 0.30);
+    --info: #38BDF8;
+    --info-soft: rgba(56, 189, 248, 0.12);
+    --info-border: rgba(56, 189, 248, 0.28);
+    --warn: #FBBF24;
+    --warn-soft: rgba(245, 158, 11, 0.13);
+    --warn-border: rgba(245, 158, 11, 0.32);
+    --danger: #F87171;
+    --danger-soft: rgba(239, 68, 68, 0.13);
+    --org-support: #2DD4BF;
+    --org-rnd: #818CF8;
+    --org-personal: #FBBF24;
+    --shadow-focus: 0 1px 0 0 rgba(52,211,153,0.22) inset, 0 20px 50px rgba(0,0,0,0.65);
+    --shadow-card: 0 1px 0 0 rgba(255,255,255,0.04) inset, 0 10px 30px rgba(0,0,0,0.45);
+    --shadow-float: 0 28px 64px rgba(0,0,0,0.75), 0 0 0 1px rgba(255,255,255,0.1);
+    --radius-card: 12px;
+    --radius-btn: 8px;
+    --radius-chip: 6px;
+    --heading-font: var(--font-sans);
+    --heading-weight: 600;
+    --focus-border: rgba(16, 185, 129, 0.28);
+    --focus-top-highlight: linear-gradient(90deg, transparent, rgba(52,211,153,0.45), transparent);
+    --accent-glow: 0 4px 18px rgba(16, 185, 129, 0.28);
+    --canvas-glow: radial-gradient(ellipse 65% 32% at 50% -10%, rgba(16, 185, 129, 0.14), transparent);
+    --board-outer-bg: #040507;
+    --device-frame-bg: #05070B;
+  }
+
+  /* --- D: Enterprise (Stripe / Navy-Slate Contrast B2B Precision) --- */
+  .apliot-root[data-theme="enterprise"] {
+    --bg-canvas: #F5F7FB;
+    --bg-sidebar: #0F172A;
+    --bg-rail: #EDF1F7;
+    --bg-card: #FFFFFF;
+    --bg-subtle: #F8FAFC;
+    --bg-inset: #E8EEF5;
+    --bg-hover: rgba(37, 99, 235, 0.05);
+    --sb-ink: #F8FAFC;
+    --sb-ink-2: #CBD5E1;
+    --sb-ink-3: #64748B;
+    --sb-border: rgba(255, 255, 255, 0.10);
+    --sb-active-bg: rgba(37, 99, 235, 0.22);
+    --sb-active-ink: #FFFFFF;
+    --ink: #0F172A;
+    --ink-2: #334155;
+    --ink-3: #64748B;
+    --border: #D8E0EB;
+    --border-strong: #BFC9D9;
+    --accent: #2563EB;
+    --accent-hover: #1D4ED8;
+    --accent-fg: #FFFFFF;
+    --accent-soft: #EFF6FF;
+    --accent-soft-ink: #1D4ED8;
+    --accent-soft-border: #BFDBFE;
+    --ok: #059669;
+    --ok-soft: #ECFDF5;
+    --ok-ink: #047857;
+    --ok-border: #A7F3D0;
+    --info: #0284C7;
+    --info-soft: #F0F9FF;
+    --info-border: #BAE6FD;
+    --warn: #B45309;
+    --warn-soft: #FFFBEB;
+    --warn-border: #FCD34D;
+    --danger: #DC2626;
+    --danger-soft: #FEF2F2;
+    --shadow-focus: 0 2px 4px rgba(15,23,42,0.06), 0 12px 28px rgba(15,23,42,0.07);
+    --shadow-card: 0 1px 2px rgba(15,23,42,0.05);
+    --shadow-float: 0 20px 44px rgba(15,23,42,0.16);
+    --radius-card: 8px;
+    --radius-btn: 6px;
+    --radius-chip: 4px;
+    --heading-font: var(--font-sans);
+    --heading-weight: 650;
+    --focus-border: #93C5FD;
+    --focus-top-highlight: none;
+    --accent-glow: 0 2px 8px rgba(37, 99, 235, 0.22);
+    --canvas-glow: none;
+    --board-outer-bg: #E3E9F2;
+    --device-frame-bg: #0F172A;
+  }
+
+  /* =========================================================
+     PRIMITIVES & TYPOGRAPHY
+     ========================================================= */
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .tnum { font-variant-numeric: tabular-nums; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .h-title {
+    font-family: var(--heading-font);
+    font-weight: var(--heading-weight);
+    letter-spacing: -0.025em;
+  }
+
+  /* Buttons — Strict Hierarchy (Only ONE Primary Hero CTA per viewport) */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 34px; padding: 0 13px; border-radius: var(--radius-btn);
+    font-size: 13px; font-weight: 550; border: 1px solid var(--border);
+    background: var(--bg-card); color: var(--ink);
+    transition: all .14s ease; white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+  .btn-lg { height: 42px; padding: 0 20px; font-size: 14px; font-weight: 600; }
+  .btn-hero { height: 44px; padding: 0 22px; font-size: 14px; font-weight: 650; }
+  .btn-primary {
+    background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
+    box-shadow: var(--accent-glow);
+  }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-secondary-dark {
+    background: var(--ink); border-color: var(--ink); color: var(--bg-card);
+  }
+  .apliot-root[data-theme="obsidian"] .btn-secondary-dark {
+    background: #1F2937; border-color: rgba(255,255,255,0.16); color: #F9FAFB;
+  }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+  .btn-ghost:hover { background: var(--bg-hover); color: var(--ink); }
+  .btn-link {
+    border: 0; background: transparent; padding: 0; height: auto;
+    color: var(--accent-soft-ink); font-size: 12.5px; font-weight: 600;
+  }
+  .btn-warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+
+  /* Minimal Org Line & Semantic Status (No Badge Soup!) */
+  .org-tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; color: var(--ink-2); white-space: nowrap;
+  }
+  .org-dot { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; }
+  .dot-support { background: var(--org-support); }
+  .dot-rnd { background: var(--org-rnd); }
+  .dot-personal { background: var(--org-personal); }
+
+  .pill-status {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: var(--radius-chip);
+    font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  }
+  .pill-ok { background: var(--ok-soft); color: var(--ok-ink); }
+  .pill-run { background: var(--info-soft); color: var(--info); }
+  .pill-warn { background: var(--warn-soft); color: var(--warn); }
+  .pill-muted { background: var(--bg-inset); color: var(--ink-2); }
+
+  .status-dot { width: 7px; height: 7px; border-radius: 99px; display: inline-block; flex-shrink: 0; }
+  .s-ok { background: #10B981; box-shadow: 0 0 0 3px rgba(16,185,129,0.16); }
+  .s-run { background: #0EA5E9; box-shadow: 0 0 0 3px rgba(14,165,233,0.16); }
+  .s-warn { background: #F59E0B; box-shadow: 0 0 0 3px rgba(245,158,11,0.18); }
+  .s-off { background: #94A3B8; }
+
+  .icon { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.65; fill: none; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .icon-sm { width: 13px; height: 13px; }
+
+  /* 3-Tier Surface Depth System */
+  .focus-stage {
+    background: var(--bg-card);
+    border: 1px solid var(--focus-border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-focus);
+    position: relative;
+    overflow: hidden;
+  }
+  .focus-stage::before {
+    content: "";
+    position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    background: var(--focus-top-highlight);
+    pointer-events: none;
+  }
+  .apliot-root[data-theme="enterprise"] .focus-stage {
+    border-top: 3px solid var(--accent);
+  }
+  .quiet-list {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--bg-card);
+    overflow: hidden;
+  }
+  .quiet-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .quiet-row:last-child { border-bottom: 0; }
+  .quiet-row:hover { background: var(--bg-hover); }
+
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+  }
+
+  /* =========================================================
+     DESKTOP WORKBENCH SHELL (1440 x 900)
+     ========================================================= */
+  .desktop-frame {
+    width: 1440px;
+    height: 900px;
+    background: var(--bg-canvas);
+    background-image: var(--canvas-glow);
+    display: grid;
+    grid-template-columns: 228px 1fr;
+    overflow: hidden;
+    position: relative;
+  }
+  .desktop-frame.bordered-window {
+    border-radius: 16px;
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-float);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--sb-border);
+    display: flex; flex-direction: column;
+    padding: 16px 12px 14px; gap: 18px;
+    height: 100%; overflow: hidden;
+    color: var(--sb-ink);
+  }
+  .sb-brand { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px; }
+  .sb-brand-left { display: flex; align-items: center; gap: 9px; }
+  .sb-logo {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: var(--accent); color: var(--accent-fg);
+    display: grid; place-items: center; box-shadow: var(--accent-glow);
+  }
+  .sb-brand-name { font-size: 15.5px; font-weight: 700; letter-spacing: -0.02em; color: var(--sb-ink); }
+  .sb-brand-sub { font-size: 11px; color: var(--sb-ink-3); }
+  .sb-search {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px; border-radius: var(--radius-btn);
+    background: rgba(128,128,128,0.08);
+    border: 1px solid var(--sb-border);
+    color: var(--sb-ink-3); font-size: 12.5px;
+  }
+  .sb-kbd {
+    font-family: var(--font-mono); font-size: 10.5px;
+    padding: 1px 5px; border-radius: 4px;
+    border: 1px solid var(--sb-border); color: var(--sb-ink-3);
+  }
+  .sb-section-label {
+    font-size: 11px; font-weight: 600; color: var(--sb-ink-3);
+    padding: 0 8px; margin-bottom: 5px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .sb-nav { display: flex; flex-direction: column; gap: 2px; }
+  .sb-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 9px; border-radius: var(--radius-btn);
+    font-size: 13px; font-weight: 500; color: var(--sb-ink-2);
+    border-left: 3px solid transparent; transition: all .12s ease; text-align: left;
+  }
+  .sb-item:hover { background: rgba(128,128,128,0.09); color: var(--sb-ink); }
+  .sb-item.active {
+    background: var(--sb-active-bg); color: var(--sb-active-ink); font-weight: 650;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .apliot-root[data-theme="enterprise"] .sb-item.active {
+    border-left: 3px solid #60A5FA;
+    box-shadow: none;
+  }
+  .sb-item-left { display: flex; align-items: center; gap: 9px; }
+  .sb-count {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    padding: 1px 6px; border-radius: 99px;
+    background: rgba(128,128,128,0.14); color: var(--sb-ink-2);
+  }
+  .sb-item.active .sb-count { background: var(--accent); color: #fff; }
+  .sb-footer {
+    margin-top: auto; padding-top: 10px; border-top: 1px solid var(--sb-border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .sb-device-pill {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: var(--radius-btn);
+    background: rgba(128,128,128,0.08); border: 1px solid var(--sb-border);
+    font-size: 11.5px; color: var(--sb-ink-2);
+  }
+
+  /* Main Pane + Topbar */
+  .main-pane { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+  .topbar {
+    height: 52px; flex-shrink: 0; border-bottom: 1px solid var(--border);
+    padding: 0 28px; display: flex; align-items: center; justify-content: space-between;
+    background: var(--bg-canvas);
+  }
+  .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .topbar-title { font-family: var(--heading-font); font-size: 16.5px; font-weight: var(--heading-weight); letter-spacing: -0.02em; }
+  .topbar-meta { font-size: 12px; color: var(--ink-3); padding-left: 12px; border-left: 1px solid var(--border); }
+  .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .macos-dots { display: flex; align-items: center; gap: 6px; padding-right: 10px; border-right: 1px solid var(--border); }
+  .macos-dot { width: 10px; height: 10px; border-radius: 99px; display: inline-block; }
+
+  /* Workflow Pipeline Strip (Explicit Process Map) */
+  .flow-strip {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 28px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .flow-step {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-btn);
+    border: 1px solid transparent;
+    text-align: left;
+    transition: all .12s ease;
+  }
+  .flow-step:hover { background: var(--bg-hover); }
+  .flow-step.active {
+    background: var(--bg-card);
+    border-color: var(--border-strong);
+    box-shadow: 0 1px 3px rgba(15,23,42,0.05);
+  }
+  .flow-step-num {
+    width: 20px; height: 20px; border-radius: 99px;
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    background: var(--bg-inset); color: var(--ink-2); flex-shrink: 0;
+  }
+  .flow-step.active .flow-step-num { background: var(--accent); color: var(--accent-fg); }
+  .flow-step.warn .flow-step-num { background: var(--warn-soft); color: var(--warn); }
+  .flow-step-name { font-size: 12.5px; font-weight: 650; color: var(--ink); }
+  .flow-step-sub { font-size: 11px; color: var(--ink-3); }
+  .flow-arrow { color: var(--ink-3); opacity: 0.55; }
+
+  /* Two-Column Workspace Body */
+  .today-shell {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 292px;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .today-main {
+    padding: 22px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .today-rail {
+    background: var(--bg-rail);
+    border-left: 1px solid var(--border);
+    padding: 20px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    overflow: hidden;
+  }
+  .rail-block { display: flex; flex-direction: column; gap: 8px; }
+  .rail-block + .rail-block { padding-top: 16px; border-top: 1px solid var(--border); }
+  .rail-h {
+    font-size: 11.5px; font-weight: 650; color: var(--ink-3);
+    display: flex; align-items: center; justify-content: space-between;
+    letter-spacing: 0.02em;
+  }
+  .rail-link-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 9px; border-radius: var(--radius-btn);
+    transition: background .12s ease;
+  }
+  .rail-link-row:hover { background: var(--bg-hover); }
+
+  /* Hero Decision Card */
+  .decision-card {
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .decision-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  }
+  .decision-title {
+    font-family: var(--heading-font);
+    font-size: 20px;
+    font-weight: var(--heading-weight);
+    color: var(--ink);
+    margin: 5px 0 4px;
+    letter-spacing: -0.025em;
+  }
+  .excerpt-panel {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius-card) - 4px);
+    padding: 12px 15px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .excerpt-item {
+    display: grid; grid-template-columns: 24px 48px 1fr auto;
+    align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.45;
+  }
+  .avatar-mini {
+    width: 22px; height: 22px; border-radius: 99px;
+    background: var(--bg-inset); color: var(--ink-2);
+    font-size: 11px; font-weight: 700; display: grid; place-items: center;
+  }
+  .contract-bar {
+    display: grid;
+    grid-template-columns: 1.05fr 1.25fr 0.85fr auto;
+    align-items: center;
+    gap: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .contract-k { font-size: 11px; color: var(--ink-3); margin-bottom: 2px; }
+  .contract-v { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+
+  .section-row-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .section-label { font-size: 12px; font-weight: 650; color: var(--ink-3); }
+
+  /* =========================================================
+     BOARD 2: TWO-STEP ASSIGN (Clear Left -> Right Contract)
+     ========================================================= */
+  .modal-backdrop {
+    position: absolute; inset: 0;
+    background: rgba(15, 23, 42, 0.38);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    display: grid; place-items: center; padding: 28px; z-index: 20;
+  }
+  .apliot-root[data-theme="obsidian"] .modal-backdrop { background: rgba(3, 5, 8, 0.74); }
+  .assign-dialog {
+    width: 980px; max-width: 100%;
+    background: var(--bg-card); border: 1px solid var(--border-strong);
+    border-radius: calc(var(--radius-card) + 4px);
+    box-shadow: var(--shadow-float); overflow: hidden;
+  }
+  .assign-head {
+    padding: 15px 24px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .assign-cols { display: grid; grid-template-columns: 1.15fr 0.95fr; }
+  .assign-left { padding: 24px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 18px; }
+  .assign-right { padding: 24px; background: var(--bg-rail); display: flex; flex-direction: column; gap: 14px; }
+  .step-tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 700; color: var(--accent-soft-ink);
+  }
+  .prompt-area {
+    padding: 16px; border-radius: var(--radius-card);
+    border: 1.5px solid var(--accent); background: var(--bg-card);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    font-size: 15px; line-height: 1.65; color: var(--ink); font-weight: 500;
+  }
+  .attr-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border-radius: var(--radius-btn);
+    border: 1px solid var(--border); background: var(--bg-subtle);
+    font-size: 12px; color: var(--ink-2);
+  }
+  .attr-chip strong { color: var(--ink); }
+
+  /* =========================================================
+     BOARD 3: DELIVERABLE READER + SEAMLESS AUDIT PANEL
+     ========================================================= */
+  .reader-shell {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 330px;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .reader-canvas {
+    padding: 24px 36px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .reader-paper {
+    flex: 1;
+    padding: 26px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .doc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .doc-table th {
+    text-align: left; font-size: 11.5px; font-weight: 650; color: var(--ink-3);
+    padding: 9px 10px; border-bottom: 1px solid var(--border-strong);
+  }
+  .doc-table td {
+    padding: 11px 10px; border-bottom: 1px solid var(--border);
+    color: var(--ink-2); vertical-align: top; line-height: 1.5;
+  }
+  .doc-table td strong { color: var(--ink); }
+  .loop-footer {
+    margin-top: auto;
+    padding: 12px 16px;
+    border-radius: var(--radius-btn);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .tl-item { display: grid; grid-template-columns: 18px 1fr; gap: 10px; font-size: 12px; }
+  .tl-dot {
+    width: 16px; height: 16px; border-radius: 99px; display: grid; place-items: center;
+    background: var(--ok-soft); color: var(--ok-ink); margin-top: 2px;
+  }
+
+  /* =========================================================
+     BOARD 4: MASTER-DETAIL RUNNING & EXCEPTION INTERVENTION
+     ========================================================= */
+  .master-detail {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 320px 1fr;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .md-list {
+    background: var(--bg-rail);
+    border-right: 1px solid var(--border);
+    padding: 18px 14px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .md-item {
+    padding: 12px 13px;
+    border-radius: var(--radius-btn);
+    border: 1px solid transparent;
+    display: flex; flex-direction: column; gap: 5px;
+    text-align: left;
+  }
+  .md-item.active {
+    background: var(--bg-card);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card);
+  }
+  .md-detail {
+    padding: 26px 32px;
+    display: flex; flex-direction: column; gap: 18px;
+    overflow: hidden;
+  }
+  .pipeline-4 {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  .pipe-box {
+    padding: 11px 13px; border-radius: var(--radius-btn);
+    border: 1px solid var(--border); background: var(--bg-subtle);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .pipe-box.done { background: var(--ok-soft); border-color: var(--ok-border); }
+  .pipe-box.halt { background: var(--warn-soft); border-color: var(--warn-border); }
+  .three-step-decision {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+  .decision-col {
+    padding: 14px 16px;
+    border-radius: var(--radius-btn);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+
+  /* =========================================================
+     BOARD 5 & 6: KNOWLEDGE + SETTINGS
+     ========================================================= */
+  .page-pad {
+    flex: 1;
+    padding: 22px 28px;
+    display: flex; flex-direction: column; gap: 18px;
+    overflow: hidden;
+  }
+  .rsi-loop-bar {
+    display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 12px;
+    padding: 12px 16px; border-radius: var(--radius-card);
+    background: var(--bg-subtle); border: 1px solid var(--border);
+  }
+  .toggle-pill { width: 36px; height: 20px; border-radius: 99px; background: var(--border-strong); position: relative; flex-shrink: 0; }
+  .toggle-pill.on { background: var(--accent); }
+  .toggle-pill::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 99px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+  }
+  .toggle-pill.on::after { left: 18px; }
+
+  /* =========================================================
+     MOBILE TRIPLE STORYBOARD (1440 x 980)
+     ========================================================= */
+  .mobile-board {
+    width: 1440px; height: 980px; background: var(--board-outer-bg);
+    padding: 24px 36px 26px; display: flex; flex-direction: column; gap: 16px; overflow: hidden;
+  }
+  .board-header-row { display: flex; align-items: flex-end; justify-content: space-between; }
+  .board-kicker { font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent-soft-ink); margin-bottom: 3px; }
+  .board-title { font-family: var(--heading-font); font-size: 22px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+  .phones-story {
+    display: grid;
+    grid-template-columns: 390px 44px 390px 44px 390px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .story-connector {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    color: var(--ink-3); font-size: 11px; font-weight: 600;
+  }
+  .story-circle {
+    width: 30px; height: 30px; border-radius: 99px;
+    background: var(--bg-card); border: 1px solid var(--border-strong);
+    display: grid; place-items: center; color: var(--accent-soft-ink);
+    box-shadow: var(--shadow-card);
+  }
+  .phone-col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .phone-label { font-size: 12.5px; font-weight: 650; color: var(--ink-2); display: flex; align-items: center; gap: 7px; }
+  .step-badge-num {
+    width: 20px; height: 20px; border-radius: 99px;
+    background: var(--accent); color: var(--accent-fg);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    display: grid; place-items: center;
+  }
+  .iphone-shell {
+    width: 390px; height: 822px; border-radius: 44px; background: var(--device-frame-bg);
+    padding: 10px; box-shadow: var(--shadow-float); border: 1px solid rgba(255,255,255,0.12);
+    display: flex; flex-direction: column;
+  }
+  .iphone-screen {
+    flex: 1; border-radius: 35px; background: var(--bg-canvas); background-image: var(--canvas-glow);
+    overflow: hidden; display: flex; flex-direction: column; position: relative;
+  }
+  .ios-statusbar {
+    height: 40px; padding: 10px 22px 0; display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 650; color: var(--ink); flex-shrink: 0;
+  }
+  .dynamic-island { width: 96px; height: 24px; border-radius: 99px; background: #09090B; }
+  .m-topbar {
+    padding: 8px 16px 10px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .m-body { flex: 1; padding: 12px 14px; display: flex; flex-direction: column; gap: 11px; overflow: hidden; }
+  .m-tabbar {
+    height: 68px; padding: 6px 10px 14px; border-top: 1px solid var(--border);
+    background: var(--bg-card); display: grid; grid-template-columns: repeat(4, 1fr); align-items: center; flex-shrink: 0;
+  }
+  .m-tab { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 550; color: var(--ink-3); }
+  .m-tab.active { color: var(--accent-soft-ink); font-weight: 650; }
+  .m-sticky-cta {
+    padding: 11px 14px 18px; border-top: 1px solid var(--border); background: var(--bg-card);
+    display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  }
+
+  /* =========================================================
+     HERO STYLE SHOWCASE BOARD (1840 x 1040)
+     ========================================================= */
+  .hero-board {
+    width: 1840px; height: 1040px; background: var(--board-outer-bg);
+    padding: 26px 36px; display: flex; flex-direction: column; gap: 18px; overflow: hidden;
+  }
+  .hero-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 24px;
+    padding: 16px 22px; border-radius: 16px; background: var(--bg-card);
+    border: 1px solid var(--border); box-shadow: var(--shadow-card);
+  }
+  .hero-swatches { display: flex; align-items: center; gap: 9px; }
+  .swatch-chip {
+    display: flex; align-items: center; gap: 7px; padding: 6px 10px;
+    border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border); font-size: 11.5px;
+  }
+  .swatch-dot { width: 16px; height: 16px; border-radius: 5px; border: 1px solid rgba(128,128,128,0.22); }
+  .hero-stage { position: relative; height: 814px; display: flex; align-items: center; }
+  .hero-desktop-wrap {
+    width: 1440px; height: 900px; transform: scale(0.90); transform-origin: left center;
+    border-radius: 16px; overflow: hidden; box-shadow: var(--shadow-float); border: 1px solid var(--border-strong);
+  }
+  .hero-phone-wrap {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%) scale(0.95);
+    transform-origin: right center; z-index: 10;
+  }
+  .hero-spec-strip {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 20px; border-radius: 12px; background: var(--bg-card);
+    border: 1px solid var(--border); font-size: 12px; color: var(--ink-2);
+  }
+</style>
+</head>
+<body>
+
+<div class="studio-bar" id="studioBar">
+  <div class="studio-brand">
+    <div class="studio-brand-badge">a</div>
+    <div>
+      <div>Apliot UI 重构高保真原型 V2</div>
+      <div style="font-size:11px;color:#94A3B8;font-weight:400;">强层次景深 × 单一视觉焦点 × 四步显性工作流</div>
+    </div>
+  </div>
+  <div class="studio-controls">
+    <div class="studio-group">
+      <button class="studio-pill" data-theme-btn="porcelain"><span class="studio-swatch" style="background:#0D6E55"></span>A 极简浅色</button>
+      <button class="studio-pill" data-theme-btn="editorial"><span class="studio-swatch" style="background:#1B5E4A;border:1px solid #D2C6B0"></span>B 温暖编辑</button>
+      <button class="studio-pill" data-theme-btn="obsidian"><span class="studio-swatch" style="background:#10B981"></span>C 暗黑指挥台</button>
+      <button class="studio-pill active" data-theme-btn="enterprise"><span class="studio-swatch" style="background:#2563EB"></span>D 精密商务（已定稿）</button>
+    </div>
+    <div class="studio-group">
+      <button class="studio-pill active" data-board-btn="desktop-today">1 今天工作台</button>
+      <button class="studio-pill" data-board-btn="desktop-assign">2 两步交办</button>
+      <button class="studio-pill" data-board-btn="desktop-deliverable">3 交付阅读</button>
+      <button class="studio-pill" data-board-btn="desktop-running-exception">4 跟进与例外</button>
+      <button class="studio-pill" data-board-btn="desktop-knowledge-rsi">5 知识与学习</button>
+      <button class="studio-pill" data-board-btn="desktop-connections-settings">6 接入与设置</button>
+      <button class="studio-pill" data-board-btn="mobile-core-confirm">7 手机确认闭环</button>
+      <button class="studio-pill" data-board-btn="mobile-deliverable-exception">8 手机阅读与例外</button>
+      <button class="studio-pill" data-board-btn="hero-style">全景对比板</button>
+    </div>
+  </div>
+</div>
+
+<div class="studio-stage">
+  <div class="apliot-root" id="apliotRoot" data-theme="enterprise"></div>
+</div>
+
+<script>
+(function () {
+  const ICONS = {
+    logo: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3L4 20h4.2l1.6-3.8h4.4L15.8 20H20L12 3z"/><path d="M10.8 12.8L12 9.7l1.2 3.1h-2.4z" fill="currentColor" stroke="none"/></svg>',
+    inbox: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>',
+    flow: '<svg class="icon" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg>',
+    target: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
+    book: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5a2.5 2.5 0 0 0-2.5 2.5z"/><path d="M4 5.5v15"/><path d="M9 8h7M9 12h5"/></svg>',
+    settings: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>',
+    plus: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+    search: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+    check: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+    alert: '<svg class="icon" viewBox="0 0 24 24"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+    arrow: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+    chevronDown: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+    copy: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    download: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>',
+    pause: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
+    phone: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></svg>',
+    laptop: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>',
+    close: '<svg class="icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+    back: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>'
+  };
+
+  const THEMES = {
+    porcelain: {
+      name: '风格 A · 现代极简浅色生产力（Porcelain）',
+      ref: '对标 Linear Light / Notion / 飞书高定 · 主推默认',
+      desc: '冷灰白三级景深 + 极简无框次级列表 + 全屏唯一墨绿主按钮，日常办公与阅读零干扰。',
+      swatches: [
+        { label: '画布 #F7F8FA', hex: '#F7F8FA' },
+        { label: '辅助栏 #F2F4F7', hex: '#F2F4F7' },
+        { label: '墨绿 #0D6E55', hex: '#0D6E55' },
+        { label: '深墨 #0F172A', hex: '#0F172A' },
+        { label: '警示 #B45309', hex: '#B45309' }
+      ],
+      specs: '圆角 14px / 8px · 3 级表面景深 · 全屏 Single Hero CTA'
+    },
+    editorial: {
+      name: '风格 B · 温暖克制编辑风（Editorial）',
+      ref: '对标 Claude / Craft / Things 3 · 温润亚麻纸 + 衬线标题',
+      desc: '浓郁宣纸暖色体系搭配醒目中式衬线标题与大圆角，突出「个人工作台」沉静阅读与写作质感。',
+      swatches: [
+        { label: '亚麻 #FAF7F0', hex: '#FAF7F0' },
+        { label: '暖米 #EFE9DC', hex: '#EFE9DC' },
+        { label: '森林 #1B5E4A', hex: '#1B5E4A' },
+        { label: '暖炭 #1F1B16', hex: '#1F1B16' },
+        { label: '陶土 #B85020', hex: '#B85020' }
+      ],
+      specs: '圆角 18px / 胶囊 · Songti SC / Georgia 衬线标题 · 暖石描边'
+    },
+    obsidian: {
+      name: '风格 C · 深邃暗黑 AI 指挥台（Obsidian）',
+      ref: '对标 Linear Dark / Raycast / Vercel · 夜间高频调度',
+      desc: '深空炭黑配翡翠顶部流光高光边与清晰层次，让待决策焦点卡在暗夜画布上脱颖而出。',
+      swatches: [
+        { label: '深空 #07090D', hex: '#07090D' },
+        { label: '面板 #121721', hex: '#121721' },
+        { label: '翡翠 #059669', hex: '#059669' },
+        { label: '运行 #38BDF8', hex: '#38BDF8' },
+        { label: '亮字 #F3F4F6', hex: '#F3F4F6' }
+      ],
+      specs: '圆角 12px / 8px · 焦点卡顶部翡翠流光边 · 等宽遥测数值'
+    },
+    enterprise: {
+      name: '风格 D · 冷静商业 B2B 精密风（Enterprise）',
+      ref: '已选定定稿方案 · 对标 Stripe / Attio · 深海军蓝侧栏强对比 + 审计秩序',
+      desc: '深石板海军蓝侧栏与冰白主区形成鲜明结构对比，强化组织隔离边界、版本锁与契约签字感。',
+      swatches: [
+        { label: '冰白 #F5F7FB', hex: '#F5F7FB' },
+        { label: '海军 #0F172A', hex: '#0F172A' },
+        { label: '钴蓝 #2563EB', hex: '#2563EB' },
+        { label: '翡翠 #059669', hex: '#059669' },
+        { label: '警示 #B45309', hex: '#B45309' }
+      ],
+      specs: '圆角 8px / 4px · 深色侧栏强对比 · 钴蓝主操作 + 翡翠验收绿'
+    }
+  };
+
+  let state = {
+    theme: 'enterprise',
+    board: 'desktop-today',
+    orgFilter: 'all',
+    pipelineStep: 'confirm',
+    selectedTask: 'exception',
+    showFullMaterials: false,
+    showPrediction: false
+  };
+
+  function orgTag(lineId) {
+    if (lineId === 'support') return '<span class="org-tag"><span class="org-dot dot-support"></span>客户支持</span>';
+    if (lineId === 'rnd') return '<span class="org-tag"><span class="org-dot dot-rnd"></span>产品研发</span>';
+    return '<span class="org-tag"><span class="org-dot dot-personal"></span>个人工作</span>';
+  }
+
+  function renderSidebar(activePage) {
+    const navItems = [
+      { id: 'desktop-today', label: '今天', icon: ICONS.inbox, count: '3' },
+      { id: 'flows', label: '我的流程', icon: ICONS.flow, count: '4' },
+      { id: 'goals', label: '目标', icon: ICONS.target, count: '2' },
+      { id: 'desktop-knowledge-rsi', label: '知识库', icon: ICONS.book, count: '' }
+    ];
+    const orgs = [
+      { id: 'all', label: '全部组织线', dot: '' },
+      { id: 'support', label: '客户支持', dot: 'var(--org-support)', count: '2' },
+      { id: 'rnd', label: '产品研发', dot: 'var(--org-rnd)', count: '2' },
+      { id: 'personal', label: '个人工作', dot: 'var(--org-personal)', count: '' }
+    ];
+    return `
+      <aside class="sidebar">
+        <div class="sb-brand">
+          <div class="sb-brand-left">
+            <div class="sb-logo">${ICONS.logo}</div>
+            <div>
+              <div class="sb-brand-name">Apliot</div>
+              <div class="sb-brand-sub">个人 AI 工作台</div>
+            </div>
+          </div>
+          <span class="sb-count">v1.4</span>
+        </div>
+
+        <div class="sb-search">
+          <span style="display:flex;align-items:center;gap:7px;">${ICONS.search} 快速跳转…</span>
+          <span class="sb-kbd">⌘K</span>
+        </div>
+
+        <div>
+          <div class="sb-section-label"><span>工作视图</span></div>
+          <div class="sb-nav">
+            ${navItems.map(n => `
+              <button class="sb-item ${activePage === n.id ? 'active' : ''}" data-nav-board="${n.id === 'flows' || n.id === 'goals' ? 'desktop-today' : n.id}">
+                <span class="sb-item-left">${n.icon}<span>${n.label}</span></span>
+                ${n.count ? `<span class="sb-count">${n.count}</span>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div>
+          <div class="sb-section-label">
+            <span>组织线（默认隔离）</span>
+            <span style="font-weight:500;cursor:pointer;">+ 新建</span>
+          </div>
+          <div class="sb-nav">
+            ${orgs.map(o => `
+              <button class="sb-item ${state.orgFilter === o.id ? 'active' : ''}" data-org="${o.id}">
+                <span class="sb-item-left">
+                  ${o.dot ? `<span class="org-dot" style="background:${o.dot}"></span>` : '<span class="org-dot" style="background:var(--sb-ink-3)"></span>'}
+                  <span>${o.label}</span>
+                </span>
+                ${o.count ? `<span class="sb-count">${o.count}</span>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="sb-footer">
+          <button class="sb-item ${activePage === 'desktop-connections-settings' ? 'active' : ''}" data-nav-board="desktop-connections-settings">
+            <span class="sb-item-left">${ICONS.settings}<span>接入与设置</span></span>
+            <span class="status-dot s-warn"></span>
+          </button>
+          <div class="sb-device-pill">
+            <span style="display:flex;align-items:center;gap:6px;"><span class="status-dot s-ok"></span>本机常驻服务</span>
+            <span class="mono" style="opacity:0.75;font-size:11px;">Tailscale</span>
+          </div>
+        </div>
+      </aside>
+    `;
+  }
+
+  function renderDesktopTodayInner(bordered = false) {
+    return `
+      <div class="desktop-frame ${bordered ? 'bordered-window' : ''}">
+        ${renderSidebar('desktop-today')}
+        <div class="main-pane">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="macos-dots" aria-hidden="true">
+                <span class="macos-dot" style="background:#FF5F57"></span>
+                <span class="macos-dot" style="background:#FEBC2E"></span>
+                <span class="macos-dot" style="background:#28C840"></span>
+              </div>
+              <div class="topbar-title">今天</div>
+              <div class="topbar-meta">11月25日 星期三 · 只需看「需拍板」的事，其余系统自动推进</div>
+            </div>
+            <div class="topbar-right">
+              <button class="btn btn-sm btn-ghost" data-nav-board="desktop-deliverable">最近交付</button>
+              <button class="btn btn-sm" data-nav-board="desktop-assign">${ICONS.plus} 新建交办</button>
+            </div>
+          </header>
+
+          <!-- Explicit 4-Step Workflow Strip -->
+          <div class="flow-strip">
+            <button class="flow-step active" data-pipe="confirm">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <span class="flow-step-num">1</span>
+                <div>
+                  <div class="flow-step-name">待我确认 (2)</div>
+                  <div class="flow-step-sub">本人拍板后才派工</div>
+                </div>
+              </div>
+            </button>
+            <span class="flow-arrow">${ICONS.arrow}</span>
+            <button class="flow-step" data-nav-board="desktop-running-exception">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <span class="flow-step-num">2</span>
+                <div>
+                  <div class="flow-step-name">自动推进 (1)</div>
+                  <div class="flow-step-sub">执行与独立验收</div>
+                </div>
+              </div>
+            </button>
+            <span class="flow-arrow">${ICONS.arrow}</span>
+            <button class="flow-step warn" data-nav-board="desktop-running-exception">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <span class="flow-step-num">!</span>
+                <div>
+                  <div class="flow-step-name" style="color:var(--warn);">例外停靠 (1)</div>
+                  <div class="flow-step-sub">回执超时 · 待核对</div>
+                </div>
+              </div>
+            </button>
+            <span class="flow-arrow">${ICONS.arrow}</span>
+            <button class="flow-step" data-nav-board="desktop-deliverable">
+              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                <span class="flow-step-num">4</span>
+                <div>
+                  <div class="flow-step-name">交付阅读 (2)</div>
+                  <div class="flow-step-sub">回执 · 复盘与复用</div>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <div class="today-shell">
+            <div class="today-main">
+              <!-- TIER 1: SINGLE HERO FOCUS CARD -->
+              <div>
+                <div class="section-row-head">
+                  <span class="section-label">当前最优先决策 · 第 1 步 / 待我确认</span>
+                  <span style="font-size:12px;color:var(--ink-3);">确认前不启动任何执行 Agent</span>
+                </div>
+
+                <article class="focus-stage decision-card">
+                  <div class="decision-head">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:12px;font-size:12px;color:var(--ink-3);">
+                        ${orgTag('support')}
+                        <span>·</span>
+                        <span>来源：飞书 · 示例客户群</span>
+                        <span>·</span>
+                        <span class="mono">11-24 09:00 至 11-25 09:00</span>
+                        <span>·</span>
+                        <span class="mono" style="color:var(--ink-2);font-weight:600;">纳入 30 条 / 跳过 13 条</span>
+                      </div>
+                      <h2 class="decision-title">每周客户问题汇总 · 2026年第47周</h2>
+                    </div>
+                    <button class="btn btn-sm btn-ghost" data-toggle="materials">
+                      ${state.showFullMaterials ? '收起原文' : '查看全部 30 条与差异 →'}
+                    </button>
+                  </div>
+
+                  <div class="excerpt-panel">
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-3);font-weight:600;">
+                      <span>群原文摘录（已过滤图片/卡片/撤回，不展示模型提示词）</span>
+                      <span class="mono">快照版本 v3</span>
+                    </div>
+                    <div class="excerpt-item">
+                      <span class="avatar-mini">晨</span>
+                      <strong style="color:var(--ink);">晨帆</strong>
+                      <span style="color:var(--ink-2);">A-101 客户反馈导出超时，影响 6 人，下一步需要收集导出日志。</span>
+                      <span class="mono" style="font-size:11px;color:var(--ink-3);">11-24 10:18</span>
+                    </div>
+                    <div class="excerpt-item">
+                      <span class="avatar-mini">石</span>
+                      <strong style="color:var(--ink);">石榴</strong>
+                      <span style="color:var(--ink-2);">A-104 字幕轨出现错位，影响 2 人，需优先核对音轨时间戳。</span>
+                      <span class="mono" style="font-size:11px;color:var(--ink-3);">11-24 15:42</span>
+                    </div>
+                    <div class="excerpt-item">
+                      <span class="avatar-mini">晨</span>
+                      <strong style="color:var(--ink);">晨帆</strong>
+                      <span style="color:var(--ink-2);">补充 A-101：影响人数未变，请合并入本周同一工单统计。</span>
+                      <span class="mono" style="font-size:11px;color:var(--ink-3);">11-25 08:31</span>
+                    </div>
+                  </div>
+
+                  <div class="contract-bar">
+                    <div>
+                      <div class="contract-k">执行与独立验收</div>
+                      <div class="contract-v">自动调度（Antigravity）</div>
+                    </div>
+                    <div>
+                      <div class="contract-k">验收底线</div>
+                      <div class="contract-v truncate">逐项有群消息依据 · 工单去重一致</div>
+                    </div>
+                    <div>
+                      <div class="contract-k">交付去向</div>
+                      <div class="contract-v">仅本工作台（不发群）</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <button class="btn btn-sm btn-ghost">忽略</button>
+                      <button class="btn btn-hero btn-primary" data-nav-board="mobile-deliverable-exception">${ICONS.check} 确认并派工 →</button>
+                    </div>
+                  </div>
+                </article>
+              </div>
+
+              <!-- TIER 2: QUIET LIST QUEUE (NO HEAVY CARDS) -->
+              <div>
+                <div class="section-row-head">
+                  <span class="section-label">其余队列与近期动态（点开可聚焦处理）</span>
+                  <span style="font-size:11.5px;color:var(--ink-3);">第 2–4 步 · 异常 / 进行中 / 已交付</span>
+                </div>
+                <div class="quiet-list">
+                  <div class="quiet-row" style="background:var(--warn-soft);cursor:pointer;" data-nav-board="desktop-running-exception">
+                    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                      <span class="pill-status pill-warn">③ 例外停靠</span>
+                      ${orgTag('rnd')}
+                      <span style="font-size:13.5px;font-weight:650;" class="truncate">项目预发布回执超时（已停止重发，待核对远端状态）</span>
+                    </div>
+                    <span class="btn-link" style="color:var(--warn);">去核对 →</span>
+                  </div>
+
+                  <div class="quiet-row" style="cursor:pointer;" data-nav-board="desktop-assign">
+                    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                      <span class="pill-status pill-muted">① 待确认</span>
+                      ${orgTag('rnd')}
+                      <span style="font-size:13.5px;font-weight:600;" class="truncate">导出接口中文文件名兼容方案（手动交办 · 调研报告）</span>
+                    </div>
+                    <span style="font-size:12.5px;color:var(--ink-2);font-weight:550;">查看范围 →</span>
+                  </div>
+
+                  <div class="quiet-row" style="cursor:pointer;" data-nav-board="desktop-running-exception">
+                    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                      <span class="pill-status pill-run"><span class="status-dot s-run"></span>② 阶段 2/3</span>
+                      ${orgTag('personal')}
+                      <span style="font-size:13.5px;font-weight:600;" class="truncate">季度运营活动复盘初稿 · Antigravity 正在撰写</span>
+                    </div>
+                    <span style="font-size:12.5px;color:var(--ink-3);">查看进度 →</span>
+                  </div>
+
+                  <div class="quiet-row" style="cursor:pointer;" data-nav-board="desktop-deliverable">
+                    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+                      <span class="pill-status pill-ok">${ICONS.check} ④ 已交付</span>
+                      ${orgTag('support')}
+                      <span style="font-size:13.5px;font-weight:600;" class="truncate">第 46 周客户问题汇总 · 一次验收通过（去重 4 项）</span>
+                    </div>
+                    <span class="btn-link">阅读报告 →</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TIER 3: AMBIENT RIGHT RAIL (QUIET UTILITY PANEL) -->
+            <aside class="today-rail">
+              <div class="rail-block">
+                <div class="rail-h">
+                  <span>常用固定流程（可重复使用）</span>
+                  <span style="font-weight:500;">管理</span>
+                </div>
+                <div class="rail-link-row" style="cursor:pointer;" data-nav-board="desktop-today">
+                  <div>
+                    <div style="font-size:13px;font-weight:600;">每周客户问题汇总</div>
+                    <div style="font-size:11.5px;color:var(--accent-soft-ink);">本期候选已在左侧就绪</div>
+                  </div>
+                  <span class="mono" style="font-size:12px;color:var(--accent-soft-ink);">已定位 ←</span>
+                </div>
+                <div class="rail-link-row" style="cursor:pointer;" data-nav-board="desktop-assign">
+                  <div>
+                    <div style="font-size:13px;font-weight:600;">活动复盘纪要</div>
+                    <div style="font-size:11.5px;color:var(--ink-3);">个人工作 · 文稿交付</div>
+                  </div>
+                  <span style="font-size:12px;color:var(--ink-2);">再次运行 →</span>
+                </div>
+                <div class="rail-link-row" style="cursor:pointer;" data-nav-board="desktop-assign">
+                  <div>
+                    <div style="font-size:13px;font-weight:600;">原文逐字归档</div>
+                    <div style="font-size:11.5px;color:var(--ink-3);">客户支持 · 本机逐字校验</div>
+                  </div>
+                  <span style="font-size:12px;color:var(--ink-2);">再次运行 →</span>
+                </div>
+              </div>
+
+              <div class="rail-block">
+                <div class="rail-h">
+                  <span>执行引擎就绪度</span>
+                  <button class="btn-link" style="font-size:11.5px;color:var(--ink-2);" data-nav-board="desktop-connections-settings">设置</button>
+                </div>
+                <div style="display:grid;gap:8px;font-size:12.5px;padding:2px 4px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="display:flex;align-items:center;gap:7px;"><span class="status-dot s-ok"></span>Antigravity</span>
+                    <span style="font-size:11.5px;color:var(--ok-ink);font-weight:600;">已验通 · 12m前</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="display:flex;align-items:center;gap:7px;"><span class="status-dot s-warn"></span>Codex</span>
+                    <span style="font-size:11.5px;color:var(--warn);">模型待核对</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="display:flex;align-items:center;gap:7px;"><span class="status-dot s-off"></span>Grok Bot</span>
+                    <span style="font-size:11.5px;color:var(--ink-3);">未配置</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rail-block">
+                <div class="rail-h">
+                  <span>近 30 天交付与学习</span>
+                  <button class="btn-link" style="font-size:11.5px;color:var(--ink-2);" data-nav-board="desktop-knowledge-rsi">详情</button>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:4px 0;">
+                  <div>
+                    <div class="tnum" style="font-size:20px;font-weight:700;">14</div>
+                    <div style="font-size:11px;color:var(--ink-3);">已交付</div>
+                  </div>
+                  <div>
+                    <div class="tnum" style="font-size:20px;font-weight:700;color:var(--ok-ink);">86%</div>
+                    <div style="font-size:11px;color:var(--ink-3);">一次通过</div>
+                  </div>
+                  <div>
+                    <div class="tnum" style="font-size:20px;font-weight:700;">3</div>
+                    <div style="font-size:11px;color:var(--ink-3);">检查项</div>
+                  </div>
+                </div>
+                <div style="font-size:11.5px;color:var(--ink-3);line-height:1.5;">
+                  明确指定的执行者始终优先；自动调度基于组织线近 40 次阶段表现择优。
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDesktopAssign() {
+    return `
+      <div class="desktop-frame">
+        ${renderDesktopTodayInner(false)}
+        <div class="modal-backdrop">
+          <div class="assign-dialog">
+            <div class="assign-head">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <span class="h-title" style="font-size:17px;">交办新事项</span>
+                <span style="font-size:12.5px;color:var(--ink-3);">左侧说清想做什么 → 右侧核对自动生成的派工范围</span>
+              </div>
+              <button class="btn btn-sm btn-ghost" data-nav-board="desktop-today">${ICONS.close}</button>
+            </div>
+
+            <div class="assign-cols">
+              <div class="assign-left">
+                <span class="step-tag">第 1 步 · 告诉我你想完成什么</span>
+                <div class="prompt-area">
+                  整理 11 月大客户导出超时原因与中文文件名兼容修复建议，附上本地复现用例与验证步骤。
+                </div>
+
+                <div>
+                  <div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:8px;">快速调整默认范围（已根据描述自动匹配）</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                    <span class="attr-chip"><span class="org-dot dot-rnd"></span>组织线：<strong>产品研发</strong> ${ICONS.chevronDown}</span>
+                    <span class="attr-chip">交付类型：<strong>调研报告</strong> ${ICONS.chevronDown}</span>
+                    <span class="attr-chip">目标：<strong>Q4 导出稳定性</strong> ${ICONS.chevronDown}</span>
+                    <span class="attr-chip">执行：<strong>自动调度</strong> ${ICONS.chevronDown}</span>
+                    <span class="attr-chip">交付：<strong>本工作台</strong> ${ICONS.chevronDown}</span>
+                  </div>
+                </div>
+
+                <div style="margin-top:auto;padding-top:12px;border-top:1px solid var(--border);font-size:12px;color:var(--ink-3);line-height:1.6;">
+                  <strong>或复用固定流程：</strong>
+                  <span style="margin-left:6px;text-decoration:underline;cursor:pointer;">活动复盘纪要</span> ·
+                  <span style="margin-left:6px;text-decoration:underline;cursor:pointer;">原文逐字归档</span>
+                </div>
+              </div>
+
+              <div class="assign-right">
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <span class="step-tag">第 2 步 · 核对生成的派工确认单</span>
+                  <span class="mono" style="font-size:11px;color:var(--ink-3);">幂等录入</span>
+                </div>
+
+                <div class="focus-stage" style="padding:18px;display:flex;flex-direction:column;gap:12px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    ${orgTag('rnd')}
+                    <span style="font-size:11.5px;color:var(--ink-3);">调研报告 · 交付至本工作台</span>
+                  </div>
+                  <div class="h-title" style="font-size:16px;line-height:1.35;">11月大客户导出超时排查与文件名兼容方案</div>
+                  <div style="font-size:12px;color:var(--ink-2);line-height:1.55;padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);">
+                    <strong style="color:var(--ink);">自动生成的验收底线：</strong><br>
+                    1. 列出根因与本地复现步骤；2. 结论附可核查文件依据；3. 仅读「产品研发」资料，不改线上配置。
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink-3);">
+                    <span>同线近 30 天：交付 5 项，曾返工 1 项</span>
+                    <span class="pill-status pill-muted">默认只读隔离</span>
+                  </div>
+                </div>
+
+                <div style="padding:10px 12px;border-radius:var(--radius-btn);background:var(--bg-card);border:1px solid var(--border);display:grid;gap:4px;font-size:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong style="color:var(--ink);">可选：记录本人预判</strong>
+                    <span style="color:var(--ink-3);">可跳过</span>
+                  </div>
+                  <div style="color:var(--ink-2);">预计：<strong>一次通过</strong> · 关注信号：是否包含边界字符测试样例</div>
+                </div>
+
+                <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px;">
+                  <button class="btn btn-hero btn-primary" style="width:100%;" data-nav-board="desktop-running-exception">${ICONS.check} 确认并立即派工 →</button>
+                  <button class="btn" style="width:100%;" data-nav-board="desktop-today">先存为待确认候选（稍后拍板）</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDesktopDeliverable() {
+    return `
+      <div class="desktop-frame">
+        ${renderSidebar('desktop-today')}
+        <div class="main-pane">
+          <header class="topbar">
+            <div class="topbar-left">
+              <button class="btn btn-sm btn-ghost" data-nav-board="desktop-today">${ICONS.back} 今天</button>
+              <span style="color:var(--border-strong);">/</span>
+              <span class="topbar-title" style="font-size:15.5px;">第 46 周客户问题汇总</span>
+              ${orgTag('support')}
+            </div>
+            <div class="topbar-right">
+              <button class="btn btn-sm">${ICONS.copy} 复制</button>
+              <button class="btn btn-sm">${ICONS.download} 下载 .md</button>
+              <button class="btn btn-sm">${ICONS.flow} 存为固定流程</button>
+              <button class="btn btn-sm btn-secondary-dark">记录使用反馈</button>
+            </div>
+          </header>
+
+          <div class="reader-shell">
+            <div class="reader-canvas">
+              <article class="focus-stage reader-paper">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;">
+                  <div>
+                    <div style="font-size:12px;color:var(--ink-3);margin-bottom:4px;">来源：飞书 · 示例客户群 · 周期 11月16日 – 11月22日</div>
+                    <h1 class="h-title" style="font-size:24px;margin:0;color:var(--ink);">每周客户问题汇总</h1>
+                  </div>
+                  <span class="pill-status pill-ok">${ICONS.check} 一次验收通过</span>
+                </div>
+
+                <div style="display:flex;align-items:center;gap:16px;padding:9px 14px;border-radius:var(--radius-btn);background:var(--ok-soft);border:1px solid var(--ok-border);font-size:12px;color:var(--ok-ink);font-weight:600;">
+                  <span>${ICONS.check} 报告已生成</span>
+                  <span>${ICONS.check} 独立验收通过</span>
+                  <span>${ICONS.check} 经验已写入「客户支持」</span>
+                  <span style="margin-left:auto;font-weight:500;">仅交付至本工作台（未发群）</span>
+                </div>
+
+                <table class="doc-table">
+                  <thead>
+                    <tr>
+                      <th style="width:90px;">客户</th>
+                      <th style="width:88px;">工单</th>
+                      <th>问题与合并情况</th>
+                      <th style="width:90px;">影响范围</th>
+                      <th style="width:155px;">下一步动作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>松桥</strong></td>
+                      <td class="mono">B-208</td>
+                      <td>邀请邮件发送存在延迟</td>
+                      <td>影响 <strong class="tnum">4</strong> 人</td>
+                      <td>检查投递队列状态</td>
+                    </tr>
+                    <tr>
+                      <td><strong>蓝湾</strong></td>
+                      <td class="mono">B-211</td>
+                      <td>筛选条件刷新后丢失 <span style="color:var(--info);font-size:11.5px;font-weight:600;">· 已合并 2 次反馈</span></td>
+                      <td>影响 <strong class="tnum">3</strong> 人</td>
+                      <td>复核前端保存逻辑</td>
+                    </tr>
+                    <tr>
+                      <td><strong>栖禾</strong></td>
+                      <td class="mono">B-219</td>
+                      <td>账单抬头导出出现缺字</td>
+                      <td>影响 <strong class="tnum">1</strong> 人</td>
+                      <td>校验开票字段映射</td>
+                    </tr>
+                    <tr>
+                      <td><strong>晨帆</strong></td>
+                      <td class="mono">A-101</td>
+                      <td>大文件导出偶发超时 <span style="color:var(--info);font-size:11.5px;font-weight:600;">· 已合并重复提及</span></td>
+                      <td>影响 <strong class="tnum">6</strong> 人</td>
+                      <td>收集导出服务日志</td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+                  <div style="padding:12px 14px;border-radius:var(--radius-btn);background:var(--bg-subtle);border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:650;color:var(--ink);margin-bottom:4px;">核心共性与联动建议</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.55;">导出超时（A-101）与账单缺字（B-219）均指向导出链路稳定性，建议纳入「产品研发 · Q4 导出稳定性」专项。</div>
+                  </div>
+                  <div style="padding:12px 14px;border-radius:var(--radius-btn);background:var(--bg-subtle);border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:650;color:var(--ink);margin-bottom:4px;">信息缺口提示</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.55;">蓝湾反馈 B-211 尚未注明浏览器版本；已自动纳入线内「前端复现清单」待下次核实。</div>
+                  </div>
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-radius:var(--radius-btn);background:var(--bg-subtle);border:1px solid var(--border);">
+                  <div>
+                    <div style="font-size:12.5px;font-weight:650;">本周去重汇总（仅依据本期群消息）</div>
+                    <div class="mono" style="font-size:11.5px;color:var(--ink-3);margin-top:2px;">B-208 · B-211 · B-219 · A-101</div>
+                  </div>
+                  <div class="h-title tnum" style="font-size:21px;color:var(--ok-ink);">4 个唯一工单</div>
+                </div>
+
+                <div class="loop-footer">
+                  <div style="font-size:12.5px;color:var(--ink-2);">
+                    <strong style="color:var(--ink);">第 4 步 · 沉淀与复用：</strong>对周报格式满意？可一键固化为每周自动采集模板或补充验收要点。
+                  </div>
+                  <div style="display:flex;gap:8px;flex-shrink:0;">
+                    <button class="btn btn-sm">查看线内经验 →</button>
+                    <button class="btn btn-sm btn-primary">存为每周固定流程</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <!-- Unified Seamless Audit Rail -->
+            <aside class="today-rail" style="gap:16px;">
+              <div class="rail-block">
+                <div class="rail-h"><span>交付可信回执</span><span class="pill-status pill-ok">已核验</span></div>
+                <div style="display:grid;gap:7px;font-size:12px;">
+                  <div style="display:flex;justify-content:space-between;"><span style="color:var(--ink-3);">任务编号</span><span class="mono">82300b4f4affa8a7</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:var(--ink-3);">交付时间</span><span class="mono">11-24 18:10</span></div>
+                  <div style="display:flex;justify-content:space-between;"><span style="color:var(--ink-3);">输入快照</span><span class="mono">6 条正文 → 4 工单</span></div>
+                  <div style="margin-top:4px;padding:8px 10px;border-radius:6px;background:var(--bg-card);border:1px solid var(--border);">
+                    <div style="font-size:10.5px;color:var(--ink-3);margin-bottom:2px;">SHA-256 校验值</div>
+                    <div class="mono" style="font-size:10.5px;letter-spacing:-0.02em;">4a465e2355a36d0ed62e4bbad...8f6a68</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rail-block">
+                <div class="rail-h"><span>阶段交接轨迹</span></div>
+                <div style="display:grid;gap:11px;">
+                  <div class="tl-item"><div class="tl-dot">${ICONS.check}</div><div><strong>本人确认范围</strong><div style="color:var(--ink-3);">手机私网端 · 版本 v2</div></div></div>
+                  <div class="tl-item"><div class="tl-dot">${ICONS.check}</div><div><strong>执行撰写 · Antigravity</strong><div style="color:var(--ink-3);">合并重复工单并标注来源</div></div></div>
+                  <div class="tl-item"><div class="tl-dot">${ICONS.check}</div><div><strong>独立验收 · Antigravity</strong><div style="color:var(--ink-3);">核对总数 4 == 唯一编号，通过</div></div></div>
+                  <div class="tl-item"><div class="tl-dot">${ICONS.check}</div><div><strong>线内经验回写</strong><div style="color:var(--ink-3);">已记录至「客户支持」知识库</div></div></div>
+                </div>
+              </div>
+
+              <div class="rail-block">
+                <div class="rail-h"><span>预判复盘对照</span><span class="pill-status pill-ok">一致</span></div>
+                <div style="font-size:12px;color:var(--ink-2);line-height:1.55;">
+                  预判「一次通过」与实际结果一致。<br>关注信号：去重工单总数一致。
+                </div>
+                <div style="display:flex;gap:8px;margin-top:4px;">
+                  <button class="btn btn-sm" style="flex:1;">原始材料 (6)</button>
+                  <button class="btn btn-sm" style="flex:1;">执行日志</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDesktopRunningException() {
+    const isExc = state.selectedTask === 'exception';
+    return `
+      <div class="desktop-frame">
+        ${renderSidebar('desktop-today')}
+        <div class="main-pane">
+          <header class="topbar">
+            <div class="topbar-left">
+              <button class="btn btn-sm btn-ghost" data-nav-board="desktop-today">${ICONS.back} 今天</button>
+              <span style="color:var(--border-strong);">/</span>
+              <span class="topbar-title" style="font-size:15.5px;">执行进度与例外干预</span>
+            </div>
+            <div class="topbar-right">
+              <span style="font-size:12px;color:var(--ink-3);">正常任务确认后可合上手机，仅例外停靠时才打断</span>
+            </div>
+          </header>
+
+          <div class="master-detail">
+            <!-- Left Queue -->
+            <aside class="md-list">
+              <div>
+                <div class="rail-h" style="margin-bottom:8px;"><span>需要你决策停靠 (1)</span></div>
+                <button class="md-item ${isExc ? 'active' : ''}" data-select-task="exception">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="pill-status pill-warn">发布核实超时</span>
+                    ${orgTag('rnd')}
+                  </div>
+                  <div style="font-size:13.5px;font-weight:650;margin-top:2px;">项目预发布适配器 · #9c12a0</div>
+                  <div style="font-size:11.5px;color:var(--ink-3);">停在第 4 步 · 已锁定防重发</div>
+                </button>
+              </div>
+
+              <div style="padding-top:14px;border-top:1px solid var(--border);">
+                <div class="rail-h" style="margin-bottom:8px;"><span>后台自动推进中 (1)</span></div>
+                <button class="md-item ${!isExc ? 'active' : ''}" data-select-task="running">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="pill-status pill-run"><span class="status-dot s-run"></span>阶段 2/4</span>
+                    ${orgTag('personal')}
+                  </div>
+                  <div style="font-size:13.5px;font-weight:650;margin-top:2px;">季度运营活动复盘初稿</div>
+                  <div style="font-size:11.5px;color:var(--ink-3);">Antigravity 正在撰写 · 无需看守</div>
+                </button>
+              </div>
+            </aside>
+
+            <!-- Right Focused Detail -->
+            <div class="md-detail">
+              ${isExc ? `
+              <div class="focus-stage" style="padding:24px 26px;display:flex;flex-direction:column;gap:18px;flex:1;">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:10px;margin-bottom:5px;">
+                      ${orgTag('rnd')}
+                      <span class="mono" style="font-size:12px;color:var(--ink-3);">task:9c12a0 · 幂等保护已锁定</span>
+                    </div>
+                    <h2 class="h-title" style="font-size:21px;margin:0;">项目预发布回执超时 — 请核对远端状态</h2>
+                  </div>
+                  <span class="pill-status pill-warn">停在第 4 步：发布核实</span>
+                </div>
+
+                <!-- Pipeline clearly showing where it stopped -->
+                <div class="pipeline-4">
+                  <div class="pipe-box done">
+                    <span style="font-size:11px;font-weight:700;color:var(--ok-ink);">1. 隔离构建 ✓</span>
+                    <span style="font-size:12.5px;font-weight:600;">产出 rev_84d2</span>
+                  </div>
+                  <div class="pipe-box done">
+                    <span style="font-size:11px;font-weight:700;color:var(--ok-ink);">2. 真实测试 ✓</span>
+                    <span style="font-size:12.5px;font-weight:600;">适配器测试全通过</span>
+                  </div>
+                  <div class="pipe-box done">
+                    <span style="font-size:11px;font-weight:700;color:var(--ok-ink);">3. 独立验收 ✓</span>
+                    <span style="font-size:12.5px;font-weight:600;">Antigravity 核验通过</span>
+                  </div>
+                  <div class="pipe-box halt">
+                    <span style="font-size:11px;font-weight:700;color:var(--warn);">4. 发布核实 ⚠ 停靠</span>
+                    <span style="font-size:12.5px;font-weight:600;">等待回执确认</span>
+                  </div>
+                </div>
+
+                <!-- 3-Part Clear Decision -->
+                <div class="three-step-decision">
+                  <div class="decision-col">
+                    <div style="font-size:12px;font-weight:700;color:var(--warn);">① 发生了什么</div>
+                    <div style="font-size:12.5px;color:var(--ink-2);line-height:1.6;">
+                      已对「项目预发布」发出发布请求，但 30 秒未收到平台回执，系统主动停在此处。
+                    </div>
+                  </div>
+                  <div class="decision-col">
+                    <div style="font-size:12px;font-weight:700;color:var(--ink);">② 系统已做保护</div>
+                    <div style="font-size:12.5px;color:var(--ink-2);line-height:1.6;">
+                      自动执行 <span class="mono">verify</span> 回读 2 次均超时；未触发第二次发布，确保零重复发布。
+                    </div>
+                  </div>
+                  <div class="decision-col">
+                    <div style="font-size:12px;font-weight:700;color:var(--accent-soft-ink);">③ 建议动作</div>
+                    <div style="font-size:12.5px;color:var(--ink-2);line-height:1.6;">
+                      先点击下方主按钮只读核对远端版本；若已在远端人工回滚，可选择暂留并暂停。
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Authorized Execution Context & Recovery Trace -->
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+                  <div style="padding:13px 15px;border-radius:var(--radius-btn);background:var(--bg-subtle);border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:650;margin-bottom:6px;">授权范围与隔离边界</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.6;">
+                      • 仅访问「产品研发」代码与预发布环境变量 <span class="mono">APLIOT_TARGET_PRE_*</span><br>
+                      • 跨线引用：<span style="color:var(--ink);font-weight:600;">客户支持 · 中文路径检查卡 v1</span>（只读）
+                    </div>
+                  </div>
+                  <div style="padding:13px 15px;border-radius:var(--radius-btn);background:var(--bg-subtle);border:1px solid var(--border);">
+                    <div style="font-size:12px;font-weight:650;margin-bottom:6px;">关键停靠轨迹（倒序）</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.6;">
+                      • <span class="mono">10:14</span> verify 回读第 2 次超时，转入本人介入<br>
+                      • <span class="mono">10:12</span> 已发出 publish 请求（幂等键 <span class="mono">9c12a0</span>）
+                    </div>
+                  </div>
+                </div>
+
+                <div style="margin-top:auto;padding-top:16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                  <div style="display:flex;gap:8px;">
+                    <button class="btn">${ICONS.pause} 暂留核实并暂停</button>
+                    <button class="btn btn-ghost">查看适配器错误日志</button>
+                  </div>
+                  <button class="btn btn-hero btn-primary">重新核对远端状态（仅 verify，不重发）→</button>
+                </div>
+              </div>
+              ` : `
+              <div class="focus-stage" style="padding:24px 26px;display:flex;flex-direction:column;gap:18px;flex:1;">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:16px;">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:10px;margin-bottom:5px;">
+                      ${orgTag('personal')}
+                      <span class="mono" style="font-size:12px;color:var(--ink-3);">task:268e3e74 · 自动推进中</span>
+                    </div>
+                    <h2 class="h-title" style="font-size:21px;margin:0;">季度运营活动复盘初稿</h2>
+                  </div>
+                  <span class="pill-status pill-run"><span class="status-dot s-run"></span>阶段 2/4 · 撰写中</span>
+                </div>
+                <div class="pipeline-4">
+                  <div class="pipe-box done"><span style="font-size:11px;font-weight:700;color:var(--ok-ink);">1. 材料装配 ✓</span><span style="font-size:12.5px;font-weight:600;">已锁定快照</span></div>
+                  <div class="pipe-box" style="background:var(--info-soft);border-color:var(--info-border);"><span style="font-size:11px;font-weight:700;color:var(--info);">2. 撰写初稿 ●</span><span style="font-size:12.5px;font-weight:600;">Antigravity 续租中</span></div>
+                  <div class="pipe-box"><span style="font-size:11px;font-weight:700;color:var(--ink-3);">3. 独立验收</span><span style="font-size:12.5px;font-weight:600;">自动调度接力</span></div>
+                  <div class="pipe-box"><span style="font-size:11px;font-weight:700;color:var(--ink-3);">4. 交付归档</span><span style="font-size:12.5px;font-weight:600;">本工作台</span></div>
+                </div>
+                <div style="font-size:13px;color:var(--ink-2);line-height:1.6;">确认后可随时合上手机，交付后将按个人设置汇入摘要；随时可点击下方按钮暂停后续阶段、补充资料或设置等待来源。</div>
+                <div style="margin-top:auto;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;">
+                  <div style="display:flex;gap:8px;"><button class="btn">补充材料</button><button class="btn">设等待唤醒</button></div>
+                  <button class="btn btn-primary">${ICONS.pause} 暂停后续动作</button>
+                </div>
+              </div>
+              `}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDesktopKnowledgeRsi() {
+    return `
+      <div class="desktop-frame">
+        ${renderSidebar('desktop-knowledge-rsi')}
+        <div class="main-pane">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="topbar-title">知识库与双向学习（RSI）</div>
+              <div class="topbar-meta">按组织线默认隔离 · 经验回写需显式授权</div>
+            </div>
+            <div class="topbar-right">
+              <button class="btn btn-sm">共享规则设置</button>
+              <button class="btn btn-sm btn-primary">${ICONS.plus} 添加知识源</button>
+            </div>
+          </header>
+
+          <div class="page-pad">
+            <!-- Explicit 3-Step Learning Loop -->
+            <div class="rsi-loop-bar">
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink);">① 收集交付反馈与验收缺项</div>
+                <div style="font-size:11.5px;color:var(--ink-3);">任务返工或本人补充建议后触发</div>
+              </div>
+              <span class="flow-arrow">${ICONS.arrow}</span>
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--ink);">② 线内试用检查项（满 3 次转正式）</div>
+                <div style="font-size:11.5px;color:var(--ink-3);">连 2 次返工自动淘汰 · 不放宽验收</div>
+              </div>
+              <span class="flow-arrow">${ICONS.arrow}</span>
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--accent-soft-ink);">③ 注入同线后续执行与自动调度</div>
+                <div style="font-size:11.5px;color:var(--ink-3);">明确指定的执行者始终优先</div>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;flex:1;min-height:0;">
+              <!-- Left: Knowledge Sources -->
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div class="section-row-head" style="margin-bottom:0;">
+                  <span class="section-label">已绑定知识源 (3) · 每 2 分钟核对哈希</span>
+                </div>
+                <div class="quiet-list">
+                  <div class="quiet-row" style="padding:14px 16px;">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">
+                        ${orgTag('support')}
+                        <span class="pill-status pill-ok">已同步 · 只读</span>
+                      </div>
+                      <div style="font-size:14px;font-weight:650;">团队支持手册.md</div>
+                      <div class="mono" style="font-size:11.5px;color:var(--ink-3);">本地文件 · .runtime/knowledge/support/</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-3);">
+                      <span>回写关</span>
+                      <div class="toggle-pill"></div>
+                    </div>
+                  </div>
+
+                  <div class="quiet-row" style="padding:14px 16px;">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">
+                        ${orgTag('support')}
+                        <span class="pill-status pill-run">读取并追加经验</span>
+                      </div>
+                      <div style="font-size:14px;font-weight:650;">客户问题复盘本（飞书文档）</div>
+                      <div class="mono" style="font-size:11.5px;color:var(--ink-3);">lark-cli docs · 2 分钟前已核对哈希</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--accent-soft-ink);font-weight:600;">
+                      <span>回写开</span>
+                      <div class="toggle-pill on"></div>
+                    </div>
+                  </div>
+
+                  <div class="quiet-row" style="padding:14px 16px;background:var(--warn-soft);">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px;">
+                        ${orgTag('rnd')}
+                        <span class="pill-status pill-warn">同步受阻</span>
+                      </div>
+                      <div style="font-size:14px;font-weight:650;">发布检查清单（钉钉文档）</div>
+                      <div style="font-size:11.5px;color:var(--warn);">未检测到 dws CLI，当前保留上次快照</div>
+                    </div>
+                    <button class="btn btn-sm">查看指引</button>
+                  </div>
+                </div>
+
+                <div class="card" style="padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+                  <div>
+                    <div style="font-size:13px;font-weight:650;">跨线通用技术方法共享（已开启：产品研发）</div>
+                    <div style="font-size:11.5px;color:var(--ink-3);margin-top:2px;">仅发布脱敏并通过独立样例校验的通用卡，不泄露任何原文。</div>
+                  </div>
+                  <button class="btn btn-sm">查看 2 项</button>
+                </div>
+              </div>
+
+              <!-- Right: Learned Checklists & Dispatch -->
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div class="section-row-head" style="margin-bottom:0;">
+                  <span class="section-label">自动提炼的检查项与调度学习</span>
+                </div>
+                <div class="focus-stage" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      ${orgTag('support')}
+                      <span class="pill-status pill-ok">使用中 · 3/3 一次通过</span>
+                    </div>
+                    <button class="btn btn-sm btn-ghost">停用</button>
+                  </div>
+                  <div style="font-size:14px;font-weight:650;">每周客户问题汇总须列出唯一工单编号并校验去重总数</div>
+                  <div style="font-size:12px;color:var(--ink-3);">来源：第 44 周验收返工 · 已自动注入「客户支持」同线流程</div>
+                </div>
+
+                <div class="quiet-list">
+                  <div class="quiet-row">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:2px;">
+                        ${orgTag('rnd')}
+                        <span class="pill-status pill-run">试用中 · 1/3</span>
+                      </div>
+                      <div style="font-size:13px;font-weight:600;">导入或导出类名变更时必须附带中文路径及空值测试样例</div>
+                    </div>
+                    <button class="btn btn-sm btn-ghost">来源</button>
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:12.5px;font-weight:600;">近 30 天一次通过率（按组织线隔离统计）</div>
+                      <div style="font-size:11.5px;color:var(--ink-3);">客户支持 9/10 (90%) · 产品研发 4/5 (80%)</div>
+                    </div>
+                    <span class="mono" style="font-size:12px;color:var(--ok-ink);font-weight:650;">正向 19/21</span>
+                  </div>
+                </div>
+
+                <div class="card" style="padding:14px 16px;display:grid;gap:10px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="font-size:12.5px;font-weight:650;">近期预判与调度对照（line-stage-v1）</span>
+                    <span class="pill-status pill-ok">学习已开启</span>
+                  </div>
+                  <div style="display:grid;gap:7px;font-size:12px;">
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--ink-2);">第 46 周客户问题汇总 · 预判「一次通过」</span>
+                      <span style="color:var(--ok-ink);font-weight:600;">✓ 预判一致</span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;">
+                      <span style="color:var(--ink-2);">客户端中文文件名导出演示 · 预判「一次通过」</span>
+                      <span style="color:var(--warn);font-weight:600;">返工 1 次后交付</span>
+                    </div>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--ink-3);padding-top:6px;border-top:1px solid var(--border);">
+                    调度平滑排序：客户支持 · Antigravity 正向 12/13，产品研发 · Antigravity 正向 7/8（指定执行者始终优先）。
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDesktopConnectionsSettings() {
+    return `
+      <div class="desktop-frame">
+        ${renderSidebar('desktop-connections-settings')}
+        <div class="main-pane">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="topbar-title">接入、执行节点与设备设置</div>
+              <div class="topbar-meta">诚实区分「检测到本机入口」「已授权」「业务验通」</div>
+            </div>
+            <div class="topbar-right">
+              <button class="btn btn-sm">+ 绑定飞书或周报群</button>
+              <button class="btn btn-sm btn-primary">${ICONS.plus} 配对手机终端</button>
+            </div>
+          </header>
+
+          <div class="page-pad" style="gap:16px;">
+            <div style="padding:11px 16px;border-radius:var(--radius-card);background:var(--bg-subtle);border:1px solid var(--border);display:grid;grid-template-columns:1fr auto 1fr auto 1fr auto 1fr;align-items:center;gap:10px;font-size:12px;">
+              <div><strong>① 就绪执行节点</strong><div style="font-size:11px;color:var(--ink-3);">检测本机与云端 CLI</div></div>
+              <span class="flow-arrow">${ICONS.arrow}</span>
+              <div><strong>② 绑定消息输入</strong><div style="font-size:11px;color:var(--ink-3);">群聊 / 邮箱 / Webhook</div></div>
+              <span class="flow-arrow">${ICONS.arrow}</span>
+              <div><strong>③ 指定交付目标</strong><div style="font-size:11px;color:var(--ink-3);">默认仅工作台安全阅读</div></div>
+              <span class="flow-arrow">${ICONS.arrow}</span>
+              <div><strong>④ 配对手机私网端</strong><div style="font-size:11px;color:var(--ink-3);">LAN HTTPS 或 Tailscale</div></div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:22px;flex:1;align-content:start;">
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div class="section-label">① 执行引擎就绪状态</div>
+                <div class="quiet-list">
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:650;">Antigravity (agy)</div>
+                      <div style="font-size:12px;color:var(--ink-3);">已检测本机 CLI · 已授权 · 最近生成与独立验收成功（12m前）</div>
+                    </div>
+                    <span class="pill-status pill-ok"><span class="status-dot s-ok"></span>业务验通</span>
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:650;">Codex (ChatGPT)</div>
+                      <div style="font-size:12px;color:var(--warn);">已登录但默认模型目录受限，请配置 <span class="mono">APLIOT_CODEX_MODEL</span></div>
+                    </div>
+                    <span class="pill-status pill-warn"><span class="status-dot s-warn"></span>需核对模型</span>
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:650;">Grok Bot 云端例程</div>
+                      <div style="font-size:12px;color:var(--ink-3);">尚未绑定组织线例程与单阶段 HTTPS 回调</div>
+                    </div>
+                    <span class="pill-status pill-muted">未配置</span>
+                  </div>
+                </div>
+
+                <div class="section-label" style="margin-top:4px;">② 消息与周报输入来源（限定单组织线）</div>
+                <div class="quiet-list">
+                  <div class="quiet-row">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;">${orgTag('support')}<span class="pill-status pill-ok">每 5m 同步</span></div>
+                      <div style="font-size:13.5px;font-weight:650;margin-top:3px;">飞书周报群 · 示例客户群</div>
+                      <div class="mono" style="font-size:11.5px;color:var(--ink-3);">lark-weekly · 最近 08:58（纳入 30 / 跳过 13）</div>
+                    </div>
+                    <button class="btn btn-sm">停用</button>
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;">${orgTag('rnd')}<span class="pill-status pill-muted">Webhook</span></div>
+                      <div style="font-size:13.5px;font-weight:650;margin-top:3px;">研发告警事件 (/in/src_rnd_01)</div>
+                    </div>
+                    <button class="btn btn-sm">停用</button>
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="display:flex;align-items:center;gap:8px;">${orgTag('personal')}<span class="pill-status pill-muted">IMAP 邮箱</span></div>
+                      <div style="font-size:13.5px;font-weight:650;margin-top:3px;">个人工作收件文件夹</div>
+                    </div>
+                    <button class="btn btn-sm">配置指南</button>
+                  </div>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div class="section-label">③ 授权交付目标</div>
+                <div class="quiet-list">
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:650;">本工作台（默认安全阅读）</div>
+                      <div style="font-size:12px;color:var(--ink-3);">全部组织线可用，无任何外部自动发送</div>
+                    </div>
+                    <span class="pill-status pill-ok">默认</span>
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:650;">内部交付目录 (folder)</div>
+                      <div style="font-size:12px;color:var(--ink-3);">按任务 ID 原子写入文本并回读校验 SHA-256</div>
+                    </div>
+                    ${orgTag('support')}
+                  </div>
+                  <div class="quiet-row">
+                    <div>
+                      <div style="font-size:13.5px;font-weight:650;">项目预发布适配器 (project)</div>
+                      <div style="font-size:12px;color:var(--ink-3);">隔离执行 build / test / verify / publish</div>
+                    </div>
+                    ${orgTag('rnd')}
+                  </div>
+                </div>
+
+                <div class="section-label" style="margin-top:4px;">④ 已配对终端与 Tailscale 私网入口</div>
+                <div class="quiet-list">
+                  <div class="quiet-row">
+                    <span style="display:flex;align-items:center;gap:9px;">${ICONS.laptop}<span><strong>MacBook Pro</strong> · 当前设备（127.0.0.1:8765）</span></span>
+                    <span class="pill-status pill-muted">本机会话</span>
+                  </div>
+                  <div class="quiet-row">
+                    <span style="display:flex;align-items:center;gap:9px;">${ICONS.phone}<span><strong>iPhone 15 Pro</strong> · Tailscale 私网（3 分钟前活跃）</span></span>
+                    <button class="btn btn-sm btn-ghost" style="color:var(--danger);">断开设备</button>
+                  </div>
+                </div>
+
+                <div class="card" style="padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+                  <div>
+                    <div style="font-size:12.5px;font-weight:650;">外出私网入口与配对安全</div>
+                    <div style="font-size:12px;color:var(--ink-3);margin-top:2px;">Tailscale Serve 仅限本人账号，仍需 15 分钟一次性配对码登录。</div>
+                  </div>
+                  <button class="btn btn-sm">生成配对码</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPhoneShell(title, contentHtml, footerHtml) {
+    return `
+      <div class="iphone-shell">
+        <div class="iphone-screen">
+          <div class="ios-statusbar">
+            <span>09:41</span>
+            <div class="dynamic-island"></div>
+            <span class="mono" style="font-size:11px;">5G · 92%</span>
+          </div>
+          ${title ? `<div class="m-topbar">${title}</div>` : ''}
+          <div class="m-body">${contentHtml}</div>
+          ${footerHtml || ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPhoneTodayScreen() {
+    return renderPhoneShell(
+      `
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div class="sb-logo" style="width:24px;height:24px;border-radius:7px;">${ICONS.logo}</div>
+          <span class="h-title" style="font-size:16px;">今天</span>
+          <span style="font-size:12px;color:var(--ink-3);">· 全部组织线</span>
+        </div>
+        <button class="btn btn-sm" style="height:29px;padding:0 10px;">${ICONS.plus} 交办</button>
+      `,
+      `
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 11px;border-radius:var(--radius-btn);background:var(--warn-soft);border:1px solid var(--warn-border);font-size:11.5px;">
+          <span style="color:var(--warn);font-weight:650;">! 例外停靠：项目预发布回执超时</span>
+          <span style="color:var(--warn);font-weight:650;">处理 →</span>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--ink-3);font-weight:600;">
+          <span>第 1 步 · 待我确认 (2)</span>
+          <span>确认后可合上手机</span>
+        </div>
+
+        <article class="focus-stage" style="padding:15px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            ${orgTag('support')}
+            <span class="mono" style="font-size:11px;color:var(--ink-3);">飞书 · 示例客户群</span>
+          </div>
+          <div>
+            <div class="h-title" style="font-size:17px;line-height:1.3;">每周客户问题汇总 · W47</div>
+            <div class="mono" style="font-size:11px;color:var(--ink-3);margin-top:3px;">纳入 30 条 · 跳过 13 条 · 11-24 至 11-25</div>
+          </div>
+
+          <div class="excerpt-panel" style="padding:10px 11px;gap:6px;">
+            <div style="font-size:12px;line-height:1.45;color:var(--ink-2);"><strong style="color:var(--ink);">晨帆：</strong>A-101 导出超时，影响 6 人。</div>
+            <div style="font-size:12px;line-height:1.45;color:var(--ink-2);"><strong style="color:var(--ink);">石榴：</strong>A-104 字幕错位，影响 2 人。</div>
+            <div style="font-size:11.5px;color:var(--accent-soft-ink);font-weight:650;">查看全部 30 条与 v2→v3 差异 →</div>
+          </div>
+
+          <div style="font-size:11.5px;color:var(--ink-2);line-height:1.45;">
+            自动调度执行验收 · 交付至 <strong>本工作台</strong>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;">
+            <button class="btn btn-hero btn-primary" style="height:44px;">${ICONS.check} 确认并派工 →</button>
+            <button class="btn" style="height:44px;padding:0 12px;">忽略</button>
+          </div>
+        </article>
+
+        <div class="quiet-list">
+          <div class="quiet-row" style="padding:10px 12px;">
+            <div style="min-width:0;">
+              ${orgTag('rnd')}
+              <div style="font-size:12.5px;font-weight:600;margin-top:2px;" class="truncate">导出中文文件名兼容方案</div>
+            </div>
+            <span style="font-size:12px;color:var(--ink-3);">待确认 →</span>
+          </div>
+          <div class="quiet-row" style="padding:10px 12px;">
+            <div style="min-width:0;">
+              <div style="font-size:12.5px;font-weight:600;" class="truncate">第 46 周汇总 · 已交付</div>
+            </div>
+            <span class="btn-link" style="font-size:12px;">阅读 →</span>
+          </div>
+        </div>
+      `,
+      `
+        <div class="m-tabbar">
+          <div class="m-tab active">${ICONS.inbox}<span>今天</span></div>
+          <div class="m-tab">${ICONS.flow}<span>流程</span></div>
+          <div class="m-tab">${ICONS.book}<span>知识</span></div>
+          <div class="m-tab">${ICONS.settings}<span>接入</span></div>
+        </div>
+      `
+    );
+  }
+
+  function renderMobileCoreConfirm() {
+    return `
+      <div class="mobile-board">
+        <div class="board-header-row">
+          <div>
+            <div class="board-kicker">Mobile-First User Journey · Part 1</div>
+            <div class="board-title">手机端操作流程（一）：① 首屏直接拍板 → ② 全屏核对差异 → ③ 两步单手交办</div>
+          </div>
+          <span style="font-size:12.5px;color:var(--ink-2);">每屏仅 1 个主色按钮 · 全屏详情隐藏底栏防误触</span>
+        </div>
+
+        <div class="phones-story">
+          <div class="phone-col">
+            <div class="phone-label"><span class="step-badge-num">1</span> 首屏直接拍板（仅突出待确认）</div>
+            ${renderPhoneTodayScreen()}
+          </div>
+
+          <div class="story-connector">
+            <div class="story-circle">${ICONS.arrow}</div>
+            <span>点差异</span>
+          </div>
+
+          <div class="phone-col">
+            <div class="phone-label"><span class="step-badge-num">2</span> 全屏核对原文与新增差异</div>
+            ${renderPhoneShell(
+              `
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="btn btn-sm btn-ghost" style="padding:0 4px;">${ICONS.back}</button>
+                  <div>
+                    <div style="font-size:14px;font-weight:650;">群消息材料预览</div>
+                    <div style="font-size:11px;color:var(--ink-3);">示例客户群 · 版本 v3</div>
+                  </div>
+                </div>
+                ${orgTag('support')}
+              `,
+              `
+                <div style="padding:9px 11px;border-radius:var(--radius-btn);background:var(--info-soft);border:1px solid var(--info-border);display:flex;justify-content:space-between;font-size:11.5px;color:var(--info);font-weight:600;">
+                  <span>相比 v2 新增了 2 条消息</span>
+                  <span class="mono">v2 → v3</span>
+                </div>
+
+                <div style="font-size:11.5px;color:var(--ink-3);display:flex;justify-content:space-between;">
+                  <span>纳入正文 30 条</span>
+                  <span>跳过 13 条（图 9 · 卡 3 · 撤 1）</span>
+                </div>
+
+                <div class="quiet-list" style="overflow:visible;">
+                  <div style="padding:11px 12px;border-bottom:1px solid var(--border);">
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px;"><strong>晨帆</strong><span class="mono" style="color:var(--ink-3);">11-24 10:18</span></div>
+                    <div style="font-size:12.5px;color:var(--ink-2);line-height:1.5;">A-101 客户反馈导出超时，影响 6 人，需收日志。</div>
+                  </div>
+                  <div style="padding:11px 12px;border-bottom:1px solid var(--border);">
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px;"><strong>石榴</strong><span class="mono" style="color:var(--ink-3);">11-24 15:42</span></div>
+                    <div style="font-size:12.5px;color:var(--ink-2);line-height:1.5;">A-104 字幕错位，影响 2 人，优先核对音轨。</div>
+                  </div>
+                  <div style="padding:11px 12px;background:var(--ok-soft);border-left:3px solid var(--ok);">
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:3px;"><strong style="color:var(--ok-ink);">晨帆 · 新增消息</strong><span class="mono" style="color:var(--ok-ink);">11-25 08:31</span></div>
+                    <div style="font-size:12.5px;color:var(--ink);line-height:1.5;">已补充导出请求 ID，A-101 影响人数未变。</div>
+                  </div>
+                </div>
+
+                <div style="font-size:11.5px;color:var(--ink-3);line-height:1.5;padding:4px 2px;">
+                  <strong>验收底线：</strong>逐项有依据，合并重复工单，去重总数一致。
+                </div>
+              `,
+              `
+                <div class="m-sticky-cta">
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-2);">
+                    <span>交付：<strong>本工作台</strong></span>
+                    <span>+ 记录预判（可选）</span>
+                  </div>
+                  <button class="btn btn-hero btn-primary" style="width:100%;height:46px;">${ICONS.check} 确认并生成周报 (v3)</button>
+                </div>
+              `
+            )}
+          </div>
+
+          <div class="story-connector">
+            <div class="story-circle">${ICONS.plus}</div>
+            <span>或交办</span>
+          </div>
+
+          <div class="phone-col">
+            <div class="phone-label"><span class="step-badge-num">3</span> 单手两步快捷交办</div>
+            ${renderPhoneShell(
+              `
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="btn btn-sm btn-ghost" style="padding:0 4px;">${ICONS.close}</button>
+                  <span style="font-size:15px;font-weight:650;">交办新事项</span>
+                </div>
+                <span style="font-size:11.5px;color:var(--accent-soft-ink);font-weight:650;">第 1/2 步</span>
+              `,
+              `
+                <div class="prompt-area" style="padding:13px;font-size:13.5px;">
+                  把刚才产品会记录整理成对研发和客服两方都清晰的变更说明，注明待核实项。
+                </div>
+
+                <div style="display:flex;flex-direction:column;gap:7px;">
+                  <div style="font-size:11.5px;font-weight:600;color:var(--ink-3);">已自动匹配默认范围（点药丸可改）</div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                    <span class="attr-chip"><span class="org-dot dot-rnd"></span><strong>产品研发</strong></span>
+                    <span class="attr-chip"><strong>文稿交付</strong></span>
+                    <span class="attr-chip"><strong>自动调度</strong></span>
+                    <span class="attr-chip"><strong>本工作台</strong></span>
+                  </div>
+                </div>
+
+                <div style="padding-top:8px;border-top:1px solid var(--border);">
+                  <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:6px;">或复用常用固定流程：</div>
+                  <div style="display:flex;gap:7px;">
+                    <span class="attr-chip">活动复盘纪要</span>
+                    <span class="attr-chip">原文逐字归档</span>
+                  </div>
+                </div>
+              `,
+              `
+                <div class="m-sticky-cta">
+                  <button class="btn btn-hero btn-primary" style="width:100%;height:46px;">下一步：预览确认单 ${ICONS.arrow}</button>
+                </div>
+              `
+            )}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderMobileDeliverableException() {
+    return `
+      <div class="mobile-board">
+        <div class="board-header-row">
+          <div>
+            <div class="board-kicker">Mobile-First User Journey · Part 2</div>
+            <div class="board-title">手机端操作流程（二）：④ 确认后可合上手机 → ⑤ 全屏阅读与复用 → ⑥ 例外单手决策</div>
+          </div>
+          <span style="font-size:12.5px;color:var(--ink-2);">确认后 0 人工看守 · 分项可信状态 · 防重发只读核实</span>
+        </div>
+
+        <div class="phones-story">
+          <div class="phone-col">
+            <div class="phone-label"><span class="step-badge-num">4</span> 就地推进（确认后即可离开）</div>
+            ${renderPhoneShell(
+              `
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="btn btn-sm btn-ghost" style="padding:0 4px;">${ICONS.back}</button>
+                  <span style="font-size:14.5px;font-weight:650;">每周客户问题汇总 · W47</span>
+                </div>
+                ${orgTag('support')}
+              `,
+              `
+                <div style="padding:12px 13px;border-radius:var(--radius-btn);background:var(--ok-soft);border:1px solid var(--ok-border);font-size:12px;color:var(--ok-ink);line-height:1.55;">
+                  <strong>已确认录入（版本 v3）</strong><br>
+                  现在可以合上手机，后续阶段由常驻服务自动推进；交付后按设置发送汇总提醒。
+                </div>
+
+                <article class="focus-stage" style="padding:14px;display:grid;gap:12px;">
+                  <div style="font-size:12.5px;font-weight:650;">自动推进轨迹</div>
+                  <div style="display:grid;gap:11px;">
+                    <div class="tl-item"><div class="tl-dot">${ICONS.check}</div><div><strong>1. 锁定材料快照</strong><div style="color:var(--ink-3);">30 条群消息 · 校验完成</div></div></div>
+                    <div class="tl-item"><div class="tl-dot" style="background:var(--info-soft);color:var(--info);"><span class="status-dot s-run"></span></div><div><strong style="color:var(--info);">2. Antigravity 正在撰写</strong><div style="color:var(--ink-3);">合并重复工单并核对来源</div></div></div>
+                    <div class="tl-item"><div class="tl-dot" style="background:var(--bg-inset);color:var(--ink-3);">3</div><div style="color:var(--ink-3);"><strong>3. 独立验收</strong><div>核对唯一工单总数一致</div></div></div>
+                    <div class="tl-item"><div class="tl-dot" style="background:var(--bg-inset);color:var(--ink-3);">4</div><div style="color:var(--ink-3);"><strong>4. 交付至本工作台 & 回写经验</strong></div></div>
+                  </div>
+                </article>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <button class="btn" style="height:42px;">${ICONS.pause} 暂停</button>
+                  <button class="btn" style="height:42px;">补充材料</button>
+                </div>
+              `,
+              `
+                <div class="m-tabbar">
+                  <div class="m-tab active">${ICONS.inbox}<span>今天</span></div>
+                  <div class="m-tab">${ICONS.flow}<span>流程</span></div>
+                  <div class="m-tab">${ICONS.book}<span>知识</span></div>
+                  <div class="m-tab">${ICONS.settings}<span>接入</span></div>
+                </div>
+              `
+            )}
+          </div>
+
+          <div class="story-connector">
+            <div class="story-circle">${ICONS.arrow}</div>
+            <span>交付后</span>
+          </div>
+
+          <div class="phone-col">
+            <div class="phone-label"><span class="step-badge-num">5</span> 全屏阅读结果与回执</div>
+            ${renderPhoneShell(
+              `
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="btn btn-sm btn-ghost" style="padding:0 4px;">${ICONS.back}</button>
+                  <span style="font-size:14.5px;font-weight:650;">交付结果阅读</span>
+                </div>
+                <span class="pill-status pill-ok">一次通过</span>
+              `,
+              `
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                    ${orgTag('support')}
+                    <span class="mono" style="font-size:11px;color:var(--ink-3);">11月16日 – 22日</span>
+                  </div>
+                  <div class="h-title" style="font-size:19px;">每周客户问题汇总</div>
+                </div>
+
+                <div style="font-size:11.5px;color:var(--ok-ink);font-weight:600;display:flex;gap:10px;">
+                  <span>✓ 报告已生成</span>
+                  <span>✓ 验收通过</span>
+                  <span>✓ 经验已回写</span>
+                </div>
+
+                <div class="quiet-list">
+                  <div style="padding:10px 12px;border-bottom:1px solid var(--border);font-size:12.5px;">
+                    <div style="display:flex;justify-content:space-between;"><strong>松桥 · B-208</strong><span style="color:var(--ink-3);">4 人</span></div>
+                    <div style="color:var(--ink-2);margin-top:2px;">邀请邮件发送延迟 → 检查投递队列</div>
+                  </div>
+                  <div style="padding:10px 12px;border-bottom:1px solid var(--border);font-size:12.5px;">
+                    <div style="display:flex;justify-content:space-between;"><strong>蓝湾 · B-211（已合并）</strong><span style="color:var(--ink-3);">3 人</span></div>
+                    <div style="color:var(--ink-2);margin-top:2px;">筛选条件丢失 → 复核保存逻辑</div>
+                  </div>
+                  <div style="padding:10px 12px;font-size:12.5px;">
+                    <div style="display:flex;justify-content:space-between;"><strong>栖禾 · B-219</strong><span style="color:var(--ink-3);">1 人</span></div>
+                    <div style="color:var(--ink-2);margin-top:2px;">账单抬头缺字 → 校验开票字段</div>
+                  </div>
+                </div>
+
+                <div style="padding:10px 12px;border-radius:var(--radius-btn);background:var(--bg-subtle);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                  <span>本周去重唯一工单</span>
+                  <strong style="color:var(--ok-ink);">3 个</strong>
+                </div>
+
+                <div class="mono" style="font-size:11px;color:var(--ink-3);">
+                  回执 SHA-256: 4a465e23...8f6a68 · 预判一致
+                </div>
+              `,
+              `
+                <div class="m-sticky-cta" style="flex-direction:row;gap:8px;">
+                  <button class="btn" style="flex:1;height:42px;">${ICONS.copy} 复制</button>
+                  <button class="btn" style="flex:1;height:42px;">存为流程</button>
+                  <button class="btn btn-primary" style="flex:1.2;height:42px;">记录反馈</button>
+                </div>
+              `
+            )}
+          </div>
+
+          <div class="story-connector">
+            <div class="story-circle" style="color:var(--warn);">!</div>
+            <span>若遇例外</span>
+          </div>
+
+          <div class="phone-col">
+            <div class="phone-label"><span class="step-badge-num" style="background:var(--warn);">!</span> 通勤单手例外处理</div>
+            ${renderPhoneShell(
+              `
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="btn btn-sm btn-ghost" style="padding:0 4px;">${ICONS.back}</button>
+                  <span style="font-size:14.5px;font-weight:650;">需本人决定</span>
+                </div>
+                ${orgTag('rnd')}
+              `,
+              `
+                <div style="padding:11px 12px;border-radius:var(--radius-btn);background:var(--warn-soft);border:1px solid var(--warn-border);">
+                  <div style="font-size:14px;font-weight:700;color:var(--warn);">项目预发布回执超时</div>
+                  <div class="mono" style="font-size:11px;color:var(--ink-2);margin-top:2px;">停在第 4 步 · 幂等键 task:9c12a0</div>
+                </div>
+
+                <div class="quiet-list">
+                  <div style="padding:11px 12px;border-bottom:1px solid var(--border);">
+                    <div style="font-size:11.5px;font-weight:700;color:var(--warn);margin-bottom:3px;">① 发生了什么</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.5;">发布请求发出后 30 秒未收到回执，已停止任何重发动作。</div>
+                  </div>
+                  <div style="padding:11px 12px;border-bottom:1px solid var(--border);">
+                    <div style="font-size:11.5px;font-weight:700;margin-bottom:3px;">② 系统已保护</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.5;">执行 verify 只读回读 2 次均超时；产物 rev_84d2 已锁定。</div>
+                  </div>
+                  <div style="padding:11px 12px;">
+                    <div style="font-size:11.5px;font-weight:700;color:var(--accent-soft-ink);margin-bottom:3px;">③ 下一步建议</div>
+                    <div style="font-size:12px;color:var(--ink-2);line-height:1.5;">先核对远端状态；若已在远端人工回滚可选择暂停。</div>
+                  </div>
+                </div>
+              `,
+              `
+                <div class="m-sticky-cta">
+                  <button class="btn btn-hero btn-primary" style="width:100%;height:46px;">重新核对远端状态（不重发）</button>
+                  <button class="btn" style="width:100%;height:42px;">${ICONS.pause} 暂留核实并暂停后续</button>
+                </div>
+              `
+            )}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderHeroStyle() {
+    const t = THEMES[state.theme];
+    return `
+      <div class="hero-board">
+        <div class="hero-header">
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="pill-status pill-ok">Apliot V2 高保真视觉体系</span>
+              <span style="font-size:12px;color:var(--ink-3);">${t.ref}</span>
+            </div>
+            <div class="h-title" style="font-size:24px;color:var(--ink);">${t.name}</div>
+            <div style="font-size:13px;color:var(--ink-2);">${t.desc}</div>
+          </div>
+          <div class="hero-swatches">
+            ${t.swatches.map(s => `
+              <div class="swatch-chip">
+                <span class="swatch-dot" style="background:${s.hex}"></span>
+                <span class="mono" style="font-size:11px;font-weight:600;">${s.label}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <div class="hero-desktop-wrap">
+            ${renderDesktopTodayInner(true)}
+          </div>
+          <div class="hero-phone-wrap">
+            ${renderPhoneTodayScreen()}
+          </div>
+        </div>
+
+        <div class="hero-spec-strip">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <strong>体系规格：</strong>
+            <span class="mono">${t.specs}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px;font-weight:600;">
+            <span>① 顶部四步显性流向</span>
+            <span>② 一屏唯一主焦点按钮</span>
+            <span>③ 三级景深消除白框堆叠</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const root = document.getElementById('apliotRoot');
+    root.setAttribute('data-theme', state.theme);
+    let html = '';
+    switch (state.board) {
+      case 'desktop-today': html = renderDesktopTodayInner(false); break;
+      case 'desktop-assign': html = renderDesktopAssign(); break;
+      case 'desktop-deliverable': html = renderDesktopDeliverable(); break;
+      case 'desktop-running-exception': html = renderDesktopRunningException(); break;
+      case 'desktop-knowledge-rsi': html = renderDesktopKnowledgeRsi(); break;
+      case 'desktop-connections-settings': html = renderDesktopConnectionsSettings(); break;
+      case 'mobile-core-confirm': html = renderMobileCoreConfirm(); break;
+      case 'mobile-deliverable-exception': html = renderMobileDeliverableException(); break;
+      case 'hero-style': html = renderHeroStyle(); break;
+      default: html = renderDesktopTodayInner(false);
+    }
+    root.innerHTML = html;
+
+    document.querySelectorAll('[data-theme-btn]').forEach(el => el.classList.toggle('active', el.dataset.themeBtn === state.theme));
+    document.querySelectorAll('[data-board-btn]').forEach(el => el.classList.toggle('active', el.dataset.boardBtn === state.board));
+  }
+
+  document.addEventListener('click', (e) => {
+    const tb = e.target.closest('[data-theme-btn]');
+    if (tb) { state.theme = tb.dataset.themeBtn; render(); return; }
+    const bb = e.target.closest('[data-board-btn]');
+    if (bb) { state.board = bb.dataset.boardBtn; render(); return; }
+    const nb = e.target.closest('[data-nav-board]');
+    if (nb) { state.board = nb.dataset.navBoard; render(); return; }
+    const ob = e.target.closest('[data-org]');
+    if (ob) { state.orgFilter = ob.dataset.org; render(); return; }
+    const st = e.target.closest('[data-select-task]');
+    if (st) { state.selectedTask = st.dataset.selectTask; render(); return; }
+    const tg = e.target.closest('[data-toggle]');
+    if (tg) {
+      if (tg.dataset.toggle === 'materials') state.showFullMaterials = !state.showFullMaterials;
+      render();
+    }
+  });
+
+  const params = new URLSearchParams(window.location.search);
+  const expBoard = params.get('export');
+  const expTheme = params.get('theme');
+  if (expTheme && THEMES[expTheme]) state.theme = expTheme;
+  if (expBoard) {
+    state.board = expBoard;
+    document.body.classList.add('export-mode');
+  }
+  render();
+})();
+</script>
+</body>
+</html>

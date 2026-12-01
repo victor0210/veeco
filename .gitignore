@@ -1,0 +1,8 @@
+.runtime/
+__pycache__/
+*.pyc
+.DS_Store
+.code-review-graph/
+macos/build/
+.taste-skill/
+outputs/
