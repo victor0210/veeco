@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     notify: true,
     openExternal: true,
     notchPet: true,
+    pageZoom: true,
   },
   invoke: (action, params) => ipcRenderer.invoke('veeco:native-invoke', String(action || ''), params || {}),
   onEvent: cb => {
@@ -32,6 +33,9 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     });
     ipcRenderer.on('veeco:navigate-task', (_ev, payload) => {
       try { cb('navigate-task', payload); } catch {}
+    });
+    ipcRenderer.on('veeco:zoom', (_ev, payload) => {
+      try { cb('zoom', payload); } catch {}
     });
   },
 });

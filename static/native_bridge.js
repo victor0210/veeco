@@ -90,11 +90,18 @@
     }
   };
 
+  window.__apliotOnPageZoom = function __apliotOnPageZoom(payload) {
+    if (typeof window !== 'undefined' && typeof window.onVeecoPageZoom === 'function') {
+      window.onVeecoPageZoom(payload);
+    }
+  };
+
   if (isNative && typeof host.onEvent === 'function') {
     host.onEvent((type, payload) => {
       if (type === 'browser-event') window.__apliotNativeBrowserEvent(payload);
       else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(Boolean(payload));
       else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
+      else if (type === 'zoom') window.__apliotOnPageZoom(payload);
     });
   }
 
@@ -114,6 +121,11 @@
     }),
     openExternal: url => invoke('openExternal', { url: String(url || '') }),
     setNotchPet: enabled => invoke('setNotchPet', { enabled: Boolean(enabled) }),
+    getZoom: () => invoke('getZoom', {}),
+    setZoom: (op = 'reset', factor) => invoke('setZoom', {
+      op: String(op || 'reset'),
+      ...(factor !== undefined ? { factor: Number(factor) } : {}),
+    }),
     windowDrag: () => invoke('windowDrag', {}),
     windowZoom: () => invoke('windowZoom', {}),
     browserSync: opts => invoke('browserSync', opts || {}),

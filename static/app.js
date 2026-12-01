@@ -6265,3 +6265,118 @@ document.addEventListener('keyup',e=>{
   window.syncSidebarOverlayScrollbar=sync;
   scheduleSync();
 })();
+
+// Codex-style Floating Window Zoom HUD (top-right: 100% − + Reset)
+(()=>{
+  const hud=document.getElementById('appZoomHud');
+  if(!hud)return;
+  const WEB_STEPS=[50,67,75,80,90,100,110,125,150,175,200];
+  let zoomPercent=100;
+  let hideTimer=null;
+  let hovered=false;
+  const hasNativeZoom=()=>Boolean(window.apliotNative?.capabilities?.pageZoom&&typeof window.apliotNative?.setZoom==='function');
+
+  function renderHud(){
+    const pct=Math.max(50,Math.min(200,Math.round(Number(zoomPercent)||100)));
+    const isDefault=pct===100;
+    const atMin=pct<=50;
+    const atMax=pct>=200;
+    hud.innerHTML=`<span class="app-zoom-pct">${pct}%</span>`+
+      `<button type="button" class="app-zoom-btn" data-zoom-op="out" aria-label="缩小" title="缩小 (⌘-)" ${atMin?'disabled':''}>−</button>`+
+      `<button type="button" class="app-zoom-btn" data-zoom-op="in" aria-label="放大" title="放大 (⌘+)" ${atMax?'disabled':''}>+</button>`+
+      `<button type="button" class="app-zoom-reset" data-zoom-op="reset" aria-label="重置为 100%" title="实际大小 (⌘0)" ${isDefault?'disabled':''}>Reset</button>`;
+  }
+
+  function clearHideTimer(){
+    if(hideTimer){clearTimeout(hideTimer);hideTimer=null;}
+  }
+
+  function scheduleHide(delayMs=2600){
+    clearHideTimer();
+    if(hovered)return;
+    hideTimer=setTimeout(()=>{
+      hideTimer=null;
+      if(hovered)return;
+      hud.classList.remove('is-visible');
+      setTimeout(()=>{if(!hud.classList.contains('is-visible'))hud.hidden=true;},180);
+    },delayMs);
+  }
+
+  function showHud(pct,{silent=false,delayMs=2600}={}){
+    if(Number.isFinite(Number(pct))&&Number(pct)>0)zoomPercent=Math.round(Number(pct));
+    renderHud();
+    if(silent)return;
+    hud.hidden=false;
+    requestAnimationFrame(()=>hud.classList.add('is-visible'));
+    scheduleHide(delayMs);
+  }
+
+  function applyWebZoom(op){
+    let next=zoomPercent;
+    if(op==='reset'){
+      next=100;
+    }else if(op==='in'){
+      next=WEB_STEPS.find(s=>s>zoomPercent)||200;
+    }else if(op==='out'){
+      next=[...WEB_STEPS].reverse().find(s=>s<zoomPercent)||50;
+    }
+    zoomPercent=next;
+    if(next===100)delete document.documentElement.dataset.webZoom;
+    else document.documentElement.dataset.webZoom=String(next);
+    showHud(next);
+  }
+
+  async function triggerZoom(op){
+    if(hasNativeZoom()){
+      try{
+        const res=await window.apliotNative.setZoom(op);
+        if(res&&Number.isFinite(Number(res.percent)))showHud(res.percent);
+      }catch{}
+      return;
+    }
+    applyWebZoom(op);
+  }
+
+  hud.addEventListener('mouseenter',()=>{hovered=true;clearHideTimer();});
+  hud.addEventListener('mouseleave',()=>{hovered=false;scheduleHide(1400);});
+  hud.addEventListener('click',e=>{
+    const btn=e.target.closest?.('[data-zoom-op]');
+    if(!btn||btn.disabled)return;
+    e.stopPropagation();
+    triggerZoom(btn.dataset.zoomOp);
+  });
+
+  window.onVeecoPageZoom=payload=>{
+    if(!payload)return;
+    const pct=Number.isFinite(Number(payload.percent))
+      ?Math.round(Number(payload.percent))
+      :Math.round((Number(payload.factor)||1)*100);
+    showHud(pct,{silent:Boolean(payload.silent),delayMs:payload.silent?0:(pct!==100?3200:2200)});
+  };
+
+  if(hasNativeZoom()&&typeof window.apliotNative?.getZoom==='function'){
+    window.apliotNative.getZoom().then(res=>{
+      if(!res||!Number.isFinite(Number(res.percent)))return;
+      const pct=Math.round(Number(res.percent));
+      showHud(pct,{silent:pct===100,delayMs:3800});
+    }).catch(()=>{});
+  }else{
+    let lastDpr=window.devicePixelRatio||1;
+    const baseDpr=lastDpr;
+    window.addEventListener('keydown',e=>{
+      const mod=e.metaKey&&!e.ctrlKey&&!e.altKey;
+      if(!mod)return;
+      if(e.key==='='||e.key==='+'){e.preventDefault();applyWebZoom('in');}
+      else if(e.key==='-'||e.key==='_'){e.preventDefault();applyWebZoom('out');}
+      else if(e.key==='0'){e.preventDefault();applyWebZoom('reset');}
+    });
+    window.addEventListener('resize',()=>{
+      const cur=window.devicePixelRatio||1;
+      if(Math.abs(cur-lastDpr)>0.02){
+        lastDpr=cur;
+        const est=Math.round((cur/baseDpr)*100);
+        if(est>=50&&est<=200)showHud(est);
+      }
+    },{passive:true});
+  }
+})();

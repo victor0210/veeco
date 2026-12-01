@@ -797,6 +797,51 @@ function createTrayIcon() {
   return nativeImage.createEmpty();
 }
 
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+function getMainZoomState() {
+  const wc = mainWin && !mainWin.isDestroyed() ? mainWin.webContents : null;
+  const raw = wc ? Number(wc.getZoomFactor() || 1) : 1;
+  const factor = Number.isFinite(raw) && raw > 0 ? Math.max(0.5, Math.min(2.0, raw)) : 1;
+  return { ok: true, factor, percent: Math.round(factor * 100) };
+}
+
+function sendMainZoomState(silent = false) {
+  if (!mainWin || mainWin.isDestroyed()) return getMainZoomState();
+  const st = getMainZoomState();
+  try {
+    mainWin.webContents.send('veeco:zoom', { factor: st.factor, percent: st.percent, silent: Boolean(silent) });
+  } catch {}
+  return st;
+}
+
+function applyMainZoom(op = 'reset', rawFactor = 1, { notify = true } = {}) {
+  const wc = mainWin && !mainWin.isDestroyed() ? mainWin.webContents : null;
+  if (!wc) return { ok: false, factor: 1, percent: 100 };
+  const cur = getMainZoomState().factor;
+  let next = cur;
+  if (op === 'reset') {
+    next = 1.0;
+  } else if (op === 'in') {
+    const higher = ZOOM_STEPS.find(s => s > cur + 0.005);
+    next = higher || ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  } else if (op === 'out') {
+    const lower = [...ZOOM_STEPS].reverse().find(s => s < cur - 0.005);
+    next = lower || ZOOM_STEPS[0];
+  } else if (op === 'set') {
+    const num = Number(rawFactor);
+    if (Number.isFinite(num) && num > 0) next = Math.max(0.5, Math.min(2.0, num));
+  }
+  wc.setZoomFactor(next);
+  const st = { ok: true, factor: next, percent: Math.round(next * 100) };
+  if (notify) {
+    try {
+      wc.send('veeco:zoom', { factor: st.factor, percent: st.percent, silent: false });
+    } catch {}
+  }
+  return st;
+}
+
 function setupApplicationMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -844,9 +889,9 @@ function setupApplicationMenu() {
         { label: '强制重新加载', role: 'forceReload' },
         { label: '切换开发者工具', role: 'toggleDevTools' },
         { type: 'separator' },
-        { label: '实际大小', role: 'resetZoom' },
-        { label: '放大', role: 'zoomIn' },
-        { label: '缩小', role: 'zoomOut' },
+        { label: '实际大小', accelerator: 'CommandOrControl+0', click: () => applyMainZoom('reset') },
+        { label: '放大', accelerator: 'CommandOrControl+Plus', click: () => applyMainZoom('in') },
+        { label: '缩小', accelerator: 'CommandOrControl+-', click: () => applyMainZoom('out') },
         { type: 'separator' },
         { label: '切换全屏', role: 'togglefullscreen' },
       ],
@@ -1101,6 +1146,10 @@ function registerIpcHandlers() {
         }
         return { ok: true };
       }
+      case 'getZoom':
+        return getMainZoomState();
+      case 'setZoom':
+        return applyMainZoom(String(params.op || 'set'), params.factor, { notify: true });
       case 'windowZoom': {
         if (mainWin && !mainWin.isDestroyed()) {
           if (mainWin.isMaximized()) mainWin.unmaximize();
@@ -1153,6 +1202,29 @@ async function createMainWindow() {
   mainWin.on('enter-full-screen', () => mainWin.webContents.send('veeco:fullscreen', true));
   mainWin.on('leave-full-screen', () => mainWin.webContents.send('veeco:fullscreen', false));
   mainWin.on('resize', () => applyVisibleBounds());
+  mainWin.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.alt) return;
+    const mod = process.platform === 'darwin' ? (input.meta && !input.control) : (input.control && !input.meta);
+    if (!mod) return;
+    const k = String(input.key || '');
+    if (k === '=' || k === '+') {
+      event.preventDefault();
+      applyMainZoom('in');
+    } else if (k === '-' || k === '_') {
+      event.preventDefault();
+      applyMainZoom('out');
+    } else if (k === '0') {
+      event.preventDefault();
+      applyMainZoom('reset');
+    }
+  });
+  mainWin.webContents.on('zoom-changed', (_ev, direction) => {
+    applyMainZoom(direction === 'in' ? 'in' : 'out');
+  });
+  mainWin.webContents.on('did-finish-load', () => {
+    const st = getMainZoomState();
+    sendMainZoomState(st.percent === 100);
+  });
   mainWin.on('close', ev => {
     if (process.platform === 'darwin' && !isQuitting) {
       ev.preventDefault();
