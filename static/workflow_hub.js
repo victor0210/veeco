@@ -2,10 +2,19 @@
 'use strict';
 
 const WF_DEFAULT_SAMPLES = {
+  smart_branch: '新增登录看板前端页面并调整后端鉴权接口，涉及改数据库 user 表字段迁移，完成后上线验证。',
   feishu_req: '飞书研发群消息：把登录接口的报错信息改成带请求追踪号，同时补一组回归测试并总结排查手册。',
   direct_brief: '整理本周 Q4 自动化覆盖率推进情况，找出阻塞项并给出下周排期建议。',
   research_distill: '对比三家竞品的网页引导流程与首屏转化设计，形成结论报告并沉淀为团队检查清单。',
 };
+
+const WF_PRESET_GUARDRAILS = [
+  '改数据库/迁移',
+  '删除/覆盖文件',
+  '外部发送/发布',
+  '涉及资金/付费',
+  '改生产配置',
+];
 
 const WF_STAGE_DEMO_IO = {
   ingest: {
@@ -45,11 +54,12 @@ const WF_STAGE_DEMO_IO = {
   },
 };
 
-const WF_NODE_W = 224;
+const WF_NODE_W = 236;
 const WF_PORT_Y = 46;
 
 const WF_ICON_FIT = '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></svg>';
 const WF_ICON_COMPRESS = '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l6-6M10 14l-6 6"/></svg>';
+const WF_ICON_SHIELD = '<svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
 
 const workflowHubState = {
   draft: null,
@@ -69,6 +79,11 @@ const workflowHubState = {
   inspSkillQuery: '',
   skillsLoading: false,
   skillsHydrated: false,
+  simOpen: false,
+  simSample: WF_DEFAULT_SAMPLES.smart_branch,
+  simResult: null,
+  simBusy: false,
+  simStepIdx: -1,
   ob: {
     open: false,
     autoPrompted: false,
@@ -97,8 +112,9 @@ const workflowHubState = {
     architectPrompt: '',
     architectPlan: null,
     architectBusy: false,
-    simScenario: 'feishu_req',
-    simSample: WF_DEFAULT_SAMPLES.feishu_req,
+    simOpen: false,
+    simScenario: 'smart_branch',
+    simSample: WF_DEFAULT_SAMPLES.smart_branch,
     simResult: null,
     simBusy: false,
     simStepIdx: -1,
@@ -139,22 +155,58 @@ function _wfDefaultSequentialEdges(stages) {
 }
 
 const _WF_CANONICAL_STAGE_MAP = {
-  ingest: { id: 'ingest', label: '消息接收', phase_group: 'ingest', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '接收飞书/IM/文档或直接交办信号；不接外部消息源时自动以手动交办为入口。', skill_mode: 'auto', skills: [], custom: false },
-  triage: { id: 'triage', label: '加工处理', phase_group: 'triage', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'confirm', prompt: '过滤无关闲聊，识别对等待任务的回复与重复事项，提炼标题与可检验标准。', skill_mode: 'auto', skills: [], custom: false },
-  goal: { id: 'goal', label: '目标定制', phase_group: 'goal', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动对齐当前组织线的长期目标，或将模糊需求转化为可衡量目标。', skill_mode: 'auto', skills: [], custom: false },
-  decompose: { id: 'decompose', label: '任务拆解', phase_group: 'plan', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '只读调研上下文、代码与附件材料，拆解分步可执行方案与风险点。', skill_mode: 'auto', skills: [], custom: false },
-  execute: { id: 'execute', label: '任务执行', phase_group: 'execute', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '按既定方案调度 Agent、模型或工具链完成修改、验证与交付。', skill_mode: 'auto', skills: [], custom: false },
-  verify: { id: 'verify', label: '自动验收', phase_group: 'review', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '对照验收标准独立核验结果与依据，存在缺项自动打回返工。', skill_mode: 'auto', skills: [], custom: false },
-  distill: { id: 'distill', label: '经验沉淀复用', phase_group: 'distill', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动提炼检查项与可复用工作流模板，并在后续同类任务回注。', skill_mode: 'auto', skills: [], custom: false },
+  ingest: { id: 'ingest', label: '消息接收', phase_group: 'ingest', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'auto', prompt: '接收飞书/IM/文档或直接交办信号；不接外部消息源时自动以手动交办为入口。', skill_mode: 'auto', skills: [], custom: false },
+  triage: { id: 'triage', label: '加工处理', phase_group: 'triage', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'confirm', prompt: '过滤无关闲聊，识别对等待任务的回复与重复事项，提炼标题与可检验标准。', skill_mode: 'auto', skills: [], custom: false },
+  goal: { id: 'goal', label: '目标定制', phase_group: 'goal', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'auto', prompt: '自动对齐当前组织线的长期目标，或将模糊需求转化为可衡量目标。', skill_mode: 'auto', skills: [], custom: false },
+  decompose: { id: 'decompose', label: '任务拆解', phase_group: 'plan', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'auto', prompt: '只读调研上下文、代码与附件材料，拆解分步可执行方案与风险点。', skill_mode: 'auto', skills: [], custom: false },
+  execute: { id: 'execute', label: '任务执行', phase_group: 'execute', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'auto', prompt: '按既定方案调度 Agent、模型或工具链完成修改、验证与交付。', skill_mode: 'auto', skills: [], custom: false },
+  verify: { id: 'verify', label: '自动验收', phase_group: 'review', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'auto', prompt: '对照验收标准独立核验结果与依据，存在缺项自动打回返工。', skill_mode: 'auto', skills: [], custom: false },
+  distill: { id: 'distill', label: '经验沉淀复用', phase_group: 'distill', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', model_params: {}, gate: 'auto', prompt: '自动提炼检查项与可复用工作流模板，并在后续同类任务回注。', skill_mode: 'auto', skills: [], custom: false },
 };
+
+function _wfNormalizeStageObj(st, fallbackPos = null) {
+  const src = st && typeof st === 'object' ? st : {};
+  const phase = String(src.phase_group || 'execute');
+  const rawRules = Array.isArray(src.dispatch_rules) ? src.dispatch_rules : [];
+  const rules = rawRules
+    .filter(r => r && typeof r === 'object')
+    .slice(0, 6)
+    .map((r, i) => ({
+      id: String(r.id || `rule_${i + 1}`),
+      when: String(r.when || '').slice(0, 120),
+      agent: String(r.agent || 'auto').trim().toLowerCase() || 'auto',
+      model_params: r.model_params && typeof r.model_params === 'object' ? _wfClone(r.model_params) : {},
+      require_approval: Boolean(r.require_approval),
+    }));
+  const rawG = src.guardrails && typeof src.guardrails === 'object' ? src.guardrails : {};
+  const preBlock = Array.isArray(rawG.pre_block_rules)
+    ? rawG.pre_block_rules.map(x => String(x || '').trim()).filter(Boolean).slice(0, 10)
+    : [];
+  let maxLoops = Number(rawG.max_reject_loops ?? 3);
+  if (!Number.isFinite(maxLoops) || maxLoops < 1) maxLoops = 3;
+  maxLoops = Math.min(6, Math.max(1, Math.round(maxLoops)));
+  return {
+    ...src,
+    dispatch_rules: rules,
+    parallel_dispatch: Boolean(src.parallel_dispatch),
+    guardrails: {
+      pre_block_rules: preBlock,
+      auto_reject: rawG.auto_reject !== false,
+      max_reject_loops: maxLoops,
+      independent_reviewer: rawG.independent_reviewer !== undefined
+        ? Boolean(rawG.independent_reviewer)
+        : (phase === 'review'),
+    },
+    pos: src.pos && typeof src.pos.x === 'number' ? _wfClone(src.pos) : (fallbackPos || { x: 44, y: 92 }),
+  };
+}
 
 function _wfBuildTplStages(specs) {
   const n = specs.length;
-  return specs.map((sp, i) => ({
-    ..._wfClone(_WF_CANONICAL_STAGE_MAP[sp.id]),
+  return specs.map((sp, i) => _wfNormalizeStageObj({
+    ..._WF_CANONICAL_STAGE_MAP[sp.id],
     ...sp,
-    pos: _wfDefaultStagePos(i, n),
-  }));
+  }, _wfDefaultStagePos(i, n)));
 }
 
 const WF_FALLBACK_TEMPLATES = [
@@ -164,6 +216,31 @@ const WF_FALLBACK_TEMPLATES = [
     badge: '默认',
     summary: '拆解 → 执行 → 验收，单排极简，一句话直接交办即可跑通',
     stages: _wfBuildTplStages([{ id: 'decompose' }, { id: 'execute' }, { id: 'verify' }]),
+  },
+  {
+    id: 'smart_branch',
+    name: '条件分流 + 阻断',
+    badge: '智能',
+    summary: '需求拆解后按场景指派 A / B（如前端 Claude、后端 Codex），命中高危红线自动阻断审批，独立核验闭环',
+    stages: _wfBuildTplStages([
+      { id: 'decompose', label: '需求拆解与分流' },
+      {
+        id: 'execute',
+        label: '按场景并行执行',
+        parallel_dispatch: true,
+        dispatch_rules: [
+          { id: 'rule_fe', when: '前端页面 / 样式 / 交互', agent: 'claude', model_params: {}, require_approval: false },
+          { id: 'rule_be', when: '后端接口 / 数据库 / 脚本', agent: 'codex', model_params: {}, require_approval: true },
+        ],
+        guardrails: { pre_block_rules: ['改数据库/迁移', '外部发送/发布'], auto_reject: true, max_reject_loops: 3, independent_reviewer: false },
+      },
+      {
+        id: 'verify',
+        label: '独立阻断验收',
+        guardrails: { pre_block_rules: [], auto_reject: true, max_reject_loops: 3, independent_reviewer: true },
+      },
+      { id: 'distill', label: '经验沉淀' },
+    ]),
   },
   {
     id: 'code_delivery',
@@ -237,10 +314,7 @@ function _wfBuildTemplateDraft(tplId = 'quick_3') {
   const tpls = _wfTemplates();
   const tpl = tpls.find(t => t.id === tplId) || tpls[0] || WF_FALLBACK_TEMPLATES[0];
   const rawStages = _wfClone(tpl.stages || []);
-  const stages = rawStages.map((st, i) => ({
-    ...st,
-    pos: st.pos && typeof st.pos.x === 'number' ? _wfClone(st.pos) : _wfDefaultStagePos(i, rawStages.length),
-  }));
+  const stages = rawStages.map((st, i) => _wfNormalizeStageObj(st, _wfDefaultStagePos(i, rawStages.length)));
   const edges = Array.isArray(tpl.edges) && tpl.edges.length ? _wfClone(tpl.edges) : _wfDefaultSequentialEdges(stages);
   return {
     version: 1,
@@ -276,10 +350,7 @@ function _wfEnsureDraft() {
   const ts = Number(srv.updated_at || 0);
   if (!workflowHubState.draft || (workflowHubState.draftSyncedAt !== ts && !workflowHubState.dirty)) {
     const rawList = srv.stages || _wfBlankStages();
-    const stages = _wfClone(rawList).map((st, i) => ({
-      ...st,
-      pos: st.pos && typeof st.pos.x === 'number' ? st.pos : _wfDefaultStagePos(i, rawList.length),
-    }));
+    const stages = _wfClone(rawList).map((st, i) => _wfNormalizeStageObj(st, _wfDefaultStagePos(i, rawList.length)));
     workflowHubState.draft = {
       version: srv.version || 1,
       template_id: srv.template_id !== undefined ? String(srv.template_id || '') : _wfMatchTemplateId({ stages }),
@@ -307,7 +378,22 @@ function _wfAgentCatalog(obState = null) {
     const pickedBuiltins = new Set(obState.selectedBuiltins || []);
     for (const c of (disc.builtin_agents || [])) {
       if (!pickedBuiltins.has(c.id)) continue;
-      list.push({ id: c.id, label: c.label || c.id, kind: 'cli', ready: true, desc: c.desc || '已授权启用的本机 Agent' });
+      list.push({
+        id: c.id,
+        label: c.label || c.id,
+        kind: 'cli',
+        ready: true,
+        desc: c.desc || '已授权启用的本机 Agent',
+        installed: Boolean(c.installed),
+        model: c.model || '',
+        local_default_model: c.local_default_model || '',
+        effort: c.effort || '',
+        speed: c.speed || '',
+        context_window: c.context_window || '',
+        capabilities: c.capabilities || null,
+        models: Array.isArray(c.models) ? c.models : [],
+        supports_model_refresh: Boolean(c.supports_model_refresh),
+      });
     }
     const pickedEco = new Set(obState.selectedEcoSlugs || []);
     for (const ec of (disc.ecosystem_agents || [])) {
@@ -317,7 +403,20 @@ function _wfAgentCatalog(obState = null) {
     const pickedModels = new Set(obState.selectedModelIds || []);
     for (const m of (disc.models || [])) {
       if (!pickedModels.has(m.id)) continue;
-      list.push({ id: `model:${m.id}`, label: `${m.label || m.id} 模型`, kind: 'model', ready: true, desc: m.model || '已选择独立模型' });
+      list.push({
+        id: `model:${m.id}`,
+        label: `${m.label || m.id} 模型`,
+        kind: 'model',
+        ready: true,
+        desc: m.model || '已选择独立模型',
+        model: m.model || '',
+        models: Array.isArray(m.models) ? m.models : [],
+        pinned_models: Array.isArray(m.pinned_models) ? m.pinned_models : [],
+        effort: m.effort || '',
+        speed: m.speed || '',
+        context_window: m.context_window || '',
+        capabilities: m.capabilities || null,
+      });
     }
     return list;
   }
@@ -331,6 +430,15 @@ function _wfAgentCatalog(obState = null) {
       kind: 'cli',
       ready: Boolean(c.enabled),
       desc: c.enabled ? '本机 Agent · 已开启' : '本机已检测到 · 未开启',
+      installed: Boolean(c.installed),
+      model: c.model || '',
+      local_default_model: c.local_default_model || '',
+      effort: c.effort || '',
+      speed: c.speed || '',
+      context_window: c.context_window || '',
+      capabilities: c.capabilities || null,
+      models: Array.isArray(c.models) ? c.models : [],
+      supports_model_refresh: Boolean(c.supports_model_refresh),
     });
   }
   for (const ca of (prov.custom_agents || [])) {
@@ -339,7 +447,20 @@ function _wfAgentCatalog(obState = null) {
   }
   for (const m of (prov.items || [])) {
     if (!m || !m.ready) continue;
-    list.push({ id: `model:${m.id}`, label: `${m.label || m.id} 模型`, kind: 'model', ready: Boolean(m.worker_enabled), desc: m.model ? `默认 ${m.model}` : '已接入独立模型' });
+    list.push({
+      id: `model:${m.id}`,
+      label: `${m.label || m.id} 模型`,
+      kind: 'model',
+      ready: Boolean(m.worker_enabled),
+      desc: m.model ? `默认 ${m.model}` : '已接入独立模型',
+      model: m.model || '',
+      models: Array.isArray(m.models) ? m.models : [],
+      pinned_models: Array.isArray(m.pinned_models) ? m.pinned_models : [],
+      effort: m.effort || '',
+      speed: m.speed || '',
+      context_window: m.context_window || '',
+      capabilities: m.capabilities || null,
+    });
     for (const pm of (m.pinned_models || [])) {
       list.push({ id: `model:${m.id}:${pm}`, label: `${m.label || m.id}·${pm}`, kind: 'model', ready: Boolean(m.worker_enabled), desc: `指定子模型 ${pm}` });
     }
@@ -488,17 +609,17 @@ function _wfComputeFitViewport(stages, viewW, viewH) {
     minX = Math.min(minX, p.x);
     minY = Math.min(minY, p.y);
     maxX = Math.max(maxX, p.x + WF_NODE_W);
-    maxY = Math.max(maxY, p.y + 150);
+    maxY = Math.max(maxY, p.y + 185);
   }
-  const pad = 24;
+  const pad = 36;
   const bottomReserve = (viewW && viewW < 640) ? 148 : 164; // Reserve vertical room for bottom floating architect composer
   const contentW = Math.max(200, maxX - minX);
   const contentH = Math.max(150, maxY - minY);
   const vw = Math.max(340, viewW || 860);
   const vh = Math.max(200, (viewH || 540) - bottomReserve);
   const zoom = Math.max(0.40, Math.min(1.02, Math.min((vw - pad * 2) / contentW, (vh - pad) / contentH)));
-  const x = Math.max(16, Math.round((vw - contentW * zoom) / 2 - minX * zoom));
-  const y = Math.max(14, Math.round((vh - contentH * zoom) / 2 - minY * zoom));
+  const x = Math.round((vw - contentW * zoom) / 2 - minX * zoom);
+  const y = Math.round((vh - contentH * zoom) / 2 - minY * zoom);
   return { x, y, zoom: Number(zoom.toFixed(2)) };
 }
 
@@ -662,12 +783,75 @@ function _wfAgentPickerOptions(catalog, selectedAgent, includeAdd = false) {
   return opts;
 }
 
+function _wfRenderSimDrawerHtml(opts, catalog) {
+  if (!opts.simOpen) return '';
+  const isOb = opts.scope === 'ob';
+  const cmdClose = isOb ? 'wfobtogglesim' : 'wftogglesim';
+  const cmdPreset = isOb ? 'wfobsimpreset' : 'wfsimpreset';
+  const cmdRun = isOb ? 'wfobsimrun' : 'wfsimrun';
+  const inputId = isOb ? 'wfObSimSampleInput' : 'wfSimSampleInput';
+  const sampleVal = String(opts.simSample || WF_DEFAULT_SAMPLES.smart_branch || '');
+  const busy = Boolean(opts.simBusy);
+  const res = opts.simResult;
+  const steps = Array.isArray(res?.steps) ? res.steps : [];
+  const routedCount = Number(res?.routed_count ?? res?.summary?.routed_count ?? 0);
+  const blockedCount = Number(res?.blocked_count ?? res?.summary?.blocked_count ?? 0);
+
+  const presets = [
+    { key: 'smart_branch', label: '前端+后端+改库' },
+    { key: 'feishu_req', label: '群消息接单' },
+    { key: 'research_distill', label: '竞品调研闭环' },
+  ];
+
+  const stepsHtml = res ? `<div class="wf-sim-summary">
+    <div class="wf-sim-stats">
+      <span class="wf-sim-stat">推演 ${steps.length} 环</span>
+      ${routedCount ? `<span class="wf-sim-stat is-routed">命中分流 ${routedCount}</span>` : ''}
+      ${blockedCount ? `<span class="wf-sim-stat is-blocked">自动阻断 ${blockedCount}</span>` : '<span class="wf-sim-stat is-clear">未触发高危阻断</span>'}
+    </div>
+    <ul class="wf-sim-step-list">
+      ${steps.map((step, i) => {
+        const targets = Array.isArray(step.parallel_targets) && step.parallel_targets.length
+          ? step.parallel_targets.map(t => `${t.when ? `${t.when} → ` : ''}${_wfAgentLabel(t.agent, catalog)}`).join(' · ')
+          : _wfAgentLabel(step.agent || 'auto', catalog);
+        return `<li class="${step.blocked ? 'is-blocked' : ((step.matched_rules || []).length ? 'is-routed' : '')}">
+          <span class="wf-sim-step-idx">${i + 1}</span>
+          <div class="wf-sim-step-main">
+            <div class="wf-sim-step-top">
+              <strong>${esc(step.label)}</strong>
+              <span class="wf-sim-step-agent">${esc(targets)}</span>
+            </div>
+            ${step.blocked ? `<small class="wf-sim-block-msg">已阻断：${esc((step.block_reasons || []).join('；') || '等待审批')}</small>` : ''}
+            ${step.independent_reviewer ? '<small class="wf-sim-indep-msg">已开启独立核验（自动避开执行者同款）</small>' : ''}
+          </div>
+        </li>`;
+      }).join('')}
+    </ul>
+  </div>` : '<p class="hint wf-sim-empty">输入样本需求并点击试跑，画布将高亮显示命中的条件分流分支与自动阻断节点。</p>';
+
+  return `<aside class="wf-sim-drawer" role="dialog" aria-label="流程条件分流与阻断试跑">
+    <div class="wf-sim-head">
+      <strong>条件分流与阻断试跑</strong>
+      <button type="button" class="icon-btn-xs" data-cmd="${cmdClose}" title="关闭试跑面板" aria-label="关闭试跑面板">${ICONS.close}</button>
+    </div>
+    <div class="wf-sim-presets">
+      ${presets.map(p => `<button type="button" class="wf-mini-chip" data-cmd="${cmdPreset}" data-key="${p.key}">${p.label}</button>`).join('')}
+    </div>
+    <textarea id="${inputId}" class="wf-sim-input" rows="2" maxlength="600" placeholder="输入一条测试需求（如：新增前端看板并改数据库字段）…">${esc(sampleVal)}</textarea>
+    <div class="wf-sim-acts">
+      <button type="button" class="btn-sm primary" data-cmd="${cmdRun}" ${busy ? 'disabled' : ''}>${busy ? '推演中…' : '▶ 开始试跑推演'}</button>
+    </div>
+    ${stepsHtml}
+  </aside>`;
+}
+
 function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
   const scope = opts.scope || 'main';
   const isOb = scope === 'ob';
   const cmdSelect = opts.selectCmd || (isOb ? 'wfobselectstage' : 'wfselectstage');
   const cmdToggle = opts.toggleCmd || (isOb ? 'wfobtogglestage' : 'wftogglestage');
   const cmdAdd = opts.addCmd || (isOb ? 'wfobaddstage' : 'wfaddstage');
+  const cmdToggleSim = isOb ? 'wfobtogglesim' : 'wftogglesim';
   const cmdZoom = isOb ? 'wfobzoom' : 'wfzoom';
   const cmdFit = isOb ? 'wfobzoomfit' : 'wfzoomfit';
   const cmdFs = isOb ? 'wfobfullscreen' : 'wffullscreen';
@@ -675,9 +859,11 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
   const simActiveIdx = Number(opts.simActiveIdx ?? -1);
   const telem = opts.telemetry || {};
   const stepSeq = new Map(simSteps.map((s, i) => [s.id, i]));
+  const simById = new Map(simSteps.map(s => [s.id, s]));
   const zoomPct = Math.round(Number(vp?.zoom || 0.9) * 100);
   const health = opts.health || null;
   const drawerHtml = opts.drawerHtml || '';
+  const simDrawerHtml = _wfRenderSimDrawerHtml({ ...opts, scope }, catalog);
   const composerHtml = opts.composerHtml || '';
   const tplBarHtml = _wfRenderTemplateBarHtml({ template_id: opts.templateId || '', stages }, scope);
 
@@ -687,28 +873,71 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
     const seqIdx = stepSeq.has(st.id) ? stepSeq.get(st.id) : idx;
     const isPlaying = simActiveIdx >= 0 && seqIdx === simActiveIdx;
     const isPassed = simActiveIdx >= 0 && seqIdx < simActiveIdx;
-    const simStep = simSteps[seqIdx];
+    const simStep = simById.get(st.id);
+    const isSimBlocked = Boolean(simStep?.blocked);
+    const matchedIds = new Set((simStep?.matched_rules || []).map(m => String(m.id || m.when || '')));
     const effAgent = simStep?.agent || st.agent || 'auto';
+    const effParams = simStep?.model_params || st.model_params || {};
     const agentLbl = _wfAgentLabel(effAgent, catalog);
-    const nodeAgentOpts = _wfAgentPickerOptions(catalog, effAgent, !isOb);
-    const agentControlHtml = typeof richPicker === 'function'
+    const catalogScope = isOb ? 'wf-ob' : 'wf-main';
+    const rules = Array.isArray(st.dispatch_rules) ? st.dispatch_rules : [];
+    const guard = st.guardrails && typeof st.guardrails === 'object' ? st.guardrails : {};
+    const redlineCount = Array.isArray(guard.pre_block_rules) ? guard.pre_block_rules.length : 0;
+    const hasGuardBadge = redlineCount > 0 || st.gate === 'confirm' || (st.phase_group === 'review' && guard.independent_reviewer);
+    const guardBadgeLabel = redlineCount > 0
+      ? `守卫 ${redlineCount}`
+      : (st.phase_group === 'review' && guard.independent_reviewer ? '独立核验' : '需确认');
+    const agentControlHtml = typeof renderExecCascadePicker === 'function'
       ? `<div class="wf-node-agent-picker" data-wf-node-agent="${esc(st.id)}">
-          ${richPicker({
+          ${renderExecCascadePicker({
             id: `wfNodeAgent_${scope}_${st.id}`,
+            scope: catalogScope,
+            routingSlot: st.id,
+            agentId: effAgent,
+            modelParams: effParams,
             title: `${st.label} · 选择 Agent / 模型`,
-            ariaLabel: `${st.label} 执行 Agent 或模型`,
-            layout: 'dense',
+            ariaLabel: `${st.label} 执行 Agent 或模型版本`,
+            hideCustomRouting: true,
+            includeAuto: true,
+            allowOfflineCli: true,
+            useLogos: true,
+            catalogScope,
+            includeAddAgent: !isOb,
             extraClass: 'is-block select-pill-inline wf-node-agent-pill',
             btnClass: 'wf-node-agent-btn',
-            options: nodeAgentOpts,
           })}
         </div>`
-      : `<div class="wf-node-agent">
-          <span class="wf-dot ${effAgent === 'auto' ? 'is-auto' : 'is-pinned'}" aria-hidden="true"></span>
-          <span class="truncate">${esc(agentLbl)}</span>
-        </div>`;
+      : (typeof richPicker === 'function'
+        ? `<div class="wf-node-agent-picker" data-wf-node-agent="${esc(st.id)}">
+            ${richPicker({
+              id: `wfNodeAgent_${scope}_${st.id}`,
+              title: `${st.label} · 选择 Agent / 模型`,
+              ariaLabel: `${st.label} 执行 Agent 或模型`,
+              layout: 'dense',
+              extraClass: 'is-block select-pill-inline wf-node-agent-pill',
+              btnClass: 'wf-node-agent-btn',
+              options: _wfAgentPickerOptions(catalog, effAgent, !isOb),
+            })}
+          </div>`
+        : `<div class="wf-node-agent">
+            <span class="wf-dot ${effAgent === 'auto' ? 'is-auto' : 'is-pinned'}" aria-hidden="true"></span>
+            <span class="truncate">${esc(agentLbl)}</span>
+          </div>`);
 
-    return `<article class="wf-cnode is-phase-${esc(st.phase_group)} ${isSel ? 'is-selected' : ''} ${isOff ? 'is-bypassed' : ''} ${isPlaying ? 'is-sim-active' : ''} ${isPassed ? 'is-sim-passed' : ''}" data-wf-node-id="${esc(st.id)}">
+    const routesPreviewHtml = rules.length ? `<div class="wf-node-routes" data-wf-node-routes="${esc(st.id)}">
+      ${rules.slice(0, 2).map(r => {
+        const isMatched = matchedIds.has(String(r.id || '')) || matchedIds.has(String(r.when || ''));
+        return `<div class="wf-node-route-row ${isMatched ? 'is-matched' : ''}" data-wf-route-row="${esc(r.id)}">
+          <span class="wf-route-cond truncate">${esc(r.when || '未填场景')}</span>
+          <span class="wf-route-arrow" aria-hidden="true">→</span>
+          <span class="wf-route-target truncate">${esc(_wfAgentLabel(r.agent || 'auto', catalog))}</span>
+          ${r.require_approval ? '<span class="wf-route-lock" title="命中时需先人工审批">阻</span>' : ''}
+        </div>`;
+      }).join('')}
+      ${rules.length > 2 ? `<div class="wf-node-route-more">+${rules.length - 2} 条分流${st.parallel_dispatch ? ' · 并行拆单' : ''}</div>` : (st.parallel_dispatch && rules.length > 1 ? '<div class="wf-node-route-more">支持同时命中并行拆单</div>' : '')}
+    </div>` : '';
+
+    return `<article class="wf-cnode is-phase-${esc(st.phase_group)} ${isSel ? 'is-selected' : ''} ${isOff ? 'is-bypassed' : ''} ${isPlaying ? 'is-sim-active' : ''} ${isPassed ? 'is-sim-passed' : ''} ${isSimBlocked ? 'is-sim-blocked' : ''}" data-wf-node-id="${esc(st.id)}">
       <button type="button" class="wf-port is-in" data-wf-port-in="${esc(st.id)}" title="输入接口" aria-label="输入接口"></button>
       <div class="wf-cnode-head" data-wf-drag-node="${esc(st.id)}" title="拖动调整节点位置，点击选中配置">
         <div class="wf-cnode-title-wrap">
@@ -720,10 +949,12 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
       <div class="wf-cnode-body" data-cmd="${cmdSelect}" data-key="${esc(st.id)}">
         <div class="wf-cnode-row">
           <span class="wf-cnode-k">${esc(_wfPhaseLabel(st.phase_group))}</span>
-          ${st.gate === 'confirm' ? '<span class="wf-cnode-gate">人工确认</span>' : ''}
+          ${hasGuardBadge ? `<span class="wf-cnode-guard" title="已开启阻断与守卫策略">${WF_ICON_SHIELD}<span>${esc(guardBadgeLabel)}</span></span>` : ''}
           ${st.phase_group === 'ingest' && st.ingest_mode === 'manual_only' ? '<span class="wf-cnode-gate">仅手动</span>' : ''}
         </div>
         ${agentControlHtml}
+        ${routesPreviewHtml}
+        ${isSimBlocked ? `<div class="wf-cnode-sim-block">已自动阻断：${esc((simStep.block_reasons || [])[0] || '触发审批红线')}</div>` : ''}
         ${st.skills?.length ? `<div class="wf-cnode-skills">${st.skills.slice(0, 2).map(sk => `<span>${esc(sk)}</span>`).join('')}${st.skills.length > 2 ? `<span>+${st.skills.length - 2}</span>` : ''}</div>` : ''}
         <small class="wf-cnode-meta">${esc(simStep?.output_preview || _wfStageTelemetryHint(st, telem) || (st.prompt || '').slice(0, 48))}</small>
       </div>
@@ -731,7 +962,7 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
     </article>`;
   }).join('');
 
-  return `<div class="wf-comfy-wrap ${opts.compact ? 'is-compact' : ''} ${drawerHtml ? 'has-drawer' : ''}" data-wf-canvas-scope="${esc(scope)}">
+  return `<div class="wf-comfy-wrap ${opts.compact ? 'is-compact' : ''} ${drawerHtml ? 'has-drawer' : ''} ${simDrawerHtml ? 'has-sim' : ''}" data-wf-canvas-scope="${esc(scope)}">
     <div class="wf-comfy-hud">
       <div class="wf-comfy-hud-group">
         <button type="button" class="wf-hud-btn" data-cmd="${cmdZoom}" data-key="-0.12" aria-label="缩小画布" title="缩小画布">−</button>
@@ -741,6 +972,7 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
         ${health ? `<span class="wf-health-pill ${health.ok ? 'is-ok' : 'is-warn'}" title="${esc(health.title)}">${esc(health.label)}</span>` : ''}
       </div>
       <div class="wf-comfy-hud-group">
+        <button type="button" class="wf-hud-btn wf-hud-sim-btn ${opts.simOpen ? 'is-active' : ''}" data-cmd="${cmdToggleSim}" title="用样本任务试跑命中哪个分流与是否阻断">▶ 试跑</button>
         ${!isOb && workflowHubState.dirty ? `<button type="button" class="wf-hud-icon-btn is-primary" data-cmd="wfsavedraft" title="保存画布配置" aria-label="保存画布配置">${ICONS.check}</button>` : ''}
         ${!opts.hideAdd && stages.length < 12 ? `<button type="button" class="wf-hud-icon-btn is-primary" data-cmd="${cmdAdd}" title="添加节点" aria-label="添加节点">${ICONS.plus}</button>` : ''}
         <button type="button" class="wf-hud-icon-btn desktop-only ${opts.fullscreen ? 'is-active' : ''}" data-cmd="${cmdFs}" title="${opts.fullscreen ? '退出全屏画布' : '全屏画布'}" aria-label="${opts.fullscreen ? '退出全屏画布' : '全屏画布'}">${opts.fullscreen ? WF_ICON_COMPRESS : ICONS.expand}</button>
@@ -752,6 +984,7 @@ function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
         <svg class="wf-comfy-edges" aria-hidden="true"></svg>
         <div class="wf-comfy-nodes">${nodesHtml}</div>
       </div>
+      ${simDrawerHtml}
       ${drawerHtml}
       ${composerHtml}
     </div>
@@ -843,7 +1076,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
   if (!viewport) return;
 
   viewport.addEventListener('wheel', ev => {
-    if (ev.target.closest?.('.wf-node-drawer, .wf-omni-dock, #apPopover')) return;
+    if (ev.target.closest?.('.wf-node-drawer, .wf-sim-drawer, .wf-omni-dock, #apPopover')) return;
     ev.preventDefault();
     const curVp = ctx.getVp();
     const rect = viewport.getBoundingClientRect();
@@ -866,6 +1099,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
       target.closest?.('.wf-bypass-btn')
       || target.closest?.('.wf-omni-dock')
       || target.closest?.('.wf-node-drawer')
+      || target.closest?.('.wf-sim-drawer')
       || target.closest?.('.wf-node-agent-picker')
       || target.closest?.('[data-picker-trigger]')
     ) return;
@@ -1010,6 +1244,25 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
   const cmdMove = isOb ? 'wfobmovestage' : 'wfmovestage';
   const cmdDel = isOb ? 'wfobdeletestage' : 'wfdeletestage';
   const cmdChip = isOb ? 'wfobappendprompt' : 'wfappendprompt';
+  const cmdAddRule = isOb ? 'wfobaddrule' : 'wfaddrule';
+  const cmdPresetFeBe = isOb ? 'wfobpresetfebe' : 'wfpresetfebe';
+  const cmdDelRule = isOb ? 'wfobdelrule' : 'wfdelrule';
+  const cmdRuleLock = isOb ? 'wfobrulelock' : 'wfrulelock';
+  const cmdToggleParallel = isOb ? 'wfobtoggleparallel' : 'wftoggleparallel';
+  const cmdGateSeg = isOb ? 'wfobsetgate' : 'wfsetgate';
+  const cmdGuardPreset = isOb ? 'wfobtogglepreblock' : 'wftogglepreblock';
+  const cmdGuardAdd = isOb ? 'wfobaddpreblock' : 'wfaddpreblock';
+  const cmdIndepReview = isOb ? 'wfobtoggleindep' : 'wftoggleindep';
+  const cmdAutoReject = isOb ? 'wfobtoggleautoreject' : 'wftoggleautoreject';
+  const cmdRejectLoops = isOb ? 'wfobsetrejectloops' : 'wfsetrejectloops';
+  const guardInputId = isOb ? 'wfObGuardCustomInput' : 'wfGuardCustomInput';
+  if (!Array.isArray(st.dispatch_rules)) st.dispatch_rules = [];
+  if (!st.guardrails || typeof st.guardrails !== 'object') {
+    st.guardrails = { pre_block_rules: [], auto_reject: true, max_reject_loops: 3, independent_reviewer: st.phase_group === 'review' };
+  }
+  if (!Array.isArray(st.guardrails.pre_block_rules)) st.guardrails.pre_block_rules = [];
+  const rules = st.dispatch_rules;
+  const guard = st.guardrails;
 
   const phasePicker = typeof richPicker === 'function' ? richPicker({
     id: isOb ? 'wfObStagePhasePicker' : 'wfStagePhasePicker',
@@ -1030,22 +1283,25 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
     ],
   }) : '';
 
-  const gatePicker = typeof richPicker === 'function' ? richPicker({
-    id: isOb ? 'wfObStageGatePicker' : 'wfStageGatePicker',
-    name: 'gate',
-    title: '流转门禁策略',
-    ariaLabel: '流转门禁策略',
-    layout: 'compact',
+  const wfScope = isOb ? 'wf-ob' : 'wf-main';
+  const agentPicker = typeof renderExecCascadePicker === 'function' ? renderExecCascadePicker({
+    id: isOb ? 'wfObStageAgentPicker' : 'wfStageAgentPicker',
+    name: 'agent',
+    scope: wfScope,
+    routingSlot: st.id,
+    agentId: st.agent || 'auto',
+    modelParams: st.model_params || {},
+    title: '选择 Agent / 模型版本',
+    ariaLabel: '选择 Agent 或模型版本',
+    hideCustomRouting: true,
+    includeAuto: true,
+    allowOfflineCli: true,
+    useLogos: true,
+    catalogScope: wfScope,
+    includeAddAgent: false,
     extraClass: 'is-block select-pill-form',
     btnClass: 'ap-form-picker-btn',
-    options: [
-      { value: 'auto', label: '自动流转（免确认）', selected: st.gate === 'auto' },
-      { value: 'confirm', label: '暂停等待人工拍板确认', selected: st.gate === 'confirm' },
-      { value: 'bypass', label: '静默旁路透传', selected: st.gate === 'bypass' },
-    ],
-  }) : '';
-
-  const agentPicker = typeof richPicker === 'function' ? richPicker({
+  }) : (typeof richPicker === 'function' ? richPicker({
     id: isOb ? 'wfObStageAgentPicker' : 'wfStageAgentPicker',
     name: 'agent',
     title: '选择 Agent / 独立模型',
@@ -1054,7 +1310,7 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
     extraClass: 'is-block select-pill-form',
     btnClass: 'ap-form-picker-btn',
     options: _wfAgentPickerOptions(catalog, st.agent || 'auto', false),
-  }) : '';
+  }) : '');
 
   const promptChips = {
     ingest: ['仅手动交办，不接外部源', '多条碎片消息先自动合并'],
@@ -1174,6 +1430,36 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
       </div>` : (workflowHubState.skillsLoading ? '<p class="hint wf-skill-mode-hint">正在加载全部本机 Skills…</p>' : '<p class="hint wf-skill-mode-hint">暂无可挂载 Skill（可在第一步扫描本机 Skills 或在 Skills 页创建）。</p>')}`;
   }
 
+  const dispatchRulesHtml = rules.map((r, rIdx) => {
+    const rulePickerId = isOb ? `wfObRuleAgent_${st.id}_${r.id}` : `wfRuleAgent_${st.id}_${r.id}`;
+    const ruleAgentPicker = typeof richPicker === 'function' ? richPicker({
+      id: rulePickerId,
+      name: `rule_agent_${r.id}`,
+      title: `分流条件 ${rIdx + 1} · 目标 Agent / 模型`,
+      ariaLabel: `分流条件 ${rIdx + 1} 目标 Agent`,
+      layout: 'dense',
+      extraClass: 'is-block select-pill-form wf-rule-agent-picker',
+      btnClass: 'ap-form-picker-btn',
+      options: _wfAgentPickerOptions(catalog, r.agent || 'auto', false),
+    }) : '';
+    return `<div class="wf-rule-card" data-wf-rule-card="${esc(r.id)}">
+      <div class="wf-rule-top">
+        <span class="wf-rule-tag">当</span>
+        <input type="text" class="wf-rule-when-in" data-wf-rule-id="${esc(r.id)}" maxlength="80" value="${esc(r.when || '')}" placeholder="如：前端页面 / API 接口 / 数据库变更" aria-label="分流触发场景">
+        <button type="button" class="icon-btn-xs wf-rule-del" data-cmd="${cmdDelRule}" data-key="${esc(r.id)}" title="删除条件" aria-label="删除条件">${ICONS.close}</button>
+      </div>
+      <div class="wf-rule-bot">
+        <span class="wf-rule-tag">交给</span>
+        <div class="wf-rule-agent-wrap">${ruleAgentPicker}</div>
+        <button type="button" class="wf-rule-lock-btn ${r.require_approval ? 'is-on' : ''}" data-cmd="${cmdRuleLock}" data-key="${esc(r.id)}" title="命中该分流条件时先暂停等待人工确认再执行">${r.require_approval ? '先阻断确认' : '直通'}</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  const customGuardRules = guard.pre_block_rules.filter(r => !WF_PRESET_GUARDRAILS.includes(r));
+  const blockCount = guard.pre_block_rules.length + (st.gate === 'confirm' ? 1 : 0);
+  const rejectLoops = Number(guard.max_reject_loops || 3);
+
   return `<form id="${formId}" class="wf-inspector" data-stage-id="${esc(st.id)}">
     <div class="wf-insp-head">
       <div>
@@ -1191,10 +1477,9 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
     ${contextBar}
 
     <div class="wf-form-grid">
-      <label>节点名称<input id="${labelId}" name="label" type="text" maxlength="28" value="${esc(st.label)}" required></label>
+      <label class="wf-form-span2">节点名称<input id="${labelId}" name="label" type="text" maxlength="28" value="${esc(st.label)}" required></label>
       <label>阶段类型${phasePicker}</label>
-      <label>插拔 Agent / 模型${agentPicker}</label>
-      <label>流转门禁${gatePicker}</label>
+      <label>默认兜底 Agent / 模型${agentPicker}</label>
     </div>
 
     <div class="wf-prompt-box">
@@ -1205,6 +1490,67 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
       <div class="wf-chip-row">
         ${promptChips.map(pc => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(pc)}">＋ ${esc(pc)}</button>`).join('')}
       </div>
+    </div>
+
+    <div class="wf-dispatch-box">
+      <div class="wf-prompt-head">
+        <strong>条件分流（按场景指派 A / B）</strong>
+        <div class="wf-dispatch-head-acts">
+          <button type="button" class="textlink" data-cmd="${cmdPresetFeBe}">一键前后端分流</button>
+          ${rules.length < 6 ? `<button type="button" class="btn-sm" data-cmd="${cmdAddRule}">＋ 添加条件</button>` : ''}
+        </div>
+      </div>
+      <p class="hint wf-box-hint">未命中以下场景时，自动走节点默认 Agent（无需逐条穷举）。</p>
+      ${rules.length ? `<div class="wf-rule-list">${dispatchRulesHtml}</div>` : ''}
+      <button type="button" class="wf-check-row ${st.parallel_dispatch ? 'is-on' : ''}" data-cmd="${cmdToggleParallel}" role="switch" aria-checked="${st.parallel_dispatch ? 'true' : 'false'}">
+        <span>多条件同时命中时自动拆单并行执行</span>
+        <span class="wf-mini-switch" aria-hidden="true"></span>
+      </button>
+    </div>
+
+    <div class="wf-guard-box">
+      <div class="wf-prompt-head">
+        <strong>自动阻断与审核守卫</strong>
+        <span class="wf-skill-status-pill ${blockCount ? 'is-warn' : ''}">${blockCount ? `已设 ${blockCount} 项红线` : '自动流转'}</span>
+      </div>
+      <div class="wf-guard-sub">
+        <span class="wf-guard-label">流转门禁</span>
+        <div class="wf-seg wf-guard-gate-seg" role="group" aria-label="节点流转门禁">
+          <button type="button" class="wf-seg-btn ${st.gate === 'auto' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="auto">自动流转</button>
+          <button type="button" class="wf-seg-btn ${st.gate === 'confirm' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="confirm">执行前确认</button>
+          <button type="button" class="wf-seg-btn ${st.gate === 'bypass' ? 'is-active' : ''}" data-cmd="${cmdGateSeg}" data-key="bypass">旁路透传</button>
+        </div>
+      </div>
+      <div class="wf-guard-sub">
+        <span class="wf-guard-label">高危自动阻断红线（命中即暂停待你确认）</span>
+        <div class="wf-guard-pills">
+          ${WF_PRESET_GUARDRAILS.map(gr => {
+            const on = guard.pre_block_rules.includes(gr);
+            return `<button type="button" class="wf-guard-pill ${on ? 'is-on' : ''}" data-cmd="${cmdGuardPreset}" data-key="${esc(gr)}">${on ? '✓ ' : '＋ '}${esc(gr)}</button>`;
+          }).join('')}
+          ${customGuardRules.map(gr => `<button type="button" class="wf-guard-pill is-on is-custom" data-cmd="${cmdGuardPreset}" data-key="${esc(gr)}" title="点击移除">${esc(gr)} <em>×</em></button>`).join('')}
+        </div>
+        <div class="wf-guard-add-row">
+          <input id="${guardInputId}" type="text" class="wf-guard-custom-in" maxlength="40" placeholder="自定义阻断关键词（如：修改权限），Enter 添加" aria-label="自定义阻断关键词">
+          <button type="button" class="btn-sm" data-cmd="${cmdGuardAdd}">添加</button>
+        </div>
+      </div>
+      ${st.phase_group === 'review' ? `<div class="wf-guard-sub wf-guard-review-sub">
+        <button type="button" class="wf-check-row ${guard.independent_reviewer ? 'is-on' : ''}" data-cmd="${cmdIndepReview}" role="switch" aria-checked="${guard.independent_reviewer ? 'true' : 'false'}">
+          <span>强制独立核验（禁用上一环同款 Agent/模型）</span>
+          <span class="wf-mini-switch" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="wf-check-row ${guard.auto_reject ? 'is-on' : ''}" data-cmd="${cmdAutoReject}" role="switch" aria-checked="${guard.auto_reject ? 'true' : 'false'}">
+          <span>不达标自动打回原执行者返工</span>
+          <span class="wf-mini-switch" aria-hidden="true"></span>
+        </button>
+        <div class="wf-guard-loop-row">
+          <span class="wf-guard-label">连续打回挂起上限</span>
+          <div class="wf-seg wf-guard-loop-seg" role="group" aria-label="连续打回挂起上限">
+            ${[1, 2, 3, 5].map(n => `<button type="button" class="wf-seg-btn ${rejectLoops === n ? 'is-active' : ''}" data-cmd="${cmdRejectLoops}" data-key="${n}">${n} 次</button>`).join('')}
+          </div>
+        </div>
+      </div>` : ''}
     </div>
 
     <div class="wf-skills-box">
@@ -1246,12 +1592,12 @@ function _wfRenderBottomComposerHtml(stateSlice, opts = {}) {
 
   const chips = stages.length <= 4
     ? [
-        { label: '拆解用 Claude · 执行用 Codex', prompt: '任务拆解用 Claude Code，任务执行用 Codex' },
+        { label: '前端给 Claude · 后端给 Codex · 改库阻断', prompt: '任务执行按场景分流：前端页面给 Claude，后端接口给 Codex，并行拆单执行，涉及改数据库自动阻断审批' },
+        { label: '验收强制独立核验', prompt: '自动验收开启独立核验并允许不达标自动打回' },
         { label: '+ 验收前加安全合规核查', prompt: '新增一个「安全合规核查」环节放在验收前' },
-        { label: '验收改为人工确认', prompt: '自动验收设为人工确认再交付' },
       ]
     : [
-        { label: '第 1 环仅手动 · 第 4 环用 Claude', prompt: '第 1 环仅手动交办，第 4 环用 Claude Code 拆解，第 5 环用 Codex 执行' },
+        { label: '前端给 Claude · 后端给 Codex · 改库阻断', prompt: '任务执行按场景分流：前端页面给 Claude，后端接口给 Codex，并行拆单执行，涉及改数据库自动阻断审批' },
         { label: '+ 验收前加安全合规核查', prompt: '新增一个「安全合规核查」环节放在验收前' },
         { label: '第 2 环过滤闲聊再提炼', prompt: '第 2 环加工处理职责设为：先过滤闲聊，再提炼交付物与验收口径' },
       ];
@@ -1322,6 +1668,12 @@ function workflowHubView() {
           drawerHtml,
           composerHtml,
           telemetry: baseHub.telemetry,
+          simOpen: Boolean(workflowHubState.simOpen),
+          simSample: workflowHubState.simSample,
+          simResult: workflowHubState.simResult,
+          simBusy: workflowHubState.simBusy,
+          simSteps: workflowHubState.simResult?.steps || [],
+          simActiveIdx: workflowHubState.simStepIdx,
         })}
       </div>
     </div>`;
@@ -1391,21 +1743,76 @@ function _wfBindInspectorEvents(scopeEl, isOb) {
     form.dataset.bound = '1';
     form.addEventListener('change', ev => {
       const name = ev.target?.name;
-      if (!name || !['phase_group', 'gate', 'agent'].includes(name)) return;
+      if (!name) return;
       const dr = getDraft();
       const st = (dr?.stages || []).find(s => s.id === getSelId());
       if (!st) return;
+      if (name.startsWith('rule_agent_')) {
+        const rid = name.slice('rule_agent_'.length);
+        const rule = (st.dispatch_rules || []).find(r => r.id === rid);
+        if (!rule) return;
+        rule.agent = String(ev.target.value || 'auto').trim().toLowerCase() || 'auto';
+        rule.model_params = {};
+        if (dr) dr.template_id = '';
+        if (!isOb) workflowHubState.dirty = true;
+        redraw();
+        return;
+      }
+      if (!['phase_group', 'gate'].includes(name)) return;
       st[name] = ev.target.value;
+      if (name === 'phase_group' && ev.target.value === 'review' && st.guardrails && st.guardrails.independent_reviewer === undefined) {
+        st.guardrails.independent_reviewer = true;
+      }
       if (dr) dr.template_id = '';
       if (!isOb) workflowHubState.dirty = true;
       redraw();
     });
+    form.querySelectorAll('.wf-rule-when-in').forEach(inp => {
+      if (inp.dataset.bound) return;
+      inp.dataset.bound = '1';
+      inp.addEventListener('input', () => {
+        const rid = inp.dataset.wfRuleId || '';
+        const dr = getDraft();
+        const st = (dr?.stages || []).find(s => s.id === getSelId());
+        const rule = (st?.dispatch_rules || []).find(r => r.id === rid);
+        if (!rule) return;
+        rule.when = inp.value;
+        if (dr) dr.template_id = '';
+        if (!isOb) workflowHubState.dirty = true;
+        const previewCond = scopeEl.querySelector(`.wf-cnode[data-wf-node-id="${CSS.escape(st.id)}"] .wf-node-route-row[data-wf-route-row="${CSS.escape(rid)}"] .wf-route-cond`);
+        if (previewCond) previewCond.textContent = inp.value || '未填场景';
+      });
+    });
+    const guardIn = form.querySelector(isOb ? '#wfObGuardCustomInput' : '#wfGuardCustomInput');
+    if (guardIn && !guardIn.dataset.bound) {
+      guardIn.dataset.bound = '1';
+      guardIn.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' && !ev.isComposing) {
+          ev.preventDefault();
+          command(isOb ? 'wfobaddpreblock' : 'wfaddpreblock', guardIn.value.trim());
+        }
+      });
+    }
     if (!isOb) {
       form.addEventListener('submit', async ev => {
         ev.preventDefault();
         await saveWorkflowHubDraft();
       });
     }
+  }
+  const simIn = scopeEl.querySelector(isOb ? '#wfObSimSampleInput' : '#wfSimSampleInput');
+  if (simIn && !simIn.dataset.bound) {
+    simIn.dataset.bound = '1';
+    simIn.addEventListener('input', () => {
+      if (isOb) workflowHubState.ob.simSample = simIn.value;
+      else workflowHubState.simSample = simIn.value;
+    });
+    simIn.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        command(isOb ? 'wfobsimrun' : 'wfsimrun', '');
+      }
+    });
   }
   const archIn = scopeEl.querySelector(isOb ? '#wfObArchInput' : '#wfArchitectInput');
   if (archIn && !archIn.dataset.bound) {
@@ -1432,6 +1839,41 @@ function _wfBindInspectorEvents(scopeEl, isOb) {
       }
     });
   });
+}
+
+function applyWorkflowStageEngineSelection({ isOb = false, stageId = '', agent = 'auto', modelParams = {}, keepOpen = false, triggerEl = null } = {}) {
+  const draft = isOb ? workflowHubState.ob.draft : _wfEnsureDraft();
+  const st = (draft?.stages || []).find(s => s.id === stageId);
+  if (!st) return false;
+  const nextAgent = String(agent || 'auto').trim().toLowerCase() || 'auto';
+  const nextParams = (nextAgent === 'auto' || nextAgent.startsWith('cli:'))
+    ? {}
+    : (typeof compactClientModelParams === 'function' ? compactClientModelParams(modelParams) : {});
+  st.agent = nextAgent;
+  st.model_params = nextParams;
+  st.enabled = true;
+  if (draft) draft.template_id = '';
+  if (isOb) workflowHubState.ob.selectedId = stageId;
+  else {
+    workflowHubState.selectedId = stageId;
+    workflowHubState.dirty = true;
+  }
+  if (keepOpen && triggerEl && typeof syncExecCascadeTrigger === 'function') {
+    syncExecCascadeTrigger(triggerEl, st.agent, st.model_params);
+    const scope = isOb ? 'ob' : 'main';
+    const nodeBtn = document.querySelector(`[data-picker-trigger="wfNodeAgent_${scope}_${CSS.escape(stageId)}"]`);
+    if (nodeBtn && nodeBtn !== triggerEl) syncExecCascadeTrigger(nodeBtn, st.agent, st.model_params);
+    const inspBtn = document.querySelector(`[data-picker-trigger="${isOb ? 'wfObStageAgentPicker' : 'wfStageAgentPicker'}"]`);
+    if (inspBtn && inspBtn !== triggerEl) syncExecCascadeTrigger(inspBtn, st.agent, st.model_params);
+    return true;
+  }
+  if (isOb) renderWorkflowOnboardingOverlay();
+  else render();
+  const lbl = typeof formatExecCascadeTrigger === 'function'
+    ? formatExecCascadeTrigger(st.agent, st.model_params).label
+    : _wfAgentLabel(st.agent, isOb ? _wfAgentCatalog(workflowHubState.ob) : null);
+  toast(`✓ 已将「${st.label}」设为 ${lbl}`);
+  return true;
 }
 
 function wireWorkflowHubEvents(scopeEl) {
@@ -1470,6 +1912,7 @@ function wireWorkflowHubEvents(scopeEl) {
     onDropAgent: (nid, aid) => {
       const st = (d.stages || []).find(s => s.id === nid);
       if (st) {
+        if (st.agent !== aid) st.model_params = {};
         st.agent = aid;
         st.enabled = true;
         d.template_id = '';
@@ -1482,6 +1925,7 @@ function wireWorkflowHubEvents(scopeEl) {
     onPickNodeAgent: (nid, aid) => {
       const st = (d.stages || []).find(s => s.id === nid);
       if (st) {
+        if (st.agent !== (aid || 'auto')) st.model_params = {};
         st.agent = aid || 'auto';
         st.enabled = true;
         d.template_id = '';
@@ -1940,6 +2384,12 @@ function renderWorkflowOnboardingOverlay() {
           health,
           drawerHtml,
           composerHtml,
+          simOpen: Boolean(ob.simOpen),
+          simSample: ob.simSample,
+          simResult: ob.simResult,
+          simBusy: ob.simBusy,
+          simSteps: ob.simResult?.steps || [],
+          simActiveIdx: ob.simStepIdx,
         })}
       </div>
     </div>`;
@@ -2013,8 +2463,8 @@ function renderWorkflowOnboardingOverlay() {
       getVp: () => ob.vp,
       isVpInited: () => ob.vpInited,
       setVpInited: v => { ob.vpInited = Boolean(v); },
-      getSimSteps: () => [],
-      getSimActiveIdx: () => -1,
+      getSimSteps: () => ob.simResult?.steps || [],
+      getSimActiveIdx: () => ob.simStepIdx,
       onSelectNode: nid => { ob.selectedId = nid; ob.inspectorOpen = true; ob.inspSkillQuery = ''; renderWorkflowOnboardingOverlay(); },
       onBlankClick: () => { if (ob.inspectorOpen) { ob.inspectorOpen = false; renderWorkflowOnboardingOverlay(); } },
       onNodeMoved: () => { if (ob.draft) ob.draft.template_id = ''; },
@@ -2034,6 +2484,7 @@ function renderWorkflowOnboardingOverlay() {
       onDropAgent: (nid, aid) => {
         const st = (ob.draft?.stages || []).find(s => s.id === nid);
         if (st) {
+          if (st.agent !== aid) st.model_params = {};
           st.agent = aid;
           st.enabled = true;
           ob.draft.template_id = '';
@@ -2045,6 +2496,7 @@ function renderWorkflowOnboardingOverlay() {
       onPickNodeAgent: (nid, aid) => {
         const st = (ob.draft?.stages || []).find(s => s.id === nid);
         if (st) {
+          if (st.agent !== (aid || 'auto')) st.model_params = {};
           st.agent = aid || 'auto';
           st.enabled = true;
           ob.draft.template_id = '';
@@ -2067,8 +2519,191 @@ async function _wfAnimateSim(targetState, onTick) {
   }
 }
 
+function _wfEnsureStageContainers(st) {
+  if (!Array.isArray(st.dispatch_rules)) st.dispatch_rules = [];
+  if (!st.guardrails || typeof st.guardrails !== 'object') {
+    st.guardrails = {
+      pre_block_rules: [],
+      auto_reject: true,
+      max_reject_loops: 3,
+      independent_reviewer: st.phase_group === 'review',
+    };
+  }
+  if (!Array.isArray(st.guardrails.pre_block_rules)) st.guardrails.pre_block_rules = [];
+}
+
+function _wfMutateStageScope(isOb, fn) {
+  const ob = workflowHubState.ob;
+  const draft = isOb ? ob.draft : _wfEnsureDraft();
+  const selId = isOb ? ob.selectedId : workflowHubState.selectedId;
+  const st = (draft?.stages || []).find(s => s.id === selId);
+  if (!st) return false;
+  _wfEnsureStageContainers(st);
+  const changed = fn(st, draft);
+  if (changed !== false) {
+    if (draft) draft.template_id = '';
+    if (!isOb) workflowHubState.dirty = true;
+    if (isOb) renderWorkflowOnboardingOverlay();
+    else render();
+  }
+  return true;
+}
+
+async function _wfRunSimScope(isOb) {
+  const target = isOb ? workflowHubState.ob : workflowHubState;
+  const redraw = () => (isOb ? renderWorkflowOnboardingOverlay() : render());
+  const draft = isOb ? target.draft : _wfEnsureDraft();
+  target.simBusy = true;
+  if (isOb) {
+    target.demoPlaying = false;
+    _wfStopObDemoTimer();
+  }
+  redraw();
+  try {
+    target.simResult = await api('/api/workflow/hub/simulate', {
+      scenario: (isOb ? target.simScenario : 'smart_branch') || 'smart_branch',
+      sample: String(target.simSample || WF_DEFAULT_SAMPLES.smart_branch || ''),
+      draft_config: draft,
+    });
+    await _wfAnimateSim(target, redraw);
+  } catch (err) {
+    toast(err?.message || '试跑失败');
+  } finally {
+    target.simBusy = false;
+    redraw();
+  }
+  return true;
+}
+
+function _wfHandleSharedStageCmd(cmd, key) {
+  const isOb = cmd.startsWith('wfob');
+  const norm = isOb ? `wf${cmd.slice(4)}` : cmd;
+  const redraw = () => (isOb ? renderWorkflowOnboardingOverlay() : render());
+  const target = isOb ? workflowHubState.ob : workflowHubState;
+  switch (norm) {
+    case 'wftogglesim': {
+      target.simOpen = !target.simOpen;
+      redraw();
+      return true;
+    }
+    case 'wfsimpreset': {
+      const k = key || 'smart_branch';
+      if (isOb) target.simScenario = k;
+      target.simSample = WF_DEFAULT_SAMPLES[k] || WF_DEFAULT_SAMPLES.smart_branch;
+      redraw();
+      return true;
+    }
+    case 'wfaddrule': {
+      return _wfMutateStageScope(isOb, st => {
+        if (st.dispatch_rules.length >= 6) {
+          toast('单节点最多配置 6 条条件分流');
+          return false;
+        }
+        st.dispatch_rules.push({
+          id: `rule_${Date.now().toString(36).slice(-4)}_${st.dispatch_rules.length + 1}`,
+          when: '',
+          agent: 'auto',
+          model_params: {},
+          require_approval: false,
+        });
+      });
+    }
+    case 'wfpresetfebe': {
+      return _wfMutateStageScope(isOb, st => {
+        st.dispatch_rules = [
+          { id: 'rule_fe', when: '前端页面 / 样式 / 交互', agent: 'claude', model_params: {}, require_approval: false },
+          { id: 'rule_be', when: '后端接口 / 数据库 / 脚本', agent: 'codex', model_params: {}, require_approval: true },
+        ];
+        st.parallel_dispatch = true;
+        toast('✓ 已载入前后端分流预设（前端 Claude · 后端 Codex）');
+      });
+    }
+    case 'wfdelrule': {
+      return _wfMutateStageScope(isOb, st => {
+        st.dispatch_rules = st.dispatch_rules.filter(r => r.id !== key);
+      });
+    }
+    case 'wfrulelock': {
+      return _wfMutateStageScope(isOb, st => {
+        const rule = st.dispatch_rules.find(r => r.id === key);
+        if (!rule) return false;
+        rule.require_approval = !rule.require_approval;
+      });
+    }
+    case 'wftoggleparallel': {
+      return _wfMutateStageScope(isOb, st => {
+        st.parallel_dispatch = !st.parallel_dispatch;
+      });
+    }
+    case 'wfsetgate': {
+      return _wfMutateStageScope(isOb, st => {
+        if (!['auto', 'confirm', 'bypass'].includes(key)) return false;
+        st.gate = key;
+      });
+    }
+    case 'wftogglepreblock': {
+      return _wfMutateStageScope(isOb, st => {
+        const kw = String(key || '').trim();
+        if (!kw) return false;
+        const arr = st.guardrails.pre_block_rules;
+        const idx = arr.indexOf(kw);
+        if (idx >= 0) arr.splice(idx, 1);
+        else if (arr.length >= 10) {
+          toast('单节点最多配置 10 条阻断红线');
+          return false;
+        } else {
+          arr.push(kw);
+        }
+      });
+    }
+    case 'wfaddpreblock': {
+      const inp = document.getElementById(isOb ? 'wfObGuardCustomInput' : 'wfGuardCustomInput');
+      const raw = String(key || inp?.value || '').trim().slice(0, 40);
+      if (!raw) {
+        toast('请输入要拦截的风险关键词');
+        return true;
+      }
+      return _wfMutateStageScope(isOb, st => {
+        const arr = st.guardrails.pre_block_rules;
+        if (!arr.includes(raw)) {
+          if (arr.length >= 10) {
+            toast('单节点最多配置 10 条阻断红线');
+            return false;
+          }
+          arr.push(raw);
+        }
+        if (inp) inp.value = '';
+      });
+    }
+    case 'wftoggleindep': {
+      return _wfMutateStageScope(isOb, st => {
+        st.guardrails.independent_reviewer = !st.guardrails.independent_reviewer;
+      });
+    }
+    case 'wftoggleautoreject': {
+      return _wfMutateStageScope(isOb, st => {
+        st.guardrails.auto_reject = !st.guardrails.auto_reject;
+      });
+    }
+    case 'wfsetrejectloops': {
+      return _wfMutateStageScope(isOb, st => {
+        const n = Math.max(1, Math.min(6, Number(key || 3) || 3));
+        st.guardrails.max_reject_loops = n;
+      });
+    }
+    default:
+      return false;
+  }
+}
+
 async function handleWorkflowHubCommand(cmd, key) {
   const ob = workflowHubState.ob;
+  if (cmd === 'wfsimrun' || cmd === 'wfobsimrun') {
+    return _wfRunSimScope(cmd === 'wfobsimrun');
+  }
+  if (_wfHandleSharedStageCmd(cmd, key)) {
+    return true;
+  }
   switch (cmd) {
     case 'wfapplytpl': {
       const nextDraft = _wfBuildTemplateDraft(key || 'quick_3');
@@ -2076,6 +2711,8 @@ async function handleWorkflowHubCommand(cmd, key) {
       workflowHubState.selectedId = nextDraft.stages[0]?.id || 'decompose';
       workflowHubState.inspectorOpen = false;
       workflowHubState.architectPlan = null;
+      workflowHubState.simResult = null;
+      workflowHubState.simStepIdx = -1;
       workflowHubState.vpInited = false;
       workflowHubState.dirty = true;
       render();
@@ -2088,6 +2725,8 @@ async function handleWorkflowHubCommand(cmd, key) {
       ob.selectedId = nextDraft.stages[0]?.id || 'decompose';
       ob.inspectorOpen = false;
       ob.architectPlan = null;
+      ob.simResult = null;
+      ob.simStepIdx = -1;
       ob.vpInited = false;
       renderWorkflowOnboardingOverlay();
       toast(`✓ 已应用模板「${nextDraft.name}」（${nextDraft.stages.length} 环）`);
@@ -2142,6 +2781,7 @@ async function handleWorkflowHubCommand(cmd, key) {
       const d = _wfEnsureDraft();
       const st = d.stages.find(s => s.id === workflowHubState.selectedId);
       if (st) {
+        if (st.agent !== (key || 'auto')) st.model_params = {};
         st.agent = key || 'auto';
         st.enabled = true;
         d.template_id = '';
@@ -2253,6 +2893,7 @@ async function handleWorkflowHubCommand(cmd, key) {
         enabled: true,
         ingest_mode: 'hybrid',
         agent: 'auto',
+        model_params: {},
         gate: 'auto',
         prompt: '自定义专业处理与协同产出。',
         skill_mode: 'auto',
@@ -2303,6 +2944,8 @@ async function handleWorkflowHubCommand(cmd, key) {
     }
     case 'wfresethub': {
       await saveWorkflowHubDraft({ reset: true });
+      workflowHubState.simResult = null;
+      workflowHubState.simStepIdx = -1;
       workflowHubState.vpInited = false;
       render();
       return true;
@@ -2549,6 +3192,7 @@ async function handleWorkflowHubCommand(cmd, key) {
     case 'wfobassignagent': {
       const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
       if (st) {
+        if (st.agent !== (key || 'auto')) st.model_params = {};
         st.agent = key || 'auto';
         st.enabled = true;
         ob.draft.template_id = '';
@@ -2643,6 +3287,7 @@ async function handleWorkflowHubCommand(cmd, key) {
           enabled: true,
           ingest_mode: 'hybrid',
           agent: 'auto',
+          model_params: {},
           gate: 'auto',
           prompt: '自定义专业处理环节。',
           skill_mode: 'auto',
@@ -2719,29 +3364,9 @@ async function handleWorkflowHubCommand(cmd, key) {
       return true;
     }
     case 'wfobsimsc': {
-      ob.simScenario = key || 'feishu_req';
-      ob.simSample = WF_DEFAULT_SAMPLES[ob.simScenario] || WF_DEFAULT_SAMPLES.feishu_req;
+      ob.simScenario = key || 'smart_branch';
+      ob.simSample = WF_DEFAULT_SAMPLES[ob.simScenario] || WF_DEFAULT_SAMPLES.smart_branch;
       renderWorkflowOnboardingOverlay();
-      return true;
-    }
-    case 'wfobsimrun': {
-      ob.simBusy = true;
-      ob.demoPlaying = false;
-      _wfStopObDemoTimer();
-      renderWorkflowOnboardingOverlay();
-      try {
-        ob.simResult = await api('/api/workflow/hub/simulate', {
-          scenario: ob.simScenario || 'feishu_req',
-          sample: ob.simSample || WF_DEFAULT_SAMPLES.feishu_req,
-          draft_config: ob.draft,
-        });
-        await _wfAnimateSim(ob, () => renderWorkflowOnboardingOverlay());
-      } catch (err) {
-        toast(err?.message || '试跑失败');
-      } finally {
-        ob.simBusy = false;
-        renderWorkflowOnboardingOverlay();
-      }
       return true;
     }
     case 'wfobapplyandexit': {

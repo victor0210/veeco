@@ -125,6 +125,7 @@ def _normalize_question_obj(obj: Any, *, asked_by: str = "", stage: int = 0) -> 
                     options.append({"label": lbl, "recommended": bool(opt.get("recommended"))})
     return {
         "id": uid(),
+        "kind": str(obj.get("kind") or "question").strip()[:32],
         "question": q_text[:1500],
         "options": options,
         "allow_freeform": bool(obj.get("allow_freeform", True)),
@@ -196,6 +197,18 @@ def answer_pending_question(
         raise Problem("请填写或选择有效答复（1–8000 字）")
     db.execute("DELETE FROM meta WHERE key=?", (_question_key(tid),))
     event(db, tid, "agent_answer", pack({"question": q["question"], "answer": chosen}))
+    if str(q.get("kind") or "") == "guard_block":
+        rejected = (option_index == 1) or bool(re.search(r"暂不放行|拒绝|取消|暂停", chosen))
+        if rejected:
+            event(db, tid, "guard_rejected", chosen[:500])
+            db.execute(
+                "UPDATE tasks SET status='blocked', lease='', reason=?, wake=0, updated=? WHERE id=?",
+                (f"自动阻断未放行：{chosen[:200]}", now(), tid),
+            )
+            return one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+        guard_key = f"guard_approved:{tid}:{int(q.get('stage') or 0)}"
+        db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')", (guard_key,))
+        event(db, tid, "guard_approved", chosen[:500])
     event(db, tid, "material", f"用户针对提问「{q['question'][:120]}」答复：{chosen}")
     db.execute(
         "UPDATE tasks SET status='queued', lease='', reason='', wake=0, updated=? WHERE id=?",

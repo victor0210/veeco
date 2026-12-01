@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from workbench import custom_agents, learning, providers, skills, triage, workflow_hub
-from workbench.store import Problem, Store, confirm, create_candidate
+from workbench import custom_agents, learning, providers, skills, task_queue, triage, workflow_hub
+from workbench.store import Problem, Store, claim, confirm, create_candidate, finish
 
 
 class WorkflowHubTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class WorkflowHubTests(unittest.TestCase):
                     ["plan", "execute", "review"],
                 )
                 tpls = hub0.get("templates") or []
-                self.assertEqual([t["id"] for t in tpls], ["quick_3", "code_delivery", "content_research", "im_assistant", "full_7"])
+                self.assertEqual([t["id"] for t in tpls], ["quick_3", "smart_branch", "code_delivery", "content_research", "im_assistant", "full_7"])
                 for tpl in tpls:
                     norm_tpl = workflow_hub.normalize_workflow_hub(tpl, strict=True)
                     self.assertEqual(len(norm_tpl["stages"]), len(tpl["stages"]))
@@ -361,6 +361,232 @@ class WorkflowHubTests(unittest.TestCase):
                     self.assertTrue(triage.enrich_once(store))
                 t_pctx = captured_triage.get("project_context") or {}
                 self.assertEqual([s["slug"] for s in (t_pctx.get("stage_skills") or [])], ["sec-review"])
+
+    def test_stage_model_params_persistence_routing_discovery_and_triage(self):
+        with patch.dict(os.environ, {"APLIOT_DISABLE_LARK_PROBE": "1"}), tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            store = Store(tmp_path / "store")
+            with store.tx() as db:
+                hub0 = workflow_hub.get_workflow_hub(db, store.root)
+                stages = json.loads(json.dumps(hub0["stages"]))
+                for st in stages:
+                    if st["id"] == "decompose":
+                        st["agent"] = "claude"
+                        st["model_params"] = {"model": "claude-sonnet-4-5", "effort": "medium"}
+                    elif st["id"] == "execute":
+                        st["agent"] = "codex"
+                        st["model_params"] = {"model": "gpt-5.4", "effort": "high", "speed": "fast"}
+
+                saved = workflow_hub.save_workflow_hub(db, store.root, {"stages": stages})
+                by_id = {s["id"]: s for s in saved["stages"]}
+                self.assertEqual(by_id["decompose"]["model_params"], {"model": "claude-sonnet-4-5", "effort": "medium"})
+                self.assertEqual(by_id["execute"]["model_params"], {"model": "gpt-5.4", "effort": "high", "speed": "fast"})
+
+                routing = providers.get_routing_policy(db)
+                r_by_id = {s["id"]: s for s in routing["stages"]}
+                self.assertEqual(r_by_id["decompose"]["model_params"], {"model": "claude-sonnet-4-5", "effort": "medium"})
+                self.assertEqual(r_by_id["execute"]["model_params"], {"model": "gpt-5.4", "effort": "high", "speed": "fast"})
+
+                # Reload from DB & verify _seed_from_routing preserves model_params
+                reloaded = workflow_hub.get_workflow_hub(db, store.root)
+                rl_by_id = {s["id"]: s for s in reloaded["stages"]}
+                self.assertEqual(rl_by_id["execute"]["model_params"], {"model": "gpt-5.4", "effort": "high", "speed": "fast"})
+
+                seeded = workflow_hub.normalize_workflow_hub(None, routing_policy=routing)
+                sd_by_id = {s["id"]: s for s in seeded["stages"]}
+                self.assertEqual(sd_by_id["decompose"]["model_params"], {"model": "claude-sonnet-4-5", "effort": "medium"})
+                self.assertEqual(sd_by_id["execute"]["model_params"], {"model": "gpt-5.4", "effort": "high", "speed": "fast"})
+
+                # NL architect switching agent resets stale model_params
+                plan = workflow_hub.plan_workflow_from_prompt(db, store.root, {
+                    "message": "任务执行用 Claude Code",
+                    "draft_config": reloaded,
+                })
+                exec_after = next(s for s in plan["proposed_config"]["stages"] if s["id"] == "execute")
+                self.assertEqual(exec_after["agent"], "claude")
+                self.assertEqual(exec_after["model_params"], {})
+
+                # discover_local_ecosystem exposes models & capabilities for builtin_agents and models
+                providers.save_provider(db, store.root, {
+                    "id": "openai",
+                    "api_key": "sk-test-123456",
+                    "model": "gpt-4.1",
+                    "enabled": True,
+                    "worker_enabled": True,
+                    "set_active": False,
+                })
+                disc = workflow_hub.discover_local_ecosystem(db, store.root, home_dir=tmp_path)
+                codex_entry = next(b for b in disc["builtin_agents"] if b["id"] == "codex")
+                self.assertIn("models", codex_entry)
+                self.assertIn("capabilities", codex_entry)
+                self.assertIn("supports_model_refresh", codex_entry)
+                openai_entry = next(m for m in disc["models"] if m["id"] == "openai")
+                self.assertEqual(openai_entry["agent_id"], "model:openai")
+                self.assertIn("gpt-4.1", openai_entry["models"])
+                self.assertIn("capabilities", openai_entry)
+
+                # Triage stage forwards model_params to run_agent job
+                full_tpl = next(t for t in hub0["templates"] if t["id"] == "full_7")
+                t_stages = json.loads(json.dumps(full_tpl["stages"]))
+                for st in t_stages:
+                    if st["id"] == "triage":
+                        st["agent"] = "codex"
+                        st["model_params"] = {"model": "gpt-5.4", "effort": "low"}
+                workflow_hub.save_workflow_hub(db, store.root, {"template_id": "full_7", "stages": t_stages})
+                cid = create_candidate(db, {
+                    "line": "personal",
+                    "title": "分拣模型参数透传测试",
+                    "body": "核查接口报错并补单测",
+                    "criteria": "通过",
+                    "flow": "brief",
+                }, "inbox", "mp_triage")
+                triage.schedule(db, cid)
+
+            captured = {}
+
+            def fake_run(job, owned):
+                captured.update(job)
+                return {"output": json.dumps({"items": [{"title": "核查接口", "body": "补单测", "criteria": "通过"}], "waiting_id": "", "duplicate_id": ""})}
+
+            with patch.object(triage, "available", return_value={"codex", "claude"}), patch.object(
+                triage, "run_agent", side_effect=fake_run
+            ):
+                self.assertTrue(triage.enrich_once(store))
+            self.assertEqual(captured.get("runner"), "codex")
+            self.assertEqual(captured.get("model_params"), {"model": "gpt-5.4", "effort": "low"})
+
+    def test_conditional_dispatch_guardrails_nl_and_runtime_enforcement(self):
+        with patch.dict(os.environ, {"APLIOT_DISABLE_LARK_PROBE": "1"}), tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            with store.tx() as db:
+                hub0 = workflow_hub.get_workflow_hub(db, store.root)
+                smart_tpl = next(t for t in hub0["templates"] if t["id"] == "smart_branch")
+                saved = workflow_hub.save_workflow_hub(db, store.root, {
+                    "template_id": "smart_branch",
+                    "stages": smart_tpl["stages"],
+                    "edges": smart_tpl["edges"],
+                })
+                exec_stage = next(s for s in saved["stages"] if s["phase_group"] == "execute")
+                self.assertTrue(exec_stage["parallel_dispatch"])
+                self.assertEqual(len(exec_stage["dispatch_rules"]), 2)
+                self.assertIn("改数据库/迁移", exec_stage["guardrails"]["pre_block_rules"])
+
+                # 1. evaluate_stage_dispatch matches A / B + pre-block redline
+                ev_fe = workflow_hub.evaluate_stage_dispatch(
+                    exec_stage,
+                    "重写登录页面前端 UI 样式组件",
+                    available_agents={"claude", "codex"},
+                )
+                self.assertEqual(ev_fe["selected_agent"], "claude")
+                self.assertFalse(ev_fe["blocked"])
+
+                ev_both = workflow_hub.evaluate_stage_dispatch(
+                    exec_stage,
+                    "新增前端页面并修改后端接口，涉及改数据库字段迁移",
+                    available_agents={"claude", "codex"},
+                )
+                self.assertEqual(len(ev_both["parallel_targets"]), 2)
+                self.assertTrue(ev_both["blocked"])
+                self.assertTrue(any("改数据库" in r or "数据库" in r for r in ev_both["block_reasons"]))
+
+                # 2. NL architect parses conditional dispatch + pre-block + independent review
+                planned = workflow_hub.plan_workflow_from_prompt(
+                    db,
+                    store.root,
+                    {
+                        "message": "任务执行前端页面给 Claude，后端接口给 Codex，并行拆单，涉及删文件自动阻断，验收开启独立核验",
+                        "draft_config": saved,
+                    },
+                )
+                prop = planned["proposed_config"]
+                p_exec = next(s for s in prop["stages"] if s["phase_group"] == "execute")
+                self.assertTrue(p_exec["parallel_dispatch"])
+                self.assertTrue(any(r["agent"] == "claude" for r in p_exec["dispatch_rules"]))
+                self.assertTrue(any(r["agent"] == "codex" for r in p_exec["dispatch_rules"]))
+                self.assertTrue(any("删" in gr for gr in p_exec["guardrails"]["pre_block_rules"]))
+
+                # 3. Simulation surfaces routed_count and blocked_count
+                sim = workflow_hub.simulate_workflow_hub(db, store.root, {
+                    "scenario": "smart_branch",
+                    "sample": "新增前端页面并调整后端接口，涉及改数据库迁移",
+                    "draft_config": saved,
+                })
+                self.assertGreaterEqual(sim["routed_count"], 1)
+                self.assertGreaterEqual(sim["blocked_count"], 1)
+
+                # 4. Runtime pre-block -> guard_block pending question -> reject halts, approve proceeds with routed agent
+                stages_runtime = json.loads(json.dumps(smart_tpl["stages"]))
+                for st in stages_runtime:
+                    if st["id"] == "decompose":
+                        st["enabled"] = False
+                    elif st["id"] == "verify":
+                        st["guardrails"]["independent_reviewer"] = True
+                        st["guardrails"]["max_reject_loops"] = 2
+                workflow_hub.save_workflow_hub(db, store.root, {"stages": stages_runtime})
+
+                cid1 = create_candidate(db, {
+                    "line": "personal",
+                    "title": "调整前端页并改数据库字段",
+                    "body": "新增前端页面，同时改数据库 user 表字段迁移",
+                    "criteria": "运行通过",
+                    "flow": "brief",
+                }, "inbox", "g_rej")
+                c1_row = db.execute("SELECT version FROM candidates WHERE id=?", (cid1,)).fetchone()
+                confirm(db, [{"id": cid1, "version": int(c1_row["version"])}])
+                tid1 = cid1
+
+                claimed_blocked = claim(db, {"claude", "codex"}, line="personal")
+                self.assertIsNone(claimed_blocked)
+                q1 = task_queue.get_pending_question(db, tid1)
+                self.assertIsNotNone(q1)
+                self.assertEqual(q1["kind"], "guard_block")
+
+                # Reject -> blocked
+                task_queue.answer_pending_question(db, tid1, "暂不放行", option_index=1)
+                t1_after_rej = db.execute("SELECT status, reason FROM tasks WHERE id=?", (tid1,)).fetchone()
+                self.assertEqual(t1_after_rej["status"], "blocked")
+                self.assertIn("自动阻断未放行", t1_after_rej["reason"])
+
+                # Approve task 2 -> routes to claude on execute, then independent reviewer picks codex (not claude)
+                cid2 = create_candidate(db, {
+                    "line": "personal",
+                    "title": "重构前端按钮样式并在完成后外部发布上线",
+                    "body": "重写前端页面样式与交互动画，验收后对外发送通知发布",
+                    "criteria": "样式正确",
+                    "flow": "brief",
+                }, "inbox", "g_app")
+                c2_row = db.execute("SELECT version FROM candidates WHERE id=?", (cid2,)).fetchone()
+                confirm(db, [{"id": cid2, "version": int(c2_row["version"])}])
+                tid2 = cid2
+
+                self.assertIsNone(claim(db, {"claude", "codex"}, line="personal"))
+                q2 = task_queue.get_pending_question(db, tid2)
+                self.assertEqual(q2["kind"], "guard_block")
+                task_queue.answer_pending_question(db, tid2, "确认放行", option_index=0)
+
+                job_exec = claim(db, {"claude", "codex"}, line="personal")
+                self.assertIsNotNone(job_exec)
+                self.assertEqual(job_exec["id"], tid2)
+                self.assertEqual(job_exec["runner"], "claude")
+
+                # Finish execute stage (stage 0 since decompose is disabled), advance to review stage 1
+                finish(db, job_exec, result={"output": "前端样式改造完成"})
+                job_rev1 = claim(db, {"claude", "codex"}, line="personal")
+                self.assertIsNotNone(job_rev1)
+                self.assertEqual(job_rev1["runner"], "codex")
+
+                # Review fail #1 -> requeues to execute, failure #2 hits max_reject_loops=2 -> blocked
+                finish(db, job_rev1, result={"pass": False, "output": "缺边距截图"})
+                t2_after_r1 = db.execute("SELECT status, stage FROM tasks WHERE id=?", (tid2,)).fetchone()
+                self.assertEqual(t2_after_r1["status"], "queued")
+                self.assertEqual(t2_after_r1["stage"], 0)
+
+                job_exec2 = claim(db, {"claude", "codex"}, line="personal")
+                finish(db, job_exec2, result={"output": "补齐边距截图"})
+                job_rev2 = claim(db, {"claude", "codex"}, line="personal")
+                finish(db, job_rev2, result={"pass": False, "output": "仍不达标"})
+                t2_after_r2 = db.execute("SELECT status FROM tasks WHERE id=?", (tid2,)).fetchone()
+                self.assertEqual(t2_after_r2["status"], "blocked")
 
 
 if __name__ == "__main__":

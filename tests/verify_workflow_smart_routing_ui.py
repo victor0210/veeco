@@ -1,0 +1,196 @@
+"""Playwright UI + visual verification for Workflow Hub conditional dispatch & blocking guardrails."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from workbench.server import handler
+from workbench.store import Store, digest, now
+
+
+def _shot(page, out_dir: Path | None, name: str) -> None:
+    if out_dir is None:
+        return
+    out_dir.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(out_dir / f"{name}.png"))
+
+
+def main() -> None:
+    shot_env = os.environ.get("APLIOT_UI_SCREENSHOTS", "").strip()
+    out_dir = Path(shot_env) if shot_env else None
+    with tempfile.TemporaryDirectory() as folder, patch.dict(
+        os.environ,
+        {
+            "APLIOT_AGENT_MODE": "local",
+            "APLIOT_DISABLE_LARK_PROBE": "1",
+            "APLIOT_CEO_LLM_PLAN": "0",
+            "APLIOT_BROWSER_POOL_DIR": os.path.join(folder, "browser-pool"),
+            "APLIOT_SKILLS_HOME": os.path.join(folder, "skills-home"),
+        },
+    ), sync_playwright() as pw:
+        skills_home = Path(folder) / "skills-home"
+        demo_sk = skills_home / ".codex" / "skills" / "ui-check"
+        demo_sk.mkdir(parents=True, exist_ok=True)
+        (demo_sk / "SKILL.md").write_text(
+            "---\nname: UI Check\ndescription: Verify frontend visual quality\n---\n",
+            encoding="utf-8",
+        )
+        store = Store(folder)
+        with store.tx() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                ("onboarding:state", json.dumps({"completed": True, "dismissed": True, "step": 2})),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                ("providers:cli", json.dumps({"claude": True, "codex": True, "antigravity": True, "gemini": False})),
+            )
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("wf-desk"), now() + 900))
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("wf-mob"), now() + 900))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(store))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        browser = pw.chromium.launch(channel="chrome", headless=True)
+        errors: list[str] = []
+
+        def open_page(width: int, height: int, pair_code: str):
+            pg = browser.new_page(viewport={"width": width, "height": height})
+            pg.set_default_timeout(10000)
+            pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+            pg.on(
+                "console",
+                lambda m: errors.append(f"console.{m.type}: {m.text}")
+                if m.type == "error" or "Content Security Policy" in m.text
+                else None,
+            )
+            pg.goto(f"{base_url}/#pair={pair_code}")
+            pg.locator(".mc-home-page" if width <= 760 else "#officeCanvas").wait_for()
+            pg.evaluate("document.documentElement.dataset.theme = 'dark'")
+            return pg
+
+        try:
+            # 1. Desktop Dark
+            desk = open_page(1440, 900, "wf-desk")
+            desk.evaluate("if (typeof switchMainMode === 'function') switchMainMode('workflow');")
+            desk.locator(".wf-comfy-wrap[data-wf-canvas-scope='main']").wait_for()
+
+            # Apply smart_branch template
+            desk.locator("[data-cmd='wfapplytpl'][data-key='smart_branch']").click()
+            exec_node = desk.locator(".wf-cnode[data-wf-node-id='execute']")
+            exec_node.wait_for()
+            assert exec_node.locator(".wf-node-route-row").count() == 2, "Expected 2 route preview rows on smart_branch execute node"
+            assert exec_node.locator(".wf-cnode-guard").count() == 1, "Expected guardrail shield badge on execute node"
+            assert desk.locator(".wf-cnode[data-wf-node-id='verify'] .wf-cnode-guard").count() == 1, "Expected independent review badge on verify node"
+            _shot(desk, out_dir, "01-desktop-dark-canvas")
+
+            # Open execute inspector drawer and verify controls + live focus preservation
+            exec_node.locator(".wf-cnode-body").click()
+            drawer = desk.locator(".wf-node-drawer")
+            drawer.wait_for()
+            bare_selects = desk.evaluate("""() => {
+                const els = Array.from(document.querySelectorAll('.wf-node-drawer select'));
+                return els.filter(el => !el.closest('.is-custom-picker') || getComputedStyle(el).opacity !== '0').length;
+            }""")
+            assert bare_selects == 0, f"Found {bare_selects} bare or visible <select> elements"
+            assert drawer.locator(".wf-dispatch-box").count() == 1
+            assert drawer.locator(".wf-guard-box").count() == 1
+
+            first_when = drawer.locator(".wf-rule-when-in").first
+            first_when.click()
+            first_when.fill("前端 UI 页面、按钮样式与交互")
+            focused_is_same = desk.evaluate("document.activeElement?.classList?.contains('wf-rule-when-in')")
+            assert focused_is_same, "Typing rule condition must preserve input focus without full redraw"
+            live_preview_txt = exec_node.locator(".wf-node-route-row .wf-route-cond").first.inner_text()
+            assert "前端 UI 页面" in live_preview_txt
+
+            guard_in = desk.locator("#wfGuardCustomInput")
+            guard_in.fill("修改权限")
+            guard_in.press("Enter")
+            drawer.locator(".wf-guard-pill.is-on", has_text="修改权限").wait_for()
+            _shot(desk, out_dir, "02-desktop-dark-inspector")
+
+            # Toggle dry-run simulator & verify blocked/matched highlight
+            desk.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
+            sim_drawer = desk.locator(".wf-sim-drawer")
+            sim_drawer.wait_for()
+            sim_drawer.locator("[data-cmd='wfsimrun']").click()
+            sim_drawer.locator(".wf-sim-summary").wait_for()
+            sim_text = sim_drawer.locator(".wf-sim-summary").inner_text()
+            assert "自动阻断" in sim_text, f"Expected blocked summary, got: {sim_text}"
+            assert "is-sim-blocked" in (exec_node.get_attribute("class") or ""), "Execute node must show blocked highlight"
+            assert exec_node.locator(".wf-node-route-row.is-matched").count() >= 1, "At least one route row should highlight as matched"
+            _shot(desk, out_dir, "03-desktop-dark-sim")
+
+            # Close drawer + simulator, test NL architect conditional + blocking command
+            desk.locator(".wf-node-drawer .wf-drawer-close").click()
+            desk.locator(".wf-sim-drawer [data-cmd='wftogglesim']").click()
+            arch_in = desk.locator("#wfArchitectInput")
+            arch_in.fill("前端页面给 Claude，后端接口给 Codex，涉及删文件自动阻断")
+            arch_in.press("Enter")
+            desk.locator(".wf-omni-preview").wait_for()
+            diff_txt = desk.locator(".wf-omni-preview").inner_text()
+            assert "条件分流" in diff_txt or "阻断" in diff_txt, f"Unexpected NL diff text: {diff_txt}"
+            _shot(desk, out_dir, "04-desktop-dark-nl")
+
+            # 2. Desktop Light theme parity with inspector + sim visible
+            desk.evaluate("document.documentElement.dataset.theme = 'light'")
+            desk.locator(".wf-omni-preview [data-cmd='wfarchitectclear']").click()
+            exec_node.locator(".wf-cnode-body").click()
+            desk.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
+            desk.locator(".wf-sim-drawer").wait_for()
+            _shot(desk, out_dir, "05-desktop-light")
+
+            desk_overflow = desk.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+            assert not desk_overflow, "Desktop page must have zero horizontal overflow"
+
+            # 3. Onboarding Step 2 Sandbox Dark
+            desk.evaluate("document.documentElement.dataset.theme = 'dark'")
+            desk.locator("[data-cmd='wfsimnewuser']").click()
+            desk.locator("[data-cmd='wfobscan']").click()
+            next_btn = desk.locator(".wf-ob-foot [data-cmd='wfobstep'][data-key='2']:not([disabled])")
+            next_btn.wait_for()
+            next_btn.click()
+            ob_scope = desk.locator("#workflowOnboardRoot")
+            ob_scope.locator("[data-cmd='wfobapplytpl'][data-key='smart_branch']").click()
+            ob_scope.locator("[data-cmd='wfobtogglesim']").click()
+            ob_scope.locator("[data-cmd='wfobsimrun']").click()
+            ob_scope.locator(".wf-sim-drawer .wf-sim-summary").wait_for()
+            _shot(desk, out_dir, "06-onboarding-step2")
+
+            # 4. Mobile (390x844) parity check
+            mob = open_page(390, 844, "wf-mob")
+            mob.evaluate("if (typeof switchMainMode === 'function') switchMainMode('workflow');")
+            mob.locator(".wf-comfy-wrap[data-wf-canvas-scope='main']").wait_for()
+            mob.locator("[data-cmd='wfapplytpl'][data-key='smart_branch']").click()
+            mob_exec = mob.locator(".wf-cnode[data-wf-node-id='execute']")
+            mob_exec.wait_for()
+            mob_exec.locator(".wf-cnode-body").click()
+            mob.locator(".wf-node-drawer").wait_for()
+            mob_overflow = mob.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+            assert not mob_overflow, "Mobile workflow page must have zero horizontal overflow"
+            _shot(mob, out_dir, "07-mobile-inspector")
+
+            mob.locator(".wf-node-drawer .wf-drawer-close").click()
+            mob.locator(".wf-hud-sim-btn[data-cmd='wftogglesim']").click()
+            mob.locator(".wf-sim-drawer [data-cmd='wfsimrun']").click()
+            mob.locator(".wf-sim-drawer .wf-sim-summary").wait_for()
+            _shot(mob, out_dir, "08-mobile-sim")
+
+            assert not errors, f"Browser runtime/console errors detected: {errors}"
+            print("PLAYWRIGHT_SMART_ROUTING_OK")
+        finally:
+            try:
+                browser.close()
+            except Exception:
+                pass
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

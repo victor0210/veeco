@@ -13,6 +13,13 @@ PHASE_GROUPS = ("ingest", "triage", "goal", "plan", "execute", "review", "distil
 GATE_MODES = ("auto", "confirm", "bypass")
 INGEST_MODES = ("hybrid", "manual_only")
 SKILL_MODES = ("auto", "pin", "off")
+PRESET_GUARDRAIL_RULES = (
+    "改数据库/迁移",
+    "删除/覆盖文件",
+    "外部发送/发布",
+    "涉及资金/付费",
+    "改生产配置",
+)
 
 PHASE_GROUP_META = {
     "ingest": {"label": "消息接收", "short": "接收"},
@@ -38,6 +45,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "接收飞书/IM/文档/Webhook 或直接交办的原始信号；不接外部消息源时自动以手动交办为入口。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": False, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
     {
@@ -53,6 +63,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "过滤无关闲聊，识别对等待任务的回复与重复事项，提炼短标题、清晰交付物和可检验标准。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": False, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
     {
@@ -68,6 +81,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "自动对齐当前组织线的长期目标，必要时将模糊需求转化为带验收口径的阶段目标。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": False, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
     {
@@ -83,6 +99,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "只读调研上下文、代码与附件材料，拆解分步可执行方案与前置风险点。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": False, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
     {
@@ -98,6 +117,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "按既定方案调度 CLI Agent、独立模型或工具链完成修改、验证并整理结构化交付物。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": False, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
     {
@@ -113,6 +135,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "对照验收标准与运行证据独立核验结果，若不达标自动附具体缺项打回返工。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": True, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
     {
@@ -128,6 +153,9 @@ FULL_WORKFLOW_STAGES = (
         "prompt": "从返工原因、验收通过样本与高价值产物中自动提炼检查项与可复用工作流模板，并在后续同类任务回注。",
         "skill_mode": "auto",
         "skills": [],
+        "dispatch_rules": [],
+        "parallel_dispatch": False,
+        "guardrails": {"pre_block_rules": [], "auto_reject": False, "max_reject_loops": 3, "independent_reviewer": False},
         "custom": False,
     },
 )
@@ -150,6 +178,41 @@ WORKFLOW_TEMPLATE_SPECS = (
             {"id": "decompose"},
             {"id": "execute"},
             {"id": "verify"},
+        ),
+    },
+    {
+        "id": "smart_branch",
+        "name": "条件分流 + 阻断",
+        "badge": "智能",
+        "summary": "拆解后按任务语义分流给 A / B 并行执行，高风险自动阻断审批，独立复核不达标自动打回",
+        "stages": (
+            {"id": "decompose", "label": "分析与拆解"},
+            {
+                "id": "execute",
+                "label": "条件分流执行",
+                "parallel_dispatch": True,
+                "dispatch_rules": [
+                    {"id": "rule_fe", "when": "前端 UI、页面样式、交互或落地页", "agent": "claude", "model_params": {}, "require_approval": False},
+                    {"id": "rule_be", "when": "后端接口、数据库迁移、脚本或单元测试", "agent": "codex", "model_params": {}, "require_approval": False},
+                ],
+                "guardrails": {
+                    "pre_block_rules": ["改数据库/迁移", "外部发送/发布"],
+                    "auto_reject": False,
+                    "max_reject_loops": 3,
+                    "independent_reviewer": False,
+                },
+            },
+            {
+                "id": "verify",
+                "label": "自动阻断验收",
+                "guardrails": {
+                    "pre_block_rules": [],
+                    "auto_reject": True,
+                    "max_reject_loops": 2,
+                    "independent_reviewer": True,
+                },
+            },
+            {"id": "distill", "label": "经验沉淀"},
         ),
     },
     {
@@ -262,9 +325,9 @@ def list_workflow_templates() -> list[dict]:
         stages: list[dict] = []
         for idx, ov in enumerate(stage_specs):
             base = copy.deepcopy(_FULL_STAGE_BY_ID[ov["id"]])
-            for k in ("label", "gate", "prompt", "ingest_mode"):
+            for k in ("label", "gate", "prompt", "ingest_mode", "parallel_dispatch", "dispatch_rules", "guardrails"):
                 if k in ov:
-                    base[k] = ov[k]
+                    base[k] = copy.deepcopy(ov[k])
             base["pos"] = _default_stage_pos(idx, n)
             stages.append(base)
         out.append({
@@ -363,12 +426,194 @@ def _seed_from_routing(stages: list[dict], routing_policy: dict | None) -> list[
                 "prompt": duty or FULL_WORKFLOW_STAGES[4]["prompt"],
                 "skill_mode": "auto",
                 "skills": [],
+                "dispatch_rules": [],
+                "parallel_dispatch": False,
+                "guardrails": {"pre_block_rules": [], "auto_reject": (role == "review"), "max_reject_loops": 3, "independent_reviewer": False},
                 "custom": True,
             })
     if extra_custom:
         insert_at = next((i + 1 for i, s in enumerate(stages) if s["phase_group"] == "review"), len(stages) - 1)
         stages = stages[:insert_at] + extra_custom + stages[insert_at:]
     return stages
+
+
+def _normalize_dispatch_rules(raw_rules, *, strict: bool = False) -> list[dict]:
+    if not isinstance(raw_rules, list):
+        return []
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_rules[:6]):
+        if not isinstance(item, dict):
+            continue
+        when = _clean_text(item.get("when") or item.get("condition") or "", 120)
+        if not when:
+            continue
+        r_agent = providers.normalize_agent_spec(str(item.get("agent") or "auto"))
+        if not providers.is_valid_agent_spec(r_agent) or r_agent == "local":
+            if strict:
+                raise Problem("条件分流指定的 Agent 或模型标识无效", 400)
+            r_agent = "auto"
+        raw_mp = item.get("model_params")
+        if r_agent != "auto" and not r_agent.startswith("cli:") and isinstance(raw_mp, dict):
+            r_mp = providers.compact_model_params(providers.normalize_model_params(raw_mp, strict=strict))
+        else:
+            r_mp = {}
+        rid = re.sub(r"[^a-z0-9_-]", "", str(item.get("id") or f"rule_{idx + 1}").strip().lower())[:28] or f"rule_{idx + 1}"
+        while rid in seen_ids:
+            rid = f"rule_{len(seen_ids) + 1}"
+        seen_ids.add(rid)
+        out.append({
+            "id": rid,
+            "when": when,
+            "agent": r_agent,
+            "model_params": r_mp,
+            "require_approval": bool(item.get("require_approval", False)),
+        })
+    return out
+
+
+def _normalize_guardrails(raw_guard, phase_group: str) -> dict:
+    g = raw_guard if isinstance(raw_guard, dict) else {}
+    raw_pre = g.get("pre_block_rules") if isinstance(g.get("pre_block_rules"), list) else []
+    pre_rules: list[str] = []
+    for r in raw_pre:
+        val = _clean_text(r, 48)
+        if val and val not in pre_rules:
+            pre_rules.append(val)
+        if len(pre_rules) >= 8:
+            break
+    try:
+        loops = int(g.get("max_reject_loops") if g.get("max_reject_loops") is not None else 3)
+    except (TypeError, ValueError):
+        loops = 3
+    loops = max(1, min(5, loops))
+    return {
+        "pre_block_rules": pre_rules,
+        "auto_reject": bool(g.get("auto_reject", phase_group == "review")),
+        "max_reject_loops": loops,
+        "independent_reviewer": bool(g.get("independent_reviewer", False)),
+    }
+
+
+_SEMANTIC_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("前端", "ui", "样式", "css", "页面", "落地页", "交互", "按钮", "组件", "react", "vue", "html", "tailwind", "设计"),
+     ("前端", "ui", "样式", "css", "页面", "落地页", "交互", "按钮", "组件", "react", "vue", "html", "tailwind", "设计", "界面", "布局", "卡片", "弹窗")),
+    (("后端", "接口", "api", "数据库", "sql", "迁移", "脚本", "单测", "测试", "python", "server", "服务", "鉴权"),
+     ("后端", "接口", "api", "数据库", "sql", "迁移", "脚本", "单测", "测试", "python", "server", "服务", "鉴权", "表", "字段", "pytest", "unittest")),
+    (("调研", "报告", "写作", "长文", "竞品", "总结", "文档", "分析", "周报"),
+     ("调研", "报告", "写作", "长文", "竞品", "总结", "文档", "分析", "周报", "对比", "材料", "纪要")),
+    (("浏览器", "网页", "截图", "飞书", "抓取", "桌面", "点击"),
+     ("浏览器", "网页", "截图", "飞书", "抓取", "桌面", "点击", "chrome", "url", "网页版")),
+)
+
+_GUARDRAIL_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "改数据库/迁移": ("数据库", "迁移", "建表", "删表", "改表", "alter", "drop", "migrate", "migration", "schema", "sql"),
+    "删除/覆盖文件": ("删除", "清空", "覆盖", "rm ", "unlink", "truncate", "删掉"),
+    "外部发送/发布": ("外发", "外部发送", "群发", "发邮件", "发送邮件", "推送", "发消息", "发布", "上线", "publish", "push", "deploy"),
+    "涉及资金/付费": ("资金", "付费", "支付", "付款", "扣款", "转账", "下单", "购买", "消费", "预算"),
+    "改生产配置": ("生产配置", "线上配置", "密钥", "token", "凭证", "权限", "主分支", "master", "prod", "production"),
+}
+
+
+def _rule_keywords(expr: str) -> list[str]:
+    low = str(expr or "").lower()
+    toks: set[str] = set()
+    for triggers, expanded in _SEMANTIC_KEYWORDS:
+        if any(t in low for t in triggers):
+            toks.update(expanded)
+    for m in re.findall(r"[a-z0-9_.-]{2,}", low):
+        toks.add(m)
+    for chunk in re.findall(r"[\u4e00-\u9fff]{2,}", low):
+        toks.add(chunk)
+        for i in range(len(chunk) - 1):
+            sub = chunk[i : i + 2]
+            if sub not in ("或者", "以及", "相关", "任务", "处理", "如果", "涉及", "需要", "优先"):
+                toks.add(sub)
+    return list(toks)
+
+
+def _text_matches_guardrail(rule_txt: str, low_text: str) -> bool:
+    r_low = str(rule_txt or "").lower().strip()
+    if not r_low or not low_text:
+        return False
+    preset_kws = _GUARDRAIL_KEYWORDS.get(rule_txt)
+    if preset_kws:
+        return any(kw in low_text for kw in preset_kws)
+    for _, kws in _GUARDRAIL_KEYWORDS.items():
+        if any(k in r_low for k in kws[:3]) and any(kw in low_text for kw in kws):
+            return True
+    toks = [t for t in _rule_keywords(r_low) if len(t) >= 2]
+    return any(t in low_text for t in toks)
+
+
+def evaluate_stage_dispatch(stage: dict, text: str, available_agents=None) -> dict:
+    """Evaluate conditional dispatch rules and pre-execution blocking guardrails for a workflow stage."""
+    st = stage if isinstance(stage, dict) else {}
+    low = str(text or "").lower()
+    avail_set = set(available_agents) if available_agents is not None else None
+
+    rules = st.get("dispatch_rules") if isinstance(st.get("dispatch_rules"), list) else []
+    scored: list[tuple[int, int, dict]] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict):
+            continue
+        when = str(rule.get("when") or "").strip()
+        if not when:
+            continue
+        kws = _rule_keywords(when)
+        hits = sum(1 for kw in kws if kw in low)
+        if hits > 0:
+            scored.append((hits, -idx, rule))
+
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    matched_rules = [item[2] for item in scored]
+
+    selected_agent = ""
+    selected_mp: dict = {}
+    for mr in matched_rules:
+        cand = str(mr.get("agent") or "auto")
+        if cand and cand != "auto" and (avail_set is None or cand in avail_set):
+            selected_agent = cand
+            selected_mp = dict(mr.get("model_params") or {})
+            break
+    if not selected_agent and matched_rules:
+        cand = str(matched_rules[0].get("agent") or "")
+        if cand and cand != "auto":
+            selected_agent = cand
+            selected_mp = dict(matched_rules[0].get("model_params") or {})
+
+    parallel_targets: list[dict] = []
+    if st.get("parallel_dispatch") and len(matched_rules) >= 2:
+        seen_ag: set[str] = set()
+        for mr in matched_rules:
+            ag = str(mr.get("agent") or "auto")
+            if ag not in seen_ag:
+                seen_ag.add(ag)
+                parallel_targets.append({"rule_id": mr.get("id") or "", "when": mr.get("when") or "", "agent": ag})
+
+    guardrails = st.get("guardrails") if isinstance(st.get("guardrails"), dict) else {}
+    pre_rules = guardrails.get("pre_block_rules") if isinstance(guardrails.get("pre_block_rules"), list) else []
+    block_reasons: list[str] = []
+    for pr in pre_rules:
+        if _text_matches_guardrail(pr, low) and pr not in block_reasons:
+            block_reasons.append(pr)
+    for mr in matched_rules:
+        if mr.get("require_approval"):
+            tag = f"分支「{str(mr.get('when') or '')[:24]}」需审批"
+            if tag not in block_reasons:
+                block_reasons.append(tag)
+    if str(st.get("gate") or "") == "confirm":
+        if "节点已设人工确认门禁" not in block_reasons:
+            block_reasons.append("节点已设人工确认门禁")
+
+    return {
+        "matched_rules": matched_rules,
+        "selected_agent": selected_agent,
+        "selected_model_params": selected_mp,
+        "parallel_targets": parallel_targets,
+        "blocked": bool(block_reasons),
+        "block_reasons": block_reasons,
+    }
 
 
 def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: bool = False) -> dict:
@@ -469,6 +714,10 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
         else:
             skill_mode = "pin" if skills_list else "auto"
 
+        dispatch_rules = _normalize_dispatch_rules(item.get("dispatch_rules"), strict=strict)
+        parallel_dispatch = bool(item.get("parallel_dispatch", False))
+        guardrails = _normalize_guardrails(item.get("guardrails"), pg)
+
         cleaned.append({
             "id": sid,
             "label": label,
@@ -482,6 +731,9 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
             "prompt": prompt,
             "skill_mode": skill_mode,
             "skills": skills_list,
+            "dispatch_rules": dispatch_rules,
+            "parallel_dispatch": parallel_dispatch,
+            "guardrails": guardrails,
             "pos": _normalize_pos(item.get("pos"), idx, total_stages),
             "custom": bool(item.get("custom", sid not in default_by_id)),
         })
@@ -921,6 +1173,112 @@ def plan_workflow_from_prompt(db, store_root: Path | str | None, data: dict) -> 
         skill_auto_hit = mentions_skill_kw and not skill_hits and any(k in low for k in ("自动", "按需", "默认"))
         skill_off_hit = mentions_skill_kw and not skill_hits and any(k in low for k in ("不挂载", "清空", "关闭skill", "禁用skill", "不用skill", "取消挂载"))
 
+        # Conditional dispatch rule: e.g. "前端页面给 Claude" / "后端接口由 Codex 处理" / "涉及数据库改表由 deepseek 跑"
+        cond_rule_m = re.search(
+            r"^(?:如果|若|当|涉及|遇到|针对)?\s*(.+?)\s*(?:类|任务|需求|场景)?\s*(?:优先|固定|统一)?\s*(?:交给|指派给|派给|给|用|由|走)\s*(.+)$",
+            clause,
+        )
+        if cond_rule_m and agent_hit and not any(k in low for k in ("第", "整条", "全部", "所有")):
+            when_raw = re.sub(r"^(?:拆解后|执行时|在执行阶段)?(?:如果|若|当|涉及|遇到|针对)?", "", cond_rule_m.group(1)).strip("「」\"'：: ")
+            # Exclude bare stage names like "任务拆解" or "自动验收"
+            if len(when_raw) >= 2 and not any(st["label"] in when_raw for st in stages) and not any(w == when_raw for w in ("任务拆解", "任务执行", "自动验收", "加工处理")):
+                exec_st = next((s for s in stages if s["phase_group"] == "execute"), None)
+                if exec_st is not None:
+                    rules = list(exec_st.get("dispatch_rules") or [])
+                    existing = next((r for r in rules if r.get("when") == when_raw), None)
+                    req_app = any(k in low for k in ("阻断", "审批", "确认", "拦截"))
+                    if existing:
+                        existing["agent"] = agent_hit[0]
+                        existing["require_approval"] = existing.get("require_approval") or req_app
+                    elif len(rules) < 6:
+                        rules.append({
+                            "id": f"rule_{len(rules) + 1}",
+                            "when": when_raw[:120],
+                            "agent": agent_hit[0],
+                            "model_params": {},
+                            "require_approval": req_app,
+                        })
+                    exec_st["dispatch_rules"] = rules
+                    changes.append({
+                        "stage_id": exec_st["id"],
+                        "stage_label": exec_st["label"],
+                        "action": "dispatch_rule",
+                        "summary": f"「{exec_st['label']}」新增条件分流：{when_raw[:24]} → {agent_hit[1]}",
+                    })
+                    continue
+
+        # Parallel dispatch toggle
+        if any(k in low for k in ("并行", "拆分子单", "同时跑")):
+            exec_st = next((s for s in stages if s["phase_group"] == "execute"), None)
+            if exec_st is not None:
+                exec_st["parallel_dispatch"] = True
+                changes.append({
+                    "stage_id": exec_st["id"],
+                    "stage_label": exec_st["label"],
+                    "action": "parallel_dispatch",
+                    "summary": f"「{exec_st['label']}」开启多条件命中并行拆单",
+                })
+
+        # Automatic pre-execution blocking guardrails
+        if any(k in low for k in ("阻断", "拦截", "人工审批", "红线")) and not any(k in low for k in ("打回", "上限")):
+            matched_presets = [
+                preset for preset, kws in _GUARDRAIL_KEYWORDS.items()
+                if any(kw in low for kw in kws)
+            ]
+            custom_guard = ""
+            if not matched_presets:
+                gm = re.search(r"(?:涉及|遇到|命中|包含)\s*([^，,；;。]{2,28}?)\s*(?:时|自动|就)?(?:阻断|拦截|审批)", clause)
+                if gm:
+                    custom_guard = gm.group(1).strip("「」\"' ")
+            guard_items = matched_presets or ([custom_guard] if custom_guard else [])
+            if guard_items:
+                target_sts = [stages[i] for i in targets] if targets else [s for s in stages if s["phase_group"] == "execute"][:1]
+                for st in target_sts:
+                    g_obj = dict(st.get("guardrails") or _normalize_guardrails({}, st["phase_group"]))
+                    pre_list = list(g_obj.get("pre_block_rules") or [])
+                    added_g: list[str] = []
+                    for gi in guard_items:
+                        if gi and gi not in pre_list and len(pre_list) < 8:
+                            pre_list.append(gi)
+                            added_g.append(gi)
+                    g_obj["pre_block_rules"] = pre_list
+                    st["guardrails"] = g_obj
+                    if added_g:
+                        changes.append({
+                            "stage_id": st["id"],
+                            "stage_label": st["label"],
+                            "action": "guardrail",
+                            "summary": f"「{st['label']}」新增事前阻断红线：{'、'.join(added_g)}",
+                        })
+
+        # Review stage independent reviewer / max reject loops
+        if any(k in low for k in ("独立验收", "独立复核", "换引擎验收", "不同引擎")):
+            rev_st = next((s for s in stages if s["phase_group"] == "review"), None)
+            if rev_st is not None:
+                g_obj = dict(rev_st.get("guardrails") or _normalize_guardrails({}, "review"))
+                g_obj["independent_reviewer"] = True
+                rev_st["guardrails"] = g_obj
+                changes.append({
+                    "stage_id": rev_st["id"],
+                    "stage_label": rev_st["label"],
+                    "action": "guardrail",
+                    "summary": f"「{rev_st['label']}」开启独立复核（自动避开执行同引擎）",
+                })
+        loop_m = re.search(r"(?:打回|返工)\s*(?:上限|最多)?\s*([1-5])\s*次", clause)
+        if loop_m:
+            rev_st = next((s for s in stages if s["phase_group"] == "review"), None)
+            if rev_st is not None:
+                g_obj = dict(rev_st.get("guardrails") or _normalize_guardrails({}, "review"))
+                g_obj["auto_reject"] = True
+                g_obj["max_reject_loops"] = int(loop_m.group(1))
+                rev_st["guardrails"] = g_obj
+                changes.append({
+                    "stage_id": rev_st["id"],
+                    "stage_label": rev_st["label"],
+                    "action": "guardrail",
+                    "summary": f"「{rev_st['label']}」设连续打回 {loop_m.group(1)} 次自动阻断转人工",
+                })
+
         if not targets and (agent_hit or skill_hits or skill_auto_hit or skill_off_hit) and any(k in low for k in ("全部", "所有", "全链路", "默认都")):
             targets = list(range(len(stages)))
 
@@ -1058,7 +1416,19 @@ def simulate_workflow_hub(db, store_root: Path | str | None, data: dict) -> dict
         enabled = bool(st.get("enabled", True))
         assigned = st.get("agent") or "auto"
         eff_agent = assigned
-        if enabled and assigned == "auto" and smart_sim:
+        eff_mp = dict(st.get("model_params") or {})
+        eval_res = evaluate_stage_dispatch(st, sample) if enabled else {
+            "matched_rules": [],
+            "selected_agent": "",
+            "selected_model_params": {},
+            "parallel_targets": [],
+            "blocked": False,
+            "block_reasons": [],
+        }
+        if enabled and eval_res.get("selected_agent"):
+            eff_agent = eval_res["selected_agent"]
+            eff_mp = eval_res.get("selected_model_params") or eff_mp
+        elif enabled and assigned == "auto" and smart_sim:
             if pg == "plan":
                 eff_agent = smart_sim.get("planner") or "auto"
             elif pg == "execute":
@@ -1068,31 +1438,54 @@ def simulate_workflow_hub(db, store_root: Path | str | None, data: dict) -> dict
         inp, out = preview_map.get(pg, preview_map["execute"])(st)
         if not enabled:
             out = f"已配置旁路跳过「{st['label']}」，直接传递上游上下文至下一环"
+        elif eval_res.get("blocked"):
+            reasons = "、".join(eval_res["block_reasons"])
+            out = f"触发自动阻断（命中：{reasons}）→ 挂起等待手机/桌面审批放行"
+        elif eval_res.get("matched_rules"):
+            top_rule = eval_res["matched_rules"][0]
+            par_note = f"；同时命中 {len(eval_res['parallel_targets'])} 条可并行子分支" if len(eval_res.get("parallel_targets") or []) >= 2 else ""
+            out = f"命中分流「{top_rule.get('when', '')[:24]}」→ 指派 {_agent_label(eff_agent, full_map)}{par_note}"
+        elif pg == "review" and (st.get("guardrails") or {}).get("independent_reviewer"):
+            out = f"独立核验交付物与证据（打回上限 {(st.get('guardrails') or {}).get('max_reject_loops', 3)} 次）"
         steps.append({
             "index": idx,
             "id": st["id"],
             "label": st["label"],
             "phase_group": pg,
             "enabled": enabled,
-            "status": "active" if enabled else "bypassed",
+            "status": "blocked" if eval_res.get("blocked") else ("active" if enabled else "bypassed"),
             "agent": eff_agent,
             "agent_label": _agent_label(eff_agent, full_map),
-            "model_params": dict(st.get("model_params") or {}),
+            "model_params": eff_mp,
             "gate": st.get("gate") or "auto",
             "ingest_mode": st.get("ingest_mode") or "hybrid",
             "skill_mode": st.get("skill_mode") or "auto",
             "skills": list(st.get("skills") or []),
+            "matched_rules": [{"id": r.get("id"), "when": r.get("when"), "agent": r.get("agent")} for r in (eval_res.get("matched_rules") or [])],
+            "parallel_targets": list(eval_res.get("parallel_targets") or []),
+            "blocked": bool(eval_res.get("blocked")),
+            "block_reasons": list(eval_res.get("block_reasons") or []),
+            "independent_reviewer": bool((st.get("guardrails") or {}).get("independent_reviewer")),
             "input_summary": inp,
             "output_preview": out,
             "prompt_hint": (st.get("prompt") or "")[:96],
         })
 
     active_count = sum(1 for s in steps if s["enabled"])
+    blocked_count = sum(1 for s in steps if s.get("blocked"))
+    routed_count = sum(1 for s in steps if s.get("matched_rules"))
+    sum_parts = [f"全链路 {len(steps)} 环（{active_count} 环激活 · {len(steps) - active_count} 环旁路"]
+    if routed_count:
+        sum_parts.append(f"{routed_count} 环命中分流")
+    if blocked_count:
+        sum_parts.append(f"{blocked_count} 环触发自动阻断")
     return {
         "ok": True,
         "scenario": scenario,
         "sample": sample,
-        "summary": f"全链路 {len(steps)} 环（{active_count} 环激活 · {len(steps) - active_count} 环旁路）试跑完成",
+        "summary": " · ".join(sum_parts) + "）试跑完成",
+        "blocked_count": blocked_count,
+        "routed_count": routed_count,
         "steps": steps,
     }
 

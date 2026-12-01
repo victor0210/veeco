@@ -1199,15 +1199,89 @@ def claim(db, available, line=None, *, remote=False):
         agent = "local" if c["flow"] == "archive" else (c["reviewer"] if is_review else c["agent"])
         from . import collab
         peer_contexts = collab.build_peer_contexts(db, c["id"]) if c["flow"] not in ("archive", "quick") else []
+        stage_key = (stage_spec.get("id") if stage_spec else "") or ("plan" if is_plan else ("review" if is_review else "execute"))
+        live_stage = {}
+        dispatch_eval: dict = {}
+        if c["flow"] != "archive" and not remote:
+            from . import workflow_hub
+            live_stage = workflow_hub.get_stage_runtime(db, stage_key) or {}
+        runtime_stage = live_stage if (isinstance(live_stage, dict) and live_stage.get("id")) else (stage_spec or {})
+        guard_cfg = runtime_stage.get("guardrails") if isinstance(runtime_stage, dict) and isinstance(runtime_stage.get("guardrails"), dict) else {}
+        if c["flow"] != "archive" and not remote and isinstance(runtime_stage, dict):
+            if (
+                runtime_stage.get("dispatch_rules")
+                or guard_cfg.get("pre_block_rules")
+                or runtime_stage.get("gate") == "confirm"
+            ):
+                from . import workflow_hub
+                dispatch_eval = workflow_hub.evaluate_stage_dispatch(
+                    runtime_stage,
+                    f"{c['title']}\n{c['body']}",
+                    available_agents=available,
+                )
+        if dispatch_eval.get("blocked"):
+            approved_row = db.execute(
+                "SELECT value FROM meta WHERE key=?",
+                (f"guard_approved:{c['id']}:{stage}",),
+            ).fetchone()
+            if not approved_row:
+                from . import task_queue, task_todolist
+                reasons = "；".join(dispatch_eval.get("block_reasons") or ["触发节点阻断红线"])
+                stage_title = str((stage_spec or {}).get("name") or runtime_stage.get("label") or phase_name or "当前环节")
+                q_obj = {
+                    "id": uid(),
+                    "kind": "guard_block",
+                    "question": f"「{stage_title}」触发自动阻断审批：{reasons}。是否确认放行继续执行？",
+                    "options": [
+                        {"label": "确认放行", "recommended": True},
+                        {"label": "暂不放行", "recommended": False},
+                    ],
+                    "allow_freeform": True,
+                    "asked_by": "guardrail",
+                    "stage": stage,
+                    "created": now(),
+                }
+                task_queue.set_pending_question(db, c["id"], q_obj)
+                event(
+                    db,
+                    c["id"],
+                    "guard_blocked",
+                    pack({
+                        "stage": stage,
+                        "stage_key": stage_key,
+                        "reasons": dispatch_eval.get("block_reasons") or [],
+                        "matched_rules": dispatch_eval.get("matched_rules") or [],
+                    }),
+                )
+                db.execute(
+                    "UPDATE tasks SET status='waiting',lease='',tries=0,reason=?,updated=? WHERE id=?",
+                    ("agent_question", now(), c["id"]),
+                )
+                task_todolist.on_stage_finished(
+                    db, c["id"], stage=stage, phases=phases, status="blocked", runner="guardrail",
+                )
+                continue
+        indep_guard = bool(is_review and stage > 0 and guard_cfg.get("independent_reviewer"))
+        prev_runner = ""
+        if indep_guard:
+            prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (c["id"], stage - 1)).fetchone()
+            if prev_row and prev_row["agent"]:
+                prev_runner = str(prev_row["agent"])
+        route_agent = str(dispatch_eval.get("selected_agent") or "").strip()
         if task_mode == "computer_use":
             from .agents import computer_use_capabilities
             cu_supported = computer_use_capabilities()["supported"]
             cu_avail = [a for a in cu_supported if a in available]
+            cu_pool = [a for a in cu_avail if a != prev_runner] if (indep_guard and prev_runner and len(cu_avail) > 1 and any(a != prev_runner for a in cu_avail)) else cu_avail
             if _is_routing_agent(agent):
-                agent = _resolve_auto_agent(
-                    db, c, cu_avail, atts, peer_contexts,
-                    is_plan=is_plan, is_review=is_review, cu_ordered=cu_avail, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
-                )
+                if route_agent and route_agent in cu_pool:
+                    agent = route_agent
+                    event(db, c["id"], "route_match", pack({"stage": stage, "stage_key": stage_key, "agent": agent, "matched_rules": dispatch_eval.get("matched_rules") or []}))
+                else:
+                    agent = _resolve_auto_agent(
+                        db, c, cu_pool, atts, peer_contexts,
+                        is_plan=is_plan, is_review=is_review, cu_ordered=cu_pool, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
+                    )
             elif agent not in cu_supported:
                 if not remote:
                     eng_list = " / ".join(cu_supported) if cu_supported else "支持电脑操控的引擎"
@@ -1215,10 +1289,15 @@ def claim(db, available, line=None, *, remote=False):
                     db.execute("UPDATE tasks SET reason=? WHERE id=? AND reason!=?", (msg, c["id"], msg))
                 continue
         elif _is_routing_agent(agent):
-            agent = _resolve_auto_agent(
-                db, c, available, atts, peer_contexts,
-                is_plan=is_plan, is_review=is_review, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
-            )
+            cand_pool = [a for a in available if a != prev_runner] if (indep_guard and prev_runner and len(available) > 1 and any(a != prev_runner for a in available)) else available
+            if route_agent and route_agent in cand_pool:
+                agent = route_agent
+                event(db, c["id"], "route_match", pack({"stage": stage, "stage_key": stage_key, "agent": agent, "matched_rules": dispatch_eval.get("matched_rules") or []}))
+            else:
+                agent = _resolve_auto_agent(
+                    db, c, cand_pool, atts, peer_contexts,
+                    is_plan=is_plan, is_review=is_review, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
+                )
         if agent not in available:
             if remote:
                 continue
@@ -1383,6 +1462,19 @@ def claim(db, available, line=None, *, remote=False):
                         stage_params = providers.compact_model_params(lp_map.get(lane_key))
             if stage_params:
                 raw_task_params = {**stage_params, **raw_task_params}
+        if dispatch_eval.get("selected_agent") == agent and isinstance(dispatch_eval.get("selected_model_params"), dict) and dispatch_eval.get("selected_model_params"):
+            from . import providers
+            dp = providers.compact_model_params(dispatch_eval.get("selected_model_params"))
+            if dp:
+                user_params = {}
+                if params_row and params_row["value"]:
+                    try:
+                        parsed_u = json.loads(params_row["value"])
+                        if isinstance(parsed_u, dict):
+                            user_params = providers.compact_model_params(parsed_u)
+                    except (ValueError, TypeError):
+                        user_params = {}
+                raw_task_params = {**raw_task_params, **dp, **user_params}
         eff_ctx = raw_task_params.get("context_window") or ""
         if not eff_ctx:
             from . import providers
@@ -1407,7 +1499,18 @@ def claim(db, available, line=None, *, remote=False):
                     "round": tr["round"], "role": tr["role"], "agent": tr["agent"],
                     "exec_mode": tr["exec_mode"], "at": tr["at"], "text": txt,
                 })
-        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"lease":lease,"notes":notes,"attachments":atts,
+        browser_slot = ""
+        try:
+            scope_row = db.execute("SELECT value FROM meta WHERE key=?", ("browser:slot_scope",)).fetchone()
+            slot_scope = str(scope_row["value"] or "line").strip().lower() if scope_row else "line"
+            if slot_scope != "agent":
+                from . import browser_pool
+                lrow = db.execute("SELECT name FROM lines WHERE id=?", (c["line"],)).fetchone()
+                lname = str(lrow["name"] or "") if lrow else ""
+                browser_slot = browser_pool.slot_for_line(c["line"], lname, create=True)["slot"]
+        except Exception:
+            browser_slot = ""
+        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"lease":lease,"notes":notes,"attachments":atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
@@ -1424,7 +1527,7 @@ _TAKEOVER_HALT_RE = re.compile(
 )
 
 
-def detect_browser_takeover_output(output: str, runner: str = "") -> dict | None:
+def detect_browser_takeover_output(output: str, runner: str = "", default_slot: str = "") -> dict | None:
     """Detect whether an intermediate worker output halted due to a browser CAPTCHA/login gate."""
     txt = str(output or "").strip()
     if not txt:
@@ -1437,10 +1540,16 @@ def detect_browser_takeover_output(output: str, runner: str = "") -> dict | None
             return None
     low = txt.lower()
     slot = ""
-    for cand in ("antigravity", "codex", "deepseek", "claude", "shared"):
-        if cand in low:
-            slot = cand
-            break
+    m_line = re.search(r"\b(line_[a-z0-9][a-z0-9_-]{0,25})\b", low)
+    if m_line:
+        slot = m_line.group(1)
+    if not slot:
+        for cand in ("antigravity", "codex", "deepseek", "claude", "shared"):
+            if cand in low:
+                slot = cand
+                break
+    if not slot and default_slot:
+        slot = str(default_slot).strip().lower()
     if not slot:
         norm_runner = str(runner or "").strip().lower()
         slot = norm_runner if norm_runner in ("antigravity", "codex", "deepseek", "claude") else "shared"
@@ -1519,7 +1628,7 @@ def finish(db, job, result=None, error=None):
                 runner=str(job.get("runner") or ""),
             )
             return
-        takeover = detect_browser_takeover_output(output, str(job.get("runner") or ""))
+        takeover = detect_browser_takeover_output(output, str(job.get("runner") or ""), default_slot=str(job.get("browser_slot") or ""))
         if takeover is not None:
             blocked_url = ""
             try:
@@ -1558,8 +1667,17 @@ def finish(db, job, result=None, error=None):
             return
     if is_review and result.get("pass") is not True:
         # Preserve draft & rejection verdict when halting for user input, instead of retrying blindly.
+        from . import workflow_hub
+        review_key = (stage_spec.get("id") if stage_spec else "") or "review"
+        review_stage = workflow_hub.get_stage_runtime(db, review_key) if c["flow"] != "archive" else {}
+        review_guard = review_stage.get("guardrails") if isinstance(review_stage, dict) and isinstance(review_stage.get("guardrails"), dict) else {}
+        auto_reject = bool(review_guard.get("auto_reject", True))
+        try:
+            max_rejects = max(1, min(6, int(review_guard.get("max_reject_loops") or 3)))
+        except (TypeError, ValueError):
+            max_rejects = 3
         failures = db.execute("SELECT count(*) FROM events WHERE task=? AND kind='rejected'",(tid,)).fetchone()[0]+1
-        will_block = bool(result.get("need_input")) or failures >= 3
+        will_block = (not auto_reject) or bool(result.get("need_input")) or failures >= max_rejects
         previous = one(db,"SELECT agent FROM steps WHERE task=? AND stage=?",(tid,stage-1))
         observe(db,{**job,"runner":previous["agent"],"stage":stage-1},False,"交付物未通过验收")
         event(db,tid,"rejected",output[:4000])
