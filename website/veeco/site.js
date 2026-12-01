@@ -95,6 +95,8 @@
         });
         if (mode === 'office' && window.VeecoStage) {
           window.VeecoStage.redraw(performance.now());
+        } else if (mode === 'workflow') {
+          renderWorkflowPanel();
         }
       });
     });
@@ -211,7 +213,6 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    renderWorkflowPanel();
     bindWorkbenchControls();
     if (window.VeecoStage) {
       window.VeecoStage.init({

@@ -17,11 +17,10 @@
 <meta name="page-type" content="software">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400..700&family=JetBrains+Mono:wght@400..500&family=Noto+Sans+SC:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/system.css">
 <link rel="stylesheet" href="assets/ui/cards.css">
 <link rel="stylesheet" href="assets/motion/motion.css">
-<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
 <link rel="stylesheet" href="assets/layout/layout.css">
 <link rel="stylesheet" href="assets/icons/icon.css">
 <link rel="stylesheet" href="assets/ui/base.css">
@@ -29,7 +28,6 @@
 <link rel="stylesheet" href="assets/ui/notify/fragment.css">
 <link rel="stylesheet" href="assets/ui/toggles/fragment.css">
 <link rel="stylesheet" href="assets/ui/terminal-run/fragment.css">
-<link rel="stylesheet" href="assets/ui/chat/fragment.css">
 <link rel="stylesheet" href="assets/diagrams/diagram.css">
 <style>
 :root {
@@ -37,8 +35,8 @@
   --p-accent: #c6f19d; --p-accent-ink: #0f1f10; --p-action: #c6f19d; --p-action-ink: #0f1f10;
   --p-inv-bg: #ffffff; --p-inv-surface: #ecedec; --p-inv-ink: #0f1f10; --p-inv-muted: #606c60;
   --p-inv-accent: #0f1f10; --p-inv-accent-ink: #ffffff; --p-inv-action: #0f1f10; --p-inv-action-ink: #ffffff;
-  --font-display: "Onest", "Noto Sans SC", system-ui, sans-serif;
-  --font-text: "Onest", "Noto Sans SC", system-ui, sans-serif;
+  --font-display: "Onest", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-text: "Onest", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --display-weight: 400;
   --display-tracking: -0.035em;
@@ -48,7 +46,6 @@
 </style>
 <link rel="stylesheet" href="veeco/site.css">
 <script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
-<script src="assets/backgrounds/backgrounds.js"></script>
 <script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
 <link rel="modulepreload" href="assets/moments/moments.js">
 <link rel="modulepreload" href="assets/moments/lib.js">
@@ -58,7 +55,7 @@
 <body>
 <!--
 type: software
-deal: hero split, nav nav-mega, close close-type, footer footer-columns (switched from footer-statement so primary CTA keeps identical #c6f19d fill at 390px without same-action/button-styles conflict), rhythm surface-pairs, buttons arrow, mark arc, ground sky, palette forest-pale-lime (dark forest ground with crisp lime accent suits an autonomous AI workbench running cleanly on local hardware), type onest + Noto Sans SC, hero effect silk-folds, card ground fluted-glass, moments word-highlight (#thesis) and iris-opens (#mobile), css grounds none (bg-dots/bg-band dropped due to layout-v4 .fill flex height and dark-mode inset offset)
+deal: hero split, nav nav-mega, close close-type, footer footer-columns (switched from footer-statement so primary CTA keeps identical #c6f19d fill at 390px without same-action/button-styles conflict), rhythm surface-pairs, buttons arrow, mark arc, ground sky, palette forest-pale-lime (dark forest ground with crisp lime accent suits an autonomous AI workbench running cleanly on local hardware), type onest + system CJK, hero effect silk-folds, card ground fluted-glass, moments word-highlight (#thesis) and iris-opens (#mobile), css grounds none (bg-dots/bg-band dropped due to layout-v4 .fill flex height and dark-mode inset offset)
 -->
 <header class="nav">
   <div class="wrap nav__bar">
@@ -121,7 +118,7 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
         <div class="hero__text span-5">
           <p class="hero__kicker"><span class="dot" aria-hidden="true"></span>macOS 13+ 与 Linux · 6 席像素办公室</p>
           <h1 id="hero-h">面向个人的 AI Agent 工作台</h1>
-          <p class="hero__lead">在 6 席像素办公室与 7 环流水线里统一调度 Codex、Claude Code 与 Antigravity，支持 iOS 与 Android 私网直连，新任务由你本人按钮拍板。</p>
+          <p class="hero__lead">在 6 席像素办公室调度 Codex、Claude Code 与 Antigravity，手机私网直连，任务由你本人拍板。</p>
           <div class="btn-row">
             <a class="btn btn--primary" href="#download">下载 macOS 版<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
             <a class="btn btn--secondary" href="#workbench">体验像素办公室</a>
@@ -167,7 +164,7 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
             </div>
           </div>
 
-          <div class="ly-float">
+          <div class="ui ly-float">
             <div class="ly-float__row"><span class="ly-live">本机直启</span><span class="mono">Chrome 9301–9304</span></div>
             <div class="ly-float__title">点击上方刘海屏可切换活跃、阻塞与休眠态</div>
           </div>
@@ -234,13 +231,13 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
 
           <div id="veecoPaneOffice" style="display:flex;flex-direction:column;flex:1 1 auto;min-height:0">
             <div class="veeco-stage-canvas-box">
-              <div class="veeco-canvas-fallback" aria-hidden="true">
-                <div class="veeco-fb-desk"><strong>#1 Codex</strong><span>官网研发 · 运行中</span></div>
-                <div class="veeco-fb-desk"><strong>#2 Antigravity</strong><span>9301 · 待接管</span></div>
-                <div class="veeco-fb-desk"><strong>#3 Claude</strong><span>146/146 · 待验收</span></div>
-                <div class="veeco-fb-desk"><strong>#4 Gemini</strong><span>周报核对 · 运行中</span></div>
-                <div class="veeco-fb-desk"><strong>#5 DeepSeek</strong><span>咖啡角待命</span></div>
-                <div class="veeco-fb-desk"><strong>#6 Grok Bot</strong><span>健身区待命</span></div>
+              <div class="veeco-canvas-fallback ui" data-ui="window" aria-hidden="true">
+                <div class="veeco-fb-desk"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 13h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><strong>#1 Codex</strong><span>官网研发 · 运行中</span></div>
+                <div class="veeco-fb-desk"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 13h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><strong>#2 Antigravity</strong><span>9301 · 待接管</span></div>
+                <div class="veeco-fb-desk"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 13h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><strong>#3 Claude</strong><span>146/146 · 待验收</span></div>
+                <div class="veeco-fb-desk"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 13h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><strong>#4 Gemini</strong><span>周报核对 · 运行中</span></div>
+                <div class="veeco-fb-desk"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 13h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><strong>#5 DeepSeek</strong><span>咖啡角待命</span></div>
+                <div class="veeco-fb-desk"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5 13h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><strong>#6 Grok Bot</strong><span>健身区待命</span></div>
               </div>
               <canvas id="heroOfficeCanvas"></canvas>
               <button type="button" class="loop-pause" id="veecoOfficePauseBtn" aria-pressed="false" aria-label="暂停动画">
@@ -326,11 +323,11 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
             <p>任务永远在 9301 至 9304 隔离槽位运行，遇登录自动停靠并以 2× CDP 投屏接管。</p>
             <div class="panel" data-fx="fluted-glass" data-fx-seed="22" data-fx-palette='{"bg":"#d9ccb7","surface":"#e9e0d2","ink":"#2a2622","muted":"#6f675c","accent":"#a8794a"}' data-fx-params='{"speed":0,"calm":0.2,"calmX":0.5,"calmY":0.9}' style="--calm-k:0%">
               <div class="stage stage--fade-b">
-                <div class="at-rise fit" style="--fit-max:430px;--ax:max(16px,50% - 215px);--ay:calc(100% - 210px);--ay-sm:calc(100% - 175px)">
+                <div class="at-rise fit" style="--fit-max:450px;--ax:max(12px,50% - 225px);--ay:calc(100% - 210px);--ay-sm:12px">
                   <div class="ui ui-notify" data-ui="notify">
                     <ul class="ui-notify__list" data-notify-list>
-                      <li class="ui-note"><span class="ui-agent ui-note__av" aria-hidden="true"></span><span class="ui-note__text"><span class="ui-note__title">Chrome 9301 待扫码<time>现在</time></span><span class="ui-note__body">停靠隔离池，日常浏览器 0 接触</span></span><span class="ui-btn ui-btn--sm ui-note__btn">接管</span></li>
-                      <li class="ui-note"><span class="ui-avatar ui-note__av" data-tone="5">93</span><span class="ui-note__text"><span class="ui-note__title">槽位 9302 独立 Cookie<time>4m</time></span><span class="ui-note__body">按组织线隔离，完结自动回收</span></span></li>
+                      <li class="ui-note"><span class="ui-agent ui-note__av" aria-hidden="true"></span><span class="ui-note__text"><span class="ui-note__title">槽位 9301 待扫码<time>现在</time></span><span class="ui-note__body">停靠隔离池，日常浏览器 0 接触</span></span><span class="ui-btn ui-btn--sm ui-note__btn">接管</span></li>
+                      <li class="ui-note"><span class="ui-avatar ui-note__av" data-tone="1">93</span><span class="ui-note__text"><span class="ui-note__title">槽位 9302 独立 Cookie<time>4m</time></span><span class="ui-note__body">按组织线隔离，完结自动回收</span></span></li>
                       <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">接管完成已交回执行<time>12m</time></span><span class="ui-note__body">正在继续导出统计报表</span></span></li>
                     </ul>
                   </div>
@@ -384,7 +381,7 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
                     </div>
                     <div class="ui-term__screen" data-term-screen>
                       <div class="ui-term__track" data-term-track>
-                        <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/veeco</span><span class="ui-term__sig">$</span><span class="ui-term__typed" data-term-cmd>python3 -m unittest</span></div>
+                        <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/veeco</span><span class="ui-term__sig">$</span><span class="ui-term__typed" data-term-cmd>pytest -q</span></div>
                         <div class="ui-term__ln ui-term__meter" data-term-out data-term-meter><span class="ui-term__bar" style="--p:1"><i></i></span><span class="ui-term__count" data-term-count>3 / 3 通过</span></div>
                         <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">防踩坑检查项 #18</span><span class="ui-term__n">已转正</span><span class="ui-term__t">3/3</span></div>
                         <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">飞书经验本对账回写</span><span class="ui-term__n">幂等完成</span><span class="ui-term__t">sha256</span></div>
@@ -520,7 +517,7 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
     </div>
   </section>
 
-  <!-- 7. Download & Launch (Calm Section with real platform icons in panels) -->
+  <!-- 7. Download & Launch (Calm Section: 2 equal span-6 cards so 1024 has zero orphan row & tablet/phone fit 1 screen) -->
   <section class="section" id="download" aria-labelledby="dl-h">
     <div class="wrap">
       <div class="section-head">
@@ -528,50 +525,34 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
         <p class="t-lead muted">核心工作台与本地调度引擎均可在个人主机独立运行，数据存于本机 SQLite。</p>
       </div>
       <div class="grid">
-        <article class="card card--row span-4 m-nolift">
-          <h3>macOS 原生桌面端</h3>
-          <p>Swift 6 原生壳内嵌 120Hz 浏览器与刘海屏桌宠，要求 macOS 13 及以上。</p>
-          <div class="veeco-dl-actions">
-            <button type="button" class="btn btn--secondary" data-copy-cmd="bash macos/ApliotApp/build.sh">复制构建命令</button>
-          </div>
-          <div class="panel" data-ui="terminal-run">
-            <div class="veeco-dl-panel">
-              <div class="veeco-dl-meta">
-                <span class="ic-tile"><img data-icon="apple" src="assets/icons/apple.svg" alt="macOS" width="22" height="22"></span>
-                <span>Apple Silicon / Intel</span>
-              </div>
-              <pre class="veeco-cli"><code>bash macos/ApliotApp/build.sh</code></pre>
-            </div>
-          </div>
-        </article>
-
-        <article class="card card--row span-4 m-nolift">
-          <h3>Linux 工作站与服务器</h3>
-          <p>基于 Python 3.11+ 标准库直接启动常驻服务，支持浏览器访问与局域网配对。</p>
+        <article class="card card--row span-6 m-nolift">
+          <h3>macOS 与 Linux 桌面工作台</h3>
+          <p>macOS 13+ 提供 Swift 6 原生壳与刘海屏桌宠；Linux 基于 Python 3.11+ 标准库本地直启。</p>
           <div class="veeco-dl-actions">
             <button type="button" class="btn btn--secondary" data-copy-cmd="python3 app.py serve">复制启动命令</button>
           </div>
           <div class="panel" data-ui="terminal-run">
             <div class="veeco-dl-panel">
               <div class="veeco-dl-meta">
-                <span class="ic-tile"><img data-icon="linux-tux" src="assets/icons/linux-tux.svg" alt="Linux" width="22" height="22"></span>
-                <span>systemd --user / CLI</span>
+                <span class="ic-tile"><img data-icon="apple" src="assets/icons/apple.svg" alt="macOS" width="20" height="20" loading="lazy"></span>
+                <span class="ic-tile"><img data-icon="linux-tux" src="assets/icons/linux-tux.svg" alt="Linux" width="20" height="20" loading="lazy"></span>
+                <span>macOS · Linux 本地直启</span>
               </div>
               <pre class="veeco-cli"><code>python3 app.py serve</code></pre>
             </div>
           </div>
         </article>
 
-        <article class="card card--row span-4 m-nolift">
+        <article class="card card--row span-6 m-nolift">
           <h3>iOS 与 Android 移动伴侣</h3>
-          <p>同一 Wi-Fi 扫码即开 HTTPS PWA，外出运行 Tailscale 私网配对命令即可直连。</p>
+          <p>同一 Wi-Fi 扫码即开 HTTPS PWA；外出使用 Tailscale Serve 私网加密直连本机。</p>
           <div class="veeco-dl-actions">
             <button type="button" class="btn btn--secondary" data-copy-cmd="python3 app.py pair">复制配对命令</button>
           </div>
           <div class="panel" data-ui="terminal-run">
             <div class="veeco-dl-panel">
               <div class="veeco-dl-meta">
-                <span class="ic-tile"><img data-icon="android" src="assets/icons/android.svg" alt="iOS 与 Android" width="22" height="22"></span>
+                <span class="ic-tile"><img data-icon="android" src="assets/icons/android.svg" alt="iOS 与 Android" width="20" height="20" loading="lazy"></span>
                 <span>PWA · Tailscale Serve</span>
               </div>
               <pre class="veeco-cli"><code>python3 app.py pair</code></pre>
@@ -591,10 +572,10 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
           <p class="t-lead muted">关于数据位置、浏览器隔离与人工确认边界。</p>
         </div>
         <p><a class="link" href="#download">查看本地部署命令</a></p>
-        <div class="veeco-faq-visual" role="img" aria-label="Veeco 本机存储与隔离边界摘要">
-          <div class="veeco-faq-row"><span>本地数据库</span><span class="mono">SQLite · integrity ok</span></div>
-          <div class="veeco-faq-row"><span>浏览器槽位</span><span class="mono">Chrome 9301–9304</span></div>
-          <div class="veeco-faq-row"><span>外部发布权</span><span class="mono">按钮显式拍板</span></div>
+        <div class="ui ui-panel veeco-faq-visual" data-ui="window" role="img" aria-label="Veeco 本机存储与隔离边界摘要">
+          <div class="veeco-faq-row"><span class="veeco-faq-key"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4"/></svg>本地数据库</span><span class="mono">SQLite · integrity ok</span></div>
+          <div class="veeco-faq-row"><span class="veeco-faq-key"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6.5h12"/></svg>浏览器槽位</span><span class="mono">Chrome 9301–9304</span></div>
+          <div class="veeco-faq-row"><span class="veeco-faq-key"><svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13 4.2v3.6c0 2.9-2 5.2-5 6.2-3-1-5-3.3-5-6.2V4.2z"/></svg>外部发布权</span><span class="mono">按钮显式拍板</span></div>
         </div>
       </div>
       <div class="span-6 start-7 faq">
@@ -627,7 +608,7 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
         <h2 id="close-h">把多 Agent 调度权装进你的桌面</h2>
         <p class="t-small muted">macOS 13+ · Linux Python 3.11+ · 局域网与 Tailscale 私网直连</p>
       </div>
-      <a class="btn btn--primary btn--xl" href="#download">下载 macOS 版<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+      <a class="btn btn--primary" href="#download">下载 macOS 版<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
     </div>
 
     <div class="closing__links">
@@ -641,7 +622,6 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
           <ul>
             <li><a href="#workbench">像素办公室</a></li>
             <li><a href="#workbench">7 环流水线</a></li>
-            <li><a href="#thesis">控制边界</a></li>
           </ul>
         </div>
         <div class="span-2 footer__col">
@@ -649,7 +629,6 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
           <ul>
             <li><a href="#capabilities">刘海屏桌宠</a></li>
             <li><a href="#capabilities">Chrome 9301</a></li>
-            <li><a href="#capabilities">组织线隔离</a></li>
           </ul>
         </div>
         <div class="span-2 footer__col">
@@ -657,7 +636,6 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
           <ul>
             <li><a href="#ecosystem">本机 CLI 引擎</a></li>
             <li><a href="#mobile">手机端伴侣</a></li>
-            <li><a href="#download">安装命令</a></li>
           </ul>
         </div>
         <div class="span-2 footer__col">
@@ -669,8 +647,7 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
         </div>
       </div>
       <div class="footer__legal">
-        <span>&copy; 2026 Veeco</span>
-        <span class="muted">Product names and logos are trademarks of their owners</span>
+        <span>&copy; 2026 Veeco · Product names and logos are trademarks of their owners</span>
       </div>
     </div>
   </div>

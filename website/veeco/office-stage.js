@@ -153,10 +153,17 @@
   };
 
   let rafId = null;
+  let idleTimer = null;
+  let officeDrawnOnce = false;
   let officeCanvas = null;
   let heroNotchCanvas = null;
   let capNotchCanvas = null;
-  let officeVisible = true;
+  let officeVisible = false;
+  let heroNotchVisible = true;
+  let capNotchVisible = false;
+  let lastOfficeW = 0;
+  let lastOfficeH = 0;
+  let officeBgCache = { key: '', canvas: null };
 
   function isReduced() {
     return typeof window !== 'undefined' &&
@@ -331,18 +338,20 @@
     ctx.textBaseline = 'alphabetic';
   }
 
-  function renderOfficeScene(canvas, skin, t) {
-    if (!canvas) return;
-    const parent = canvas.parentElement;
-    const rect = canvas.getBoundingClientRect();
-    const pRect = parent ? parent.getBoundingClientRect() : null;
-    const cssW = Math.max(300, Math.round(rect.width || (pRect && pRect.width) || canvas.clientWidth || 720));
-    const cssH = Math.max(260, Math.round(rect.height || (pRect && pRect.height) || canvas.clientHeight || 380));
-    const isNarrow = cssW < 520;
-    const ctx = setupCanvas(canvas, cssW, cssH);
-    const pal = skin.palette;
+  // Offscreen cache for static Pixel Office room geometry (0 redundant floor tile/text draws per tick)
+  function getOfficeBgCanvas(skin, cssW, cssH, dpr, isNarrow) {
+    const key = skin.id + '|' + cssW + 'x' + cssH + '@' + dpr;
+    if (officeBgCache.key === key && officeBgCache.canvas) {
+      return officeBgCache.canvas;
+    }
+    const off = officeBgCache.canvas || document.createElement('canvas');
+    off.width = Math.round(cssW * dpr);
+    off.height = Math.round(cssH * dpr);
+    const ctx = off.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
 
-    // Outer ground
+    const pal = skin.palette;
     ctx.fillStyle = pal.outerBg;
     ctx.fillRect(0, 0, cssW, cssH);
 
@@ -352,7 +361,6 @@
     const bW = cssW - pad * 2;
     const bH = cssH - pad * 2;
 
-    // Garden frame
     ctx.fillStyle = pal.isDark ? '#11221B' : '#DCE7CE';
     drawRoundedRect(ctx, bX, bY, bW, bH, 10);
     ctx.fill();
@@ -378,14 +386,12 @@
       }
     }
 
-    // Wall
     const wallH = isNarrow ? 32 : 42;
     ctx.fillStyle = pal.wallBg;
     ctx.fillRect(roomX, roomY, roomW, wallH);
     ctx.fillStyle = pal.wallTrim;
     ctx.fillRect(roomX, roomY + wallH - 4, roomW, 4);
 
-    // North CEO Suite
     const ceoW = isNarrow ? roomW * 0.54 : roomW * 0.40;
     const ceoX = roomX + (roomW - ceoW) / 2;
     const ceoY = roomY + wallH + 8;
@@ -400,7 +406,6 @@
     drawRoundedRect(ctx, ceoX, ceoY, ceoW, ceoH, 8);
     ctx.stroke();
 
-    // West Cafe & East Gym wings
     const wingW = isNarrow ? roomW * 0.17 : roomW * 0.21;
     const wingY = roomY + wallH + 12;
     const wingH = roomH - wallH - 24;
@@ -419,7 +424,6 @@
     drawRoundedRect(ctx, eastX, wingY, wingW, wingH, 8);
     ctx.fill();
 
-    // Wall plaques
     if (!isNarrow) {
       ctx.fillStyle = '#0F172A';
       drawRoundedRect(ctx, roomX + 16, roomY + 8, 124, 24, 5);
@@ -453,6 +457,48 @@
     ctx.font = '600 10px sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText('CEO 行政套房', ceoX + 10, ceoY + 15);
+    ctx.restore();
+
+    officeBgCache = { key, canvas: off };
+    return off;
+  }
+
+  // Draw full interactive 6-desk Pixel Office with Motion Design Skill choreography
+  function renderOfficeScene(canvas, skin, t) {
+    if (!canvas) return;
+    const parent = canvas.parentElement;
+    const cssW = Math.max(300, Math.round(lastOfficeW || (parent && parent.clientWidth) || canvas.clientWidth || 720));
+    const cssH = Math.max(200, Math.round(lastOfficeH || (parent && parent.clientHeight) || canvas.clientHeight || 380));
+    lastOfficeW = cssW;
+    lastOfficeH = cssH;
+    const isNarrow = cssW < 520;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ctx = setupCanvas(canvas, cssW, cssH);
+    const pal = skin.palette;
+
+    const bgCanvas = getOfficeBgCanvas(skin, cssW, cssH, dpr, isNarrow);
+    ctx.drawImage(bgCanvas, 0, 0, cssW, cssH);
+
+    const pad = isNarrow ? 8 : 14;
+    const m = isNarrow ? 6 : 12;
+    const roomX = pad + m;
+    const roomY = pad + m;
+    const roomW = cssW - (pad + m) * 2;
+    const roomH = cssH - (pad + m) * 2;
+    const wallH = isNarrow ? 32 : 42;
+    const ceoW = isNarrow ? roomW * 0.54 : roomW * 0.40;
+    const ceoX = roomX + (roomW - ceoW) / 2;
+    const ceoY = roomY + wallH + 8;
+    const ceoH = isNarrow ? 50 : 68;
+    const wingW = isNarrow ? roomW * 0.17 : roomW * 0.21;
+    const wingY = roomY + wallH + 12;
+    const wingH = roomH - wallH - 24;
+    const westX = roomX + (isNarrow ? 6 : 12);
+    const eastX = roomX + roomW - wingW - (isNarrow ? 6 : 12);
+
+    ctx.save();
+    drawRoundedRect(ctx, roomX, roomY, roomW, roomH, 8);
+    ctx.clip();
 
     // Ambient Layer: Rising coffee steam particles in West Cafe
     if (!isNarrow) {
@@ -731,14 +777,15 @@
       }
     }
 
+    officeDrawnOnce = true;
     ctx.restore();
   }
 
   function renderAllStatic(t) {
     const stamp = typeof t === 'number' ? t : 1600;
-    if (heroNotchCanvas) drawNotchWingSprites(heroNotchCanvas, state.notchMode, stamp);
-    if (capNotchCanvas) drawNotchWingSprites(capNotchCanvas, 'blocked', stamp);
-    if (officeCanvas) {
+    if (heroNotchCanvas && heroNotchVisible) drawNotchWingSprites(heroNotchCanvas, state.notchMode, stamp);
+    if (capNotchCanvas && capNotchVisible) drawNotchWingSprites(capNotchCanvas, 'blocked', stamp);
+    if (officeCanvas && officeVisible) {
       const pane = officeCanvas.closest('#veecoPaneOffice');
       if (!pane || !pane.hidden) {
         renderOfficeScene(officeCanvas, getSkin(state.skinId), stamp);
@@ -746,37 +793,62 @@
     }
   }
 
+  function stepDispatch(now) {
+    if (state.paused || isReduced()) {
+      rafId = null;
+      return;
+    }
+    if (!document.hidden) {
+      if (officeCanvas && officeVisible) {
+        const pane = officeCanvas.closest('#veecoPaneOffice');
+        if (!pane || !pane.hidden) {
+          renderOfficeScene(officeCanvas, getSkin(state.skinId), now);
+        }
+      }
+      if (heroNotchCanvas && heroNotchVisible) drawNotchWingSprites(heroNotchCanvas, state.notchMode, now);
+    }
+    if (state.dispatchAnim) {
+      rafId = requestAnimationFrame(stepDispatch);
+    } else {
+      rafId = null;
+      scheduleAmbient();
+    }
+  }
+
+  function scheduleAmbient() {
+    if (idleTimer || rafId || state.paused || isReduced() || isPhone()) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (state.paused || isReduced() || isPhone()) return;
+      if (state.dispatchAnim) {
+        rafId = requestAnimationFrame(stepDispatch);
+        return;
+      }
+      if (!document.hidden) {
+        renderAllStatic(performance.now());
+      }
+      scheduleAmbient();
+    }, 450);
+  }
+
   function startLoop() {
-    if (rafId || state.paused || isReduced() || isPhone()) {
+    if (state.paused || isReduced() || isPhone()) {
       renderAllStatic(1600);
       return;
     }
-    let lastDraw = 0;
-    function tick(now) {
-      if (state.paused || isReduced()) {
-        rafId = null;
-        return;
-      }
-      if (!document.hidden && (now - lastDraw >= 85 || state.dispatchAnim)) {
-        lastDraw = now;
-        if (heroNotchCanvas) drawNotchWingSprites(heroNotchCanvas, state.notchMode, now);
-        if (capNotchCanvas) drawNotchWingSprites(capNotchCanvas, 'blocked', now);
-        if (officeCanvas && officeVisible) {
-          const pane = officeCanvas.closest('#veecoPaneOffice');
-          if (!pane || !pane.hidden) {
-            renderOfficeScene(officeCanvas, getSkin(state.skinId), now);
-          }
-        }
-      }
-      rafId = requestAnimationFrame(tick);
+    if (state.dispatchAnim) {
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (!rafId) rafId = requestAnimationFrame(stepDispatch);
+    } else {
+      scheduleAmbient();
     }
-    rafId = requestAnimationFrame(tick);
   }
 
   function setPaused(next) {
     state.paused = Boolean(next);
     if (state.paused) {
       if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
       renderAllStatic(1600);
     } else {
       startLoop();
@@ -854,11 +926,51 @@
         const next = order[(order.indexOf(state.notchMode) + 1) % order.length];
         setNotchMode(next);
       });
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver((entries) => {
+          const vis = entries.some(en => en.isIntersecting);
+          if (vis && !heroNotchVisible) {
+            heroNotchVisible = true;
+            drawNotchWingSprites(heroNotchCanvas, state.notchMode, performance.now());
+          } else {
+            heroNotchVisible = vis;
+          }
+        }, { rootMargin: '0px', threshold: 0.05 }).observe(heroNotchCanvas);
+      }
+    }
+
+    if (capNotchCanvas) {
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver((entries) => {
+          const vis = entries.some(en => en.isIntersecting);
+          if (vis && !capNotchVisible) {
+            capNotchVisible = true;
+            drawNotchWingSprites(capNotchCanvas, 'blocked', performance.now());
+          } else {
+            capNotchVisible = vis;
+          }
+        }, { rootMargin: '0px', threshold: 0.05 }).observe(capNotchCanvas);
+      } else {
+        capNotchVisible = true;
+      }
     }
 
     if (officeCanvas) {
       if ('ResizeObserver' in window && officeCanvas.parentElement) {
-        const ro = new ResizeObserver(() => renderAllStatic(performance.now()));
+        let resizeRaf = 0;
+        const ro = new ResizeObserver((entries) => {
+          const rect = entries[0] && entries[0].contentRect;
+          const nw = rect ? Math.round(rect.width) : 0;
+          const nh = rect ? Math.round(rect.height) : 0;
+          if (!nw || !nh || (nw === lastOfficeW && nh === lastOfficeH)) return;
+          lastOfficeW = nw;
+          lastOfficeH = nh;
+          if (!officeDrawnOnce || !officeVisible || resizeRaf) return;
+          resizeRaf = requestAnimationFrame(() => {
+            resizeRaf = 0;
+            renderOfficeScene(officeCanvas, getSkin(state.skinId), performance.now());
+          });
+        });
         ro.observe(officeCanvas.parentElement);
       }
       officeCanvas.addEventListener('click', (e) => {
@@ -872,7 +984,8 @@
             dispatchDemoTask(desk.id);
           } else if (desk) {
             state.selectedDeskId = desk.id;
-            renderAllStatic(performance.now());
+            officeVisible = true;
+            renderOfficeScene(officeCanvas, getSkin(state.skinId), performance.now());
           }
           if (state.onDeskSelect && desk) state.onDeskSelect(desk);
         }
@@ -880,14 +993,31 @@
 
       if ('IntersectionObserver' in window) {
         const io = new IntersectionObserver((entries) => {
-          officeVisible = entries.some(en => en.isIntersecting);
-        }, { threshold: 0.05 });
+          const vis = entries.some(en => en.isIntersecting);
+          if (vis && !officeVisible) {
+            officeVisible = true;
+            const pane = officeCanvas.closest('#veecoPaneOffice');
+            if (!pane || !pane.hidden) {
+              renderOfficeScene(officeCanvas, getSkin(state.skinId), performance.now());
+            }
+          } else {
+            officeVisible = vis;
+          }
+        }, { rootMargin: '0px', threshold: 0.05 });
         io.observe(officeCanvas);
+      } else {
+        officeVisible = true;
       }
     }
 
-    renderAllStatic(1600);
-    startLoop();
+    requestAnimationFrame(() => {
+      if (heroNotchCanvas) drawNotchWingSprites(heroNotchCanvas, state.notchMode, 1600);
+    });
+    if (document.readyState === 'complete') {
+      setTimeout(startLoop, 300);
+    } else {
+      window.addEventListener('load', () => setTimeout(startLoop, 300), { once: true });
+    }
   }
 
   global.VeecoStage = {
