@@ -26,6 +26,7 @@
 - **知识、学习与用量**：`workbench/knowledge.py`、`workbench/learning.py`、`workbench/line_context.py`、`workbench/usage.py`、`workbench/skills.py`
 - **浏览器、扩展与跨端**：`workbench/browser_pool.py`、`workbench/tab_bridge.py`、`workbench/ext_bridge.py`、`workbench/remote_screen.py`、`workbench/ssh_nodes.py`、`workbench/relay_push.py`、`workbench/platform_os.py`、`workbench/desktop.py`
 - **前端核心文件**：`static/app.js`、`static/views.js`、`static/office.js`、`static/onboarding.js`、`static/agent.js`、`static/browser_live.js`、`static/workflow_hub.js`、`static/skills.js`、`static/mobile_codex.js`、`static/app.css`
+- **并行全流程走查框架**：`tests/flow_review_parallel.py`（`list`/`run`/`serve` CLI）、`tests/flow_review/{sandbox,branches,probes,report}.py`（6 分支 `spawn` 进程隔离沙盒、UI/CSP 探针与 Review 包生成）、`tests/test_flow_review_parallel.py`
 
 ## 3. 本机常驻服务与端口
 

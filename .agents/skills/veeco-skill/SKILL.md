@@ -3,7 +3,7 @@ name: veeco-skill
 description: >-
   Veeco（仓库目录 apliot）的长期迭代总控与项目规范 Skill。处理任何涉及 Veeco 工作台、
   后端服务、Style D 前端与像素办公室、Electron/macOS/Linux 桌面端、隔离浏览器池与扩展、
-  官网 website/、发版验收，或新增/修订/巡检 Veeco 项目规范与防回归规则的任务时激活。
+  官网 website/、全流程体验 Review 与并行沙盒走查、发版验收，或新增/修订/巡检 Veeco 项目规范与防回归规则的任务时激活。
 ---
 
 # Veeco 项目规范与长期迭代总控（`veeco-skill`）
@@ -47,6 +47,7 @@ description: >-
 | 隔离 Chrome 池 / MV3 扩展 / 远程控屏 | [docs/产品演进路线图.md](../../../docs/产品演进路线图.md)、[references/project-norms.md](references/project-norms.md)（`VEECO-BROW-*`） | 默认隔离池 `9301-9304` 不可松动、单页扩展显式授权且完结收回、降帧控屏空闲断流 |
 | 官网 `website/` | [references/project-norms.md](references/project-norms.md)（`VEECO-WEB-*`） | `website/assets/` 套件严禁直接修改，定制代码收口至 `website/veeco/`，多断点校验 |
 | 三引擎 Computer-Use / 本机操控 | `local-computer-use`、`apliot-local-autonomy` | 默认走 `cua-driver`；尊重 macOS TCC / 登录 / CAPTCHA / 支付边界 |
+| 全流程体验 Review / 并行沙盒走查 | [references/verification-matrix.md](references/verification-matrix.md)、[docs/设计规范.md](../../../docs/设计规范.md) | 默认走 `tests/flow_review_parallel.py`（`run --workers 6` 产出 `report.md` / `ai_review_brief.md` + 分支截图；`serve` 并行拉起 6 隔离沙盒与 `manifest.json`），绝不碰 `.runtime/` |
 | 新增、修订或废止项目规范 | [references/norm-governance.md](references/norm-governance.md) | 分配稳定规范 ID、绑定至少 1 条可执行检查、同步相关文档与记录 |
 
 ## 4. 标准迭代闭环

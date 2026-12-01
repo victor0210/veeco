@@ -165,6 +165,13 @@
 - **验证方式**：`git status -s`、`git show --stat HEAD`。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
+### `VEECO-OPS-003` · 全流程体验 Review 与多分支走查默认进程隔离并行
+- **状态**：`active`
+- **适用范围**：Onboarding 到主业务、工作流、像素办公室、异常降级、移动端与多皮肤的全流程体验 Review
+- **规则**：执行跨场景流程 Review 或多分支回归时，默认使用 `tests/flow_review_parallel.py`（`run --workers 6` 自动产出 `summary.json` / `report.md` / `ai_review_brief.md` 与逐步截图；`serve` 并行拉起隔离预置沙盒并写 `manifest.json` 供人工或并行 AI 走查）。各分支必须以独立进程（`spawn`）+ 独立临时库/端口/浏览器池运行，严禁线程共享 `os.environ` 或触碰本机 `.runtime/`。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_flow_review_parallel.py`、`PYTHONPATH=. python3 tests/flow_review_parallel.py run --workers 6 --fail-on p0`。
+- **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-01）、[verification-matrix.md](verification-matrix.md)
+
 ---
 
 ## 后续新增规范模板（复制使用）
