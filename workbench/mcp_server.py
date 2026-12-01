@@ -1,0 +1,674 @@
+"""Scoped read-only and draft-only MCP server and in-process toolbox for Apliot."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+from . import knowledge, workflows
+from .agents import available as available_agents, computer_use_capabilities, validate_computer_use_assignment
+from .store import AGENTS, FLOWS, Problem, Store, create_candidate, one, rows, uid
+
+_SIGNAL_PATTERNS = (
+    (re.compile(r"报错|错误弹窗|\berror\b|\bexception\b", re.I), "报错"),
+    (re.compile(r"超时|\btimed?\s*out\b", re.I), "超时"),
+    (re.compile(r"卡住|卡死|无响应|\bstuck\b|\bfrozen\b", re.I), "卡住"),
+    (re.compile(r"失败|无法(?:登录|导出|上传|下载|提交|打开|保存|播放)|不能(?:登录|上传|提交)|\bfailed\b", re.I), "失败"),
+    (re.compile(r"错位|不同步|out.of.sync", re.I), "不同步"),
+    (re.compile(r"丢失|缺失|缺字|乱码|\bmissing\b", re.I), "显示或保存异常"),
+    (re.compile(r"延迟|延时|\bdelay(?:ed)?\b", re.I), "延迟"),
+    (re.compile(r"不支持|不兼容|\bunsupported\b", re.I), "兼容性"),
+)
+_SUBJECT_PATTERNS = (
+    (re.compile(r"落地页|landing page", re.I), "落地页"),
+    (re.compile(r"导出|export", re.I), "导出"),
+    (re.compile(r"字幕|subtitle", re.I), "字幕"),
+    (re.compile(r"邮件|email", re.I), "邮件"),
+    (re.compile(r"通知|notification", re.I), "通知"),
+    (re.compile(r"筛选|filter", re.I), "筛选"),
+    (re.compile(r"账单|invoice", re.I), "账单"),
+    (re.compile(r"登录|login", re.I), "登录"),
+    (re.compile(r"上传|upload", re.I), "上传"),
+    (re.compile(r"下载|download", re.I), "下载"),
+    (re.compile(r"播放|playback", re.I), "播放"),
+    (re.compile(r"任务|进度|跑出来|处理过程"), "任务处理"),
+    (re.compile(r"页面|网页"), "页面"),
+)
+_NEGATED_RE = re.compile(r"(?:没有|未(?:出现|发现|遇到)|不会|无)(?:任何|再|明显)?(?:报错|错误|失败|超时|延迟|卡住|异常|问题)")
+_DAILY_RE = re.compile(r"^[【\s]*(?:.{0,35}日报|daily (?:usage|quality|metrics) report)", re.I)
+_TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]{0,9}-\d{2,10}\b")
+
+
+def _clean_message(raw: str) -> str:
+    text = re.sub(r"!\[[^\]]*\]\([^)]+\)|<(?:image|img|file|video|audio)\b[^>]*\/?>", " ", raw, flags=re.I)
+    text = re.sub(r"\[([^\]]*)\]\(https?:\/\/[^)\s]+\)", r"\1", text, flags=re.I)
+    text = re.sub(r"https?:\/\/[^\s<>)]+", " ", text, flags=re.I)
+    text = re.sub(r"<\/(?:p|div|li)>|<br\s*\/?>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>\n]+>", " ", text)
+    text = text.replace("&nbsp;", " ").replace("&amp;", "&").replace("*", "").replace("`", "")
+    text = re.sub(r"(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:img|file)_v\d+_[\w-]+\b", " ", text)
+    text = re.sub(r"@[^\s@]+", " ", text)
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def extract_weekly_clues(body: str) -> list[dict]:
+    """Extract concise ranked issue clues from a numbered weekly snapshot body."""
+    idx = body.find("\n\n[1] ")
+    if idx < 0:
+        return []
+    lines = [x for x in re.split(r"(?:^|\n\n)\[\d+\] ", body[idx + 2:]) if x]
+    cleaned = [_clean_message(x) for x in lines]
+    tickets = [(_TICKET_RE.search(x).group(0) if _TICKET_RE.search(x) else None) for x in cleaned]
+    ranked = {}
+    for pos, msg in enumerate(cleaned):
+        if not msg or _DAILY_RE.search(msg):
+            continue
+        sentences = [s.strip() for s in re.split(r"(?<=[。！？!?])|\n", msg) if s.strip()]
+        best = None
+        for s_pos, sent in enumerate(sentences):
+            if _NEGATED_RE.search(sent):
+                continue
+            sym = next((label for pat, label in _SIGNAL_PATTERNS if pat.search(sent)), None)
+            if not sym:
+                continue
+            direct = next((label for pat, label in _SUBJECT_PATTERNS if pat.search(sent)), None)
+            subj = direct or (
+                next((label for pat, label in _SUBJECT_PATTERNS if pat.search(sentences[s_pos - 1])), None)
+                if s_pos > 0 else None
+            )
+            perms = sym == "报错" and bool(re.search(r"entitlements?|权限不足|缺少权限|permission denied", sent, re.I))
+            impact = bool(re.search(r"客户|用户|影响|复现|反馈|customer|users? affected", msg, re.I))
+            if not subj and not tickets[pos] and not impact and sym != "卡住":
+                continue
+            score = (6 if direct else (4 if subj else 0)) + (4 if tickets[pos] else 0) + (2 if impact else 0)
+            if re.search(r"日志|提交|反馈|影响|弹窗", sent):
+                score += 1
+            title = (subj + ("权限报错" if perms else sym)) if subj else (f"工单 {tickets[pos]} · {sym}" if tickets[pos] else f"反馈 · {sym}")
+            topic = "页面权限报错" if (perms and (not subj or subj in ("落地页", "页面"))) else title
+            if not best or score > best["score"]:
+                best = {"title": title, "topic": topic, "score": score, "sentence": sent}
+        if not best:
+            continue
+        key = tickets[pos] or best["topic"]
+        if key not in ranked:
+            ranked[key] = {**best, "refs": [pos + 1]}
+        else:
+            ranked[key]["refs"].append(pos + 1)
+            if best["score"] > ranked[key]["score"]:
+                ranked[key].update(best)
+    return sorted(ranked.values(), key=lambda x: (-x["score"], -len(x["refs"]), x["refs"][0]))
+
+
+class ScopedToolbox:
+    """Enforces organization-line isolation and manual-confirmation invariants for every Agent tool call."""
+
+    CARD_KINDS = ("candidate", "task", "exception", "deliverable", "engine_status", "workflows", "knowledge")
+
+    def __init__(self, store: Store, line: str = ""):
+        self.store = store
+        self.line = line or ""
+        self.emitted_cards = []
+
+    def schemas(self) -> list[dict]:
+        """Return strictly read-only and draft-only tool schemas for LLM function calling & MCP."""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_workspace_briefing",
+                    "description": "获取当前作用域内待确认候选、阻塞例外、执行中任务、近期交付与引擎状态的概览。",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_candidates",
+                    "description": "列出当前组织线作用域内所有等待人工确认的候选任务（含飞书周报线索摘要）。",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_candidate",
+                    "description": "查看某个待确认候选的详细材料、验收条件与版本信息。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"candidate_id": {"type": "string", "description": "候选 ID"}},
+                        "required": ["candidate_id"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_tasks",
+                    "description": "列出当前作用域内的任务，可按 active(进行中)、blocked(例外停靠)、done(已交付) 或 all 筛选。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "status_filter": {
+                                "type": "string",
+                                "enum": ["all", "active", "blocked", "done"],
+                                "description": "筛选状态",
+                            }
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "inspect_task",
+                    "description": "查看已确认任务的阶段进度、阻塞原因、发布回执状态或最终交付文本摘要。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"task_id": {"type": "string", "description": "任务 ID"}},
+                        "required": ["task_id"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "search_knowledge",
+                    "description": "检索当前组织线隔离范围内的已绑定知识源、历史经验笔记和试用检查项。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string", "description": "可选检索关键词"}},
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_workflows",
+                    "description": "列出当前作用域内的个人固定流程定义。",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "draft_candidate",
+                    "description": "将用户交办整理为一条『待人工确认』的候选任务（仅草拟，绝不自动确认或派工）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "description": "简洁明确的任务标题"},
+                            "body": {"type": "string", "description": "交办上下文、原始反馈或材料正文"},
+                            "flow": {
+                                "type": "string",
+                                "enum": ["brief", "research", "build", "archive"],
+                                "description": "流程类型：brief 文稿、research 调研、build 研发、archive 逐字归档",
+                            },
+                            "criteria": {"type": "string", "description": "可核验的验收条件"},
+                            "agent": {"type": "string", "enum": ["auto", "codex", "claude", "deepseek", "antigravity", "grokbot"]},
+                            "reviewer": {"type": "string", "enum": ["auto", "codex", "claude", "deepseek", "antigravity", "grokbot"]},
+                            "exec_mode": {
+                                "type": "string",
+                                "enum": ["full", "sandbox", "computer_use"],
+                                "description": "执行模式：full 自动提速、sandbox 纯文本沙盒、computer_use 授权操作电脑（仅支持 antigravity / codex）",
+                            },
+                        },
+                        "required": ["title", "body"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "propose_card",
+                    "description": "在对话流中挂载一张实时交互卡片（如待确认决策卡、例外处置卡、交付阅读卡或引擎状态卡），供用户点击确认或查看。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": list(self.CARD_KINDS),
+                                "description": "卡片类型",
+                            },
+                            "item_id": {"type": "string", "description": "关联的候选或任务 ID"},
+                            "note": {"type": "string", "description": "简短说明"},
+                        },
+                        "required": ["kind"],
+                    },
+                },
+            },
+        ]
+
+    def _add_card(self, kind: str, item_id: str = "", note: str = ""):
+        entry = {"kind": kind, "id": item_id or "", "note": note or ""}
+        if not any(c["kind"] == entry["kind"] and c["id"] == entry["id"] for c in self.emitted_cards):
+            self.emitted_cards.append(entry)
+
+    def _assert_line(self, item_line: str):
+        if self.line and item_line != self.line:
+            raise Problem("跨组织线访问已拦截", 403)
+
+    def call(self, name: str, arguments: dict | None = None) -> dict:
+        """Execute one scoped read-only or draft-only tool call."""
+        args = arguments if isinstance(arguments, dict) else {}
+        if name == "get_workspace_briefing":
+            return self._briefing()
+        if name == "list_candidates":
+            return self._list_candidates()
+        if name == "inspect_candidate":
+            return self._inspect_candidate(str(args.get("candidate_id") or ""))
+        if name == "list_tasks":
+            return self._list_tasks(str(args.get("status_filter") or "all"))
+        if name == "inspect_task":
+            return self._inspect_task(str(args.get("task_id") or ""))
+        if name == "search_knowledge":
+            return self._search_knowledge(str(args.get("query") or ""))
+        if name == "list_workflows":
+            return self._list_workflows()
+        if name == "draft_candidate":
+            return self._draft_candidate(args)
+        if name == "propose_card":
+            return self._propose_card(
+                str(args.get("kind") or ""),
+                str(args.get("item_id") or ""),
+                str(args.get("note") or ""),
+            )
+        raise Problem(f"未授权的工具调用：{name}", 403)
+
+    def _scope_sql(self, col: str = "line"):
+        if self.line:
+            return f"{col}=?", (self.line,)
+        return "1=1", ()
+
+    def _briefing(self) -> dict:
+        lcond, lparams = self._scope_sql("id")
+        cond, params = self._scope_sql("line")
+        tcond, tparams = self._scope_sql("t.line")
+        with self.store.tx() as db:
+            line_rows = rows(db, f"SELECT id,name FROM lines WHERE {lcond}", lparams)
+            cands = rows(
+                db,
+                f"SELECT id,line,title,flow,version,source FROM candidates WHERE status='pending' AND {cond} AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:candidate:' || candidates.id) ORDER BY created DESC,rowid DESC",
+                params,
+            )
+            tasks = rows(
+                db,
+                f"SELECT t.id,t.line,t.status,t.stage,t.reason,c.title FROM tasks t JOIN candidates c ON c.id=t.id WHERE {tcond} AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:task:' || t.id) ORDER BY t.updated DESC",
+                tparams,
+            )
+            blocked = [t for t in tasks if t["status"] == "blocked"]
+            active = [t for t in tasks if t["status"] not in ("blocked", "done")]
+            done = [t for t in tasks if t["status"] == "done"]
+            wfs = rows(db, f"SELECT id,line,name,flow FROM workflows WHERE archived=0 AND {cond} ORDER BY rowid DESC LIMIT 6", params)
+            packets = {
+                r["candidate"]: r
+                for r in rows(db, "SELECT candidate,week,included,skipped FROM weekly_packets WHERE candidate IS NOT NULL")
+            }
+        return {
+            "scope_line": self.line or "all",
+            "lines": line_rows,
+            "counts": {
+                "pending_candidates": len(cands),
+                "blocked": len(blocked),
+                "active": len(active),
+                "done": len(done),
+                "workflows": len(wfs),
+            },
+            "top_candidates": [
+                {
+                    "id": c["id"],
+                    "line": c["line"],
+                    "title": c["title"],
+                    "flow": c["flow"],
+                    "version": c["version"],
+                    "is_weekly": c["id"] in packets,
+                }
+                for c in cands[:5]
+            ],
+            "blocked_tasks": blocked[:5],
+            "active_tasks": active[:5],
+            "recent_done": done[:5],
+            "workflows": wfs,
+            "available_worker_agents": sorted(available_agents()),
+            "computer_use": computer_use_capabilities(),
+        }
+
+    def _list_candidates(self) -> dict:
+        cond, params = self._scope_sql("c.line")
+        with self.store.tx() as db:
+            items = rows(
+                db,
+                f"""SELECT c.id,c.line,c.title,c.body,c.criteria,c.flow,c.agent,c.reviewer,c.version,
+                           COALESCE(s.name,w.name,c.source) AS origin,p.week,p.included,p.skipped
+                    FROM candidates c
+                    LEFT JOIN sources s ON c.source=s.id
+                    LEFT JOIN workflows w ON c.source='workflow:'||w.id
+                    LEFT JOIN weekly_packets p ON p.candidate=c.id
+                    WHERE c.status='pending' AND {cond}
+                      AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:candidate:' || c.id)
+                    ORDER BY c.created DESC,c.rowid DESC LIMIT 12""",
+                params,
+            )
+        out = []
+        for item in items:
+            clues = extract_weekly_clues(item["body"])[:3] if item.get("week") else []
+            out.append({
+                "id": item["id"],
+                "line": item["line"],
+                "title": item["title"],
+                "flow": item["flow"],
+                "criteria": item["criteria"],
+                "version": item["version"],
+                "origin": item["origin"],
+                "is_weekly": bool(item.get("week")),
+                "included": item.get("included"),
+                "skipped": item.get("skipped"),
+                "clues": [{"title": k["title"], "sentence": k["sentence"][:100], "refs": k["refs"]} for k in clues],
+                "body_excerpt": item["body"][:260],
+            })
+        return {"scope_line": self.line or "all", "candidates": out}
+
+    def _inspect_candidate(self, candidate_id: str) -> dict:
+        if not candidate_id:
+            raise Problem("缺少 candidate_id")
+        with self.store.tx() as db:
+            c = one(db, "SELECT * FROM candidates WHERE id=?", (candidate_id,))
+            self._assert_line(c["line"])
+            arch_row = db.execute("SELECT value FROM meta WHERE key=?", ("archive:candidate:" + candidate_id,)).fetchone()
+            packet = db.execute("SELECT * FROM weekly_packets WHERE candidate=?", (candidate_id,)).fetchone()
+        clues = extract_weekly_clues(c["body"])[:5] if packet else []
+        return {
+            "id": c["id"],
+            "line": c["line"],
+            "title": c["title"],
+            "status": c["status"],
+            "flow": c["flow"],
+            "criteria": c["criteria"],
+            "agent": c["agent"],
+            "reviewer": c["reviewer"],
+            "version": c["version"],
+            "archived_at": int(arch_row["value"]) if arch_row and str(arch_row["value"]).isdigit() else 0,
+            "is_weekly": bool(packet),
+            "clues": clues,
+            "body_excerpt": c["body"][:1200],
+        }
+
+    def _list_tasks(self, status_filter: str) -> dict:
+        cond, params = self._scope_sql("t.line")
+        with self.store.tx() as db:
+            items = rows(
+                db,
+                f"""SELECT t.id,t.line,t.status,t.stage,t.revision,t.priority,t.reason,t.updated,
+                           c.title,c.flow,c.criteria,c.agent,c.reviewer,
+                           r.state AS release_state,d.hash AS delivery_hash
+                    FROM tasks t
+                    JOIN candidates c ON c.id=t.id
+                    LEFT JOIN releases r ON r.task=t.id
+                    LEFT JOIN deliveries d ON d.task=t.id
+                    WHERE {cond} AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:task:' || t.id)
+                    ORDER BY t.priority DESC,t.updated DESC LIMIT 20""",
+                params,
+            )
+        if status_filter == "active":
+            items = [x for x in items if x["status"] not in ("blocked", "done")]
+        elif status_filter == "blocked":
+            items = [x for x in items if x["status"] == "blocked"]
+        elif status_filter == "done":
+            items = [x for x in items if x["status"] == "done"]
+        return {"scope_line": self.line or "all", "tasks": items}
+
+    def _inspect_task(self, task_id: str) -> dict:
+        if not task_id:
+            raise Problem("缺少 task_id")
+        with self.store.tx() as db:
+            t = one(
+                db,
+                """SELECT t.*,c.title,c.body,c.criteria,c.flow,c.agent,c.reviewer
+                   FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.id=?""",
+                (task_id,),
+            )
+            self._assert_line(t["line"])
+            arch_row = db.execute("SELECT value FROM meta WHERE key=?", ("archive:task:" + task_id,)).fetchone()
+            steps = rows(db, "SELECT stage,agent,created,substr(output,1,400) AS excerpt FROM steps WHERE task=? ORDER BY stage", (task_id,))
+            delivery = db.execute("SELECT hash,created,substr(body,1,800) AS excerpt FROM deliveries WHERE task=?", (task_id,)).fetchone()
+            release = db.execute("SELECT state,receipt FROM releases WHERE task=?", (task_id,)).fetchone()
+        return {
+            "id": t["id"],
+            "line": t["line"],
+            "title": t["title"],
+            "status": t["status"],
+            "stage": t["stage"],
+            "revision": t["revision"],
+            "reason": t["reason"],
+            "flow": t["flow"],
+            "criteria": t["criteria"],
+            "archived_at": int(arch_row["value"]) if arch_row and str(arch_row["value"]).isdigit() else 0,
+            "steps": steps,
+            "release": dict(release) if release else None,
+            "delivery": dict(delivery) if delivery else None,
+        }
+
+    def _search_knowledge(self, query: str) -> dict:
+        q = query.strip().lower()
+        cond, params = self._scope_sql("line")
+        with self.store.tx() as db:
+            sources = rows(
+                db,
+                f"SELECT id,line,name,provider,writable,health,substr(content,1,400) AS excerpt FROM knowledge_sources WHERE {cond} ORDER BY rowid DESC",
+                params,
+            )
+            notes = rows(
+                db,
+                f"SELECT id,line,task,substr(body,1,300) AS body,created FROM notes WHERE {cond} ORDER BY created DESC LIMIT 12",
+                params,
+            )
+            tips = rows(
+                db,
+                f"SELECT id,line,flow,advice,state FROM tips WHERE {cond} ORDER BY created DESC LIMIT 12",
+                params,
+            )
+        if q:
+            sources = [s for s in sources if q in (s["name"] + s["excerpt"]).lower()]
+            notes = [n for n in notes if q in n["body"].lower()]
+            tips = [t for t in tips if q in t["advice"].lower()]
+        return {"scope_line": self.line or "all", "knowledge_sources": sources[:6], "notes": notes[:6], "tips": tips[:6]}
+
+    def _list_workflows(self) -> dict:
+        cond, params = self._scope_sql("line")
+        with self.store.tx() as db:
+            items = rows(
+                db,
+                f"SELECT id,line,name,flow,criteria,agent,reviewer,version FROM workflows WHERE archived=0 AND {cond} ORDER BY rowid DESC",
+                params,
+            )
+        return {"scope_line": self.line or "all", "workflows": items}
+
+    def _draft_candidate(self, args: dict) -> dict:
+        requested_line = str(args.get("line") or "").strip()
+        if requested_line and self.line and requested_line != self.line:
+            raise Problem("不能越权向其他组织线起草候选", 403)
+        target_line = self.line or requested_line or "personal"
+        flow = str(args.get("flow") or "brief").strip()
+        if flow not in FLOWS:
+            flow = "brief"
+        agent = str(args.get("agent") or "auto").strip()
+        reviewer = str(args.get("reviewer") or "auto").strip()
+        if agent not in AGENTS:
+            agent = "auto"
+        if reviewer not in AGENTS:
+            reviewer = "auto"
+        exec_mode = str(args.get("exec_mode") or "full").strip().lower()
+        if exec_mode not in ("full", "sandbox", "computer_use"):
+            exec_mode = "full"
+        if exec_mode == "computer_use":
+            validate_computer_use_assignment(agent, flow)
+            if reviewer not in ("auto", "antigravity", "codex"):
+                reviewer = agent if agent in ("antigravity", "codex") else "auto"
+            validate_computer_use_assignment(reviewer, flow)
+        title = str(args.get("title") or "").strip()[:180]
+        body = str(args.get("body") or title).strip()[:40000]
+        if not title:
+            title = body.splitlines()[0][:80] if body else "待确认交办"
+        criteria = str(args.get("criteria") or "").strip()[:3000]
+        payload = {
+            "line": target_line,
+            "title": title,
+            "body": body or title,
+            "flow": flow,
+            "agent": agent,
+            "reviewer": reviewer,
+        }
+        if criteria and flow != "archive":
+            payload["criteria"] = criteria
+        with self.store.tx() as db:
+            cid = create_candidate(db, payload, source="Agent 起草", external="agent-" + uid())
+            if exec_mode in ("sandbox", "computer_use"):
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + cid, exec_mode))
+            c = one(db, "SELECT id,line,title,flow,criteria,agent,reviewer,status,version FROM candidates WHERE id=?", (cid,))
+        self._add_card("candidate", c["id"], "已起草待确认候选（授权操作电脑）" if exec_mode == "computer_use" else "已起草待确认候选")
+        return {
+            "candidate_id": c["id"],
+            "line": c["line"],
+            "title": c["title"],
+            "flow": c["flow"],
+            "agent": c["agent"],
+            "reviewer": c["reviewer"],
+            "exec_mode": exec_mode,
+            "criteria": c["criteria"],
+            "status": c["status"],
+            "version": c["version"],
+            "requires_manual_confirm": True,
+        }
+
+    def _propose_card(self, kind: str, item_id: str, note: str) -> dict:
+        if kind not in self.CARD_KINDS:
+            raise Problem("不支持的卡片类型")
+        if kind == "candidate":
+            if not item_id:
+                raise Problem("缺少 candidate item_id")
+            with self.store.tx() as db:
+                c = one(db, "SELECT id,line,status FROM candidates WHERE id=?", (item_id,))
+                self._assert_line(c["line"])
+        elif kind in ("task", "exception", "deliverable"):
+            if not item_id:
+                raise Problem("缺少 task item_id")
+            with self.store.tx() as db:
+                t = one(db, "SELECT id,line,status FROM tasks WHERE id=?", (item_id,))
+                self._assert_line(t["line"])
+        self._add_card(kind, item_id, note)
+        return {"attached": True, "kind": kind, "id": item_id}
+
+
+def _read_mcp_message(stdin):
+    """Read either Content-Length framed or newline-delimited JSON-RPC message; return (msg, framed)."""
+    while True:
+        line = stdin.readline()
+        if not line:
+            return None, False
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(b"{"):
+            return json.loads(stripped.decode("utf-8")), False
+        headers = {}
+        cur = line
+        while cur and cur.strip():
+            decoded = cur.decode("ascii", "replace")
+            if ":" in decoded:
+                k, v = decoded.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+            cur = stdin.readline()
+        length = int(headers.get("content-length", "0"))
+        if length <= 0:
+            return None, True
+        body = stdin.read(length)
+        return json.loads(body.decode("utf-8")), True
+
+
+def _write_mcp_message(stdout, payload: dict, framed: bool):
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if framed:
+        stdout.write(f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw)
+    else:
+        stdout.write(raw + b"\n")
+    stdout.flush()
+
+
+def handle_mcp_request(toolbox: ScopedToolbox, msg: dict) -> dict | None:
+    """Handle one JSON-RPC 2.0 MCP request dict and return response dict (or None for notifications)."""
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "notifications/initialized" or req_id is None:
+        return None
+    if method == "initialize":
+        result = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "apliot-scoped-mcp", "version": "1.0.0"},
+        }
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    if method == "tools/list":
+        tools = [
+            {
+                "name": item["function"]["name"],
+                "description": item["function"]["description"],
+                "inputSchema": item["function"]["parameters"],
+            }
+            for item in toolbox.schemas()
+        ]
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
+    if method == "tools/call":
+        name = str(params.get("name") or "")
+        args = params.get("arguments") or {}
+        try:
+            out = toolbox.call(name, args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}],
+                    "isError": False,
+                },
+            }
+        except Problem as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                    "isError": True,
+                },
+            }
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def serve_stdio(store: Store, line: str = ""):
+    """Run MCP stdio server loop until EOF."""
+    toolbox = ScopedToolbox(store, line=line)
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    while True:
+        msg, framed = _read_mcp_message(stdin)
+        if msg is None:
+            break
+        resp = handle_mcp_request(toolbox, msg)
+        if resp is not None:
+            _write_mcp_message(stdout, resp, framed)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Apliot Scoped MCP Server")
+    p.add_argument("--data", type=Path, required=True)
+    p.add_argument("--line", default="")
+    args = p.parse_args()
+    serve_stdio(Store(args.data), line=args.line)
+
+
+if __name__ == "__main__":
+    main()

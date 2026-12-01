@@ -1,0 +1,1856 @@
+import base64
+import binascii
+import hmac
+import json
+import mimetypes
+import os
+import platform
+import shutil
+import socket
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, goals_plans,
+               handoff, knowledge, line_context, office, office_skins, platform_os, providers, relay_push,
+               remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
+               workflow_hub, workflows)
+from .application.im import weekly
+from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
+                     validate_computer_use_assignment)
+from .grok import routines
+from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,infer_flow,ingest,
+                    is_valid_agent_spec,now,one,pack,pin_map,rename_item,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
+
+STATIC = Path(__file__).resolve().parent.parent/"static"
+
+
+_LAN_IP_CACHE = {"ts": 0.0, "ip": ""}
+_LAN_STATUS = {"listening": False, "url": "", "port": 8766, "error": ""}
+_SUBSYSTEM_LOCK = threading.Lock()
+_SUBSYSTEM_HEALTH: dict[str, dict] = {}
+
+
+def set_subsystem_health(name: str, status: str, detail: str = ""):
+    with _SUBSYSTEM_LOCK:
+        _SUBSYSTEM_HEALTH[str(name)] = {
+            "status": str(status or "ok"),
+            "detail": str(detail or "")[:240],
+            "updated": now(),
+        }
+
+
+def _safe_rmtree_under(base_dir: Path, target: Path) -> None:
+    try:
+        base_res = base_dir.resolve()
+        tgt_res = target.resolve()
+        if tgt_res != base_res and tgt_res.is_relative_to(base_res):
+            shutil.rmtree(tgt_res, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def get_subsystem_health() -> dict[str, dict]:
+    with _SUBSYSTEM_LOCK:
+        return {k: dict(v) for k, v in _SUBSYSTEM_HEALTH.items()}
+
+
+def set_lan_listener_status(listening: bool, url: str = "", port: int = 8766, error: str = ""):
+    _LAN_STATUS["listening"] = bool(listening)
+    _LAN_STATUS["url"] = str(url or "")
+    _LAN_STATUS["port"] = int(port or 8766)
+    _LAN_STATUS["error"] = str(error or "")
+
+
+def _detect_lan_ip():
+    import ipaddress
+    import subprocess
+    now_ts = now()
+    if now_ts - _LAN_IP_CACHE["ts"] < 30 and _LAN_IP_CACHE["ts"] > 0:
+        return _LAN_IP_CACHE["ip"]
+    ip = ""
+
+    def _is_good_lan(addr):
+        try:
+            obj = ipaddress.IPv4Address(addr)
+        except ipaddress.AddressValueError:
+            return False
+        # Skip loopback, link-local, carrier-grade NAT (100.64/10 Tailscale/CGNAT), and fake-ip TUN (198.18/15)
+        if obj.is_loopback or obj.is_link_local:
+            return False
+        if obj in ipaddress.IPv4Network("198.18.0.0/15"):
+            return False
+        if obj in ipaddress.IPv4Network("100.64.0.0/10"):
+            return False
+        return obj.is_private
+
+    if sys.platform == "darwin":
+        for iface in ("en0", "en1", "en2"):
+            try:
+                out = subprocess.check_output(["/usr/sbin/ipconfig", "getifaddr", iface], stderr=subprocess.DEVNULL, text=True, timeout=0.4).strip()
+                if out and _is_good_lan(out):
+                    ip = out
+                    break
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+    if not ip:
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(0.2)
+            sock.connect(("10.255.255.255", 1))
+            cand = sock.getsockname()[0]
+            if cand and _is_good_lan(cand):
+                ip = cand
+        except OSError:
+            ip = ""
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    _LAN_IP_CACHE["ts"] = now_ts
+    _LAN_IP_CACHE["ip"] = ip
+    return ip
+
+
+def _terminal_info():
+    host = socket.gethostname().removesuffix(".local")
+    lan_ip = _detect_lan_ip()
+    default_lan_url = f"https://{lan_ip}:8766" if lan_ip else ""
+    lan_url = _LAN_STATUS["url"] or default_lan_url
+    tailscale_url = str(os.getenv("APLIOT_TAILSCALE_URL") or "").strip()
+    if not tailscale_url:
+        ts_file = Path(__file__).resolve().parent.parent / ".runtime" / "tailscale-url"
+        if ts_file.is_file():
+            try:
+                tailscale_url = ts_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                tailscale_url = ""
+    return {
+        "hostname": host,
+        "lan_ip": lan_ip,
+        "display_addr": lan_ip or host or "127.0.0.1",
+        "platform": sys.platform,
+        "agents": sorted(available()),
+        "computer_use_enabled": bool(computer_use_capabilities().get("enabled")),
+        "artifacts_ready": True,
+        "lan_url": lan_url,
+        "lan_listening": bool(_LAN_STATUS["listening"]),
+        "lan_error": _LAN_STATUS["error"],
+        "tailscale_url": tailscale_url,
+        "local_url": "http://127.0.0.1:8765",
+    }
+
+
+def cookie_values(headers, name):
+    """Extract all values for *name* without choking on sibling non-RFC cookies (e.g. unquoted JSON)."""
+    raw_headers = headers.get_all("Cookie") if hasattr(headers, "get_all") else None
+    if not raw_headers:
+        single = headers.get("Cookie", "")
+        raw_headers = [single] if single else []
+    values = []
+    for header in raw_headers:
+        for chunk in str(header or "").split(";"):
+            if "=" not in chunk:
+                continue
+            k, v = chunk.split("=", 1)
+            if k.strip() != name:
+                continue
+            val = v.strip()
+            if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                val = val[1:-1]
+            if val:
+                values.append(val)
+    return values
+
+
+def snapshot(db, store_root=None, *, local_desktop: bool = False):
+    att_map = uploads.attachments_map(db)
+    arch = archive_map(db)
+    pins = pin_map(db)
+    acks = ack_map(db)
+    art_counts = artifacts.artifacts_count_map(db)
+    col = collab.snapshot_collab(db)
+    mode_map = {r["key"].split(":", 1)[1]: r["value"] for r in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_mode:%'")}
+    params_map = task_params_map(db)
+    phases_map = {}
+    for r in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_phases:%'"):
+        tid_k = r["key"].split(":", 1)[1]
+        try:
+            parsed_ph = json.loads(r["value"] or "[]")
+            if isinstance(parsed_ph, list) and parsed_ph:
+                phases_map[tid_k] = [str(x).strip() for x in parsed_ph if str(x).strip()]
+        except (ValueError, TypeError):
+            pass
+    turn_counts = {r["task"]: int(r["cnt"] or 0) for r in rows(db, "SELECT task, count(*) AS cnt FROM events WHERE kind='turn_user' GROUP BY task")}
+    plan_map = goals_plans.task_plans_map(db)
+    todo_map = task_todolist.todolists_map(db)
+    cand_rows = rows(db,"SELECT c.*,COALESCE(s.name,w.name,sc.title,c.source) AS origin FROM candidates c LEFT JOIN sources s ON c.source=s.id LEFT JOIN workflows w ON c.source='workflow:'||w.id LEFT JOIN schedules sc ON c.source='schedule:'||sc.id WHERE c.status='pending' ORDER BY c.created DESC,c.rowid DESC")
+    for c in cand_rows:
+        c["attachments"] = att_map.get(c["id"], [])
+        c["exec_mode"] = mode_map.get(c["id"], "full")
+        c["model_params"] = params_map.get(c["id"], {})
+        c["archived_at"] = arch.get(("candidate", c["id"]), 0)
+        c["pinned_at"] = pins.get(("candidate", c["id"]), 0)
+    task_rows = rows(db,"""SELECT t.rowid AS seq,t.id,t.status,t.stage,t.tries,t.revision,t.priority,t.created,t.updated,t.line,t.reason,t.wake,
+                        (SELECT e.body FROM events e WHERE e.task=t.id AND e.kind='start' ORDER BY e.id DESC LIMIT 1) AS last_start,
+                        COALESCE((SELECT s.agent FROM steps s WHERE s.task=t.id
+                                  ORDER BY CASE WHEN s.stage = (SELECT MAX(s2.stage) FROM steps s2 WHERE s2.task=s.task)
+                                                     AND (SELECT count(*) FROM steps s3 WHERE s3.task=s.task) > 1
+                                                THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
+                        (SELECT substr(d.body, 1, 500) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
+                        (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
+                        c.title,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON c.id=t.id
+                        ORDER BY t.priority DESC,t.created DESC,t.rowid DESC""")
+    for t in task_rows:
+        t["attachments"] = att_map.get(t["id"], [])
+        t["exec_mode"] = mode_map.get(t["id"], "full")
+        t["model_params"] = params_map.get(t["id"], {})
+        t["phases"] = phases_map.get(t["id"]) or list(FLOWS.get(t["flow"], []))
+        plan_info = plan_map.get(t["id"])
+        t["plan_status"] = plan_info["status"] if plan_info else ""
+        t["plan_revision"] = plan_info["revision"] if plan_info else 0
+        if plan_info:
+            t["plan"] = plan_info
+        todo_info = todo_map.get(t["id"])
+        t["todolist_version"] = int(todo_info.get("version") or 0) if todo_info else 0
+        if todo_info:
+            t["todolist"] = todo_info
+        t["turns_count"] = max(1, turn_counts.get(t["id"], 1))
+        t["artifacts_count"] = art_counts.get(t["id"], 0)
+        t["collab_count"] = col["counts"].get(t["id"], 0)
+        t["archived_at"] = arch.get(("task", t["id"]), 0)
+        t["pinned_at"] = pins.get(("task", t["id"]), 0)
+        t["acked_at"] = acks.get(t["id"], 0)
+        t["queued_messages"] = task_queue.list_queue(db, t["id"])
+        t["pending_question"] = task_queue.get_pending_question(db, t["id"])
+        if t["status"] == "running":
+            summary, seq = live_activity_brief(t["id"])
+            t["live_summary"] = summary
+            t["live_seq"] = seq
+        else:
+            t["live_summary"] = ""
+            t["live_seq"] = 0
+    ctx_map = line_context.all_line_contexts(db, store_root=store_root)
+    line_rows = [
+        {**l, "pinned_at": pins.get(("line", l["id"]), 0), "context": ctx_map.get(l["id"], line_context.empty_context(l["id"], store_root=store_root))}
+        for l in rows(db, "SELECT * FROM lines ORDER BY name")
+    ]
+    prov_state = providers.list_providers(db, store_root)
+    return {
+        "weekly_packets":rows(db,"SELECT p.candidate,p.week,p.included,p.skipped,p.start,p.cutoff,b.workflow FROM weekly_packets p JOIN weekly_bindings b ON b.source=p.source WHERE p.candidate IS NOT NULL"),
+        "workflows":workflows.listing(db),
+        "schedules":schedules.listing(db),
+        "knowledge_sources":knowledge.listing(db),
+        "lines":line_rows,
+        "tips":rows(db,"""SELECT p.*,count(t.first_pass) AS evaluated,coalesce(sum(t.first_pass),0) AS first_pass
+                      FROM tips p LEFT JOIN trials t ON t.lesson=p.id GROUP BY p.id ORDER BY p.created DESC"""),
+        "patterns":rows(db,"""SELECT t.line,c.flow,count(*) AS total,
+               sum(EXISTS(SELECT 1 FROM events e WHERE e.task=t.id AND e.kind='rejected')) AS reworked
+               FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.status='done' AND t.updated>=?
+               GROUP BY t.line,c.flow""",(now()-30*86400,)),
+        "engine_receipts":rows(db,"""SELECT t.line,s.agent,max(d.created) AS verified
+                  FROM steps s JOIN deliveries d ON d.task=s.task JOIN tasks t ON t.id=s.task GROUP BY t.line,s.agent"""),
+        "learning":rows(db,"""SELECT line,flow,stage,agent,count(*) AS samples,sum(ok) AS positive
+                           FROM observations GROUP BY line,flow,stage,agent"""),
+        "reviews":rows(db,"""SELECT t.id,t.line,c.title,f.prediction,f.signal,
+                          CASE WHEN EXISTS(SELECT 1 FROM events e WHERE e.task=t.id AND e.kind='rejected') THEN '需要返工'
+                          ELSE '一次通过' END AS actual FROM forecasts f JOIN tasks t ON t.id=f.task
+                          JOIN candidates c ON c.id=t.id WHERE t.status='done' ORDER BY t.updated DESC LIMIT 100"""),
+        "goals":goals_plans.list_enriched_goals(db),
+        "candidates":cand_rows,
+        "tasks":task_rows,
+        "collab_links":col["links"],
+        "context_cards":col["cards"],
+        "sources":rows(db,"SELECT id,line,name,kind,scope,health,enabled FROM sources"),
+        "notes":rows(db,"SELECT * FROM notes ORDER BY created DESC"),
+        "shared":[CATALOG[k["key"].split(":")[-1]] for k in rows(db,"SELECT DISTINCT key FROM meta WHERE key LIKE 'shared:%'")],
+        "grok_lines":list(routines()),
+        "targets":rows(db,"SELECT id,line,name,kind FROM targets"),"agents":sorted(available()),
+        "computer_use":computer_use_capabilities(),"flows":FLOWS,
+        "browser_pool":browser_pool.fast_slots_summary(),
+        "agent_core":agent_core.agent_status(db, store_root),
+        "agent_threads":agent_core.list_threads(db),
+        "providers":prov_state,
+        "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True),
+        "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop),
+        "subsystem_health":get_subsystem_health(),
+        "notch_pet":get_notch_config(db),
+        "ui_prefs":get_ui_prefs(db),
+        "office_layouts":office.listing(db),
+        "office_skins":office_skins.list_skins(db),
+        "usage_summary":usage.usage_summary(db, days=30),
+        "tab_grants":tab_bridge.list_grants(db),
+        "ssh_nodes":ssh_nodes.list_nodes(db),
+        "remote_relay":relay_push.get_relay_config(db),
+        "remote_screen_sessions":remote_screen.MANAGER.list_sessions(),
+        "platform_os":platform_os.platform_capabilities(),
+        "terminal":_terminal_info(),
+    }
+
+
+UI_PREFS_KEY = "ui:prefs"
+SUPPORTED_LOCALES = ("zh-CN", "en", "auto")
+
+
+def get_ui_prefs(db) -> dict:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (UI_PREFS_KEY,)).fetchone()
+    locale = "zh-CN"
+    if row and row["value"]:
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict):
+                cand = str(parsed.get("locale") or "").strip()
+                if cand in SUPPORTED_LOCALES:
+                    locale = cand
+        except (ValueError, TypeError):
+            pass
+    return {
+        "locale": locale,
+        "supported_locales": ["zh-CN", "en"],
+    }
+
+
+def set_ui_prefs(db, data: dict) -> dict:
+    if not isinstance(data, dict):
+        raise Problem("参数格式无效", 400)
+    cur = get_ui_prefs(db)
+    locale = cur["locale"]
+    if "locale" in data:
+        cand = str(data.get("locale") or "").strip()
+        if cand not in SUPPORTED_LOCALES:
+            raise Problem("不支持的语言设置", 400)
+        locale = cand
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (UI_PREFS_KEY, json.dumps({"locale": locale}, ensure_ascii=False)),
+    )
+    return get_ui_prefs(db)
+
+
+NOTCH_CONFIG_KEY = "desktop:notch_pet"
+_NOTCH_SHORT_LABELS = {
+    "codex": "Codex",
+    "claude": "Claude",
+    "antigravity": "Antigravity",
+    "gemini": "Gemini",
+    "gemini_cli": "Gemini",
+}
+
+
+def _clip_notch_text(raw: str, limit: int) -> str:
+    txt = " ".join(str(raw or "").split()).strip()
+    if len(txt) <= limit:
+        return txt
+    return txt[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _humanize_notch_activity(raw: str, stage_label: str = "", status: str = "") -> str:
+    if status == "done":
+        return "已完成 · 点击查看交付"
+    txt = " ".join(str(raw or "").split()).strip()
+    if not txt:
+        return f"正在推进 · {stage_label}" if stage_label else "正在思考与执行任务…"
+
+    for prefix in ("正在执行命令：", "正在执行命令:", "执行命令：", "执行命令:"):
+        if txt.startswith(prefix):
+            txt = txt[len(prefix):].strip()
+
+    low = txt.lower()
+    if any(k in low for k in ("apliot-browser", "playwright", "chrome", "chromium", "selenium", "web_search", "duckduckgo")):
+        return "正在打开专属浏览器查看网页…"
+    if any(k in low for k in ("unittest", "pytest", "node --test", "ui_smoke", "vitest", "jest", "npm test")):
+        return "正在运行测试核对结果…"
+    if any(k in low for k in ("swiftc", "build.sh", "vite build", "npm run build", "cargo build")):
+        return "正在编译打包并验证…"
+    if any(k in low for k in ("git status", "git diff", "git log", "git show")):
+        return "正在检查代码变更记录…"
+    if any(k in low for k in ("which ", "rg ", "grep ", "find ", "ls ", "cat ", "head ", "tail ", "wc ", "sed ")):
+        return "正在翻看项目文件与线索…"
+    if any(k in low for k in ("curl ", "http://", "https://")):
+        return "正在请求并核对接口数据…"
+
+    looks_like_shell = (
+        low.startswith(("/bin/zsh", "/bin/bash", "sh -c", "zsh -c", "bash -c", "$ ", "python3 ", "python ", "node ", "npx "))
+        or (" -lc " in low)
+        or ("/users/" in low)
+        or ("--" in txt and any(ch in txt for ch in ("'", "\"", "|", "&&", ";")))
+    )
+    if looks_like_shell:
+        return f"正在推进 · {stage_label}" if stage_label else "正在处理终端与文件步骤…"
+    return txt
+
+
+def get_notch_config(db) -> dict:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (NOTCH_CONFIG_KEY,)).fetchone()
+    if row and row["value"]:
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict):
+                return {"enabled": bool(parsed.get("enabled", True))}
+        except (ValueError, TypeError):
+            pass
+    return {"enabled": True}
+
+
+def set_notch_config(db, enabled: bool) -> dict:
+    payload = {"enabled": bool(enabled)}
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (NOTCH_CONFIG_KEY, json.dumps(payload, ensure_ascii=False)),
+    )
+    return payload
+
+
+def _resolve_notch_avatar(agent_id: str, line_id: str, layouts_map: dict, default_agent: str = "codex") -> dict:
+    raw = str(agent_id or "").strip().lower()
+    if raw == "ceo":
+        sprite = "ceo"
+    elif raw in ("codex", "claude", "antigravity", "deepseek", "grokbot", "local"):
+        sprite = raw
+    elif raw.startswith("grok"):
+        sprite = "grokbot"
+    elif raw in ("gemini",) or raw.startswith("model:"):
+        sprite = "deepseek"
+    elif not raw or raw == "auto":
+        sprite = default_agent
+    else:
+        sprite = default_agent
+
+    line_layout = layouts_map.get(line_id)
+    if isinstance(line_layout, dict) and (line_id == "all" or int(line_layout.get("version") or 0) > 0):
+        layout = line_layout
+    else:
+        layout = layouts_map.get("all") or line_layout or office.DEFAULT_LAYOUT
+    if sprite == "ceo":
+        prof = (layout.get("ceo") if isinstance(layout, dict) else None) or office.DEFAULT_CEO
+    else:
+        profiles = (layout.get("profiles") if isinstance(layout, dict) else None) or {}
+        prof = profiles.get(sprite) or office.DEFAULT_PROFILES.get(sprite) or office.DEFAULT_PROFILES["codex"]
+    return {
+        "agent": sprite,
+        "label": str(prof.get("alias") or _NOTCH_SHORT_LABELS.get(sprite, sprite)).strip() or sprite,
+        "style_idx": int(prof.get("style_idx") or 0),
+        "shirt": str(prof.get("shirt") or ("#1E293B" if sprite == "ceo" else "#2563EB")),
+        "accessory": str(prof.get("accessory") or ("crown" if sprite == "ceo" else "none")),
+    }
+
+
+def build_notch_status(db, store_root) -> dict:
+    cur_ts = now()
+    cfg = get_notch_config(db)
+    prov = providers.list_providers(db, store_root)
+    enabled_clis = [c for c in (prov.get("cli_agents") or []) if c.get("installed") and c.get("enabled")]
+    arch = archive_map(db)
+    acks = ack_map(db)
+    layouts_map = office.listing(db)
+    line_names = {r["id"]: str(r["name"] or r["id"]) for r in rows(db, "SELECT id, name FROM lines")}
+
+    pending_cands = [
+        c for c in rows(
+            db,
+            "SELECT id, title, line, agent, created FROM candidates WHERE status='pending' ORDER BY created DESC, rowid DESC",
+        )
+        if ("candidate", c["id"]) not in arch
+    ]
+    pending_count = len(pending_cands)
+
+    task_rows = rows(
+        db,
+        """SELECT t.id, t.status, t.stage, t.created, t.updated, t.line, t.reason,
+                  c.title, c.flow, c.agent,
+                  (SELECT s.agent FROM steps s WHERE s.task=t.id ORDER BY s.stage DESC LIMIT 1) AS step_agent,
+                  (SELECT e.body FROM events e WHERE e.task=t.id AND e.kind NOT IN ('turn_user','turn_assistant') ORDER BY e.id DESC LIMIT 1) AS last_event
+           FROM tasks t JOIN candidates c ON c.id=t.id
+           WHERE t.status IN ('queued','running','blocked','waiting','done')
+           ORDER BY t.updated DESC, t.rowid DESC""",
+    )
+    active_tasks = [
+        t for t in task_rows
+        if ("task", t["id"]) not in arch
+        and (t["status"] != "done" or acks.get(t["id"], 0) == 0 or int(t.get("updated") or 0) >= cur_ts - 20)
+    ]
+    unacked_done_tasks = [
+        t for t in task_rows
+        if ("task", t["id"]) not in arch and t["status"] == "done" and acks.get(t["id"], 0) == 0
+    ]
+    blocked_tasks = [t for t in active_tasks if t["status"] == "blocked"]
+    running_tasks = [t for t in active_tasks if t["status"] in ("running", "queued", "waiting")]
+    blocked_count = len(blocked_tasks)
+    running_count = len(running_tasks)
+    review_count = len(unacked_done_tasks)
+
+    def effective_agent(t):
+        ag = str(t.get("agent") or "").strip().lower()
+        if ag and ag != "auto":
+            return ag
+        sa = str(t.get("step_agent") or "").strip().lower()
+        if sa and sa != "auto":
+            return sa
+        return enabled_clis[0]["id"] if len(enabled_clis) == 1 else ""
+
+    def status_rank(st):
+        if st == "blocked":
+            return (4, "blocked")
+        if st in ("running", "queued", "waiting"):
+            return (3, "running")
+        if st == "done":
+            return (2, "done")
+        return (1, "idle")
+
+    agents_out = []
+    for cli in enabled_clis:
+        cid = str(cli["id"])
+        matched = [t for t in active_tasks if effective_agent(t) == cid]
+        best = None
+        best_rank = 0
+        best_state = "idle"
+        for t in matched:
+            rk, st_name = status_rank(t["status"])
+            if rk > best_rank:
+                best = t
+                best_rank = rk
+                best_state = st_name
+        active_for_agent = [t for t in matched if t["status"] in ("queued", "running", "blocked", "waiting")]
+        title = ""
+        activity = ""
+        task_id = ""
+        elapsed_sec = 0
+        if best:
+            task_id = str(best["id"])
+            title = _clip_notch_text(best.get("title") or "", 26)
+            elapsed_sec = max(0, cur_ts - int(best.get("updated") or best.get("created") or cur_ts))
+            if best_state == "blocked":
+                raw_act = best.get("reason") or best.get("last_event") or "等待你的确认或补充信息"
+                human_act = _humanize_notch_activity(raw_act, status="blocked")
+            elif best_state == "running":
+                live_brief, _ = live_activity_brief(task_id)
+                stage_names = task_phases(db, task_id, best.get("flow") or "")
+                st_label = stage_names[best["stage"]] if isinstance(best.get("stage"), int) and 0 <= best["stage"] < len(stage_names) else ""
+                raw_act = live_brief or best.get("last_event") or (f"正在推进 · {st_label}" if st_label else "正在执行任务")
+                human_act = _humanize_notch_activity(raw_act, stage_label=st_label, status="running")
+            else:
+                human_act = _humanize_notch_activity("", status="done")
+            activity = _clip_notch_text(human_act, 32)
+        else:
+            activity = "待命 · 准备接单"
+        agents_out.append({
+            "id": cid,
+            "label": _NOTCH_SHORT_LABELS.get(cid, str(cli.get("label") or cid).replace(" CLI", "").replace(" (agy)", "")),
+            "status": best_state,
+            "task_id": task_id,
+            "title": title,
+            "activity": activity,
+            "elapsed_sec": elapsed_sec,
+            "helpers": max(0, len(active_for_agent) - 1),
+        })
+
+    def _task_entry(row_obj: dict, *, kind: str, bucket: str, status: str, activity_txt: str, default_ag: str) -> dict:
+        lid = str(row_obj.get("line") or "")
+        ag_raw = effective_agent(row_obj) if kind == "task" else str(row_obj.get("agent") or "").strip().lower()
+        av = _resolve_notch_avatar(ag_raw, lid, layouts_map, default_agent=default_ag)
+        stamp = int(row_obj.get("updated") or row_obj.get("created") or cur_ts)
+        return {
+            "id": str(row_obj["id"]),
+            "kind": kind,
+            "bucket": bucket,
+            "status": status,
+            "title": _clip_notch_text(row_obj.get("title") or "未命名任务", 28),
+            "activity": _clip_notch_text(activity_txt, 36),
+            "line": lid,
+            "line_label": _clip_notch_text(line_names.get(lid, lid or "个人工作"), 12),
+            "agent": av["agent"],
+            "agent_label": av["label"],
+            "style_idx": av["style_idx"],
+            "shirt": av["shirt"],
+            "accessory": av["accessory"],
+            "elapsed_sec": max(0, cur_ts - stamp),
+        }
+
+    tasks_out: list[dict] = []
+    # 1) Running / Queued tasks first
+    for t in running_tasks:
+        tid = str(t["id"])
+        live_brief, _ = live_activity_brief(tid)
+        stage_names = task_phases(db, tid, t.get("flow") or "")
+        st_label = stage_names[t["stage"]] if isinstance(t.get("stage"), int) and 0 <= t["stage"] < len(stage_names) else ""
+        if t["status"] == "queued":
+            act = f"排队等待执行 · {st_label}" if st_label else "排队等待执行"
+            st_code = "queued"
+        else:
+            raw_act = live_brief or t.get("last_event") or (f"正在推进 · {st_label}" if st_label else "正在执行任务")
+            act = _humanize_notch_activity(raw_act, stage_label=st_label, status="running")
+            st_code = "running"
+        tasks_out.append(_task_entry(t, kind="task", bucket="running", status=st_code, activity_txt=act, default_ag="codex"))
+
+    # 2) Attention items: blocked tasks + pending candidates
+    for t in blocked_tasks:
+        raw_act = t.get("reason") or t.get("last_event") or "等待你的确认或补充信息"
+        act = _humanize_notch_activity(raw_act, status="blocked")
+        tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="blocked", activity_txt=act, default_ag="codex"))
+    for c in pending_cands:
+        tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待确认 · 点击拍板派工", default_ag="ceo"))
+
+    # 3) Completed but un-acked tasks awaiting sign-off
+    for t in unacked_done_tasks:
+        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt="已完成 · 点击验收签收", default_ag="codex"))
+
+    ceo_avatar = _resolve_notch_avatar("ceo", "all", layouts_map, default_agent="ceo")
+
+    return {
+        "ok": True,
+        "enabled": cfg["enabled"],
+        "requires_agent_setup": len(enabled_clis) == 0,
+        "pending_count": pending_count,
+        "blocked_count": blocked_count,
+        "running_count": running_count,
+        "review_count": review_count,
+        "attention_count": blocked_count + pending_count,
+        "ceo_avatar": ceo_avatar,
+        "tasks": tasks_out[:12],
+        "agents": agents_out,
+    }
+
+
+def devices(db, session):
+    return rows(db,"SELECT id,name,until,token=? AS current FROM sessions WHERE until>? ORDER BY (token=?) DESC, until DESC",(session,now(),session))
+
+
+def mutate(db,path,data):
+    line = data.get("line")
+    if path == "/api/im/weekly":
+        return weekly.bind(db,data)
+    if path.startswith("/api/workflow/"):
+        return workflows.mutate(db,path.removeprefix("/api/workflow/"),data)
+    if path.startswith("/api/schedule/"):
+        return schedules.mutate(db,path.removeprefix("/api/schedule/"),data)
+    if path.startswith("/api/knowledge/"):
+        return knowledge.configure(db,path.removeprefix("/api/knowledge/"),data)
+    if path == "/api/office/layout":
+        return office.save_layout(db,data)
+    if path == "/api/office/skins/publish":
+        return office_skins.publish_skin(db,data)
+    if path == "/api/office/skins/import":
+        return office_skins.import_skin(db,data)
+    if path == "/api/office/skins/delete":
+        return office_skins.delete_skin(db,data)
+    if path == "/api/office/skins/apply":
+        return office_skins.apply_skin(db,data)
+    if path == "/api/archive":
+        return set_archived(db, str(data.get("kind") or ""), str(data.get("id") or ""), bool(data.get("archived", True)))
+    if path == "/api/tip/disable":
+        db.execute("UPDATE tips SET state='disabled' WHERE id=?",(data["id"],))
+        return {}
+    if path == "/api/feedback":
+        from .learning import feedback
+        feedback(db,data)
+        return {}
+    if path == "/api/learn":
+        if not db.execute("UPDATE lines SET learn=? WHERE id=? AND learn=?",(int(bool(data["enabled"])),line,int(data["previous"]))).rowcount:
+            raise Problem("学习设置已更新",409)
+        return {}
+    if path == "/api/line":
+        raw_name = str(data.get("name") or "").strip()
+        raw_root = str(data.get("root_path") or "").strip()
+        if not raw_name and raw_root:
+            canonical_root = line_context.validate_root_path(raw_root)
+            raw_name = Path(canonical_root).name[:60]
+        name = field({"name": raw_name}, "name", 60)
+        has_ctx_fields = any(
+            k in data for k in ("root_path", "git_mode", "instructions", "auto_docs", "default_flow", "default_agent")
+        )
+        existing = db.execute("SELECT id FROM lines WHERE name=?", (name,)).fetchone()
+        if existing:
+            lid = existing[0]
+            if has_ctx_fields:
+                ctx = line_context.save_line_context(db, {**data, "line": lid, "name": name})
+                return {"id": lid, "context": ctx}
+            return {"id": lid}
+        lid = uid()
+        db.execute("INSERT INTO lines(id,name) VALUES(?,?)",(lid,name))
+        if has_ctx_fields:
+            ctx = line_context.save_line_context(db, {**data, "line": lid, "name": name})
+            return {"id": lid, "context": ctx}
+        return {"id":lid}
+    if path == "/api/line/context":
+        ctx = line_context.save_line_context(db, data)
+        return {"ok": True, "line": ctx["line"], "context": ctx}
+    if path == "/api/share":
+        old = int(data["previous"])
+        new = int(bool(data.get("enabled")))
+        if not db.execute("UPDATE lines SET share=? WHERE id=? AND share=?", (new,line,old)).rowcount:
+            raise Problem("设置已更新，请刷新",409)
+        if not new:
+            db.execute("DELETE FROM meta WHERE key=?",("shared:"+line+":verify",))
+        return {}
+    if path == "/api/goal/plan":
+        from .triage import schedule
+        goal=one(db,"SELECT * FROM goals WHERE id=?",(data["id"],))
+        existing=db.execute("SELECT id FROM candidates WHERE goal=? AND external='plan'",(goal["id"],)).fetchone()
+        if existing:
+            return {"id":existing[0]}
+        cid=create_candidate(db,{"line":goal["line"],"goal":goal["id"],"title":goal["title"],
+                              "body":goal["title"]+"\n成功标准："+goal["metric"]},"目标:"+goal["id"],"plan")
+        schedule(db,cid,"goal")
+        return {"id":cid}
+    if path == "/api/goal":
+        gid = uid()
+        g_line = field(data,"line",64)
+        g_title = field(data,"title",180)
+        g_metric = field(data,"metric",1000)
+        g_due = data.get("due","")[:20]
+        db.execute("INSERT INTO goals VALUES(?,?,?,?,?)",(gid,g_line,g_title,g_metric,g_due))
+        goals_plans.ensure_default_goal_spec(db, gid, g_title, g_metric)
+        return {"id":gid}
+    if path == "/api/goal/launch":
+        return goals_plans.launch_goal(db, data)
+    if path == "/api/goal/update":
+        return goals_plans.update_goal(db, data)
+    if path == "/api/goal/action":
+        return goals_plans.goal_action(db, data)
+    if path == "/api/task/plan/confirm":
+        return goals_plans.confirm_task_plan(db, data)
+    if path == "/api/session/compact":
+        return goals_plans.compact_session(db, str(data.get("kind") or ""), str(data.get("id") or ""))
+    if path == "/api/collab/route-preview":
+        target_line = str(line or "personal").strip() or "personal"
+        raw_flow = str(data.get("flow") or "").strip().lower()
+        agent_val = str(data.get("agent") or "auto")
+        if raw_flow in ("", "auto"):
+            lctx = line_context.get_line_context(db, target_line)
+            resolved_flow = infer_flow(
+                str(data.get("title") or ""),
+                str(data.get("body") or ""),
+                agent=agent_val,
+                line_ctx=lctx,
+                has_attachments=bool(data.get("attachments")),
+                exec_mode=str(data.get("exec_mode") or "full"),
+                target=str(data.get("target") or ""),
+            )
+        else:
+            resolved_flow = raw_flow
+        return collab.analyze_routing(
+            db,
+            target_line,
+            str(data.get("title") or ""),
+            str(data.get("body") or ""),
+            goal=str(data.get("goal") or ""),
+            flow=resolved_flow,
+            agent=agent_val,
+            target=str(data.get("target") or ""),
+            available_agents=available(),
+        )
+    if path == "/api/collab/synthesize":
+        target_line = field(data, "line", 64)
+        ids = data.get("task_ids") if isinstance(data.get("task_ids"), list) else []
+        return collab.synthesize_tasks(
+            db,
+            target_line,
+            ids,
+            title=str(data.get("title") or ""),
+            prompt=str(data.get("prompt") or ""),
+            agent=str(data.get("agent") or "auto"),
+        )
+    if path == "/api/collab/link":
+        target_line = field(data, "line", 64)
+        src_t = field(data, "src_task", 120)
+        dst_t = field(data, "dst_task", 120)
+        if data.get("delete"):
+            return collab.delete_link(db, target_line, src_t, dst_t)
+        return collab.create_link(
+            db,
+            target_line,
+            src_t,
+            dst_t,
+            str(data.get("kind") or "context_ref"),
+            reason=str(data.get("reason") or "手动关联协作上下文"),
+        )
+    if path in ("/api/candidate","/api/candidate/run"):
+        key = field(data,"request_id",120)
+        exec_mode = str(data.get("exec_mode") or "full").strip().lower()
+        if exec_mode not in ("full", "sandbox", "computer_use"):
+            raise Problem("无效的执行审批模式")
+        collab_strategy = str(data.get("collab_strategy") or "").strip().lower()
+        collab_raw = data.get("collab_target")
+        collab_targets = ([str(x).strip() for x in collab_raw if str(x).strip()]
+                          if isinstance(collab_raw, list)
+                          else ([str(collab_raw).strip()] if collab_raw else []))
+        old = db.execute("SELECT id FROM candidates WHERE line=? AND source='手动' AND external=?", (line,key)).fetchone()
+        if not old and path.endswith("/run") and collab_strategy == "merge_into" and collab_targets:
+            merged = collab.merge_into_task(
+                db,
+                collab_targets[0],
+                line,
+                str(data.get("body") or data.get("title") or ""),
+                attachments=data.get("attachments"),
+                exec_mode=exec_mode,
+                agent=str(data.get("agent") or ""),
+            )
+            return merged
+        raw_flow = str(data.get("flow") or "").strip().lower()
+        agent_val = str(data.get("agent") or "auto")
+        if raw_flow in ("", "auto"):
+            lctx = line_context.get_line_context(db, line)
+            flow_val = infer_flow(
+                str(data.get("title") or ""),
+                str(data.get("body") or ""),
+                agent=agent_val,
+                line_ctx=lctx,
+                has_attachments=bool(data.get("attachments")),
+                exec_mode=exec_mode,
+                target=str(data.get("target") or ""),
+            )
+        else:
+            flow_val = raw_flow
+        plan_mode_on = bool(data.get("plan_mode")) and path.endswith("/run")
+        if plan_mode_on and flow_val in ("quick", "archive"):
+            flow_val = "brief"
+        if not old and exec_mode == "computer_use":
+            validate_computer_use_assignment(agent_val, flow_val)
+            rev_val = data.get("reviewer")
+            if rev_val is not None and str(rev_val).strip():
+                validate_computer_use_assignment(str(rev_val), flow_val)
+        cand_data = {**data, "flow": flow_val}
+        cid=old[0] if old else create_candidate(db,cand_data,external=key)
+        if not old:
+            if data.get("attachments"):
+                uploads.bind_attachments(db, cid, line, data.get("attachments"))
+            if exec_mode in ("sandbox", "computer_use"):
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:"+cid, exec_mode))
+            if data.get("model_params") is not None:
+                save_task_params(db, cid, data.get("model_params"), strict=True)
+        if path.endswith("/run"):
+            if old and one(db,"SELECT status FROM candidates WHERE id=?",(cid,))["status"]!="confirmed":
+                raise Problem("该请求已存为候选，请从待确认中核对",409)
+            confirm(db,[{"id":cid,"version":1,"prediction":data.get("prediction"),"signal":data.get("signal","")}])
+            if not old and plan_mode_on:
+                goals_plans.init_task_plan(db, cid, flow_val, autonomy=str(data.get("plan_autonomy") or "auto"))
+            if not old and flow_val not in ("archive", "quick"):
+                if collab_strategy == "sequence_conflict" and collab_targets:
+                    peer_id = collab_targets[0]
+                    collab.create_link(db, line, cid, peer_id, "depends_on", score=1.0, reason="串行等待前置任务释放同一文件或目标")
+                    peer_row = db.execute("SELECT status FROM tasks WHERE id=? AND line=?", (peer_id, line)).fetchone()
+                    if peer_row and peer_row["status"] != "done":
+                        db.execute("UPDATE tasks SET status='waiting',reason=?,updated=? WHERE id=?", ("dep:" + peer_id, now(), cid))
+                        event(db, cid, "collab_wait", "存在文件或目标冲突，等待前置任务完成后自动开工")
+                elif collab_strategy == "parallel_shared" and collab_targets:
+                    for peer_id in collab_targets[:3]:
+                        collab.create_link(db, line, cid, peer_id, "context_ref", score=0.75, reason="并行共享关联任务工作上下文")
+                elif not collab_strategy:
+                    preview = collab.analyze_routing(
+                        db,
+                        line,
+                        str(data.get("title") or ""),
+                        str(data.get("body") or ""),
+                        goal=str(data.get("goal") or ""),
+                        flow=flow_val,
+                        agent=str(data.get("agent") or "auto"),
+                        target=str(data.get("target") or ""),
+                        exclude_task=cid,
+                        available_agents=available(),
+                    )
+                    top = preview.get("top_match")
+                    if top and top["id"] != cid and preview.get("score", 0) >= 0.30 and preview.get("decision") in ("parallel_shared", "merge_into"):
+                        collab.create_link(
+                            db,
+                            line,
+                            cid,
+                            top["id"],
+                            "context_ref",
+                            score=preview["score"],
+                            reason="自动关联同线相关上下文",
+                            shared_entities=top.get("shared_entities") or [],
+                        )
+        return {"id":cid}
+    if path in ("/api/candidate/edit","/api/candidate/ignore"):
+        c = one(db,"SELECT * FROM candidates WHERE id=?",(data["id"],))
+        if path.endswith("edit") and db.execute("SELECT 1 FROM weekly_packets WHERE candidate=?",(c["id"],)).fetchone():
+            raise Problem("群材料由采集器同步，可确认或忽略本周候选",409)
+        if c["version"] != data["version"] or c["status"] != "pending":
+            raise Problem("候选已更新，请刷新",409)
+        db.execute("UPDATE triage SET state='cancelled',lease='' WHERE candidate=?",(c["id"],))
+        if path.endswith("ignore"):
+            db.execute("UPDATE candidates SET status='ignored',version=version+1 WHERE id=?", (c["id"],))
+        else:
+            flow = data.get("flow",c["flow"])
+            agent = providers.normalize_agent_spec(data.get("agent", c["agent"]))
+            reviewer = providers.normalize_agent_spec(data.get("reviewer", c["reviewer"]))
+            target = data.get("target") or None
+            if target:
+                one(db,"SELECT id FROM targets WHERE id=? AND line=?",(target,c["line"]))
+            if flow not in FLOWS or not is_valid_agent_spec(agent) or not is_valid_agent_spec(reviewer):
+                raise Problem("流程或执行者无效")
+            mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
+            cur_mode = mode_row[0] if mode_row else "full"
+            next_mode = str(data.get("exec_mode") or cur_mode).strip().lower()
+            if next_mode not in ("full", "sandbox", "computer_use"):
+                raise Problem("无效的执行审批模式")
+            if next_mode == "computer_use":
+                validate_computer_use_assignment(agent, flow)
+                validate_computer_use_assignment(reviewer, flow)
+            if flow == "archive":
+                criteria = "逐字保留原文并校验内容摘要"
+            elif flow == "quick":
+                raw_cr = data.get("criteria")
+                criteria = field(data, "criteria", 3000) if isinstance(raw_cr, str) and raw_cr.strip() else ""
+            else:
+                criteria = field(data, "criteria", 3000)
+            db.execute("""UPDATE candidates SET title=?,body=?,criteria=?,flow=?,agent=?,reviewer=?,target=?,version=version+1
+                       WHERE id=?""",(field(data,"title",180),field(data,"body",40000),criteria,flow,agent,reviewer,target,c["id"]))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + c["id"], next_mode))
+            if "model_params" in data:
+                save_task_params(db, c["id"], data.get("model_params"), strict=True)
+        return {}
+    if path == "/api/confirm":
+        confirm(db,data["items"])
+        return {}
+    if path == "/api/task/action":
+        task_action(db,data["id"],data["action"],data)
+        return {}
+    if path == "/api/task/followup":
+        tid = field(data, "id", 120)
+        return continue_task(db, tid, data)
+    if path == "/api/task/ack":
+        ids = data.get("ids") if isinstance(data.get("ids"), list) else ([data.get("id")] if data.get("id") else [])
+        return ack_tasks(db, ids, bool(data.get("acked", True)))
+    if path == "/api/usage/pricing":
+        return {"pricing": usage.save_pricing(db, data.get("overrides") or data)}
+    if path == "/api/task/queue/add":
+        tid = field(data, "id", 120)
+        items = task_queue.enqueue_message(db, tid, str(data.get("text") or ""))
+        return {"id": tid, "queued_messages": items}
+    if path == "/api/task/queue/edit":
+        tid = field(data, "id", 120)
+        msg_id = field(data, "msg_id", 120)
+        items = task_queue.edit_queued_message(db, tid, msg_id, str(data.get("text") or ""))
+        return {"id": tid, "queued_messages": items}
+    if path == "/api/task/queue/delete":
+        tid = field(data, "id", 120)
+        msg_id = field(data, "msg_id", 120)
+        items = task_queue.delete_queued_message(db, tid, msg_id)
+        return {"id": tid, "queued_messages": items}
+    if path == "/api/task/question/answer":
+        tid = field(data, "id", 120)
+        opt_idx = data.get("option_index")
+        rev = data.get("revision")
+        task_row = task_queue.answer_pending_question(
+            db,
+            tid,
+            str(data.get("answer") or ""),
+            option_index=int(opt_idx) if opt_idx is not None and str(opt_idx).strip() != "" else None,
+            revision=int(rev) if rev is not None and str(rev).strip() != "" else None,
+        )
+        return {"id": tid, "task": task_row}
+    if path == "/api/tab-bridge/grant":
+        grant = tab_bridge.create_grant(
+            db,
+            line_id=str(data.get("line_id") or data.get("line") or "personal"),
+            task_id=str(data.get("task_id") or ""),
+            tab_id=str(data.get("tab_id") or ""),
+            url=str(data.get("url") or ""),
+            title=str(data.get("title") or ""),
+            ttl_seconds=int(data.get("ttl_seconds") or tab_bridge.DEFAULT_GRANT_TTL),
+        )
+        return grant
+    if path == "/api/tab-bridge/revoke":
+        return tab_bridge.revoke_grant(db, field(data, "grant_id", 120))
+    if path == "/api/tab-bridge/snapshot":
+        return tab_bridge.push_tab_snapshot(
+            db,
+            field(data, "grant_id", 120),
+            field(data, "token", 240),
+            data,
+        )
+    if path == "/api/ssh/nodes/save":
+        node = ssh_nodes.save_node(db, data)
+        return {"node": node, "ssh_nodes": ssh_nodes.list_nodes(db)}
+    if path == "/api/ssh/nodes/delete":
+        res = ssh_nodes.delete_node(db, field(data, "id", 120))
+        return {**res, "ssh_nodes": ssh_nodes.list_nodes(db)}
+    if path == "/api/remote/relay":
+        return {"remote_relay": relay_push.save_relay_config(db, data)}
+    if path == "/api/source":
+        sid,secret = uid(),uid()+uid()
+        kind = data.get("kind","webhook")
+        if kind not in ("webhook","wechat","email","feishu","dingtalk","okr","lark-poll","imap"):
+            raise Problem("未知来源类型")
+        scope = field(data,"scope",300)
+        if kind == "lark-poll" and not scope.startswith("oc_"):
+            raise Problem("飞书轮询需要 oc_ 开头的会话 ID")
+        db.execute("INSERT INTO sources(id,line,name,kind,scope,token) VALUES(?,?,?,?,?,?)",
+                   (sid,line,field(data,"name",80),kind,scope,digest(secret)))
+        return {"id":sid,"token":secret}
+    if path == "/api/source/toggle":
+        if not db.execute("UPDATE sources SET enabled=? WHERE id=? AND enabled=?",(int(bool(data["enabled"])),
+                       data["id"],int(data["previous"]))).rowcount:
+            raise Problem("来源状态已更新",409)
+        db.execute("UPDATE weekly_bindings SET lease='',due=0 WHERE source=?",(data["id"],))
+        return {}
+    raise Problem("未知操作",404)
+
+
+def handler(store, secure=False, *, local_desktop=False):
+    try:
+        with store.tx() as db:
+            providers.sync_runtime_overrides(db, store.root)
+    except Exception:
+        pass
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Veeco"
+        def log_message(self,*args):
+            pass
+
+        def reply(self,status,payload,mime="application/json",headers=None):
+            raw = payload if isinstance(payload,bytes) else pack(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type",mime+("; charset=utf-8" if mime.startswith("text/") or mime=="application/json" else ""))
+            self.send_header("Content-Length",str(len(raw)))
+            self.send_header("Cache-Control","no-store")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Referrer-Policy","no-referrer")
+            if "Content-Security-Policy" not in (headers or {}):
+                self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            for k,v in (headers or {}).items():
+                self.send_header(k,v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def session(self, db):
+            for raw_token in cookie_values(self.headers, "apliot"):
+                token_hash = digest(raw_token)
+                row = db.execute(
+                    "SELECT name FROM sessions WHERE token=? AND until>?",
+                    (token_hash, now()),
+                ).fetchone()
+                if row and (row["name"] != "本机桌面" or local_desktop):
+                    return token_hash
+            raise Problem("请用配对码登录", 401)
+
+        def start_session(self, db, name):
+            session = uid()+uid()
+            db.execute("DELETE FROM sessions WHERE until<=?", (now(),))
+            if name == "本机桌面":
+                # Keep at most one local desktop session so concurrent/restarted webviews never pile up.
+                db.execute("DELETE FROM sessions WHERE name='本机桌面'")
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(digest(session),now()+30*86400,uid(),name))
+            return "apliot="+session+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"+("; Secure" if secure else "")
+
+        def request_data(self, limit=300000):
+            n = int(self.headers.get("Content-Length",0))
+            if not 0 < n <= limit or self.headers.get_content_type() != "application/json":
+                raise Problem("需要 JSON 请求",415)
+            data = json.loads(self.rfile.read(n))
+            if not isinstance(data,dict):
+                raise Problem("需要 JSON 对象")
+            return data
+
+        def dispatch(self, post):
+            parsed_url = urlsplit(self.path)
+            path = parsed_url.path
+            if not post and path.startswith("/icons/vendors/") and path.endswith(".svg"):
+                slug = path[len("/icons/vendors/"):-4]
+                if not slug or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in slug):
+                    self.reply(404, {"error": "未找到图标"})
+                    return
+                svg_file = STATIC / "icons" / "vendors" / f"{slug}.svg"
+                if not svg_file.is_file():
+                    self.reply(404, {"error": "未找到图标"})
+                    return
+                self.reply(200, svg_file.read_bytes(), "image/svg+xml; charset=utf-8")
+                return
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/workflow_hub.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+                file = STATIC / (path[1:] or "index.html")
+                raw=file.read_bytes()
+                if path=="/" and local_desktop and not secure and sys.platform=="darwin":
+                    raw=raw.replace(b'data-local-desktop="off"',b'data-local-desktop="on"',1)
+                mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
+                self.reply(200,raw,mime)
+                return
+            if not post and path=="/health":
+                self.reply(200,{"ok":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
+                return
+            if not post and path.startswith("/api/browser/stream/"):
+                with store.tx() as db:
+                    self.session(db)
+                slot = path.removeprefix("/api/browser/stream/")
+                qs = parse_qs(parsed_url.query)
+                try:
+                    qs_w = int((qs.get("w") or [0])[0] or 0)
+                    qs_h = int((qs.get("h") or [0])[0] or 0)
+                    qs_dpr = float((qs.get("dpr") or [1.0])[0] or 1.0)
+                except (TypeError, ValueError):
+                    qs_w, qs_h, qs_dpr = 0, 0, 1.0
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+
+                def _write_part(frame_bytes: bytes) -> None:
+                    hdr = (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(frame_bytes)).encode()
+                        + b"\r\n\r\n"
+                    )
+                    self.wfile.write(hdr + frame_bytes + b"\r\n")
+                    self.wfile.flush()
+
+                with browser_pool.live_viewer(slot) as relay:
+                    if qs_w >= 360 and qs_h >= 320:
+                        try:
+                            relay.ensure_viewport(qs_w, qs_h, qs_dpr)
+                        except Exception:
+                            pass
+                    try:
+                        jpg, _, _ = relay.capture_frame()
+                    except Exception:
+                        jpg = b""
+                    seq = relay.current_seq()
+                    last_frame = jpg
+                    flushed_seq = -1
+                    try:
+                        if jpg:
+                            _write_part(jpg)
+                        while True:
+                            pending_flush = bool(last_frame and flushed_seq != seq)
+                            nxt_seq, frame, _, _ = relay.wait_frame(seq, timeout=0.07 if pending_flush else 1.0)
+                            if nxt_seq > seq and frame:
+                                _write_part(frame)
+                                seq = nxt_seq
+                                last_frame = frame
+                            elif pending_flush:
+                                _write_part(last_frame)
+                                flushed_seq = seq
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                return
+            headers = {}
+            if post:
+                body_limit = 14_500_000 if path == "/api/artifact/upload" else (7_500_000 if path == "/api/office/upload" else 300000)
+                data = self.request_data(limit=body_limit)
+            if post and path in ("/api/browser/action", "/api/browser/input"):
+                with store.tx() as db:
+                    self.session(db)
+                slot = str(data.get("slot") or "shared")
+                if path == "/api/browser/input":
+                    self.reply(200, browser_pool.dispatch_input(slot, data), headers=headers)
+                    return
+                act = str(data.get("action") or "").strip().lower()
+                tid = str(data.get("target_id") or "") or None
+                vp_w = int(data.get("width") or 0)
+                vp_h = int(data.get("height") or 0)
+                vp_dpr = float(data.get("dpr") or 1.0)
+                if act == "start":
+                    init_url = browser_pool._normalize_url(str(data.get("url") or "")) or "about:blank"
+                    res = browser_pool.ensure_slot(slot, mode=str(data.get("mode") or "headless"), initial_url=init_url)
+                    if vp_w >= 360 and vp_h >= 320:
+                        try:
+                            res = browser_pool.resize_viewport(slot, vp_w, vp_h, vp_dpr)
+                        except Exception:
+                            pass
+                elif act == "stop":
+                    res = browser_pool.stop_slot(slot)
+                elif act in ("visible", "headless"):
+                    res = browser_pool.switch_mode(slot, act)
+                elif act == "navigate":
+                    res = browser_pool.navigate(slot, str(data.get("url") or ""), target_id=tid)
+                    if vp_w >= 360 and vp_h >= 320:
+                        try:
+                            res = browser_pool.resize_viewport(slot, vp_w, vp_h, vp_dpr)
+                        except Exception:
+                            pass
+                elif act == "resize":
+                    res = browser_pool.resize_viewport(
+                        slot,
+                        vp_w or browser_pool.VIEWPORT_W,
+                        vp_h or browser_pool.VIEWPORT_H,
+                        vp_dpr,
+                    )
+                elif act == "back":
+                    res = browser_pool.history_go(slot, -1, target_id=tid)
+                elif act == "forward":
+                    res = browser_pool.history_go(slot, 1, target_id=tid)
+                elif act == "reload":
+                    res = browser_pool.reload_tab(slot, target_id=tid)
+                elif act == "new_tab":
+                    res = browser_pool.new_tab(slot, str(data.get("url") or "about:blank"))
+                elif act == "activate_tab":
+                    res = browser_pool.activate_tab(slot, str(data.get("target_id") or ""))
+                elif act == "close_tab":
+                    res = browser_pool.close_tab(slot, str(data.get("target_id") or ""))
+                elif act == "reset":
+                    res = browser_pool.reset_profile(slot)
+                else:
+                    raise Problem("未知浏览器操作", 400)
+                self.reply(200, {"slot": res, "slots": browser_pool.list_slots()}, headers=headers)
+                return
+            if not post and path == "/api/browser/slots":
+                with store.tx() as db:
+                    self.session(db)
+                self.reply(200, {"available": browser_pool.chrome_available(), "slots": browser_pool.list_slots()}, headers=headers)
+                return
+            if not post and path.startswith("/api/browser/frame/"):
+                with store.tx() as db:
+                    self.session(db)
+                slot = path.removeprefix("/api/browser/frame/")
+                passive = parse_qs(parsed_url.query).get("passive") == ["1"]
+                if passive:
+                    preview = browser_pool.capture_preview_frame(slot, max_age=2.0)
+                    if preview is None:
+                        self.reply(204, b"", "text/plain", headers={"Cache-Control": "no-store"})
+                    else:
+                        jpg, w, h = preview
+                        self.reply(200, jpg, "image/jpeg", headers={
+                            "X-Viewport-Width": str(w),
+                            "X-Viewport-Height": str(h),
+                            "Cache-Control": "no-store",
+                        })
+                    return
+                jpg, w, h = browser_pool.capture_frame(slot)
+                self.reply(200, jpg, "image/jpeg", headers={"X-Viewport-Width": str(w), "X-Viewport-Height": str(h)})
+                return
+            if post and path == "/api/desktop/session":
+                if not local_desktop or secure:
+                    raise Problem("此入口仅供本机桌面使用",403)
+                local, peer = self.connection.getsockname(), self.client_address
+                if not desktop.same_desktop_origin(self.headers,local,peer) or not desktop.owner_browser(local,peer):
+                    raise Problem("请在这台 Mac 双击「打开电脑工作台」",403)
+                with store.tx() as db:
+                    try:
+                        self.session(db)
+                    except Problem:
+                        headers["Set-Cookie"] = self.start_session(db,"本机桌面")
+                self.reply(200,{"ok":True},headers=headers)
+                return
+            if not post and path == "/api/remote-screen/status":
+                with store.tx() as db:
+                    self.session(db)
+                self.reply(200, {"sessions": remote_screen.MANAGER.list_sessions(), "platform": platform_os.platform_capabilities()}, headers=headers)
+                return
+            if post and path == "/api/remote-screen/start":
+                with store.tx() as db:
+                    self.session(db)
+                sess = remote_screen.MANAGER.start_session(
+                    task_id=str(data.get("task_id") or ""),
+                    line_id=str(data.get("line_id") or data.get("line") or "personal"),
+                    mode=str(data.get("mode") or "window"),
+                    window_title=str(data.get("window_title") or ""),
+                    ttl_seconds=float(data.get("ttl_seconds") or remote_screen.IDLE_TIMEOUT_SEC),
+                )
+                self.reply(200, {"session": sess, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                return
+            if post and path == "/api/remote-screen/stop":
+                with store.tx() as db:
+                    self.session(db)
+                res = remote_screen.MANAGER.stop_session(field(data, "session_id", 120))
+                self.reply(200, {**res, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
+                return
+            if not post and path.startswith("/api/remote-screen/frame/"):
+                with store.tx() as db:
+                    self.session(db)
+                sid = path.removeprefix("/api/remote-screen/frame/").strip("/")
+                png = remote_screen.MANAGER.capture_frame(sid)
+                self.reply(200, png, "image/png", headers=headers)
+                return
+            if post and path == "/api/remote-screen/input":
+                with store.tx() as db:
+                    self.session(db)
+                sid = field(data, "session_id", 120)
+                self.reply(200, remote_screen.MANAGER.forward_input(sid, data), headers=headers)
+                return
+            if post and path == "/api/ssh/nodes/test":
+                nid = field(data, "id", 120)
+                with store.tx() as db:
+                    self.session(db)
+                    target_node = next((n for n in ssh_nodes.list_nodes(db) if n.get("id") == nid), None)
+                    if not target_node:
+                        raise Problem("SSH 节点不存在", 404)
+                st_str, plat_str, err_str = ssh_nodes.probe_node_live(target_node)
+                with store.tx() as db:
+                    node = ssh_nodes.apply_node_probe_result(db, nid, st_str, plat_str, err_str)
+                    all_nodes = ssh_nodes.list_nodes(db)
+                self.reply(200, {"node": node, "ssh_nodes": all_nodes}, headers=headers)
+                return
+            if post and path == "/api/ssh/nodes/sync-skills":
+                nid = field(data, "id", 120)
+                with store.tx() as db:
+                    self.session(db)
+                    node, files = ssh_nodes.collect_node_skill_files(db, nid, store.root)
+                res = ssh_nodes.push_skill_files(node, files)
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/remote/relay/test":
+                with store.tx() as db:
+                    self.session(db)
+                    relay_cfg = relay_push.get_relay_config(db)
+                res = relay_push.dispatch_push_with_config(
+                    relay_cfg,
+                    event_kind="blocked",
+                    title=str(data.get("title") or "Veeco 测试推送"),
+                    task_id="test",
+                    line_id="personal",
+                )
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/agent/chat":
+                clean_msg = str(data.get("message") or "").strip()
+                with store.tx() as db:
+                    session = self.session(db)
+                    if not clean_msg:
+                        raise Problem("请输入消息内容")
+                    tid = str(data.get("thread_id") or "").strip()
+                    if not tid:
+                        target_line = str(data.get("line") or "")
+                        if data.get("create_new"):
+                            snippet = clean_msg.splitlines()[0][:24].strip() or "新会话"
+                            tid = agent_core.create_thread(
+                                db,
+                                line=target_line,
+                                title=snippet,
+                                model=data.get("model"),
+                                store_root=store.root,
+                                include_briefing=False,
+                            )["id"]
+                        else:
+                            tid = agent_core.ensure_thread(db, line=target_line, store_root=store.root)["id"]
+                line_override = data["line"] if "line" in data else None
+                result = agent_core.chat_turn(
+                    store,
+                    tid,
+                    data.get("message", ""),
+                    model=data.get("model"),
+                    runtime_override=data.get("runtime"),
+                    line_override=line_override,
+                    provider_id=data.get("provider_id"),
+                    model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
+                )
+                with store.tx() as db:
+                    result["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, result, headers=headers)
+                return
+            if post and path == "/api/agent/verify":
+                with store.tx() as db:
+                    session = self.session(db)
+                    active_prov = providers.resolve_active_provider(db, store.root)
+                target_pid = str(data.get("id") or "").strip().lower()
+                if target_pid and target_pid != "deepseek":
+                    res = providers.test_provider(store, target_pid)
+                elif not target_pid and active_prov and active_prov["id"] != "deepseek":
+                    res = providers.test_provider(store, active_prov["id"])
+                else:
+                    agent_core.verify_deepseek(store)
+                    res = None
+                with store.tx() as db:
+                    status = agent_core.agent_status(db, store.root)
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {"status": status, "state": state, "test": res}, headers=headers)
+                return
+            if post and path == "/api/providers/test":
+                with store.tx() as db:
+                    session = self.session(db)
+                res = providers.test_provider(store, str(data.get("id") or ""))
+                with store.tx() as db:
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {**res, "state": state}, headers=headers)
+                return
+            if post and path == "/api/providers/models/fetch":
+                with store.tx() as db:
+                    session = self.session(db)
+                    res = providers.fetch_provider_models(db, store.root, data)
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {**res, "state": state}, headers=headers)
+                return
+            if post and path == "/api/providers/agents/custom":
+                act = str(data.get("action") or "save").strip().lower()
+                with store.tx() as db:
+                    session = self.session(db)
+                    if act == "scan":
+                        scan_res = custom_agents.scan_local_agent_candidates(db)
+                        self.reply(200, scan_res, headers=headers)
+                        return
+                    if act == "test":
+                        test_res = custom_agents.test_custom_agent(db, str(data.get("id") or ""))
+                        state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                        self.reply(200, {**test_res, "state": state}, headers=headers)
+                        return
+                    if act == "save":
+                        item = custom_agents.save_custom_agent(db, data, force_pending=bool(data.get("pending")))
+                    elif act == "approve":
+                        item = custom_agents.approve_custom_agent(db, str(data.get("id") or ""))
+                    elif act == "toggle":
+                        item = custom_agents.toggle_custom_agent(db, str(data.get("id") or ""), bool(data.get("enabled", True)))
+                    elif act == "delete":
+                        custom_agents.delete_custom_agent(db, str(data.get("id") or ""))
+                        item = None
+                    elif act == "dispatch_scan":
+                        enabled_cli = [c["id"] for c in providers.list_cli_agents(db) if c.get("enabled") and c["id"] in ("antigravity", "codex", "claude")]
+                        if not enabled_cli:
+                            raise Problem("请先开启至少 1 个本机 Agent（如 Antigravity / Codex / Claude）再派发深度扫描", 400)
+                        host_hdr = str(self.headers.get("Host") or "127.0.0.1:8765").strip()
+                        scheme_hdr = "https" if secure else "http"
+                        kit = custom_agents.issue_onboarding_kit(db, base_url=f"{scheme_hdr}://{host_hdr}")
+                        runner_ag = str(data.get("agent") or enabled_cli[0]).strip().lower()
+                        if runner_ag not in enabled_cli:
+                            runner_ag = enabled_cli[0]
+                        scan_body = (
+                            "请帮我自动发现本机可接入的外部 AI CLI Agent 与本地模型服务，并提交待确认注册草稿：\n"
+                            + kit["prompt_text"]
+                            + "\n另外顺带检查 `127.0.0.1:11434/api/tags` (Ollama) 与 `127.0.0.1:1234/v1/models` (LM Studio)，汇总可用模型名与接入建议。"
+                        )
+                        cid = create_candidate(db, {
+                            "line": "personal",
+                            "title": "自动扫描并接入本机新 Agent / 模型",
+                            "body": scan_body,
+                            "flow": "brief",
+                            "agent": runner_ag,
+                            "reviewer": runner_ag,
+                        })
+                        confirm(db, [{"id": cid, "version": 1}])
+                        item = {"dispatched_task_id": cid, "agent": runner_ag}
+                    elif act == "install_skill":
+                        host_hdr = str(self.headers.get("Host") or "127.0.0.1:8765").strip()
+                        scheme_hdr = "https" if secure else "http"
+                        kit = custom_agents.issue_onboarding_kit(db, base_url=f"{scheme_hdr}://{host_hdr}")
+                        try:
+                            sk = skills.create_skill(db, {
+                                "slug": "veeco-connect",
+                                "name": "Veeco Agent Connect",
+                                "description": "Connect local CLI agents or models into Veeco Workbench via local registration API.",
+                                "body": kit["skill_markdown"].split("---", 2)[-1].strip(),
+                                "scope": "global",
+                            })
+                        except Problem as exc:
+                            if exc.status == 409:
+                                sk = {"slug": "veeco-connect", "already_exists": True}
+                            else:
+                                raise
+                        item = {"skill": sk}
+                    else:
+                        raise Problem("无效的自定义 Agent 操作", 400)
+                    providers.sync_runtime_overrides(db, store.root)
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {"ok": True, "item": item, "state": state}, headers=headers)
+                return
+            if post and path == "/api/goal/propose":
+                with store.tx() as db:
+                    self.session(db)
+                    ctx_bundle = goals_plans.read_goal_propose_context(db, store.root, data)
+                proposal = goals_plans.build_goal_proposal(ctx_bundle)
+                self.reply(200, proposal, headers=headers)
+                return
+            cancel_ids: list[str] = []
+            with store.tx() as db:
+                if post and path == "/callback/grok":
+                    from .grok import receive
+                    receive(db,self.headers.get("Authorization","").removeprefix("Bearer "),data)
+                    result={"ok":True}
+                elif post and path == "/api/providers/agents/register":
+                    tok = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+                    peer_ip = str(self.client_address[0] or "")
+                    if tok:
+                        if peer_ip not in ("127.0.0.1", "::1") or not custom_agents.verify_register_token(db, tok):
+                            raise Problem("注册令牌无效或非本机来源", 403)
+                    else:
+                        self.session(db)
+                    item = custom_agents.save_custom_agent(
+                        db,
+                        {**data, "source": data.get("source") or "external_register"},
+                        force_pending=True,
+                    )
+                    result = {"ok": True, "status": "pending", "item": item}
+                elif post and path.startswith("/in/"):
+                    sid = path.removeprefix("/in/")
+                    src = one(db,"SELECT * FROM sources WHERE id=? AND enabled=1",(sid,))
+                    token = self.headers.get("Authorization","").removeprefix("Bearer ")
+                    if not hmac.compare_digest(src["token"],digest(token)):
+                        raise Problem("来源令牌无效",403)
+                    if data.get("scope") != src["scope"]:
+                        raise Problem("来源范围不匹配",403)
+                    result = ingest(db,src,data)
+                elif post and path == "/api/pair":
+                    code = field(data,"code",128)
+                    key = "pair:"+digest(code)
+                    if not db.execute("DELETE FROM meta WHERE key=? AND CAST(value AS INTEGER)>?",(key,now())).rowcount:
+                        raise Problem("配对码已失效",403)
+                    agent=self.headers.get("User-Agent","")
+                    name="手机浏览器" if any(x in agent for x in ("iPhone","Android","Mobile")) else "桌面浏览器"
+                    headers["Set-Cookie"] = self.start_session(db,name)
+                    result = {"ok":True}
+                elif (not post and path == "/api/notch/status") or (post and path == "/api/notch/config"):
+                    authorized = False
+                    try:
+                        self.session(db)
+                        authorized = True
+                    except Problem:
+                        if local_desktop and not secure:
+                            local_addr, peer_addr = self.connection.getsockname(), self.client_address
+                            if local_addr[0] == "127.0.0.1" and peer_addr[0] == "127.0.0.1" and desktop.owner_browser(local_addr, peer_addr):
+                                authorized = True
+                    if not authorized:
+                        raise Problem("需要登录后访问", 401)
+                    if not post:
+                        result = build_notch_status(db, store.root)
+                    else:
+                        enabled = bool(data.get("enabled", True))
+                        set_notch_config(db, enabled)
+                        result = {"ok": True, "enabled": enabled, "notch": build_notch_status(db, store.root)}
+                elif post and path == "/api/tab-bridge/snapshot" and not secure:
+                    result = tab_bridge.push_tab_snapshot(
+                        db,
+                        field(data, "grant_id", 120),
+                        field(data, "token", 240),
+                        data,
+                    )
+                else:
+                    session = self.session(db)
+                    if not post and path == "/api/state":
+                        result = snapshot(db, store.root, local_desktop=local_desktop)
+                        result["devices"]=devices(db,session)
+                    elif not post and path == "/api/line/discover":
+                        result = {"items": line_context.discover_external_projects(db, store_root=store.root)}
+                    elif post and path == "/api/line/import":
+                        imp = line_context.import_external_projects(db, data.get("items") or [])
+                        result = {**imp, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/line/stop":
+                        res = stop_line_tasks(db, str(data.get("line") or ""))
+                        cancel_ids.extend(res.get("stopped_task_ids") or [])
+                        result = {**res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/line/delete":
+                        rem = line_context.delete_line(db, str(data.get("line") or ""), force=bool(data.get("force", True)))
+                        for tid in rem.get("stopped_task_ids") or []:
+                            cancel_task_process(tid)
+                        _safe_rmtree_under(store.root / "artifacts", store.root / "artifacts" / str(rem["deleted"]))
+                        result = {**rem, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/item/delete":
+                        rem = delete_item(db, str(data.get("kind") or ""), str(data.get("id") or ""))
+                        for tid in rem.get("stopped_task_ids") or []:
+                            cancel_task_process(tid)
+                        for art_line, art_tid in rem.get("cleanup_artifacts") or []:
+                            _safe_rmtree_under(store.root / "artifacts", store.root / "artifacts" / str(art_line) / str(art_tid))
+                        result = {**rem, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/item/rename":
+                        ren = rename_item(
+                            db,
+                            str(data.get("kind") or ""),
+                            str(data.get("id") or ""),
+                            str(data.get("title") if data.get("title") is not None else (data.get("name") or "")),
+                        )
+                        result = {**ren, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/pin":
+                        pin_res = set_pinned(
+                            db,
+                            str(data.get("kind") or ""),
+                            str(data.get("id") or ""),
+                            bool(data.get("pinned", True)),
+                        )
+                        result = {**pin_res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif not post and path.startswith("/api/line/context/"):
+                        lid = path.removeprefix("/api/line/context/").strip("/")
+                        result = line_context.line_context_detail(db, lid, store_root=store.root)
+                    elif not post and path == "/api/skills":
+                        qs = parse_qs(parsed_url.query)
+                        result = skills.list_skills(
+                            db,
+                            scope=str((qs.get("scope") or [""])[0] or ""),
+                            agent=str((qs.get("agent") or [""])[0] or ""),
+                            query=str((qs.get("q") or [""])[0] or ""),
+                        )
+                    elif not post and path == "/api/skills/detail":
+                        qs = parse_qs(parsed_url.query)
+                        result = skills.get_skill_detail(db, str((qs.get("id") or [""])[0] or ""))
+                    elif post and path == "/api/skills/create":
+                        result = skills.create_skill(db, data)
+                    elif post and path == "/api/skills/update":
+                        result = skills.update_skill(db, data)
+                    elif post and path == "/api/skills/toggle":
+                        result = skills.toggle_skill(db, data)
+                    elif post and path == "/api/skills/sync":
+                        result = skills.sync_skill(db, data)
+                    elif post and path == "/api/skills/sync-all":
+                        result = skills.sync_all_skills(db, data)
+                    elif post and path == "/api/skills/delete":
+                        result = skills.delete_skill(db, data)
+                    elif post and path == "/api/skills/recent":
+                        result = {"recent": skills.record_recent_skills(db, data)}
+                    elif not post and path == "/api/providers":
+                        result = providers.list_providers(db, store.root)
+                    elif not post and path == "/api/ui/prefs":
+                        result = get_ui_prefs(db)
+                    elif post and path == "/api/ui/prefs":
+                        prefs = set_ui_prefs(db, data)
+                        result = {"ui_prefs": prefs, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/providers/save":
+                        prov = providers.save_provider(db, store.root, data)
+                        result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/providers/delete":
+                        prov = providers.delete_provider_secret(db, store.root, str(data.get("id") or ""))
+                        result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/providers/cli":
+                        prov = providers.save_cli_settings(db, store.root, data)
+                        result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif path == "/api/providers/cli-models":
+                        qs = parse_qs(parsed_url.query) if not post else {}
+                        aid = str((data.get("agent") if post else (qs.get("agent") or ["antigravity"])[0]) or "antigravity")
+                        ref = providers.refresh_cli_models(db, store.root, agent_id=aid)
+                        result = {**ref, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/providers/routing":
+                        prov = providers.save_routing_policy(db, store.root, data)
+                        result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/providers/routing/simulate":
+                        from . import smart_routing
+                        result = smart_routing.simulate_routing(
+                            db,
+                            store.root,
+                            text=str(data.get("text") or ""),
+                            policy_override=data.get("policy") if isinstance(data.get("policy"), dict) else None,
+                            profile_id=str(data.get("profile_id") or ""),
+                            line=str(data.get("line") or "personal"),
+                            has_attachments=bool(data.get("has_attachments")),
+                            task_mode=str(data.get("task_mode") or "full"),
+                        )
+                    elif not post and path == "/api/providers/agents/onboarding-kit":
+                        qs = parse_qs(parsed_url.query)
+                        host_hdr = str(self.headers.get("Host") or "127.0.0.1:8765").strip()
+                        scheme_hdr = "https" if secure else "http"
+                        rotate = (qs.get("rotate") or ["0"])[0] in ("1", "true")
+                        result = custom_agents.issue_onboarding_kit(db, base_url=f"{scheme_hdr}://{host_hdr}", rotate=rotate)
+                    elif post and path == "/api/onboarding":
+                        ob = providers.update_onboarding_state(db, store.root, data, local_desktop=local_desktop)
+                        result = {"onboarding": ob, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif not post and path == "/api/workflow/hub":
+                        result = workflow_hub.get_workflow_hub(db, store.root, fast=False)
+                    elif post and path == "/api/workflow/hub":
+                        hub = workflow_hub.save_workflow_hub(db, store.root, data)
+                        result = {
+                            "ok": True,
+                            "workflow_hub": hub,
+                            "providers": providers.list_providers(db, store.root),
+                            "onboarding": providers.get_onboarding_state(db, store.root, local_desktop=local_desktop),
+                        }
+                    elif post and path == "/api/workflow/hub/plan":
+                        result = workflow_hub.plan_workflow_from_prompt(db, store.root, data)
+                    elif post and path == "/api/workflow/hub/simulate":
+                        result = workflow_hub.simulate_workflow_hub(db, store.root, data)
+                    elif post and path == "/api/workflow/hub/discover":
+                        result = workflow_hub.discover_local_ecosystem(db, store.root)
+                    elif post and path == "/api/workflow/hub/discover/apply":
+                        applied = workflow_hub.apply_discovered_ecosystem(db, store.root, data)
+                        ob = providers.get_onboarding_state(db, store.root, local_desktop=local_desktop)
+                        result = {
+                            **applied,
+                            "onboarding": ob,
+                            "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)},
+                        }
+                    elif not post and path == "/api/terminal/info":
+                        result = _terminal_info()
+                    elif not post and path == "/api/office/skins":
+                        result = {"office_skins": office_skins.list_skins(db)}
+                    elif not post and path == "/api/artifacts":
+                        qs = parse_qs(parsed_url.query)
+                        q_line = str((qs.get("line") or [""])[0] or "")
+                        q_str = str((qs.get("q") or [""])[0] or "")
+                        result = {
+                            "root_dir": str(artifacts.artifacts_root(store.root)) if local_desktop else "",
+                            "items": artifacts.list_workspace_artifacts(
+                                db, store.root, line=q_line, query=q_str, include_abs=local_desktop
+                            ),
+                        }
+                    elif not post and path.startswith("/api/artifact/") and path.endswith("/preview"):
+                        aid = path.removeprefix("/api/artifact/").removesuffix("/preview").strip("/")
+                        result = artifacts.preview_artifact(db, store.root, aid, include_abs=local_desktop)
+                    elif not post and path.startswith("/api/artifact/") and path.endswith("/raw"):
+                        aid = path.removeprefix("/api/artifact/").removesuffix("/raw").strip("/")
+                        raw_bytes, mime, fname, force_att = artifacts.load_raw_artifact(db, store.root, aid)
+                        qs = parse_qs(parsed_url.query)
+                        dl = force_att or str((qs.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                        raw_hdrs = {**headers}
+                        if dl:
+                            raw_hdrs["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(fname)}"
+                            raw_hdrs["Content-Security-Policy"] = "sandbox"
+                        self.reply(200, raw_bytes, mime, headers=raw_hdrs)
+                        return
+                    elif not post and path == "/api/im/feishu/status":
+                        result = ceo_channels.feishu_auth_status(store.root)
+                    elif post and path == "/api/im/feishu/auth":
+                        result = ceo_channels.configure_feishu_auth(store.root, data)
+                    elif post and path == "/api/ceo/channel-plan":
+                        result = ceo_channels.plan_ceo_channels(
+                            db,
+                            store.root,
+                            str(data.get("message") or ""),
+                            default_line=str(data.get("line") or "personal"),
+                        )
+                    elif post and path == "/api/ceo/channel-apply":
+                        result = ceo_channels.apply_ceo_channels(
+                            db,
+                            data.get("actions") or [],
+                            default_line=str(data.get("line") or "personal"),
+                        )
+                    elif not post and path == "/api/agent/status":
+                        result = agent_core.agent_status(db, store.root)
+                    elif not post and path == "/api/agent/threads":
+                        result = {"threads": agent_core.list_threads(db), "status": agent_core.agent_status(db, store.root)}
+                    elif not post and path.startswith("/api/agent/thread/"):
+                        result = agent_core.get_thread(db, path.split("/")[-1])
+                    elif post and path == "/api/agent/thread":
+                        if data.get("ensure"):
+                            thread = agent_core.ensure_thread(db, line=str(data.get("line") or ""), store_root=store.root)
+                        else:
+                            thread = agent_core.create_thread(
+                                db,
+                                line=str(data.get("line") or ""),
+                                title=str(data.get("title") or "新会话"),
+                                model=data.get("model"),
+                                store_root=store.root,
+                            )
+                        result = {"thread": thread, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/device/pair":
+                        code=uid()
+                        db.execute("INSERT INTO meta VALUES(?,?)",("pair:"+digest(code),now()+900))
+                        result={"code":code,"terminal":_terminal_info()}
+                    elif post and path == "/api/device/revoke":
+                        db.execute("DELETE FROM sessions WHERE id=? AND token!=?",(data["id"],session))
+                        result={}
+                    elif post and path == "/api/device/cleanup":
+                        cur_ts = now()
+                        cur_del = db.execute(
+                            "DELETE FROM sessions WHERE until<=? OR (token!=? AND name IN ('本机桌面', '桌面浏览器'))",
+                            (cur_ts, session),
+                        )
+                        result = {"removed": int(cur_del.rowcount or 0), "devices": devices(db, session)}
+                    elif post and path == "/api/office/upload":
+                        result = uploads.save_upload(db, store.root, data)
+                    elif post and path == "/api/artifact/upload":
+                        tid = field(data, "task", 120)
+                        fname = field(data, "filename", 200)
+                        raw_b64 = str(data.get("data_base64") or "").strip()
+                        if raw_b64.lower().startswith("data:") and "," in raw_b64:
+                            raw_b64 = raw_b64.split(",", 1)[1].strip()
+                        if not raw_b64:
+                            raise Problem("请提供文件内容")
+                        try:
+                            raw_bytes = base64.b64decode(raw_b64, validate=True)
+                        except (ValueError, binascii.Error):
+                            raise Problem("文件编码无效")
+                        result = artifacts.save_user_artifact(db, store.root, tid, fname, raw_bytes, include_abs=local_desktop)
+                    elif post and path == "/api/artifact/delete":
+                        result = artifacts.delete_artifact(db, store.root, str(data.get("id") or ""))
+                    elif not post and path.startswith("/api/office/upload/"):
+                        aid = path.removeprefix("/api/office/upload/")
+                        raw_bytes, mime, _ = uploads.load_upload(db, store.root, aid)
+                        self.reply(200, raw_bytes, mime, headers=headers)
+                        return
+                    elif not post and path.startswith("/api/goal/"):
+                        gid = path.removeprefix("/api/goal/").strip("/")
+                        result = goals_plans.get_goal_detail(db, gid)
+                    elif not post and path.startswith("/api/task/") and path.endswith("/artifacts"):
+                        tid = path.removeprefix("/api/task/").removesuffix("/artifacts").strip("/")
+                        t_row = one(db, "SELECT id,line FROM tasks WHERE id=?", (tid,))
+                        result = {
+                            "workspace_dir": str(artifacts.task_workspace(store.root, t_row["line"], tid, create=False)) if local_desktop else "",
+                            "items": artifacts.list_task_artifacts(db, store.root, tid, include_abs=local_desktop),
+                        }
+                    elif not post and path.startswith("/api/task/"):
+                        tid = path.split("/")[-1]
+                        result = one(db,"SELECT t.*,c.title,c.body,c.criteria,c.flow,c.agent,c.reviewer FROM tasks t JOIN candidates c ON t.id=c.id WHERE t.id=?",(tid,))
+                        from .learning import compare
+                        result["comparison"] = compare(db,tid)
+                        result["feedback"] = next(iter(rows(db,"SELECT * FROM feedback WHERE task=?",(tid,))),None)
+                        result["steps"] = rows(db,"SELECT * FROM steps WHERE task=? ORDER BY stage",(tid,))
+                        result["events"] = rows(db,"SELECT kind,body,created FROM events WHERE task=? AND kind NOT IN ('turn_user','turn_assistant') ORDER BY id DESC",(tid,))
+                        result["release"] = next(iter(rows(db,"SELECT r.state,r.receipt,g.name AS destination FROM releases r JOIN targets g ON r.target=g.id WHERE r.task=?",(tid,))),None)
+                        result["delivery"] = next(iter(rows(db,"SELECT * FROM deliveries WHERE task=?",(tid,))),None)
+                        result["attachments"] = uploads.attachments_map(db).get(tid, [])
+                        result["artifacts"] = artifacts.list_task_artifacts(db, store.root, tid, include_abs=local_desktop)
+                        result["workspace_dir"] = str(artifacts.task_workspace(store.root, result["line"], tid, create=False)) if local_desktop else ""
+                        result["context_card"] = collab.get_context_card(db, tid)
+                        result["collab_links"] = collab.task_links_for(db, tid)
+                        mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+                        result["exec_mode"] = mode_row["value"] if mode_row else "full"
+                        result["model_params"] = task_params_map(db).get(tid, {})
+                        result["phases"] = task_phases(db, tid, result["flow"])
+                        result["turns"] = task_turns(db, tid, task_row=result, candidate_row=result)
+                        arch_row = db.execute("SELECT value FROM meta WHERE key=?", ("archive:task:" + tid,)).fetchone()
+                        result["archived_at"] = int(arch_row["value"]) if arch_row and str(arch_row["value"]).isdigit() else 0
+                        pin_row = db.execute("SELECT value FROM meta WHERE key=?", ("pin:task:" + tid,)).fetchone()
+                        result["pinned_at"] = int(pin_row["value"]) if pin_row and str(pin_row["value"]).isdigit() else 0
+                        ack_row = db.execute("SELECT value FROM meta WHERE key=?", ("ack:task:" + tid,)).fetchone()
+                        meta_ack = int(ack_row["value"]) if ack_row and str(ack_row["value"]).isdigit() else 0
+                        fb_ack = int(result["feedback"]["updated"]) if result.get("feedback") and result["feedback"].get("updated") else 0
+                        result["acked_at"] = max(meta_ack, fb_ack)
+                        result["live_activity"] = get_live_activity(tid) if result.get("status") == "running" else None
+                        result["schedules"] = schedules.for_session(db, "task", tid)
+                        result["plan"] = goals_plans.get_task_plan(db, tid)
+                        result["todolist"] = task_todolist.get_todolist(db, tid)
+                        result["queued_messages"] = task_queue.list_queue(db, tid)
+                        result["pending_question"] = task_queue.get_pending_question(db, tid)
+                        result["context_meter"] = handoff.estimate_context_meter(
+                            db,
+                            tid,
+                            candidate_row=result,
+                            turns=result.get("turns"),
+                            agent=result.get("agent"),
+                            model_params=result.get("model_params"),
+                        )
+                    elif not post and path == "/api/usage/summary":
+                        qs = parse_qs(parsed_url.query)
+                        days = int((qs.get("days") or ["30"])[0] or 30)
+                        q_line = str((qs.get("line") or [""])[0] or "") or None
+                        result = usage.usage_summary(db, days=days, line=q_line)
+                    elif not post and path == "/api/tab-bridge/grants":
+                        qs = parse_qs(parsed_url.query)
+                        q_line = str((qs.get("line") or [""])[0] or "") or None
+                        result = {"grants": tab_bridge.list_grants(db, line=q_line, include_revoked=True)}
+                    elif not post and path == "/api/ssh/nodes":
+                        qs = parse_qs(parsed_url.query)
+                        q_line = str((qs.get("line") or [""])[0] or "") or None
+                        result = {"ssh_nodes": ssh_nodes.list_nodes(db, line=q_line)}
+                    elif not post and path == "/api/remote/relay":
+                        result = {"remote_relay": relay_push.get_relay_config(db)}
+                    elif post and path == "/api/logout":
+                        db.execute("DELETE FROM sessions WHERE token=?", (session,))
+                        headers["Set-Cookie"]="apliot=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"
+                        result = {}
+                    elif post:
+                        result = mutate(db,path,data)
+                        if isinstance(result, dict) and result.get("cancel_ids"):
+                            cancel_ids.extend(result.pop("cancel_ids") or [])
+                        if path == "/api/task/action" and data.get("action") in ("pause", "stop"):
+                            tid = str(data.get("id") or "").strip()
+                            if tid:
+                                cancel_ids.append(tid)
+                    else:
+                        raise Problem("页面不存在",404)
+            for tid in cancel_ids:
+                if tid:
+                    cancel_task_process(tid)
+            self.reply(200,result,headers=headers)
+
+        def safe(self,post):
+            try:
+                self.dispatch(post)
+            except Problem as exc:
+                self.reply(exc.status,{"error":str(exc)})
+            except (ValueError,KeyError,TypeError) as exc:
+                self.reply(400,{"error":"请求参数不完整或格式错误"})
+            except Exception as exc:
+                import sqlite3
+                if isinstance(exc,sqlite3.IntegrityError):
+                    self.reply(409,{"error":"关联对象不存在或名称重复"})
+                elif not isinstance(exc,(BrokenPipeError,ConnectionResetError)):
+                    print("请求失败",type(exc).__name__,flush=True)
+                    self.reply(500,{"error":"服务暂时无法完成请求"})
+
+        def do_GET(self):
+            self.safe(False)
+
+        def do_POST(self):
+            self.safe(True)
+    return Handler

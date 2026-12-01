@@ -1,0 +1,228 @@
+"""Validated image attachments scoped by org line, stored safely under workspace root."""
+import base64
+import binascii
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+
+from .store import Problem, field, now, one, pack, rows, uid
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_ATTACHMENTS = 4
+ALLOWED_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+
+
+def detect_image_magic(raw: bytes):
+    """Return (mime, extension) for PNG/JPEG/GIF/WEBP magic bytes, else None."""
+    if len(raw) < 12:
+        return None
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", ".png")
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", ".jpg")
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ("image/gif", ".gif")
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ("image/webp", ".webp")
+    return None
+
+
+def _strip_public(item):
+    return {k: item[k] for k in ("id", "filename", "mime", "size", "url") if k in item}
+
+
+def save_upload_bytes(db, root: Path, line: str, raw: bytes, filename: str = "") -> dict:
+    """Validate raw image bytes, write safely under line-scoped uploads/, and record metadata."""
+    clean_line = str(line or "").strip()
+    if not clean_line or len(clean_line) > 64:
+        raise Problem("请选择所属组织线")
+    one(db, "SELECT id FROM lines WHERE id=?", (clean_line,))
+    if not isinstance(raw, (bytes, bytearray)) or not (1 <= len(raw) <= MAX_IMAGE_BYTES):
+        raise Problem("图片大小须在 1B 到 5MB 之间")
+    raw_bytes = bytes(raw)
+    kind = detect_image_magic(raw_bytes)
+    if not kind:
+        raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片")
+    mime, ext = kind
+    name_raw = Path(str(filename or "")).name.strip()[:80]
+    safe_name = name_raw or f"image{ext}"
+
+    up_dir = Path(root) / "uploads"
+    up_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    aid = uid()
+    rel = f"uploads/{aid}{ext}"
+    dest = up_dir / f"{aid}{ext}"
+    fd, tmp_name = tempfile.mkstemp(prefix=".up-", dir=str(up_dir))
+    try:
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(raw_bytes)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, dest)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    meta = {
+        "id": aid,
+        "line": clean_line,
+        "filename": safe_name,
+        "mime": mime,
+        "size": len(raw_bytes),
+        "ext": ext,
+        "rel": rel,
+        "created": now(),
+    }
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"upload:{aid}", pack(meta)))
+    return {
+        "id": aid,
+        "line": clean_line,
+        "filename": safe_name,
+        "mime": mime,
+        "size": len(raw_bytes),
+        "url": f"/api/office/upload/{aid}",
+    }
+
+
+def save_upload(db, root: Path, data: dict) -> dict:
+    """Validate base64 image payload, write safely under uploads/, and record metadata."""
+    line = field(data, "line", 64)
+    raw_b64 = str(data.get("data_base64") or "").strip()
+    if raw_b64.lower().startswith("data:") and "," in raw_b64:
+        raw_b64 = raw_b64.split(",", 1)[1].strip()
+    if not raw_b64 or len(raw_b64) > 7_200_000:
+        raise Problem("请提供有效的图片内容（最大 5MB）")
+    try:
+        raw = base64.b64decode(raw_b64, validate=True)
+    except (ValueError, binascii.Error):
+        raise Problem("图片数据编码无效")
+    return save_upload_bytes(db, root, line, raw, str(data.get("filename") or ""))
+
+
+def load_upload(db, root: Path, aid: str):
+    """Load an uploaded image binary after verifying ID format, metadata, and root containment."""
+    if not ALLOWED_ID_RE.match(aid or ""):
+        raise Problem("附件不存在", 404)
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"upload:{aid}",)).fetchone()
+    if not row:
+        raise Problem("附件不存在", 404)
+    meta = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
+    up_root = (Path(root) / "uploads").resolve()
+    full = (Path(root) / meta["rel"]).resolve()
+    if not full.is_relative_to(up_root) or not full.is_file():
+        raise Problem("附件不存在", 404)
+    return full.read_bytes(), meta["mime"], meta
+
+
+MAX_TASK_ATTACHMENTS = 8
+
+
+def _resolve_upload_items(db, line: str, attachment_ids) -> list[dict]:
+    if not attachment_ids:
+        return []
+    if not isinstance(attachment_ids, list):
+        raise Problem("附件列表格式无效")
+    uniq = []
+    for raw_id in attachment_ids:
+        aid = str(raw_id or "").strip()
+        if aid and aid not in uniq:
+            uniq.append(aid)
+    if len(uniq) > MAX_ATTACHMENTS:
+        raise Problem(f"单次最多附带 {MAX_ATTACHMENTS} 张图片")
+    items = []
+    for aid in uniq:
+        if not ALLOWED_ID_RE.match(aid):
+            raise Problem("附件编号无效")
+        row = db.execute("SELECT value FROM meta WHERE key=?", (f"upload:{aid}",)).fetchone()
+        if not row:
+            raise Problem("所选图片附件不存在")
+        meta = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
+        if meta.get("line") != line:
+            raise Problem("附件不属于当前组织线", 403)
+        items.append({
+            "id": aid,
+            "filename": meta["filename"],
+            "mime": meta["mime"],
+            "size": meta["size"],
+            "url": f"/api/office/upload/{aid}",
+            "rel": meta["rel"],
+        })
+    return items
+
+
+def bind_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:
+    """Bind up to MAX_ATTACHMENTS line-scoped uploads to candidate/task ID."""
+    items = _resolve_upload_items(db, line, attachment_ids)
+    if not items:
+        return []
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"cand_attachments:{cid}", pack(items)))
+    return [_strip_public(it) for it in items]
+
+
+def append_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:
+    """Append up to MAX_ATTACHMENTS uploads onto an existing task across turns (keeps latest 8)."""
+    added = _resolve_upload_items(db, line, attachment_ids)
+    if not added:
+        return []
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"cand_attachments:{cid}",)).fetchone()
+    existing = []
+    if row:
+        try:
+            raw = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
+            if isinstance(raw, list):
+                existing = [it for it in raw if isinstance(it, dict) and it.get("id")]
+        except ValueError:
+            existing = []
+    added_ids = {it["id"] for it in added}
+    merged = [it for it in existing if it.get("id") not in added_ids] + added
+    merged = merged[-MAX_TASK_ATTACHMENTS:]
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"cand_attachments:{cid}", pack(merged)))
+    return [_strip_public(it) for it in added]
+
+
+def attachments_map(db) -> dict[str, list[dict]]:
+    """Return {task_or_candidate_id: [public_attachment_dicts]} for snapshot/task APIs."""
+    out = {}
+    for row in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'cand_attachments:%'"):
+        cid = row["key"].split(":", 1)[1]
+        try:
+            items = json.loads(row["value"] or "[]")
+        except ValueError:
+            items = []
+        if isinstance(items, list) and items:
+            out[cid] = [_strip_public(it) for it in items if isinstance(it, dict)]
+    return out
+
+
+def resolved_attachments(db, cid: str, root: Path | None = None) -> list[dict]:
+    """Resolve attachment paths on disk for agent execution."""
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"cand_attachments:{cid}",)).fetchone()
+    if not row:
+        return []
+    base = Path(root).resolve() if root else None
+    if base is None:
+        dblist = db.execute("PRAGMA database_list").fetchone()
+        db_file = dblist["file"] if isinstance(dblist, sqlite3.Row) else dblist[2]
+        if db_file and db_file != ":memory:":
+            base = Path(db_file).resolve().parent
+    if base is None:
+        return []
+    up_root = (base / "uploads").resolve()
+    try:
+        items = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
+    except ValueError:
+        return []
+    resolved = []
+    for it in items if isinstance(items, list) else []:
+        rel = it.get("rel")
+        if not isinstance(rel, str):
+            continue
+        full = (base / rel).resolve()
+        if full.is_relative_to(up_root) and full.is_file():
+            resolved.append({**_strip_public(it), "path": str(full)})
+    return resolved[-MAX_ATTACHMENTS:]

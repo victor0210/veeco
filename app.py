@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+import argparse
+import html
+import importlib
+import ipaddress
+import os
+from pathlib import Path
+import secrets
+import ssl
+import threading
+from http.server import ThreadingHTTPServer
+
+from workbench.server import _detect_lan_ip, handler, set_lan_listener_status, set_subsystem_health
+from workbench.store import Store,digest,now,one,uid
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_DATA = ROOT/".runtime"
+
+
+def issue_pair(store, lifetime):
+    code = secrets.token_urlsafe(18)
+    with store.tx() as db:
+        db.execute("DELETE FROM meta WHERE key LIKE 'pair:%' AND CAST(value AS INTEGER)<=?",(now(),))
+        db.execute("INSERT INTO meta VALUES(?,?)",("pair:"+digest(code),now()+lifetime))
+    return code
+
+
+def make_pair(store, url):
+    code = issue_pair(store, 900)
+    link = url.rstrip("/")+"/#pair="+code
+    page = store.root/"配对.html"
+    page.write_text('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Veeco 配对</title><h1>连接工作台</h1><p>每个设备使用独立的一次性配对码，15 分钟有效。</p><p><a href="'+html.escape(link)+'">连接此设备</a></p><p>手机打开 '+html.escape(url)+' 后输入：</p><code>'+code+'</code>')
+    page.chmod(0o600)
+    print("一次性配对入口已写入",page,flush=True)
+
+
+def desktop_page(store):
+    # Private Finder entry. The fragment is consumed by the browser, not sent in the HTTP URL.
+    link = "http://127.0.0.1:8765/#desktop="+issue_pair(store,90)
+    page = store.root/"电脑入口.html"
+    page.write_text('<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+                    '<title>打开 Veeco</title><meta http-equiv="refresh" content="0;url='+link+'">'
+                    '<a href="'+link+'">进入电脑工作台</a>', encoding="utf-8")
+    page.chmod(0o600)
+    return page
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser()
+    p.add_argument("command",choices=("serve","worker","pair","revoke","target","desktop"))
+    p.add_argument("--data",type=Path,default=DEFAULT_DATA)
+    p.add_argument("--host",default="127.0.0.1")
+    p.add_argument("--port",type=int,default=8765)
+    p.add_argument("--cert",type=Path)
+    p.add_argument("--key",type=Path)
+    p.add_argument("--url",default="http://127.0.0.1:8765")
+    p.add_argument("--no-worker",action="store_true")
+    p.add_argument("--line",default="personal")
+    p.add_argument("--name")
+    p.add_argument("--path",type=Path)
+    p.add_argument("--kind",choices=("folder","hook","project"),default="folder")
+    args=p.parse_args()
+    store=Store(args.data)
+    if args.command=="target":
+        if not args.path or not args.name:
+            p.error("请指定已授权目标的 --path 与 --name")
+        path=args.path.resolve(strict=True)
+        if (args.kind=="folder" and not path.is_dir()) or (args.kind in ("hook","project") and not (path.is_file() and os.access(path,os.X_OK))):
+            p.error("目标目录或可执行适配器无效")
+        with store.tx() as db:
+            one(db,"SELECT id FROM lines WHERE id=?",(args.line,))
+            db.execute("INSERT INTO targets VALUES(?,?,?,?,?)",(uid(),args.line,args.name,str(path),args.kind))
+        return
+    if args.command=="desktop":
+        desktop_page(store)
+        return
+    if args.command=="pair":
+        make_pair(store,args.url)
+        return
+    if args.command=="revoke":
+        with store.tx() as db:
+            db.execute("DELETE FROM sessions")
+            db.execute("DELETE FROM meta WHERE key LIKE 'pair:%'")
+        return
+    stop = threading.Event()
+    if args.command=="worker":
+        from workbench.agents import loop
+        from workbench.knowledge import sync_loop
+        threading.Thread(target=sync_loop,args=(store,stop),daemon=True).start()
+        loop(store,stop)
+        return
+    def _start_daemon(name, module_name, attr, *, args_tuple=None, kwargs_dict=None):
+        try:
+            mod = importlib.import_module(module_name)
+            fn = getattr(mod, attr)
+            t = threading.Thread(target=fn, args=(args_tuple if args_tuple is not None else (store, stop)), kwargs=(kwargs_dict or {}), daemon=True)
+            t.start()
+            set_subsystem_health(name, "ok")
+        except Exception as exc:
+            set_subsystem_health(name, "degraded", f"{type(exc).__name__}: {exc}")
+            print(f"可选通道 {name} 已跳过（不阻塞启动）：{type(exc).__name__}: {exc}", flush=True)
+
+    secure = bool(args.cert and args.key)
+    if not secure and not ipaddress.ip_address(args.host).is_loopback:
+        p.error("非回环地址必须指定 --cert 和 --key")
+    from workbench import providers
+    with store.tx() as db:
+        providers.sync_runtime_overrides(db)
+    server = ThreadingHTTPServer((args.host,args.port),handler(store,secure,local_desktop=(args.host=="127.0.0.1" and not secure)))
+    if secure:
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(args.cert,args.key)
+        server.socket=ctx.wrap_socket(server.socket,server_side=True)
+    if not args.no_worker:
+        providers.warmup_cli_models_async(store)
+        workers = max(1, min(8, int(os.getenv("APLIOT_WORKERS", "4") or 4)))
+        _start_daemon("knowledge_sync", "workbench.knowledge", "sync_loop")
+        for worker_idx in range(workers):
+            _start_daemon(f"worker_{worker_idx}", "workbench.agents", "loop", kwargs_dict={"handle_release": worker_idx == 0})
+        _start_daemon("weekly_im", "workbench.application.im.weekly", "poll_loop")
+        _start_daemon("schedules", "workbench.schedules", "poll_loop")
+        _start_daemon("feishu_notify", "workbench.application.im.feishu", "notify_loop")
+        _start_daemon("grok", "workbench.grok", "grok_loop")
+        _start_daemon("triage", "workbench.triage", "triage_loop")
+        _start_daemon("source_poll", "workbench.sources", "poll_loop")
+    lan_state = {"server": None}
+    def _start_lan_listener():
+        try:
+            from workbench.lan_tls import ensure_lan_cert, start_lan_https_thread
+            lan_ip = _detect_lan_ip()
+            if not lan_ip:
+                set_lan_listener_status(False, "", 8766, "未检测到局域网 IP")
+                set_subsystem_health("lan_https", "skipped", "未检测到局域网 IP")
+                return
+            lan_ctx, _fp, _, _ = ensure_lan_cert(store.root, lan_ip)
+            lan_srv, lan_url, lan_err = start_lan_https_thread(
+                lan_ip, 8766, lan_ctx, handler(store, True, local_desktop=False)
+            )
+            lan_state["server"] = lan_srv
+            set_lan_listener_status(bool(lan_srv), lan_url, 8766, lan_err)
+            if lan_srv:
+                set_subsystem_health("lan_https", "ok", lan_url)
+                print(f"Veeco LAN HTTPS listening on {lan_url}", flush=True)
+            elif lan_err:
+                set_subsystem_health("lan_https", "degraded", lan_err)
+                print(f"Veeco LAN HTTPS skipped: {lan_err}", flush=True)
+        except Exception as exc:
+            set_lan_listener_status(False, "", 8766, str(exc))
+            set_subsystem_health("lan_https", "degraded", f"{type(exc).__name__}: {exc}")
+            print(f"Veeco LAN HTTPS skipped: {exc}", flush=True)
+
+    if (
+        not secure
+        and args.host in ("127.0.0.1", "localhost")
+        and int(args.port) == 8765
+        and os.getenv("APLIOT_DISABLE_LAN", "").strip() != "1"
+    ):
+        threading.Thread(target=_start_lan_listener, daemon=True).start()
+    print(f"Veeco listening on {args.host}:{args.port}",flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        stop.set()
+        lan_server = lan_state.get("server")
+        if lan_server is not None:
+            set_lan_listener_status(False, "", 8766, "")
+            lan_server.shutdown()
+            lan_server.server_close()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

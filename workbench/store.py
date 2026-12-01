@@ -1,0 +1,1649 @@
+"""Transactional personal workspace store. All mutations run under BEGIN IMMEDIATE."""
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+
+class Problem(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def uid():
+    return secrets.token_hex(12)
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def pack(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def field(data, key, limit=8000, default=""):
+    value = data.get(key, default)
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise Problem(f"请检查 {key}（1–{limit} 字）")
+    return value if key in ("body","output") else value.strip()
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS lines(id TEXT PRIMARY KEY,name TEXT UNIQUE NOT NULL,share INTEGER DEFAULT 0,learn INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS goals(id TEXT PRIMARY KEY,line TEXT NOT NULL REFERENCES lines,title TEXT,metric TEXT,due TEXT);
+CREATE TABLE IF NOT EXISTS targets(id TEXT PRIMARY KEY,line TEXT REFERENCES lines,name TEXT,path TEXT,kind TEXT,UNIQUE(line,name));
+CREATE TABLE IF NOT EXISTS candidates(id TEXT PRIMARY KEY,line TEXT NOT NULL REFERENCES lines,goal TEXT,title TEXT,
+ body TEXT,criteria TEXT,flow TEXT,agent TEXT,reviewer TEXT,target TEXT REFERENCES targets,source TEXT,external TEXT,status TEXT DEFAULT 'pending',
+ version INTEGER DEFAULT 1,created INTEGER, UNIQUE(line,source,external));
+CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY REFERENCES candidates,line TEXT REFERENCES lines,status TEXT,
+ revision INTEGER DEFAULT 1,stage INTEGER DEFAULT 0,priority INTEGER DEFAULT 1,wake INTEGER DEFAULT 0,reason TEXT DEFAULT '',
+ lease TEXT DEFAULT '',expires INTEGER DEFAULT 0,tries INTEGER DEFAULT 0,created INTEGER,updated INTEGER);
+CREATE TRIGGER IF NOT EXISTS task_revision AFTER UPDATE OF status,stage,priority,reason,wake,updated ON tasks WHEN NEW.revision=OLD.revision
+BEGIN UPDATE tasks SET revision=OLD.revision+1 WHERE id=NEW.id; END;
+CREATE TABLE IF NOT EXISTS steps(task TEXT REFERENCES tasks,stage INTEGER,output TEXT,agent TEXT,created INTEGER,
+ PRIMARY KEY(task,stage));
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,task TEXT REFERENCES tasks,kind TEXT,body TEXT,created INTEGER);
+CREATE TABLE IF NOT EXISTS deliveries(task TEXT PRIMARY KEY REFERENCES tasks,body TEXT,hash TEXT,created INTEGER);
+CREATE TABLE IF NOT EXISTS releases(task TEXT PRIMARY KEY REFERENCES tasks,target TEXT REFERENCES targets,body TEXT,hash TEXT,
+ state TEXT,attempt TEXT DEFAULT '',expires INTEGER DEFAULT 0,receipt TEXT DEFAULT '',tries INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY,line TEXT REFERENCES lines,task TEXT,body TEXT,created INTEGER);
+CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY,line TEXT,flow TEXT,stage INTEGER,agent TEXT,ok INTEGER,
+ reason TEXT,task TEXT REFERENCES tasks,created INTEGER,policy TEXT);
+CREATE TABLE IF NOT EXISTS tips(id TEXT PRIMARY KEY,line TEXT REFERENCES lines,flow TEXT,origin TEXT REFERENCES tasks,
+ advice TEXT,state TEXT,created INTEGER,UNIQUE(line,flow,advice));
+CREATE TABLE IF NOT EXISTS trials(task TEXT PRIMARY KEY REFERENCES tasks,lesson TEXT REFERENCES tips,first_pass INTEGER);
+CREATE TABLE IF NOT EXISTS forecasts(task TEXT PRIMARY KEY REFERENCES tasks,prediction TEXT,signal TEXT);
+CREATE TABLE IF NOT EXISTS feedback(task TEXT PRIMARY KEY REFERENCES tasks,rating TEXT,lesson TEXT,version INTEGER,updated INTEGER);
+CREATE TABLE IF NOT EXISTS refs(task TEXT REFERENCES tasks,note TEXT REFERENCES notes,PRIMARY KEY(task,note));
+CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,line TEXT REFERENCES lines,name TEXT,kind TEXT,scope TEXT,
+ token TEXT UNIQUE, enabled INTEGER DEFAULT 1, cursor TEXT DEFAULT '',health TEXT DEFAULT '待接收',UNIQUE(line,name));
+CREATE TABLE IF NOT EXISTS triage(candidate TEXT PRIMARY KEY REFERENCES candidates,mode TEXT,state TEXT,after INTEGER DEFAULT 0,
+ lease TEXT DEFAULT '',tries INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS incoming(source TEXT REFERENCES sources,key TEXT,result TEXT,PRIMARY KEY(source,key));
+CREATE TABLE IF NOT EXISTS callbacks(token TEXT PRIMARY KEY,task TEXT UNIQUE REFERENCES tasks,lease TEXT,expires INTEGER);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,until INTEGER,id TEXT UNIQUE,name TEXT);
+CREATE TABLE IF NOT EXISTS usage_records(id TEXT PRIMARY KEY,task TEXT,line TEXT,stage INTEGER,engine TEXT,model TEXT,
+ input_tokens INTEGER DEFAULT 0,output_tokens INTEGER DEFAULT 0,cache_read_tokens INTEGER DEFAULT 0,
+ cache_write_tokens INTEGER DEFAULT 0,cache_reported INTEGER DEFAULT 0,estimated_cost REAL DEFAULT 0.0,
+ currency TEXT DEFAULT 'USD',created INTEGER);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
+"""
+FLOWS = {"quick": ["直接回复"], "brief": ["交付草稿", "验收"], "research": ["调研", "撰写报告", "验收"],
+         "build": ["调研", "设计", "研发", "测试与验收"], "archive": ["整理原文", "核对原文"]}
+PLAN_CONFIRM_PHASE = "制定方案"
+BRIEF_PLANNED_PHASES = ["思考规划", "交付草稿", "验收"]
+PLANNING_PHASES = frozenset({"思考规划", "制定方案", "调研", "设计"})
+REVIEW_PHASES = frozenset({"核对原文", "验收", "测试与验收"})
+MODEL_AGENTS = frozenset({
+    "model:openai", "model:anthropic", "model:gemini", "model:grok", "model:deepseek", "model:qwen", "model:custom",
+})
+AGENTS = {"auto", "codex", "claude", "deepseek", "antigravity", "grokbot"} | MODEL_AGENTS
+
+
+def is_valid_agent_spec(agent: str) -> bool:
+    from . import providers
+    return providers.is_valid_agent_spec(str(agent or "").strip(), allow_auto=True, allow_none=False)
+
+
+def task_phases(db, task_id: str, flow: str) -> list[str]:
+    row = db.execute("SELECT value FROM meta WHERE key=?", ("task_phases:" + str(task_id or ""),)).fetchone()
+    if row and row["value"]:
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, list) and parsed and all(isinstance(x, str) and x.strip() for x in parsed):
+                return [str(x).strip() for x in parsed]
+        except (ValueError, TypeError):
+            pass
+    return list(FLOWS.get(flow, FLOWS["brief"]))
+
+
+def task_stage_specs(db, task_id: str) -> list[dict]:
+    row = db.execute("SELECT value FROM meta WHERE key=?", ("task_stage_specs:" + str(task_id or ""),)).fetchone()
+    if row and row["value"]:
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, list) and parsed:
+                return [
+                    {
+                        "id": str(it.get("id") or f"stage_{i + 1}"),
+                        "name": str(it.get("name") or f"环节 {i + 1}"),
+                        "role": str(it.get("role") or "execute") if str(it.get("role") or "") in ("plan", "execute", "review") else "execute",
+                        "role_label": str(it.get("role_label") or ""),
+                        "duty": str(it.get("duty") or ""),
+                        "agent": str(it.get("agent") or "auto"),
+                    }
+                    for i, it in enumerate(parsed)
+                    if isinstance(it, dict)
+                ]
+        except (ValueError, TypeError):
+            pass
+    return []
+
+
+def task_params_map(db) -> dict[str, dict[str, str]]:
+    """Return {task_or_candidate_id: compact_model_params} from SQLite meta."""
+    from . import providers
+    out: dict[str, dict[str, str]] = {}
+    for row in rows(db, "SELECT key,value FROM meta WHERE key LIKE 'task_params:%'"):
+        tid = row["key"].split(":", 1)[1]
+        try:
+            parsed = json.loads(row["value"] or "{}")
+        except (ValueError, TypeError):
+            parsed = {}
+        cleaned = providers.compact_model_params(parsed if isinstance(parsed, dict) else {})
+        if tid and cleaned:
+            out[tid] = cleaned
+    return out
+
+
+def save_task_params(db, tid: str, raw_params, *, strict: bool = True) -> dict[str, str]:
+    from . import providers
+    clean_id = str(tid or "").strip()
+    if not clean_id:
+        return {}
+    norm = providers.normalize_model_params(raw_params, strict=strict)
+    compact = {k: v for k, v in norm.items() if v}
+    key = "task_params:" + clean_id
+    if compact:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, json.dumps(compact, ensure_ascii=False)))
+    else:
+        db.execute("DELETE FROM meta WHERE key=?", (key,))
+    return compact
+
+
+def _is_routing_agent(agent: str) -> bool:
+    norm = str(agent or "").strip().lower()
+    return norm == "auto" or norm.startswith("route:")
+
+
+def _sync_task_phases_for_confirm(db, tid: str, flow: str, agent: str) -> None:
+    if db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone():
+        return
+    if flow not in ("archive", "quick") and _is_routing_agent(agent):
+        from . import providers, uploads
+        c = db.execute("SELECT title,body FROM candidates WHERE id=?", (tid,)).fetchone()
+        atts = uploads.resolved_attachments(db, tid)
+        mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + str(tid or ""),)).fetchone()
+        task_mode = mode_row[0] if mode_row else "full"
+        text = f"{c['title']}\n{c['body']}" if c else ""
+        routing = providers.resolve_effective_routing_policy(
+            db, agent_spec=agent, text=text, flow=flow, has_attachments=bool(atts), task_mode=task_mode,
+        )
+        stages = routing.get("stages") or []
+        if routing.get("mode") == "role" and routing.get("custom_stages") and stages and (flow != "brief" or routing.get("brief_plan", True)):
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps([st["name"] for st in stages], ensure_ascii=False)))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_stage_specs:" + tid, json.dumps(stages, ensure_ascii=False)))
+            return
+        if flow == "brief" and routing.get("brief_plan_effective"):
+            db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(BRIEF_PLANNED_PHASES, ensure_ascii=False)))
+            return
+    db.execute("DELETE FROM meta WHERE key IN (?,?)", ("task_phases:" + tid, "task_stage_specs:" + tid))
+CATALOG = {
+    "verify": "内容交付后复算 SHA-256，并与交付回执比对。在 UTF-8 文本样例上可独立验证。",
+    "resume": "逐阶段保存输出和输入版本；恢复时从第一个没有成功记录的阶段继续。",
+}
+
+
+class Store:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.path = self.root / "workbench.sqlite3"
+        with self.tx() as db:
+            version=db.execute("PRAGMA user_version").fetchone()[0]
+            if version>5:
+                raise RuntimeError("数据文件来自更高版本，请使用匹配的工作台版本")
+            from .knowledge import SCHEMA as knowledge_schema
+            from .workflows import SCHEMA as workflow_schema
+            from .schedules import SCHEMA as schedules_schema
+            from .application.im.weekly import SCHEMA as weekly_schema
+            from .agent_core import SCHEMA as agent_schema
+            from .artifacts import SCHEMA as artifacts_schema
+            from .collab import SCHEMA as collab_schema
+            from .line_context import SCHEMA as line_context_schema
+            from .goals_plans import SCHEMA as goals_plans_schema
+            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+collab_schema+line_context_schema+goals_plans_schema+"\nPRAGMA user_version=5; COMMIT;")
+            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('personal','个人工作')")
+        with closing(self.connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    @contextmanager
+    def tx(self):
+        db = self.connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+
+def now():
+    return int(time.time())
+
+
+def rows(db, sql, args=()):
+    return [dict(row) for row in db.execute(sql, args)]
+
+
+def one(db, sql, args=()):
+    row = db.execute(sql, args).fetchone()
+    if not row:
+        raise Problem("记录不存在", 404)
+    return dict(row)
+
+
+def event(db, task, kind, body):
+    db.execute("INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)", (task,kind,body,now()))
+
+
+_ARCHIVE_FLOW_RE = re.compile(r"原文归档|逐字保留|归档原文|保留原文|原样归档")
+_BUILD_FLOW_RE = re.compile(
+    r"写代码|改代码|修\s*bug|修复|重构|开发|实现|接口|单测|单元测试|集成测试|脚本|编译|构建|部署|样式|前端|后端|数据库|迁移|"
+    r"\b(?:git|pr|commit|diff|sql|css|html|python|typescript|javascript|swift|react|vue|api|cli|bug|fix|refactor)\b",
+    re.I,
+)
+_CODE_HINT_RE = re.compile(r"\.(?:py|js|ts|tsx|jsx|css|html|swift|go|rs|java|json|sql|sh)\b|报错|异常|测试失败", re.I)
+_RESEARCH_FLOW_RE = re.compile(r"调研|竞品|对比|分析|研究|检索|搜集|查一下|查查|搜索一下|前两页|产品情况|市场|趋势|方案评估|报告|综述")
+_QUICK_URL_OR_DOMAIN_RE = re.compile(
+    r"https?://|\b[a-z0-9-]+\.(?:com|cn|io|ai|org|net|xin|dev|app|co|me|cc|tv|gov|edu)\b",
+    re.I,
+)
+_QUICK_FILE_RE = re.compile(
+    r"(?:^|\s)(?:/Users/|~/)|"
+    r"\.(?:csv|tsv|md|markdown|json|jsonl|py|js|mjs|cjs|ts|tsx|jsx|css|html|htm|xml|yaml|yml|toml|sql|sh|zsh|swift|rs|go|c|h|cpp|xlsx|xls|pdf|png|jpg|jpeg|webp|gif|txt|svg|docx?|pptx?)\b",
+    re.I,
+)
+_QUICK_HEAVY_RE = re.compile(
+    r"导出|生成|保存|写入|创建|新建|整理|汇总|抓取|爬取|打开|点击|截图|截屏|登录|扫码|搜索|查询|翻译|改写|润色|扩写|起草|撰写|"
+    r"周报|日报|月报|方案|计划|表格|图表|PPT|PDF|CSV|Excel|Markdown|文档|邮件|飞书|微信|日程|天气|股价|汇率|新闻|报价|价格|官网|教程|步骤|"
+    r"帮我(?:查|找|做|写|看|核|算|改|建|删|发|读|分析|总结|梳理)",
+    re.I,
+)
+_QUICK_PING_RE = re.compile(
+    r"^(?:test(?:ing)?\d*|demo\d*|ping|pong|hello|hi+|hey+|yo+|ok(?:ay)?|好的|收到|测试(?:一下)?|试试|在吗|在不在|"
+    r"你好|您好|哈喽|嗨+|早安|晚安|谢谢|感谢|哈哈+|呵呵+|嗯+|啊+|哦+|\d{1,6}|[a-z]{1,6}\d{1,4})[\s!！?？。.,，~～]*$",
+    re.I,
+)
+_QUICK_QA_RE = re.compile(
+    r"(?:你是谁|你叫什么|你能做什么|你能干嘛|有什么功能|怎么用你|介绍一下你自己|"
+    r"^\s*\d+\s*[+\-*/×÷]\s*\d+|等于几|是什么意思|怎么读|怎么拼|星期几|几点)",
+    re.I,
+)
+
+
+def is_quick_request(
+    title: str,
+    body: str,
+    *,
+    has_attachments: bool = False,
+    exec_mode: str = "full",
+    target: str = "",
+) -> bool:
+    """Return True when input is a trivial ping/test/greeting or ultra-short simple Q&A."""
+    if has_attachments or str(exec_mode or "").strip().lower() == "computer_use" or bool(str(target or "").strip()):
+        return False
+    t_str = str(title or "").strip()
+    b_str = str(body or "").strip()
+    if not t_str:
+        combined = b_str
+    elif not b_str or t_str == b_str or b_str.startswith(t_str.rstrip("…")) or t_str.rstrip("？?！!。.") == b_str.rstrip("？?！!。."):
+        combined = b_str or t_str
+    else:
+        combined = f"{t_str}\n{b_str}"
+    combined = combined.strip()
+    if not combined:
+        return False
+    lines = [ln for ln in combined.splitlines() if ln.strip()]
+    if len(lines) >= 3 or len(combined) > 80:
+        return False
+    if (
+        _QUICK_URL_OR_DOMAIN_RE.search(combined)
+        or _QUICK_FILE_RE.search(combined)
+        or _ARCHIVE_FLOW_RE.search(combined)
+        or _BUILD_FLOW_RE.search(combined)
+        or _RESEARCH_FLOW_RE.search(combined)
+        or _CODE_HINT_RE.search(combined)
+        or _QUICK_HEAVY_RE.search(combined)
+    ):
+        return False
+    if len(lines) == 1 and _QUICK_PING_RE.match(lines[0]):
+        return True
+    if len(lines) == 1 and len(combined) <= 45 and _QUICK_QA_RE.search(combined):
+        return True
+    return False
+
+
+def infer_flow(
+    title: str,
+    body: str,
+    *,
+    agent: str = "auto",
+    line_ctx: dict | None = None,
+    has_attachments: bool = False,
+    exec_mode: str = "full",
+    target: str = "",
+) -> str:
+    """Infer execution flow from user request and line context when flow is auto/omitted."""
+    if str(agent or "").strip().lower() == "local":
+        return "archive"
+    text = f"{title or ''}\n{body or ''}".strip()
+    if _ARCHIVE_FLOW_RE.search(text):
+        return "archive"
+    if _BUILD_FLOW_RE.search(text):
+        return "build"
+    if line_ctx and line_ctx.get("root_path") and line_ctx.get("path_exists") and _CODE_HINT_RE.search(text):
+        return "build"
+    if _RESEARCH_FLOW_RE.search(text):
+        return "research"
+    if is_quick_request(title, body, has_attachments=has_attachments, exec_mode=exec_mode, target=target):
+        return "quick"
+    default_flow = str((line_ctx or {}).get("default_flow") or "").strip().lower()
+    if default_flow in FLOWS:
+        return default_flow
+    return "brief"
+
+
+def create_candidate(db, data, source="手动", external=None):
+    line = field(data,"line",64)
+    one(db,"SELECT id FROM lines WHERE id=?", (line,))
+    goal = data.get("goal") or None
+    if goal:
+        one(db,"SELECT id FROM goals WHERE id=? AND line=?", (goal,line))
+    from . import providers
+    agent = providers.normalize_agent_spec(data.get("agent", "auto"))
+    reviewer = providers.normalize_agent_spec(data.get("reviewer", agent))
+    if not is_valid_agent_spec(agent) or not is_valid_agent_spec(reviewer):
+        raise Problem("未知流程或执行者")
+    title = field(data,"title",180)
+    body = field(data,"body",40000,default=title)
+    raw_flow = str(data.get("flow") or "").strip().lower()
+    if raw_flow in ("", "auto"):
+        from . import line_context
+        lctx = line_context.get_line_context(db, line)
+        flow = infer_flow(
+            title,
+            body,
+            agent=agent,
+            line_ctx=lctx,
+            has_attachments=bool(data.get("attachments")),
+            exec_mode=str(data.get("exec_mode") or "full"),
+            target=str(data.get("target") or ""),
+        )
+    else:
+        flow = raw_flow
+    if flow not in FLOWS:
+        raise Problem("未知流程或执行者")
+    default_criteria = (
+        "逐字保留原文并校验内容摘要"
+        if flow == "archive"
+        else ("" if flow == "quick" else ("附真实构建验证与改动说明" if flow == "build" else "完整回应交办内容，注明依据和待验证事项"))
+    )
+    raw_criteria = data.get("criteria")
+    if flow == "archive":
+        criteria = "逐字保留原文并校验内容摘要"
+    elif flow == "quick" and not (isinstance(raw_criteria, str) and raw_criteria.strip()):
+        criteria = ""
+    else:
+        criteria = field(data, "criteria", 3000) if isinstance(raw_criteria, str) and raw_criteria.strip() else default_criteria
+    target = data.get("target") or None
+    if target:
+        one(db,"SELECT id FROM targets WHERE id=? AND line=?", (target,line))
+    cid = uid()
+    db.execute("""INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,created)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
+    return cid
+
+
+def archive_map(db):
+    """Return {(kind, id): archived_ts} from SQLite meta keys."""
+    arch = {}
+    for row in rows(db, "SELECT key,value FROM meta WHERE key LIKE 'archive:%'"):
+        parts = row["key"].split(":", 2)
+        if len(parts) == 3 and str(row["value"]).isdigit():
+            arch[(parts[1], parts[2])] = int(row["value"])
+    return arch
+
+
+def set_archived(db, kind, item_id, archived=True):
+    """Archive/hide or restore a finished/inactive task, candidate, or thread."""
+    clean_kind = str(kind or "").strip()
+    clean_id = str(item_id or "").strip()
+    if clean_kind not in ("task", "candidate", "thread") or not clean_id or len(clean_id) > 120:
+        raise Problem("无效的归档对象")
+    if clean_kind == "task":
+        row = one(db, "SELECT id,line,status FROM tasks WHERE id=?", (clean_id,))
+        if archived and row["status"] in ("queued", "running", "publishing", "remote"):
+            raise Problem("任务正在队列或执行中，请先暂停或等待完成后再归档", 409)
+    elif clean_kind == "candidate":
+        row = one(db, "SELECT id,line,status FROM candidates WHERE id=?", (clean_id,))
+        if archived and row["status"] != "pending":
+            raise Problem("仅待确认候选可归档", 409)
+    else:
+        one(db, "SELECT id,line FROM agent_threads WHERE id=?", (clean_id,))
+    key = f"archive:{clean_kind}:{clean_id}"
+    if archived:
+        db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (key, str(now())))
+        stored = int(one(db, "SELECT value FROM meta WHERE key=?", (key,))["value"])
+    else:
+        db.execute("DELETE FROM meta WHERE key=?", (key,))
+        stored = 0
+    return {"kind": clean_kind, "id": clean_id, "archived": bool(archived), "archived_at": stored}
+
+
+def pin_map(db):
+    """Return {(kind, id): pinned_ts} from SQLite meta keys."""
+    pins = {}
+    for row in rows(db, "SELECT key,value FROM meta WHERE key LIKE 'pin:%'"):
+        parts = row["key"].split(":", 2)
+        if len(parts) == 3 and str(row["value"]).isdigit():
+            pins[(parts[1], parts[2])] = int(row["value"])
+    return pins
+
+
+def set_pinned(db, kind, item_id, pinned=True):
+    """Pin or unpin a project line, task, candidate, or chat thread."""
+    clean_kind = str(kind or "").strip().lower()
+    clean_id = str(item_id or "").strip()
+    if clean_kind not in ("line", "task", "candidate", "thread") or not clean_id or len(clean_id) > 120:
+        raise Problem("无效的置顶对象", 400)
+    if clean_kind == "line":
+        one(db, "SELECT id FROM lines WHERE id=?", (clean_id,))
+    elif clean_kind == "task":
+        one(db, "SELECT id FROM tasks WHERE id=?", (clean_id,))
+    elif clean_kind == "candidate":
+        one(db, "SELECT id FROM candidates WHERE id=?", (clean_id,))
+    else:
+        one(db, "SELECT id FROM agent_threads WHERE id=?", (clean_id,))
+    key = f"pin:{clean_kind}:{clean_id}"
+    if pinned:
+        db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (key, str(now())))
+        stored = int(one(db, "SELECT value FROM meta WHERE key=?", (key,))["value"])
+    else:
+        db.execute("DELETE FROM meta WHERE key=?", (key,))
+        stored = 0
+    return {"ok": True, "kind": clean_kind, "id": clean_id, "pinned": bool(pinned), "pinned_at": stored}
+
+
+def rename_item(db, kind: str, item_id: str, new_title: str) -> dict:
+    """Rename a project line, agent chat thread, task, or pending candidate."""
+    clean_kind = str(kind or "").strip().lower()
+    clean_id = str(item_id or "").strip()
+    title = str(new_title or "").strip()
+    if clean_kind not in ("line", "thread", "task", "candidate") or not clean_id:
+        raise Problem("请指定要重命名的条目", 400)
+
+    if clean_kind == "line":
+        if not title or len(title) > 60:
+            raise Problem("请检查项目名称（1–60 字）")
+        row = one(db, "SELECT id, name FROM lines WHERE id=?", (clean_id,))
+        if title != row["name"]:
+            dup = db.execute("SELECT id FROM lines WHERE name=? AND id!=?", (title, clean_id)).fetchone()
+            if dup:
+                raise Problem("已存在同名项目，请换一个名称", 409)
+            db.execute("UPDATE lines SET name=? WHERE id=?", (title, clean_id))
+        return {"ok": True, "kind": "line", "id": clean_id, "name": title, "title": title}
+
+    if clean_kind == "thread":
+        if not title or len(title) > 120:
+            raise Problem("请检查会话名称（1–120 字）")
+        row = one(db, "SELECT id, line, title FROM agent_threads WHERE id=?", (clean_id,))
+        db.execute("UPDATE agent_threads SET title=?, updated=? WHERE id=?", (title, now(), clean_id))
+        return {"ok": True, "kind": "thread", "id": clean_id, "title": title, "line": row["line"]}
+
+    if not title or len(title) > 180:
+        raise Problem("请检查名称（1–180 字）")
+    row = one(db, "SELECT id, line, title FROM candidates WHERE id=?", (clean_id,))
+    db.execute("UPDATE candidates SET title=? WHERE id=?", (title, clean_id))
+    has_task = db.execute("SELECT id FROM tasks WHERE id=?", (clean_id,)).fetchone()
+    if has_task:
+        db.execute("UPDATE tasks SET updated=? WHERE id=?", (now(), clean_id))
+    return {"ok": True, "kind": clean_kind, "id": clean_id, "title": title, "line": row["line"]}
+
+
+def delete_item(db, kind: str, item_id: str) -> dict:
+    """Permanently delete a task (any status), candidate, or chat thread with full FK cleanup."""
+    clean_kind = str(kind or "").strip().lower()
+    clean_id = str(item_id or "").strip()
+    if clean_kind not in ("task", "candidate", "thread") or not clean_id:
+        raise Problem("请指定要删除的条目", 400)
+
+    if clean_kind == "thread":
+        row = one(db, "SELECT id, line, title FROM agent_threads WHERE id=?", (clean_id,))
+        db.execute("UPDATE schedules SET session_kind='', session_id='' WHERE session_kind='thread' AND session_id=?", (clean_id,))
+        db.execute("DELETE FROM agent_messages WHERE thread=?", (clean_id,))
+        db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (f"archive:thread:{clean_id}", f"pin:thread:{clean_id}", f"thread_exec:{clean_id}"))
+        db.execute("DELETE FROM agent_threads WHERE id=?", (clean_id,))
+        return {
+            "ok": True,
+            "kind": "thread",
+            "id": clean_id,
+            "title": row["title"],
+            "line": row["line"],
+            "was_active": False,
+            "stopped_task_ids": [],
+            "cleanup_artifacts": [],
+        }
+
+    if clean_kind == "candidate":
+        task_exists = db.execute("SELECT id FROM tasks WHERE id=?", (clean_id,)).fetchone()
+        if not task_exists:
+            row = one(db, "SELECT id, line, title FROM candidates WHERE id=?", (clean_id,))
+            db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
+            db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
+            db.execute(
+                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?)",
+                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}"),
+            )
+            db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
+            return {
+                "ok": True,
+                "kind": "candidate",
+                "id": clean_id,
+                "title": row["title"],
+                "line": row["line"],
+                "was_active": False,
+                "stopped_task_ids": [],
+                "cleanup_artifacts": [],
+            }
+        clean_kind = "task"
+
+    row = db.execute(
+        "SELECT t.id, t.line, t.status, c.title FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.id=?",
+        (clean_id,),
+    ).fetchone()
+    if not row:
+        raise Problem("任务不存在或已删除", 404)
+    was_active = row["status"] in ("running", "queued", "publishing", "remote")
+
+    db.execute("UPDATE schedules SET session_kind='', session_id='' WHERE session_kind='task' AND session_id=?", (clean_id,))
+    db.execute("UPDATE schedules SET last_task_id='' WHERE last_task_id=?", (clean_id,))
+    db.execute("UPDATE workflows SET origin=NULL WHERE origin=?", (clean_id,))
+    db.execute("UPDATE tips SET origin=NULL WHERE origin=?", (clean_id,))
+    db.execute("DELETE FROM knowledge_exports WHERE note IN (SELECT id FROM notes WHERE task=?)", (clean_id,))
+    db.execute("DELETE FROM refs WHERE task=? OR note IN (SELECT id FROM notes WHERE task=?)", (clean_id, clean_id))
+    db.execute("DELETE FROM notes WHERE task=?", (clean_id,))
+    for tbl in (
+        "steps", "events", "deliveries", "releases", "observations",
+        "trials", "forecasts", "feedback", "callbacks", "task_context_cards", "task_artifacts", "task_plans",
+    ):
+        db.execute(f"DELETE FROM {tbl} WHERE task=?", (clean_id,))
+    db.execute("DELETE FROM task_links WHERE src_task=? OR dst_task=?", (clean_id, clean_id))
+    db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
+    db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
+    db.execute(
+        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"task_mode:{clean_id}",
+            f"task_phases:{clean_id}",
+            f"task_stage_specs:{clean_id}",
+            f"task_params:{clean_id}",
+            f"task_todolist:{clean_id}",
+            f"takeover:{clean_id}",
+            f"ack:task:{clean_id}",
+            f"archive:task:{clean_id}",
+            f"archive:candidate:{clean_id}",
+            f"pin:task:{clean_id}",
+            f"pin:candidate:{clean_id}",
+        ),
+    )
+    db.execute("DELETE FROM tasks WHERE id=?", (clean_id,))
+    db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
+    return {
+        "ok": True,
+        "kind": "task",
+        "id": clean_id,
+        "title": row["title"],
+        "line": row["line"],
+        "was_active": was_active,
+        "stopped_task_ids": [clean_id] if was_active else [],
+        "cleanup_artifacts": [(row["line"], clean_id)],
+    }
+
+
+def ack_map(db):
+    """Return {task_id: acked_ts} combining explicit sign-offs and user feedback."""
+    acks = {}
+    for row in rows(db, "SELECT key,value FROM meta WHERE key LIKE 'ack:task:%'"):
+        tid = row["key"].removeprefix("ack:task:")
+        if tid and str(row["value"]).isdigit():
+            acks[tid] = max(acks.get(tid, 0), int(row["value"]))
+    for row in rows(db, "SELECT task,updated FROM feedback"):
+        tid = row["task"]
+        ts = int(row["updated"] or 0)
+        acks[tid] = max(acks.get(tid, 0), ts if ts > 0 else 1)
+    return acks
+
+
+def ack_tasks(db, task_ids, acked=True):
+    """Explicitly mark delivered task(s) as reviewed/acknowledged (or undo) to free office desk."""
+    if not isinstance(task_ids, list) or not 1 <= len(task_ids) <= 50:
+        raise Problem("请选择 1–50 项")
+    cleaned = []
+    seen = set()
+    for raw in task_ids:
+        tid = str(raw or "").strip()
+        if not tid or len(tid) > 120:
+            raise Problem("无效的任务标识")
+        if tid not in seen:
+            seen.add(tid)
+            cleaned.append(tid)
+    out = []
+    stamp = now()
+    for tid in cleaned:
+        row = one(db, "SELECT id,status FROM tasks WHERE id=?", (tid,))
+        if acked and row["status"] != "done":
+            raise Problem("仅已交付任务可标记验收", 409)
+        key = "ack:task:" + tid
+        if acked:
+            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (key, str(stamp)))
+            stored = int(one(db, "SELECT value FROM meta WHERE key=?", (key,))["value"])
+        else:
+            db.execute("DELETE FROM meta WHERE key=?", (key,))
+            stored = 0
+        out.append({"id": tid, "acked_at": stored})
+    return {"acked": bool(acked), "items": out}
+
+
+def confirm(db, ids):
+    if not isinstance(ids,list) or not 1 <= len(ids) <= 50:
+        raise Problem("请选择 1–50 项")
+    line = None
+    for item in ids:
+        c = one(db,"SELECT * FROM candidates WHERE id=?", (item["id"],))
+        if line and line != c["line"]:
+            raise Problem("请在同一组织线内批量确认")
+        line = c["line"]
+        if c["version"] != item.get("version") or c["status"] not in ("pending","confirmed"):
+            raise Problem("候选已变化，请刷新后查看",409)
+        if c["status"] == "confirmed":
+            continue
+        mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
+        mode = mode_row[0] if mode_row else "full"
+        if mode == "computer_use":
+            from .agents import validate_computer_use_assignment
+            validate_computer_use_assignment(c["agent"], c["flow"])
+        db.execute("UPDATE candidates SET status='confirmed' WHERE id=?", (c["id"],))
+        db.execute("DELETE FROM meta WHERE key IN (?,?)", ("archive:candidate:" + c["id"], "archive:task:" + c["id"]))
+        cand_pin = db.execute("SELECT value FROM meta WHERE key=?", ("pin:candidate:" + c["id"],)).fetchone()
+        if cand_pin:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("pin:task:" + c["id"], cand_pin["value"]))
+            db.execute("DELETE FROM meta WHERE key=?", ("pin:candidate:" + c["id"],))
+        db.execute("INSERT INTO tasks(id,line,status,created,updated) VALUES(?,?,'queued',?,?)",
+                   (c["id"],line,now(),now()))
+        _sync_task_phases_for_confirm(db, c["id"], c["flow"], c["agent"])
+        if _is_routing_agent(c["agent"]) and c["flow"] != "archive" and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
+            from . import task_todolist, uploads
+            has_atts = bool(uploads.attachments_map(db).get(c["id"]))
+            task_todolist.seed_heuristic_todolist(
+                db,
+                c["id"],
+                title=c["title"],
+                body=c["body"],
+                flow=c["flow"],
+                round_no=1,
+                line=line,
+                has_attachments=has_atts,
+                task_mode=mode,
+            )
+        prediction = item.get("prediction")
+        if prediction in ("一次通过","需要返工"):
+            db.execute("INSERT INTO forecasts VALUES(?,?,?)",(c["id"],prediction,str(item.get("signal",""))[:400]))
+        event(db,c["id"],"confirmed","用户已确认任务范围、验收条件和工作台交付目标")
+        if not _is_routing_agent(c["agent"]) and c["agent"] != "local" and c["flow"] != "archive":
+            from . import smart_routing
+            smart_routing.record_manual_override(
+                db, line, f"{c['title']} {c['body']}", c["flow"], c["agent"],
+                task_mode=mode,
+            )
+        if c["flow"] != "quick":
+            from . import collab
+            collab.upsert_context_card(db, c["id"])
+
+
+def ingest(db, src, data):
+    key = field(data,"message_id",300)
+    known = db.execute("SELECT result FROM incoming WHERE source=? AND key=?", (src["id"],key)).fetchone()
+    if known:
+        return json.loads(known[0])
+    body = field(data,"body",40000)
+    task = data.get("task")
+    if task:
+        t = one(db,"SELECT * FROM tasks WHERE id=? AND line=?", (task,src["line"]))
+        event(db,task,"material",body)
+        if t["status"] == "waiting" and t["reason"] == "source:"+src["id"]:
+            db.execute("DELETE FROM meta WHERE key=?", ("archive:task:" + task,))
+            db.execute("UPDATE tasks SET status='queued',reason='',wake=0,updated=? WHERE id=?", (now(),task))
+        result = {"task":task}
+    else:
+        cid = create_candidate(db,{"line":src["line"],"title":data.get("title") or body[:90],"body":body},
+                               src["id"],key)
+        from .triage import schedule
+        schedule(db,cid)
+        result = {"candidate":cid}
+    db.execute("INSERT INTO incoming VALUES(?,?,?)",(src["id"],key,pack(result)))
+    db.execute("UPDATE sources SET health=? WHERE id=?",("已接收 · "+time.strftime("%m-%d %H:%M"),src["id"]))
+    return result
+
+
+def task_action(db, tid, action, data):
+    t = one(db,"SELECT * FROM tasks WHERE id=?", (tid,))
+    if data.get("revision") != t["revision"]:
+        raise Problem("任务已在其他终端更新，请刷新后重试",409)
+    if action == "config":
+        if t["status"] == "publishing":
+            raise Problem("外部交付已开始，请等待核实结果", 409)
+        c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
+        raw_agent = data.get("agent")
+        from . import providers
+        next_agent = providers.normalize_agent_spec(c["agent"] if raw_agent is None or str(raw_agent).strip() == "" else str(raw_agent))
+        if not is_valid_agent_spec(next_agent):
+            raise Problem("未知执行者")
+        mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+        task_mode = mode_row[0] if mode_row else "full"
+        if task_mode == "computer_use" and not _is_routing_agent(next_agent):
+            from .agents import validate_computer_use_assignment
+            validate_computer_use_assignment(next_agent, c["flow"])
+        next_reviewer = next_agent
+        db.execute("UPDATE candidates SET agent=?,reviewer=?,version=version+1 WHERE id=?", (next_agent, next_reviewer, tid))
+        saved_params = {}
+        if _is_routing_agent(next_agent):
+            save_task_params(db, tid, {}, strict=True)
+        elif "model_params" in data:
+            saved_params = save_task_params(db, tid, data.get("model_params"), strict=True)
+        else:
+            saved_params = task_params_map(db).get(tid, {})
+        if t["status"] != "done" and int(t["stage"] or 0) == 0:
+            _sync_task_phases_for_confirm(db, tid, c["flow"], next_agent)
+        stamp = now()
+        db.execute("UPDATE tasks SET revision=revision+1,updated=? WHERE id=?", (stamp, tid))
+        param_parts = [v for v in (saved_params.get("model"), saved_params.get("effort"), saved_params.get("speed"), saved_params.get("context_window")) if v]
+        detail_txt = next_agent + (f"（{' · '.join(param_parts)}）" if param_parts else "")
+        event(db, tid, "config", f"已切换调度配置为 {detail_txt}")
+        return
+    if t["status"] == "done":
+        raise Problem("任务已交付",409)
+    if action == "priority":
+        p = int(data["priority"])
+        if p not in (0,1,2):
+            raise Problem("无效优先级")
+        db.execute("UPDATE tasks SET priority=? WHERE id=?",(p,tid))
+    elif action == "reference":
+        note = field(data,"note",64)
+        one(db,"SELECT id FROM notes WHERE id=?", (note,))
+        db.execute("INSERT OR IGNORE INTO refs VALUES(?,?)", (tid,note))
+        db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
+        event(db,tid,"reference","已授权本任务引用笔记 "+note)
+    elif action == "material":
+        db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
+        event(db,tid,action,field(data,"body",40000))
+    elif action in ("pause","stop","resume","wait"):
+        state = {"pause":"paused","stop":"paused","resume":"queued","wait":"waiting"}[action]
+        release = db.execute("SELECT state FROM releases WHERE task=?",(tid,)).fetchone()
+        if release:
+            if action == "wait" or (action in ("pause","stop") and release[0] != "ready"):
+                raise Problem("外部交付已开始，请等待核实结果",409)
+            if action == "resume":
+                state = "publishing"
+                db.execute("UPDATE releases SET tries=0 WHERE task=?",(tid,))
+        if action == "stop" and t["status"] == "paused":
+            return
+        if action == "resume" and t["status"] not in ("blocked","paused","waiting"):
+            raise Problem("任务当前无需恢复",409)
+        reason, wake = ("已手动停止" if action == "stop" else ""), 0
+        if action == "wait":
+            wake = int(data.get("wake") or 0)
+            src = data.get("source")
+            if src:
+                one(db,"SELECT id FROM sources WHERE id=? AND line=? AND enabled=1", (src,t["line"]))
+                reason = "source:"+src
+            elif wake <= now():
+                raise Problem("请指定未来复查时间或已绑定的信息源")
+        if action == "resume":
+            db.execute("DELETE FROM meta WHERE key IN (?, ?)", ("archive:task:" + tid, "takeover:" + tid))
+        db.execute("""UPDATE tasks SET status=?,reason=?,wake=?,lease='',expires=0,tries=0,updated=? WHERE id=?""",
+                   (state,reason,wake,now(),tid))
+        event(db,tid,action,reason)
+    else:
+        raise Problem("未知动作")
+
+
+def stop_line_tasks(db, line_id: str) -> dict:
+    """Stop all active/queued/waiting tasks in a project line."""
+    clean_id = str(line_id or "").strip()
+    if not clean_id:
+        raise Problem("请指定项目")
+    one(db, "SELECT id FROM lines WHERE id=?", (clean_id,))
+    candidates = rows(
+        db,
+        "SELECT id FROM tasks WHERE line=? AND status IN ('queued','running','waiting','remote')",
+        (clean_id,),
+    )
+    stopped_ids = []
+    stamp = now()
+    for row in candidates:
+        tid = row["id"]
+        rel = db.execute("SELECT state FROM releases WHERE task=?", (tid,)).fetchone()
+        if rel and rel[0] != "ready":
+            continue
+        db.execute(
+            "UPDATE tasks SET status='paused',reason='已手动停止',wake=0,lease='',expires=0,tries=0,updated=? WHERE id=?",
+            (stamp, tid),
+        )
+        event(db, tid, "stop", "已手动停止")
+        stopped_ids.append(tid)
+    return {"line": clean_id, "stopped_task_ids": stopped_ids, "count": len(stopped_ids)}
+
+
+def _parse_json_obj(raw):
+    try:
+        val = json.loads(raw or "{}")
+        return val if isinstance(val, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _public_cand_attachments(db, tid):
+    row = db.execute("SELECT value FROM meta WHERE key=?", ("cand_attachments:" + tid,)).fetchone()
+    if not row:
+        return []
+    try:
+        items = json.loads((row["value"] if isinstance(row, sqlite3.Row) else row[0]) or "[]")
+    except ValueError:
+        return []
+    return [
+        {k: it[k] for k in ("id", "filename", "mime", "size", "url") if k in it}
+        for it in items if isinstance(it, dict)
+    ]
+
+
+def _record_assistant_turn(db, tid, body, verdict="", agent="", stamp=None):
+    round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()[0])
+    payload = {
+        "round": round_no,
+        "text": body,
+        "verdict": (verdict or "")[:1200],
+        "agent": agent or "",
+        "at": stamp if stamp is not None else now(),
+    }
+    event(db, tid, "turn_assistant", pack(payload))
+
+
+def task_turns(db, tid, *, task_row=None, candidate_row=None):
+    """Return ordered multi-turn user/assistant rounds for a task."""
+    c = candidate_row or one(db, "SELECT id,title,body,agent,flow,created FROM candidates WHERE id=?", (tid,))
+    t = task_row if task_row is not None else db.execute("SELECT status,updated FROM tasks WHERE id=?", (tid,)).fetchone()
+    mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+    cur_mode = mode_row[0] if mode_row else "full"
+    ev_rows = rows(db, "SELECT id,kind,body,created FROM events WHERE task=? AND kind IN ('turn_user','turn_assistant') ORDER BY id", (tid,))
+    turns = []
+    has_user = False
+    has_assistant = False
+    for ev in ev_rows:
+        data = _parse_json_obj(ev["body"])
+        role = "user" if ev["kind"] == "turn_user" else "assistant"
+        if role == "user":
+            has_user = True
+            text = str(data.get("prompt") or "")
+        else:
+            has_assistant = True
+            text = str(data.get("text") or "")
+        try:
+            round_no = int(data.get("round") or 1)
+        except (TypeError, ValueError):
+            round_no = 1
+        turns.append({
+            "round": round_no,
+            "role": role,
+            "text": text,
+            "verdict": str(data.get("verdict") or "") if role == "assistant" else "",
+            "agent": str(data.get("agent") or ""),
+            "exec_mode": str(data.get("exec_mode") or "") if role == "user" else "",
+            "attachments": data.get("attachments") if (role == "user" and isinstance(data.get("attachments"), list)) else [],
+            "at": int(data.get("at") or ev["created"] or 0),
+            "_eid": ev["id"],
+        })
+    if not has_user:
+        turns.append({
+            "round": 1,
+            "role": "user",
+            "text": c["body"],
+            "verdict": "",
+            "agent": c["agent"],
+            "exec_mode": cur_mode,
+            "attachments": _public_cand_attachments(db, tid),
+            "at": int(c["created"] or 0),
+            "_eid": 0,
+        })
+    if not has_assistant:
+        deliv = db.execute("SELECT body,created FROM deliveries WHERE task=?", (tid,)).fetchone()
+        if deliv:
+            step0 = db.execute("SELECT agent FROM steps WHERE task=? ORDER BY stage LIMIT 1", (tid,)).fetchone()
+            turns.append({
+                "round": 1,
+                "role": "assistant",
+                "text": deliv["body"],
+                "verdict": "",
+                "agent": step0["agent"] if step0 else c["agent"],
+                "exec_mode": "",
+                "attachments": [],
+                "at": int(deliv["created"] or (t["updated"] if t else c["created"]) or 0),
+                "_eid": 0,
+            })
+        elif t and t["status"] in ("done", "publishing"):
+            step_last = db.execute("SELECT output,agent,created FROM steps WHERE task=? ORDER BY stage LIMIT 1", (tid,)).fetchone()
+            if step_last:
+                turns.append({
+                    "round": 1,
+                    "role": "assistant",
+                    "text": step_last["output"],
+                    "verdict": "",
+                    "agent": step_last["agent"],
+                    "exec_mode": "",
+                    "attachments": [],
+                    "at": int(step_last["created"] or 0),
+                    "_eid": 0,
+                })
+    turns.sort(key=lambda item: (item["round"], 0 if item["role"] == "user" else 1, item["_eid"]))
+    for item in turns:
+        item.pop("_eid", None)
+    return turns
+
+
+def continue_task(db, tid, data):
+    """Continue a follow-up turn inside the SAME task & workstation, preserving full history."""
+    t = one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+    c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
+    if data.get("revision") is not None and data.get("revision") != t["revision"]:
+        raise Problem("任务已在其他终端更新，请刷新后重试", 409)
+    if t["status"] in ("running", "publishing"):
+        raise Problem("当前回合仍在推进中，请等待本轮完成后再追问", 409)
+    raw_prompt = data.get("prompt") if data.get("prompt") is not None else data.get("body")
+    prompt = field({"prompt": raw_prompt}, "prompt", 40000)
+    mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+    cur_mode = mode_row[0] if mode_row else "full"
+    raw_mode = data.get("exec_mode")
+    mode = (cur_mode if raw_mode is None or str(raw_mode).strip() == "" else str(raw_mode)).strip().lower()
+    if mode not in ("full", "sandbox", "computer_use"):
+        raise Problem("无效的执行模式")
+    raw_agent = data.get("agent")
+    from . import providers
+    agent = providers.normalize_agent_spec(c["agent"] if raw_agent is None or str(raw_agent).strip() == "" else str(raw_agent))
+    if not is_valid_agent_spec(agent):
+        raise Problem("未知执行者")
+    next_flow = c["flow"]
+    next_criteria = c["criteria"]
+    if next_flow == "quick":
+        from . import line_context
+        lctx = line_context.get_line_context(db, c["line"])
+        inferred_flow = infer_flow(
+            prompt.splitlines()[0][:80] if prompt else c["title"],
+            prompt,
+            agent=agent,
+            line_ctx=lctx,
+            has_attachments=bool(data.get("attachment_ids")),
+            exec_mode=mode,
+            target=str(c["target"] or ""),
+        )
+        if inferred_flow != "quick":
+            next_flow = inferred_flow
+            if not str(next_criteria or "").strip():
+                next_criteria = (
+                    "逐字保留原文并校验内容摘要"
+                    if next_flow == "archive"
+                    else ("附真实构建验证与改动说明" if next_flow == "build" else "完整回应交办内容，注明依据和待验证事项")
+                )
+    if mode == "computer_use":
+        from .agents import validate_computer_use_assignment
+        validate_computer_use_assignment(agent, next_flow)
+    user_turn_count = db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()[0]
+    if user_turn_count == 0:
+        event(db, tid, "turn_user", pack({
+            "round": 1,
+            "prompt": c["body"],
+            "agent": c["agent"],
+            "exec_mode": cur_mode,
+            "attachments": _public_cand_attachments(db, tid),
+            "at": int(c["created"] or 0),
+        }))
+        has_asst = db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_assistant'", (tid,)).fetchone()[0]
+        if not has_asst:
+            deliv = db.execute("SELECT body,created FROM deliveries WHERE task=?", (tid,)).fetchone()
+            if deliv:
+                step0 = db.execute("SELECT agent FROM steps WHERE task=? ORDER BY stage LIMIT 1", (tid,)).fetchone()
+                _record_assistant_turn(
+                    db, tid, deliv["body"], "",
+                    step0["agent"] if step0 else c["agent"],
+                    int(deliv["created"] or t["updated"] or now()),
+                )
+            else:
+                step0 = db.execute("SELECT output,agent,created FROM steps WHERE task=? ORDER BY stage LIMIT 1", (tid,)).fetchone()
+                if step0:
+                    _record_assistant_turn(
+                        db, tid, step0["output"], "",
+                        step0["agent"] or c["agent"],
+                        int(step0["created"] or t["updated"] or now()),
+                    )
+        user_turn_count = 1
+    next_round = user_turn_count + 1
+    att_ids = data.get("attachment_ids")
+    new_atts = []
+    if att_ids:
+        from . import uploads
+        new_atts = uploads.append_attachments(db, tid, c["line"], att_ids)
+    next_reviewer = c["reviewer"]
+    if _is_routing_agent(agent):
+        next_reviewer = agent
+    elif mode == "computer_use":
+        from .agents import computer_use_capabilities
+        cu_supported = computer_use_capabilities()["supported"]
+        if next_reviewer not in ("auto", *cu_supported) and not _is_routing_agent(next_reviewer):
+            next_reviewer = agent if agent in cu_supported else "auto"
+    elif agent != c["agent"] and next_reviewer == c["agent"]:
+        next_reviewer = agent
+    stamp = now()
+    db.execute("UPDATE candidates SET body=?,flow=?,criteria=?,agent=?,reviewer=?,version=version+1 WHERE id=?",
+               (prompt, next_flow, next_criteria, agent, next_reviewer, tid))
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + tid, mode))
+    if _is_routing_agent(agent):
+        save_task_params(db, tid, {}, strict=True)
+    elif "model_params" in data:
+        save_task_params(db, tid, data.get("model_params"), strict=True)
+    elif agent != c["agent"]:
+        save_task_params(db, tid, {}, strict=True)
+    event(db, tid, "turn_user", pack({
+        "round": next_round,
+        "prompt": prompt,
+        "agent": agent,
+        "exec_mode": mode,
+        "attachments": new_atts,
+        "at": stamp,
+    }))
+    db.execute("DELETE FROM steps WHERE task=?", (tid,))
+    db.execute("DELETE FROM deliveries WHERE task=?", (tid,))
+    db.execute("DELETE FROM releases WHERE task=?", (tid,))
+    db.execute("DELETE FROM meta WHERE key IN (?,?,?)", ("ack:task:" + tid, "archive:task:" + tid, "takeover:" + tid))
+    if data.get("plan_mode"):
+        if next_flow in ("quick", "archive"):
+            next_flow = "brief"
+            if not str(next_criteria or "").strip():
+                next_criteria = "完整回应交办内容，注明依据和待验证事项"
+            db.execute("UPDATE candidates SET flow=?,criteria=? WHERE id=?", (next_flow, next_criteria, tid))
+        from . import goals_plans
+        goals_plans.init_task_plan(db, tid, next_flow, autonomy=str(data.get("plan_autonomy") or "auto"))
+    else:
+        db.execute("DELETE FROM task_plans WHERE task=?", (tid,))
+    _sync_task_phases_for_confirm(db, tid, next_flow, agent)
+    from . import task_todolist
+    if _is_routing_agent(agent) and next_flow != "archive" and not data.get("plan_mode"):
+        task_todolist.seed_heuristic_todolist(
+            db,
+            tid,
+            title=c["title"],
+            body=prompt,
+            flow=next_flow,
+            round_no=next_round,
+            line=c["line"],
+            has_attachments=bool(new_atts),
+            task_mode=mode,
+        )
+    elif not _is_routing_agent(agent) or next_flow == "archive":
+        task_todolist.delete_todolist(db, tid)
+    db.execute("""UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
+                  revision=revision+1,updated=? WHERE id=?""", (stamp, tid))
+    event(db, tid, "followup", f"第 {next_round} 轮继续追问（{mode} · {agent}）")
+    return {"id": tid, "round": next_round, "exec_mode": mode, "agent": agent, "turns": task_turns(db, tid)}
+
+
+def _resolve_auto_agent(db, c, pool, atts, peer_contexts, *, is_plan: bool, is_review: bool, cu_ordered: list[str] | None = None, task_mode: str = "full", remote: bool = False, stage_spec: dict | None = None, agent_spec: str = "auto"):
+    pool_set = {a for a in pool if a and a != "local"}
+    running_peer_engines = {
+        str(p.get("agent") or "")
+        for p in peer_contexts
+        if p.get("status") == "running" and p.get("agent") in pool_set
+    }
+    if not remote:
+        from . import providers, smart_routing
+        text = f"{c.get('title', '')}\n{c.get('body', '')}"
+        routing = providers.resolve_effective_routing_policy(
+            db,
+            agent_spec=agent_spec or "auto",
+            text=text,
+            flow=str(c.get("flow") or "brief"),
+            has_attachments=bool(atts),
+            task_mode=task_mode,
+        )
+        stage_kind = "plan" if is_plan else ("review" if is_review else "execute")
+        route_pool = set(cu_ordered) if cu_ordered is not None else pool_set
+        if route_pool:
+            res = smart_routing.resolve_route(
+                db,
+                text=text,
+                flow=str(c.get("flow") or "brief"),
+                stage=int(c.get("stage") or 0),
+                stage_kind=stage_kind,
+                line=str(c.get("line") or "personal"),
+                pool=route_pool,
+                running_peers=running_peer_engines,
+                has_attachments=bool(atts),
+                task_mode=task_mode,
+                routing_policy=routing,
+                stage_spec=stage_spec,
+            )
+            if res.get("agent") in route_pool:
+                return res["agent"]
+    if cu_ordered is not None:
+        return cu_ordered[0] if cu_ordered else ""
+    if atts and "antigravity" in pool_set:
+        return "antigravity"
+    from .learning import ORDER, choose
+    balanced = [a for a in ORDER if a in pool_set and a not in running_peer_engines]
+    if running_peer_engines and balanced:
+        return choose(db, c["line"], c["flow"], c["stage"], set(balanced))
+    return choose(db, c["line"], c["flow"], c["stage"], pool_set)
+
+
+def claim(db, available, line=None, *, remote=False):
+    stamp = now()
+    db.execute("DELETE FROM meta WHERE key IN (SELECT 'archive:task:' || id FROM tasks WHERE status='waiting' AND wake>0 AND wake<=?)", (stamp,))
+    db.execute("UPDATE tasks SET status='queued',wake=0,reason='' WHERE status='waiting' AND wake>0 AND wake<=?",(stamp,))
+    db.execute("""UPDATE tasks SET status=CASE WHEN tries>=3 THEN 'blocked' ELSE 'queued' END,
+                  lease='',reason='执行节点失联，已保存上一阶段',updated=? WHERE status='running' AND expires<?""",(stamp,stamp))
+    jobs = rows(db,"""SELECT c.*,t.stage,t.tries FROM tasks t JOIN candidates c ON c.id=t.id
+                    WHERE t.status='queued' AND t.wake<=? AND (? IS NULL OR t.line=?)
+                    ORDER BY t.priority DESC,t.created""",(stamp,line,line))
+    for c in jobs:
+        from . import uploads
+        atts = uploads.resolved_attachments(db, c["id"])
+        mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
+        task_mode = mode_row[0] if mode_row else "full"
+        phases = task_phases(db, c["id"], c["flow"])
+        stage = c["stage"]
+        if stage >= len(phases):
+            continue
+        phase_name = phases[stage]
+        specs = task_stage_specs(db, c["id"])
+        stage_spec = specs[stage] if 0 <= stage < len(specs) else None
+        is_review = (stage_spec["role"] == "review") if stage_spec else (phase_name in REVIEW_PHASES)
+        is_plan = (stage_spec["role"] == "plan") if stage_spec else ((not is_review) and (phase_name in PLANNING_PHASES))
+        if task_mode == "computer_use":
+            from .agents import computer_use_capabilities, exec_mode
+            if remote or exec_mode() == "sandbox" or c["flow"] == "archive":
+                if not remote:
+                    msg = ("服务端处于 sandbox 安全模式，已暂停授权操作电脑任务" if exec_mode() == "sandbox"
+                           else "「原文归档」仅支持 local 对比，不支持授权操作电脑")
+                    db.execute("UPDATE tasks SET reason=? WHERE id=? AND reason!=?", (msg, c["id"], msg))
+                continue
+        if remote and c["flow"]=="build" and c["target"] and one(db,"SELECT kind FROM targets WHERE id=?",(c["target"],))["kind"]=="project":
+            continue
+        if remote and c["flow"] != "archive" and (c["reviewer"] if is_review else c["agent"]) != "grokbot":
+            continue
+        agent = "local" if c["flow"] == "archive" else (c["reviewer"] if is_review else c["agent"])
+        from . import collab
+        peer_contexts = collab.build_peer_contexts(db, c["id"]) if c["flow"] not in ("archive", "quick") else []
+        if task_mode == "computer_use":
+            from .agents import computer_use_capabilities
+            cu_supported = computer_use_capabilities()["supported"]
+            cu_avail = [a for a in cu_supported if a in available]
+            if _is_routing_agent(agent):
+                agent = _resolve_auto_agent(
+                    db, c, cu_avail, atts, peer_contexts,
+                    is_plan=is_plan, is_review=is_review, cu_ordered=cu_avail, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
+                )
+            elif agent not in cu_supported:
+                if not remote:
+                    eng_list = " / ".join(cu_supported) if cu_supported else "支持电脑操控的引擎"
+                    msg = f"引擎「{agent}」不支持授权操作电脑（当前支持：{eng_list}）"
+                    db.execute("UPDATE tasks SET reason=? WHERE id=? AND reason!=?", (msg, c["id"], msg))
+                continue
+        elif _is_routing_agent(agent):
+            agent = _resolve_auto_agent(
+                db, c, available, atts, peer_contexts,
+                is_plan=is_plan, is_review=is_review, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
+            )
+        if agent not in available:
+            if remote:
+                continue
+            msg = ("当前节点缺少支持操作电脑的执行入口（请检查 antigravity / codex / cua-driver 配置）"
+                   if task_mode == "computer_use" and not agent
+                   else "当前节点缺少执行入口：" + str(agent or "自动调度"))
+            db.execute("UPDATE tasks SET reason=? WHERE id=? AND reason!=?",(msg,c["id"],msg))
+            continue
+        lease = uid()
+        if c["flow"] == "quick":
+            notes = rows(db,"""SELECT n.id,n.body FROM notes n WHERE EXISTS
+                            (SELECT 1 FROM refs r WHERE r.task=? AND r.note=n.id) ORDER BY created DESC LIMIT 5""",
+                         (c["id"],))
+            documents = []
+            shared = []
+        else:
+            notes = rows(db,"""SELECT n.id,n.body FROM notes n WHERE n.line=? OR EXISTS
+                            (SELECT 1 FROM refs r WHERE r.task=? AND r.note=n.id) ORDER BY created DESC LIMIT 5""",
+                         (c["line"],c["id"]))
+            feedback_notes = rows(db,"""SELECT f.lesson AS body FROM feedback f JOIN tasks t ON t.id=f.task
+                              JOIN candidates c ON c.id=t.id WHERE t.line=? AND c.flow=? AND f.lesson!=''
+                              ORDER BY f.updated DESC LIMIT 3""",(c["line"],c["flow"]))
+            if one(db,"SELECT learn FROM lines WHERE id=?",(c["line"],))["learn"]:
+                notes.extend(feedback_notes)
+                from .learning import prompt_tip
+                tip=prompt_tip(db,c)
+                if tip:
+                    notes.append(tip)
+            from .knowledge import context as knowledge_context
+            documents = knowledge_context(db,c["line"])
+            notes.extend(documents)
+            if documents:
+                event(db,c["id"],"knowledge","本阶段知识版本："+pack([
+                    {"source":d["id"],"name":d["name"],"revision":d["revision"]} for d in documents]))
+            shared = rows(db,"SELECT DISTINCT key FROM meta WHERE key LIKE 'shared:%'")
+        material = rows(db,"SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id DESC LIMIT 10",(c["id"],))
+        db.execute("UPDATE tasks SET status='running',lease=?,expires=?,tries=tries+1,reason='',wake=0,updated=? WHERE id=?",
+                   (lease,stamp+90,stamp,c["id"]))
+        event(db,c["id"],"start",phases[stage]+" · "+agent)
+        cur_todo = None
+        if c["agent"] == "auto" and c["flow"] != "archive":
+            try:
+                from . import task_todolist
+                cur_todo = task_todolist.on_stage_claimed(
+                    db,
+                    c["id"],
+                    stage=stage,
+                    phase_name=phase_name,
+                    runner=agent,
+                    phases=phases,
+                    round_no=max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (c["id"],)).fetchone()[0]),
+                    candidate_row=c,
+                    stage_specs=specs,
+                    task_mode=task_mode,
+                    has_attachments=bool(atts),
+                )
+            except Exception:
+                cur_todo = None
+        if peer_contexts:
+            event(db,c["id"],"collab","已注入协作上下文：" + "、".join(p["title"][:24] for p in peer_contexts))
+        from . import line_context
+        proj_ctx = line_context.build_prompt_context(db, c["line"], include_excerpts=True)
+        raw_turns = task_turns(db, c["id"], candidate_row=c)
+        handoff_ctx = None
+        if c["flow"] not in ("archive", "quick"):
+            try:
+                from . import handoff
+                handoff_ctx = handoff.build_handoff_context(
+                    db,
+                    c["id"],
+                    target_agent=agent,
+                    turns=raw_turns,
+                )
+            except Exception:
+                handoff_ctx = None
+        try:
+            from . import skills as skill_hub
+            skill_prompt_parts = [str(c["body"] or "")]
+            for m_row in material:
+                if m_row.get("body"):
+                    skill_prompt_parts.append(str(m_row["body"]))
+            for tr in reversed(raw_turns):
+                if tr.get("role") == "user" and tr.get("text"):
+                    skill_prompt_parts.append(str(tr["text"]))
+                    break
+            sk_ctx = skill_hub.prompt_skill_context(db, c["line"], prompt_text="\n".join(skill_prompt_parts))
+            if sk_ctx:
+                proj_ctx = {**(proj_ctx if isinstance(proj_ctx, dict) else {}), **sk_ctx}
+        except Exception:
+            pass
+        if proj_ctx and (proj_ctx.get("root_path") or proj_ctx.get("doc_files")):
+            event(db, c["id"], "project_context", pack({
+                "name": proj_ctx.get("name") or "",
+                "root_name": proj_ctx.get("root_name") or "",
+                "git_branch": proj_ctx.get("git_branch") or "",
+                "git_mode": proj_ctx.get("git_mode") or "direct",
+                "docs": [{"name": d["name"], "hash": d["hash"]} for d in (proj_ctx.get("doc_files") or [])],
+            }))
+        params_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_params:" + c["id"],)).fetchone()
+        raw_task_params = {}
+        if params_row and params_row["value"]:
+            try:
+                parsed_p = json.loads(params_row["value"])
+                if isinstance(parsed_p, dict):
+                    from . import providers
+                    raw_task_params = providers.compact_model_params(parsed_p)
+            except (ValueError, TypeError):
+                raw_task_params = {}
+        if _is_routing_agent(c["agent"]) and c["flow"] != "archive":
+            from . import providers, smart_routing
+            stage_params = {}
+            if stage_spec and isinstance(stage_spec.get("model_params"), dict) and stage_spec.get("model_params") and (stage_spec.get("agent") == agent or stage_spec.get("agent") == "auto"):
+                stage_params = providers.compact_model_params(stage_spec.get("model_params"))
+            else:
+                eff_pol = providers.resolve_effective_routing_policy(
+                    db,
+                    agent_spec=c["agent"],
+                    text=f"{c['title']}\n{c['body']}",
+                    flow=c["flow"],
+                    has_attachments=bool(atts),
+                    task_mode=task_mode,
+                )
+                if eff_pol.get("mode") == "role":
+                    want_role = "plan" if is_plan else ("review" if is_review else "execute")
+                    pol_stages = list(eff_pol.get("stages") or [])
+                    iter_stages = reversed(pol_stages) if want_role == "review" else pol_stages
+                    for pst in iter_stages:
+                        if pst.get("role") == want_role and pst.get("agent") == agent and pst.get("model_params"):
+                            stage_params = providers.compact_model_params(pst.get("model_params"))
+                            break
+                    if not stage_params and not is_plan and not is_review and eff_pol.get("executor_fallback") == agent and eff_pol.get("executor_fallback_params"):
+                        stage_params = providers.compact_model_params(eff_pol.get("executor_fallback_params"))
+                if not stage_params:
+                    feat = smart_routing.classify_task_features(
+                        f"{c['title']}\n{c['body']}",
+                        flow=c["flow"],
+                        has_attachments=bool(atts),
+                        task_mode=task_mode,
+                    )
+                    lane_key = "computer_use" if task_mode == "computer_use" else ("quick" if c["flow"] == "quick" else feat.get("domain", "analysis"))
+                    lp_map = eff_pol.get("lane_override_params") if isinstance(eff_pol.get("lane_override_params"), dict) else {}
+                    ov_map = eff_pol.get("lane_overrides") if isinstance(eff_pol.get("lane_overrides"), dict) else {}
+                    if ov_map.get(lane_key) == agent and lp_map.get(lane_key):
+                        stage_params = providers.compact_model_params(lp_map.get(lane_key))
+            if stage_params:
+                raw_task_params = {**stage_params, **raw_task_params}
+        eff_ctx = raw_task_params.get("context_window") or ""
+        if not eff_ctx:
+            from . import providers
+            if agent in ("codex", "claude", "antigravity", "gemini"):
+                eff_ctx = providers.cli_agent_params(agent, db=db).get("context_window") or ""
+            elif str(agent or "").startswith("model:"):
+                eff_ctx = (providers.resolve_active_provider(db, None, agent.split(":", 1)[1]) or {}).get("context_window") or ""
+        turn_cap, older_limit, recent_limit = {
+            "1m": (40, 16000, 32000),
+            "400k": (24, 10000, 20000),
+            "200k": (16, 6000, 16000),
+        }.get(eff_ctx, (12, 3500, 12000))
+        conv = []
+        if len(raw_turns) > 1:
+            recent = raw_turns[-turn_cap:]
+            for idx, tr in enumerate(recent):
+                limit = recent_limit if idx >= len(recent) - 2 else older_limit
+                txt = tr["text"]
+                if len(txt) > limit:
+                    txt = txt[:limit] + "\n…（历史轮次过长，已截断）"
+                conv.append({
+                    "round": tr["round"], "role": tr["role"], "agent": tr["agent"],
+                    "exec_mode": tr["exec_mode"], "at": tr["at"], "text": txt,
+                })
+        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"lease":lease,"notes":notes,"attachments":atts,
+                "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
+                "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
+                "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
+    return None
+
+
+_TAKEOVER_GATE_RE = re.compile(
+    r"/sorry/index|recaptcha|hcaptcha|turnstile|人机验证|滑块验证|安全验证|扫码登录|2fa|验证码|实时接管|\[need_takeover",
+    re.IGNORECASE,
+)
+_TAKEOVER_HALT_RE = re.compile(
+    r"已立即停止|已停止|暂无法获取|无法继续|无法获取|无法完成|已暂停|需要人工|请先完成|请在\s*veeco|完成验证|完成登录|解除验证|防绕过|\[need_takeover",
+    re.IGNORECASE,
+)
+
+
+def detect_browser_takeover_output(output: str, runner: str = "") -> dict | None:
+    """Detect whether an intermediate worker output halted due to a browser CAPTCHA/login gate."""
+    txt = str(output or "").strip()
+    if not txt:
+        return None
+    if not _TAKEOVER_GATE_RE.search(txt) or not _TAKEOVER_HALT_RE.search(txt):
+        return None
+    if len(txt) > 1500:
+        head = txt[:900]
+        if "[need_takeover" not in head.lower() and not _TAKEOVER_HALT_RE.search(head):
+            return None
+    low = txt.lower()
+    slot = ""
+    for cand in ("antigravity", "codex", "deepseek", "claude", "shared"):
+        if cand in low:
+            slot = cand
+            break
+    if not slot:
+        norm_runner = str(runner or "").strip().lower()
+        slot = norm_runner if norm_runner in ("antigravity", "codex", "deepseek", "claude") else "shared"
+    return {"slot": slot, "reason": txt[:300]}
+
+
+def finish(db, job, result=None, error=None):
+    tid = job["id"]
+    t_row = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    if not t_row:
+        raise Problem("任务已删除或领取失效", 409)
+    t = dict(t_row)
+    if t["status"] != "running" or t["lease"] != job["lease"] or t["expires"] <= now():
+        raise Problem("领取已失效",409)
+    c = one(db,"SELECT * FROM candidates WHERE id=?", (tid,))
+    stage = t["stage"]
+    phases = task_phases(db, tid, c["flow"])
+    last = stage == len(phases) - 1
+    specs = task_stage_specs(db, tid)
+    stage_spec = specs[stage] if 0 <= stage < len(specs) else None
+    is_review = (stage_spec["role"] == "review") if stage_spec else ((0 <= stage < len(phases)) and (phases[stage] in REVIEW_PHASES))
+    from .learning import observe
+    from . import task_todolist
+    if error:
+        observe(db,job,False,error)
+        blocked = t["tries"] >= 3
+        db.execute("UPDATE tasks SET status=?,lease='',reason=?,wake=?,updated=? WHERE id=?",
+                   ("blocked" if blocked else "queued",error[:2000],now()+min(60,5*t["tries"]),now(),tid))
+        event(db,tid,"error",error[:2000])
+        task_todolist.on_stage_finished(
+            db, tid, stage=stage, phases=phases,
+            status="blocked" if blocked else "queued",
+            runner=str(job.get("runner") or ""), error=error,
+        )
+        if blocked and c["goal"]:
+            from . import goals_plans
+            goals_plans.on_goal_task_blocked(db, tid, error[:300])
+        return
+    output = field(result,"output",100000)
+    if isinstance(result, dict) and isinstance(result.get("usage"), dict):
+        try:
+            from . import usage as usage_mod
+            model_name = str(
+                result.get("model")
+                or (job.get("model_params") or {}).get("model")
+                or job.get("runner")
+                or ""
+            )
+            usage_mod.record_usage(
+                db,
+                task_id=tid,
+                line_id=c["line"],
+                stage=stage,
+                engine=str(job.get("runner") or ""),
+                model=model_name,
+                usage_data=result.get("usage"),
+            )
+        except Exception:
+            pass
+    if not is_review:
+        from . import task_queue
+        q_obj = task_queue.detect_agent_question(
+            output,
+            asked_by=str(job.get("runner") or ""),
+            stage=stage,
+        )
+        if q_obj is not None:
+            task_queue.set_pending_question(db, tid, q_obj)
+            event(db, tid, "agent_question", pack(q_obj))
+            db.execute(
+                "UPDATE tasks SET status='waiting',lease='',tries=0,reason=?,updated=? WHERE id=?",
+                ("agent_question", now(), tid),
+            )
+            task_todolist.on_stage_finished(
+                db, tid, stage=stage, phases=phases, status="blocked",
+                runner=str(job.get("runner") or ""),
+            )
+            return
+        takeover = detect_browser_takeover_output(output, str(job.get("runner") or ""))
+        if takeover is not None:
+            blocked_url = ""
+            try:
+                from . import browser_pool
+                blocked_url = browser_pool.get_slot_active_url(takeover["slot"])
+            except Exception:
+                blocked_url = ""
+            observe(db, job, False, "浏览器触发验证/登录，等待人工接管")
+            event(db, tid, "takeover", output[:2000])
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                (
+                    "takeover:" + tid,
+                    json.dumps(
+                        {
+                            "slot": takeover["slot"],
+                            "blocked_url": blocked_url,
+                            "blocked_at": now(),
+                            "reason": takeover["reason"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            db.execute(
+                "UPDATE tasks SET status='blocked',lease='',tries=0,reason=?,updated=? WHERE id=?",
+                (output[:2000], now(), tid),
+            )
+            task_todolist.on_stage_finished(
+                db, tid, stage=stage, phases=phases, status="blocked",
+                runner=str(job.get("runner") or ""), takeover=True,
+            )
+            if c["goal"]:
+                from . import goals_plans
+                goals_plans.on_goal_task_blocked(db, tid, "浏览器触发验证/登录，等待人工接管")
+            return
+    if is_review and result.get("pass") is not True:
+        # Preserve draft & rejection verdict when halting for user input, instead of retrying blindly.
+        failures = db.execute("SELECT count(*) FROM events WHERE task=? AND kind='rejected'",(tid,)).fetchone()[0]+1
+        will_block = bool(result.get("need_input")) or failures >= 3
+        previous = one(db,"SELECT agent FROM steps WHERE task=? AND stage=?",(tid,stage-1))
+        observe(db,{**job,"runner":previous["agent"],"stage":stage-1},False,"交付物未通过验收")
+        event(db,tid,"rejected",output[:4000])
+        if not will_block:
+            event(db,tid,"material","验收返工："+output[:2000])
+            db.execute("DELETE FROM steps WHERE task=? AND stage>=?",(tid,stage-1))
+        db.execute("UPDATE tasks SET status=?,stage=?,lease='',tries=0,reason=?,updated=? WHERE id=?",
+                   ("blocked" if will_block else "queued",stage-1,output[:2000],now(),tid))
+        task_todolist.on_stage_finished(
+            db, tid, stage=stage, phases=phases,
+            status="blocked" if will_block else "queued",
+            runner=str(job.get("runner") or ""), rejected=True,
+        )
+        if will_block and c["goal"]:
+            from . import goals_plans
+            goals_plans.on_goal_task_blocked(db, tid, output[:300])
+        return
+    observe(db,job,True,"阶段结果已接收")
+    db.execute("INSERT OR REPLACE INTO steps VALUES(?,?,?,?,?)",(tid,stage,output,job["runner"],now()))
+    phase_name = phases[stage] if 0 <= stage < len(phases) else ""
+    if phase_name == PLAN_CONFIRM_PHASE and not last:
+        from . import goals_plans
+        goals_plans.on_plan_stage_finished(db, tid, output)
+        return
+    from . import collab
+    if last:
+        try:
+            from . import tab_bridge
+            tab_bridge.revoke_task_grants(db, tid)
+        except Exception:
+            pass
+        if is_review and stage > 0:
+            body = one(db,"SELECT output FROM steps WHERE task=? AND stage=?", (tid,stage-1))["output"]
+            draft_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone()
+            draft_agent = draft_row["agent"] if draft_row else job["runner"]
+            verdict = output
+        else:
+            body = output
+            draft_agent = job["runner"]
+            verdict = ""
+        checksum = digest(body)
+        if c["target"]:
+            db.execute("INSERT OR REPLACE INTO releases(task,target,body,hash,state) VALUES(?,?,?,?,'ready')",(tid,c["target"],body,checksum))
+            _record_assistant_turn(db, tid, body, verdict, draft_agent, now())
+            db.execute("UPDATE tasks SET status='publishing',stage=stage+1,lease='',tries=0,updated=? WHERE id=?",(now(),tid))
+            event(db,tid,"release","阶段验收通过，等待授权目标交付")
+            task_todolist.on_stage_finished(
+                db, tid, stage=stage, phases=phases, status="publishing",
+                runner=str(job.get("runner") or ""), is_last=True,
+            )
+            if c["flow"] != "quick":
+                collab.on_task_finished(db, tid)
+            return
+        archive(db,tid,body,verdict,"工作台", draft_agent=draft_agent)
+    db.execute("UPDATE tasks SET status=?,stage=stage+1,tries=0,lease='',reason='',wake=0,updated=? WHERE id=?",
+               ("done" if last else "queued",now(),tid))
+    task_todolist.on_stage_finished(
+        db, tid, stage=stage, phases=phases,
+        status="done" if last else "queued",
+        runner=str(job.get("runner") or ""), is_last=last,
+    )
+    from . import task_queue as tq_mod
+    queued_items = tq_mod.pop_all_queued(db, tid)
+    if queued_items:
+        combined_q = "\n\n".join(str(x.get("text") or "").strip() for x in queued_items if str(x.get("text") or "").strip())
+        if combined_q:
+            if not last:
+                event(db, tid, "material", "运行中追加指令：\n" + combined_q[:4000])
+            else:
+                continue_task(db, tid, {"prompt": combined_q})
+                return
+    if c["flow"] != "quick":
+        if last:
+            collab.on_task_finished(db, tid)
+        else:
+            collab.upsert_context_card(db, tid)
+    if last and c["goal"]:
+        from . import goals_plans
+        goals_plans.on_goal_task_finished(db, tid)
+
+
+def archive(db,tid,body,verdict,target_name, *, draft_agent=""):
+    checksum = digest(body)
+    stamp = now()
+    c = one(db,"SELECT line,title,agent,flow FROM candidates WHERE id=?", (tid,))
+    db.execute("INSERT OR REPLACE INTO deliveries VALUES(?,?,?,?)",(tid,body,checksum,stamp))
+    if digest(one(db,"SELECT body FROM deliveries WHERE task=?", (tid,))["body"]) != checksum:
+        raise Problem("交付回读失败",500)
+    _record_assistant_turn(db, tid, body, verdict, draft_agent or c["agent"], stamp)
+    if not (c["flow"] == "quick" and not verdict):
+        phases=rows(db,"SELECT stage,agent FROM steps WHERE task=? ORDER BY stage",(tid,))
+        issues=rows(db,"SELECT body FROM events WHERE task=? AND kind IN ('error','rejected','verify') ORDER BY id DESC LIMIT 3",(tid,))
+        trail="阶段执行者："+"、".join(str(p["stage"]+1)+" "+p["agent"] for p in phases)
+        lessons="\n执行中遇到："+"；".join(x["body"][:240] for x in issues) if issues else ""
+        note=c["title"]+"\n"+verdict[:2400]+"\n"+trail+lessons
+        note_id = uid()
+        db.execute("INSERT INTO notes VALUES(?,?,?,?,?)",(note_id,c["line"],tid,note,now()))
+        db.execute("""INSERT INTO knowledge_exports(source,note)
+                      SELECT id,? FROM knowledge_sources WHERE line=? AND enabled=1 AND writable=1""",
+                   (note_id,c["line"]))
+        db.execute("""UPDATE knowledge_sources SET due=0 WHERE line=? AND enabled=1 AND writable=1 AND lease=''""",
+                   (c["line"],))
+    if one(db,"SELECT share FROM lines WHERE id=?",(c["line"],))["share"]:
+        db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)",("shared:"+c["line"]+":verify","1"))
+    from .learning import settle_tip
+    settle_tip(db,tid)
+    event(db,tid,"delivered",target_name+"已交付 · SHA-256 "+checksum)

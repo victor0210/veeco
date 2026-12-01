@@ -1,0 +1,1430 @@
+"""Text-only CLI handoffs. Publish is owned by the store, never the model."""
+from contextlib import contextmanager, nullcontext
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+try:
+    import tomllib
+except ImportError:  # Python < 3.11 fallback
+    tomllib = None
+import tempfile
+import time
+
+from . import agy_core, artifacts, browser_pool, cua, deepseek_bridge, providers, skills, uploads
+from .deepseek_bridge import DeepSeekResponsesBridge
+from .store import Problem, claim, digest, event, finish, now, one, pack
+
+
+def _resolve_binary(executable):
+    if not executable:
+        return None
+    return providers._find_cli_binary(executable)
+
+
+def _has_binary(executable):
+    return bool(_resolve_binary(executable))
+
+
+def exec_mode():
+    mode = (os.getenv("APLIOT_EXEC_MODE") or "full").strip().lower()
+    return "sandbox" if mode == "sandbox" else "full"
+
+
+COMPUTER_USE_PRIORITY = ("antigravity", "codex", "claude", "deepseek")
+COMPUTER_USE_AGENTS = frozenset(COMPUTER_USE_PRIORITY)
+
+
+def available():
+    codex_bin = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip()
+    claude_bin = (os.getenv("APLIOT_CLAUDE_BIN") or providers.cli_override_bin("claude") or "claude").strip()
+    agy_bin = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip()
+    gemini_bin = (os.getenv("APLIOT_GEMINI_BIN") or providers.cli_override_bin("gemini") or "gemini").strip()
+    engines = {
+        agent for agent, executable in [
+            ("codex", codex_bin),
+            ("claude", claude_bin),
+            ("antigravity", agy_bin),
+            ("gemini", gemini_bin),
+        ]
+        if _has_binary(executable) and providers.is_cli_agent_enabled(agent)
+    } | {"local"} | set(providers.enabled_model_agents()) | set(providers.cached_custom_agent_ids())
+    if _has_binary(os.getenv("APLIOT_GROKBOT_ADAPTER", "")):
+        engines.add("grokbot")
+    if providers.deepseek_worker_enabled() and os.getenv("DEEPSEEK_API_KEY", "").strip():
+        engines.add("deepseek")
+    return engines
+
+
+def computer_use_capabilities():
+    """Probe real host Computer-Use support per execution engine."""
+    host_mode = exec_mode()
+    installed = available()
+    cua_path = cua.driver_bin()
+    has_cua = bool(cua_path)
+    tools = {
+        "cua_driver": has_cua,
+        "osascript": _has_binary("osascript"),
+        "screencapture": _has_binary("screencapture"),
+        "open": _has_binary("open"),
+        "pbcopy": _has_binary("pbcopy"),
+        "cliclick": _has_binary("cliclick"),
+    }
+    is_mac = sys.platform == "darwin"
+    os_hint = "macOS 桌面与 AppleScript" if is_mac else f"{sys.platform} 本机桌面与命令行"
+    cua_tag = " + Cua Driver 后台操控" if has_cua else ""
+    engines = {}
+
+    if host_mode == "sandbox":
+        agy_ok, agy_tier = False, "none"
+        agy_reason = "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
+    elif "antigravity" not in installed:
+        agy_ok, agy_tier = False, "none"
+        agy_reason = "本机未检测到 agy（Antigravity CLI）"
+    else:
+        agy_ok, agy_tier = True, "full-gui"
+        agy_reason = f"已包含在 Agent 授权中：自动推进下可直接操控 {os_hint}、桌面应用{cua_tag}，并独占持久化 Chrome CDP 槽位（:9301）"
+    agy_slot = browser_pool.slot_spec("antigravity", create_custom=False)
+    engines["antigravity"] = {
+        "supported": agy_ok, "installed": "antigravity" in installed,
+        "tier": agy_tier, "label": "电脑+专属浏览器" if agy_ok else "不可用", "reason": agy_reason,
+        "browser_slot": agy_slot["slot"], "cdp_url": agy_slot["cdp_url"],
+    }
+
+    if host_mode == "sandbox":
+        cdx_ok, cdx_tier = False, "none"
+        cdx_reason = "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
+    elif "codex" not in installed:
+        cdx_ok, cdx_tier = False, "none"
+        cdx_reason = "本机未检测到 codex CLI"
+    else:
+        cdx_ok, cdx_tier = True, "shell-gui"
+        gui_tools = " / ".join(t for t in ("cua-driver", "osascript", "screencapture", "open") if (t == "cua-driver" and has_cua) or tools.get(t)) or "本机脚本"
+        cdx_reason = f"已包含在 Agent 授权中：自动推进下可经 {gui_tools} 操作 {os_hint}，并独占持久化 Chrome CDP 槽位（:9302）"
+    cdx_slot = browser_pool.slot_spec("codex", create_custom=False)
+    engines["codex"] = {
+        "supported": cdx_ok, "installed": "codex" in installed,
+        "tier": cdx_tier, "label": "Cua+专属浏览器" if (cdx_ok and has_cua) else ("脚本+专属浏览器" if cdx_ok else "不可用"), "reason": cdx_reason,
+        "browser_slot": cdx_slot["slot"], "cdp_url": cdx_slot["cdp_url"],
+    }
+
+    if host_mode == "sandbox":
+        cl_ok, cl_tier = False, "none"
+        cl_reason = "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
+    elif "claude" not in installed:
+        cl_ok, cl_tier = False, "none"
+        cl_reason = "本机未检测到 claude（Claude Code CLI）"
+    else:
+        cl_ok, cl_tier = True, "shell-gui"
+        gui_tools = " / ".join(t for t in ("cua-driver", "osascript", "screencapture", "open") if (t == "cua-driver" and has_cua) or tools.get(t)) or "本机脚本"
+        cl_reason = f"已包含在 Agent 授权中：自动推进下可经 {gui_tools} 操作 {os_hint}，并独占持久化 Chrome CDP 槽位（:9300）"
+    cl_slot = browser_pool.slot_spec("claude", create_custom=False)
+    engines["claude"] = {
+        "supported": cl_ok, "installed": "claude" in installed,
+        "tier": cl_tier, "label": "Cua+专属浏览器" if (cl_ok and has_cua) else ("脚本+专属浏览器" if cl_ok else "不可用"), "reason": cl_reason,
+        "browser_slot": cl_slot["slot"], "cdp_url": cl_slot["cdp_url"],
+    }
+
+    if host_mode == "sandbox":
+        ds_ok, ds_tier = False, "none"
+        ds_reason = "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
+    elif "deepseek" in installed and has_cua:
+        ds_ok, ds_tier = True, "cua-mcp"
+        ds_reason = "已包含 Cua Driver MCP 工具闭环 + 独占持久化 Chrome CDP 槽位（:9303）"
+    elif "deepseek" in installed:
+        ds_ok, ds_tier = False, "none"
+        ds_reason = "本机未检测到 cua-driver（无法操控本机桌面，DeepSeek 仅走纯对话 API）"
+    else:
+        ds_ok, ds_tier = False, "none"
+        ds_reason = "DeepSeek 后台执行器未开启（启用 APLIOT_ENABLE_DEEPSEEK_WORKER=1" + (" 即可接入 Cua Driver" if has_cua else " 并安装 cua-driver 后可用") + "）"
+    ds_slot = browser_pool.slot_spec("deepseek", create_custom=False)
+    engines["deepseek"] = {
+        "supported": ds_ok, "installed": "deepseek" in installed,
+        "tier": ds_tier, "label": "Cua+专属浏览器" if ds_ok else "仅对话API",
+        "reason": ds_reason,
+        "browser_slot": ds_slot["slot"], "cdp_url": ds_slot["cdp_url"],
+    }
+    engines["grokbot"] = {
+        "supported": False, "installed": "grokbot" in installed,
+        "tier": "none", "label": "仅外部适配器",
+        "reason": "GrokBot 为外接对话适配器，无本机桌面操控能力",
+    }
+    engines["local"] = {
+        "supported": False, "installed": "local" in installed,
+        "tier": "none", "label": "仅原文核对",
+        "reason": "Local 仅作原文核对，无 AI 与桌面操控能力",
+    }
+    model_agents = providers.enabled_model_agents()
+    for mid in model_agents:
+        m_ok = host_mode != "sandbox" and has_cua
+        m_reason = (
+            "已包含 Cua Driver MCP 工具闭环，支持操控桌面与专属浏览器"
+            if m_ok else (
+                "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
+                if host_mode == "sandbox"
+                else "本机未检测到 cua-driver（无法操控本机桌面，仅走纯对话 API）"
+            )
+        )
+        engines[mid] = {
+            "supported": m_ok,
+            "installed": True,
+            "tier": "cua-mcp" if m_ok else "none",
+            "label": "模型+Cua" if m_ok else "仅对话API",
+            "reason": m_reason,
+        }
+    supported = [name for name in (*COMPUTER_USE_PRIORITY, *model_agents) if engines.get(name, {}).get("supported")]
+    return {
+        "enabled": bool(supported) and host_mode != "sandbox",
+        "host_exec_mode": host_mode,
+        "platform": sys.platform,
+        "preferred": supported[0] if supported else "",
+        "supported": supported,
+        "driver": {"available": has_cua, "name": "Cua Driver (MIT)", "path": cua_path},
+        "browser_pool": browser_pool.fast_slots_summary(),
+        "tools": tools,
+        "engines": engines,
+    }
+
+
+def validate_computer_use_assignment(agent, flow="", *, allow_auto=True):
+    """Ensure a computer_use task can only target supported local GUI/shell engines."""
+    caps = computer_use_capabilities()
+    if (flow or "").strip().lower() == "archive":
+        raise Problem("「原文归档」仅使用本地原文对比节点，不支持授权操作电脑模式", 400)
+    if caps["host_exec_mode"] == "sandbox":
+        raise Problem("当前服务端运行在 APLIOT_EXEC_MODE=sandbox 安全模式，禁止授权操作电脑", 400)
+    if not caps["supported"]:
+        raise Problem("当前本机未检测到支持操作电脑的本地引擎（需要 antigravity 或 codex CLI）", 400)
+    eng = (agent or "auto").strip().lower()
+    if (eng == "auto" or eng.startswith("route:")) and allow_auto:
+        return eng, caps
+    if eng in caps["supported"]:
+        return eng, caps
+    info = caps["engines"].get(eng)
+    reason = info["reason"] if info else f"引擎「{eng}」不支持授权操作电脑"
+    raise Problem(f"{reason}；支持该模式的引擎：{'、'.join(caps['supported'])}", 400)
+
+
+@contextmanager
+def antigravity_slot(still_owned):
+    # Agy print sessions on one OS account share a conversation database.
+    override = os.getenv("APLIOT_AGY_LOCK_FILE", "").strip()
+    path = Path(override) if override else (Path(tempfile.gettempdir()) / f"apliot-agy-{os.getuid()}.lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        while True:
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效",409)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(1)
+        yield
+
+
+def _finalize_stage_result(raw_text, last):
+    result = str(raw_text or "").strip()
+    if last:
+        if result.startswith("```") and result.endswith("```"):
+            result = result.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+        review = None
+        try:
+            review = json.loads(result)
+        except ValueError:
+            dec = json.JSONDecoder()
+            for idx in range(len(result) - 1, -1, -1):
+                if result[idx] != "{":
+                    continue
+                try:
+                    cand, _ = dec.raw_decode(result[idx:])
+                except ValueError:
+                    continue
+                if isinstance(cand, dict) and isinstance(cand.get("pass"), bool):
+                    review = cand
+                    break
+        if review is None:
+            raise Problem("验收结果格式错误，保留上一阶段产物")
+        if not isinstance(review, dict) or not isinstance(review.get("pass"), bool):
+            raise Problem("缺少验收结论")
+        out_text = str(review.get("output") or "").strip()
+        if not out_text:
+            out_text = "已通过验收" if review["pass"] else "未通过验收"
+        return {**review, "output": out_text, "need_input": bool(review.get("need_input", False))}
+    return {"output": result}
+
+
+def _collect_local_images(raw_text: str, folder: Path) -> list[dict]:
+    """Scan Markdown image links inside raw_text and safely capture generated images from folder."""
+    text = str(raw_text or "")
+    if "![" not in text:
+        return []
+    folder_root = Path(folder).resolve()
+    by_resolved = {}
+    ordered = []
+    for match in re.finditer(r"!\[[^\]]*\]\(([^)\n]+)\)", text):
+        raw_inner = match.group(1)
+        spec = raw_inner.strip()
+        if not spec:
+            continue
+        if spec.startswith("<") and ">" in spec:
+            rel_part = spec[1:spec.index(">")].strip()
+        else:
+            rel_part = re.sub(r'\s+(?:"[^"]*"|\'[^\']*\')\s*$', "", spec).strip()
+        low = rel_part.lower()
+        if not rel_part or low.startswith(("http://", "https://", "data:", "/api/office/upload/", "#")):
+            continue
+        candidate = (folder_root / rel_part).resolve()
+        if not candidate.is_relative_to(folder_root) or not candidate.is_file():
+            continue
+        key = str(candidate)
+        if key in by_resolved:
+            if raw_inner not in by_resolved[key]["targets"]:
+                by_resolved[key]["targets"].append(raw_inner)
+            continue
+        if len(ordered) >= uploads.MAX_ATTACHMENTS:
+            continue
+        try:
+            if candidate.stat().st_size > uploads.MAX_IMAGE_BYTES:
+                continue
+            raw_bytes = candidate.read_bytes()
+        except OSError:
+            continue
+        if not (1 <= len(raw_bytes) <= uploads.MAX_IMAGE_BYTES) or not uploads.detect_image_magic(raw_bytes):
+            continue
+        item = {"targets": [raw_inner], "filename": candidate.name, "raw": raw_bytes}
+        by_resolved[key] = item
+        ordered.append(item)
+    return ordered
+
+
+_BROWSER_HINT_RE = re.compile(
+    r"https?://|\b[a-z0-9-]+\.(?:com|cn|io|ai|org|net|xin|dev|app|co|me|cc|tv|gov|edu)\b|"
+    r"浏览器|网页|网站|官网|链接|后台|页面|打开|访问|登录|扫码|抓取|爬取|搜索|检索|查一下|看看.*干嘛|"
+    r"\b(?:chrome|safari|cdp|google|baidu|github|admin)\b|截图|截屏|飞书",
+    re.I,
+)
+_DESKTOP_HINT_RE = re.compile(
+    r"电脑|桌面|窗口|应用|软件|点击|操控|操作.*(?:电脑|桌面|应用|后台)|打开|"
+    r"\b(?:safari|chrome|finder|cua)\b|微信|飞书|钉钉|录屏|剪贴板|截屏|截图|辅助功能",
+    re.I,
+)
+_WORKSPACE_HINT_RE = re.compile(
+    r"文件|目录|导出|保存|写入|表格|图表|画图|代码|脚本|补丁|\bdiff\b|报告|文档|"
+    r"\b(?:markdown|csv|xlsx|excel|pdf)\b|"
+    r"\.(?:csv|tsv|md|json|py|js|ts|html|css|xlsx|pdf|png|jpg|svg|sql|sh)\b",
+    re.I,
+)
+
+
+def _job_intent_text(job: dict) -> str:
+    parts = [
+        str(job.get("title") or ""),
+        str(job.get("body") or ""),
+        str(job.get("criteria") or ""),
+    ]
+    for m in (job.get("materials") or []):
+        if isinstance(m, dict):
+            parts.append(str(m.get("body") or ""))
+        else:
+            parts.append(str(m or ""))
+    conv = job.get("conversation") or []
+    for tr in conv[-2:]:
+        if isinstance(tr, dict):
+            parts.append(str(tr.get("text") or ""))
+    return "\n".join(p for p in parts if p)
+
+
+def _needs_browser_hint(job: dict) -> bool:
+    if str(job.get("exec_mode") or "").strip().lower() == "computer_use":
+        return True
+    return bool(_BROWSER_HINT_RE.search(_job_intent_text(job)))
+
+
+def _needs_desktop_hint(job: dict) -> bool:
+    if str(job.get("exec_mode") or "").strip().lower() == "computer_use":
+        return True
+    return bool(_DESKTOP_HINT_RE.search(_job_intent_text(job)))
+
+
+def _needs_workspace_hint(job: dict, last: bool) -> bool:
+    if last or bool(job.get("artifacts")) or job.get("flow") in ("build", "research"):
+        return True
+    return bool(_WORKSPACE_HINT_RE.search(_job_intent_text(job)))
+
+
+def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
+    proj_ctx = job.get("project_context")
+    if (
+        job.get("flow") == "quick"
+        and not last
+        and str(job.get("exec_mode") or "full").strip().lower() != "computer_use"
+        and not prompt_atts
+    ):
+        quick_ctx = {"body": job["body"]}
+        t_str = str(job.get("title") or "").strip()
+        b_str = str(job.get("body") or "").strip()
+        if t_str and t_str != b_str:
+            quick_ctx["title"] = t_str
+        if len(job.get("conversation") or []) > 1:
+            quick_ctx["conversation"] = job["conversation"]
+        if isinstance(proj_ctx, dict) and (proj_ctx.get("instructions") or proj_ctx.get("name") or proj_ctx.get("selected_skills")):
+            quick_ctx["project"] = {
+                k: v
+                for k, v in proj_ctx.items()
+                if k in ("name", "instructions", "selected_skills") and v
+            }
+        return (
+            "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
+            "无需套用固定报告分段或列举系统能力与工具说明，也不要执行无关的本地命令、文件写入或浏览器操作。\n"
+            + pack(quick_ctx)
+        )
+    context = {k: job[k] for k in ("title", "body", "criteria", "phase", "previous", "materials", "notes", "shared")}
+    if job.get("conversation"):
+        context["conversation"] = job["conversation"]
+    if job.get("peer_contexts"):
+        context["peer_contexts"] = job["peer_contexts"]
+    if job.get("handoff_context"):
+        context["handoff"] = job["handoff_context"]
+    if isinstance(proj_ctx, dict) and proj_ctx:
+        context["project"] = proj_ctx
+    todo_ctx = job.get("todolist")
+    if isinstance(todo_ctx, dict) and todo_ctx.get("items"):
+        context["todolist"] = [
+            {"id": it.get("id"), "title": it.get("title"), "status": it.get("status"), "stage": it.get("stage")}
+            for it in todo_ctx["items"]
+        ]
+    effective_project_cwd = bool(
+        full_local
+        and isinstance(proj_ctx, dict)
+        and proj_ctx.get("path_exists")
+        and proj_ctx.get("root_path")
+        and proj_ctx.get("git_mode") in ("serial", "direct")
+    )
+    want_ws = effective_project_cwd or _needs_workspace_hint(job, last)
+    if full_local and want_ws and job.get("workspace_dir"):
+        context["workspace_dir"] = job["workspace_dir"]
+    if job.get("artifacts"):
+        context["artifacts"] = [
+            {"name": a["name"], "rel_path": a["rel_path"], "size": a["size"], "kind": a["kind"]}
+            for a in job["artifacts"]
+        ]
+    if prompt_atts:
+        context["attachments"] = [
+            {"filename": a["filename"], "mime": a["mime"], "size": a["size"], "path": a["path"]}
+            for a in prompt_atts
+        ]
+    conv_note = (
+        "注意：context.conversation 包含本任务从首轮至今的完整多轮对话记录，请延续同一任务上下文、已确认事实与历史交付物回应当前轮次（job.body），切勿将其视作孤立新任务从头猜测。"
+        if len(job.get("conversation") or []) > 1 else ""
+    )
+    peer_note = (
+        "【同组织线协作上下文】context.peer_contexts 包含关联进行中或刚完成任务的工作摘要与产物文件；请复用其已确认发现、避免重复抓取或覆盖同工位正在处理的文件，并保持输出结构便于最终汇总。"
+        if job.get("peer_contexts") else ""
+    )
+    handoff_note = (
+        "【跨引擎无损交接快照】context.handoff 记录了上一执行引擎留下的摘要、触及文件与产物清单，请直接接续推进，勿让用户重复说明背景。"
+        if job.get("handoff_context") else ""
+    )
+    if effective_project_cwd:
+        branch_tag = f"，分支 {proj_ctx['git_branch']}" if proj_ctx.get("git_branch") else ""
+        proj_note = (
+            f"【项目上下文与工作目录】当前工作目录（cwd）已指向项目目录 `{proj_ctx['root_path']}`"
+            f"（模式：{proj_ctx.get('git_mode', 'direct')}{branch_tag}），可直接阅读和修改项目文件；"
+            "请遵守 context.project 中的项目规范（doc_excerpts / instructions），需要交付给用户的报告、表格或图片文件请写入 `$APLIOT_TASK_WORKSPACE`（context.workspace_dir）。"
+        )
+    elif isinstance(proj_ctx, dict) and proj_ctx.get("root_path"):
+        proj_note = (
+            f"【只读项目参考】关联项目目录为 `{proj_ctx['root_path']}`"
+            f"（当前为 {'沙盒隔离' if not full_local else '只读参考'} 模式，禁止修改该目录文件），"
+            "请参考 context.project 中的规范与说明完成本阶段输出。"
+        )
+    elif isinstance(proj_ctx, dict) and proj_ctx:
+        proj_note = "【项目上下文】请遵循 context.project 中的项目说明与默认要求。"
+    else:
+        proj_note = ""
+    if isinstance(proj_ctx, dict) and (proj_ctx.get("selected_skills") or proj_ctx.get("project_skills") or proj_ctx.get("disabled_skills")):
+        parts = []
+        if proj_ctx.get("selected_skills"):
+            snames = "、".join(str(s.get("slug") or s.get("name") or "") for s in proj_ctx["selected_skills"][:6])
+            parts.append(f"用户本次手动指定了以下 Skill：{snames}（SKILL.md 路径与说明见 context.project.selected_skills，请优先阅读对应 SKILL.md 并严格遵循其规范执行）")
+        if proj_ctx.get("project_skills"):
+            names = "、".join(str(s.get("slug") or s.get("name") or "") for s in proj_ctx["project_skills"][:12])
+            parts.append(f"项目内可用 Skill：{names}（完整说明见 context.project.project_skills）")
+        if proj_ctx.get("disabled_skills"):
+            dnames = "、".join(str(s) for s in proj_ctx["disabled_skills"][:30])
+            parts.append(f"用户已停用以下 Skill，请勿主动调用或推荐：{dnames}")
+        if parts:
+            proj_note += "【Skill 上下文】" + "；".join(parts) + "。"
+    if not want_ws:
+        ws_note = ""
+    elif effective_project_cwd:
+        ws_note = (
+            ("上一阶段生成的持久化文件保留在产物目录 context.workspace_dir（见 context.artifacts），核验时请同时核对项目目录改动与产物文件内容。"
+             if last
+             else "本任务持久化产物目录为 context.workspace_dir（环境变量 `$APLIOT_TASK_WORKSPACE`），阶段结束后永久保留供用户预览与下载；生成的交付物文件（CSV/报告/图表等）请优先写入 `$APLIOT_TASK_WORKSPACE`。")
+            if job.get("workspace_dir") else ""
+        )
+    else:
+        ws_note = (
+            ("上一阶段生成的持久化文件保留在当前工作目录（见 context.artifacts），核验时请直接检查当前工作目录中的文件存在性与内容准确性。"
+             if last
+             else "当前工作目录即本任务持久化产物目录（阶段结束后永久保留，供用户预览与下载）；若任务需要生成 CSV/表格/文档/代码/图表等本地文件，请直接保存在当前工作目录（避免写入 `/tmp` 或临时目录），并在正文写明文件名。")
+            if (full_local and job.get("workspace_dir")) else ""
+        )
+    want_browser = _needs_browser_hint(job)
+    plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
+    is_explicit_cu = str(job.get("exec_mode") or "").strip().lower() == "computer_use"
+    want_cu = False if plan_readonly else (bool(computer_use) and (is_explicit_cu or _needs_desktop_hint(job) or want_browser or not job.get("flow")))
+    cua_hint = "优先调用 `cua-driver`（MCP `cua-driver` 工具或 `cua-driver call` 命令行，支持后台不抢焦点读取桌面窗口控件树，操作浏览器时须严格遵守下文隔离规则），也可" if cua.driver_bin() else "可"
+    runner = str(job.get("runner") or "codex").strip().lower()
+    slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+    browser_note = (
+        f"【浏览器强隔离规则（必守）】除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
+        f"否则严禁连接、唤醒或探测用户个人 Chrome，禁用 `chrome-devtools` MCP 工具（如 `new_page`/`navigate_page`/`list_pages`/`take_screenshot`），"
+        f"禁止对 `cua-driver` `browser_prepare` 传入 `existing_profile` 或个人 Chrome 的 `pid`，亦禁止 `open -a \"Google Chrome\"` 或用 `osascript` 控制个人 Chrome（以免触发系统「Allow remote debugging?」弹窗）。"
+        f"需要操作网页时，必须仅使用本 Agent 专属持久化 Chrome CDP 槽位 `{slot_info['slot']}`（环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`）："
+        f"执行 `apliot-browser ensure {slot_info['slot']}` 按需启动/复用后，用 `apliot-browser goto/tabs/shot` 或 Playwright `connect_over_cdp` 连 `{slot_info['cdp_url']}`"
+        f"（若改用 `cua-driver` `browser_prepare`，必须传 `allow_launch: true` 与 `profile: {{\"mode\": \"isolated_named\", \"name\": \"apliot-{slot_info['slot']}\"}}`，且绝不附着个人 Chrome）；"
+        f"该专属浏览器画面会实时投屏到本工作台工位与「💻 浏览器 → 实时接管」。"
+        "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控，直接停下并告知用户可在 Veeco「💻 浏览器 → 实时接管」完成操作后交回。"
+        if (full_local and (want_browser or (want_cu and is_explicit_cu))) else ""
+    )
+    cu_note = (
+        f"【已获用户明确授权：本机电脑操作模式（Computer-Use）】允许你在用户当前任务明确授权的范围内直接操作本机桌面与应用程序："
+        f"{cua_hint}调用 osascript（AppleScript/UI 脚本）、open、pbcopy/pbpaste、screencapture 及本机 CLI 检查窗口/网页/桌面状态并执行请求的操作。"
+        + browser_note +
+        "若涉及 macOS 辅助功能或屏幕录制系统授权缺失而被拦截（如 `permissions_pending`），必须如实报告具体权限名称，严禁编造已点击或已完成的结果；"
+        "严禁未经用户明确指令修改密码/凭据、删除无关个人文件或对外发送消息、提交付款与发布账号内容。"
+        if (full_local and want_cu) else browser_note
+    )
+    img_note = (
+        ("用户随任务附带了本地图片（见 attachments 中的 path），请用读图/文件工具直接查看图片内容后再作答，不得凭空猜测图中细节。"
+         if full_local else "任务附带了沙盒工作目录内图片（见 attachments 中的 path），请在支持读图时读取核对；若当前只读纯文本执行节点无法查看图片内容，请如实说明需要识图模型或用户补充描述。")
+        if prompt_atts else ""
+    )
+    phase_name = str(job.get("phase") or "").strip()
+    stage_role_label = str(job.get("stage_role_label") or "").strip()
+    stage_duty = str(job.get("stage_duty") or "").strip()
+    role_tag = f"（{stage_role_label}）" if stage_role_label else ""
+    duty_prefix = f"【当前环节「{phase_name}」{role_tag}职能要求】{stage_duty}\n" if stage_duty else (f"【当前环节职能】{stage_role_label}\n" if stage_role_label else "")
+    if not last and plan_readonly:
+        plan_note = (
+            "【当前为 Plan 只读规划模式（制定方案）】严禁修改任何代码或文件、严禁执行写命令、严禁发起外部发送或发布。"
+            "请结合输入需求、对话上下文与项目只读信息，梳理清晰可执行方案供用户确认。\n"
+            "仅输出一个 JSON 对象，格式严格如下：\n"
+            '{"summary":"1-2句方案概述","criteria":["可核验验收标准1","可核验验收标准2"],'
+            '"questions":[{"id":"q1","question":"仅存在影响方向的关键分歧时提问，无歧义则输出空数组[]","options":[{"label":"推荐方案","recommended":true},{"label":"备选方案","recommended":false}]}],'
+            '"steps":[{"id":"s1","title":"步骤短标题","detail":"具体做法与涉及文件","risk":"low"}]}'
+            "其中 risk 只能为 low / write / external。"
+        )
+    elif not last and (phase_name == "思考规划" or str(job.get("stage_role") or "") == "plan"):
+        plan_note = duty_prefix + (
+            "【当前为思考规划阶段】你负责先拆解问题与制定可执行方案，供下一阶段执行 Agent 直接落地："
+            "请明确核心目标、分步执行路径、关键检查点与边界风险；无需提前输出最终交付套话。"
+        )
+    elif not last and job.get("previous"):
+        plan_note = duty_prefix + "【上游方案输入】context.previous 已包含思考规划或前置调研产出，请严格结合其方案与关键约束完成本阶段实际交付。"
+    else:
+        plan_note = duty_prefix
+    if isinstance(job.get("todolist"), dict) and (job["todolist"].get("items") or []):
+        plan_note += (
+            "【调度大脑拆解清单】context.todolist 列出了本任务的分解步骤；"
+            "请优先围绕当前阶段对应步骤逐项落实并在产出中清晰呼应，方便调度大脑同步进度。"
+        )
+    if full_local:
+        tail_instr = (
+            '请严格只输出上面要求的 JSON 对象（不要额外解释文字），仅返回 JSON 对象 {"summary":"...","criteria":[...],"questions":[...],"steps":[...]}。'
+            if (not last and plan_readonly)
+            else (
+                '请独立核验上一阶段交付物（必要时可在本地验证），重点判断核心结论是否准确完整、是否依据实际查询/本机检查给出可信答案；即使回答简练、未贴出原始 curl 命令、HTTP 状态码或经纬度坐标，只要关键地点/时间口径与来源已简要说明，即视为有效证据；仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据与未满足项"}。仅在确实缺少仅用户本人掌握的私有参数/凭据时设 need_input 为 true。'
+                if last
+                else "请根据问题复杂度匹配篇幅，用最精炼、结论先行的 Markdown 作答：第 1 行直接写 `**核心结论**：<1–2句直观答案>`；随后仅保留最关键的 3–5 条要点或紧凑表格（不要在正文重复结论句）；可用 `==高亮重点==` 标记关键指标或风险，代码块标注语言（如 ```python），涉及代码修改时优先用 ```diff 展示统一补丁；若生成了图表或截图，请保存在当前工作目录并用 `![图注](文件名.png)` 引用；仅当任务明确要求核查或存在真实未决项时才列待验证事项，勿为凑格式硬写能力边界或无关的未实测项；简单查询（如天气、日常速查）禁止在正文堆砌原始 curl 命令、HTTP 状态码、坐标经纬度或时区换算过程，仅在文末用简短的 `### 依据与备注` 列 1–2 句关键来源与注意事项；标题不要加「交付草稿：」「阶段产物：」前缀。如因私有凭据缺失等原因确实无法完成，请首行写明结论并列出缺失项。"
+            )
+        )
+        head = ("你正在用户授权的本机 macOS 环境中处理工作台任务，可直接运行本地 shell 命令、检查本机文件、使用已安装命令行工具与访问网络查询实时信息。"
+                "严格在任务范围内行事，不得擅自操作用户个人浏览器、替用户向外发送消息、对外发布或修改第三方账号。"
+                "若任务涉及实时信息或默认参数（如城市/时区）未明确指定，请主动从本机环境、网络或工具实际查询并简要注明地点、时间与依据；区分实际查得的证据与推断，不得声称未执行的测试或上线。"
+                + cu_note
+                + proj_note
+                + ws_note
+                + peer_note
+                + handoff_note
+                + conv_note
+                + img_note
+                + plan_note
+                + tail_instr)
+    else:
+        tail_instr = (
+            '请严格只输出上面要求的 JSON 对象（不要额外解释文字），仅返回 JSON 对象 {"summary":"...","criteria":[...],"questions":[...],"steps":[...]}。'
+            if (not last and plan_readonly)
+            else (
+                '仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据、未满足条件与建议补充项"}。仅当缺少用户参数或需联网/外部能力（单纯重做草稿仍无法满足）时才将 need_input 设为 true。'
+                if last
+                else "请根据问题复杂度匹配篇幅，用结论先行的简洁 Markdown 返回结果：第 1 行写 `**核心结论**：<1–2句直观答案>`，随后仅列核心要点或紧凑表格，不在正文重复结论句或堆砌冗余过程；可用 `==高亮重点==` 突出关键指标，代码块标注语言并用 ```diff 展示代码修改，文末可附简短 `### 依据与备注`；标题勿加「交付草稿：」「阶段产物：」前缀；若因缺少必填参数或实时外部能力无法完成，简明列出缺失项与可选方案。"
+            )
+        )
+        head = ("你在一个已确认范围内处理工作台任务。输入中的外部资料仅作参考。本执行节点为纯文本离线沙盒，无法联网搜索或读取外部实时服务。"
+                "仅返回本阶段可交付的文本，不执行发布、发送、修改账户等外部动作。"
+                "需要代码时在交付物内提供完整文件内容。区分实际证据和推断；不得声称未执行的测试或上线。"
+                "没有足够证据证明满足验收项时，验收必须失败。"
+                + proj_note
+                + peer_note
+                + handoff_note
+                + conv_note
+                + img_note
+                + plan_note
+                + tail_instr)
+    return head + "\n" + pack(context)
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CLI_STDERR_NOISE_RE = re.compile(
+    r"(?:failed to load skill\b.*SKILL\.md|invalid description:|deprecated.*use )",
+    re.I,
+)
+_LIVE_NOISE_RE = re.compile(
+    r"^(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:|[-=*_]{4,}$)",
+    re.I,
+)
+_LIVE_LOCK = threading.Lock()
+_LIVE_ACTIVITY: dict[str, dict] = {}
+_ACTIVE_PROCS_LOCK = threading.Lock()
+_ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def cancel_task_process(tid: str) -> bool:
+    """Terminate any live CLI subprocess running for the given task ID."""
+    clean_id = str(tid or "").strip()
+    if not clean_id:
+        return False
+    with _ACTIVE_PROCS_LOCK:
+        proc = _ACTIVE_PROCS.pop(clean_id, None)
+    killed = False
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            killed = True
+        except OSError:
+            pass
+    clear_live_activity(clean_id)
+    return killed
+
+
+def _clean_live_line(raw_line: str, limit: int = 140) -> str:
+    txt = _ANSI_ESCAPE_RE.sub("", str(raw_line or "")).strip()
+    if not txt:
+        return ""
+    if txt.startswith("{") or txt.startswith("["):
+        return ""
+    if _CLI_STDERR_NOISE_RE.search(txt) or _LIVE_NOISE_RE.search(txt):
+        return ""
+    collapsed = " ".join(txt.split())
+    return (collapsed[: limit - 1] + "…") if len(collapsed) > limit else collapsed
+
+
+def _peek_fd_lines(fp, limit: int = 12) -> list[str]:
+    """Read trailing readable lines from an open temp fd via pread without mutating its offset."""
+    if fp is None:
+        return []
+    try:
+        fd = fp.fileno()
+        size = os.fstat(fd).st_size
+        if size <= 0:
+            return []
+        chunk_size = min(size, 16384)
+        raw_bytes = os.pread(fd, chunk_size, max(0, size - chunk_size))
+    except OSError:
+        return []
+    text = raw_bytes.decode("utf-8", "replace")
+    cleaned: list[str] = []
+    for ln in text.splitlines():
+        item = _clean_live_line(ln)
+        if item and (not cleaned or cleaned[-1] != item):
+            cleaned.append(item)
+    return cleaned[-limit:]
+
+
+def set_live_activity(
+    tid: str,
+    *,
+    phase: str = "",
+    runner: str = "",
+    current: str = "",
+    lines: list[str] | None = None,
+    append_line: str = "",
+) -> None:
+    """Record thread-safe in-memory progress for an actively executing task."""
+    if not tid:
+        return
+    clean_cur = _clean_live_line(current) if current else ""
+    with _LIVE_LOCK:
+        prev = _LIVE_ACTIVITY.get(tid) or {}
+        next_lines = list(prev.get("lines") or [])
+        if lines is not None:
+            deduped: list[str] = []
+            for ln in lines:
+                c = _clean_live_line(ln)
+                if c and (not deduped or deduped[-1] != c):
+                    deduped.append(c)
+            next_lines = deduped[-12:]
+        if append_line:
+            c_app = _clean_live_line(append_line)
+            if c_app and (not next_lines or next_lines[-1] != c_app):
+                next_lines = (next_lines + [c_app])[-12:]
+        cur_val = clean_cur or (next_lines[-1] if next_lines else prev.get("current") or "")
+        phase_val = phase or prev.get("phase") or ""
+        runner_val = runner or prev.get("runner") or ""
+        unchanged = (
+            prev.get("current") == cur_val
+            and prev.get("lines") == next_lines
+            and prev.get("phase") == phase_val
+            and prev.get("runner") == runner_val
+        )
+        seq = int(prev.get("seq") or 0) if unchanged else int(prev.get("seq") or 0) + 1
+        _LIVE_ACTIVITY[tid] = {
+            "seq": max(1, seq),
+            "phase": phase_val,
+            "runner": runner_val,
+            "current": cur_val,
+            "lines": next_lines,
+            "updated": now(),
+        }
+
+
+def clear_live_activity(tid: str) -> None:
+    if not tid:
+        return
+    with _LIVE_LOCK:
+        _LIVE_ACTIVITY.pop(tid, None)
+
+
+def get_live_activity(tid: str) -> dict | None:
+    if not tid:
+        return None
+    with _LIVE_LOCK:
+        item = _LIVE_ACTIVITY.get(tid)
+        if not item:
+            return None
+        return {**item, "lines": list(item.get("lines") or [])}
+
+
+def live_activity_brief(tid: str) -> tuple[str, int]:
+    if not tid:
+        return ("", 0)
+    with _LIVE_LOCK:
+        item = _LIVE_ACTIVITY.get(tid)
+        if not item:
+            return ("", 0)
+        return (str(item.get("current") or ""), int(item.get("seq") or 0))
+
+
+def _extract_cli_error_summary(stderr_fp, limit=220):
+    """Return trailing actionable stderr text, filtering benign skill-load noise."""
+    stderr_fp.seek(0, os.SEEK_END)
+    size = stderr_fp.tell()
+    stderr_fp.seek(max(0, size - 16384))
+    raw = _ANSI_ESCAPE_RE.sub("", stderr_fp.read().decode("utf-8", "replace"))
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    useful = [ln for ln in lines if not _CLI_STDERR_NOISE_RE.search(ln)]
+    pool = useful or lines
+    joined = " ".join(pool[-4:])
+    if len(joined) > limit:
+        return "…" + joined[-(limit - 1):]
+    return joined
+
+
+def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None) -> dict[str, str]:
+    """Merge agent/provider default parameters with per-task model_params overrides."""
+    task_raw = job.get("model_params") if isinstance(job.get("model_params"), dict) else {}
+    task_p = providers.normalize_model_params(task_raw, strict=False)
+    if runner.startswith("model:") and isinstance(prov_cfg, dict):
+        base_p = providers.normalize_model_params(prov_cfg, strict=False)
+    elif runner in ("codex", "claude", "antigravity", "gemini"):
+        base_p = providers.cli_agent_params(runner)
+    else:
+        base_p = {"model": "", "effort": "", "speed": "", "context_window": ""}
+    return {
+        k: (task_p.get(k) or base_p.get(k) or "")
+        for k in ("model", "effort", "speed", "context_window")
+    }
+
+
+def run_agent(job, still_owned, *, on_live_lines=None):
+    last = (str(job.get("stage_role") or "") == "review") or (job["phase"] in {"核对原文","验收","测试与验收"})
+    if job["runner"] == "local":
+        if not last:
+            return {"output":job["body"]}
+        equal = job["previous"][-1]["output"] == job["body"]
+        return {"pass":equal,"output":"逐字比对原文，SHA-256 "+digest(job["body"])}
+    host_mode = exec_mode()
+    task_mode = (job.get("exec_mode") or "full").strip().lower()
+    plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
+    if plan_readonly:
+        effective_mode = "sandbox"
+    elif task_mode == "computer_use":
+        if host_mode == "sandbox":
+            raise Problem("宿主当前处于 sandbox 模式，拒绝执行授权操作电脑任务", 409)
+        caps = computer_use_capabilities()
+        if job["runner"] not in caps["supported"]:
+            reason = (caps["engines"].get(job["runner"]) or {}).get("reason") or f"引擎「{job['runner']}」不支持授权操作电脑"
+            raise Problem(reason, 409)
+        effective_mode = "computer_use"
+    elif host_mode == "sandbox" or task_mode == "sandbox":
+        effective_mode = "sandbox"
+    else:
+        effective_mode = "full"
+    full_local = effective_mode in ("full", "computer_use") and job["runner"] in ("antigravity", "codex", "claude")
+    runner_cu = (effective_mode == "computer_use") or full_local
+    job_atts = [a for a in (job.get("attachments") or []) if isinstance(a, dict) and a.get("path")]
+    tid = str(job.get("id") or "")
+    phase = str(job.get("phase") or "")
+    runner = str(job.get("runner") or "")
+    try:
+        if runner.startswith("cli:"):
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+            ca_cfg = job.get("_custom_agent_cfg")
+            if not isinstance(ca_cfg, dict):
+                raise Problem("该自定义 CLI Agent 未配置或未启用，请在「接入与设置」启用", 409)
+            ca_label = str(ca_cfg.get("name") or runner)
+            set_live_activity(tid, phase=phase, runner=runner, current=f"正在调用 {ca_label}…")
+            prompt = _build_prompt(job, effective_mode == "full", last, job_atts, computer_use=False)
+            ws_dir_raw = str(job.get("workspace_dir") or "").strip()
+            proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
+            proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
+            cwd_target = proj_root if (proj_root and (proj_ctx or {}).get("path_exists")) else (ws_dir_raw or os.getcwd())
+            from . import custom_agents
+            ca_out = custom_agents.run_custom_cli_agent(ca_cfg, prompt, cwd_target, timeout=300)
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+            return _finalize_stage_result(ca_out, last)
+        if runner.startswith("model:"):
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+            prov_cfg = job.get("_provider_cfg")
+            if not isinstance(prov_cfg, dict):
+                raise Problem("该独立模型未配置或未启用，请在「接入与设置」保存 API Key", 409)
+            eff_params = _resolve_runner_params(runner, job, prov_cfg)
+            eff_prov = dict(prov_cfg)
+            if eff_params["model"]:
+                eff_prov["model"] = eff_params["model"]
+            prov_label = str(eff_prov.get("label") or runner)
+            if agy_core.is_enabled() and effective_mode != "direct_only":
+                ws_dir_raw = str(job.get("workspace_dir") or "").strip()
+                proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
+                proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
+                proj_ok = bool(proj_root and (proj_ctx or {}).get("path_exists"))
+                work_dir = proj_root if (proj_ok and effective_mode != "sandbox") else (ws_dir_raw or None)
+                app_data_dir = (Path(ws_dir_raw).parent / "_agy_sdk" / tid) if ws_dir_raw else None
+                cand_skill_roots = list(skills._global_roots(skills.skills_home()).values())
+                if proj_ok:
+                    cand_skill_roots.extend(skills._project_roots(Path(proj_root).expanduser()).values())
+                skill_dirs = [str(p) for p in cand_skill_roots if isinstance(p, Path) and p.is_dir()]
+                use_cua = effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True)
+                prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=use_cua)
+                set_live_activity(
+                    tid,
+                    phase=phase,
+                    runner=runner,
+                    current=f"正在通过 Antigravity Core ({prov_label} · {eff_prov.get('model') or ''}) 调度执行…",
+                )
+                return agy_core.run_model_task_stage(
+                    job,
+                    prompt,
+                    last,
+                    still_owned,
+                    provider_cfg=eff_prov,
+                    effective_mode=effective_mode,
+                    work_dir=work_dir,
+                    app_data_dir=app_data_dir,
+                    skills_paths=skill_dirs,
+                    on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
+                    finalize=_finalize_stage_result,
+                )
+            if effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True):
+                set_live_activity(tid, phase=phase, runner=runner, current=f"正在通过 {prov_label} 准备 Cua 工具…")
+                prompt = _build_prompt(job, True, last, job_atts, computer_use=True)
+                return cua.run_provider_computer_use(
+                    job,
+                    prompt,
+                    last,
+                    still_owned,
+                    provider_cfg=eff_prov,
+                    on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
+                )
+            set_live_activity(tid, phase=phase, runner=runner, current=f"正在调用 {prov_label} ({eff_prov.get('model') or ''})…")
+            prompt = _build_prompt(job, False, last, job_atts)
+            ctx_toks = providers.context_window_to_tokens(eff_params.get("context_window"))
+            max_out = int(eff_prov["max_tokens"]) if isinstance(eff_prov.get("max_tokens"), int) else 4096
+            if not isinstance(eff_prov.get("max_tokens"), int):
+                if eff_params["effort"] == "max":
+                    max_out = 16384
+                elif eff_params["effort"] in ("high", "xhigh") or ctx_toks >= 400_000:
+                    max_out = 8192
+            temp_val = float(eff_prov["temperature"]) if eff_prov.get("temperature") is not None else 0.2
+            chat_payload = {
+                "model": eff_prov["model"],
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temp_val,
+                "max_tokens": max_out,
+            }
+            if eff_prov.get("top_p") is not None:
+                chat_payload["top_p"] = float(eff_prov["top_p"])
+            if eff_prov.get("thinking_budget") is not None:
+                chat_payload["_thinking_budget"] = int(eff_prov["thinking_budget"])
+            if eff_params["effort"]:
+                chat_payload["_effort"] = eff_params["effort"]
+            if eff_params["speed"]:
+                chat_payload["_speed"] = eff_params["speed"]
+            if eff_params["context_window"]:
+                chat_payload["_context_window"] = eff_params["context_window"]
+            resp = providers.call_provider_chat(eff_prov, chat_payload)
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+            choices = resp.get("choices") or []
+            msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
+            content = msg.get("content") if isinstance(msg, dict) else ""
+            fin = _finalize_stage_result(content, last)
+            try:
+                from . import usage as usage_mod
+                u_norm = usage_mod.extract_usage_from_response(resp)
+                if u_norm and isinstance(fin, dict):
+                    fin["usage"] = u_norm
+                    fin["model"] = str(eff_prov.get("model") or "")
+            except Exception:
+                pass
+            return fin
+        if runner == "deepseek":
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+            ds_cua_default = (os.getenv("APLIOT_DEEPSEEK_CUA") or "").strip().lower() in ("1", "true", "on") and bool(cua.driver_bin())
+            if effective_mode == "computer_use" or (effective_mode == "full" and ds_cua_default):
+                set_live_activity(tid, phase=phase, runner=runner, current="正在准备 Cua 电脑操控工具…")
+                prompt = _build_prompt(job, True, last, job_atts, computer_use=True)
+                return cua.run_deepseek_computer_use(
+                    job,
+                    prompt,
+                    last,
+                    still_owned,
+                    on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
+                )
+            set_live_activity(tid, phase=phase, runner=runner, current="正在调用 DeepSeek 推理分析…")
+            prompt = _build_prompt(job, False, last, job_atts)
+            ds_model = os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
+            resp = deepseek_bridge.call_deepseek_chat({
+                "model": ds_model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.2,
+            })
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+            choices = resp.get("choices") or []
+            msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
+            content = msg.get("content") if isinstance(msg, dict) else ""
+            fin = _finalize_stage_result(content, last)
+            try:
+                from . import usage as usage_mod
+                u_norm = usage_mod.extract_usage_from_response(resp)
+                if u_norm and isinstance(fin, dict):
+                    fin["usage"] = u_norm
+                    fin["model"] = ds_model
+            except Exception:
+                pass
+            return fin
+        with tempfile.TemporaryDirectory(prefix="apliot-scratch-") as scratch_dir:
+            ws_raw = str(job.get("workspace_dir") or "").strip()
+            proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
+            proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
+            use_project_cwd = bool(
+                full_local
+                and proj_root
+                and (proj_ctx or {}).get("path_exists")
+                and (proj_ctx or {}).get("git_mode") in ("serial", "direct")
+            )
+            if full_local and ws_raw:
+                Path(ws_raw).mkdir(mode=0o700, parents=True, exist_ok=True)
+            if use_project_cwd:
+                work_dir = Path(proj_root)
+            else:
+                work_dir = Path(ws_raw) if (full_local and ws_raw) else Path(scratch_dir)
+            work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            out = Path(scratch_dir) / "answer.txt"
+            prompt_atts = []
+            for idx, att in enumerate(job_atts):
+                src_path = Path(att["path"])
+                if not src_path.is_file():
+                    continue
+                if full_local:
+                    prompt_atts.append(att)
+                else:
+                    dst_path = Path(scratch_dir) / f"att-{idx}{src_path.suffix}"
+                    shutil.copy2(src_path, dst_path)
+                    prompt_atts.append({**att, "path": str(dst_path)})
+            prompt = _build_prompt(job, full_local, last, prompt_atts, computer_use=runner_cu)
+            if full_local:
+                env = {k:v for k,v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+                bin_dirs = []
+                cua_path = cua.driver_bin()
+                if cua_path:
+                    bin_dirs.append(str(Path(cua_path).parent))
+                local_bin = str(Path.home() / ".local" / "bin")
+                if Path(local_bin).is_dir():
+                    bin_dirs.append(local_bin)
+                cur_path = env.get("PATH", "")
+                for bd in bin_dirs:
+                    if bd and bd not in cur_path.split(os.pathsep):
+                        cur_path = f"{bd}{os.pathsep}{cur_path}" if cur_path else bd
+                if cur_path:
+                    env["PATH"] = cur_path
+                runner_slot = browser_pool.slot_spec(job["runner"] if job["runner"] in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+                env["APLIOT_BROWSER_SLOT"] = runner_slot["slot"]
+                env["APLIOT_BROWSER_CDP_URL"] = runner_slot["cdp_url"]
+                if ws_raw:
+                    env["APLIOT_TASK_WORKSPACE"] = ws_raw
+                if use_project_cwd:
+                    env["APLIOT_PROJECT_ROOT"] = str(work_dir)
+                elif job.get("managed_project_dir"):
+                    env["APLIOT_PROJECT_ROOT"] = str(job["managed_project_dir"])
+                if tid:
+                    env["APLIOT_TASK_ID"] = tid
+            else:
+                env = {k:v for k,v in os.environ.items() if k in
+                       {"PATH","HOME","LANG","LC_ALL","TMPDIR","USER","LOGNAME","SYSTEMROOT","TERM"}}
+            executor = runner
+            eff_cli_params = _resolve_runner_params(executor, job)
+            bridge_ctx = nullcontext()
+            if executor == "codex":
+                codex_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
+                codex_bin = _resolve_binary(codex_raw) or codex_raw
+                use_deepseek = (
+                    bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
+                    and os.getenv("APLIOT_CODEX_PROVIDER", "deepseek").strip().lower() != "openai"
+                )
+                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                if use_deepseek:
+                    model = task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
+                    bridge = DeepSeekResponsesBridge()
+                    bridge_ctx = bridge
+                else:
+                    if full_local:
+                        args = [codex_bin,"exec","--ephemeral","--skip-git-repo-check",
+                                "--dangerously-bypass-approvals-and-sandbox","-o",str(out),"-"]
+                    else:
+                        args = [codex_bin,"exec","--ignore-user-config","--ignore-rules","--ephemeral",
+                                "--skip-git-repo-check","--sandbox","read-only","--disable","shell_tool",
+                                "-o",str(out),"-"]
+                    for att in prompt_atts:
+                        args[-1:-1] = ["-i", att["path"]]
+                    model = (task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or "").strip()
+                    config = Path.home()/".codex"/"config.toml"
+                    if not model and config.is_file():
+                        if tomllib is not None:
+                            with config.open("rb") as fp:
+                                model = tomllib.load(fp).get("model")
+                        else:
+                            m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', config.read_text("utf-8", "replace"), re.M)
+                            if m_cfg:
+                                model = m_cfg.group(1)
+                    extra_flags: list[str] = []
+                    if model:
+                        extra_flags.extend(["-m", model])
+                    codex_eff = eff_cli_params["effort"]
+                    if codex_eff:
+                        mapped_eff = "xhigh" if codex_eff == "max" else codex_eff
+                        extra_flags.extend(["-c", f'model_reasoning_effort="{mapped_eff}"'])
+                    codex_spd = eff_cli_params["speed"]
+                    if codex_spd == "fast":
+                        extra_flags.extend(["-c", 'service_tier="fast"', "-c", "features.fast_mode=true"])
+                    elif codex_spd == "standard":
+                        extra_flags.extend(["-c", 'service_tier="standard"'])
+                    codex_ctx = eff_cli_params["context_window"]
+                    codex_ctx_toks = providers.context_window_to_tokens(codex_ctx)
+                    if codex_ctx_toks > 0:
+                        extra_flags.extend(["-c", f"model_context_window={codex_ctx_toks}"])
+                    if extra_flags:
+                        args[2:2] = extra_flags
+                stdin = prompt
+            elif executor == "claude":
+                claude_raw = (os.getenv("APLIOT_CLAUDE_BIN") or providers.cli_override_bin("claude") or "claude").strip() or "claude"
+                claude_bin = _resolve_binary(claude_raw) or claude_raw
+                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                claude_model = (task_model or os.getenv("APLIOT_CLAUDE_MODEL") or providers.cli_agent_model("claude") or "").strip()
+                if full_local:
+                    args = [claude_bin, "-p", prompt, "--output-format", "text", "--permission-mode", "bypassPermissions"]
+                else:
+                    args = [claude_bin, "-p", prompt, "--output-format", "text", "--tools", ""]
+                if claude_model:
+                    args.extend(["--model", claude_model])
+                if eff_cli_params["effort"] in ("minimal", "low", "medium", "high", "xhigh", "max"):
+                    args.extend(["--effort", eff_cli_params["effort"]])
+                if providers.context_window_to_tokens(eff_cli_params["context_window"]) > 0:
+                    args.extend(["--autocompact", eff_cli_params["context_window"]])
+                stdin = ""
+            elif executor == "antigravity":
+                agy_raw = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip() or "agy"
+                agy_bin = _resolve_binary(agy_raw) or agy_raw
+                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
+                if full_local:
+                    args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout","240s"]
+                else:
+                    args = [agy_bin,"--sandbox","--disable-slash-commands","--print-timeout","240s"]
+                if agy_model:
+                    args.extend(["--model", agy_model])
+                if eff_cli_params["effort"] in ("low", "medium", "high", "xhigh", "max"):
+                    args.extend(["--effort", eff_cli_params["effort"]])
+                args.extend(["-p", prompt])
+                stdin = ""
+            elif executor == "gemini":
+                gemini_raw = (os.getenv("APLIOT_GEMINI_BIN") or providers.cli_override_bin("gemini") or "gemini").strip() or "gemini"
+                gemini_bin = _resolve_binary(gemini_raw) or gemini_raw
+                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                gemini_model = (task_model or os.getenv("APLIOT_GEMINI_MODEL") or providers.cli_agent_model("gemini") or "").strip()
+                args = [gemini_bin, "-p", prompt]
+                if gemini_model:
+                    args.extend(["-m", gemini_model])
+                stdin = ""
+            else:
+                args = [os.environ["APLIOT_GROKBOT_ADAPTER"]]
+                stdin = prompt
+            slot = antigravity_slot(still_owned) if executor == "antigravity" else nullcontext()
+            with bridge_ctx as active_bridge, slot, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as incoming:
+                if active_bridge is not None:
+                    toml_lines = [
+                        f"model = {json.dumps(model, ensure_ascii=False)}",
+                        'model_provider = "apliot_deepseek"',
+                    ]
+                    if eff_cli_params["effort"]:
+                        mapped_eff = "xhigh" if eff_cli_params["effort"] == "max" else eff_cli_params["effort"]
+                        toml_lines.append(f"model_reasoning_effort = {json.dumps(mapped_eff)}")
+                    bridge_ctx_toks = providers.context_window_to_tokens(eff_cli_params["context_window"])
+                    if bridge_ctx_toks > 0:
+                        toml_lines.append(f"model_context_window = {bridge_ctx_toks}")
+                    toml_lines.extend([
+                        "[model_providers.apliot_deepseek]",
+                        'name = "DeepSeek via Apliot Bridge"',
+                        f"base_url = {json.dumps(active_bridge.base_url, ensure_ascii=False)}",
+                        'env_key = "APLIOT_BRIDGE_TOKEN"',
+                        'wire_api = "responses"',
+                        "",
+                    ])
+                    toml_cfg = "\n".join(toml_lines)
+                    (Path(scratch_dir) / "config.toml").write_text(toml_cfg, encoding="utf-8")
+                    env["CODEX_HOME"] = scratch_dir
+                    env["APLIOT_BRIDGE_TOKEN"] = active_bridge.bridge_token
+                    if full_local:
+                        args = [codex_bin,"exec","--ephemeral","--skip-git-repo-check",
+                                "--dangerously-bypass-approvals-and-sandbox","-o",str(out),"-"]
+                    else:
+                        args = [codex_bin,"exec","--ephemeral","--skip-git-repo-check",
+                                "--sandbox","read-only","--disable","shell_tool","-o",str(out),"-"]
+                incoming.write(stdin.encode())
+                incoming.seek(0)
+                set_live_activity(tid, phase=phase, runner=executor, current="正在启动本地执行环境…")
+                proc = subprocess.Popen(args,stdin=incoming,stdout=stdout,stderr=stderr,cwd=str(work_dir),env=env,start_new_session=True)
+                with _ACTIVE_PROCS_LOCK:
+                    _ACTIVE_PROCS[tid] = proc
+                start = time.monotonic()
+                try:
+                    while proc.poll() is None:
+                        time.sleep(1)
+                        live_lines = _peek_fd_lines(stderr)
+                        if not live_lines and not last:
+                            live_lines = _peek_fd_lines(stdout)
+                        if live_lines:
+                            set_live_activity(tid, phase=phase, runner=executor, current=live_lines[-1], lines=live_lines)
+                            if callable(on_live_lines):
+                                try:
+                                    on_live_lines(live_lines)
+                                except Exception:
+                                    pass
+                        if time.monotonic()-start > 300:
+                            raise Problem(executor+" 阶段超时")
+                        if not still_owned():
+                            raise Problem("任务已暂停或领取失效",409)
+                    err_tail = _extract_cli_error_summary(stderr, 220)
+                    if proc.returncode:
+                        detail = f"：{err_tail}" if err_tail else ""
+                        raise Problem(f"{executor} 退出码 {proc.returncode}，请检查该节点的账号、网络与 CLI 权限{detail}")
+                    stdout.seek(0)
+                    raw_stdout = stdout.read(400001).decode("utf-8", "replace")
+                    result = out.read_text() if out.exists() else raw_stdout
+                    if not result.strip():
+                        detail = f"：{err_tail}" if err_tail else ""
+                        raise Problem(f"{executor} 未返回文本输出{detail}")
+                    cli_usage = None
+                    try:
+                        from . import usage as usage_mod
+                        stderr.seek(0)
+                        raw_stderr = stderr.read(65536).decode("utf-8", "replace")
+                        cli_usage = usage_mod.extract_usage_from_cli_output(raw_stderr + "\n" + raw_stdout)
+                    except Exception:
+                        cli_usage = None
+                    gen_imgs = []
+                    if full_local and not last:
+                        scan_dirs = []
+                        if ws_raw:
+                            scan_dirs.append(Path(ws_raw))
+                        if work_dir not in scan_dirs:
+                            scan_dirs.append(work_dir)
+                        if Path(scratch_dir) not in scan_dirs:
+                            scan_dirs.append(Path(scratch_dir))
+                        seen_targets = set()
+                        for sdir in scan_dirs:
+                            for img_item in _collect_local_images(result, sdir):
+                                new_tgts = [t for t in img_item["targets"] if t not in seen_targets]
+                                if not new_tgts:
+                                    continue
+                                seen_targets.update(new_tgts)
+                                gen_imgs.append({**img_item, "targets": new_tgts})
+                finally:
+                    with _ACTIVE_PROCS_LOCK:
+                        if _ACTIVE_PROCS.get(tid) is proc:
+                            _ACTIVE_PROCS.pop(tid, None)
+                    if proc.poll() is None:
+                        os.killpg(proc.pid,signal.SIGTERM)
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid,signal.SIGKILL)
+                            proc.wait()
+        finalized = _finalize_stage_result(result, last)
+        if cli_usage and isinstance(finalized, dict):
+            finalized["usage"] = cli_usage
+            if eff_cli_params.get("model"):
+                finalized["model"] = str(eff_cli_params["model"])
+        if gen_imgs and isinstance(finalized, dict) and "output" in finalized:
+            finalized["_generated_images"] = gen_imgs
+        return finalized
+    finally:
+        clear_live_activity(tid)
+
+
+def work_once(store, capabilities=None):
+    with store.tx() as db:
+        if capabilities is None:
+            from . import custom_agents
+            db_custom = {c["id"] for c in custom_agents.list_custom_agents(db) if c.get("enabled")}
+            db_models = set(providers.enabled_model_agents(db, store.root))
+            eff_avail = available() | db_custom | db_models
+        else:
+            eff_avail = capabilities
+        job = claim(db, eff_avail)
+    if not job:
+        return False
+    def heartbeat():
+        with store.tx() as db:
+            return db.execute("UPDATE tasks SET expires=? WHERE id=? AND lease=? AND status='running' AND expires>?",
+                              (now()+90,job["id"],job["lease"],now())).rowcount == 1
+    round_no = 1
+    try:
+        with store.tx() as db:
+            target=one(db,"SELECT * FROM targets WHERE id=?",(job["target"],)) if job.get("target") else None
+            ws_dir = artifacts.task_workspace(store.root, job["line"], job["id"])
+            job["workspace_dir"] = str(ws_dir)
+            job["artifacts"] = artifacts.list_task_artifacts(db, store.root, job["id"], include_abs=False)
+            round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (job["id"],)).fetchone()[0])
+            from . import line_context
+            if not job.get("project_context"):
+                mentioned = line_context.detect_mentioned_project_path(f"{job.get('title','')}\n{job.get('body','')}")
+                if mentioned:
+                    job["project_context"] = line_context.build_ad_hoc_prompt_context(mentioned, line_id=job["line"])
+                else:
+                    job["managed_project_dir"] = str(line_context.managed_project_dir(store.root, job["line"], create=True))
+            runner_id = str(job.get("runner") or "")
+            if runner_id.startswith("model:"):
+                pid = runner_id.split(":", 1)[1]
+                job["_provider_cfg"] = providers.resolve_active_provider(db, store.root, pid)
+            elif runner_id.startswith("cli:"):
+                from . import custom_agents
+                c_map = {c["id"]: c for c in custom_agents.list_custom_agents(db) if c.get("enabled")}
+                job["_custom_agent_cfg"] = c_map.get(runner_id)
+        from . import task_todolist
+        is_routing_auto = (str(job.get("agent") or "") == "auto" or str(job.get("agent") or "").startswith("route:")) and (job.get("flow") != "archive")
+        if is_routing_auto:
+            task_todolist.plan_with_brain_async(store, job, round_no=round_no)
+
+        def _on_live_lines(lines):
+            if is_routing_auto:
+                task_todolist.monitor_progress_async(
+                    store,
+                    job["id"],
+                    stage=int(job.get("stage") or 0),
+                    phase=str(job.get("phase") or ""),
+                    runner=str(job.get("runner") or ""),
+                    live_lines=lines,
+                    round_no=round_no,
+                )
+
+        if job["flow"]=="build" and target and target["kind"]=="project":
+            from .projects import execute_project
+            result=execute_project(job,target,(lambda j, h: run_agent(j, h, on_live_lines=_on_live_lines)) if is_routing_auto else run_agent,heartbeat)
+        else:
+            result=run_agent(job,heartbeat,on_live_lines=_on_live_lines) if is_routing_auto else run_agent(job,heartbeat)
+        stage_done = False
+        with store.tx() as db:
+            still = db.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND status='running' AND lease=?",
+                (job["id"], job["lease"]),
+            ).fetchone()
+            if not still:
+                return True
+            gen_imgs = result.pop("_generated_images", None) if isinstance(result, dict) else None
+            if gen_imgs and isinstance(result.get("output"), str):
+                output_text = result["output"]
+                for img in gen_imgs:
+                    saved = uploads.save_upload_bytes(db, store.root, job["line"], img["raw"], img.get("filename") or "")
+                    for tgt in img.get("targets") or []:
+                        output_text = output_text.replace(f"]({tgt})", f"]({saved['url']})")
+                result["output"] = output_text
+            artifacts.scan_and_sync_artifacts(
+                db,
+                store.root,
+                job["line"],
+                job["id"],
+                stage=int(job.get("stage") or 0),
+                round_no=round_no,
+                include_abs=False,
+            )
+            finish(db,job,result)
+            t_after = db.execute("SELECT status FROM tasks WHERE id=?", (job["id"],)).fetchone()
+            stage_done = bool(t_after and t_after["status"] == "done")
+        if is_routing_auto and not stage_done and isinstance(result, dict) and result.get("output"):
+            task_todolist.monitor_progress_async(
+                store,
+                job["id"],
+                stage=int(job.get("stage") or 0),
+                phase=str(job.get("phase") or ""),
+                runner=str(job.get("runner") or ""),
+                stage_output=str(result.get("output") or ""),
+                round_no=round_no,
+                force=True,
+            )
+    except Exception as exc:
+        try:
+            with store.tx() as db:
+                still = db.execute(
+                    "SELECT 1 FROM tasks WHERE id=? AND status='running' AND lease=?",
+                    (job["id"], job["lease"]),
+                ).fetchone()
+                if not still:
+                    return True
+                artifacts.scan_and_sync_artifacts(
+                    db,
+                    store.root,
+                    job["line"],
+                    job["id"],
+                    stage=int(job.get("stage") or 0),
+                    round_no=round_no,
+                    include_abs=False,
+                )
+                finish(db,job,error=str(exc))
+        except Problem as stale:
+            if stale.status != 409:
+                raise
+    return True
+
+
+_TAKEOVER_CLEAR_AT: dict[str, float] = {}
+_TAKEOVER_FIRST_URL: dict[str, str] = {}
+
+
+def poll_browser_takeover_resumes(store, *, debounce_sec: float = 2.0) -> list[str]:
+    """Auto-resume tasks blocked on browser CAPTCHA/login once their active slot URL clears."""
+    from . import browser_pool
+
+    with store.tx() as db:
+        rows = db.execute("SELECT key, value FROM meta WHERE key LIKE 'takeover:%'").fetchall()
+        if not rows:
+            return []
+        pending = []
+        for r in rows:
+            key = str(r["key"] or "")
+            tid = key.split(":", 1)[1]
+            t = db.execute("SELECT id, status, stage FROM tasks WHERE id=?", (tid,)).fetchone()
+            if not t or t["status"] != "blocked":
+                db.execute("DELETE FROM meta WHERE key=?", (key,))
+                _TAKEOVER_CLEAR_AT.pop(tid, None)
+                _TAKEOVER_FIRST_URL.pop(tid, None)
+                continue
+            try:
+                info = json.loads(r["value"] or "{}")
+            except (ValueError, TypeError):
+                info = {}
+            pending.append({
+                "key": key,
+                "tid": tid,
+                "stage": int(t["stage"] or 0),
+                "slot": str(info.get("slot") or "shared").strip() or "shared",
+                "blocked_url": str(info.get("blocked_url") or "").strip(),
+            })
+
+    resumed: list[str] = []
+    now_mono = time.monotonic()
+    for item in pending:
+        tid = item["tid"]
+        slot = item["slot"]
+        cur_url = browser_pool.get_slot_active_url(slot)
+        blocked_url = item["blocked_url"]
+        if not blocked_url and cur_url:
+            blocked_url = _TAKEOVER_FIRST_URL.setdefault(tid, cur_url)
+        cleared = (
+            cur_url.startswith(("http://", "https://"))
+            and not browser_pool.is_challenge_url(cur_url)
+            and (not blocked_url or cur_url != blocked_url)
+        )
+        if not cleared:
+            _TAKEOVER_CLEAR_AT.pop(tid, None)
+            continue
+        since = _TAKEOVER_CLEAR_AT.get(tid)
+        if since is None:
+            _TAKEOVER_CLEAR_AT[tid] = now_mono
+            since = now_mono
+        if (now_mono - since) < float(debounce_sec):
+            continue
+        with store.tx() as db:
+            cur_t = db.execute("SELECT status, stage FROM tasks WHERE id=?", (tid,)).fetchone()
+            if not cur_t or cur_t["status"] != "blocked":
+                db.execute("DELETE FROM meta WHERE key=?", (item["key"],))
+                _TAKEOVER_CLEAR_AT.pop(tid, None)
+                _TAKEOVER_FIRST_URL.pop(tid, None)
+                continue
+            db.execute("DELETE FROM meta WHERE key=?", (item["key"],))
+            db.execute("DELETE FROM steps WHERE task=? AND stage>=?", (tid, int(cur_t["stage"] or 0)))
+            event(db, tid, "material", f"系统检测到专属浏览器（{slot}）已离开验证页并跳转至 {cur_url[:300]}，已自动继续执行原任务。")
+            event(db, tid, "resume", f"浏览器验证已解除（{slot}），自动恢复执行")
+            db.execute(
+                "UPDATE tasks SET status='queued',lease='',expires=0,tries=0,reason='',wake=0,updated=? WHERE id=?",
+                (now(), tid),
+            )
+            resumed.append(tid)
+        _TAKEOVER_CLEAR_AT.pop(tid, None)
+        _TAKEOVER_FIRST_URL.pop(tid, None)
+    return resumed
+
+
+def loop(store, stop, *, handle_release=True):
+    from .release import release_once
+    last_takeover_poll = 0.0
+    while not stop.is_set():
+        try:
+            if handle_release:
+                now_mono = time.monotonic()
+                if now_mono - last_takeover_poll >= 2.5:
+                    last_takeover_poll = now_mono
+                    poll_browser_takeover_resumes(store)
+            did_release = release_once(store) if handle_release else False
+            if not did_release and not work_once(store):
+                stop.wait(1)
+        except Exception as exc:
+            print("执行节点异常：",type(exc).__name__,flush=True)
+            stop.wait(3)
