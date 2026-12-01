@@ -878,6 +878,16 @@ def main():
             assert session_order["gap"] <= 28, session_order
             assert session_order["btnW"] >= 33 and session_order["btnH"] >= 33, session_order
             assert session_order["icoW"] >= 17.5 and session_order["icoH"] >= 17.5, session_order
+            assert b.locator("#sessionFollowupForm .ap-ctx-pill").count() == 0
+            assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 1
+            fu_picker = b.evaluate("""() => {
+              const btn = document.querySelector('[data-picker-trigger="sessionFollowupAgent"]');
+              if (!btn) return null;
+              const cs = getComputedStyle(btn);
+              const r = btn.getBoundingClientRect();
+              return { borderTop: cs.borderTopWidth, height: r.height };
+            }""")
+            assert fu_picker and fu_picker["borderTop"] == "0px" and fu_picker["height"] <= 28, fu_picker
             crumb_align = b.evaluate("""() => {
               const cr = document.querySelector('#appTitlebar .tb-crumb')?.getBoundingClientRect();
               const rt = document.getElementById('root')?.getBoundingClientRect();

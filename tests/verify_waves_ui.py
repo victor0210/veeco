@@ -153,12 +153,21 @@ def main():
             b.locator("#themeToggle").click()
             b.wait_for_timeout(150)
 
-            # 2. Running Task Queue Bar + Context Meter Pill (with codex -> claude handoff badge)
+            # 2. Running Task Queue Bar + Context Meter Pill (below answer, borderless compact model picker)
             b.evaluate(f"openSession('task', '{run_tid}')")
             b.locator("#officeComposerForm").wait_for()
-            b.locator(".ap-ctx-pill").wait_for()
-            ctx_txt = b.locator(".ap-ctx-pill").inner_text()
+            b.locator(".session-answer-footer .ap-ctx-pill").wait_for()
+            assert b.locator("#officeComposerForm .ap-ctx-pill").count() == 0
+            ctx_txt = b.locator(".session-answer-footer .ap-ctx-pill").inner_text()
             assert "tokens" not in ctx_txt and "%" in ctx_txt, ctx_txt
+            picker_box = b.evaluate("""() => {
+              const btn = document.querySelector('[data-picker-trigger="sessionActiveAgent"]');
+              if (!btn) return null;
+              const cs = getComputedStyle(btn);
+              const r = btn.getBoundingClientRect();
+              return { borderTop: cs.borderTopWidth, height: r.height };
+            }""")
+            assert picker_box and picker_box["borderTop"] == "0px" and picker_box["height"] <= 28, picker_box
             b.locator("#officeComposerInput").fill("排队测试指令一")
             b.locator('[data-cmd="queuecompose"]').click()
             b.locator(".ap-queue-bar .ap-queue-item").wait_for()

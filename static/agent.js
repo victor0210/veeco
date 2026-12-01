@@ -235,6 +235,8 @@ function agentView(){
       threadId:isDraftNew?'':(thread.id||''),
       disabled:isChatSending,
       includeChat:true,includeLocal:isDraftNew,
+      extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
+      btnClass:'composer-picker-btn composer-ghost-picker',
     })
     :richPicker({id:'agentExecAgent',name:'agent',title:'执行 Agent',ariaLabel:'选择执行 Agent',layout:'compact',extraClass:'select-pill-inline select-pill-ghost',btnClass:'composer-picker-btn composer-ghost-picker',disabled:isChatSending,options:execAgentOpts});
   return `<header class="topbar agent-topbar mobile-only">
@@ -417,13 +419,26 @@ function sessionView(){
   const curAnchorId=`ses-r-${latestUser?.round||roundCount}`;
   sessionTurnItems.push({id:curAnchorId,text:String(latestUser?.text||t.body||t.title||''),at:Number(latestUser?.at||t.created||0),kind:''});
   const latestAtts=(userTurns.length>1&&Array.isArray(latestUser?.attachments))?latestUser.attachments:(Array.isArray(t.attachments)?t.attachments:[]);
+  const isBoilerplateCriteria=c=>{
+    const s=String(c||'').trim();
+    return !s||s==='完整回应交办内容，注明依据和待验证事项'||s==='附真实构建验证与改动说明'||s==='逐字保留原文并校验内容摘要';
+  };
+  const customCriteria=isBoilerplateCriteria(t.criteria)?'':String(t.criteria||'').trim();
+  const destLabel=detail?.release?.destination||'本工作台';
+  const hasExtDest=Boolean(destLabel&&destLabel!=='本工作台');
+  const runMetaChips=[
+    execModeChip(t.exec_mode),
+    customCriteria?`<span class="chip">验收：${esc(customCriteria)}</span>`:'',
+    hasExtDest?`<span class="chip">交付：${esc(destLabel)}</span>`:'',
+  ].filter(Boolean).join('');
   const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUser?.text||t.body||t.title,latestAtts,
-    `<div class="cf-meta-right">${execModeChip(t.exec_mode)}${t.criteria?`<span class="chip">验收：${esc(t.criteria)}</span>`:''}<span class="chip">交付：${esc(detail?.release?.destination||'本工作台')}</span></div>`
+    runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:''
   )}</div>`;
 
   const engineWarn=!engOk&&t.status!=='done'
     ?`<div class="warn-box"><strong>${eng==='deepseek'?'纯文本 DeepSeek 执行器已禁用':'当前节点缺少执行入口：'+esc(eng)}</strong><p class="hint">${eng==='deepseek'?'默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。':eng==='grokbot'?'请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或切换可用引擎。':'请前往「接入与设置」检查对应 CLI 或 API Key 配置。'}</p><div>${button('前往接入与设置','page','settings','btn-sm')}</div></div>`
     :'';
+  const ctxMeterHtml=typeof renderContextMeterPill==='function'?renderContextMeterPill(t,detail):'';
 
   let streamBody='';
   if(hasDelivery){
@@ -433,17 +448,21 @@ function sessionView(){
     const bodyContent=isQuick?detail.delivery.body:(t.flow==='archive'?detail.delivery.body:digest.mainBody);
     const curAsk=roundCount>1?(latestUser?.text||t.body||t.title):t.title;
     const rawPromptText=(latestUser?.text||t.body||t.title||'').trim();
-    const needPromptDetails=!isQuick||rawPromptText!==String(curAsk||'').trim()||Boolean((t.criteria||'').trim());
+    const needPromptDetails=rawPromptText!==String(curAsk||'').trim()||Boolean(customCriteria)||hasExtDest;
+    const promptMetaChips=[
+      execModeChip(t.exec_mode),
+      customCriteria?`<span class="chip">验收：${esc(customCriteria)}</span>`:'',
+      hasExtDest?`<span class="chip">交付：${esc(destLabel)}</span>`:'',
+    ].filter(Boolean).join('');
     const promptMeta=needPromptDetails
       ?`<details class="session-prompt-more cf-trace cf-trace-right"><summary>原文与验收标准 ›</summary>
         <div class="cf-trace-body">
           <pre class="theater-raw">${esc(latestUser?.text||t.body||t.title)}</pre>
-          <div class="theater-meta-chips">${execModeChip(t.exec_mode)}${t.criteria?`<span class="chip">验收：${esc(t.criteria)}</span>`:''}<span class="chip">交付：${esc(detail?.release?.destination||'本工作台')}</span></div>
+          ${promptMetaChips?`<div class="theater-meta-chips">${promptMetaChips}</div>`:''}
         </div>
       </details>`
       :'';
     const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(curAsk,latestAtts,promptMeta)}</div>`;
-    const destLabel=detail.release?.destination||'本工作台';
     const engIcon=typeof vendorIconHtml==='function'?vendorIconHtml(eng,profAlias):ICONS.cpu;
     const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
           <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
@@ -452,6 +471,7 @@ function sessionView(){
           <button type="button" class="icon-btn" data-cmd="feedback" data-key="" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
           <button type="button" class="icon-btn" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建或关联定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
         </div>`;
+    const answerFooterHtml=`<div class="session-answer-footer">${actionsRow}${ctxMeterHtml}</div>`;
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
     if(isQuick){
       streamBody=`<div class="session-stream">
@@ -464,7 +484,7 @@ function sessionView(){
         </article>
         ${renderArtifactStrip(t,detail)}
         <div class="cf-trace-line">${engIcon}<span>${esc(profAlias)}</span> · ${time(detail.delivery.created)}</div>
-        ${actionsRow}
+        ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
     </div>`;
@@ -484,7 +504,7 @@ function sessionView(){
           ).join('')}</div>`
         :'';
       const procDetails=(procSteps||procEvents)
-        ?`<details class="session-process-box cf-trace" id="sessionProcessDetails"><summary>执行与验收过程 (${(detail.steps||[]).length} 阶段 · ${(detail.events||[]).length} 事件) ›</summary>
+        ?`<details class="session-process-box cf-trace" id="sessionProcessDetails"><summary>执行与验收过程 (${(detail.steps||[]).length} 阶段) ›</summary>
             <div class="cf-trace-body">
               ${procSteps}
               ${procEvents}
@@ -503,14 +523,16 @@ function sessionView(){
         </article>`:''}
         ${renderArtifactStrip(t,detail)}
         ${renderCollabStrip(t,detail)}
-        <details class="theater-audit-box cf-trace"><summary>查看数据来源、验收依据与 SHA-256 校验码 ›</summary>
-          <div class="cf-trace-body">
-            ${digest.metaBody?`<div class="reading">${renderOfficeRichText(t.flow,digest.metaBody)}</div>`:''}
-            ${reviewStep?`<div class="reading">${renderOfficeRichText('brief',reviewStep.output)}</div>`:''}
-            <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
-          </div>
-        </details>
-        ${procDetails}
+        <div class="session-trace-row">
+          <details class="theater-audit-box cf-trace"><summary>依据与校验 ›</summary>
+            <div class="cf-trace-body">
+              ${digest.metaBody?`<div class="reading">${renderOfficeRichText(t.flow,digest.metaBody)}</div>`:''}
+              ${reviewStep?`<div class="reading">${renderOfficeRichText('brief',reviewStep.output)}</div>`:''}
+              <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
+            </div>
+          </details>
+          ${procDetails}
+        </div>
         <article class="theater-conclusion ${!t.acked_at?'is-pending-review':''}">
           <div class="conc-head">
             <div class="conc-head-left">
@@ -520,13 +542,13 @@ function sessionView(){
             </div>
             <div class="conc-head-meta">
               <span class="conc-meta-item" title="执行引擎">${engIcon}<span>${esc(profAlias)}</span></span>
-              <span class="conc-meta-item" title="交付位置">${ICONS.laptop}<span>${esc(destLabel)}</span></span>
+              ${hasExtDest?`<span class="conc-meta-item" title="交付位置">${ICONS.laptop}<span>${esc(destLabel)}</span></span>`:''}
               <span class="conc-meta-item conc-time" title="交付时间">${ICONS.clock}<span>${time(detail.delivery.created)}</span></span>
             </div>
           </div>
           ${digest.headline?`<p class="conc-body">${esc(digest.headline)}</p>`:''}
         </article>
-        ${actionsRow}
+        ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
     </div>`;
@@ -596,6 +618,7 @@ function sessionView(){
       ${renderCollabStrip(t,detail)}
       ${renderSessionSchedulesStrip('task',t.id)}
       ${eventsHtml}
+      ${ctxMeterHtml?`<div class="session-answer-footer is-live">${ctxMeterHtml}</div>`:''}
     </div>`;
   }
 
@@ -610,6 +633,8 @@ function sessionView(){
       id:'sessionFollowupAgent',scope:'followup',taskId:t.id,
       agentId:curFollowAgent,modelParams:curFollowParams,
       disabled:sessionFollowupBusy,
+      extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
+      btnClass:'composer-picker-btn composer-ghost-picker',
     })
     :'';
   const activeExecHtml=(t.flow!=='archive'&&typeof renderExecCascadePicker==='function')
@@ -617,6 +642,8 @@ function sessionView(){
       id:'sessionActiveAgent',scope:'session-active',taskId:t.id,
       agentId:activeCfgAgent,modelParams:activeCfgParams,
       disabled:t.status==='publishing',
+      extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
+      btnClass:'composer-picker-btn composer-ghost-picker',
     })
     :'';
 
@@ -627,7 +654,6 @@ function sessionView(){
 
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
-  const ctxMeterHtml=typeof renderContextMeterPill==='function'?renderContextMeterPill(t,detail):'';
   const isQueueCompose=['running','queued','publishing'].includes(t.status);
   const composerHtml=t.status==='done'
     ?`<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
@@ -635,9 +661,7 @@ function sessionView(){
         <div class="session-composer-bar">
           <div class="composer-meta">
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
-            <span class="scope-lock desktop-only">${ICONS.lock} ${esc(lineName(t.line))}</span>
             ${followupExecHtml}
-            ${ctxMeterHtml}
             <button type="button" class="icon-btn desktop-only" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建与本会话关联的定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
           </div>
           <div class="composer-actions">
@@ -654,7 +678,6 @@ function sessionView(){
             ${canResume?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="${verifyReceipt?'重新核对回执':'仅恢复执行'}" aria-label="${verifyReceipt?'重新核对回执':'仅恢复执行'}">${ICONS.play}</button>`:''}
             ${canPause&&!canStop?`<button type="button" class="icon-btn" data-cmd="pause" data-key="" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`:''}
             ${activeExecHtml}
-            ${ctxMeterHtml}
             ${richPicker({id:'sessionPrioritySelect',title:'调度优先级',ariaLabel:'调整任务优先级',layout:'detailed',extraClass:`select-pill-inline select-pill-ghost select-pill-prio prio-${Number(t.priority??1)}`,btnClass:`composer-picker-btn composer-ghost-picker prio-${Number(t.priority??1)}`,options:priorityPickerOptions(t.priority)})}
             ${t.release?'':`<button type="button" class="icon-btn desktop-only" data-cmd="wait" data-key="" title="等待或复查" aria-label="等待或复查">${ICONS.clock}</button>`}
             <button type="button" class="icon-btn desktop-only" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建与本会话关联的定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>

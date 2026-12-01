@@ -578,3 +578,58 @@ class ArtifactsAndCollabTests(unittest.TestCase):
         )
         self.assertIn("浏览器强隔离规则", web_brief_prompt)
         self.assertIn("本机电脑操作模式（Computer-Use）", web_brief_prompt)
+
+    def test_followup_greeting_downgrades_to_quick_and_filters_token_live_noise(self):
+        with self.store.tx() as db:
+            brief_task = mutate(
+                db,
+                "/api/candidate/run",
+                {
+                    "line": "personal",
+                    "title": "哈哈哈",
+                    "body": "帮我梳理今天的项目背景",
+                    "flow": "brief",
+                    "agent": "codex",
+                    "reviewer": "codex",
+                    "request_id": "brief-to-quick-1",
+                },
+            )
+            tid = brief_task["id"]
+            j0 = claim(db, {"codex", "antigravity", "local"})
+            self.assertEqual(j0["id"], tid)
+            finish(db, j0, {"output": "**核心结论**：已梳理项目背景。"})
+            j1 = claim(db, {"codex", "antigravity", "local"})
+            finish(db, j1, {"pass": True, "output": "ok"})
+            t_done = one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+            self.assertEqual(t_done["status"], "done")
+
+            # Casual greeting follow-up on an existing brief session downgrades to 1-stage quick flow
+            fu = mutate(
+                db,
+                "/api/task/followup",
+                {
+                    "id": tid,
+                    "prompt": "hello",
+                    "agent": "codex",
+                    "revision": t_done["revision"],
+                },
+            )
+            self.assertEqual(fu["round"], 2)
+            c_after = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
+            self.assertEqual(c_after["flow"], "quick")
+            self.assertEqual(c_after["criteria"], "")
+
+            jq = claim(db, {"codex", "antigravity", "local"})
+            self.assertEqual(jq["id"], tid)
+            self.assertEqual(jq["phase"], "直接回复")
+            qp = agents._build_prompt({**jq, "workspace_dir": "/tmp/ws-q"}, True, False, [], computer_use=True)
+            qp_head = qp.splitlines()[0]
+            self.assertIn("日常对话口吻", qp_head)
+            self.assertNotIn("**核心结论**", qp_head)
+            self.assertNotIn("依据与备注", qp_head)
+
+        # Standalone numeric token counts & bare Codex CLI headings are stripped from live stream
+        self.assertEqual(agents._clean_live_line("20,632"), "")
+        self.assertEqual(agents._clean_live_line("tokens used"), "")
+        self.assertEqual(agents._clean_live_line("codex"), "")
+        self.assertEqual(agents._clean_live_line("正在检查 static/agent.js"), "正在检查 static/agent.js")

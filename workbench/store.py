@@ -279,8 +279,10 @@ _QUICK_HEAVY_RE = re.compile(
     re.I,
 )
 _QUICK_PING_RE = re.compile(
-    r"^(?:test(?:ing)?\d*|demo\d*|ping|pong|hello|hi+|hey+|yo+|ok(?:ay)?|好的|收到|测试(?:一下)?|试试|在吗|在不在|"
-    r"你好|您好|哈喽|嗨+|早安|晚安|谢谢|感谢|哈哈+|呵呵+|嗯+|啊+|哦+|\d{1,6}|[a-z]{1,6}\d{1,4})[\s!！?？。.,，~～]*$",
+    r"^(?:test(?:ing)?\d*|demo\d*|ping|pong|hello(?:\s+world|\s+there)?|hi+(?:\s+there)?|hey+(?:\s+there)?|yo+|ok(?:ay)?|"
+    r"好的(?:谢谢)?|收到|测试(?:一下|下)?|试试|在吗|在么|在不在|干嘛呢|在干嘛|"
+    r"你好[呀啊吗嘛]?|您好|哈喽[呀啊]?|嗨+|早|早安|早上好|下午好|晚上好|晚安|谢谢|感谢|"
+    r"哈哈+|呵呵+|嗯+|啊+|哦+|\d{1,6}|[a-z]{1,6}\d{1,4})[\s!！?？。.,，~～]*$",
     re.I,
 )
 _QUICK_QA_RE = re.compile(
@@ -991,7 +993,21 @@ def continue_task(db, tid, data):
         raise Problem("未知执行者")
     next_flow = c["flow"]
     next_criteria = c["criteria"]
-    if next_flow == "quick":
+    is_quick_followup = (
+        not data.get("plan_mode")
+        and next_flow != "archive"
+        and is_quick_request(
+            "",
+            prompt,
+            has_attachments=bool(data.get("attachment_ids")),
+            exec_mode=mode,
+            target=str(c["target"] or ""),
+        )
+    )
+    if is_quick_followup:
+        next_flow = "quick"
+        next_criteria = ""
+    elif next_flow == "quick":
         from . import line_context
         lctx = line_context.get_line_context(db, c["line"])
         inferred_flow = infer_flow(

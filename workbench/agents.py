@@ -359,10 +359,29 @@ def _needs_workspace_hint(job: dict, last: bool) -> bool:
     return bool(_WORKSPACE_HINT_RE.search(_job_intent_text(job)))
 
 
+_BOILERPLATE_CRITERIA = frozenset({
+    "",
+    "完整回应交办内容，注明依据和待验证事项",
+    "附真实构建验证与改动说明",
+    "逐字保留原文并校验内容摘要",
+})
+
+
 def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     proj_ctx = job.get("project_context")
+    raw_criteria = str(job.get("criteria") or "").strip()
+    is_trivial_body = False
+    if job.get("flow") != "quick" and not last and not job.get("previous") and not job.get("artifacts") and raw_criteria in _BOILERPLATE_CRITERIA:
+        from .store import is_quick_request
+        is_trivial_body = is_quick_request(
+            "",
+            str(job.get("body") or ""),
+            has_attachments=bool(prompt_atts),
+            exec_mode=str(job.get("exec_mode") or "full"),
+            target=str(job.get("target") or ""),
+        )
     if (
-        job.get("flow") == "quick"
+        (job.get("flow") == "quick" or is_trivial_body)
         and not last
         and str(job.get("exec_mode") or "full").strip().lower() != "computer_use"
         and not prompt_atts
@@ -569,7 +588,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             else (
                 '请独立核验上一阶段交付物（必要时可在本地验证），重点判断核心结论是否准确完整、是否依据实际查询/本机检查给出可信答案；即使回答简练、未贴出原始 curl 命令、HTTP 状态码或经纬度坐标，只要关键地点/时间口径与来源已简要说明，即视为有效证据；仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据与未满足项"}。仅在确实缺少仅用户本人掌握的私有参数/凭据时设 need_input 为 true。'
                 if last
-                else "请根据问题复杂度匹配篇幅，用最精炼、结论先行的 Markdown 作答：第 1 行直接写 `**核心结论**：<1–2句直观答案>`；随后仅保留最关键的 3–5 条要点或紧凑表格（不要在正文重复结论句）；可用 `==高亮重点==` 标记关键指标或风险，代码块标注语言（如 ```python），涉及代码修改时优先用 ```diff 展示统一补丁；若生成了图表或截图，请保存在当前工作目录并用 `![图注](文件名.png)` 引用；仅当任务明确要求核查或存在真实未决项时才列待验证事项，勿为凑格式硬写能力边界或无关的未实测项；简单查询（如天气、日常速查）禁止在正文堆砌原始 curl 命令、HTTP 状态码、坐标经纬度或时区换算过程，仅在文末用简短的 `### 依据与备注` 列 1–2 句关键来源与注意事项；标题不要加「交付草稿：」「阶段产物：」前缀。如因私有凭据缺失等原因确实无法完成，请首行写明结论并列出缺失项。"
+                else "请根据问题复杂度匹配篇幅，用最精炼、结论先行的 Markdown 作答：若用户输入仅为简短问候、闲聊或测试词，直接用 1–2 句自然回复即可，切勿输出工作目录、分支、未运行测试或「依据与备注」等套话；正式任务第 1 行直接写 `**核心结论**：<1–2句直观答案>`；随后仅保留最关键的 3–5 条要点或紧凑表格（不要在正文重复结论句）；可用 `==高亮重点==` 标记关键指标或风险，代码块标注语言（如 ```python），涉及代码修改时优先用 ```diff 展示统一补丁；若生成了图表或截图，请保存在当前工作目录并用 `![图注](文件名.png)` 引用；仅当任务明确要求核查或存在真实未决项时才列待验证事项，勿为凑格式硬写能力边界或无关的未实测项；简单查询（如天气、日常速查）禁止在正文堆砌原始 curl 命令、HTTP 状态码、坐标经纬度或时区换算过程，仅在文末用简短的 `### 依据与备注` 列 1–2 句关键来源与注意事项；标题不要加「交付草稿：」「阶段产物：」前缀。如因私有凭据缺失等原因确实无法完成，请首行写明结论并列出缺失项。"
             )
         )
         head = ("你正在用户授权的本机 macOS 环境中处理工作台任务，可直接运行本地 shell 命令、检查本机文件、使用已安装命令行工具与访问网络查询实时信息。"
@@ -614,7 +633,8 @@ _CLI_STDERR_NOISE_RE = re.compile(
     re.I,
 )
 _LIVE_NOISE_RE = re.compile(
-    r"^(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:|[-=*_]{4,}$)",
+    r"^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)"
+    r"|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)",
     re.I,
 )
 _LIVE_LOCK = threading.Lock()

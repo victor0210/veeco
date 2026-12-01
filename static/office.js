@@ -6252,7 +6252,9 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   const latestDraft = detail?.steps?.length ? detail.steps[detail.steps.length - 1] : null;
   const draftDigest = latestDraft ? extractResultDigest(latestDraft.output) : null;
   const liveLines = Array.isArray(detail?.live_activity?.lines) ? detail.live_activity.lines : [];
-  const realLive = String(detail?.live_activity?.current || t.live_summary || '').trim();
+  const _isLiveNoise = s => /^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(String(s || '').trim());
+  const rawRealLive = String(detail?.live_activity?.current || t.live_summary || '').trim();
+  const realLive = _isLiveNoise(rawRealLive) ? '' : rawRealLive;
 
   let summaryTitle = '';
   let liveLineText = '';
@@ -7381,7 +7383,7 @@ function renderOfficeBriefingBubble(g, avail) {
           ${planCardHtml}
           ${todoCardHtml}
           <details class="briefing-meta cf-trace">
-            <summary>${esc(profAlias)} 已核对 · 查看数据来源、验收依据与校验码 ›</summary>
+            <summary>${esc(profAlias)} 已核对 · 依据与校验 ›</summary>
             <div class="cf-trace-body">
               ${digest.metaBody ? `<div class="reading">${renderOfficeRichText(t.flow, digest.metaBody)}</div>` : ''}
               ${reviewStep ? `<div class="reading">${renderOfficeRichText('brief', reviewStep.output)}</div>` : ''}
@@ -7458,15 +7460,15 @@ function renderOfficeBriefingBubble(g, avail) {
       agentId: (t.agent && t.agent !== 'local') ? t.agent : 'auto',
       modelParams: t.model_params,
       disabled: t.status === 'publishing',
-      extraClass: 'select-pill-briefing',
-      btnClass: 'briefing-mode-select',
+      extraClass: 'select-pill-briefing select-pill-ghost select-pill-exec',
+      btnClass: 'composer-picker-btn composer-ghost-picker briefing-mode-select',
     })
     : '';
   const composerLeft = t.status === 'done'
     ? `<input id="officeBriefingFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
        <button type="button" class="icon-btn" data-briefing-pick="1" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.plus}</button>
        ${briefingExecHtml}
-       ${richPicker({ id: 'briefingReplyMode', title: '后续执行模式', ariaLabel: '后续执行模式', layout: 'detailed', extraClass: `select-pill-briefing mode-${esc(replyMode)}`, btnClass: `briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
+       ${richPicker({ id: 'briefingReplyMode', title: '后续执行模式', ariaLabel: '后续执行模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
     : `${(['blocked', 'paused', 'waiting'].includes(t.status) && !(t.status === 'waiting' && t.reason === 'plan_confirm'))
         ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>${verifyReceipt ? '重新核对回执' : '恢复执行'}</span></button>`
         : (canStop || (t.status === 'waiting' && t.reason === 'plan_confirm') ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}
@@ -7476,8 +7478,8 @@ function renderOfficeBriefingBubble(g, avail) {
          title: '调度优先级',
          ariaLabel: '调整任务优先级',
          layout: 'detailed',
-         extraClass: `select-pill-briefing select-pill-prio prio-${Number(t.priority ?? 1)}`,
-         btnClass: `briefing-mode-select prio-${Number(t.priority ?? 1)}`,
+         extraClass: `select-pill-briefing select-pill-ghost select-pill-prio prio-${Number(t.priority ?? 1)}`,
+         btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select prio-${Number(t.priority ?? 1)}`,
          options: priorityPickerOptions(t.priority),
        })}`;
 
