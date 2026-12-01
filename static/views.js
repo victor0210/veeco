@@ -768,10 +768,26 @@ function isPickerDarkContext(trigger){
   if(trigger.closest('#officeOmniDock'))return false;
   return false;
 }
+function webZoomFactor(){
+  if(typeof document==='undefined')return 1;
+  const raw=Number(document.documentElement?.dataset?.webZoom||100);
+  return Number.isFinite(raw)&&raw>0?raw/100:1;
+}
+function zoomedRect(el){
+  const r=el.getBoundingClientRect();
+  const z=webZoomFactor();
+  if(z===1)return r;
+  return {left:r.left/z,right:r.right/z,top:r.top/z,bottom:r.bottom/z,width:r.width/z,height:r.height/z};
+}
+function zoomedViewport(){
+  const z=webZoomFactor();
+  return {w:(window.innerWidth||1280)/z,h:(window.innerHeight||800)/z};
+}
 function positionApPopover(pop,trigger,align,preferUp=true){
-  const vw=window.innerWidth||1280,vh=window.innerHeight||800,margin=12,gap=8;
-  const tr=trigger.getBoundingClientRect();
-  const pr=pop.getBoundingClientRect();
+  const {w:vw,h:vh}=zoomedViewport();
+  const margin=12,gap=8;
+  const tr=zoomedRect(trigger);
+  const pr=zoomedRect(pop);
   const popW=Math.min(pr.width||280,vw-margin*2);
   let left=align==='right'?(tr.right-popW):tr.left;
   left=Math.max(margin,Math.min(left,vw-popW-margin));
@@ -2098,11 +2114,12 @@ function _positionExecCascadePanels(){
     positionApPopover(pop,st.trigger,pop.dataset.align||'left',true);
     return;
   }
-  const vw=window.innerWidth||1280,vh=window.innerHeight||800,margin=12,gap=6;
+  const {w:vw,h:vh}=zoomedViewport();
+  const margin=12,gap=6;
   const p1=pop.querySelector('.ap-cascade-panel.is-level-1');
   if(!p1)return;
-  const tr=st.trigger.getBoundingClientRect();
-  const r1=p1.getBoundingClientRect();
+  const tr=zoomedRect(st.trigger);
+  const r1=zoomedRect(p1);
   const w1=Math.min(r1.width||340,vw-margin*2);
   let l1=(pop.dataset.align==='right')?(tr.right-w1):tr.left;
   l1=Math.max(margin,Math.min(l1,vw-w1-margin));
@@ -2127,10 +2144,10 @@ function _positionExecCascadePanels(){
   const p2=pop.querySelector('.ap-cascade-panel.is-level-2');
   let l2Left=0,l2Right=0,l2Flipped=false;
   if(p2&&st.activeL1){
-    const rect1=p1.getBoundingClientRect();
+    const rect1=zoomedRect(p1);
     const row1=p1.querySelector(`[data-cascade-hover-l1="${CSS.escape(st.activeL1)}"]`)||p1;
-    const rowRect1=row1.getBoundingClientRect();
-    const r2=p2.getBoundingClientRect();
+    const rowRect1=zoomedRect(row1);
+    const r2=zoomedRect(p2);
     const w2=Math.min(r2.width||308,vw-margin*2);
     const maxH2=Math.min(560,vh-margin*2);
     p2.style.maxHeight=maxH2+'px';
@@ -2151,11 +2168,11 @@ function _positionExecCascadePanels(){
 
   const p3=pop.querySelector('.ap-cascade-panel.is-level-3');
   if(p3&&st.activeL1&&st.activeL2FamKey&&p2){
-    const r2Box=p2.getBoundingClientRect();
+    const r2Box=zoomedRect(p2);
     const w2Act=r2Box.width||308;
     const row2=p2.querySelector(`[data-cascade-hover-l2="${CSS.escape(st.activeL2FamKey)}"]`)||p2;
-    const rowRect2=row2.getBoundingClientRect();
-    const r3=p3.getBoundingClientRect();
+    const rowRect2=zoomedRect(row2);
+    const r3=zoomedRect(p3);
     const w3=Math.min(r3.width||258,vw-margin*2);
     const maxH3=Math.min(500,vh-margin*2);
     p3.style.maxHeight=maxH3+'px';
@@ -4962,10 +4979,11 @@ function showApPreviewCardFor(target){
   el.style.left='-9999px';
   el.style.top='-9999px';
   el.classList.add('is-open');
-  const tr=target.getBoundingClientRect();
-  const er=el.getBoundingClientRect();
-  const vw=window.innerWidth,vh=window.innerHeight;
-  const sb=target.closest('.sidebar')?.getBoundingClientRect();
+  const tr=zoomedRect(target);
+  const er=zoomedRect(el);
+  const {w:vw,h:vh}=zoomedViewport();
+  const sbEl=target.closest('.sidebar');
+  const sb=sbEl?zoomedRect(sbEl):null;
   let left=(sb?sb.right:tr.right)+10;
   let top=tr.top-6;
   if(left+er.width>vw-8)left=Math.max(8,tr.left-er.width-10);
@@ -4994,9 +5012,9 @@ function showApTooltipFor(target){
   el.style.top='-9999px';
   el.classList.add('is-open');
 
-  const tr=target.getBoundingClientRect();
-  const er=el.getBoundingClientRect();
-  const vw=window.innerWidth,vh=window.innerHeight;
+  const tr=zoomedRect(target);
+  const er=zoomedRect(el);
+  const {w:vw,h:vh}=zoomedViewport();
   let left=0,top=0;
   let pos=String(target.dataset.tipPos||'').trim();
   if(!pos){
@@ -5025,7 +5043,8 @@ function showApTooltipFor(target){
   }
   left=Math.max(8,Math.min(left,vw-er.width-8));
   if(target.closest('.sb-row-act,.sb-org-act')){
-    const sb=target.closest('.sidebar')?.getBoundingClientRect();
+    const sbEl=target.closest('.sidebar');
+    const sb=sbEl?zoomedRect(sbEl):null;
     if(sb)left=Math.max(8,Math.min(left,sb.right-er.width-4));
   }
   top=Math.max(8,Math.min(top,vh-er.height-8));

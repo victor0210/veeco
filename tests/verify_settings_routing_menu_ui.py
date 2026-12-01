@@ -116,6 +116,40 @@ def main():
             assert menu_bg == "rgb(255, 255, 255)", f"Sidebar dropdown menu must use light surface in light theme, got {menu_bg}"
             b.screenshot(path=str(OUT_DIR / "00a-desktop-light-sb-menu.png"))
             b.keyboard.press("Escape")
+
+            # Zoom layout stability checks (75% zoomed-out & 125% zoomed-in under CSS zoom + macOS traffic-light clearance)
+            b.evaluate("document.documentElement.classList.add('is-native-app', 'is-native-macos'); document.documentElement.dataset.webZoom = '75'; document.documentElement.dataset.zoomPct = '75';")
+            b.wait_for_timeout(80)
+            z75 = b.evaluate("""() => {
+                const ws = document.querySelector('#workspace').getBoundingClientRect();
+                const sb = document.querySelector('#sidebar').getBoundingClientRect();
+                const root = document.querySelector('#root').getBoundingClientRect();
+                const toggle = document.querySelector('#appTitlebar [data-cmd="togglesidebar"]').getBoundingClientRect();
+                return { vh: window.innerHeight, wsH: ws.height, sbBottom: sb.bottom, rootBottom: root.bottom, toggleLeft: toggle.left };
+            }""")
+            assert abs(z75["wsH"] - z75["vh"]) <= 2, f"75% zoom must fill full viewport height without bottom void: {z75}"
+            assert z75["sbBottom"] >= z75["vh"] - 2 and z75["rootBottom"] >= z75["vh"] - 10, f"75% zoom sidebar/root cut short: {z75}"
+            assert z75["toggleLeft"] >= 76, f"75% zoom macOS sidebar toggle collides with traffic lights: {z75}"
+            b.locator('.sb-sec-btn[data-cmd="orgviewmenu"]').click()
+            b.locator(".ap-org-menu.ap-view-menu").wait_for(state="visible")
+            z75_menu = b.evaluate("""() => {
+                const btn = document.querySelector('.sb-sec-btn[data-cmd="orgviewmenu"]').getBoundingClientRect();
+                const m = document.querySelector('.ap-org-menu.ap-view-menu').getBoundingClientRect();
+                return { dx: Math.abs(m.left - btn.left), dy: m.top - btn.bottom };
+            }""")
+            assert z75_menu["dx"] <= 3 and 0 <= z75_menu["dy"] <= 14, f"75% zoom popover misaligned: {z75_menu}"
+            b.screenshot(path=str(OUT_DIR / "00d-desktop-zoom-75-light-menu.png"))
+            b.keyboard.press("Escape")
+            b.evaluate("applyTheme('dark'); render();")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "00e-desktop-zoom-75-dark.png"))
+            b.evaluate("document.documentElement.dataset.webZoom = '125'; document.documentElement.dataset.zoomPct = '125';")
+            b.wait_for_timeout(80)
+            z125 = b.evaluate("({ vh: window.innerHeight, wsH: document.querySelector('#workspace').getBoundingClientRect().height })")
+            assert abs(z125["wsH"] - z125["vh"]) <= 2, f"125% zoom must not overflow viewport height: {z125}"
+            b.screenshot(path=str(OUT_DIR / "00f-desktop-zoom-125-dark.png"))
+            b.evaluate("delete document.documentElement.dataset.webZoom; delete document.documentElement.dataset.zoomPct; document.documentElement.classList.remove('is-native-app', 'is-native-macos');")
+            b.wait_for_timeout(60)
             b.locator('#officeNav [data-cmd="page"][data-key="office"]').click()
             b.locator("#officeCanvas").wait_for(state="visible")
             office_active_style = b.evaluate("""() => {

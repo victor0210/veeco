@@ -1087,8 +1087,8 @@ function closeOverviewPopover(){
   if(btn){btn.classList.remove('is-active');btn.setAttribute('aria-expanded','false');}
 }
 function positionOverviewPopover(pop,triggerEl){
-  const rect=triggerEl?.getBoundingClientRect?.();
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=triggerEl?zoomedRect(triggerEl):null;
+  const {w:vw,h:vh}=zoomedViewport();
   const top=rect?Math.max(44,Math.round(rect.bottom+6)):46;
   const right=rect?Math.max(10,Math.round(vw-rect.right)):12;
   pop.style.top=top+'px';
@@ -1432,8 +1432,8 @@ function openItemMenu(itemKey,triggerEl){
   const row=triggerEl?.closest?.('.sb-tree-row');
   if(row)row.classList.add('is-menu-open');
   if(triggerEl)triggerEl.setAttribute('aria-expanded','true');
-  const rect=triggerEl?.getBoundingClientRect?.()||{left:200,right:226,top:160,bottom:186};
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=triggerEl?zoomedRect(triggerEl):{left:200,right:226,top:160,bottom:186};
+  const {w:vw,h:vh}=zoomedViewport();
   const mw=menu.offsetWidth||188,mh=menu.offsetHeight||150;
   const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.right-mw+6)));
   const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
@@ -1481,8 +1481,8 @@ function openOrgMenu(lineId,triggerEl){
   document.body.appendChild(menu);
   const head=triggerEl?.closest?.('.sb-org-head');
   if(head)head.classList.add('is-menu-open');
-  const rect=triggerEl?.getBoundingClientRect?.()||{left:180,right:200,top:140,bottom:164};
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=triggerEl?zoomedRect(triggerEl):{left:180,right:200,top:140,bottom:164};
+  const {w:vw,h:vh}=zoomedViewport();
   const mw=menu.offsetWidth||196,mh=menu.offsetHeight||160;
   const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.right-mw+6)));
   const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
@@ -1531,9 +1531,9 @@ function openOrgViewSubmenu(subKey,rowEl){
   if(!html)return;
   sub.innerHTML=html;
   document.body.appendChild(sub);
-  const menuRect=parentMenu.getBoundingClientRect();
-  const rowRect=rowEl.getBoundingClientRect();
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const menuRect=zoomedRect(parentMenu);
+  const rowRect=zoomedRect(rowEl);
+  const {w:vw,h:vh}=zoomedViewport();
   const sw=sub.offsetWidth||180,sh=sub.offsetHeight||140;
   let left=Math.round(menuRect.right+6);
   if(left+sw>vw-8)left=Math.max(8,Math.round(menuRect.left-sw-6));
@@ -1578,8 +1578,8 @@ function openOrgViewMenu(triggerEl){
   document.body.appendChild(menu);
   const btn=triggerEl||document.querySelector('#orgs [data-cmd="orgviewmenu"]');
   if(btn){btn.classList.add('is-open');btn.setAttribute('aria-expanded','true');}
-  const rect=btn?.getBoundingClientRect?.()||{left:210,right:236,top:150,bottom:176};
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=btn?zoomedRect(btn):{left:210,right:236,top:150,bottom:176};
+  const {w:vw,h:vh}=zoomedViewport();
   const mw=menu.offsetWidth||236,mh=menu.offsetHeight||280;
   const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.left)));
   const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
@@ -1677,8 +1677,8 @@ function openSessionMenu(triggerEl){
   document.body.appendChild(menu);
   const btn=triggerEl||document.querySelector('#appTitlebar [data-cmd="sessionmenu"]');
   if(btn){btn.classList.add('is-active');btn.setAttribute('aria-expanded','true');}
-  const rect=btn?.getBoundingClientRect?.()||{left:960,right:990,top:6,bottom:36};
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=btn?zoomedRect(btn):{left:960,right:990,top:6,bottom:36};
+  const {w:vw,h:vh}=zoomedViewport();
   const mw=menu.offsetWidth||196,mh=menu.offsetHeight||180;
   const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.right-mw)));
   const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
@@ -1731,8 +1731,8 @@ function openBriefingMenu(taskId,triggerEl){
   document.body.appendChild(menu);
   const btn=triggerEl||document.querySelector('#officeBriefingBubble [data-cmd="briefingmenu"]');
   if(btn){btn.classList.add('is-active');btn.setAttribute('aria-expanded','true');}
-  const rect=btn?.getBoundingClientRect?.()||{left:900,right:932,top:72,bottom:102};
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=btn?zoomedRect(btn):{left:900,right:932,top:72,bottom:102};
+  const {w:vw,h:vh}=zoomedViewport();
   const mw=menu.offsetWidth||210,mh=menu.offsetHeight||200;
   const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.right-mw)));
   const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
@@ -1773,8 +1773,8 @@ function openAgentPlusMenu(triggerEl){
   document.body.appendChild(menu);
   const btn=triggerEl||document.querySelector('[data-cmd="agentplus"]');
   if(btn){btn.classList.add('is-active');btn.setAttribute('aria-expanded','true');}
-  const rect=btn?.getBoundingClientRect?.()||{left:180,right:210,top:620,bottom:650};
-  const vw=window.innerWidth||1200,vh=window.innerHeight||800;
+  const rect=btn?zoomedRect(btn):{left:180,right:210,top:620,bottom:650};
+  const {w:vw,h:vh}=zoomedViewport();
   const mw=menu.offsetWidth||216,mh=menu.offsetHeight||240;
   const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.left)));
   const top=(rect.top-mh-6>=8)?Math.round(rect.top-mh-6):Math.min(vh-mh-8,Math.round(rect.bottom+6));
@@ -6364,8 +6364,15 @@ document.addEventListener('keyup',e=>{
     },delayMs);
   }
 
+  function syncZoomDataset(pct){
+    const snapped=WEB_STEPS.reduce((best,s)=>Math.abs(s-pct)<Math.abs(best-pct)?s:best,100);
+    if(snapped===100)delete document.documentElement.dataset.zoomPct;
+    else document.documentElement.dataset.zoomPct=String(snapped);
+  }
+
   function showHud(pct,{silent=false,delayMs=2600}={}){
     if(Number.isFinite(Number(pct))&&Number(pct)>0)zoomPercent=Math.round(Number(pct));
+    syncZoomDataset(zoomPercent);
     renderHud();
     if(silent)return;
     hud.hidden=false;
