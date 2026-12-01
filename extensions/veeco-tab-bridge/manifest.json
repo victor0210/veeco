@@ -1,18 +1,25 @@
 {
   "manifest_version": 3,
-  "name": "Veeco Single-Tab Opt-In Bridge",
-  "version": "0.1.0",
-  "description": "Explicitly share ONE authorized Chrome tab (activeTab only, zero cookie/cross-tab access) with your local Veeco org line.",
+  "name": "Veeco Tab Group Bridge",
+  "version": "0.2.0",
+  "description": "BaoCode-style local Chrome Tab Group bridge for Veeco: agents only access dedicated Veeco tab groups or tabs you explicitly share.",
   "permissions": [
     "activeTab",
-    "scripting"
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "http://127.0.0.1:8765/*",
     "http://localhost:8765/*"
   ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Veeco Tab Opt-In"
+    "default_title": "Veeco 标签组桥接"
   }
 }

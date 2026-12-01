@@ -854,3 +854,199 @@ class BrowserPoolTests(unittest.TestCase):
                 self.assertIn("Input.dispatchMouseEvent", methods)
                 self.assertIn("Input.insertText", methods)
                 self.assertEqual(fake_relay._quality_mode, "hd")
+
+    def test_shared_profile_tab_groups_oneday_leases_and_zero_restart_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"APLIOT_BROWSER_POOL_DIR": tmp}, clear=False):
+                # 1. Tab groups & OneDay-style generation lease lifecycle
+                g_agy = browser_pool.assign_tab_group("shared", "tab-a1", "AGY", agent="antigravity", line="personal")
+                g_cdx = browser_pool.assign_tab_group("shared", "tab-c1", "Codex", agent="codex", line="personal")
+                self.assertEqual(g_agy["color"], "blue")
+                self.assertEqual(g_cdx["color"], "green")
+
+                l1 = browser_pool.acquire_tab_lease("shared", "tab-a1", "task-1:agy", ttl=60, group_id=g_agy["group_id"])
+                self.assertEqual(l1["generation"], 1)
+                self.assertTrue(browser_pool.has_active_leases("shared"))
+
+                # Conflicting owner rejected
+                with self.assertRaises(browser_pool.LeaseConflictError):
+                    browser_pool.acquire_tab_lease("shared", "tab-a1", "task-2:codex", ttl=60)
+
+                # Valid heartbeat succeeds; stale generation rejected
+                hb = browser_pool.heartbeat_tab_lease("shared", "tab-a1", "task-1:agy", l1["generation"], ttl=60)
+                self.assertTrue(hb["active"])
+                with self.assertRaises(browser_pool.LeaseConflictError):
+                    browser_pool.heartbeat_tab_lease("shared", "tab-a1", "task-1:agy", 999, ttl=60)
+
+                # Challenge pause halts heartbeat until human resumes
+                browser_pool.mark_tab_challenge("shared", "tab-a1", reason="recaptcha", url="https://www.google.com/sorry/index")
+                with self.assertRaises(browser_pool.LeaseConflictError):
+                    browser_pool.heartbeat_tab_lease("shared", "tab-a1", "task-1:agy", l1["generation"], ttl=60)
+                resumed = browser_pool.resume_tab_after_takeover("shared", "tab-a1")
+                self.assertTrue(resumed["resumed"])
+                browser_pool.heartbeat_tab_lease("shared", "tab-a1", "task-1:agy", l1["generation"], ttl=60)
+
+                rel = browser_pool.release_tab_lease("shared", "tab-a1", owner="task-1:agy", generation=l1["generation"])
+                self.assertTrue(rel["released"])
+                self.assertFalse(browser_pool.has_active_leases("shared"))
+
+                # 2. store.claim with browser:slot_scope = 'shared' shares single Chrome + attaches APLIOT_BROWSER_TAB_GROUP
+                s = Store(Path(tmp))
+                with s.tx() as db:
+                    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('browser:slot_scope', 'shared')")
+                    cid = create_candidate(db, {"line": "personal", "title": "共享浏览器任务", "body": "打开 https://example.com", "flow": "brief", "agent": "codex", "reviewer": "claude"})
+                    confirm(db, [{"id": cid, "version": 1}])
+                    from workbench.store import claim
+                    job = claim(db, ["codex", "claude"])
+                self.assertEqual(job["browser_slot"], "shared")
+                prompt = agents._build_prompt(job, full_local=True, last=False, prompt_atts=[], computer_use=False)
+                self.assertIn("apliot-browser ensure shared", prompt)
+                self.assertIn("group-open shared", prompt)
+
+                # 3. Zero-restart switch_mode between headed_bg and visible (no stop_slot call!)
+                spec = browser_pool.slot_spec("shared", create_custom=False)
+                browser_pool._write_state_file(spec["state_file"], {"slot": "shared", "port": spec["port"], "pid": 0, "mode": "headed_bg", "xvfb": False})
+                with patch.object(browser_pool, "get_slot_status", side_effect=[
+                    {"slot": "shared", "port": spec["port"], "running": True, "mode": "headed_bg", "tabs": []},
+                    {"slot": "shared", "port": spec["port"], "running": True, "mode": "visible", "tabs": []},
+                ]), patch.object(browser_pool, "_set_window_park_state", return_value=True) as m_park, \
+                    patch.object(browser_pool, "_macos_activate_pid") as m_act, \
+                    patch.object(browser_pool, "stop_slot") as m_stop:
+                    out = browser_pool.switch_mode("shared", "visible")
+                self.assertEqual(out["mode"], "visible")
+                m_park.assert_called_once()
+                self.assertFalse(m_park.call_args.kwargs["park"])
+                m_act.assert_called_once()
+                m_stop.assert_not_called()
+
+    def test_ext_bridge_pair_ws_and_bidirectional_rpc(self) -> None:
+        from http.server import ThreadingHTTPServer
+        import socket
+        import struct
+        import threading
+        import time
+        import urllib.request
+        from workbench import ext_bridge, ws_proto
+
+        ext_bridge.reset_for_tests()
+        self.addCleanup(ext_bridge.reset_for_tests)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            raw_tok = "ext-sess-tok"
+            with store.tx() as db:
+                db.execute(
+                    "INSERT INTO sessions(token, until, id, name) VALUES(?,?,?,?)",
+                    (digest(raw_tok), now() + 3600, "s-ext", "本机桌面"),
+                )
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            self.addCleanup(srv.shutdown)
+            self.addCleanup(srv.server_close)
+
+            # 1. Extension pairs over localhost HTTP
+            pair_req = urllib.request.Request(
+                f"http://127.0.0.1:{srv.server_port}/api/browser/ext/pair",
+                data=json.dumps({"client_id": "chrome-daily", "browser": "Chrome"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": "chrome-extension://abcdefghijklmnop"},
+                method="POST",
+            )
+            with urllib.request.urlopen(pair_req, timeout=3.0) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "chrome-extension://abcdefghijklmnop")
+                pair_data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(pair_data.get("token"))
+
+            # 2. Extension connects to /api/browser/ext/ws and publishes managed Veeco tab group
+            sock = socket.create_connection(("127.0.0.1", srv.server_port), timeout=4.0)
+            self.addCleanup(sock.close)
+            sec_key = "dGhlIHNhbXBsZSBub25jZQ=="
+            ws_req = (
+                f"GET /api/browser/ext/ws?token={pair_data['token']}&client=chrome-daily&browser=Chrome HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{srv.server_port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {sec_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("ascii")
+            sock.sendall(ws_req)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += sock.recv(4096)
+            self.assertIn(b"101 Switching Protocols", buf)
+
+            def _send_masked(obj):
+                raw = json.dumps(obj).encode("utf-8")
+                mk = b"\x01\x02\x03\x04"
+                masked = ws_proto.decode_masked_payload(raw, mk)
+                if len(raw) < 126:
+                    hdr = struct.pack("!BB", 0x81, 0x80 | len(raw))
+                else:
+                    hdr = struct.pack("!BBH", 0x81, 0x80 | 126, len(raw))
+                sock.sendall(hdr + mk + masked)
+
+            _send_masked({
+                "type": "hello",
+                "state": {
+                    "browser": "Chrome",
+                    "groups": [{"group_id": "10", "name": "Veeco · 个人", "color": "yellow", "tab_count": 1}],
+                    "tabs": [{"id": "101", "group_id": "10", "group_name": "Veeco · 个人", "group_color": "yellow", "title": "Google", "url": "https://www.google.com"}],
+                },
+            })
+            time.sleep(0.1)
+
+            st_req = urllib.request.Request(
+                f"http://127.0.0.1:{srv.server_port}/api/browser/ext/status",
+                headers={"Cookie": f"apliot={raw_tok}"},
+            )
+            with urllib.request.urlopen(st_req, timeout=3.0) as resp:
+                st_data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(st_data["connected"])
+            self.assertEqual(len(st_data["tabs"]), 1)
+            self.assertEqual(st_data["tabs"][0]["group_name"], "Veeco · 个人")
+
+            # 3. Server dispatches RPC to extension and extension answers
+            rpc_holder: dict = {}
+
+            def _run_action():
+                act_req = urllib.request.Request(
+                    f"http://127.0.0.1:{srv.server_port}/api/browser/ext/action",
+                    data=json.dumps({"action": "focus_tab", "params": {"tab_id": "101"}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Cookie": f"apliot={raw_tok}"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(act_req, timeout=4.0) as resp:
+                    rpc_holder["resp"] = json.loads(resp.read().decode("utf-8"))
+
+            act_t = threading.Thread(target=_run_action, daemon=True)
+            act_t.start()
+
+            # Read server frames until we see type=rpc
+            rest = buf.split(b"\r\n\r\n", 1)[1]
+            rpc_msg = None
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                while len(rest) < 2:
+                    rest += sock.recv(4096)
+                plen = rest[1] & 0x7F
+                hdr_len = 2
+                if plen == 126:
+                    while len(rest) < 4:
+                        rest += sock.recv(4096)
+                    plen = struct.unpack("!H", rest[2:4])[0]
+                    hdr_len = 4
+                while len(rest) < hdr_len + plen:
+                    rest += sock.recv(4096)
+                body = rest[hdr_len:hdr_len + plen]
+                rest = rest[hdr_len + plen:]
+                parsed = json.loads(body.decode("utf-8"))
+                if parsed.get("type") == "rpc":
+                    rpc_msg = parsed
+                    break
+            self.assertIsNotNone(rpc_msg)
+            self.assertEqual(rpc_msg["action"], "focus_tab")
+            _send_masked({"type": "rpc_result", "req_id": rpc_msg["req_id"], "ok": True, "result": {"focused": True, "tab_id": "101"}})
+            act_t.join(timeout=3.0)
+            self.assertTrue(rpc_holder.get("resp", {}).get("ok"))
+            self.assertTrue(rpc_holder["resp"]["result"]["focused"])

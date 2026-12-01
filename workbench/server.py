@@ -15,8 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, goals_plans,
-               handoff, knowledge, line_context, office, office_skins, platform_os, providers, relay_push,
+from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
+               goals_plans, handoff, knowledge, line_context, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -1077,6 +1077,43 @@ def handler(store, secure=False, *, local_desktop=False):
             if not post and path=="/health":
                 self.reply(200,{"ok":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
                 return
+            if not post and path == "/api/browser/ext/ws":
+                if not local_desktop or secure:
+                    self.reply(403, {"error": "扩展桥接仅支持本机桌面回环访问"})
+                    return
+                if not ws_proto.is_ws_upgrade(self.headers):
+                    self.reply(426, {"error": "需要 WebSocket Upgrade 协议"}, headers={"Upgrade": "websocket"})
+                    return
+                qs = parse_qs(parsed_url.query)
+                tok = str((qs.get("token") or [""])[0] or "")
+                rec = ext_bridge.verify_pair_token(tok)
+                if not rec:
+                    self.reply(401, {"error": "无效的扩展配对凭证"})
+                    return
+                cid = str((qs.get("client") or [rec.get("client_id") or ""])[0] or "")
+                browser_name = str((qs.get("browser") or [rec.get("browser") or "Chrome"])[0] or "Chrome")
+                ws = ws_proto.WebSocketConn.accept(self)
+                reg_cid = ext_bridge.register_client(cid, ws, browser=browser_name)
+                try:
+                    while not ws.closed:
+                        frm = ws.recv_frame()
+                        if frm is None:
+                            break
+                        op, payload_bytes = frm
+                        if op != ws_proto.OP_TEXT or not payload_bytes:
+                            continue
+                        resp_obj = ext_bridge.handle_client_message(reg_cid, payload_bytes.decode("utf-8", "replace"))
+                        if resp_obj is not None:
+                            try:
+                                ws.send_text(pack(resp_obj))
+                            except OSError:
+                                break
+                except Exception:
+                    pass
+                finally:
+                    ext_bridge.unregister_client(reg_cid, ws)
+                    ws.send_close()
+                return
             if not post and path.startswith("/api/browser/ws/"):
                 with store.tx() as db:
                     self.session(db)
@@ -1221,6 +1258,13 @@ def handler(store, secure=False, *, local_desktop=False):
                                     ws.send_text(pack({"type": "quality", "mode": q_applied}))
                                 except Exception:
                                     pass
+                            elif mtype == "refresh":
+                                try:
+                                    png_bytes, pw, ph = relay.capture_png_frame()
+                                    if png_bytes:
+                                        ws.send_binary(_pack_frame(relay.current_seq(), png_bytes, pw, ph))
+                                except Exception:
+                                    pass
                             elif mtype == "ping":
                                 try:
                                     ws.send_text(pack({"type": "pong", "t": msg.get("t")}))
@@ -1255,8 +1299,11 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.end_headers()
 
                 def _write_part(frame_bytes: bytes) -> None:
+                    ctype = b"image/png" if frame_bytes[:4] == b"\x89PNG" else b"image/jpeg"
                     hdr = (
-                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        b"--frame\r\nContent-Type: "
+                        + ctype
+                        + b"\r\nContent-Length: "
                         + str(len(frame_bytes)).encode()
                         + b"\r\n\r\n"
                     )
@@ -1296,10 +1343,45 @@ def handler(store, secure=False, *, local_desktop=False):
             if post:
                 body_limit = 14_500_000 if path == "/api/artifact/upload" else (7_500_000 if path == "/api/office/upload" else 300000)
                 data = self.request_data(limit=body_limit)
+            if post and path == "/api/browser/ext/pair":
+                if not local_desktop or secure:
+                    raise Problem("扩展配对仅支持本机桌面回环访问", 403)
+                peer_host = str((self.client_address or ("", 0))[0] or "")
+                if peer_host not in ("127.0.0.1", "::1", "localhost"):
+                    raise Problem("仅允许本机回环地址配对扩展", 403)
+                origin = str(self.headers.get("Origin") or "").strip()
+                if origin.startswith("chrome-extension://"):
+                    headers["Access-Control-Allow-Origin"] = origin
+                    headers["Vary"] = "Origin"
+                rec = ext_bridge.issue_pair_token(
+                    client_id=str(data.get("client_id") or ""),
+                    browser=str(data.get("browser") or "Chrome"),
+                )
+                self.reply(200, rec, headers=headers)
+                return
+            if not post and path == "/api/browser/ext/status":
+                with store.tx() as db:
+                    self.session(db)
+                self.reply(200, ext_bridge.status_snapshot(), headers=headers)
+                return
+            if post and path == "/api/browser/ext/action":
+                with store.tx() as db:
+                    self.session(db)
+                act = str(data.get("action") or "").strip().lower()
+                params = data.get("params") if isinstance(data.get("params"), dict) else {
+                    k: v for k, v in data.items() if k not in ("action", "client_id")
+                }
+                cid = str(data.get("client_id") or "")
+                try:
+                    res = ext_bridge.call_rpc(act, params, client_id=cid, timeout=float(data.get("timeout") or 8.0))
+                except (RuntimeError, TimeoutError, ValueError) as exc:
+                    raise Problem(str(exc), 409 if isinstance(exc, RuntimeError) else 400) from exc
+                self.reply(200, {"ok": True, "result": res, "ext_bridge": ext_bridge.status_snapshot()}, headers=headers)
+                return
             if post and path in ("/api/browser/action", "/api/browser/input"):
                 with store.tx() as db:
                     self.session(db)
-                slot = str(data.get("slot") or "shared")
+                slot = str(data.get("slot") or browser_pool.SHARED_PRIMARY_SLOT)
                 if path == "/api/browser/input":
                     self.reply(200, browser_pool.dispatch_input(slot, data), headers=headers)
                     return
@@ -1308,49 +1390,141 @@ def handler(store, secure=False, *, local_desktop=False):
                 vp_w = int(data.get("width") or 0)
                 vp_h = int(data.get("height") or 0)
                 vp_dpr = float(data.get("dpr") or 1.0)
-                if act == "start":
-                    init_url = browser_pool._normalize_url(str(data.get("url") or "")) or "about:blank"
-                    res = browser_pool.ensure_slot(slot, mode=str(data.get("mode") or "headless"), initial_url=init_url)
-                    if vp_w >= 360 and vp_h >= 320:
-                        try:
-                            res = browser_pool.resize_viewport(slot, vp_w, vp_h, vp_dpr)
-                        except Exception:
-                            pass
-                elif act == "stop":
-                    res = browser_pool.stop_slot(slot)
-                elif act in ("visible", "headless"):
-                    res = browser_pool.switch_mode(slot, act)
-                elif act == "navigate":
-                    res = browser_pool.navigate(slot, str(data.get("url") or ""), target_id=tid)
-                    if vp_w >= 360 and vp_h >= 320:
-                        try:
-                            res = browser_pool.resize_viewport(slot, vp_w, vp_h, vp_dpr)
-                        except Exception:
-                            pass
-                elif act == "resize":
-                    res = browser_pool.resize_viewport(
-                        slot,
-                        vp_w or browser_pool.VIEWPORT_W,
-                        vp_h or browser_pool.VIEWPORT_H,
-                        vp_dpr,
-                    )
-                elif act == "back":
-                    res = browser_pool.history_go(slot, -1, target_id=tid)
-                elif act == "forward":
-                    res = browser_pool.history_go(slot, 1, target_id=tid)
-                elif act == "reload":
-                    res = browser_pool.reload_tab(slot, target_id=tid)
-                elif act == "new_tab":
-                    res = browser_pool.new_tab(slot, str(data.get("url") or "about:blank"))
-                elif act == "activate_tab":
-                    res = browser_pool.activate_tab(slot, str(data.get("target_id") or ""))
-                elif act == "close_tab":
-                    res = browser_pool.close_tab(slot, str(data.get("target_id") or ""))
-                elif act == "reset":
-                    res = browser_pool.reset_profile(slot)
-                else:
-                    raise Problem("未知浏览器操作", 400)
-                self.reply(200, {"slot": res, "slots": browser_pool.list_slots()}, headers=headers)
+                extra_out: dict = {}
+                try:
+                    if act == "start":
+                        init_url = browser_pool._normalize_url(str(data.get("url") or "")) or "about:blank"
+                        req_mode = str(data.get("mode") or "headless").strip().lower()
+                        res = browser_pool.ensure_slot(slot, mode=req_mode, initial_url=init_url)
+                        if vp_w >= 360 and vp_h >= 320:
+                            try:
+                                res = browser_pool.resize_viewport(slot, vp_w, vp_h, vp_dpr)
+                            except Exception:
+                                pass
+                    elif act == "stop":
+                        res = browser_pool.stop_slot(slot)
+                    elif act in ("visible", "headless", "headed_bg"):
+                        res = browser_pool.switch_mode(slot, act)
+                    elif act == "front":
+                        res = browser_pool.bring_to_front(slot, target_id=tid)
+                    elif act == "park":
+                        res = browser_pool.park_background(slot)
+                    elif act == "navigate":
+                        res = browser_pool.navigate(slot, str(data.get("url") or ""), target_id=tid)
+                        if vp_w >= 360 and vp_h >= 320:
+                            try:
+                                res = browser_pool.resize_viewport(slot, vp_w, vp_h, vp_dpr)
+                            except Exception:
+                                pass
+                    elif act == "resize":
+                        res = browser_pool.resize_viewport(
+                            slot,
+                            vp_w or browser_pool.VIEWPORT_W,
+                            vp_h or browser_pool.VIEWPORT_H,
+                            vp_dpr,
+                        )
+                    elif act == "back":
+                        res = browser_pool.history_go(slot, -1, target_id=tid)
+                    elif act == "forward":
+                        res = browser_pool.history_go(slot, 1, target_id=tid)
+                    elif act == "reload":
+                        res = browser_pool.reload_tab(slot, target_id=tid)
+                    elif act == "new_tab":
+                        res = browser_pool.new_tab(
+                            slot,
+                            str(data.get("url") or "about:blank"),
+                            group_name=str(data.get("group_name") or ""),
+                            color=str(data.get("color") or ""),
+                            agent=str(data.get("agent") or ""),
+                            line=str(data.get("line") or ""),
+                            owner=str(data.get("owner") or ""),
+                            activate=bool(data.get("activate", True)),
+                        )
+                    elif act == "group_open":
+                        opened = browser_pool.open_group_tab(
+                            slot,
+                            str(data.get("group_name") or data.get("agent") or "共享"),
+                            str(data.get("url") or "about:blank"),
+                            color=str(data.get("color") or ""),
+                            agent=str(data.get("agent") or ""),
+                            line=str(data.get("line") or ""),
+                            owner=str(data.get("owner") or ""),
+                            ttl=float(data.get("ttl") or 90.0),
+                            activate=bool(data.get("activate", True)),
+                        )
+                        res = opened["slot"]
+                        extra_out = {"target_id": opened.get("target_id"), "group": opened.get("group"), "lease": opened.get("lease")}
+                    elif act == "group_assign":
+                        grec = browser_pool.assign_tab_group(
+                            slot,
+                            str(data.get("target_id") or ""),
+                            str(data.get("group_name") or "共享"),
+                            color=str(data.get("color") or ""),
+                            agent=str(data.get("agent") or ""),
+                            line=str(data.get("line") or ""),
+                        )
+                        res = browser_pool.get_slot_status(slot)
+                        extra_out = {"group": grec}
+                    elif act == "group_close":
+                        res = browser_pool.close_group_tabs(slot, str(data.get("group_id") or ""))
+                    elif act == "lease_acquire":
+                        lrec = browser_pool.acquire_tab_lease(
+                            slot,
+                            str(data.get("target_id") or ""),
+                            str(data.get("owner") or ""),
+                            ttl=float(data.get("ttl") or 90.0),
+                            group_id=str(data.get("group_id") or ""),
+                            force=bool(data.get("force")),
+                        )
+                        res = browser_pool.get_slot_status(slot)
+                        extra_out = {"lease": lrec}
+                    elif act == "lease_heartbeat":
+                        lrec = browser_pool.heartbeat_tab_lease(
+                            slot,
+                            str(data.get("target_id") or ""),
+                            str(data.get("owner") or ""),
+                            int(data.get("generation") or 0),
+                            ttl=float(data.get("ttl") or 90.0),
+                        )
+                        res = browser_pool.get_slot_status(slot)
+                        extra_out = {"lease": lrec}
+                    elif act == "lease_release":
+                        lrec = browser_pool.release_tab_lease(
+                            slot,
+                            str(data.get("target_id") or ""),
+                            owner=data.get("owner"),
+                            generation=int(data["generation"]) if data.get("generation") is not None else None,
+                        )
+                        res = browser_pool.get_slot_status(slot)
+                        extra_out = {"lease": lrec}
+                    elif act == "challenge_pause":
+                        lrec = browser_pool.mark_tab_challenge(
+                            slot,
+                            str(data.get("target_id") or ""),
+                            reason=str(data.get("reason") or "captcha"),
+                            url=str(data.get("url") or ""),
+                        )
+                        res = browser_pool.get_slot_status(slot)
+                        extra_out = {"lease": lrec}
+                    elif act == "challenge_resume":
+                        lrec = browser_pool.resume_tab_after_takeover(slot, str(data.get("target_id") or ""))
+                        res = browser_pool.get_slot_status(slot)
+                        extra_out = {"lease": lrec}
+                    elif act == "png_refresh":
+                        relay = browser_pool._get_relay(slot, target_id=tid, auto_start=False)
+                        relay.capture_png_frame(target_id=tid)
+                        res = browser_pool.get_slot_status(slot)
+                    elif act == "activate_tab":
+                        res = browser_pool.activate_tab(slot, str(data.get("target_id") or ""))
+                    elif act == "close_tab":
+                        res = browser_pool.close_tab(slot, str(data.get("target_id") or ""))
+                    elif act == "reset":
+                        res = browser_pool.reset_profile(slot)
+                    else:
+                        raise Problem("未知浏览器操作", 400)
+                except browser_pool.LeaseConflictError as exc:
+                    raise Problem(str(exc), 409) from exc
+                self.reply(200, {"slot": res, "slots": browser_pool.list_slots(), **extra_out}, headers=headers)
                 return
             if not post and path == "/api/browser/slots":
                 with store.tx() as db:
@@ -1363,7 +1537,14 @@ def handler(store, secure=False, *, local_desktop=False):
                         line_slots[lr["id"]] = sp["slot"]
                     except Exception:
                         pass
-                self.reply(200, {"available": browser_pool.chrome_available(), "slots": browser_pool.list_slots(), "line_slots": line_slots}, headers=headers)
+                self.reply(200, {
+                    "available": browser_pool.chrome_available(),
+                    "slots": browser_pool.list_slots(),
+                    "line_slots": line_slots,
+                    "shared_slot": browser_pool.SHARED_PRIMARY_SLOT,
+                    "default_bg_mode": browser_pool.default_bg_mode(),
+                    "ext_bridge": ext_bridge.status_snapshot(),
+                }, headers=headers)
                 return
             if not post and path.startswith("/api/browser/frame/"):
                 with store.tx() as db:
@@ -2016,6 +2197,21 @@ def handler(store, secure=False, *, local_desktop=False):
                 elif not isinstance(exc,(BrokenPipeError,ConnectionResetError)):
                     print("请求失败",type(exc).__name__,flush=True)
                     self.reply(500,{"error":"服务暂时无法完成请求"})
+
+        def do_OPTIONS(self):
+            origin = str(self.headers.get("Origin") or "").strip()
+            path = urlsplit(self.path).path
+            peer_host = str((self.client_address or ("", 0))[0] or "")
+            if local_desktop and not secure and peer_host in ("127.0.0.1", "::1", "localhost") and path == "/api/browser/ext/pair" and origin.startswith("chrome-extension://"):
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Vary", "Origin")
+                self.end_headers()
+                return
+            self.send_response(405)
+            self.end_headers()
 
         def do_GET(self):
             self.safe(False)

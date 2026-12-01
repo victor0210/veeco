@@ -2,27 +2,57 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>Veeco 单标签页授权</title>
+  <title>Veeco 标签组桥接</title>
   <style>
-    body { margin: 0; padding: 14px; width: 300px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #161615; color: #f4f4f5; }
-    h1 { margin: 0 0 6px; font-size: 14px; }
-    p { margin: 0 0 10px; font-size: 12px; color: #a1a1aa; line-height: 1.5; }
+    body { margin: 0; padding: 14px; width: 316px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background: #141413; color: #f4f4f5; }
+    .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    h1 { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+    .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,0.06); color: #a1a1aa; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #71717a; }
+    .pill.is-on { color: #e4e4e7; }
+    .pill.is-on .dot { background: #34d399; }
+    p { margin: 0 0 10px; font-size: 11.5px; color: #a1a1aa; line-height: 1.5; }
     label { display: block; font-size: 11px; color: #a1a1aa; margin-bottom: 4px; }
-    input, select { width: 100%; box-sizing: border-box; margin-bottom: 10px; padding: 7px 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: #111110; color: #fff; font-size: 12px; }
-    button { width: 100%; padding: 8px 12px; border: none; border-radius: 999px; background: #ffffff; color: #111110; font-weight: 600; font-size: 12.5px; cursor: pointer; margin-bottom: 6px; }
-    button.sec { background: transparent; border: 1px solid rgba(255,255,255,0.18); color: #f4f4f5; }
-    #status { font-size: 11.5px; color: #e5ba7d; min-height: 18px; }
+    input { width: 100%; box-sizing: border-box; margin-bottom: 9px; padding: 7px 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.12); background: #0e0e0d; color: #fff; font-size: 12px; }
+    .colors { display: flex; gap: 6px; margin-bottom: 11px; }
+    .cbtn { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; margin: 0; }
+    .cbtn.is-active { border-color: #ffffff; transform: scale(1.08); }
+    .c-yellow { background: #eab308; }
+    .c-blue { background: #3b82f6; }
+    .c-green { background: #22c55e; }
+    .c-purple { background: #a855f7; }
+    .c-cyan { background: #06b6d4; }
+    .c-pink { background: #ec4899; }
+    .btn { width: 100%; padding: 8px 12px; border: none; border-radius: 8px; background: #f4f4f5; color: #111110; font-weight: 600; font-size: 12px; cursor: pointer; margin-bottom: 6px; }
+    .btn.sec { background: transparent; border: 1px solid rgba(255,255,255,0.14); color: #e4e4e7; font-weight: 500; }
+    .row { display: flex; gap: 6px; }
+    .row .btn { flex: 1; }
+    .meta { font-size: 11px; color: #71717a; margin: 6px 0 8px; }
+    #status { font-size: 11.5px; color: #e5ba7d; min-height: 16px; line-height: 1.4; }
   </style>
 </head>
 <body>
-  <h1>Veeco · 单标签页显式授权</h1>
-  <p>仅授予当前活动标签页只读快照，不读写 Cookie，不访问其他标签页。</p>
-  <label for="lineId">目标组织线 ID</label>
-  <input id="lineId" type="text" value="personal" />
-  <label for="taskId">关联任务 ID（可选）</label>
-  <input id="taskId" type="text" placeholder="留空表示只绑定组织线" />
-  <button id="grantBtn" type="button">授权当前标签页并同步快照</button>
-  <button id="revokeBtn" type="button" class="sec">撤销本次授权</button>
+  <div class="head">
+    <h1>Veeco · Chrome 标签组</h1>
+    <span id="connPill" class="pill"><i class="dot"></i><span id="connText">连接中</span></span>
+  </div>
+  <p>Agent 仅能访问绿色/黄色等 <strong>Veeco 专属标签组</strong>，你其余个人标签页完全不可见。</p>
+  <label for="groupName">共享目标标签组（自动前缀 Veeco · ）</label>
+  <input id="groupName" type="text" value="个人" placeholder="例如：个人 / Codex / 运营" />
+  <div class="colors" id="colorBar" role="radiogroup" aria-label="标签组颜色">
+    <button type="button" class="cbtn c-yellow is-active" data-color="yellow" title="黄色"></button>
+    <button type="button" class="cbtn c-blue" data-color="blue" title="蓝色"></button>
+    <button type="button" class="cbtn c-green" data-color="green" title="绿色"></button>
+    <button type="button" class="cbtn c-purple" data-color="purple" title="紫色"></button>
+    <button type="button" class="cbtn c-cyan" data-color="cyan" title="青色"></button>
+    <button type="button" class="cbtn c-pink" data-color="pink" title="粉色"></button>
+  </div>
+  <button id="shareBtn" type="button" class="btn">将当前标签共享进 Veeco 组</button>
+  <div class="row">
+    <button id="unshareBtn" type="button" class="btn sec">移出共享组</button>
+    <button id="reconnBtn" type="button" class="btn sec">重连 Veeco</button>
+  </div>
+  <div id="managedMeta" class="meta">已托管 0 个标签组 · 0 个标签页</div>
   <div id="status"></div>
   <script src="popup.js"></script>
 </body>

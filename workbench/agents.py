@@ -508,14 +508,15 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         slot_info = browser_pool.slot_spec(explicit_slot, create_custom=True)
     else:
         slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+    tab_group_name = f"{runner}:{job.get('line') or 'personal'}"
     browser_note = (
         f"【浏览器强隔离规则（必守）】除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
         f"否则严禁连接、唤醒或探测用户个人 Chrome，禁用 `chrome-devtools` MCP 工具（如 `new_page`/`navigate_page`/`list_pages`/`take_screenshot`），"
         f"禁止对 `cua-driver` `browser_prepare` 传入 `existing_profile` 或个人 Chrome 的 `pid`，亦禁止 `open -a \"Google Chrome\"` 或用 `osascript` 控制个人 Chrome（以免触发系统「Allow remote debugging?」弹窗）。"
-        f"需要操作网页时，必须仅使用本 Agent 专属持久化 Chrome CDP 槽位 `{slot_info['slot']}`（环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`）："
-        f"执行 `apliot-browser ensure {slot_info['slot']}` 按需启动/复用后，用 `apliot-browser goto/tabs/shot` 或 Playwright `connect_over_cdp` 连 `{slot_info['cdp_url']}`"
+        f"需要操作网页时，必须仅使用持久化真有头 Chrome CDP 槽位 `{slot_info['slot']}`（环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`，专属 Tab 组 `$APLIOT_BROWSER_TAB_GROUP` = `{tab_group_name}`）："
+        f"执行 `apliot-browser ensure {slot_info['slot']}` 按需启动/复用同一共享进程与稳态 Profile，再用 `apliot-browser group-open {slot_info['slot']} \"{tab_group_name}\" <url> --agent {runner}` 在自己的 Tab 组内打开或复用标签页（多 Agent 并发不互相踩页面），并配合 Playwright `connect_over_cdp` 连 `{slot_info['cdp_url']}` 与 `lease-acquire/heartbeat/release` 维护租约；"
         f"（若改用 `cua-driver` `browser_prepare`，必须传 `allow_launch: true` 与 `profile: {{\"mode\": \"isolated_named\", \"name\": \"apliot-{slot_info['slot']}\"}}`，且绝不附着个人 Chrome）；"
-        f"该专属浏览器画面会实时投屏到本工作台工位与「💻 浏览器 → 实时接管」。"
+        f"该浏览器画面会实时投屏到本工作台工位与「💻 浏览器 → 实时接管」。"
         "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控，直接停下并告知用户可在 Veeco「💻 浏览器 → 实时接管」完成操作后交回。"
         if (full_local and (want_browser or (want_cu and is_explicit_cu))) else ""
     )
@@ -1015,6 +1016,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     runner_slot = browser_pool.slot_spec(job["runner"] if job["runner"] in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
                 env["APLIOT_BROWSER_SLOT"] = runner_slot["slot"]
                 env["APLIOT_BROWSER_CDP_URL"] = runner_slot["cdp_url"]
+                env["APLIOT_BROWSER_TAB_GROUP"] = f"{runner}:{job.get('line') or 'personal'}"
                 if ws_raw:
                     env["APLIOT_TASK_WORKSPACE"] = ws_raw
                 if use_project_cwd:

@@ -1,5 +1,17 @@
-# Veeco Single-Tab Opt-In Chrome Extension
+# Veeco Tab Group Bridge（本机 Chrome 双向标签组扩展）
 
-- 仅申请 `activeTab` 与 `scripting` 权限，不申请 `<all_urls>` 或 `cookies` 权限。
-- 在 Chrome `chrome://extensions` 开启开发者模式并加载此目录。
-- 默认情况下，Veeco 仍使用独立隔离 Chrome 槽位（`9301–9304`）；仅当用户主动点击本扩展按钮授权某一标签页时，才向本机 Veeco 工作台单次同步该页的只读摘要，并在任务完成或点击撤销后立即失效。
+参考 BaoCode 专属标签组隔离模型，让 Veeco 直接复用你日常 Chrome / Edge / Brave / Arc 的真实渲染与登录态，同时严格隔离个人其他标签页。
+
+## 安装（30 秒一次性完成）
+
+1. 在日常浏览器打开 `chrome://extensions`（Edge 为 `edge://extensions`）。
+2. 开启右上角「开发者模式」。
+3. 点击「加载已解压的扩展程序」，选择本目录 `extensions/veeco-tab-bridge`。
+4. 扩展会自动连接本机 Veeco（`ws://127.0.0.1:8765/api/browser/ext/ws`）。
+
+## 隐私与隔离边界
+
+- 不申请 `cookies` 或 `<all_urls>` 全局权限。
+- 仅操作名为 `Veeco · *` 的专属彩色标签组（Agent 后台 `active: false` 新建的标签，或你点击扩展按钮主动共享进组的标签）。
+- 个人其他标签页对 Veeco 和 Agent 完全不可见、不可操作。
+- 点击「移出共享组」即刻撤销授权，无需关闭网页。

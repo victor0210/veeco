@@ -1,74 +1,90 @@
 'use strict';
 
 (function () {
-  const BASE = 'http://127.0.0.1:8765';
-  let activeGrant = null;
+  let pickedColor = 'yellow';
 
   function setStatus(msg) {
     const el = document.getElementById('status');
     if (el) el.textContent = msg;
   }
 
-  async function postJson(path, body) {
-    const res = await fetch(BASE + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {})
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-    return data;
-  }
-
-  async function grantAndPush() {
-    setStatus('正在获取当前标签页…');
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const tab = tabs && tabs[0];
-    if (!tab || !tab.id || !tab.url) {
-      setStatus('未检测到可用网页标签');
-      return;
+  function renderStatus(res) {
+    const pill = document.getElementById('connPill');
+    const txt = document.getElementById('connText');
+    const meta = document.getElementById('managedMeta');
+    const shareBtn = document.getElementById('shareBtn');
+    const on = Boolean(res && res.connected);
+    if (pill) pill.classList.toggle('is-on', on);
+    if (txt) txt.textContent = on ? '已连本机 Veeco' : '未连接';
+    const gCount = (res && res.state && res.state.groups) ? res.state.groups.length : 0;
+    const tCount = (res && res.state && res.state.tabs) ? res.state.tabs.length : 0;
+    if (meta) meta.textContent = `已托管 ${gCount} 个标签组 · ${tCount} 个标签页`;
+    if (shareBtn && res && res.activeManaged) {
+      shareBtn.textContent = '当前页已在 Veeco 组（点此切换分组）';
+    } else if (shareBtn) {
+      shareBtn.textContent = '将当前标签共享进 Veeco 组';
     }
-    const lineId = (document.getElementById('lineId').value || 'personal').trim();
-    const taskId = (document.getElementById('taskId').value || '').trim();
-    const grant = await postJson('/api/tab-bridge/grant', {
-      line_id: lineId,
-      task_id: taskId,
-      tab_id: String(tab.id),
-      url: tab.url,
-      title: tab.title || ''
-    });
-    activeGrant = grant;
-
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['content_bridge.js']
-    });
-    const payload = results && results[0] && results[0].result ? results[0].result : {};
-    await postJson('/api/tab-bridge/snapshot', {
-      grant_id: grant.grant_id,
-      token: grant.token,
-      tab_id: String(tab.id),
-      url: tab.url,
-      title: tab.title || '',
-      ...payload
-    });
-    setStatus('已授权并同步当前页：' + grant.origin);
   }
 
-  async function revokeActive() {
-    if (!activeGrant) {
-      setStatus('当前会话暂无待撤销授权');
-      return;
+  function sendMsg(payload) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(payload, res => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+        if (!res || !res.ok) return reject(new Error((res && res.error) || '扩展调用失败'));
+        resolve(res);
+      });
+    });
+  }
+
+  async function refresh() {
+    try {
+      const res = await sendMsg({ cmd: 'get_status' });
+      renderStatus(res);
+    } catch (err) {
+      setStatus('无法获取状态：' + err.message);
     }
-    await postJson('/api/tab-bridge/revoke', { grant_id: activeGrant.grant_id });
-    activeGrant = null;
-    setStatus('已收回单标签页授权');
   }
 
-  document.getElementById('grantBtn').addEventListener('click', () => {
-    grantAndPush().catch(err => setStatus('失败：' + err.message));
+  document.getElementById('colorBar').addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-color]');
+    if (!btn) return;
+    pickedColor = btn.dataset.color || 'yellow';
+    document.querySelectorAll('#colorBar .cbtn').forEach(b => b.classList.toggle('is-active', b === btn));
   });
-  document.getElementById('revokeBtn').addEventListener('click', () => {
-    revokeActive().catch(err => setStatus('失败：' + err.message));
+
+  document.getElementById('shareBtn').addEventListener('click', async () => {
+    const groupName = (document.getElementById('groupName').value || '个人').trim();
+    setStatus('正在加入 Veeco 标签组…');
+    try {
+      const res = await sendMsg({ cmd: 'share_current_tab', groupName, color: pickedColor, lineId: groupName });
+      renderStatus({ connected: true, activeManaged: true, state: res.state });
+      setStatus(`已加入「Veeco · ${groupName}」标签组`);
+    } catch (err) {
+      setStatus('失败：' + err.message);
+    }
   });
+
+  document.getElementById('unshareBtn').addEventListener('click', async () => {
+    setStatus('正在移出共享组…');
+    try {
+      const res = await sendMsg({ cmd: 'unshare_current_tab' });
+      renderStatus({ connected: true, activeManaged: false, state: res.state });
+      setStatus('已移出 Veeco 共享标签组');
+    } catch (err) {
+      setStatus('失败：' + err.message);
+    }
+  });
+
+  document.getElementById('reconnBtn').addEventListener('click', async () => {
+    setStatus('正在重新连接本机 Veeco (127.0.0.1:8765)…');
+    try {
+      await sendMsg({ cmd: 'reconnect' });
+      setTimeout(refresh, 400);
+      setStatus('已触发重连');
+    } catch (err) {
+      setStatus('重连失败：' + err.message);
+    }
+  });
+
+  refresh();
 })();

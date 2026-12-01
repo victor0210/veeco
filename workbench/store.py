@@ -1503,8 +1503,10 @@ def claim(db, available, line=None, *, remote=False):
         try:
             scope_row = db.execute("SELECT value FROM meta WHERE key=?", ("browser:slot_scope",)).fetchone()
             slot_scope = str(scope_row["value"] or "line").strip().lower() if scope_row else "line"
-            if slot_scope != "agent":
-                from . import browser_pool
+            from . import browser_pool
+            if slot_scope == "shared":
+                browser_slot = browser_pool.SHARED_PRIMARY_SLOT
+            elif slot_scope != "agent":
                 lrow = db.execute("SELECT name FROM lines WHERE id=?", (c["line"],)).fetchone()
                 lname = str(lrow["name"] or "") if lrow else ""
                 browser_slot = browser_pool.slot_for_line(c["line"], lname, create=True)["slot"]

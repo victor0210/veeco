@@ -31,12 +31,404 @@ DEFAULT_SLOTS = {
     "antigravity": {"port": 9301, "label": "Antigravity 专属浏览器"},
     "codex": {"port": 9302, "label": "Codex 专属浏览器"},
     "deepseek": {"port": 9303, "label": "DeepSeek 专属浏览器"},
-    "shared": {"port": 9304, "label": "通用托管浏览器"},
+    "shared": {"port": 9304, "label": "Veeco 共享真浏览器"},
     "claude": {"port": 9300, "label": "Claude Code 专属浏览器"},
 }
 
+SHARED_PRIMARY_SLOT = "shared"
+TAB_GROUP_COLORS = ("blue", "green", "amber", "purple", "rose", "cyan", "slate")
+DEFAULT_GROUP_COLORS = {
+    "antigravity": "blue",
+    "agy": "blue",
+    "codex": "green",
+    "claude": "purple",
+    "deepseek": "cyan",
+    "user": "slate",
+    "shared": "amber",
+    "personal": "blue",
+}
+_PARK_LEFT = -32000
+_PARK_TOP = -32000
+_GROUPS_LOCK = threading.RLock()
+
 CUSTOM_PORT_RANGE = range(9305, 9350)
 SLOT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+class LeaseConflictError(RuntimeError):
+    """Raised when another active owner holds a valid lease on the target tab."""
+
+    def __init__(self, message: str, *, holder: str = "", generation: int = 0, expires_at: float = 0.0):
+        super().__init__(message)
+        self.holder = holder
+        self.generation = int(generation or 0)
+        self.expires_at = float(expires_at or 0.0)
+
+
+def default_bg_mode() -> str:
+    """Preferred background Chrome mode: real-headed (OneDay-style) when display/xvfb exists."""
+    override = (os.getenv("APLIOT_BROWSER_BG_MODE") or "").strip().lower()
+    if override in ("headed_bg", "headless", "visible"):
+        return override
+    if sys.platform == "darwin":
+        return "headed_bg"
+    if sys.platform.startswith("linux"):
+        if shutil.which("xvfb-run") or (os.getenv("DISPLAY") or "").strip():
+            return "headed_bg"
+        return "headless"
+    return "headed_bg"
+
+
+def _normalize_mode(raw: str | None) -> str:
+    m = str(raw or "").strip().lower()
+    if m == "visible":
+        return "visible"
+    if m in ("headed_bg", "headed", "background", "bg"):
+        return "headed_bg"
+    if m == "auto":
+        return default_bg_mode()
+    return "headless"
+
+
+def _groups_file_for(slot_name: str, *, root: Path | None = None) -> Path:
+    spec = slot_spec(slot_name, create_custom=True, root=root)
+    return Path(spec["state_file"]).with_suffix(".groups.json")
+
+
+def _load_groups_data(path: Path) -> dict:
+    if not path.is_file():
+        return {"groups": {}, "tab_group": {}, "leases": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {"groups": {}, "tab_group": {}, "leases": {}}
+        return {
+            "groups": raw.get("groups") if isinstance(raw.get("groups"), dict) else {},
+            "tab_group": raw.get("tab_group") if isinstance(raw.get("tab_group"), dict) else {},
+            "leases": raw.get("leases") if isinstance(raw.get("leases"), dict) else {},
+        }
+    except (OSError, ValueError):
+        return {"groups": {}, "tab_group": {}, "leases": {}}
+
+
+def _save_groups_data(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".groups.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _slug_group_id(name: str) -> str:
+    raw = str(name or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "_", raw).strip("_-")
+    if not slug:
+        # Preserve stable hash for non-ASCII names (e.g. Chinese org-line titles)
+        import hashlib
+        slug = "g_" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+    return f"grp_{slug[:28]}" if not slug.startswith("grp_") else slug[:32]
+
+
+def _pick_group_color(name: str, agent: str = "", explicit: str = "") -> str:
+    exp = str(explicit or "").strip().lower()
+    if exp in TAB_GROUP_COLORS:
+        return exp
+    for key in (agent, name):
+        k = str(key or "").strip().lower()
+        if k in DEFAULT_GROUP_COLORS:
+            return DEFAULT_GROUP_COLORS[k]
+    idx = sum(ord(ch) for ch in (str(name or agent or "g"))) % len(TAB_GROUP_COLORS)
+    return TAB_GROUP_COLORS[idx]
+
+
+def _prune_groups_for_live_tabs(data: dict, live_tab_ids: set[str] | None, *, now_ts: float | None = None) -> bool:
+    changed = False
+    ts = time.time() if now_ts is None else now_ts
+    tab_group = data["tab_group"]
+    leases = data["leases"]
+    if live_tab_ids is not None:
+        for tid in list(tab_group.keys()):
+            if tid not in live_tab_ids:
+                tab_group.pop(tid, None)
+                changed = True
+        for tid in list(leases.keys()):
+            if tid not in live_tab_ids:
+                leases.pop(tid, None)
+                changed = True
+    for tid, lrec in list(leases.items()):
+        if not isinstance(lrec, dict):
+            leases.pop(tid, None)
+            changed = True
+            continue
+        state = str(lrec.get("state") or "active")
+        exp = float(lrec.get("expires_at") or 0)
+        if state == "active" and exp > 0 and exp < ts:
+            lrec["state"] = "expired"
+            changed = True
+    return changed
+
+
+def list_tab_groups(slot_name: str, *, live_tabs: list[dict] | None = None, root: Path | None = None) -> dict:
+    """Return tab groups, tab->group mapping, and active/paused leases for *slot_name*."""
+    gpath = _groups_file_for(slot_name, root=root)
+    live_ids = {str(t.get("id") or "") for t in live_tabs if t.get("id")} if live_tabs is not None else None
+    now_ts = time.time()
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        if _prune_groups_for_live_tabs(data, live_ids, now_ts=now_ts):
+            _save_groups_data(gpath, data)
+        groups_out = []
+        tab_group = dict(data["tab_group"])
+        leases_out = {}
+        for tid, lrec in data["leases"].items():
+            if not isinstance(lrec, dict):
+                continue
+            st = str(lrec.get("state") or "active")
+            exp = float(lrec.get("expires_at") or 0)
+            active = st == "active" and (exp <= 0 or exp >= now_ts)
+            leases_out[tid] = {
+                **lrec,
+                "active": active,
+                "remaining_sec": max(0, int(round(exp - now_ts))) if exp > 0 else 0,
+            }
+        for gid, gmeta in data["groups"].items():
+            if not isinstance(gmeta, dict):
+                continue
+            member_ids = [tid for tid, g in tab_group.items() if g == gid]
+            groups_out.append({
+                "group_id": gid,
+                "name": str(gmeta.get("name") or gid),
+                "color": str(gmeta.get("color") or "blue"),
+                "agent": str(gmeta.get("agent") or ""),
+                "line": str(gmeta.get("line") or ""),
+                "tab_ids": member_ids,
+                "tab_count": len(member_ids),
+                "updated_at": int(gmeta.get("updated_at") or 0),
+            })
+        groups_out.sort(key=lambda x: (-x["tab_count"], -x["updated_at"], x["name"]))
+        return {"groups": groups_out, "tab_group": tab_group, "leases": leases_out}
+
+
+def assign_tab_group(
+    slot_name: str,
+    target_id: str,
+    group_name: str,
+    *,
+    color: str = "",
+    agent: str = "",
+    line: str = "",
+    root: Path | None = None,
+) -> dict:
+    """Create or update a named tab group and bind *target_id* into it."""
+    tid = str(target_id or "").strip()
+    clean_name = str(group_name or "").strip()[:32] or (str(agent or "shared").strip()[:32])
+    gid = _slug_group_id(clean_name)
+    gpath = _groups_file_for(slot_name, root=root)
+    now_i = int(time.time())
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        existing = data["groups"].get(gid) if isinstance(data["groups"].get(gid), dict) else {}
+        resolved_color = _pick_group_color(clean_name, agent=agent, explicit=color or existing.get("color", ""))
+        group_rec = {
+            "group_id": gid,
+            "name": clean_name,
+            "color": resolved_color,
+            "agent": str(agent or existing.get("agent") or ""),
+            "line": str(line or existing.get("line") or ""),
+            "created_at": int(existing.get("created_at") or now_i),
+            "updated_at": now_i,
+        }
+        data["groups"][gid] = group_rec
+        if tid:
+            data["tab_group"][tid] = gid
+        _save_groups_data(gpath, data)
+    return group_rec
+
+
+def acquire_tab_lease(
+    slot_name: str,
+    target_id: str,
+    owner: str,
+    *,
+    ttl: float = 90.0,
+    group_id: str = "",
+    force: bool = False,
+    root: Path | None = None,
+) -> dict:
+    """OneDay-style tab lease with monotonic generation + TTL to prevent stale-owner clobbering."""
+    tid = str(target_id or "").strip()
+    own = str(owner or "").strip()[:96]
+    if not tid or not own:
+        raise ValueError("acquire_tab_lease 需要 target_id 与 owner")
+    gpath = _groups_file_for(slot_name, root=root)
+    now_ts = time.time()
+    ttl_clamped = max(10.0, min(1800.0, float(ttl or 90.0)))
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        prev = data["leases"].get(tid) if isinstance(data["leases"].get(tid), dict) else None
+        prev_gen = int((prev or {}).get("generation") or 0)
+        if prev and not force:
+            prev_state = str(prev.get("state") or "active")
+            prev_exp = float(prev.get("expires_at") or 0)
+            prev_owner = str(prev.get("owner") or "")
+            still_held = (prev_state in ("active", "paused_captcha")) and (prev_exp <= 0 or prev_exp > now_ts)
+            if still_held and prev_owner and prev_owner != own:
+                raise LeaseConflictError(
+                    f"标签页 {tid} 正由 {prev_owner} 持有租约（generation={prev_gen}）",
+                    holder=prev_owner,
+                    generation=prev_gen,
+                    expires_at=prev_exp,
+                )
+        next_gen = prev_gen + 1 if (not prev or prev.get("owner") != own or prev.get("state") != "active") else max(1, prev_gen)
+        rec = {
+            "target_id": tid,
+            "group_id": str(group_id or data["tab_group"].get(tid) or ""),
+            "owner": own,
+            "generation": next_gen,
+            "acquired_at": float((prev or {}).get("acquired_at") or now_ts) if (prev and prev.get("owner") == own and prev.get("state") == "active") else now_ts,
+            "heartbeat_at": now_ts,
+            "expires_at": now_ts + ttl_clamped,
+            "state": "active",
+            "challenge_reason": "",
+        }
+        data["leases"][tid] = rec
+        _save_groups_data(gpath, data)
+    return {**rec, "active": True, "remaining_sec": int(round(ttl_clamped))}
+
+
+def heartbeat_tab_lease(
+    slot_name: str,
+    target_id: str,
+    owner: str,
+    generation: int,
+    *,
+    ttl: float = 90.0,
+    root: Path | None = None,
+) -> dict:
+    """Extend a tab lease only if (owner, generation) still matches current authority."""
+    tid = str(target_id or "").strip()
+    own = str(owner or "").strip()[:96]
+    gen = int(generation or 0)
+    gpath = _groups_file_for(slot_name, root=root)
+    now_ts = time.time()
+    ttl_clamped = max(10.0, min(1800.0, float(ttl or 90.0)))
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        cur = data["leases"].get(tid)
+        if not isinstance(cur, dict):
+            raise LeaseConflictError(f"标签页 {tid} 租约已释放或不存在")
+        if str(cur.get("owner") or "") != own or int(cur.get("generation") or 0) != gen:
+            raise LeaseConflictError(
+                f"标签页 {tid} 租约所有权已变更（当前持有者 {cur.get('owner')} gen={cur.get('generation')}）",
+                holder=str(cur.get("owner") or ""),
+                generation=int(cur.get("generation") or 0),
+                expires_at=float(cur.get("expires_at") or 0),
+            )
+        if str(cur.get("state") or "") == "paused_captcha":
+            raise LeaseConflictError(
+                f"标签页 {tid} 已因验证码/登录拦截挂起，等待人工接管放行",
+                holder=own,
+                generation=gen,
+                expires_at=float(cur.get("expires_at") or 0),
+            )
+        cur["heartbeat_at"] = now_ts
+        cur["expires_at"] = now_ts + ttl_clamped
+        cur["state"] = "active"
+        data["leases"][tid] = cur
+        _save_groups_data(gpath, data)
+    return {**cur, "active": True, "remaining_sec": int(round(ttl_clamped))}
+
+
+def release_tab_lease(
+    slot_name: str,
+    target_id: str,
+    *,
+    owner: str | None = None,
+    generation: int | None = None,
+    root: Path | None = None,
+) -> dict:
+    tid = str(target_id or "").strip()
+    gpath = _groups_file_for(slot_name, root=root)
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        cur = data["leases"].get(tid)
+        if not isinstance(cur, dict):
+            return {"released": False, "target_id": tid}
+        if owner is not None and str(cur.get("owner") or "") != str(owner):
+            raise LeaseConflictError(
+                f"无法释放非本人租约（当前持有者 {cur.get('owner')}）",
+                holder=str(cur.get("owner") or ""),
+                generation=int(cur.get("generation") or 0),
+            )
+        if generation is not None and int(cur.get("generation") or 0) != int(generation):
+            raise LeaseConflictError(
+                f"无法释放过期 generation={generation}（当前 {cur.get('generation')}）",
+                holder=str(cur.get("owner") or ""),
+                generation=int(cur.get("generation") or 0),
+            )
+        data["leases"].pop(tid, None)
+        _save_groups_data(gpath, data)
+    return {"released": True, "target_id": tid}
+
+
+def mark_tab_challenge(
+    slot_name: str,
+    target_id: str,
+    *,
+    reason: str = "captcha",
+    url: str = "",
+    root: Path | None = None,
+) -> dict:
+    """Freeze a tab lease into paused_captcha state so agents stop retrying and hand over to human."""
+    tid = str(target_id or "").strip()
+    gpath = _groups_file_for(slot_name, root=root)
+    now_ts = time.time()
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        cur = data["leases"].get(tid) if isinstance(data["leases"].get(tid), dict) else {
+            "target_id": tid,
+            "group_id": str(data["tab_group"].get(tid) or ""),
+            "owner": "human_takeover",
+            "generation": 1,
+            "acquired_at": now_ts,
+        }
+        cur["state"] = "paused_captcha"
+        cur["challenge_reason"] = str(reason or "captcha")[:120]
+        cur["challenge_url"] = str(url or "")[:500]
+        cur["heartbeat_at"] = now_ts
+        cur["expires_at"] = now_ts + 900.0
+        data["leases"][tid] = cur
+        _save_groups_data(gpath, data)
+    return cur
+
+
+def resume_tab_after_takeover(slot_name: str, target_id: str, *, ttl: float = 90.0, root: Path | None = None) -> dict:
+    """Resume a paused_captcha tab after human completes verification."""
+    tid = str(target_id or "").strip()
+    gpath = _groups_file_for(slot_name, root=root)
+    now_ts = time.time()
+    with _GROUPS_LOCK:
+        data = _load_groups_data(gpath)
+        cur = data["leases"].get(tid)
+        if not isinstance(cur, dict):
+            return {"resumed": False, "target_id": tid}
+        cur["state"] = "active"
+        cur["challenge_reason"] = ""
+        cur["heartbeat_at"] = now_ts
+        cur["expires_at"] = now_ts + max(30.0, float(ttl or 90.0))
+        data["leases"][tid] = cur
+        _save_groups_data(gpath, data)
+    return {"resumed": True, **cur}
+
+
+def has_active_leases(slot_name: str, *, root: Path | None = None) -> bool:
+    info = list_tab_groups(slot_name, root=root)
+    return any(
+        bool(lrec.get("active")) or str(lrec.get("state") or "") == "paused_captcha"
+        for lrec in (info.get("leases") or {}).values()
+    )
 
 _SPECIAL_KEYS = {
     "Enter": ("Enter", 13),
@@ -330,7 +722,24 @@ def _slot_status_for_spec(spec: dict) -> dict:
     running = ver is not None
     st = _read_state_file(spec["state_file"])
     tabs = _cdp_tabs(spec["port"], timeout=0.6) if running else []
-    active = _pick_target(tabs, state=st) if tabs else None
+    ginfo = list_tab_groups(spec["slot"], live_tabs=tabs if running else None)
+    gmap = {g["group_id"]: g for g in (ginfo.get("groups") or [])}
+    t2g = ginfo.get("tab_group") or {}
+    leases = ginfo.get("leases") or {}
+    enriched_tabs = []
+    for tb in tabs:
+        tid = tb["id"]
+        gid = t2g.get(tid) or ""
+        gmeta = gmap.get(gid)
+        lrec = leases.get(tid)
+        enriched_tabs.append({
+            **tb,
+            "group_id": gid,
+            "group_name": gmeta["name"] if gmeta else "",
+            "group_color": gmeta["color"] if gmeta else "",
+            "lease": lrec if lrec else None,
+        })
+    active = _pick_target(enriched_tabs, state=st) if enriched_tabs else None
     with _RELAYS_LOCK:
         relay = _RELAYS.get(spec["slot"])
         vw = int(relay._frame_w or VIEWPORT_W) if relay else VIEWPORT_W
@@ -344,9 +753,12 @@ def _slot_status_for_spec(spec: dict) -> dict:
         "builtin": spec["builtin"],
         "running": running,
         "mode": str(st.get("mode") or "headless") if running else "stopped",
+        "headed": str(st.get("mode") or "") in ("headed_bg", "visible") if running else False,
         "pid": int(st.get("pid") or 0) if running and _pid_alive(int(st.get("pid") or 0)) else 0,
         "browser": str(ver.get("Browser") or "") if ver else "",
-        "tabs": tabs,
+        "tabs": enriched_tabs,
+        "groups": ginfo.get("groups") or [],
+        "leases": leases,
         "active_tab_id": active["id"] if active else "",
         "viewport_w": vw,
         "viewport_h": vh,
@@ -389,6 +801,64 @@ def _normalize_url(raw: str) -> str:
     return "https://" + s
 
 
+def _set_window_park_state(port: int, *, park: bool, width: int = VIEWPORT_W, height: int = VIEWPORT_H) -> bool:
+    """Move a real headed Chrome window off-screen (park=True) or front-center (park=False) via CDP."""
+    if _ws_mod is None:
+        return False
+    ver = _cdp_version(port, timeout=0.6)
+    ws_browser = str((ver or {}).get("webSocketDebuggerUrl") or "")
+    if not ws_browser:
+        return False
+    tabs = _cdp_tabs(port, timeout=0.6)
+    target_id = tabs[0]["id"] if tabs else ""
+    try:
+        ws = _ws_mod.create_connection(ws_browser, timeout=1.5, suppress_origin=True)
+        try:
+            def _rpc(cid: int, method: str, params: dict) -> dict:
+                ws.send(json.dumps({"id": cid, "method": method, "params": params}))
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline:
+                    ws.settimeout(max(0.1, deadline - time.monotonic()))
+                    raw = ws.recv()
+                    msg = json.loads(raw) if raw else {}
+                    if msg.get("id") == cid:
+                        return msg.get("result") or {}
+                return {}
+
+            win_res = _rpc(1, "Browser.getWindowForTarget", {"targetId": target_id} if target_id else {})
+            wid = int((win_res or {}).get("windowId") or 0)
+            if wid <= 0:
+                return False
+            bounds = (
+                {"left": _PARK_LEFT, "top": _PARK_TOP, "width": width, "height": height + 88, "windowState": "normal"}
+                if park
+                else {"left": 100, "top": 72, "width": width, "height": height + 88, "windowState": "normal"}
+            )
+            _rpc(2, "Browser.setWindowBounds", {"windowId": wid, "bounds": bounds})
+            return True
+        finally:
+            ws.close()
+    except Exception:
+        return False
+
+
+def _macos_activate_pid(pid: int) -> None:
+    """Best-effort bring Chrome window to foreground on macOS only when user requests visible takeover."""
+    if sys.platform != "darwin" or not pid or pid <= 0:
+        return
+    try:
+        subprocess.run(
+            ["osascript", "-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {int(pid)}) to true'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 def ensure_slot(
     slot_name: str,
     *,
@@ -396,8 +866,16 @@ def ensure_slot(
     timeout: float = 8.0,
     initial_url: str = "about:blank",
 ) -> dict:
-    """Start or attach to a persistent Chrome CDP instance for *slot_name*."""
-    norm_mode = "visible" if str(mode or "").strip().lower() == "visible" else "headless"
+    """Start or attach to a persistent Chrome CDP instance for *slot_name*.
+
+    Supported modes:
+    - ``headed_bg``: Real headed Chrome (OneDay-style ``headless: false``) parked invisibly
+      (Linux ``xvfb-run`` virtual display or macOS off-screen non-activating window).
+    - ``visible``: Real headed Chrome positioned on the main display for human takeover.
+    - ``headless``: Fallback ``--headless=new`` mode.
+    - ``auto``: Picks ``headed_bg`` when display/xvfb is available, else ``headless``.
+    """
+    norm_mode = _normalize_mode(mode)
     raw_url = str(initial_url or "").strip()
     start_url = raw_url if raw_url.startswith(("http://", "https://")) else "about:blank"
     spec = slot_spec(slot_name, create_custom=True)
@@ -425,6 +903,13 @@ def ensure_slot(
             except OSError:
                 pass
 
+    use_xvfb = False
+    if norm_mode == "headed_bg" and sys.platform.startswith("linux"):
+        if shutil.which("xvfb-run"):
+            use_xvfb = True
+        elif not (os.getenv("DISPLAY") or "").strip():
+            norm_mode = "headless"
+
     args = [
         binary,
         f"--user-data-dir={spec['profile_dir']}",
@@ -436,18 +921,33 @@ def ensure_slot(
         "--disable-background-networking",
         "--disable-default-apps",
         "--disable-features=Translate",
+        "--disable-blink-features=AutomationControlled",
         "--use-mock-keychain",
         f"--window-size={VIEWPORT_W},{VIEWPORT_H}",
     ]
     if norm_mode == "headless":
         args.append("--headless=new")
         args.append("--force-device-scale-factor=2")
+    elif norm_mode == "headed_bg":
+        if not use_xvfb:
+            args.append(f"--window-position={_PARK_LEFT},{_PARK_TOP}")
+        args.append("--disable-background-timer-throttling")
+        args.append("--disable-renderer-backgrounding")
+        args.append("--disable-backgrounding-occluded-windows")
+    elif norm_mode == "visible":
+        args.append("--window-position=100,72")
     args.append(start_url)
+
+    launch_cmd = (
+        ["xvfb-run", "-a", "--server-args=-screen 0 1440x960x24", *args]
+        if use_xvfb
+        else args
+    )
 
     log_path = pool_root() / "state" / f"{spec['slot']}.log"
     with open(os.devnull, "rb") as devnull, open(log_path, "ab") as logf:
         proc = subprocess.Popen(
-            args,
+            launch_cmd,
             stdin=devnull,
             stdout=logf,
             stderr=logf,
@@ -459,6 +959,7 @@ def ensure_slot(
         "port": port,
         "pid": proc.pid,
         "mode": norm_mode,
+        "xvfb": use_xvfb,
         "started_at": int(time.time()),
     })
 
@@ -473,6 +974,8 @@ def ensure_slot(
                     _http_json(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT")
                 except (urllib.error.URLError, OSError, ValueError):
                     pass
+            if norm_mode == "headed_bg" and not use_xvfb:
+                _set_window_park_state(port, park=True)
             return get_slot_status(spec["slot"])
         time.sleep(0.15)
     raise RuntimeError(f"等待 {spec['label']} CDP 端口 {port} 就绪超时")
@@ -517,10 +1020,27 @@ def stop_slot(slot_name: str, *, timeout: float = 4.0) -> dict:
 
 
 def switch_mode(slot_name: str, mode: str) -> dict:
-    target_mode = "visible" if str(mode or "").strip().lower() == "visible" else "headless"
+    target_mode = _normalize_mode(mode)
     cur = get_slot_status(slot_name)
     if cur["running"] and cur["mode"] == target_mode:
         return cur
+    spec = slot_spec(slot_name, create_custom=True)
+    # Zero-restart instant takeover / park-back when Chrome is already running headed!
+    if cur["running"] and cur["mode"] in ("headed_bg", "visible") and target_mode in ("headed_bg", "visible"):
+        st = _read_state_file(spec["state_file"])
+        if not st.get("xvfb"):
+            moved = _set_window_park_state(
+                spec["port"],
+                park=(target_mode == "headed_bg"),
+                width=int(st.get("viewport_w") or VIEWPORT_W),
+                height=int(st.get("viewport_h") or VIEWPORT_H),
+            )
+            if moved:
+                st["mode"] = target_mode
+                _write_state_file(spec["state_file"], st)
+                if target_mode == "visible":
+                    _macos_activate_pid(int(st.get("pid") or 0))
+                return get_slot_status(spec["slot"])
     active_url = "about:blank"
     if cur["running"]:
         tabs = cur.get("tabs") or []
@@ -533,7 +1053,26 @@ def switch_mode(slot_name: str, mode: str) -> dict:
         if candidate_url.startswith(("http://", "https://")):
             active_url = candidate_url
         stop_slot(slot_name)
-    return ensure_slot(slot_name, mode=target_mode, initial_url=active_url)
+    res = ensure_slot(slot_name, mode=target_mode, initial_url=active_url)
+    if target_mode == "visible":
+        _macos_activate_pid(int(res.get("pid") or 0))
+    return res
+
+
+def bring_to_front(slot_name: str, *, target_id: str | None = None) -> dict:
+    """Bring a headed background Chrome window to foreground on main display (zero-restart if headed_bg)."""
+    res = switch_mode(slot_name, "visible")
+    if target_id:
+        try:
+            res = activate_tab(slot_name, target_id)
+        except Exception:
+            pass
+    return res
+
+
+def park_background(slot_name: str) -> dict:
+    """Park a visible headed Chrome window back off-screen without restarting or losing tabs."""
+    return switch_mode(slot_name, default_bg_mode())
 
 
 def reset_profile(slot_name: str) -> dict:
@@ -584,6 +1123,8 @@ class CdpSlotSession:
         self._last_frame_at = 0.0
         self._last_auto_heal_at = 0.0
         self._auto_healing = False
+        self._png_timer: threading.Timer | None = None
+        self._png_in_flight = False
         self._last_used = time.monotonic()
 
     def _connect_target(self, target_id: str | None = None) -> str:
@@ -635,7 +1176,42 @@ class CdpSlotSession:
                 pass
         return tab["id"]
 
+    def _cancel_png_timer_locked(self) -> None:
+        t = self._png_timer
+        self._png_timer = None
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _schedule_idle_png(self, delay: float = 0.36) -> None:
+        with self._lock:
+            if self._viewers <= 0 or self._ws is None:
+                return
+            self._cancel_png_timer_locked()
+            seq_snap = self._frame_seq
+            tmr = threading.Timer(delay, self._fire_idle_png, args=(seq_snap,))
+            tmr.daemon = True
+            self._png_timer = tmr
+            tmr.start()
+
+    def _fire_idle_png(self, expected_seq: int) -> None:
+        with self._lock:
+            self._png_timer = None
+            if self._viewers <= 0 or self._ws is None or self._png_in_flight or self._frame_seq != expected_seq:
+                return
+            self._png_in_flight = True
+        try:
+            self.capture_png_frame()
+        except Exception:
+            pass
+        finally:
+            with self._lock:
+                self._png_in_flight = False
+
     def _close_ws_locked(self) -> None:
+        self._cancel_png_timer_locked()
         ws = self._ws
         self._ws = None
         self._screencasting = False
@@ -726,6 +1302,8 @@ class CdpSlotSession:
                             args=heal_args,
                             daemon=True,
                         ).start()
+                    else:
+                        self._schedule_idle_png()
         with self._cond:
             if self._ws is ws:
                 self._close_ws_locked()
@@ -834,15 +1412,21 @@ class CdpSlotSession:
             },
             timeout=2.5,
         )
+        st = _read_state_file(self.state_file)
+        cur_mode = str(st.get("mode") or "headless")
         try:
             win = self.call("Browser.getWindowForTarget", {}, timeout=1.5)
             wid = int((win or {}).get("windowId") or 0)
             if wid > 0:
+                bounds = {"width": w, "height": h + 88, "windowState": "normal"}
+                if cur_mode == "headed_bg" and not st.get("xvfb"):
+                    bounds["left"] = _PARK_LEFT
+                    bounds["top"] = _PARK_TOP
                 self.call(
                     "Browser.setWindowBounds",
                     {
                         "windowId": wid,
-                        "bounds": {"width": w, "height": h + 88, "windowState": "normal"},
+                        "bounds": bounds,
                     },
                     timeout=1.5,
                 )
@@ -929,6 +1513,8 @@ class CdpSlotSession:
         stop_needed = False
         with self._lock:
             self._viewers = max(0, self._viewers - 1)
+            if self._viewers == 0:
+                self._cancel_png_timer_locked()
             if self._viewers == 0 and self._screencasting:
                 self._screencasting = False
                 stop_needed = True
@@ -941,11 +1527,24 @@ class CdpSlotSession:
     def capture_frame(self, target_id: str | None = None) -> tuple[bytes, int, int]:
         res = self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 88}, timeout=5.0, target_id=target_id)
         data = base64.b64decode(res.get("data") or "")
-        with self._lock:
+        with self._cond:
             if data:
                 self._frame_seq += 1
                 self._frame_bytes = data
                 self._last_frame_at = time.monotonic()
+                self._cond.notify_all()
+            return data, self._frame_w, self._frame_h
+
+    def capture_png_frame(self, target_id: str | None = None) -> tuple[bytes, int, int]:
+        """Capture a crisp lossless PNG Retina frame and broadcast to live viewers."""
+        res = self.call("Page.captureScreenshot", {"format": "png"}, timeout=5.0, target_id=target_id)
+        data = base64.b64decode(res.get("data") or "")
+        with self._cond:
+            if data:
+                self._frame_seq += 1
+                self._frame_bytes = data
+                self._last_frame_at = time.monotonic()
+                self._cond.notify_all()
             return data, self._frame_w, self._frame_h
 
     def wait_frame(self, after_seq: int, timeout: float = 0.8) -> tuple[int, bytes, int, int]:
@@ -977,7 +1576,7 @@ def _get_relay(slot_name: str, *, target_id: str | None = None, auto_start: bool
     if not st["running"]:
         if not auto_start:
             raise RuntimeError(f"{st['label']} 尚未启动")
-        st = ensure_slot(slot_name, mode="headless")
+        st = ensure_slot(slot_name, mode=default_bg_mode())
     with _RELAYS_LOCK:
         relay = _RELAYS.get(st["slot"])
         if relay is None:
@@ -1013,21 +1612,107 @@ def navigate(slot_name: str, url: str, target_id: str | None = None) -> dict:
     return get_slot_status(slot_name)
 
 
-def new_tab(slot_name: str, url: str = "about:blank") -> dict:
+def new_tab(
+    slot_name: str,
+    url: str = "about:blank",
+    *,
+    group_name: str = "",
+    color: str = "",
+    agent: str = "",
+    line: str = "",
+    owner: str = "",
+    ttl: float = 90.0,
+    activate: bool = True,
+) -> dict:
     st = get_slot_status(slot_name)
     if not st["running"]:
-        st = ensure_slot(slot_name, mode="headless")
+        st = ensure_slot(slot_name, mode=default_bg_mode())
     safe_url = _normalize_url(url) or "about:blank"
     q = urllib.parse.quote(safe_url, safe=":/?&=#")
     created = _http_json(f"http://127.0.0.1:{st['port']}/json/new?{q}", method="PUT")
     tid = str((created or {}).get("id") or "")
     if tid:
-        sf = spec_file_for(slot_name)
-        sdata = _read_state_file(sf)
-        sdata["active_tab_id"] = tid
-        _write_state_file(sf, sdata)
-        relay = _get_relay(slot_name, target_id=tid)
-        relay._connect_target(target_id=tid)
+        gid = ""
+        if group_name or agent:
+            grec = assign_tab_group(
+                slot_name,
+                tid,
+                group_name or agent,
+                color=color,
+                agent=agent,
+                line=line,
+            )
+            gid = grec["group_id"]
+        if owner:
+            try:
+                acquire_tab_lease(slot_name, tid, owner, ttl=ttl, group_id=gid)
+            except LeaseConflictError:
+                pass
+        if activate:
+            sf = spec_file_for(slot_name)
+            sdata = _read_state_file(sf)
+            sdata["active_tab_id"] = tid
+            _write_state_file(sf, sdata)
+            relay = _get_relay(slot_name, target_id=tid)
+            relay._connect_target(target_id=tid)
+    return get_slot_status(slot_name)
+
+
+def open_group_tab(
+    slot_name: str,
+    group_name: str,
+    url: str = "about:blank",
+    *,
+    color: str = "",
+    agent: str = "",
+    line: str = "",
+    owner: str = "",
+    ttl: float = 90.0,
+    activate: bool = False,
+    reuse_blank: bool = True,
+) -> dict:
+    """Open (or reuse an idle blank tab in) a named Agent/org-line Tab Group on a shared Chrome process."""
+    st = get_slot_status(slot_name)
+    if not st["running"]:
+        st = ensure_slot(slot_name, mode=default_bg_mode())
+    safe_url = _normalize_url(url) or "about:blank"
+    gid = _slug_group_id(group_name or agent or "shared")
+    tid = ""
+    if reuse_blank:
+        for tb in (st.get("tabs") or []):
+            if tb.get("group_id") == gid and (tb.get("url") in ("", "about:blank")):
+                lrec = tb.get("lease") or {}
+                if not lrec.get("active") or lrec.get("owner") == owner:
+                    tid = tb["id"]
+                    break
+    if tid:
+        if safe_url != "about:blank":
+            navigate(slot_name, safe_url, target_id=tid)
+        grec = assign_tab_group(slot_name, tid, group_name or agent, color=color, agent=agent, line=line)
+        lrec = acquire_tab_lease(slot_name, tid, owner, ttl=ttl, group_id=grec["group_id"]) if owner else None
+        if activate:
+            activate_tab(slot_name, tid)
+        return {"slot": get_slot_status(slot_name), "target_id": tid, "group": grec, "lease": lrec}
+
+    q = urllib.parse.quote(safe_url, safe=":/?&=#")
+    created = _http_json(f"http://127.0.0.1:{st['port']}/json/new?{q}", method="PUT")
+    tid = str((created or {}).get("id") or "")
+    grec = assign_tab_group(slot_name, tid, group_name or agent, color=color, agent=agent, line=line) if tid else None
+    lrec = acquire_tab_lease(slot_name, tid, owner, ttl=ttl, group_id=grec["group_id"]) if (tid and owner and grec) else None
+    if tid and activate:
+        activate_tab(slot_name, tid)
+    return {"slot": get_slot_status(slot_name), "target_id": tid, "group": grec, "lease": lrec}
+
+
+def close_group_tabs(slot_name: str, group_id: str) -> dict:
+    """Close every tab belonging to *group_id* on *slot_name*."""
+    st = get_slot_status(slot_name)
+    targets = [tb["id"] for tb in (st.get("tabs") or []) if tb.get("group_id") == group_id]
+    for tid in targets:
+        try:
+            close_tab(slot_name, tid)
+        except Exception:
+            pass
     return get_slot_status(slot_name)
 
 
@@ -1299,6 +1984,8 @@ def cleanup_idle_slots(max_idle_sec: float = 1800.0) -> list[str]:
         st = _read_state_file(relay.state_file)
         if str(st.get("mode") or "headless") == "visible":
             continue
+        if has_active_leases(slot):
+            continue
         try:
             stop_slot(slot)
             stopped.append(slot)
@@ -1358,9 +2045,11 @@ def main(argv: list[str] | None = None) -> int:
 
     en_p = sub.add_parser("ensure", help="Ensure slot Chrome is running and print CDP URL")
     en_p.add_argument("slot")
-    en_p.add_argument("--visible", action="store_true", help="Launch visible native window instead of headless")
+    en_p.add_argument("--visible", action="store_true", help="Launch visible native window")
+    en_p.add_argument("--headed-bg", action="store_true", help="Launch OneDay-style real headed background Chrome")
+    en_p.add_argument("--headless", action="store_true", help="Force --headless=new fallback mode")
 
-    for name in ("stop", "visible", "headless", "tabs", "reset"):
+    for name in ("stop", "visible", "headless", "headed_bg", "front", "park", "tabs", "reset", "group-list"):
         sp = sub.add_parser(name)
         sp.add_argument("slot")
 
@@ -1368,9 +2057,40 @@ def main(argv: list[str] | None = None) -> int:
     go_p.add_argument("slot")
     go_p.add_argument("url")
 
-    sh_p = sub.add_parser("shot", help="Save JPEG screenshot of slot active tab")
+    grp_p = sub.add_parser("group-open", help="Open or reuse a tab inside an Agent/org-line Tab Group")
+    grp_p.add_argument("slot")
+    grp_p.add_argument("group")
+    grp_p.add_argument("url", nargs="?", default="about:blank")
+    grp_p.add_argument("--color", default="")
+    grp_p.add_argument("--agent", default="")
+    grp_p.add_argument("--line", default="")
+    grp_p.add_argument("--owner", default="")
+    grp_p.add_argument("--ttl", type=float, default=90.0)
+    grp_p.add_argument("--activate", action="store_true")
+
+    la_p = sub.add_parser("lease-acquire", help="Acquire a OneDay-style generation lease on a tab")
+    la_p.add_argument("slot")
+    la_p.add_argument("target_id")
+    la_p.add_argument("owner")
+    la_p.add_argument("--ttl", type=float, default=90.0)
+
+    lh_p = sub.add_parser("lease-heartbeat", help="Heartbeat an active tab lease")
+    lh_p.add_argument("slot")
+    lh_p.add_argument("target_id")
+    lh_p.add_argument("owner")
+    lh_p.add_argument("generation", type=int)
+    lh_p.add_argument("--ttl", type=float, default=90.0)
+
+    lr_p = sub.add_parser("lease-release", help="Release an active tab lease")
+    lr_p.add_argument("slot")
+    lr_p.add_argument("target_id")
+    lr_p.add_argument("--owner", default=None)
+    lr_p.add_argument("--generation", type=int, default=None)
+
+    sh_p = sub.add_parser("shot", help="Save JPEG/PNG screenshot of slot active tab")
     sh_p.add_argument("slot")
     sh_p.add_argument("out")
+    sh_p.add_argument("--png", action="store_true")
 
     args = p.parse_args(argv)
     if args.cmd == "status":
@@ -1383,24 +2103,55 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{s['slot']:12} port={s['port']} {state:18} cdp={s['cdp_url']} profile={s['profile_dir']}")
         return 0
     if args.cmd == "ensure":
-        res = ensure_slot(args.slot, mode="visible" if args.visible else "headless")
+        en_mode = "visible" if args.visible else ("headless" if args.headless else ("headed_bg" if args.headed_bg else default_bg_mode()))
+        res = ensure_slot(args.slot, mode=en_mode)
     elif args.cmd == "stop":
         res = stop_slot(args.slot)
     elif args.cmd == "visible":
         res = switch_mode(args.slot, "visible")
     elif args.cmd == "headless":
         res = switch_mode(args.slot, "headless")
+    elif args.cmd == "headed_bg":
+        res = switch_mode(args.slot, "headed_bg")
+    elif args.cmd == "front":
+        res = bring_to_front(args.slot)
+    elif args.cmd == "park":
+        res = park_background(args.slot)
     elif args.cmd == "reset":
         res = reset_profile(args.slot)
     elif args.cmd == "tabs":
         res = get_slot_status(args.slot)
+    elif args.cmd == "group-list":
+        res = list_tab_groups(args.slot)
+    elif args.cmd == "group-open":
+        res = open_group_tab(
+            args.slot,
+            args.group,
+            args.url,
+            color=args.color,
+            agent=args.agent,
+            line=args.line,
+            owner=args.owner,
+            ttl=args.ttl,
+            activate=args.activate,
+        )
+    elif args.cmd == "lease-acquire":
+        res = acquire_tab_lease(args.slot, args.target_id, args.owner, ttl=args.ttl)
+    elif args.cmd == "lease-heartbeat":
+        res = heartbeat_tab_lease(args.slot, args.target_id, args.owner, args.generation, ttl=args.ttl)
+    elif args.cmd == "lease-release":
+        res = release_tab_lease(args.slot, args.target_id, owner=args.owner, generation=args.generation)
     elif args.cmd == "goto":
         res = navigate(args.slot, args.url)
     elif args.cmd == "shot":
-        jpg, w, h = capture_frame(args.slot)
+        if args.png:
+            relay = _get_relay(args.slot)
+            raw_img, w, h = relay.capture_png_frame()
+        else:
+            raw_img, w, h = capture_frame(args.slot)
         out_p = Path(args.out).expanduser()
-        out_p.write_bytes(jpg)
-        print(json.dumps({"ok": True, "path": str(out_p), "bytes": len(jpg), "width": w, "height": h}, ensure_ascii=False))
+        out_p.write_bytes(raw_img)
+        print(json.dumps({"ok": True, "path": str(out_p), "bytes": len(raw_img), "width": w, "height": h}, ensure_ascii=False))
         return 0
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
