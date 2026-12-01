@@ -1730,6 +1730,25 @@ def handler(store, secure=False, *, local_desktop=False):
                         state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                         self.reply(200, {**test_res, "state": state}, headers=headers)
                         return
+                    if act == "check_all":
+                        check_res = custom_agents.check_all_custom_agents(db)
+                        state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                        self.reply(200, {**check_res, "state": state}, headers=headers)
+                        return
+                    if act == "repair":
+                        rep_res = custom_agents.repair_custom_agent(db, str(data.get("id") or ""))
+                        state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                        self.reply(200, {**rep_res, "state": state}, headers=headers)
+                        return
+                    if act == "open_login":
+                        login_res = custom_agents.open_terminal_login(db, str(data.get("id") or ""))
+                        self.reply(200, login_res, headers=headers)
+                        return
+                    if act == "disable_unhealthy":
+                        dis_res = custom_agents.disable_unhealthy_custom_agents(db)
+                        state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                        self.reply(200, {**dis_res, "state": state}, headers=headers)
+                        return
                     if act == "save":
                         item = custom_agents.save_custom_agent(db, data, force_pending=bool(data.get("pending")))
                     elif act == "approve":

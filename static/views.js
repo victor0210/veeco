@@ -1741,13 +1741,22 @@ function _cascadeLevel1Html(st){
       +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(alias)} 模型与参数">${ICONS.chevronRight}</button>`:'')
     +`</div>`;
   }
-  for(const ca of customAgents){
+  const sortedCustomAgents=[...customAgents].sort((a,b)=>{
+    const badA=['auth_required','config_error','error','missing'].includes(a.health_status)?1:0;
+    const badB=['auth_required','config_error','error','missing'].includes(b.health_status)?1:0;
+    return badA-badB;
+  });
+  for(const ca of sortedCustomAgents){
     const aid=ca.id;
     const isSel=st.agent===aid;
+    const hs=ca.health_status||'untested';
+    const isBad=['auth_required','config_error','error','missing'].includes(hs);
+    const dotCls=isBad?'dot-warn':'dot-ok';
+    const hsBadge=hs==='auth_required'?'需登录':(hs==='config_error'?'配置异常':(hs==='error'?'异常':(hs==='missing'?'未安装':'')));
     html+=`<div class="ap-cascade-row-wrap">`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-leaf="1">`
-        +`<span class="ap-opt-lead"><i class="ap-opt-dot dot-ok"></i></span>`
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span><span class="ap-opt-badge">自定义</span></span></span>`
+        +`<span class="ap-opt-lead"><i class="ap-opt-dot ${dotCls}"></i></span>`
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge">${esc(hsBadge)}</span>`:''}</span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
     +`</div>`;
@@ -3450,11 +3459,14 @@ function agentRows(){
   const rt=ac.preferred_runtime||'local-deterministic';
   const cx=ac.codex_verified||0;
   const clis=Array.isArray(data.providers?.cli_agents)?data.providers.cli_agents:[];
-  const detectedCount=clis.filter(c=>c&&c.installed).length;
+  const customs=Array.isArray(data.providers?.custom_agents)?data.providers.custom_agents:[];
+  const detectedCount=clis.filter(c=>c&&c.installed).length+customs.filter(c=>c&&c.installed).length;
   const enabledClis=clis.filter(c=>c&&c.enabled);
-  const poolRow=enabledClis.length
-    ?{icon:cliIcon(enabledClis[0].id),name:'已启用 Agent 执行池',desc:enabledClis.map(c=>c.label).join(' · '),tone:'ok',label:`${enabledClis.length} 个在岗`}
-    :{icon:ICONS.robot,name:'尚未手动启用 Agent',desc:detectedCount?`已检测到 ${detectedCount} 个候选 CLI，请在上方手动启用任一 Agent`:'本机暂未检测到 Codex / Claude Code / Antigravity',tone:'warn',label:'待启用'};
+  const enabledHealthyCustoms=customs.filter(c=>c&&c.enabled&&!['auth_required','config_error','error','missing'].includes(c.health_status));
+  const enabledAllLabels=[...enabledClis.map(c=>c.label),...enabledHealthyCustoms.map(c=>c.name)];
+  const poolRow=enabledAllLabels.length
+    ?{icon:cliIcon(enabledClis[0]?.id||enabledHealthyCustoms[0]?.id||''),name:'已启用 Agent 执行池',desc:enabledAllLabels.join(' · '),tone:'ok',label:`${enabledAllLabels.length} 个在岗`}
+    :{icon:ICONS.robot,name:'尚未手动启用 Agent',desc:detectedCount?`已检测到 ${detectedCount} 个候选 Agent，请在上方启用任一 Agent`:'本机暂未检测到可用 Agent',tone:'warn',label:'待启用'};
   return [
     poolRow,
     !enabledClis.some(c=>c.id==='codex')
@@ -4196,10 +4208,16 @@ function settingsView(opts={}){
     label:relayCfg.enabled?'已启用':'默认直连',
     action:button('配置','relaycfg','','btn-sm')+(relayCfg.enabled&&relayCfg.push_webhook_url?button('测试推送','relaytest','','btn-sm'):''),
   };
+  const customAgentList=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents:[];
+  const healthyCustomOnCount=customAgentList.filter(ca=>ca&&ca.enabled&&!['auth_required','config_error','error','missing'].includes(ca.health_status)).length;
+  const totalHealthyAgentCount=enabledClis.length+healthyCustomOnCount;
+  const checkAllBusy=typeof onboardingUi!=='undefined'&&Boolean(onboardingUi.checkAllBusy);
+  const aiHeadActions=(customAgentList.length?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${ICONS.check}<span>${checkAllBusy?'检查中…':'健康检查'}</span></button>`:'')
+    +`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`;
   const groups=[
-    {id:'set-sec-ai',navLabel:'本机 Agent',navIcon:ICONS.terminal,navCount:enabledClis.length?String(enabledClis.length):'',
-      title:'本机 Agent',desc:'自动发现本机已安装的 Agent，支持指定各自运行模型；关闭的 Agent 不会接手任何任务',
-      actions:`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`,
+    {id:'set-sec-ai',navLabel:'本机 Agent',navIcon:ICONS.terminal,navCount:totalHealthyAgentCount?String(totalHealthyAgentCount):'',
+      title:'本机 Agent',desc:'自动发现本机已安装的 Agent，支持健康检查与模型设定；关闭或异常的不会接手任务',
+      actions:aiHeadActions,
       customBody:pluggableSection,
       diagSections:[['Agent 链路状态',agentRows()],['工位运行与交付回执',engineRows()],...(degradedSubs.length?[['后台通道隔离状态',degradedSubs]]:[])],
       sections:[],

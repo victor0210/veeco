@@ -21,6 +21,9 @@ const onboardingUi = {
   onboardCaps: ['code', 'analysis'],
   scanResult: null,
   scanBusy: false,
+  checkAllBusy: false,
+  checkingAgentId: '',
+  repairingAgentId: '',
   onboardingKit: null,
 };
 
@@ -1810,58 +1813,119 @@ function renderProviderHubSection(opts = {}) {
     </div>`;
   };
 
-  const renderCustomAgentsSection = () => {
-    const cardsHtml = customAgentsList.length
-      ? `<div class="lw-custom-agent-list">${customAgentsList.map(ca => {
-          const isPending = ca.status === 'pending';
-          const isOn = Boolean(ca.enabled);
-          const capText = (ca.capabilities || []).join(' · ');
-          const srcLabel = { agent_scan: '内置扫描', external_register: '外部自助注册', dropin: 'Drop-in 文件', manual: '手动配置' }[ca.source] || '自定义';
-          return `<div class="lw-custom-agent-card ${isPending ? 'is-pending' : (isOn ? 'is-on' : '')}">
-            <div class="lw-custom-agent-main">
-              <div class="lw-custom-agent-title">
-                <strong>${esc(ca.name)}</strong>
-                <code class="lw-code-tag">${esc(ca.id)}</code>
-                <span class="lw-src-tag ${isPending ? 'is-warn' : ''}">${isPending ? `${srcLabel} · 待确认` : (ca.installed ? srcLabel : '未检测到命令')}</span>
-              </div>
-              <small>${esc(ca.command)} ${esc((ca.args || []).join(' '))}${capText ? ` · 能力: ${esc(capText)}` : ''}</small>
-            </div>
-            <div class="lw-custom-agent-acts">
-              <button type="button" class="btn-sm" data-cmd="testcustomagent" data-key="${esc(ca.id)}">试跑</button>
-              ${isPending
-                ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(ca.id)}">确认启用</button>`
-                : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(ca.id)}:${isOn ? '0' : '1'}" aria-label="启用 ${esc(ca.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`}
-              <button type="button" class="btn-sm btn-ghost" data-cmd="deletecustomagent" data-key="${esc(ca.id)}">移除</button>
-            </div>
-          </div>`;
-        }).join('')}</div>`
+  const healthOrder = { healthy: 0, untested: 1, auth_required: 2, config_error: 2, error: 3, missing: 4 };
+  const sortedCustomAgents = [...customAgentsList].sort((a, b) => {
+    const pa = a.status === 'pending' ? 1 : (healthOrder[a.health_status || 'untested'] ?? 2);
+    const pb = b.status === 'pending' ? 1 : (healthOrder[b.health_status || 'untested'] ?? 2);
+    if (pa !== pb) return pa - pb;
+    return String(a.name || a.id).localeCompare(String(b.name || b.id));
+  });
+
+  const isUnhealthyStatus = (hs) => ['auth_required', 'config_error', 'error', 'missing'].includes(hs);
+
+  const renderUnifiedCustomAgentRow = (ca) => {
+    const isPending = ca.status === 'pending';
+    const isOn = Boolean(ca.enabled);
+    const hs = isPending ? 'pending' : (ca.health_status || (ca.verified_at ? 'healthy' : 'untested'));
+    const isBad = isUnhealthyStatus(hs);
+    const isChecking = Boolean(onboardingUi.checkAllBusy || onboardingUi.checkingAgentId === ca.id);
+    const isRepairing = onboardingUi.repairingAgentId === ca.id;
+    const msText = ca.last_latency_ms ? ` ${(ca.last_latency_ms / 1000).toFixed(1)}s` : '';
+
+    let badgeHtml = '';
+    if (isPending) {
+      badgeHtml = `<span class="lw-health-badge is-warn">待确认</span>`;
+    } else if (hs === 'healthy') {
+      badgeHtml = `<span class="lw-health-badge is-ok"><i class="rc-dot is-on"></i>已验通${msText}</span>`;
+    } else if (hs === 'auth_required') {
+      badgeHtml = `<span class="lw-health-badge is-warn"><i class="rc-dot is-warn"></i>需登录</span>`;
+    } else if (hs === 'config_error') {
+      badgeHtml = `<span class="lw-health-badge is-err"><i class="rc-dot is-err"></i>配置异常</span>`;
+    } else if (hs === 'missing') {
+      badgeHtml = `<span class="lw-health-badge is-err">未安装</span>`;
+    } else if (hs === 'error') {
+      badgeHtml = `<span class="lw-health-badge is-err"><i class="rc-dot is-err"></i>检查异常</span>`;
+    } else {
+      badgeHtml = `<span class="lw-health-badge is-muted">待检查</span>`;
+    }
+
+    let fixBtnHtml = '';
+    if (!isPending && isBad) {
+      if (ca.fix_kind === 'auto_fix' && ca.fix_command) {
+        fixBtnHtml = `<button type="button" class="btn-sm primary" data-cmd="repaircustomagent" data-key="${esc(ca.id)}" ${isRepairing || isChecking ? 'disabled' : ''}>${isRepairing ? '修复中…' : esc(ca.fix_label || '一键修复')}</button>`;
+      } else if (ca.fix_kind === 'terminal_login' && ca.fix_command) {
+        fixBtnHtml = `<button type="button" class="btn-sm" data-cmd="logincustomagent" data-key="${esc(ca.id)}" ${isChecking ? 'disabled' : ''}>${esc(ca.fix_label || '终端登录')}</button>`;
+      } else if (ca.fix_command) {
+        fixBtnHtml = `<button type="button" class="btn-sm" data-cmd="copyagentfix" data-key="${esc(ca.id)}">${esc(ca.fix_label || '复制命令')}</button>`;
+      }
+    }
+
+    const checkLbl = isChecking ? '检查中…' : (hs === 'untested' ? '健康检查' : '复检');
+    const diagHtml = (!isPending && isBad && (ca.health_summary || ca.last_error))
+      ? `<div class="lw-agent-diag" title="${esc(ca.last_error || ca.health_summary || '')}">
+          <span class="lw-agent-diag-msg">${esc(ca.health_summary || ca.last_error)}</span>
+          ${ca.fix_command ? `<button type="button" class="lw-agent-cmd-chip" data-cmd="copyagentfix" data-key="${esc(ca.id)}" title="点击复制命令"><code>${esc(ca.fix_command)}</code></button>` : ''}
+        </div>`
       : '';
-    return compact ? `${renderDiscoveredCompactHtml()}${renderLocalRuntimesHtml()}` : `<div class="lw-custom-agent-box">
-      <div class="lw-custom-agent-head">
-        <div>
-          <strong>扩展 Agent 接入</strong>
-          <small>自动探测 Hermes / Pi / OpenClaw 等扩展 CLI 与本机 Ollama / oMLX，也支持手动填写路径</small>
+
+    const tipText = [ca.description || '', `${ca.command} ${(ca.args || []).join(' ')}`.trim()].filter(Boolean).join(' · ') || ca.name;
+    return `<div class="lw-agent-card is-ext-agent ${isOn && !isBad ? 'is-on' : ''} ${isPending ? 'is-pending' : ''} ${isBad ? 'is-unhealthy' : ''}" title="${esc(tipText)}">
+      <div class="lw-agent-main-row">
+        <div class="lw-agent-lead">
+          <span class="lw-agent-ico" aria-hidden="true">${cliIcoFn(ca.id, ca.name)}</span>
+          <strong class="lw-agent-name">${esc(ca.name)}</strong>
+          ${badgeHtml}
         </div>
-        <div class="lw-custom-agent-btns">
-          <button type="button" class="btn-sm" data-cmd="openagentonboard" data-key="scan">扫描新 Agent</button>
-          <button type="button" class="btn-sm" data-cmd="openagentonboard" data-key="external">外部自助接入</button>
-          <button type="button" class="btn-sm" data-cmd="openagentonboard" data-key="manual">+ 手动配置</button>
+        <div class="lw-agent-right">
+          <div class="lw-agent-ext-acts">
+            ${fixBtnHtml}
+            <button type="button" class="btn-sm subtle" data-cmd="testcustomagent" data-key="${esc(ca.id)}" ${isChecking || isRepairing ? 'disabled' : ''}>${checkLbl}</button>
+            <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deletecustomagent" data-key="${esc(ca.id)}" title="移除 ${esc(ca.name)}" aria-label="移除 ${esc(ca.name)}">×</button>
+          </div>
+          <span class="lw-ctrl-sep" aria-hidden="true"></span>
+          <div class="lw-agent-ctrl">
+            ${isPending
+              ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(ca.id)}">确认启用</button>`
+              : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(ca.id)}:${isOn ? '0' : '1'}" aria-label="启用 ${esc(ca.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`}
+          </div>
         </div>
       </div>
-      ${discoveredAgents.length ? `<div class="lw-eco-discover-row">${discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">+ 接入 ${esc(a.name)}</button>`).join('')}</div>` : ''}
-      ${cardsHtml}
-      ${renderLocalRuntimesHtml()}
+      ${diagHtml}
     </div>`;
   };
 
-  const discoveredTotal = installedList.length + customAgentsList.length + discoveredAgents.length;
+  const unhealthyEnabledCount = sortedCustomAgents.filter(ca => ca.enabled && isUnhealthyStatus(ca.health_status)).length;
+
+  const renderUnifiedFooterHtml = () => {
+    if (compact) return `${renderDiscoveredCompactHtml()}${renderLocalRuntimesHtml()}`;
+    const leftItems = [];
+    if (unhealthyEnabledCount > 0) {
+      leftItems.push(`<button type="button" class="btn-sm subtle" data-cmd="disableunhealthyagents">停用异常项 (${unhealthyEnabledCount})</button>`);
+    }
+    if (discoveredAgents.length) {
+      leftItems.push(...discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">+ 接入 ${esc(a.name)}</button>`));
+    }
+    return `<div class="lw-agent-foot-bar">
+      <div class="lw-agent-foot-left">${leftItems.join('')}</div>
+      <div class="lw-agent-foot-right">
+        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="scan">扫描更多</button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="external">外部自助接入</button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="openagentonboard" data-key="manual">+ 手动配置</button>
+      </div>
+    </div>${renderLocalRuntimesHtml()}`;
+  };
+
+  const discoveredTotal = installedList.length + sortedCustomAgents.length + discoveredAgents.length;
+  const allRowsHtml = compact
+    ? installedList.map(renderInstalledRow).join('')
+    : `${installedList.map(renderInstalledRow).join('')}${sortedCustomAgents.map(renderUnifiedCustomAgentRow).join('')}`;
   return `<div class="lw-hub ${compact ? 'is-compact' : ''}">
     <div class="lw-cli-box ${hideHeader ? 'is-flat' : ''}">
       ${hideHeader ? '' : `<div class="lw-cli-head">
         <div class="lw-subhead">
           <div>
             <strong>本机可用 Agent</strong>
-            <small>${discoveredTotal ? `已发现 ${installedList.length} 个主干 Agent（已开启 ${enabledCount} 个）${discoveredAgents.length ? ` · 另发现 ${discoveredAgents.length} 个扩展 CLI` : ''}，打开开关即可派工` : '暂未检测到支持的本机 Agent，可重新扫描或手动指定 CLI 路径'}</small>
+            <small>${discoveredTotal ? `已发现 ${installedList.length + sortedCustomAgents.length} 个本机 Agent，打开开关即可派工` : '暂未检测到支持的本机 Agent，可重新扫描或手动指定 CLI 路径'}</small>
           </div>
         </div>
         <div class="lw-cli-head-acts">
@@ -1869,11 +1933,11 @@ function renderProviderHubSection(opts = {}) {
           <button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>
         </div>
       </div>`}
-      ${installedList.length
-        ? `<div class="lw-agent-list">${installedList.map(renderInstalledRow).join('')}</div>`
-        : `<div class="lw-agent-empty">未检测到 Codex / Claude Code / Antigravity / Gemini CLI，可点击「+ 手动添加」指定路径，或在「独立模型 API」接入模型。</div>`}
+      ${allRowsHtml
+        ? `<div class="lw-agent-list">${allRowsHtml}</div>`
+        : `<div class="lw-agent-empty">未检测到本机 Agent，可点击「+ 手动配置」指定路径，或在「独立模型」接入 API。</div>`}
+      ${renderUnifiedFooterHtml()}
     </div>
-    ${renderCustomAgentsSection()}
   </div>`;
 }
 

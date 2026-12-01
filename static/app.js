@@ -4191,11 +4191,63 @@ async function command(cmd,key,triggerEl=null){
       toast(flag==='1'?'已启用自定义 Agent':'已停用自定义 Agent');
       break;}
     case 'testcustomagent':{
-      const res=await api('/api/providers/agents/custom',{action:'test',id:key});
+      if(typeof onboardingUi!=='undefined'){onboardingUi.checkingAgentId=key;render();}
+      try{
+        const res=await api('/api/providers/agents/custom',{action:'test',id:key});
+        if(res.state)data=res.state;
+        if(res.ok)toast(`✓ ${res.name||''} 健康检查通过 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
+        else toast(`${res.name||''} ${res.health_summary||res.error||'健康检查未通过'}`);
+      }finally{
+        if(typeof onboardingUi!=='undefined')onboardingUi.checkingAgentId='';
+        render();
+      }
+      break;}
+    case 'checkallcustomagents':{
+      if(typeof onboardingUi!=='undefined'){onboardingUi.checkAllBusy=true;render();}
+      try{
+        const res=await api('/api/providers/agents/custom',{action:'check_all'});
+        if(res.state)data=res.state;
+        const okCnt=Number(res.healthy||0),badCnt=Number(res.unhealthy||0);
+        if(!res.total)toast('暂无需要体检的 Agent');
+        else if(badCnt===0)toast(`✓ 健康检查完成：全部 ${okCnt} 个可用`);
+        else toast(`健康检查完成：${okCnt} 个可用，${badCnt} 个需处理`);
+      }finally{
+        if(typeof onboardingUi!=='undefined')onboardingUi.checkAllBusy=false;
+        render();
+      }
+      break;}
+    case 'repaircustomagent':{
+      if(typeof onboardingUi!=='undefined'){onboardingUi.repairingAgentId=key;render();}
+      try{
+        const res=await api('/api/providers/agents/custom',{action:'repair',id:key});
+        if(res.state)data=res.state;
+        const tr=res.test_result||{};
+        if(res.ok)toast(`✓ 修复完成并已验通 (${(Number(tr.ms||0)/1000).toFixed(1)}s)`);
+        else toast(`已执行修复，复检提示：${tr.health_summary||tr.error||'请检查终端输出'}`);
+      }finally{
+        if(typeof onboardingUi!=='undefined')onboardingUi.repairingAgentId='';
+        render();
+      }
+      break;}
+    case 'logincustomagent':{
+      const res=await api('/api/providers/agents/custom',{action:'open_login',id:key});
+      const cmd=String(res.command||'').trim();
+      if(cmd&&navigator.clipboard?.writeText){navigator.clipboard.writeText(cmd).catch(()=>{});}
+      if(res.opened)toast(`已在终端运行「${cmd}」，完成后点「复检」`);
+      else if(cmd)toast(`已复制登录命令「${cmd}」，请在终端运行后点「复检」`);
+      break;}
+    case 'copyagentfix':{
+      const ca=(data?.providers?.custom_agents||[]).find(x=>x&&x.id===key);
+      const cmd=String(ca?.fix_command||'').trim();
+      if(!cmd){toast('暂无可复制的命令');break;}
+      if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(cmd).catch(()=>{});}
+      toast(`已复制命令：${cmd}`);
+      break;}
+    case 'disableunhealthyagents':{
+      const res=await api('/api/providers/agents/custom',{action:'disable_unhealthy'});
       if(res.state)data=res.state;
       render();
-      if(res.ok)toast(`✓ 试跑通过 (${res.ms}ms): ${res.preview||'OK'}`);
-      else toast(`试跑失败：${res.error||'请检查命令'}`);
+      toast(`已停用 ${Number(res.disabled_count||0)} 个异常 Agent`);
       break;}
     case 'deletecustomagent':{
       const res=await api('/api/providers/agents/custom',{action:'delete',id:key});
@@ -4901,7 +4953,7 @@ document.addEventListener('submit',async e=>{
     const isPlan=mode==='plan';
     const execMode=mode==='sandbox'?'sandbox':(mode==='computer_use'?'computer_use':'full');
     const run=mode!=='review';
-    const flow=isPlan?'brief':((originTask?.flow&&originTask.flow!=='archive')?originTask.flow:'brief');
+    const flow=isPlan?'brief':((originTask?.flow&&originTask.flow!=='archive')?'auto':'brief');
     if(run&&flow!=='archive'&&typeof ensureAgentReadyForAction==='function'){
       if(!ensureAgentReadyForAction('继续追问并派发执行前，请先开启至少 1 个本机 Agent',()=>{$('#sessionFollowupForm')?.requestSubmit();}))return;
     }
@@ -5022,7 +5074,7 @@ document.addEventListener('submit',async e=>{
           const rawOrigAgent=String(originTask?.agent||'auto').trim().toLowerCase();
           const agentParam=(rawOrigAgent&&rawOrigAgent!=='local')?rawOrigAgent:'auto';
           const followParams=typeof compactClientModelParams==='function'?compactClientModelParams(originTask?.model_params):{};
-          const flow=isPlan?'brief':((originTask?.flow&&originTask.flow!=='archive')?originTask.flow:'brief');
+          const flow=isPlan?'brief':((originTask?.flow&&originTask.flow!=='archive')?'auto':'brief');
           const digest=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid&&officeState.taskDetail.delivery?.body&&typeof extractResultDigest==='function')
             ?extractResultDigest(officeState.taskDetail.delivery.body):null;
           const refSummary=digest?.headline||originTask?.delivery_excerpt||'';

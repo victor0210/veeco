@@ -100,9 +100,47 @@ def main():
             b.locator("dialog#modal").wait_for(state="hidden")
             assert "代码深度交付" in b.locator('[data-picker-trigger="officeOmniAgent"]').inner_text()
 
-            # Now open Settings modal and check clean separation & slimmed 调度策略 page
+            # Seed mixed custom agents (healthy + auth_required + config_error) to verify unified 本机 Agent list & smart health UI
+            with s.tx() as db:
+                cfg_row = db.execute("SELECT value FROM meta WHERE key='providers:config'").fetchone()
+                cfg_obj = json.loads(cfg_row["value"]) if cfg_row and cfg_row["value"] else {}
+                cfg_obj["custom_agents"] = {
+                    "cli:hermes": {
+                        "id": "cli:hermes", "slug": "hermes", "name": "Hermes Agent",
+                        "command": "python3", "args": ["-c", "print('OK')"], "prompt_mode": "arg",
+                        "capabilities": ["code", "analysis"], "source": "agent_scan", "status": "active", "enabled": True,
+                        "verified_at": now(), "last_checked_at": now(), "last_latency_ms": 4800, "health_status": "healthy",
+                    },
+                    "cli:cursor_agent": {
+                        "id": "cli:cursor_agent", "slug": "cursor_agent", "name": "Cursor Agent CLI",
+                        "command": "python3", "args": ["-c", "import sys; sys.exit(1)"], "prompt_mode": "arg",
+                        "capabilities": ["code"], "source": "agent_scan", "status": "active", "enabled": True,
+                        "verified_at": 0, "last_checked_at": now(), "health_status": "auth_required",
+                        "health_summary": "尚未登录或缺少 API 密钥",
+                        "last_error": "Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY.",
+                        "fix_kind": "terminal_login", "fix_label": "终端登录", "fix_command": "cursor-agent login",
+                    },
+                    "cli:openclaw": {
+                        "id": "cli:openclaw", "slug": "openclaw", "name": "OpenClaw CLI",
+                        "command": "python3", "args": ["-c", "import sys; sys.exit(1)"], "prompt_mode": "arg",
+                        "capabilities": ["code"], "source": "agent_scan", "status": "active", "enabled": True,
+                        "verified_at": 0, "last_checked_at": now(), "health_status": "config_error",
+                        "health_summary": "配置文件含失效字段「allowConversationAccess」，可一键修复",
+                        "last_error": 'Config invalid Unrecognized key: "allowConversationAccess" Run: openclaw doctor --fix',
+                        "fix_kind": "auto_fix", "fix_label": "一键修复", "fix_command": "openclaw doctor --fix",
+                    },
+                }
+                db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('providers:config', ?)", (json.dumps(cfg_obj),))
+            b.evaluate("() => refresh()")
+            # Now open Settings modal and check unified 本机 Agent list (NO separate 扩展 Agent 接入 box)
             b.get_by_role("button", name="接入与设置", exact=True).click()
             b.locator("#settingsModalRoot #set-sec-ai").wait_for(state="visible")
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-custom-agent-box").count() == 0, "Must merge into unified agent list"
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-agent-list .lw-agent-card.is-ext-agent").count() == 3
+            assert b.locator('#settingsModalRoot [data-cmd="checkallcustomagents"]').count() == 1
+            assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="repaircustomagent"]').count() == 1
+            assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="logincustomagent"]').count() == 1
+            assert b.locator('#settingsModalRoot #set-sec-ai [data-cmd="disableunhealthyagents"]').count() == 1
 
             # Verify menu order & clean separation from 本机 Agent
             nav_items = b.evaluate("""() => Array.from(document.querySelectorAll('#settingsModalRoot .set-nav-item')).map(el => ({
@@ -113,6 +151,10 @@ def main():
             assert nav_ids[:4] == ["set-sec-ai", "set-sec-models", "set-sec-routing", "set-sec-appearance"], nav_items
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-routing-box").count() == 0, "Routing box must not appear inside #set-sec-ai"
             b.screenshot(path=str(OUT_DIR / "01-desktop-settings-ai-clean-dark.png"))
+            b.evaluate("document.documentElement.dataset.theme = 'light'")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "01b-desktop-settings-ai-clean-light.png"))
+            b.evaluate("document.documentElement.dataset.theme = 'dark'")
 
             # Click 调度策略 menu item -> smart mode + canvas mode + collapsed advanced fold
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
@@ -199,6 +241,10 @@ def main():
             a.locator(".mc-drawer-panel").wait_for(state="visible")
             a.locator('.mc-drawer-nav-item[data-cmd="page"][data-key="settings"]').click()
             a.locator(".mc-drawer-panel").wait_for(state="detached")
+            a.locator("#set-sec-ai .lw-agent-list").wait_for(state="visible")
+            assert a.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            _assert_no_bare_selects(a)
+            a.screenshot(path=str(OUT_DIR / "04a-mobile-settings-ai-unified.png"))
             a.locator('.settings-nav-list.is-mobile [data-cmd="settingsjump"][data-key="set-sec-routing"]').wait_for(state="visible")
             a.locator('.settings-nav-list.is-mobile [data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
             a.locator("#set-sec-routing .lw-routing-box").wait_for(state="visible")

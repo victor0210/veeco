@@ -673,7 +673,11 @@ def simulate_routing(
         policy = merged
 
     enabled_cli = set(prov.get("enabled_cli_agents") or [])
-    enabled_custom = set(prov.get("enabled_custom_agents") or [])
+    unhealthy_custom = {
+        it["id"] for it in (prov.get("custom_agents") or [])
+        if isinstance(it, dict) and it.get("health_status") in ("auth_required", "config_error", "missing", "error")
+    }
+    enabled_custom = {aid for aid in (prov.get("enabled_custom_agents") or []) if aid not in unhealthy_custom}
     ready_models = {it["agent_id"] for it in (prov.get("model_agents") or [])} | {it["agent_id"] for it in (prov.get("items") or []) if it.get("ready")}
     pool = set(enabled_cli) | enabled_custom | ready_models
     if "grokbot" in agents_mod.available():

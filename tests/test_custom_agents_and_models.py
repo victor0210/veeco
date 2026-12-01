@@ -254,6 +254,101 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
         self.assertNotIn("sec-xyz", dumped)
         self.assertTrue(any(m["preset"] == "omlx" for m in eco["local_models"]))
 
+    def test_health_check_diagnosis_batch_repair_and_disable_unhealthy(self) -> None:
+        # 1. Error diagnosis classification & ANSI/warning cleanup
+        d_cursor = custom_agents.diagnose_custom_agent_error(
+            "Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable.",
+            {"slug": "cursor_agent", "command": "cursor-agent"},
+        )
+        self.assertEqual(d_cursor["health_status"], "auth_required")
+        self.assertEqual(d_cursor["fix_kind"], "terminal_login")
+        self.assertEqual(d_cursor["fix_command"], "cursor-agent login")
+        self.assertEqual(d_cursor["env_key_hint"], "CURSOR_API_KEY")
+
+        d_claw = custom_agents.diagnose_custom_agent_error(
+            'Config invalid File: ~/.openclaw/openclaw.json Problem: - plugins.entries.clawd-on-desk.hooks: Unrecognized key: "allowConversationAccess" Run: openclaw doctor --fix',
+            {"slug": "openclaw", "command": "openclaw"},
+        )
+        self.assertEqual(d_claw["health_status"], "config_error")
+        self.assertEqual(d_claw["fix_kind"], "auto_fix")
+        self.assertEqual(d_claw["fix_command"], "openclaw doctor --fix")
+        self.assertIn("allowConversationAccess", d_claw["health_summary"])
+
+        d_opencode = custom_agents.diagnose_custom_agent_error(
+            "warn: CPU lacks AVX support, strange crashes may occur. Reinstall Bun or use *-baseline build: https://github.com/oven-sh/bun/releases/download/bun-v1.3.5/bun-darwin-x64-baseline.zip\n\x1b[91m\x1b[1mError:\x1b[0m Unauthorized: token authentication failed: credential expired",
+            {"slug": "opencode", "command": "opencode"},
+        )
+        self.assertEqual(d_opencode["health_status"], "auth_required")
+        self.assertNotIn("\x1b", d_opencode["last_error"])
+        self.assertNotIn("AVX", d_opencode["last_error"])
+        self.assertEqual(d_opencode["fix_command"], "opencode auth login")
+
+        d_pi = custom_agents.diagnose_custom_agent_error(
+            "AccessDeniedException: Bearer Token has expired",
+            {"slug": "pi", "command": "pi"},
+        )
+        self.assertEqual(d_pi["health_status"], "auth_required")
+        self.assertEqual(d_pi["fix_command"], "pi")
+
+        # 2. End-to-end check_all, repair, disable_unhealthy via HTTP
+        ok_script = self.root / "ok_agent.py"
+        ok_script.write_text("print('OK')\n", encoding="utf-8")
+        fail_script = self.root / "fail_auth.py"
+        fail_script.write_text("import sys; sys.stderr.write('AccessDeniedException: Bearer Token has expired\\n'); sys.exit(1)\n", encoding="utf-8")
+        fixable_flag = self.root / "fixed.flag"
+        claw_script = self.root / "fake_claw.py"
+        claw_script.write_text(
+            f"#!/usr/bin/env python3\nimport sys, pathlib\nf = pathlib.Path({str(fixable_flag)!r})\n"
+            "if len(sys.argv) >= 3 and sys.argv[1] == 'doctor' and sys.argv[2] == '--fix':\n"
+            "    f.write_text('1'); print('fixed'); sys.exit(0)\n"
+            "if f.exists():\n    print('OK'); sys.exit(0)\n"
+            "sys.stderr.write('Config invalid Unrecognized key: \"allowConversationAccess\" Run: fake_claw.py doctor --fix\\n'); sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        claw_script.chmod(0o755)
+
+        _, req_json = self._start_http()
+        with patch("workbench.server.desktop.owner_browser", return_value=True):
+            req_json("/api/desktop/session", {})
+            req_json("/api/providers/agents/custom", {
+                "action": "save", "slug": "hermes_ok", "name": "Hermes Ok",
+                "command": sys.executable, "args": [str(ok_script)], "prompt_mode": "stdin",
+            })
+            req_json("/api/providers/agents/custom", {
+                "action": "save", "slug": "pi_expired", "name": "Pi Expired",
+                "command": sys.executable, "args": [str(fail_script)], "prompt_mode": "stdin",
+            })
+            req_json("/api/providers/agents/custom", {
+                "action": "save", "slug": "claw_fix", "name": "Claw Fixable",
+                "command": str(claw_script), "args": ["agent", "--message", "{prompt}"], "prompt_mode": "arg",
+            })
+
+            chk = req_json("/api/providers/agents/custom", {"action": "check_all"})
+            self.assertTrue(chk["ok"])
+            self.assertEqual(chk["total"], 3)
+            self.assertEqual(chk["healthy"], 1)
+            self.assertEqual(chk["unhealthy"], 2)
+            by_id = {c["id"]: c for c in chk["state"]["providers"]["custom_agents"]}
+            self.assertEqual(by_id["cli:hermes_ok"]["health_status"], "healthy")
+            self.assertEqual(by_id["cli:pi_expired"]["health_status"], "auth_required")
+            self.assertEqual(by_id["cli:claw_fix"]["health_status"], "config_error")
+            self.assertEqual(by_id["cli:claw_fix"]["fix_kind"], "auto_fix")
+
+            # One-click auto-fix repairs claw_fix and automatically re-verifies to healthy!
+            rep = req_json("/api/providers/agents/custom", {"action": "repair", "id": "cli:claw_fix"})
+            self.assertTrue(rep["ok"], rep)
+            by_id2 = {c["id"]: c for c in rep["state"]["providers"]["custom_agents"]}
+            self.assertEqual(by_id2["cli:claw_fix"]["health_status"], "healthy")
+            self.assertEqual(by_id2["cli:claw_fix"]["last_error"], "")
+
+            # Disable unhealthy turns off pi_expired while keeping healthy ones on
+            dis = req_json("/api/providers/agents/custom", {"action": "disable_unhealthy"})
+            self.assertEqual(dis["disabled_count"], 1)
+            by_id3 = {c["id"]: c for c in dis["state"]["providers"]["custom_agents"]}
+            self.assertFalse(by_id3["cli:pi_expired"]["enabled"])
+            self.assertTrue(by_id3["cli:hermes_ok"]["enabled"])
+            self.assertTrue(by_id3["cli:claw_fix"]["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

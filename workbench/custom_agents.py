@@ -1,14 +1,17 @@
 """Data-driven custom CLI agent registry, local self-scan, onboarding kit, and safe runner."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hmac
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -20,11 +23,34 @@ CUSTOM_AGENT_PREFIX = "cli:"
 CUSTOM_AGENT_RE = re.compile(r"^cli:[a-z0-9][a-z0-9_-]{1,28}$")
 SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 SHELL_META_RE = re.compile(r"[;&|`$<>()\r\n]")
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9]{1,3}m")
 REG_TOKEN_META_KEY = "custom_agent_reg_token"
 
 VALID_PROMPT_MODES = ("stdin", "file", "arg")
 VALID_CAPABILITIES = ("code", "analysis", "quick", "browser", "vision")
 VALID_SOURCES = ("manual", "agent_scan", "external_register", "dropin")
+VALID_HEALTH_STATUSES = ("healthy", "untested", "auth_required", "config_error", "missing", "error")
+UNHEALTHY_STATUSES = frozenset({"auth_required", "config_error", "missing", "error"})
+
+KNOWN_CLI_REMEDIATION: dict[str, dict[str, str]] = {
+    "cursor_agent": {"login_command": "cursor-agent login", "env_key": "CURSOR_API_KEY"},
+    "opencode": {"login_command": "opencode auth login"},
+    "openclaw": {"login_command": "openclaw auth", "doctor_command": "openclaw doctor --fix"},
+    "pi": {"login_command": "pi"},
+    "hermes": {"login_command": "hermes login", "doctor_command": "hermes doctor"},
+    "copilot": {"login_command": "copilot login"},
+    "qwen": {"login_command": "qwen auth"},
+    "kimi": {"login_command": "kimi login"},
+    "kiro": {"login_command": "kiro login"},
+    "amp": {"login_command": "amp login"},
+    "cline": {"login_command": "cline auth"},
+    "goose": {"login_command": "goose configure"},
+}
+
+SAFE_AUTOFIX_SUBCOMMANDS: tuple[tuple[str, ...], ...] = (
+    ("doctor", "--fix"),
+    ("config", "fix"),
+)
 
 DEFAULT_DROPIN_DIR = Path.home() / ".veeco" / "agents"
 
@@ -243,6 +269,148 @@ def _resolve_command(cmd: str) -> str:
     return ""
 
 
+def strip_ansi_text(raw: str) -> str:
+    txt = ANSI_ESCAPE_RE.sub("", str(raw or ""))
+    txt = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", txt)
+    return txt.strip()
+
+
+def _extract_meaningful_error(raw: str) -> str:
+    cleaned = strip_ansi_text(raw)
+    if not cleaned:
+        return ""
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    filtered: list[str] = []
+    for ln in lines:
+        low = ln.lower()
+        if "cpu lacks avx support" in low or "bun-darwin-" in low or low.startswith("https://github.com/oven-sh/bun/"):
+            continue
+        filtered.append(ln)
+    chosen = filtered or lines
+    # Prefer lines that contain actual error signals
+    err_lines = [
+        ln for ln in chosen
+        if any(tok in ln.lower() for tok in ("error", "unauthorized", "expired", "invalid", "failed", "authentication", "accessdenied", "problem:", "run:"))
+    ]
+    merged = " ".join((err_lines or chosen)[:3])
+    merged = re.sub(r"\s+", " ", merged).strip()
+    return merged[:260]
+
+
+def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) -> dict:
+    """Classify a failed CLI health check into a structured health status + remediation hint."""
+    m = manifest or {}
+    slug = str(m.get("slug") or "").strip().lower()
+    cmd_name = str(m.get("command") or "").strip()
+    rem_meta = KNOWN_CLI_REMEDIATION.get(slug, {})
+    cleaned_full = strip_ansi_text(raw_error)
+    clean_err = _extract_meaningful_error(cleaned_full)
+    low = cleaned_full.lower()
+
+    env_match = re.search(r"\b([A-Z][A-Z0-9_]{2,32}_(?:API_KEY|TOKEN))\b", cleaned_full)
+    env_key_hint = env_match.group(1) if env_match else rem_meta.get("env_key", "")
+
+    # 1. Config error / auto-fixable doctor command
+    run_match = re.search(r"Run:\s*([a-zA-Z0-9._/-]+(?:\s+[a-zA-Z0-9._:/-]+){1,4})", cleaned_full)
+    if any(k in low for k in ("config invalid", "unrecognized key", "doctor --fix", "invalid config", "malformed config")):
+        key_match = re.search(r'Unrecognized key:\s*"([^"]+)"', cleaned_full)
+        summary = f"配置文件含失效字段「{key_match.group(1)}」，可一键修复" if key_match else "配置文件格式异常，需先修复配置"
+        suggested_cmd = run_match.group(1).strip() if run_match else rem_meta.get("doctor_command", "")
+        is_safe_autofix = False
+        if suggested_cmd and not SHELL_META_RE.search(suggested_cmd):
+            try:
+                toks = shlex.split(suggested_cmd)
+                if len(toks) >= 2 and tuple(toks[1:]) in SAFE_AUTOFIX_SUBCOMMANDS:
+                    is_safe_autofix = True
+            except ValueError:
+                is_safe_autofix = False
+        return {
+            "health_status": "config_error",
+            "health_summary": summary,
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "auto_fix" if is_safe_autofix else ("copy_cmd" if suggested_cmd else ""),
+            "fix_label": "一键修复" if is_safe_autofix else ("复制修复命令" if suggested_cmd else ""),
+            "fix_command": suggested_cmd,
+            "env_key_hint": env_key_hint,
+        }
+
+    # 2. Authentication / expired token / missing API key
+    auth_signals = (
+        "authentication required",
+        "unauthorized",
+        "credential exp",
+        "token has expired",
+        "bearer token",
+        "accessdeniedexception",
+        "not logged in",
+        "please run '",
+        "invalid_api_key",
+        "missing api key",
+        "api key required",
+        "login required",
+        "401",
+    )
+    if any(sig in low for sig in auth_signals):
+        is_expired = any(k in low for k in ("expired", "credential exp"))
+        summary = "登录凭证已过期，请重新登录" if is_expired else "尚未登录或缺少 API 密钥"
+        login_cmd = rem_meta.get("login_command", "")
+        if not login_cmd:
+            m_login = re.search(r"Please run ['\"]([^'\"]+)['\"]", cleaned_full, re.IGNORECASE)
+            if m_login:
+                cand = m_login.group(1).strip()
+                if cand.startswith("agent ") and cmd_name:
+                    cand = f"{cmd_name} {cand[6:].strip()}"
+                if not SHELL_META_RE.search(cand):
+                    login_cmd = cand
+        if not login_cmd and cmd_name and not SHELL_META_RE.search(cmd_name):
+            login_cmd = f"{cmd_name} login"
+        return {
+            "health_status": "auth_required",
+            "health_summary": summary,
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "terminal_login" if login_cmd else "",
+            "fix_label": "终端登录" if login_cmd else "",
+            "fix_command": login_cmd,
+            "env_key_hint": env_key_hint,
+        }
+
+    # 3. Missing binary
+    if "命令未就绪" in cleaned_full or "not found" in low or "no such file" in low:
+        return {
+            "health_status": "missing",
+            "health_summary": f"未找到本机命令：{cmd_name or slug}",
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "",
+            "fix_label": "",
+            "fix_command": "",
+            "env_key_hint": "",
+        }
+
+    # 4. Timeout
+    if "超时" in cleaned_full or "timed out" in low or "timeout" in low:
+        return {
+            "health_status": "error",
+            "health_summary": "健康检查超时，可能需交互登录或网络受限",
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "terminal_login" if rem_meta.get("login_command") else "",
+            "fix_label": "终端检查" if rem_meta.get("login_command") else "",
+            "fix_command": rem_meta.get("login_command", ""),
+            "env_key_hint": env_key_hint,
+        }
+
+    # 5. Generic error
+    short_summary = (clean_err or "健康检查未通过")[:88]
+    return {
+        "health_status": "error",
+        "health_summary": short_summary,
+        "last_error": clean_err or cleaned_full[:240],
+        "fix_kind": "copy_cmd" if rem_meta.get("doctor_command") else "",
+        "fix_label": "复制诊断命令" if rem_meta.get("doctor_command") else "",
+        "fix_command": rem_meta.get("doctor_command", ""),
+        "env_key_hint": env_key_hint,
+    }
+
+
 def normalize_custom_agent(raw: dict, *, strict: bool = False) -> dict:
     if not isinstance(raw, dict):
         raise Problem("自定义 Agent 参数格式无效", 400)
@@ -309,6 +477,35 @@ def normalize_custom_agent(raw: dict, *, strict: bool = False) -> dict:
     status = "pending" if str(raw.get("status") or "active").strip().lower() == "pending" else "active"
     enabled = bool(raw.get("enabled", status == "active")) and (status == "active")
 
+    raw_last_err = strip_ansi_text(str(raw.get("last_error") or ""))[:260]
+    verified_at = int(raw.get("verified_at") or 0)
+    last_checked_at = int(raw.get("last_checked_at") or 0) or verified_at
+    last_latency_ms = max(0, int(raw.get("last_latency_ms") or 0))
+    raw_health = str(raw.get("health_status") or "").strip().lower()
+    if raw_health not in VALID_HEALTH_STATUSES:
+        if raw_last_err:
+            raw_health = "error"
+        elif verified_at > 0:
+            raw_health = "healthy"
+        else:
+            raw_health = "untested"
+
+    health_summary = re.sub(r"[\x00-\x1f\x7f]", "", str(raw.get("health_summary") or "")).strip()[:120]
+    fix_kind = str(raw.get("fix_kind") or "").strip().lower()
+    if fix_kind not in ("auto_fix", "terminal_login", "copy_cmd", ""):
+        fix_kind = ""
+    fix_label = re.sub(r"[\x00-\x1f\x7f]", "", str(raw.get("fix_label") or "")).strip()[:24]
+    fix_command = re.sub(r"[\x00-\x1f\x7f]", "", str(raw.get("fix_command") or "")).strip()[:160]
+    env_key_hint = re.sub(r"[^A-Z0-9_]", "", str(raw.get("env_key_hint") or "").strip().upper())[:48]
+    if raw_last_err and not health_summary:
+        diag = diagnose_custom_agent_error(raw_last_err, {"slug": slug, "command": command})
+        raw_health = diag["health_status"]
+        health_summary = diag["health_summary"]
+        fix_kind = fix_kind or diag["fix_kind"]
+        fix_label = fix_label or diag["fix_label"]
+        fix_command = fix_command or diag["fix_command"]
+        env_key_hint = env_key_hint or diag["env_key_hint"]
+
     return {
         "id": aid,
         "slug": slug,
@@ -322,8 +519,16 @@ def normalize_custom_agent(raw: dict, *, strict: bool = False) -> dict:
         "status": status,
         "enabled": enabled,
         "created_at": int(raw.get("created_at") or 0) or now(),
-        "verified_at": int(raw.get("verified_at") or 0),
-        "last_error": re.sub(r"[\x00-\x1f\x7f]", "", str(raw.get("last_error") or ""))[:200],
+        "verified_at": verified_at,
+        "last_checked_at": last_checked_at,
+        "last_latency_ms": last_latency_ms,
+        "health_status": raw_health,
+        "health_summary": health_summary,
+        "last_error": raw_last_err,
+        "fix_kind": fix_kind,
+        "fix_label": fix_label,
+        "fix_command": fix_command,
+        "env_key_hint": env_key_hint,
     }
 
 
@@ -386,6 +591,10 @@ def list_custom_agents(db=None, cfg: dict | None = None, *, dropin_dir: Path | s
         item["resolved_bin"] = resolved
         item["installed"] = bool(resolved)
         item["enabled"] = bool(item.get("enabled") and item.get("status") == "active" and resolved)
+        if not resolved:
+            item["health_status"] = "missing"
+            item["health_summary"] = item.get("health_summary") or f"未找到本机命令：{item['command']}"
+        item["healthy_for_auto"] = bool(item["enabled"] and item.get("health_status") not in UNHEALTHY_STATUSES)
         out.append(item)
     return out
 
@@ -719,8 +928,9 @@ def run_custom_cli_agent(manifest: dict, prompt: str, cwd: str | Path, timeout: 
         out = (res.stdout or "").strip()
         err = (res.stderr or "").strip()
         if res.returncode != 0 and not out:
-            raise Problem(f"{manifest.get('name') or manifest.get('id')} 执行失败 ({res.returncode}): {(err or '无输出')[:300]}", 500)
-        return out or err
+            clean_err = strip_ansi_text(err or "无输出")
+            raise Problem(f"{manifest.get('name') or manifest.get('id')} 执行失败 ({res.returncode}): {clean_err[:360]}", 500)
+        return out or strip_ansi_text(err)
     except subprocess.TimeoutExpired as exc:
         raise Problem(f"{manifest.get('name') or manifest.get('id')} 执行超时", 504) from exc
     finally:
@@ -731,29 +941,192 @@ def run_custom_cli_agent(manifest: dict, prompt: str, cwd: str | Path, timeout: 
                 pass
 
 
+def _probe_single_manifest(manifest: dict, timeout: int = 15) -> dict:
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="veeco-cli-test-") as td:
+        try:
+            out = run_custom_cli_agent(manifest, "Reply with OK in one line.", td, timeout=timeout)
+            ms = int((time.monotonic() - t0) * 1000)
+            clean_out = strip_ansi_text(out)
+            return {
+                "ok": True,
+                "ms": ms,
+                "preview": clean_out[:200],
+                "error": "",
+                "health_status": "healthy",
+                "health_summary": "",
+                "fix_kind": "",
+                "fix_label": "",
+                "fix_command": "",
+                "env_key_hint": "",
+            }
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            diag = diagnose_custom_agent_error(str(exc), manifest)
+            return {
+                "ok": False,
+                "ms": ms,
+                "preview": "",
+                "error": diag["last_error"],
+                **diag,
+            }
+
+
+def _apply_probe_result_to_raw(entry: dict, res: dict, ts: int) -> None:
+    entry["last_checked_at"] = ts
+    entry["last_latency_ms"] = int(res.get("ms") or 0)
+    if res.get("ok"):
+        entry["verified_at"] = ts
+        entry["health_status"] = "healthy"
+        entry["health_summary"] = ""
+        entry["last_error"] = ""
+        entry["fix_kind"] = ""
+        entry["fix_label"] = ""
+        entry["fix_command"] = ""
+        entry["env_key_hint"] = ""
+    else:
+        entry["verified_at"] = 0
+        entry["health_status"] = str(res.get("health_status") or "error")
+        entry["health_summary"] = str(res.get("health_summary") or "")[:120]
+        entry["last_error"] = str(res.get("last_error") or res.get("error") or "")[:260]
+        entry["fix_kind"] = str(res.get("fix_kind") or "")
+        entry["fix_label"] = str(res.get("fix_label") or "")[:24]
+        entry["fix_command"] = str(res.get("fix_command") or "")[:160]
+        entry["env_key_hint"] = str(res.get("env_key_hint") or "")[:48]
+
+
 def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
     aid = str(agent_id or "").strip().lower()
     entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
     manifest = entries.get(aid)
     if not manifest:
-        raise Problem("未找到该自定义 Agent", 404)
-    t0 = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="veeco-cli-test-") as td:
+        raise Problem("未找到该 Agent", 404)
+    res = _probe_single_manifest(manifest, timeout=15)
+    from . import providers
+    cfg = providers._load_config(db)
+    raw_map = dict(cfg.get("custom_agents") or {})
+    if aid in raw_map and isinstance(raw_map[aid], dict):
+        _apply_probe_result_to_raw(raw_map[aid], res, now())
+        cfg["custom_agents"] = raw_map
+        providers._save_config(db, cfg)
+    return {"id": aid, "name": manifest.get("name") or aid, **res}
+
+
+def check_all_custom_agents(db, *, dropin_dir: Path | str | None = None) -> dict:
+    targets = [a for a in list_custom_agents(db, dropin_dir=dropin_dir) if a.get("status") == "active"]
+    if not targets:
+        return {"ok": True, "total": 0, "healthy": 0, "unhealthy": 0, "results": []}
+
+    results_by_id: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=min(4, len(targets))) as pool:
+        fut_map = {pool.submit(_probe_single_manifest, m, 15): m for m in targets}
+        for fut, m in fut_map.items():
+            try:
+                results_by_id[m["id"]] = fut.result()
+            except Exception as exc:
+                diag = diagnose_custom_agent_error(str(exc), m)
+                results_by_id[m["id"]] = {"ok": False, "ms": 0, "preview": "", "error": diag["last_error"], **diag}
+
+    from . import providers
+    cfg = providers._load_config(db)
+    raw_map = dict(cfg.get("custom_agents") or {})
+    ts = now()
+    changed = False
+    for m in targets:
+        aid = m["id"]
+        if aid in raw_map and isinstance(raw_map[aid], dict) and aid in results_by_id:
+            _apply_probe_result_to_raw(raw_map[aid], results_by_id[aid], ts)
+            changed = True
+    if changed:
+        cfg["custom_agents"] = raw_map
+        providers._save_config(db, cfg)
+
+    out_list = [{"id": m["id"], "name": m.get("name") or m["id"], **results_by_id[m["id"]]} for m in targets if m["id"] in results_by_id]
+    healthy_cnt = sum(1 for r in out_list if r.get("ok"))
+    return {
+        "ok": True,
+        "total": len(out_list),
+        "healthy": healthy_cnt,
+        "unhealthy": len(out_list) - healthy_cnt,
+        "results": out_list,
+    }
+
+
+def repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+    aid = str(agent_id or "").strip().lower()
+    entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
+    manifest = entries.get(aid)
+    if not manifest:
+        raise Problem("未找到该 Agent", 404)
+    fix_cmd = str(manifest.get("fix_command") or "").strip()
+    if manifest.get("fix_kind") != "auto_fix" or not fix_cmd or SHELL_META_RE.search(fix_cmd):
+        raise Problem("该 Agent 当前不支持一键自动修复，请按提示在终端处理", 400)
+    try:
+        toks = shlex.split(fix_cmd)
+    except ValueError as exc:
+        raise Problem("修复命令格式无效", 400) from exc
+    if len(toks) < 2 or tuple(toks[1:]) not in SAFE_AUTOFIX_SUBCOMMANDS:
+        raise Problem("为保障安全，仅允许执行白名单配置修复命令（如 doctor --fix）", 400)
+    resolved_bin = _resolve_command(manifest["command"])
+    if not resolved_bin:
+        raise Problem(f"未找到本机命令：{manifest['command']}", 409)
+    try:
+        fix_res = subprocess.run(
+            [resolved_bin, *toks[1:]],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+            shell=False,
+        )
+        fix_out = strip_ansi_text((fix_res.stdout or "") + "\n" + (fix_res.stderr or ""))[:300]
+    except subprocess.TimeoutExpired as exc:
+        raise Problem("自动修复命令执行超时", 504) from exc
+    recheck = test_custom_agent(db, aid, dropin_dir=dropin_dir)
+    return {
+        "ok": bool(recheck.get("ok")),
+        "fix_returncode": fix_res.returncode,
+        "fix_output": fix_out,
+        "test_result": recheck,
+    }
+
+
+def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+    aid = str(agent_id or "").strip().lower()
+    entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
+    manifest = entries.get(aid)
+    if not manifest:
+        raise Problem("未找到该 Agent", 404)
+    rem_meta = KNOWN_CLI_REMEDIATION.get(str(manifest.get("slug") or ""), {})
+    cmd_str = str(manifest.get("fix_command") or rem_meta.get("login_command") or "").strip()
+    if not cmd_str or SHELL_META_RE.search(cmd_str):
+        raise Problem("暂无可用的终端登录命令", 400)
+    opened = False
+    if sys.platform == "darwin":
+        escaped = cmd_str.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'tell application "Terminal"\nactivate\ndo script "{escaped}"\nend tell'
         try:
-            out = run_custom_cli_agent(manifest, "Reply with OK in one line.", td, timeout=15)
-            ms = int((time.monotonic() - t0) * 1000)
-            from . import providers
-            cfg = providers._load_config(db)
-            raw_map = dict(cfg.get("custom_agents") or {})
-            if aid in raw_map:
-                raw_map[aid]["verified_at"] = now()
-                raw_map[aid]["last_error"] = ""
-                cfg["custom_agents"] = raw_map
-                providers._save_config(db, cfg)
-            return {"ok": True, "ms": ms, "preview": out[:200], "error": ""}
-        except Exception as exc:
-            ms = int((time.monotonic() - t0) * 1000)
-            return {"ok": False, "ms": ms, "preview": "", "error": str(exc)[:300]}
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=6, check=False, shell=False)
+            opened = res.returncode == 0
+        except Exception:
+            opened = False
+    return {"ok": True, "opened": opened, "command": cmd_str}
+
+
+def disable_unhealthy_custom_agents(db, *, dropin_dir: Path | str | None = None) -> dict:
+    from . import providers
+    items = list_custom_agents(db, dropin_dir=dropin_dir)
+    bad_ids = [a["id"] for a in items if a.get("enabled") and a.get("health_status") in UNHEALTHY_STATUSES]
+    if not bad_ids:
+        return {"ok": True, "disabled_count": 0, "disabled_ids": []}
+    cfg = providers._load_config(db)
+    raw_map = dict(cfg.get("custom_agents") or {})
+    for aid in bad_ids:
+        if aid in raw_map and isinstance(raw_map[aid], dict):
+            raw_map[aid]["enabled"] = False
+    cfg["custom_agents"] = raw_map
+    providers._save_config(db, cfg)
+    return {"ok": True, "disabled_count": len(bad_ids), "disabled_ids": bad_ids}
 
 
 def issue_onboarding_kit(db, *, base_url: str = "http://127.0.0.1:8765", rotate: bool = False) -> dict:
