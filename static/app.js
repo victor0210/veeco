@@ -3280,6 +3280,7 @@ async function command(cmd,key,triggerEl=null){
       break;}
     case 'closemodelform':{
       if(typeof onboardingUi!=='undefined'){
+        onboardingUi._scanGen=(onboardingUi._scanGen||0)+1;
         onboardingUi.modelFormOpen=false;
         onboardingUi.newConnectionDraft=null;
         onboardingUi.draftPinnedModels=null;
@@ -3480,6 +3481,7 @@ async function command(cmd,key,triggerEl=null){
       const r=await api('/api/providers/save',{...formData,enabled:true,set_active:setAct});
       data=r.state;
       if(typeof onboardingUi!=='undefined'){
+        onboardingUi._scanGen=(onboardingUi._scanGen||0)+1;
         onboardingUi.modelFormOpen=false;
         onboardingUi.newConnectionDraft=null;
         onboardingUi.draftPinnedModels=null;

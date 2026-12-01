@@ -821,6 +821,8 @@ def _probe_omlx_runtime() -> dict | None:
 
 def scan_local_agent_candidates_unlocked(existing: dict[str, dict] | None = None) -> dict:
     """Safe read-only discovery of installed external CLI agents and local model services without holding DB locks."""
+    if (os.getenv("APLIOT_DISABLE_HOST_AGENT_SCAN") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return {"agents": [], "local_models": [], "env_hints": []}
     existing_map = existing if isinstance(existing, dict) else {}
     found_agents: list[dict] = []
     for spec in KNOWN_CLI_PROBES:

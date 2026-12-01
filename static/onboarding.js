@@ -1557,21 +1557,25 @@ function stopWizardScanTimer() {
 async function triggerWizardAgentScan(forceRescan = false) {
   if (!forceRescan && onboardingUi.hasScanned) return;
   stopWizardScanTimer();
+  const scanGen = (onboardingUi._scanGen = (onboardingUi._scanGen || 0) + 1);
   const reduced = Boolean(
     typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
   onboardingUi.scanning = true;
   renderLaunchWizardBody();
-  const statePromise = typeof api === 'function' ? api('/api/state').catch(() => null) : Promise.resolve(null);
   const scanPromise = typeof api === 'function'
     ? api('/api/providers/agents/custom', { action: 'scan' }).catch(() => null)
     : Promise.resolve(null);
   const waitPromise = new Promise(resolve => {
     onboardingUi.scanTimer = setTimeout(resolve, reduced ? 40 : 480);
   });
-  const [freshState, freshScan] = await Promise.all([statePromise, scanPromise, waitPromise]);
+  const [freshScan] = await Promise.all([scanPromise, waitPromise]);
   onboardingUi.scanTimer = null;
-  if (freshState && typeof freshState === 'object') {
+  // Fetch fresh /api/state AFTER scan completes (never before!) and skip overwrite if a newer mutation superseded this scan.
+  const freshState = (scanGen === onboardingUi._scanGen && typeof api === 'function')
+    ? await api('/api/state').catch(() => null)
+    : null;
+  if (scanGen === onboardingUi._scanGen && freshState && typeof freshState === 'object') {
     data = freshState;
   }
   if (freshScan && typeof freshScan === 'object') {
@@ -2473,6 +2477,7 @@ function renderLaunchWizardBody() {
       </div>
     </div>`;
     wrap.innerHTML = `${renderLaunchWizardStepContent(1)}${footHtml}`;
+    if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
     return;
   }
 

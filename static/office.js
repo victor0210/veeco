@@ -5212,7 +5212,7 @@ function renderBriefingAvatar(t) {
   const layout = activeOfficeLayout();
   const eng = resolveTaskEngine(task, avail);
   const seat = officeState.seatMap?.[task.id];
-  const prof = layout.profiles?.[eng] || DEFAULT_OFFICE_LAYOUT.profiles[eng];
+  const prof = profileForEngine(layout, eng);
   const ctx = avCanvas.getContext('2d');
   ctx.clearRect(0, 0, avCanvas.width, avCanvas.height);
   ctx.imageSmoothingEnabled = false;
