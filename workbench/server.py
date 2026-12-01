@@ -1713,37 +1713,82 @@ def handler(store, secure=False, *, local_desktop=False):
             if post and path == "/api/providers/models/fetch":
                 with store.tx() as db:
                     session = self.session(db)
-                    res = providers.fetch_provider_models(db, store.root, data)
+                    plan = providers.prepare_fetch_provider_models(db, store.root, data)
+                models = providers.execute_fetch_provider_models(plan)
+                with store.tx() as db:
+                    res = providers.commit_fetch_provider_models(db, store.root, plan["pid"], models)
                     state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                 self.reply(200, {**res, "state": state}, headers=headers)
                 return
-            if post and path == "/api/providers/agents/custom":
-                act = str(data.get("action") or "save").strip().lower()
+            if path == "/api/providers/cli-models":
+                qs = parse_qs(parsed_url.query) if not post else {}
+                aid = str((data.get("agent") if post else (qs.get("agent") or ["antigravity"])[0]) or "antigravity")
                 with store.tx() as db:
                     session = self.session(db)
-                    if act == "scan":
-                        scan_res = custom_agents.scan_local_agent_candidates(db)
-                        self.reply(200, scan_res, headers=headers)
-                        return
-                    if act == "test":
-                        test_res = custom_agents.test_custom_agent(db, str(data.get("id") or ""))
+                    plan = providers.prepare_refresh_cli_models(db, aid)
+                models = providers.run_refresh_cli_models_unlocked(plan)
+                with store.tx() as db:
+                    ref = providers.commit_refresh_cli_models(db, store.root, plan, models)
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {**ref, "state": state}, headers=headers)
+                return
+            if post and path == "/api/workflow/hub/discover":
+                with store.tx() as db:
+                    self.session(db)
+                    existing = {a["id"]: a for a in custom_agents.list_custom_agents(db)}
+                scan_res = custom_agents.scan_local_agent_candidates_unlocked(existing)
+                with store.tx() as db:
+                    res = workflow_hub.discover_local_ecosystem(db, store.root, scan_result=scan_res)
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/providers/agents/custom":
+                act = str(data.get("action") or "save").strip().lower()
+                if act == "scan":
+                    with store.tx() as db:
+                        self.session(db)
+                        existing = {a["id"]: a for a in custom_agents.list_custom_agents(db)}
+                    scan_res = custom_agents.scan_local_agent_candidates_unlocked(existing)
+                    self.reply(200, scan_res, headers=headers)
+                    return
+                if act == "test":
+                    with store.tx() as db:
+                        session = self.session(db)
+                        plan = custom_agents.prepare_test_custom_agent(db, str(data.get("id") or ""))
+                    probe_res = custom_agents.run_test_custom_agent_probe(plan)
+                    with store.tx() as db:
+                        test_res = custom_agents.commit_test_custom_agent_result(db, plan, probe_res)
                         state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
-                        self.reply(200, {**test_res, "state": state}, headers=headers)
-                        return
-                    if act == "check_all":
-                        check_res = custom_agents.check_all_custom_agents(db, include_builtin=bool(data.get("include_builtin")))
+                    self.reply(200, {**test_res, "state": state}, headers=headers)
+                    return
+                if act == "check_all":
+                    with store.tx() as db:
+                        session = self.session(db)
+                        plan = custom_agents.prepare_check_all_custom_agents(db, include_builtin=bool(data.get("include_builtin")))
+                    probe_map = custom_agents.run_check_all_custom_agents_probes(plan)
+                    with store.tx() as db:
+                        check_res = custom_agents.commit_check_all_custom_agents_results(db, plan, probe_map)
                         state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
-                        self.reply(200, {**check_res, "state": state}, headers=headers)
-                        return
-                    if act == "repair":
-                        rep_res = custom_agents.repair_custom_agent(db, str(data.get("id") or ""))
+                    self.reply(200, {**check_res, "state": state}, headers=headers)
+                    return
+                if act == "repair":
+                    with store.tx() as db:
+                        session = self.session(db)
+                        plan = custom_agents.prepare_repair_custom_agent(db, str(data.get("id") or ""))
+                    run_out = custom_agents.run_repair_custom_agent_command(plan)
+                    with store.tx() as db:
+                        rep_res = custom_agents.commit_repair_custom_agent_result(db, plan, run_out)
                         state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
-                        self.reply(200, {**rep_res, "state": state}, headers=headers)
-                        return
-                    if act == "open_login":
-                        login_res = custom_agents.open_terminal_login(db, str(data.get("id") or ""))
-                        self.reply(200, login_res, headers=headers)
-                        return
+                    self.reply(200, {**rep_res, "state": state}, headers=headers)
+                    return
+                if act == "open_login":
+                    with store.tx() as db:
+                        self.session(db)
+                        cmd_str = custom_agents.prepare_terminal_login(db, str(data.get("id") or ""))
+                    login_res = custom_agents.launch_terminal_login(cmd_str)
+                    self.reply(200, login_res, headers=headers)
+                    return
+                with store.tx() as db:
+                    session = self.session(db)
                     if act == "disable_unhealthy":
                         dis_res = custom_agents.disable_unhealthy_custom_agents(db)
                         state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
@@ -1964,11 +2009,6 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif post and path == "/api/providers/cli":
                         prov = providers.save_cli_settings(db, store.root, data)
                         result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
-                    elif path == "/api/providers/cli-models":
-                        qs = parse_qs(parsed_url.query) if not post else {}
-                        aid = str((data.get("agent") if post else (qs.get("agent") or ["antigravity"])[0]) or "antigravity")
-                        ref = providers.refresh_cli_models(db, store.root, agent_id=aid)
-                        result = {**ref, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
                     elif post and path == "/api/providers/routing":
                         prov = providers.save_routing_policy(db, store.root, data)
                         result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
@@ -2007,8 +2047,6 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = workflow_hub.plan_workflow_from_prompt(db, store.root, data)
                     elif post and path == "/api/workflow/hub/simulate":
                         result = workflow_hub.simulate_workflow_hub(db, store.root, data)
-                    elif post and path == "/api/workflow/hub/discover":
-                        result = workflow_hub.discover_local_ecosystem(db, store.root)
                     elif post and path == "/api/workflow/hub/discover/apply":
                         applied = workflow_hub.apply_discovered_ecosystem(db, store.root, data)
                         ob = providers.get_onboarding_state(db, store.root, local_desktop=local_desktop)

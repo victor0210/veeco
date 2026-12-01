@@ -1181,11 +1181,31 @@ async function toggleOverviewPopover(triggerEl=null){
 async function openArtifactsLibraryModal(triggerEl=null){
   return toggleOverviewPopover(triggerEl);
 }
+let customAgentDeleteSeq=0;
+function sanitizeCustomAgentState(st,includeDeleted=false){
+  if(!st||!st.providers||typeof onboardingUi==='undefined')return st;
+  const deleting=onboardingUi.deletingAgentIds instanceof Set?onboardingUi.deletingAgentIds:null;
+  const deleted=includeDeleted&&onboardingUi.deletedAgentIds instanceof Set?onboardingUi.deletedAgentIds:null;
+  const hasDeleting=Boolean(deleting&&deleting.size);
+  const hasDeleted=Boolean(deleted&&deleted.size);
+  if(!hasDeleting&&!hasDeleted)return st;
+  const drop=id=>Boolean((hasDeleting&&deleting.has(id))||(hasDeleted&&deleted.has(id)));
+  if(Array.isArray(st.providers.custom_agents)){
+    st.providers.custom_agents=st.providers.custom_agents.filter(x=>x&&!drop(x.id));
+  }
+  if(Array.isArray(st.providers.enabled_custom_agents)){
+    st.providers.enabled_custom_agents=st.providers.enabled_custom_agents.filter(id=>!drop(id));
+  }
+  return st;
+}
 async function refresh(quiet=false){
   if(isLoading)return;isLoading=true;
   try{
     const prevUpdated=activeThread?.updated,prevCount=activeThread?.messages?.length||0;
-    const next=await api('/api/state'),stateChanged=JSON.stringify(next)!==JSON.stringify(data);
+    const reqDeleteSeq=customAgentDeleteSeq;
+    const rawNext=await api('/api/state');
+    const next=sanitizeCustomAgentState(rawNext,reqDeleteSeq!==customAgentDeleteSeq);
+    const stateChanged=JSON.stringify(next)!==JSON.stringify(data);
     trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;
     await ensureActiveThread(false,false);
     let officeDetailRefreshed=false;
@@ -3505,11 +3525,12 @@ async function command(cmd,key,triggerEl=null){
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof triggerWizardAgentScan==='function'){
         await triggerWizardAgentScan(true);
       }else{
+        const reqDeleteSeq=customAgentDeleteSeq;
         const [st,sc]=await Promise.all([
           api('/api/state'),
           api('/api/providers/agents/custom',{action:'scan'}).catch(()=>null),
         ]);
-        data=st;
+        data=sanitizeCustomAgentState(st,reqDeleteSeq!==customAgentDeleteSeq);
         if(sc&&typeof onboardingUi!=='undefined')onboardingUi.scanResult=sc;
         render();
       }
@@ -4114,7 +4135,11 @@ async function command(cmd,key,triggerEl=null){
         source:'agent_scan',
         enabled:true,
       });
-      data=res.state;
+      if(typeof onboardingUi!=='undefined'&&onboardingUi.deletedAgentIds instanceof Set){
+        if(found.id)onboardingUi.deletedAgentIds.delete(found.id);
+        if(res.item?.id)onboardingUi.deletedAgentIds.delete(res.item.id);
+      }
+      data=sanitizeCustomAgentState(res.state);
       if(onboardingUi.scanResult)found.already_added=true;
       const bEl=document.getElementById('agentOnboardBody');
       if(bEl&&typeof renderAgentOnboardModal==='function'){bEl.outerHTML=renderAgentOnboardModal();if(typeof syncAllApPickers==='function')syncAllApPickers(modal);}
@@ -4172,25 +4197,32 @@ async function command(cmd,key,triggerEl=null){
         source:'manual',
         enabled:true,
       });
-      data=res.state;
+      if(typeof onboardingUi!=='undefined'&&onboardingUi.deletedAgentIds instanceof Set&&res.item?.id){
+        onboardingUi.deletedAgentIds.delete(res.item.id);
+      }
+      data=sanitizeCustomAgentState(res.state);
       close();
       render();
       toast(`已保存自定义 Agent「${nameVal}」`);
       break;}
     case 'approvecustomagent':{
+      if(typeof onboardingUi!=='undefined'&&onboardingUi.deletedAgentIds instanceof Set){
+        onboardingUi.deletedAgentIds.delete(key);
+      }
       const res=await api('/api/providers/agents/custom',{action:'approve',id:key});
-      data=res.state;
+      data=sanitizeCustomAgentState(res.state);
       render();
       toast('已确认并启用该 Agent');
       break;}
     case 'togglecustomagent':{
       const [aid,flag]=String(key||'').split(':');
       const res=await api('/api/providers/agents/custom',{action:'toggle',id:aid,enabled:flag==='1'});
-      data=res.state;
+      data=sanitizeCustomAgentState(res.state);
       render();
       toast(flag==='1'?'已启用自定义 Agent':'已停用自定义 Agent');
       break;}
     case 'testcustomagent':{
+      const reqDeleteSeq=customAgentDeleteSeq;
       if(typeof onboardingUi!=='undefined'){
         if(!(onboardingUi.checkingAgentIds instanceof Set))onboardingUi.checkingAgentIds=new Set();
         onboardingUi.checkingAgentIds.add(key);
@@ -4198,9 +4230,12 @@ async function command(cmd,key,triggerEl=null){
       }
       try{
         const res=await api('/api/providers/agents/custom',{action:'test',id:key});
-        if(res.state)data=res.state;
-        if(res.ok)toast(`✓ ${res.name||''} 检查正常 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
-        else toast(`${res.name||''} 检查异常：${res.health_summary||res.error||'请检查配置'}`);
+        if(res.state)data=sanitizeCustomAgentState(res.state,reqDeleteSeq!==customAgentDeleteSeq);
+        const wasDeleted=typeof onboardingUi!=='undefined'&&((onboardingUi.deletingAgentIds instanceof Set&&onboardingUi.deletingAgentIds.has(key))||(onboardingUi.deletedAgentIds instanceof Set&&onboardingUi.deletedAgentIds.has(key)));
+        if(!wasDeleted){
+          if(res.ok)toast(`✓ ${res.name||''} 检查正常 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
+          else toast(`${res.name||''} 检查异常：${res.health_summary||res.error||'请检查配置'}`);
+        }
       }finally{
         if(typeof onboardingUi!=='undefined'&&onboardingUi.checkingAgentIds instanceof Set){
           onboardingUi.checkingAgentIds.delete(key);
@@ -4226,12 +4261,19 @@ async function command(cmd,key,triggerEl=null){
           while(queue.length){
             const aid=queue.shift();
             if(!aid)continue;
+            const isRemoved=typeof onboardingUi!=='undefined'&&((onboardingUi.deletingAgentIds instanceof Set&&onboardingUi.deletingAgentIds.has(aid))||(onboardingUi.deletedAgentIds instanceof Set&&onboardingUi.deletedAgentIds.has(aid)));
+            if(isRemoved){
+              if(onboardingUi.checkingAgentIds instanceof Set)onboardingUi.checkingAgentIds.delete(aid);
+              continue;
+            }
+            const reqDeleteSeq=customAgentDeleteSeq;
             try{
               const res=await api('/api/providers/agents/custom',{action:'test',id:aid});
-              if(res.state)data=res.state;
+              if(res.state)data=sanitizeCustomAgentState(res.state,reqDeleteSeq!==customAgentDeleteSeq);
               if(res.ok)okCnt++;else badCnt++;
             }catch(_){
-              badCnt++;
+              const goneNow=typeof onboardingUi!=='undefined'&&((onboardingUi.deletingAgentIds instanceof Set&&onboardingUi.deletingAgentIds.has(aid))||(onboardingUi.deletedAgentIds instanceof Set&&onboardingUi.deletedAgentIds.has(aid)));
+              if(!goneNow)badCnt++;
             }finally{
               if(typeof onboardingUi!=='undefined'&&onboardingUi.checkingAgentIds instanceof Set){
                 onboardingUi.checkingAgentIds.delete(aid);
@@ -4252,10 +4294,11 @@ async function command(cmd,key,triggerEl=null){
       }
       break;}
     case 'repaircustomagent':{
+      const reqDeleteSeq=customAgentDeleteSeq;
       if(typeof onboardingUi!=='undefined'){onboardingUi.repairingAgentId=key;render();}
       try{
         const res=await api('/api/providers/agents/custom',{action:'repair',id:key});
-        if(res.state)data=res.state;
+        if(res.state)data=sanitizeCustomAgentState(res.state,reqDeleteSeq!==customAgentDeleteSeq);
         const tr=res.test_result||{};
         if(res.ok)toast(`✓ 修复完成并已验通 (${(Number(tr.ms||0)/1000).toFixed(1)}s)`);
         else toast(`已执行修复，复检提示：${tr.health_summary||tr.error||'请检查终端输出'}`);
@@ -4281,15 +4324,53 @@ async function command(cmd,key,triggerEl=null){
       break;}
     case 'disableunhealthyagents':{
       const res=await api('/api/providers/agents/custom',{action:'disable_unhealthy'});
-      if(res.state)data=res.state;
+      if(res.state)data=sanitizeCustomAgentState(res.state);
       render();
       toast(`已停用 ${Number(res.disabled_count||0)} 个异常 Agent`);
       break;}
     case 'deletecustomagent':{
-      const res=await api('/api/providers/agents/custom',{action:'delete',id:key});
-      data=res.state;
+      if(!key)break;
+      if(typeof onboardingUi!=='undefined'){
+        if(!(onboardingUi.deletingAgentIds instanceof Set))onboardingUi.deletingAgentIds=new Set();
+        if(!(onboardingUi.deletedAgentIds instanceof Set))onboardingUi.deletedAgentIds=new Set();
+        if(onboardingUi.deletingAgentIds.has(key))break;
+        onboardingUi.deletingAgentIds.add(key);
+        onboardingUi.deletedAgentIds.add(key);
+        if(onboardingUi.checkingAgentIds instanceof Set)onboardingUi.checkingAgentIds.delete(key);
+      }
+      customAgentDeleteSeq++;
+      const prevCustom=Array.isArray(data?.providers?.custom_agents)?[...data.providers.custom_agents]:null;
+      const prevEnabled=Array.isArray(data?.providers?.enabled_custom_agents)?[...data.providers.enabled_custom_agents]:null;
+      const removedItem=prevCustom?.find(x=>x&&x.id===key)||null;
+      if(data?.providers&&prevCustom){
+        data.providers.custom_agents=prevCustom.filter(x=>x&&x.id!==key);
+        if(prevEnabled)data.providers.enabled_custom_agents=prevEnabled.filter(id=>id!==key);
+      }
+      if(typeof onboardingUi!=='undefined'&&Array.isArray(onboardingUi.scanResult?.agents)){
+        const hit=onboardingUi.scanResult.agents.find(a=>a&&a.id===key);
+        if(hit){hit.already_added=false;hit.enabled=false;hit.status='discovered';}
+      }
       render();
-      toast('已移除自定义 Agent');
+      try{
+        const res=await api('/api/providers/agents/custom',{action:'delete',id:key});
+        if(typeof onboardingUi!=='undefined'&&onboardingUi.deletingAgentIds instanceof Set){
+          onboardingUi.deletingAgentIds.delete(key);
+        }
+        if(res.state)data=sanitizeCustomAgentState(res.state);
+        render();
+        toast(`已移除 ${removedItem?.name||'自定义 Agent'}`);
+      }catch(err){
+        if(typeof onboardingUi!=='undefined'){
+          if(onboardingUi.deletingAgentIds instanceof Set)onboardingUi.deletingAgentIds.delete(key);
+          if(onboardingUi.deletedAgentIds instanceof Set)onboardingUi.deletedAgentIds.delete(key);
+        }
+        if(data?.providers&&prevCustom){
+          data.providers.custom_agents=prevCustom;
+          if(prevEnabled)data.providers.enabled_custom_agents=prevEnabled;
+        }
+        render();
+        throw err;
+      }
       break;}
     case 'settingssec':{
       if(key){settingsSection=key;if(!isMobileViewport?.())settingsOpen=true;else page='settings';render();}

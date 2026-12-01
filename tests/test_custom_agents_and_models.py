@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -410,6 +411,76 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             self.assertEqual(chosen, str(new_bin))
             # Explicit override still wins unconditionally
             self.assertEqual(providers._find_cli_binary("codex", str(old_bin)), str(old_bin))
+
+    def test_delete_custom_agent_not_blocked_by_inflight_health_probe(self) -> None:
+        echo_script = self.root / "echo_agent.py"
+        echo_script.write_text("print('OK')\n", encoding="utf-8")
+        _, req_json = self._start_http()
+
+        with patch("workbench.server.desktop.owner_browser", return_value=True):
+            req_json("/api/desktop/session", {})
+            req_json("/api/providers/agents/custom", {
+                "action": "save", "slug": "slow_probe", "name": "Slow Probe",
+                "command": sys.executable, "args": [str(echo_script)], "prompt_mode": "stdin",
+            })
+            req_json("/api/providers/agents/custom", {
+                "action": "save", "slug": "victim_agent", "name": "Victim Agent",
+                "command": sys.executable, "args": [str(echo_script)], "prompt_mode": "stdin",
+            })
+
+            entered_lock = threading.Lock()
+            entered_ids: set[str] = set()
+            both_entered = threading.Event()
+            release_probes = threading.Event()
+
+            def _blocking_probe(manifest: dict, timeout: int = 15) -> dict:
+                aid = str(manifest.get("id") or "")
+                with entered_lock:
+                    entered_ids.add(aid)
+                    if len(entered_ids) >= 2:
+                        both_entered.set()
+                release_probes.wait(timeout=4.0)
+                return {
+                    "ok": True, "ms": 320, "preview": "OK", "error": "",
+                    "health_status": "healthy", "health_summary": "",
+                    "fix_kind": "", "fix_label": "", "fix_command": "", "env_key_hint": "",
+                }
+
+            probe_results: dict[str, dict] = {}
+            probe_errors: list[Exception] = []
+
+            def _run_test(aid: str) -> None:
+                try:
+                    probe_results[aid] = req_json("/api/providers/agents/custom", {"action": "test", "id": aid})
+                except Exception as exc:
+                    probe_errors.append(exc)
+
+            with patch("workbench.custom_agents._probe_single_manifest", side_effect=_blocking_probe):
+                t1 = threading.Thread(target=_run_test, args=("cli:slow_probe",))
+                t2 = threading.Thread(target=_run_test, args=("cli:victim_agent",))
+                t1.start()
+                t2.start()
+                self.assertTrue(both_entered.wait(timeout=3.0), "two concurrent probes should enter simultaneously without DB lock serialization")
+
+                t_del0 = time.monotonic()
+                del_res = req_json("/api/providers/agents/custom", {"action": "delete", "id": "cli:victim_agent"})
+                del_elapsed = time.monotonic() - t_del0
+                self.assertTrue(del_res["ok"])
+                self.assertLess(del_elapsed, 1.5, f"delete blocked by in-flight probes: {del_elapsed:.2f}s")
+                rem_ids = [c["id"] for c in del_res["state"]["providers"]["custom_agents"]]
+                self.assertNotIn("cli:victim_agent", rem_ids)
+                self.assertIn("cli:slow_probe", rem_ids)
+
+                release_probes.set()
+                t1.join(timeout=4.0)
+                t2.join(timeout=4.0)
+
+            self.assertEqual(probe_errors, [])
+            final_state = req_json("/api/state")
+            final_by_id = {c["id"]: c for c in final_state["providers"]["custom_agents"]}
+            self.assertNotIn("cli:victim_agent", final_by_id, "in-flight probe must not resurrect deleted custom agent")
+            self.assertIn("cli:slow_probe", final_by_id)
+            self.assertEqual(final_by_id["cli:slow_probe"]["health_status"], "healthy")
 
 
 if __name__ == "__main__":

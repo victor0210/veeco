@@ -23,6 +23,8 @@ const onboardingUi = {
   scanBusy: false,
   checkAllBusy: false,
   checkingAgentIds: new Set(),
+  deletingAgentIds: new Set(),
+  deletedAgentIds: new Set(),
   repairingAgentId: '',
   onboardingKit: null,
 };

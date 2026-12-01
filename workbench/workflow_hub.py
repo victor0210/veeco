@@ -1490,7 +1490,13 @@ def simulate_workflow_hub(db, store_root: Path | str | None, data: dict) -> dict
     }
 
 
-def discover_local_ecosystem(db, store_root: Path | str | None, *, home_dir: Path | str | None = None) -> dict:
+def discover_local_ecosystem(
+    db,
+    store_root: Path | str | None,
+    *,
+    home_dir: Path | str | None = None,
+    scan_result: dict | None = None,
+) -> dict:
     """Read-only authorization scan across built-in CLIs, ecosystem CLIs (Hermes/Pi/OpenClaw/etc.), models, and Skills."""
     from . import custom_agents, skills
 
@@ -1516,7 +1522,7 @@ def discover_local_ecosystem(db, store_root: Path | str | None, *, home_dir: Pat
         for c in (prov.get("cli_agents") or [])
     ]
 
-    scan = custom_agents.scan_local_agent_candidates(db)
+    scan = scan_result if isinstance(scan_result, dict) else custom_agents.scan_local_agent_candidates(db)
     eco_agents = sorted(
         scan.get("agents") or [],
         key=lambda a: (not bool(a.get("installed")), not bool(a.get("already_added")), str(a.get("name") or "")),

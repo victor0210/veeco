@@ -819,9 +819,9 @@ def _probe_omlx_runtime() -> dict | None:
     }
 
 
-def scan_local_agent_candidates(db) -> dict:
-    """Safe read-only discovery of installed external CLI agents and local model services."""
-    existing = {a["id"]: a for a in list_custom_agents(db)}
+def scan_local_agent_candidates_unlocked(existing: dict[str, dict] | None = None) -> dict:
+    """Safe read-only discovery of installed external CLI agents and local model services without holding DB locks."""
+    existing_map = existing if isinstance(existing, dict) else {}
     found_agents: list[dict] = []
     for spec in KNOWN_CLI_PROBES:
         aid = f"{CUSTOM_AGENT_PREFIX}{spec['slug']}"
@@ -848,9 +848,9 @@ def scan_local_agent_candidates(db) -> dict:
             "installed": bool(resolved),
             "resolved_bin": resolved,
             "version": version,
-            "already_added": aid in existing,
-            "enabled": bool(existing.get(aid, {}).get("enabled")),
-            "status": existing.get(aid, {}).get("status", "discovered"),
+            "already_added": aid in existing_map,
+            "enabled": bool(existing_map.get(aid, {}).get("enabled")),
+            "status": existing_map.get(aid, {}).get("status", "discovered"),
         })
 
     local_models: list[dict] = []
@@ -897,6 +897,12 @@ def scan_local_agent_candidates(db) -> dict:
         })
 
     return {"agents": found_agents, "local_models": local_models, "env_hints": []}
+
+
+def scan_local_agent_candidates(db) -> dict:
+    """Safe read-only discovery of installed external CLI agents and local model services."""
+    existing = {a["id"]: a for a in list_custom_agents(db)}
+    return scan_local_agent_candidates_unlocked(existing)
 
 
 def run_custom_cli_agent(manifest: dict, prompt: str, cwd: str | Path, timeout: int = 300) -> str:
@@ -1154,7 +1160,7 @@ def _probe_builtin_cli(cli_item: dict, timeout: int = 30) -> dict:
             return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
 
 
-def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+def prepare_test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
     aid = str(agent_id or "").strip().lower()
     from . import providers
     if aid in BUILTIN_CLI_IDS:
@@ -1162,43 +1168,65 @@ def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None
         cli_item = clis.get(aid)
         if not cli_item:
             raise Problem("未找到该 Agent", 404)
-        res = _probe_builtin_cli(cli_item, timeout=20)
-        cfg = providers._load_config(db)
+        return {"kind": "builtin", "id": aid, "name": cli_item.get("label") or aid, "target": cli_item}
+
+    entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
+    manifest = entries.get(aid)
+    if not manifest:
+        raise Problem("未找到该 Agent", 404)
+    return {"kind": "custom", "id": aid, "name": manifest.get("name") or aid, "target": manifest}
+
+
+def run_test_custom_agent_probe(plan: dict) -> dict:
+    if plan["kind"] == "builtin":
+        return _probe_builtin_cli(plan["target"], timeout=30)
+    return _probe_single_manifest(plan["target"], timeout=15)
+
+
+def commit_test_custom_agent_result(db, plan: dict, res: dict) -> dict:
+    from . import providers
+    aid = plan["id"]
+    cfg = providers._load_config(db)
+    if plan["kind"] == "builtin":
         h_map = dict(cfg.get("cli_health") or {})
         entry = dict(h_map.get(aid) or {})
         _apply_probe_result_to_raw(entry, res, now())
         h_map[aid] = entry
         cfg["cli_health"] = h_map
         providers._save_config(db, cfg)
-        return {"id": aid, "name": cli_item.get("label") or aid, **res}
-
-    entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
-    manifest = entries.get(aid)
-    if not manifest:
-        raise Problem("未找到该 Agent", 404)
-    res = _probe_single_manifest(manifest, timeout=15)
-    cfg = providers._load_config(db)
-    raw_map = dict(cfg.get("custom_agents") or {})
-    if aid in raw_map and isinstance(raw_map[aid], dict):
-        _apply_probe_result_to_raw(raw_map[aid], res, now())
-        cfg["custom_agents"] = raw_map
-        providers._save_config(db, cfg)
-    return {"id": aid, "name": manifest.get("name") or aid, **res}
+    else:
+        raw_map = dict(cfg.get("custom_agents") or {})
+        if aid in raw_map and isinstance(raw_map[aid], dict):
+            _apply_probe_result_to_raw(raw_map[aid], res, now())
+            cfg["custom_agents"] = raw_map
+            providers._save_config(db, cfg)
+    return {"id": aid, "name": plan["name"], **res}
 
 
-def check_all_custom_agents(db, *, include_builtin: bool = False, dropin_dir: Path | str | None = None) -> dict:
+def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+    plan = prepare_test_custom_agent(db, agent_id, dropin_dir=dropin_dir)
+    res = run_test_custom_agent_probe(plan)
+    return commit_test_custom_agent_result(db, plan, res)
+
+
+def prepare_check_all_custom_agents(db, *, include_builtin: bool = False, dropin_dir: Path | str | None = None) -> dict:
     from . import providers
     builtin_targets = [c for c in providers.list_cli_agents(db) if c.get("installed")] if include_builtin else []
     custom_targets = [a for a in list_custom_agents(db, dropin_dir=dropin_dir) if a.get("status") == "active"]
-    if not builtin_targets and not custom_targets:
-        return {"ok": True, "total": 0, "healthy": 0, "unhealthy": 0, "results": []}
+    return {"builtin_targets": builtin_targets, "custom_targets": custom_targets}
 
+
+def run_check_all_custom_agents_probes(plan: dict) -> dict[str, dict]:
+    builtin_targets = plan["builtin_targets"]
+    custom_targets = plan["custom_targets"]
+    if not builtin_targets and not custom_targets:
+        return {}
     results_by_id: dict[str, dict] = {}
     total_jobs = len(builtin_targets) + len(custom_targets)
     with ThreadPoolExecutor(max_workers=min(4, max(1, total_jobs))) as pool:
         fut_map = {}
         for c in builtin_targets:
-            fut_map[pool.submit(_probe_builtin_cli, c, 20)] = ("builtin", c["id"], c.get("label") or c["id"], {"slug": c["id"], "command": c.get("executable") or c["id"]})
+            fut_map[pool.submit(_probe_builtin_cli, c, 30)] = ("builtin", c["id"], c.get("label") or c["id"], {"slug": c["id"], "command": c.get("executable") or c["id"]})
         for m in custom_targets:
             fut_map[pool.submit(_probe_single_manifest, m, 15)] = ("custom", m["id"], m.get("name") or m["id"], m)
         for fut, (kind, aid, nm, m_ref) in fut_map.items():
@@ -1207,7 +1235,15 @@ def check_all_custom_agents(db, *, include_builtin: bool = False, dropin_dir: Pa
             except Exception as exc:
                 diag = diagnose_custom_agent_error(str(exc), m_ref)
                 results_by_id[aid] = {"ok": False, "ms": 0, "preview": "", "error": diag["last_error"], **diag}
+    return results_by_id
 
+
+def commit_check_all_custom_agents_results(db, plan: dict, results_by_id: dict[str, dict]) -> dict:
+    from . import providers
+    builtin_targets = plan["builtin_targets"]
+    custom_targets = plan["custom_targets"]
+    if not builtin_targets and not custom_targets:
+        return {"ok": True, "total": 0, "healthy": 0, "unhealthy": 0, "results": []}
     cfg = providers._load_config(db)
     raw_map = dict(cfg.get("custom_agents") or {})
     h_map = dict(cfg.get("cli_health") or {})
@@ -1242,7 +1278,13 @@ def check_all_custom_agents(db, *, include_builtin: bool = False, dropin_dir: Pa
     }
 
 
-def repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+def check_all_custom_agents(db, *, include_builtin: bool = False, dropin_dir: Path | str | None = None) -> dict:
+    plan = prepare_check_all_custom_agents(db, include_builtin=include_builtin, dropin_dir=dropin_dir)
+    results_by_id = run_check_all_custom_agents_probes(plan)
+    return commit_check_all_custom_agents_results(db, plan, results_by_id)
+
+
+def prepare_repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
     aid = str(agent_id or "").strip().lower()
     entries = {a["id"]: a for a in list_custom_agents(db, dropin_dir=dropin_dir)}
     manifest = entries.get(aid)
@@ -1260,9 +1302,19 @@ def repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = No
     resolved_bin = _resolve_command(manifest["command"])
     if not resolved_bin:
         raise Problem(f"未找到本机命令：{manifest['command']}", 409)
+    return {
+        "id": aid,
+        "name": manifest.get("name") or aid,
+        "manifest": manifest,
+        "resolved_bin": resolved_bin,
+        "subargs": toks[1:],
+    }
+
+
+def run_repair_custom_agent_command(plan: dict) -> dict:
     try:
         fix_res = subprocess.run(
-            [resolved_bin, *toks[1:]],
+            [plan["resolved_bin"], *plan["subargs"]],
             capture_output=True,
             text=True,
             timeout=25,
@@ -1272,16 +1324,35 @@ def repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = No
         fix_out = strip_ansi_text((fix_res.stdout or "") + "\n" + (fix_res.stderr or ""))[:300]
     except subprocess.TimeoutExpired as exc:
         raise Problem("自动修复命令执行超时", 504) from exc
-    recheck = test_custom_agent(db, aid, dropin_dir=dropin_dir)
+    recheck_raw = _probe_single_manifest(plan["manifest"], timeout=15)
     return {
-        "ok": bool(recheck.get("ok")),
         "fix_returncode": fix_res.returncode,
         "fix_output": fix_out,
+        "recheck_raw": recheck_raw,
+    }
+
+
+def commit_repair_custom_agent_result(db, plan: dict, run_out: dict) -> dict:
+    recheck = commit_test_custom_agent_result(
+        db,
+        {"kind": "custom", "id": plan["id"], "name": plan["name"], "target": plan["manifest"]},
+        run_out["recheck_raw"],
+    )
+    return {
+        "ok": bool(recheck.get("ok")),
+        "fix_returncode": run_out["fix_returncode"],
+        "fix_output": run_out["fix_output"],
         "test_result": recheck,
     }
 
 
-def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+def repair_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+    plan = prepare_repair_custom_agent(db, agent_id, dropin_dir=dropin_dir)
+    run_out = run_repair_custom_agent_command(plan)
+    return commit_repair_custom_agent_result(db, plan, run_out)
+
+
+def prepare_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> str:
     aid = str(agent_id or "").strip().lower()
     if aid in BUILTIN_CLI_IDS:
         from . import providers
@@ -1298,6 +1369,10 @@ def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = No
         cmd_str = str(manifest.get("fix_command") or rem_meta.get("login_command") or "").strip()
     if not cmd_str or SHELL_META_RE.search(cmd_str):
         raise Problem("暂无可用的终端登录命令", 400)
+    return cmd_str
+
+
+def launch_terminal_login(cmd_str: str) -> dict:
     opened = False
     if sys.platform == "darwin":
         escaped = cmd_str.replace("\\", "\\\\").replace('"', '\\"')
@@ -1308,6 +1383,11 @@ def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = No
         except Exception:
             opened = False
     return {"ok": True, "opened": opened, "command": cmd_str}
+
+
+def open_terminal_login(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
+    cmd_str = prepare_terminal_login(db, agent_id, dropin_dir=dropin_dir)
+    return launch_terminal_login(cmd_str)
 
 
 def disable_unhealthy_custom_agents(db, *, dropin_dir: Path | str | None = None) -> dict:

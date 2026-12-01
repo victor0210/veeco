@@ -1591,7 +1591,7 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
     return items
 
 
-def refresh_cli_models(db, store_root: Path | str | None, agent_id: str = "antigravity") -> dict:
+def prepare_refresh_cli_models(db, agent_id: str = "antigravity") -> dict:
     aid = str(agent_id or "antigravity").strip().lower()
     if aid not in ("codex", "claude", "antigravity"):
         raise Problem("不支持刷新该 Agent 的模型列表", 400)
@@ -1599,8 +1599,31 @@ def refresh_cli_models(db, store_root: Path | str | None, agent_id: str = "antig
     overrides = cfg.get("cli_overrides") or {}
     default_bins = {"codex": "codex", "claude": "claude", "antigravity": "agy"}
     exe = (os.getenv(f"APLIOT_{'AGY' if aid == 'antigravity' else aid.upper()}_BIN") or str(overrides.get(aid) or "") or default_bins[aid]).strip()
-    models = discover_cli_models(aid, exe, force_refresh=True, db=db)
+    return {"agent": aid, "exe": exe}
+
+
+def run_refresh_cli_models_unlocked(plan: dict) -> list[dict[str, str]]:
+    return discover_cli_models(plan["agent"], plan["exe"], force_refresh=True, db=None)
+
+
+def commit_refresh_cli_models(db, store_root: Path | str | None, plan: dict, models: list[dict[str, str]]) -> dict:
+    aid = plan["agent"]
+    exe = plan["exe"]
+    if aid in ("antigravity", "claude"):
+        if models:
+            resolved = _find_cli_binary(exe or ("agy" if aid == "antigravity" else "claude")) or exe
+            _save_persisted_cli_models(db, aid, models, exe=resolved)
+        else:
+            persisted = _load_persisted_cli_models(db).get(aid)
+            if persisted and persisted.get("models"):
+                models = [dict(x) for x in persisted["models"]]
     return {"agent": aid, "models": models, "providers": list_providers(db, store_root)}
+
+
+def refresh_cli_models(db, store_root: Path | str | None, agent_id: str = "antigravity") -> dict:
+    plan = prepare_refresh_cli_models(db, agent_id)
+    models = run_refresh_cli_models_unlocked(plan)
+    return commit_refresh_cli_models(db, store_root, plan, models)
 
 
 def warmup_cli_models(store, *, force: bool = False) -> None:
@@ -2050,7 +2073,7 @@ def save_provider(db, store_root: Path | str | None, data: dict) -> dict:
     return list_providers(db, store_root)
 
 
-def fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict:
+def prepare_fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict:
     if not isinstance(data, dict):
         raise Problem("参数格式无效", 400)
     cfg = _load_config(db)
@@ -2098,9 +2121,18 @@ def fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict
         req_headers["anthropic-version"] = "2023-06-01"
     for hk, hv in extra_hdrs.items():
         req_headers[hk] = hv
+    return {
+        "pid": pid,
+        "protocol": protocol,
+        "is_ollama": is_ollama,
+        "target_url": target_url,
+        "req_headers": req_headers,
+    }
 
+
+def execute_fetch_provider_models(plan: dict) -> list[str]:
     try:
-        req = urllib.request.Request(target_url, headers=req_headers, method="GET")
+        req = urllib.request.Request(plan["target_url"], headers=plan["req_headers"], method="GET")
         with urllib.request.urlopen(req, timeout=8) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
@@ -2114,12 +2146,12 @@ def fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict
         raise Problem(f"拉取模型列表失败：{str(exc)[:180]}", 502) from exc
 
     models: list[str] = []
-    if is_ollama and isinstance(payload, dict) and isinstance(payload.get("models"), list):
+    if plan["is_ollama"] and isinstance(payload, dict) and isinstance(payload.get("models"), list):
         for m in payload["models"]:
             name = str((m or {}).get("name") or "").strip()
             if name and name not in models:
                 models.append(name)
-    elif protocol == "gemini" and isinstance(payload, dict) and isinstance(payload.get("models"), list):
+    elif plan["protocol"] == "gemini" and isinstance(payload, dict) and isinstance(payload.get("models"), list):
         for m in payload["models"]:
             raw_name = str((m or {}).get("name") or "").strip()
             mid = raw_name[7:] if raw_name.startswith("models/") else raw_name
@@ -2135,15 +2167,23 @@ def fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict
             mid = str((m.get("id") if isinstance(m, dict) else m) or "").strip()
             if mid and mid not in models:
                 models.append(mid)
+    return models[:120]
 
-    models = models[:120]
+
+def commit_fetch_provider_models(db, store_root: Path | str | None, pid: str, models: list[str]) -> dict:
+    cfg = _load_config(db)
     if pid and (pid in PROVIDER_PRESETS or is_custom_connection_id(pid)) and pid in cfg.get("providers", {}):
         cur = dict(cfg["providers"][pid] or {})
         cur["fetched_models"] = models
         cfg["providers"][pid] = cur
         _save_config(db, cfg)
-
     return {"ok": True, "provider_id": pid, "models": models, "providers": list_providers(db, store_root)}
+
+
+def fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict:
+    plan = prepare_fetch_provider_models(db, store_root, data)
+    models = execute_fetch_provider_models(plan)
+    return commit_fetch_provider_models(db, store_root, plan["pid"], models)
 
 
 def delete_provider_secret(db, store_root: Path | str | None, provider_id: str) -> dict:
