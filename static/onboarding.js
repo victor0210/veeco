@@ -316,19 +316,6 @@ function _routingRoleMeta(r) {
     ...Object.fromEntries(modelAgentsList.map(m => [m.agent_id, m.is_pinned ? `${m.model}` : `${m.label}`])),
     ...(typeof names === 'object' ? names : {}),
   };
-  const paletteAgents = [
-    { id: 'auto', label: '自动', kind: 'auto', on: true },
-    ...['antigravity', 'codex', 'claude'].map(id => ({ id, label: roleLabel[id] || id, kind: 'cli', on: Boolean(cliMap[id]?.enabled) })),
-    ...customAgents.map(ca => ({ id: ca.id, label: ca.name, kind: 'cli', on: Boolean(ca.enabled) })),
-  ];
-  const paletteModels = modelAgentsList.map(m => ({
-    id: m.agent_id,
-    label: m.is_pinned ? m.label : m.label,
-    sub: m.model,
-    kind: 'model',
-    on: true,
-    workerOn: Boolean(m.worker_enabled),
-  }));
   const stages = Array.isArray(r.stages) && r.stages.length
     ? r.stages.map(s => ({ ...s }))
     : [
@@ -336,34 +323,7 @@ function _routingRoleMeta(r) {
         { id: 'executor', name: '执行 / 交付', role: 'execute', role_label: '执行', duty: '写代码、跑命令、操作工具与生成交付物', agent: r.executor || 'auto' },
         { id: 'reviewer', name: '验收 / 复核', role: 'review', role_label: '验收', duty: '独立核验交付结果与验收标准是否达标', agent: r.reviewer || 'auto' },
       ];
-  return { cliMap, readyModels, customAgents, activeAgents, roleLabel, paletteAgents, paletteModels, stages };
-}
-
-function _renderRoutingPaletteHtml(meta, armed) {
-  const { paletteAgents, paletteModels, roleLabel } = meta;
-  return `<div class="rc-palette" aria-label="可拖拽调度资源池">
-    <div class="rc-palette-group">
-      <span class="rc-palette-label">本机 Agent</span>
-      <div class="rc-palette-chips">
-        ${paletteAgents.map(a => `<button type="button" draggable="true" class="rc-chip ${armed === a.id ? 'is-armed' : ''} ${a.on ? '' : 'is-off'}" data-rc-chip="${esc(a.id)}" title="${a.on ? '拖入或点击下方节点指派' : '未开启（仍可预选，执行时将顺延）'}">
-          ${_routingChipIcon(a.id)}<span>${esc(a.label)}</span>${a.kind === 'cli' ? `<i class="rc-dot ${a.on ? 'is-on' : 'is-off'}" aria-hidden="true"></i>` : ''}
-        </button>`).join('')}
-        <button type="button" class="rc-chip is-action" data-cmd="openagentonboard" data-key="scan">+ 接入新 Agent</button>
-      </div>
-    </div>
-    <div class="rc-palette-group">
-      <span class="rc-palette-label">已接入模型</span>
-      <div class="rc-palette-chips">
-        ${paletteModels.length
-          ? paletteModels.map(m => `<button type="button" draggable="true" class="rc-chip is-model ${armed === m.id ? 'is-armed' : ''}" data-rc-chip="${esc(m.id)}" title="拖入或点击节点即可启用 ${esc(m.label)} (${esc(m.sub)})">
-              ${_routingChipIcon(m.id)}<span>${esc(m.label)}</span><small class="rc-chip-model">${esc(m.sub)}</small>
-            </button>`).join('')
-          : ''}
-        <button type="button" class="rc-chip is-action" data-cmd="settingssec" data-key="set-sec-models">+ 新增连接 / 多模型</button>
-      </div>
-    </div>
-    <div class="rc-palette-hint">${armed ? `已选中「${esc(roleLabel[armed] || armed)}」— 点击下方任意流水线节点即可放入（再点取消）` : '拖拽上方 Agent 或模型胶囊到下方节点，或点击节点自定义环节职能'}</div>
-  </div>`;
+  return { cliMap, readyModels, customAgents, activeAgents, roleLabel, stages };
 }
 
 function _renderRoutingSimBarHtml(sim, inputId, opts = {}) {
@@ -507,7 +467,7 @@ function _renderRoutingStageInspectorHtml(stage, stageIdx, totalStages, cliMap, 
 
 function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
   const isFs = Boolean(opts.fullscreen);
-  const { cliMap, roleLabel, stages } = meta;
+  const { cliMap, stages } = meta;
   const armed = _routingCanvasState.armedAgent || '';
   const selectedId = _routingCanvasState.selectedStageId || '';
   const pickerFn = typeof richPicker === 'function' ? richPicker : null;
@@ -515,21 +475,12 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
   const canonicalIds = { planner: 'routingPlanner', executor: 'routingExecutor', reviewer: 'routingReviewer' };
   const stepNums = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
 
-  const hasMp = rawParams => Boolean(rawParams && typeof rawParams === 'object' && Object.values(rawParams).some(Boolean));
-  const formatStageBadge = (aid, mp, fallbackLbl) => {
-    if (hasMp(mp) && typeof formatExecCascadeTrigger === 'function') {
-      return formatExecCascadeTrigger(aid || 'auto', mp).label || fallbackLbl;
-    }
-    return fallbackLbl;
-  };
-
   const renderSlotCard = (sc, idx, extraCls) => {
     const pickerId = isFs
       ? `routingFsStagePicker_${sc.id}`
       : (canonicalIds[sc.id] || `routingStagePicker_${sc.id}`);
     const roleInfo = ROUTING_ROLE_META[sc.role] || ROUTING_ROLE_META.execute;
     const roleTagText = sc.role_label || roleInfo.label;
-    const assignedLbl = formatStageBadge(sc.agent, sc.model_params, roleLabel[sc.agent] || sc.agent || '自动调度');
     const simHit = Boolean(simStepsById[sc.id] || (simStepsById['__idx_' + idx] && simStepsById['__idx_' + idx].agent === sc.agent));
     const isSel = selectedId === sc.id;
     return `<div class="lw-routing-slot rc-node ${extraCls} ${isSel ? 'is-selected' : ''} ${simHit ? 'is-sim-hit' : ''} ${armed ? 'is-arm-target' : ''}" data-rc-drop="stage:${esc(sc.id)}" data-rc-stage-id="${esc(sc.id)}">
@@ -538,7 +489,6 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
           <span class="rc-step-badge">${stepNums[idx] || (idx + 1)}</span>
           <strong class="truncate">${esc(sc.name)}</strong>
           <span class="rc-role-tag is-${esc(sc.role)}">${esc(roleTagText)}</span>
-          <span class="rc-assigned-pill">${_routingChipIcon(sc.agent)}<span class="truncate">${esc(assignedLbl)}</span></span>
         </div>
         <small class="rc-node-duty">${esc(sc.duty || roleInfo.desc)}</small>
         <div class="rc-node-acts">
@@ -576,14 +526,12 @@ function _renderRoutingStageCanvasHtml(r, meta, simStepsById, opts = {}) {
 
   const fbVal = r.executor_fallback || 'auto';
   const fbParams = r.executor_fallback_params || {};
-  const fbBadgeLbl = formatStageBadge(fbVal, fbParams, roleLabel[fbVal] || fbVal);
   const fbPickerId = isFs ? 'routingFsFallback' : 'routingFallback';
   const fallbackCardHtml = `<div class="lw-routing-slot rc-node is-fallback ${armed ? 'is-arm-target' : ''}" data-rc-drop="executor_fallback">
     <div class="lw-routing-slot-head rc-node-head">
       <div class="rc-node-title-row">
         <span class="rc-step-badge">备</span>
         <strong>执行备选顺延</strong>
-        <span class="rc-assigned-pill">${_routingChipIcon(fbVal)}<span class="truncate">${esc(fbBadgeLbl)}</span></span>
       </div>
       <small>主执行关闭或同线并行忙时自动接力</small>
     </div>
@@ -824,7 +772,6 @@ function renderRoutingPolicySection(opts = {}) {
         <strong>${esc(r.summary || '自动均衡调度')}</strong>
         ${inactiveSelected.length ? `<span class="lw-routing-warn">注意：${esc(inactiveSelected.map(x => meta.roleLabel[x] || x).join('、'))} 当前未开启，运行到对应阶段将顺延</span>` : ''}
       </div>
-      ${_renderRoutingPaletteHtml(meta, _routingCanvasState.armedAgent || '')}
       <div class="rc-canvas-toolbar">
         <span class="hint">当前共 ${stages.length} 个执行环节（最多 8 个）</span>
         <div class="rc-toolbar-acts">
@@ -994,7 +941,7 @@ function renderRoutingFullscreenStudio() {
     </header>
     <div class="rc-fs-body">
       <div class="rc-fs-main">
-        ${isRole ? _renderRoutingPaletteHtml(meta, _routingCanvasState.armedAgent || '') : `<div class="rc-strategy-row" role="group" aria-label="智能调度档位">
+        ${isRole ? '' : `<div class="rc-strategy-row" role="group" aria-label="智能调度档位">
           ${[
             ['quality', '质量优先', '复杂任务自动拆解并优先高阶模型/强 Agent'],
             ['balanced', '均衡（推荐）', '按任务特征、历史通过率与并发负载动态选路'],

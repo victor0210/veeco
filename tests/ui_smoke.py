@@ -2635,20 +2635,19 @@ def main():
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="setroutingstrategy"][data-key="balanced"]').click()
 
-            # Switch to Pipeline Canvas (role mode): verify palette click-to-assign + 4 slots + richPicker
+            # Switch to Pipeline Canvas (role mode): verify 4 slots + richPicker (no redundant palette pool)
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot .lw-mode-seg-btn[data-cmd="setroutingmode"][data-key="role"]').click()
             assert b.locator("#settingsModalRoot .lw-routing-grid .lw-routing-slot").count() == 4
-            assert b.locator("#settingsModalRoot .rc-palette [data-rc-chip]").count() >= 4
+            assert b.locator("#settingsModalRoot .rc-palette").count() == 0
             assert b.locator("#settingsModalRoot #routingBriefPlanSwitch").get_attribute("aria-checked") == "true"
             assert "Antigravity 思考 → Codex 执行" in b.locator("#settingsModalRoot .lw-routing-flow-pill strong").inner_text()
             assert b.evaluate("document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length") == 0
-            # Palette click-to-assign onto executor node
-            b.locator('#settingsModalRoot [data-rc-chip="claude"]').click()
+            # Verify richPicker updates executor slot live to Claude Code then back to Codex
+            b.locator('#settingsModalRoot [data-picker-trigger="routingExecutor"]').click()
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
-                b.locator('#settingsModalRoot [data-rc-drop="stage:executor"]').click()
+                b.locator('#apPopover [data-value="claude"]').click()
             assert "Claude Code" in b.locator("#settingsModalRoot .lw-routing-flow-pill strong").inner_text()
-            # Verify richPicker updates executor slot live back to Codex
             b.locator('#settingsModalRoot [data-picker-trigger="routingExecutor"]').click()
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#apPopover [data-value="codex"]').click()

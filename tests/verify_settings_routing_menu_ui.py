@@ -105,13 +105,26 @@ def main():
             b.locator("#settingsModalRoot #set-sec-routing .rc-strategy-row").wait_for(state="visible")
             b.screenshot(path=str(OUT_DIR / "02-desktop-settings-routing-auto-dark.png"))
 
-            # Switch to role canvas mode & light theme
+            # Switch to role canvas mode & assert zero redundant palette / assigned-pill
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot #set-sec-routing [data-cmd="setroutingmode"][data-key="role"]').click()
             b.locator("#settingsModalRoot #set-sec-routing .lw-routing-grid").wait_for(state="visible")
+            assert b.locator("#settingsModalRoot #set-sec-routing .rc-palette").count() == 0
+            assert b.locator("#settingsModalRoot #set-sec-routing .rc-assigned-pill").count() == 0
+            b.screenshot(path=str(OUT_DIR / "03b-desktop-settings-routing-role-dark.png"))
             b.evaluate("document.documentElement.dataset.theme = 'light'")
             b.wait_for_timeout(80)
             b.screenshot(path=str(OUT_DIR / "03-desktop-settings-routing-role-light.png"))
+
+            # Fullscreen studio check -> also zero redundant palette / assigned-pill
+            b.evaluate("document.documentElement.dataset.theme = 'dark'")
+            b.locator('#settingsModalRoot #set-sec-routing [data-cmd="openroutingfullscreen"]').click()
+            b.locator("#routingCanvasFsRoot .rc-fs-dialog").wait_for(state="visible")
+            assert b.locator("#routingCanvasFsRoot .rc-palette").count() == 0
+            assert b.locator("#routingCanvasFsRoot .rc-assigned-pill").count() == 0
+            b.screenshot(path=str(OUT_DIR / "05-desktop-routing-fullscreen-dark.png"))
+            b.locator('#routingCanvasFsRoot button[data-cmd="closeroutingfullscreen"]').click()
+            b.locator("#routingCanvasFsRoot").wait_for(state="hidden")
 
             # Deep-link test: opensettings with set-sec-routing:new opens #set-sec-routing and focuses #routingProfileName
             b.evaluate("() => command('opensettings', 'set-sec-routing:new')")
