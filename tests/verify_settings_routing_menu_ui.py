@@ -91,12 +91,31 @@ def main():
             assert office_idle_style["border"] == "0px" and office_idle_style["shadow"] == "none", f"Idle office nav must have no border/shadow glow: {office_idle_style}"
             pet_idle_bg = b.evaluate("getComputedStyle(document.querySelector('#notchPetToggle')).backgroundColor")
             assert pet_idle_bg in ("rgba(0, 0, 0, 0)", "transparent"), f"Notch pet toggle should use dot only, no active tile highlight: {pet_idle_bg}"
-            b.evaluate("document.documentElement.dataset.theme = 'dark'")
+            assert b.locator("#notchPetToggle svg.icon-color").count() == 1, "Notch pet rail button must render colorful icon-color SVG"
+            b.evaluate("applyTheme('dark'); render();")
             b.wait_for_timeout(80)
+            dark_chrome = b.evaluate("""() => ({
+                sb: getComputedStyle(document.querySelector('#sidebar')).backgroundColor,
+                rail: getComputedStyle(document.querySelector('.sb-rail')).backgroundColor,
+                tb: getComputedStyle(document.querySelector('#appTitlebar')).backgroundColor,
+            })""")
+            assert dark_chrome == {"sb": "rgb(15, 16, 19)", "rail": "rgb(10, 11, 14)", "tb": "rgb(15, 16, 19)"}, f"Dark chrome mismatch: {dark_chrome}"
             b.screenshot(path=str(OUT_DIR / "00a-desktop-rail-office-idle-dark.png"))
-            b.evaluate("document.documentElement.dataset.theme = 'light'")
+            b.locator("#themeToggle").click()
             b.wait_for_timeout(80)
+            light_chrome = b.evaluate("""() => ({
+                sb: getComputedStyle(document.querySelector('#sidebar')).backgroundColor,
+                rail: getComputedStyle(document.querySelector('.sb-rail')).backgroundColor,
+                tb: getComputedStyle(document.querySelector('#appTitlebar')).backgroundColor,
+            })""")
+            assert light_chrome == {"sb": "rgb(242, 244, 247)", "rail": "rgb(233, 236, 239)", "tb": "rgb(242, 244, 247)"}, f"Light chrome must follow light theme: {light_chrome}"
             b.screenshot(path=str(OUT_DIR / "00a-desktop-rail-office-idle-light.png"))
+            b.locator('.sb-sec-btn[data-cmd="orgviewmenu"]').click()
+            b.locator(".ap-org-menu.ap-view-menu").wait_for(state="visible")
+            menu_bg = b.evaluate("getComputedStyle(document.querySelector('.ap-org-menu.ap-view-menu')).backgroundColor")
+            assert menu_bg == "rgb(255, 255, 255)", f"Sidebar dropdown menu must use light surface in light theme, got {menu_bg}"
+            b.screenshot(path=str(OUT_DIR / "00a-desktop-light-sb-menu.png"))
+            b.keyboard.press("Escape")
             b.locator('#officeNav [data-cmd="page"][data-key="office"]').click()
             b.locator("#officeCanvas").wait_for(state="visible")
             office_active_style = b.evaluate("""() => {

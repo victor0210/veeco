@@ -3,7 +3,7 @@ const ICONS = {
     logo: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3.8 6.2H7.9C8.6 6.2 9.2 6.6 9.5 7.2L12.4 13.7L15.4 9.2V4.5C15.4 3.4 16.5 2.8 17.4 3.4L21.3 6.1C21.9 6.5 22.1 7.3 21.8 8.0L16.0 19.8C15.6 20.5 14.9 21.0 14.1 21.0H9.7C8.9 21.0 8.2 20.5 7.8 19.8L2.3 8.4C1.8 7.3 2.6 6.2 3.8 6.2ZM21.5 7.2L15.7 9.6L9.7 20.5L16.2 10.6Z"/></svg>',
     spark: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z"/></svg>',
     office: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="15" rx="2"/><path d="M3 10h18M9 10v9M15 10v9"/><path d="M6 7h.01M9 7h.01M12 7h5"/></svg>',
-    officeWork: '<svg class="icon-color" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7V5.4A1.9 1.9 0 0 1 10.4 3.5h3.2a1.9 1.9 0 0 1 1.9 1.9V7" fill="none" stroke="#F59E0B" stroke-width="2.1" stroke-linecap="round"/><rect x="3" y="7" width="18" height="13.5" rx="3.2" fill="#4F46E5"/><path d="M3 10.2C3 8.43 4.43 7 6.2 7h11.6C19.57 7 21 8.43 21 10.2v2.1c0 .68-.46 1.27-1.12 1.43l-5.88 1.42a8 8 0 0 1-4 0L4.12 13.73A1.47 1.47 0 0 1 3 12.3v-2.1z" fill="#38BDF8"/><rect x="9.7" y="11.7" width="4.6" height="3.1" rx="1" fill="#FBBF24"/><circle cx="18.3" cy="8.4" r="2.1" fill="#10B981" stroke="#18191D" stroke-width="1.2"/></svg>',
+    officeWork: '<svg class="icon-color" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 7V5.4A1.9 1.9 0 0 1 10.4 3.5h3.2a1.9 1.9 0 0 1 1.9 1.9V7" fill="none" stroke="#F59E0B" stroke-width="2.1" stroke-linecap="round"/><rect x="3" y="7" width="18" height="13.5" rx="3.2" fill="#4F46E5"/><path d="M3 10.2C3 8.43 4.43 7 6.2 7h11.6C19.57 7 21 8.43 21 10.2v2.1c0 .68-.46 1.27-1.12 1.43l-5.88 1.42a8 8 0 0 1-4 0L4.12 13.73A1.47 1.47 0 0 1 3 12.3v-2.1z" fill="#38BDF8"/><rect x="9.7" y="11.7" width="4.6" height="3.1" rx="1" fill="#FBBF24"/><circle cx="18.3" cy="8.4" r="2.1" fill="#10B981" stroke="var(--bg-sidebar-rail, #0E0F12)" stroke-width="1.2"/></svg>',
     inbox: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>',
     flow: '<svg class="icon" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg>',
     target: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
@@ -85,6 +85,7 @@ const ICONS = {
     deepseek: '<svg class="icon" viewBox="0 0 24 24"><path d="M3 13c2.5-5 6-7 10.5-6.5 3.6.4 6.2 2.4 7.5 5.5-2.1-.6-4.1-.2-5.7 1.1-1.9 1.6-4.1 2.9-7.1 2.9-2.2 0-3.9-1-5.2-3z"/><circle cx="14.5" cy="10.5" r="1" fill="currentColor" stroke="none"/></svg>',
     server: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></svg>',
     pet: '<svg class="icon" viewBox="0 0 24 24"><path d="M5 10c0-2.8 3.1-5 7-5s7 2.2 7 5v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4v-5z"/><path d="M7.5 6.5L6 3.5l3.5 1.5M16.5 6.5L18 3.5l-3.5 1.5"/><circle cx="9.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><path d="M10.5 14.5c.9.7 2.1.7 3 0"/></svg>',
+    petColor: '<svg class="icon-color" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.4 9.5L4.5 4.4c-.14-.76.64-1.34 1.32-.98l4.5 2.4z" fill="#F59E0B"/><path d="M18.6 9.5l.9-5.1c.14-.76-.64-1.34-1.32-.98l-4.5 2.4z" fill="#F59E0B"/><path d="M6.3 8.1l-.55-2.6 2.55 1.35z" fill="#FDA4AF"/><path d="M17.7 8.1l.55-2.6-2.55 1.35z" fill="#FDA4AF"/><path d="M4.2 11.4c0-3.3 3.4-5.9 7.8-5.9s7.8 2.6 7.8 5.9v3.6a4.8 4.8 0 0 1-4.8 4.8H9a4.8 4.8 0 0 1-4.8-4.8v-3.6z" fill="#FBBF24"/><path d="M6.4 13.8c0-1.9 2.5-3.3 5.6-3.3s5.6 1.4 5.6 3.3v1.3a3.6 3.6 0 0 1-3.6 3.6h-4a3.6 3.6 0 0 1-3.6-3.6v-1.3z" fill="#FEF3C7"/><circle cx="7.4" cy="14.1" r="1.35" fill="#FB7185" opacity="0.58"/><circle cx="16.6" cy="14.1" r="1.35" fill="#FB7185" opacity="0.58"/><circle cx="9.2" cy="11.8" r="1.3" fill="#1E293B"/><circle cx="14.8" cy="11.8" r="1.3" fill="#1E293B"/><circle cx="9.6" cy="11.35" r="0.42" fill="#FFFFFF"/><circle cx="15.2" cy="11.35" r="0.42" fill="#FFFFFF"/><path d="M11.15 13.75h1.7l-.85.85z" fill="#F43F5E"/><path d="M10.1 15.1c.95.85 2.85.85 3.8 0" fill="none" stroke="#92400E" stroke-width="1.35" stroke-linecap="round"/></svg>',
     terminal: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M12.5 14.5h4"/></svg>',
     globe: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>',
     plug: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-5 5v5M7 11a5 5 0 0 0 5 5"/></svg>',
@@ -500,7 +501,7 @@ function applyTheme(mode,persist=true){
   if(typeof document!=='undefined'){
     document.documentElement.dataset.theme=m;
     const meta=document.querySelector('meta[name="theme-color"]');
-    if(meta)meta.setAttribute('content',m==='dark'?'#0b1120':'#0f172a');
+    if(meta)meta.setAttribute('content',m==='dark'?'#0F1013':'#F2F4F7');
   }
   if(persist){try{localStorage.setItem(THEME_STORAGE_KEY,m);}catch{}}
   return m;
@@ -3010,7 +3011,7 @@ function shell(opts={}){
   if(petBtn){
     const petOn=data?.notch_pet?.enabled!==false;
     const petTip=petOn?'隐藏刘海屏 Agent 桌宠':'显示刘海屏 Agent 桌宠';
-    petBtn.innerHTML=ICONS.pet;
+    petBtn.innerHTML=ICONS.petColor;
     petBtn.classList.toggle('is-pet-on',petOn);
     petBtn.dataset.tip=petTip;
     petBtn.dataset.tipPos='right';
