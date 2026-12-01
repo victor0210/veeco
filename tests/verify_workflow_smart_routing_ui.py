@@ -165,9 +165,10 @@ def main() -> None:
             desk_overflow = desk.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
             assert not desk_overflow, "Desktop page must have zero horizontal overflow"
 
-            # 3. Onboarding Step 2 Sandbox Dark
+            # 3. Onboarding Step 2 Sandbox Dark — workflow topbar removed; launch via command/settings
             desk.evaluate("document.documentElement.dataset.theme = 'dark'")
-            desk.locator("[data-cmd='wfsimnewuser']").click()
+            assert desk.locator("#root > header.topbar.is-office-bar").count() == 0, "Redundant workflow desktop topbar must be removed"
+            desk.evaluate("command('wfsimnewuser')")
             desk.locator("[data-cmd='wfobscan']").click()
             next_btn = desk.locator(".wf-ob-foot [data-cmd='wfobstep'][data-key='2']:not([disabled])")
             next_btn.wait_for()

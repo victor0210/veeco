@@ -171,8 +171,9 @@ def main():
                 assert b.locator("#wfInspectorForm .wf-skill-status-pill").inner_text().strip() == "自动按需"
                 b.screenshot(path=str(OUT_DIR / "04-desktop-workflow-skills-auto-dark.png"))
 
-                # 5. Onboarding Step 2 sandbox (dark mode)
-                b.locator('[data-cmd="wfsimnewuser"]').click()
+                # 5. Onboarding Step 2 sandbox (dark mode) — workflow topbar removed; launch via command/settings
+                assert b.locator("#root > header.topbar.is-office-bar").count() == 0, "Redundant workflow desktop topbar must be removed"
+                b.evaluate("command('wfsimnewuser')")
                 b.locator("#workflowOnboardRoot .wf-ob-dialog").wait_for(state="visible")
                 with b.expect_response(lambda res: res.url.endswith("/api/workflow/hub/discover") and res.status == 200):
                     b.locator('#workflowOnboardRoot [data-cmd="wfobscan"]').click()

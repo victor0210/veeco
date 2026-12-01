@@ -182,8 +182,8 @@ def _run_onboarding_blank(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox) ->
             page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').wait_for(state="visible")
             page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').click()
         page.locator("#workflowOnboardRoot").wait_for(state="hidden")
-        page.locator('.mode-switch [data-key="office"]').wait_for(state="visible")
-        page.locator('.mode-switch [data-key="office"]').click()
+        page.locator('#officeNav').wait_for(state="visible")
+        page.locator('#officeNav').click()
         page.locator("#officeCanvas").wait_for(state="visible")
         return "Configured standalone model pointing to mock OpenAI server, unlocked gate, and entered Office"
 
@@ -232,8 +232,8 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
         page.locator('[data-cmd="wfobstep"][data-key="2"]').last.click()
         page.locator('[data-cmd="wfobcomplete"]').wait_for(state="visible")
         page.locator('[data-cmd="wfobcomplete"]').click()
-        page.locator('.mode-switch [data-key="office"]').wait_for(state="visible")
-        page.locator('.mode-switch [data-key="office"]').click()
+        page.locator('#officeNav').wait_for(state="visible")
+        page.locator('#officeNav').click()
         page.locator("#officeCanvas").wait_for(state="visible")
         # Also register a ready standalone model pointing to local MockOpenAIServer for model-selection tests
         assert sb.store is not None

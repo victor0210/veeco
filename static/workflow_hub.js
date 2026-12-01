@@ -1520,20 +1520,13 @@ function workflowHubView() {
   const stages = draft.stages || [];
   const health = _wfEvaluateGraphHealth(stages, draft.edges, catalog);
 
-  const headerActions = `
-    ${typeof modeSwitcher === 'function' ? modeSwitcher('workflow') : ''}
-    <span class="topbar-sep desktop-only" aria-hidden="true"></span>
-    <button type="button" class="btn-sm" data-cmd="wfsimnewuser">${ICONS.spark}<span>模拟新用户引导</span></button>
-    ${workflowHubState.dirty ? `<button type="button" class="btn-sm primary" data-cmd="wfsavedraft" ${workflowHubState.busy ? 'disabled' : ''}>${workflowHubState.busy ? '保存中…' : '保存画布'}</button>` : ''}
-  `;
-
   const drawerHtml = _wfRenderNodeDrawerHtml(draft, workflowHubState.selectedId, catalog, baseHub, {
     onboarding: false,
     open: Boolean(workflowHubState.inspectorOpen),
   });
   const composerHtml = _wfRenderBottomComposerHtml(workflowHubState, { onboarding: false, stages });
 
-  return `${topbar('流程编排', headerActions, '无限画布 · 节点可插拔', { keepDesktopBar: true, hideDesktopTitle: true })}
+  return `${topbar('流程编排', '', '')}
     <div class="wf-page-shell ${workflowHubState.fullscreen ? 'is-fullscreen-mode' : ''}">
       <div class="wf-comfy-layout is-single-col ${workflowHubState.fullscreen ? 'is-fullscreen' : ''}">
         ${_wfRenderComfyCanvasHtml(stages, workflowHubState.selectedId, catalog, workflowHubState.vp, {
