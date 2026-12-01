@@ -2613,7 +2613,8 @@ def main():
             if b.locator('#settingsModalRoot #set-sec-ai [data-cmd="togglecliagent"][data-key="antigravity:1"]').count() > 0:
                 b.locator('#settingsModalRoot #set-sec-ai [data-cmd="togglecliagent"][data-key="antigravity:1"]').click()
                 b.locator('#settingsModalRoot #set-sec-ai [data-cmd="togglecliagent"][data-key="antigravity:0"]').wait_for()
-            b.locator("#settingsModalRoot .lw-routing-box").wait_for()
+            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
+            b.locator("#settingsModalRoot #set-sec-routing .lw-routing-box").wait_for()
             # Test Smart Mode (strategy preset + NL preference + live simulator)
             with b.expect_response(lambda res: res.url.endswith("/api/providers/routing") and res.status == 200):
                 b.locator('#settingsModalRoot [data-cmd="setroutingstrategy"][data-key="fast"]').click()
@@ -2914,8 +2915,9 @@ def main():
 
             mobile_go(a, "settings")
             a.get_by_role("heading", name="本机 Agent", exact=True).wait_for()
-            a.locator(".lw-routing-grid").wait_for()
-            a.locator(".lw-routing-box").scroll_into_view_if_needed()
+            a.locator('.settings-nav-list.is-mobile [data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
+            a.locator("#set-sec-routing .lw-routing-grid").wait_for()
+            a.locator("#set-sec-routing .lw-routing-box").scroll_into_view_if_needed()
             a.wait_for_timeout(120)
             assert a.evaluate("document.documentElement.scrollWidth <= innerWidth")
             capture(a, "97-mobile-routing")

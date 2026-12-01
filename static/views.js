@@ -3914,10 +3914,12 @@ function settingsView(opts={}){
   }));
   const pluggableSection=typeof renderProviderHubSection==='function'?renderProviderHubSection({hideHeader:true}):'';
   const standaloneSection=typeof renderStandaloneModelsSection==='function'?renderStandaloneModelsSection():'';
+  const routingSection=typeof renderRoutingPolicySection==='function'?renderRoutingPolicySection({standalone:true}):'';
   const prov=data.providers||{};
   const allClis=Array.isArray(prov.cli_agents)?prov.cli_agents:[];
   const enabledClis=allClis.filter(c=>c&&c.enabled);
   const enabledModels=typeof enabledModelAgentEntries==='function'?enabledModelAgentEntries():[];
+  const routingProfiles=Array.isArray(prov?.routing?.profiles)?prov.routing.profiles:[];
   const staleDesktopCount=(data.devices||[]).filter(d=>!d.current&&(d.name==='本机桌面'||d.name==='桌面浏览器')).length;
   const provReady=enabledClis.length>0||enabledModels.length>0;
   const curLocale=(typeof ApliotI18n!=='undefined'?ApliotI18n.getLocale():(data?.ui_prefs?.locale==='en'?'en':'zh-CN'));
@@ -4076,6 +4078,11 @@ function settingsView(opts={}){
     {id:'set-sec-models',navLabel:'独立模型',navIcon:ICONS.server,navCount:enabledModels.length?String(enabledModels.length):'',
       title:'独立模型',desc:'直接接入 OpenAI / Anthropic / Gemini / 通义千问 / Ollama 等模型 API，可直接派工执行，无需依赖本机 CLI',
       customBody:standaloneSection,
+      sections:[],
+      foot:''},
+    {id:'set-sec-routing',navLabel:'调度策略',navIcon:ICONS.sliders,navCount:routingProfiles.length?String(routingProfiles.length):'',
+      title:'调度策略',desc:'选定智能调度档位、自然语言偏好、分工画布与自定义调度策略，系统按规则自动为任务择优派工',
+      customBody:routingSection,
       sections:[],
       foot:''},
     {id:'set-sec-appearance',navLabel:'外观与界面',navIcon:ICONS.palette,navCount:'',

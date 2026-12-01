@@ -736,6 +736,20 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
     return;
   }
 
+  if(scope==='wf-main'||scope==='wf-ob'){
+    if(typeof applyWorkflowStageEngineSelection==='function'){
+      applyWorkflowStageEngineSelection({
+        isOb:scope==='wf-ob',
+        stageId:routingSlot,
+        agent:nextAgent,
+        modelParams:compactParams,
+        keepOpen,
+        triggerEl,
+      });
+    }
+    return;
+  }
+
   if(scope==='routing-stage'||scope==='routing-fallback'||scope==='routing-lane'){
     if(typeof syncExecCascadeTrigger==='function'){
       syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
@@ -2088,6 +2102,14 @@ async function refreshCliModelsForPopover(aid,{silent=false}={}){
   try{
     const r=await api('/api/providers/cli-models',{agent:cleanAid});
     if(r?.state)data=r.state;
+    if(typeof workflowHubState!=='undefined'&&Array.isArray(workflowHubState?.ob?.discovery?.builtin_agents)){
+      const cliFresh=(r?.state?.providers?.cli_agents||[]).find(x=>x&&x.id===cleanAid);
+      const nextModels=Array.isArray(r?.models)?r.models:(Array.isArray(cliFresh?.models)?cliFresh.models:null);
+      if(nextModels){
+        const dc=workflowHubState.ob.discovery.builtin_agents.find(x=>x&&x.id===cleanAid);
+        if(dc)dc.models=nextModels;
+      }
+    }
     if(typeof _apMparamsRefreshing!=='undefined')_apMparamsRefreshing.delete(cleanAid);
     if(document.getElementById('apPopover')?.classList.contains('is-exec-cascade')&&typeof refreshExecCascadePopoverInPlace==='function'){
       refreshExecCascadePopoverInPlace();
@@ -2315,11 +2337,11 @@ async function command(cmd,key,triggerEl=null){
       let openNewProfile=false;
       let scrollRouting=false;
       if(key==='set-sec-routing:new'){
-        settingsSection='set-sec-ai';
+        settingsSection='set-sec-routing';
         openNewProfile=true;
         scrollRouting=true;
       }else if(key==='set-sec-routing'){
-        settingsSection='set-sec-ai';
+        settingsSection='set-sec-routing';
         scrollRouting=true;
       }else if(key){
         settingsSection=key;
@@ -2347,7 +2369,7 @@ async function command(cmd,key,triggerEl=null){
     case 'editroutingprofile':{
       closeSessionMenu();
       if(modal.open)close();
-      settingsSection='set-sec-ai';
+      settingsSection='set-sec-routing';
       const pr=(data?.providers?.routing?.profiles||[]).find(x=>x&&x.id===key);
       if(pr&&window._routingUiState){
         window._routingUiState.creatingProfile=false;

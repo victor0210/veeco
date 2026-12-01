@@ -735,7 +735,8 @@ function _renderCompositeProfileEditorHtml(r, pickerFn) {
   </div>`;
 }
 
-function renderRoutingPolicySection() {
+function renderRoutingPolicySection(opts = {}) {
+  const standalone = Boolean(opts?.standalone);
   const prov = getProvidersState();
   const r = prov.routing || {
     mode: 'auto',
@@ -890,11 +891,14 @@ function renderRoutingPolicySection() {
 
   const profilesBarHtml = _renderRoutingProfilesBarHtml(r, { compact: true });
   const isCompositeMode = Boolean((_routingCanvasState.creatingProfile || _routingCanvasState.editingProfileId) && _routingCanvasState.profileKind === 'composite');
+  const headTitle = standalone
+    ? (isCompositeMode ? '组合策略编排' : (isRole ? '分工画布模式' : '智能调度模式'))
+    : '调度策略';
 
   return `<div class="lw-routing-box">
     <div class="lw-routing-head">
       <div>
-        <strong>调度策略</strong>
+        <strong>${headTitle}</strong>
         <small>${isCompositeMode ? '按场景自动分发或顺序串联多套策略' : (isRole ? '自由增删流水线环节与全屏画布编排' : '选定档位或写一句偏好，系统自动为任务择优派工')}</small>
       </div>
       <div class="rc-head-ctrls">
@@ -1430,7 +1434,6 @@ function renderProviderHubSection(opts = {}) {
         : `<div class="lw-agent-empty">未检测到 Codex / Claude Code / Antigravity / Gemini CLI，可点击「+ 手动添加」指定路径，或在「独立模型 API」接入模型。</div>`}
     </div>
     ${renderCustomAgentsSection()}
-    ${compact ? '' : renderRoutingPolicySection()}
   </div>`;
 }
 

@@ -309,7 +309,8 @@ def main():
 
             # 2c. Verify Routing Canvas stage nodes (`分工画布`) can switch specific models + effort via 3-level cascade
             b.get_by_role("button", name="接入与设置", exact=True).click()
-            b.locator("#settingsModalRoot #set-sec-ai .lw-routing-box").wait_for(state="visible")
+            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
+            b.locator("#settingsModalRoot #set-sec-routing .lw-routing-box").wait_for(state="visible")
             b.locator('#settingsModalRoot .lw-routing-box [data-cmd="setroutingmode"][data-key="role"]').click()
             b.locator('#settingsModalRoot [data-picker-trigger="routingExecutor"]').wait_for(state="visible")
             b.locator('#settingsModalRoot [data-picker-trigger="routingExecutor"]').click()
