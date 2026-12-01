@@ -100,7 +100,7 @@ def main():
             b.locator("dialog#modal").wait_for(state="hidden")
             assert "代码深度交付" in b.locator('[data-picker-trigger="officeOmniAgent"]').inner_text()
 
-            # Seed mixed built-in + custom agent health states to verify ALL 4 states (待联通测试/正常/异常/联通测试中)
+            # Seed mixed built-in + custom agent health states to verify ALL 4 states (待检查/正常/异常/检查中…)
             with s.tx() as db:
                 cfg_row = db.execute("SELECT value FROM meta WHERE key='providers:config'").fetchone()
                 cfg_obj = json.loads(cfg_row["value"]) if cfg_row and cfg_row["value"] else {}
@@ -145,10 +145,16 @@ def main():
             total_cards = b.locator("#settingsModalRoot #set-sec-ai .lw-agent-list .lw-agent-card").count()
             total_badges = b.locator("#settingsModalRoot #set-sec-ai .lw-agent-list .lw-health-badge").count()
             assert total_cards >= 5 and total_badges == total_cards, f"Every agent card must show a health badge ({total_badges}/{total_cards})"
-            # Verify loading state (联通测试中) renders cleanly on a built-in CLI row too
-            b.evaluate("() => { onboardingUi.checkingAgentIds.add('claude'); render(); }")
-            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-loading").count() == 1
-            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-ok").count() >= 2
+            # Verify no typo '联通', no duplicate right-side 复检/测试中 buttons, and model-refresh icon sits in right controls (not next to health badge)
+            ai_text = b.locator("#settingsModalRoot").inner_text()
+            assert "联通" not in ai_text, f"Found typo '联通' in settings UI"
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-agent-lead .lw-model-refresh-btn").count() == 0, "Model refresh icon must not sit beside health badge"
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-agent-ext-acts [data-cmd='testcustomagent']").count() == 0, "Custom rows must not duplicate health re-check button on right"
+            # Verify loading state (检查中…) renders cleanly on both built-in CLI row and header button
+            b.evaluate("() => { onboardingUi.checkAllBusy = true; onboardingUi.checkingAgentIds.add('claude'); onboardingUi.checkingAgentIds.add('cli:hermes'); render(); }")
+            assert b.locator('#settingsModalRoot [data-cmd="checkallcustomagents"]').inner_text().strip() == "检查中…"
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-loading").count() == 2
+            assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-ok").count() >= 1
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-err").count() == 2
             assert b.locator("#settingsModalRoot #set-sec-ai .lw-health-badge.is-muted").count() >= 1
             assert b.locator('#settingsModalRoot [data-cmd="checkallcustomagents"]').count() == 1
@@ -168,7 +174,7 @@ def main():
             b.evaluate("document.documentElement.dataset.theme = 'light'")
             b.wait_for_timeout(80)
             b.screenshot(path=str(OUT_DIR / "01b-desktop-settings-ai-clean-light.png"))
-            b.evaluate("() => { onboardingUi.checkingAgentIds.clear(); document.documentElement.dataset.theme = 'dark'; render(); }")
+            b.evaluate("() => { onboardingUi.checkAllBusy = false; onboardingUi.checkingAgentIds.clear(); document.documentElement.dataset.theme = 'dark'; render(); }")
 
             # Click 调度策略 menu item -> smart mode + canvas mode + collapsed advanced fold
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()

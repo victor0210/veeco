@@ -4199,8 +4199,8 @@ async function command(cmd,key,triggerEl=null){
       try{
         const res=await api('/api/providers/agents/custom',{action:'test',id:key});
         if(res.state)data=res.state;
-        if(res.ok)toast(`✓ ${res.name||''} 联通正常 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
-        else toast(`${res.name||''} 联通异常：${res.health_summary||res.error||'请检查配置'}`);
+        if(res.ok)toast(`✓ ${res.name||''} 检查正常 (${(Number(res.ms||0)/1000).toFixed(1)}s)`);
+        else toast(`${res.name||''} 检查异常：${res.health_summary||res.error||'请检查配置'}`);
       }finally{
         if(typeof onboardingUi!=='undefined'&&onboardingUi.checkingAgentIds instanceof Set){
           onboardingUi.checkingAgentIds.delete(key);
@@ -4241,8 +4241,8 @@ async function command(cmd,key,triggerEl=null){
           }
         };
         await Promise.all(Array.from({length:Math.min(4,allIds.length)},()=>worker()));
-        if(badCnt===0)toast(`✓ 联通测试完成：全部 ${okCnt} 个正常`);
-        else toast(`联通测试完成：${okCnt} 个正常，${badCnt} 个异常`);
+        if(badCnt===0)toast(`✓ 健康检查完成：全部 ${okCnt} 个正常`);
+        else toast(`健康检查完成：${okCnt} 个正常，${badCnt} 个异常`);
       }finally{
         if(typeof onboardingUi!=='undefined'){
           onboardingUi.checkAllBusy=false;
@@ -4268,8 +4268,8 @@ async function command(cmd,key,triggerEl=null){
       const res=await api('/api/providers/agents/custom',{action:'open_login',id:key});
       const cmd=String(res.command||'').trim();
       if(cmd&&navigator.clipboard?.writeText){navigator.clipboard.writeText(cmd).catch(()=>{});}
-      if(res.opened)toast(`已在终端运行「${cmd}」，完成后点「复检」`);
-      else if(cmd)toast(`已复制登录命令「${cmd}」，请在终端运行后点「复检」`);
+      if(res.opened)toast(`已在终端运行「${cmd}」，完成后点击状态标签复检`);
+      else if(cmd)toast(`已复制登录命令「${cmd}」，请在终端运行后点击状态标签复检`);
       break;}
     case 'copyagentfix':{
       const ca=(data?.providers?.custom_agents||[]).find(x=>x&&x.id===key)

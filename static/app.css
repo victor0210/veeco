@@ -3780,6 +3780,8 @@ html[data-theme="dark"] .lw-health-badge.is-muted{color:var(--ink-3);background:
 .lw-agent-rm-btn:hover{color:#EF4444;background:var(--bg-hover)}
 .lw-agent-diag{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px 6px 12px;margin-left:34px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);font-size:11.5px;line-height:1.4;color:var(--ink-2);flex-wrap:wrap}
 .lw-agent-diag-msg{flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lw-agent-diag-acts{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
+.lw-diag-fix-btn{height:24px;min-height:24px;padding:0 8px;font-size:11px;border-radius:6px}
 .lw-agent-cmd-chip{display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;border:1px solid var(--border);background:var(--bg-card);color:var(--ink);font-size:11px;cursor:pointer;flex-shrink:0;transition:border-color .12s ease,background .12s ease}
 .lw-agent-cmd-chip:hover{border-color:var(--border-strong);background:var(--bg-hover)}
 .lw-agent-cmd-chip code{font-family:var(--font-mono);font-size:11px;background:transparent;padding:0;border:0}
@@ -4246,8 +4248,9 @@ html[data-theme="dark"] .rc-canvas.is-compact-canvas{background-image:none}
   .lw-cli-model-picker,.lw-cli-model-picker .ap-picker-btn{max-width:100%}
   .lw-agent-card{padding:10px 12px}
   .lw-agent-main-row{flex-wrap:wrap;gap:8px}
-  .lw-agent-right{width:100%;justify-content:space-between;flex-wrap:wrap;gap:6px}
-  .lw-agent-inline-ctrls{flex-wrap:wrap}
+  .lw-agent-right{width:100%;justify-content:space-between;align-items:center;flex-wrap:nowrap;gap:8px}
+  .lw-agent-inline-ctrls{flex:1;min-width:0;flex-wrap:wrap;gap:4px}
+  .lw-agent-ctrl{margin-left:auto;flex-shrink:0}
   .lw-ctrl-sep{display:none}
 }
 

@@ -1666,18 +1666,18 @@ function renderProviderHubSection(opts = {}) {
   const renderHealthBadgeBtn = (aid, item, { isPending = false } = {}) => {
     if (isPending) return `<span class="lw-health-badge is-muted">待确认</span>`;
     if (isAgentChecking(aid)) {
-      return `<button type="button" class="lw-health-badge is-loading" disabled aria-label="联通测试中"><span class="lw-health-spin" aria-hidden="true"></span><span>联通测试中</span></button>`;
+      return `<button type="button" class="lw-health-badge is-loading" disabled aria-label="健康检查中"><span class="lw-health-spin" aria-hidden="true"></span><span>检查中…</span></button>`;
     }
     const hs = item.health_status || (item.verified_at ? 'healthy' : 'untested');
     const msNote = item.last_latency_ms ? `（${(item.last_latency_ms / 1000).toFixed(1)}s）` : '';
     if (hs === 'healthy') {
-      return `<button type="button" class="lw-health-badge is-ok" data-cmd="testcustomagent" data-key="${esc(aid)}" title="联通正常${msNote}，点击重新测试"><i class="rc-dot is-on"></i><span>正常</span></button>`;
+      return `<button type="button" class="lw-health-badge is-ok" data-cmd="testcustomagent" data-key="${esc(aid)}" title="健康检查正常${msNote}，点击复检"><i class="rc-dot is-on"></i><span>正常</span></button>`;
     }
     if (isUnhealthyStatus(hs)) {
-      const tip = [item.health_summary || item.last_error || '联通异常', '点击重新测试'].filter(Boolean).join(' · ');
+      const tip = [item.health_summary || item.last_error || '健康检查异常', '点击复检'].filter(Boolean).join(' · ');
       return `<button type="button" class="lw-health-badge is-err" data-cmd="testcustomagent" data-key="${esc(aid)}" title="${esc(tip)}"><i class="rc-dot is-err"></i><span>异常</span></button>`;
     }
-    return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="尚未测试联通，点击开始检查"><i class="rc-dot is-off"></i><span>待联通测试</span></button>`;
+    return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="尚未检查，点击开始健康检查"><i class="rc-dot is-off"></i><span>待检查</span></button>`;
   };
 
   const renderInstalledRow = c => {
@@ -1736,12 +1736,16 @@ function renderProviderHubSection(opts = {}) {
         </div>`;
       }
     }
-    const builtinFixBtnHtml = (!compact && isBad && !isChecking && c.fix_kind === 'terminal_login' && c.fix_command)
-      ? `<button type="button" class="btn-sm" data-cmd="logincustomagent" data-key="${esc(c.id)}">${esc(c.fix_label || '终端登录')}</button>`
+    const builtinFixBtnHtml = (!compact && isBad && !isChecking && c.fix_command)
+      ? (c.fix_kind === 'terminal_login'
+          ? `<button type="button" class="btn-sm lw-diag-fix-btn" data-cmd="logincustomagent" data-key="${esc(c.id)}">${esc(c.fix_label || '终端登录')}</button>`
+          : `<button type="button" class="btn-sm lw-diag-fix-btn" data-cmd="copyagentfix" data-key="${esc(c.id)}">${esc(c.fix_label || '复制命令')}</button>`)
+      : '';
+    const refreshModelBtnHtml = showModelRow && c.supports_model_refresh
+      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="刷新 ${esc(title)} 模型列表">${ICONS.refresh}</button>`
       : '';
     const inlineCtrlsHtml = showModelRow && pickerFn
-      ? `<div class="lw-agent-inline-ctrls ${isOn ? '' : 'is-muted'}">
-          ${builtinFixBtnHtml}
+      ? `<div class="lw-agent-inline-ctrls ${isOn && !isBad ? '' : 'is-muted'}">
           ${pickerFn({
             id: 'cliModel_' + c.id,
             title: `${title} 运行模型`,
@@ -1753,10 +1757,8 @@ function renderProviderHubSection(opts = {}) {
             options: modelOpts,
           })}
           ${paramsHtml}
+          ${refreshModelBtnHtml}
         </div><span class="lw-ctrl-sep" aria-hidden="true"></span>`
-      : '';
-    const refreshLeadBtnHtml = showModelRow && c.supports_model_refresh
-      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="刷新 ${esc(title)} 模型列表">${ICONS.refresh}</button>`
       : '';
     const customRowHtml = showModelRow && isCustom
       ? `<div class="lw-cli-model-custom">
@@ -1768,7 +1770,10 @@ function renderProviderHubSection(opts = {}) {
     const diagHtml = (!compact && isBad && !isChecking && (c.health_summary || c.last_error))
       ? `<div class="lw-agent-diag" title="${esc(c.last_error || c.health_summary || '')}">
           <span class="lw-agent-diag-msg">${esc(c.health_summary || c.last_error)}</span>
-          ${c.fix_command ? `<button type="button" class="lw-agent-cmd-chip" data-cmd="copyagentfix" data-key="${esc(c.id)}" title="点击复制命令"><code>${esc(c.fix_command)}</code></button>` : ''}
+          <div class="lw-agent-diag-acts">
+            ${c.fix_command ? `<button type="button" class="lw-agent-cmd-chip" data-cmd="copyagentfix" data-key="${esc(c.id)}" title="点击复制命令"><code>${esc(c.fix_command)}</code></button>` : ''}
+            ${builtinFixBtnHtml}
+          </div>
         </div>`
       : '';
     const tipText = [cliRoleShortDesc(c), c.path || c.executable].filter(Boolean).join(' · ') || title;
@@ -1778,7 +1783,6 @@ function renderProviderHubSection(opts = {}) {
           <span class="lw-agent-ico" aria-hidden="true">${cliIcoFn(c.id)}</span>
           <strong class="lw-agent-name">${esc(title)}</strong>
           ${!compact ? renderHealthBadgeBtn(c.id, c) : ''}
-          ${refreshLeadBtnHtml}
         </div>
         <div class="lw-agent-right">
           ${inlineCtrlsHtml}
@@ -1901,7 +1905,6 @@ function renderProviderHubSection(opts = {}) {
       }
     }
 
-    const checkLbl = isChecking ? '测试中…' : (hs === 'untested' ? '联通测试' : '复检');
     const diagHtml = (!isPending && isBad && !isChecking && (ca.health_summary || ca.last_error))
       ? `<div class="lw-agent-diag" title="${esc(ca.last_error || ca.health_summary || '')}">
           <span class="lw-agent-diag-msg">${esc(ca.health_summary || ca.last_error)}</span>
@@ -1920,7 +1923,6 @@ function renderProviderHubSection(opts = {}) {
         <div class="lw-agent-right">
           <div class="lw-agent-ext-acts">
             ${fixBtnHtml}
-            <button type="button" class="btn-sm subtle" data-cmd="testcustomagent" data-key="${esc(ca.id)}" ${isChecking || isRepairing ? 'disabled' : ''}>${checkLbl}</button>
             <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deletecustomagent" data-key="${esc(ca.id)}" title="移除 ${esc(ca.name)}" aria-label="移除 ${esc(ca.name)}">×</button>
           </div>
           <span class="lw-ctrl-sep" aria-hidden="true"></span>

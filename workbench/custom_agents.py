@@ -14,6 +14,10 @@ import subprocess
 import sys
 import tempfile
 import time
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 import urllib.error
 import urllib.request
 
@@ -378,7 +382,20 @@ def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) ->
             "env_key_hint": env_key_hint,
         }
 
-    # 3. Missing binary
+    # 3. Model catalog / unsupported model / stale CLI client version
+    if any(k in low for k in ("model_not_in_accessible_catalog", "model_not_found", "model is not supported", "not supported when using codex")):
+        upgrade_cmd = "npm i -g @openai/codex@latest" if slug == "codex" else ""
+        return {
+            "health_status": "config_error",
+            "health_summary": "所选模型不受当前账号支持或 CLI 版本过旧，请切换模型或升级 CLI",
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "copy_cmd" if upgrade_cmd else "",
+            "fix_label": "复制升级命令" if upgrade_cmd else "",
+            "fix_command": upgrade_cmd,
+            "env_key_hint": env_key_hint,
+        }
+
+    # 4. Missing binary
     if "命令未就绪" in cleaned_full or "not found" in low or "no such file" in low:
         return {
             "health_status": "missing",
@@ -390,7 +407,7 @@ def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) ->
             "env_key_hint": "",
         }
 
-    # 4. Timeout
+    # 5. Timeout
     if "超时" in cleaned_full or "timed out" in low or "timeout" in low:
         return {
             "health_status": "error",
@@ -1002,7 +1019,56 @@ def _apply_probe_result_to_raw(entry: dict, res: dict, ts: int) -> None:
 BUILTIN_CLI_IDS = ("codex", "claude", "antigravity", "gemini")
 
 
-def _probe_builtin_cli(cli_item: dict, timeout: int = 20) -> dict:
+def _prepare_codex_probe_home(base_dir: str, explicit_model: str = "") -> str:
+    """Create a minimal isolated CODEX_HOME for fast health checks without booting user MCP servers or hooks."""
+    probe_home = Path(base_dir) / ".codex_probe_home"
+    probe_home.mkdir(parents=True, exist_ok=True)
+    raw_home = (os.getenv("CODEX_HOME") or "").strip()
+    src_home = Path(raw_home).expanduser() if raw_home else (Path.home() / ".codex")
+    for fname in ("auth.json", "models_cache.json"):
+        src_file = src_home / fname
+        if src_file.is_file():
+            try:
+                os.symlink(src_file, probe_home / fname)
+            except OSError:
+                try:
+                    shutil.copy2(src_file, probe_home / fname)
+                except OSError:
+                    pass
+    toml_lines: list[str] = ['model_reasoning_effort = "low"']
+    src_cfg = src_home / "config.toml"
+    if src_cfg.is_file() and tomllib is not None:
+        try:
+            parsed = tomllib.loads(src_cfg.read_text(encoding="utf-8"))
+        except Exception:
+            parsed = {}
+        if isinstance(parsed, dict):
+            cfg_model = str(parsed.get("model") or "").strip()
+            if not explicit_model and cfg_model:
+                toml_lines.append(f"model = {json.dumps(cfg_model, ensure_ascii=False)}")
+            cfg_provider = str(parsed.get("model_provider") or "").strip()
+            if cfg_provider:
+                toml_lines.append(f"model_provider = {json.dumps(cfg_provider, ensure_ascii=False)}")
+                mps = parsed.get("model_providers")
+                if isinstance(mps, dict) and isinstance(mps.get(cfg_provider), dict):
+                    mp_obj = mps[cfg_provider]
+                    safe_sec = re.sub(r"[^A-Za-z0-9_-]", "", cfg_provider)
+                    if safe_sec == cfg_provider:
+                        toml_lines.append(f"\n[model_providers.{safe_sec}]")
+                        for k, v in mp_obj.items():
+                            if not re.fullmatch(r"[A-Za-z0-9_-]+", str(k)):
+                                continue
+                            if isinstance(v, bool):
+                                toml_lines.append(f"{k} = {'true' if v else 'false'}")
+                            elif isinstance(v, (int, float)):
+                                toml_lines.append(f"{k} = {v}")
+                            elif isinstance(v, str):
+                                toml_lines.append(f"{k} = {json.dumps(v, ensure_ascii=False)}")
+    (probe_home / "config.toml").write_text("\n".join(toml_lines) + "\n", encoding="utf-8")
+    return str(probe_home)
+
+
+def _probe_builtin_cli(cli_item: dict, timeout: int = 30) -> dict:
     cid = str(cli_item.get("id") or "").strip().lower()
     bin_path = str(cli_item.get("path") or "").strip() or _resolve_command(str(cli_item.get("executable") or cid))
     label = str(cli_item.get("label") or cid)
@@ -1038,10 +1104,15 @@ def _probe_builtin_cli(cli_item: dict, timeout: int = 20) -> dict:
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=f"veeco-cli-check-{cid}-") as td:
+        probe_env: dict[str, str] | None = None
+        if cid == "codex":
+            probe_env = dict(os.environ)
+            probe_env["CODEX_HOME"] = _prepare_codex_probe_home(td, explicit_model=model)
         try:
             res = subprocess.run(
                 cmd_args,
                 cwd=td,
+                env=probe_env,
                 input=stdin_text,
                 capture_output=True,
                 text=True,

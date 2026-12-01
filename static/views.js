@@ -3463,11 +3463,13 @@ function agentRows(){
   const clis=Array.isArray(data.providers?.cli_agents)?data.providers.cli_agents:[];
   const customs=Array.isArray(data.providers?.custom_agents)?data.providers.custom_agents:[];
   const detectedCount=clis.filter(c=>c&&c.installed).length+customs.filter(c=>c&&c.installed).length;
+  const unhealthyStatuses=['auth_required','config_error','error','missing'];
   const enabledClis=clis.filter(c=>c&&c.enabled);
-  const enabledHealthyCustoms=customs.filter(c=>c&&c.enabled&&!['auth_required','config_error','error','missing'].includes(c.health_status));
-  const enabledAllLabels=[...enabledClis.map(c=>c.label),...enabledHealthyCustoms.map(c=>c.name)];
+  const enabledHealthyClis=enabledClis.filter(c=>!unhealthyStatuses.includes(c.health_status));
+  const enabledHealthyCustoms=customs.filter(c=>c&&c.enabled&&!unhealthyStatuses.includes(c.health_status));
+  const enabledAllLabels=[...enabledHealthyClis.map(c=>c.label),...enabledHealthyCustoms.map(c=>c.name)];
   const poolRow=enabledAllLabels.length
-    ?{icon:cliIcon(enabledClis[0]?.id||enabledHealthyCustoms[0]?.id||''),name:'已启用 Agent 执行池',desc:enabledAllLabels.join(' · '),tone:'ok',label:`${enabledAllLabels.length} 个在岗`}
+    ?{icon:cliIcon(enabledHealthyClis[0]?.id||enabledHealthyCustoms[0]?.id||''),name:'已启用 Agent 执行池',desc:enabledAllLabels.join(' · '),tone:'ok',label:`${enabledAllLabels.length} 个在岗`}
     :{icon:ICONS.robot,name:'尚未手动启用 Agent',desc:detectedCount?`已检测到 ${detectedCount} 个候选 Agent，请在上方启用任一 Agent`:'本机暂未检测到可用 Agent',tone:'warn',label:'待启用'};
   return [
     poolRow,
@@ -4212,11 +4214,13 @@ function settingsView(opts={}){
   };
   const installedClis=(data?.providers?.cli_agents||[]).filter(c=>c&&c.installed);
   const customAgentList=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents:[];
-  const healthyCustomOnCount=customAgentList.filter(ca=>ca&&ca.enabled&&!['auth_required','config_error','error','missing'].includes(ca.health_status)).length;
-  const totalHealthyAgentCount=enabledClis.length+healthyCustomOnCount;
+  const unhealthyAgentStatuses=['auth_required','config_error','error','missing'];
+  const healthyCliOnCount=enabledClis.filter(c=>!unhealthyAgentStatuses.includes(c.health_status)).length;
+  const healthyCustomOnCount=customAgentList.filter(ca=>ca&&ca.enabled&&!unhealthyAgentStatuses.includes(ca.health_status)).length;
+  const totalHealthyAgentCount=healthyCliOnCount+healthyCustomOnCount;
   const checkAllBusy=typeof onboardingUi!=='undefined'&&Boolean(onboardingUi.checkAllBusy);
   const hasAnyLocalAgent=installedClis.length+customAgentList.length>0;
-  const aiHeadActions=(hasAnyLocalAgent?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${ICONS.check}<span>${checkAllBusy?'联通测试中…':'健康检查'}</span></button>`:'')
+  const aiHeadActions=(hasAnyLocalAgent?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${checkAllBusy?'<span class="lw-health-spin" aria-hidden="true"></span>':ICONS.check}<span>${checkAllBusy?'检查中…':'健康检查'}</span></button>`:'')
     +`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`;
   const groups=[
     {id:'set-sec-ai',navLabel:'本机 Agent',navIcon:ICONS.terminal,navCount:totalHealthyAgentCount?String(totalHealthyAgentCount):'',

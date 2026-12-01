@@ -637,6 +637,48 @@ def _cli_fallback_dirs() -> list[Path]:
     return dirs
 
 
+_CLI_VERSION_CACHE: dict[tuple[str, int], tuple[int, int, int, int, tuple[int, ...]]] = {}
+_CLI_SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
+_CODEX_APP_BUNDLE_BINS: tuple[Path, ...] = (
+    Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+    Path("/Applications/Codex.app/Contents/Resources/codex"),
+)
+
+
+def _cli_semver_key(bin_path: str) -> tuple[int, int, int, int, tuple[int, ...]]:
+    """Return a comparable semver key for a CLI binary, cached by (path, mtime_ns)."""
+    try:
+        st = os.stat(bin_path)
+        cache_key = (bin_path, int(st.st_mtime_ns))
+    except OSError:
+        return (0, 0, 0, 0, ())
+    cached = _CLI_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    key: tuple[int, int, int, int, tuple[int, ...]] = (0, 0, 0, 0, ())
+    try:
+        res = subprocess.run(
+            [bin_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+            shell=False,
+        )
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        m = _CLI_SEMVER_RE.search(out)
+        if m:
+            major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            pre = m.group(4) or ""
+            is_release = 0 if pre else 1
+            pre_nums = tuple(int(tok) for tok in re.findall(r"\d+", pre)) if pre else ()
+            key = (major, minor, patch, is_release, pre_nums)
+    except Exception:
+        key = (0, 0, 0, 0, ())
+    _CLI_VERSION_CACHE[cache_key] = key
+    return key
+
+
 def _find_cli_binary(executable: str, custom_override: str = "") -> str | None:
     cand = (custom_override or "").strip()
     if cand:
@@ -646,11 +688,49 @@ def _find_cli_binary(executable: str, custom_override: str = "") -> str | None:
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
         return None
-    hit = shutil.which(executable)
+    exe = (executable or "").strip()
+    if not exe:
+        return None
+    # Explicit path (e.g. /custom/bin/codex) always wins directly
+    if os.sep in exe or (os.altsep and os.altsep in exe) or exe.startswith("~"):
+        p = Path(exe).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        return shutil.which(exe)
+    if exe == "codex":
+        candidates: list[str] = []
+        seen_real: set[str] = set()
+        raw_paths: list[str] = []
+        hit = shutil.which(exe)
+        if hit:
+            raw_paths.append(hit)
+        for d in _cli_fallback_dirs():
+            raw_paths.append(str(d / exe))
+        for bp in _CODEX_APP_BUNDLE_BINS:
+            raw_paths.append(str(bp))
+        for rp in raw_paths:
+            try:
+                p = Path(rp)
+                if not (p.is_file() and os.access(p, os.X_OK)):
+                    continue
+                real = str(p.resolve())
+                if real in seen_real:
+                    continue
+                seen_real.add(real)
+                candidates.append(str(p))
+            except OSError:
+                continue
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        # Prefer the newest installed codex CLI (e.g. ChatGPT.app bundled newer CLI over stale npm global)
+        return max(candidates, key=_cli_semver_key)
+    hit = shutil.which(exe)
     if hit:
         return hit
     for d in _cli_fallback_dirs():
-        p = d / executable
+        p = d / exe
         try:
             if p.is_file() and os.access(p, os.X_OK):
                 return str(p)

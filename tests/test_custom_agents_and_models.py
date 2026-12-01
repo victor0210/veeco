@@ -362,6 +362,55 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             self.assertEqual(codex_item["health_status"], "healthy")
             self.assertEqual(codex_item["last_latency_ms"], 1230)
 
+    def test_codex_binary_prefers_newer_semver_and_isolated_probe_home(self) -> None:
+        # 1. Model catalog / stale CLI version diagnosis
+        d_model = custom_agents.diagnose_custom_agent_error(
+            'ERROR: {"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-6.2-sol\' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found","subreason":"model_not_in_accessible_catalog"}}',
+            {"slug": "codex", "command": "codex"},
+        )
+        self.assertEqual(d_model["health_status"], "config_error")
+        self.assertEqual(d_model["fix_kind"], "copy_cmd")
+        self.assertIn("@openai/codex@latest", d_model["fix_command"])
+
+        # 2. Isolated CODEX_HOME strips mcp_servers/hooks/plugins while preserving auth.json & model
+        fake_src_home = self.root / "fake_codex_home"
+        fake_src_home.mkdir()
+        (fake_src_home / "auth.json").write_text('{"auth_mode":"chatgpt"}', encoding="utf-8")
+        (fake_src_home / "config.toml").write_text(
+            'model = "gpt-6.2-sol"\n'
+            'model_provider = "openai"\n'
+            'model_reasoning_effort = "high"\n'
+            '[mcp_servers.slow_remote]\nurl = "https://example.invalid/mcp"\n'
+            '[hooks]\nSessionStart = ["sleep 30"]\n',
+            encoding="utf-8",
+        )
+        probe_base = self.root / "probe_base"
+        probe_base.mkdir()
+        with patch.dict(os.environ, {"CODEX_HOME": str(fake_src_home)}):
+            ph = Path(custom_agents._prepare_codex_probe_home(str(probe_base)))
+        self.assertTrue((ph / "auth.json").exists())
+        cfg_txt = (ph / "config.toml").read_text(encoding="utf-8")
+        self.assertIn('model = "gpt-6.2-sol"', cfg_txt)
+        self.assertIn('model_reasoning_effort = "low"', cfg_txt)
+        self.assertNotIn("mcp_servers", cfg_txt)
+        self.assertNotIn("hooks", cfg_txt)
+
+        # 3. _find_cli_binary("codex") picks newest semver candidate over older PATH binary
+        old_bin = self.root / "old_codex"
+        new_bin = self.root / "new_codex"
+        old_bin.write_text("#!/bin/sh\necho codex-cli 0.141.0\n", encoding="utf-8")
+        new_bin.write_text("#!/bin/sh\necho codex-cli 0.171.0-alpha.13.2\n", encoding="utf-8")
+        old_bin.chmod(0o755)
+        new_bin.chmod(0o755)
+        providers._CLI_VERSION_CACHE.clear()
+        with patch("shutil.which", return_value=str(old_bin)), \
+             patch.object(providers, "_cli_fallback_dirs", return_value=[]), \
+             patch.object(providers, "_CODEX_APP_BUNDLE_BINS", (new_bin,)):
+            chosen = providers._find_cli_binary("codex")
+            self.assertEqual(chosen, str(new_bin))
+            # Explicit override still wins unconditionally
+            self.assertEqual(providers._find_cli_binary("codex", str(old_bin)), str(old_bin))
+
 
 if __name__ == "__main__":
     unittest.main()
