@@ -1,0 +1,158 @@
+'use strict';
+(function initApliotNativeBridge() {
+  const host = (typeof window !== 'undefined' && window.__APLIOT_NATIVE_HOST__) || null;
+  const wkHandler = (typeof window !== 'undefined' && window.webkit?.messageHandlers?.apliotNative) || null;
+  const isNative = Boolean(host && typeof host === 'object');
+  const platform = isNative ? String(host.platform || 'macos') : 'web';
+  const capabilities = isNative && host.capabilities && typeof host.capabilities === 'object'
+    ? { ...host.capabilities }
+    : {};
+
+  if (typeof document !== 'undefined' && isNative) {
+    document.documentElement.classList.add('is-native-app', 'is-native-' + platform);
+  }
+
+  let seq = 0;
+  const pending = new Map();
+
+  function invoke(action, params = {}) {
+    if (!isNative) {
+      return Promise.resolve({ ok: false, unsupported: true });
+    }
+    if (typeof host.invoke === 'function') {
+      return Promise.resolve(host.invoke(action, params));
+    }
+    if (!wkHandler) {
+      return Promise.resolve({ ok: false, unsupported: true });
+    }
+    return new Promise((resolve, reject) => {
+      const reqId = 'nat-' + (++seq) + '-' + Date.now();
+      const timer = setTimeout(() => {
+        if (pending.has(reqId)) {
+          pending.delete(reqId);
+          resolve({ ok: false, timeout: true });
+        }
+      }, 15000);
+      pending.set(reqId, {
+        resolve: val => { clearTimeout(timer); resolve(val); },
+        reject: err => { clearTimeout(timer); reject(err); },
+      });
+      try {
+        wkHandler.postMessage({ id: reqId, action, params });
+      } catch (err) {
+        pending.delete(reqId);
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  }
+
+  window.__apliotNativeCallback = function __apliotNativeCallback(reqId, ok, payload) {
+    const entry = pending.get(reqId);
+    if (!entry) return;
+    pending.delete(reqId);
+    if (ok) entry.resolve(payload ?? { ok: true });
+    else entry.reject(new Error(typeof payload === 'string' ? payload : (payload?.error || '原生操作失败')));
+  };
+
+  window.__apliotNativeNavigateTask = async function __apliotNativeNavigateTask(tid, kind = '') {
+    const cleanId = String(tid || '').trim();
+    if (!cleanId) return;
+    try {
+      if (typeof refresh === 'function') await refresh(true);
+      const explicit = String(kind || '').trim().toLowerCase();
+      let resolvedKind = explicit === 'candidate' ? 'candidate' : (explicit === 'task' ? 'task' : '');
+      if (!resolvedKind && typeof data !== 'undefined' && data) {
+        if (Array.isArray(data.tasks) && data.tasks.some(t => t && t.id === cleanId)) resolvedKind = 'task';
+        else if (Array.isArray(data.candidates) && data.candidates.some(c => c && c.id === cleanId)) resolvedKind = 'candidate';
+      }
+      resolvedKind = resolvedKind || 'task';
+      if (typeof openSession === 'function') {
+        await openSession(resolvedKind, cleanId);
+      } else if (typeof selectOfficeItem === 'function') {
+        selectOfficeItem(resolvedKind, cleanId, false);
+      }
+    } catch {}
+  };
+
+  window.__apliotSetNativeFullScreen = function __apliotSetNativeFullScreen(active) {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('is-native-fullscreen', Boolean(active));
+    }
+  };
+  if (typeof document !== 'undefined' && host?.fullScreen) {
+    window.__apliotSetNativeFullScreen(true);
+  }
+
+  window.__apliotNativeBrowserEvent = function __apliotNativeBrowserEvent(state) {
+    if (typeof window !== 'undefined' && typeof window.onNativeEmbeddedBrowserEvent === 'function') {
+      window.onNativeEmbeddedBrowserEvent(state);
+    }
+  };
+
+  window.apliotNative = {
+    isNative,
+    platform,
+    capabilities,
+    revealInFolder: path => invoke('revealInFolder', { path: String(path || '') }),
+    openPath: path => invoke('openPath', { path: String(path || '') }),
+    quickLook: path => invoke('quickLook', { path: String(path || '') }),
+    startDrag: path => invoke('startDrag', { path: String(path || '') }),
+    pickDirectory: (title = '选择目录') => invoke('pickDirectory', { title: String(title || '选择目录') }),
+    notify: (title, body = '', taskId = '') => invoke('notify', {
+      title: String(title || 'Veeco'),
+      body: String(body || ''),
+      taskId: String(taskId || ''),
+    }),
+    openExternal: url => invoke('openExternal', { url: String(url || '') }),
+    setNotchPet: enabled => invoke('setNotchPet', { enabled: Boolean(enabled) }),
+    windowDrag: () => invoke('windowDrag', {}),
+    windowZoom: () => invoke('windowZoom', {}),
+    browserSync: opts => invoke('browserSync', opts || {}),
+    browserNavigate: (url, tabId = '') => invoke('browserNavigate', { url: String(url || ''), ...(tabId ? { tabId: String(tabId) } : {}) }),
+    browserNewTab: (url = '') => invoke('browserNewTab', url ? { url: String(url) } : {}),
+    browserActivateTab: tabId => invoke('browserActivateTab', { tabId: String(tabId || '') }),
+    browserCloseTab: tabId => invoke('browserCloseTab', { tabId: String(tabId || '') }),
+    browserNav: op => invoke('browserNav', { op: String(op || '') }),
+    browserReset: () => invoke('browserReset', {}),
+    browserState: () => invoke('browserState', {}),
+    browserPopupMenu: (items, x, y) => invoke('browserPopupMenu', { items: Array.isArray(items) ? items : [], x: Number(x || 0), y: Number(y || 0) }),
+  };
+
+  if (typeof document !== 'undefined' && isNative) {
+    let lastBarDownTs = 0;
+    let lastBarDownX = 0;
+    let lastBarDownY = 0;
+    let lastZoomTs = 0;
+    const isTitlebarBlank = target => {
+      const bar = target?.closest?.('#appTitlebar');
+      if (!bar) return false;
+      return !target.closest('button, a, input, select, textarea, [data-cmd], [data-ctx-tab], [data-live-cmd], [data-live-act], [data-live-tab], .ap-live-tab, .ap-picker-btn');
+    };
+    document.addEventListener('mousedown', ev => {
+      if (ev.button !== 0 || !isTitlebarBlank(ev.target)) return;
+      const now = Date.now();
+      const dist = Math.hypot((ev.screenX || 0) - lastBarDownX, (ev.screenY || 0) - lastBarDownY);
+      const isSecondClick = ev.detail >= 2 || (now - lastBarDownTs <= 420 && dist <= 6);
+      if (isSecondClick) {
+        lastBarDownTs = 0;
+        lastZoomTs = now;
+        ev.preventDefault();
+        window.apliotNative.windowZoom().catch(() => {});
+        return;
+      }
+      lastBarDownTs = now;
+      lastBarDownX = ev.screenX || 0;
+      lastBarDownY = ev.screenY || 0;
+      window.apliotNative.windowDrag().catch(() => {});
+    });
+    document.addEventListener('dblclick', ev => {
+      if (!isTitlebarBlank(ev.target)) return;
+      const now = Date.now();
+      if (now - lastZoomTs <= 450) return;
+      lastZoomTs = now;
+      ev.preventDefault();
+      window.apliotNative.windowZoom().catch(() => {});
+    });
+  }
+})();

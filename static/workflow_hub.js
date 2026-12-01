@@ -1,0 +1,2479 @@
+/* Unified 7-Stage ComfyUI Infinite Canvas Workflow Hub & Blank-Slate Interactive Onboarding */
+'use strict';
+
+const WF_DEFAULT_SAMPLES = {
+  feishu_req: '飞书研发群消息：把登录接口的报错信息改成带请求追踪号，同时补一组回归测试并总结排查手册。',
+  direct_brief: '整理本周 Q4 自动化覆盖率推进情况，找出阻塞项并给出下周排期建议。',
+  research_distill: '对比三家竞品的网页引导流程与首屏转化设计，形成结论报告并沉淀为团队检查清单。',
+};
+
+const WF_STAGE_DEMO_IO = {
+  ingest: {
+    feishu_req: ['飞书群消息 / Webhook 原始推送', '标准化信号：提取发送人、群上下文与需求全文'],
+    direct_brief: ['主对话 / 快速交办输入（未接外部源）', '标准化信号：直接捕获个人文字与附件需求'],
+    research_distill: ['链接 / 群纪要 / 手动输入混合信号', '标准化信号：聚合多源参考材料并去重编码'],
+  },
+  triage: {
+    feishu_req: ['包含闲聊追问与正文的群消息流', '过滤噪声后提炼：「登录报错补 TraceID 与回归」+ 验收条件'],
+    direct_brief: ['口语化一句话交办', '结构化为待确认/执行卡，判定是否回复已有等待任务'],
+    research_distill: ['零散竞品链接与调研诉求', '识别为可独立验收调研单并补全输出规格'],
+  },
+  goal: {
+    feishu_req: ['已提炼任务卡片', '自动关联「研发稳定性与可观测性」目标，补齐衡量口径'],
+    direct_brief: ['周度进展盘点任务', '自动匹配本组织线「Q4 自动化覆盖率目标」'],
+    research_distill: ['竞品分析任务', '绑定「产品体验与转化优化」长期目标'],
+  },
+  plan: {
+    feishu_req: ['带目标口径的正式任务', '只读定位 server/auth 报错点与测试集，产出 3 步实施计划'],
+    direct_brief: ['Q4 进展盘点任务', '列出需拉取的数据表、历史交付物与阻塞分析框架'],
+    research_distill: ['竞品引导调研单', '拆解体验维度清单与证据采集计划'],
+  },
+  execute: {
+    feishu_req: ['分步改造方案', '改写报错返回结构、运行 pytest/unittest 并生成变更清单'],
+    direct_brief: ['盘点框架', '聚合近 7 天任务状态、识别卡点并草拟下周排期'],
+    research_distill: ['对比采集计划', '逐项核对首屏引导策略并输出对比表与建议'],
+  },
+  review: {
+    feishu_req: ['修改 diff + 测试输出', '独立核对 TraceID 字段与单测全部通过，不达标则自动打回'],
+    direct_brief: ['进展草稿报告', '校验每项阻塞是否均有真实任务状态与数据支撑'],
+    research_distill: ['竞品结论报告', '复核引用链接真实性与结论可操作性'],
+  },
+  distill: {
+    feishu_req: ['交付结果 + 验收轨迹', '沉淀检查项：「接口错误改动必须校验链路 TraceID 透传」'],
+    direct_brief: ['已交付周度排期结论', '提炼周期盘点模版，供下周定时任务直接复用'],
+    research_distill: ['已交付竞品体验报告', '将高质量框架写入工作流模板库并供同类任务注入'],
+  },
+};
+
+const WF_NODE_W = 224;
+const WF_PORT_Y = 46;
+
+const WF_ICON_FIT = '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/><rect x="8.5" y="8.5" width="7" height="7" rx="1"/></svg>';
+const WF_ICON_COMPRESS = '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l6-6M10 14l-6 6"/></svg>';
+
+const workflowHubState = {
+  draft: null,
+  draftSyncedAt: -1,
+  dirty: false,
+  selectedId: 'decompose',
+  inspectorOpen: false,
+  vp: { x: 24, y: 24, zoom: 0.9 },
+  vpInited: false,
+  fullscreen: false,
+  busy: false,
+  feedback: null,
+  architectPrompt: '',
+  architectPlan: null,
+  architectBusy: false,
+  realTestBusy: false,
+  ob: {
+    open: false,
+    autoPrompted: false,
+    mode: 'sandbox', // 'live' | 'sandbox'
+    step: 1,
+    scanned: false,
+    scanning: false,
+    scanError: '',
+    discovery: null,
+    selectedBuiltins: [],
+    selectedEcoSlugs: [],
+    selectedModelIds: [],
+    selectedLocalModels: [],
+    selectedSkills: [],
+    skillQuery: '',
+    skillSource: 'all',
+    inspectorOpen: false,
+    vp: { x: 24, y: 20, zoom: 0.85 },
+    vpInited: false,
+    fullscreen: false,
+    dockCollapsed: false,
+    dockTab: 'inspector', // 'inspector' | 'architect'
+    draft: null,
+    selectedId: 'decompose',
+    architectPrompt: '',
+    architectPlan: null,
+    architectBusy: false,
+    simScenario: 'feishu_req',
+    simSample: WF_DEFAULT_SAMPLES.feishu_req,
+    simResult: null,
+    simBusy: false,
+    simStepIdx: -1,
+  },
+};
+
+function _wfClone(obj) {
+  return JSON.parse(JSON.stringify(obj || {}));
+}
+
+function _wfDefaultStagePos(idx, total = 3) {
+  const n = Math.max(1, Number(total || 3));
+  if (n <= 4) {
+    return { x: 44 + idx * 276, y: 92 };
+  }
+  if (n === 5) {
+    const row = idx < 3 ? 0 : 1;
+    const col = idx < 3 ? idx : idx - 3;
+    return {
+      x: 44 + col * 276 + (row === 1 ? 138 : 0),
+      y: 44 + row * 196,
+    };
+  }
+  const col = idx % 4;
+  const row = Math.floor(idx / 4);
+  return {
+    x: 44 + col * 268,
+    y: 44 + row * 196,
+  };
+}
+
+function _wfDefaultSequentialEdges(stages) {
+  const out = [];
+  for (let i = 0; i < (stages || []).length - 1; i++) {
+    out.push({ id: `e_${stages[i].id}_${stages[i + 1].id}`, from: stages[i].id, to: stages[i + 1].id });
+  }
+  return out;
+}
+
+const _WF_CANONICAL_STAGE_MAP = {
+  ingest: { id: 'ingest', label: '消息接收', phase_group: 'ingest', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '接收飞书/IM/文档或直接交办信号；不接外部消息源时自动以手动交办为入口。', skills: [], custom: false },
+  triage: { id: 'triage', label: '加工处理', phase_group: 'triage', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'confirm', prompt: '过滤无关闲聊，识别对等待任务的回复与重复事项，提炼标题与可检验标准。', skills: [], custom: false },
+  goal: { id: 'goal', label: '目标定制', phase_group: 'goal', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动对齐当前组织线的长期目标，或将模糊需求转化为可衡量目标。', skills: [], custom: false },
+  decompose: { id: 'decompose', label: '任务拆解', phase_group: 'plan', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '只读调研上下文、代码与附件材料，拆解分步可执行方案与风险点。', skills: [], custom: false },
+  execute: { id: 'execute', label: '任务执行', phase_group: 'execute', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '按既定方案调度 Agent、模型或工具链完成修改、验证与交付。', skills: [], custom: false },
+  verify: { id: 'verify', label: '自动验收', phase_group: 'review', optional: false, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '对照验收标准独立核验结果与依据，存在缺项自动打回返工。', skills: [], custom: false },
+  distill: { id: 'distill', label: '经验沉淀复用', phase_group: 'distill', optional: true, enabled: true, ingest_mode: 'hybrid', agent: 'auto', gate: 'auto', prompt: '自动提炼检查项与可复用工作流模板，并在后续同类任务回注。', skills: [], custom: false },
+};
+
+function _wfBuildTplStages(specs) {
+  const n = specs.length;
+  return specs.map((sp, i) => ({
+    ..._wfClone(_WF_CANONICAL_STAGE_MAP[sp.id]),
+    ...sp,
+    pos: _wfDefaultStagePos(i, n),
+  }));
+}
+
+const WF_FALLBACK_TEMPLATES = [
+  {
+    id: 'quick_3',
+    name: '极简 3 步',
+    badge: '默认',
+    summary: '拆解 → 执行 → 验收，单排极简，一句话直接交办即可跑通',
+    stages: _wfBuildTplStages([{ id: 'decompose' }, { id: 'execute' }, { id: 'verify' }]),
+  },
+  {
+    id: 'code_delivery',
+    name: '研发交付',
+    badge: '研发',
+    summary: '架构调研 → 编码实现 → 安全与测试验收 → 经验沉淀，适合开发与修 Bug',
+    stages: _wfBuildTplStages([
+      { id: 'decompose', label: '架构调研' },
+      { id: 'execute', label: '编码实现' },
+      { id: 'verify', label: '安全与测试验收' },
+      { id: 'distill', label: '经验沉淀' },
+    ]),
+  },
+  {
+    id: 'content_research',
+    name: '调研写作',
+    badge: '内容',
+    summary: '资料去噪 → 大纲拆解 → 正文撰写 → 事实核验，适合竞品分析与长文',
+    stages: _wfBuildTplStages([
+      { id: 'triage', label: '资料去噪', gate: 'auto' },
+      { id: 'decompose', label: '大纲拆解' },
+      { id: 'execute', label: '正文撰写' },
+      { id: 'verify', label: '事实核验' },
+    ]),
+  },
+  {
+    id: 'im_assistant',
+    name: '群消息接单',
+    badge: 'IM',
+    summary: '接飞书/IM 群消息 → 加工分拣（人工确认）→ 拆解 → 执行 → 验收',
+    stages: _wfBuildTplStages([
+      { id: 'ingest' },
+      { id: 'triage', gate: 'confirm' },
+      { id: 'decompose' },
+      { id: 'execute' },
+      { id: 'verify' },
+    ]),
+  },
+  {
+    id: 'full_7',
+    name: '7 环全自动闭环',
+    badge: '全景',
+    summary: '完整 7 环全景链路：消息接收、分拣、目标对齐、拆解、执行、验收与经验沉淀',
+    stages: _wfBuildTplStages([
+      { id: 'ingest' },
+      { id: 'triage' },
+      { id: 'goal' },
+      { id: 'decompose' },
+      { id: 'execute' },
+      { id: 'verify' },
+      { id: 'distill' },
+    ]),
+  },
+].map(t => ({ ...t, edges: _wfDefaultSequentialEdges(t.stages) }));
+
+function _wfTemplates() {
+  const srvTpls = data?.workflow_hub?.templates;
+  return Array.isArray(srvTpls) && srvTpls.length ? srvTpls : WF_FALLBACK_TEMPLATES;
+}
+
+function _wfMatchTemplateId(draft, templates = null) {
+  if (!draft) return '';
+  if (draft.template_id) return String(draft.template_id);
+  const sig = (draft.stages || []).map(s => s.id).join(',');
+  if (!sig) return '';
+  const hit = (templates || _wfTemplates()).find(t => (t.stages || []).map(s => s.id).join(',') === sig);
+  return hit ? hit.id : '';
+}
+
+function _wfBuildTemplateDraft(tplId = 'quick_3') {
+  const tpls = _wfTemplates();
+  const tpl = tpls.find(t => t.id === tplId) || tpls[0] || WF_FALLBACK_TEMPLATES[0];
+  const rawStages = _wfClone(tpl.stages || []);
+  const stages = rawStages.map((st, i) => ({
+    ...st,
+    pos: st.pos && typeof st.pos.x === 'number' ? _wfClone(st.pos) : _wfDefaultStagePos(i, rawStages.length),
+  }));
+  const edges = Array.isArray(tpl.edges) && tpl.edges.length ? _wfClone(tpl.edges) : _wfDefaultSequentialEdges(stages);
+  return {
+    version: 1,
+    template_id: tpl.id,
+    name: tpl.id === 'quick_3' ? '极简 3 步闭环' : tpl.name,
+    architect_note: '',
+    stages,
+    edges,
+  };
+}
+
+function _wfBlankStages() {
+  return _wfBuildTemplateDraft('quick_3').stages;
+}
+
+function _wfBaseHub() {
+  const srv = data?.workflow_hub;
+  if (srv && Array.isArray(srv.stages) && srv.stages.length) return srv;
+  const draft = _wfBuildTemplateDraft('quick_3');
+  return {
+    ...draft,
+    updated_at: 0,
+    telemetry: {},
+    recent_tips: [],
+    recent_workflows: [],
+    available_skills: [],
+    templates: WF_FALLBACK_TEMPLATES,
+  };
+}
+
+function _wfEnsureDraft() {
+  const srv = _wfBaseHub();
+  const ts = Number(srv.updated_at || 0);
+  if (!workflowHubState.draft || (workflowHubState.draftSyncedAt !== ts && !workflowHubState.dirty)) {
+    const rawList = srv.stages || _wfBlankStages();
+    const stages = _wfClone(rawList).map((st, i) => ({
+      ...st,
+      pos: st.pos && typeof st.pos.x === 'number' ? st.pos : _wfDefaultStagePos(i, rawList.length),
+    }));
+    workflowHubState.draft = {
+      version: srv.version || 1,
+      template_id: srv.template_id !== undefined ? String(srv.template_id || '') : _wfMatchTemplateId({ stages }),
+      name: srv.name || '极简 3 步闭环',
+      architect_note: srv.architect_note || '',
+      stages,
+      edges: Array.isArray(srv.edges) ? _wfClone(srv.edges) : _wfDefaultSequentialEdges(stages),
+      updated_at: ts,
+    };
+    workflowHubState.draftSyncedAt = ts;
+    workflowHubState.dirty = false;
+  }
+  const stages = workflowHubState.draft.stages || [];
+  if (!stages.some(s => s.id === workflowHubState.selectedId) && stages.length) {
+    workflowHubState.selectedId = stages[0].id;
+  }
+  return workflowHubState.draft;
+}
+
+function _wfAgentCatalog(obState = null) {
+  const list = [{ id: 'auto', label: '自动调度', kind: 'auto', ready: true, desc: '结合上下文、历史表现与并行负载自动选择最优引擎' }];
+  if (obState) {
+    const disc = obState.discovery;
+    if (!disc) return list;
+    const pickedBuiltins = new Set(obState.selectedBuiltins || []);
+    for (const c of (disc.builtin_agents || [])) {
+      if (!pickedBuiltins.has(c.id)) continue;
+      list.push({ id: c.id, label: c.label || c.id, kind: 'cli', ready: true, desc: c.desc || '已授权启用的本机 Agent' });
+    }
+    const pickedEco = new Set(obState.selectedEcoSlugs || []);
+    for (const ec of (disc.ecosystem_agents || [])) {
+      if (!pickedEco.has(ec.slug)) continue;
+      list.push({ id: ec.id, label: ec.name || ec.id, kind: 'custom_cli', ready: true, desc: ec.description || '生态命令行 Agent' });
+    }
+    const pickedModels = new Set(obState.selectedModelIds || []);
+    for (const m of (disc.models || [])) {
+      if (!pickedModels.has(m.id)) continue;
+      list.push({ id: `model:${m.id}`, label: `${m.label || m.id} 模型`, kind: 'model', ready: true, desc: m.model || '已选择独立模型' });
+    }
+    return list;
+  }
+
+  const prov = data?.providers || {};
+  for (const c of (prov.cli_agents || [])) {
+    if (!c.enabled && !c.installed) continue;
+    list.push({
+      id: c.id,
+      label: c.label || c.id,
+      kind: 'cli',
+      ready: Boolean(c.enabled),
+      desc: c.enabled ? '本机 Agent · 已开启' : '本机已检测到 · 未开启',
+    });
+  }
+  for (const ca of (prov.custom_agents || [])) {
+    if (ca.status === 'pending' && !ca.enabled) continue;
+    list.push({ id: ca.id, label: ca.name || ca.id, kind: 'custom_cli', ready: Boolean(ca.enabled), desc: ca.description || '扩展 CLI Agent' });
+  }
+  for (const m of (prov.items || [])) {
+    if (!m || !m.ready) continue;
+    list.push({ id: `model:${m.id}`, label: `${m.label || m.id} 模型`, kind: 'model', ready: Boolean(m.worker_enabled), desc: m.model ? `默认 ${m.model}` : '已接入独立模型' });
+    for (const pm of (m.pinned_models || [])) {
+      list.push({ id: `model:${m.id}:${pm}`, label: `${m.label || m.id}·${pm}`, kind: 'model', ready: Boolean(m.worker_enabled), desc: `指定子模型 ${pm}` });
+    }
+  }
+  return list;
+}
+
+function _wfObSelectedSkillsList(ob) {
+  const discSkills = ob?.discovery?.skills?.items || [];
+  const chosen = new Set(ob?.selectedSkills || []);
+  return discSkills.filter(sk => chosen.has(sk.id));
+}
+
+function _wfAgentLabel(spec, catalog) {
+  if (!spec || spec === 'auto') return '自动调度';
+  const hit = (catalog || _wfAgentCatalog()).find(a => a.id === spec);
+  if (hit) return hit.label;
+  if (typeof agentDisplayLabel === 'function') return agentDisplayLabel(spec);
+  return String(spec);
+}
+
+function _wfPhaseLabel(pg) {
+  const map = { ingest: '① 接收', triage: '② 加工', goal: '③ 目标', plan: '④ 拆解', execute: '⑤ 执行', review: '⑥ 验收', distill: '⑦ 沉淀' };
+  return map[pg] || pg;
+}
+
+function _wfStageTelemetryHint(st, telem) {
+  const t = telem || {};
+  switch (st.phase_group) {
+    case 'ingest':
+      return st.ingest_mode === 'manual_only'
+        ? '仅手动交办入口（未挂外部源）'
+        : `信源 ${Number(t.sources_enabled || 0)} · 文档 ${Number(t.docs_total || 0)} · ${t.feishu_ready ? '飞书就绪' : '按需接入'}`;
+    case 'triage':
+      return `待拍板 ${Number(t.pending_candidates || 0)} · 驱动后台分拣`;
+    case 'goal':
+      return `活跃目标 ${Number(t.active_goals || 0)} 项`;
+    case 'plan':
+      return '同步调度画布 · 规划节点';
+    case 'execute':
+      return `推进中 ${Number(t.running_tasks || 0)} · 同步调度画布`;
+    case 'review':
+      return `已交付 ${Number(t.done_tasks || 0)} · 不达标自动打回`;
+    case 'distill':
+      return `检查项 ${Number(t.tips_active || 0) + Number(t.tips_trial || 0)} · 模板 ${Number(t.workflows_count || 0)}`;
+    default:
+      return '';
+  }
+}
+
+/* ============================================================================
+ * ComfyUI Infinite Node-Graph Canvas Renderer + Pointer / Wire Engine
+ * ============================================================================ */
+function _wfComputeFitViewport(stages, viewW, viewH) {
+  if (!stages?.length) return { x: 24, y: 24, zoom: 0.9 };
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < stages.length; i++) {
+    const p = stages[i].pos || _wfDefaultStagePos(i, stages.length);
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x + WF_NODE_W);
+    maxY = Math.max(maxY, p.y + 150);
+  }
+  const pad = 24;
+  const bottomReserve = (viewW && viewW < 640) ? 148 : 164; // Reserve vertical room for bottom floating architect composer
+  const contentW = Math.max(200, maxX - minX);
+  const contentH = Math.max(150, maxY - minY);
+  const vw = Math.max(340, viewW || 860);
+  const vh = Math.max(200, (viewH || 540) - bottomReserve);
+  const zoom = Math.max(0.40, Math.min(1.02, Math.min((vw - pad * 2) / contentW, (vh - pad) / contentH)));
+  const x = Math.max(16, Math.round((vw - contentW * zoom) / 2 - minX * zoom));
+  const y = Math.max(14, Math.round((vh - contentH * zoom) / 2 - minY * zoom));
+  return { x, y, zoom: Number(zoom.toFixed(2)) };
+}
+
+function _wfObPickedCount(ob) {
+  if (!ob) return 0;
+  return (ob.selectedBuiltins?.length || 0)
+    + (ob.selectedEcoSlugs?.length || 0)
+    + (ob.selectedModelIds?.length || 0)
+    + (ob.selectedLocalModels?.length || 0);
+}
+
+function _wfEvaluateGraphHealth(stages, edges, catalog) {
+  const list = Array.isArray(stages) ? stages : [];
+  const edgeList = Array.isArray(edges) ? edges : [];
+  const enabled = list.filter(s => s && s.enabled);
+  const readySet = new Set((catalog || []).filter(a => a && a.ready).map(a => a.id));
+  const issues = [];
+  if (!enabled.length) {
+    issues.push('尚未启用任何处理环节');
+  }
+  if (!readySet.size) {
+    issues.push('暂无已就绪 Agent / 模型');
+  }
+  if (enabled.length > 1) {
+    const connected = new Set();
+    edgeList.forEach(e => {
+      if (e?.from && e?.to) { connected.add(e.from); connected.add(e.to); }
+    });
+    const isolated = enabled.filter(s => !connected.has(s.id));
+    if (isolated.length) {
+      issues.push(`孤立节点：${isolated.map(s => s.label).slice(0, 2).join('、')}`);
+    }
+  }
+  const ingestIdx = enabled.findIndex(s => s.phase_group === 'ingest');
+  const execIdx = enabled.findIndex(s => s.phase_group === 'execute');
+  if (ingestIdx >= 0 && execIdx >= 0 && ingestIdx > execIdx) {
+    issues.push('「消息接收」顺序位于「任务执行」之后');
+  }
+  const missingAgents = enabled.filter(s => s.agent && s.agent !== 'auto' && !readySet.has(s.agent));
+  if (missingAgents.length) {
+    issues.push(`${missingAgents[0].label} 指定引擎未启用`);
+  }
+  return {
+    ok: issues.length === 0,
+    readyCount: Math.max(0, readySet.size),
+    enabledCount: enabled.length,
+    issues,
+    label: issues.length === 0
+      ? `✓ ${enabled.length} 环连通 · ${readySet.size} 引擎在线`
+      : `⚠ ${issues[0]}`,
+    title: issues.length ? issues.join('；') : '链路结构与引擎就绪状态均正常',
+  };
+}
+
+function _wfCubicBezier(x1, y1, x2, y2) {
+  const dx = Math.max(54, Math.abs(x2 - x1) * 0.45);
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+}
+
+function _wfDrawComfyEdges(wrapEl, stages, edges, simSteps, simActiveIdx, draftWire = null) {
+  const svg = wrapEl?.querySelector('svg.wf-comfy-edges');
+  if (!svg) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const nodeMap = new Map();
+  stages.forEach((st, i) => {
+    const el = wrapEl.querySelector(`.wf-cnode[data-wf-node-id="${CSS.escape(st.id)}"]`);
+    const pos = st.pos || _wfDefaultStagePos(i);
+    const h = el ? el.offsetHeight || 124 : 124;
+    nodeMap.set(st.id, { x: pos.x, y: pos.y, w: WF_NODE_W, h });
+  });
+
+  const seqMap = new Map((simSteps || []).map((s, i) => [s.id, i]));
+  svg.setAttribute('width', '6000');
+  svg.setAttribute('height', '4000');
+  svg.setAttribute('viewBox', '-2000 -1000 6000 4000');
+  svg.innerHTML = '';
+
+  for (const edge of (edges || [])) {
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const x1 = a.x + a.w;
+    const y1 = a.y + Math.min(WF_PORT_Y, a.h / 2);
+    const x2 = b.x;
+    const y2 = b.y + Math.min(WF_PORT_Y, b.h / 2);
+    const d = _wfCubicBezier(x1, y1, x2, y2);
+
+    const g = document.createElementNS(ns, 'g');
+    const lit = simActiveIdx >= 0 && (
+      (seqMap.get(edge.from) ?? -1) < simActiveIdx
+      || (seqMap.get(edge.to) ?? -1) === simActiveIdx
+    );
+    g.setAttribute('class', `wf-edge-grp ${lit ? 'is-lit' : ''}`);
+    g.dataset.edgeId = edge.id;
+
+    const hit = document.createElementNS(ns, 'path');
+    hit.setAttribute('d', d);
+    hit.setAttribute('class', 'wf-edge-hit');
+    hit.dataset.cmdEdgeDel = edge.id;
+    const title = document.createElementNS(ns, 'title');
+    title.textContent = '点击断开此连线';
+    hit.appendChild(title);
+
+    const vis = document.createElementNS(ns, 'path');
+    vis.setAttribute('d', d);
+    vis.setAttribute('class', 'wf-edge-path');
+
+    g.appendChild(vis);
+    g.appendChild(hit);
+    svg.appendChild(g);
+  }
+
+  if (draftWire) {
+    const vis = document.createElementNS(ns, 'path');
+    vis.setAttribute('d', _wfCubicBezier(draftWire.x1, draftWire.y1, draftWire.x2, draftWire.y2));
+    vis.setAttribute('class', 'wf-edge-path is-draft');
+    svg.appendChild(vis);
+  }
+}
+
+function _wfRenderTemplateBarHtml(draft, scope) {
+  const isOb = scope === 'ob';
+  const cmdTpl = isOb ? 'wfobapplytpl' : 'wfapplytpl';
+  const templates = _wfTemplates();
+  const activeTplId = _wfMatchTemplateId(draft, templates);
+  return `<div class="wf-tpl-bar" role="region" aria-label="常用推荐流程模板">
+    <span class="wf-tpl-label">推荐模板</span>
+    <div class="wf-tpl-list">
+      ${templates.map(t => {
+        const isActive = t.id === activeTplId;
+        const cnt = (t.stages || []).length;
+        return `<button type="button" class="wf-tpl-pill ${isActive ? 'is-active' : ''}" data-cmd="${cmdTpl}" data-key="${esc(t.id)}" aria-pressed="${isActive ? 'true' : 'false'}" title="${esc(t.summary || t.name)}">
+          <span>${esc(t.name)}</span>
+          <span class="wf-tpl-cnt">${cnt}环</span>
+        </button>`;
+      }).join('')}
+    </div>
+  </div>`;
+}
+
+function _wfRenderComfyCanvasHtml(stages, selectedId, catalog, vp, opts = {}) {
+  const scope = opts.scope || 'main';
+  const isOb = scope === 'ob';
+  const cmdSelect = opts.selectCmd || (isOb ? 'wfobselectstage' : 'wfselectstage');
+  const cmdToggle = opts.toggleCmd || (isOb ? 'wfobtogglestage' : 'wftogglestage');
+  const cmdAdd = opts.addCmd || (isOb ? 'wfobaddstage' : 'wfaddstage');
+  const cmdZoom = isOb ? 'wfobzoom' : 'wfzoom';
+  const cmdFit = isOb ? 'wfobzoomfit' : 'wfzoomfit';
+  const cmdFs = isOb ? 'wfobfullscreen' : 'wffullscreen';
+  const simSteps = opts.simSteps || [];
+  const simActiveIdx = Number(opts.simActiveIdx ?? -1);
+  const telem = opts.telemetry || {};
+  const stepSeq = new Map(simSteps.map((s, i) => [s.id, i]));
+  const zoomPct = Math.round(Number(vp?.zoom || 0.9) * 100);
+  const health = opts.health || null;
+  const drawerHtml = opts.drawerHtml || '';
+  const composerHtml = opts.composerHtml || '';
+  const tplBarHtml = _wfRenderTemplateBarHtml({ template_id: opts.templateId || '', stages }, scope);
+
+  const nodesHtml = (stages || []).map((st, idx) => {
+    const isSel = st.id === selectedId;
+    const isOff = !st.enabled;
+    const seqIdx = stepSeq.has(st.id) ? stepSeq.get(st.id) : idx;
+    const isPlaying = simActiveIdx >= 0 && seqIdx === simActiveIdx;
+    const isPassed = simActiveIdx >= 0 && seqIdx < simActiveIdx;
+    const simStep = simSteps[seqIdx];
+    const effAgent = simStep?.agent || st.agent || 'auto';
+    const agentLbl = _wfAgentLabel(effAgent, catalog);
+    const nodeAgentOpts = (catalog || []).map(a => ({
+      value: a.id,
+      label: a.label,
+      shortLabel: a.label,
+      dot: a.id === 'auto' ? 'ok' : (a.ready ? 'ok' : 'muted'),
+      desc: a.desc,
+      badge: a.kind === 'auto' ? '推荐' : (a.ready ? '在线' : '未启用'),
+      badgeTone: a.ready ? 'accent' : '',
+      selected: effAgent === a.id,
+    }));
+    if (!isOb) {
+      nodeAgentOpts.push({
+        value: '__add_agent__',
+        label: '扫描 / 接入更多 Agent…',
+        shortLabel: '+ 接入 Agent',
+        icon: 'plus',
+        sepBefore: true,
+      });
+    }
+    const agentControlHtml = typeof richPicker === 'function'
+      ? `<div class="wf-node-agent-picker" data-wf-node-agent="${esc(st.id)}">
+          ${richPicker({
+            id: `wfNodeAgent_${scope}_${st.id}`,
+            title: `${st.label} · 选择执行 Agent / 模型`,
+            ariaLabel: `${st.label} 执行 Agent 或模型`,
+            layout: 'detailed',
+            extraClass: 'is-block select-pill-inline wf-node-agent-pill',
+            btnClass: 'wf-node-agent-btn',
+            options: nodeAgentOpts,
+          })}
+        </div>`
+      : `<div class="wf-node-agent">
+          <span class="wf-dot ${effAgent === 'auto' ? 'is-auto' : 'is-pinned'}" aria-hidden="true"></span>
+          <span class="truncate">${esc(agentLbl)}</span>
+        </div>`;
+
+    return `<article class="wf-cnode is-phase-${esc(st.phase_group)} ${isSel ? 'is-selected' : ''} ${isOff ? 'is-bypassed' : ''} ${isPlaying ? 'is-sim-active' : ''} ${isPassed ? 'is-sim-passed' : ''}" data-wf-node-id="${esc(st.id)}">
+      <button type="button" class="wf-port is-in" data-wf-port-in="${esc(st.id)}" title="输入接口" aria-label="输入接口"></button>
+      <div class="wf-cnode-head" data-wf-drag-node="${esc(st.id)}" title="拖动调整节点位置，点击选中配置">
+        <div class="wf-cnode-title-wrap">
+          <span class="wf-cnode-num">${idx + 1}</span>
+          <strong class="wf-cnode-title truncate">${esc(st.label)}</strong>
+        </div>
+        <button type="button" class="wf-bypass-btn ${isOff ? 'is-off' : 'is-on'}" data-cmd="${cmdToggle}" data-key="${esc(st.id)}" title="${isOff ? '点击启用' : '点击旁路'}">${isOff ? '旁路' : '运行'}</button>
+      </div>
+      <div class="wf-cnode-body" data-cmd="${cmdSelect}" data-key="${esc(st.id)}">
+        <div class="wf-cnode-row">
+          <span class="wf-cnode-k">${esc(_wfPhaseLabel(st.phase_group))}</span>
+          ${st.gate === 'confirm' ? '<span class="wf-cnode-gate">人工确认</span>' : ''}
+          ${st.phase_group === 'ingest' && st.ingest_mode === 'manual_only' ? '<span class="wf-cnode-gate">仅手动</span>' : ''}
+        </div>
+        ${agentControlHtml}
+        ${st.skills?.length ? `<div class="wf-cnode-skills">${st.skills.slice(0, 2).map(sk => `<span>${esc(sk)}</span>`).join('')}${st.skills.length > 2 ? `<span>+${st.skills.length - 2}</span>` : ''}</div>` : ''}
+        <small class="wf-cnode-meta">${esc(simStep?.output_preview || _wfStageTelemetryHint(st, telem) || (st.prompt || '').slice(0, 48))}</small>
+      </div>
+      <button type="button" class="wf-port is-out" data-wf-port-out="${esc(st.id)}" title="按住拖向其他节点输入口连线" aria-label="输出接口"></button>
+    </article>`;
+  }).join('');
+
+  return `<div class="wf-comfy-wrap ${opts.compact ? 'is-compact' : ''} ${drawerHtml ? 'has-drawer' : ''}" data-wf-canvas-scope="${esc(scope)}">
+    <div class="wf-comfy-hud">
+      <div class="wf-comfy-hud-group">
+        <button type="button" class="wf-hud-btn" data-cmd="${cmdZoom}" data-key="-0.12" aria-label="缩小画布" title="缩小画布">−</button>
+        <span class="wf-hud-pct">${zoomPct}%</span>
+        <button type="button" class="wf-hud-btn" data-cmd="${cmdZoom}" data-key="0.12" aria-label="放大画布" title="放大画布">+</button>
+        <button type="button" class="wf-hud-icon-btn" data-cmd="${cmdFit}" title="适应画布" aria-label="适应画布">${WF_ICON_FIT}</button>
+        ${health ? `<span class="wf-health-pill ${health.ok ? 'is-ok' : 'is-warn'}" title="${esc(health.title)}">${esc(health.label)}</span>` : ''}
+      </div>
+      <div class="wf-comfy-hud-group">
+        ${!isOb && workflowHubState.dirty ? `<button type="button" class="wf-hud-icon-btn is-primary" data-cmd="wfsavedraft" title="保存画布配置" aria-label="保存画布配置">${ICONS.check}</button>` : ''}
+        ${!opts.hideAdd && stages.length < 12 ? `<button type="button" class="wf-hud-icon-btn is-primary" data-cmd="${cmdAdd}" title="添加节点" aria-label="添加节点">${ICONS.plus}</button>` : ''}
+        <button type="button" class="wf-hud-icon-btn desktop-only ${opts.fullscreen ? 'is-active' : ''}" data-cmd="${cmdFs}" title="${opts.fullscreen ? '退出全屏画布' : '全屏画布'}" aria-label="${opts.fullscreen ? '退出全屏画布' : '全屏画布'}">${opts.fullscreen ? WF_ICON_COMPRESS : ICONS.expand}</button>
+      </div>
+    </div>
+    ${tplBarHtml}
+    <div class="wf-comfy-viewport">
+      <div class="wf-comfy-world">
+        <svg class="wf-comfy-edges" aria-hidden="true"></svg>
+        <div class="wf-comfy-nodes">${nodesHtml}</div>
+      </div>
+      ${drawerHtml}
+      ${composerHtml}
+    </div>
+  </div>`;
+}
+
+function _wfApplyViewportDom(wrapEl, vp) {
+  const viewport = wrapEl?.querySelector('.wf-comfy-viewport');
+  const world = wrapEl?.querySelector('.wf-comfy-world');
+  if (!viewport || !world) return;
+  const x = Number(vp?.x || 0);
+  const y = Number(vp?.y || 0);
+  const z = Number(vp?.zoom || 0.9);
+  world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+  const step = Math.max(12, Math.round(24 * z));
+  viewport.style.backgroundSize = `${step}px ${step}px`;
+  viewport.style.backgroundPosition = `${Math.round(x)}px ${Math.round(y)}px`;
+  const pct = wrapEl.querySelector('.wf-hud-pct');
+  if (pct) pct.textContent = `${Math.round(z * 100)}%`;
+}
+
+function _wfMountComfyCanvas(scopeEl, ctx) {
+  if (!scopeEl) return;
+  const wrapEl = scopeEl.querySelector(`.wf-comfy-wrap[data-wf-canvas-scope="${ctx.scope}"]`);
+  if (!wrapEl) return;
+
+  const stages = ctx.getStages();
+  const edges = ctx.getEdges();
+  stages.forEach((st, i) => {
+    const pos = st.pos || _wfDefaultStagePos(i, stages.length);
+    const nodeEl = wrapEl.querySelector(`.wf-cnode[data-wf-node-id="${CSS.escape(st.id)}"]`);
+    if (nodeEl) {
+      nodeEl.style.left = `${pos.x}px`;
+      nodeEl.style.top = `${pos.y}px`;
+    }
+  });
+
+  const vp = ctx.getVp();
+  if (!ctx.isVpInited()) {
+    const viewport = wrapEl.querySelector('.wf-comfy-viewport');
+    const fitted = _wfComputeFitViewport(stages, viewport?.clientWidth || 860, viewport?.clientHeight || 460);
+    vp.x = fitted.x;
+    vp.y = fitted.y;
+    vp.zoom = fitted.zoom;
+    ctx.setVpInited(true);
+  }
+  _wfApplyViewportDom(wrapEl, vp);
+  _wfDrawComfyEdges(wrapEl, stages, edges, ctx.getSimSteps(), ctx.getSimActiveIdx());
+  if (typeof syncAllApPickers === 'function') syncAllApPickers(wrapEl);
+
+  if (!wrapEl.dataset.agentPickerBound) {
+    wrapEl.dataset.agentPickerBound = '1';
+    wrapEl.addEventListener('change', ev => {
+      const sel = ev.target;
+      const box = sel?.closest?.('.wf-node-agent-picker[data-wf-node-agent]');
+      if (!box) return;
+      const nid = box.dataset.wfNodeAgent || '';
+      const val = String(sel.value || 'auto');
+      if (val === '__add_agent__') {
+        if (typeof command === 'function') command('openagentonboard', '');
+        if (typeof render === 'function') render();
+        return;
+      }
+      if (nid && typeof ctx.onPickNodeAgent === 'function') {
+        ctx.onPickNodeAgent(nid, val);
+      }
+    });
+  }
+
+  // Drop palette agent pills onto any node
+  wrapEl.querySelectorAll('.wf-cnode[data-wf-node-id]').forEach(nodeEl => {
+    if (nodeEl.dataset.dropBound) return;
+    nodeEl.dataset.dropBound = '1';
+    nodeEl.addEventListener('dragover', ev => { ev.preventDefault(); nodeEl.classList.add('is-drop-over'); });
+    nodeEl.addEventListener('dragleave', () => { nodeEl.classList.remove('is-drop-over'); });
+    nodeEl.addEventListener('drop', ev => {
+      ev.preventDefault();
+      nodeEl.classList.remove('is-drop-over');
+      const aid = ev.dataTransfer?.getData('text/plain') || '';
+      const nid = nodeEl.dataset.wfNodeId || '';
+      if (aid && nid) ctx.onDropAgent(nid, aid);
+    });
+  });
+
+  if (wrapEl.dataset.comfyBound) return;
+  wrapEl.dataset.comfyBound = '1';
+
+  const viewport = wrapEl.querySelector('.wf-comfy-viewport');
+  if (!viewport) return;
+
+  viewport.addEventListener('wheel', ev => {
+    if (ev.target.closest?.('.wf-node-drawer, .wf-omni-dock, #apPopover')) return;
+    ev.preventDefault();
+    const curVp = ctx.getVp();
+    const rect = viewport.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const oldZ = Number(curVp.zoom || 0.9);
+    const factor = ev.deltaY > 0 ? 0.92 : 1.08;
+    const nextZ = Math.max(0.45, Math.min(1.65, Number((oldZ * factor).toFixed(3))));
+    const worldX = (mx - curVp.x) / oldZ;
+    const worldY = (my - curVp.y) / oldZ;
+    curVp.zoom = nextZ;
+    curVp.x = Math.round(mx - worldX * nextZ);
+    curVp.y = Math.round(my - worldY * nextZ);
+    _wfApplyViewportDom(wrapEl, curVp);
+  }, { passive: false });
+
+  viewport.addEventListener('pointerdown', ev => {
+    const target = ev.target;
+    if (
+      target.closest?.('.wf-bypass-btn')
+      || target.closest?.('.wf-omni-dock')
+      || target.closest?.('.wf-node-drawer')
+      || target.closest?.('.wf-node-agent-picker')
+      || target.closest?.('[data-picker-trigger]')
+    ) return;
+
+    // 1. Click edge to disconnect
+    const edgeHit = target.closest?.('[data-cmd-edge-del]');
+    if (edgeHit) {
+      ev.stopPropagation();
+      ctx.onDeleteEdge(edgeHit.dataset.cmdEdgeDel);
+      return;
+    }
+
+    // 2. Start rubber-band wire from output port
+    const outPort = target.closest?.('[data-wf-port-out]');
+    if (outPort) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const fromId = outPort.dataset.wfPortOut;
+      const stagesNow = ctx.getStages();
+      const fromSt = stagesNow.find(s => s.id === fromId);
+      const fromNodeEl = wrapEl.querySelector(`.wf-cnode[data-wf-node-id="${CSS.escape(fromId)}"]`);
+      if (!fromSt || !fromNodeEl) return;
+      const pos = fromSt.pos || { x: 40, y: 80 };
+      const x1 = pos.x + WF_NODE_W;
+      const y1 = pos.y + Math.min(WF_PORT_Y, (fromNodeEl.offsetHeight || 124) / 2);
+
+      const onMove = mv => {
+        const curVp = ctx.getVp();
+        const rect = viewport.getBoundingClientRect();
+        const wx = (mv.clientX - rect.left - curVp.x) / curVp.zoom;
+        const wy = (mv.clientY - rect.top - curVp.y) / curVp.zoom;
+        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), ctx.getSimSteps(), ctx.getSimActiveIdx(), { x1, y1, x2: wx, y2: wy });
+      };
+      const onUp = up => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        const dropEl = document.elementFromPoint(up.clientX, up.clientY);
+        const inPort = dropEl?.closest?.('[data-wf-port-in]') || dropEl?.closest?.('.wf-cnode[data-wf-node-id]');
+        const toId = inPort?.dataset?.wfPortIn || inPort?.dataset?.wfNodeId || '';
+        if (toId && toId !== fromId) ctx.onAddEdge(fromId, toId);
+        else _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), ctx.getSimSteps(), ctx.getSimActiveIdx());
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      return;
+    }
+
+    // 3. Drag node header
+    const dragHead = target.closest?.('[data-wf-drag-node]');
+    if (dragHead) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const nid = dragHead.dataset.wfDragNode;
+      const st = ctx.getStages().find(s => s.id === nid);
+      const nodeEl = wrapEl.querySelector(`.wf-cnode[data-wf-node-id="${CSS.escape(nid)}"]`);
+      if (!st || !nodeEl) return;
+      const curVp = ctx.getVp();
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const origX = Number(st.pos?.x || 40);
+      const origY = Number(st.pos?.y || 80);
+      let moved = false;
+
+      const onMove = mv => {
+        const dx = (mv.clientX - startX) / curVp.zoom;
+        const dy = (mv.clientY - startY) / curVp.zoom;
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) > 4) moved = true;
+        st.pos = { x: Math.round(origX + dx), y: Math.round(origY + dy) };
+        nodeEl.style.left = `${st.pos.x}px`;
+        nodeEl.style.top = `${st.pos.y}px`;
+        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), ctx.getSimSteps(), ctx.getSimActiveIdx());
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        if (moved) ctx.onNodeMoved();
+        else ctx.onSelectNode(nid);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      return;
+    }
+
+    // 4. Pan canvas background when not clicking node body
+    if (!target.closest?.('.wf-cnode')) {
+      ev.preventDefault();
+      const curVp = ctx.getVp();
+      const sx = ev.clientX;
+      const sy = ev.clientY;
+      const ox = curVp.x;
+      const oy = curVp.y;
+      let moved = false;
+      viewport.classList.add('is-panning');
+      const onMove = mv => {
+        if (Math.hypot(mv.clientX - sx, mv.clientY - sy) > 4) moved = true;
+        curVp.x = Math.round(ox + (mv.clientX - sx));
+        curVp.y = Math.round(oy + (mv.clientY - sy));
+        _wfApplyViewportDom(wrapEl, curVp);
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        viewport.classList.remove('is-panning');
+        if (!moved && typeof ctx.onBlankClick === 'function') ctx.onBlankClick();
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    }
+  });
+}
+
+/* ============================================================================
+ * Inspector / Architect Chat / Dry-Run Shared Cards
+ * ============================================================================ */
+function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) {
+  const isOb = Boolean(opts.onboarding);
+  const stages = draft.stages || [];
+  const idx = Math.max(0, stages.findIndex(s => s.id === selectedId));
+  const st = stages[idx];
+  if (!st) return '';
+  const telem = baseHub.telemetry || {};
+  const availSkills = opts.skillsList || baseHub.available_skills || [];
+
+  const formId = isOb ? 'wfObInspectorForm' : 'wfInspectorForm';
+  const labelId = isOb ? 'wfObStageLabelInput' : 'wfStageLabelInput';
+  const promptId = isOb ? 'wfObStagePrompt' : 'wfStagePromptInput';
+  const cmdIngest = isOb ? 'wfobingestmode' : 'wfsetingestmode';
+  const cmdSkill = isOb ? 'wfobtoggleskill' : 'wftoggleskill';
+  const cmdMove = isOb ? 'wfobmovestage' : 'wfmovestage';
+  const cmdDel = isOb ? 'wfobdeletestage' : 'wfdeletestage';
+  const cmdChip = isOb ? 'wfobappendprompt' : 'wfappendprompt';
+
+  const phasePicker = typeof richPicker === 'function' ? richPicker({
+    id: isOb ? 'wfObStagePhasePicker' : 'wfStagePhasePicker',
+    name: 'phase_group',
+    title: '环节阶段类型',
+    ariaLabel: '环节阶段类型',
+    layout: 'compact',
+    extraClass: 'is-block select-pill-form',
+    btnClass: 'ap-form-picker-btn',
+    options: [
+      { value: 'ingest', label: '① 消息接收（输入网关）', selected: st.phase_group === 'ingest' },
+      { value: 'triage', label: '② 加工处理（去噪分拣）', selected: st.phase_group === 'triage' },
+      { value: 'goal', label: '③ 目标定制（对齐口径）', selected: st.phase_group === 'goal' },
+      { value: 'plan', label: '④ 任务拆解（方案规划）', selected: st.phase_group === 'plan' },
+      { value: 'execute', label: '⑤ 任务执行（工具落地）', selected: st.phase_group === 'execute' },
+      { value: 'review', label: '⑥ 自动验收（质量复核）', selected: st.phase_group === 'review' },
+      { value: 'distill', label: '⑦ 经验沉淀（模板复用）', selected: st.phase_group === 'distill' },
+    ],
+  }) : '';
+
+  const gatePicker = typeof richPicker === 'function' ? richPicker({
+    id: isOb ? 'wfObStageGatePicker' : 'wfStageGatePicker',
+    name: 'gate',
+    title: '流转门禁策略',
+    ariaLabel: '流转门禁策略',
+    layout: 'compact',
+    extraClass: 'is-block select-pill-form',
+    btnClass: 'ap-form-picker-btn',
+    options: [
+      { value: 'auto', label: '自动流转（免确认）', selected: st.gate === 'auto' },
+      { value: 'confirm', label: '暂停等待人工拍板确认', selected: st.gate === 'confirm' },
+      { value: 'bypass', label: '静默旁路透传', selected: st.gate === 'bypass' },
+    ],
+  }) : '';
+
+  const agentPicker = typeof richPicker === 'function' ? richPicker({
+    id: isOb ? 'wfObStageAgentPicker' : 'wfStageAgentPicker',
+    name: 'agent',
+    title: '插拔 Agent / 独立模型',
+    ariaLabel: '插拔 Agent 或独立模型',
+    layout: 'detailed',
+    extraClass: 'is-block select-pill-form',
+    btnClass: 'ap-form-picker-btn',
+    options: catalog.map(a => ({
+      value: a.id,
+      label: a.label,
+      desc: a.desc,
+      badge: a.kind === 'auto' ? '推荐' : (a.ready ? '在线' : '未启用'),
+      badgeTone: a.ready ? 'accent' : '',
+      selected: st.agent === a.id,
+    })),
+  }) : '';
+
+  const promptChips = {
+    ingest: ['仅手动交办，不接外部源', '多条碎片消息先自动合并'],
+    triage: ['过滤普通寒暄，研发需求补充验收标准', '重复信号合并至现有候选'],
+    goal: ['自动对齐组织线当前长期目标'],
+    plan: ['高风险改动先只读排查影响面'],
+    execute: ['改动代码须附语法检查与单元测试输出'],
+    review: ['对照验收标准核验真实证据'],
+    distill: ['返工或高赞交付后总结 1 条检查项'],
+  }[st.phase_group] || ['围绕当前职责独立完成并给出结构化结果'];
+
+  let contextBar = '';
+  if (st.phase_group === 'ingest') {
+    contextBar = `<div class="wf-ctx-bar">
+      <div class="wf-ctx-copy">
+        <strong>外部消息源（可选）· ${isOb ? '沙盒可选' : (telem.feishu_ready ? '飞书已认证' : '可按需配置')}</strong>
+        <small>不挂外部消息源时，直接以「仅手动交办」跑通后 6 环。</small>
+      </div>
+      <div class="wf-ctx-acts">
+        <div class="wf-seg" role="group" aria-label="接收入口模式">
+          <button type="button" class="wf-seg-btn ${st.ingest_mode !== 'manual_only' ? 'is-active' : ''}" data-cmd="${cmdIngest}" data-key="hybrid">外部源 + 手动</button>
+          <button type="button" class="wf-seg-btn ${st.ingest_mode === 'manual_only' ? 'is-active' : ''}" data-cmd="${cmdIngest}" data-key="manual_only">仅手动交办</button>
+        </div>
+        ${isOb ? '' : '<button type="button" class="btn-sm" data-cmd="wfgoceochannels">配飞书/信源 →</button>'}
+      </div>
+    </div>`;
+  } else if (st.phase_group === 'goal' && !isOb) {
+    contextBar = `<div class="wf-ctx-bar">
+      <div class="wf-ctx-copy"><strong>长期目标库 · ${Number(telem.active_goals || 0)} 项活跃目标</strong></div>
+      <button type="button" class="btn-sm" data-cmd="page" data-key="projects">管理目标 →</button>
+    </div>`;
+  } else if (st.phase_group === 'distill' && !isOb) {
+    const tips = baseHub.recent_tips || [];
+    contextBar = `<div class="wf-ctx-bar is-col">
+      <div class="wf-ctx-copy"><strong>经验沉淀 · ${tips.length} 条活跃检查项</strong><small>返工与高赞交付后自动沉淀并在同类任务注入。</small></div>
+    </div>`;
+  }
+
+  const closeCmd = isOb ? 'wfobcloseinspector' : 'wfcloseinspector';
+  return `<form id="${formId}" class="wf-inspector" data-stage-id="${esc(st.id)}">
+    <div class="wf-insp-head">
+      <div>
+        <span class="wf-insp-kicker">选中节点 · 第 ${idx + 1} / ${stages.length} 环</span>
+        <h3>${esc(st.label)}</h3>
+      </div>
+      <div class="wf-insp-head-acts">
+        <button type="button" class="btn-sm btn-ghost" data-cmd="${cmdMove}" data-key="${esc(st.id)}:-1" ${idx <= 0 ? 'disabled' : ''} title="前移">←</button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="${cmdMove}" data-key="${esc(st.id)}:1" ${idx >= stages.length - 1 ? 'disabled' : ''} title="后移">→</button>
+        ${stages.length > 1 && st.custom ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="${cmdDel}" data-key="${esc(st.id)}">删除</button>` : ''}
+        <button type="button" class="icon-btn-xs wf-drawer-close" data-cmd="${closeCmd}" title="关闭节点面板" aria-label="关闭节点面板">${ICONS.close}</button>
+      </div>
+    </div>
+
+    ${contextBar}
+
+    <div class="wf-form-grid">
+      <label>节点名称<input id="${labelId}" name="label" type="text" maxlength="28" value="${esc(st.label)}" required></label>
+      <label>阶段类型${phasePicker}</label>
+      <label>插拔 Agent / 模型${agentPicker}</label>
+      <label>流转门禁${gatePicker}</label>
+    </div>
+
+    <div class="wf-prompt-box">
+      <div class="wf-prompt-head">
+        <strong>节点职责与约束（自然语言，非固化规则）</strong>
+      </div>
+      <textarea id="${promptId}" name="prompt" rows="3" maxlength="2000">${esc(st.prompt || '')}</textarea>
+      <div class="wf-chip-row">
+        ${promptChips.map(pc => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(pc)}">＋ ${esc(pc)}</button>`).join('')}
+      </div>
+    </div>
+
+    <div class="wf-skills-box">
+      <div class="wf-prompt-head"><strong>挂载 Skills（${st.skills?.length || 0} 已选）</strong></div>
+      ${availSkills.length ? `<div class="wf-skill-pills">
+        ${availSkills.slice(0, 16).map(sk => {
+          const picked = (st.skills || []).includes(sk.id);
+          return `<button type="button" class="wf-skill-pill ${picked ? 'is-on' : ''}" data-cmd="${cmdSkill}" data-key="${esc(sk.id)}" title="${esc(sk.summary || sk.name)}">${esc(sk.name)}</button>`;
+        }).join('')}
+      </div>` : '<p class="hint">暂无可挂载 Skill（可在第一步扫描本机 Skills 或在 Skills 页创建）。</p>'}
+    </div>
+
+    ${!isOb ? `<div class="wf-insp-foot">
+      <div class="wf-feedback ${workflowHubState.feedback ? (workflowHubState.feedback.ok ? 'is-ok' : 'is-err') : ''}">
+        ${workflowHubState.feedback ? `<span class="wf-dot ${workflowHubState.feedback.ok ? 'is-auto' : 'is-err'}" aria-hidden="true"></span><span>${esc(workflowHubState.feedback.message)}</span>` : '<span class="hint">保存后同步节点位置、连线与后台运行配置。</span>'}
+      </div>
+      <div class="wf-insp-save-acts">
+        <button type="button" class="btn-sm subtle" data-cmd="wfresethub">恢复极简 3 环</button>
+        <button type="submit" class="btn-sm primary" ${workflowHubState.busy ? 'disabled' : ''}>${workflowHubState.busy ? '保存中…' : '保存画布配置'}</button>
+      </div>
+    </div>` : ''}
+  </form>`;
+}
+
+function _wfRenderBottomComposerHtml(stateSlice, opts = {}) {
+  const isOb = Boolean(opts.onboarding);
+  const cmdRun = isOb ? 'wfobarchrun' : 'wfarchitectrun';
+  const cmdApply = isOb ? 'wfobarchapply' : 'wfarchitectapply';
+  const cmdClear = isOb ? 'wfobarchclear' : 'wfarchitectclear';
+  const cmdChip = isOb ? 'wfobarchchip' : 'wfarchchip';
+  const inputId = isOb ? 'wfObArchInput' : 'wfArchitectInput';
+  const plan = stateSlice.architectPlan;
+  const busy = Boolean(stateSlice.architectBusy);
+  const val = String(stateSlice.architectPrompt || '');
+  const stages = (opts.stages || stateSlice.draft?.stages || []);
+
+  const chips = stages.length <= 4
+    ? [
+        '任务拆解用 Claude Code，任务执行用 Codex',
+        '新增一个「安全合规核查」环节放在验收前',
+        '自动验收设为人工确认再交付',
+      ]
+    : [
+        '第 1 环仅手动交办，第 4 环用 Claude Code 拆解，第 5 环用 Codex 执行',
+        '新增一个「安全合规核查」环节放在验收前',
+        '第 2 环加工处理职责设为：先过滤闲聊，再提炼交付物与验收口径',
+      ];
+
+  const previewHtml = plan ? `<div class="wf-omni-preview">
+    <div class="wf-diff-head">
+      <strong>变更预览 (${(plan.changes || []).length})</strong>
+      <button type="button" class="textlink" data-cmd="${cmdClear}">收起</button>
+    </div>
+    <p class="hint">${esc(plan.reply || '')}</p>
+    ${(plan.changes || []).length ? `<ul class="wf-diff-list">${plan.changes.map(ch => `<li><strong>${esc(ch.stage_label)}</strong><span>${esc(ch.summary)}</span></li>`).join('')}</ul>
+    <div class="wf-card-acts"><button type="button" class="btn-sm primary" data-cmd="${cmdApply}">✓ 确认应用到画布</button></div>` : ''}
+  </div>` : '';
+
+  return `<div class="wf-omni-dock" role="region" aria-label="对话自由编排">
+    ${previewHtml}
+    <div class="composer-box omni-card wf-omni-card">
+      <div class="omni-input-row">
+        <textarea id="${inputId}" class="omni-input wf-omni-input" rows="1" placeholder="用自然语言改流程、加节点或换 Agent…（Enter 生成变更预览）">${esc(val)}</textarea>
+        <div class="composer-actions">
+          <button type="button" class="btn-send omni-send" data-cmd="${cmdRun}" ${busy ? 'disabled' : ''} title="生成变更预览" aria-label="生成变更预览">${busy ? '…' : ICONS.send}</button>
+        </div>
+      </div>
+      <div class="wf-omni-chips">
+        ${chips.map(c => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(c)}">${esc(c.slice(0, 22))}${c.length > 22 ? '…' : ''}</button>`).join('')}
+      </div>
+    </div>
+  </div>`;
+}
+
+function _wfRenderNodeDrawerHtml(draft, selectedId, catalog, baseHub, opts = {}) {
+  if (!opts.open) return '';
+  return `<aside class="wf-node-drawer" role="dialog" aria-label="节点参数设置">
+    ${_wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts)}
+  </aside>`;
+}
+
+function workflowHubView() {
+  const draft = _wfEnsureDraft();
+  const baseHub = _wfBaseHub();
+  const catalog = _wfAgentCatalog();
+  const stages = draft.stages || [];
+  const health = _wfEvaluateGraphHealth(stages, draft.edges, catalog);
+
+  const headerActions = `
+    ${typeof modeSwitcher === 'function' ? modeSwitcher('workflow') : ''}
+    <span class="topbar-sep desktop-only" aria-hidden="true"></span>
+    <button type="button" class="btn-sm" data-cmd="wfrealtest" ${workflowHubState.realTestBusy ? 'disabled' : ''}>${ICONS.play}<span>${workflowHubState.realTestBusy ? '派发中…' : '实测一条任务'}</span></button>
+    <button type="button" class="btn-sm" data-cmd="wfsimnewuser">${ICONS.spark}<span>模拟新用户引导</span></button>
+    ${workflowHubState.dirty ? `<button type="button" class="btn-sm primary" data-cmd="wfsavedraft" ${workflowHubState.busy ? 'disabled' : ''}>${workflowHubState.busy ? '保存中…' : '保存画布'}</button>` : ''}
+  `;
+
+  const drawerHtml = _wfRenderNodeDrawerHtml(draft, workflowHubState.selectedId, catalog, baseHub, {
+    onboarding: false,
+    open: Boolean(workflowHubState.inspectorOpen),
+  });
+  const composerHtml = _wfRenderBottomComposerHtml(workflowHubState, { onboarding: false, stages });
+
+  return `${topbar('流程编排', headerActions, '无限画布 · 节点可插拔', { keepDesktopBar: true, hideDesktopTitle: true })}
+    <div class="wf-page-shell ${workflowHubState.fullscreen ? 'is-fullscreen-mode' : ''}">
+      <div class="wf-comfy-layout is-single-col ${workflowHubState.fullscreen ? 'is-fullscreen' : ''}">
+        ${_wfRenderComfyCanvasHtml(stages, workflowHubState.selectedId, catalog, workflowHubState.vp, {
+          scope: 'main',
+          templateId: draft.template_id || '',
+          fullscreen: workflowHubState.fullscreen,
+          health,
+          drawerHtml,
+          composerHtml,
+          telemetry: baseHub.telemetry,
+        })}
+      </div>
+    </div>`;
+}
+
+function _wfBindInspectorEvents(scopeEl, isOb) {
+  const lbl = scopeEl.querySelector(isOb ? '#wfObStageLabelInput' : '#wfStageLabelInput');
+  const getDraft = () => (isOb ? workflowHubState.ob.draft : _wfEnsureDraft());
+  const getSelId = () => (isOb ? workflowHubState.ob.selectedId : workflowHubState.selectedId);
+  const redraw = () => (isOb ? renderWorkflowOnboardingOverlay() : render());
+
+  if (lbl && !lbl.dataset.bound) {
+    lbl.dataset.bound = '1';
+    lbl.addEventListener('input', () => {
+      const dr = getDraft();
+      const st = (dr?.stages || []).find(s => s.id === getSelId());
+      if (st) {
+        st.label = lbl.value;
+        if (dr) dr.template_id = '';
+        if (!isOb) workflowHubState.dirty = true;
+        const cardTitle = scopeEl.querySelector(`.wf-cnode[data-wf-node-id="${CSS.escape(st.id)}"] .wf-cnode-title`);
+        if (cardTitle) cardTitle.textContent = lbl.value || st.id;
+      }
+    });
+  }
+  const pr = scopeEl.querySelector(isOb ? '#wfObStagePrompt' : '#wfStagePromptInput');
+  if (pr && !pr.dataset.bound) {
+    pr.dataset.bound = '1';
+    pr.addEventListener('input', () => {
+      const dr = getDraft();
+      const st = (dr?.stages || []).find(s => s.id === getSelId());
+      if (st) {
+        st.prompt = pr.value;
+        if (dr) dr.template_id = '';
+        if (!isOb) workflowHubState.dirty = true;
+      }
+    });
+  }
+  const form = scopeEl.querySelector(isOb ? '#wfObInspectorForm' : '#wfInspectorForm');
+  if (form && !form.dataset.bound) {
+    form.dataset.bound = '1';
+    form.addEventListener('change', ev => {
+      const name = ev.target?.name;
+      if (!name || !['phase_group', 'gate', 'agent'].includes(name)) return;
+      const dr = getDraft();
+      const st = (dr?.stages || []).find(s => s.id === getSelId());
+      if (!st) return;
+      st[name] = ev.target.value;
+      if (dr) dr.template_id = '';
+      if (!isOb) workflowHubState.dirty = true;
+      redraw();
+    });
+    if (!isOb) {
+      form.addEventListener('submit', async ev => {
+        ev.preventDefault();
+        await saveWorkflowHubDraft();
+      });
+    }
+  }
+  const archIn = scopeEl.querySelector(isOb ? '#wfObArchInput' : '#wfArchitectInput');
+  if (archIn && !archIn.dataset.bound) {
+    archIn.dataset.bound = '1';
+    archIn.addEventListener('input', () => {
+      if (isOb) workflowHubState.ob.architectPrompt = archIn.value;
+      else workflowHubState.architectPrompt = archIn.value;
+    });
+    archIn.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        command(isOb ? 'wfobarchrun' : 'wfarchitectrun', '');
+      }
+    });
+  }
+  scopeEl.querySelectorAll('[data-wf-drag-agent]').forEach(pillEl => {
+    if (pillEl.dataset.dragBound) return;
+    pillEl.dataset.dragBound = '1';
+    pillEl.addEventListener('dragstart', ev => {
+      const aid = pillEl.dataset.wfDragAgent || '';
+      if (ev.dataTransfer) {
+        ev.dataTransfer.setData('text/plain', aid);
+        ev.dataTransfer.effectAllowed = 'copy';
+      }
+    });
+  });
+}
+
+function wireWorkflowHubEvents(scopeEl) {
+  if (!scopeEl) return;
+  _wfBindInspectorEvents(scopeEl, false);
+  const d = _wfEnsureDraft();
+  _wfMountComfyCanvas(scopeEl, {
+    scope: 'main',
+    getStages: () => d.stages || [],
+    getEdges: () => d.edges || [],
+    getVp: () => workflowHubState.vp,
+    isVpInited: () => workflowHubState.vpInited,
+    setVpInited: v => { workflowHubState.vpInited = Boolean(v); },
+    getSimSteps: () => workflowHubState.simResult?.steps || [],
+    getSimActiveIdx: () => workflowHubState.simStepIdx,
+    onSelectNode: nid => { workflowHubState.selectedId = nid; workflowHubState.inspectorOpen = true; render(); },
+    onBlankClick: () => { if (workflowHubState.inspectorOpen) { workflowHubState.inspectorOpen = false; render(); } },
+    onNodeMoved: () => { workflowHubState.dirty = true; },
+    onAddEdge: (from, to) => {
+      d.edges = Array.isArray(d.edges) ? d.edges : [];
+      if (!d.edges.some(e => e.from === from && e.to === to)) {
+        d.edges.push({ id: `e_${from}_${to}`, from, to });
+        d.template_id = '';
+        workflowHubState.dirty = true;
+        render();
+        toast('✓ 已连接节点');
+      }
+    },
+    onDeleteEdge: eid => {
+      d.edges = (d.edges || []).filter(e => e.id !== eid);
+      d.template_id = '';
+      workflowHubState.dirty = true;
+      render();
+      toast('已断开连线');
+    },
+    onDropAgent: (nid, aid) => {
+      const st = (d.stages || []).find(s => s.id === nid);
+      if (st) {
+        st.agent = aid;
+        st.enabled = true;
+        d.template_id = '';
+        workflowHubState.selectedId = nid;
+        workflowHubState.dirty = true;
+        render();
+        toast(`✓ 已将 ${_wfAgentLabel(aid)} 插拔到「${st.label}」`);
+      }
+    },
+    onPickNodeAgent: (nid, aid) => {
+      const st = (d.stages || []).find(s => s.id === nid);
+      if (st) {
+        st.agent = aid || 'auto';
+        st.enabled = true;
+        d.template_id = '';
+        workflowHubState.selectedId = nid;
+        workflowHubState.dirty = true;
+        render();
+        toast(`✓ 已将「${st.label}」指派给 ${_wfAgentLabel(st.agent)}`);
+      }
+    },
+  });
+}
+
+async function saveWorkflowHubDraft(customDraft = null) {
+  const payload = customDraft || _wfEnsureDraft();
+  workflowHubState.busy = true;
+  render();
+  try {
+    const res = await api('/api/workflow/hub', payload);
+    if (res?.workflow_hub) {
+      data.workflow_hub = res.workflow_hub;
+      workflowHubState.draft = _wfClone(res.workflow_hub);
+      workflowHubState.draftSyncedAt = Number(res.workflow_hub.updated_at || 0);
+      workflowHubState.dirty = false;
+    }
+    if (res?.providers) data.providers = res.providers;
+    if (res?.onboarding) data.onboarding = res.onboarding;
+    workflowHubState.feedback = { ok: true, message: '流程画布配置已保存并同步到调度、分拣与沉淀闭环', at: Date.now() };
+    toast('✓ 流程画布配置已生效');
+    return true;
+  } catch (err) {
+    const msg = err?.message || '保存 Workflow 失败';
+    workflowHubState.feedback = { ok: false, message: msg, at: Date.now() };
+    toast(msg);
+    return false;
+  } finally {
+    workflowHubState.busy = false;
+    render();
+  }
+}
+
+/* ============================================================================
+ * Blank-Slate Scan-First 2-Step Onboarding & Zero-Destruction Sandbox
+ * ============================================================================ */
+function _wfStopObDemoTimer() {
+  if (workflowHubState.ob.demoTimer) {
+    clearInterval(workflowHubState.ob.demoTimer);
+    workflowHubState.ob.demoTimer = null;
+  }
+}
+
+function openWorkflowOnboarding(opts = {}) {
+  const ob = workflowHubState.ob;
+  ob.open = true;
+  ob.mode = opts.mode === 'live' ? 'live' : 'sandbox';
+  ob.step = Math.max(1, Math.min(2, Number(opts.step || 1)));
+  ob.scanned = false;
+  ob.scanning = false;
+  ob.scanError = '';
+  ob.discovery = null;
+  ob.selectedBuiltins = [];
+  ob.selectedEcoSlugs = [];
+  ob.selectedModelIds = [];
+  ob.selectedLocalModels = [];
+  ob.selectedSkills = [];
+  ob.skillQuery = '';
+  ob.skillSource = 'all';
+  ob.inspectorOpen = false;
+  ob.architectPrompt = '';
+  ob.architectPlan = null;
+  ob.architectBusy = false;
+  ob.vp = { x: 24, y: 20, zoom: 0.85 };
+  ob.vpInited = false;
+
+  const blankDraft = _wfBuildTemplateDraft('quick_3');
+  ob.draft = blankDraft;
+  ob.selectedId = blankDraft.stages[0]?.id || 'decompose';
+
+  if (typeof render === 'function') render();
+  else renderWorkflowOnboardingOverlay();
+}
+
+function closeWorkflowOnboarding() {
+  _wfStopObDemoTimer();
+  workflowHubState.ob.open = false;
+  if (typeof render === 'function') render();
+  else renderWorkflowOnboardingOverlay();
+}
+
+async function _wfObRunScan() {
+  const ob = workflowHubState.ob;
+  if (ob.scanning) return;
+  ob.scanning = true;
+  ob.scanError = '';
+  renderWorkflowOnboardingOverlay();
+  try {
+    const res = await api('/api/workflow/hub/discover', {});
+    ob.discovery = res || {};
+    ob.scanned = true;
+    ob.selectedBuiltins = (res.builtin_agents || []).filter(a => a.installed).map(a => a.id);
+    ob.selectedEcoSlugs = (res.ecosystem_agents || []).filter(a => a.installed).map(a => a.slug);
+    ob.selectedModelIds = (res.models || []).filter(m => m.ready).map(m => m.id);
+    ob.selectedLocalModels = (res.local_models || [])
+      .filter(lm => lm.running && !lm.auth_required)
+      .map(lm => lm.preset);
+    ob.selectedSkills = (res.skills?.items || []).map(s => s.id);
+    ob.skillQuery = '';
+    ob.skillSource = 'all';
+    toast(`✓ 扫描完成：发现 ${ob.selectedBuiltins.length + ob.selectedEcoSlugs.length} 个已装 Agent、${(res.skills?.items || []).length} 个 Skills`);
+  } catch (err) {
+    ob.scanError = err?.message || '扫描本机能力失败';
+    toast(ob.scanError);
+  } finally {
+    ob.scanning = false;
+    renderWorkflowOnboardingOverlay();
+  }
+}
+
+function _wfObApplyPayloadFromState() {
+  const ob = workflowHubState.ob;
+  const disc = ob.discovery || {};
+  const chosenEco = (disc.ecosystem_agents || []).filter(a => (ob.selectedEcoSlugs || []).includes(a.slug));
+  const chosenLocal = (disc.local_models || []).filter(lm => (ob.selectedLocalModels || []).includes(lm.preset));
+  return {
+    builtin_ids: ob.selectedBuiltins || [],
+    ecosystem_agents: chosenEco,
+    model_ids: ob.selectedModelIds || [],
+    local_models: chosenLocal,
+    workflow_hub: ob.draft,
+  };
+}
+
+const _WF_CHECK_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.3L6.6 11.4L12.8 4.8"/></svg>';
+const _WF_SEARCH_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L13.5 13.5"/></svg>';
+const _WF_MODEL_SVG = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h6v6H9z"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>';
+
+const _WF_SKILL_SRC_ORDER = ['codex', 'claude', 'antigravity', 'cursor', 'hermes', 'openclaw', 'opencode', 'pi', 'goose', 'agents'];
+const _WF_SKILL_SRC_LABELS = {
+  codex: 'Codex',
+  claude: 'Claude',
+  antigravity: 'Antigravity',
+  cursor: 'Cursor',
+  hermes: 'Hermes',
+  openclaw: 'OpenClaw',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+  goose: 'Goose',
+  agents: 'Agents',
+};
+
+function _wfSkillSourceLabel(src) {
+  const key = String(src || '').trim().toLowerCase();
+  return _WF_SKILL_SRC_LABELS[key] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : '');
+}
+
+function _wfSkillMatchesFilter(sk, src, q) {
+  const srcs = Array.isArray(sk?.sources) ? sk.sources : [];
+  if (src && src !== 'all' && !srcs.includes(src)) return false;
+  if (!q) return true;
+  const hay = `${sk?.name || ''} ${sk?.description || ''} ${srcs.join(' ')}`.toLowerCase();
+  return hay.includes(q);
+}
+
+function _wfObFilteredSkillIds(ob) {
+  const items = ob?.discovery?.skills?.items || [];
+  const src = String(ob?.skillSource || 'all');
+  const q = String(ob?.skillQuery || '').trim().toLowerCase();
+  return items.filter(sk => _wfSkillMatchesFilter(sk, src, q)).map(sk => sk.id);
+}
+
+function _wfObUpdateSkillCounters(rootEl, ob) {
+  if (!rootEl || !ob) return;
+  const rows = Array.from(rootEl.querySelectorAll('.wf-skill-row'));
+  let vis = 0;
+  let visPicked = 0;
+  rows.forEach(r => {
+    if (r.classList.contains('is-filtered-out')) return;
+    vis += 1;
+    if (r.classList.contains('is-on')) visPicked += 1;
+  });
+  const badge = rootEl.querySelector('#wfObSkillsBadge');
+  if (badge) badge.textContent = `${visPicked} / ${vis}`;
+  const bulkBtn = rootEl.querySelector('#wfObSkillBulkBtn');
+  if (bulkBtn) {
+    const allVisPicked = vis > 0 && visPicked >= vis;
+    bulkBtn.setAttribute('data-cmd', allVisPicked ? 'wfobclearallskills' : 'wfobpickallskills');
+    bulkBtn.textContent = allVisPicked ? '清空当前' : '全选当前';
+    bulkBtn.disabled = vis === 0;
+  }
+  const foot = rootEl.querySelector('#wfObFootSummary');
+  if (foot) {
+    foot.textContent = `已选 ${_wfObPickedCount(ob)} 个执行引擎 · ${(ob.selectedSkills || []).length} 个 Skills`;
+  }
+}
+
+function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok = true, disabled = false }) {
+  return `<button type="button" class="wf-eng-row ${picked ? 'is-picked' : ''} ${disabled ? 'is-disabled' : ''}" data-cmd="${esc(cmd)}" data-key="${esc(key)}" aria-pressed="${picked ? 'true' : 'false'}" title="${esc(title || sub || label)}">
+    <span class="wf-scan-ico" aria-hidden="true">${icoHtml || _WF_MODEL_SVG}</span>
+    <span class="wf-eng-meta">
+      <span class="wf-eng-name"><span class="wf-eng-dot ${ok ? 'is-ok' : ''}" aria-hidden="true"></span><span class="truncate">${esc(label)}</span></span>
+      ${sub ? `<span class="wf-eng-sub truncate">${esc(sub)}</span>` : ''}
+    </span>
+    <span class="wf-row-switch ${picked ? 'is-on' : ''}" aria-hidden="true"><span class="wf-row-switch-thumb"></span></span>
+  </button>`;
+}
+
+function _wfObStep1ScanHtml(ob) {
+  const disc = ob.discovery;
+  if (!ob.scanned || !disc) {
+    return `<div class="wf-ob-empty-scan">
+      <div class="wf-ob-zero-badges">
+        <span class="wf-ob-zero-chip">已启用 Agent：<strong>0</strong></span>
+        <span class="wf-ob-zero-chip">已接入独立模型：<strong>0</strong></span>
+        <span class="wf-ob-zero-chip">已配套 Skills：<strong>0</strong></span>
+      </div>
+      <h2>第 1 步：授权扫描并装配你电脑里已有的 Agent 与 Skills</h2>
+      <p class="hint">新用户首次进入从空白状态起步。点击授权后，Veeco 只读扫描本机已安装的 <strong>Codex / Claude Code / Antigravity / Hermes / Pi / OpenClaw / OpenCode / Aider / Goose / Cursor / Kimi / Qwen</strong> 等 16+ 终端 Agent，以及各生态配套 Skills，供下一步自由插拔进流程画布。</p>
+      ${ob.scanError ? `<p class="feedback error">${esc(ob.scanError)}</p>` : ''}
+      <div class="wf-card-acts">
+        <button type="button" class="btn-sm primary" data-cmd="wfobscan" ${ob.scanning ? 'disabled' : ''}>${ob.scanning ? '正在只读扫描本机环境…' : '🔍 授权并一键扫描本机 Agent 与 Skills'}</button>
+        <button type="button" class="btn-sm" data-cmd="wfobmanualsetup">+ 手动添加 Agent / 独立模型</button>
+      </div>
+    </div>`;
+  }
+
+  const builtins = disc.builtin_agents || [];
+  const builtinsInstalled = builtins.filter(b => b.installed);
+  const builtinsMissing = builtins.filter(b => !b.installed);
+  const ecoInstalled = (disc.ecosystem_agents || []).filter(a => a.installed);
+  const ecoMissing = (disc.ecosystem_agents || []).filter(a => !a.installed);
+  const models = disc.models || [];
+  const localModels = disc.local_models || [];
+  const skItems = disc.skills?.items || [];
+  const icoOf = (id, name) => (typeof cliIcon === 'function' ? cliIcon(id, name) : '');
+  const missingNames = [
+    ...builtinsMissing.map(b => b.label.replace(' CLI', '')),
+    ...ecoMissing.map(m => m.name.replace(' CLI', '').replace(' Agent', '')),
+  ];
+
+  // Aggregate unique skill counts by source in display order
+  const srcCounts = {};
+  skItems.forEach(sk => {
+    (sk.sources || []).forEach(s => {
+      srcCounts[s] = (srcCounts[s] || 0) + 1;
+    });
+  });
+  const orderedSources = Object.keys(srcCounts).sort((a, b) => {
+    const ia = _WF_SKILL_SRC_ORDER.indexOf(a);
+    const ib = _WF_SKILL_SRC_ORDER.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+  const activeSource = (ob.skillSource && ob.skillSource !== 'all' && srcCounts[ob.skillSource]) ? ob.skillSource : 'all';
+  if (ob.skillSource !== activeSource) ob.skillSource = activeSource;
+
+  const rawQuery = String(ob.skillQuery || '').trim().toLowerCase();
+  const pickedSet = new Set(ob.selectedSkills || []);
+  let visibleSkillCount = 0;
+  let visiblePickedCount = 0;
+  const skillRowsHtml = skItems.map(sk => {
+    const picked = pickedSet.has(sk.id);
+    const srcs = Array.isArray(sk.sources) ? sk.sources : [];
+    const topSrcs = srcs.slice(0, 2);
+    const hay = `${sk.name || ''} ${sk.description || ''} ${srcs.join(' ')}`.toLowerCase();
+    const visible = _wfSkillMatchesFilter(sk, activeSource, rawQuery);
+    if (visible) {
+      visibleSkillCount += 1;
+      if (picked) visiblePickedCount += 1;
+    }
+    return `<button type="button" class="wf-skill-row ${picked ? 'is-on' : ''}${visible ? '' : ' is-filtered-out'}" data-cmd="wfobpickskill" data-key="${esc(sk.id)}" data-skill-hay="${esc(hay)}" data-skill-srcs="${esc(srcs.join(','))}" role="option" aria-selected="${picked ? 'true' : 'false'}" title="${esc(sk.description || sk.name)}">
+      <span class="wf-check-box" aria-hidden="true">${picked ? _WF_CHECK_SVG : ''}</span>
+      <span class="wf-skill-row-main">
+        <strong class="wf-skill-name">${esc(sk.name)}</strong>
+        ${sk.description ? `<small class="wf-skill-desc">${esc(sk.description)}</small>` : ''}
+      </span>
+      ${topSrcs.length ? `<span class="wf-skill-tags">${topSrcs.map(s => `<span class="wf-skill-src">${esc(_wfSkillSourceLabel(s))}</span>`).join('')}</span>` : ''}
+    </button>`;
+  }).join('');
+
+  const allVisPicked = visibleSkillCount > 0 && visiblePickedCount >= visibleSkillCount;
+  const builtinsPicked = builtinsInstalled.filter(b => ob.selectedBuiltins.includes(b.id)).length;
+  const ecoPicked = ecoInstalled.filter(e => ob.selectedEcoSlugs.includes(e.slug)).length;
+  const runtimeTotal = localModels.length + models.length;
+  const runtimePicked = localModels.filter(lm => (ob.selectedLocalModels || []).includes(lm.preset)).length
+    + models.filter(m => ob.selectedModelIds.includes(m.id)).length;
+
+  const tabsHtml = [
+    `<button type="button" class="wf-skill-tab ${activeSource === 'all' ? 'is-active' : ''}" data-cmd="wfobskillsource" data-key="all">全部 <span>${skItems.length}</span></button>`,
+    ...orderedSources.map(s => `<button type="button" class="wf-skill-tab ${activeSource === s ? 'is-active' : ''}" data-cmd="wfobskillsource" data-key="${esc(s)}">${esc(_wfSkillSourceLabel(s))} <span>${srcCounts[s]}</span></button>`),
+  ].join('');
+
+  return `<div class="wf-ob-split wf-ob-scan-done">
+    <aside class="wf-ob-left" aria-label="本机执行引擎与模型">
+      <section class="wf-ob-col-sec">
+        <div class="wf-ob-sec-head">
+          <strong>主干 Agent</strong>
+          <span class="wf-count-pill">${builtinsPicked} / ${builtinsInstalled.length}</span>
+        </div>
+        ${builtinsInstalled.length ? `<div class="wf-eng-list">
+          ${builtinsInstalled.map(b => _wfScanEngineRowHtml({
+            cmd: 'wfobpickbuiltin',
+            key: b.id,
+            label: b.label,
+            sub: b.desc || `${b.command || b.id} CLI · 本机就绪`,
+            title: b.path || b.desc || b.label,
+            icoHtml: icoOf(b.id, b.label),
+            picked: ob.selectedBuiltins.includes(b.id),
+            ok: true,
+          })).join('')}
+        </div>` : '<p class="hint">暂未检测到内置主干 CLI，可点击右上角「+ 手动添加」。</p>'}
+      </section>
+
+      <section class="wf-ob-col-sec is-bordered">
+        <div class="wf-ob-sec-head">
+          <strong>扩展命令行 Agent</strong>
+          <span class="wf-count-pill">${ecoPicked} / ${ecoInstalled.length}</span>
+        </div>
+        ${ecoInstalled.length ? `<div class="wf-eng-list">
+          ${ecoInstalled.map(ec => _wfScanEngineRowHtml({
+            cmd: 'wfobpickeco',
+            key: ec.slug,
+            label: ec.name,
+            sub: ec.description || ec.command || ec.slug,
+            title: ec.resolved_bin || ec.description || ec.name,
+            icoHtml: icoOf(ec.slug, ec.name),
+            picked: ob.selectedEcoSlugs.includes(ec.slug),
+            ok: true,
+          })).join('')}
+        </div>` : '<p class="hint">本机暂未检测到 Hermes / Pi / OpenClaw 等扩展 CLI。</p>'}
+      </section>
+
+      <section class="wf-ob-col-sec is-bordered">
+        <div class="wf-ob-sec-head">
+          <strong>本机推理与独立模型</strong>
+          <span class="wf-count-pill">${runtimePicked} / ${runtimeTotal}</span>
+        </div>
+        ${(localModels.length || models.length) ? `<div class="wf-eng-list">
+          ${localModels.map(lm => {
+            const picked = (ob.selectedLocalModels || []).includes(lm.preset);
+            const cnt = Array.isArray(lm.models) ? lm.models.length : 0;
+            const badge = lm.auth_required ? '需手动填 Key' : (lm.running ? (cnt ? `${cnt} 模型运行中` : '运行中') : '未启动');
+            return _wfScanEngineRowHtml({
+              cmd: 'wfobpicklocalmodel',
+              key: lm.preset,
+              label: lm.label,
+              sub: badge,
+              title: lm.base_url || lm.label,
+              icoHtml: _WF_MODEL_SVG,
+              picked,
+              ok: Boolean(lm.running && !lm.auth_required),
+              disabled: Boolean(lm.auth_required || !lm.running),
+            });
+          }).join('')}
+          ${models.map(m => _wfScanEngineRowHtml({
+            cmd: 'wfobpickmodel',
+            key: m.id,
+            label: m.label,
+            sub: m.model || '已接入独立模型',
+            title: `${m.label}${m.model ? ` · ${m.model}` : ''}`,
+            icoHtml: _WF_MODEL_SVG,
+            picked: ob.selectedModelIds.includes(m.id),
+            ok: Boolean(m.ready !== false),
+          })).join('')}
+        </div>` : '<p class="hint">独立模型默认不自动扫描，可点击右上角「+ 手动添加」接入。</p>'}
+      </section>
+
+      ${missingNames.length ? `<p class="wf-missing-note" title="${esc(missingNames.join(' · '))}">还支持自动识别：${esc(missingNames.slice(0, 9).join(' · '))}${missingNames.length > 9 ? ' 等' : ''}</p>` : ''}
+    </aside>
+
+    <section class="wf-ob-right" aria-label="配套扫描到的 Skills">
+      <div class="wf-skills-head">
+        <div class="wf-skills-title-grp">
+          <strong>配套 Skills</strong>
+          <span class="wf-count-pill" id="wfObSkillsBadge">${visiblePickedCount} / ${visibleSkillCount}</span>
+        </div>
+        ${skItems.length ? `<button type="button" class="textlink" id="wfObSkillBulkBtn" data-cmd="${allVisPicked ? 'wfobclearallskills' : 'wfobpickallskills'}"${visibleSkillCount === 0 ? ' disabled' : ''}>${allVisPicked ? '清空当前' : '全选当前'}</button>` : ''}
+      </div>
+      ${orderedSources.length > 1 ? `<div class="wf-skill-tabs" role="tablist" aria-label="按来源筛选 Skills">${tabsHtml}</div>` : ''}
+      ${skItems.length ? `<div class="wf-skill-search-wrap">
+        <span class="wf-skill-search-ico" aria-hidden="true">${_WF_SEARCH_SVG}</span>
+        <input id="wfObSkillFilter" class="wf-skill-filter" type="search" value="${esc(ob.skillQuery || '')}" placeholder="按名称、说明或来源搜索 ${skItems.length} 个 Skills…" autocomplete="off">
+      </div>
+      <div class="wf-skill-list" role="listbox" aria-multiselectable="true">
+        ${skillRowsHtml}
+        <p class="hint wf-skill-empty"${visibleSkillCount > 0 ? ' hidden' : ''}>未匹配到对应 Skill</p>
+      </div>` : '<p class="hint">未扫描到本地 Skill 目录。</p>'}
+    </section>
+  </div>`;
+}
+
+function renderWorkflowOnboardingOverlay() {
+  const rootEl = document.getElementById('workflowOnboardRoot');
+  if (!rootEl) return;
+  const ob = workflowHubState.ob;
+  if (!ob.open) {
+    rootEl.hidden = true;
+    rootEl.innerHTML = '';
+    _wfStopObDemoTimer();
+    return;
+  }
+
+  rootEl.hidden = false;
+  const isSandbox = ob.mode === 'sandbox';
+  const stages = ob.draft?.stages || [];
+  const catalog = _wfAgentCatalog(ob);
+  const pickedCount = _wfObPickedCount(ob);
+  const canStep2 = Boolean(ob.scanned && pickedCount > 0);
+  const step = canStep2 ? Math.max(1, Math.min(2, Number(ob.step || 1))) : 1;
+  ob.step = step;
+
+  const sandboxBanner = isSandbox
+    ? `<div class="wf-ob-sandbox-bar">
+        <span><strong>🧪 新用户零起点模拟模式</strong> · 全程从 0 扫描并推演，绝不改你当前的真实任务、凭证与正式配置</span>
+        <button type="button" class="btn-sm" data-cmd="wfobexit">退出模拟</button>
+      </div>`
+    : '';
+
+  const headActionsHtml = (step === 1 && ob.scanned)
+    ? `<div class="wf-ob-head-acts">
+        <button type="button" class="btn-sm" data-cmd="wfobmanualsetup">+ 手动添加</button>
+        <button type="button" class="btn-sm" data-cmd="wfobscan" ${ob.scanning ? 'disabled' : ''}>${ob.scanning ? '扫描中…' : '↻ 重新扫描'}</button>
+      </div>`
+    : '';
+
+  const stepperHtml = `<div class="wf-ob-head-row">
+    <div class="wf-ob-stepper" role="tablist" aria-label="新用户引导步骤">
+      <button type="button" class="wf-ob-step ${step === 1 ? 'is-active' : 'is-done'}" data-cmd="wfobstep" data-key="1"><span>${step > 1 ? '✓' : '1'}</span>授权扫描 Agent 与 Skills</button>
+      <span class="wf-ob-sep" aria-hidden="true">›</span>
+      <button type="button" class="wf-ob-step ${step === 2 ? 'is-active' : ''}" data-cmd="wfobstep" data-key="2" ${canStep2 ? '' : 'disabled'}><span>2</span>流程编排</button>
+    </div>
+    ${headActionsHtml}
+  </div>`;
+
+  let bodyHtml = '';
+  if (step === 1) {
+    bodyHtml = `<div class="wf-ob-pane">${_wfObStep1ScanHtml(ob)}</div>`;
+  } else {
+    const pickedSkills = _wfObSelectedSkillsList(ob);
+    const health = _wfEvaluateGraphHealth(stages, ob.draft?.edges, catalog);
+
+    const drawerHtml = _wfRenderNodeDrawerHtml(ob.draft, ob.selectedId, catalog, _wfBaseHub(), {
+      onboarding: true,
+      skillsList: pickedSkills,
+      open: Boolean(ob.inspectorOpen),
+    });
+    const composerHtml = _wfRenderBottomComposerHtml(ob, { onboarding: true, stages });
+
+    bodyHtml = `<div class="wf-ob-pane ${ob.fullscreen ? 'is-fullscreen-mode' : ''}">
+      <div class="wf-comfy-layout is-ob is-single-col ${ob.fullscreen ? 'is-fullscreen' : ''}">
+        ${_wfRenderComfyCanvasHtml(stages, ob.selectedId, catalog, ob.vp, {
+          scope: 'ob',
+          templateId: ob.draft?.template_id || '',
+          compact: !ob.fullscreen,
+          fullscreen: ob.fullscreen,
+          health,
+          drawerHtml,
+          composerHtml,
+        })}
+      </div>
+    </div>`;
+  }
+
+  const nextStepLabel = !ob.scanned
+    ? '请先扫描本机或手动添加至少 1 个 Agent'
+    : (pickedCount > 0 ? '下一步：编排画布 →' : '请至少勾选 1 个 Agent 或模型');
+  const footLeftHtml = step > 1
+    ? `<button type="button" class="btn-sm" data-cmd="wfobstep" data-key="1">← 上一步</button>`
+    : (ob.scanned ? `<span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>` : '');
+  const footHtml = `<div class="wf-ob-foot">
+    <div>${footLeftHtml}</div>
+    <div class="wf-ob-foot-r">
+      ${step === 1
+        ? `<button type="button" class="btn-sm primary" data-cmd="wfobstep" data-key="2" ${canStep2 ? '' : 'disabled'}>${nextStepLabel}</button>`
+        : (isSandbox
+          ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出（保持原数据不变）</button>
+             <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit">应用扫描能力与画布到当前工作台 ✓</button>`
+          : `<button type="button" class="btn-sm" data-cmd="wfobcompleteandrun">应用并实测 1 条真实任务 →</button>
+             <button type="button" class="btn-sm primary" data-cmd="wfobcomplete">应用配置，开始使用 Veeco ✓</button>`)}
+    </div>
+  </div>`;
+
+  const prevListScroll = rootEl.querySelector('.wf-skill-list')?.scrollTop || 0;
+  rootEl.innerHTML = `<div class="wf-ob-backdrop" aria-hidden="true"></div>
+    <section class="wf-ob-dialog ${step === 1 ? 'is-step1' : ''} ${ob.scanned ? 'is-scanned' : ''}" role="dialog" aria-modal="true" aria-label="Veeco 新用户引导与流程编排">
+      ${sandboxBanner}
+      <header class="wf-ob-head">${stepperHtml}</header>
+      <div class="wf-ob-body">${bodyHtml}</div>
+      ${footHtml}
+    </section>`;
+
+  if (typeof syncAllApPickers === 'function') syncAllApPickers(rootEl);
+
+  if (step === 1) {
+    const skListEl = rootEl.querySelector('.wf-skill-list');
+    if (skListEl && prevListScroll) skListEl.scrollTop = prevListScroll;
+    const filterEl = rootEl.querySelector('#wfObSkillFilter');
+    if (filterEl) {
+      filterEl.addEventListener('input', () => {
+        ob.skillQuery = String(filterEl.value || '');
+        const src = String(ob.skillSource || 'all');
+        const q = ob.skillQuery.trim().toLowerCase();
+        let vis = 0;
+        rootEl.querySelectorAll('.wf-skill-row').forEach(row => {
+          const hay = row.getAttribute('data-skill-hay') || '';
+          const srcs = (row.getAttribute('data-skill-srcs') || '').split(',');
+          const srcOk = src === 'all' || srcs.includes(src);
+          const qOk = !q || hay.includes(q);
+          const hide = !(srcOk && qOk);
+          row.classList.toggle('is-filtered-out', hide);
+          if (!hide) vis += 1;
+        });
+        const emptyEl = rootEl.querySelector('.wf-skill-empty');
+        if (emptyEl) emptyEl.hidden = vis > 0;
+        _wfObUpdateSkillCounters(rootEl, ob);
+      });
+    }
+  }
+
+  if (step === 2) {
+    _wfBindInspectorEvents(rootEl, true);
+    _wfMountComfyCanvas(rootEl, {
+      scope: 'ob',
+      getStages: () => ob.draft?.stages || [],
+      getEdges: () => ob.draft?.edges || [],
+      getVp: () => ob.vp,
+      isVpInited: () => ob.vpInited,
+      setVpInited: v => { ob.vpInited = Boolean(v); },
+      getSimSteps: () => [],
+      getSimActiveIdx: () => -1,
+      onSelectNode: nid => { ob.selectedId = nid; ob.inspectorOpen = true; renderWorkflowOnboardingOverlay(); },
+      onBlankClick: () => { if (ob.inspectorOpen) { ob.inspectorOpen = false; renderWorkflowOnboardingOverlay(); } },
+      onNodeMoved: () => { if (ob.draft) ob.draft.template_id = ''; },
+      onAddEdge: (from, to) => {
+        ob.draft.edges = Array.isArray(ob.draft.edges) ? ob.draft.edges : [];
+        if (!ob.draft.edges.some(e => e.from === from && e.to === to)) {
+          ob.draft.edges.push({ id: `e_${from}_${to}`, from, to });
+          ob.draft.template_id = '';
+          renderWorkflowOnboardingOverlay();
+        }
+      },
+      onDeleteEdge: eid => {
+        ob.draft.edges = (ob.draft.edges || []).filter(e => e.id !== eid);
+        ob.draft.template_id = '';
+        renderWorkflowOnboardingOverlay();
+      },
+      onDropAgent: (nid, aid) => {
+        const st = (ob.draft?.stages || []).find(s => s.id === nid);
+        if (st) {
+          st.agent = aid;
+          st.enabled = true;
+          ob.draft.template_id = '';
+          ob.selectedId = nid;
+          renderWorkflowOnboardingOverlay();
+          toast(`✓ 已将 ${_wfAgentLabel(aid, catalog)} 插拔到「${st.label}」`);
+        }
+      },
+      onPickNodeAgent: (nid, aid) => {
+        const st = (ob.draft?.stages || []).find(s => s.id === nid);
+        if (st) {
+          st.agent = aid || 'auto';
+          st.enabled = true;
+          ob.draft.template_id = '';
+          ob.selectedId = nid;
+          renderWorkflowOnboardingOverlay();
+          toast(`✓ 已将「${st.label}」指派给 ${_wfAgentLabel(st.agent, catalog)}`);
+        }
+      },
+    });
+  }
+}
+
+async function _wfAnimateSim(targetState, onTick) {
+  const steps = targetState.simResult?.steps || [];
+  if (!steps.length) return;
+  for (let i = 0; i < steps.length; i++) {
+    targetState.simStepIdx = i;
+    onTick();
+    await new Promise(r => setTimeout(r, 220));
+  }
+}
+
+async function handleWorkflowHubCommand(cmd, key) {
+  const ob = workflowHubState.ob;
+  switch (cmd) {
+    case 'wfapplytpl': {
+      const nextDraft = _wfBuildTemplateDraft(key || 'quick_3');
+      workflowHubState.draft = nextDraft;
+      workflowHubState.selectedId = nextDraft.stages[0]?.id || 'decompose';
+      workflowHubState.inspectorOpen = false;
+      workflowHubState.architectPlan = null;
+      workflowHubState.vpInited = false;
+      workflowHubState.dirty = true;
+      render();
+      toast(`✓ 已应用模板「${nextDraft.name}」（${nextDraft.stages.length} 环），记得保存画布`);
+      return true;
+    }
+    case 'wfobapplytpl': {
+      const nextDraft = _wfBuildTemplateDraft(key || 'quick_3');
+      ob.draft = nextDraft;
+      ob.selectedId = nextDraft.stages[0]?.id || 'decompose';
+      ob.inspectorOpen = false;
+      ob.architectPlan = null;
+      ob.vpInited = false;
+      renderWorkflowOnboardingOverlay();
+      toast(`✓ 已应用模板「${nextDraft.name}」（${nextDraft.stages.length} 环）`);
+      return true;
+    }
+    case 'wfsavedraft': {
+      await saveWorkflowHubDraft();
+      return true;
+    }
+    case 'wfcloseinspector': {
+      workflowHubState.inspectorOpen = false;
+      render();
+      return true;
+    }
+    case 'wfobcloseinspector': {
+      ob.inspectorOpen = false;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfzoom': {
+      workflowHubState.vp.zoom = Math.max(0.45, Math.min(1.65, Number((workflowHubState.vp.zoom + Number(key || 0)).toFixed(2))));
+      const w = document.querySelector('.wf-comfy-wrap[data-wf-canvas-scope="main"]');
+      if (w) _wfApplyViewportDom(w, workflowHubState.vp);
+      return true;
+    }
+    case 'wfzoomfit': {
+      workflowHubState.vpInited = false;
+      render();
+      return true;
+    }
+    case 'wffullscreen': {
+      workflowHubState.fullscreen = !workflowHubState.fullscreen;
+      workflowHubState.vpInited = false;
+      render();
+      return true;
+    }
+    case 'wfselectstage': {
+      workflowHubState.selectedId = key;
+      workflowHubState.inspectorOpen = true;
+      render();
+      return true;
+    }
+    case 'wftogglestage': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === key);
+      if (st) { st.enabled = !st.enabled; d.template_id = ''; workflowHubState.dirty = true; render(); }
+      return true;
+    }
+    case 'wfassignagent': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st) {
+        st.agent = key || 'auto';
+        st.enabled = true;
+        d.template_id = '';
+        workflowHubState.dirty = true;
+        render();
+        toast(`✓ 已将 ${_wfAgentLabel(st.agent)} 插拔到「${st.label}」`);
+      }
+      return true;
+    }
+    case 'wfsetingestmode': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st && st.phase_group === 'ingest') {
+        st.ingest_mode = key === 'manual_only' ? 'manual_only' : 'hybrid';
+        st.enabled = true;
+        workflowHubState.dirty = true;
+        render();
+      }
+      return true;
+    }
+    case 'wfappendprompt': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st && key) { st.prompt = st.prompt ? `${st.prompt}\n${key}` : key; workflowHubState.dirty = true; render(); }
+      return true;
+    }
+    case 'wftoggleskill': {
+      const d = _wfEnsureDraft();
+      const st = d.stages.find(s => s.id === workflowHubState.selectedId);
+      if (st && key) {
+        st.skills = Array.isArray(st.skills) ? st.skills.slice() : [];
+        const i = st.skills.indexOf(key);
+        if (i >= 0) st.skills.splice(i, 1);
+        else if (st.skills.length < 8) st.skills.push(key);
+        workflowHubState.dirty = true;
+        render();
+      }
+      return true;
+    }
+    case 'wfaddstage': {
+      const d = _wfEnsureDraft();
+      if (d.stages.length >= 12) return true;
+      const nid = `custom_${Date.now().toString(36).slice(-4)}`;
+      const insertAt = Math.max(1, d.stages.length - 1);
+      const prevSt = d.stages[insertAt - 1];
+      const nextSt = d.stages[insertAt];
+      const ns = {
+        id: nid,
+        label: `自定义节点 ${d.stages.length + 1}`,
+        phase_group: 'execute',
+        optional: true,
+        enabled: true,
+        ingest_mode: 'hybrid',
+        agent: 'auto',
+        gate: 'auto',
+        prompt: '自定义专业处理与协同产出。',
+        skills: [],
+        pos: { x: Math.round(((prevSt?.pos?.x || 200) + (nextSt?.pos?.x || 500)) / 2), y: 230 },
+        custom: true,
+      };
+      d.stages.splice(insertAt, 0, ns);
+      d.edges = Array.isArray(d.edges) ? d.edges : [];
+      if (prevSt && nextSt) d.edges = d.edges.filter(e => !(e.from === prevSt.id && e.to === nextSt.id));
+      if (prevSt) d.edges.push({ id: `e_${prevSt.id}_${nid}`, from: prevSt.id, to: nid });
+      if (nextSt) d.edges.push({ id: `e_${nid}_${nextSt.id}`, from: nid, to: nextSt.id });
+      d.template_id = '';
+      workflowHubState.selectedId = nid;
+      workflowHubState.inspectorOpen = true;
+      workflowHubState.dirty = true;
+      render();
+      return true;
+    }
+    case 'wfmovestage': {
+      const [sid, dirStr] = String(key || '').split(':');
+      const dir = Number(dirStr || 0);
+      const d = _wfEnsureDraft();
+      const idx = d.stages.findIndex(s => s.id === sid);
+      const next = idx + dir;
+      if (idx >= 0 && next >= 0 && next < d.stages.length) {
+        const [item] = d.stages.splice(idx, 1);
+        d.stages.splice(next, 0, item);
+        d.template_id = '';
+        workflowHubState.dirty = true;
+        render();
+      }
+      return true;
+    }
+    case 'wfdeletestage': {
+      const d = _wfEnsureDraft();
+      if (d.stages.length <= 1) return true;
+      const idx = d.stages.findIndex(s => s.id === key);
+      if (idx >= 0) {
+        d.stages.splice(idx, 1);
+        d.edges = (d.edges || []).filter(e => e.from !== key && e.to !== key);
+        d.template_id = '';
+        workflowHubState.selectedId = d.stages[Math.max(0, idx - 1)]?.id || d.stages[0].id;
+        workflowHubState.dirty = true;
+        render();
+      }
+      return true;
+    }
+    case 'wfresethub': {
+      await saveWorkflowHubDraft({ reset: true });
+      workflowHubState.vpInited = false;
+      render();
+      return true;
+    }
+    case 'wfgoceochannels': {
+      if (typeof officeState !== 'undefined') {
+        officeState.selected = { kind: 'ceo', id: 'ceo' };
+        officeState.ceoTab = 'channels';
+        officeState.floatDrawerOpen = true;
+      }
+      if (typeof switchMainMode === 'function') await switchMainMode('office');
+      if (typeof fetchFeishuAuthStatus === 'function') fetchFeishuAuthStatus(true);
+      return true;
+    }
+    case 'wfarchchip': { workflowHubState.architectPrompt = key || ''; render(); return true; }
+    case 'wfarchitectclear': { workflowHubState.architectPlan = null; render(); return true; }
+    case 'wfarchitectrun': {
+      const msg = String(workflowHubState.architectPrompt || '').trim();
+      if (!msg) { toast('请先输入一句编排指令'); return true; }
+      workflowHubState.architectBusy = true;
+      render();
+      try {
+        workflowHubState.architectPlan = await api('/api/workflow/hub/plan', { message: msg, draft_config: _wfEnsureDraft() });
+      } catch (err) {
+        toast(err?.message || '编排解析失败');
+      } finally {
+        workflowHubState.architectBusy = false;
+        render();
+      }
+      return true;
+    }
+    case 'wfarchitectapply': {
+      const prop = workflowHubState.architectPlan?.proposed_config;
+      if (!prop) return true;
+      workflowHubState.architectPlan = null;
+      workflowHubState.vpInited = false;
+      await saveWorkflowHubDraft(prop);
+      return true;
+    }
+    case 'wfrealtest': {
+      if (workflowHubState.dirty) {
+        const ok = await saveWorkflowHubDraft();
+        if (!ok) return true;
+      }
+      if (typeof ensureAgentReadyForAction === 'function' && !ensureAgentReadyForAction('请先开启至少 1 个本机 Agent 或独立模型再运行测试任务', () => command('wfrealtest', ''))) {
+        return true;
+      }
+      workflowHubState.realTestBusy = true;
+      render();
+      try {
+        const targetLine = (typeof line !== 'undefined' && line) ? line : 'personal';
+        const cRes = await api('/api/candidate', {
+          line: targetLine,
+          title: 'Workflow 实测首单 · 检查已就绪能力并生成 3 句工作简报',
+          body: '请按照当前工作流配置完成一次端到端实测：用 3 句话总结当前工作台可用 Agent 与推荐协作分工。',
+          criteria: '输出简洁清晰的 3 句简报并标注执行引擎，验证通过即交付。',
+          flow: 'brief',
+          agent: 'auto',
+          reviewer: 'auto',
+        });
+        const cid = cRes?.id || cRes?.candidate?.id;
+        if (cid) {
+          const conf = await api('/api/confirm', { items: [{ id: cid, version: Number(cRes?.version || 1) }] });
+          const tid = conf?.tasks?.[0]?.id || '';
+          if (conf?.state) data = conf.state;
+          else data = await api('/api/state');
+          toast('✓ 已按当前工作流派发真实测试任务');
+          if (tid && typeof openSession === 'function') {
+            openSession(tid);
+          } else if (typeof switchMainMode === 'function') {
+            await switchMainMode('office');
+          }
+        }
+      } catch (err) {
+        toast(err?.message || '派发测试任务失败');
+      } finally {
+        workflowHubState.realTestBusy = false;
+        render();
+      }
+      return true;
+    }
+    /* ---------- Blank-Slate Interactive Onboarding & Sandbox ---------- */
+    case 'wfsimnewuser': { openWorkflowOnboarding({ mode: 'sandbox', step: 1 }); return true; }
+    case 'wfonboardlive': { openWorkflowOnboarding({ mode: 'live', step: 1 }); return true; }
+    case 'wfobmanualsetup': {
+      if (typeof openAgentRequiredGate === 'function') {
+        openAgentRequiredGate('可在这里启用本机 Agent、手动指定 CLI 路径，或接入独立模型 API', async () => {
+          await _wfObRunScan();
+        });
+      } else if (typeof openAgentOnboardModal === 'function') {
+        openAgentOnboardModal('manual');
+      }
+      return true;
+    }
+    case 'wfobscan': { await _wfObRunScan(); return true; }
+    case 'wfobpickbuiltin': {
+      const idx = ob.selectedBuiltins.indexOf(key);
+      if (idx >= 0) ob.selectedBuiltins.splice(idx, 1);
+      else ob.selectedBuiltins.push(key);
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobpickeco': {
+      const idx = ob.selectedEcoSlugs.indexOf(key);
+      if (idx >= 0) ob.selectedEcoSlugs.splice(idx, 1);
+      else ob.selectedEcoSlugs.push(key);
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobpickmodel': {
+      const idx = ob.selectedModelIds.indexOf(key);
+      if (idx >= 0) ob.selectedModelIds.splice(idx, 1);
+      else ob.selectedModelIds.push(key);
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobpicklocalmodel': {
+      ob.selectedLocalModels = Array.isArray(ob.selectedLocalModels) ? ob.selectedLocalModels : [];
+      const lm = (ob.discovery?.local_models || []).find(x => x.preset === key);
+      if (lm && lm.auth_required) {
+        toast(`${lm.label} 已开启鉴权，请进入后在「独立模型 API」手动填入本地 Key 接入`);
+        return true;
+      }
+      const idx = ob.selectedLocalModels.indexOf(key);
+      if (idx >= 0) ob.selectedLocalModels.splice(idx, 1);
+      else ob.selectedLocalModels.push(key);
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobskillsource': {
+      ob.skillSource = key || 'all';
+      const skList = document.querySelector('#workflowOnboardRoot .wf-skill-list');
+      if (skList) skList.scrollTop = 0;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobpickskill': {
+      const idx = ob.selectedSkills.indexOf(key);
+      const nextOn = idx < 0;
+      if (nextOn) ob.selectedSkills.push(key);
+      else ob.selectedSkills.splice(idx, 1);
+      const rootEl = document.getElementById('workflowOnboardRoot');
+      const rowBtn = rootEl ? Array.from(rootEl.querySelectorAll('.wf-skill-row')).find(el => el.getAttribute('data-key') === key) : null;
+      if (rootEl && rowBtn) {
+        rowBtn.classList.toggle('is-on', nextOn);
+        rowBtn.setAttribute('aria-selected', nextOn ? 'true' : 'false');
+        const box = rowBtn.querySelector('.wf-check-box');
+        if (box) box.innerHTML = nextOn ? _WF_CHECK_SVG : '';
+        _wfObUpdateSkillCounters(rootEl, ob);
+      } else {
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobpickallskills': {
+      const scopeIds = _wfObFilteredSkillIds(ob);
+      const set = new Set(ob.selectedSkills || []);
+      scopeIds.forEach(id => set.add(id));
+      ob.selectedSkills = Array.from(set);
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobclearallskills': {
+      const scopeSet = new Set(_wfObFilteredSkillIds(ob));
+      ob.selectedSkills = (ob.selectedSkills || []).filter(id => !scopeSet.has(id));
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobdocktab': {
+      ob.dockTab = key === 'architect' ? 'architect' : 'inspector';
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobzoom': {
+      ob.vp.zoom = Math.max(0.45, Math.min(1.65, Number((ob.vp.zoom + Number(key || 0)).toFixed(2))));
+      const w = document.querySelector('#workflowOnboardRoot .wf-comfy-wrap');
+      if (w) _wfApplyViewportDom(w, ob.vp);
+      return true;
+    }
+    case 'wfobzoomfit': {
+      ob.vpInited = false;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobautolayout': {
+      if (ob.draft?.stages) {
+        const total = ob.draft.stages.length;
+        ob.draft.stages.forEach((st, i) => { st.pos = _wfDefaultStagePos(i, total); });
+        ob.draft.edges = _wfDefaultSequentialEdges(ob.draft.stages);
+        ob.vpInited = false;
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobfullscreen': {
+      ob.fullscreen = !ob.fullscreen;
+      ob.vpInited = false;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobdocktoggle': {
+      ob.dockCollapsed = !ob.dockCollapsed;
+      ob.vpInited = false;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobexit': {
+      closeWorkflowOnboarding();
+      toast('已退出零起点新用户模拟，原工作台数据未改动');
+      return true;
+    }
+    case 'wfobskip': {
+      try {
+        const res = await api('/api/onboarding', { dismissed: true });
+        if (res?.state) data = res.state;
+        else if (res?.onboarding) data.onboarding = res.onboarding;
+      } catch {}
+      closeWorkflowOnboarding();
+      return true;
+    }
+    case 'wfobstep': {
+      const nextStep = Math.max(1, Math.min(2, Number(key || 1)));
+      if (nextStep >= 2 && (!ob.scanned || _wfObPickedCount(ob) === 0)) {
+        toast('第 2 步画布编排强依赖模型能力，请先授权扫描并至少勾选 1 个 Agent 或独立模型');
+        return true;
+      }
+      ob.step = nextStep;
+      ob.vpInited = false;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobselectstage': {
+      ob.selectedId = key;
+      ob.inspectorOpen = true;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobtogglestage': {
+      const st = (ob.draft?.stages || []).find(s => s.id === key);
+      if (st) { st.enabled = !st.enabled; ob.draft.template_id = ''; renderWorkflowOnboardingOverlay(); }
+      return true;
+    }
+    case 'wfobassignagent': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st) {
+        st.agent = key || 'auto';
+        st.enabled = true;
+        ob.draft.template_id = '';
+        renderWorkflowOnboardingOverlay();
+        toast(`✓ 已插拔 ${_wfAgentLabel(st.agent, _wfAgentCatalog(ob))} 到「${st.label}」`);
+      }
+      return true;
+    }
+    case 'wfobingestmode': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st && st.phase_group === 'ingest') {
+        st.ingest_mode = key === 'manual_only' ? 'manual_only' : 'hybrid';
+        st.enabled = true;
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobappendprompt': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st && key) { st.prompt = st.prompt ? `${st.prompt}\n${key}` : key; renderWorkflowOnboardingOverlay(); }
+      return true;
+    }
+    case 'wfobtoggleskill': {
+      const st = (ob.draft?.stages || []).find(s => s.id === ob.selectedId);
+      if (st && key) {
+        st.skills = Array.isArray(st.skills) ? st.skills.slice() : [];
+        const i = st.skills.indexOf(key);
+        if (i >= 0) st.skills.splice(i, 1);
+        else if (st.skills.length < 8) st.skills.push(key);
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobaddstage': {
+      const d = ob.draft;
+      if (d && d.stages.length < 12) {
+        const nid = `custom_${Date.now().toString(36).slice(-4)}`;
+        const insertAt = Math.max(1, d.stages.length - 1);
+        const prevSt = d.stages[insertAt - 1];
+        const nextSt = d.stages[insertAt];
+        const ns = {
+          id: nid,
+          label: `自定义节点 ${d.stages.length + 1}`,
+          phase_group: 'execute',
+          optional: true,
+          enabled: true,
+          ingest_mode: 'hybrid',
+          agent: 'auto',
+          gate: 'auto',
+          prompt: '自定义专业处理环节。',
+          skills: [],
+          pos: { x: Math.round(((prevSt?.pos?.x || 200) + (nextSt?.pos?.x || 500)) / 2), y: 230 },
+          custom: true,
+        };
+        d.stages.splice(insertAt, 0, ns);
+        d.edges = Array.isArray(d.edges) ? d.edges : [];
+        if (prevSt && nextSt) d.edges = d.edges.filter(e => !(e.from === prevSt.id && e.to === nextSt.id));
+        if (prevSt) d.edges.push({ id: `e_${prevSt.id}_${nid}`, from: prevSt.id, to: nid });
+        if (nextSt) d.edges.push({ id: `e_${nid}_${nextSt.id}`, from: nid, to: nextSt.id });
+        d.template_id = '';
+        ob.selectedId = nid;
+        ob.inspectorOpen = true;
+        ob.vpInited = false;
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobmovestage': {
+      const [sid, dirStr] = String(key || '').split(':');
+      const dir = Number(dirStr || 0);
+      const d = ob.draft;
+      const idx = d.stages.findIndex(s => s.id === sid);
+      const next = idx + dir;
+      if (idx >= 0 && next >= 0 && next < d.stages.length) {
+        const [item] = d.stages.splice(idx, 1);
+        d.stages.splice(next, 0, item);
+        d.template_id = '';
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobdeletestage': {
+      const d = ob.draft;
+      if (d.stages.length <= 1) return true;
+      const idx = d.stages.findIndex(s => s.id === key);
+      if (idx >= 0) {
+        d.stages.splice(idx, 1);
+        d.edges = (d.edges || []).filter(e => e.from !== key && e.to !== key);
+        d.template_id = '';
+        ob.selectedId = d.stages[Math.max(0, idx - 1)]?.id || d.stages[0].id;
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobarchchip': { ob.architectPrompt = key || ''; renderWorkflowOnboardingOverlay(); return true; }
+    case 'wfobarchclear': { ob.architectPlan = null; renderWorkflowOnboardingOverlay(); return true; }
+    case 'wfobarchrun': {
+      const msg = String(ob.architectPrompt || '').trim();
+      if (!msg) { toast('请先输入编排指令'); return true; }
+      ob.architectBusy = true;
+      renderWorkflowOnboardingOverlay();
+      try {
+        ob.architectPlan = await api('/api/workflow/hub/plan', { message: msg, draft_config: ob.draft });
+      } catch (err) {
+        toast(err?.message || '编排解析失败');
+      } finally {
+        ob.architectBusy = false;
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobarchapply': {
+      if (ob.architectPlan?.proposed_config) {
+        ob.draft = _wfClone(ob.architectPlan.proposed_config);
+        ob.architectPlan = null;
+        ob.vpInited = false;
+        if (ob.draft.stages?.length) ob.selectedId = ob.draft.stages[ob.draft.stages.length - 1].id;
+        toast('✓ 已应用编排变更到沙盒画布');
+      }
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobsimsc': {
+      ob.simScenario = key || 'feishu_req';
+      ob.simSample = WF_DEFAULT_SAMPLES[ob.simScenario] || WF_DEFAULT_SAMPLES.feishu_req;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobsimrun': {
+      ob.simBusy = true;
+      ob.demoPlaying = false;
+      _wfStopObDemoTimer();
+      renderWorkflowOnboardingOverlay();
+      try {
+        ob.simResult = await api('/api/workflow/hub/simulate', {
+          scenario: ob.simScenario || 'feishu_req',
+          sample: ob.simSample || WF_DEFAULT_SAMPLES.feishu_req,
+          draft_config: ob.draft,
+        });
+        await _wfAnimateSim(ob, () => renderWorkflowOnboardingOverlay());
+      } catch (err) {
+        toast(err?.message || '试跑失败');
+      } finally {
+        ob.simBusy = false;
+        renderWorkflowOnboardingOverlay();
+      }
+      return true;
+    }
+    case 'wfobapplyandexit': {
+      try {
+        const res = await api('/api/workflow/hub/discover/apply', _wfObApplyPayloadFromState());
+        if (res?.state) data = res.state;
+        else {
+          if (res?.workflow_hub) data.workflow_hub = res.workflow_hub;
+          if (res?.providers) data.providers = res.providers;
+        }
+        workflowHubState.draft = null;
+        workflowHubState.dirty = false;
+        workflowHubState.vpInited = false;
+        closeWorkflowOnboarding();
+        page = 'workflow';
+        render();
+        toast('✓ 已应用扫描到的 Agent、Skills 与流程画布');
+      } catch (err) {
+        toast(err?.message || '应用配置失败');
+      }
+      return true;
+    }
+    case 'wfobcomplete': {
+      try {
+        await api('/api/workflow/hub/discover/apply', _wfObApplyPayloadFromState());
+        const res = await api('/api/onboarding', { completed: true, step: 2 });
+        if (res?.state) data = res.state;
+        workflowHubState.draft = null;
+        workflowHubState.dirty = false;
+        workflowHubState.vpInited = false;
+        closeWorkflowOnboarding();
+        page = 'workflow';
+        render();
+        toast('✓ 初始化完成，已进入 Veeco 流程画布');
+      } catch (err) {
+        toast(err?.message || '保存配置失败');
+      }
+      return true;
+    }
+    case 'wfobcompleteandrun': {
+      try {
+        await api('/api/workflow/hub/discover/apply', _wfObApplyPayloadFromState());
+        const res = await api('/api/onboarding', { completed: true, step: 2 });
+        if (res?.state) data = res.state;
+        workflowHubState.draft = null;
+        workflowHubState.dirty = false;
+        workflowHubState.vpInited = false;
+        closeWorkflowOnboarding();
+        await handleWorkflowHubCommand('wfrealtest', '');
+      } catch (err) {
+        toast(err?.message || '启动实测任务失败');
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}

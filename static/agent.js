@@ -1,0 +1,691 @@
+'use strict';
+
+function renderInlineCard(card){
+  if(!card||!card.kind)return '';
+  if(card.kind==='candidate'){
+    const c=data.candidates.find(x=>x.id===card.id);
+    if(c)return `<div class="inline-card-wrap" data-inline-candidate="${esc(c.id)}">${focusCard(c)}</div>`;
+    const t=data.tasks.find(x=>x.id===card.id);
+    if(t){
+      const tone=t.status==='done'?'ok':t.status==='blocked'?'warn':'run';
+      return `<article class="card inline-settled"><div class="row">${org(t.line)}${pill(t.status==='done'?'✓ 已验收交付':'✓ 已确认并派工',tone)}</div><div class="row"><h3>${esc(t.title)}</h3><div class="actions">${button(t.status==='done'?'阅读报告':'查看进度','task',t.id,'btn-ghost')}${button('右栏查看','canvas',t.id,'desktop-only textlink')}</div></div></article>`;
+    }
+    return `<div class="inline-retired">${pill('该候选已忽略或已更新','muted')}</div>`;
+  }
+  if(card.kind==='exception'||card.kind==='task'||card.kind==='deliverable'){
+    const t=data.tasks.find(x=>x.id===card.id);
+    if(!t)return '';
+    if(t.status==='done'||card.kind==='deliverable'){
+      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill('已验收交付','ok')}</div><h3>${esc(t.title)}</h3><p class="hint">已通过验收并归档至当前组织线工作台，附带完整过程记录与 SHA-256 凭证。</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('阅读报告','task',t.id,'primary')}</div></article>`;
+    }
+    const exc=t.status==='blocked';
+    const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
+    return `<article class="focus-stage inline-task"><div class="row">${org(t.line)}${pill(statuses[t.status]||t.status,exc?'warn':'run')}</div><h3>${esc(t.title)}</h3>
+      <div class="pipeline-4">${steps.map((s,i)=>`<div class="pipe-box ${i<t.stage?'done':i===t.stage?(exc?'halt':'current-stage'):''}"><small>阶段 ${i+1}</small><strong>${esc(s)}</strong></div>`).join('')}</div>
+      ${t.reason?`<p class="${exc?'warn-note':'hint'}">${esc(t.reason)}</p>`:''}
+      <div class="actions">${button('右栏详情','canvas',t.id,'desktop-only')}${button(exc?'查看并处理例外 →':'查看执行与控制','task',t.id,exc?'btn-warn':'')}</div></article>`;
+  }
+  if(card.kind==='engine_status'){
+    return `<article class="card inline-engine"><div class="row"><h3>对话引擎状态</h3>${pill(agentBadgeLabel(),'run')}</div>${agentCorePanel()}<div class="actions">${button('前往接入与设置','page','settings','btn-sm')}</div></article>`;
+  }
+  return '';
+}
+
+function renderMessage(msg, idx, latestCardIdx){
+  if(msg.role==='user'){
+    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}"><div class="msg-bubble-user">${esc(msg.content)}</div></div>`;
+  }
+  const tools=Array.isArray(msg.tools)?msg.tools:[];
+  const traceHtml=tools.length
+    ?`<details class="tool-trace"><summary>工作台 MCP 工具调用 · ${tools.length} 步（只读 / 起草）</summary><div class="trace-list">${tools.map(t=>`<div class="trace-row"><span class="trace-name mono">${esc(t.name)}</span><span class="trace-sum">${esc(t.summary||'完成')}</span>${t.ms!==undefined?`<small class="mono">${t.ms}ms</small>`:''}</div>`).join('')}</div></details>`
+    :'';
+  const rawCards=Array.isArray(msg.cards)?msg.cards:[];
+  const cards=rawCards.map(c=>{
+    const key=c.kind+':'+(c.id||'');
+    if(latestCardIdx&&latestCardIdx.get(key)!==idx)return '';
+    return renderInlineCard(c);
+  }).filter(Boolean).join('');
+  const showModel=msg.model&&!['local-deterministic','briefing'].includes(msg.runtime);
+  return `<article class="msg-row msg-assistant">
+    <div class="msg-head">
+      <span class="agent-avatar">${ICONS.spark}</span>
+      <strong>Veeco Agent</strong>
+      ${showModel?`<span class="msg-model mono">${esc(msg.model)}</span>`:''}
+      ${msg.created?`<small class="msg-time">${time(msg.created)}</small>`:''}
+    </div>
+    ${traceHtml}
+    <div class="msg-body">${markdown(msg.content)}</div>
+    ${cards?`<div class="inline-cards">${cards}</div>`:''}
+  </article>`;
+}
+
+function renderContextualCanvas(){
+  if(!canvasTask)return '';
+  const t=canvasTask;
+  const delivery=t.delivery;
+  const exc=t.status==='blocked';
+  const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
+  return `<aside class="agent-canvas" aria-label="右侧预览画布">
+    <div class="canvas-head">
+      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status]||t.status,delivery?'ok':exc?'warn':'run')}</div><h3>${esc(t.title)}</h3></div>
+      <button type="button" class="btn-ghost btn-sm" data-cmd="closecanvas" aria-label="收起画布">×</button>
+    </div>
+    <div class="canvas-body">
+      <div class="pipeline-4">${steps.map((s,i)=>`<div class="pipe-box ${i<t.stage?'done':i===t.stage?(exc?'halt':'current-stage'):''}"><small>阶段 ${i+1}</small><strong>${esc(s)}</strong></div>`).join('')}</div>
+      ${t.reason?`<div class="${exc?'warn-box':'block-lite'}"><strong>当前说明</strong><p class="hint">${esc(t.reason)}</p></div>`:''}
+      ${delivery?`<div class="receipt">✓ 已交付至 ${esc(t.release?.destination||'本工作台')} · ${time(delivery.created)}</div><div class="canvas-reading reading">${t.flow==='archive'?'<pre>'+esc(delivery.body)+'</pre>':markdown(delivery.body)}</div><details><summary>SHA-256 内容校验</summary><code class="hash">${esc(delivery.hash)}</code></details>`
+      :`<div class="canvas-controls">${taskControls(t)}</div>${auditDetails(t)}`}
+    </div>
+    <div class="canvas-foot">
+      ${button(delivery?'全屏阅读与反馈':'打开完整详情','task',t.id,'primary')}
+      ${button('收起','closecanvas','','btn-ghost')}
+    </div>
+  </aside>`;
+}
+
+function liveWelcomeCards(g, msgs){
+  const alreadyShown=new Set();
+  for(const m of msgs)for(const c of (m.cards||[]))if(c.id)alreadyShown.add(c.id);
+  const autoCards=[];
+  for(const t of g.blocked){
+    if(!alreadyShown.has(t.id)){autoCards.push({kind:'exception',id:t.id});break;}
+  }
+  for(const c of g.candidates){
+    if(!alreadyShown.has(c.id)){autoCards.push({kind:'candidate',id:c.id});break;}
+  }
+  return autoCards.map(renderInlineCard).filter(Boolean).join('');
+}
+
+function renderSessionSchedulesStrip(kind, id){
+  if(!kind||!id)return '';
+  const items=(data?.schedules||[]).filter(s=>s.session_kind===kind&&s.session_id===id);
+  if(!items.length)return '';
+  return `<div class="sched-inline-list" aria-label="关联定时任务">${items.map(s=>{
+    const sub=s.status==='paused'
+      ?`${s.summary||''} · 已暂停`
+      :(s.status==='completed'
+        ?`${s.summary||''} · 已完成`
+        :`${s.summary||''}${s.next_run_at?` · ${typeof formatScheduleNext==='function'?formatScheduleNext(s):''}`:''}`);
+    return `<article class="sched-inline-card ${s.status==='paused'?'is-paused':''}">
+      <span class="sched-inline-ico" aria-hidden="true">${ICONS.clock}</span>
+      <div class="sched-inline-meta">
+        <strong class="truncate">${esc(s.title)}</strong>
+        <small class="truncate">${esc(sub)}</small>
+      </div>
+      <button type="button" class="sched-inline-open" data-cmd="schededit" data-key="${esc(s.id)}">打开</button>
+    </article>`;
+  }).join('')}</div>`;
+}
+
+function agentHeroMarkSvg(){
+  if(typeof ICONS!=='undefined'&&ICONS.logo)return ICONS.logo;
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3.8 6.2H7.9C8.6 6.2 9.2 6.6 9.5 7.2L12.4 13.7L15.4 9.2V4.5C15.4 3.4 16.5 2.8 17.4 3.4L21.3 6.1C21.9 6.5 22.1 7.3 21.8 8.0L16.0 19.8C15.6 20.5 14.9 21.0 14.1 21.0H9.7C8.9 21.0 8.2 20.5 7.8 19.8L2.3 8.4C1.8 7.3 2.6 6.2 3.8 6.2ZM21.5 7.2L15.7 9.6L9.7 20.5L16.2 10.6Z"/></svg>`;
+}
+
+function agentView(){
+  const g=groups();
+  const ac=data.agent_core||{};
+  const thread=activeThread||{title:(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话'),line:line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
+  const msgs=thread.messages||[];
+  const isDraftNew=Boolean(thread.isDraft||!thread.id);
+  const draftAgent=thread.execAgent||'auto';
+  const draftMode=thread.execMode||'turbo';
+  const draftEnv=thread.execEnv||'local';
+  const isBlank=!isChatSending&&msgs.length===0;
+  const rtLabel=typeof agentBadgeLabel==='function'?agentBadgeLabel():'Agent';
+  const curLine=(thread.line!==undefined&&thread.line!==null)?String(thread.line):String(line||'');
+  const activeLineObj=curLine?(data.lines||[]).find(l=>l.id===curLine):null;
+  const liveExtra=isBlank?'':liveWelcomeCards(g,msgs);
+  const scheds=scoped(data.schedules||[]).filter(s=>s.status==='active');
+  const starterRows=[
+    g.blocked.length
+      ?{icon:ICONS.alert,label:`排查当前 ${g.blocked.length} 项例外停靠任务`,cmd:'prompt',key:'排查例外停靠任务'}
+      :(g.candidates.length
+        ?{icon:ICONS.inbox,label:`梳理当前 ${g.candidates.length} 项待确认事项与周报线索`,cmd:'prompt',key:'梳理待确认与周报线索'}
+        :{icon:ICONS.spark,label:'梳理当前工作台进展与最新交付',cmd:'prompt',key:'梳理当前工作台进展与最新交付'}),
+    scheds.length
+      ?{icon:ICONS.calendarCheck,label:`查看定时任务：${scheds[0].title}`,cmd:'schedopen',key:scheds[0].id}
+      :{icon:ICONS.calendarCheck,label:'新建定时任务，按周期自动执行',cmd:'schednew',key:''},
+    {icon:ICONS.cpu,label:'核对本机 Agent 引擎与工作台状态',cmd:'prompt',key:'核对本机 Agent 引擎与工作台状态'},
+  ];
+  const models=(ac.models&&ac.models.length?ac.models:['deepseek-chat','deepseek-reasoner']);
+  const curModel=models.includes(thread.model)?thread.model:(ac.default_model||models[0]||'deepseek-chat');
+  const avail=typeof engineAvailability==='function'?engineAvailability():{};
+  const layout=typeof activeOfficeLayout==='function'?activeOfficeLayout():{profiles:{}};
+  const rMeta=typeof routingAutoSummary==='function'?routingAutoSummary():{effective:false,summary:'',shortBadge:''};
+  const cu=typeof computerUseCaps==='function'?computerUseCaps():{enabled:false};
+  const modelEntries=typeof enabledModelAgentEntries==='function'?enabledModelAgentEntries():[];
+  const heroTitle=typeof tr==='function'?tr('agent.heroTitle',{},'你好，接下来推进什么？'):'你好，接下来推进什么？';
+  const localHostLabel=typeof tr==='function'?tr('agent.localHost',{},'本机电脑'):'本机电脑';
+  const noProjectLabel=typeof tr==='function'?tr('agent.noProject',{},'不关联项目'):'不关联项目';
+  const newProjectLabel=typeof tr==='function'?tr('agent.newProject',{},'新建或导入项目'):'新建或导入项目';
+  const inputPh=typeof tr==='function'?tr('agent.inputPlaceholder',{},'直接描述你想交办的任务、粘贴反馈，或选择 Agent 开始执行…'):'直接描述你想交办的任务、粘贴反馈，或选择 Agent 开始执行…';
+
+  const envPickerOpts=[
+    {value:'local',label:localHostLabel,shortLabel:localHostLabel,desc:'在这台电脑上直接运行本机 Agent 与工具',icon:'laptop',selected:draftEnv==='local'},
+    {value:'computer_use',label:'桌面与专属浏览器',shortLabel:'桌面与浏览器',desc:cu.enabled?'授权通过 Cua 与隔离 Chrome 窗口执行':'未启用电脑操控，请在设置检查驱动',icon:'globe',badge:cu.enabled?'就绪':'未就绪',disabled:!cu.enabled,selected:draftEnv==='computer_use'},
+    {value:'__browser_pool__',label:'专属浏览器实况…',shortLabel:'专属浏览器',desc:'查看或接管隔离浏览器窗口',icon:'external',sepBefore:true,selected:false},
+  ];
+  const linePickerOpts=[
+    ...(data.lines||[]).map(l=>({
+      value:l.id,
+      label:l.name,
+      shortLabel:l.name,
+      badge:l.context?.root_path&&l.context.path_exists===false?'不可达':'',
+      icon:'folder',
+      selected:curLine===l.id,
+    })),
+    {value:'__new_project__',label:newProjectLabel,shortLabel:newProjectLabel,icon:'plus',sepBefore:true,selected:false},
+    {value:'',label:noProjectLabel,shortLabel:noProjectLabel,icon:'minus',selected:!curLine},
+  ];
+  const branchLabel='当前目录';
+  const curGitMode=activeLineObj?.context?.git_mode||'direct';
+  const gitPickerOpts=activeLineObj?.context?.root_path?[
+    {value:'direct',label:branchLabel,shortLabel:branchLabel,desc:'直接在当前目录执行（默认）',icon:'branch',selected:curGitMode==='direct'},
+    {value:'serial',label:'串行保护模式',shortLabel:`${branchLabel} · 串行`,desc:'同项目写操作排队执行，避免多任务冲突',icon:'lock',sepBefore:true,selected:curGitMode==='serial'},
+    {value:'readonly',label:'仅只读访问',shortLabel:`${branchLabel} · 只读`,desc:'仅阅读代码与文档，禁止修改仓库',icon:'eye',selected:curGitMode==='readonly'},
+    {value:'__line_cfg__',label:'项目设置与目录…',shortLabel:branchLabel,icon:'sliders',sepBefore:true,selected:false},
+  ]:[];
+  const execAgentOpts=[
+    {value:'auto',label:rMeta.effective?`自动调度 · ${rMeta.summary}`:'自动调度 (Auto)',shortLabel:rMeta.effective?`自动 · ${rMeta.shortBadge}`:'自动调度',badge:rMeta.effective?'角色分工':'推荐',badgeTone:'accent',icon:'spark',selected:draftAgent==='auto'},
+    {value:'antigravity',label:`${layout.profiles?.antigravity?.alias||'Antigravity'}${avail.antigravity?'':' (未配置)'}`,shortLabel:layout.profiles?.antigravity?.alias||'Antigravity',badge:avail.antigravity?'':'未配置',dot:avail.antigravity?'ok':'off',selected:draftAgent==='antigravity',disabled:!avail.antigravity},
+    {value:'codex',label:`${layout.profiles?.codex?.alias||'Codex'}${avail.codex?'':' (未配置)'}`,shortLabel:layout.profiles?.codex?.alias||'Codex',badge:avail.codex?'':'未配置',dot:avail.codex?'ok':'off',selected:draftAgent==='codex',disabled:!avail.codex},
+    {value:'claude',label:`${layout.profiles?.claude?.alias||'Claude Code'}${avail.claude?'':' (未配置)'}`,shortLabel:layout.profiles?.claude?.alias||'Claude Code',badge:avail.claude?'':'未配置',dot:avail.claude?'ok':'off',selected:draftAgent==='claude',disabled:!avail.claude},
+    {value:'local',label:`${layout.profiles?.local?.alias||'Local 本机'} (归档)`,shortLabel:layout.profiles?.local?.alias||'Local 本机',badge:'',dot:'muted',selected:draftAgent==='local'},
+    ...(avail.grokbot?[{value:'grokbot',label:layout.profiles?.grokbot?.alias||'Grok Bot',shortLabel:layout.profiles?.grokbot?.alias||'Grok Bot',badge:'',dot:'ok',selected:draftAgent==='grokbot'}]:[]),
+    ...(avail.deepseek?[{value:'deepseek',label:layout.profiles?.deepseek?.alias||'DeepSeek',shortLabel:layout.profiles?.deepseek?.alias||'DeepSeek',badge:'',dot:'ok',selected:draftAgent==='deepseek'}]:[]),
+    ...modelEntries.map(p=>({
+      value:p.agent_id,
+      label:`${p.label} · ${p.model}`,
+      shortLabel:p.label,
+      badge:'',
+      dot:'ok',
+      selected:draftAgent===p.agent_id,
+    })),
+    {value:'chat',label:'工作台对话助手',shortLabel:'对话助手',badge:'只读梳理',icon:'chat',sepBefore:true,selected:draftAgent==='chat'},
+  ];
+
+  const latestCardIdx=new Map();
+  msgs.forEach((m,i)=>{
+    for(const c of (m.cards||[]))if(c?.kind)latestCardIdx.set(c.kind+':'+(c.id||''),i);
+  });
+  const hasCtxStats=g.candidates.length>0||g.blocked.length>0;
+  const skin=(typeof currentBubbleSkin==='function')?currentBubbleSkin():'auto';
+  const agentTurnItems=isBlank?[]:msgs.reduce((acc,m,i)=>{
+    if(m&&m.role==='user')acc.push({id:`chat-u-${i}`,text:String(m.content||''),at:Number(m.created||0),kind:''});
+    return acc;
+  },[]);
+  const curExecAgent=isDraftNew
+    ?(thread.execAgent||'auto')
+    :(thread.execAgent||thread.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat'));
+  const curExecParams=isDraftNew
+    ?normalizeClientModelParams(thread.execParams)
+    :(thread.execParams
+      ?normalizeClientModelParams(thread.execParams)
+      :((thread.exec_params&&Object.keys(thread.exec_params).length)
+        ?normalizeClientModelParams(thread.exec_params)
+        :(curExecAgent.startsWith('model:')&&thread.model
+          ?normalizeClientModelParams({model:thread.model})
+          :emptyModelParams())));
+  const willDispatchTask=curExecAgent!=='chat'&&(isDraftNew||!curExecAgent.startsWith('model:'));
+  const execSelectorHtml=(typeof renderExecCascadePicker==='function')
+    ?renderExecCascadePicker({
+      id:'agentExecAgent',name:'agent',scope:'agent',
+      agentId:curExecAgent,modelParams:curExecParams,
+      threadId:isDraftNew?'':(thread.id||''),
+      disabled:isChatSending,
+      includeChat:true,includeLocal:isDraftNew,
+    })
+    :richPicker({id:'agentExecAgent',name:'agent',title:'执行 Agent',ariaLabel:'选择执行 Agent',layout:'compact',extraClass:'select-pill-inline select-pill-ghost',btnClass:'composer-picker-btn composer-ghost-picker',disabled:isChatSending,options:execAgentOpts});
+  return `<header class="topbar agent-topbar mobile-only">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-only mc-drawer-btn" data-cmd="mopendrawer" title="菜单" aria-label="打开菜单">${ICONS.mcMenu}</button>
+      ${thread.archived_at?pill('已归档','muted'):''}
+      <h1 class="topbar-title truncate">${esc(thread.title||'Agent 工作台')}</h1>
+    </div>
+    <div class="topbar-right">
+      ${button('＋ 表单交办','new','','primary btn-sm')}
+    </div>
+  </header>
+    <div class="agent-workspace skin-${esc(skin)} ${canvasTask?'canvas-open':''}">
+      <section class="agent-stage ${isBlank?'is-blank':''}">
+        <div class="chat-scroll" id="chatScroll">
+          <div class="chat-stream">
+            ${isBlank
+              ?`<div class="agent-hero">
+                  <div class="agent-hero-mark">${agentHeroMarkSvg()}</div>
+                  <h2 class="agent-hero-title">${esc(heroTitle)}</h2>
+                </div>`
+              :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx)).join('')}
+                ${(!isDraftNew&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
+                ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
+                ${isChatSending?`<div class="msg-row msg-assistant msg-typing"><div class="msg-head"><span class="agent-avatar">${ICONS.spark}</span><strong>Veeco Agent</strong></div><div class="typing-dots"><span></span><span></span><span></span><small>正在调用工作台工具并分析…</small></div></div>`:''}`}
+          </div>
+        </div>
+        ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
+        <footer class="composer-dock">
+          <div class="composer-inner">
+            ${isBlank?`<div class="agent-starters" aria-label="快捷起点">${starterRows.map(s=>`<button type="button" class="agent-starter-row" data-cmd="${esc(s.cmd)}" data-key="${esc(s.key)}"><span class="agent-starter-ico">${s.icon}</span><span class="agent-starter-label truncate">${esc(s.label)}</span></button>`).join('')}</div>`:''}
+            <div class="composer-shell">
+              <div class="composer-context-bar">
+                <div class="composer-ctx-left">
+                  ${(willDispatchTask&&curExecAgent!=='local')
+                    ?richPicker({id:'agentEnv',name:'env',title:'运行环境',ariaLabel:'切换运行环境',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:envPickerOpts})
+                    :`<span class="composer-ctx-item is-host">${ICONS.laptop}<span>${esc(localHostLabel)}</span></span>`}
+                  ${richPicker({
+                    id:'agentLine',name:'line',title:'关联项目',ariaLabel:'切换项目上下文',layout:'compact',
+                    extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,
+                    options:linePickerOpts
+                  })}
+                  ${gitPickerOpts.length
+                    ?richPicker({id:'agentGitMode',name:'git_mode',title:activeLineObj.name,ariaLabel:'切换项目分支与隔离模式',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:gitPickerOpts})
+                    :''}
+                </div>
+                ${hasCtxStats?`<div class="composer-ctx-right desktop-only">
+                  ${g.candidates.length?`<button type="button" class="composer-ctx-stat" data-cmd="summon" data-key="candidates"><i></i><span>待确认 ${g.candidates.length}</span></button>`:''}
+                  ${g.blocked.length?`<button type="button" class="composer-ctx-stat is-warn" data-cmd="summon" data-key="blocked"><i></i><span>例外 ${g.blocked.length}</span></button>`:''}
+                </div>`:''}
+              </div>
+              <form id="agentForm" class="composer-box">
+                <textarea id="agentInput" name="message" rows="2" data-slash-input="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
+                <div class="composer-bar">
+                  <div class="composer-meta">
+                    <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="更多操作与流程" data-tip-pos="top" aria-label="更多操作与流程" aria-expanded="false">${ICONS.plus}</button>
+                    ${execSelectorHtml}
+                  </div>
+                  <div class="composer-actions">
+                    ${willDispatchTask
+                      ?richPicker({id:'agentExecMode',name:'exec_mode',title:'执行与审批模式',ariaLabel:'执行与审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
+                      :''}
+                    ${isChatSending
+                      ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
+                      :`<button type="submit" id="agentSend" class="composer-send-btn" aria-label="发送" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </footer>
+      </section>
+      ${renderContextualCanvas()}
+    </div>`;
+}
+
+function sessionView(){
+  const target=sessionTarget;
+  const g=groups();
+  const skin=(typeof currentBubbleSkin==='function')?currentBubbleSkin():'auto';
+  if(!target||!target.id){
+    return agentView();
+  }
+
+  let kind=target.kind;
+  let candidate=kind==='candidate'?data.candidates.find(x=>x.id===target.id):null;
+  let live=kind==='task'?data.tasks.find(x=>x.id===target.id):null;
+  if(kind==='candidate'&&!candidate){
+    const promoted=data.tasks.find(x=>x.id===target.id);
+    if(promoted){
+      kind='task';
+      live=promoted;
+      sessionTarget={kind:'task',id:promoted.id};
+    }
+  }
+
+  if(kind==='candidate'&&candidate){
+    const atts=renderOfficeAttachments(candidate.attachments);
+    const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
+    return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button>
+        <div class="mc-ses-titlebox mobile-only">
+          <h1 class="topbar-title truncate">${esc(candidate.title)}</h1>
+          <div class="mc-ses-sub truncate">${esc(lineName(candidate.line))} · ${esc(termAddr)} · 待确认</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="mc-ses-pill mobile-only">
+          <button type="button" class="mc-ses-pill-btn" data-cmd="mopencompose" title="新建任务" aria-label="新建任务">${ICONS.compose}</button>
+          <button type="button" class="mc-ses-pill-btn" data-cmd="msessionmenu" data-key="${esc(candidate.id)}" title="更多操作" aria-label="更多操作">${ICONS.moreDots}</button>
+        </div>
+      </div>
+    </header>
+    <div class="session-workspace">
+      <div class="session-scroll" id="sessionScroll">
+        <div class="session-stream">
+          ${atts?`<div class="session-att-card"><strong>附带图片材料</strong>${atts}</div>`:''}
+          ${focusCard(candidate)}
+        </div>
+      </div>
+    </div></div>`;
+  }
+
+  if(!live){
+    return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only"><div class="topbar-left"><button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button><div class="mc-ses-titlebox mobile-only"><h1 class="topbar-title truncate">任务会话</h1></div></div></header>`+
+      `<div class="session-workspace"><div class="session-scroll"><div class="session-stream">${empty('该任务或会话已更新或移出当前队列','可以返回像素办公室查看最新调度，或开启新的对话。',button('返回像素办公室','mode','office','primary'))}</div></div></div></div>`;
+  }
+
+  const rawDetail=sessionTaskDetail?.id===live.id?sessionTaskDetail:null;
+  if(typeof isTaskDetailStale==='function'?isTaskDetailStale(rawDetail,live):(!rawDetail||rawDetail.revision!==live.revision)){
+    fetchSessionTaskDetail(live.id);
+  }
+  const detail=rawDetail;
+  const t=detail?{...detail,...live}:live;
+  editingTask=t;
+  const avail=engineAvailability();
+  const eng=resolveTaskEngine(t,avail);
+  const engOk=avail[eng];
+  const layout=activeOfficeLayout();
+  const profAlias=layout.profiles?.[eng]?.alias||names[eng]||eng;
+  const {steps,total,doneCount,currentStep}=stageProgressParts(t);
+  const exc=t.status==='blocked';
+  const hasDelivery=t.status==='done'&&Boolean(detail?.delivery);
+  const verdict=latestIssueText(t,detail);
+  const canPause=!['done','paused','waiting','blocked'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
+  const canResume=['paused','waiting','blocked'].includes(t.status)&&!(t.status==='waiting'&&t.reason==='plan_confirm');
+  const verifyReceipt=detail?.release?.state==='checking'&&exc;
+  const cu=computerUseCaps();
+  const turns=Array.isArray(detail?.turns)?detail.turns:[];
+  const userTurns=turns.filter(x=>x.role==='user');
+  const roundCount=Math.max(userTurns.length,Number(t.turns_count||1),1);
+  const latestUser=userTurns.length?userTurns[userTurns.length-1]:null;
+  const sessionTurnItems=[];
+  let priorThreadHtml='';
+  if(userTurns.length>1&&latestUser){
+    const priorMap=new Map();
+    for(const item of turns){
+      if(item.round<latestUser.round){
+        if(!priorMap.has(item.round))priorMap.set(item.round,{});
+        priorMap.get(item.round)[item.role]=item;
+      }
+    }
+    const pairs=[...priorMap.entries()].sort((a,b)=>a[0]-b[0]).map(([rno,pair])=>{
+      const u=pair.user,a=pair.assistant;
+      const aAlias=layout.profiles?.[a?.agent]?.alias||names[a?.agent]||a?.agent||profAlias;
+      const aid=u?`ses-r-${rno}`:'';
+      if(u)sessionTurnItems.push({id:aid,text:String(u.text||''),at:Number(u.at||0),kind:''});
+      return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''}>
+        ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:''):''}
+        ${a?`<div class="cf-agent is-prior">
+          <div class="cf-trace-line">${esc(aAlias)} · 第 ${rno} 轮已回复${a.at?` · ${time(a.at)}`:''}</div>
+          <div class="cf-prose reading">${renderOfficeRichText(t.flow,a.text||'')}</div>
+        </div>`:''}
+      </div>`;
+    }).join('');
+    if(pairs)priorThreadHtml=`<div class="turn-history-thread">${pairs}</div>`;
+  }
+
+  const curAnchorId=`ses-r-${latestUser?.round||roundCount}`;
+  sessionTurnItems.push({id:curAnchorId,text:String(latestUser?.text||t.body||t.title||''),at:Number(latestUser?.at||t.created||0),kind:''});
+  const latestAtts=(userTurns.length>1&&Array.isArray(latestUser?.attachments))?latestUser.attachments:(Array.isArray(t.attachments)?t.attachments:[]);
+  const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUser?.text||t.body||t.title,latestAtts,
+    `<div class="cf-meta-right">${execModeChip(t.exec_mode)}${t.criteria?`<span class="chip">验收：${esc(t.criteria)}</span>`:''}<span class="chip">交付：${esc(detail?.release?.destination||'本工作台')}</span></div>`
+  )}</div>`;
+
+  const engineWarn=!engOk&&t.status!=='done'
+    ?`<div class="warn-box"><strong>${eng==='deepseek'?'纯文本 DeepSeek 执行器已禁用':'当前节点缺少执行入口：'+esc(eng)}</strong><p class="hint">${eng==='deepseek'?'默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。':eng==='grokbot'?'请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或切换可用引擎。':'请前往「接入与设置」检查对应 CLI 或 API Key 配置。'}</p><div>${button('前往接入与设置','page','settings','btn-sm')}</div></div>`
+    :'';
+
+  let streamBody='';
+  if(hasDelivery){
+    const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
+    const digest=extractResultDigest(detail.delivery.body);
+    const reviewStep=(!isQuick&&steps.length>1)?(detail.steps||[]).find(s=>s.stage===steps.length-1):null;
+    const bodyContent=isQuick?detail.delivery.body:(t.flow==='archive'?detail.delivery.body:digest.mainBody);
+    const curAsk=roundCount>1?(latestUser?.text||t.body||t.title):t.title;
+    const rawPromptText=(latestUser?.text||t.body||t.title||'').trim();
+    const needPromptDetails=!isQuick||rawPromptText!==String(curAsk||'').trim()||Boolean((t.criteria||'').trim());
+    const promptMeta=needPromptDetails
+      ?`<details class="session-prompt-more cf-trace cf-trace-right"><summary>原文与验收标准 ›</summary>
+        <div class="cf-trace-body">
+          <pre class="theater-raw">${esc(latestUser?.text||t.body||t.title)}</pre>
+          <div class="theater-meta-chips">${execModeChip(t.exec_mode)}${t.criteria?`<span class="chip">验收：${esc(t.criteria)}</span>`:''}<span class="chip">交付：${esc(detail?.release?.destination||'本工作台')}</span></div>
+        </div>
+      </details>`
+      :'';
+    const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(curAsk,latestAtts,promptMeta)}</div>`;
+    const destLabel=detail.release?.destination||'本工作台';
+    const engIcon=typeof vendorIconHtml==='function'?vendorIconHtml(eng,profAlias):ICONS.cpu;
+    const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
+          <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
+          <button type="button" class="icon-btn" data-cmd="uploadartifact" data-key="${esc(t.id)}" data-tip="上传文件到本任务目录" data-tip-pos="top" aria-label="上传任务文件">${ICONS.folder}</button>
+          <button type="button" class="icon-btn" data-cmd="download" data-key="" data-tip="下载 .md" data-tip-pos="top" aria-label="下载 .md">${ICONS.download}</button>
+          <button type="button" class="icon-btn" data-cmd="feedback" data-key="" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
+          <button type="button" class="icon-btn" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建或关联定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
+        </div>`;
+    const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
+    if(isQuick){
+      streamBody=`<div class="session-stream">
+      ${priorThreadHtml}
+      ${promptStrip}
+      <div class="cf-agent">
+        ${todoCardHtml}
+        <article class="theater-msg is-delivery">
+          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,bodyContent)}</div>
+        </article>
+        ${renderArtifactStrip(t,detail)}
+        <div class="cf-trace-line">${engIcon}<span>${esc(profAlias)}</span> · ${time(detail.delivery.created)}</div>
+        ${actionsRow}
+      </div>
+      ${renderSessionSchedulesStrip('task',t.id)}
+    </div>`;
+    }else{
+      const procSteps=(detail.steps||[]).map(s=>{
+        const stepEng=s.agent||eng;
+        const stepAlias=layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng;
+        const phaseName=steps[s.stage]||`阶段 ${s.stage+1}`;
+        return `<div class="session-process-step">
+          <div class="cf-trace-line">${esc(stepAlias)} · ${esc(phaseName)} · ${time(s.created)}</div>
+          <div class="cf-prose reading">${renderOfficeRichText(t.flow,s.output)}</div>
+        </div>`;
+      }).join('');
+      const procEvents=(detail.events||[]).length
+        ?`<div class="theater-trace-list">${detail.events.map(e=>
+            `<div class="theater-trace-row"><span class="chip">${esc(e.kind)}</span><span>${esc((e.body||'').slice(0,220))}</span><small class="hint">${time(e.created)}</small></div>`
+          ).join('')}</div>`
+        :'';
+      const procDetails=(procSteps||procEvents)
+        ?`<details class="session-process-box cf-trace" id="sessionProcessDetails"><summary>执行与验收过程 (${(detail.steps||[]).length} 阶段 · ${(detail.events||[]).length} 事件) ›</summary>
+            <div class="cf-trace-body">
+              ${procSteps}
+              ${procEvents}
+            </div>
+          </details>`
+        :'';
+      const planCardHtml=typeof renderPlanConfirmCard==='function'?renderPlanConfirmCard(t,detail):'';
+      streamBody=`<div class="session-stream">
+      ${priorThreadHtml}
+      ${promptStrip}
+      <div class="cf-agent">
+        ${planCardHtml}
+        ${todoCardHtml}
+        ${bodyContent?`<article class="theater-msg is-delivery">
+          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,bodyContent)}</div>
+        </article>`:''}
+        ${renderArtifactStrip(t,detail)}
+        ${renderCollabStrip(t,detail)}
+        <details class="theater-audit-box cf-trace"><summary>查看数据来源、验收依据与 SHA-256 校验码 ›</summary>
+          <div class="cf-trace-body">
+            ${digest.metaBody?`<div class="reading">${renderOfficeRichText(t.flow,digest.metaBody)}</div>`:''}
+            ${reviewStep?`<div class="reading">${renderOfficeRichText('brief',reviewStep.output)}</div>`:''}
+            <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
+          </div>
+        </details>
+        ${procDetails}
+        <article class="theater-conclusion ${!t.acked_at?'is-pending-review':''}">
+          <div class="conc-head">
+            <div class="conc-head-left">
+              <span class="conc-badge-ico" aria-hidden="true">${ICONS.spark}</span>
+              <strong class="conc-title">核心结论</strong>
+              ${!t.acked_at?`<span class="conc-status is-pending"><i class="conc-dot" aria-hidden="true"></i>待验收</span>`:''}
+            </div>
+            <div class="conc-head-meta">
+              <span class="conc-meta-item" title="执行引擎">${engIcon}<span>${esc(profAlias)}</span></span>
+              <span class="conc-meta-item" title="交付位置">${ICONS.laptop}<span>${esc(destLabel)}</span></span>
+              <span class="conc-meta-item conc-time" title="交付时间">${ICONS.clock}<span>${time(detail.delivery.created)}</span></span>
+            </div>
+          </div>
+          ${digest.headline?`<p class="conc-body">${esc(digest.headline)}</p>`:''}
+        </article>
+        ${actionsRow}
+      </div>
+      ${renderSessionSchedulesStrip('task',t.id)}
+    </div>`;
+    }
+  }else{
+    const convoItems=[];
+    const hasPendingPlan=(detail?.plan||t.plan)?.status==='awaiting_confirm';
+    for(const s of (detail?.steps||[])){
+      const isPassStage=hasDelivery&&s.stage===steps.length-1;
+      if(!hasDelivery&&isPassStage)continue;
+      const stepEng=s.agent||eng;
+      const stepAlias=layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng;
+      const phaseName=steps[s.stage]||`阶段 ${s.stage+1}`;
+      if(phaseName==='制定方案'&&hasPendingPlan)continue;
+      convoItems.push({
+        ts:Number(s.created||0),
+        seq:Number(s.stage||0),
+        html:`<div class="cf-agent">
+          <div class="cf-trace-line">${esc(stepAlias)} · ${esc(phaseName)} · ${time(s.created)}</div>
+          <div class="cf-prose reading">${renderOfficeRichText(t.flow,s.output)}</div>
+        </div>`,
+      });
+    }
+    const latestRoundAt=Number(latestUser?.at||0);
+    let supIdx=0;
+    for(const ev of (detail?.events||[])){
+      const bodyStr=String(ev.body||'');
+      if(ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||Number(ev.created||0)>=latestRoundAt)){
+        const supId=`ses-sup-${ev.id||supIdx}`;
+        supIdx++;
+        convoItems.push({
+          ts:Number(ev.created||0),
+          seq:90+Number(ev.id||0),
+          turnAnchor:{id:supId,text:bodyStr,at:Number(ev.created||0),kind:'supplement'},
+          html:`<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`,
+        });
+      }
+    }
+    convoItems.sort((a,b)=>a.ts-b.ts||a.seq-b.seq);
+    for(const item of convoItems){
+      if(item.turnAnchor)sessionTurnItems.push(item.turnAnchor);
+    }
+
+    const planCardHtml=typeof renderPlanConfirmCard==='function'?renderPlanConfirmCard(t,detail):'';
+    const qaCardHtml=typeof renderAgentQuestionCard==='function'?renderAgentQuestionCard(t,detail):'';
+    const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
+    const hideWorkForPlanConfirm=(t.status==='waiting'&&t.reason==='plan_confirm'&&Boolean(planCardHtml))||(t.status==='waiting'&&t.reason==='agent_question'&&Boolean(qaCardHtml));
+    const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
+      ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}</div>`
+      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent">${todoCardHtml}</div>`:'');
+
+    const eventsHtml=hasDelivery&&detail?.events?.length
+      ?`<details class="theater-trace cf-trace"><summary>执行轨迹与系统事件 (${detail.events.length}) ›</summary><div class="theater-trace-list cf-trace-body">${detail.events.map(e=>
+          `<div class="theater-trace-row"><span class="chip">${esc(e.kind)}</span><span>${esc((e.body||'').slice(0,220))}</span><small class="hint">${time(e.created)}</small></div>`
+        ).join('')}</div></details>`
+      :'';
+
+    streamBody=`<div class="session-stream">
+      ${priorThreadHtml}
+      ${userPromptCard}
+      ${engineWarn}
+      ${convoItems.map(x=>x.html).join('')}
+      ${planCardHtml?`<div class="cf-agent">${planCardHtml}</div>`:''}
+      ${qaCardHtml?`<div class="cf-agent">${qaCardHtml}</div>`:''}
+      ${inlineWorkHtml}
+      ${renderArtifactStrip(t,detail)}
+      ${renderCollabStrip(t,detail)}
+      ${renderSessionSchedulesStrip('task',t.id)}
+      ${eventsHtml}
+    </div>`;
+  }
+
+  const savedTaskAgent=(t.flow==='archive'||t.agent==='local')?'local':(t.agent||'auto');
+  const curFollowAgent=(typeof sessionFollowupAgentVal!=='undefined'&&sessionFollowupAgentVal)?sessionFollowupAgentVal:(savedTaskAgent==='local'?'auto':savedTaskAgent);
+  const hasFollowLocalParams=typeof sessionFollowupParams!=='undefined'&&sessionFollowupParams&&Object.values(sessionFollowupParams).some(Boolean);
+  const curFollowParams=hasFollowLocalParams?sessionFollowupParams:(typeof normalizeClientModelParams==='function'?normalizeClientModelParams(t.model_params):{});
+  const activeCfgAgent=savedTaskAgent;
+  const activeCfgParams=(typeof normalizeClientModelParams==='function')?normalizeClientModelParams(t.model_params):{};
+  const followupExecHtml=(typeof renderExecCascadePicker==='function')
+    ?renderExecCascadePicker({
+      id:'sessionFollowupAgent',scope:'followup',taskId:t.id,
+      agentId:curFollowAgent,modelParams:curFollowParams,
+      disabled:sessionFollowupBusy,
+    })
+    :'';
+  const activeExecHtml=(t.flow!=='archive'&&typeof renderExecCascadePicker==='function')
+    ?renderExecCascadePicker({
+      id:'sessionActiveAgent',scope:'session-active',taskId:t.id,
+      agentId:activeCfgAgent,modelParams:activeCfgParams,
+      disabled:t.status==='publishing',
+    })
+    :'';
+
+  const isMob=(typeof isMobileViewport==='function'&&isMobileViewport());
+  const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
+  const followupPh=isMob?`在 ${termAddr} 上工作`:'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
+  const composePh=isMob?`在 ${termAddr} 上工作`:'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…';
+
+  const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
+  const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
+  const ctxMeterHtml=typeof renderContextMeterPill==='function'?renderContextMeterPill(t,detail):'';
+  const isQueueCompose=['running','queued','publishing'].includes(t.status);
+  const composerHtml=t.status==='done'
+    ?`<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
+        <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
+        <div class="session-composer-bar">
+          <div class="composer-meta">
+            <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
+            <span class="scope-lock desktop-only">${ICONS.lock} ${esc(lineName(t.line))}</span>
+            ${followupExecHtml}
+            ${ctxMeterHtml}
+            <button type="button" class="icon-btn desktop-only" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建与本会话关联的定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
+          </div>
+          <div class="composer-actions">
+            ${richPicker({id:'sessionFollowupMode',title:'执行与审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:'select-pill-inline select-pill-ghost select-pill-mode mode-turbo',btnClass:'composer-picker-btn composer-ghost-picker mode-turbo',disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive','turbo')})}
+            <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
+          </div>
+        </div>
+      </form>`
+    :`${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''}" data-task-id="${esc(t.id)}">
+        <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" placeholder="${esc(composePh)}"></textarea>
+        <div class="session-composer-bar">
+          <div class="actions">
+            <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="uploadartifact" data-key="${esc(t.id)}" title="上传文件到任务目录" aria-label="上传文件">${ICONS.plus}</button>
+            ${canResume?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="${verifyReceipt?'重新核对回执':'仅恢复执行'}" aria-label="${verifyReceipt?'重新核对回执':'仅恢复执行'}">${ICONS.play}</button>`:''}
+            ${canPause&&!canStop?`<button type="button" class="icon-btn" data-cmd="pause" data-key="" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`:''}
+            ${activeExecHtml}
+            ${ctxMeterHtml}
+            ${richPicker({id:'sessionPrioritySelect',title:'调度优先级',ariaLabel:'调整任务优先级',layout:'detailed',extraClass:`select-pill-inline select-pill-ghost select-pill-prio prio-${Number(t.priority??1)}`,btnClass:`composer-picker-btn composer-ghost-picker prio-${Number(t.priority??1)}`,options:priorityPickerOptions(t.priority)})}
+            ${t.release?'':`<button type="button" class="icon-btn desktop-only" data-cmd="wait" data-key="" title="等待或复查" aria-label="等待或复查">${ICONS.clock}</button>`}
+            <button type="button" class="icon-btn desktop-only" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建与本会话关联的定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
+            ${data.notes.length?`<button type="button" class="icon-btn desktop-only" data-cmd="reference" data-key="" title="引用知识" aria-label="引用知识">${ICONS.book}</button>`:''}
+          </div>
+          <div class="composer-actions">
+            ${isQueueCompose?`<button type="button" class="btn-ghost btn-sm" data-cmd="queuecompose" data-key="${esc(t.id)}" title="加入运行排队（可随时编辑或撤回，回合结束后自动执行）">＋ 排队</button>`:''}
+            ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
+            <button type="submit" class="composer-send-btn" title="${canResume?'补充并恢复执行 (Enter)':'追加材料给员工 (Enter)'}" aria-label="${canResume?'补充并恢复执行':'追加材料'}">${ICONS.send}</button>
+          </div>
+        </div>
+      </form>`;
+
+  return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only">
+    <div class="topbar-left">
+      <button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button>
+      <div class="mc-ses-titlebox mobile-only">
+        <h1 class="topbar-title truncate">${esc(t.title)}</h1>
+        <div class="mc-ses-sub truncate">${esc(lineName(t.line))} · ${esc(termAddr)}${roundCount>1?` · 第 ${roundCount} 轮`:''}</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div class="mc-ses-pill mobile-only">
+        <button type="button" class="mc-ses-pill-btn" data-cmd="mopencompose" title="新建任务" aria-label="新建任务">${ICONS.compose}</button>
+        <button type="button" class="mc-ses-pill-btn" data-cmd="msessionmenu" data-key="${esc(t.id)}" title="更多操作" aria-label="更多操作">${ICONS.moreDots}</button>
+      </div>
+    </div>
+  </header>
+  <div class="session-workspace">
+    <div class="session-scroll" id="sessionScroll" data-task-id="${esc(t.id)}" data-tab="${hasDelivery?'result':'process'}">${streamBody}</div>
+    ${typeof renderTurnDotRail==='function'?renderTurnDotRail(sessionTurnItems,'sessionScroll'):''}
+    <footer class="session-composer">${composerHtml}</footer>
+  </div></div>`;
+}
