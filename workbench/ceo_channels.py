@@ -450,19 +450,8 @@ def _maybe_llm_refine(db, store_root: Path | str, message: str, target_line: str
         return None, "deterministic"
     prov = providers.resolve_active_provider(db, store_root)
     if not prov:
-        key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
-        if not key or key.startswith("sk-smoke"):
-            return None, "deterministic"
-        prov = {
-            "id": "deepseek",
-            "label": "DeepSeek",
-            "protocol": "openai",
-            "base_url": os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com",
-            "model": os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat",
-            "key_optional": False,
-            "_secret": key,
-        }
-    elif str(prov.get("_secret") or "").startswith("sk-smoke"):
+        return None, "deterministic"
+    if str(prov.get("_secret") or "").startswith("sk-smoke"):
         return None, "deterministic"
     sys_prompt = (
         "你是 Veeco CEO 通道规划器。把用户的中文自然语言拆成结构化动作 JSON：\n"

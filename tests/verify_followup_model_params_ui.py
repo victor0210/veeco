@@ -96,16 +96,19 @@ def main():
             pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-variant="gemini-4-neon-xhigh"]').click()
             pop.wait_for(state="detached")
 
-            lbl = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text().strip()
-            assert lbl == "Gemini 4 Neon · 超高", lbl
+            main_lbl = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip()
+            meta_lbl = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
+            assert main_lbl == "Gemini 4 Neon" and meta_lbl == "超高", (main_lbl, meta_lbl)
+            assert "·" not in b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text()
             assert b.locator('[data-picker-trigger="agentExecAgent"] .ap-opt-logo img[src*="antigravity.svg"]').count() == 1
 
             # 2. Switching project line while composing draft must preserve execParams
             pick_option(b, "agentLine", "personal")
-            lbl_after_line = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text().strip()
-            assert lbl_after_line == "Gemini 4 Neon · 超高", lbl_after_line
+            main_after = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip()
+            meta_after = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
+            assert main_after == "Gemini 4 Neon" and meta_after == "超高", (main_after, meta_after)
 
-            # 3. Round 1 -> done -> composer has logo + model/effort and NO calendar button
+            # 3. Round 1 -> done -> composer has logo + two-tone model/effort (no dot) and NO calendar button
             b.locator("#agentInput").fill("hello")
             with b.expect_response(lambda res: res.url.endswith("/api/candidate/run") and res.status == 200) as r1:
                 b.locator("#agentSend").click()
@@ -114,8 +117,10 @@ def main():
             finish_task(tid, "Hi! I'm ready—what can I help you with?", "smoke-r1")
             b.evaluate("refresh()")
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
-            f1_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text().strip()
-            assert f1_lbl == "Gemini 4 Neon · 超高", f1_lbl
+            f1_main = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-main').inner_text().strip()
+            f1_meta = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-meta').inner_text().strip()
+            assert f1_main == "Gemini 4 Neon" and f1_meta == "超高", (f1_main, f1_meta)
+            assert "·" not in b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text()
             assert b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-opt-logo img[src*="antigravity.svg"]').count() == 1
             assert b.locator('.session-composer-bar [data-cmd="schedfromsession"]').count() == 0
 
@@ -161,8 +166,10 @@ def main():
             finish_task(tid, "Hey again! Ready for round 2.", "smoke-r2")
             b.evaluate("refresh()")
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
-            f2_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text().strip()
-            assert f2_lbl == "Gemini 4 Neon · 超高", f2_lbl
+            f2_main = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-main').inner_text().strip()
+            f2_meta = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-meta').inner_text().strip()
+            assert f2_main == "Gemini 4 Neon" and f2_meta == "超高", (f2_main, f2_meta)
+            assert "·" not in b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text()
             assert b.locator(".session-workspace .ap-turn-dot.is-active").get_attribute("data-turn-index") == "2"
             capture(b, "followup-persisted-dark")
 
@@ -190,15 +197,26 @@ def main():
             pop.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2="__default__"]').hover()
             pop.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
             with b.expect_response(lambda res: res.url.endswith("/api/task/action") and res.status == 200):
+                pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-speed]').click()
+            with b.expect_response(lambda res: res.url.endswith("/api/task/action") and res.status == 200):
                 pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-effort="high"]').click()
             pop.wait_for(state="detached")
 
             finish_task(tid, "Codex high ready.", "smoke-r3")
             b.evaluate("refresh()")
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
-            f3_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text().strip()
-            assert "高" in f3_lbl, f3_lbl
+            f3_meta = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-meta').inner_text().strip()
+            assert "高" in f3_meta and "1.5×" in f3_meta, f3_meta
+            assert "·" not in b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text()
+            f3_colors = b.evaluate("""() => {
+              const main = document.querySelector('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-main');
+              const meta = document.querySelector('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label-meta');
+              return { main: getComputedStyle(main).color, meta: getComputedStyle(meta).color };
+            }""")
+            assert f3_colors["main"] != f3_colors["meta"], f3_colors
+            assert "251, 191, 36" not in f3_colors["main"] and "180, 83, 9" not in f3_colors["main"], f3_colors
             assert b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-opt-logo img[src*="openai.svg"]').count() == 1
+            capture(b, "followup-codex-fast-dark")
 
             b.locator("#sessionFollowupInput").fill("hello round 4 codex")
             with b.expect_response(lambda res: res.url.endswith("/api/task/followup") and res.status == 200):

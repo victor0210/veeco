@@ -6430,15 +6430,31 @@ html[data-theme="dark"] .ap-mparams-btn.is-fast .ap-opt-lead,
 .select-pill.is-exec-cascade > .ap-picker-btn.mc-ctx-btn {
   max-width: 100%;
 }
-.select-pill.is-exec-cascade > .ap-picker-btn.is-fast .ap-opt-lead,
-.select-pill.is-exec-cascade > .ap-picker-btn.is-fast .ap-picker-label {
-  color: #B45309;
+.select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--ink);
 }
-html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn.is-fast .ap-opt-lead,
-html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn.is-fast .ap-picker-label,
-.skin-codex .select-pill.is-exec-cascade > .ap-picker-btn.is-fast .ap-opt-lead,
-.skin-codex .select-pill.is-exec-cascade > .ap-picker-btn.is-fast .ap-picker-label {
-  color: #FBBF24;
+.select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  color: var(--ink);
+}
+.select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label-meta {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-weight: 430;
+}
+html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label-main,
+.skin-codex .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label-main {
+  color: #E4E4E7;
+}
+html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label-meta,
+.skin-codex .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker-label-meta {
+  color: #71717A;
 }
 
 .ap-popover.is-exec-cascade:not(.is-mobile-drill) {

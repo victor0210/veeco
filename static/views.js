@@ -1623,15 +1623,18 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     const friendly=formatFriendlyModelLabel(ctx,effModel);
     const effEffort=p.effort||(!friendly.variantEffort?ctx.defaults.effort:'');
     const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
-    const modelParts=[];
-    if(effModel)modelParts.push(friendly.baseLabel||effModel);
-    if(friendly.variantEffort)modelParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
-    else if(effEffort)modelParts.push(EFFORT_META[effEffort]?.short||effEffort);
-    if(supportsCtx&&p.context_window)modelParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
-    const fullParts=[shortProv,...modelParts];
-    const parts=(useLogos&&effModel)?modelParts:fullParts;
+    const metaParts=[];
+    if(friendly.variantEffort)metaParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
+    else if(effEffort)metaParts.push(EFFORT_META[effEffort]?.short||effEffort);
+    if(supportsCtx&&p.context_window)metaParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+    const modelBase=effModel?(friendly.baseLabel||effModel):'';
+    const primaryLabel=(useLogos&&modelBase)?modelBase:(modelBase?`${shortProv} ${modelBase}`:shortProv);
+    const metaLabel=metaParts.join(' ');
+    const fullParts=[shortProv,...(modelBase?[modelBase]:[]),...metaParts];
     return {
-      label:parts.join(' · '),
+      label:metaLabel?`${primaryLabel} ${metaLabel}`:primaryLabel,
+      primaryLabel,
+      metaLabel,
       fullLabel:fullParts.join(' · '),
       icon:'',
       dot:isExecModelProviderReady(aid)?'ok':'off',
@@ -1647,24 +1650,28 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   const effSpeed=p.speed||ctx.defaults.speed;
   const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
   const hasCustom=Boolean(p.model||p.effort||p.speed||(supportsCtx&&p.context_window));
-  const detailParts=[];
+  let modelBase='';
+  const metaParts=[];
   if(hasCustom){
     if(p.model||effModel){
-      detailParts.push(friendly.baseLabel||p.model||effModel);
-      if(friendly.variantEffort)detailParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
+      modelBase=friendly.baseLabel||p.model||effModel;
+      if(friendly.variantEffort)metaParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
     }
-    if(p.effort)detailParts.push(EFFORT_META[p.effort]?.short||p.effort);
-    else if(!p.model&&effEffort)detailParts.push(EFFORT_META[effEffort]?.short||effEffort);
-    if(supportsCtx&&p.context_window)detailParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
-    if(effSpeed==='fast')detailParts.push('1.5×');
+    if(p.effort)metaParts.push(EFFORT_META[p.effort]?.short||p.effort);
+    else if(!p.model&&effEffort)metaParts.push(EFFORT_META[effEffort]?.short||effEffort);
+    if(supportsCtx&&p.context_window)metaParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+    if(effSpeed==='fast')metaParts.push('1.5×');
   }else if(effSpeed==='fast'){
-    detailParts.push('1.5×');
+    metaParts.push('1.5×');
   }
-  const fullParts=[alias,...detailParts];
-  const omitAlias=Boolean(useLogos&&hasCustom&&(p.model||effModel));
-  const parts=omitAlias?detailParts:fullParts;
+  const omitAlias=Boolean(useLogos&&hasCustom&&modelBase);
+  const primaryLabel=omitAlias?modelBase:(modelBase?`${alias} ${modelBase}`:alias);
+  const metaLabel=metaParts.join(' ');
+  const fullParts=[alias,...(modelBase?[modelBase]:[]),...metaParts];
   return {
-    label:parts.join(' · '),
+    label:metaLabel?`${primaryLabel} ${metaLabel}`:primaryLabel,
+    primaryLabel,
+    metaLabel,
     fullLabel:fullParts.join(' · '),
     icon:'',
     dot:avail[aid]?'ok':'off',
@@ -1674,6 +1681,12 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   };
 }
 
+function _execCascadeLabelHtml(trig){
+  const main=String(trig?.primaryLabel||trig?.label||'').trim();
+  const meta=String(trig?.metaLabel||'').trim();
+  if(!meta)return `<span class="ap-picker-label-main">${esc(main)}</span>`;
+  return `<span class="ap-picker-label-main">${esc(main)}</span><span class="ap-picker-label-meta">${esc(meta)}</span>`;
+}
 function renderExecCascadePicker(cfg={}){
   const id=cfg.id||'apExecCascade';
   const name=cfg.name||'agent';
@@ -1771,7 +1784,7 @@ function renderExecCascadePicker(cfg={}){
     +`<select id="${esc(id)}" name="${esc(name)}" aria-label="${esc(ariaLabel)}" ${disabled?'disabled':''}>${optHtml}</select>`
     +`<button type="button" class="${esc(btnCls)}" data-picker-trigger="${esc(id)}" aria-haspopup="menu" aria-expanded="${isOpen}" aria-label="${esc(ariaLabel)}：${esc(trig.label)}" title="${esc(btnTip)}" ${disabled?'disabled':''}>`
     +lead
-    +`<span class="ap-picker-label truncate">${esc(trig.label)}</span>`
+    +`<span class="ap-picker-label truncate">${_execCascadeLabelHtml(trig)}</span>`
     +`<span class="select-pill-caret" aria-hidden="true">${caretSvg}</span>`
     +`</button></span>`;
 }
@@ -2509,7 +2522,7 @@ function syncExecCascadeTrigger(trigger,agentId,params){
   const scope=wrap?.dataset.cascadeScope||'agent';
   const trig=formatExecCascadeTrigger(agentId,params,{compact:scope==='omni',useLogos});
   const lbl=trigger.querySelector('.ap-picker-label');
-  if(lbl)lbl.textContent=trig.label;
+  if(lbl)lbl.innerHTML=_execCascadeLabelHtml(trig);
   const baseTitle=wrap?.dataset.pickerTitle||'';
   if(baseTitle){
     const tipLabel=trig.fullLabel||trig.label;

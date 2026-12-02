@@ -385,7 +385,23 @@ class OfficeTests(unittest.TestCase):
             stderr.flush()
             return FakeProc()
 
+        # Host DEEPSEEK_API_KEY alone must NOT hijack Codex CLI to DeepSeek bridge (prevents 400 on GPT models).
         with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host-secret", "APLIOT_EXEC_MODE": ""}, clear=False):
+            os.environ.pop("APLIOT_CODEX_PROVIDER", None)
+            with patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
+                with self.assertRaises(Problem):
+                    run_agent({
+                        "runner": "codex", "phase": "交付草稿", "title": "x", "body": "b",
+                        "criteria": "c", "previous": [], "materials": [], "notes": [], "shared": [],
+                        "model_params": {"model": "gpt-6.2-astra", "effort": "high", "speed": "fast"},
+                    }, lambda: True)
+            cx_nat_args, cx_nat_env = seen_calls[-1]
+            self.assertIn("-m", cx_nat_args)
+            self.assertIn("gpt-6.2-astra", cx_nat_args)
+            self.assertNotIn("APLIOT_BRIDGE_TOKEN", cx_nat_env)
+            self.assertNotIn("DEEPSEEK_API_KEY", cx_nat_env)
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host-secret", "APLIOT_CODEX_PROVIDER": "deepseek", "APLIOT_EXEC_MODE": ""}, clear=False):
             with patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
                 with self.assertRaises(Problem) as empty_err:
                     run_agent({
@@ -412,7 +428,19 @@ class OfficeTests(unittest.TestCase):
             self.assertNotIn("DEEPSEEK_API_KEY", cx_env)
             self.assertIn("APLIOT_BRIDGE_TOKEN", cx_env)
 
-        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host-secret", "APLIOT_EXEC_MODE": "sandbox"}, clear=False):
+            # Even with APLIOT_CODEX_PROVIDER=deepseek, explicit non-deepseek model must bypass DeepSeek bridge.
+            with patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
+                with self.assertRaises(Problem):
+                    run_agent({
+                        "runner": "codex", "phase": "交付草稿", "title": "x", "body": "b",
+                        "criteria": "c", "previous": [], "materials": [], "notes": [], "shared": [],
+                        "model_params": {"model": "gpt-6.2-astra"},
+                    }, lambda: True)
+            cx_gpt_args, cx_gpt_env = seen_calls[-1]
+            self.assertIn("gpt-6.2-astra", cx_gpt_args)
+            self.assertNotIn("APLIOT_BRIDGE_TOKEN", cx_gpt_env)
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host-secret", "APLIOT_CODEX_PROVIDER": "deepseek", "APLIOT_EXEC_MODE": "sandbox"}, clear=False):
             with patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
                 with self.assertRaises(Problem):
                     run_agent({
@@ -541,7 +569,7 @@ class OfficeTests(unittest.TestCase):
             kwargs["stderr"].flush()
             return FakeProc()
 
-        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host", "APLIOT_EXEC_MODE": "full"}, clear=False):
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host", "APLIOT_CODEX_PROVIDER": "deepseek", "APLIOT_EXEC_MODE": "full"}, clear=False):
             with patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
                 with self.assertRaises(Problem):
                     run_agent({**job, "runner": "codex"}, lambda: True)

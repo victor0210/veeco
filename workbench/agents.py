@@ -629,7 +629,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CLI_STDERR_NOISE_RE = re.compile(
-    r"(?:failed to load skill\b.*SKILL\.md|invalid description:|deprecated.*use )",
+    r"(?:failed to load skill\b.*SKILL\.md|invalid description:|deprecated.*use |warning:\s*exceeded skills context budget\b)",
     re.I,
 )
 _LIVE_NOISE_RE = re.compile(
@@ -673,7 +673,7 @@ def _clean_live_line(raw_line: str, limit: int = 140) -> str:
     return (collapsed[: limit - 1] + "…") if len(collapsed) > limit else collapsed
 
 
-def _peek_fd_lines(fp, limit: int = 12) -> list[str]:
+def _peek_fd_lines(fp, limit: int = 12, skip_lines: set[str] | None = None) -> list[str]:
     """Read trailing readable lines from an open temp fd via pread without mutating its offset."""
     if fp is None:
         return []
@@ -690,7 +690,11 @@ def _peek_fd_lines(fp, limit: int = 12) -> list[str]:
     cleaned: list[str] = []
     for ln in text.splitlines():
         item = _clean_live_line(ln)
-        if item and (not cleaned or cleaned[-1] != item):
+        if not item:
+            continue
+        if skip_lines and item in skip_lines:
+            continue
+        if not cleaned or cleaned[-1] != item:
             cleaned.append(item)
     return cleaned[-limit:]
 
@@ -1181,11 +1185,13 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             if executor == "codex":
                 codex_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
                 codex_bin = _resolve_binary(codex_raw) or codex_raw
-                use_deepseek = (
-                    bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
-                    and os.getenv("APLIOT_CODEX_PROVIDER", "deepseek").strip().lower() != "openai"
-                )
+                codex_provider = os.getenv("APLIOT_CODEX_PROVIDER", "openai").strip().lower()
                 task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                use_deepseek = (
+                    codex_provider == "deepseek"
+                    and bool(os.getenv("DEEPSEEK_API_KEY", "").strip())
+                    and (not task_model or task_model.lower().startswith("deepseek"))
+                )
                 if use_deepseek:
                     model = task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
                     bridge = DeepSeekResponsesBridge()
@@ -1320,13 +1326,14 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 last_pids: tuple[int, ...] = ()
                 last_cpu = 0.0
                 last_heavy_probe = start
+                skip_echo = {c for ln in (stdin or "").splitlines() if (c := _clean_live_line(ln))}
                 try:
                     while proc.poll() is None:
                         time.sleep(1)
                         now_mono = time.monotonic()
-                        live_lines = _peek_fd_lines(stderr)
+                        live_lines = _peek_fd_lines(stderr, skip_lines=skip_echo)
                         if not live_lines and not last:
-                            live_lines = _peek_fd_lines(stdout)
+                            live_lines = _peek_fd_lines(stdout, skip_lines=skip_echo)
                         if live_lines:
                             set_live_activity(tid, phase=phase, runner=executor, current=live_lines[-1], lines=live_lines)
                             if callable(on_live_lines):

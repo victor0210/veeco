@@ -256,7 +256,7 @@ class AgentCoreTests(unittest.TestCase):
                 return 0
 
         secret = "sk-worker-secret"
-        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": secret}), \
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": secret, "APLIOT_CODEX_PROVIDER": "deepseek"}), \
              patch("workbench.agents._has_binary", side_effect=lambda exe: exe == "codex"), \
              patch("workbench.agents.subprocess.Popen", side_effect=FakeWorkerProc):
             self.assertTrue(agents.work_once(self.store, {"codex"}))
