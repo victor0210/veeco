@@ -172,19 +172,20 @@ function renderSkillRowHtml(it) {
 
   const showSlug = it.name && it.name.toLowerCase() !== it.slug.toLowerCase();
   return `<div class="sk-row ${it.enabled ? '' : 'is-disabled'}" data-skill-id="${esc(it.id)}">` +
-    `<div class="sk-ico" aria-hidden="true">${ICONS.skills}</div>` +
-    `<button type="button" class="sk-main" data-cmd="skillopen" data-key="${esc(it.id)}">` +
-      `<div class="sk-title-line">` +
-        `<strong class="sk-name">${esc(it.name || it.slug)}</strong>` +
-        `${showSlug ? `<code class="sk-slug">${esc(it.slug)}</code>` : ''}` +
-        `<span class="sk-badges">${badges}</span>` +
+    `<div class="sk-card-top">` +
+      `<button type="button" class="sk-main" data-cmd="skillopen" data-key="${esc(it.id)}">` +
+        `<div class="sk-title-line">` +
+          `<strong class="sk-name">${esc(it.name || it.slug)}</strong>` +
+          `${showSlug ? `<code class="sk-slug">${esc(it.slug)}</code>` : ''}` +
+        `</div>` +
+        `<p class="sk-desc">${esc(it.description || '暂无说明')}</p>` +
+      `</button>` +
+      `<div class="sk-actions">` +
+        `<button type="button" role="switch" aria-checked="${Boolean(it.enabled)}" aria-label="${it.enabled ? '停用' : '启用'} ${esc(it.slug)}" class="ap-switch ${it.enabled ? 'is-on' : ''}" data-cmd="skilltoggle" data-key="${esc(it.id)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>` +
+        `<button type="button" class="icon-btn-xs sk-more-btn" data-cmd="skillopen" data-key="${esc(it.id)}" title="查看详情与软链同步" aria-label="查看详情与软链同步 ${esc(it.slug)}">${ICONS.moreDots}</button>` +
       `</div>` +
-      `<p class="sk-desc">${esc(it.description || '暂无说明')}</p>` +
-    `</button>` +
-    `<div class="sk-actions">` +
-      `<button type="button" role="switch" aria-checked="${Boolean(it.enabled)}" aria-label="${it.enabled ? '停用' : '启用'} ${esc(it.slug)}" class="ap-switch ${it.enabled ? 'is-on' : ''}" data-cmd="skilltoggle" data-key="${esc(it.id)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>` +
-      `<button type="button" class="icon-btn-xs sk-more-btn" data-cmd="skillopen" data-key="${esc(it.id)}" title="查看详情与软链同步" aria-label="查看详情与软链同步 ${esc(it.slug)}">${ICONS.moreDots}</button>` +
     `</div>` +
+    `${badges ? `<div class="sk-card-foot"><span class="sk-badges">${badges}</span></div>` : ''}` +
   `</div>`;
 }
 
@@ -268,11 +269,11 @@ function skillsView() {
   return topbar('Skills', topActions) +
     `<div class="page-pad sk-page">` +
       `<section class="sk-toolbar">` +
-        `<div class="sk-search-wrap">` +
-          `${ICONS.search}` +
-          `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="搜索 Skill 名称、标识或说明…" autocomplete="off">` +
-        `</div>` +
-        `<div class="sk-filter-row">` +
+        `<div class="sk-toolbar-top">` +
+          `<div class="sk-search-wrap">` +
+            `${ICONS.search}` +
+            `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="搜索 Skill 名称、标识或说明…" autocomplete="off">` +
+          `</div>` +
           `<div class="sk-scope-wrap">` +
             richPicker({
               id: 'apSel_skillScope',
@@ -285,11 +286,11 @@ function skillsView() {
               options: scopeOptions,
             }) +
           `</div>` +
-          `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent 筛选">` +
-            agentTabs.map(([k, lbl, cnt]) =>
-              `<button type="button" role="tab" aria-selected="${skillsState.agent === k}" class="sk-agent-pill ${skillsState.agent === k ? 'is-active' : ''}" data-cmd="skillfilteragent" data-key="${esc(k)}"><span>${esc(lbl)}</span><small>${cnt}</small></button>`
-            ).join('') +
-          `</div>` +
+        `</div>` +
+        `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent 筛选">` +
+          agentTabs.map(([k, lbl, cnt]) =>
+            `<button type="button" role="tab" aria-selected="${skillsState.agent === k}" class="sk-agent-pill ${skillsState.agent === k ? 'is-active' : ''}" data-cmd="skillfilteragent" data-key="${esc(k)}"><span>${esc(lbl)}</span><small>${cnt}</small></button>`
+          ).join('') +
         `</div>` +
       `</section>` +
       `<div id="skillsListRegion" class="sk-list-region">${renderSkillsListHtml()}</div>` +
