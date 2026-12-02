@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
-               goals_plans, handoff, knowledge, line_context, mcp_server, office, office_skins, platform_os, providers, relay_push,
+               goals_plans, handoff, knowledge, line_context, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -283,6 +283,9 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "agent_proposals":mcp_server.list_proposals(db),
         "providers":prov_state,
         "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True),
+        "my_workflows":my_workflows.list_my_workflows(db),
+        "my_workflow_registry":my_workflows.get_node_registry(),
+        "my_workflow_templates":my_workflows.list_templates(),
         "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop),
         "subsystem_health":get_subsystem_health(),
         "notch_pet":get_notch_config(db),
@@ -1080,7 +1083,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self.reply(200, svg_file.read_bytes(), "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/workflow_hub.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 raw=file.read_bytes()
                 if path=="/" and local_desktop and not secure and sys.platform=="darwin":
@@ -2094,6 +2097,47 @@ def handler(store, secure=False, *, local_desktop=False):
                             "onboarding": ob,
                             "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)},
                         }
+                    elif not post and path == "/api/my-workflows/registry":
+                        result = {
+                            "registry": my_workflows.get_node_registry(),
+                            "templates": my_workflows.list_templates(),
+                        }
+                    elif not post and path == "/api/my-workflows":
+                        qs = parse_qs(parsed_url.query)
+                        q_line = str((qs.get("line") or [""])[0] or "")
+                        result = {
+                            "items": my_workflows.list_my_workflows(db, line=q_line or None),
+                            "registry": my_workflows.get_node_registry(),
+                            "templates": my_workflows.list_templates(),
+                        }
+                    elif post and path == "/api/my-workflows/save":
+                        wf = my_workflows.save_my_workflow(db, data)
+                        result = {"ok": True, "workflow": wf, "items": my_workflows.list_my_workflows(db)}
+                    elif post and path == "/api/my-workflows/delete":
+                        wid = str(data.get("id") or "").strip()
+                        my_workflows.delete_my_workflow(db, wid)
+                        result = {"ok": True, "id": wid, "items": my_workflows.list_my_workflows(db)}
+                    elif post and path == "/api/my-workflows/duplicate":
+                        wid = str(data.get("id") or "").strip()
+                        wf = my_workflows.duplicate_my_workflow(db, wid)
+                        result = {"ok": True, "workflow": wf, "items": my_workflows.list_my_workflows(db)}
+                    elif post and path == "/api/my-workflows/plan":
+                        result = my_workflows.plan_my_workflow(db, store.root, data)
+                    elif post and path == "/api/my-workflows/run":
+                        wid = str(data.get("id") or data.get("workflow_id") or "").strip()
+                        run = my_workflows.start_workflow_run(db, store.root, wid, data)
+                        result = {"ok": True, "run": run, "workflow": my_workflows.get_my_workflow(db, wid), "items": my_workflows.list_my_workflows(db)}
+                    elif post and path == "/api/my-workflows/run/decide":
+                        rid = str(data.get("run_id") or data.get("id") or "").strip()
+                        run = my_workflows.decide_workflow_gate(db, store.root, rid, data)
+                        result = {"ok": True, "run": run, "workflow": my_workflows.get_my_workflow(db, run["workflow_id"]), "items": my_workflows.list_my_workflows(db)}
+                    elif not post and path == "/api/my-workflows/runs":
+                        qs = parse_qs(parsed_url.query)
+                        wid = str((qs.get("workflow_id") or [""])[0] or "")
+                        result = {"runs": my_workflows.list_workflow_runs(db, workflow_id=wid, limit=20)}
+                    elif not post and path.startswith("/api/my-workflows/"):
+                        wid = path.removeprefix("/api/my-workflows/").strip("/")
+                        result = {"workflow": my_workflows.get_my_workflow(db, wid)}
                     elif not post and path == "/api/terminal/info":
                         result = _terminal_info()
                     elif not post and path == "/api/office/skins":

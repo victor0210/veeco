@@ -79,6 +79,9 @@ def agent_status(db, store_root: Path | str | None = None) -> dict:
     codex_bin = codex_executable()
     prov_summary = providers.list_providers(db, store_root)
     active_prov = providers.resolve_active_provider(db, store_root)
+    active_is_local = bool(active_prov and providers.is_local_provider(active_prov))
+    has_enabled_agent = bool(prov_summary.get("enabled_cli_agents") or prov_summary.get("enabled_custom_agents"))
+    default_engine = prov_summary.get("default_engine") or {}
     ds_entry = next((p for p in prov_summary["items"] if p["id"] == "deepseek"), None)
     key_ok = bool((os.getenv("DEEPSEEK_API_KEY") or "").strip()) or bool(ds_entry and ds_entry.get("key_configured"))
     mode = (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower()
@@ -88,7 +91,7 @@ def agent_status(db, store_root: Path | str | None = None) -> dict:
         preferred = "deepseek-direct"
     elif mode == "codex-deepseek" and codex_bin and key_ok:
         preferred = "codex-deepseek"
-    elif active_prov and active_prov["id"] != "deepseek":
+    elif active_prov and active_prov["id"] != "deepseek" and not (active_is_local and has_enabled_agent):
         preferred = "provider-direct"
     elif codex_bin and key_ok:
         preferred = "codex-deepseek"
@@ -120,6 +123,9 @@ def agent_status(db, store_root: Path | str | None = None) -> dict:
         "preferred_runtime": preferred,
         "active_provider": active_prov["id"] if active_prov else "",
         "active_provider_label": active_label,
+        "active_provider_is_local": active_is_local,
+        "has_enabled_agent": has_enabled_agent,
+        "default_engine": default_engine,
         "provider_protocol": active_prov["protocol"] if active_prov else "",
         "provider_ready": bool(prov_summary["any_ai_ready"]),
         "agent_core": agy_core.core_status(),

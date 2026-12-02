@@ -1604,7 +1604,13 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
 
     local_models_specs = data.get("local_models") or []
     if local_models_specs:
-        existing_provs = providers.list_providers(db, store_root).get("items") or []
+        prov_now = providers.list_providers(db, store_root)
+        existing_provs = prov_now.get("items") or []
+        has_higher_tier = bool(
+            prov_now.get("enabled_cli_agents")
+            or prov_now.get("enabled_custom_agents")
+            or any(p.get("ready") and not providers.is_local_provider(p) for p in existing_provs)
+        )
         existing_bases = {str(p.get("base_url") or "").strip().rstrip("/") for p in existing_provs if p.get("manually_configured")}
         for lm in local_models_specs[:8]:
             if not isinstance(lm, dict):
@@ -1629,7 +1635,7 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
                         "model": first_model,
                         "key_optional": True,
                         "enabled": True,
-                        "worker_enabled": True,
+                        "worker_enabled": not has_higher_tier,
                         "set_active": False,
                     },
                 )

@@ -419,11 +419,57 @@ def _domain_to_lane_key(domain: str) -> str:
     return "analysis"
 
 
-def _candidate_order(pool: set[str]) -> list[str]:
-    from .learning import ORDER
-    ordered = [a for a in ORDER if a in pool]
-    extras = [a for a in sorted(pool) if a not in ordered]
-    return ordered + extras
+def _is_local_model_id(aid: str, db=None) -> bool:
+    low = str(aid or "").strip().lower()
+    if not low.startswith("model:"):
+        return False
+    from . import providers
+    pid, _ = providers.parse_model_agent_id(low)
+    if providers.is_local_provider(pid):
+        return True
+    if db is not None:
+        cfg = providers._load_config(db)
+        stored = (cfg.get("providers") or {}).get(pid)
+        if isinstance(stored, dict):
+            return providers.is_local_provider({"id": pid, **stored})
+    return False
+
+
+def _candidate_order(pool: set[str], db=None, policy: dict | None = None) -> list[str]:
+    """Deterministic priority order:
+    1. Enabled Agents in user-defined/list priority order (CLI & custom agents).
+    2. Cloud Model APIs.
+    3. Local loopback models (Ollama / oMLX / LM Studio) strictly last.
+    """
+    from . import providers
+
+    order_cfg = list((policy or {}).get("agent_order") or [])
+    if not order_cfg and db is not None:
+        order_cfg = providers.agent_priority_order(providers._load_config(db))
+    if not order_cfg:
+        order_cfg = ["codex", "claude", "antigravity", "deepseek", "grokbot"]
+
+    agents_tier: list[str] = []
+    cloud_models: list[str] = []
+    local_models: list[str] = []
+
+    for aid in order_cfg:
+        if aid in pool and not str(aid).startswith("model:") and aid not in agents_tier:
+            agents_tier.append(aid)
+    for aid in sorted(pool):
+        if aid in agents_tier:
+            continue
+        if str(aid).startswith("model:"):
+            if _is_local_model_id(aid, db):
+                local_models.append(aid)
+            else:
+                cloud_models.append(aid)
+        else:
+            agents_tier.append(aid)
+
+    cloud_pref = ("model:openai", "model:anthropic", "model:gemini", "model:grok", "model:qwen", "model:deepseek")
+    cloud_sorted = [a for a in cloud_pref if a in cloud_models] + [a for a in cloud_models if a not in cloud_pref]
+    return agents_tier + cloud_sorted + local_models
 
 
 def _observation_rates(db, line: str, flow: str, stage: int, candidates: list[str]) -> dict[str, float]:
@@ -533,17 +579,9 @@ def resolve_route(
                 lbl = _agent_capability_profile(fb).get("label", fb)
                 return {"agent": fb, "domain": domain, "complexity": complexity, "reason": f"主执行不可用，顺延备选 → {lbl}", "matched_pref": ""}
 
-    # 3) Smart 3-layer scoring in auto mode (or when a role slot is left on 'auto')
-    candidates = _candidate_order(pool_set)
-    if has_attachments and "antigravity" in pool_set and strategy == "balanced" and not nl_pref:
-        return {
-            "agent": "antigravity",
-            "domain": domain,
-            "complexity": complexity,
-            "reason": "含附件/视觉材料，优先视觉统筹引擎 Antigravity",
-            "matched_pref": "",
-        }
-
+    # 3) Default deterministic priority (Agent first -> Cloud Model -> Local Model)
+    # Hard capability gate: computer_use / visual attachments require a Cua/vision-capable agent when available.
+    candidates = _candidate_order(pool_set, db=db, policy=policy)
     parsed_nl = parse_nl_preference(nl_pref, pool_set)
     override_scores = load_domain_override_scores(db, line, domain)
     has_active_smart_bias = (
@@ -552,20 +590,33 @@ def resolve_route(
         or bool(override_scores)
         or any(str(v or "auto") != "auto" for v in lane_ov.values())
     )
-    if not has_active_smart_bias and mode == "auto" and domain in ("analysis", "code") and not has_attachments:
-        # Preserve exact deterministic learning.choose() behavior when user left all smart controls at factory default
-        from .learning import choose
-        balanced = [a for a in candidates if a not in peers]
-        picked = choose(db, line, flow, stage, set(balanced)) if (peers and balanced) else choose(db, line, flow, stage, pool_set)
-        if picked:
-            lbl = AGENT_CAPABILITIES.get(picked, {}).get("label", picked)
+    if not has_active_smart_bias and mode == "auto":
+        if (task_mode == "computer_use" or has_attachments) and "antigravity" in pool_set:
             return {
-                "agent": picked,
+                "agent": "antigravity",
                 "domain": domain,
                 "complexity": complexity,
-                "reason": f"均衡策略 · 结合「{DOMAIN_LABELS.get(domain, domain)}」历史通过率 → {lbl}",
+                "reason": "桌面操控 / 视觉附件硬能力匹配 → Antigravity",
                 "matched_pref": "",
             }
+        non_local = [a for a in candidates if not _is_local_model_id(a, db)]
+        primary_pool = non_local if non_local else candidates
+        idle_pool = [a for a in primary_pool if a not in peers]
+        picked = idle_pool[0] if idle_pool else primary_pool[0]
+        lbl = _agent_capability_profile(picked).get("label", picked)
+        is_model_pick = str(picked).startswith("model:")
+        reason = (
+            f"默认调度 · 列表首个可用 Agent → {lbl}"
+            if not is_model_pick
+            else (f"默认调度 · 无可用 Agent，使用首个模型 → {lbl}")
+        )
+        return {
+            "agent": picked,
+            "domain": domain,
+            "complexity": complexity,
+            "reason": reason,
+            "matched_pref": "",
+        }
 
     obs_rates = _observation_rates(db, line, flow, stage, candidates)
     dom_boosts = parsed_nl["domain_boosts"].get(domain, {})
@@ -596,8 +647,9 @@ def resolve_route(
         obs_bonus = (obs_rates.get(aid, 0.66) - 0.66) * 0.45
         learn_bonus = float(override_scores.get(aid, 0.0))
         peer_penalty = -0.95 if (aid in peers and len(candidates) > 1) else 0.0
+        local_penalty = -0.85 if (_is_local_model_id(aid, db) and nl_bonus <= 0.0 and len(candidates) > 1) else 0.0
         tie_eps = -idx * 0.0001
-        total = aff + tier_score + nl_bonus + obs_bonus + learn_bonus + peer_penalty + tie_eps
+        total = aff + tier_score + nl_bonus + obs_bonus + learn_bonus + peer_penalty + local_penalty + tie_eps
         if total > best_score:
             best_score = total
             best_agent = aid

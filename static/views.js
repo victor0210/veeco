@@ -634,7 +634,7 @@ function relativeTime(ts){
 function modeSwitcher(activeMode){
   return `<div class="mode-switch" role="tablist" aria-label="主舞台视图切换">`+
     `<button type="button" role="tab" class="mode-tab ${activeMode==='office'?'active':''}" aria-selected="${activeMode==='office'}" data-cmd="mode" data-key="office" data-tip="像素办公室全景调度" data-tip-pos="bottom">${ICONS.office}<span>办公室调度</span></button>`+
-    `<button type="button" role="tab" class="mode-tab ${activeMode==='workflow'?'active':''}" aria-selected="${activeMode==='workflow'}" data-cmd="mode" data-key="workflow" data-tip="可视化工作流与 Agent 插拔编排" data-tip-pos="bottom">${ICONS.branch}<span>流程编排</span></button>`+
+    `<button type="button" role="tab" class="mode-tab ${activeMode==='workflow'?'active':''}" aria-selected="${activeMode==='workflow'}" data-cmd="mode" data-key="workflow" data-tip="创建、管理与编排我的工作流" data-tip-pos="bottom">${ICONS.branch}<span>我的工作流</span></button>`+
     `<button type="button" role="tab" class="mode-tab ${activeMode==='session'?'active':''}" aria-selected="${activeMode==='session'}" data-cmd="mode" data-key="session" data-tip="沉浸式全屏任务会话" data-tip-pos="bottom">${ICONS.chat}<span>会话</span></button>`+
     `</div>`;
 }
@@ -1495,9 +1495,24 @@ function resolveThreadExecState(thread,ac,isDraftNew=false){
   }
   const provItems=Array.isArray(data?.providers?.items)?data.providers.items:[];
   const readyProviders=provItems.filter(p=>p&&p.ready);
+  const hasEnabledAgent=Boolean(
+    (Array.isArray(data?.providers?.enabled_cli_agents)&&data.providers.enabled_cli_agents.length)
+    ||(Array.isArray(data?.providers?.enabled_custom_agents)&&data.providers.enabled_custom_agents.length)
+    ||core.has_enabled_agent
+  );
+  const isLocalPid=pid=>{
+    const hit=provItems.find(p=>p&&p.id===pid);
+    if(hit&&typeof hit.is_local==='boolean')return hit.is_local;
+    return /ollama|omlx|lmstudio/.test(String(pid||'').toLowerCase());
+  };
   const fallbackAgent=()=>{
     const activePid=String(core.active_provider||'').trim().toLowerCase();
-    if(activePid&&isExecModelProviderReady('model:'+activePid))return 'model:'+activePid;
+    if(activePid&&isExecModelProviderReady('model:'+activePid)&&!(hasEnabledAgent&&isLocalPid(activePid))){
+      return 'model:'+activePid;
+    }
+    const cloudProv=readyProviders.find(p=>!p.is_local);
+    if(cloudProv)return cloudProv.agent_id||('model:'+cloudProv.id);
+    if(hasEnabledAgent)return 'chat';
     if(readyProviders.length)return readyProviders[0].agent_id||('model:'+readyProviders[0].id);
     return 'chat';
   };
@@ -1541,7 +1556,9 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     return {label:hit?hit.name:'自定义调度',icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
   }
   if(aid==='auto'){
-    return {label:'自动调度',icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
+    const defEng=data?.providers?.default_engine;
+    const defLbl=defEng?.agent&&defEng?.label?`默认 · ${String(defEng.label).replace(/\s*CLI.*$/i,'').slice(0,18)}`:'自动调度';
+    return {label:defLbl,icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
   }
   if(aid==='none'){
     return {label:'不启用备选',icon:'minus',dot:'',logo:logoFor,isFast:false,hasCustom:false};
@@ -1858,7 +1875,8 @@ function _cascadeLevel1Html(st){
   html+=`<div class="ap-popover-sep" role="separator"></div>`;
   html+=`<div class="ap-cascade-sec-label">Model · 直连模型</div>`;
   if(readyProviders.length){
-    for(const p of readyProviders){
+    const orderedProvs=[...readyProviders.filter(p=>!p.is_local),...readyProviders.filter(p=>p.is_local)];
+    for(const p of orderedProvs){
       const aid=p.agent_id;
       const isSel=st.agent===aid;
       const isExp=st.activeL1===aid;
@@ -1866,7 +1884,7 @@ function _cascadeLevel1Html(st){
       html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(aid)}">`
         +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-l1="${esc(aid)}">`
           +`<span class="ap-opt-lead"><i class="ap-opt-dot dot-${p.worker_enabled?'ok':'muted'}"></i></span>`
-          +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span>${effModel?`<span class="ap-opt-badge">${esc(effModel)}</span>`:''}</span></span>`
+          +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span>${p.is_local?'<span class="ap-opt-badge">本机</span>':''}${effModel?`<span class="ap-opt-badge">${esc(effModel)}</span>`:''}</span></span>`
           +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
         +`</button>`
         +`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(p.label)} 模型列表">${ICONS.chevronRight}</button>`
@@ -5061,6 +5079,7 @@ function render(opts={}){
   else if(page==='agent')body=agentView();
   else if(page==='session')body=sessionView();
   else if(page==='office')body=officeView();
+  else if(page==='workflow'&&typeof myWorkflowsView==='function')body=myWorkflowsView();
   else if(page==='workflow'&&typeof workflowHubView==='function')body=workflowHubView();
   else if(page==='skins'&&typeof skinMarketView==='function')body=skinMarketView();
   else if(page==='today'&&detailId&&editingTask?.id===detailId&&editingTask.delivery)body=readerView(editingTask);
@@ -5080,7 +5099,8 @@ function render(opts={}){
   if(typeof document!=='undefined'&&document.getElementById('apPopover')&&(!_apOpenTrigger||!_apOpenTrigger.isConnected))closeApPicker();
   if(typeof syncAllApPickers==='function')syncAllApPickers(root);
   if(page==='settings'&&typeof wireProviderFormEvents==='function')wireProviderFormEvents(root);
-  if(page==='workflow'&&typeof wireWorkflowHubEvents==='function')wireWorkflowHubEvents(root);
+  if(page==='workflow'&&typeof wireMyWorkflowsEvents==='function')wireMyWorkflowsEvents(root);
+  else if(page==='workflow'&&typeof wireWorkflowHubEvents==='function')wireWorkflowHubEvents(root);
   if(page==='skills'&&typeof wireSkillsView==='function')wireSkillsView(root);
   if(typeof updateLiveClocks==='function')updateLiveClocks();
   if(page==='office'&&typeof officeState!=='undefined'&&officeState.briefingTaskId){

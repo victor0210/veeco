@@ -12,7 +12,7 @@ const empty = (title,body,action='')=>'<div class="empty"><h3>'+esc(title)+'</h3
 const statuses={queued:'待执行',running:'执行中',waiting:'等待材料或复查',paused:'已暂停',blocked:'需处理',done:'已交付',publishing:'发布核实中',remote:'等待云端回执'};
 const flows={quick:'快速回复',brief:'文稿交付',research:'调研报告',build:'研发交付',archive:'原文归档'};
 const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSeek',antigravity:'Antigravity',grokbot:'Grok Bot','model:openai':'OpenAI 模型','model:anthropic':'Anthropic 模型','model:gemini':'Gemini 模型','model:grok':'Grok 模型','model:deepseek':'DeepSeek 模型','model:qwen':'通义千问','model:custom':'自定义模型'};
-const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'流程编排',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
+const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'我的工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
 const usageViewState={days:30,line:'',data:null,loading:false};
 const ctxAgentDockState={threads:{},open:{},sending:'',drafts:{},proposalOv:{}};
 async function sendContextualAgentTurn(pageCtx,rawText){
@@ -822,10 +822,23 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
     return;
   }
 
-  if(scope==='profile-modal-stage'||scope==='profile-modal-fallback'){
+  if(scope==='my-workflow-node'){
+    if(typeof applyMyWorkflowNodeEngineSelection==='function'){
+      applyMyWorkflowNodeEngineSelection(routingSlot,nextAgent);
+    }
+    return;
+  }
+
+  if(scope==='profile-modal-orch'||scope==='profile-modal-exec'||scope==='profile-modal-stage'||scope==='profile-modal-fallback'){
     const st=window._routingProfileModalState;
     if(st){
-      if(scope==='profile-modal-stage'){
+      if(scope==='profile-modal-orch'){
+        st.orchestrator=nextAgent;
+        st.orchestratorParams=compactParams;
+      }else if(scope==='profile-modal-exec'){
+        st.executor=nextAgent;
+        st.executorParams=compactParams;
+      }else if(scope==='profile-modal-stage'){
         const stage=(st.stages||[]).find(s=>s&&s.id===routingSlot);
         if(stage){
           stage.agent=nextAgent;
@@ -1328,7 +1341,8 @@ async function refresh(quiet=false){
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
       ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
-      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput'].includes(document.activeElement?.id);
+      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(document.activeElement?.id)
+      ||Boolean(document.activeElement?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
       const patchedOffice=quiet&&page==='office'&&changed&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace();
@@ -2306,6 +2320,7 @@ async function command(cmd,key,triggerEl=null){
   if(cmd!=='agentplus')closeAgentPlusMenu();
   if(cmd!=='orgviewmenu'&&cmd!=='sbviewsub')closeOrgViewMenu();
   const c=data?.candidates.find(x=>x.id===key);
+  if(typeof handleMyWorkflowsCmd==='function'&&handleMyWorkflowsCmd(cmd,key))return;
   switch(cmd){
     case 'workflows':return command('page','schedules');
     case 'closemodal':close();break;
@@ -3886,10 +3901,31 @@ async function command(cmd,key,triggerEl=null){
     case 'rpmapplypreset':{
       if(typeof applyRoutingProfileModalPreset==='function')applyRoutingProfileModalPreset(key);
       break;}
+    case 'moveagentorder':{
+      const [aid,deltaStr]=String(key||'').split(':');
+      const delta=Number(deltaStr||0);
+      if(!aid||!delta)break;
+      const curList=(data?.providers?.cli_agents||[]).filter(c=>c&&c.enabled).map(c=>c.id);
+      const baseOrder=Array.isArray(data?.providers?.agent_order)&&data.providers.agent_order.length
+        ?[...data.providers.agent_order]
+        :[...curList];
+      for(const id of curList)if(!baseOrder.includes(id))baseOrder.push(id);
+      const enabledOrdered=baseOrder.filter(id=>curList.includes(id));
+      const idx=enabledOrdered.indexOf(aid);
+      const nextIdx=idx+delta;
+      if(idx<0||nextIdx<0||nextIdx>=enabledOrdered.length)break;
+      const [moved]=enabledOrdered.splice(idx,1);
+      enabledOrdered.splice(nextIdx,0,moved);
+      const rest=baseOrder.filter(id=>!enabledOrdered.includes(id));
+      const r=await api('/api/providers/routing',{agent_order:[...enabledOrdered,...rest]});
+      data=r.state||data;
+      render();
+      toast('已调整默认 Agent 优先级');
+      break;}
     case 'rpmsetkind':{
       const st=window._routingProfileModalState;
       if(!st)break;
-      st.kind=['pipeline','auto','composite'].includes(key)?key:'pipeline';
+      st.kind=['orchestrator','pipeline','auto','composite'].includes(key)?key:'orchestrator';
       if(st.kind==='composite'&&(!Array.isArray(st.composeItems)||!st.composeItems.length)){
         const other=(data?.providers?.routing?.profiles||[]).filter(p=>p&&p.id!==st.editingId);
         st.composeItems=other.slice(0,2).map((p,i)=>({profile_id:p.id,domain:i===0?'code':'any',condition:'',label:''}));
@@ -3995,6 +4031,26 @@ async function command(cmd,key,triggerEl=null){
           kind:'composite',
           compose_mode:st.composeMode==='chain'?'chain':'route',
           compose_items:items,
+        };
+      }else if(st.kind==='orchestrator'){
+        const orch=st.orchestrator||'auto';
+        const exec=st.executor||'auto';
+        payload={
+          ...(st.editingId?{id:st.editingId}:{}),
+          name:nameVal,
+          kind:'orchestrator',
+          mode:'role',
+          strategy:'balanced',
+          nl_preference:'',
+          brief_plan:st.briefPlan!==false,
+          orchestrator:orch,
+          orchestrator_params:st.orchestratorParams||{},
+          planner:orch,
+          executor:exec,
+          executor_params:st.executorParams||{},
+          executor_fallback:st.executorFallback||'auto',
+          executor_fallback_params:st.executorFallbackParams||{},
+          reviewer:orch,
         };
       }else if(st.kind==='auto'){
         payload={

@@ -707,7 +707,7 @@ function renderMobileDrawerHtml() {
   const navItems = [
     { label: '任务列表', cmd: 'mhome', key: '', icon: ICONS.list, active: page === 'mhome' && !mobileCodexState.showArchived },
     { label: '像素办公室', cmd: 'page', key: 'office', icon: ICONS.office, active: page === 'office', dot: activeCount > 0 },
-    { label: '流程编排', cmd: 'page', key: 'workflow', icon: ICONS.branch, active: page === 'workflow' },
+    { label: '我的工作流', cmd: 'page', key: 'workflow', icon: ICONS.branch, active: page === 'workflow' },
     { label: '皮肤市场', cmd: 'page', key: 'skins', icon: ICONS.palette, active: page === 'skins' },
     { label: '对话助手', cmd: 'page', key: 'agent', icon: ICONS.chat, active: page === 'agent' },
     { label: '我的待办', cmd: 'page', key: 'today', icon: ICONS.inbox, active: page === 'today', count: todoCount },

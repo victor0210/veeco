@@ -279,10 +279,14 @@ if (typeof window !== 'undefined') window._routingUiState = _routingCanvasState;
 const _routingProfileModalState = {
   editingId: '',
   name: '',
-  kind: 'pipeline',
+  kind: 'orchestrator',
   strategy: 'balanced',
   nlPreference: '',
   briefPlan: true,
+  orchestrator: 'auto',
+  orchestratorParams: {},
+  executor: 'auto',
+  executorParams: {},
   executorFallback: 'auto',
   executorFallbackParams: {},
   stages: [],
@@ -392,10 +396,16 @@ function openRoutingProfileModal(opts = {}) {
   if (existing) {
     st.editingId = existing.id;
     st.name = existing.name || '';
-    st.kind = existing.kind === 'composite' ? 'composite' : (existing.mode === 'auto' ? 'auto' : 'pipeline');
+    st.kind = ['orchestrator', 'composite', 'auto', 'pipeline'].includes(existing.kind)
+      ? existing.kind
+      : (existing.mode === 'auto' ? 'auto' : 'pipeline');
     st.strategy = ['quality', 'balanced', 'fast'].includes(existing.strategy) ? existing.strategy : 'balanced';
     st.nlPreference = existing.nl_preference || '';
     st.briefPlan = existing.brief_plan !== false;
+    st.orchestrator = existing.orchestrator || existing.planner || 'auto';
+    st.orchestratorParams = { ...(existing.orchestrator_params || {}) };
+    st.executor = existing.executor || 'auto';
+    st.executorParams = { ...(existing.executor_params || {}) };
     st.executorFallback = existing.executor_fallback || 'auto';
     st.executorFallbackParams = { ...(existing.executor_fallback_params || {}) };
     st.stages = Array.isArray(existing.stages) && existing.stages.length
@@ -406,11 +416,15 @@ function openRoutingProfileModal(opts = {}) {
   } else {
     st.editingId = '';
     st.name = '';
-    const requestedKind = opts.kind || 'pipeline';
-    st.kind = ['pipeline', 'auto', 'composite'].includes(requestedKind) ? requestedKind : 'pipeline';
+    const requestedKind = opts.kind || 'orchestrator';
+    st.kind = ['orchestrator', 'pipeline', 'auto', 'composite'].includes(requestedKind) ? requestedKind : 'orchestrator';
     st.strategy = 'balanced';
     st.nlPreference = '';
     st.briefPlan = true;
+    st.orchestrator = 'auto';
+    st.orchestratorParams = {};
+    st.executor = 'auto';
+    st.executorParams = {};
     st.executorFallback = 'auto';
     st.executorFallbackParams = {};
     st.stages = _defaultRoutingModalStages();
@@ -464,14 +478,106 @@ function renderRoutingProfileModalBody() {
   const modeSegHtml = `<div class="rpm-field">
       <span class="rpm-lbl">调度方式</span>
       <div class="lw-mode-seg rpm-mode-seg" role="group" aria-label="调度方式">
-        <button type="button" class="lw-mode-seg-btn ${st.kind === 'pipeline' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="pipeline" aria-pressed="${st.kind === 'pipeline'}">分工流水线</button>
+        <button type="button" class="lw-mode-seg-btn ${st.kind === 'orchestrator' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="orchestrator" aria-pressed="${st.kind === 'orchestrator'}">统筹 + 执行</button>
+        <button type="button" class="lw-mode-seg-btn ${st.kind === 'pipeline' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="pipeline" aria-pressed="${st.kind === 'pipeline'}">多环节分工</button>
         <button type="button" class="lw-mode-seg-btn ${st.kind === 'auto' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="auto" aria-pressed="${st.kind === 'auto'}">一句话规则</button>
         ${canComposite ? `<button type="button" class="lw-mode-seg-btn ${st.kind === 'composite' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="composite" aria-pressed="${st.kind === 'composite'}">多策略组合</button>` : ''}
       </div>
     </div>`;
 
   let bodyHtml = '';
-  if (st.kind === 'pipeline') {
+  if (st.kind === 'orchestrator') {
+    const orchPickerHtml = typeof renderExecCascadePicker === 'function'
+      ? renderExecCascadePicker({
+          id: 'rpmOrchPicker',
+          name: 'orchestrator',
+          scope: 'profile-modal-orch',
+          routingSlot: 'orchestrator',
+          agentId: st.orchestrator || 'auto',
+          modelParams: st.orchestratorParams || {},
+          hideCustomRouting: true,
+          includeAuto: true,
+          allowOfflineCli: true,
+          title: '统筹引擎 (Orchestrator)',
+          ariaLabel: '统筹引擎',
+          align: 'right',
+          extraClass: 'select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+        })
+      : '';
+    const execPickerHtml = typeof renderExecCascadePicker === 'function'
+      ? renderExecCascadePicker({
+          id: 'rpmExecPicker',
+          name: 'executor',
+          scope: 'profile-modal-exec',
+          routingSlot: 'executor',
+          agentId: st.executor || 'auto',
+          modelParams: st.executorParams || {},
+          hideCustomRouting: true,
+          includeAuto: true,
+          allowOfflineCli: true,
+          title: '执行引擎 (Executor)',
+          ariaLabel: '执行引擎',
+          align: 'right',
+          extraClass: 'select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+        })
+      : '';
+    const fbPickerHtml = typeof renderExecCascadePicker === 'function'
+      ? renderExecCascadePicker({
+          id: 'rpmFallbackPicker',
+          name: 'executor_fallback',
+          scope: 'profile-modal-fallback',
+          routingSlot: 'executor_fallback',
+          agentId: st.executorFallback || 'auto',
+          modelParams: st.executorFallbackParams || {},
+          hideCustomRouting: true,
+          includeAuto: true,
+          includeNone: true,
+          allowOfflineCli: true,
+          title: '执行备选顺延',
+          ariaLabel: '执行备选顺延',
+          align: 'right',
+          extraClass: 'is-block select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+        })
+      : '';
+    bodyHtml = `<div class="rpm-orch-card">
+        <div class="rpm-orch-row">
+          <div class="rpm-orch-copy">
+            <strong>统筹引擎（Orchestrator）</strong>
+            <small>负责规划方案、做关键决策并验收结果。建议选推理能力强的引擎。</small>
+          </div>
+          <div class="rpm-orch-ctrl">${orchPickerHtml}</div>
+        </div>
+        <div class="rpm-orch-row">
+          <div class="rpm-orch-copy">
+            <strong>执行引擎（Executor）</strong>
+            <small>负责检索、改代码、跑工具与测试。可选更快或更省成本的引擎。</small>
+          </div>
+          <div class="rpm-orch-ctrl">${execPickerHtml}</div>
+        </div>
+      </div>
+      <details class="rpm-adv-fold" id="rpmAdvFold" ${st.advOpen ? 'open' : ''}>
+        <summary><span>更多选项</span><small>备选顺延 · 短任务先规划</small></summary>
+        <div class="rpm-adv-body">
+          <div class="rpm-adv-row">
+            <div class="rpm-adv-copy">
+              <strong>执行备选顺延</strong>
+              <small>主执行离线或忙时自动接力</small>
+            </div>
+            <div class="rpm-adv-ctrl">${fbPickerHtml}</div>
+          </div>
+          <div class="rpm-adv-row">
+            <div class="rpm-adv-copy">
+              <strong>短任务也先走统筹规划</strong>
+              <small>关闭后，简单提问直接交给执行引擎直出</small>
+            </div>
+            <button type="button" role="switch" aria-checked="${st.briefPlan ? 'true' : 'false'}" aria-label="短任务也先走统筹规划" class="ap-switch ${st.briefPlan ? 'is-on' : ''}" data-cmd="rpmtogglebriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+          </div>
+        </div>
+      </details>`;
+  } else if (st.kind === 'pipeline') {
     const roleChoices = [
       ['plan', '思考'],
       ['execute', '执行'],
@@ -1207,8 +1313,9 @@ function renderRoutingPolicySection(opts = {}) {
   const profRowsHtml = profilesList.length
     ? `<div class="rc-prof-list">${profilesList.map(pr => {
         const isComp = pr.kind === 'composite';
-        const isAuto = !isComp && pr.mode === 'auto';
-        const kindTag = isComp ? '多策略组合' : (isAuto ? '一句话规则' : '分工流水线');
+        const isOrch = pr.kind === 'orchestrator';
+        const isAuto = !isComp && !isOrch && pr.mode === 'auto';
+        const kindTag = isComp ? '多策略组合' : (isOrch ? '统筹 + 执行' : (isAuto ? '一句话规则' : '分工流水线'));
         const summaryTxt = pr.summary || (pr.mode === 'auto' ? (pr.nl_preference || '智能自动选路') : '按环节派工');
         return `<div class="rc-prof-row">
           <div class="rc-prof-info">
@@ -1337,10 +1444,28 @@ function renderRoutingPolicySection(opts = {}) {
       </div>
       <div class="rc-adv-links">
         <button type="button" class="btn-sm rc-link-btn" data-cmd="openroutingfullscreen">${expandIcon}<span>全屏画布编排</span></button>
-        <button type="button" class="btn-sm btn-ghost rc-link-btn" data-cmd="page" data-key="workflow">${ICONS.flow}<span>7 环全景编排</span></button>
+        <button type="button" class="btn-sm btn-ghost rc-link-btn" data-cmd="page" data-key="workflow">${ICONS.flow}<span>前往「我的工作流」编排</span></button>
       </div>
     </div>
   </details>`;
+
+  const provState = getProvidersState();
+  const defEng = provState.default_engine || {};
+  const enabledClis = (Array.isArray(provState.cli_agents) ? provState.cli_agents : []).filter(c => c && c.enabled);
+  const defaultOrderStripHtml = `<div class="rc-default-strip">
+      <div class="rc-default-copy">
+        <strong>默认规则：优先首个已启用 Agent，无 Agent 时用首个模型</strong>
+        <small>当前默认：<b>${esc(defEng.label || '未配置')}</b>${defEng.reason ? ` · ${esc(defEng.reason)}` : ''}</small>
+      </div>
+      ${enabledClis.length > 1 ? `<div class="rc-order-pills" aria-label="Agent 默认优先级顺序">
+        ${enabledClis.map((c, idx) => `<span class="rc-order-pill">
+          <em>${idx + 1}</em>
+          <span>${esc(c.id === 'codex' ? 'Codex' : (c.id === 'claude' ? 'Claude' : (c.id === 'antigravity' ? 'Antigravity' : c.label)))}</span>
+          ${idx > 0 ? `<button type="button" class="icon-btn-xs" data-cmd="moveagentorder" data-key="${esc(c.id)}:-1" title="提高默认优先级">↑</button>` : ''}
+          ${idx < enabledClis.length - 1 ? `<button type="button" class="icon-btn-xs" data-cmd="moveagentorder" data-key="${esc(c.id)}:1" title="降低默认优先级">↓</button>` : ''}
+        </span>`).join('')}
+      </div>` : ''}
+    </div>`;
 
   const headTitle = standalone ? '默认调度方式' : '调度策略';
 
@@ -1350,11 +1475,12 @@ function renderRoutingPolicySection(opts = {}) {
         <strong>${headTitle}</strong>
         <div class="rc-head-ctrls">
           <div class="lw-mode-seg" role="group" aria-label="调度模式切换">
-            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">智能调度</button>
-            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">分工画布</button>
+            <button type="button" class="lw-mode-seg-btn ${!isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="auto" aria-pressed="${!isRole}">默认顺序</button>
+            <button type="button" class="lw-mode-seg-btn ${isRole ? 'is-active' : ''}" data-cmd="setroutingmode" data-key="role" aria-pressed="${isRole}">统筹分工</button>
           </div>
         </div>
       </div>
+      ${defaultOrderStripHtml}
       ${bodyHtml}
     </div>
     ${profilesCardHtml}
@@ -2444,8 +2570,17 @@ function renderStandaloneModelsSection(opts = {}) {
       </details>
       <div class="lw-model-form-actions">
         <div class="lw-model-form-btns">
-          <button type="button" class="btn-sm primary" data-cmd="saveprovider" data-key="${esc(cur.id)}">保存并设为默认</button>
-          <button type="button" class="btn-sm" data-cmd="saveprovideronly" data-key="${esc(cur.id)}">仅保存</button>
+          ${(() => {
+            const provSt = getProvidersState();
+            const isLocalCur = Boolean(cur.is_local || /ollama|omlx|lmstudio/.test(String(cur.id || '').toLowerCase()) || /^https?:\/\/(?:127\.0\.0\.1|localhost)/i.test(String(cur.base_url || '')));
+            const hasHigher = Boolean((provSt.enabled_cli_agents || []).length || (provSt.enabled_custom_agents || []).length || (provSt.items || []).some(p => p && p.ready && !p.is_local && p.id !== cur.id));
+            if (isLocalCur && hasHigher) {
+              return `<button type="button" class="btn-sm primary" data-cmd="saveprovideronly" data-key="${esc(cur.id)}">保存（仅手动调用）</button>
+                <button type="button" class="btn-sm" data-cmd="saveprovider" data-key="${esc(cur.id)}">设为默认对话模型</button>`;
+            }
+            return `<button type="button" class="btn-sm primary" data-cmd="saveprovider" data-key="${esc(cur.id)}">保存并设为默认</button>
+              <button type="button" class="btn-sm" data-cmd="saveprovideronly" data-key="${esc(cur.id)}">仅保存</button>`;
+          })()}
           <button type="button" class="btn-sm" data-cmd="testprovider" data-key="${esc(cur.id)}">测试连通</button>
           ${cur.key_configured || cur.custom_connection ? `<button type="button" class="btn-sm subtle" data-cmd="deleteprovider" data-key="${esc(cur.id)}">${cur.custom_connection ? '删除连接' : '清除配置'}</button>` : ''}
         </div>

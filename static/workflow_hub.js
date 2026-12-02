@@ -1515,7 +1515,7 @@ function _wfRenderNodeDrawerHtml(draft, selectedId, catalog, baseHub, opts = {})
   </aside>`;
 }
 
-function workflowHubView() {
+function _legacyWorkflowHubBodyHtml() {
   _wfEnsureFullSkillsLoaded();
   const draft = _wfEnsureDraft();
   const baseHub = _wfBaseHub();
@@ -1529,8 +1529,7 @@ function workflowHubView() {
   });
   const composerHtml = _wfRenderBottomComposerHtml(workflowHubState, { onboarding: false, stages });
 
-  return `${topbar('流程编排', '', '')}
-    <div class="wf-page-shell ${workflowHubState.fullscreen ? 'is-fullscreen-mode' : ''}">
+  return `<div class="wf-page-shell ${workflowHubState.fullscreen ? 'is-fullscreen-mode' : ''}">
       <div class="wf-comfy-layout is-single-col ${workflowHubState.fullscreen ? 'is-fullscreen' : ''}">
         ${_wfRenderComfyCanvasHtml(stages, workflowHubState.selectedId, catalog, workflowHubState.vp, {
           scope: 'main',
@@ -1543,6 +1542,14 @@ function workflowHubView() {
         })}
       </div>
     </div>`;
+}
+
+function workflowHubView() {
+  return `${topbar('我的工作流', '', '')}${_legacyWorkflowHubBodyHtml()}`;
+}
+if (typeof window !== 'undefined') {
+  window._legacyWorkflowHubBodyHtml = _legacyWorkflowHubBodyHtml;
+  window._legacyWireWorkflowHubEvents = (...args) => wireWorkflowHubEvents(...args);
 }
 
 function _wfBindInspectorEvents(scopeEl, isOb) {

@@ -1804,13 +1804,143 @@ def _is_loopback_base_str(url: str) -> bool:
         return False
 
 
+LOCAL_PROVIDER_TOKENS = ("ollama", "omlx", "lmstudio", "vllm", "local")
+
+
+def is_local_provider(entry_or_pid) -> bool:
+    """Return True when a provider entry or id represents a local loopback/offline model server."""
+    if isinstance(entry_or_pid, dict):
+        pid = str(entry_or_pid.get("id") or "").strip().lower()
+        base = str(entry_or_pid.get("base_url") or "").strip()
+        label = str(entry_or_pid.get("label") or "").strip().lower()
+        if base and _is_loopback_base_str(base):
+            return True
+        if pid in ("ollama", "omlx", "lmstudio"):
+            return True
+        if pid.startswith(CUSTOM_CONN_PREFIX) and any(tok in pid for tok in ("ollama", "omlx", "lmstudio")):
+            return True
+        if any(tok in label for tok in ("ollama", "omlx", "lm studio", "本机")):
+            return True
+        return False
+    pid = str(entry_or_pid or "").strip().lower()
+    if pid.startswith("model:"):
+        pid = pid.split(":", 2)[1]
+    return pid in ("ollama", "omlx", "lmstudio") or (
+        pid.startswith(CUSTOM_CONN_PREFIX) and any(tok in pid for tok in ("ollama", "omlx", "lmstudio"))
+    )
+
+
+def agent_priority_order(cfg: dict | None = None) -> list[str]:
+    """Return user-ordered priority list of built-in/custom agents (default: list order)."""
+    default_order = ["codex", "claude", "antigravity", "deepseek", "grokbot"]
+    routing = (cfg or {}).get("routing") if isinstance((cfg or {}).get("routing"), dict) else {}
+    raw_order = routing.get("agent_order") if isinstance(routing.get("agent_order"), list) else []
+    cleaned: list[str] = []
+    for item in raw_order:
+        aid = normalize_agent_spec(str(item or ""))
+        if aid and aid != "auto" and aid != "local" and aid not in cleaned:
+            cleaned.append(aid)
+    for aid in default_order:
+        if aid not in cleaned:
+            cleaned.append(aid)
+    return cleaned
+
+
+def resolve_default_engine(
+    db=None,
+    store_root: Path | str | None = None,
+    *,
+    cfg: dict | None = None,
+    items: list[dict] | None = None,
+    cli_agents: list[dict] | None = None,
+    custom_agents_list: list[dict] | None = None,
+) -> dict:
+    """Deterministic zero-preference default engine:
+    1. First enabled & non-broken Agent in priority list order.
+    2. Otherwise first ready cloud Model provider.
+    3. Otherwise first ready local Model provider.
+    """
+    from . import custom_agents as ca_mod
+
+    loaded = cfg if cfg is not None else (_load_config(db) if db is not None else {})
+    cli_list = cli_agents if cli_agents is not None else list_cli_agents(db, loaded)
+    c_list = custom_agents_list if custom_agents_list is not None else ca_mod.list_custom_agents(db, loaded)
+    if items is None:
+        secrets_map = _read_secrets(store_root)
+        items = [
+            ent
+            for pid in all_provider_ids(loaded)
+            if (ent := _resolved_provider_entry(pid, loaded, secrets_map)) is not None
+        ]
+
+    order = agent_priority_order(loaded)
+    bad_states = {"auth_required", "config_error", "missing", "error"}
+    cli_by_id = {c["id"]: c for c in cli_list if isinstance(c, dict) and c.get("id")}
+    custom_by_id = {c["id"]: c for c in c_list if isinstance(c, dict) and c.get("id")}
+
+    agent_candidates: list[tuple[str, str, bool]] = []
+    seen_agents: set[str] = set()
+    for aid in order:
+        if aid in cli_by_id:
+            c = cli_by_id[aid]
+            if c.get("enabled"):
+                seen_agents.add(aid)
+                agent_candidates.append((aid, str(c.get("label") or aid), str(c.get("health_status") or "") not in bad_states))
+        elif aid in custom_by_id:
+            ca = custom_by_id[aid]
+            if ca.get("enabled"):
+                seen_agents.add(aid)
+                agent_candidates.append((aid, str(ca.get("name") or aid), str(ca.get("health_status") or "") not in bad_states))
+    for c in cli_list:
+        aid = c.get("id")
+        if aid and aid not in seen_agents and c.get("enabled"):
+            seen_agents.add(aid)
+            agent_candidates.append((aid, str(c.get("label") or aid), str(c.get("health_status") or "") not in bad_states))
+    for ca in c_list:
+        aid = ca.get("id")
+        if aid and aid not in seen_agents and ca.get("enabled"):
+            seen_agents.add(aid)
+            agent_candidates.append((aid, str(ca.get("name") or aid), str(ca.get("health_status") or "") not in bad_states))
+
+    # Prefer healthy enabled agent first, then any enabled agent
+    for aid, lbl, healthy in agent_candidates:
+        if healthy:
+            return {"agent": aid, "label": lbl, "kind": "agent", "is_local": False, "reason": "默认使用列表首个已启用 Agent"}
+    if agent_candidates:
+        aid, lbl, _ = agent_candidates[0]
+        return {"agent": aid, "label": lbl, "kind": "agent", "is_local": False, "reason": "默认使用列表首个已启用 Agent"}
+
+    ready_models = [p for p in items if isinstance(p, dict) and p.get("ready")]
+    cloud_models = [p for p in ready_models if not is_local_provider(p)]
+    local_models = [p for p in ready_models if is_local_provider(p)]
+
+    for bucket, kind, reason in (
+        (cloud_models, "cloud_model", "无可用 Agent，默认使用首个云端模型"),
+        (local_models, "local_model", "无可用 Agent 与云端模型，使用首个本机模型"),
+    ):
+        if not bucket:
+            continue
+        preferred = next((p for p in bucket if p.get("worker_enabled")), bucket[0])
+        return {
+            "agent": f"model:{preferred['id']}",
+            "label": f"{preferred.get('label') or preferred['id']} ({preferred.get('model') or ''})".strip(),
+            "kind": kind,
+            "is_local": kind == "local_model",
+            "reason": reason,
+        }
+    return {"agent": "", "label": "未配置", "kind": "none", "is_local": False, "reason": "尚未启用任何 Agent 或模型"}
+
+
 def list_model_agents(items: list[dict]) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
-    for p in items:
+    # Keep cloud models ahead of local models in picker/default order
+    ordered_items = [p for p in items if p and not is_local_provider(p)] + [p for p in items if p and is_local_provider(p)]
+    for p in ordered_items:
         if not p or not p.get("ready"):
             continue
         pid = p["id"]
+        local_flag = is_local_provider(p)
         primary_aid = f"model:{pid}"
         if primary_aid not in seen:
             seen.add(primary_aid)
@@ -1821,6 +1951,7 @@ def list_model_agents(items: list[dict]) -> list[dict]:
                 "model": p["model"],
                 "protocol": p.get("protocol") or "openai",
                 "is_pinned": False,
+                "is_local": local_flag,
                 "worker_enabled": bool(p.get("worker_enabled")),
             })
         for pm in p.get("pinned_models") or []:
@@ -1836,6 +1967,7 @@ def list_model_agents(items: list[dict]) -> list[dict]:
                     "model": pm,
                     "protocol": p.get("protocol") or "openai",
                     "is_pinned": True,
+                    "is_local": local_flag,
                     "worker_enabled": bool(p.get("worker_enabled")),
                 })
     return out
@@ -1846,6 +1978,10 @@ def _determine_active_id(cfg: dict, entries: list[dict]) -> str:
     explicit = cfg.get("active") or ""
     if explicit in by_id and by_id[explicit]["ready"]:
         return explicit
+    # Prefer cloud ready providers before local loopback providers (Ollama/oMLX/LM Studio)
+    for pid in all_provider_ids(cfg):
+        if pid in by_id and by_id[pid]["ready"] and not is_local_provider(by_id[pid]):
+            return pid
     for pid in all_provider_ids(cfg):
         if pid in by_id and by_id[pid]["ready"]:
             return pid
@@ -1864,14 +2000,26 @@ def list_providers(db, store_root: Path | str | None = None) -> dict:
     for ent in raw_entries:
         clean = {k: v for k, v in ent.items() if not k.startswith("_")}
         clean["is_active"] = ent["id"] == active_id and ent["ready"]
+        clean["is_local"] = is_local_provider(ent)
         items.append(clean)
     cli_agents = list_cli_agents(db, cfg)
     c_agents = custom_agents.list_custom_agents(db, cfg)
+    order = agent_priority_order(cfg)
+    order_idx = {aid: i for i, aid in enumerate(order)}
+    cli_agents = sorted(cli_agents, key=lambda c: (order_idx.get(c["id"], 999), c["id"]))
     enabled_cli = [c["id"] for c in cli_agents if c.get("enabled")]
     enabled_custom = [c["id"] for c in c_agents if c.get("enabled")]
     detected_cli = [c["id"] for c in cli_agents if c.get("installed")]
     enabled_models = _compute_enabled_model_agents(cfg, secrets_map)
     model_agents = list_model_agents(items)
+    default_engine = resolve_default_engine(
+        db,
+        store_root,
+        cfg=cfg,
+        items=items,
+        cli_agents=cli_agents,
+        custom_agents_list=c_agents,
+    )
     return {
         "active": active_id if any(it["ready"] for it in items) else "",
         "selected": active_id,
@@ -1884,6 +2032,8 @@ def list_providers(db, store_root: Path | str | None = None) -> dict:
         "enabled_custom_agents": enabled_custom,
         "detected_cli_agents": detected_cli,
         "enabled_model_agents": enabled_models,
+        "agent_order": order,
+        "default_engine": default_engine,
         "deepseek_worker_enabled": deepseek_worker_enabled(db),
         "routing": get_routing_policy(db, cfg, enabled_cli=enabled_cli),
         "any_ai_ready": bool(enabled_cli or enabled_custom or enabled_models),
@@ -2378,7 +2528,7 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
                 raise Problem("调度策略名称不能为空", 400)
             name = f"策略 {idx + 1}"
         kind = str(item.get("kind") or "").strip().lower()
-        if kind not in ("pipeline", "auto", "composite"):
+        if kind not in ("orchestrator", "pipeline", "auto", "composite"):
             kind = "auto" if str(item.get("mode") or "").strip().lower() == "auto" else "pipeline"
         mode = "auto" if kind == "auto" else "role"
         strategy = str(item.get("strategy") or "balanced").strip().lower()
@@ -2396,7 +2546,11 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
             lp = {} if valid_lv == "auto" else compact_model_params(normalize_model_params(raw_lane_params.get(lk), strict=strict))
             if lp:
                 lane_ov_params[lk] = lp
-        planner = normalize_agent_spec(str(item.get("planner") or "auto"))
+        orch_raw = item.get("orchestrator")
+        orch = normalize_agent_spec(str(orch_raw or item.get("planner") or "auto"))
+        if not is_valid_agent_spec(orch) or orch == "local" or orch.startswith("route:"):
+            orch = "auto"
+        planner = orch if (kind == "orchestrator" or orch_raw is not None) else normalize_agent_spec(str(item.get("planner") or "auto"))
         if not is_valid_agent_spec(planner) or planner == "local" or planner.startswith("route:"):
             planner = "auto"
         executor = normalize_agent_spec(str(item.get("executor") or "auto"))
@@ -2406,14 +2560,23 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
         if not is_valid_agent_spec(executor_fallback, allow_none=True) or executor_fallback == "local" or executor_fallback.startswith("route:"):
             executor_fallback = "auto"
         fb_params = {} if executor_fallback in ("auto", "none") else compact_model_params(normalize_model_params(item.get("executor_fallback_params"), strict=strict))
-        reviewer = normalize_agent_spec(str(item.get("reviewer") or "auto"))
+        reviewer = orch if (kind == "orchestrator" and not item.get("reviewer")) else normalize_agent_spec(str(item.get("reviewer") or "auto"))
         if not is_valid_agent_spec(reviewer) or reviewer == "local" or reviewer.startswith("route:"):
             reviewer = "auto"
+        orch_params = {} if planner == "auto" else compact_model_params(normalize_model_params(item.get("orchestrator_params"), strict=strict))
+        exec_params = {} if executor == "auto" else compact_model_params(normalize_model_params(item.get("executor_params"), strict=strict))
         brief_plan = bool(item.get("brief_plan", True))
+        raw_stages_in = item.get("stages")
+        if kind == "orchestrator" and not raw_stages_in:
+            raw_stages_in = [
+                {"id": "planner", "name": "统筹规划", "role": "plan", "role_label": "统筹", "duty": "拆解方案与关键决策", "agent": planner, "model_params": orch_params},
+                {"id": "executor", "name": "执行落地", "role": "execute", "role_label": "执行", "duty": "检索、修改、执行与验证", "agent": executor, "model_params": exec_params},
+                {"id": "reviewer", "name": "统筹复核", "role": "review", "role_label": "复核", "duty": "对照目标验收结果", "agent": reviewer, "model_params": orch_params},
+            ]
         stages, custom_stages = _normalize_routing_stages(
-            item.get("stages"), planner, executor, reviewer, strict=False
+            raw_stages_in, planner, executor, reviewer, strict=False
         )
-        if item.get("stages"):
+        if raw_stages_in:
             planner, executor, reviewer = _sync_slots_from_stages(stages)
         compose_mode = "chain" if str(item.get("compose_mode") or "").strip().lower() == "chain" else "route"
         raw_comp = item.get("compose_items") if isinstance(item.get("compose_items"), list) else []
@@ -2479,12 +2642,15 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
             "lane_overrides": lane_ov,
             "lane_override_params": lane_ov_params,
             "planner": planner,
+            "orchestrator": planner,
+            "orchestrator_params": orch_params,
             "executor": executor,
+            "executor_params": exec_params,
             "executor_fallback": executor_fallback,
             "executor_fallback_params": fb_params,
             "reviewer": reviewer,
-            "stages": stages if kind == "pipeline" else [],
-            "custom_stages": custom_stages if kind == "pipeline" else False,
+            "stages": stages if kind in ("pipeline", "orchestrator") else [],
+            "custom_stages": custom_stages if kind in ("pipeline", "orchestrator") else False,
             "brief_plan": brief_plan,
             "brief_plan_effective": brief_plan_eff,
             "effective": effective,
@@ -2743,10 +2909,12 @@ def get_routing_policy(db=None, cfg: dict | None = None, enabled_cli: list[str] 
         "lane_overrides": lane_overrides,
         "lane_override_params": lane_override_params,
         "planner": planner,
+        "orchestrator": planner,
         "executor": executor,
         "executor_fallback": executor_fallback,
         "executor_fallback_params": executor_fallback_params,
         "reviewer": reviewer,
+        "agent_order": agent_priority_order(loaded),
         "stages": stages,
         "custom_stages": custom_stages,
         "custom_roles": custom_roles,
@@ -2887,6 +3055,23 @@ def save_routing_policy(db, store_root: Path | str | None, data: dict) -> dict:
                 cur_lane_params.pop(lk, None)
         routing["lane_override_params"] = cur_lane_params
 
+    if "agent_order" in data and isinstance(data.get("agent_order"), list):
+        cleaned_order: list[str] = []
+        for item in data["agent_order"][:32]:
+            aid = normalize_agent_spec(str(item or ""))
+            if aid and aid not in ("auto", "local") and not aid.startswith("route:") and aid not in cleaned_order:
+                cleaned_order.append(aid)
+        routing["agent_order"] = cleaned_order
+
+    if "orchestrator" in data:
+        orch_val = normalize_agent_spec(str(data.get("orchestrator") or "auto"))
+        if not is_valid_agent_spec(orch_val) or orch_val == "local":
+            raise Problem("无效的调度策略参数", 400)
+        routing["planner"] = orch_val
+        routing["reviewer"] = orch_val
+        if "mode" not in data:
+            routing["mode"] = "role" if (orch_val != "auto" or str(data.get("executor") or routing.get("executor") or "auto") != "auto") else "auto"
+
     prev_slots = {k: str(routing.get(k) or "auto") for k in ("planner", "executor", "reviewer")}
     for slot_key in ("planner", "executor", "reviewer"):
         if slot_key in data:
@@ -2995,7 +3180,10 @@ def save_routing_policy(db, store_root: Path | str | None, data: dict) -> dict:
                 "lane_overrides": p["lane_overrides"],
                 "lane_override_params": p["lane_override_params"],
                 "planner": p["planner"],
+                "orchestrator": p.get("orchestrator", p["planner"]),
+                "orchestrator_params": p.get("orchestrator_params", {}),
                 "executor": p["executor"],
+                "executor_params": p.get("executor_params", {}),
                 "executor_fallback": p["executor_fallback"],
                 "executor_fallback_params": p["executor_fallback_params"],
                 "reviewer": p["reviewer"],

@@ -1,0 +1,178 @@
+"""Playwright E2E + visual self-review for Default Engine Priority, Dual-Role Routing, and My Workflows (IR v2)."""
+import json
+import os
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from workbench import providers
+from workbench.server import handler
+from workbench.store import Store, digest, now
+
+OUT_DIR = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-my-workflows-shots"))
+
+
+def _assert_no_bare_selects(page, label=""):
+    bad = page.evaluate("""() => Array.from(document.querySelectorAll('select')).filter(s => {
+        if (s.closest('.select-pill.is-custom-picker')) return false;
+        const st = getComputedStyle(s);
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        const r = s.getBoundingClientRect();
+        return r.width > 2 && r.height > 2;
+    }).length""")
+    assert bad == 0, f"[{label}] Found {bad} visible bare <select> element(s)"
+
+
+def _assert_no_inline_styles_in_new_ui(page, label=""):
+    bad = page.evaluate("""() => {
+        const els = document.querySelectorAll('.mw-shell [style], .rpm-orch-card [style], .rc-default-strip [style]');
+        // Allowed: transform positioned by JS on .mw-cnode
+        return Array.from(els).filter(el => !el.classList.contains('mw-cnode')).length;
+    }""")
+    assert bad == 0, f"[{label}] Found {bad} unexpected inline style attribute(s)"
+
+
+def main():
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(
+        os.environ,
+        {
+            "APLIOT_AGENT_MODE": "auto",
+            "DEEPSEEK_API_KEY": "",
+            "APLIOT_DISABLE_LARK_PROBE": "1",
+            "APLIOT_DISABLE_HOST_AGENT_SCAN": "1",
+            "APLIOT_CEO_LLM_PLAN": "0",
+            "APLIOT_BROWSER_POOL_DIR": os.path.join(folder, "browser-pool"),
+            "APLIOT_SKILLS_HOME": os.path.join(folder, "skills-home"),
+        },
+    ), patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}"), sync_playwright() as p:
+        s = Store(folder)
+        with s.tx() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                ("onboarding:state", json.dumps({"completed": True, "dismissed": True, "step": 2})),
+            )
+            providers.save_cli_settings(db, s.root, {"agent": "codex", "enabled": True})
+            providers.save_cli_settings(db, s.root, {"agent": "claude", "enabled": True})
+            providers.save_cli_settings(db, s.root, {"agent": "antigravity", "enabled": True})
+            providers.save_provider(db, s.root, {
+                "create_custom": True,
+                "slug": "ollama",
+                "label": "本机 Ollama",
+                "protocol": "openai",
+                "base_url": "http://127.0.0.1:11434/v1",
+                "model": "qwen3:4b-instruct-2507-q4_K_M",
+                "key_optional": True,
+                "enabled": True,
+                "worker_enabled": False,
+                "set_active": False,
+            })
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("desk-mw"), now() + 900))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("mob-mw"), now() + 900))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(s, local_desktop=True))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        browser = p.chromium.launch(channel="chrome", headless=True)
+        errors = []
+
+        try:
+            ctx_desk = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+            ctx_mob = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            b = ctx_desk.new_page()
+            a = ctx_mob.new_page()
+            for pg, tag in ((b, "desktop"), (a, "mobile")):
+                pg.set_default_timeout(12000)
+                pg.on("pageerror", lambda err, t=tag: errors.append(f"{t}:pageerror:{err}"))
+                pg.on("console", lambda msg, t=tag: errors.append(f"{t}:console:{msg.text}") if ("Content Security Policy" in msg.text or msg.type == "error") else None)
+
+            # 1) Agent chat default engine must be first Agent (Codex), NOT local Ollama
+            b.goto(url + "/#pair=desk-mw", wait_until="domcontentloaded")
+            b.locator("#agentInput").wait_for(state="visible")
+            trig_txt = b.locator('[data-picker-trigger="agentExecAgent"]').inner_text()
+            assert "Ollama" not in trig_txt, f"Default composer engine must NOT be local Ollama, got: {trig_txt}"
+            assert "Codex" in trig_txt or "默认" in trig_txt, f"Expected default Agent label, got: {trig_txt}"
+
+            # 2) Settings -> Routing Policy & Dual-Role Orchestrator Modal
+            b.evaluate("applyTheme('dark'); render();")
+            b.get_by_role("button", name="接入与设置", exact=True).click()
+            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
+            b.locator("#settingsModalRoot #set-sec-routing .rc-default-strip").wait_for(state="visible")
+            _assert_no_bare_selects(b, "settings-routing-dark")
+            b.screenshot(path=str(OUT_DIR / "01-routing-default-strip-dark.png"))
+
+            # Open New Routing Profile Modal -> verify Orchestrator + Executor dual-role default
+            b.locator('#settingsModalRoot [data-cmd="newroutingprofile"]').first.click()
+            b.locator("#routingProfileModalBody .rpm-orch-card").wait_for(state="visible")
+            _assert_no_bare_selects(b, "routing-orch-modal")
+            b.fill("#routingProfileName", "强统筹快执行")
+            b.screenshot(path=str(OUT_DIR / "02-orchestrator-modal-dark.png"))
+            b.locator('#routingProfileModalBody [data-cmd="saveroutingprofilemodal"]').click()
+            b.locator("#settingsModalRoot .rc-prof-row", has_text="强统筹快执行").wait_for(state="visible")
+            b.locator("#settingsModalRoot .set-modal-close").click()
+
+            # 3) My Workflows: Prompt-create -> Canvas -> Schema Inspector -> Run & Human Gate Approve (Dark + Light)
+            b.locator('#nav [data-cmd="page"][data-key="workflow"]').click()
+            b.locator("#myWorkflowsShell .mw-empty-stage").wait_for(state="visible")
+            b.fill("#mwPromptInput", "每天工作日9点订阅飞书消息，用Python脚本去重清洗，任务分解，人工审核后派Codex执行并做结果Review")
+            b.locator('#mwPromptForm button[type="submit"]').click()
+            b.locator(".mw-plan-preview").wait_for(state="visible")
+            b.locator('.mw-plan-acts [data-cmd="mwapplyplan"][data-key="new"]').click()
+            b.locator(".mw-canvas-wrap .mw-cnode").first.wait_for(state="visible")
+            node_count = b.locator(".mw-canvas-wrap .mw-cnode").count()
+            assert node_count >= 5, f"Expected >=5 nodes from prompt compile, got {node_count}"
+
+            # Click Python script node -> verify SchemaForm Inspector & zero bare <select>
+            b.locator('.mw-cnode[data-mw-node-id] .mw-cnode-body').nth(1).click()
+            b.locator("#mwInspectorBody .sf-form").wait_for(state="visible")
+            _assert_no_bare_selects(b, "mw-inspector-dark")
+            _assert_no_inline_styles_in_new_ui(b, "mw-canvas-dark")
+            b.screenshot(path=str(OUT_DIR / "03-my-workflows-canvas-inspector-dark.png"))
+
+            # Light theme check
+            b.evaluate("applyTheme('light'); render();")
+            b.wait_for_timeout(120)
+            b.screenshot(path=str(OUT_DIR / "04-my-workflows-canvas-inspector-light.png"))
+
+            # Open Add Node Palette
+            b.locator('[data-cmd="mwtoggleaddmenu"]').first.click()
+            b.locator(".mw-node-palette").wait_for(state="visible")
+            b.screenshot(path=str(OUT_DIR / "05-my-workflows-node-palette-light.png"))
+            b.locator('.mw-node-palette [data-cmd="mwtoggleaddmenu"]').click()
+
+            # Switch to Runs tab -> execute real Python script -> pause at Human Gate -> approve
+            b.locator('[data-cmd="mwview"][data-key="runs"]').click()
+            b.locator("#mwRunInput").wait_for(state="visible")
+            b.fill("#mwRunInput", "修复登录超时\n同步飞书文档\n修复登录超时")
+            b.locator('[data-cmd="mwrun"]').click()
+            b.locator(".mw-gate-card").wait_for(state="visible")
+            b.screenshot(path=str(OUT_DIR / "06-my-workflows-run-gate-light.png"))
+            b.locator('[data-cmd="mwgateapprove"]').click()
+            b.locator(".mw-run-detail .mw-status-pill.is-ok").first.wait_for(state="visible")
+
+            # 4) Mobile 390x844 check: zero horizontal overflow + clean step list
+            a.goto(url + "/#pair=mob-mw", wait_until="domcontentloaded")
+            a.wait_for_timeout(400)
+            a.evaluate("page='workflow'; render();")
+            a.locator("#myWorkflowsShell").wait_for(state="visible")
+            a.locator('[data-cmd="mwview"][data-key="list"]').click()
+            a.locator(".mw-step-list-wrap").wait_for(state="visible")
+            _assert_no_bare_selects(a, "mobile-my-workflows")
+            overflow = a.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
+            assert not overflow, "Mobile My Workflows view must have zero horizontal overflow"
+            a.screenshot(path=str(OUT_DIR / "07-mobile-my-workflows-390.png"))
+
+            assert not errors, f"Console/page/CSP errors found: {errors}"
+            print("ALL MY WORKFLOWS & DEFAULT ROUTING UI CHECKS PASSED!")
+        finally:
+            browser.close()
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    main()
