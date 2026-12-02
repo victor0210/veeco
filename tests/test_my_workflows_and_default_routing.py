@@ -238,6 +238,47 @@ class DefaultRoutingAndMyWorkflowsTests(unittest.TestCase):
             deleted = req_json("/api/my-workflows/delete", {"id": dup["workflow"]["id"]})
             self.assertTrue(deleted["ok"])
 
+    def test_apply_discovered_ecosystem_persists_detail_configs(self) -> None:
+        from workbench import workflow_hub
+
+        with self.store.connect() as db:
+            res = workflow_hub.apply_discovered_ecosystem(
+                db,
+                self.store.root,
+                {
+                    "builtin_ids": ["codex"],
+                    "builtin_configs": {
+                        "codex": {
+                            "model": "gpt-5.4",
+                            "effort": "high",
+                            "speed": "fast",
+                            "context_window": "200k",
+                        }
+                    },
+                    "local_models": [
+                        {
+                            "preset": "ollama",
+                            "label": "本机 Ollama",
+                            "base_url": "http://127.0.0.1:11434/v1",
+                            "model": "qwen3:14b",
+                            "key_optional": True,
+                            "worker_enabled": True,
+                        }
+                    ],
+                    "default_agent": "codex",
+                },
+            )
+            self.assertTrue(res["ok"])
+            clis = {c["id"]: c for c in (res["providers"].get("cli_agents") or [])}
+            self.assertEqual(clis["codex"]["model"], "gpt-5.4")
+            self.assertEqual(clis["codex"]["effort"], "high")
+            self.assertEqual(clis["codex"]["speed"], "fast")
+            self.assertEqual(clis["codex"]["context_window"], "200k")
+            provs = {p["id"]: p for p in (res["providers"].get("items") or [])}
+            self.assertIn("conn_ollama", provs)
+            self.assertEqual(provs["conn_ollama"]["model"], "qwen3:14b")
+            self.assertTrue(provs["conn_ollama"]["worker_enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

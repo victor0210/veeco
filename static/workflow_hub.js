@@ -54,6 +54,11 @@ const workflowHubState = {
     localCfgModel: '',
     localCfgBusy: false,
     localCfgError: '',
+    cfgOpenKey: '',
+    builtinConfigs: {},
+    ecoConfigs: {},
+    localModelConfigs: {},
+    modelConfigs: {},
     selectedSkills: [],
     skillQuery: '',
     skillSource: 'all',
@@ -1862,6 +1867,11 @@ function openWorkflowOnboarding(opts = {}) {
   ob.selectedEcoSlugs = [];
   ob.selectedModelIds = [];
   ob.selectedLocalModels = [];
+  ob.cfgOpenKey = '';
+  ob.builtinConfigs = {};
+  ob.ecoConfigs = {};
+  ob.localModelConfigs = {};
+  ob.modelConfigs = {};
   ob.selectedSkills = [];
   ob.skillQuery = '';
   ob.skillSource = 'all';
@@ -2001,6 +2011,11 @@ async function _wfObRunScan() {
       ? []
       : (res.local_models || []).filter(lm => lm.running && !lm.auth_required).map(lm => lm.preset);
     ob.selectedDefaultEngine = _wfObResolveDefaultEngine(ob);
+    ob.cfgOpenKey = '';
+    ob.builtinConfigs = {};
+    ob.ecoConfigs = {};
+    ob.localModelConfigs = {};
+    ob.modelConfigs = {};
     ob.selectedSkills = (res.skills?.items || []).map(s => s.id);
     ob.skillQuery = '';
     ob.skillSource = 'all';
@@ -2054,13 +2069,38 @@ function _wfObResolveDefaultEngine(ob) {
 function _wfObApplyPayloadFromState() {
   const ob = workflowHubState.ob;
   const disc = ob.discovery || {};
-  const chosenEco = (disc.ecosystem_agents || []).filter(a => (ob.selectedEcoSlugs || []).includes(a.slug));
-  const chosenLocal = (disc.local_models || []).filter(lm => (ob.selectedLocalModels || []).includes(lm.preset));
+  const ecoCfgs = ob.ecoConfigs || {};
+  const chosenEco = (disc.ecosystem_agents || [])
+    .filter(a => (ob.selectedEcoSlugs || []).includes(a.slug))
+    .map(a => {
+      const c = ecoCfgs[a.slug];
+      if (!c) return a;
+      const argsList = typeof c.argsText === 'string'
+        ? c.argsText.trim().split(/\s+/).filter(Boolean)
+        : (a.args || []);
+      return {
+        ...a,
+        command: String(c.command ?? a.command ?? '').trim() || a.command,
+        args: argsList,
+        prompt_mode: String(c.prompt_mode || a.prompt_mode || 'arg'),
+      };
+    });
+  const localCfgs = ob.localModelConfigs || {};
+  const chosenLocal = (disc.local_models || [])
+    .filter(lm => (ob.selectedLocalModels || []).includes(lm.preset))
+    .map(lm => {
+      const c = localCfgs[lm.preset];
+      const next = { ...lm, worker_enabled: true };
+      if (c && c.model) next.model = String(c.model).trim();
+      return next;
+    });
   const defaultAgent = _wfObResolveDefaultEngine(ob);
   return {
     builtin_ids: ob.selectedBuiltins || [],
+    builtin_configs: ob.builtinConfigs || {},
     ecosystem_agents: chosenEco,
     model_ids: ob.selectedModelIds || [],
+    model_configs: ob.modelConfigs || {},
     local_models: chosenLocal,
     default_agent: defaultAgent,
   };
@@ -2069,6 +2109,9 @@ function _wfObApplyPayloadFromState() {
 const _WF_CHECK_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.3L6.6 11.4L12.8 4.8"/></svg>';
 const _WF_SEARCH_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L13.5 13.5"/></svg>';
 const _WF_MODEL_SVG = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h6v6H9z"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>';
+const _WF_SLIDERS_SVG = '<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.6" fill="var(--bg-card)"/><circle cx="10.5" cy="11.5" r="1.6" fill="var(--bg-card)"/></svg>';
+const _WF_EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
+const _WF_SPEED_LABELS = { standard: '标准', fast: '极速' };
 
 const _WF_SKILL_SRC_ORDER = ['codex', 'claude', 'antigravity', 'cursor', 'hermes', 'openclaw', 'opencode', 'pi', 'goose', 'agents'];
 const _WF_SKILL_SRC_LABELS = {
@@ -2129,18 +2172,220 @@ function _wfObUpdateSkillCounters(rootEl, ob) {
   }
 }
 
-function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok = true, disabled = false, actionLabel = '', actionTone = '' }) {
+function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok = true, disabled = false, actionLabel = '', actionTone = '', cfgKey = '', cfgOpen = false, hasCfg = false }) {
+  const cfgBtn = cfgKey
+    ? `<button type="button" class="wf-eng-cfg-btn ${cfgOpen ? 'is-open' : ''} ${hasCfg ? 'has-cfg' : ''}" data-cmd="wfobtogglecfg" data-key="${esc(cfgKey)}" title="配置明细" aria-label="配置 ${esc(label)} 明细" aria-expanded="${cfgOpen ? 'true' : 'false'}">${_WF_SLIDERS_SVG}</button>`
+    : '';
   const rightCtrl = actionLabel
-    ? `<span class="wf-eng-action-pill ${actionTone ? 'is-' + esc(actionTone) : ''}">${esc(actionLabel)}</span>`
-    : `<span class="wf-row-switch ${picked ? 'is-on' : ''}" aria-hidden="true"><span class="wf-row-switch-thumb"></span></span>`;
-  return `<button type="button" class="wf-eng-row ${picked ? 'is-picked' : ''} ${disabled ? 'is-disabled' : ''} ${actionLabel ? 'has-action' : ''}" data-cmd="${esc(cmd)}" data-key="${esc(key)}" aria-pressed="${picked ? 'true' : 'false'}" title="${esc(title || sub || label)}">
-    <span class="wf-scan-ico" aria-hidden="true">${icoHtml || _WF_MODEL_SVG}</span>
-    <span class="wf-eng-meta">
-      <span class="wf-eng-name"><span class="wf-eng-dot ${ok ? 'is-ok' : ''}" aria-hidden="true"></span><span class="truncate">${esc(label)}</span></span>
-      ${sub ? `<span class="wf-eng-sub truncate">${esc(sub)}</span>` : ''}
-    </span>
-    ${rightCtrl}
-  </button>`;
+    ? `<button type="button" class="wf-eng-action-pill ${actionTone ? 'is-' + esc(actionTone) : ''}" data-cmd="${esc(cmd)}" data-key="${esc(key)}">${esc(actionLabel)}</button>`
+    : `<button type="button" class="wf-eng-switch-btn" data-cmd="${esc(cmd)}" data-key="${esc(key)}" role="switch" aria-checked="${picked ? 'true' : 'false'}" aria-label="切换 ${esc(label)}"><span class="wf-row-switch ${picked ? 'is-on' : ''}" aria-hidden="true"><span class="wf-row-switch-thumb"></span></span></button>`;
+  return `<div class="wf-eng-row ${picked ? 'is-picked' : ''} ${disabled ? 'is-disabled' : ''} ${actionLabel ? 'has-action' : ''} ${cfgOpen ? 'is-cfg-open' : ''}">
+    <button type="button" class="wf-eng-main" data-cmd="${esc(cmd)}" data-key="${esc(key)}" aria-pressed="${picked ? 'true' : 'false'}" title="${esc(title || sub || label)}">
+      <span class="wf-scan-ico" aria-hidden="true">${icoHtml || _WF_MODEL_SVG}</span>
+      <span class="wf-eng-meta">
+        <span class="wf-eng-name"><span class="wf-eng-dot ${ok ? 'is-ok' : ''}" aria-hidden="true"></span><span class="truncate">${esc(label)}</span></span>
+        ${sub ? `<span class="wf-eng-sub truncate">${esc(sub)}</span>` : ''}
+      </span>
+    </button>
+    <div class="wf-eng-ctrls">${cfgBtn}${rightCtrl}</div>
+  </div>`;
+}
+
+function _wfObInlineDetailHtml(ob, kind, item) {
+  const pickerOk = typeof richPicker === 'function';
+  const pickerField = (id, label, field, curVal, options, cfgId) => {
+    if (!pickerOk) return '';
+    return `<div class="sf-field wf-cfg-field" data-ob-cfg-kind="${esc(kind)}" data-ob-cfg-id="${esc(cfgId)}" data-ob-cfg-field="${esc(field)}">
+      <span class="sf-label">${esc(label)}</span>
+      ${richPicker({
+        id,
+        name: field,
+        title: label,
+        ariaLabel: label,
+        layout: 'compact',
+        align: 'right',
+        extraClass: 'select-pill-form wf-cfg-picker',
+        btnClass: 'ap-form-picker-btn',
+        options: options.map(o => ({ ...o, selected: String(o.value) === String(curVal || '') })),
+      })}
+    </div>`;
+  };
+
+  if (kind === 'builtin') {
+    const cfg = (ob.builtinConfigs && ob.builtinConfigs[item.id]) || {};
+    const curModel = cfg.model !== undefined ? cfg.model : (item.model || '');
+    const curEffort = cfg.effort !== undefined ? cfg.effort : (item.effort || '');
+    const curSpeed = cfg.speed !== undefined ? cfg.speed : (item.speed || '');
+    const curCtx = cfg.context_window !== undefined ? cfg.context_window : (item.context_window || '');
+    const caps = item.capabilities || {};
+    const modelList = Array.isArray(item.models) ? item.models.filter(Boolean) : [];
+    const modelOpts = [
+      { value: '', label: item.local_default_model ? `默认 (${item.local_default_model})` : '跟随 CLI 默认' },
+      ...modelList.map(m => ({ value: m, label: m })),
+    ];
+    if (curModel && !modelOpts.some(o => o.value === curModel)) {
+      modelOpts.push({ value: curModel, label: curModel });
+    }
+    const modelHtml = modelList.length
+      ? pickerField(`wfObCfgModel_${item.id}`, '模型', 'model', curModel, modelOpts, item.id)
+      : `<label class="sf-field">
+          <span class="sf-label">模型</span>
+          <input type="text" class="sf-input" data-ob-cfg-kind="builtin" data-ob-cfg-id="${esc(item.id)}" data-ob-cfg-field="model" value="${esc(curModel)}" placeholder="${esc(item.local_default_model || '跟随 CLI 默认')}" autocomplete="off">
+        </label>`;
+    const subFields = [];
+    if (Array.isArray(caps.efforts) && caps.efforts.length) {
+      subFields.push(pickerField(
+        `wfObCfgEffort_${item.id}`,
+        '思考深度',
+        'effort',
+        curEffort,
+        [{ value: '', label: '默认' }, ...caps.efforts.map(v => ({ value: v, label: _WF_EFFORT_LABELS[v] || v }))],
+        item.id
+      ));
+    }
+    if (Array.isArray(caps.speeds) && caps.speeds.length) {
+      subFields.push(pickerField(
+        `wfObCfgSpeed_${item.id}`,
+        '速度',
+        'speed',
+        curSpeed,
+        [{ value: '', label: '默认' }, ...caps.speeds.map(v => ({ value: v, label: _WF_SPEED_LABELS[v] || v }))],
+        item.id
+      ));
+    }
+    if (Array.isArray(caps.context_windows) && caps.context_windows.length) {
+      subFields.push(pickerField(
+        `wfObCfgCtx_${item.id}`,
+        '上下文窗口',
+        'context_window',
+        curCtx,
+        [{ value: '', label: '默认' }, ...caps.context_windows.map(v => ({ value: v, label: String(v).toUpperCase() }))],
+        item.id
+      ));
+    }
+    const hasCustom = Boolean(ob.builtinConfigs && ob.builtinConfigs[item.id] && Object.keys(ob.builtinConfigs[item.id]).length);
+    return `<div class="wf-local-inline-cfg wf-detail-cfg">
+      ${modelHtml}
+      ${subFields.length ? `<div class="wf-cfg-grid">${subFields.join('')}</div>` : ''}
+      <div class="wf-cfg-foot">
+        ${item.path ? `<code class="truncate" title="${esc(item.path)}">${esc(item.path)}</code>` : '<span></span>'}
+        <div class="wf-cfg-foot-acts">
+          ${hasCustom ? `<button type="button" class="btn-sm subtle" data-cmd="wfobresetcfg" data-key="builtin:${esc(item.id)}">恢复默认</button>` : ''}
+          <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="builtin:${esc(item.id)}">收起</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (kind === 'eco') {
+    const cfg = (ob.ecoConfigs && ob.ecoConfigs[item.slug]) || {};
+    const curCmd = cfg.command !== undefined ? cfg.command : (item.command || '');
+    const curArgs = cfg.argsText !== undefined ? cfg.argsText : (Array.isArray(item.args) ? item.args.join(' ') : '');
+    const curMode = cfg.prompt_mode || item.prompt_mode || 'arg';
+    const hasCustom = Boolean(ob.ecoConfigs && ob.ecoConfigs[item.slug] && Object.keys(ob.ecoConfigs[item.slug]).length);
+    return `<div class="wf-local-inline-cfg wf-detail-cfg">
+      <label class="sf-field">
+        <span class="sf-label">启动命令</span>
+        <input type="text" class="sf-input" data-ob-cfg-kind="eco" data-ob-cfg-id="${esc(item.slug)}" data-ob-cfg-field="command" value="${esc(curCmd)}" placeholder="${esc(item.command || item.slug)}" autocomplete="off">
+      </label>
+      <label class="sf-field">
+        <span class="sf-label">附加参数（空格分隔）</span>
+        <input type="text" class="sf-input" data-ob-cfg-kind="eco" data-ob-cfg-id="${esc(item.slug)}" data-ob-cfg-field="argsText" value="${esc(curArgs)}" placeholder="例如：--model auto" autocomplete="off">
+      </label>
+      ${pickerField(
+        `wfObCfgMode_${item.slug}`,
+        '传参方式',
+        'prompt_mode',
+        curMode,
+        [{ value: 'arg', label: '命令行参数 (arg)' }, { value: 'stdin', label: '标准输入 (stdin)' }],
+        item.slug
+      )}
+      <div class="wf-cfg-foot">
+        ${item.resolved_bin ? `<code class="truncate" title="${esc(item.resolved_bin)}">${esc(item.resolved_bin)}</code>` : '<span></span>'}
+        <div class="wf-cfg-foot-acts">
+          ${hasCustom ? `<button type="button" class="btn-sm subtle" data-cmd="wfobresetcfg" data-key="eco:${esc(item.slug)}">恢复默认</button>` : ''}
+          <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="eco:${esc(item.slug)}">收起</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (kind === 'local') {
+    const cfg = (ob.localModelConfigs && ob.localModelConfigs[item.preset]) || {};
+    const mList = Array.isArray(item.models) ? item.models.filter(Boolean) : [];
+    const curModel = cfg.model || mList[0] || '';
+    const modelHtml = mList.length
+      ? pickerField(
+          `wfObCfgLocalModel_${item.preset}`,
+          '默认模型',
+          'model',
+          curModel,
+          mList.map(m => ({ value: m, label: m })),
+          item.preset
+        )
+      : `<label class="sf-field">
+          <span class="sf-label">默认模型</span>
+          <input type="text" class="sf-input" data-ob-cfg-kind="local" data-ob-cfg-id="${esc(item.preset)}" data-ob-cfg-field="model" value="${esc(curModel)}" placeholder="输入本机模型名" autocomplete="off">
+        </label>`;
+    return `<div class="wf-local-inline-cfg wf-detail-cfg">
+      ${modelHtml}
+      <div class="wf-cfg-foot">
+        ${item.base_url ? `<code class="truncate" title="${esc(item.base_url)}">${esc(item.base_url)}</code>` : '<span></span>'}
+        <div class="wf-cfg-foot-acts">
+          <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="local:${esc(item.preset)}">收起</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (kind === 'model') {
+    const cfg = (ob.modelConfigs && ob.modelConfigs[item.id]) || {};
+    const curModel = cfg.model !== undefined ? cfg.model : (item.model || '');
+    const curEffort = cfg.effort !== undefined ? cfg.effort : (item.effort || '');
+    const curSpeed = cfg.speed !== undefined ? cfg.speed : (item.speed || '');
+    const caps = item.capabilities || {};
+    const mList = Array.isArray(item.models) ? item.models.filter(Boolean) : [];
+    const mOpts = mList.map(m => ({ value: m, label: m }));
+    if (curModel && !mOpts.some(o => o.value === curModel)) mOpts.unshift({ value: curModel, label: curModel });
+    const modelHtml = mOpts.length
+      ? pickerField(`wfObCfgProvModel_${item.id}`, '默认模型', 'model', curModel, mOpts, item.id)
+      : `<label class="sf-field">
+          <span class="sf-label">默认模型</span>
+          <input type="text" class="sf-input" data-ob-cfg-kind="model" data-ob-cfg-id="${esc(item.id)}" data-ob-cfg-field="model" value="${esc(curModel)}" placeholder="输入模型 ID" autocomplete="off">
+        </label>`;
+    const subFields = [];
+    if (Array.isArray(caps.efforts) && caps.efforts.length) {
+      subFields.push(pickerField(
+        `wfObCfgProvEffort_${item.id}`,
+        '思考深度',
+        'effort',
+        curEffort,
+        [{ value: '', label: '默认' }, ...caps.efforts.map(v => ({ value: v, label: _WF_EFFORT_LABELS[v] || v }))],
+        item.id
+      ));
+    }
+    if (Array.isArray(caps.speeds) && caps.speeds.length) {
+      subFields.push(pickerField(
+        `wfObCfgProvSpeed_${item.id}`,
+        '速度',
+        'speed',
+        curSpeed,
+        [{ value: '', label: '默认' }, ...caps.speeds.map(v => ({ value: v, label: _WF_SPEED_LABELS[v] || v }))],
+        item.id
+      ));
+    }
+    return `<div class="wf-local-inline-cfg wf-detail-cfg">
+      ${modelHtml}
+      ${subFields.length ? `<div class="wf-cfg-grid">${subFields.join('')}</div>` : ''}
+      <div class="wf-cfg-foot">
+        <span></span>
+        <div class="wf-cfg-foot-acts">
+          <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="model:${esc(item.id)}">收起</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  return '';
 }
 
 function _wfRenderRadarGraphicHtml(scanning) {
@@ -2273,12 +2518,9 @@ function _wfObStep1ScanHtml(ob) {
   const defOpts = _wfObPickedEngineOptions(ob);
   const curDef = _wfObResolveDefaultEngine(ob);
   ob.selectedDefaultEngine = curDef;
-  const defCardHtml = (defOpts.length && typeof richPicker === 'function')
-    ? `<section class="wf-ob-default-card" aria-label="默认执行引擎">
-        <div class="wf-ob-default-copy">
-          <strong>默认执行引擎</strong>
-          <small>新会话将默认使用此引擎</small>
-        </div>
+  const defFootHtml = (defOpts.length && typeof richPicker === 'function')
+    ? `<div class="wf-ob-default-row" aria-label="默认执行引擎">
+        <span class="wf-ob-default-label">默认执行引擎</span>
         <div class="wf-ob-default-ctrl">
           ${richPicker({
             id: 'wfObDefaultEngine',
@@ -2292,13 +2534,15 @@ function _wfObStep1ScanHtml(ob) {
             options: defOpts.map(o => ({ ...o, selected: o.value === curDef })),
           })}
         </div>
-      </section>`
+      </div>`
     : '';
 
   const pickedCount = _wfObPickedCount(ob);
   const canStart = Boolean(ob.scanned && pickedCount > 0);
   const isSandbox = ob.mode === 'sandbox';
   const startBtnLabel = pickedCount > 0 ? '立即开始使用 →' : '请至少勾选 1 个 Agent 或模型';
+  const cfgOpenKey = String(ob.cfgOpenKey || '');
+  const hasObjKeys = (map, k) => Boolean(map && map[k] && Object.values(map[k]).some(v => String(v || '').trim()));
 
   return `<div class="wf-ob-split wf-ob-scan-done">
     <section class="wf-ob-right" aria-label="配套扫描到的 Skills">
@@ -2322,31 +2566,44 @@ function _wfObStep1ScanHtml(ob) {
 
     <aside class="wf-ob-left" aria-label="本机执行引擎与模型">
       <div class="wf-ob-rail-scroll">
-        ${defCardHtml}
         <section class="wf-ob-col-sec">
           <div class="wf-ob-sec-head">
             <strong>Agent</strong>
             <span class="wf-count-pill">${agentsPicked} / ${agentsTotal}</span>
           </div>
           ${agentsTotal ? `<div class="wf-eng-list">
-            ${builtinsInstalled.map(b => _wfScanEngineRowHtml({
-              cmd: 'wfobpickbuiltin',
-              key: b.id,
-              label: b.label,
-              title: b.path || b.label,
-              icoHtml: icoOf(b.id, b.label),
-              picked: ob.selectedBuiltins.includes(b.id),
-              ok: true,
-            })).join('')}
-            ${ecoInstalled.map(ec => _wfScanEngineRowHtml({
-              cmd: 'wfobpickeco',
-              key: ec.slug,
-              label: ec.name,
-              title: ec.resolved_bin || ec.name,
-              icoHtml: icoOf(ec.slug, ec.name),
-              picked: ob.selectedEcoSlugs.includes(ec.slug),
-              ok: true,
-            })).join('')}
+            ${builtinsInstalled.map(b => {
+              const cKey = `builtin:${b.id}`;
+              const isOpen = cfgOpenKey === cKey;
+              return _wfScanEngineRowHtml({
+                cmd: 'wfobpickbuiltin',
+                key: b.id,
+                label: b.label,
+                title: b.path || b.label,
+                icoHtml: icoOf(b.id, b.label),
+                picked: ob.selectedBuiltins.includes(b.id),
+                ok: true,
+                cfgKey: cKey,
+                cfgOpen: isOpen,
+                hasCfg: hasObjKeys(ob.builtinConfigs, b.id),
+              }) + (isOpen ? _wfObInlineDetailHtml(ob, 'builtin', b) : '');
+            }).join('')}
+            ${ecoInstalled.map(ec => {
+              const cKey = `eco:${ec.slug}`;
+              const isOpen = cfgOpenKey === cKey;
+              return _wfScanEngineRowHtml({
+                cmd: 'wfobpickeco',
+                key: ec.slug,
+                label: ec.name,
+                title: ec.resolved_bin || ec.name,
+                icoHtml: icoOf(ec.slug, ec.name),
+                picked: ob.selectedEcoSlugs.includes(ec.slug),
+                ok: true,
+                cfgKey: cKey,
+                cfgOpen: isOpen,
+                hasCfg: hasObjKeys(ob.ecoConfigs, ec.slug),
+              }) + (isOpen ? _wfObInlineDetailHtml(ob, 'eco', ec) : '');
+            }).join('')}
           </div>` : '<p class="hint">暂未检测到本机 Agent，可点击右上角「+ 手动添加」。</p>'}
         </section>
 
@@ -2361,6 +2618,8 @@ function _wfObStep1ScanHtml(ob) {
               const isOpen = ob.localCfgPreset === lm.preset;
               const needsKey = Boolean(lm.auth_required && lm.running);
               const notRunning = !lm.running;
+              const cKey = (!needsKey && !notRunning) ? `local:${lm.preset}` : '';
+              const isDetailOpen = Boolean(cKey && cfgOpenKey === cKey);
               const actionLabel = needsKey ? (isOpen ? '收起' : '填写 Key') : (notRunning ? (isOpen ? '收起' : '未启动') : '');
               const actionTone = needsKey ? 'accent' : (notRunning ? 'muted' : '');
               let inlineHtml = '';
@@ -2392,6 +2651,8 @@ function _wfObStep1ScanHtml(ob) {
                     <button type="button" class="btn-sm primary" data-cmd="wfobscan">重新检测</button>
                   </div>
                 </div>`;
+              } else if (isDetailOpen) {
+                inlineHtml = _wfObInlineDetailHtml(ob, 'local', lm);
               }
               return _wfScanEngineRowHtml({
                 cmd: 'wfobpicklocalmodel',
@@ -2404,21 +2665,32 @@ function _wfObStep1ScanHtml(ob) {
                 disabled: false,
                 actionLabel,
                 actionTone,
+                cfgKey: cKey,
+                cfgOpen: isDetailOpen,
+                hasCfg: hasObjKeys(ob.localModelConfigs, lm.preset),
               }) + inlineHtml;
             }).join('')}
-            ${models.map(m => _wfScanEngineRowHtml({
-              cmd: 'wfobpickmodel',
-              key: m.id,
-              label: m.label,
-              title: `${m.label}${m.model ? ` · ${m.model}` : ''}`,
-              icoHtml: modelIcoOf(m.id, m.label),
-              picked: ob.selectedModelIds.includes(m.id),
-              ok: Boolean(m.ready !== false),
-            })).join('')}
+            ${models.map(m => {
+              const cKey = `model:${m.id}`;
+              const isOpen = cfgOpenKey === cKey;
+              return _wfScanEngineRowHtml({
+                cmd: 'wfobpickmodel',
+                key: m.id,
+                label: m.label,
+                title: `${m.label}${m.model ? ` · ${m.model}` : ''}`,
+                icoHtml: modelIcoOf(m.id, m.label),
+                picked: ob.selectedModelIds.includes(m.id),
+                ok: Boolean(m.ready !== false),
+                cfgKey: cKey,
+                cfgOpen: isOpen,
+                hasCfg: hasObjKeys(ob.modelConfigs, m.id),
+              }) + (isOpen ? _wfObInlineDetailHtml(ob, 'model', m) : '');
+            }).join('')}
           </div>` : '<p class="hint">独立模型默认不自动扫描，可点击右上角「+ 手动添加」接入。</p>'}
         </section>
       </div>
       <div class="wf-ob-rail-foot">
+        ${defFootHtml}
         <span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>
         <div class="wf-ob-rail-foot-acts">
           ${isSandbox
@@ -2504,6 +2776,28 @@ function renderWorkflowOnboardingOverlay() {
     if (localModelEl) {
       localModelEl.addEventListener('input', () => { ob.localCfgModel = localModelEl.value; });
     }
+    const writeObDetailCfg = (kind, id, field, value) => {
+      const storeKey = kind === 'builtin'
+        ? 'builtinConfigs'
+        : (kind === 'eco' ? 'ecoConfigs' : (kind === 'local' ? 'localModelConfigs' : 'modelConfigs'));
+      ob[storeKey] = ob[storeKey] || {};
+      ob[storeKey][id] = ob[storeKey][id] || {};
+      ob[storeKey][id][field] = String(value ?? '');
+    };
+    rootEl.querySelectorAll('.wf-detail-cfg [data-ob-cfg-kind]').forEach(el => {
+      const kind = el.getAttribute('data-ob-cfg-kind') || '';
+      const id = el.getAttribute('data-ob-cfg-id') || '';
+      const field = el.getAttribute('data-ob-cfg-field') || '';
+      if (!kind || !id || !field) return;
+      if (el.tagName === 'INPUT') {
+        el.addEventListener('input', () => writeObDetailCfg(kind, id, field, el.value));
+      } else {
+        const sel = el.querySelector('select');
+        if (sel) {
+          sel.addEventListener('change', () => writeObDetailCfg(kind, id, field, sel.value));
+        }
+      }
+    });
     const skListEl = rootEl.querySelector('.wf-skill-list');
     if (skListEl && prevListScroll) skListEl.scrollTop = prevListScroll;
     const railScrollEl = rootEl.querySelector('.wf-ob-rail-scroll');
@@ -3082,6 +3376,21 @@ async function handleWorkflowHubCommand(cmd, key) {
     case 'wfobcloselocalcfg': {
       ob.localCfgPreset = '';
       ob.localCfgError = '';
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobtogglecfg': {
+      ob.localCfgPreset = '';
+      ob.cfgOpenKey = ob.cfgOpenKey === key ? '' : key;
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobresetcfg': {
+      const [kind, cid] = String(key || '').split(':');
+      if (kind === 'builtin' && ob.builtinConfigs) delete ob.builtinConfigs[cid];
+      else if (kind === 'eco' && ob.ecoConfigs) delete ob.ecoConfigs[cid];
+      else if (kind === 'local' && ob.localModelConfigs) delete ob.localModelConfigs[cid];
+      else if (kind === 'model' && ob.modelConfigs) delete ob.modelConfigs[cid];
       renderWorkflowOnboardingOverlay();
       return true;
     }

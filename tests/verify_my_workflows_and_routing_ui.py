@@ -220,6 +220,12 @@ def main():
             _assert_no_bare_selects(b, "onboarding-scanned-dark")
             assert b.locator("#workflowOnboardRoot [data-cmd='wfobcomplete']").is_visible(), "Expected direct 立即开始使用 button"
             b.screenshot(path=str(OUT_DIR / "11-onboarding-scanned-default-picker-dark.png"))
+            # Open inline detail config for Codex CLI (model / effort / speed / context window)
+            b.locator('#workflowOnboardRoot [data-cmd="wfobtogglecfg"][data-key="builtin:codex"]').click()
+            b.locator("#workflowOnboardRoot .wf-detail-cfg").wait_for(state="visible")
+            _assert_no_bare_selects(b, "onboarding-agent-detail-cfg-dark")
+            b.screenshot(path=str(OUT_DIR / "13-onboarding-agent-detail-cfg-dark.png"))
+            b.locator('#workflowOnboardRoot [data-cmd="wfobtogglecfg"][data-key="builtin:codex"]').first.click()
             # Verify inline oMLX Key setup & LM Studio guidance (no dead fake switches!)
             b.evaluate("""() => {
                 workflowHubState.ob.discovery.local_models = [
@@ -228,7 +234,7 @@ def main():
                 ];
                 renderWorkflowOnboardingOverlay();
             }""")
-            b.locator('#workflowOnboardRoot [data-cmd="wfobpicklocalmodel"][data-key="omlx"]').click()
+            b.locator('#workflowOnboardRoot .wf-eng-main[data-cmd="wfobpicklocalmodel"][data-key="omlx"]').click()
             b.locator('#workflowOnboardRoot .wf-local-inline-cfg #wfObLocalKey').wait_for(state="visible")
             b.screenshot(path=str(OUT_DIR / "12-onboarding-inline-omlx-key-dark.png"))
             b.locator('#workflowOnboardRoot [data-cmd="wfobcloselocalcfg"]').click()

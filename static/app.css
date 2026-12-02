@@ -9955,10 +9955,21 @@ html[data-native-titlebar="on"]:not(.is-native-fullscreen) .wf-ob-dialog>.wf-ob-
 .wf-ob-sec-head strong{font-size:12px;font-weight:600;color:var(--ink-2);letter-spacing:.01em}
 .wf-count-pill{font-size:11px;font-family:var(--mono,ui-monospace,monospace);padding:1.5px 7px;border-radius:999px;border:1px solid var(--border);background:var(--bg-card);color:var(--ink-2)}
 .wf-eng-list{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0}
-.wf-eng-row{width:100%;max-width:100%;min-width:0;overflow:hidden;display:flex;align-items:center;gap:10px;padding:6.5px 10px;border:1px solid transparent;border-radius:10px;background:transparent;text-align:left;cursor:pointer;color:var(--ink);font-family:inherit;opacity:.56;transition:background-color .12s ease,border-color .12s ease,opacity .12s ease}
-.wf-eng-row:hover{background:var(--bg-hover);opacity:.88}
-.wf-eng-row.is-picked{background:var(--bg-card);border-color:var(--border);opacity:1}
+.wf-eng-row{width:100%;max-width:100%;min-width:0;overflow:hidden;display:flex;align-items:center;gap:4px;padding-right:8px;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--ink);font-family:inherit;opacity:.56;transition:background-color .12s ease,border-color .12s ease,opacity .12s ease}
+.wf-eng-row:hover{background:var(--bg-hover);opacity:.92}
+.wf-eng-row.is-picked,.wf-eng-row.is-cfg-open{background:var(--bg-card);border-color:var(--border);opacity:1}
+.wf-eng-row.is-cfg-open{border-color:var(--border-strong)}
 .wf-eng-row.is-disabled{opacity:.52}
+.wf-eng-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:6.5px 4px 6.5px 10px;border:0;border-radius:0;background:transparent;text-align:left;cursor:pointer;color:inherit;font-family:inherit}
+.wf-eng-main:hover,.wf-eng-switch-btn:hover{background:transparent}
+.wf-eng-ctrls{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.wf-eng-switch-btn{padding:2px;border:0;border-radius:0;background:transparent;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.wf-eng-cfg-btn{width:26px;height:26px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--ink-3);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;opacity:.58;transition:background-color .12s ease,border-color .12s ease,color .12s ease,opacity .12s ease}
+.wf-eng-row:hover .wf-eng-cfg-btn,.wf-eng-cfg-btn:hover,.wf-eng-cfg-btn.is-open,.wf-eng-cfg-btn.has-cfg{opacity:1}
+.wf-eng-cfg-btn:hover{background:var(--bg-hover);border-color:var(--border);color:var(--ink)}
+.wf-eng-cfg-btn.is-open{background:var(--bg-subtle);border-color:var(--border-strong);color:var(--ink)}
+.wf-eng-cfg-btn.has-cfg{color:var(--ok)}
+.wf-eng-cfg-btn .icon{width:14px;height:14px;display:block}
 .wf-scan-ico{width:28px;height:28px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--ink-2)}
 .wf-eng-row.is-picked .wf-scan-ico{background:var(--bg-subtle)}
 .wf-scan-ico .vendor-ico-img,.wf-scan-ico .icon{width:16px;height:16px;display:block}
@@ -12455,38 +12466,33 @@ html[data-theme="dark"] .wf-sonar-node,
   .wf-ob-radar-copy h2 { font-size: 19px; }
 }
 
-.wf-ob-default-card {
+.wf-ob-default-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 13px;
-  border-radius: 12px;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
   border: 1px solid var(--border-strong);
   background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-subtle) 100%);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
-html[data-theme="dark"] .wf-ob-default-card,
-.skin-codex .wf-ob-default-card {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.035) 100%);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+html[data-theme="dark"] .wf-ob-default-row,
+.skin-codex .wf-ob-default-row {
+  border-color: rgba(255, 255, 255, 0.20);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.03) 100%);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
-.wf-ob-default-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.wf-ob-default-copy strong {
-  font-size: 13px;
-  font-weight: 650;
+.wf-ob-default-label {
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--ink);
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
-.wf-ob-default-copy strong::before {
+.wf-ob-default-label::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -12495,13 +12501,9 @@ html[data-theme="dark"] .wf-ob-default-card,
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
   flex-shrink: 0;
 }
-.wf-ob-default-copy small {
-  font-size: 11.5px;
-  color: var(--ink-2);
-}
 .wf-ob-default-ctrl {
   flex-shrink: 0;
-  min-width: 138px;
+  min-width: 146px;
 }
 .wf-ob-default-ctrl .ap-form-picker-btn {
   background: var(--bg-card);
@@ -12512,6 +12514,46 @@ html[data-theme="dark"] .wf-ob-default-ctrl .ap-form-picker-btn,
 .skin-codex .wf-ob-default-ctrl .ap-form-picker-btn {
   background: rgba(24, 24, 28, 0.92);
   border-color: rgba(255, 255, 255, 0.22);
+}
+.wf-detail-cfg {
+  margin: 4px 2px 8px;
+  padding: 11px 12px;
+  gap: 9px;
+}
+.wf-cfg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.wf-cfg-picker,
+.wf-cfg-picker .ap-form-picker-btn {
+  width: 100%;
+  justify-content: space-between;
+}
+.wf-cfg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.wf-cfg-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.wf-cfg-foot code {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  min-width: 0;
+}
+.wf-cfg-foot-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* High-contrast Toast in Dark/Codex Mode & Inline Onboarding Local Model Setup */
@@ -12534,6 +12576,8 @@ html[data-theme="dark"] #toast,
   border: 1px solid var(--border-strong);
   background: var(--bg-card);
   color: var(--ink-2);
+  cursor: pointer;
+  font-family: inherit;
 }
 .wf-eng-action-pill.is-accent {
   border-color: var(--sb-primary-bg);

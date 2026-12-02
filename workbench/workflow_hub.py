@@ -1567,9 +1567,16 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
         raise Problem("应用参数格式无效", 400)
 
     builtin_ids = [str(x).strip().lower() for x in (data.get("builtin_ids") or []) if str(x).strip()]
+    builtin_configs = data.get("builtin_configs") if isinstance(data.get("builtin_configs"), dict) else {}
     for bid in builtin_ids:
         if bid in ("codex", "claude", "antigravity", "gemini", "grokbot"):
-            providers.save_cli_settings(db, store_root, {"agent": bid, "enabled": True})
+            cli_payload: dict = {"agent": bid, "enabled": True}
+            bcfg = builtin_configs.get(bid)
+            if isinstance(bcfg, dict) and bid != "grokbot":
+                for fkey in ("model", "effort", "speed", "context_window"):
+                    if fkey in bcfg and bcfg[fkey] is not None:
+                        cli_payload[fkey] = str(bcfg[fkey]).strip()
+            providers.save_cli_settings(db, store_root, cli_payload)
 
     disable_builtins = [str(x).strip().lower() for x in (data.get("disable_builtin_ids") or []) if str(x).strip()]
     for bid in disable_builtins:
@@ -1596,9 +1603,16 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
             )
 
     model_ids = [str(x).strip() for x in (data.get("model_ids") or []) if str(x).strip()]
+    model_configs = data.get("model_configs") if isinstance(data.get("model_configs"), dict) else {}
     for pid in model_ids:
+        prov_payload: dict = {"id": pid, "worker_enabled": True}
+        mcfg = model_configs.get(pid)
+        if isinstance(mcfg, dict):
+            for fkey in ("model", "effort", "speed", "context_window"):
+                if fkey in mcfg and mcfg[fkey] is not None:
+                    prov_payload[fkey] = str(mcfg[fkey]).strip()
         try:
-            providers.save_provider(db, store_root, {"id": pid, "worker_enabled": True})
+            providers.save_provider(db, store_root, prov_payload)
         except Problem:
             pass
 
@@ -1622,6 +1636,8 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
             first_model = str(lm.get("model") or ((lm.get("models") or [""])[0]) or "local-model").strip()
             preset = str(lm.get("preset") or "local").strip().lower()
             label = str(lm.get("label") or preset).strip()
+            explicit_worker = lm.get("worker_enabled")
+            worker_en = bool(explicit_worker) if explicit_worker is not None else (not has_higher_tier)
             try:
                 providers.save_provider(
                     db,
@@ -1635,7 +1651,7 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
                         "model": first_model,
                         "key_optional": True,
                         "enabled": True,
-                        "worker_enabled": not has_higher_tier,
+                        "worker_enabled": worker_en,
                         "set_active": False,
                     },
                 )
