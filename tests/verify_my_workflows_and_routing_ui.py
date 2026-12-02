@@ -257,6 +257,11 @@ def main():
             b.locator('#workflowOnboardRoot [data-cmd="wfobcloselocalcfg"]').click()
             b.locator("#workflowOnboardRoot [data-cmd='wfobcomplete']").click()
             b.locator("#agentInput").wait_for(state="visible")
+            # 6) Reload persistence: navigating to My Workflows and reloading must stay on My Workflows
+            b.locator('#nav [data-cmd="page"][data-key="workflow"]').click()
+            b.locator("#myWorkflowsShell").wait_for(state="visible")
+            b.reload(wait_until="domcontentloaded")
+            b.locator("#myWorkflowsShell").wait_for(state="visible")
 
             assert not errors, f"Console/page/CSP errors found: {errors}"
             print("ALL MY WORKFLOWS & DEFAULT ROUTING UI CHECKS PASSED!")

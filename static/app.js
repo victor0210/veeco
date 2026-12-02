@@ -90,7 +90,8 @@ let data, page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome
 const ctxLineDetailCache=new Map();
 const autoAckInFlight=new Set();
 let _artFetchSeq=0;
-let navHistory=[], navIdx=-1, navSuppress=false;
+const NAV_STATE_KEY='apliot.navState.v1';
+let navHistory=[], navIdx=-1, navSuppress=false, navStateRestored=false;
 const canNavBack=()=>navIdx>0;
 const canNavForward=()=>navIdx>=0&&navIdx<navHistory.length-1;
 function resetPageScroll(){
@@ -104,9 +105,60 @@ function navSnapshot(){
   const key=[page,line||'',page==='today'?(tab||''):'',sk,sid,tid].join('|');
   return {key,page,line:line||'',tab:tab||'candidates',sessionKind:sk,sessionId:sid,threadId:tid};
 }
+function persistNavSnapshot(snap){
+  if(!snap)return;
+  try{localStorage.setItem(NAV_STATE_KEY,JSON.stringify(snap));}catch{}
+}
+async function restorePersistedNavState(){
+  if(navStateRestored||!data)return;
+  navStateRestored=true;
+  let snap=null;
+  try{snap=JSON.parse(localStorage.getItem(NAV_STATE_KEY)||'null');}catch{snap=null;}
+  if(!snap||typeof snap!=='object')return;
+  const isMob=typeof isMobileViewport==='function'&&isMobileViewport();
+  const validPages=new Set(['agent','session','office','workflow','skins','today','schedules','projects','skills','knowledge','usage','settings','mhome']);
+  let nextPage=String(snap.page||'').trim();
+  if(!validPages.has(nextPage))return;
+  if(!isMob&&nextPage==='mhome')nextPage='agent';
+  if(snap.line&&(data.lines||[]).some(l=>l.id===snap.line))line=snap.line;
+  else if(snap.line==='')line='';
+  if(snap.tab)tab=String(snap.tab);
+  if(nextPage==='session'&&snap.sessionId){
+    const matchTask=(data.tasks||[]).find(x=>x.id===snap.sessionId);
+    const matchCand=(data.candidates||[]).find(x=>x.id===snap.sessionId);
+    if(matchTask||matchCand){
+      const rKind=matchTask?'task':'candidate';
+      sessionTarget={kind:rKind,id:snap.sessionId};
+      page='session';
+      if(rKind==='task'){
+        try{sessionTaskDetail=await api('/api/task/'+snap.sessionId);editingTask=sessionTaskDetail;}catch{}
+      }
+      return;
+    }
+    nextPage='agent';
+  }
+  if(nextPage==='agent'){
+    page='agent';
+    if(snap.threadId==='__draft__'){
+      activeThread=makeDraftThread(line);
+    }else if(snap.threadId){
+      const exists=(data.agent_threads||[]).some(t=>t.id===snap.threadId);
+      if(exists){
+        try{activeThread=await api('/api/agent/thread/'+snap.threadId);}catch{activeThread=makeDraftThread(line);}
+      }else{
+        activeThread=makeDraftThread(line);
+      }
+    }
+    return;
+  }
+  page=nextPage;
+  if(page==='skills'&&typeof loadSkills==='function')loadSkills(false);
+  if(page==='usage'&&typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,usageViewState.line);
+}
 function recordNavSnapshot(){
   if(!data||navSuppress)return;
   const snap=navSnapshot();
+  persistNavSnapshot(snap);
   if(navIdx>=0&&navHistory[navIdx]?.key===snap.key)return;
   navHistory=navHistory.slice(0,navIdx+1);
   navHistory.push(snap);
@@ -154,6 +206,7 @@ async function navigateHistory(delta){
       page=snap.page||'agent';
     }
     render();
+    persistNavSnapshot(navSnapshot());
     resetPageScroll();
   }finally{
     navSuppress=false;
@@ -1296,6 +1349,7 @@ async function refresh(quiet=false){
     const next=sanitizeCustomAgentState(rawNext,reqDeleteSeq!==customAgentDeleteSeq);
     const stateChanged=JSON.stringify(next)!==JSON.stringify(data);
     trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;
+    await restorePersistedNavState();
     await ensureActiveThread(false,false);
     if(page==='agent'&&!activeThread)activeThread=makeDraftThread(line);
     let officeDetailRefreshed=false;
@@ -4744,7 +4798,7 @@ async function command(cmd,key,triggerEl=null){
     case 'connectmobile':case 'pairdevice':await openConnectMobileModal();break;
     case 'revoke':await api('/api/device/revoke',{id:key});await refresh();break;
     case 'cleanupdevices':{const r=await api('/api/device/cleanup',{});data=await api('/api/state');render();toast('已清理 '+Number(r.removed||0)+' 条旧桌面会话');break;}
-    case 'logout':await api('/api/logout',{});sessionStorage.removeItem('candidateDraft');login();break;
+    case 'logout':await api('/api/logout',{});sessionStorage.removeItem('candidateDraft');try{localStorage.removeItem(NAV_STATE_KEY);}catch{}login();break;
     case 'artifacts':await toggleOverviewPopover(triggerEl);break;
     case 'previewartifact':await openArtifactPreviewModal(key);break;
     case 'ctxpreviewartifact':await openArtifactPreviewInline(key);break;
