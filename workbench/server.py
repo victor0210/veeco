@@ -250,6 +250,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "workflows":workflows.listing(db),
         "schedules":schedules.listing(db),
         "knowledge_sources":knowledge.listing(db),
+        "knowledge_bindings":knowledge.list_all_bindings(db),
         "lines":line_rows,
         "tips":rows(db,"""SELECT p.*,count(t.first_pass) AS evaluated,coalesce(sum(t.first_pass),0) AS first_pass
                       FROM tips p LEFT JOIN trials t ON t.lesson=p.id GROUP BY p.id ORDER BY p.created DESC"""),
@@ -633,6 +634,17 @@ def mutate(db,path,data):
         return workflows.mutate(db,path.removeprefix("/api/workflow/"),data)
     if path.startswith("/api/schedule/"):
         return schedules.mutate(db,path.removeprefix("/api/schedule/"),data)
+    if path == "/api/knowledge/bind":
+        sk = str(data.get("scope_kind") or "").strip().lower()
+        sid = str(data.get("scope_id") or "").strip()
+        src_id = str(data.get("source_id") or "").strip()
+        act = str(data.get("action") or "bind").strip().lower()
+        if act == "unbind":
+            ids = knowledge.unbind_source(db, sk, sid, src_id)
+        else:
+            one(db, "SELECT id FROM knowledge_sources WHERE id=?", (src_id,))
+            ids = knowledge.bind_sources(db, sk, sid, [src_id])
+        return {"scope_kind": sk, "scope_id": sid, "source_ids": ids}
     if path.startswith("/api/knowledge/"):
         return knowledge.configure(db,path.removeprefix("/api/knowledge/"),data)
     if path == "/api/office/layout":

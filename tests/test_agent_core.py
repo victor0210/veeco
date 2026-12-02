@@ -520,7 +520,7 @@ class AgentCoreTests(unittest.TestCase):
             r_kb = agent_core.chat_turn(
                 self.store,
                 th_kb["id"],
-                "我想集成我飞书 https://demo.feishu.cn/wiki/abc123 的《产品需求库》，只读，调研时按需参考",
+                "我想集成我飞书 https://demo.feishu.cn/wiki/abc123 的《产品需求库》，只读",
                 page_context="knowledge",
             )
             kb_cards = [c for c in r_kb["assistant_message"]["cards"] if c["kind"] == "knowledge_proposal"]
@@ -529,15 +529,14 @@ class AgentCoreTests(unittest.TestCase):
                 prop = mcp_server.get_proposal(db, kb_cards[0]["id"])
                 self.assertEqual(prop["payload"]["provider"], "feishu")
                 self.assertEqual(prop["payload"]["connector"], "feishu_doc")
-                self.assertEqual(prop["payload"]["trigger_mode"], "on_demand")
+                self.assertEqual(prop["payload"]["trigger_mode"], "explicit_only")
                 self.assertFalse(prop["payload"]["writable"])
                 res_kb = mcp_server.confirm_proposal(db, kb_cards[0]["id"])
                 listed = knowledge.listing(db)
                 hit = next(x for x in listed if x["id"] == res_kb["result_id"])
                 self.assertEqual(hit["name"], "产品需求库")
                 self.assertEqual(hit["connector"], "feishu_doc")
-                self.assertEqual(hit["trigger_mode"], "on_demand")
-                self.assertIn("research", hit["applicable_flows"])
+                self.assertEqual(hit["trigger_mode"], "explicit_only")
 
             # 4) Right inside Knowledge page (page_context="knowledge"), create a normal task!
             r_task = agent_core.chat_turn(
@@ -549,26 +548,30 @@ class AgentCoreTests(unittest.TestCase):
             t_cards = [c for c in r_task["assistant_message"]["cards"] if c["kind"] == "candidate"]
             self.assertEqual(len(t_cards), 1)
 
-            # 5) Verify normalized on_demand vs explicit_only gating prevents context bloat
+            # 5) Verify @-mention binding + session & project sharing (zero global pollution by default)
             with self.store.tx() as db:
-                src_od = knowledge.configure(db, "add", {
-                    "line": "personal", "provider": "local", "name": "支付风控规范", "locator": "pay.md",
-                    "writable": False, "trigger_mode": "on_demand",
-                })["id"]
-                src_ex = knowledge.configure(db, "add", {
-                    "line": "personal", "provider": "local", "name": "私密清单", "locator": "secret.md",
+                src_at = knowledge.configure(db, "add", {
+                    "line": "personal", "provider": "local", "name": "PixRipple Wiki", "locator": "wiki.md",
                     "writable": False, "trigger_mode": "explicit_only",
                 })["id"]
-                db.execute("UPDATE knowledge_sources SET fingerprint='h1', content='支付风控退款拦截规则与校验口径' WHERE id=?", (src_od,))
-                db.execute("UPDATE knowledge_sources SET fingerprint='h2', content='只有显式提及才注入的内容' WHERE id=?", (src_ex,))
-                # Unrelated query -> 0 injected docs
-                self.assertEqual(knowledge.context(db, "personal", query="整理新款咖啡豆烘培风味菜单"), [])
-                # Relevant query -> only on_demand matching doc
-                rel_ctx = knowledge.context(db, "personal", query="排查支付风控退款校验异常")
-                self.assertEqual([d["id"] for d in rel_ctx], [src_od])
-                # Explicit @mention -> injects explicit_only doc
-                exp_ctx = knowledge.context(db, "personal", query="请参考 @私密清单 核对")
-                self.assertEqual([d["id"] for d in exp_ctx], [src_ex])
+                db.execute("UPDATE knowledge_sources SET fingerprint='h-wiki', content='PixRipple 退款风控规范与发布检查项' WHERE id=?", (src_at,))
+                # Before any @mention, unrelated tasks/threads receive ZERO global injection
+                self.assertEqual(knowledge.context(db, "personal", query="退款风控规范", thread_id=th_agent["id"]), [])
+                # Mention @PixRipple Wiki once in thread -> binds to thread AND shares to personal project/line
+                mentioned = knowledge.record_mentions_from_text(
+                    db, "请按 @PixRipple Wiki 核对退款风控规范", line="personal", thread_id=th_agent["id"], share_to_line=True
+                )
+                self.assertEqual([m["id"] for m in mentioned], [src_at])
+                # Next turn in same thread WITHOUT @ still receives it automatically!
+                turn2_docs = knowledge.context(db, "personal", query="再核对一下发布检查项", thread_id=th_agent["id"])
+                self.assertEqual([d["id"] for d in turn2_docs], [src_at])
+                # Another task in the SAME project/line WITHOUT @ also inherits project sharing!
+                proj_docs = knowledge.context(db, "personal", query="查看风控规范", task_id="another-task")
+                self.assertEqual([d["id"] for d in proj_docs], [src_at])
+                # Unbind from line & thread -> returns cleanly to zero injection until @ mentioned again
+                knowledge.unbind_source(db, "line", "personal", src_at)
+                knowledge.unbind_source(db, "thread", th_agent["id"], src_at)
+                self.assertEqual(knowledge.context(db, "personal", query="查看风控规范", thread_id=th_agent["id"]), [])
 
 
 if __name__ == "__main__":

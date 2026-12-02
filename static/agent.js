@@ -49,6 +49,33 @@ const CTX_AGENT_PRESETS={
   },
 };
 
+function renderBoundKbChips({ lineId = '', threadId = '', taskId = '' } = {}){
+  const bindings=data?.knowledge_bindings||{};
+  const allSources=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
+  if(!allSources.length)return '';
+  const byId=new Map(allSources.map(s=>[s.id,s]));
+  const threadSet=new Set((threadId&&bindings.threads?.[threadId])||[]);
+  const taskSet=new Set((taskId&&bindings.tasks?.[taskId])||[]);
+  const lineSet=new Set((lineId&&bindings.lines?.[lineId])||[]);
+  const ordered=[];
+  const seen=new Set();
+  for(const id of [...threadSet,...taskSet,...lineSet]){
+    if(seen.has(id)||!byId.has(id))continue;
+    seen.add(id);
+    const inLine=lineSet.has(id);
+    const scopeKind=inLine?'line':(taskSet.has(id)?'task':'thread');
+    const scopeId=inLine?lineId:(taskSet.has(id)?taskId:threadId);
+    ordered.push({src:byId.get(id),inLine,scopeKind,scopeId,alsoSession:(inLine&&(threadSet.has(id)||taskSet.has(id)))});
+  }
+  if(!ordered.length)return '';
+  return `<div class="kb-ref-strip" aria-label="已引用知识库">${ordered.map(it=>{
+    const scopeLbl=it.inLine?'项目共享':'会话引用';
+    const extraKey=it.alsoSession?(threadId?`|thread:${threadId}`:(taskId?`|task:${taskId}`:'')):'';
+    const unbindKey=`${it.scopeKind}:${it.scopeId}:${it.src.id}${extraKey}`;
+    return `<span class="kb-ref-chip">${ICONS.book}<span class="kb-ref-name truncate">@${esc(it.src.name)}</span><small>${scopeLbl}</small><button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="取消引用">×</button></span>`;
+  }).join('')}</div>`;
+}
+
 function renderProposalCard(kind, pid){
   const prop=data?.agent_proposals?.[pid];
   if(!prop)return `<div class="inline-retired">${pill('该提案记录已归档或不可用','muted')}</div>`;
@@ -59,12 +86,10 @@ function renderProposalCard(kind, pid){
 
   if(kind==='knowledge_proposal'){
     const connLbl=KB_CONNECTOR_LABELS[p.connector]||p.provider||'知识源';
-    const tmode=p.trigger_mode||'on_demand';
-    const tLbl=KB_TRIGGER_LABELS[tmode]||'按需检索';
-    const writable=Boolean(p.writable);
-    const canWrite=!['web','browser','mcp'].includes(String(p.provider||''));
+    const shareInLine=Boolean(p.share_in_line);
+    const shareLbl=shareInLine?'本项目共享':'@ 引用';
     if(st==='confirmed'){
-      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已接入知识库','ok')}<span class="chip">${esc(connLbl)}</span><span class="chip">${esc(tLbl)}</span></div><div class="row"><h3>${esc(p.name||'外部知识源')}</h3><div class="actions">${button('查看知识库','page','knowledge','btn-ghost btn-sm')}</div></div></article>`;
+      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已接入知识库','ok')}<span class="chip">${esc(connLbl)}</span><span class="chip">${esc(shareLbl)}</span></div><div class="row"><h3>${esc(p.name||'外部知识源')}</h3><div class="actions">${button('查看知识库','page','knowledge','btn-ghost btn-sm')}</div></div></article>`;
     }
     if(st==='dismissed'){
       return `<div class="inline-retired">${pill('已取消该知识源接入提案','muted')}</div>`;
@@ -84,11 +109,10 @@ function renderProposalCard(kind, pid){
       ${showAuthNote?`<div class="proposal-auth-note"><span>${esc(p.auth_hint)}</span>${authAction}</div>`:''}
       ${p.preview?`<div class="proposal-preview"><small>内容预览</small><p>${esc(p.preview)}</p></div>`:''}
       <div class="proposal-policy-row">
-        <span class="proposal-policy-lbl">使用方式</span>
+        <span class="proposal-policy-lbl">引用方式</span>
         <div class="proposal-seg">
-          ${[['on_demand','按需检索'],['always_attach','每次带入'],['explicit_only','仅 @ 提及']].map(([mk,ml])=>
-            `<button type="button" class="proposal-seg-btn ${tmode===mk?'is-active':''}" data-cmd="proposaltmode" data-key="${esc(pid)}:${mk}">${ml}</button>`
-          ).join('')}
+          <button type="button" class="proposal-seg-btn ${!shareInLine?'is-active':''}" data-cmd="proposalshareline" data-key="${esc(pid)}:0">@ 引用</button>
+          <button type="button" class="proposal-seg-btn ${shareInLine?'is-active':''}" data-cmd="proposalshareline" data-key="${esc(pid)}:1">本项目共享</button>
         </div>
       </div>
       <div class="actions">
@@ -175,13 +199,15 @@ function renderContextualAgentDock(pageCtx){
   const chipsHtml=(!isOpen&&!msgs.length)
     ?`<div class="ctx-agent-chips">${preset.chips.map(ch=>`<button type="button" class="ctx-agent-chip" data-cmd="ctxagentchip" data-key="${esc(ctx)}" data-prompt="${esc(ch.text)}">${esc(ch.label)}</button>`).join('')}</div>`
     :'';
+  const boundKbHtml=renderBoundKbChips({lineId:line||'',threadId:thread?.id||''});
   return `<section class="ctx-agent-dock ${isOpen?'is-conversing':''}" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(preset.label)}">
     ${streamHtml}
     <div class="ctx-agent-composer-wrap">
       <div class="ctx-agent-composer-inner">
+        ${boundKbHtml}
         ${chipsHtml}
         <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
-          <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+          <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" data-kb-mention="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
           <div class="composer-bar">
             <div class="composer-meta"></div>
             <div class="composer-actions">
@@ -481,8 +507,9 @@ function agentView(){
                   ${g.blocked.length?`<button type="button" class="composer-ctx-stat is-warn" data-cmd="summon" data-key="blocked"><i></i><span>例外 ${g.blocked.length}</span></button>`:''}
                 </div>`:''}
               </div>
+              ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||'')})}
               <form id="agentForm" class="composer-box">
-                <textarea id="agentInput" name="message" rows="2" data-slash-input="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
+                <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
                 <div class="composer-bar">
                   <div class="composer-meta">
                     <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="更多操作与流程" data-tip-pos="top" aria-label="更多操作与流程" aria-expanded="false">${ICONS.plus}</button>
@@ -881,9 +908,10 @@ function sessionView(){
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
   const isQueueCompose=['running','queued','publishing'].includes(t.status);
+  const boundTaskKbHtml=renderBoundKbChips({lineId:t.line||'',taskId:t.id||''});
   const composerHtml=t.status==='done'
-    ?`<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
-        <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
+    ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
+        <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
         <div class="session-composer-bar">
           <div class="composer-meta">
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
@@ -896,8 +924,8 @@ function sessionView(){
           </div>
         </div>
       </form>`
-    :`${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''}" data-task-id="${esc(t.id)}">
-        <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" placeholder="${esc(composePh)}"></textarea>
+    :`${boundTaskKbHtml}${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''}" data-task-id="${esc(t.id)}">
+        <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(composePh)}"></textarea>
         <div class="session-composer-bar">
           <div class="actions">
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="uploadartifact" data-key="${esc(t.id)}" title="上传文件到任务目录" aria-label="上传文件">${ICONS.plus}</button>
@@ -938,3 +966,155 @@ function sessionView(){
     <footer class="session-composer">${composerHtml}</footer>
   </div></div>`;
 }
+
+(function initKbAtMentionPopover(){
+  if(typeof document==='undefined')return;
+  let activeEl=null;
+  let activeToken=null;
+  let matches=[];
+  let hiIdx=0;
+
+  function closeAtPopover(){
+    const pop=document.getElementById('apAtPopover');
+    if(pop)pop.remove();
+    activeEl=null;
+    activeToken=null;
+    matches=[];
+    hiIdx=0;
+  }
+  function isAtPopoverOpen(){
+    return Boolean(document.getElementById('apAtPopover'));
+  }
+  function atTokenAtCursor(el){
+    if(!el)return null;
+    const val=String(el.value||'');
+    const pos=typeof el.selectionStart==='number'?el.selectionStart:val.length;
+    const before=val.slice(0,pos);
+    const m=before.match(/(?:^|[\s(（\[【，,。])@([^\s@]{0,36})$/);
+    if(!m)return null;
+    const query=m[1]||'';
+    const start=pos-query.length-1;
+    return {query,start,end:pos};
+  }
+  function resolveContextLine(el){
+    const form=el?.closest?.('form');
+    if(form?.dataset?.originLine)return form.dataset.originLine;
+    if(el?.id==='agentInput'&&typeof activeThread!=='undefined'&&activeThread?.line!==undefined){
+      return String(activeThread.line||'');
+    }
+    return typeof line!=='undefined'?String(line||''):'';
+  }
+  function filterSources(query,curLine){
+    const all=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
+    const scopedList=curLine?all.filter(s=>s.line===curLine):all;
+    const pool=scopedList.length?scopedList:all;
+    const q=String(query||'').trim().toLowerCase();
+    if(!q)return pool.slice(0,10);
+    return pool.filter(s=>String(s.name||'').toLowerCase().includes(q)||String(s.locator||'').toLowerCase().includes(q)).slice(0,10);
+  }
+  function commitSelection(src){
+    if(!activeEl||!activeToken||!src)return;
+    const el=activeEl;
+    const val=String(el.value||'');
+    const insert=`@${src.name} `;
+    const nextVal=val.slice(0,activeToken.start)+insert+val.slice(activeToken.end);
+    const nextPos=activeToken.start+insert.length;
+    el.value=nextVal;
+    el.focus();
+    try{el.setSelectionRange(nextPos,nextPos);}catch{}
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+    closeAtPopover();
+  }
+  function highlightItem(nextIdx){
+    if(!matches.length)return;
+    hiIdx=(nextIdx+matches.length)%matches.length;
+    const pop=document.getElementById('apAtPopover');
+    if(!pop)return;
+    pop.querySelectorAll('.ap-at-item').forEach((btn,i)=>{
+      btn.classList.toggle('is-active',i===hiIdx);
+    });
+  }
+  function renderAtPopover(el,token){
+    const curLine=resolveContextLine(el);
+    matches=filterSources(token.query,curLine);
+    if(!matches.length){closeAtPopover();return;}
+    activeEl=el;
+    activeToken=token;
+    hiIdx=Math.min(hiIdx,matches.length-1);
+    let pop=document.getElementById('apAtPopover');
+    if(!pop){
+      pop=document.createElement('div');
+      pop.id='apAtPopover';
+      pop.className='ap-at-popover';
+      pop.setAttribute('role','listbox');
+      pop.setAttribute('aria-label','选择要引用的知识库');
+      document.body.appendChild(pop);
+    }
+    const lineMap=data?.knowledge_bindings?.lines||{};
+    pop.innerHTML=`<div class="ap-at-head">引用知识库</div>`+
+      matches.map((s,i)=>{
+        const connLbl=KB_CONNECTOR_LABELS[s.connector]||s.provider||'文档';
+        const shared=Array.isArray(lineMap[s.line])&&lineMap[s.line].includes(s.id);
+        return `<button type="button" class="ap-at-item ${i===hiIdx?'is-active':''}" data-at-idx="${i}" role="option" aria-selected="${i===hiIdx}">`+
+          `<span class="ap-at-ico">${ICONS.book}</span>`+
+          `<span class="ap-at-main"><strong class="truncate">${esc(s.name)}</strong><small class="truncate">${esc(connLbl)} · ${esc(lineName(s.line))}</small></span>`+
+          (shared?`<span class="ap-at-badge">已共享</span>`:'')+
+        `</button>`;
+      }).join('');
+    const anchor=el.closest('.composer-box,.session-composer-box')||el;
+    const rect=typeof zoomedRect==='function'?zoomedRect(anchor):anchor.getBoundingClientRect();
+    const vp=typeof zoomedViewport==='function'?zoomedViewport():{w:window.innerWidth,h:window.innerHeight};
+    const vpW=Number(vp.w||vp.width||window.innerWidth);
+    const vpH=Number(vp.h||vp.height||window.innerHeight);
+    const popW=Math.min(360,Math.max(240,Math.round(rect.width*0.52)));
+    pop.style.width=popW+'px';
+    const left=Math.max(10,Math.min(vpW-popW-10,rect.left));
+    pop.style.left=left+'px';
+    const popH=Math.min(260,pop.offsetHeight||120);
+    const openUp=rect.top>popH+16;
+    pop.style.top=(openUp?Math.max(10,rect.top-popH-6):Math.min(vpH-popH-10,rect.bottom+6))+'px';
+  }
+
+  document.addEventListener('input',e=>{
+    const t=e.target;
+    if(!t?.matches?.('textarea[data-kb-mention="1"]'))return;
+    const tok=atTokenAtCursor(t);
+    if(!tok){
+      if(activeEl===t)closeAtPopover();
+      return;
+    }
+    hiIdx=0;
+    renderAtPopover(t,tok);
+  });
+  document.addEventListener('keydown',e=>{
+    if(!isAtPopoverOpen()||!activeEl||e.target!==activeEl)return;
+    if(typeof window.isImeEnter==='function'&&window.isImeEnter(e))return;
+    if(e.key==='Escape'){
+      e.preventDefault();e.stopImmediatePropagation();closeAtPopover();return;
+    }
+    if(!matches.length)return;
+    if(e.key==='ArrowDown'){
+      e.preventDefault();e.stopImmediatePropagation();highlightItem(hiIdx+1);return;
+    }
+    if(e.key==='ArrowUp'){
+      e.preventDefault();e.stopImmediatePropagation();highlightItem(hiIdx-1);return;
+    }
+    if(e.key==='Tab'||(e.key==='Enter'&&!e.shiftKey&&!e.metaKey&&!e.ctrlKey)){
+      e.preventDefault();e.stopImmediatePropagation();
+      const chosen=matches[hiIdx]||matches[0];
+      if(chosen)commitSelection(chosen);
+    }
+  },true);
+  document.addEventListener('mousedown',e=>{
+    const pop=document.getElementById('apAtPopover');
+    if(!pop)return;
+    const item=e.target.closest?.('.ap-at-item');
+    if(item&&pop.contains(item)){
+      e.preventDefault();
+      const idx=Number(item.dataset.atIdx||0);
+      if(matches[idx])commitSelection(matches[idx]);
+      return;
+    }
+    if(e.target!==activeEl&&!pop.contains(e.target))closeAtPopover();
+  });
+})();

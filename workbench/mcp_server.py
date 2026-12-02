@@ -114,7 +114,7 @@ def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dic
                 "locator": loc,
                 "writable": writable,
                 "connector": payload.get("connector") or knowledge.CONNECTOR_FOR_PROVIDER.get(prov, "public_web"),
-                "trigger_mode": payload.get("trigger_mode") or "on_demand",
+                "trigger_mode": payload.get("trigger_mode") or "explicit_only",
                 "applicable_flows": payload.get("applicable_flows") or [],
                 "auth_state": payload.get("auth_state") or "ready",
                 "auth_hint": payload.get("auth_hint") or "",
@@ -123,6 +123,8 @@ def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dic
             },
         )
         result_id = str(res.get("id") or "")
+        if result_id and payload.get("share_in_line"):
+            knowledge.bind_sources(db, "line", target_line, [result_id])
         payload["line"] = target_line
         payload["provider"] = prov
         payload["locator"] = loc

@@ -174,17 +174,17 @@ def main():
             b.wait_for_timeout(150)
             b.screenshot(path=str(OUT_DIR / "02c-knowledge-dark.png"))
 
-            # Conversational Feishu KB integration -> normalized proposal card -> confirm
-            b.locator("#ctxAgentInput_knowledge").fill("我想接入飞书 https://demo.feishu.cn/wiki/abc999 的《产品规范库》，只读，调研时按需参考")
+            # Conversational Feishu KB integration -> @-reference default proposal card -> confirm
+            b.locator("#ctxAgentInput_knowledge").fill("我想接入飞书 https://demo.feishu.cn/wiki/abc999 的《产品规范库》，只读")
             b.locator("#ctxAgentInput_knowledge").press("Enter")
             b.locator('#knowledgePage .proposal-card.is-kb').wait_for()
             assert "飞书文档" in b.locator('#knowledgePage .proposal-card.is-kb').inner_text()
-            assert "按需检索" in b.locator('#knowledgePage .proposal-card.is-kb').inner_text()
+            assert "@ 引用" in b.locator('#knowledgePage .proposal-card.is-kb').inner_text()
             b.screenshot(path=str(OUT_DIR / "02d-knowledge-agentic-proposal-dark.png"))
             b.locator('#knowledgePage .proposal-card.is-kb [data-cmd="proposalconfirm"]').click()
             b.locator('#knowledgePage .kb-source-row', has_text="产品规范库").wait_for()
             assert "飞书文档" in b.locator('#knowledgePage .kb-source-row').first.inner_text()
-            assert "按需检索" in b.locator('#knowledgePage .kb-source-row').first.inner_text()
+            assert "@ 引用" in b.locator('#knowledgePage .kb-source-row').first.inner_text()
             b.screenshot(path=str(OUT_DIR / "02d2-knowledge-row-dark.png"))
 
             # Cross-domain: create a normal task right from Knowledge page dock + verify traceability
@@ -195,6 +195,26 @@ def main():
             b.locator('#knowledgePage [data-cmd="ctxagentopen"][data-key="knowledge"]').click()
             b.locator("#agentInput").wait_for()
             assert "产品规范库" in b.locator(".chat-stream").inner_text()
+
+            # Test @ knowledge autocomplete popover + sticky session/project sharing chip
+            b.locator("#agentInput").click()
+            b.locator("#agentInput").type("帮我查一下 @产品")
+            b.locator("#apAtPopover .ap-at-item").first.wait_for()
+            at_align = b.evaluate("""() => {
+              const p = document.getElementById('apAtPopover')?.getBoundingClientRect();
+              const f = document.getElementById('agentForm')?.getBoundingClientRect();
+              return { pLeft: p?.left ?? -1, fLeft: f?.left ?? -1, pBottom: p?.bottom ?? -1, fTop: f?.top ?? -1 };
+            }""")
+            assert abs(at_align["pLeft"] - at_align["fLeft"]) <= 4 and at_align["pBottom"] <= at_align["fTop"], at_align
+            b.screenshot(path=str(OUT_DIR / "02e2-at-mention-popover-dark.png"))
+            b.locator("#agentInput").press("Enter")
+            assert "@产品规范库 " in b.locator("#agentInput").input_value()
+            b.locator("#agentInput").type("里的验收规范")
+            b.locator("#agentSend").click()
+            b.locator(".kb-ref-chip", has_text="@产品规范库").wait_for()
+            b.screenshot(path=str(OUT_DIR / "02e3-kb-shared-chip-dark.png"))
+            b.locator('.kb-ref-chip [data-cmd="kbunbind"]').first.click()
+            b.wait_for_function("() => document.querySelectorAll('.kb-ref-chip').length === 0")
 
             # Check Skills page with tall overflowing list: bottom composer stays pinned inside viewport at scrollTop = 0
             b.locator('#nav [data-key="skills"]').click()

@@ -31,6 +31,152 @@ TRIGGER_MODES = ("on_demand", "always_attach", "explicit_only")
 SYNC_POLICIES = ("interval", "manual", "on_demand_fresh")
 AUTH_STATES = ("ready", "needs_auth", "error", "unknown")
 _META_PREFIX = "kb_meta:"
+_REF_PREFIX = "kb_refs:"
+
+
+def _ref_key(scope_kind: str, scope_id: str) -> str:
+    sk = str(scope_kind or "").strip().lower()
+    if sk not in ("thread", "task", "line"):
+        raise Problem("无效的知识引用作用域")
+    sid = str(scope_id or "").strip()
+    if not sid:
+        raise Problem("缺少知识引用作用域标识")
+    return f"{_REF_PREFIX}{sk}:{sid}"
+
+
+def get_bound_ids(db, scope_kind: str, scope_id: str) -> list[str]:
+    if not scope_id:
+        return []
+    row = db.execute("SELECT value FROM meta WHERE key=?", (_ref_key(scope_kind, scope_id),)).fetchone()
+    if not row or not row["value"]:
+        return []
+    try:
+        parsed = json.loads(row["value"])
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except (ValueError, TypeError):
+        pass
+    return []
+
+
+def bind_sources(db, scope_kind: str, scope_id: str, source_ids: list[str]) -> list[str]:
+    cur = get_bound_ids(db, scope_kind, scope_id)
+    seen = set(cur)
+    for raw_id in source_ids:
+        sid = str(raw_id or "").strip()
+        if sid and sid not in seen:
+            cur.append(sid)
+            seen.add(sid)
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+        (_ref_key(scope_kind, scope_id), json.dumps(cur, ensure_ascii=False)),
+    )
+    return cur
+
+
+def unbind_source(db, scope_kind: str, scope_id: str, source_id: str) -> list[str]:
+    target = str(source_id or "").strip()
+    cur = [x for x in get_bound_ids(db, scope_kind, scope_id) if x != target]
+    k = _ref_key(scope_kind, scope_id)
+    if cur:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (k, json.dumps(cur, ensure_ascii=False)))
+    else:
+        db.execute("DELETE FROM meta WHERE key=?", (k,))
+    return cur
+
+
+def list_all_bindings(db) -> dict:
+    out = {"threads": {}, "tasks": {}, "lines": {}}
+    plural = {"thread": "threads", "task": "tasks", "line": "lines"}
+    valid_ids = {r["id"] for r in rows(db, "SELECT id FROM knowledge_sources WHERE enabled=1")}
+    for r in rows(db, "SELECT key,value FROM meta WHERE key LIKE ?", (_REF_PREFIX + "%",)):
+        rest = r["key"][len(_REF_PREFIX):]
+        if ":" not in rest:
+            continue
+        sk, sid = rest.split(":", 1)
+        bucket = plural.get(sk)
+        if not bucket or not sid:
+            continue
+        try:
+            parsed = json.loads(r["value"] or "[]")
+            if isinstance(parsed, list):
+                cleaned = [str(x) for x in parsed if str(x) in valid_ids]
+                if cleaned:
+                    out[bucket][sid] = cleaned
+        except (ValueError, TypeError):
+            pass
+    return out
+
+
+def extract_mentions(db, text: str, *, line: str = "") -> list[dict]:
+    """Match @<KnowledgeSourceName> mentions against enabled sources (org-line isolated when line is set)."""
+    raw = str(text or "")
+    if "@" not in raw:
+        return []
+    low = raw.lower()
+    if line:
+        cands = rows(db, "SELECT id,line,name,provider,locator FROM knowledge_sources WHERE enabled=1 AND line=?", (line,))
+    else:
+        cands = rows(db, "SELECT id,line,name,provider,locator FROM knowledge_sources WHERE enabled=1")
+    # Match longest name first so names with spaces (e.g. @PixRipple Wiki) resolve accurately
+    cands.sort(key=lambda s: len(str(s.get("name") or "")), reverse=True)
+    matched: list[dict] = []
+    seen: set[str] = set()
+    for s in cands:
+        nm = str(s.get("name") or "").strip()
+        if not nm:
+            continue
+        nm_low = nm.lower()
+        if (f"@{nm_low}" in low or f'@"{nm_low}"' in low or f"@「{nm_low}」" in low) and s["id"] not in seen:
+            matched.append(s)
+            seen.add(s["id"])
+    return matched
+
+
+def record_mentions_from_text(
+    db,
+    text: str,
+    *,
+    line: str = "",
+    thread_id: str = "",
+    task_id: str = "",
+    share_to_line: bool = True,
+) -> list[dict]:
+    """Persist @mentions to session (thread/task) and optionally share across the same project/line."""
+    mentioned = extract_mentions(db, text, line=line)
+    if not mentioned:
+        return []
+    ids = [m["id"] for m in mentioned]
+    if thread_id:
+        bind_sources(db, "thread", thread_id, ids)
+    if task_id:
+        bind_sources(db, "task", task_id, ids)
+    if share_to_line:
+        for m in mentioned:
+            target_l = line or m["line"]
+            if target_l and m["line"] == target_l:
+                bind_sources(db, "line", target_l, [m["id"]])
+    return mentioned
+
+
+def effective_source_ids(
+    db,
+    *,
+    line: str = "",
+    thread_id: str = "",
+    task_id: str = "",
+    text: str = "",
+) -> set[str]:
+    ids: set[str] = set()
+    if thread_id:
+        ids.update(get_bound_ids(db, "thread", thread_id))
+    if task_id:
+        ids.update(get_bound_ids(db, "task", task_id))
+    if line:
+        ids.update(get_bound_ids(db, "line", line))
+    if text:
+        ids.update(m["id"] for m in extract_mentions(db, text, line=line))
+    return ids
 
 
 def _default_meta(provider: str, *, trigger_mode: str = "always_attach") -> dict:
@@ -327,16 +473,20 @@ def search_sources(db, line: str, query: str = "", *, max_chars: int = 2400) -> 
     return out
 
 
-def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str] | None = None):
+def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str] | None = None, task_id: str = "", thread_id: str = ""):
     from .learning import relevance_score, tokenize_memory_text
 
     meta_map = _read_meta_map(db)
-    sources = rows(db,"""SELECT id,name,provider,fingerprint,content FROM knowledge_sources
-                      WHERE line=? AND enabled=1 AND fingerprint!='' AND content!='' ORDER BY rowid""",(line,))
+    if line:
+        sources = rows(db,"""SELECT id,line,name,provider,fingerprint,content FROM knowledge_sources
+                          WHERE line=? AND enabled=1 AND fingerprint!='' AND content!='' ORDER BY rowid""",(line,))
+    else:
+        sources = rows(db,"""SELECT id,line,name,provider,fingerprint,content FROM knowledge_sources
+                          WHERE enabled=1 AND fingerprint!='' AND content!='' ORDER BY rowid""")
     if not sources:
         return []
     q_tokens = tokenize_memory_text(query)
-    exp = set(explicit_ids or ())
+    bound_ids = set(explicit_ids or ()) | effective_source_ids(db, line=line, thread_id=thread_id, task_id=task_id, text=query)
     q_low = str(query or "").lower()
     matched: list[dict] = []
     for raw in sources:
@@ -345,13 +495,16 @@ def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str]
         if flow and app_flows and flow not in app_flows:
             continue
         tmode = s.get("trigger_mode") or "always_attach"
-        explicitly_named = s["id"] in exp or (s["name"] and f"@{s['name'].lower()}" in q_low)
-        if tmode == "explicit_only" and not explicitly_named:
+        explicitly_bound = s["id"] in bound_ids or (s["name"] and f"@{s['name'].lower()}" in q_low)
+        if tmode == "explicit_only" and not explicitly_bound:
             continue
-        if tmode == "on_demand" and q_tokens and not explicitly_named:
+        if tmode == "on_demand" and q_tokens and not explicitly_bound:
             sc = relevance_score(q_tokens, tokenize_memory_text(f"{s['name']} {s.get('summary','')} {s['content'][:2000]}"))
             if sc < 0.14:
                 continue
+        if not line and not explicitly_bound:
+            # Never globally inject across all lines when no org line is selected
+            continue
         matched.append(s)
     if not matched:
         return []
@@ -359,8 +512,8 @@ def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str]
     result = []
     for s in matched:
         tmode = s.get("trigger_mode") or "always_attach"
-        cap = min(budget, 1600) if tmode == "on_demand" and q_tokens else budget
-        body = _extract_relevant_snippet(s["content"], q_tokens, cap) if (tmode == "on_demand" and q_tokens) else s["content"]
+        cap = min(budget, 1800) if (tmode in ("on_demand", "explicit_only") and q_tokens) else budget
+        body = _extract_relevant_snippet(s["content"], q_tokens, cap) if (tmode in ("on_demand", "explicit_only") and q_tokens) else s["content"]
         if len(body) > cap:
             half = max(0, (cap - 5) // 2)
             body = body[:half] + "\n…\n" + (body[-half:] if half else "")
@@ -431,15 +584,16 @@ def probe_and_plan(
         elif det_prov == "mcp":
             det_loc = "local:knowledge"
 
-    # Infer usage policy from natural language
+    # Default to @-reference (explicit_only) — never globally inject unless @mentioned or shared in session/project
     det_tmode = str(trigger_mode or "").strip()
     if det_tmode not in TRIGGER_MODES:
         if re.search(r"每次都|常驻|始终|全局注入|always", low):
             det_tmode = "always_attach"
-        elif re.search(r"仅\s*@|手动引用|显式引用|不自动|explicit", low):
-            det_tmode = "explicit_only"
-        else:
+        elif re.search(r"自动检索|按需检索|on_demand", low):
             det_tmode = "on_demand"
+        else:
+            det_tmode = "explicit_only"
+    share_in_line = bool(re.search(r"项目共享|同项目共享|本线共享|默认共享", low))
 
     det_writable = writable if isinstance(writable, bool) else bool(re.search(r"回写|写入|追加|同步回去|writable|append", low))
     if det_prov in ("web", "browser", "mcp"):
@@ -530,6 +684,7 @@ def probe_and_plan(
         "writable": det_writable,
         "access_mode": "append_only" if det_writable else "read_only",
         "trigger_mode": det_tmode,
+        "share_in_line": share_in_line,
         "applicable_flows": app_flows,
         "sync_policy": "interval",
         "auth_state": auth_state,

@@ -409,6 +409,20 @@ def _format_project_prompt_block(store: Store, line: str, user_text: str = "") -
     return "\n".join(parts) + "\n"
 
 
+def _format_bound_knowledge_block(store: Store, line: str, user_text: str = "", *, thread_id: str = "") -> str:
+    from contextlib import closing
+    from . import knowledge
+
+    with closing(store.connect()) as db:
+        docs = knowledge.context(db, line, query=user_text, thread_id=thread_id)
+    if not docs:
+        return ""
+    lines_out = ["本会话 / 项目已引用的知识库摘录（仅针对已 @ 引用或项目共享的知识源）："]
+    for doc in docs[:3]:
+        lines_out.append(f"[{doc['name']} #{str(doc.get('revision') or '')[:8]}]\n{str(doc.get('body') or '')[:1200]}")
+    return "\n".join(lines_out) + "\n"
+
+
 def _system_prompt(
     store: Store,
     line: str,
@@ -417,6 +431,7 @@ def _system_prompt(
     runtime_label: str = "",
     model_name: str = "",
     page_context: str = "agent",
+    thread_id: str = "",
 ) -> str:
     brief = ScopedToolbox(store, line=line).call("get_workspace_briefing", {})
     counts = brief["counts"]
@@ -425,6 +440,7 @@ def _system_prompt(
     cu_unsupported = "、".join(k for k, v in (cu.get("engines") or {}).items() if not v.get("supported")) or "deepseek、grokbot、local"
     scope_desc = f"单一组织线 `{line}`（严格隔离，禁止读取或操作其他组织线）" if line else "全部组织线只读总览（起草新任务未指定时默认归入 `personal`）"
     proj_block = _format_project_prompt_block(store, line, user_text=user_text)
+    kb_block = _format_bound_knowledge_block(store, line, user_text=user_text, thread_id=thread_id)
     ctx_hint = _PAGE_CONTEXT_HINTS.get(str(page_context or "agent").strip().lower(), _PAGE_CONTEXT_HINTS["agent"])
     rt = str(runtime_label or "").strip()
     md = str(model_name or "").strip()
@@ -441,7 +457,8 @@ def _system_prompt(
         + runtime_line
         + f"当前组织线作用域：{scope_desc}。\n"
         + f"当前窗口上下文：{ctx_hint}\n"
-        + proj_block +
+        + proj_block
+        + kb_block +
         f"实时概览：待确认 {counts['pending_candidates']} 项、例外停靠 {counts['blocked']} 项、推进中 {counts['active']} 项、已交付 {counts['done']} 项。\n"
         f"本机 Computer-Use（授权操作电脑）探测：{'已就绪' if cu.get('enabled') else '未就绪'}；仅支持 {cu_supported}；不支持 {cu_unsupported}。\n"
         "必须遵守的产品安全铁律：\n"
@@ -564,7 +581,7 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
     caller = chat_fn or (lambda p: providers.call_provider_chat(provider_cfg, p))
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
     prov_label = str((provider_cfg or {}).get("label") or (provider_cfg or {}).get("id") or "").strip()
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context, thread_id=thread_id)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -622,7 +639,7 @@ def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: l
     """Execute multi-round DeepSeek Chat Completions tool calling using ScopedToolbox."""
     caller = chat_fn or call_deepseek_chat
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context, thread_id=thread_id)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -806,16 +823,16 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
     )
     if wants_kb_connect:
         plan = invoke("propose_knowledge_source", {"text": text})
-        tmode_cn = {"on_demand": "按需检索", "always_attach": "常驻参考", "explicit_only": "仅 @ 引用"}.get(plan.get("trigger_mode"), "按需检索")
         acc_cn = "可回写" if plan.get("writable") else "只读"
         conn_cn = {
             "local_fs": "本地文件", "public_web": "网页文档", "feishu_doc": "飞书文档",
             "dingtalk_doc": "钉钉文档", "browser_session": "登录态网页", "mcp_source": "MCP 源",
         }.get(plan.get("connector"), "外部文档")
+        share_cn = "本项目共享" if plan.get("share_in_line") else "@ 引用"
         auth_note = f"\n\n{plan['auth_hint']}" if plan.get("auth_hint") else ""
         return (
-            f"已识别为{conn_cn}：**{plan['name']}**（{tmode_cn} · {acc_cn}）。"
-            f"{auth_note}\n\n确认无误后点下方 **「确认接入」**。",
+            f"已识别为{conn_cn}：**{plan['name']}**（{share_cn} · {acc_cn}）。"
+            f"{auth_note}\n\n确认后可直接在对话中输入 `@{plan['name']}` 引用，引用过一次后会在当前会话与项目中自动共享。",
             traces,
             toolbox.emitted_cards,
         )
@@ -1004,6 +1021,10 @@ def chat_turn(
         db.execute(
             "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
             (user_msg_id, thread_id, "user", clean_text, "", "", "[]", "[]", stamp),
+        )
+        from . import knowledge
+        knowledge.record_mentions_from_text(
+            db, clean_text, line=target_line, thread_id=thread_id, share_to_line=bool(target_line),
         )
         db.execute("DELETE FROM meta WHERE key=?", ("archive:thread:" + thread_id,))
         if provider_id is not None or model_params is not None or stale_saved_prov:

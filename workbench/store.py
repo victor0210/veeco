@@ -412,6 +412,8 @@ def create_candidate(db, data, source="手动", external=None):
     cid = uid()
     db.execute("""INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,created)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
+    from . import knowledge
+    knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=True)
     return cid
 
 
@@ -980,6 +982,8 @@ def continue_task(db, tid, data):
         raise Problem("当前回合仍在推进中，请等待本轮完成后再追问", 409)
     raw_prompt = data.get("prompt") if data.get("prompt") is not None else data.get("body")
     prompt = field({"prompt": raw_prompt}, "prompt", 40000)
+    from . import knowledge
+    knowledge.record_mentions_from_text(db, prompt, line=c["line"], task_id=tid, share_to_line=True)
     mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
     cur_mode = mode_row[0] if mode_row else "full"
     raw_mode = data.get("exec_mode")
@@ -1341,7 +1345,7 @@ def claim(db, available, line=None, *, remote=False):
             notes = list(explicit_refs) + [n for n in auto_notes if n["id"] not in seen_ids]
             from .knowledge import context as knowledge_context
             kb_query = f"{c['title']} {c['body'][:400]} {c['criteria'][:200]}"
-            documents = knowledge_context(db, c["line"], query=kb_query, flow=c["flow"])
+            documents = knowledge_context(db, c["line"], query=kb_query, flow=c["flow"], task_id=c["id"])
             notes.extend(documents)
             if documents:
                 event(db,c["id"],"knowledge","本阶段知识版本："+pack([

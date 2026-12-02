@@ -1322,6 +1322,7 @@ async function refresh(quiet=false){
     const changed=stateChanged||officeDetailRefreshed||activeThread?.updated!==prevUpdated||(activeThread?.messages?.length||0)!==prevCount;
     const busyOfficeInput=(typeof officeState!=='undefined'&&officeState.diyMode&&['diyPetName','diyProfileAlias','diyStationLabel','diyBlueprintBox'].includes(document.activeElement?.id))
       ||Boolean(document.getElementById('apPopover'))
+      ||Boolean(document.getElementById('apAtPopover'))
       ||Boolean(document.getElementById('apModelParamsPopover'))
       ||Boolean(document.getElementById('apOverviewPopover'))
       ||Boolean(document.getElementById('apBrowserOverlay'))
@@ -1393,10 +1394,11 @@ function kbCards(){
     return '<div class="kb-empty-inline"><span>暂无知识源</span><small>在下方直接粘贴文档链接或说明来源即可接入</small></div>';
   }
   const connMap={local_fs:'本地文件',public_web:'公网文档',feishu_doc:'飞书文档',dingtalk_doc:'钉钉文档',browser_session:'登录态网页',mcp_source:'MCP 源'};
-  const modeMap={on_demand:'按需检索',always_attach:'每次带入',explicit_only:'仅 @ 提及'};
+  const lineBindings=data?.knowledge_bindings?.lines||{};
   return '<div class="kb-list">'+sources.map(s=>{
     const connLbl=connMap[s.connector]||kbProviders[s.provider]||s.provider;
-    const modeLbl=modeMap[s.trigger_mode||'on_demand']||'按需检索';
+    const isLineShared=Array.isArray(lineBindings[s.line])&&lineBindings[s.line].includes(s.id);
+    const shareLbl=isLineShared?'本项目共享':'@ 引用';
     const isOk=Boolean(s.enabled)&&s.health==='已同步';
     const isWarn=Boolean(s.enabled)&&s.health&&s.health!=='已同步'&&s.health!=='待同步';
     const dotCls=isOk?'is-ok':(isWarn?'is-warn':'is-off');
@@ -1415,7 +1417,7 @@ function kbCards(){
         `<p class="kb-row-locator truncate" title="${esc(s.locator)}">${esc(s.locator)}</p>`+
       `</div>`+
       `<div class="kb-row-acts">`+
-        `<button type="button" class="kb-mode-pill" data-cmd="kbcyclemode" data-key="${esc(s.id)}" title="点击切换使用方式">${esc(modeLbl)}</button>`+
+        `<button type="button" class="kb-mode-pill ${isLineShared?'is-shared':''}" data-cmd="kbtogglelineshare" data-key="${esc(s.id)}" title="${isLineShared?'当前项目会话与任务已共享，点击切回 @ 引用':'点击开启同项目共享（或在对话中 @ 一次自动共享）'}">${esc(shareLbl)}</button>`+
         (s.enabled?button('同步','kbrefresh',s.id,'btn-ghost btn-sm'):'')+
         button(s.enabled?'停用':'启用','kbenabled',s.id,'btn-ghost btn-sm')+
         (canWrite?button(s.writable?'关闭回写':'开启回写','kbwritable',s.id,'btn-ghost btn-sm'):'')+
@@ -3295,6 +3297,37 @@ async function command(cmd,key,triggerEl=null){
       delete ctxAgentDockState.proposalOv[pid];
       render();
       toast('已取消该提案');
+      break;
+    }
+    case 'proposalshareline':{
+      const [pid,flag]=String(key||'').split(':');
+      if(pid){
+        ctxAgentDockState.proposalOv[pid]={...(ctxAgentDockState.proposalOv[pid]||{}),share_in_line:flag==='1',trigger_mode:'explicit_only'};
+        render();
+      }
+      break;
+    }
+    case 'kbtogglelineshare':{
+      const s=(data.knowledge_sources||[]).find(x=>x.id===key);
+      if(!s)break;
+      const lineShared=Array.isArray(data?.knowledge_bindings?.lines?.[s.line])&&data.knowledge_bindings.lines[s.line].includes(s.id);
+      await api('/api/knowledge/bind',{scope_kind:'line',scope_id:s.line,source_id:s.id,action:lineShared?'unbind':'bind'});
+      await refresh();
+      toast(lineShared?'已取消项目共享（保留 @ 引用）':'已在当前项目开启共享');
+      break;
+    }
+    case 'kbunbind':{
+      const parts=String(key||'').split('|');
+      const [sk,sid,srcId]=(parts[0]||'').split(':');
+      if(sk&&sid&&srcId){
+        await api('/api/knowledge/bind',{scope_kind:sk,scope_id:sid,source_id:srcId,action:'unbind'});
+        if(parts[1]){
+          const [sk2,sid2]=parts[1].split(':');
+          if(sk2&&sid2)await api('/api/knowledge/bind',{scope_kind:sk2,scope_id:sid2,source_id:srcId,action:'unbind'});
+        }
+        await refresh();
+        toast('已取消知识库引用');
+      }
       break;
     }
     case 'kbcyclemode':{
