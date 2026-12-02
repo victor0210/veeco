@@ -119,8 +119,8 @@ function vendorIconHtml(idOrText,extraText=''){
   if(/antigravity|\bagy\b/.test(s))return img('antigravity',false,'Antigravity');
   if(/kimi|moonshot/.test(s))return img('kimi',false,'Kimi');
   if(/chatglm|zhipu|\bglm\b/.test(s))return img('chatglm',false,'GLM');
-  if(/llama|\bmeta\b/.test(s))return img('meta',false,'Meta');
   if(/ollama|11434/.test(s))return img('ollama',true,'Ollama');
+  if(/llama|\bmeta\b/.test(s))return img('meta',false,'Meta');
   if(/\b(cursor_agent|cursor-agent|cursor)\b/.test(s))return img('cursor',true,'Cursor');
   if(/\bhermes\b/.test(s))return img('hermes',true,'Hermes');
   if(/\bopenclaw\b/.test(s))return img('openclaw',false,'OpenClaw');

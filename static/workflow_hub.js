@@ -2183,17 +2183,12 @@ function _wfObStep1ScanHtml(ob) {
 
   const builtins = disc.builtin_agents || [];
   const builtinsInstalled = builtins.filter(b => b.installed);
-  const builtinsMissing = builtins.filter(b => !b.installed);
   const ecoInstalled = (disc.ecosystem_agents || []).filter(a => a.installed);
-  const ecoMissing = (disc.ecosystem_agents || []).filter(a => !a.installed);
   const models = disc.models || [];
   const localModels = disc.local_models || [];
   const skItems = disc.skills?.items || [];
   const icoOf = (id, name) => (typeof cliIcon === 'function' ? cliIcon(id, name) : '');
-  const missingNames = [
-    ...builtinsMissing.map(b => b.label.replace(' CLI', '')),
-    ...ecoMissing.map(m => m.name.replace(' CLI', '').replace(' Agent', '')),
-  ];
+  const modelIcoOf = (id, name) => (typeof vendorIconHtml === 'function' ? vendorIconHtml(id, name) : _WF_MODEL_SVG);
 
   // Aggregate unique skill counts by source in display order
   const srcCounts = {};
@@ -2238,8 +2233,9 @@ function _wfObStep1ScanHtml(ob) {
   }).join('');
 
   const allVisPicked = visibleSkillCount > 0 && visiblePickedCount >= visibleSkillCount;
-  const builtinsPicked = builtinsInstalled.filter(b => ob.selectedBuiltins.includes(b.id)).length;
-  const ecoPicked = ecoInstalled.filter(e => ob.selectedEcoSlugs.includes(e.slug)).length;
+  const agentsTotal = builtinsInstalled.length + ecoInstalled.length;
+  const agentsPicked = builtinsInstalled.filter(b => ob.selectedBuiltins.includes(b.id)).length
+    + ecoInstalled.filter(e => ob.selectedEcoSlugs.includes(e.slug)).length;
   const runtimeTotal = localModels.length + models.length;
   const runtimePicked = localModels.filter(lm => (ob.selectedLocalModels || []).includes(lm.preset)).length
     + models.filter(m => ob.selectedModelIds.includes(m.id)).length;
@@ -2279,55 +2275,42 @@ function _wfObStep1ScanHtml(ob) {
       ${defCardHtml}
       <section class="wf-ob-col-sec">
         <div class="wf-ob-sec-head">
-          <strong>主干 Agent</strong>
-          <span class="wf-count-pill">${builtinsPicked} / ${builtinsInstalled.length}</span>
+          <strong>Agent</strong>
+          <span class="wf-count-pill">${agentsPicked} / ${agentsTotal}</span>
         </div>
-        ${builtinsInstalled.length ? `<div class="wf-eng-list">
+        ${agentsTotal ? `<div class="wf-eng-list">
           ${builtinsInstalled.map(b => _wfScanEngineRowHtml({
             cmd: 'wfobpickbuiltin',
             key: b.id,
             label: b.label,
-            sub: b.desc || `${b.command || b.id} CLI · 本机就绪`,
-            title: b.path || b.desc || b.label,
+            title: b.path || b.label,
             icoHtml: icoOf(b.id, b.label),
             picked: ob.selectedBuiltins.includes(b.id),
             ok: true,
           })).join('')}
-        </div>` : '<p class="hint">暂未检测到内置主干 CLI，可点击右上角「+ 手动添加」。</p>'}
-      </section>
-
-      <section class="wf-ob-col-sec is-bordered">
-        <div class="wf-ob-sec-head">
-          <strong>扩展命令行 Agent</strong>
-          <span class="wf-count-pill">${ecoPicked} / ${ecoInstalled.length}</span>
-        </div>
-        ${ecoInstalled.length ? `<div class="wf-eng-list">
           ${ecoInstalled.map(ec => _wfScanEngineRowHtml({
             cmd: 'wfobpickeco',
             key: ec.slug,
             label: ec.name,
-            sub: ec.description || ec.command || ec.slug,
-            title: ec.resolved_bin || ec.description || ec.name,
+            title: ec.resolved_bin || ec.name,
             icoHtml: icoOf(ec.slug, ec.name),
             picked: ob.selectedEcoSlugs.includes(ec.slug),
             ok: true,
           })).join('')}
-        </div>` : '<p class="hint">本机暂未检测到 Hermes / Pi / OpenClaw 等扩展 CLI。</p>'}
+        </div>` : '<p class="hint">暂未检测到本机 Agent，可点击右上角「+ 手动添加」。</p>'}
       </section>
 
       <section class="wf-ob-col-sec is-bordered">
         <div class="wf-ob-sec-head">
-          <strong>本机推理与独立模型</strong>
+          <strong>Model</strong>
           <span class="wf-count-pill">${runtimePicked} / ${runtimeTotal}</span>
         </div>
         ${(localModels.length || models.length) ? `<div class="wf-eng-list">
           ${localModels.map(lm => {
             const picked = (ob.selectedLocalModels || []).includes(lm.preset);
-            const cnt = Array.isArray(lm.models) ? lm.models.length : 0;
             const isOpen = ob.localCfgPreset === lm.preset;
             const needsKey = Boolean(lm.auth_required && lm.running);
             const notRunning = !lm.running;
-            const badge = needsKey ? '已运行 · 需填本地 Key' : (lm.running ? (cnt ? `${cnt} 模型运行中` : '运行中') : '未启动本地服务');
             const actionLabel = needsKey ? (isOpen ? '收起' : '填写 Key') : (notRunning ? (isOpen ? '收起' : '未启动') : '');
             const actionTone = needsKey ? 'accent' : (notRunning ? 'muted' : '');
             let inlineHtml = '';
@@ -2364,9 +2347,8 @@ function _wfObStep1ScanHtml(ob) {
               cmd: 'wfobpicklocalmodel',
               key: lm.preset,
               label: lm.label,
-              sub: badge,
               title: lm.base_url || lm.label,
-              icoHtml: _WF_MODEL_SVG,
+              icoHtml: modelIcoOf(lm.preset, lm.label),
               picked,
               ok: Boolean(lm.running && !lm.auth_required),
               disabled: false,
@@ -2378,9 +2360,8 @@ function _wfObStep1ScanHtml(ob) {
             cmd: 'wfobpickmodel',
             key: m.id,
             label: m.label,
-            sub: m.model || '已接入独立模型',
             title: `${m.label}${m.model ? ` · ${m.model}` : ''}`,
-            icoHtml: _WF_MODEL_SVG,
+            icoHtml: modelIcoOf(m.id, m.label),
             picked: ob.selectedModelIds.includes(m.id),
             ok: Boolean(m.ready !== false),
           })).join('')}
