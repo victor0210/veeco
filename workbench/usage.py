@@ -91,9 +91,9 @@ def save_pricing(db, overrides: dict[str, Any]) -> dict[str, dict[str, float]]:
 
 def match_model_rate(model: str, pricing: dict[str, dict[str, float]], *, engine: str = "") -> dict[str, float]:
     eng_l = str(engine or "").strip().lower()
-    if eng_l in ("local", "ollama") or "ollama" in str(model or "").lower():
-        return {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}
     m = str(model or "").strip().lower()
+    if any(tok in eng_l for tok in ("local", "ollama", "lmstudio")) or "ollama" in m:
+        return {"input": 0.0, "output": 0.0, "cache_read": 0.0, "cache_write": 0.0}
     if m in pricing:
         return pricing[m]
     # Longest prefix/substring match first
@@ -330,21 +330,37 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
     by_line_map: dict[str, dict] = {}
     by_engine_map: dict[str, dict] = {}
     by_model_map: dict[str, dict] = {}
+    by_day_map: dict[str, dict] = {}
 
+    now_ts = int(time.time())
+    # Pre-seed contiguous daily buckets for clean trend charts (cap to 90 days)
+    trend_days = min(days_clamped, 90)
+    for offset in range(trend_days - 1, -1, -1):
+        day_lt = time.localtime(now_ts - offset * 86400)
+        dk = time.strftime("%Y-%m-%d", day_lt)
+        by_day_map[dk] = {
+            "date": dk,
+            "label": time.strftime("%m/%d", day_lt),
+            "tokens": 0,
+            "cost": 0.0,
+            "records": 0,
+        }
+
+    recent_out: list[dict] = []
     for r in recs:
         in_t = int(r["input_tokens"] or 0)
         out_t = int(r["output_tokens"] or 0)
         cr_t = int(r["cache_read_tokens"] or 0)
         cw_t = int(r["cache_write_tokens"] or 0)
-        cost_val = float(r["estimated_cost"] or 0.0)
-        _, saved_val = estimate_cost(
+        cost_val, saved_val = estimate_cost(
             r["model"], in_t, out_t, cr_t, cw_t, pricing, engine=r["engine"]
         )
+        tok_total = in_t + out_t + cr_t + cw_t
         totals["input_tokens"] += in_t
         totals["output_tokens"] += out_t
         totals["cache_read_tokens"] += cr_t
         totals["cache_write_tokens"] += cw_t
-        totals["total_tokens"] += in_t + out_t + cr_t + cw_t
+        totals["total_tokens"] += tok_total
         totals["estimated_cost"] += cost_val
         totals["cache_saved_cost"] += saved_val
 
@@ -353,6 +369,14 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
             totals["cache_reported_records"] += 1
             cache_num += cr_t
             cache_denom += in_t + cr_t + cw_t
+
+        rec_ts = int(r["created"] or 0)
+        if rec_ts > 0:
+            dk = time.strftime("%Y-%m-%d", time.localtime(rec_ts))
+            if dk in by_day_map:
+                by_day_map[dk]["tokens"] += tok_total
+                by_day_map[dk]["cost"] += cost_val
+                by_day_map[dk]["records"] += 1
 
         lk = str(r["line"] or "personal")
         if lk not in by_line_map:
@@ -363,14 +387,14 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
                 "cost": 0.0,
                 "records": 0,
             }
-        by_line_map[lk]["tokens"] += in_t + out_t + cr_t + cw_t
+        by_line_map[lk]["tokens"] += tok_total
         by_line_map[lk]["cost"] += cost_val
         by_line_map[lk]["records"] += 1
 
         ek = str(r["engine"] or "unknown")
         if ek not in by_engine_map:
             by_engine_map[ek] = {"engine": ek, "tokens": 0, "cost": 0.0, "records": 0}
-        by_engine_map[ek]["tokens"] += in_t + out_t + cr_t + cw_t
+        by_engine_map[ek]["tokens"] += tok_total
         by_engine_map[ek]["cost"] += cost_val
         by_engine_map[ek]["records"] += 1
 
@@ -380,31 +404,21 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
                 "model": mk,
                 "engine": ek,
                 "tokens": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
                 "cache_read_tokens": 0,
                 "cost": 0.0,
                 "records": 0,
             }
-        by_model_map[mk]["tokens"] += in_t + out_t + cr_t + cw_t
+        by_model_map[mk]["tokens"] += tok_total
+        by_model_map[mk]["input_tokens"] += in_t
+        by_model_map[mk]["output_tokens"] += out_t
         by_model_map[mk]["cache_read_tokens"] += cr_t
         by_model_map[mk]["cost"] += cost_val
         by_model_map[mk]["records"] += 1
 
-    totals["estimated_cost"] = round(totals["estimated_cost"], 4)
-    totals["cache_saved_cost"] = round(totals["cache_saved_cost"], 4)
-    totals["cache_hit_rate"] = round((cache_num / cache_denom) * 100.0, 1) if cache_denom > 0 else 0.0
-
-    for bucket in (by_line_map, by_engine_map, by_model_map):
-        for item in bucket.values():
-            item["cost"] = round(item["cost"], 4)
-
-    return {
-        "days": days_clamped,
-        "totals": totals,
-        "by_line": sorted(by_line_map.values(), key=lambda x: x["cost"], reverse=True),
-        "by_engine": sorted(by_engine_map.values(), key=lambda x: x["cost"], reverse=True),
-        "by_model": sorted(by_model_map.values(), key=lambda x: x["cost"], reverse=True),
-        "recent": [
-            {
+        if len(recent_out) < 30:
+            recent_out.append({
                 "id": r["id"],
                 "task": r["task"],
                 "task_title": r["task_title"],
@@ -412,13 +426,30 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
                 "line_name": r["line_name"],
                 "engine": r["engine"],
                 "model": r["model"],
-                "input_tokens": r["input_tokens"],
-                "output_tokens": r["output_tokens"],
-                "cache_read_tokens": r["cache_read_tokens"],
-                "estimated_cost": round(float(r["estimated_cost"] or 0.0), 4),
-                "created": r["created"],
-            }
-            for r in recs[:25]
-        ],
+                "input_tokens": in_t,
+                "output_tokens": out_t,
+                "cache_read_tokens": cr_t,
+                "total_tokens": tok_total,
+                "estimated_cost": round(cost_val, 4),
+                "created": rec_ts,
+            })
+
+    totals["estimated_cost"] = round(totals["estimated_cost"], 4)
+    totals["cache_saved_cost"] = round(totals["cache_saved_cost"], 4)
+    totals["cache_hit_rate"] = round((cache_num / cache_denom) * 100.0, 1) if cache_denom > 0 else 0.0
+
+    for bucket in (by_line_map, by_engine_map, by_model_map, by_day_map):
+        for item in bucket.values():
+            item["cost"] = round(item["cost"], 4)
+
+    return {
+        "days": days_clamped,
+        "line": line or "",
+        "totals": totals,
+        "by_day": list(by_day_map.values()),
+        "by_line": sorted(by_line_map.values(), key=lambda x: (x["cost"], x["tokens"]), reverse=True),
+        "by_engine": sorted(by_engine_map.values(), key=lambda x: (x["cost"], x["tokens"]), reverse=True),
+        "by_model": sorted(by_model_map.values(), key=lambda x: (x["cost"], x["tokens"]), reverse=True),
+        "recent": recent_out,
         "pricing": pricing,
     }

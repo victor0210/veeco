@@ -12,7 +12,25 @@ const empty = (title,body,action='')=>'<div class="empty"><h3>'+esc(title)+'</h3
 const statuses={queued:'待执行',running:'执行中',waiting:'等待材料或复查',paused:'已暂停',blocked:'需处理',done:'已交付',publishing:'发布核实中',remote:'等待云端回执'};
 const flows={quick:'快速回复',brief:'文稿交付',research:'调研报告',build:'研发交付',archive:'原文归档'};
 const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSeek',antigravity:'Antigravity',grokbot:'Grok Bot','model:openai':'OpenAI 模型','model:anthropic':'Anthropic 模型','model:gemini':'Gemini 模型','model:grok':'Grok 模型','model:deepseek':'DeepSeek 模型','model:qwen':'通义千问','model:custom':'自定义模型'};
-const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'流程编排',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',settings:'接入与设置'};
+const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'流程编排',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
+const usageViewState={days:30,line:'',data:null,loading:false};
+async function loadUsageSummary(days,lineId){
+  const d=Math.max(1,Math.min(365,Number(days||usageViewState.days||30)));
+  const l=String(lineId!==undefined?lineId:(usageViewState.line||''));
+  usageViewState.days=d;
+  usageViewState.line=l;
+  usageViewState.loading=true;
+  if(page==='usage')render();
+  try{
+    const qs=`days=${encodeURIComponent(String(d))}`+(l?`&line=${encodeURIComponent(l)}`:'');
+    usageViewState.data=await api('/api/usage/summary?'+qs);
+  }catch(err){
+    fail(err);
+  }finally{
+    usageViewState.loading=false;
+    if(page==='usage')render();
+  }
+}
 names.auto='自动调度';
 function enabledModelAgentEntries(){
   const items=Array.isArray(data?.providers?.items)?data.providers.items:[];
@@ -2823,6 +2841,7 @@ async function command(cmd,key,triggerEl=null){
       canvasTask=null;leaveDetail();page=key;
       if(key==='today')tab='all';
       if(key==='skills'&&typeof loadSkills==='function')loadSkills(true);
+      if(key==='usage'&&typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,usageViewState.line);
       if(key==='agent'){await ensureActiveThread(false,false);if(!activeThread)activeThread=makeDraftThread(line);}
       render();resetPageScroll();
       break;}
@@ -3091,7 +3110,7 @@ async function command(cmd,key,triggerEl=null){
     case 'reference':show('授权本任务引用',form('referenceform',select('选择具体笔记','note',data.notes.map(n=>[n.id,lineName(n.line)+' · '+n.body.split('\n')[0]])),'引用此笔记',{compact:true}),{compact:true});break;
     case 'download':{const blob=URL.createObjectURL(new Blob([editingTask.delivery.body],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=blob;a.download=editingTask.title+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(blob),2000);break;}
     case 'feedback':show('使用反馈',form('feedbackform',select('结果','rating',[['useful','可直接使用'],['revise','需要修订']])+field('下次同类任务应注意什么','lesson',editingTask.feedback?.lesson||'',true,false),'保存反馈',{compact:true}),{compact:true});break;
-    case 'disabletip':await api('/api/tip/disable',{id:key});await refresh();break;
+    case 'disabletip':await api('/api/tip/disable',{id:key});await refresh();toast('已停用该条历史避坑规则');break;
     case 'queuecompose':{
       const qTid=String(key||'').trim();
       const box=document.getElementById('officeComposerInput')||document.getElementById('officeBriefingReplyInput');
@@ -3134,6 +3153,11 @@ async function command(cmd,key,triggerEl=null){
       if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===key)officeState.taskDetail=fresh;
       data=await api('/api/state');
       render();toast('已压缩历史轮次以节省上下文');
+      break;
+    }
+    case 'usagedays':{
+      const d=Number(key||30);
+      if(Number.isFinite(d)&&d>0)await loadUsageSummary(d,usageViewState.line);
       break;
     }
     case 'usagepricing':{
@@ -5093,6 +5117,11 @@ document.addEventListener('change',async e=>{
     if(typeof syncApPickerButton==='function')syncApPickerButton(e.target);
     return;
   }
+  if(e.target.id==='usageLinePicker'){
+    const nextLine=String(e.target.value||'');
+    if(typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,nextLine);
+    return;
+  }
   if(e.target.id==='uiLocalePicker'){
     try{
       const nextLoc=e.target.value||'zh-CN';
@@ -5659,6 +5688,8 @@ document.addEventListener('submit',async e=>{
     else if(f.id==='usagepricingform'){
       const mKey=String(d.model||'').trim();
       await api('/api/usage/pricing',{overrides:{[mKey]:{input:Number(d.input||0),output:Number(d.output||0),cache_read:Number(d.cache_read||0)}}});
+      usageViewState.data=null;
+      if(page==='usage'&&typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,usageViewState.line);
       toast('已保存模型费率覆盖');
     }
     else if(f.id==='tabgrantform'){

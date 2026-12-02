@@ -66,6 +66,18 @@ def _seed_two_lines_and_knowledge(store: Store, _folder: Path) -> dict[str, Any]
                 now(),
             ),
         )
+        db.execute(
+            """INSERT OR REPLACE INTO knowledge_sources
+               (id, line, name, provider, locator, enabled, writable, version, content, fingerprint, health, synced, due, lease)
+               VALUES(?, ?, ?, ?, ?, 1, 0, 1, '', '', '已同步', ?, 0, '')""",
+            ("kb-personal-1", "personal", "个人工作线 SOP", "markdown", "personal-sop.md", now()),
+        )
+        db.execute(
+            """INSERT OR REPLACE INTO knowledge_sources
+               (id, line, name, provider, locator, enabled, writable, version, content, fingerprint, health, synced, due, lease)
+               VALUES(?, ?, ?, ?, ?, 1, 0, 1, '', '', '已同步', ?, 0, '')""",
+            ("kb-ops-1", "ops-team", "出海增长线投放手记", "markdown", "ops-growth.md", now()),
+        )
     return {"lines": ["personal", "ops-team"]}
 
 

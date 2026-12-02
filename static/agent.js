@@ -494,14 +494,47 @@ function sessionView(){
           <div class="cf-prose reading">${renderOfficeRichText(t.flow,s.output)}</div>
         </div>`;
       }).join('');
-      const procEvents=(detail.events||[]).length
-        ?`<div class="theater-trace-list">${detail.events.map(e=>
+      const memoryItems=[];
+      const seenMemIds=new Set();
+      (detail.events||[]).forEach(e=>{
+        if(e.kind!=='memory')return;
+        try{
+          const parsed=JSON.parse(e.body||'{}');
+          const arr=Array.isArray(parsed?.items)?parsed.items:[];
+          arr.forEach(it=>{
+            const mid=String(it?.id||'');
+            if(mid&&seenMemIds.has(mid))return;
+            if(mid)seenMemIds.add(mid);
+            memoryItems.push(it);
+          });
+        }catch{}
+      });
+      const memKindLbl={tip:'避坑',feedback:'反馈',note:'历史'};
+      const memTraceHtml=memoryItems.length
+        ?`<div class="mem-trace-box">
+            <div class="mem-trace-head"><span>自动参考了 ${memoryItems.length} 条历史经验</span></div>
+            <div class="mem-trace-list">${memoryItems.map(it=>{
+              const tipObj=it.kind==='tip'?(data?.tips||[]).find(x=>x.id===it.id):null;
+              const canDisable=it.kind==='tip'&&(!tipObj||['trial','active'].includes(tipObj.state));
+              return `<div class="mem-trace-row">`+
+                `<span class="chip">${esc(memKindLbl[it.kind]||'经验')}</span>`+
+                (it.shared?`<span class="chip">跨线通用</span>`:'')+
+                `<span class="mem-trace-text">${esc(it.summary||'')}</span>`+
+                (canDisable?`<button type="button" class="btn-sm subtle" data-cmd="disabletip" data-key="${esc(it.id)}">停用</button>`:'')+
+              `</div>`;
+            }).join('')}</div>
+          </div>`
+        :'';
+      const regularEvents=(detail.events||[]).filter(e=>e.kind!=='memory');
+      const procEvents=regularEvents.length
+        ?`<div class="theater-trace-list">${regularEvents.map(e=>
             `<div class="theater-trace-row"><span class="chip">${esc(e.kind)}</span><span>${esc((e.body||'').slice(0,220))}</span><small class="hint">${time(e.created)}</small></div>`
           ).join('')}</div>`
         :'';
-      const procDetails=(procSteps||procEvents)
+      const procDetails=(procSteps||procEvents||memTraceHtml)
         ?`<details class="session-process-box cf-trace" id="sessionProcessDetails"><summary>执行与验收过程 (${(detail.steps||[]).length} 阶段) ›</summary>
             <div class="cf-trace-body">
+              ${memTraceHtml}
               ${procSteps}
               ${procEvents}
             </div>

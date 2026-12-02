@@ -159,6 +159,129 @@ class Wave1UsageQueueHandoffTests(unittest.TestCase):
             self.assertEqual(meter["prev_engine"], "codex")
             self.assertGreater(meter["used_tokens"], 0)
 
+    def test_usage_local_ollama_zero_cost_and_daily_trend(self):
+        with self.store.tx() as db:
+            usage.record_usage(
+                db,
+                task_id="t-ollama",
+                line_id="personal",
+                stage=0,
+                engine="model:conn_ollama",
+                model="qwen3:4b-instruct-2507-q4_K_M",
+                usage_data={"input_tokens": 40000, "output_tokens": 13000, "cache_reported": False},
+            )
+            usage.record_usage(
+                db,
+                task_id="t-cloud",
+                line_id="personal",
+                stage=0,
+                engine="codex",
+                model="gpt-5",
+                usage_data={"input_tokens": 20000, "output_tokens": 5000, "cache_reported": False},
+            )
+            summary = usage.usage_summary(db, days=7)
+        self.assertEqual(len(summary["by_day"]), 7)
+        self.assertGreater(summary["by_day"][-1]["tokens"], 0)
+        by_model = {m["model"]: m for m in summary["by_model"]}
+        self.assertEqual(by_model["qwen3:4b-instruct-2507-q4_K_M"]["cost"], 0.0)
+        self.assertGreater(by_model["gpt-5"]["cost"], 0.0)
+
+    def test_smart_memory_relevance_gating_budget_dedup_and_safe_sharing(self):
+        from workbench import learning
+        from workbench.store import event, now, one
+
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO lines(id,name,share,learn) VALUES('line_a','业务线A',1,1)")
+            db.execute("INSERT OR IGNORE INTO lines(id,name,share,learn) VALUES('line_b','业务线B',1,1)")
+            db.execute("INSERT OR IGNORE INTO lines(id,name,share,learn) VALUES('line_private','保密线',0,1)")
+
+            # Seed several unrelated archived notes in personal line
+            for i in range(6):
+                db.execute(
+                    "INSERT INTO notes VALUES(?,?,?,?,?)",
+                    (f"n-unrel-{i}", "personal", f"t-u-{i}", f"报销财务季度发票归档模板说明 {i}\n" + ("细则内容" * 120), now() - i),
+                )
+            # Seed one relevant archived note
+            db.execute(
+                "INSERT INTO notes VALUES(?,?,?,?,?)",
+                ("n-rel-1", "personal", "t-r-1", "Playwright 浏览器超时排查记录\n页面等待网络空闲需改用具体元素 wait_for，避免 networkidle 卡死\n阶段执行者：1 codex", now()),
+            )
+
+            # Unrelated task should receive ZERO auto-injected notes (no context bloat)
+            unrel_tid = create_candidate(db, {
+                "line": "personal",
+                "title": "咖啡豆菜单整理",
+                "body": "整理新款咖啡豆烘培风味菜单",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "codex",
+                "criteria": "完成校验",
+            })
+            confirm(db, [{"id": unrel_tid, "version": 1}])
+            job_unrel = claim(db, {"codex"}, line="personal")
+            self.assertEqual(job_unrel["id"], unrel_tid)
+            self.assertEqual(job_unrel["notes"], [])
+            # Finish unrelated task so next claim picks up relevant one
+            finish(db, job_unrel, {"output": "完成"})
+            job_unrel_r = claim(db, {"codex"}, line="personal")
+            finish(db, job_unrel_r, {"pass": True, "output": "ok"})
+
+            # Relevant task recalls the matching note, stays strictly within hard budget, emits memory trace
+            rel_tid = create_candidate(db, {
+                "line": "personal",
+                "title": "排查 Playwright 浏览器页面等待超时",
+                "body": "定位自动化脚本 networkidle 等待超时原因并给出修复建议",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "codex",
+                "criteria": "给出可验证方案",
+            })
+            confirm(db, [{"id": rel_tid, "version": 1}])
+            job_rel = claim(db, {"codex"}, line="personal")
+            self.assertTrue(any(n["id"] == "n-rel-1" for n in job_rel["notes"]))
+            self.assertLessEqual(len(job_rel["notes"]), learning.MAX_AUTO_MEMORY_ITEMS)
+            self.assertLessEqual(sum(len(n["body"]) for n in job_rel["notes"]), learning.MAX_AUTO_MEMORY_CHARS)
+            mem_events = db.execute("SELECT body FROM events WHERE task=? AND kind='memory'", (rel_tid,)).fetchall()
+            self.assertGreaterEqual(len(mem_events), 1)
+
+            # Tip distillation strips boilerplate and deduplicates near-identical rules
+            t_orig = create_candidate(db, {"line": "line_a", "title": "接口报表校验", "body": "导出 CSV 报表", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+            confirm(db, [{"id": t_orig, "version": 1}])
+            event(db, t_orig, "rejected", "开工前核对之前的验收缺项：验收结论：未通过（已解除风控）核心问题：导出表格必须包含表头单位与统计口径说明")
+            learning.settle_tip(db, t_orig)
+            tip_row = one(db, "SELECT * FROM tips WHERE line='line_a'")
+            self.assertNotIn("验收结论：未通过", tip_row["advice"])
+            self.assertIn("表头单位", tip_row["advice"])
+
+            # Duplicate rejection on another task in same line+flow deduplicates instead of creating noise
+            t_dup = create_candidate(db, {"line": "line_a", "title": "接口报表校验二", "body": "导出 CSV 报表", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+            confirm(db, [{"id": t_dup, "version": 1}])
+            event(db, t_dup, "rejected", "验收结论：未通过：导出表格必须包含表头单位与统计口径说明")
+            learning.settle_tip(db, t_dup)
+            self.assertEqual(db.execute("SELECT count(*) FROM tips WHERE line='line_a'").fetchone()[0], 1)
+
+            # Promote generic tip to active with 3 real passes -> shareable with opted-in line_b, never with line_private
+            for k in range(3):
+                t_pass = create_candidate(db, {"line": "line_a", "title": f"接口报表校验通过 {k}", "body": "导出 CSV 表格表头单位与统计口径", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+                confirm(db, [{"id": t_pass, "version": 1}])
+                latched = learning.prompt_tip(db, one(db, "SELECT * FROM candidates WHERE id=?", (t_pass,)))
+                self.assertIsNotNone(latched)
+                learning.settle_tip(db, t_pass)
+            self.assertEqual(one(db, "SELECT state FROM tips WHERE id=?", (tip_row["id"],))["state"], "active")
+            t_b = create_candidate(db, {"line": "line_b", "title": "接口报表导出校验", "body": "核对表格表头单位与统计口径", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+            confirm(db, [{"id": t_b, "version": 1}])
+            shared_tip = learning.prompt_tip(db, one(db, "SELECT * FROM candidates WHERE id=?", (t_b,)))
+            self.assertIsNotNone(shared_tip)
+            self.assertTrue(shared_tip["shared"])
+
+            t_priv = create_candidate(db, {"line": "line_private", "title": "接口报表导出校验", "body": "核对表格表头单位与统计口径", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+            confirm(db, [{"id": t_priv, "version": 1}])
+            self.assertIsNone(learning.prompt_tip(db, one(db, "SELECT * FROM candidates WHERE id=?", (t_priv,))))
+
+            # Private path rule is never shareable across lines even if share=1
+            self.assertFalse(learning.is_shareable_generic_advice("检查 /Users/alice/secret.csv 与 https://internal.example.com"))
+            self.assertTrue(learning.is_shareable_generic_advice("导出表格必须包含表头单位与统计口径说明"))
+
 
 if __name__ == "__main__":
     unittest.main()

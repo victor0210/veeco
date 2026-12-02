@@ -216,7 +216,7 @@ def main():
             a.get_by_role("button", name="关闭回写").wait_for()
             click(b, "知识库")
             click(b, "刷新")
-            b.locator(".kb-kpi-grid .kb-kpi").first.wait_for()
+            b.locator("#knowledgePage .kb-lite-bar").wait_for()
             assert b.locator(".conn-dot.is-ok").count() == 1
             capture(b, "05-knowledge")
             click(a, "移除")

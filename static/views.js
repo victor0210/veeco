@@ -8,6 +8,7 @@ const ICONS = {
     flow: '<svg class="icon" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg>',
     target: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
     book: '<svg class="icon" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5a2.5 2.5 0 0 0-2.5 2.5z"/><path d="M4 5.5v15"/><path d="M9 8h7M9 12h5"/></svg>',
+    barChart: '<svg class="icon" viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>',
     skills: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M13 6.5L8.5 13h4l-1.5 4.5L15.5 11h-4z"/></svg>',
     settings: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>',
     plus: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
@@ -431,7 +432,7 @@ if(typeof window!=='undefined'){
   window.setCtxMaximized=setCtxMaximized;
   window.isCtxMaximized=isCtxMaximized;
 }
-const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','skills','knowledge']);
+const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','skills','knowledge','usage']);
 let _railOnlyPaneOpenPage='';
 function pageDefaultsRailOnly(p){
   const cur=typeof p==='string'?p:(typeof page!=='undefined'?page:'');
@@ -562,7 +563,7 @@ function bubbleSkinDotsHtml(extraClass=''){
 }
 const stageNames = {candidates:'待我确认',active:'自动推进',blocked:'例外停靠',done:'交付阅读'};
 const stageHints = {candidates:'本人确认后才派工',active:'执行与验收',blocked:'等待你的决定',done:'结果与验收回执'};
-const pageIcons = {agent:'chat',office:'office',workflow:'branch',skins:'palette',today:'inbox',schedules:'calendarCheck',projects:'target',skills:'skills',knowledge:'book',settings:'settings'};
+const pageIcons = {agent:'chat',office:'office',workflow:'branch',skins:'palette',today:'inbox',schedules:'calendarCheck',projects:'target',skills:'skills',knowledge:'book',usage:'barChart',settings:'settings'};
 const runtimeNames = {'codex-deepseek':'Codex · DeepSeek','deepseek-direct':'DeepSeek 直连','provider-direct':'可插拔模型直连','local-deterministic':'本地确定性编排',briefing:'工作台简报'};
 let focusedId='', detailId='', detailReturn='agent', readerPanel='body', showArchived=false, settingsOpen=false, settingsSection='set-sec-ai';
 const previousMaterial=new Map();
@@ -3301,7 +3302,7 @@ function shell(opts={}){
   }
   const g=groups();
   const todoCount=g.candidates.length+g.blocked.length+g.done.filter(t=>!t.acked_at).length;
-  const links=['agent','workflow','today','schedules','projects','skills','knowledge'];
+  const links=['agent','workflow','today','schedules','projects','skills','knowledge','usage'];
   const badges={today:todoCount};
   const navLabels={
     office:tr('nav.office',{},menus.office),
@@ -3312,6 +3313,7 @@ function shell(opts={}){
     projects:tr('nav.projects',{},menus.projects),
     skills:tr('nav.skills',{},menus.skills),
     knowledge:tr('nav.knowledge',{},menus.knowledge),
+    usage:tr('nav.usage',{},menus.usage||'用量'),
     settings:tr('nav.settings',{},menus.settings),
   };
   $('#nav').innerHTML=links.map(k=>railButton(navLabels[k],'page',k,ICONS[pageIcons[k]],k==='agent'?(page==='agent'||page==='session'):page===k,badges[k]||0)).join('');
@@ -3998,11 +4000,23 @@ function taskControls(t){
   const verify=t.release?.state==='checking'&&t.status==='blocked';
   return `<div class="actions">${['paused','waiting','blocked'].includes(t.status)?button(verify?'重新核对回执':'恢复执行','resume','','primary'):(t.release&&t.release.state!=='ready'?'':button('暂停后续动作','pause'))}${button('调整优先级','priority')}${t.release?'':button('等待或复查','wait')}${button('补充材料','material')}${data.notes.length?button('引用知识','reference'):''}</div>`;
 }
+function formatAuditEventBody(e){
+  if(e.kind==='memory'){
+    try{
+      const parsed=JSON.parse(e.body||'{}');
+      const items=Array.isArray(parsed?.items)?parsed.items:[];
+      if(items.length){
+        return `自动参考 ${items.length} 条历史经验：`+items.map(it=>it.summary||'').filter(Boolean).join('；');
+      }
+    }catch{}
+  }
+  return e.body||e.kind;
+}
 function auditDetails(t){
   const phases=taskPhases(t);
   return `<details data-disclosure="source-${esc(t.id)}"><summary>原始材料</summary><pre>${esc(t.body)}</pre></details>`+
     t.steps.map(s=>`<details data-disclosure="step-${t.id}-${s.stage}"><summary>${esc(phases[s.stage]||('阶段 '+(s.stage+1)))} · ${esc(names[s.agent]||s.agent)}</summary><pre>${esc(s.output)}</pre></details>`).join('')+
-    `<details data-disclosure="log-${t.id}"><summary>执行日志 (${t.events.length})</summary>${t.events.map(e=>hint(time(e.created)+' · '+(e.body||e.kind))).join('')}</details>`;
+    `<details data-disclosure="log-${t.id}"><summary>执行日志 (${t.events.length})</summary>${t.events.map(e=>hint(time(e.created)+' · '+formatAuditEventBody(e))).join('')}</details>`;
 }
 function cleanMdUrlSpec(rawSpec){
   const spec=String(rawSpec||'').trim();
@@ -4218,129 +4232,186 @@ function readerView(t){
     <aside class="audit"><h2>交付凭证</h2>${contract('交付时间',time(d.created))}${contract('交付目的地',target)}${t.release?contract('外部回执',t.release.receipt||'待核对'):''}<details data-disclosure="hash"><summary>内容校验 · SHA-256</summary><code class="hash">${esc(d.hash)}</code></details><h2>执行与验收轨迹</h2>${t.steps.map(s=>`<div class="tl-item"><span class="tl-dot">✓</span><div><strong>${esc(phases[s.stage]||('阶段 '+(s.stage+1)))}</strong>${hint((names[s.agent]||s.agent)+' · '+time(s.created))}</div></div>`).join('')}
     ${t.comparison.expected?hint('预判 · '+t.comparison.expected+'　实际 · '+t.comparison.actual):''}${auditDetails(t)}</aside></div>`;
 }
-function summarizeTipAdvice(raw){
-  let s=String(raw||'').trim();
-  s=s.replace(/^开工前核对之前的验收缺陷[：:]\s*/i,'');
-  s=s.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1');
-  s=s.replace(/[*_`>#~]/g,'');
-  s=s.replace(/\s+/g,' ').trim();
-  if(!s)return '待补充检查项说明';
-  return s.length>88?`${s.slice(0,88).trim()}…`:s;
+function formatCompactTokens(n){
+  const v=Math.max(0,Number(n||0));
+  if(v>=1000000)return `${(v/1000000).toFixed(2)}M`;
+  if(v>=1000)return `${(v/1000).toFixed(1)}k`;
+  return String(Math.round(v));
 }
 function knowledgeView(){
-  const sources=scoped(data.knowledge_sources||[]),notes=scoped(data.notes),tips=scoped(data.tips),reviews=scoped(data.reviews),learnRows=scoped(data.learning||[]);
-  const activeTips=tips.filter(t=>['trial','active'].includes(t.state)).length;
-  const totalSamples=learnRows.reduce((acc,r)=>acc+Number(r.samples||0),0);
-  const totalPos=learnRows.reduce((acc,r)=>acc+Number(r.positive||0),0);
-  const passPct=totalSamples?Math.round((totalPos*100)/totalSamples):0;
-  const sharedItems=(data.shared||[]);
-  const sharedHtml=sharedItems.length
-    ?sharedItems.map(x=>`<span class="kb-shared-pill">${esc(x)}</span>`).join('')
-    :'<span class="kb-muted-inline">暂无跨线推广的共享方法（可在右上角「共享规则设置」管理）</span>';
-  const tipCardsHtml=tips.map(t=>{
-    const stateLabel=({trial:'试用中',active:'使用中',retired:'已自动停用',disabled:'已停用'})[t.state]||t.state;
-    const summary=summarizeTipAdvice(t.advice);
-    const hasLongDetail=String(t.advice||'').trim().length>summary.length+8||/[*`#\n\[]/.test(String(t.advice||''));
-    return `<article class="kb-tip-card">`+
-      `<div class="kb-tip-head"><div class="kb-tip-badges">${org(t.line)}${pill(stateLabel)}</div><span class="kb-tip-stat">已评估 ${t.evaluated} · 一次通过 ${t.first_pass}</span></div>`+
-      `<h3 class="kb-tip-headline">${esc(summary)}</h3>`+
-      (hasLongDetail?`<details class="kb-detail"><summary>展开完整核验依据</summary><div class="reading kb-md">${markdown(t.advice)}</div></details>`:'')+
-      `<div class="actions">${button('查看来源','task',t.origin,'btn-sm')}${['trial','active'].includes(t.state)?button('停用','disabletip',t.id,'btn-sm subtle'):''}</div>`+
-    `</article>`;
+  const sources=scoped(data.knowledge_sources||[]);
+  const enabledCount=sources.filter(s=>s.enabled).length;
+  const lineLbl=line?lineName(line):'全部组织线';
+  return topbar('知识库',button('添加知识源','kbadd','','primary'))+
+    `<div class="page-pad kb-page" id="knowledgePage">`+
+      `<div class="kb-lite-bar">`+
+        `<div class="kb-lite-meta">`+
+          `<span class="kb-lite-stat">已绑定 <strong>${sources.length}</strong> 个文档源</span>`+
+          `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
+          `<span class="kb-lite-stat">启用中 <strong>${enabledCount}</strong></span>`+
+          `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
+          `<span class="kb-lite-scope">${esc(lineLbl)}</span>`+
+        `</div>`+
+        `<span class="kb-lite-note">经验与避坑已内置按需自动生效，知识库能力持续规划中</span>`+
+      `</div>`+
+      `<section class="kb-section">`+
+        `<div class="kb-section-head"><h2>外部文档源</h2><small>按组织线挂载本地 Markdown、飞书或钉钉文档（默认只读，各组织线严格隔离）</small></div>`+
+        `${kbCards()}`+
+      `</section>`+
+    `</div>`;
+}
+function renderUsageTrendSvg(byDay){
+  const list=Array.isArray(byDay)?byDay:[];
+  const maxTok=Math.max(0,...list.map(d=>Number(d.tokens||0)));
+  if(!list.length||maxTok<=0){
+    return `<div class="usage-empty-row"><span>所选时间段内暂无消耗记录</span><small>通过模型或支持用量回传的 CLI 执行任务后，每日消耗趋势将自动绘制于此。</small></div>`;
+  }
+  const W=640,H=108,padTop=10,padBottom=4;
+  const plotH=H-padTop-padBottom;
+  const n=list.length;
+  const step=W/Math.max(1,n);
+  const gap=n>45?1.2:(n>14?3:6);
+  const barW=Math.max(2,Math.min(28,step-gap));
+  const bars=list.map((d,i)=>{
+    const tok=Number(d.tokens||0);
+    const ratio=tok/maxTok;
+    const h=tok>0?Math.max(3,Math.round(ratio*plotH)):2;
+    const x=(i*step+(step-barW)/2).toFixed(1);
+    const y=(padTop+(plotH-h)).toFixed(1);
+    const cls=tok>0?'usage-bar is-active':'usage-bar is-zero';
+    const tip=`${d.date} · ${formatCompactTokens(tok)} tokens · $${Number(d.cost||0).toFixed(4)} (${Number(d.records||0)} 次)`;
+    return `<rect class="${cls}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${h}" rx="2"><title>${esc(tip)}</title></rect>`;
   }).join('');
-  const learnHtml=learnRows.length
-    ?`<div class="kb-learn-list">${learnRows.map(r=>{
-        const samp=Math.max(1,Number(r.samples||0));
-        const pos=Math.max(0,Number(r.positive||0));
-        const pct=Math.round((pos*100)/samp);
-        return `<div class="kb-learn-row">`+
-          `<div class="kb-learn-meta"><strong>${esc(lineName(r.line)+' · '+(flows[r.flow]||r.flow)+' · '+(names[r.agent]||r.agent))}</strong><span>${pos} / ${r.samples} · ${pct}%</span></div>`+
-          `<progress class="kb-prog" value="${pos}" max="${samp}" aria-label="阶段一次通过率 ${pct}%"></progress>`+
-        `</div>`;
-      }).join('')}</div>`
-    :`<div class="kb-empty-inline"><span>暂无调度学习样本</span><small>随着任务分阶段推进与验收完成，这里会自动统计各 Agent 在不同流程的一次通过率。</small></div>`;
-  const notesHtml=notes.length
-    ?`<div class="kb-notes-grid">${notes.map(n=>{
-        const lines=String(n.body||'').split('\n').filter(Boolean);
-        const title=(lines[0]||'任务经验').replace(/[*_`#]/g,'').trim();
-        return `<article class="kb-note-card">`+
-          `<div class="kb-card-meta">${org(n.line)}<span class="kb-chip-muted">经验归档</span></div>`+
-          `<h3 class="kb-note-title">${esc(title)}</h3>`+
-          `<details class="kb-detail"><summary>查看经验</summary><div class="reading kb-md">${markdown(n.body)}</div></details>`+
-          `<div class="actions">${button('查看原任务','task',n.task,'btn-sm')}</div>`+
-        `</article>`;
-      }).join('')}</div>`
-    :`<div class="kb-empty-inline"><span>暂无归档经验</span><small>任务签收交付后，可复用的操作结论与上下文会自动沉淀于此。</small></div>`;
-  const reviewsHtml=reviews.length
-    ?`<div class="kb-notes-grid">${reviews.map(r=>`<article class="kb-note-card">${chips(lineName(r.line),r.actual===r.prediction?'预判一致':'值得回看')}<h3 class="kb-note-title">${esc(r.title)}</h3>${hint('预判 · '+r.prediction+'　结果 · '+r.actual)}${hint(r.signal)}<div class="actions">${button('回看证据','task',r.id,'btn-sm')}</div></article>`).join('')}</div>`
-    :`<div class="kb-empty-inline"><span>暂无判断复盘记录</span><small>任务交付后，系统会在此对照派单前的风险预判与实际验收结果。</small></div>`;
-
-  const uSum=data?.usage_summary||{};
+  const firstLbl=list[0]?.label||'';
+  const midLbl=list.length>=3?(list[Math.floor(list.length/2)]?.label||''):'';
+  const lastLbl=list[list.length-1]?.label||'';
+  return `<div class="usage-chart-wrap">`+
+    `<svg class="usage-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="每日 Token 消耗趋势">`+
+      `<line class="usage-chart-axis-line" x1="0" y1="${H-1}" x2="${W}" y2="${H-1}"></line>`+
+      bars+
+    `</svg>`+
+    `<div class="usage-chart-labels"><span>${esc(firstLbl)}</span><span>${esc(midLbl)}</span><span>${esc(lastLbl)}</span></div>`+
+  `</div>`;
+}
+function usageView(){
+  const curDays=Number(usageViewState?.days||30);
+  const curLine=String(usageViewState?.line||'');
+  const uSum=(usageViewState?.data && Number(usageViewState.data.days||30)===curDays && String(usageViewState.data.line||'')===curLine)
+    ?usageViewState.data
+    :(curDays===30&&!curLine?(data?.usage_summary||{}):(usageViewState?.data||data?.usage_summary||{}));
   const uTot=uSum.totals||{};
   const uTok=Number(uTot.total_tokens||0);
-  const uTokLbl=uTok>=1000000?`${(uTok/1000000).toFixed(2)}M`:(uTok>=1000?`${(uTok/1000).toFixed(1)}k`:String(uTok));
+  const uIn=Number(uTot.input_tokens||0);
+  const uOut=Number(uTot.output_tokens||0);
   const uCostLbl=`$${Number(uTot.estimated_cost||0).toFixed(4)}`;
   const uSavedLbl=`$${Number(uTot.cache_saved_cost||0).toFixed(4)}`;
   const uHitLbl=uTot.cache_reported_records?`${Number(uTot.cache_hit_rate||0).toFixed(1)}%`:'—';
   const uByModel=Array.isArray(uSum.by_model)?uSum.by_model:[];
   const uByLine=Array.isArray(uSum.by_line)?uSum.by_line:[];
-  const uMaxTok=Math.max(1,...uByModel.map(m=>Number(m.tokens||0)),...uByLine.map(l=>Number(l.tokens||0)));
-  const uModelsHtml=uByModel.length
-    ?`<div class="kb-learn-list">${uByModel.slice(0,6).map(m=>{
-        const mTok=Number(m.tokens||0);
-        const mLbl=mTok>=1000?`${(mTok/1000).toFixed(1)}k`:String(mTok);
-        return `<div class="kb-learn-row">
-          <div class="kb-learn-meta"><strong>${esc(m.model)} <small class="hint">(${esc(m.engine)})</small></strong><span>${esc(mLbl)} tokens · $${Number(m.cost||0).toFixed(4)}</span></div>
-          <progress class="kb-prog" value="${mTok}" max="${uMaxTok}" aria-label="${esc(m.model)} 用量"></progress>
-        </div>`;
-      }).join('')}</div>`
-    :`<div class="kb-empty-inline"><span>暂无模型用量记录</span><small>后续通过独立模型或支持用量回传的 CLI 完成阶段后，将按组织线与模型自动统计。</small></div>`;
-  const uLinesHtml=uByLine.length
-    ?`<div class="kb-usage-lines">${uByLine.map(l=>`<span class="kb-shared-pill">${esc(l.name||l.line)} · ${l.tokens>=1000?(l.tokens/1000).toFixed(1)+'k':l.tokens} tok · $${Number(l.cost||0).toFixed(4)}</span>`).join('')}</div>`
-    :'';
+  const uByDay=Array.isArray(uSum.by_day)?uSum.by_day:[];
+  const uRecent=Array.isArray(uSum.recent)?uSum.recent:[];
+  const maxModelTok=Math.max(1,...uByModel.map(m=>Number(m.tokens||0)));
+  const maxLineTok=Math.max(1,...uByLine.map(l=>Number(l.tokens||0)));
+  const peakDayTok=Math.max(0,...uByDay.map(d=>Number(d.tokens||0)));
 
-  return topbar('知识库与双向学习',button('共享规则设置','sharing')+button('添加知识源','kbadd','','primary'))+
-    `<div class="page-pad kb-page">`+
-      `<section class="kb-hero">`+
-        `<div class="kb-hero-top"><div><p class="kb-intro">这里是 AI 团队的 <strong>记忆与自进化中心</strong>：统一管理参考知识源，自动从返工验收中提炼避坑检查项，并追踪各引擎一次通过率。</p></div>`+
-        `<div class="kb-loop-chips"><span>① 提取经验</span><span>→</span><span>② 试用检查项</span><span>→</span><span>③ 反馈与调度优化</span></div></div>`+
-        `<div class="kb-kpi-grid">`+
-          `<div class="kb-kpi"><span>已绑定知识源</span><strong>${sources.length}</strong><small>${sources.filter(s=>s.enabled).length} 个启用中</small></div>`+
-          `<div class="kb-kpi"><span>防踩坑检查项</span><strong>${tips.length}</strong><small>${activeTips} 项激活/试用中</small></div>`+
-          `<div class="kb-kpi"><span>执行调度样本</span><strong>${totalSamples}</strong><small>${totalSamples?`总体一次通过率 ${passPct}%`:'待积累阶段数据'}</small></div>`+
-          `<div class="kb-kpi"><span>线内经验归档</span><strong>${notes.length}</strong><small>${reviews.length} 条判断复盘</small></div>`+
+  const lineOptions=[
+    {value:'',label:'全部组织线',shortLabel:'全部组织线',selected:!curLine},
+    ...(data?.lines||[]).map(l=>({value:l.id,label:l.name,shortLabel:l.name,selected:curLine===l.id})),
+  ];
+  const linePickerHtml=richPicker({
+    id:'usageLinePicker',
+    title:'按组织线筛选用量',
+    ariaLabel:'按组织线筛选用量',
+    layout:'compact',
+    align:'right',
+    extraClass:'usage-line-picker',
+    btnClass:'ap-form-picker-btn',
+    options:lineOptions,
+  });
+
+  const rangeBtns=[7,30,90].map(d=>
+    `<button type="button" class="usage-seg-btn ${curDays===d?'is-active':''}" data-cmd="usagedays" data-key="${d}" aria-pressed="${curDays===d}">近 ${d} 天</button>`
+  ).join('');
+
+  const modelsHtml=uByModel.length
+    ?`<div class="usage-dist-list">${uByModel.slice(0,10).map(m=>{
+        const mTok=Number(m.tokens||0);
+        const engLower=String(m.engine||'').toLowerCase();
+        const isLocal=engLower.includes('ollama')||engLower.includes('local')||engLower.includes('lmstudio');
+        const costTag=isLocal?'本地免费':`$${Number(m.cost||0).toFixed(4)}`;
+        return `<div class="usage-dist-row">`+
+          `<div class="usage-dist-meta">`+
+            `<div class="usage-dist-title"><strong>${esc(m.model)}</strong><span class="usage-tag">${esc(m.engine)}</span></div>`+
+            `<span class="usage-dist-nums">${esc(formatCompactTokens(mTok))} · ${esc(costTag)}</span>`+
+          `</div>`+
+          `<progress class="usage-prog" value="${mTok}" max="${maxModelTok}" aria-label="${esc(m.model)} 用量"></progress>`+
+        `</div>`;
+      }).join('')}</div>`
+    :`<div class="usage-empty-row"><span>暂无模型消耗记录</span><small>模型调用完成后自动按模型汇总。</small></div>`;
+
+  const linesHtml=uByLine.length
+    ?`<div class="usage-dist-list">${uByLine.map(l=>{
+        const lTok=Number(l.tokens||0);
+        return `<div class="usage-dist-row">`+
+          `<div class="usage-dist-meta">`+
+            `<div class="usage-dist-title"><strong>${esc(l.name||l.line)}</strong><span class="usage-tag">${Number(l.records||0)} 次</span></div>`+
+            `<span class="usage-dist-nums">${esc(formatCompactTokens(lTok))} · $${Number(l.cost||0).toFixed(4)}</span>`+
+          `</div>`+
+          `<progress class="usage-prog" value="${lTok}" max="${maxLineTok}" aria-label="${esc(l.name||l.line)} 用量"></progress>`+
+        `</div>`;
+      }).join('')}</div>`
+    :`<div class="usage-empty-row"><span>暂无组织线消耗记录</span><small>按各业务线独立归集用量与成本。</small></div>`;
+
+  const recentHtml=uRecent.length
+    ?`<div class="usage-recent-list">`+
+      `<div class="usage-recent-head"><span>任务 / 来源</span><span>模型</span><span>Token</span><span>费用</span><span>时间</span></div>`+
+      uRecent.map(r=>{
+        const tot=Number(r.total_tokens||(Number(r.input_tokens||0)+Number(r.output_tokens||0)+Number(r.cache_read_tokens||0)));
+        const taskLabel=r.task_title||r.task||'系统调用';
+        const titleCell=r.task
+          ?`<button type="button" class="usage-task-link" data-cmd="session" data-key="task:${esc(r.task)}">${esc(taskLabel)}</button>`
+          :`<span class="usage-task-plain">${esc(taskLabel)}</span>`;
+        const cacheTag=Number(r.cache_read_tokens||0)>0?` · 缓存 ${formatCompactTokens(r.cache_read_tokens)}`:'';
+        return `<div class="usage-recent-row">`+
+          `<div class="usage-recent-task">${titleCell}<span class="usage-tag">${esc(r.line_name||r.line)}</span></div>`+
+          `<div class="usage-recent-model truncate">${esc(r.model||r.engine)}</div>`+
+          `<div class="usage-recent-tok mono" title="输入 ${Number(r.input_tokens||0)} / 输出 ${Number(r.output_tokens||0)}${esc(cacheTag)}">${esc(formatCompactTokens(tot))}</div>`+
+          `<div class="usage-recent-cost mono">$${Number(r.estimated_cost||0).toFixed(4)}</div>`+
+          `<div class="usage-recent-time">${esc(r.created?relativeTime(r.created):'—')}</div>`+
+        `</div>`;
+      }).join('')+
+    `</div>`
+    :`<div class="usage-empty-row"><span>暂无调用明细</span><small>支持用量回传的执行记录会按时间倒序列出。</small></div>`;
+
+  return topbar('用量',button('自定义费率','usagepricing','','btn-sm'))+
+    `<div class="page-pad usage-page" id="usagePage">`+
+      `<div class="usage-toolbar">`+
+        `<div class="usage-seg" role="group" aria-label="统计时间范围">${rangeBtns}</div>`+
+        `<div class="usage-toolbar-right">${linePickerHtml}</div>`+
+      `</div>`+
+      `<section class="usage-summary-strip" aria-label="用量核心指标">`+
+        `<div class="usage-metric"><span>总 Token</span><strong>${esc(formatCompactTokens(uTok))}</strong><small>输入 ${esc(formatCompactTokens(uIn))} · 输出 ${esc(formatCompactTokens(uOut))}</small></div>`+
+        `<div class="usage-metric"><span>预估费用</span><strong>${esc(uCostLbl)}</strong><small>USD 基准 · 本地免费</small></div>`+
+        `<div class="usage-metric"><span>缓存命中率</span><strong>${esc(uHitLbl)}</strong><small>${uTot.cache_reported_records?`已节省 ${esc(uSavedLbl)}`:'未上报缓存不计入分母'}</small></div>`+
+        `<div class="usage-metric"><span>调用次数</span><strong>${Number(uTot.records||0)}</strong><small>近 ${Number(uSum.days||curDays)} 天${curLine?' · '+esc(lineName(curLine)):''}</small></div>`+
+      `</section>`+
+      `<section class="usage-section">`+
+        `<div class="usage-section-head"><h2>每日消耗趋势</h2><span class="usage-section-meta">${peakDayTok>0?`单日峰值 ${esc(formatCompactTokens(peakDayTok))} tokens`:`近 ${Number(uSum.days||curDays)} 天`}</span></div>`+
+        `${renderUsageTrendSvg(uByDay)}`+
+      `</section>`+
+      `<section class="usage-split">`+
+        `<div class="usage-section">`+
+          `<div class="usage-section-head"><h2>按模型消耗</h2><span class="usage-section-meta">${uByModel.length} 个模型</span></div>`+
+          `${modelsHtml}`+
+        `</div>`+
+        `<div class="usage-section">`+
+          `<div class="usage-section-head"><h2>按组织线消耗</h2><span class="usage-section-meta">${uByLine.length} 条组织线</span></div>`+
+          `${linesHtml}`+
         `</div>`+
       `</section>`+
-      `<section class="kb-band" id="kbUsageBand">`+
-        `<div class="kb-band-head"><div><h2>Token 用量与成本（近 ${Number(uSum.days||30)} 天）</h2><small>未上报缓存指标的上游不计入缓存命中率；支持自定义每百万 Token 费率</small></div>${button('自定义费率','usagepricing','','btn-sm')}</div>`+
-        `<div class="kb-kpi-grid kb-usage-kpis">`+
-          `<div class="kb-kpi"><span>总 Token</span><strong>${esc(uTokLbl)}</strong><small>${Number(uTot.records||0)} 次调用记录</small></div>`+
-          `<div class="kb-kpi"><span>缓存命中率</span><strong>${esc(uHitLbl)}</strong><small>${Number(uTot.cache_reported_records||0)} 条含缓存明细</small></div>`+
-          `<div class="kb-kpi"><span>预估费用</span><strong>${esc(uCostLbl)}</strong><small>USD 基准估算</small></div>`+
-          `<div class="kb-kpi"><span>缓存已节省</span><strong>${esc(uSavedLbl)}</strong><small>${Number(uTot.cache_read_tokens||0)} 命中 Token</small></div>`+
-        `</div>`+
-        uModelsHtml+uLinesHtml+
-      `</section>`+
-      `<section class="kb-band">`+
-        `<div class="kb-band-head"><div><h2>已绑定知识源与共享方法</h2><small>按组织线挂载外部文档；同一方法经确认后可跨线共享</small></div></div>`+
-        `${kbCards()}`+
-        `<div class="kb-shared-strip"><span class="kb-shared-label">共享技术方法</span><div class="kb-shared-tags">${sharedHtml}</div></div>`+
-      `</section>`+
-      `<section class="kb-band">`+
-        `<div class="kb-band-head"><div><h2>自动提炼的检查项</h2><small>从返工与验收缺陷中提炼，会在同组织线后续开工前自动提醒避坑</small></div><span class="kb-band-count">${tips.length} 条</span></div>`+
-        (tips.length?`<div class="kb-tips-grid">${tipCardsHtml}</div>`:empty('暂无试用检查项','任务返工后，可复用的检查项会出现在这里。'))+
-      `</section>`+
-      `<section class="kb-band">`+
-        `<div class="kb-band-head"><div><h2>执行调度学习</h2><small>记录各组织线在不同流程与引擎上的阶段一次通过表现</small></div>${button('学习设置','learning','','btn-sm')}</div>`+
-        `${learnHtml}`+
-      `</section>`+
-      `<section class="kb-band">`+
-        `<div class="kb-band-head"><div><h2>线内经验</h2><small>已完成任务自动归纳的可复用结论（仅保留同组织线可见范围）</small></div><span class="kb-band-count">${notes.length} 条</span></div>`+
-        `${notesHtml}`+
-      `</section>`+
-      `<section class="kb-band">`+
-        `<div class="kb-band-head"><div><h2>判断复盘</h2><small>交付后对照派工前预判与实际验收结果</small></div><span class="kb-band-count">${reviews.length} 条</span></div>`+
-        `${reviewsHtml}`+
+      `<section class="usage-section">`+
+        `<div class="usage-section-head"><h2>近期调用明细</h2><span class="usage-section-meta">${uRecent.length} 条记录</span></div>`+
+        `${recentHtml}`+
       `</section>`+
     `</div>`;
 }
@@ -4988,6 +5059,7 @@ function render(opts={}){
   else if(page==='schedules'||page==='flows')body=schedulesView();
   else if(page==='skills'&&typeof skillsView==='function')body=skillsView();
   else if(page==='knowledge')body=knowledgeView();
+  else if(page==='usage')body=usageView();
   else if(page==='settings')body=settingsView({modal:false});
   else body=typeof goalsView==='function'?goalsView():(topbar('目标',button('新增目标','goal','','primary'))+'<section class="page-pad"><div class="grid">'+empty('尚无长期目标','设置成功标准后可以逐项确认任务。')+'</div></section>');
   renderAppTitlebar();

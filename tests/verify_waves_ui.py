@@ -71,6 +71,16 @@ def main():
                 model="gpt-5",
                 usage_data={"input_tokens": 4000, "output_tokens": 600, "cache_reported": False},
             )
+            usage.record_usage(
+                db,
+                task_id="seed-3",
+                line_id="personal",
+                stage=0,
+                engine="model:conn_ollama",
+                model="qwen3:4b-instruct-2507-q4_K_M",
+                usage_data={"input_tokens": 12000, "output_tokens": 3000, "cache_reported": False},
+            )
+            db.execute("UPDATE usage_records SET created = created - 86400 WHERE task = 'seed-3'")
             # Create running task for queue & context meter check
             run_tid = create_candidate(db, {
                 "line": "personal",
@@ -119,7 +129,7 @@ def main():
             page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
             page.on("console", lambda m: errors.append(m.text) if ("Content Security Policy" in m.text or m.type == "error") else None)
             page.goto(url + "/#pair=" + code)
-            page.locator(".mc-home-page" if width <= 760 else "#officeCanvas").wait_for()
+            page.locator(".mc-home-page" if width <= 760 else "#nav").wait_for()
             return page
 
         try:
@@ -130,18 +140,22 @@ def main():
                 b.locator("#themeToggle").click()
                 b.wait_for_timeout(150)
 
-            # 1. Knowledge Usage & Cost Band (Dark + Light)
-            b.locator('#nav [data-key="knowledge"]').click()
-            b.locator("#kbUsageBand").wait_for()
-            usage_txt = b.locator("#kbUsageBand").inner_text()
+            # 1. Standalone Usage Page (Dark + Light) + Simplified Knowledge Page
+            b.locator('#nav [data-key="usage"]').click()
+            b.locator("#usagePage").wait_for()
+            usage_txt = b.locator("#usagePage").inner_text()
             assert "66.7%" in usage_txt, f"Expected 66.7% cache hit rate in: {usage_txt}"
             assert "$" in usage_txt
+            assert b.locator("#usagePage .usage-chart-svg").count() == 1
+            assert b.locator("#usagePage .usage-recent-row").count() >= 1
             _assert_no_bare_selects(b)
             assert b.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            b.screenshot(path=str(OUT_DIR / "01-kb-usage-dark.png"))
+            b.screenshot(path=str(OUT_DIR / "01-usage-dark.png"))
 
-            # Test Custom Pricing Modal
-            b.locator('#kbUsageBand [data-cmd="usagepricing"]').click()
+            # Test range toggle + Custom Pricing Modal
+            b.locator('#usagePage [data-cmd="usagedays"][data-key="7"]').click()
+            b.wait_for_timeout(180)
+            b.locator('#appTitlebar [data-cmd="usagepricing"]').click()
             b.locator("#modal #usagepricingform").wait_for()
             b.locator('#modal #usagepricingform button[type="submit"]').click()
             b.wait_for_function("() => !document.getElementById('modal').open")
@@ -149,9 +163,15 @@ def main():
             # Switch to Light theme and capture
             b.locator("#themeToggle").click()
             b.wait_for_timeout(180)
-            b.screenshot(path=str(OUT_DIR / "02-kb-usage-light.png"))
+            b.screenshot(path=str(OUT_DIR / "02-usage-light.png"))
+            # Also check simplified Knowledge page
+            b.locator('#nav [data-key="knowledge"]').click()
+            b.locator("#knowledgePage").wait_for()
+            assert b.locator("#kbUsageBand").count() == 0
+            b.screenshot(path=str(OUT_DIR / "02b-knowledge-light.png"))
             b.locator("#themeToggle").click()
             b.wait_for_timeout(150)
+            b.screenshot(path=str(OUT_DIR / "02c-knowledge-dark.png"))
 
             # 2. Running Task Queue Bar + Context Meter Pill (below answer, borderless compact model picker)
             b.evaluate(f"openSession('task', '{run_tid}')")
@@ -239,8 +259,8 @@ def main():
 
             # 6. Mobile 390x844 Check
             a = open_paired_page(390, 844, "waves-mobile")
-            a.evaluate("page = 'knowledge'; render();")
-            a.locator("#kbUsageBand").wait_for()
+            a.evaluate("page = 'usage'; render();")
+            a.locator("#usagePage").wait_for()
             assert a.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             a.screenshot(path=str(OUT_DIR / "07-mobile-usage-390.png"))
 

@@ -1329,25 +1329,24 @@ def claim(db, available, line=None, *, remote=False):
                          (c["id"],))
             documents = []
             shared = []
+            memory_trace = []
         else:
-            notes = rows(db,"""SELECT n.id,n.body FROM notes n WHERE n.line=? OR EXISTS
+            # Explicit user references always take priority (never gated by auto-memory budget)
+            explicit_refs = rows(db,"""SELECT n.id,n.body FROM notes n WHERE EXISTS
                             (SELECT 1 FROM refs r WHERE r.task=? AND r.note=n.id) ORDER BY created DESC LIMIT 5""",
-                         (c["line"],c["id"]))
-            feedback_notes = rows(db,"""SELECT f.lesson AS body FROM feedback f JOIN tasks t ON t.id=f.task
-                              JOIN candidates c ON c.id=t.id WHERE t.line=? AND c.flow=? AND f.lesson!=''
-                              ORDER BY f.updated DESC LIMIT 3""",(c["line"],c["flow"]))
-            if one(db,"SELECT learn FROM lines WHERE id=?",(c["line"],))["learn"]:
-                notes.extend(feedback_notes)
-                from .learning import prompt_tip
-                tip=prompt_tip(db,c)
-                if tip:
-                    notes.append(tip)
+                         (c["id"],))
+            from .learning import select_task_memory
+            auto_notes, memory_trace = select_task_memory(db, c, stage=stage, phase_name=phase_name)
+            seen_ids = {r["id"] for r in explicit_refs}
+            notes = list(explicit_refs) + [n for n in auto_notes if n["id"] not in seen_ids]
             from .knowledge import context as knowledge_context
             documents = knowledge_context(db,c["line"])
             notes.extend(documents)
             if documents:
                 event(db,c["id"],"knowledge","本阶段知识版本："+pack([
                     {"source":d["id"],"name":d["name"],"revision":d["revision"]} for d in documents]))
+            if memory_trace:
+                event(db,c["id"],"memory",pack({"stage":stage,"items":memory_trace}))
             shared = rows(db,"SELECT DISTINCT key FROM meta WHERE key LIKE 'shared:%'")
         material = rows(db,"SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id DESC LIMIT 10",(c["id"],))
         db.execute("UPDATE tasks SET status='running',lease=?,expires=?,tries=tries+1,reason='',wake=0,updated=? WHERE id=?",

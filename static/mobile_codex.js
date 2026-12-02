@@ -716,6 +716,7 @@ function renderMobileDrawerHtml() {
     { label: '定时任务', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
     { label: 'Skills', cmd: 'page', key: 'skills', icon: ICONS.skills, active: page === 'skills' },
     { label: '知识库', cmd: 'page', key: 'knowledge', icon: ICONS.book, active: page === 'knowledge' },
+    { label: '用量', cmd: 'page', key: 'usage', icon: ICONS.barChart, active: page === 'usage' },
     { label: '接入与终端', cmd: 'page', key: 'settings', icon: ICONS.settings, active: page === 'settings' },
   ];
 
