@@ -165,6 +165,7 @@ async function openSession(kind,id){
   const taskItem=data?.tasks?.find(x=>x.id===id);
   const resolvedKind=taskItem?'task':(candItem?'candidate':normKind);
   const matched=taskItem||candItem;
+  const prevLine=line;
   if(line&&matched?.line&&matched.line!==line){
     line=matched.line;
     if(typeof resetOfficeDraftOnOrgSwitch==='function')resetOfficeDraftOnOrgSwitch();
@@ -187,6 +188,7 @@ async function openSession(kind,id){
   }
   sessionTarget={kind:resolvedKind,id};
   page='session';
+  const canSyncSb=typeof syncSidebarActiveSelection==='function'&&syncSidebarActiveSelection('session',`${resolvedKind}:${id}`);
   if(resolvedKind==='task'){
     const live=data?.tasks?.find(x=>x.id===id);
     if(live&&isTaskDetailStale(sessionTaskDetail,live)){
@@ -197,14 +199,14 @@ async function openSession(kind,id){
     }else if(sessionTaskDetail?.id===id){
       editingTask=sessionTaskDetail;
     }
-    render();
+    render({syncSidebarOnly:canSyncSb});
     scrollSessionPane(live?.status!=='done');
     autoAckDeliveredTask(id);
     return;
   }
   focusedId=id;
   editingTask=null;
-  render();
+  render({syncSidebarOnly:canSyncSb});
   resetPageScroll();
 }
 async function switchMainMode(targetMode){
@@ -2543,7 +2545,7 @@ async function command(cmd,key,triggerEl=null){
       settingsOpen=false;
       const [sk,...rest]=String(key||'').split(':'),sid=rest.join(':');
       const sLine=(data?.tasks||[]).find(x=>x.id===sid)?.line||(data?.candidates||[]).find(x=>x.id===sid)?.line||'';
-      for(const k of [...expandedOrgLists])if(k!=='__archived__'&&k!=='__recents__'&&k!==sLine)expandedOrgLists.delete(k);
+      for(const k of [...expandedOrgLists])if(k!=='__archived__'&&k!=='__recents__'&&k!=='__flat__'&&k!==sLine)expandedOrgLists.delete(k);
       await openSession(sk,sid);
       break;
     }
@@ -2650,9 +2652,11 @@ async function command(cmd,key,triggerEl=null){
     case 'thread':{
       if(typeof setCtxMaximized==='function')setCtxMaximized(false);
       settingsOpen=false;
+      const instantMatched=typeof syncSidebarActiveSelection==='function'&&syncSidebarActiveSelection('thread',String(key||''));
       const t=await api('/api/agent/thread/'+key);
-      for(const k of [...expandedOrgLists])if(k!=='__archived__'&&k!=='__recents__'&&k!==(t.line||''))expandedOrgLists.delete(k);
-      activeThread=t;sessionTarget={kind:'thread',id:t.id};canvasTask=null;leaveDetail();page='agent';render();scrollChatBottom();break;
+      let collapsedAny=false;
+      for(const k of [...expandedOrgLists])if(k!=='__archived__'&&k!=='__recents__'&&k!=='__flat__'&&k!==(t.line||'')){expandedOrgLists.delete(k);collapsedAny=true;}
+      activeThread=t;sessionTarget={kind:'thread',id:t.id};canvasTask=null;leaveDetail();page='agent';render({syncSidebarOnly:instantMatched&&!collapsedAny});scrollChatBottom();break;
     }
     case 'prompt':await sendAgentMessage(key);break;
     case 'canvas':await openCanvas(key);break;

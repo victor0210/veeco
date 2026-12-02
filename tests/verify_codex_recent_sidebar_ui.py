@@ -164,6 +164,18 @@ def run():
             snip = thread_card.locator(".sb-feed-snippet").inner_text()
             assert "57048bc" in snip and "**" not in snip and "`" not in snip, snip
 
+            # Verify clicking sidebar sessions updates active highlight IN PLACE (same DOM node, zero flash)
+            page.evaluate("window.__sbRowNode = document.querySelector('#orgs .sb-feed-item[data-key=\"task:t_today_1\"]');")
+            page.locator('#orgs .sb-feed-item[data-key="task:t_today_1"]').click()
+            page.locator(".session-workspace").wait_for(state="visible")
+            assert page.evaluate("document.querySelector('#orgs .sb-feed-item[data-key=\"task:t_today_1\"]') === window.__sbRowNode"), "Clicking session must NOT rebuild sidebar DOM"
+            assert page.locator('#orgs .sb-feed-item[data-key="task:t_today_1"].active').count() == 1
+            page.evaluate("window.__sbThreadNode = document.querySelector('#orgs .sb-feed-item[data-cmd=\"thread\"]');")
+            page.locator('#orgs .sb-feed-item[data-cmd="thread"]').first.click()
+            page.locator(".chat-stream").wait_for(state="visible")
+            assert page.evaluate("document.querySelector('#orgs .sb-feed-item[data-cmd=\"thread\"]') === window.__sbThreadNode"), "Clicking thread must NOT rebuild sidebar DOM"
+            assert page.locator('#orgs .sb-feed-item[data-cmd="thread"].active').count() == 1
+
             page.locator('#orgs .sb-feed-item', has_text="排查 tongbu01 解锁隔离恢复失败").click()
             page.locator(".session-workspace").wait_for(state="visible")
             page.evaluate("applyTheme('dark'); render();")

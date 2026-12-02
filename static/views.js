@@ -3210,8 +3210,67 @@ function renderAppTitlebar(){
   <div id="tbBrowserSlot" class="tb-browser-slot" ${browserInTitlebar?'':'hidden'}></div>`;
   if(typeof renderBrowserTitlebarTabs==='function')renderBrowserTitlebarTabs();
 }
+function syncSidebarActiveSelection(overrideCmd,overrideKey){
+  if(typeof document==='undefined')return false;
+  const sb=document.getElementById('sidebar');
+  if(!sb)return false;
+  let targetCmd=overrideCmd||'';
+  let targetKey=overrideKey||'';
+  if(!targetCmd){
+    if(page==='agent'&&activeThread?.id){targetCmd='thread';targetKey=String(activeThread.id);}
+    else if(page==='session'&&sessionTarget?.id){targetCmd='session';targetKey=`${sessionTarget.kind||'task'}:${sessionTarget.id}`;}
+    else if(page==='office'&&typeof officeState!=='undefined'&&officeState?.selected?.id){targetCmd='session';targetKey=`${officeState.selected.kind||'task'}:${officeState.selected.id}`;}
+  }
+  let matched=false;
+  sb.querySelectorAll('.sb-tree-row').forEach(row=>{
+    const btn=row.querySelector('.sb-tree-item');
+    const hit=Boolean(targetCmd&&btn&&btn.dataset.cmd===targetCmd&&btn.dataset.key===targetKey);
+    row.classList.toggle('is-active',hit);
+    if(btn)btn.classList.toggle('active',hit);
+    if(hit)matched=true;
+  });
+  sb.querySelectorAll('.sb-org-group').forEach(grp=>{
+    const orgBtn=grp.querySelector('.sb-org-btn[data-cmd="org"]');
+    const oid=orgBtn?.dataset.key||'';
+    const isAct=Boolean(oid&&line===oid);
+    grp.classList.toggle('is-scoped',isAct);
+    const head=grp.querySelector('.sb-org-head');
+    if(head)head.classList.toggle('is-active',isAct);
+    if(orgBtn)orgBtn.classList.toggle('active',isAct);
+  });
+  return matched;
+}
 function shell(opts={}){
   $('#sidebar').hidden=false;$('#nav').hidden=false;$('#mobileNav').hidden=false;
+  if(opts?.syncSidebarOnly&&document.querySelector('#orgs .sb-tree-item')){
+    if(!opts?.skipTitlebar)renderAppTitlebar();
+    const matched=syncSidebarActiveSelection();
+    if(matched){
+      document.querySelectorAll('#nav .sb-rail-btn').forEach(btn=>{
+        const k=btn.dataset.key;
+        const cur=k==='agent'?(page==='agent'||page==='session'):page===k;
+        btn.classList.toggle('active',cur);
+        if(cur)btn.setAttribute('aria-current','page');
+        else btn.removeAttribute('aria-current');
+      });
+      const offBtn=document.querySelector('#officeNav .sb-rail-btn');
+      if(offBtn){
+        const cur=page==='office'||page==='skins';
+        offBtn.classList.toggle('active',cur);
+        if(cur)offBtn.setAttribute('aria-current','page');
+        else offBtn.removeAttribute('aria-current');
+      }
+      const setBtn=document.querySelector('#settingsNav .sb-rail-btn');
+      if(setBtn){
+        const cur=Boolean(settingsOpen||page==='settings');
+        setBtn.classList.toggle('active',cur);
+        if(cur)setBtn.setAttribute('aria-current','page');
+        else setBtn.removeAttribute('aria-current');
+      }
+      document.body.classList.toggle('detail-open',!!detailId);
+      return;
+    }
+  }
   const sbMob=$('#sbMobileConnect');
   if(sbMob){sbMob.hidden=false;sbMob.innerHTML=`${ICONS.phone}<span>${esc(tr('sidebar.connectMobile',{},'手机连接'))}</span>`;}
   if(!opts?.skipTitlebar)renderAppTitlebar();
@@ -4886,7 +4945,7 @@ function schedulesView(){
       <section class="sched-main-pane">${mainHtml}</section>
     </div>`;
 }
-function render(){
+function render(opts={}){
   if(typeof hideApTooltip==='function')hideApTooltip();
   if(!data){
     const sm=document.getElementById('settingsModalRoot');
@@ -4909,7 +4968,7 @@ function render(){
   const oldBrTask=oldBr?.dataset.scrollKey?.split(':')[0]||'',oldBrTop=oldBr?.scrollTop||0;
   const oldBrPin=Boolean(oldBr&&(oldBr.scrollHeight-oldBr.scrollTop-oldBr.clientHeight)<80);
   if(typeof recordNavSnapshot==='function')recordNavSnapshot();
-  shell({skipTitlebar:true});
+  shell({skipTitlebar:true,syncSidebarOnly:Boolean(opts?.syncSidebarOnly)});
   if(typeof renderContextSidePanel==='function')renderContextSidePanel();
   if(page!=='office'&&typeof officeState!=='undefined'&&officeState.fullStage){
     officeState.fullStage=false;officeState.floatDrawerOpen=false;
