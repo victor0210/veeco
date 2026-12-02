@@ -286,6 +286,19 @@ class TaskTodolistTests(unittest.TestCase):
             self.assertEqual(failed_todo["items"][0]["status"], "failed")
             self.assertIn("权限受限", failed_todo["items"][0]["note"])
 
+    def test_brain_caller_never_hijacks_unconfigured_host_deepseek_env(self) -> None:
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-host-leak", "APLIOT_AGENT_MODE": "auto"}, clear=False):
+            with self.store.connect() as db:
+                self.assertIsNone(task_todolist._resolve_brain_caller(db, self.store.root))
+                ctx = goals_plans.read_goal_propose_context(
+                    db,
+                    self.store.root,
+                    {"line": "personal", "intent": "整理季度计划"},
+                )
+                self.assertFalse(ctx["has_deepseek_key"])
+
 
 if __name__ == "__main__":
     unittest.main()

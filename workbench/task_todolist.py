@@ -544,25 +544,14 @@ def _resolve_brain_caller(db, store_root: Path | str | None, chat_fn=None):
     if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return None
     from . import providers
-    from .deepseek_bridge import call_deepseek_chat
 
     active_prov = providers.resolve_active_provider(db, store_root)
-    if active_prov and active_prov.get("key_configured"):
+    if active_prov and active_prov.get("key_configured") and active_prov.get("manually_configured", True):
         label = str(active_prov.get("label") or active_prov.get("id") or "AI 大脑").strip()
         return {
             "provider": active_prov,
             "label": f"{label} 大脑" if "大脑" not in label else label,
             "chat_fn": lambda payload, timeout=10: providers.call_provider_chat(active_prov, payload, timeout=timeout),
-        }
-    ds_items = providers.list_providers(db, store_root).get("items") or []
-    ds_row = next((p for p in ds_items if p.get("id") == "deepseek"), None)
-    has_ds = bool((os.getenv("DEEPSEEK_API_KEY") or "").strip()) or bool(ds_row and ds_row.get("key_configured"))
-    if has_ds:
-        model_id = (os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat").strip() or "deepseek-chat"
-        return {
-            "provider": {"model": model_id},
-            "label": "DeepSeek 大脑",
-            "chat_fn": lambda payload, timeout=10: call_deepseek_chat(payload, timeout=timeout),
         }
     return None
 

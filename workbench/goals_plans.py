@@ -435,7 +435,7 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
     active_prov = providers.resolve_active_provider(db, store_root)
     fast_prov = active_prov if (active_prov and active_prov.get("key_configured")) else None
     ds_row = next((p for p in providers.list_providers(db, store_root).get("items", []) if p["id"] == "deepseek"), None)
-    has_ds = bool((os.getenv("DEEPSEEK_API_KEY") or "").strip()) or bool(ds_row and ds_row.get("key_configured"))
+    has_ds = bool(ds_row and ds_row.get("manually_configured") and ds_row.get("key_configured"))
     return {
         "line": target_line,
         "line_name": line_row["name"],
