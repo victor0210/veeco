@@ -2093,12 +2093,20 @@ function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok
 function _wfRenderRadarGraphicHtml(scanning) {
   const ico = (id, lbl) => (typeof cliIcon === 'function' ? cliIcon(id, lbl) : _WF_MODEL_SVG);
   const nodes = [
-    { cls: 'n1', id: 'codex', label: 'Codex' },
-    { cls: 'n2', id: 'claude', label: 'Claude Code' },
-    { cls: 'n3', id: 'antigravity', label: 'Antigravity' },
-    { cls: 'n4', id: 'cursor', label: 'Cursor' },
-    { cls: 'n5', id: 'hermes', label: 'Hermes' },
-    { cls: 'n6', id: 'ollama', label: 'Ollama' },
+    { cls: 'n1 is-lg', id: 'codex', label: 'Codex' },
+    { cls: 'n2 is-sm', id: 'gemini', label: 'Gemini' },
+    { cls: 'n3 is-lg', id: 'claude', label: 'Claude Code' },
+    { cls: 'n4 is-sm', id: 'deepseek', label: 'DeepSeek' },
+    { cls: 'n5', id: 'cursor', label: 'Cursor' },
+    { cls: 'n6 is-lg', id: 'antigravity', label: 'Antigravity' },
+    { cls: 'n7 is-sm', id: 'qwen', label: 'Qwen' },
+    { cls: 'n8 is-sm', id: 'grok', label: 'Grok' },
+    { cls: 'n9', id: 'opencode', label: 'OpenCode' },
+    { cls: 'n10 is-lg', id: 'hermes', label: 'Hermes' },
+    { cls: 'n11 is-sm', id: 'copilot', label: 'Copilot' },
+    { cls: 'n12', id: 'ollama', label: 'Ollama' },
+    { cls: 'n13 is-sm', id: 'kimi', label: 'Kimi' },
+    { cls: 'n14 is-sm', id: 'openclaw', label: 'OpenClaw' },
   ];
   return `<div class="wf-sonar-field ${scanning ? 'is-active' : 'is-idle'}" aria-hidden="true">
     <div class="wf-sonar-grid">
@@ -2213,8 +2221,34 @@ function _wfObStep1ScanHtml(ob) {
     ...orderedSources.map(s => `<button type="button" class="wf-skill-tab ${activeSource === s ? 'is-active' : ''}" data-cmd="wfobskillsource" data-key="${esc(s)}">${esc(_wfSkillSourceLabel(s))} <span>${srcCounts[s]}</span></button>`),
   ].join('');
 
+  const defOpts = _wfObPickedEngineOptions(ob);
+  const curDef = _wfObResolveDefaultEngine(ob);
+  ob.selectedDefaultEngine = curDef;
+  const defCardHtml = (defOpts.length && typeof richPicker === 'function')
+    ? `<section class="wf-ob-default-card" aria-label="默认执行引擎">
+        <div class="wf-ob-default-copy">
+          <strong>默认执行引擎</strong>
+          <small>新会话将默认使用此引擎</small>
+        </div>
+        <div class="wf-ob-default-ctrl">
+          ${richPicker({
+            id: 'wfObDefaultEngine',
+            name: 'default_engine',
+            title: '选择默认执行引擎',
+            ariaLabel: '选择默认执行引擎',
+            layout: 'compact',
+            align: 'right',
+            extraClass: 'select-pill-form',
+            btnClass: 'ap-form-picker-btn',
+            options: defOpts.map(o => ({ ...o, selected: o.value === curDef })),
+          })}
+        </div>
+      </section>`
+    : '';
+
   return `<div class="wf-ob-split wf-ob-scan-done">
     <aside class="wf-ob-left" aria-label="本机执行引擎与模型">
+      ${defCardHtml}
       <section class="wf-ob-col-sec">
         <div class="wf-ob-sec-head">
           <strong>主干 Agent</strong>
@@ -2324,8 +2358,6 @@ function _wfObStep1ScanHtml(ob) {
           })).join('')}
         </div>` : '<p class="hint">独立模型默认不自动扫描，可点击右上角「+ 手动添加」接入。</p>'}
       </section>
-
-      ${missingNames.length ? `<p class="wf-missing-note" title="${esc(missingNames.join(' · '))}">还支持自动识别：${esc(missingNames.slice(0, 9).join(' · '))}${missingNames.length > 9 ? ' 等' : ''}</p>` : ''}
     </aside>
 
     <section class="wf-ob-right" aria-label="配套扫描到的 Skills">
@@ -2392,33 +2424,11 @@ function renderWorkflowOnboardingOverlay() {
 
   const bodyHtml = `<div class="wf-ob-pane">${_wfObStep1ScanHtml(ob)}</div>`;
 
-  const defOpts = (ob.scanned && !ob.scanning) ? _wfObPickedEngineOptions(ob) : [];
-  const curDef = _wfObResolveDefaultEngine(ob);
-  ob.selectedDefaultEngine = curDef;
-  const defPickerHtml = (defOpts.length && typeof richPicker === 'function')
-    ? `<div class="wf-ob-default-pick">
-        <span class="wf-ob-default-lbl">默认引擎</span>
-        ${richPicker({
-          id: 'wfObDefaultEngine',
-          name: 'default_engine',
-          title: '选择默认执行引擎',
-          ariaLabel: '选择默认执行引擎',
-          layout: 'compact',
-          extraClass: 'select-pill-inline',
-          btnClass: 'ap-form-picker-btn',
-          options: defOpts.map(o => ({ ...o, selected: o.value === curDef })),
-        })}
-      </div>`
-    : '';
-
   const startBtnLabel = !ob.scanned
     ? '请先扫描本机或手动添加至少 1 个 Agent'
     : (pickedCount > 0 ? '立即开始使用 →' : '请至少勾选 1 个 Agent 或模型');
   const footLeftHtml = (ob.scanned && !ob.scanning)
-    ? `<div class="wf-ob-foot-left-row">
-        <span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>
-        ${defPickerHtml}
-      </div>`
+    ? `<span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>`
     : '';
   const showChrome = Boolean(ob.scanned && !ob.scanning);
   const footHtml = showChrome
