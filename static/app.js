@@ -2360,7 +2360,9 @@ async function command(cmd,key,triggerEl=null){
       saveSbView();
       closeOrgViewMenu();
       if(typeof hideApTooltip==='function')hideApTooltip();
-      render();
+      const sc=document.querySelector('#sidebar .sb-tree-scroll');
+      if(sc)sc.scrollTop=0;
+      shell({skipTitlebar:true});
       break;
     }
     case 'sbviewsub':{const row=triggerEl?.closest?.('[data-submenu]');if(row)openOrgViewSubmenu(row.dataset.submenu,row);break;}

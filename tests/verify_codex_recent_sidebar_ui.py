@@ -183,20 +183,33 @@ def run():
             page.wait_for_timeout(180)
             page.screenshot(path=str(OUT_DIR / "05-codex-sidebar-light.png"))
 
-            # Verify toggle button stays in same X slot with consistent 2-icon header (clock + new project) & active highlight
+            # Verify toggle button stays in exact same X & Y pixel slot (zero jitter) and does NOT tear down #root
+            page.evaluate("window.__rootSentinel = document.querySelector('#root').firstElementChild;")
             toggle_flat_box = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
             assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 1
             assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 2
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
             page.locator('#orgs .sb-org-group').first.wait_for()
+            assert page.evaluate("document.querySelector('#root').firstElementChild === window.__rootSentinel"), "#root must not re-render on sidebar view toggle"
             toggle_proj_box = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
             assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 0
             assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 2
-            assert abs(toggle_flat_box["x"] - toggle_proj_box["x"]) <= 1.5, (toggle_flat_box, toggle_proj_box)
+            assert abs(toggle_flat_box["x"] - toggle_proj_box["x"]) <= 0.5, (toggle_flat_box, toggle_proj_box)
             page.screenshot(path=str(OUT_DIR / "06-project-tree-toggled-light.png"))
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
             page.locator('#orgs .sb-feed').wait_for()
+            toggle_flat_box2 = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
+            assert abs(toggle_flat_box["x"] - toggle_flat_box2["x"]) <= 0.5 and abs(toggle_flat_box["y"] - toggle_flat_box2["y"]) <= 0.5, (toggle_flat_box, toggle_flat_box2)
             assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 1
+            # Also verify zero Y jitter when no pinned items exist
+            page.evaluate("() => { for (const t of data.tasks) t.pinned_at = 0; shell({skipTitlebar: true}); }")
+            b_flat = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
+            page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+            page.locator('#orgs .sb-org-group').first.wait_for()
+            b_proj = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
+            assert abs(b_flat["x"] - b_proj["x"]) <= 0.5 and abs(b_flat["y"] - b_proj["y"]) <= 0.5, (b_flat, b_proj)
+            page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+            page.locator('#orgs .sb-feed').wait_for()
 
             bare_selects = page.evaluate("document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length")
             assert bare_selects == 0, f"Bare selects found: {bare_selects}"
