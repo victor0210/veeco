@@ -4908,8 +4908,14 @@ function renderCfAttachments(atts){
   if(!list.length)return '';
   return `<div class="cf-user-atts">${list.map(a=>`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||'图片')}" loading="lazy"></button>`).join('')}</div>`;
 }
+function stripSystemContextFooter(text){
+  const raw=String(text||'');
+  const idx=raw.search(/\n\n---\n(?:延续参考对话|延续参考任务)：/);
+  return idx>0?raw.slice(0,idx).trimEnd():raw;
+}
 function renderCfUserTurn(text,atts,extraHtml=''){
-  const bodyHtml=typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(text||'',{mode:'pill'}):esc(text||'');
+  const cleanText=stripSystemContextFooter(text||'');
+  const bodyHtml=typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(cleanText,{mode:'pill'}):esc(cleanText);
   return `<div class="cf-user">${renderCfAttachments(atts)}<div class="cf-user-pill">${bodyHtml}</div>${extraHtml}</div>`;
 }
 const SCHEDULE_PRESETS = [

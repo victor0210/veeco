@@ -91,7 +91,7 @@ function syncAllKbMentionBackdrops(rootEl){
   scope.querySelectorAll?.('textarea[data-kb-mention="1"]').forEach(syncKbMentionBackdrop);
 }
 
-function renderBoundKbChips({ lineId = '', threadId = '', taskId = '' } = {}){
+function renderBoundKbChips({ lineId = '', threadId = '', taskId = '', inline = false } = {}){
   const bindings=data?.knowledge_bindings||{};
   const allSources=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
   if(!allSources.length)return '';
@@ -110,12 +110,14 @@ function renderBoundKbChips({ lineId = '', threadId = '', taskId = '' } = {}){
     ordered.push({src:byId.get(id),inLine,scopeKind,scopeId,alsoSession:(inLine&&(threadSet.has(id)||taskSet.has(id)))});
   }
   if(!ordered.length)return '';
-  return `<div class="kb-ref-strip" aria-label="已引用知识库">${ordered.map(it=>{
-    const scopeLbl=it.inLine?'项目共享':'会话引用';
+  const chips=ordered.map(it=>{
+    const scopeTip=it.inLine?'本项目共享 · 点击 × 取消':'本会话引用 · 点击 × 取消';
     const extraKey=it.alsoSession?(threadId?`|thread:${threadId}`:(taskId?`|task:${taskId}`:'')):'';
     const unbindKey=`${it.scopeKind}:${it.scopeId}:${it.src.id}${extraKey}`;
-    return `<span class="kb-ref-chip">${ICONS.book}<span class="kb-ref-name truncate">@${esc(it.src.name)}</span><small>${scopeLbl}</small><button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="取消引用">×</button></span>`;
-  }).join('')}</div>`;
+    return `<span class="kb-ref-chip" title="${esc(scopeTip)}"><span class="kb-ref-name truncate">@${esc(it.src.name)}</span><button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="${esc(scopeTip)}">×</button></span>`;
+  }).join('');
+  if(inline)return `<span class="kb-ref-inline" aria-label="已引用知识库">${chips}</span>`;
+  return `<div class="kb-ref-strip" aria-label="已引用知识库">${chips}</div>`;
 }
 
 function renderProposalCard(kind, pid){
@@ -546,13 +548,13 @@ function agentView(){
                   ${gitPickerOpts.length
                     ?richPicker({id:'agentGitMode',name:'git_mode',title:activeLineObj.name,ariaLabel:'切换项目分支与隔离模式',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:gitPickerOpts})
                     :''}
+                  ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||''),inline:true})}
                 </div>
                 ${hasCtxStats?`<div class="composer-ctx-right desktop-only">
                   ${g.candidates.length?`<button type="button" class="composer-ctx-stat" data-cmd="summon" data-key="candidates"><i></i><span>待确认 ${g.candidates.length}</span></button>`:''}
                   ${g.blocked.length?`<button type="button" class="composer-ctx-stat is-warn" data-cmd="summon" data-key="blocked"><i></i><span>例外 ${g.blocked.length}</span></button>`:''}
                 </div>`:''}
               </div>
-              ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||'')})}
               <form id="agentForm" class="composer-box">
                 <div class="kb-mention-wrap">
                   <div class="kb-mention-backdrop" aria-hidden="true"></div>
@@ -685,7 +687,10 @@ function sessionView(){
   }
 
   const curAnchorId=`ses-r-${latestUser?.round||roundCount}`;
-  sessionTurnItems.push({id:curAnchorId,text:String(latestUser?.text||t.body||t.title||''),at:Number(latestUser?.at||t.created||0),kind:''});
+  const cleanLatestText=typeof stripSystemContextFooter==='function'
+    ?stripSystemContextFooter(latestUser?.text||t.body||t.title||'')
+    :String(latestUser?.text||t.body||t.title||'');
+  sessionTurnItems.push({id:curAnchorId,text:cleanLatestText,at:Number(latestUser?.at||t.created||0),kind:''});
   const latestAtts=(userTurns.length>1&&Array.isArray(latestUser?.attachments))?latestUser.attachments:(Array.isArray(t.attachments)?t.attachments:[]);
   const isBoilerplateCriteria=c=>{
     const s=String(c||'').trim();

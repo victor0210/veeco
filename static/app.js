@@ -989,7 +989,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
     data=await api('/api/state');
     isChatSending=false;
     await openSession(run?'task':'candidate',submitted.id);
-    toast(isPlan?'已进入 Plan 只读调研，方案就绪后弹出确认表单':(mode==='review'?'已加入待确认清单':(execMode==='computer_use'?'已授权电脑操控并派工':(execMode==='sandbox'?'已派工（沙盒只读）':'已派工 · 员工正在前往工位'))));
+    if(mode==='review')toast('已加入待确认清单');
     scheduleNextRefresh();
   }catch(err){
     isChatSending=false;
@@ -5424,7 +5424,6 @@ document.addEventListener('submit',async e=>{
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
         await openSession('task',originId);
-        toast(isPlan?`第 ${res.round} 轮已进入 Plan 只读调研`:`已在当前任务继续第 ${res.round} 轮追问`);
         scheduleNextRefresh();
       }else{
         const digest=sessionTaskDetail?.id===originId&&sessionTaskDetail.delivery?.body

@@ -85,7 +85,7 @@ def main():
             run_tid = create_candidate(db, {
                 "line": "personal",
                 "title": "Wave 1 运行中排队与交接验证",
-                "body": "第一阶段用 codex 调研架构",
+                "body": "第一阶段用 codex 调研架构\n\n---\n延续参考对话：前序知识库配置\n前序上下文：- **名称**：内部字段不应展示",
                 "flow": "brief",
                 "agent": "codex",
                 "reviewer": "claude",
@@ -281,6 +281,8 @@ def main():
             # 2. Running Task Queue Bar + Context Meter Pill (below answer, borderless compact model picker)
             b.evaluate(f"openSession('task', '{run_tid}')")
             b.locator("#officeComposerForm").wait_for()
+            user_bubble_txt = b.locator(".cf-user-pill").first.inner_text()
+            assert "第一阶段用 codex 调研架构" in user_bubble_txt and "延续参考对话" not in user_bubble_txt and "前序上下文" not in user_bubble_txt, user_bubble_txt
             b.locator(".session-answer-footer .ap-ctx-pill").wait_for()
             assert b.locator("#officeComposerForm .ap-ctx-pill").count() == 0
             ctx_txt = b.locator(".session-answer-footer .ap-ctx-pill").inner_text()
