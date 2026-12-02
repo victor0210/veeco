@@ -1362,10 +1362,14 @@ function setConnectionState(tone,label,title){
   }
   const railEl=$('#railConnection');
   if(railEl){
-    railEl.dataset.tip=tip===label?label:`${label} · ${tip}`;
+    const phoneSvg=(typeof ICONS!=='undefined'&&ICONS.phone)
+      ?ICONS.phone
+      :'<svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></svg>';
+    const railHint=tone==='ok'?'点击连接手机端':tip;
+    railEl.dataset.tip=railHint===label?label:`${label} · ${railHint}`;
     railEl.dataset.tipPos='right';
-    railEl.setAttribute('aria-label',`${label}：${tip}`);
-    railEl.innerHTML=`<i class="conn-dot is-${esc(tone)}" aria-hidden="true"></i>`;
+    railEl.setAttribute('aria-label',`${label}，点击连接手机端`);
+    railEl.innerHTML=`${phoneSvg}<i class="conn-dot is-${esc(tone)}" aria-hidden="true"></i>`;
   }
 }
 const onMacLoopback=document.documentElement.dataset.localDesktop==='on'&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname);

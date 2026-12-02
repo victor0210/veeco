@@ -155,21 +155,44 @@ def main():
             # Rail-only contextual sidebar pane checks (schedules/workflow/today auto-collapse .sb-pane to 54px rail)
             b.locator('#nav [data-cmd="page"][data-key="schedules"]').click()
             b.locator("#workspace.sidebar-collapsed").wait_for(state="attached")
-            sched_sb = b.evaluate("""() => ({
-                sbW: Math.round(document.querySelector('#sidebar').getBoundingClientRect().width),
-                railW: Math.round(document.querySelector('.sb-rail').getBoundingClientRect().width),
-                paneDisplay: getComputedStyle(document.querySelector('.sb-pane')).display,
-                railConnDisplay: getComputedStyle(document.querySelector('#railConnection')).display,
-            })""")
-            assert sched_sb == {"sbW": 54, "railW": 54, "paneDisplay": "none", "railConnDisplay": "grid"}, f"Schedules must auto-collapse to 54px rail-only: {sched_sb}"
+            sched_sb = b.evaluate("""() => {
+                const rc = document.querySelector('#railConnection');
+                return {
+                    sbW: Math.round(document.querySelector('#sidebar').getBoundingClientRect().width),
+                    railW: Math.round(document.querySelector('.sb-rail').getBoundingClientRect().width),
+                    paneDisplay: getComputedStyle(document.querySelector('.sb-pane')).display,
+                    railConnDisplay: getComputedStyle(rc).display,
+                    railConnTag: rc.tagName,
+                    railConnCmd: rc.dataset.cmd || '',
+                    railConnHasSvg: Boolean(rc.querySelector('svg')),
+                    railConnHasOkDot: Boolean(rc.querySelector('.conn-dot.is-ok')),
+                };
+            }""")
+            assert sched_sb == {
+                "sbW": 54,
+                "railW": 54,
+                "paneDisplay": "none",
+                "railConnDisplay": "grid",
+                "railConnTag": "BUTTON",
+                "railConnCmd": "connectmobile",
+                "railConnHasSvg": True,
+                "railConnHasOkDot": True,
+            }, f"Schedules must auto-collapse to 54px rail-only with phone+dot button: {sched_sb}"
             b.screenshot(path=str(OUT_DIR / "00g-desktop-schedules-rail-only-dark.png"))
+            # Clicking collapsed rail phone+dot button opens Connect Mobile modal directly
+            b.locator("#railConnection").click()
+            b.locator("dialog#modal[open]").wait_for(state="visible")
+            assert "连接手机" in b.locator("dialog#modal").inner_text() or "手机" in b.locator("dialog#modal").inner_text()
+            b.keyboard.press("Escape")
+            b.locator("dialog#modal").wait_for(state="hidden")
             b.evaluate("applyTheme('light'); render();")
             b.wait_for_timeout(80)
             b.screenshot(path=str(OUT_DIR / "00h-desktop-schedules-rail-only-light.png"))
-            # Manual toggle on schedules temporarily opens .sb-pane, then returning to Messages restores open state
+            # Manual toggle on schedules temporarily opens .sb-pane (and hides #railConnection), then returning to Messages restores open state
             b.locator('#appTitlebar [data-cmd="togglesidebar"]').click()
             b.wait_for_timeout(60)
             assert b.evaluate("Math.round(document.querySelector('#sidebar').getBoundingClientRect().width)") >= 240, "Manual toggle on schedules should open .sb-pane"
+            assert b.evaluate("getComputedStyle(document.querySelector('#railConnection')).display") == "none", "Expanded sidebar must hide #railConnection"
             b.locator('#nav [data-cmd="page"][data-key="today"]').click()
             b.wait_for_timeout(60)
             assert b.evaluate("Math.round(document.querySelector('#sidebar').getBoundingClientRect().width)") == 54, "Today page must default to 54px rail-only"

@@ -3008,16 +3008,23 @@ html[data-theme="dark"] .mc-sheet-opt.is-caution .mc-sheet-ico,html[data-theme="
 .conn-dot.is-loading {
   background: #94A3B8;
 }
-.sb-rail-conn {
+.sidebar .sb-rail-btn.sb-rail-conn {
   display: none;
-  width: 28px;
-  height: 18px;
-  place-items: center;
-  margin-top: 2px;
-  cursor: default;
 }
-#workspace.sidebar-collapsed .sb-rail-conn {
+#workspace.sidebar-collapsed .sidebar .sb-rail-btn.sb-rail-conn {
   display: grid;
+}
+.sb-rail-conn .conn-dot,
+.sb-rail-conn .conn-dot.is-ok,
+.sb-rail-conn .conn-dot.is-err,
+.sb-rail-conn .conn-dot.is-warn,
+.sb-rail-conn .conn-dot.is-loading {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  width: 6.5px;
+  height: 6.5px;
+  box-shadow: 0 0 0 2px var(--bg-sidebar-rail);
 }
 
 /* Knowledge & Bidirectional Learning Balanced Multi-Band Layout */
