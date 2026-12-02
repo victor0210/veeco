@@ -984,6 +984,40 @@ function formatCtxLabel(raw){
 const SPEED_LABELS={standard:'标准',fast:'1.5×'};
 let sessionFollowupParams={model:'',effort:'',speed:'',context_window:''};
 let sessionFollowupAgentVal='';
+let sessionFollowupTaskId='';
+let sessionFollowupParamsTouched=false;
+function resetSessionFollowupExecState(){
+  sessionFollowupParams=emptyModelParams();
+  sessionFollowupAgentVal='';
+  sessionFollowupTaskId='';
+  sessionFollowupParamsTouched=false;
+}
+function setSessionFollowupExecState(taskId,agent,params,{touched=true}={}){
+  sessionFollowupTaskId=String(taskId||'');
+  sessionFollowupAgentVal=String(agent||'').trim().toLowerCase();
+  sessionFollowupParams=normalizeClientModelParams(params);
+  sessionFollowupParamsTouched=Boolean(touched);
+}
+function resolveSessionFollowupExecState(task,overrideAgent=''){
+  const t=task||{};
+  const tid=String(t.id||'');
+  const savedTaskAgent=(t.flow==='archive'||t.agent==='local')?'local':(String(t.agent||'auto').trim().toLowerCase()||'auto');
+  const fallbackAgent=savedTaskAgent==='local'?'auto':savedTaskAgent;
+  const sameTask=Boolean(tid&&sessionFollowupTaskId===tid);
+  const explicitOverride=String(overrideAgent||'').trim().toLowerCase();
+  const agent=explicitOverride||(sameTask&&sessionFollowupAgentVal?sessionFollowupAgentVal:fallbackAgent)||'auto';
+  const isRouting=agent==='auto'||agent==='local'||agent==='chat'||agent==='none'||agent.startsWith('route:');
+  if(isRouting){
+    return {agent,params:emptyModelParams()};
+  }
+  if(sameTask&&sessionFollowupParamsTouched){
+    return {agent,params:normalizeClientModelParams(sessionFollowupParams)};
+  }
+  if(agent!==fallbackAgent){
+    return {agent,params:emptyModelParams()};
+  }
+  return {agent,params:normalizeClientModelParams(t.model_params)};
+}
 let _apMparamsTrigger=null;
 let _apMparamsScope='';
 let _apMparamsAgent='';
@@ -1196,7 +1230,11 @@ function resolveModelParamsContext(agentId){
 }
 function getModelParamsForScope(scope){
   if(scope==='agent')return normalizeClientModelParams(typeof activeThread!=='undefined'?activeThread?.execParams:null);
-  if(scope==='followup')return normalizeClientModelParams(sessionFollowupParams);
+  if(scope==='followup'){
+    const t=(typeof sessionTaskDetail!=='undefined'&&sessionTaskDetail?.id&&sessionTaskDetail)
+      ||((typeof data!=='undefined'&&typeof sessionTarget!=='undefined'&&sessionTarget?.id)?(data?.tasks||[]).find(x=>x.id===sessionTarget.id):null);
+    return t?resolveSessionFollowupExecState(t).params:normalizeClientModelParams(sessionFollowupParams);
+  }
   if(scope==='omni')return normalizeClientModelParams(typeof officeState!=='undefined'?officeState?.omniParams:null);
   if(scope==='mobile')return normalizeClientModelParams(typeof mobileCodexState!=='undefined'?mobileCodexState?.compose?.modelParams:null);
   return emptyModelParams();
@@ -1204,7 +1242,10 @@ function getModelParamsForScope(scope){
 function setModelParamsForScope(scope,next){
   const clean=normalizeClientModelParams(next);
   if(scope==='agent'&&typeof activeThread!=='undefined'&&activeThread)activeThread.execParams=clean;
-  else if(scope==='followup')sessionFollowupParams=clean;
+  else if(scope==='followup'){
+    const tid=(typeof sessionTarget!=='undefined'&&sessionTarget?.id)||sessionFollowupTaskId||'';
+    setSessionFollowupExecState(tid,sessionFollowupAgentVal,clean,{touched:true});
+  }
   else if(scope==='omni'&&typeof officeState!=='undefined')officeState.omniParams=clean;
   else if(scope==='mobile'&&typeof mobileCodexState!=='undefined'&&mobileCodexState.compose)mobileCodexState.compose.modelParams=clean;
 }

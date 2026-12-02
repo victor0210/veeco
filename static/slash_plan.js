@@ -773,7 +773,7 @@
           prompt: arg,
           exec_mode: 'full',
           plan_mode: true,
-          agent: ctx.agent || 'auto',
+          ...(ctx.agent ? { agent: ctx.agent } : {}),
           revision: ctx.revision,
         });
         _clearComposerInput(ctx);

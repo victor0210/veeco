@@ -954,9 +954,14 @@ function sessionView(){
   }
 
   const savedTaskAgent=(t.flow==='archive'||t.agent==='local')?'local':(t.agent||'auto');
-  const curFollowAgent=(typeof sessionFollowupAgentVal!=='undefined'&&sessionFollowupAgentVal)?sessionFollowupAgentVal:(savedTaskAgent==='local'?'auto':savedTaskAgent);
-  const hasFollowLocalParams=typeof sessionFollowupParams!=='undefined'&&sessionFollowupParams&&Object.values(sessionFollowupParams).some(Boolean);
-  const curFollowParams=hasFollowLocalParams?sessionFollowupParams:(typeof normalizeClientModelParams==='function'?normalizeClientModelParams(t.model_params):{});
+  const followExec=(typeof resolveSessionFollowupExecState==='function')
+    ?resolveSessionFollowupExecState(t)
+    :{
+      agent:(typeof sessionFollowupAgentVal!=='undefined'&&sessionFollowupAgentVal)?sessionFollowupAgentVal:(savedTaskAgent==='local'?'auto':savedTaskAgent),
+      params:(typeof normalizeClientModelParams==='function'?normalizeClientModelParams(t.model_params):{}),
+    };
+  const curFollowAgent=followExec.agent;
+  const curFollowParams=followExec.params;
   const activeCfgAgent=savedTaskAgent;
   const activeCfgParams=(typeof normalizeClientModelParams==='function')?normalizeClientModelParams(t.model_params):{};
   const followupExecHtml=(typeof renderExecCascadePicker==='function')

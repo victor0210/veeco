@@ -292,8 +292,12 @@ async function openSession(kind,id){
   if(sessionTarget?.id!==id){
     sessionTab='result';
     sessionTaskDetail=null;
-    if(typeof sessionFollowupParams!=='undefined')sessionFollowupParams=emptyModelParams();
-    if(typeof sessionFollowupAgentVal!=='undefined')sessionFollowupAgentVal='';
+    if(typeof resetSessionFollowupExecState==='function'){
+      resetSessionFollowupExecState();
+    }else{
+      if(typeof sessionFollowupParams!=='undefined')sessionFollowupParams=emptyModelParams();
+      if(typeof sessionFollowupAgentVal!=='undefined')sessionFollowupAgentVal='';
+    }
   }
   sessionTarget={kind:resolvedKind,id};
   page='session';
@@ -723,7 +727,7 @@ async function ensureActiveThread(forceLine=false,allowCreate=true){
   if(!data)return;
   if(activeThread?.isDraft){
     if(forceLine&&(activeThread.line||'')!==(line||'')){
-      activeThread=makeDraftThread(line,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv});
+      activeThread=makeDraftThread(line,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv,execParams:activeThread.execParams});
     }
     return;
   }
@@ -815,9 +819,19 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
   }
 
   if(scope==='followup'||scope==='session-active'||scope==='briefing'){
-    if(scope==='followup'){
-      if(typeof sessionFollowupAgentVal!=='undefined')sessionFollowupAgentVal=nextAgent;
-      if(typeof sessionFollowupParams!=='undefined')sessionFollowupParams=nextParams;
+    const prevFollowSnap={
+      taskId:typeof sessionFollowupTaskId!=='undefined'?sessionFollowupTaskId:'',
+      agent:typeof sessionFollowupAgentVal!=='undefined'?sessionFollowupAgentVal:'',
+      params:typeof sessionFollowupParams!=='undefined'?{...sessionFollowupParams}:emptyModelParams(),
+      touched:typeof sessionFollowupParamsTouched!=='undefined'?sessionFollowupParamsTouched:false,
+    };
+    if(scope==='followup'||(taskId&&sessionTarget?.id===taskId)){
+      if(typeof setSessionFollowupExecState==='function'){
+        setSessionFollowupExecState(taskId||sessionTarget?.id||'',nextAgent,nextParams,{touched:true});
+      }else{
+        if(typeof sessionFollowupAgentVal!=='undefined')sessionFollowupAgentVal=nextAgent;
+        if(typeof sessionFollowupParams!=='undefined')sessionFollowupParams=nextParams;
+      }
     }
     if(typeof syncExecCascadeTrigger==='function'){
       syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
@@ -855,6 +869,9 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
         toast('已切换为 '+lbl);
       }
     }catch(err){
+      if((scope==='followup'||(taskId&&sessionTarget?.id===taskId))&&typeof setSessionFollowupExecState==='function'){
+        setSessionFollowupExecState(prevFollowSnap.taskId,prevFollowSnap.agent,prevFollowSnap.params,{touched:prevFollowSnap.touched});
+      }
       toast(err?.message||'切换执行配置失败');
       if(!keepOpen)render();
     }
@@ -994,9 +1011,10 @@ async function sendAgentMessage(text){
   agentChatAbort=typeof AbortController!=='undefined'?new AbortController():null;
   try{
     const compactP=typeof compactClientModelParams==='function'?compactClientModelParams(curExecParams):{};
+    const sendParams=Object.keys(compactP).length>0||Boolean(prevThread?.execParams);
     const payload=creatingNew
-      ?{thread_id:'',create_new:true,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(Object.keys(compactP).length?{model_params:compactP}:{})}
-      :{thread_id:threadId,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(Object.keys(compactP).length?{model_params:compactP}:{})};
+      ?{thread_id:'',create_new:true,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{})}
+      :{thread_id:threadId,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{})};
     const res=await api('/api/agent/chat',payload,agentChatAbort?{signal:agentChatAbort.signal}:{});
     activeThread=res.thread;
     sessionTarget={kind:'thread',id:res.thread.id};
@@ -1021,7 +1039,9 @@ async function dispatchNewSessionTask(rawText,opts={}){
   const msg=String(rawText||'').trim();
   if(!msg||isChatSending)return;
   if(!activeThread)activeThread=makeDraftThread(line);
-  const chosenAgent=activeThread.execAgent||'auto';
+  const isDraft=!activeThread.id||Boolean(activeThread.isDraft);
+  const chosenAgent=activeThread.execAgent||(!isDraft?activeThread.exec_agent:'')||'auto';
+  const chosenParams=activeThread.execParams||(!isDraft?activeThread.exec_params:null);
   const mode=activeThread.execMode||'turbo';
   const env=activeThread.execEnv||'local';
   const isPlan=mode==='plan'&&chosenAgent!=='local';
@@ -1049,7 +1069,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
   try{
     const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
       line:targetLine,title,body:bodyPayload,flow,criteria,agent,reviewer:agent,
-      exec_mode:execMode,plan_mode:isPlan,model_params:typeof compactClientModelParams==='function'?compactClientModelParams(activeThread.execParams):{},
+      exec_mode:execMode,plan_mode:isPlan,model_params:typeof compactClientModelParams==='function'?compactClientModelParams(chosenParams):{},
       target:'',request_id:crypto.randomUUID(),
     });
     data=await api('/api/state');
@@ -2840,7 +2860,7 @@ async function command(cmd,key,triggerEl=null){
         if(curItem&&curItem.line!==line){sessionTarget=null;sessionTaskDetail=null;page='agent';}
       }
       if(page==='agent'){
-        if(activeThread?.isDraft){activeThread=makeDraftThread(line,activeThread.model);}
+        if(activeThread?.isDraft){activeThread=makeDraftThread(line,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv,execParams:activeThread.execParams});}
         else{activeThread=null;await ensureActiveThread(true,false);if(!activeThread)activeThread=makeDraftThread(line);}
       }
       render();break;}
@@ -5354,8 +5374,13 @@ document.addEventListener('change',async e=>{
     return;
   }
   if(e.target.id==='sessionFollowupAgent'){
-    if(typeof sessionFollowupAgentVal!=='undefined')sessionFollowupAgentVal=String(e.target.value||'auto');
-    if(typeof sessionFollowupParams!=='undefined')sessionFollowupParams.model='';
+    const nextAgent=String(e.target.value||'auto');
+    if(typeof setSessionFollowupExecState==='function'){
+      setSessionFollowupExecState(sessionTarget?.id||'',nextAgent,emptyModelParams(),{touched:true});
+    }else{
+      if(typeof sessionFollowupAgentVal!=='undefined')sessionFollowupAgentVal=nextAgent;
+      if(typeof sessionFollowupParams!=='undefined')sessionFollowupParams=emptyModelParams();
+    }
     render();
     return;
   }
@@ -5503,7 +5528,13 @@ document.addEventListener('submit',async e=>{
     const originId=f.dataset.originTask||'';
     const originLine=f.dataset.originLine||line||defaultFallbackLine();
     const originTask=data.tasks.find(x=>x.id===originId);
-    const chosenAgent=document.getElementById('sessionFollowupAgent')?.value||'auto';
+    const taskForFollow=(sessionTaskDetail?.id===originId?sessionTaskDetail:originTask)||originTask;
+    const rawSelectAgent=document.getElementById('sessionFollowupAgent')?.value||'';
+    const followExec=(typeof resolveSessionFollowupExecState==='function')
+      ?resolveSessionFollowupExecState(taskForFollow,rawSelectAgent)
+      :{agent:rawSelectAgent||'auto',params:(typeof normalizeClientModelParams==='function'?normalizeClientModelParams(taskForFollow?.model_params):{})};
+    const chosenAgent=followExec.agent||'auto';
+    const chosenFollowParams=typeof compactClientModelParams==='function'?compactClientModelParams(followExec.params):{};
     const mode=document.getElementById('sessionFollowupMode')?.value||'turbo';
     const revNow=sessionTaskDetail?.id===originId?sessionTaskDetail.revision:originTask?.revision;
     if(typeof dispatchSlashCommand==='function'){
@@ -5526,7 +5557,7 @@ document.addEventListener('submit',async e=>{
         const rev=sessionTaskDetail?.id===originId?sessionTaskDetail.revision:originTask.revision;
         const res=await api('/api/task/followup',{
           id:originId,prompt:raw,exec_mode:execMode,plan_mode:isPlan,agent:chosenAgent,
-          model_params:typeof compactClientModelParams==='function'?compactClientModelParams(sessionFollowupParams):{},
+          model_params:chosenFollowParams,
           revision:rev,
         });
         data=await api('/api/state');
@@ -5548,7 +5579,7 @@ document.addEventListener('submit',async e=>{
         const criteria=typeof defaultOfficeCriteria==='function'?defaultOfficeCriteria(flow):'核心结论直观清晰，注明依据与待验证事项';
         const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
           line:originLine,title,body:fullBody,flow,criteria,agent:chosenAgent,reviewer:chosenAgent,
-          exec_mode:execMode,plan_mode:isPlan,model_params:typeof compactClientModelParams==='function'?compactClientModelParams(sessionFollowupParams):{},
+          exec_mode:execMode,plan_mode:isPlan,model_params:chosenFollowParams,
           target:'',request_id:crypto.randomUUID(),
         });
         data=await api('/api/state');
@@ -5588,11 +5619,13 @@ document.addEventListener('submit',async e=>{
     const raw=rawText||'结合附带图片继续处理';
     const tid=f.dataset.taskId||'',status=f.dataset.taskStatus||'',originLine=f.dataset.taskLine||line||defaultFallbackLine();
     const originTask=data.tasks.find(x=>x.id===tid);
-    const revNow=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)?officeState.taskDetail.revision:originTask?.revision;
+    const detailTask=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)?officeState.taskDetail:originTask;
+    const revNow=detailTask?.revision??originTask?.revision;
     if(rawText&&!bAtts.length&&typeof dispatchSlashCommand==='function'){
       if(await dispatchSlashCommand(rawText,{
         source:'officeBriefing',inputId:'officeBriefingReplyInput',line:originLine,
         taskId:tid,followupTaskId:(status==='done'&&originTask&&originTask.flow!=='archive')?tid:'',
+        agent:detailTask?.agent||originTask?.agent||'',
         revision:revNow,sessionTitle:originTask?.title||'',
       }))return;
     }else if(rawText&&typeof recordRecentSkillsFromText==='function'){
@@ -5610,10 +5643,11 @@ document.addEventListener('submit',async e=>{
           if(!ensureAgentReadyForAction('继续执行前，请先开启至少 1 个本机 Agent',()=>{$('#officeBriefingReplyForm')?.requestSubmit();}))return;
         }
         if(run&&originTask&&originTask.flow!=='archive'){
-          const cuSafeAgent=execMode==='computer_use'&&typeof isComputerUseSupported==='function'&&!isComputerUseSupported(originTask.agent)?'auto':'';
-          const followAgent=cuSafeAgent||originTask.agent||'auto';
-          const followParams=typeof compactClientModelParams==='function'?compactClientModelParams(originTask.model_params):{};
-          const rev=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)?officeState.taskDetail.revision:originTask.revision;
+          const srcAgent=detailTask?.agent||originTask.agent||'auto';
+          const cuSafeAgent=execMode==='computer_use'&&typeof isComputerUseSupported==='function'&&!isComputerUseSupported(srcAgent)?'auto':'';
+          const followAgent=cuSafeAgent||srcAgent||'auto';
+          const followParams=cuSafeAgent?{}:(typeof compactClientModelParams==='function'?compactClientModelParams(detailTask?.model_params??originTask.model_params):{});
+          const rev=detailTask?.revision??originTask.revision;
           const res=await api('/api/task/followup',{
             id:tid,prompt:raw,exec_mode:execMode,plan_mode:isPlan,agent:followAgent,
             model_params:followParams,attachment_ids:bAtts.map(a=>a.id),revision:rev,
@@ -5633,9 +5667,9 @@ document.addEventListener('submit',async e=>{
           toast(isPlan?`第 ${res.round} 轮已进入 Plan 只读调研`:(execMode==='computer_use'?`已在当前任务继续第 ${res.round} 轮（授权操作电脑）`:`已在当前任务继续第 ${res.round} 轮追问`));
           scheduleNextRefresh();
         }else{
-          const rawOrigAgent=String(originTask?.agent||'auto').trim().toLowerCase();
+          const rawOrigAgent=String(detailTask?.agent||originTask?.agent||'auto').trim().toLowerCase();
           const agentParam=(rawOrigAgent&&rawOrigAgent!=='local')?rawOrigAgent:'auto';
-          const followParams=typeof compactClientModelParams==='function'?compactClientModelParams(originTask?.model_params):{};
+          const followParams=typeof compactClientModelParams==='function'?compactClientModelParams(detailTask?.model_params??originTask?.model_params):{};
           const flow=isPlan?'brief':((originTask?.flow&&originTask.flow!=='archive')?'auto':'brief');
           const digest=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid&&officeState.taskDetail.delivery?.body&&typeof extractResultDigest==='function')
             ?extractResultDigest(officeState.taskDetail.delivery.body):null;
@@ -6177,7 +6211,7 @@ document.addEventListener('change',async e=>{
     }
     line=nextLine;
     if(activeThread?.isDraft){
-      activeThread=makeDraftThread(nextLine,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv});
+      activeThread=makeDraftThread(nextLine,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv,execParams:activeThread.execParams});
       render();
     }else{
       await command('org',nextLine);
