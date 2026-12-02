@@ -94,6 +94,12 @@ def main():
             b.goto(url + "/#pair=desk-mw", wait_until="domcontentloaded")
             b.locator("#agentInput").wait_for(state="visible")
             b.evaluate("applyTheme('dark'); render();")
+            sb_colors = b.evaluate("""() => {
+                const ico = document.querySelector('#sidebar .sb-newchat .sb-newchat-ico');
+                const lbl = document.querySelector('#sidebar .sb-newchat .sb-newchat-label');
+                return { ico: ico && getComputedStyle(ico).color, lbl: lbl && getComputedStyle(lbl).color };
+            }""")
+            assert sb_colors["ico"] and sb_colors["ico"] == sb_colors["lbl"], f"Sidebar newchat icon color must match label: {sb_colors}"
             trig_txt = b.locator('[data-picker-trigger="agentExecAgent"]').inner_text()
             assert "Ollama" not in trig_txt, f"Default composer engine must NOT be local Ollama, got: {trig_txt}"
             assert "对话助手" not in trig_txt, f"Default composer engine must NOT be 对话助手, got: {trig_txt}"
