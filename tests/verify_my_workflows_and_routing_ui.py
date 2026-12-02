@@ -180,9 +180,12 @@ def main():
             assert b.locator("#workflowOnboardRoot .wf-ob-zero-badges").count() == 0, "Useless zero-count badges must be removed"
             assert b.locator("#workflowOnboardRoot .wf-ob-foot").count() == 0, "Bottom footer must stay hidden before scan"
             b.screenshot(path=str(OUT_DIR / "08-onboarding-radar-idle-dark.png"))
-            # Trigger active radar scanning state for visual capture
-            b.evaluate("workflowHubState.ob.scanning = true; workflowHubState.ob.scanPhase = 1; renderWorkflowOnboardingOverlay();")
+            # Trigger in-place radar scanning transition and assert ZERO vertical layout shift (<= 0.5px)
+            before_top = b.evaluate("document.querySelector('#workflowOnboardRoot .wf-sonar-field').getBoundingClientRect().top")
+            b.evaluate("workflowHubState.ob.scanning = true; _wfTransitionRadarToScanning(workflowHubState.ob);")
             b.locator("#workflowOnboardRoot .wf-ob-radar-stage.is-scanning .wf-radar-live-msg").wait_for(state="visible")
+            after_top = b.evaluate("document.querySelector('#workflowOnboardRoot .wf-sonar-field').getBoundingClientRect().top")
+            assert abs(after_top - before_top) <= 0.5, f"Sonar field shifted vertically on scan start: {before_top} -> {after_top}"
             b.screenshot(path=str(OUT_DIR / "09-onboarding-radar-scanning-dark.png"))
             b.evaluate("applyTheme('light'); renderWorkflowOnboardingOverlay();")
             b.wait_for_timeout(80)

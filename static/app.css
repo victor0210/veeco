@@ -12207,8 +12207,9 @@ html[data-theme="dark"] .wf-sonar-axis,
     rgba(15, 23, 42, 0.14) 358deg,
     rgba(15, 23, 42, 0.28) 360deg
   );
-  opacity: 0.35;
-  animation: wfRadarSpin 11s linear infinite;
+  opacity: 0.38;
+  animation: wfRadarSpin 10s linear infinite;
+  transition: opacity 0.45s ease;
 }
 html[data-theme="dark"] .wf-sonar-beam,
 .skin-codex .wf-sonar-beam {
@@ -12220,11 +12221,10 @@ html[data-theme="dark"] .wf-sonar-beam,
     rgba(255, 255, 255, 0.14) 357.5deg,
     rgba(255, 255, 255, 0.42) 360deg
   );
-  opacity: 0.45;
+  opacity: 0.48;
 }
 .wf-sonar-field.is-active .wf-sonar-beam {
   opacity: 1;
-  animation: wfRadarSpin 2.6s linear infinite;
 }
 
 .wf-sonar-wave {
@@ -12364,9 +12364,11 @@ html[data-theme="dark"] .wf-sonar-node,
 .wf-ob-radar-copy {
   width: 100%;
   max-width: 440px;
+  min-height: 124px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: flex-start;
   gap: 10px;
 }
 .wf-ob-radar-copy h2 {
@@ -12411,21 +12413,19 @@ html[data-theme="dark"] .wf-sonar-node,
 }
 @keyframes wfSonarNodePing {
   0%, 100% {
-    opacity: 0.32;
-    filter: grayscale(0.65);
-    transform: translate(-50%, -50%) scale(0.95);
+    opacity: 0.34;
+    filter: grayscale(0.6);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   }
-  12% {
+  14% {
     opacity: 1;
     filter: grayscale(0);
-    transform: translate(-50%, -50%) scale(1.1);
-    box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.09), 0 8px 24px rgba(0, 0, 0, 0.45);
   }
-  40% {
+  42% {
     opacity: 0.72;
     filter: grayscale(0.15);
-    transform: translate(-50%, -50%) scale(1);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   }
 }
 @keyframes wfSonarTextFade {

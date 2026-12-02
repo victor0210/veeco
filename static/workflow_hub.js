@@ -1913,13 +1913,41 @@ function _wfSyncRadarPhaseDom(phaseIdx) {
   }
 }
 
+function _wfSetSonarSpeed(rootEl, fast) {
+  const beam = rootEl?.querySelector?.('.wf-sonar-beam');
+  if (!beam || typeof beam.getAnimations !== 'function') return;
+  beam.getAnimations().forEach(anim => {
+    try {
+      anim.playbackRate = fast ? 3.8 : 1;
+    } catch (_) {}
+  });
+}
+
+function _wfTransitionRadarToScanning(ob) {
+  const root = document.getElementById('workflowOnboardRoot');
+  const stage = root?.querySelector?.('.wf-ob-radar-stage');
+  const field = stage?.querySelector?.('.wf-sonar-field');
+  const copy = stage?.querySelector?.('.wf-ob-radar-copy');
+  if (!stage || !field || !copy) {
+    renderWorkflowOnboardingOverlay();
+    _wfSetSonarSpeed(document.getElementById('workflowOnboardRoot'), true);
+    return;
+  }
+  stage.classList.add('is-scanning');
+  field.classList.remove('is-idle');
+  field.classList.add('is-active');
+  _wfSetSonarSpeed(root, true);
+  copy.innerHTML = `<h2>正在扫描本机环境</h2>
+    <p class="wf-radar-live-msg" role="status" aria-live="polite">${esc(_WF_RADAR_PHASES[0])}</p>`;
+}
+
 async function _wfObRunScan() {
   const ob = workflowHubState.ob;
   if (ob.scanning) return;
   ob.scanning = true;
   ob.scanPhase = 0;
   ob.scanError = '';
-  renderWorkflowOnboardingOverlay();
+  _wfTransitionRadarToScanning(ob);
   _wfStopRadarTicker();
   _wfRadarTickerTimer = setInterval(() => {
     if (!ob.scanning) {
