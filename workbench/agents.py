@@ -802,6 +802,26 @@ def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None)
     }
 
 
+def _stage_timeout_sec() -> int:
+    raw = str(os.getenv("APLIOT_STAGE_TIMEOUT_SEC") or "").strip()
+    if raw:
+        try:
+            return max(60, min(3600, int(raw)))
+        except ValueError:
+            pass
+    return 900
+
+
+def _agy_print_timeout_sec(stage_timeout: int) -> int:
+    raw = str(os.getenv("APLIOT_AGY_PRINT_TIMEOUT") or "").strip().rstrip("sS")
+    if raw:
+        try:
+            return max(30, min(stage_timeout, int(raw)))
+        except ValueError:
+            pass
+    return max(60, stage_timeout - 30)
+
+
 def run_agent(job, still_owned, *, on_live_lines=None):
     last = (str(job.get("stage_role") or "") == "review") or (job["phase"] in {"核对原文","验收","测试与验收"})
     if job["runner"] == "local":
@@ -1123,10 +1143,12 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 agy_bin = _resolve_binary(agy_raw) or agy_raw
                 task_model = str((job.get("model_params") or {}).get("model") or "").strip()
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
+                stage_timeout = _stage_timeout_sec()
+                agy_timeout = _agy_print_timeout_sec(stage_timeout)
                 if full_local:
-                    args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout","240s"]
+                    args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout",f"{agy_timeout}s"]
                 else:
-                    args = [agy_bin,"--sandbox","--disable-slash-commands","--print-timeout","240s"]
+                    args = [agy_bin,"--sandbox","--disable-slash-commands","--print-timeout",f"{agy_timeout}s"]
                 if agy_model:
                     args.extend(["--model", agy_model])
                 if eff_cli_params["effort"] in ("low", "medium", "high", "xhigh", "max"):
@@ -1182,6 +1204,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 proc = subprocess.Popen(args,stdin=incoming,stdout=stdout,stderr=stderr,cwd=str(work_dir),env=env,start_new_session=True)
                 with _ACTIVE_PROCS_LOCK:
                     _ACTIVE_PROCS[tid] = proc
+                stage_timeout = _stage_timeout_sec()
+                agy_timeout = _agy_print_timeout_sec(stage_timeout)
                 start = time.monotonic()
                 try:
                     while proc.poll() is None:
@@ -1196,12 +1220,15 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     on_live_lines(live_lines)
                                 except Exception:
                                     pass
-                        if time.monotonic()-start > 300:
+                        if time.monotonic()-start > stage_timeout:
                             raise Problem(executor+" 阶段超时")
                         if not still_owned():
                             raise Problem("任务已暂停或领取失效",409)
                     err_tail = _extract_cli_error_summary(stderr, 220)
                     if proc.returncode:
+                        if executor == "antigravity" and ("print_timeout" in err_tail or "DEADLINE_EXCEEDED" in err_tail):
+                            mins = max(1, round(agy_timeout / 60))
+                            raise Problem(f"antigravity 本轮执行超过 {mins} 分钟尚未结束（中间产物已保留在任务目录），可缩小任务范围或调大 APLIOT_STAGE_TIMEOUT_SEC")
                         detail = f"：{err_tail}" if err_tail else ""
                         raise Problem(f"{executor} 退出码 {proc.returncode}，请检查该节点的账号、网络与 CLI 权限{detail}")
                     stdout.seek(0)

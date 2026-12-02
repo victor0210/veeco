@@ -218,6 +218,55 @@ class AgyCoreTests(unittest.TestCase):
             row = db.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
             self.assertEqual(row["status"], "done")
 
+    def test_agy_cli_uses_generous_print_timeout_and_friendly_timeout_error(self) -> None:
+        from workbench.store import Problem
+
+        captured_args: list[list[str]] = []
+
+        class _FakeProc:
+            def __init__(self, args, stderr_file, rc=0):
+                captured_args.append(list(args))
+                self.pid = 99999
+                self.returncode = rc
+                if rc == 3:
+                    stderr_file.write(
+                        b'AGY_ERROR:{"short_error":"print timeout after 14m30s with the turn still in progress","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}\n'
+                    )
+                    stderr_file.flush()
+
+            def poll(self):
+                return self.returncode
+
+        job = {
+            "id": "t-agy-timeout",
+            "line": "personal",
+            "title": "大型 Wiki 盘点",
+            "body": "盘点需求",
+            "flow": "brief",
+            "stage": 0,
+            "phase": "交付草稿",
+            "phases": ["交付草稿", "验收"],
+            "runner": "antigravity",
+            "exec_mode": "full",
+            "criteria": "完整回应",
+            "workspace_dir": str(self.root / "ws-agy"),
+            "previous": [],
+            "materials": [],
+            "notes": [],
+            "shared": [],
+        }
+        (self.root / "ws-agy").mkdir(parents=True, exist_ok=True)
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "real", "APLIOT_AGY_BIN": "agy", "APLIOT_AGY_LOCK_FILE": str(self.root / "agy.lock")}, clear=False), \
+             patch("workbench.agents._resolve_binary", return_value="/usr/local/bin/agy"), \
+             patch("workbench.agents.subprocess.Popen", side_effect=lambda args, **kw: _FakeProc(args, kw["stderr"], rc=3)):
+            with self.assertRaises(Problem) as ctx:
+                agents.run_agent(job, lambda: True)
+        self.assertTrue(captured_args)
+        idx = captured_args[0].index("--print-timeout")
+        self.assertEqual(captured_args[0][idx + 1], "870s")
+        self.assertIn("尚未结束", str(ctx.exception))
+        self.assertNotIn("请检查该节点的账号", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
