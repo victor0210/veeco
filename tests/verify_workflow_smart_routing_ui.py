@@ -70,15 +70,78 @@ def main() -> None:
                 else None,
             )
             pg.goto(f"{base_url}/#pair={pair_code}")
-            pg.locator(".mc-home-page" if width <= 760 else "#officeCanvas").wait_for()
+            pg.locator(".mc-home-page" if width <= 760 else "#agentForm, #officeCanvas").first.wait_for()
             pg.evaluate("document.documentElement.dataset.theme = 'dark'")
+            pg.wait_for_timeout(180)
             return pg
 
         try:
-            # 1. Desktop Dark
+            # 1. Desktop Dark (capture standard agent composer baseline before switching)
             desk = open_page(1440, 900, "wf-desk")
+            std_metrics = desk.evaluate("""() => {
+                const box = document.querySelector('#agentForm.composer-box');
+                const btn = box?.querySelector('.composer-send-btn');
+                const ta = box?.querySelector('textarea');
+                if (!box || !btn || !ta) return null;
+                const bcs = getComputedStyle(box);
+                const scs = getComputedStyle(btn);
+                const tcs = getComputedStyle(ta);
+                return {
+                    boxRadius: bcs.borderRadius,
+                    boxBg: bcs.backgroundColor,
+                    taFontSize: tcs.fontSize,
+                    taMinH: parseFloat(tcs.minHeight) || 0,
+                    btnW: Math.round(btn.getBoundingClientRect().width),
+                    btnH: Math.round(btn.getBoundingClientRect().height),
+                    btnBg: scs.backgroundColor,
+                    btnColor: scs.color,
+                    btnRadius: scs.borderRadius,
+                };
+            }""")
+            _shot(desk, out_dir, "00-standard-agent-dark")
             desk.evaluate("if (typeof switchMainMode === 'function') switchMainMode('workflow');")
             desk.locator(".wf-comfy-wrap[data-wf-canvas-scope='main']").wait_for()
+
+            # Verify workflow bottom composer matches standard dialog composer style
+            assert desk.locator(".wf-omni-card.composer-box").count() == 1, "Workflow composer must use standard .composer-box"
+            assert desk.locator(".wf-omni-card .composer-bar .composer-send-btn").count() == 1, "Workflow composer must use .composer-bar + .composer-send-btn"
+            assert desk.locator(".wf-omni-card .btn-send, .wf-omni-card .omni-send").count() == 0, "Legacy .btn-send/.omni-send must be removed"
+            wf_metrics = desk.evaluate("""() => {
+                const box = document.querySelector('.wf-omni-card.composer-box');
+                const btn = box?.querySelector('.composer-send-btn');
+                const ta = box?.querySelector('#wfArchitectInput');
+                const bcs = getComputedStyle(box);
+                const scs = getComputedStyle(btn);
+                const tcs = getComputedStyle(ta);
+                return {
+                    boxRadius: bcs.borderRadius,
+                    boxBg: bcs.backgroundColor,
+                    taFontSize: tcs.fontSize,
+                    taMinH: parseFloat(tcs.minHeight) || 0,
+                    btnW: Math.round(btn.getBoundingClientRect().width),
+                    btnH: Math.round(btn.getBoundingClientRect().height),
+                    btnBg: scs.backgroundColor,
+                    btnColor: scs.color,
+                    btnRadius: scs.borderRadius,
+                };
+            }""")
+            if std_metrics:
+                assert wf_metrics["boxRadius"] == std_metrics["boxRadius"], f"Radius mismatch: {wf_metrics} vs {std_metrics}"
+                assert wf_metrics["taFontSize"] == std_metrics["taFontSize"], f"Font size mismatch: {wf_metrics} vs {std_metrics}"
+                assert wf_metrics["btnW"] == std_metrics["btnW"] and wf_metrics["btnH"] == std_metrics["btnH"], f"Send btn size mismatch: {wf_metrics} vs {std_metrics}"
+                assert wf_metrics["btnBg"] == std_metrics["btnBg"] and wf_metrics["btnColor"] == std_metrics["btnColor"], f"Send btn dark colors mismatch: {wf_metrics} vs {std_metrics}"
+                assert wf_metrics["btnRadius"] == std_metrics["btnRadius"], f"Send btn radius mismatch: {wf_metrics} vs {std_metrics}"
+            assert wf_metrics["taMinH"] >= 46, f"Workflow textarea min-height too cramped: {wf_metrics}"
+
+            # Click first quick chip and verify textarea fills & auto-grows cleanly
+            desk.locator(".wf-omni-chips .wf-mini-chip").first.click()
+            chip_state = desk.evaluate("""() => {
+                const ta = document.querySelector('#wfArchitectInput');
+                return { valLen: ta?.value?.length || 0, h: Math.round(ta?.getBoundingClientRect().height || 0), scrollDiff: (ta?.scrollHeight || 0) - (ta?.clientHeight || 0) };
+            }""")
+            assert chip_state["valLen"] > 20 and chip_state["h"] >= 46 and chip_state["scrollDiff"] <= 4, f"Chip fill/auto-grow issue: {chip_state}"
+            _shot(desk, out_dir, "01a-desktop-dark-chip-filled")
+            desk.locator("#wfArchitectInput").fill("")
 
             # Apply smart_branch template
             desk.locator("[data-cmd='wfapplytpl'][data-key='smart_branch']").click()
@@ -155,9 +218,10 @@ def main() -> None:
             assert "条件分流" in diff_txt or "阻断" in diff_txt, f"Unexpected NL diff text: {diff_txt}"
             _shot(desk, out_dir, "04-desktop-dark-nl")
 
-            # 2. Desktop Light theme parity with inspector visible
+            # 2. Desktop Light theme parity with inspector visible & closed
             desk.evaluate("document.documentElement.dataset.theme = 'light'")
             desk.locator(".wf-omni-preview [data-cmd='wfarchitectclear']").click()
+            _shot(desk, out_dir, "05a-desktop-light-canvas")
             exec_node.locator(".wf-cnode-body").click()
             desk.locator(".wf-node-drawer").wait_for()
             _shot(desk, out_dir, "05-desktop-light")

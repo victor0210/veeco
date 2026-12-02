@@ -557,7 +557,7 @@ function _wfComputeFitViewport(stages, viewW, viewH) {
     maxY = Math.max(maxY, p.y + 185);
   }
   const pad = 36;
-  const bottomReserve = (viewW && viewW < 640) ? 148 : 164; // Reserve vertical room for bottom floating architect composer
+  const bottomReserve = (viewW && viewW < 640) ? 168 : 186; // Reserve vertical room for bottom floating standard composer
   const contentW = Math.max(200, maxX - minX);
   const contentH = Math.max(150, maxY - minY);
   const vw = Math.max(340, viewW || 860);
@@ -1494,11 +1494,14 @@ function _wfRenderBottomComposerHtml(stateSlice, opts = {}) {
     <div class="wf-omni-chips">
       ${chips.map(c => `<button type="button" class="wf-mini-chip" data-cmd="${cmdChip}" data-key="${esc(c.prompt)}" title="${esc(c.prompt)}">${esc(c.label)}</button>`).join('')}
     </div>
-    <div class="composer-box omni-card wf-omni-card">
-      <div class="omni-input-row">
-        <textarea id="${inputId}" class="omni-input wf-omni-input" rows="1" placeholder="用自然语言改流程、加节点或换 Agent…（Enter 生成变更预览）">${esc(val)}</textarea>
+    <div class="composer-box wf-omni-card">
+      <textarea id="${inputId}" class="wf-omni-input" rows="2" placeholder="用自然语言改流程、加节点、分流或换 Agent…" aria-label="对话自由编排">${esc(val)}</textarea>
+      <div class="composer-bar">
+        <div class="composer-meta wf-omni-meta">
+          <span class="wf-omni-hint">${ICONS.spark}<span>自然语言编排 · Enter 生成变更预览</span></span>
+        </div>
         <div class="composer-actions">
-          <button type="button" class="btn-send omni-send" data-cmd="${cmdRun}" ${busy ? 'disabled' : ''} title="生成变更预览" aria-label="生成变更预览">${busy ? '…' : ICONS.send}</button>
+          <button type="button" class="composer-send-btn" data-cmd="${cmdRun}" ${busy ? 'disabled' : ''} data-tip="生成变更预览 (Enter)" data-tip-pos="top" aria-label="生成变更预览">${busy ? '…' : ICONS.send}</button>
         </div>
       </div>
     </div>
@@ -1664,18 +1667,27 @@ function _wfBindInspectorEvents(scopeEl, isOb) {
     }
   }
   const archIn = scopeEl.querySelector(isOb ? '#wfObArchInput' : '#wfArchitectInput');
-  if (archIn && !archIn.dataset.bound) {
-    archIn.dataset.bound = '1';
-    archIn.addEventListener('input', () => {
-      if (isOb) workflowHubState.ob.architectPrompt = archIn.value;
-      else workflowHubState.architectPrompt = archIn.value;
-    });
-    archIn.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
-        ev.preventDefault();
-        command(isOb ? 'wfobarchrun' : 'wfarchitectrun', '');
-      }
-    });
+  const syncArchHeight = el => {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(170, Math.max(46, el.scrollHeight))}px`;
+  };
+  if (archIn) {
+    syncArchHeight(archIn);
+    if (!archIn.dataset.bound) {
+      archIn.dataset.bound = '1';
+      archIn.addEventListener('input', () => {
+        if (isOb) workflowHubState.ob.architectPrompt = archIn.value;
+        else workflowHubState.architectPrompt = archIn.value;
+        syncArchHeight(archIn);
+      });
+      archIn.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          command(isOb ? 'wfobarchrun' : 'wfarchitectrun', '');
+        }
+      });
+    }
   }
   scopeEl.querySelectorAll('[data-wf-drag-agent]').forEach(pillEl => {
     if (pillEl.dataset.dragBound) return;
@@ -2747,7 +2759,16 @@ async function handleWorkflowHubCommand(cmd, key) {
       if (typeof fetchFeishuAuthStatus === 'function') fetchFeishuAuthStatus(true);
       return true;
     }
-    case 'wfarchchip': { workflowHubState.architectPrompt = key || ''; render(); return true; }
+    case 'wfarchchip': {
+      workflowHubState.architectPrompt = key || '';
+      render();
+      const inp = document.getElementById('wfArchitectInput');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+      return true;
+    }
     case 'wfarchitectclear': { workflowHubState.architectPlan = null; render(); return true; }
     case 'wfarchitectrun': {
       const msg = String(workflowHubState.architectPrompt || '').trim();
@@ -3080,7 +3101,16 @@ async function handleWorkflowHubCommand(cmd, key) {
       }
       return true;
     }
-    case 'wfobarchchip': { ob.architectPrompt = key || ''; renderWorkflowOnboardingOverlay(); return true; }
+    case 'wfobarchchip': {
+      ob.architectPrompt = key || '';
+      renderWorkflowOnboardingOverlay();
+      const inp = document.getElementById('wfObArchInput');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+      return true;
+    }
     case 'wfobarchclear': { ob.architectPlan = null; renderWorkflowOnboardingOverlay(); return true; }
     case 'wfobarchrun': {
       const msg = String(ob.architectPrompt || '').trim();
