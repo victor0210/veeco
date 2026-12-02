@@ -267,7 +267,7 @@ function skillsView() {
     button('＋ 新建 Skill', 'skillnew', '', 'primary btn-sm');
 
   return topbar('Skills', topActions) +
-    `<div class="page-pad sk-page">` +
+    `<div class="page-pad sk-page has-ctx-dock">` +
       `<section class="sk-toolbar">` +
         `<div class="sk-toolbar-top">` +
           `<div class="sk-search-wrap">` +

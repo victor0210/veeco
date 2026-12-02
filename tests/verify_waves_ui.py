@@ -196,6 +196,42 @@ def main():
             b.locator("#agentInput").wait_for()
             assert "产品规范库" in b.locator(".chat-stream").inner_text()
 
+            # Check Skills page with tall overflowing list: bottom composer stays pinned inside viewport at scrollTop = 0
+            b.locator('#nav [data-key="skills"]').click()
+            b.locator("#ctxAgentInput_skills").wait_for()
+            b.wait_for_timeout(350)
+            b.evaluate("""() => {
+              const items = Array.from({length: 36}, (_, i) => ({
+                id: 'demo-' + i, name: 'demo-skill-' + i, slug: 'demo-skill-' + i,
+                description: 'Long list overflow check for pinned bottom composer #' + i,
+                scope: 'global', enabled: true, agents: ['codex', 'claude'],
+                targets: { codex: { state: 'linked' }, claude: { state: 'linked' } }
+              }));
+              skillsState.loaded = true;
+              skillsState.items = items;
+              skillsState.summary = { total: items.length, by_agent: { codex: items.length, claude: items.length, antigravity: 0, agents: 0 } };
+              render();
+              const root = document.getElementById('root');
+              if (root) root.scrollTop = 0;
+            }""")
+            b.wait_for_timeout(150)
+            sk_pin = b.evaluate("""() => {
+              const root = document.getElementById('root');
+              const inp = document.getElementById('ctxAgentInput_skills');
+              const r = inp ? inp.getBoundingClientRect() : null;
+              return {
+                scrollTop: root ? root.scrollTop : -1,
+                scrollH: root ? root.scrollHeight : 0,
+                clientH: root ? root.clientHeight : 0,
+                top: r ? r.top : -1,
+                bottom: r ? r.bottom : -1,
+                vh: window.innerHeight,
+              };
+            }""")
+            assert sk_pin["scrollH"] > sk_pin["clientH"] + 300, sk_pin
+            assert sk_pin["scrollTop"] == 0 and 0 < sk_pin["bottom"] <= sk_pin["vh"] + 2, sk_pin
+            b.screenshot(path=str(OUT_DIR / "02f-skills-pinned-composer-dark.png"))
+
             # 2. Running Task Queue Bar + Context Meter Pill (below answer, borderless compact model picker)
             b.evaluate(f"openSession('task', '{run_tid}')")
             b.locator("#officeComposerForm").wait_for()

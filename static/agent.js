@@ -178,16 +178,18 @@ function renderContextualAgentDock(pageCtx){
   return `<section class="ctx-agent-dock ${isOpen?'is-conversing':''}" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(preset.label)}">
     ${streamHtml}
     <div class="ctx-agent-composer-wrap">
-      ${chipsHtml}
-      <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
-        <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
-        <div class="composer-bar">
-          <div class="composer-meta"></div>
-          <div class="composer-actions">
-            <button type="submit" class="composer-send-btn" aria-label="发送" ${isSending?'disabled':''}>${ICONS.send}</button>
+      <div class="ctx-agent-composer-inner">
+        ${chipsHtml}
+        <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
+          <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+          <div class="composer-bar">
+            <div class="composer-meta"></div>
+            <div class="composer-actions">
+              <button type="submit" class="composer-send-btn" aria-label="发送" ${isSending?'disabled':''}>${ICONS.send}</button>
+            </div>
           </div>
-        </div>
-      </form>
+        </form>
+      </div>
     </div>
   </section>`;
 }

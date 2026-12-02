@@ -10623,12 +10623,13 @@ progress.usage-prog::-moz-progress-bar {
 
 /* Unified Contextual Agentic Dock & Cross-Domain Proposal Cards */
 .kb-page.has-ctx-dock,
-.goals-page.has-ctx-dock {
-  min-height: calc(100% - 4px);
+.goals-page.has-ctx-dock,
+.sk-page.has-ctx-dock {
+  min-height: 100%;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
+  padding-bottom: 0;
 }
 .kb-main-scroll,
 .goals-main-body {
@@ -10639,26 +10640,20 @@ progress.usage-prog::-moz-progress-bar {
 .sched-main-pane.has-ctx-dock {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   gap: 18px;
+  padding-bottom: 0;
 }
 .sched-main-body {
   flex: 1;
   min-height: 0;
 }
 .ctx-agent-dock {
-  width: 100%;
-  max-width: var(--ap-convo-max-w, 780px);
-  margin: auto auto 0;
-  padding: 12px 0 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.ctx-agent-dock.is-conversing {
-  margin-top: 8px;
+  display: contents;
 }
 .ctx-agent-thread {
+  width: 100%;
+  max-width: var(--ap-convo-max-w, 780px);
+  margin: 8px auto 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -10695,13 +10690,29 @@ progress.usage-prog::-moz-progress-bar {
   padding: 2px 0;
 }
 .ctx-agent-composer-wrap {
-  display: grid;
-  gap: 8px;
+  width: 100%;
+  margin-top: auto;
   position: sticky;
   bottom: 0;
-  padding: 8px 0 4px;
-  background: linear-gradient(to top, var(--bg-canvas) 82%, transparent);
-  z-index: 4;
+  padding: 22px 0 16px;
+  background: linear-gradient(to top, var(--bg-canvas) 84%, transparent);
+  z-index: 12;
+}
+.ctx-agent-composer-inner {
+  width: 100%;
+  max-width: var(--ap-convo-max-w, 780px);
+  margin: 0 auto;
+  display: grid;
+  gap: 8px;
+}
+.ctx-agent-collapsed-bar {
+  width: 100%;
+  max-width: var(--ap-convo-max-w, 780px);
+  margin: 4px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .ctx-agent-chips {
   display: flex;
@@ -10711,7 +10722,7 @@ progress.usage-prog::-moz-progress-bar {
 }
 .ctx-agent-chip {
   border: 1px solid var(--border);
-  background: transparent;
+  background: var(--bg-canvas);
   color: var(--ink-3);
   font-size: 12px;
   font-weight: 480;
@@ -10748,12 +10759,6 @@ html[data-theme="dark"] .ctx-agent-form .composer-send-btn:hover {
 .ctx-agent-form .composer-send-btn:disabled {
   opacity: .45;
   cursor: not-allowed;
-}
-.ctx-agent-collapsed-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 .ctx-agent-pill-toggle {
   display: inline-flex;
