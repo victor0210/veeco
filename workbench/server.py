@@ -207,6 +207,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
                                                 THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
                         (SELECT substr(d.body, 1, 500) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
                         (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
+                        substr(c.body, 1, 240) AS body_excerpt,
                         c.title,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON c.id=t.id
                         ORDER BY t.priority DESC,t.created DESC,t.rowid DESC""")
     for t in task_rows:

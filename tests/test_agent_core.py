@@ -460,6 +460,27 @@ class AgentCoreTests(unittest.TestCase):
         self.assertEqual(res["thread"]["exec_agent"], "model:conn_ollama")
         self.assertEqual(res["thread"]["exec_params"], {})
 
+    def test_list_threads_returns_last_excerpt_preferring_real_assistant_reply(self):
+        with self.store.tx() as db:
+            th = agent_core.create_thread(db, line="personal", title="查找后台代码", store_root=self.store.root)
+            tid = th["id"]
+            # Initially only synthetic briefing exists
+            rows_before = {r["id"]: r for r in agent_core.list_threads(db)}
+            self.assertTrue(rows_before[tid]["last_excerpt"])
+            # Insert user message + real assistant message (even with older ts than briefing)
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("u1", tid, "user", "帮我找 Admin 后台入口", "", "", "[]", "[]", 100),
+            )
+            rows_user = {r["id"]: r for r in agent_core.list_threads(db)}
+            self.assertEqual(rows_user[tid]["last_excerpt"], "帮我找 Admin 后台入口")
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("a1", tid, "assistant", "已定位到旧版 Admin 后台入口与仓库路径。", "codex", "gpt-5", "[]", "[]", 101),
+            )
+            rows_after = {r["id"]: r for r in agent_core.list_threads(db)}
+            self.assertEqual(rows_after[tid]["last_excerpt"], "已定位到旧版 Admin 后台入口与仓库路径。")
+
 
 if __name__ == "__main__":
     unittest.main()

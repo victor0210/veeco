@@ -1,0 +1,226 @@
+import json
+import os
+import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from playwright.sync_api import sync_playwright
+
+from workbench import agent_core
+from workbench.server import handler
+from workbench.store import Store, digest, now
+
+OUT_DIR = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-codex-sidebar-shots"))
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def run():
+    with tempfile.TemporaryDirectory(prefix="veeco-codex-sb-") as folder, patch.dict(
+        os.environ,
+        {
+            "APLIOT_DISABLE_LARK_PROBE": "1",
+            "APLIOT_CEO_LLM_PLAN": "0",
+            "APLIOT_BROWSER_POOL_DIR": os.path.join(folder, "browser-pool"),
+            "APLIOT_SKILLS_HOME": os.path.join(folder, "skills-home"),
+        },
+    ), sync_playwright() as p:
+        s = Store(folder)
+        ts_now = int(time.time())
+        with s.tx() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                ("onboarding:state", json.dumps({"completed": True, "dismissed": True, "step": 2})),
+            )
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("desk-secret"), now() + 900))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("mob-secret"), now() + 900))
+
+            for lid, name in [
+                ("vmeg_tkp", "vmeg-tkp"),
+                ("vmeg_core", "vmeg-core"),
+                ("apliot_proj", "apliot"),
+                ("vmeg_svc", "vmeg-service"),
+            ]:
+                db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", (lid, name))
+
+            def add_task(tid, lid, title, body, status, ts, delivery="", reason="", pinned=False, acked=False):
+                db.execute(
+                    "INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,status,version,created) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (tid, lid, "", title, body, "核对并给出明确结论", "auto", "codex", "local", None, "manual", tid, "confirmed", 1, ts - 120),
+                )
+                db.execute(
+                    "INSERT INTO tasks(id,line,status,revision,stage,priority,wake,reason,lease,expires,tries,created,updated) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (tid, lid, status, 1, 1, 1, 0, reason, "", 0, 1, ts - 120, ts),
+                )
+                if delivery:
+                    db.execute(
+                        "INSERT INTO deliveries(task,body,hash,created) VALUES(?,?,?,?)",
+                        (tid, delivery, f"h-{tid}", ts),
+                    )
+                if pinned:
+                    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"pin:task:{tid}", str(ts)))
+                if acked:
+                    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:task:{tid}", str(ts)))
+
+            add_task(
+                "t_prio_1", "vmeg_tkp",
+                "排查 tongbu01 解锁隔离恢复失败",
+                "BD 反馈解锁隔离无法启动人工恢复窗口",
+                "blocked", ts_now - 300,
+                reason="查的是截图里的「解锁隔离」。当前恢复服务已就绪，但还没验证 BD 现在能否完成解锁。",
+                pinned=True,
+            )
+            add_task(
+                "t_prio_2", "vmeg_core",
+                "核查用户取消订阅反馈",
+                "检查一次性付款是否误拦账号注销",
+                "done", ts_now - 900,
+                delivery="已修复一次性付款误拦账号注销的问题。一次性积分购买和历史 Agent Token 按量充值会跳过续费校验。",
+                acked=False,
+            )
+            add_task(
+                "t_prio_3", "apliot_proj",
+                "设计官网 Branding 页面 UI 稿",
+                "打开 Veeco 网页并整理折叠 V 标志、像素办公室原画、真实桌面和手机界面素材",
+                "running", ts_now - 1200,
+            )
+            add_task(
+                "t_today_1", "vmeg_svc",
+                "部署到 Dev 环境测试",
+                "验证飞书群消息读取与同步",
+                "done", ts_now - 2400,
+                delivery="「VMEG.AI Premium Members」的消息能读到，飞书也已有对应群。历史上成功同步过 125 条群消息。",
+                acked=True,
+            )
+            add_task(
+                "t_today_2", "vmeg_tkp",
+                "排查 tongbu03 同步账号停用",
+                "检查飞书授权与 TikTok 邮箱验证码状态",
+                "done", ts_now - 5400,
+                delivery="飞书授权已生效，但 tongbu03 仍停用。我向 TikTok 请求了一次邮箱验证码，等了 5 分钟。",
+                acked=True,
+            )
+            th_yest = agent_core.create_thread(db, "vmeg_core", title="查找 Admin 后台代码位置")
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("m_yest_1", th_yest["id"], "user", "帮我找一下旧版 Admin 后台代码在哪", "", "", "[]", "[]", ts_now - 86400 - 4000),
+            )
+            db.execute(
+                "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "m_yest_2", th_yest["id"], "assistant",
+                    "本机 `vmeg-skill` 已拉到最新 **main (57048bc)**，并补齐旧版 Admin 的前后端仓库、后台入口与部署说明。",
+                    "codex", "gpt-5", "[]", "[]", ts_now - 86400 - 3600,
+                ),
+            )
+            db.execute("UPDATE agent_threads SET updated=?, created=? WHERE id=?", (ts_now - 86400 - 3600, ts_now - 86400 - 4000, th_yest["id"]))
+
+            add_task(
+                "t_week_1", "apliot_proj",
+                "调研 xxx skill 搜索情况",
+                "核对 Google Ads MCP 关键词历史量接口",
+                "done", ts_now - 86400 * 3,
+                delivery="能用 Keyword Planner 查。当前配置的 Google Ads MCP 没有开放关键词历史量接口，网页端可直接导出。",
+                acked=True,
+            )
+            add_task(
+                "t_earlier_1", "personal",
+                "整理月度个人复盘模板",
+                "沉淀核心交付与下月优先级",
+                "done", ts_now - 86400 * 12,
+                delivery="已完成月度复盘模板，包含目标达成率、关键卡点复盘与下月重点事项三段结构。",
+                acked=True,
+            )
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler(s, local_desktop=True))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{httpd.server_port}"
+        browser = p.chromium.launch(channel="chrome", headless=True)
+        errors = []
+        try:
+            ctx = browser.new_context(viewport={"width": 1360, "height": 860}, device_scale_factor=2)
+            page = ctx.new_page()
+            page.set_default_timeout(12000)
+            page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+            page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}") if ("Content Security Policy" in m.text or m.type == "error") else None)
+
+            page.goto(url + "/#pair=desk-secret", wait_until="domcontentloaded")
+            page.locator("#orgs .sb-feed").wait_for(state="visible")
+
+            groups = page.evaluate("""() => [...document.querySelectorAll('#orgs .sb-feed-group')].map(g => ({
+                key: g.dataset.feedGroup,
+                title: g.querySelector('.sb-feed-group-title')?.textContent?.trim(),
+                rows: g.querySelectorAll('.sb-feed-row').length,
+            }))""")
+            assert [g["key"] for g in groups] == ["priority", "today", "yesterday", "week", "earlier"], groups
+            assert page.locator("#sbPinned .sb-sec-toggle").count() == 0
+            assert page.locator("#sbThreads .sb-nav").count() == 0
+
+            thread_card = page.locator('#orgs .sb-feed-row', has_text="查找 Admin 后台代码位置")
+            assert "vmeg-core" in thread_card.locator(".sb-feed-proj").inner_text()
+            snip = thread_card.locator(".sb-feed-snippet").inner_text()
+            assert "57048bc" in snip and "**" not in snip and "`" not in snip, snip
+
+            page.locator('#orgs .sb-feed-item', has_text="排查 tongbu01 解锁隔离恢复失败").click()
+            page.locator(".session-workspace").wait_for(state="visible")
+            page.evaluate("applyTheme('dark'); render();")
+            page.wait_for_timeout(180)
+            page.screenshot(path=str(OUT_DIR / "01-codex-sidebar-dark.png"))
+
+            card2 = page.locator('#orgs .sb-feed-row', has_text="核查用户取消订阅反馈")
+            before_h = card2.bounding_box()["height"]
+            card2.hover()
+            page.wait_for_timeout(140)
+            after_h = card2.bounding_box()["height"]
+            assert abs(before_h - after_h) <= 1.5, f"Hover height jumped: {before_h} -> {after_h}"
+            page.screenshot(path=str(OUT_DIR / "02-codex-sidebar-hover-dark.png"))
+
+            page.locator('#orgs [data-cmd="orgviewmenu"]').click()
+            page.locator("#apOrgViewMenu").wait_for(state="visible")
+            page.locator('#apOrgViewMenu [data-submenu="scope"]').hover()
+            page.locator("#apOrgViewSubmenu").wait_for(state="visible")
+            page.screenshot(path=str(OUT_DIR / "03-codex-sidebar-filter-menu-dark.png"))
+            page.locator('#apOrgViewSubmenu [data-cmd="sbviewset"][data-key="projectFilter:vmeg_core"]').click()
+            page.locator('#orgs .sb-feed-filter-chip', has_text="vmeg-core").wait_for()
+            assert page.locator('#orgs [data-cmd="orgviewmenu"].is-filtered').count() == 1
+            assert page.locator('#orgs .sb-feed-row').count() == 2
+            page.screenshot(path=str(OUT_DIR / "04-codex-sidebar-filtered-dark.png"))
+            page.locator('#orgs .sb-feed-filter-chip').click()
+            page.wait_for_function("() => document.querySelectorAll('#orgs .sb-feed-row').length >= 7")
+
+            page.evaluate("applyTheme('light'); render();")
+            page.wait_for_timeout(180)
+            page.screenshot(path=str(OUT_DIR / "05-codex-sidebar-light.png"))
+
+            page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+            page.locator('#orgs .sb-org-group').first.wait_for()
+            page.screenshot(path=str(OUT_DIR / "06-project-tree-toggled-light.png"))
+            page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+            page.locator('#orgs .sb-feed').wait_for()
+
+            bare_selects = page.evaluate("document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length")
+            assert bare_selects == 0, f"Bare selects found: {bare_selects}"
+            assert not errors, f"Console/page errors: {errors}"
+
+            mctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+            mpage = mctx.new_page()
+            merrors = []
+            mpage.on("pageerror", lambda e: merrors.append(f"pageerror: {e}"))
+            mpage.goto(url + "/#pair=mob-secret", wait_until="domcontentloaded")
+            mpage.wait_for_timeout(400)
+            assert mpage.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            mpage.screenshot(path=str(OUT_DIR / "07-mobile-390.png"))
+            assert not merrors, f"Mobile errors: {merrors}"
+        finally:
+            browser.close()
+            httpd.shutdown()
+            httpd.server_close()
+
+    print(f"Codex recent sidebar UI verification passed! Shots saved in {OUT_DIR}")
+
+
+if __name__ == "__main__":
+    run()

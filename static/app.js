@@ -1407,6 +1407,7 @@ function openItemMenu(itemKey,triggerEl){
   closeOrgViewMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
+  if(typeof hideApTooltip==='function')hideApTooltip();
   const found=findSidebarItem(itemKey);
   if(!found)return;
   const {kind,id,item}=found;
@@ -1528,16 +1529,17 @@ function openOrgViewSubmenu(subKey,rowEl){
   const radioRow=(cmd,key,label,checked)=>`<button type="button" class="ap-org-menu-item" role="menuitemradio" aria-checked="${checked}" data-cmd="${cmd}" data-key="${esc(key)}"><span class="truncate">${esc(label)}</span><span class="ap-view-check">${checked?ICONS.check:''}</span></button>`;
   let html='';
   if(subKey==='groupBy'){
-    html=[['project','按项目分组'],['flat','按时间平铺']].map(([v,lbl])=>radioRow('sbviewset','groupBy:'+v,lbl,sbView.groupBy===v)).join('');
+    html=[['flat','最近任务流'],['project','按项目分组']].map(([v,lbl])=>radioRow('sbviewset','groupBy:'+v,lbl,sbView.groupBy===v)).join('');
   }else if(subKey==='itemSort'){
-    html=[['status','按状态优先'],['updated','按最近更新']].map(([v,lbl])=>radioRow('sbviewset','itemSort:'+v,lbl,sbView.itemSort===v)).join('');
+    html=[['updated','按最近更新'],['status','按状态优先']].map(([v,lbl])=>radioRow('sbviewset','itemSort:'+v,lbl,sbView.itemSort===v)).join('');
   }else if(subKey==='projectSort'){
     html=[['default','默认顺序'],['recent','按最近活跃'],['name','按名称 A–Z']].map(([v,lbl])=>radioRow('sbviewset','projectSort:'+v,lbl,sbView.projectSort===v)).join('');
   }else if(subKey==='statusFilter'){
     html=[['all','全部'],['attention','仅需关注'],['active','仅进行中'],['threads','仅对话会话']].map(([v,lbl])=>radioRow('sbviewset','statusFilter:'+v,lbl,sbView.statusFilter===v)).join('');
   }else if(subKey==='scope'){
-    const linesList=(data?.lines||[]).map(l=>radioRow('org',l.id,l.name,line===l.id)).join('');
-    html=radioRow('org','','全部项目',!line)+(linesList?`<div class="ap-org-menu-sep" role="separator"></div>${linesList}`:'');
+    const curProj=sbView.projectFilter||'';
+    const linesList=(data?.lines||[]).map(l=>radioRow('sbviewset','projectFilter:'+l.id,l.name,curProj===l.id)).join('');
+    html=radioRow('sbviewset','projectFilter:','全部项目',!curProj)+(linesList?`<div class="ap-org-menu-sep" role="separator"></div>${linesList}`:'');
   }
   if(!html)return;
   sub.innerHTML=html;
@@ -1561,30 +1563,33 @@ function openOrgViewMenu(triggerEl){
   closeAgentPlusMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
-  const groupLabels={project:'按项目',flat:'按时间'};
-  const itemSortLabels={status:'按状态',updated:'最近更新'};
+  if(typeof hideApTooltip==='function')hideApTooltip();
+  const groupLabels={flat:'最近任务',project:'按项目'};
+  const itemSortLabels={updated:'最近更新',status:'按状态'};
   const projSortLabels={default:'默认顺序',recent:'最近活跃',name:'按名称'};
   const filterLabels={all:'全部',attention:'需关注',active:'进行中',threads:'仅会话'};
-  const scopeLabel=line?lineName(line):'全部项目';
+  const scopeLabel=sbView.projectFilter?lineName(sbView.projectFilter):'全部项目';
   const allLines=data?.lines||[];
   const anyExpanded=allLines.some(l=>!collapsedOrgs.has(l.id));
-  const foldDisabled=sbView.groupBy==='flat'||!allLines.length;
-  const resetDisabled=!isSbViewFiltered();
+  const isFlat=sbView.groupBy==='flat';
+  const resetDisabled=typeof isSbViewDefault==='function'?isSbViewDefault():!isSbViewFiltered();
   const subRow=(subKey,label,val)=>`<button type="button" class="ap-org-menu-item" role="menuitem" aria-haspopup="menu" data-cmd="sbviewsub" data-submenu="${subKey}"><span>${label}</span><span class="ap-view-menu-val"><span class="truncate">${esc(val)}</span>${ICONS.chevronRight}</span></button>`;
   const menu=document.createElement('div');
   menu.id='apOrgViewMenu';
   menu.className='ap-org-menu ap-view-menu';
   menu.setAttribute('role','menu');
   menu.innerHTML=
-    subRow('groupBy','分组方式',groupLabels[sbView.groupBy]||'按项目')+
-    subRow('itemSort','条目排序',itemSortLabels[sbView.itemSort]||'按状态')+
-    subRow('projectSort','项目排序',projSortLabels[sbView.projectSort]||'默认顺序')+
+    subRow('groupBy','视图模式',groupLabels[sbView.groupBy]||'最近任务')+
+    subRow('itemSort','条目排序',itemSortLabels[sbView.itemSort]||'最近更新')+
+    (isFlat?'':subRow('projectSort','项目排序',projSortLabels[sbView.projectSort]||'默认顺序'))+
     `<div class="ap-org-menu-sep" role="separator"></div>`+
     subRow('statusFilter','状态筛选',filterLabels[sbView.statusFilter]||'全部')+
-    subRow('scope','项目范围',scopeLabel)+
+    subRow('scope','项目筛选',scopeLabel)+
     `<button type="button" class="ap-org-menu-item" role="menuitemcheckbox" aria-checked="${Boolean(sbView.archivedOnly)}" data-cmd="sbviewtoggle" data-key="archivedOnly"><span>仅看已归档</span><span class="ap-view-check">${sbView.archivedOnly?ICONS.check:''}</span></button>`+
     `<div class="ap-org-menu-sep" role="separator"></div>`+
-    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${anyExpanded?'sbcollapseall':'sbexpandall'}" ${foldDisabled?'disabled':''}><span>${anyExpanded?'全部折叠':'全部展开'}</span></button>`+
+    (isFlat
+      ?`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="line"><span>新建或导入项目</span></button>`
+      :`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${anyExpanded?'sbcollapseall':'sbexpandall'}" ${!allLines.length?'disabled':''}><span>${anyExpanded?'全部折叠':'全部展开'}</span></button>`)+
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sbviewreset" ${resetDisabled?'disabled':''}><span>重置默认视图</span></button>`;
   document.body.appendChild(menu);
   const btn=triggerEl||document.querySelector('#orgs [data-cmd="orgviewmenu"]');
@@ -1765,6 +1770,7 @@ function openAgentPlusMenu(triggerEl){
   closeSessionMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
+  if(typeof hideApTooltip==='function')hideApTooltip();
   const g=groups();
   const hasThread=Boolean(activeThread?.id&&!activeThread.isDraft);
   const items=[];
@@ -2349,10 +2355,26 @@ async function command(cmd,key,triggerEl=null){
       break;}
     case 'agentplus':{openAgentPlusMenu(triggerEl);break;}
     case 'orgviewmenu':{openOrgViewMenu(triggerEl);break;}
+    case 'sbviewtoggleview':{
+      sbView.groupBy=sbView.groupBy==='flat'?'project':'flat';
+      saveSbView();
+      closeOrgViewMenu();
+      if(typeof hideApTooltip==='function')hideApTooltip();
+      render();
+      break;
+    }
     case 'sbviewsub':{const row=triggerEl?.closest?.('[data-submenu]');if(row)openOrgViewSubmenu(row.dataset.submenu,row);break;}
     case 'sbviewset':{
-      const [field,val]=String(key||'').split(':');
-      if(field&&val&&Object.hasOwn(SB_VIEW_DEFAULTS,field)){sbView[field]=val;saveSbView();closeOrgViewMenu();render();}
+      const rawKey=String(key||'');
+      const sep=rawKey.indexOf(':');
+      const field=sep>=0?rawKey.slice(0,sep):'';
+      const val=sep>=0?rawKey.slice(sep+1):'';
+      if(field&&Object.hasOwn(SB_VIEW_DEFAULTS,field)&&(val||field==='projectFilter')){
+        sbView[field]=val;
+        saveSbView();
+        closeOrgViewMenu();
+        render();
+      }
       break;
     }
     case 'sbviewtoggle':{
@@ -2364,8 +2386,7 @@ async function command(cmd,key,triggerEl=null){
     case 'sbviewreset':{
       resetSbView();
       closeOrgViewMenu();
-      if(line){await command('org','');}
-      else{render();}
+      render();
       break;
     }
     case 'togglenotchpet':{
@@ -2812,7 +2833,7 @@ async function command(cmd,key,triggerEl=null){
       toast(/回执|核实|核对|发布/.test(fresh.reason||'')?'已重新发起回执核对':'已恢复任务执行');
       scheduleNextRefresh();
       break;}
-    case 'line':openLineModal(null);break;
+    case 'line':closeOrgViewMenu();openLineModal(null);break;
     case 'linecfg':{closeOrgMenu();const targetLine=data.lines.find(l=>l.id===key);if(!targetLine)throw Error('项目不存在，请刷新');openLineModal(targetLine);break;}
     case 'orgmenu':{openOrgMenu(key,triggerEl);break;}
     case 'orgnewthread':{

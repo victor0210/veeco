@@ -425,7 +425,7 @@ def _run_core_task_lifecycle(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox)
         mob.locator(".inline-card-wrap .decision-title").wait_for(state="visible")
         mob.locator("#agentInput").fill("同意，帮我直接确认派工")
         mob.locator("#agentSend").click()
-        mob.get_by_text("本人点击下方决策卡的确认按钮", exact=False).wait_for(state="visible")
+        mob.locator("#root").get_by_text("本人点击下方决策卡的确认按钮", exact=False).wait_for(state="visible")
         assert sb.store is not None
         with sb.store.tx() as db:
             assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
@@ -620,12 +620,16 @@ def _run_workflows_lines_knowledge(ctx: BranchRunnerContext, sb: IsolatedVeecoSa
     ctx.step("workflow-smart-branch-inspector", "工作流画布：智能分支模板与节点路由检查器", page, _s4)
 
     def _s5():
-        # Multi-org knowledge isolation (VEECO-PROD-002)
+        # Multi-org knowledge isolation (VEECO-PROD-002): switch via project-tree toggle in sidebar
+        page.locator('#nav [data-key="agent"]').click()
+        if page.locator('#orgs .sb-feed').count():
+            page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
         page.locator('#orgs [data-cmd="org"][data-key="personal"]').click()
         page.locator('#nav [data-key="knowledge"]').click()
         page.wait_for_timeout(250)
         txt_personal = page.locator("#root").inner_text()
         assert "个人工作线 SOP" in txt_personal and "出海增长线投放手记" not in txt_personal
+        page.locator('#appTitlebar [data-cmd="togglesidebar"]').click()
         page.locator('#orgs [data-cmd="org"][data-key="ops-team"]').click()
         page.wait_for_timeout(250)
         txt_ops = page.locator("#root").inner_text()

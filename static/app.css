@@ -4517,7 +4517,163 @@ html[data-theme="dark"] .ap-view-check { color: #F4F4F5; }
 .sb-flat-list {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+}
+.sb-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.sb-feed-group + .sb-feed-group {
+  margin-top: 14px;
+}
+.sb-feed-group-head {
+  padding: 0 9px;
+  min-height: 24px;
+  margin-bottom: 4px;
+}
+.sb-feed-group-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sb-ink-3);
+  letter-spacing: 0.01em;
+}
+.sb-feed-filter-bar {
+  padding: 0 9px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sidebar .sb-feed-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 460;
+  color: var(--sb-ink-2);
+  background: var(--sb-pill-bg);
+  transition: background-color .12s ease, color .12s ease;
+}
+.sidebar .sb-feed-filter-chip:hover {
+  background: var(--sb-pill-hover-bg);
+  color: var(--sb-active-ink);
+}
+.sb-feed-row {
+  border-radius: 10px;
+  align-items: stretch;
+}
+.sidebar .sb-tree-item.sb-feed-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   gap: 3px;
+  padding: 8px 9px;
+  min-height: 0;
+  border-radius: 10px;
+}
+.sb-feed-row:has(.sb-row-acts):hover .sb-feed-item,
+.sb-feed-row:has(.sb-row-acts):focus-within .sb-feed-item,
+.sb-feed-row.is-menu-open .sb-feed-item,
+.sb-feed-row.is-archived .sb-feed-item {
+  padding-right: 9px;
+}
+.sb-feed-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  transition: padding-right .1s ease;
+}
+.sb-feed-row:has(.sb-row-acts):hover .sb-feed-top,
+.sb-feed-row:has(.sb-row-acts):focus-within .sb-feed-top,
+.sb-feed-row.is-menu-open .sb-feed-top,
+.sb-feed-row.is-archived .sb-feed-top {
+  padding-right: 52px;
+}
+.sb-feed-row:has(.sb-row-acts .sb-row-act:nth-child(3)):hover .sb-feed-top,
+.sb-feed-row:has(.sb-row-acts .sb-row-act:nth-child(3)):focus-within .sb-feed-top,
+.sb-feed-row.is-menu-open:has(.sb-row-acts .sb-row-act:nth-child(3)) .sb-feed-top {
+  padding-right: 78px;
+}
+.sb-feed-row:has(.sb-row-acts .sb-row-act:only-child):hover .sb-feed-top,
+.sb-feed-row:has(.sb-row-acts .sb-row-act:only-child):focus-within .sb-feed-top,
+.sb-feed-row.is-menu-open:has(.sb-row-acts .sb-row-act:only-child) .sb-feed-top {
+  padding-right: 26px;
+}
+.sb-feed-row .sb-row-acts {
+  top: 5px;
+  right: 5px;
+  transform: none;
+}
+.sb-feed-row:has(.sb-row-acts):hover .sb-feed-proj,
+.sb-feed-row:has(.sb-row-acts):focus-within .sb-feed-proj,
+.sb-feed-row.is-menu-open .sb-feed-proj,
+.sb-feed-row.is-archived .sb-feed-proj {
+  display: none;
+}
+.sb-feed-lead {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sb-feed-lead.is-pin {
+  color: var(--sb-ink-muted);
+}
+.sb-feed-lead.is-pin .icon,
+.sb-feed-lead.is-pin .icon-sm {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.8;
+}
+.sb-feed-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--sb-ink);
+}
+.sb-feed-item.active .sb-feed-title {
+  color: var(--sb-active-ink);
+  font-weight: 560;
+}
+.sb-feed-proj {
+  font-size: 11.5px;
+  font-weight: 420;
+  line-height: 1.3;
+  color: var(--sb-ink-muted);
+  max-width: 82px;
+  flex-shrink: 0;
+  margin-left: 6px;
+  text-align: right;
+}
+.sb-feed-item.active .sb-feed-proj {
+  color: var(--sb-ink-3);
+}
+.sb-feed-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.42;
+  color: var(--sb-ink-3);
+  word-break: break-word;
+}
+.sb-feed-item.active .sb-feed-snippet {
+  color: var(--sb-ink-2);
+}
+@media (hover: none), (max-width: 760px) {
+  .sb-feed-row:has(.sb-row-acts) .sb-feed-item { padding-right: 9px; }
+  .sb-feed-row:has(.sb-row-acts) .sb-feed-proj { display: none; }
+  .sb-feed-row:has(.sb-row-acts) .sb-feed-top { padding-right: 52px; }
+  .sb-feed-row:has(.sb-row-acts .sb-row-act:nth-child(3)) .sb-feed-top { padding-right: 78px; }
+  .sb-feed-row:has(.sb-row-acts .sb-row-act:only-child) .sb-feed-top { padding-right: 26px; }
 }
 .sb-empty-state {
   display: flex;

@@ -741,8 +741,8 @@ def main():
             row_weather.locator('.sb-st.sb-st-review').wait_for()
             assert row_export.locator('.sb-tree-item[data-tip-status="待验收"][data-tip-tone="review"]').count() == 1
             assert row_weather.locator('.sb-tree-item[data-tip-status="待验收"][data-tip-tone="review"]').count() == 1
-            assert row_export.locator('.sb-tree-age').inner_text().strip() != ""
-            assert row_weather.locator('.sb-tree-age').inner_text().strip() != ""
+            assert row_export.locator('.sb-tree-age, .sb-feed-proj').inner_text().strip() != ""
+            assert row_weather.locator('.sb-tree-age, .sb-feed-proj').inner_text().strip() != ""
 
             seat_pending = b.evaluate("assignStations(activeOfficeLayout(), engineAvailability()).slots.map(s => ({st: s.station.id, id: s.assigned?.task?.id || '', status: s.assigned?.task?.status || '', lbl: s.assigned?.instanceLabel || ''}))")
             for a_row, b_row in zip(seat_before, seat_pending):
@@ -1474,6 +1474,11 @@ def main():
             b.locator('#renameform input[name="title"]').fill("成都今日天气与出行建议")
             b.locator('#renameform button[type="submit"]').click()
             b.locator('#orgs .sb-tree-item', has_text="成都今日天气与出行建议").wait_for()
+
+            # Switch to project-tree mode via 1-click sidebar toggle for project-folder rename/archive checks
+            if b.locator('#orgs .sb-feed').count():
+                b.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+                b.locator('#orgs .sb-org-head', has_text="个人工作").wait_for()
 
             # Rename project via org ... menu and restore name cleanly
             proj_head = b.locator('#orgs .sb-org-head', has_text="个人工作")
@@ -3096,13 +3101,19 @@ def main():
             assert menu_geo["sLeft"] >= menu_geo["mRight"] - 1 and menu_geo["sRight"] <= menu_geo["vw"] and menu_geo["sBottom"] <= menu_geo["vh"], menu_geo
             capture(b, "117-desktop-org-view-menu-light")
             b.locator('#apOrgViewSubmenu [data-cmd="sbviewset"][data-key="groupBy:flat"]').click()
+            b.locator('#orgs .sb-feed').wait_for()
+            b.locator('#orgs [data-cmd="orgviewmenu"]').click()
+            b.locator('#apOrgViewMenu').wait_for(state="visible")
+            b.locator('#apOrgViewMenu [data-submenu="scope"]').hover()
+            b.locator('#apOrgViewSubmenu').wait_for(state="visible")
+            b.locator(f'#apOrgViewSubmenu [data-cmd="sbviewset"][data-key="projectFilter:{sample_proj_id}"]').click()
             b.locator('#orgs .sb-empty-state .sb-empty-reset').wait_for()
             assert b.locator('#orgs [data-cmd="orgviewmenu"].is-filtered').count() == 1
             b.locator('#orgs [data-cmd="orgviewmenu"]').click()
             b.locator('#apOrgViewMenu').wait_for(state="visible")
             b.locator('#apOrgViewMenu [data-submenu="scope"]').hover()
             b.locator('#apOrgViewSubmenu').wait_for(state="visible")
-            b.locator('#apOrgViewSubmenu [data-cmd="org"][data-key=""]').click()
+            b.locator('#apOrgViewSubmenu [data-cmd="sbviewset"][data-key="projectFilter:"]').click()
             b.locator('#orgs .sb-flat-list').wait_for()
             b.locator('#orgs [data-cmd="orgviewmenu"]').click()
             b.locator('#apOrgViewMenu').wait_for(state="visible")
@@ -3111,8 +3122,11 @@ def main():
             b.locator('#orgs [data-cmd="orgviewmenu"]').click()
             b.locator('#apOrgViewMenu').wait_for(state="visible")
             b.locator('#apOrgViewMenu [data-cmd="sbviewreset"]').click()
-            b.locator('#orgs .sb-org-group').first.wait_for()
+            b.locator('#orgs .sb-feed').wait_for()
             assert b.locator('#orgs [data-cmd="orgviewmenu"].is-filtered').count() == 0
+            # Toggle back to project-tree mode for subsequent project-folder assertions
+            b.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+            b.locator('#orgs .sb-org-group').first.wait_for()
 
             # Verify dark theme composer border & zero inner textarea focus ring
             b.locator('[data-cmd="toggletheme"]').first.click()

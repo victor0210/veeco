@@ -205,7 +205,18 @@ def _save_thread_exec(db, thread_id: str, exec_agent: str, model_params: dict | 
 
 
 def list_threads(db, line: str | None = None) -> list[dict]:
-    cols = "agent_threads.*, COALESCE(CAST(m.value AS INTEGER), 0) AS archived_at, COALESCE(CAST(mp.value AS INTEGER), 0) AS pinned_at, (SELECT count(*) FROM agent_messages msg WHERE msg.thread=agent_threads.id) AS msg_count"
+    cols = (
+        "agent_threads.*, "
+        "COALESCE(CAST(m.value AS INTEGER), 0) AS archived_at, "
+        "COALESCE(CAST(mp.value AS INTEGER), 0) AS pinned_at, "
+        "(SELECT count(*) FROM agent_messages msg WHERE msg.thread=agent_threads.id) AS msg_count, "
+        "COALESCE("
+        "(SELECT substr(msg.content, 1, 240) FROM agent_messages msg WHERE msg.thread=agent_threads.id AND msg.role='assistant' AND msg.runtime<>'briefing' AND trim(msg.content)<>'' ORDER BY msg.created DESC, msg.rowid DESC LIMIT 1), "
+        "(SELECT substr(msg.content, 1, 240) FROM agent_messages msg WHERE msg.thread=agent_threads.id AND msg.role='user' AND trim(msg.content)<>'' ORDER BY msg.created DESC, msg.rowid DESC LIMIT 1), "
+        "(SELECT substr(msg.content, 1, 240) FROM agent_messages msg WHERE msg.thread=agent_threads.id AND trim(msg.content)<>'' ORDER BY msg.created DESC, msg.rowid DESC LIMIT 1), "
+        "''"
+        ") AS last_excerpt"
+    )
     join = "LEFT JOIN meta m ON m.key = 'archive:thread:' || agent_threads.id LEFT JOIN meta mp ON mp.key = 'pin:thread:' || agent_threads.id"
     order = "ORDER BY CASE WHEN m.value IS NOT NULL THEN 1 ELSE 0 END ASC, agent_threads.updated DESC, agent_threads.rowid DESC LIMIT 80"
     if line is None:
