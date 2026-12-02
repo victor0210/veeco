@@ -270,6 +270,18 @@ class LineContextTests(unittest.TestCase):
         self.assertEqual(infer_flow("看看网站", "看看 https://example.com 是干嘛的"), "brief")
         self.assertEqual(infer_flow("test1", "test1", has_attachments=True), "brief")
         self.assertEqual(infer_flow("test1", "test1", exec_mode="computer_use"), "brief")
+        # Read-only Wiki/docs/inventory queries & appended system context footers must NOT trigger 4-stage 'build'
+        self.assertEqual(
+            infer_flow(
+                "@PixRipple Wiki 看看今年做了哪些需求",
+                "@PixRipple Wiki 看看今年做了哪些需求\n\n---\n延续参考对话：接入知识库\n前序上下文：已检测到 lark-cli，只读",
+            ),
+            "brief",
+        )
+        self.assertEqual(infer_flow("盘点前端需求", "@产品规范库 梳理一下今年前端和 API 做了哪些需求"), "brief")
+        self.assertEqual(infer_flow("竞品 API 调研", "调研对比几家竞品的 API 文档与定价"), "research")
+        self.assertEqual(infer_flow("修样式", "把按钮样式改一下，对齐顶部栏"), "build")
+        self.assertEqual(infer_flow("看看报错并修复", "看看 static/app.js 为什么报错，帮我修复"), "build")
 
         with self.store.tx() as db:
             lid = mutate(

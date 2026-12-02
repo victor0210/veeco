@@ -256,9 +256,20 @@ def event(db, task, kind, body):
 
 
 _ARCHIVE_FLOW_RE = re.compile(r"原文归档|逐字保留|归档原文|保留原文|原样归档")
+_SYSTEM_CONTEXT_FOOTER_RE = re.compile(r"\n\n---\n(?:延续参考对话|延续参考任务)：[\s\S]*$")
+_BUILD_ACTION_RE = re.compile(
+    r"写代码|改代码|修\s*bug|修复|重构|开发|实现|编码|写脚本|改样式|加单测|补单测|写单测|编译|构建|部署上线|迁移数据库|改造|调试|排查.*报错|解决报错|新增接口|改接口|提交\s*pr|"
+    r"\b(?:fix|bugfix|refactor|implement|commit|deploy|migrate)\b",
+    re.I,
+)
 _BUILD_FLOW_RE = re.compile(
     r"写代码|改代码|修\s*bug|修复|重构|开发|实现|接口|单测|单元测试|集成测试|脚本|编译|构建|部署|样式|前端|后端|数据库|迁移|"
     r"\b(?:git|pr|commit|diff|sql|css|html|python|typescript|javascript|swift|react|vue|api|cli|bug|fix|refactor)\b",
+    re.I,
+)
+_READONLY_QUERY_RE = re.compile(
+    r"看看|查一下|查查|查询|查看|有哪些|做了哪些|盘点|梳理|汇总|总结|列出|统计|整理|回顾|了解|介绍|解释|说明|"
+    r"文档|规范|wiki|飞书|知识库|需求清单|需求归档",
     re.I,
 )
 _CODE_HINT_RE = re.compile(r"\.(?:py|js|ts|tsx|jsx|css|html|swift|go|rs|java|json|sql|sh)\b|报错|异常|测试失败", re.I)
@@ -347,16 +358,20 @@ def infer_flow(
     """Infer execution flow from user request and line context when flow is auto/omitted."""
     if str(agent or "").strip().lower() == "local":
         return "archive"
-    text = f"{title or ''}\n{body or ''}".strip()
+    clean_body = _SYSTEM_CONTEXT_FOOTER_RE.sub("", str(body or "")).strip()
+    text = f"{title or ''}\n{clean_body}".strip()
     if _ARCHIVE_FLOW_RE.search(text):
         return "archive"
-    if _BUILD_FLOW_RE.search(text):
+    if _BUILD_ACTION_RE.search(text):
         return "build"
-    if line_ctx and line_ctx.get("root_path") and line_ctx.get("path_exists") and _CODE_HINT_RE.search(text):
+    readonly_query = bool(_READONLY_QUERY_RE.search(text))
+    if not readonly_query and _BUILD_FLOW_RE.search(text):
+        return "build"
+    if not readonly_query and line_ctx and line_ctx.get("root_path") and line_ctx.get("path_exists") and _CODE_HINT_RE.search(text):
         return "build"
     if _RESEARCH_FLOW_RE.search(text):
         return "research"
-    if is_quick_request(title, body, has_attachments=has_attachments, exec_mode=exec_mode, target=target):
+    if is_quick_request(title, clean_body, has_attachments=has_attachments, exec_mode=exec_mode, target=target):
         return "quick"
     default_flow = str((line_ctx or {}).get("default_flow") or "").strip().lower()
     if default_flow in FLOWS:

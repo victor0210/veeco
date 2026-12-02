@@ -1312,11 +1312,13 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     _ACTIVE_PROCS[tid] = proc
                 idle_timeout = _stage_idle_timeout_sec()
                 max_wall = _stage_max_wall_sec()
+                proc_pid = int(getattr(proc, "pid", 0) or 0)
                 start = time.monotonic()
                 last_activity = start
                 last_io_sig = (_fd_size(stdout), _fd_size(stderr), out.stat().st_mtime_ns if out.exists() else 0)
                 last_dir_sig = _sample_dir_signature(work_dir)
-                last_pids, last_cpu = _sample_pgid_activity(proc.pid)
+                last_pids: tuple[int, ...] = ()
+                last_cpu = 0.0
                 last_heavy_probe = start
                 try:
                     while proc.poll() is None:
@@ -1342,12 +1344,13 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             if dir_sig != last_dir_sig:
                                 last_dir_sig = dir_sig
                                 last_activity = now_mono
-                            pids, cpu = _sample_pgid_activity(proc.pid)
-                            if pids != last_pids or (cpu - last_cpu) >= 0.05:
-                                last_pids = pids
-                                if cpu > last_cpu:
-                                    last_cpu = cpu
-                                last_activity = now_mono
+                            if proc_pid > 0:
+                                pids, cpu = _sample_pgid_activity(proc_pid)
+                                if pids != last_pids or (cpu - last_cpu) >= 0.05:
+                                    last_pids = pids
+                                    if cpu > last_cpu:
+                                        last_cpu = cpu
+                                    last_activity = now_mono
                         if idle_timeout > 0 and (now_mono - last_activity) > idle_timeout:
                             idle_mins = max(1, round(idle_timeout / 60))
                             raise Problem(f"{executor} 连续 {idle_mins} 分钟无输出或进展，已中止并释放工位（中间产物已保留）")
