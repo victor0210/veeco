@@ -2295,105 +2295,12 @@ function _wfObStep1ScanHtml(ob) {
       </section>`
     : '';
 
+  const pickedCount = _wfObPickedCount(ob);
+  const canStart = Boolean(ob.scanned && pickedCount > 0);
+  const isSandbox = ob.mode === 'sandbox';
+  const startBtnLabel = pickedCount > 0 ? '立即开始使用 →' : '请至少勾选 1 个 Agent 或模型';
+
   return `<div class="wf-ob-split wf-ob-scan-done">
-    <aside class="wf-ob-left" aria-label="本机执行引擎与模型">
-      ${defCardHtml}
-      <section class="wf-ob-col-sec">
-        <div class="wf-ob-sec-head">
-          <strong>Agent</strong>
-          <span class="wf-count-pill">${agentsPicked} / ${agentsTotal}</span>
-        </div>
-        ${agentsTotal ? `<div class="wf-eng-list">
-          ${builtinsInstalled.map(b => _wfScanEngineRowHtml({
-            cmd: 'wfobpickbuiltin',
-            key: b.id,
-            label: b.label,
-            title: b.path || b.label,
-            icoHtml: icoOf(b.id, b.label),
-            picked: ob.selectedBuiltins.includes(b.id),
-            ok: true,
-          })).join('')}
-          ${ecoInstalled.map(ec => _wfScanEngineRowHtml({
-            cmd: 'wfobpickeco',
-            key: ec.slug,
-            label: ec.name,
-            title: ec.resolved_bin || ec.name,
-            icoHtml: icoOf(ec.slug, ec.name),
-            picked: ob.selectedEcoSlugs.includes(ec.slug),
-            ok: true,
-          })).join('')}
-        </div>` : '<p class="hint">暂未检测到本机 Agent，可点击右上角「+ 手动添加」。</p>'}
-      </section>
-
-      <section class="wf-ob-col-sec is-bordered">
-        <div class="wf-ob-sec-head">
-          <strong>Model</strong>
-          <span class="wf-count-pill">${runtimePicked} / ${runtimeTotal}</span>
-        </div>
-        ${(localModels.length || models.length) ? `<div class="wf-eng-list">
-          ${localModels.map(lm => {
-            const picked = (ob.selectedLocalModels || []).includes(lm.preset);
-            const isOpen = ob.localCfgPreset === lm.preset;
-            const needsKey = Boolean(lm.auth_required && lm.running);
-            const notRunning = !lm.running;
-            const actionLabel = needsKey ? (isOpen ? '收起' : '填写 Key') : (notRunning ? (isOpen ? '收起' : '未启动') : '');
-            const actionTone = needsKey ? 'accent' : (notRunning ? 'muted' : '');
-            let inlineHtml = '';
-            if (isOpen && needsKey) {
-              inlineHtml = `<div class="wf-local-inline-cfg">
-                <div class="wf-local-inline-meta">
-                  <strong>就地接入 ${esc(lm.label)}</strong>
-                  <code>${esc(lm.base_url)}</code>
-                </div>
-                <label class="sf-field">
-                  <span class="sf-label">本地 API Key</span>
-                  <input id="wfObLocalKey" type="password" class="sf-input" value="${esc(ob.localCfgKey || '')}" placeholder="粘贴 ${esc(lm.label)} 的本地 API Key" autocomplete="off">
-                </label>
-                <label class="sf-field">
-                  <span class="sf-label">默认模型名（可选）</span>
-                  <input id="wfObLocalModel" type="text" class="sf-input" value="${esc(ob.localCfgModel || (lm.models && lm.models[0]) || 'local-model')}" placeholder="如：qwen3-coder-30b" autocomplete="off">
-                </label>
-                ${ob.localCfgError ? `<div class="wf-local-inline-err">${esc(ob.localCfgError)}</div>` : ''}
-                <div class="wf-local-inline-acts">
-                  <button type="button" class="btn-sm subtle" data-cmd="wfobcloselocalcfg">取消</button>
-                  <button type="button" class="btn-sm primary" data-cmd="wfobsavelocalcfg" data-key="${esc(lm.preset)}" ${ob.localCfgBusy ? 'disabled' : ''}>${ob.localCfgBusy ? '接入中…' : '保存并接入'}</button>
-                </div>
-              </div>`;
-            } else if (isOpen && notRunning) {
-              inlineHtml = `<div class="wf-local-inline-cfg is-hint">
-                <p>检测到已安装 <strong>${esc(lm.label)}</strong>，但本地服务（<code>${esc(lm.base_url)}</code>）尚未启动。先启动应用并开启 Local Server，再点下方重新检测即可接入。</p>
-                <div class="wf-local-inline-acts">
-                  <button type="button" class="btn-sm subtle" data-cmd="wfobcloselocalcfg">知道了</button>
-                  <button type="button" class="btn-sm primary" data-cmd="wfobscan">重新检测</button>
-                </div>
-              </div>`;
-            }
-            return _wfScanEngineRowHtml({
-              cmd: 'wfobpicklocalmodel',
-              key: lm.preset,
-              label: lm.label,
-              title: lm.base_url || lm.label,
-              icoHtml: modelIcoOf(lm.preset, lm.label),
-              picked,
-              ok: Boolean(lm.running && !lm.auth_required),
-              disabled: false,
-              actionLabel,
-              actionTone,
-            }) + inlineHtml;
-          }).join('')}
-          ${models.map(m => _wfScanEngineRowHtml({
-            cmd: 'wfobpickmodel',
-            key: m.id,
-            label: m.label,
-            title: `${m.label}${m.model ? ` · ${m.model}` : ''}`,
-            icoHtml: modelIcoOf(m.id, m.label),
-            picked: ob.selectedModelIds.includes(m.id),
-            ok: Boolean(m.ready !== false),
-          })).join('')}
-        </div>` : '<p class="hint">独立模型默认不自动扫描，可点击右上角「+ 手动添加」接入。</p>'}
-      </section>
-    </aside>
-
     <section class="wf-ob-right" aria-label="配套扫描到的 Skills">
       <div class="wf-skills-head">
         <div class="wf-skills-title-grp">
@@ -2412,6 +2319,115 @@ function _wfObStep1ScanHtml(ob) {
         <p class="hint wf-skill-empty"${visibleSkillCount > 0 ? ' hidden' : ''}>未匹配到对应 Skill</p>
       </div>` : '<p class="hint">未扫描到本地 Skill 目录。</p>'}
     </section>
+
+    <aside class="wf-ob-left" aria-label="本机执行引擎与模型">
+      <div class="wf-ob-rail-scroll">
+        ${defCardHtml}
+        <section class="wf-ob-col-sec">
+          <div class="wf-ob-sec-head">
+            <strong>Agent</strong>
+            <span class="wf-count-pill">${agentsPicked} / ${agentsTotal}</span>
+          </div>
+          ${agentsTotal ? `<div class="wf-eng-list">
+            ${builtinsInstalled.map(b => _wfScanEngineRowHtml({
+              cmd: 'wfobpickbuiltin',
+              key: b.id,
+              label: b.label,
+              title: b.path || b.label,
+              icoHtml: icoOf(b.id, b.label),
+              picked: ob.selectedBuiltins.includes(b.id),
+              ok: true,
+            })).join('')}
+            ${ecoInstalled.map(ec => _wfScanEngineRowHtml({
+              cmd: 'wfobpickeco',
+              key: ec.slug,
+              label: ec.name,
+              title: ec.resolved_bin || ec.name,
+              icoHtml: icoOf(ec.slug, ec.name),
+              picked: ob.selectedEcoSlugs.includes(ec.slug),
+              ok: true,
+            })).join('')}
+          </div>` : '<p class="hint">暂未检测到本机 Agent，可点击右上角「+ 手动添加」。</p>'}
+        </section>
+
+        <section class="wf-ob-col-sec is-bordered">
+          <div class="wf-ob-sec-head">
+            <strong>Model</strong>
+            <span class="wf-count-pill">${runtimePicked} / ${runtimeTotal}</span>
+          </div>
+          ${(localModels.length || models.length) ? `<div class="wf-eng-list">
+            ${localModels.map(lm => {
+              const picked = (ob.selectedLocalModels || []).includes(lm.preset);
+              const isOpen = ob.localCfgPreset === lm.preset;
+              const needsKey = Boolean(lm.auth_required && lm.running);
+              const notRunning = !lm.running;
+              const actionLabel = needsKey ? (isOpen ? '收起' : '填写 Key') : (notRunning ? (isOpen ? '收起' : '未启动') : '');
+              const actionTone = needsKey ? 'accent' : (notRunning ? 'muted' : '');
+              let inlineHtml = '';
+              if (isOpen && needsKey) {
+                inlineHtml = `<div class="wf-local-inline-cfg">
+                  <div class="wf-local-inline-meta">
+                    <strong>就地接入 ${esc(lm.label)}</strong>
+                    <code>${esc(lm.base_url)}</code>
+                  </div>
+                  <label class="sf-field">
+                    <span class="sf-label">本地 API Key</span>
+                    <input id="wfObLocalKey" type="password" class="sf-input" value="${esc(ob.localCfgKey || '')}" placeholder="粘贴 ${esc(lm.label)} 的本地 API Key" autocomplete="off">
+                  </label>
+                  <label class="sf-field">
+                    <span class="sf-label">默认模型名（可选）</span>
+                    <input id="wfObLocalModel" type="text" class="sf-input" value="${esc(ob.localCfgModel || (lm.models && lm.models[0]) || 'local-model')}" placeholder="如：qwen3-coder-30b" autocomplete="off">
+                  </label>
+                  ${ob.localCfgError ? `<div class="wf-local-inline-err">${esc(ob.localCfgError)}</div>` : ''}
+                  <div class="wf-local-inline-acts">
+                    <button type="button" class="btn-sm subtle" data-cmd="wfobcloselocalcfg">取消</button>
+                    <button type="button" class="btn-sm primary" data-cmd="wfobsavelocalcfg" data-key="${esc(lm.preset)}" ${ob.localCfgBusy ? 'disabled' : ''}>${ob.localCfgBusy ? '接入中…' : '保存并接入'}</button>
+                  </div>
+                </div>`;
+              } else if (isOpen && notRunning) {
+                inlineHtml = `<div class="wf-local-inline-cfg is-hint">
+                  <p>检测到已安装 <strong>${esc(lm.label)}</strong>，但本地服务（<code>${esc(lm.base_url)}</code>）尚未启动。先启动应用并开启 Local Server，再点下方重新检测即可接入。</p>
+                  <div class="wf-local-inline-acts">
+                    <button type="button" class="btn-sm subtle" data-cmd="wfobcloselocalcfg">知道了</button>
+                    <button type="button" class="btn-sm primary" data-cmd="wfobscan">重新检测</button>
+                  </div>
+                </div>`;
+              }
+              return _wfScanEngineRowHtml({
+                cmd: 'wfobpicklocalmodel',
+                key: lm.preset,
+                label: lm.label,
+                title: lm.base_url || lm.label,
+                icoHtml: modelIcoOf(lm.preset, lm.label),
+                picked,
+                ok: Boolean(lm.running && !lm.auth_required),
+                disabled: false,
+                actionLabel,
+                actionTone,
+              }) + inlineHtml;
+            }).join('')}
+            ${models.map(m => _wfScanEngineRowHtml({
+              cmd: 'wfobpickmodel',
+              key: m.id,
+              label: m.label,
+              title: `${m.label}${m.model ? ` · ${m.model}` : ''}`,
+              icoHtml: modelIcoOf(m.id, m.label),
+              picked: ob.selectedModelIds.includes(m.id),
+              ok: Boolean(m.ready !== false),
+            })).join('')}
+          </div>` : '<p class="hint">独立模型默认不自动扫描，可点击右上角「+ 手动添加」接入。</p>'}
+        </section>
+      </div>
+      <div class="wf-ob-rail-foot">
+        <span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>
+        <div class="wf-ob-rail-foot-acts">
+          ${isSandbox
+            ? `<button type="button" class="btn-sm primary wf-ob-start-btn" data-cmd="wfobapplyandexit" ${canStart ? '' : 'disabled'}>${pickedCount > 0 ? '应用配置并开始使用 ✓' : startBtnLabel}</button>
+               <button type="button" class="btn-sm subtle wf-ob-exit-btn" data-cmd="wfobexit">仅体验退出</button>`
+            : `<button type="button" class="btn-sm primary wf-ob-start-btn" data-cmd="wfobcomplete" ${canStart ? '' : 'disabled'}>${startBtnLabel}</button>`}
+        </div>
+      </div>
+    </aside>
   </div>`;
 }
 
@@ -2455,34 +2471,16 @@ function renderWorkflowOnboardingOverlay() {
   </div>`;
 
   const bodyHtml = `<div class="wf-ob-pane">${_wfObStep1ScanHtml(ob)}</div>`;
-
-  const startBtnLabel = !ob.scanned
-    ? '请先扫描本机或手动添加至少 1 个 Agent'
-    : (pickedCount > 0 ? '立即开始使用 →' : '请至少勾选 1 个 Agent 或模型');
-  const footLeftHtml = (ob.scanned && !ob.scanning)
-    ? `<span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>`
-    : '';
   const showChrome = Boolean(ob.scanned && !ob.scanning);
-  const footHtml = showChrome
-    ? `<div class="wf-ob-foot">
-        <div>${footLeftHtml}</div>
-        <div class="wf-ob-foot-r">
-          ${isSandbox
-            ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出</button>
-               <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit" ${canStep2 ? '' : 'disabled'}>${pickedCount > 0 ? '应用配置并开始使用 ✓' : startBtnLabel}</button>`
-            : `<button type="button" class="btn-sm primary" data-cmd="wfobcomplete" ${canStep2 ? '' : 'disabled'}>${startBtnLabel}</button>`}
-        </div>
-      </div>`
-    : '';
 
   const prevListScroll = rootEl.querySelector('.wf-skill-list')?.scrollTop || 0;
+  const prevRailScroll = rootEl.querySelector('.wf-ob-rail-scroll')?.scrollTop || 0;
   const prevInspSkillScroll = rootEl.querySelector('.wf-insp-skill-list')?.scrollTop || 0;
   rootEl.innerHTML = `<div class="wf-ob-backdrop" aria-hidden="true"></div>
     <section class="wf-ob-dialog ${step === 1 ? 'is-step1' : ''} ${showChrome ? 'is-scanned' : 'is-immersive'}" role="dialog" aria-modal="true" aria-label="Veeco 新用户引导">
       ${sandboxBanner}
       ${showChrome ? `<header class="wf-ob-head">${stepperHtml}</header>` : '<div class="wf-ob-drag-strip" aria-hidden="true"></div>'}
       <div class="wf-ob-body">${bodyHtml}</div>
-      ${footHtml}
     </section>`;
 
   if (typeof syncAllApPickers === 'function') syncAllApPickers(rootEl);
@@ -2508,6 +2506,8 @@ function renderWorkflowOnboardingOverlay() {
     }
     const skListEl = rootEl.querySelector('.wf-skill-list');
     if (skListEl && prevListScroll) skListEl.scrollTop = prevListScroll;
+    const railScrollEl = rootEl.querySelector('.wf-ob-rail-scroll');
+    if (railScrollEl && prevRailScroll) railScrollEl.scrollTop = prevRailScroll;
     const filterEl = rootEl.querySelector('#wfObSkillFilter');
     if (filterEl) {
       filterEl.addEventListener('input', () => {

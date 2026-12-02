@@ -9941,9 +9941,14 @@ html[data-native-titlebar="on"]:not(.is-native-fullscreen) .wf-ob-dialog>.wf-ob-
 .wf-ob-zero-badges{display:flex;gap:8px;flex-wrap:wrap}
 .wf-ob-zero-chip{padding:4px 10px;border-radius:999px;border:1px solid var(--border);background:var(--bg-subtle);font-size:12px;color:var(--ink-2)}
 
-/* 2-Pane Native Split Sheet */
-.wf-ob-split{flex:1;min-height:0;min-width:0;width:100%;max-width:100%;display:grid;grid-template-columns:clamp(360px,28vw,440px) minmax(0,1fr)}
-.wf-ob-left{min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:12px 14px 16px;border-right:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:10px}
+/* 2-Pane Native Split Sheet (Skills Left, Controls + Pinned CTA Right) */
+.wf-ob-split{flex:1;min-height:0;min-width:0;width:100%;max-width:100%;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,28vw,440px)}
+.wf-ob-left{min-height:0;min-width:0;overflow:hidden;padding:0;border-left:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column}
+.wf-ob-rail-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:12px 14px 16px;display:flex;flex-direction:column;gap:10px}
+.wf-ob-rail-foot{flex-shrink:0;padding:12px 14px 14px;border-top:1px solid var(--border);background:var(--bg-card);display:flex;flex-direction:column;gap:8px}
+.wf-ob-rail-foot-acts{display:flex;flex-direction:column;gap:6px}
+.wf-ob-start-btn{width:100%;min-height:42px;padding:9px 18px;border-radius:10px;font-size:14px;font-weight:600;justify-content:center;letter-spacing:.01em}
+.wf-ob-exit-btn{width:100%;justify-content:center}
 .wf-ob-col-sec{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;min-width:0}
 .wf-ob-col-sec.is-bordered{padding-top:10px;border-top:1px solid var(--border)}
 .wf-ob-sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 4px 2px}
@@ -10015,7 +10020,9 @@ html[data-theme="dark"] .wf-eng-row:hover .wf-row-switch.is-on{background:#05966
   .wf-ob-dialog.is-step1.is-scanned .wf-ob-body{overflow-y:auto;overflow-x:hidden}
   .wf-ob-dialog.is-step1.is-scanned .wf-ob-pane{overflow:visible}
   .wf-ob-split{grid-template-columns:minmax(0,1fr);flex:none}
-  .wf-ob-left{border-right:0;border-bottom:1px solid var(--border);overflow:visible}
+  .wf-ob-left{order:-1;border-left:0;border-bottom:1px solid var(--border);overflow:visible}
+  .wf-ob-rail-scroll{overflow:visible}
+  .wf-ob-rail-foot{position:sticky;bottom:0;z-index:6}
   .wf-skill-list{max-height:360px}
 }
 
