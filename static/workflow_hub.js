@@ -1996,23 +1996,23 @@ function _wfObPickedEngineOptions(ob) {
   const builtinsById = Object.fromEntries((disc.builtin_agents || []).map(b => [b.id, b]));
   for (const id of (ob.selectedBuiltins || [])) {
     const b = builtinsById[id];
-    opts.push({ value: id, label: b?.label || id, shortLabel: (b?.label || id).replace(/\s*CLI.*$/i, ''), badge: 'Agent' });
+    opts.push({ value: id, label: b?.label || id, shortLabel: (b?.label || id).replace(/\s*CLI.*$/i, ''), badge: 'Agent', logo: id });
   }
   const ecoBySlug = Object.fromEntries((disc.ecosystem_agents || []).map(e => [e.slug, e]));
   for (const slug of (ob.selectedEcoSlugs || [])) {
     const e = ecoBySlug[slug];
     const aid = e?.id || `cli:${slug}`;
-    opts.push({ value: aid, label: e?.name || slug, shortLabel: e?.name || slug, badge: 'Agent' });
+    opts.push({ value: aid, label: e?.name || slug, shortLabel: e?.name || slug, badge: 'Agent', logo: slug });
   }
   const modelsById = Object.fromEntries((disc.models || []).map(m => [m.id, m]));
   for (const mid of (ob.selectedModelIds || [])) {
     const m = modelsById[mid];
-    opts.push({ value: `model:${mid}`, label: m ? `${m.label} (${m.model || ''})` : mid, shortLabel: m?.label || mid, badge: '云端模型' });
+    opts.push({ value: `model:${mid}`, label: m ? `${m.label} (${m.model || ''})` : mid, shortLabel: m?.label || mid, badge: '云端模型', logo: mid });
   }
   const localsByPreset = Object.fromEntries((disc.local_models || []).map(l => [l.preset, l]));
   for (const preset of (ob.selectedLocalModels || [])) {
     const lm = localsByPreset[preset];
-    opts.push({ value: `model:conn_${preset}`, label: lm?.label || preset, shortLabel: lm?.label || preset, badge: '本机' });
+    opts.push({ value: `model:conn_${preset}`, label: lm?.label || preset, shortLabel: lm?.label || preset, badge: '本机', logo: preset });
   }
   return opts;
 }

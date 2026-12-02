@@ -12452,30 +12452,59 @@ html[data-theme="dark"] .wf-sonar-node,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg-card);
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-subtle) 100%);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+html[data-theme="dark"] .wf-ob-default-card,
+.skin-codex .wf-ob-default-card {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.035) 100%);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .wf-ob-default-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 .wf-ob-default-copy strong {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 650;
   color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wf-ob-default-copy strong::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  flex-shrink: 0;
 }
 .wf-ob-default-copy small {
-  font-size: 11px;
-  color: var(--ink-3);
+  font-size: 11.5px;
+  color: var(--ink-2);
 }
 .wf-ob-default-ctrl {
   flex-shrink: 0;
-  min-width: 124px;
+  min-width: 138px;
+}
+.wf-ob-default-ctrl .ap-form-picker-btn {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+html[data-theme="dark"] .wf-ob-default-ctrl .ap-form-picker-btn,
+.skin-codex .wf-ob-default-ctrl .ap-form-picker-btn {
+  background: rgba(24, 24, 28, 0.92);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 /* High-contrast Toast in Dark/Codex Mode & Inline Onboarding Local Model Setup */
