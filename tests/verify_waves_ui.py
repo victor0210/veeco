@@ -321,6 +321,17 @@ def main():
             # Delete queued message
             b.locator('.ap-queue-bar [data-cmd="queuedel"]').click()
             b.wait_for_function("() => !document.querySelector('.ap-queue-bar')")
+            # Send a mid-run supplement while task is running -> must appear BELOW active running work stream (never jump above)
+            b.locator("#officeComposerInput").fill("运行中补充一条消息")
+            b.locator("#officeComposerInput").press("Enter")
+            b.locator('[data-cf-supplement="1"]', has_text="运行中补充一条消息").wait_for()
+            sup_order = b.evaluate("""() => {
+              const work = document.querySelector('.session-stream .cf-work-stream')?.getBoundingClientRect();
+              const sup = document.querySelector('.session-stream [data-cf-supplement="1"]')?.getBoundingClientRect();
+              return { workBottom: work ? work.bottom : -1, supTop: sup ? sup.top : -1 };
+            }""")
+            assert sup_order["workBottom"] > 0 and sup_order["supTop"] >= sup_order["workBottom"] - 2, sup_order
+            b.screenshot(path=str(OUT_DIR / "03b-session-midrun-supplement-dark.png"))
 
             # 3. Interactive Subagent Q&A Card
             b.evaluate(f"openSession('task', '{qa_tid}')")

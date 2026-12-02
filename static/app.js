@@ -2245,7 +2245,7 @@ async function submitOfficeSupplement(tid,rawText){
   if(sessionTarget?.id===tid)sessionTaskDetail=fresh;
   if(editingTask?.id===tid)editingTask=fresh;
   const box=document.getElementById('officeComposerInput');
-  if(box)box.value='';
+  if(box){box.value='';if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(box);}
   if(page==='session'){
     sessionTab='process';
     render();

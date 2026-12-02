@@ -7420,13 +7420,22 @@ function renderOfficeBriefingBubble(g, avail) {
       })
       .sort((a, b) => Number(a.created || 0) - Number(b.created || 0) || Number(a.id || 0) - Number(b.id || 0));
   }
+  const lastStartAt = (detail?.events || []).reduce((mx, ev) => (ev.kind === 'start' ? Math.max(mx, Number(ev.created || 0)) : mx), 0);
   const curAnchorId = `br-r-${latestUser?.round || roundCount}`;
   briefingTurnItems.push({ id: curAnchorId, text: latestUserText, at: Number(latestUser?.at || t.created || 0), kind: '' });
-  const supplementHtml = materialMsgs.map((ev, i) => {
+  const renderSupItem = (ev, i) => {
     const supId = `br-sup-${ev.id || i}`;
     briefingTurnItems.push({ id: supId, text: String(ev.body || ''), at: Number(ev.created || 0), kind: 'supplement' });
     return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(String(ev.body || ''), [], `<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
-  }).join('');
+  };
+  const beforeSupMsgs = (t.status === 'running' && lastStartAt > 0)
+    ? materialMsgs.filter(ev => Number(ev.created || 0) < lastStartAt)
+    : materialMsgs;
+  const afterSupMsgs = (t.status === 'running' && lastStartAt > 0)
+    ? materialMsgs.filter(ev => Number(ev.created || 0) >= lastStartAt)
+    : [];
+  const supplementBeforeHtml = beforeSupMsgs.map(renderSupItem).join('');
+  const supplementAfterHtml = afterSupMsgs.map((ev, i) => renderSupItem(ev, beforeSupMsgs.length + i)).join('');
 
   const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts)}</div>`;
   const artStripHtml = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail) : '';
@@ -7435,10 +7444,11 @@ function renderOfficeBriefingBubble(g, avail) {
     ${firstTurnAt ? `<div class="cf-date-sep">${esc(time(firstTurnAt))}</div>` : ''}
     ${turnHistoryHtml}
     ${curUserHtml}
-    ${supplementHtml}
+    ${supplementBeforeHtml}
     ${bodyHtml}
     ${artStripHtml}
     ${collabStripHtml}
+    ${supplementAfterHtml}
   </div>`;
 
   const skin = typeof currentBubbleSkin === 'function' ? currentBubbleSkin() : 'auto';

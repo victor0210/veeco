@@ -862,6 +862,7 @@ function sessionView(){
   }else{
     const convoItems=[];
     const hasPendingPlan=(detail?.plan||t.plan)?.status==='awaiting_confirm';
+    let maxStepTs=0;
     for(const s of (detail?.steps||[])){
       const isPassStage=hasDelivery&&s.stage===steps.length-1;
       if(!hasDelivery&&isPassStage)continue;
@@ -869,8 +870,10 @@ function sessionView(){
       const stepAlias=layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng;
       const phaseName=steps[s.stage]||`阶段 ${s.stage+1}`;
       if(phaseName==='制定方案'&&hasPendingPlan)continue;
+      const stTs=Number(s.created||0);
+      if(stTs>maxStepTs)maxStepTs=stTs;
       convoItems.push({
-        ts:Number(s.created||0),
+        ts:stTs,
         seq:Number(s.stage||0),
         html:`<div class="cf-agent">
           <div class="cf-trace-line">${esc(stepAlias)} · ${esc(phaseName)} · ${time(s.created)}</div>
@@ -879,23 +882,24 @@ function sessionView(){
       });
     }
     const latestRoundAt=Number(latestUser?.at||0);
+    let lastStartAt=0;
+    let firstCollabAt=0;
     let supIdx=0;
     for(const ev of (detail?.events||[])){
+      const evTs=Number(ev.created||0);
+      if(ev.kind==='start'&&evTs>lastStartAt)lastStartAt=evTs;
+      if(ev.kind==='collab'&&!firstCollabAt)firstCollabAt=evTs;
       const bodyStr=String(ev.body||'');
-      if(ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||Number(ev.created||0)>=latestRoundAt)){
+      if(ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||evTs>=latestRoundAt)){
         const supId=`ses-sup-${ev.id||supIdx}`;
         supIdx++;
         convoItems.push({
-          ts:Number(ev.created||0),
+          ts:evTs,
           seq:90+Number(ev.id||0),
-          turnAnchor:{id:supId,text:bodyStr,at:Number(ev.created||0),kind:'supplement'},
+          turnAnchor:{id:supId,text:bodyStr,at:evTs,kind:'supplement'},
           html:`<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`,
         });
       }
-    }
-    convoItems.sort((a,b)=>a.ts-b.ts||a.seq-b.seq);
-    for(const item of convoItems){
-      if(item.turnAnchor)sessionTurnItems.push(item.turnAnchor);
     }
 
     const planCardHtml=typeof renderPlanConfirmCard==='function'?renderPlanConfirmCard(t,detail):'';
@@ -905,6 +909,30 @@ function sessionView(){
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
       ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}</div>`
       :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent">${todoCardHtml}</div>`:'');
+
+    const artifactStripHtml=renderArtifactStrip(t,detail);
+    const collabStripHtml=renderCollabStrip(t,detail);
+    if(artifactStripHtml){
+      const artMaxTs=Math.max(maxStepTs,...(detail?.artifacts||[]).map(a=>Number(a.updated||a.created||0)),Number(t.created||0));
+      convoItems.push({ts:artMaxTs,seq:50,html:artifactStripHtml});
+    }
+    if(collabStripHtml){
+      const colTs=maxStepTs||firstCollabAt||Number(t.created||0);
+      convoItems.push({ts:colTs,seq:55,html:collabStripHtml});
+    }
+    let tailInlineWorkHtml='';
+    if(inlineWorkHtml){
+      if(t.status==='running'&&lastStartAt>0){
+        convoItems.push({ts:lastStartAt,seq:80,html:inlineWorkHtml});
+      }else{
+        tailInlineWorkHtml=inlineWorkHtml;
+      }
+    }
+
+    convoItems.sort((a,b)=>a.ts-b.ts||a.seq-b.seq);
+    for(const item of convoItems){
+      if(item.turnAnchor)sessionTurnItems.push(item.turnAnchor);
+    }
 
     const eventsHtml=hasDelivery&&detail?.events?.length
       ?`<details class="theater-trace cf-trace"><summary>执行轨迹与系统事件 (${detail.events.length}) ›</summary><div class="theater-trace-list cf-trace-body">${detail.events.map(e=>
@@ -919,9 +947,7 @@ function sessionView(){
       ${convoItems.map(x=>x.html).join('')}
       ${planCardHtml?`<div class="cf-agent">${planCardHtml}</div>`:''}
       ${qaCardHtml?`<div class="cf-agent">${qaCardHtml}</div>`:''}
-      ${inlineWorkHtml}
-      ${renderArtifactStrip(t,detail)}
-      ${renderCollabStrip(t,detail)}
+      ${tailInlineWorkHtml}
       ${renderSessionSchedulesStrip('task',t.id)}
       ${eventsHtml}
       ${ctxMeterHtml?`<div class="session-answer-footer is-live">${ctxMeterHtml}</div>`:''}
