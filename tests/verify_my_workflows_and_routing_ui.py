@@ -174,14 +174,15 @@ def main():
             assert not overflow, "Mobile My Workflows view must have zero horizontal overflow"
             a.screenshot(path=str(OUT_DIR / "07-mobile-my-workflows-390.png"))
 
-            # 5) Fresh Onboarding Radar Scan & 1-Step Default Engine Finish (Dark + Light)
+            # 5) Fresh Onboarding Optical Sonar Scan & 1-Step Default Engine Finish (Dark + Light)
             b.evaluate("applyTheme('dark'); openWorkflowOnboarding({ mode: 'live' });")
-            b.locator("#workflowOnboardRoot .wf-ob-radar-stage .wf-radar-scope").wait_for(state="visible")
-            assert b.locator("#workflowOnboardRoot .wf-ob-step").count() == 1, "Onboarding must not show Step 2 流程编排"
+            b.locator("#workflowOnboardRoot .wf-ob-radar-stage .wf-sonar-field").wait_for(state="visible")
+            assert b.locator("#workflowOnboardRoot .wf-ob-zero-badges").count() == 0, "Useless zero-count badges must be removed"
+            assert b.locator("#workflowOnboardRoot .wf-ob-foot").count() == 0, "Bottom footer must stay hidden before scan"
             b.screenshot(path=str(OUT_DIR / "08-onboarding-radar-idle-dark.png"))
             # Trigger active radar scanning state for visual capture
             b.evaluate("workflowHubState.ob.scanning = true; workflowHubState.ob.scanPhase = 1; renderWorkflowOnboardingOverlay();")
-            b.locator("#workflowOnboardRoot .wf-ob-radar-stage.is-scanning .wf-radar-steps").wait_for(state="visible")
+            b.locator("#workflowOnboardRoot .wf-ob-radar-stage.is-scanning .wf-radar-live-msg").wait_for(state="visible")
             b.screenshot(path=str(OUT_DIR / "09-onboarding-radar-scanning-dark.png"))
             b.evaluate("applyTheme('light'); renderWorkflowOnboardingOverlay();")
             b.wait_for_timeout(80)

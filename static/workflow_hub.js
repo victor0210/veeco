@@ -1898,20 +1898,15 @@ function closeWorkflowOnboarding() {
 }
 
 const _WF_RADAR_PHASES = [
-  '只读探测主干终端 Agent（Codex / Claude Code / Antigravity）',
-  '识别本机扩展 CLI 生态（Hermes / Cursor / OpenCode / Aider）',
-  '探测本机推理服务（Ollama / oMLX / LM Studio）',
-  '索引各生态本地 Skills 与工具资产',
+  '正在探测 Codex / Claude Code / Antigravity…',
+  '正在识别扩展终端 Agent（Cursor / Hermes / OpenCode）…',
+  '正在检查本地推理服务与端口…',
+  '正在索引本地 Skills 资产…',
 ];
 
 function _wfSyncRadarPhaseDom(phaseIdx) {
   const root = document.getElementById('workflowOnboardRoot');
   if (!root) return;
-  const rows = root.querySelectorAll('.wf-radar-step');
-  rows.forEach((el, idx) => {
-    el.classList.toggle('is-done', idx < phaseIdx);
-    el.classList.toggle('is-active', idx === phaseIdx);
-  });
   const liveTxt = root.querySelector('.wf-radar-live-msg');
   if (liveTxt) {
     liveTxt.textContent = _WF_RADAR_PHASES[Math.min(phaseIdx, _WF_RADAR_PHASES.length - 1)] || _WF_RADAR_PHASES[0];
@@ -2096,30 +2091,31 @@ function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok
 }
 
 function _wfRenderRadarGraphicHtml(scanning) {
-  const blips = [
-    { cls: 'b1', label: 'Codex' },
-    { cls: 'b2', label: 'Claude Code' },
-    { cls: 'b3', label: 'Antigravity' },
-    { cls: 'b4', label: '扩展 CLI' },
-    { cls: 'b5', label: '本地模型' },
-    { cls: 'b6', label: 'Skills' },
+  const ico = (id, lbl) => (typeof cliIcon === 'function' ? cliIcon(id, lbl) : _WF_MODEL_SVG);
+  const nodes = [
+    { cls: 'n1', id: 'codex', label: 'Codex' },
+    { cls: 'n2', id: 'claude', label: 'Claude Code' },
+    { cls: 'n3', id: 'antigravity', label: 'Antigravity' },
+    { cls: 'n4', id: 'cursor', label: 'Cursor' },
+    { cls: 'n5', id: 'hermes', label: 'Hermes' },
+    { cls: 'n6', id: 'ollama', label: 'Ollama' },
   ];
-  return `<div class="wf-radar-scope ${scanning ? 'is-active' : 'is-idle'}" aria-hidden="true">
-    <span class="wf-radar-ring r1"></span>
-    <span class="wf-radar-ring r2"></span>
-    <span class="wf-radar-ring r3"></span>
-    <span class="wf-radar-ring r4"></span>
-    <span class="wf-radar-axis is-h"></span>
-    <span class="wf-radar-axis is-v"></span>
-    <span class="wf-radar-axis is-d1"></span>
-    <span class="wf-radar-axis is-d2"></span>
-    <span class="wf-radar-wave w1"></span>
-    <span class="wf-radar-wave w2"></span>
-    <span class="wf-radar-beam"></span>
-    <span class="wf-radar-core">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.5L12 19L19 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  return `<div class="wf-sonar-field ${scanning ? 'is-active' : 'is-idle'}" aria-hidden="true">
+    <div class="wf-sonar-grid">
+      <span class="wf-sonar-ring r1"></span>
+      <span class="wf-sonar-ring r2"></span>
+      <span class="wf-sonar-ring r3"></span>
+      <span class="wf-sonar-ring r4"></span>
+      <span class="wf-sonar-axis is-h"></span>
+      <span class="wf-sonar-axis is-v"></span>
+      <span class="wf-sonar-wave w1"></span>
+      <span class="wf-sonar-wave w2"></span>
+      <span class="wf-sonar-beam"></span>
+    </div>
+    <span class="wf-sonar-core">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 6.8L12 18.8L18.5 6.8" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </span>
-    ${blips.map(b => `<span class="wf-radar-blip ${b.cls}"><i class="wf-radar-dot"></i><em>${esc(b.label)}</em></span>`).join('')}
+    ${nodes.map(n => `<span class="wf-sonar-node ${n.cls}">${ico(n.id, n.label)}</span>`).join('')}
   </div>`;
 }
 
@@ -2129,32 +2125,19 @@ function _wfObStep1ScanHtml(ob) {
     const isScan = Boolean(ob.scanning);
     const phase = Number(ob.scanPhase || 0);
     return `<div class="wf-ob-radar-stage ${isScan ? 'is-scanning' : ''}">
-      <div class="wf-ob-radar-ambient" aria-hidden="true"></div>
       <div class="wf-ob-radar-shell">
         ${_wfRenderRadarGraphicHtml(isScan)}
         <div class="wf-ob-radar-copy">
           ${isScan ? `
-            <div class="wf-radar-badge"><i class="wf-radar-live-dot" aria-hidden="true"></i><span>只读环境探测中</span></div>
-            <h2>正在扫描你电脑里的 Agent、模型与 Skills</h2>
-            <p class="wf-radar-live-msg">${esc(_WF_RADAR_PHASES[Math.min(phase, _WF_RADAR_PHASES.length - 1)])}</p>
-            <div class="wf-radar-steps" role="status" aria-live="polite">
-              ${_WF_RADAR_PHASES.map((txt, idx) => `<div class="wf-radar-step ${idx < phase ? 'is-done' : (idx === phase ? 'is-active' : '')}">
-                <span class="wf-radar-step-ico" aria-hidden="true">${idx < phase ? _WF_CHECK_SVG : '<i></i>'}</span>
-                <span>${esc(txt)}</span>
-              </div>`).join('')}
-            </div>
+            <h2>正在扫描本机环境</h2>
+            <p class="wf-radar-live-msg" role="status" aria-live="polite">${esc(_WF_RADAR_PHASES[Math.min(phase, _WF_RADAR_PHASES.length - 1)])}</p>
           ` : `
-            <div class="wf-ob-zero-badges">
-              <span class="wf-ob-zero-chip">已启用 Agent：<strong>0</strong></span>
-              <span class="wf-ob-zero-chip">已接入独立模型：<strong>0</strong></span>
-              <span class="wf-ob-zero-chip">已配套 Skills：<strong>0</strong></span>
-            </div>
-            <h2>第 1 步：授权扫描并装配你电脑里已有的 Agent 与 Skills</h2>
-            <p class="hint">点击授权后，Veeco 只读扫描本机已安装的 <strong>Codex / Claude Code / Antigravity / Hermes / Cursor / OpenCode / Aider</strong> 等终端 Agent、本地推理服务与配套 Skills，绝不修改原配置。</p>
+            <h2>连接你的本机 Agent 与模型</h2>
+            <p class="hint">自动发现已安装的终端 Agent、本地推理服务与 Skills</p>
             ${ob.scanError ? `<p class="feedback error">${esc(ob.scanError)}</p>` : ''}
             <div class="wf-card-acts wf-radar-acts">
-              <button type="button" class="btn-sm primary wf-radar-cta" data-cmd="wfobscan">授权并一键扫描本机环境</button>
-              <button type="button" class="btn-sm" data-cmd="wfobmanualsetup">+ 手动添加 Agent / 独立模型</button>
+              <button type="button" class="btn-sm primary wf-radar-cta" data-cmd="wfobscan">扫描本机环境</button>
+              <button type="button" class="btn-sm subtle" data-cmd="wfobmanualsetup">手动添加</button>
             </div>
           `}
         </div>
@@ -2437,22 +2420,25 @@ function renderWorkflowOnboardingOverlay() {
         ${defPickerHtml}
       </div>`
     : '';
-  const footHtml = `<div class="wf-ob-foot">
-    <div>${footLeftHtml}</div>
-    <div class="wf-ob-foot-r">
-      ${isSandbox
-        ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出</button>
-           <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit" ${canStep2 ? '' : 'disabled'}>${pickedCount > 0 ? '应用配置并开始使用 ✓' : startBtnLabel}</button>`
-        : `<button type="button" class="btn-sm primary" data-cmd="wfobcomplete" ${canStep2 ? '' : 'disabled'}>${startBtnLabel}</button>`}
-    </div>
-  </div>`;
+  const showChrome = Boolean(ob.scanned && !ob.scanning);
+  const footHtml = showChrome
+    ? `<div class="wf-ob-foot">
+        <div>${footLeftHtml}</div>
+        <div class="wf-ob-foot-r">
+          ${isSandbox
+            ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出</button>
+               <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit" ${canStep2 ? '' : 'disabled'}>${pickedCount > 0 ? '应用配置并开始使用 ✓' : startBtnLabel}</button>`
+            : `<button type="button" class="btn-sm primary" data-cmd="wfobcomplete" ${canStep2 ? '' : 'disabled'}>${startBtnLabel}</button>`}
+        </div>
+      </div>`
+    : '';
 
   const prevListScroll = rootEl.querySelector('.wf-skill-list')?.scrollTop || 0;
   const prevInspSkillScroll = rootEl.querySelector('.wf-insp-skill-list')?.scrollTop || 0;
   rootEl.innerHTML = `<div class="wf-ob-backdrop" aria-hidden="true"></div>
-    <section class="wf-ob-dialog ${step === 1 ? 'is-step1' : ''} ${ob.scanned ? 'is-scanned' : ''}" role="dialog" aria-modal="true" aria-label="Veeco 新用户引导与流程编排">
+    <section class="wf-ob-dialog ${step === 1 ? 'is-step1' : ''} ${showChrome ? 'is-scanned' : 'is-immersive'}" role="dialog" aria-modal="true" aria-label="Veeco 新用户引导">
       ${sandboxBanner}
-      <header class="wf-ob-head">${stepperHtml}</header>
+      ${showChrome ? `<header class="wf-ob-head">${stepperHtml}</header>` : '<div class="wf-ob-drag-strip" aria-hidden="true"></div>'}
       <div class="wf-ob-body">${bodyHtml}</div>
       ${footHtml}
     </section>`;
