@@ -1390,7 +1390,7 @@ function sourceCards(sources){
 function kbCards(){
   const sources=scoped(data.knowledge_sources||[]);
   if(!sources.length){
-    return '<div class="kb-empty-inline"><span>暂未接入外部知识源</span><small>直接在下方对话框说明你要接入的飞书/钉钉链接、本地文件或需登录网页即可，Agent 会自动探测、归一化协议并给出确认卡。</small></div>';
+    return '<div class="kb-empty-inline"><span>暂无知识源</span><small>在下方直接粘贴文档链接或说明来源即可接入</small></div>';
   }
   const connMap={local_fs:'本地文件',public_web:'公网文档',feishu_doc:'飞书文档',dingtalk_doc:'钉钉文档',browser_session:'登录态网页',mcp_source:'MCP 源'};
   const modeMap={on_demand:'按需检索',always_attach:'常驻参考',explicit_only:'仅 @ 引用'};
@@ -5281,7 +5281,7 @@ document.addEventListener('input',e=>{
     const ctx=e.target.closest('.ctx-agent-form')?.dataset?.ctxPage||'';
     if(ctx)ctxAgentDockState.drafts[ctx]=e.target.value;
     e.target.style.height='auto';
-    e.target.style.height=Math.min(160,Math.max(46,e.target.scrollHeight))+'px';
+    e.target.style.height=Math.min(160,Math.max(28,e.target.scrollHeight))+'px';
     return;
   }
   if(e.target?.classList?.contains('proposal-locator-in')){

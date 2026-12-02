@@ -807,11 +807,15 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
     if wants_kb_connect:
         plan = invoke("propose_knowledge_source", {"text": text})
         tmode_cn = {"on_demand": "按需检索", "always_attach": "常驻参考", "explicit_only": "仅 @ 引用"}.get(plan.get("trigger_mode"), "按需检索")
-        acc_cn = "读取并追加" if plan.get("writable") else "只读"
-        auth_note = f"\n\n**鉴权提示**：{plan['auth_hint']}" if plan.get("auth_hint") else ""
+        acc_cn = "可回写" if plan.get("writable") else "只读"
+        conn_cn = {
+            "local_fs": "本地文件", "public_web": "网页文档", "feishu_doc": "飞书文档",
+            "dingtalk_doc": "钉钉文档", "browser_session": "登录态网页", "mcp_source": "MCP 源",
+        }.get(plan.get("connector"), "外部文档")
+        auth_note = f"\n\n{plan['auth_hint']}" if plan.get("auth_hint") else ""
         return (
-            f"已为你归一化生成知识源接入方案：**{plan['name']}**（驱动：`{plan['connector']}` · 策略：`{tmode_cn}` · 权限：`{acc_cn}`）。"
-            f"{auth_note}\n\n请核对下方接入卡参数（可直接微调触发策略或地址），点击 **「确认接入」** 正式生效。",
+            f"已识别为{conn_cn}：**{plan['name']}**（{tmode_cn} · {acc_cn}）。"
+            f"{auth_note}\n\n确认无误后点下方 **「确认接入」**。",
             traces,
             toolbox.emitted_cards,
         )

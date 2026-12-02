@@ -15,44 +15,36 @@ const KB_TRIGGER_LABELS={
 };
 const CTX_AGENT_PRESETS={
   knowledge:{
-    label:'知识库对话集成',
-    placeholder:'直接描述要接入的知识源（如飞书链接、本地 .md 文件或需登录的文档）及用途；也可随时建任务、立目标或设定时任务…',
-    hint:'统一对话协议 · 优先引导知识源接入，也支持跨页面建任务 / 立目标 / 设定时任务',
+    label:'知识库助手',
+    placeholder:'粘贴文档链接，或告诉我你想接入什么…',
     chips:[
-      {label:'接入飞书知识库',text:'我想接入飞书知识库 https://example.feishu.cn/wiki/demo ，只读，写方案和调研时按需参考'},
-      {label:'挂载本地 Markdown',text:'帮我把本地文档 研发规范.md 挂载到当前组织线，按需检索'},
-      {label:'接入需登录网页文档',text:'接入需要登录的线上产品文档 https://docs.example.com/internal ，只读参考'},
-      {label:'建个关联任务',text:'帮我创建一个调研任务：梳理当前组织线已接入的知识库并总结关键规范'},
+      {label:'接入飞书文档',text:'接入飞书知识库 https://example.feishu.cn/wiki/demo ，只读'},
+      {label:'挂载本地文档',text:'挂载本地文档 研发规范.md'},
+      {label:'接入网页文档',text:'接入需要登录的文档 https://docs.example.com/internal'},
     ],
   },
   projects:{
-    label:'目标对话立项',
-    placeholder:'用一句话描述想达成的长期目标，或直接接入知识源、创建定时任务与普通任务…',
-    hint:'统一对话协议 · 优先引导目标立项与拆解，也支持跨页面操作',
+    label:'目标助手',
+    placeholder:'输入想达成的目标…',
     chips:[
-      {label:'立项长期目标',text:'帮我设定一个长期目标：本周完成核心页面体验优化并补齐自动化回归'},
-      {label:'安排周复盘定时任务',text:'每周五下午 5 点自动汇总本周目标进度并生成复盘简报'},
-      {label:'接入参考文档',text:'接入飞书知识库 https://example.feishu.cn/wiki/okr 作为目标参考，只读按需检索'},
+      {label:'设定长期目标',text:'设定一个目标：本周完成核心页面体验优化并补齐回归测试'},
+      {label:'安排周复盘',text:'每周五下午 5 点汇总本周目标进度'},
     ],
   },
   schedules:{
-    label:'定时任务对话编排',
-    placeholder:'用自然语言描述定时周期与要做的事（如“每天早 9 点汇总进度”），也可随时立目标或建任务…',
-    hint:'统一对话协议 · 优先引导定时任务创建，也支持跨页面操作',
+    label:'定时助手',
+    placeholder:'例如：每天早上 9 点汇总进度…',
     chips:[
-      {label:'每天早 9 点汇总',text:'每天早上 9 点帮我汇总一次待确认与进行中的任务进度'},
-      {label:'每周一巡检竞品',text:'每周一下午 3 点调研并整理竞品最新动态'},
-      {label:'设定长期目标',text:'帮我立项一个目标：建立稳定的每周自动化巡检与汇报闭环'},
+      {label:'每天早 9 点汇总',text:'每天早上 9 点汇总当前任务进度'},
+      {label:'每周一巡检竞品',text:'每周一下午 3 点调研竞品最新动态'},
     ],
   },
   skills:{
-    label:'Skills 与工作台对话',
-    placeholder:'直接对话起草任务、接入知识源、设定目标或安排定时任务…',
-    hint:'统一对话协议 · 支持跨页面建任务 / 接入知识库 / 立目标 / 设定时任务',
+    label:'对话助手',
+    placeholder:'告诉我你想做什么…',
     chips:[
-      {label:'起草执行任务',text:'帮我创建一个研发任务：核对当前项目已启用的 Skills 并输出优化建议'},
-      {label:'接入规范文档',text:'把本地文档 团队规范.md 挂载为按需检索知识源'},
-      {label:'设定周期巡检',text:'每周一早上 10 点检查一次工具与环境可用状态'},
+      {label:'新建任务',text:'创建一个研发任务：梳理当前项目常用 Skills'},
+      {label:'接入文档',text:'挂载本地文档 团队规范.md'},
     ],
   },
 };
@@ -171,7 +163,7 @@ function renderContextualAgentDock(pageCtx){
         </div>
         <div class="ctx-agent-drawer-scroll" id="ctxAgentScroll_${esc(ctx)}">
           ${msgs.slice(-8).map((m,i)=>renderMessage(m,Math.max(0,msgs.length-8)+i,latestCardIdx)).join('')}
-          ${isSending?`<div class="msg-row msg-assistant msg-typing"><div class="msg-head"><span class="agent-avatar">${ICONS.spark}</span><strong>Veeco Agent</strong></div><div class="typing-dots"><span></span><span></span><span></span><small>正在探测并生成归一化提案…</small></div></div>`:''}
+          ${isSending?`<div class="msg-row msg-assistant msg-typing"><div class="msg-head"><span class="agent-avatar">${ICONS.spark}</span><strong>Veeco Agent</strong></div><div class="typing-dots"><span></span><span></span><span></span><small>正在处理…</small></div></div>`:''}
         </div>
       </div>`
     :(msgs.length
@@ -187,11 +179,9 @@ function renderContextualAgentDock(pageCtx){
     ${drawerHtml}
     ${chipsHtml}
     <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
-      <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="2" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+      <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
       <div class="composer-bar">
-        <div class="composer-meta">
-          <span class="ctx-agent-hint">${ICONS.spark}<span>${esc(preset.hint)}</span></span>
-        </div>
+        <div class="composer-meta"></div>
         <div class="composer-actions">
           <button type="submit" class="composer-send-btn" aria-label="发送" ${isSending?'disabled':''}>${ICONS.send}</button>
         </div>

@@ -4248,16 +4248,14 @@ function knowledgeView(){
       `<div class="kb-main-scroll">`+
         `<div class="kb-lite-bar">`+
           `<div class="kb-lite-meta">`+
-            `<span class="kb-lite-stat">已接入 <strong>${sources.length}</strong> 个知识源</span>`+
+            `<span class="kb-lite-stat">已接入 <strong>${sources.length}</strong></span>`+
             `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
             `<span class="kb-lite-stat">启用中 <strong>${enabledCount}</strong></span>`+
             `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
             `<span class="kb-lite-scope">${esc(lineLbl)}</span>`+
           `</div>`+
-          `<span class="kb-lite-note">统一协议归一化（按需检索 / 默认只读 / 组织线隔离），底部直接对话接入或管理</span>`+
         `</div>`+
         `<section class="kb-section">`+
-          `<div class="kb-section-head"><h2>已接入知识源</h2><small>本地文件、公网文档、飞书/钉钉与登录态网页统一归一展示与按需检索</small></div>`+
           `${kbCards()}`+
         `</section>`+
       `</div>`+
