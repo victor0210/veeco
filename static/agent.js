@@ -70,26 +70,26 @@ function renderProposalCard(kind, pid){
       return `<div class="inline-retired">${pill('已取消该知识源接入提案','muted')}</div>`;
     }
     const authTone=p.auth_state==='ready'?'ok':(p.auth_state==='error'?'warn':'run');
-    const authLbl=p.auth_state==='ready'?'探测就绪':(p.auth_state==='needs_auth'?'需鉴权授权':(p.auth_state==='error'?'需修正地址':'待核实'));
+    const authLbl=p.auth_state==='ready'?'可接入':(p.auth_state==='needs_auth'?'需授权':(p.auth_state==='error'?'地址异常':'待确认'));
+    const showAuthNote=Boolean(p.auth_hint&&p.auth_state!=='ready');
     const authAction=p.auth_state==='needs_auth'
       ?(p.provider==='browser'
-        ?button('打开隔离浏览器池','page','settings','btn-sm subtle')
-        :button('前往配置凭证','page','settings','btn-sm subtle'))
+        ?button('打开隔离浏览器','page','settings','btn-sm subtle')
+        :button('去配置凭证','page','settings','btn-sm subtle'))
       :'';
-    return `<article class="focus-stage proposal-card is-kb" data-proposal-id="${esc(pid)}">
-      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill(authLbl,authTone)}<span class="chip">${esc(connLbl)}</span><span class="chip">${writable?'读取并追加':'只读'}</span></div></div>
+    return `<article class="card proposal-card is-kb" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill(authLbl,authTone)}<span class="chip">${esc(connLbl)}</span></div></div>
       <h3>${esc(p.name||'外部知识源')}</h3>
-      <label class="proposal-field"><span>源地址 / 文件名</span><input type="text" class="proposal-locator-in" data-proposal-field="locator" data-proposal-id="${esc(pid)}" value="${esc(p.locator||'')}" placeholder="输入文档链接、ID 或本地 .md 文件名"></label>
-      ${p.auth_hint?`<div class="proposal-auth-note"><span>${esc(p.auth_hint)}</span>${authAction}</div>`:''}
-      ${p.preview?`<div class="proposal-preview"><small>试抓预览</small><p>${esc(p.preview)}</p></div>`:''}
+      <label class="proposal-field"><span>文档地址</span><input type="text" class="proposal-locator-in" data-proposal-field="locator" data-proposal-id="${esc(pid)}" value="${esc(p.locator||'')}" placeholder="文档链接或本地 .md 文件名"></label>
+      ${showAuthNote?`<div class="proposal-auth-note"><span>${esc(p.auth_hint)}</span>${authAction}</div>`:''}
+      ${p.preview?`<div class="proposal-preview"><small>内容预览</small><p>${esc(p.preview)}</p></div>`:''}
       <div class="proposal-policy-row">
-        <span class="proposal-policy-lbl">触发策略</span>
+        <span class="proposal-policy-lbl">使用方式</span>
         <div class="proposal-seg">
-          ${[['on_demand','按需检索'],['always_attach','常驻参考'],['explicit_only','仅 @ 引用']].map(([mk,ml])=>
+          ${[['on_demand','按需检索'],['always_attach','每次带入'],['explicit_only','仅 @ 提及']].map(([mk,ml])=>
             `<button type="button" class="proposal-seg-btn ${tmode===mk?'is-active':''}" data-cmd="proposaltmode" data-key="${esc(pid)}:${mk}">${ml}</button>`
           ).join('')}
         </div>
-        ${canWrite?`<button type="button" class="proposal-seg-btn ${writable?'is-active':''}" data-cmd="proposalwrite" data-key="${esc(pid)}">${writable?'已开启回写':'切换可回写'}</button>`:''}
       </div>
       <div class="actions">
         ${button('确认接入','proposalconfirm',pid,'primary btn-sm')}
@@ -106,8 +106,8 @@ function renderProposalCard(kind, pid){
       return `<div class="inline-retired">${pill('已取消该目标立项提案','muted')}</div>`;
     }
     const ms=Array.isArray(p.milestones)?p.milestones.slice(0,3):[];
-    return `<article class="focus-stage proposal-card is-goal" data-proposal-id="${esc(pid)}">
-      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('长期目标提案','run')}<span class="chip">${ms.length} 个里程碑</span></div></div>
+    return `<article class="card proposal-card is-goal" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('长期目标','run')}<span class="chip">${ms.length} 个里程碑</span></div></div>
       <h3>${esc(p.title||'新建目标')}</h3>
       ${p.summary?`<p class="hint">${esc(p.summary)}</p>`:''}
       ${ms.length?`<ul class="proposal-ms-list">${ms.map((m,i)=>`<li><span class="mono">M${i+1}</span><span>${esc(m.title||'')}</span></li>`).join('')}</ul>`:''}
@@ -125,8 +125,8 @@ function renderProposalCard(kind, pid){
     if(st==='dismissed'){
       return `<div class="inline-retired">${pill('已取消该定时任务提案','muted')}</div>`;
     }
-    return `<article class="focus-stage proposal-card is-sched" data-proposal-id="${esc(pid)}">
-      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('定时任务提案','run')}<span class="chip">${esc(p.summary||'每天 09:00')}</span></div></div>
+    return `<article class="card proposal-card is-sched" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('定时任务','run')}<span class="chip">${esc(p.summary||'每天 09:00')}</span></div></div>
       <h3>${esc(p.title||'定时任务')}</h3>
       ${p.instructions?`<p class="hint">${esc(String(p.instructions).slice(0,180))}</p>`:''}
       <div class="actions">
@@ -151,42 +151,44 @@ function renderContextualAgentDock(pageCtx){
   msgs.forEach((m,i)=>{
     for(const c of (m.cards||[]))if(c?.kind)latestCardIdx.set(c.kind+':'+(c.id||''),i);
   });
-  const drawerHtml=isOpen
-    ?`<div class="ctx-agent-drawer" data-ctx-drawer="${esc(ctx)}">
-        <div class="ctx-agent-drawer-head">
-          <div class="ctx-agent-drawer-title">${ICONS.spark}<strong>${esc(preset.label)}</strong><span class="ctx-agent-count">${msgs.length} 条记录</span></div>
-          <div class="ctx-agent-drawer-acts">
-            ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">完整会话回溯 ›</button>`:''}
+  const streamHtml=isOpen
+    ?`<div class="ctx-agent-thread" data-ctx-drawer="${esc(ctx)}">
+        <div class="ctx-agent-thread-bar">
+          <span class="ctx-agent-thread-meta">${esc(preset.label)}</span>
+          <div class="ctx-agent-thread-acts">
+            ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">在会话中打开 ›</button>`:''}
             <button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentnew" data-key="${esc(ctx)}">新对话</button>
             <button type="button" class="icon-btn-xs" data-cmd="ctxagenttoggle" data-key="${esc(ctx)}" aria-label="收起对话">×</button>
           </div>
         </div>
-        <div class="ctx-agent-drawer-scroll" id="ctxAgentScroll_${esc(ctx)}">
+        <div class="chat-stream ctx-agent-stream" id="ctxAgentScroll_${esc(ctx)}">
           ${msgs.slice(-8).map((m,i)=>renderMessage(m,Math.max(0,msgs.length-8)+i,latestCardIdx)).join('')}
-          ${isSending?`<div class="msg-row msg-assistant msg-typing"><div class="msg-head"><span class="agent-avatar">${ICONS.spark}</span><strong>Veeco Agent</strong></div><div class="typing-dots"><span></span><span></span><span></span><small>正在处理…</small></div></div>`:''}
+          ${isSending?`<div class="cf-work-stream ctx-agent-working"><span class="cf-work-dot" aria-hidden="true"></span><span>思考与处理中…</span></div>`:''}
         </div>
       </div>`
     :(msgs.length
       ?`<div class="ctx-agent-collapsed-bar">
-          <button type="button" class="ctx-agent-pill-toggle" data-cmd="ctxagenttoggle" data-key="${esc(ctx)}">${ICONS.spark}<span>展开本页对话与提案卡 (${msgs.length})</span></button>
-          ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">会话回溯 ›</button>`:''}
+          <button type="button" class="ctx-agent-pill-toggle" data-cmd="ctxagenttoggle" data-key="${esc(ctx)}"><span>继续对话 (${msgs.length})</span></button>
+          ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">在会话中打开 ›</button>`:''}
         </div>`
       :'');
   const chipsHtml=(!isOpen&&!msgs.length)
     ?`<div class="ctx-agent-chips">${preset.chips.map(ch=>`<button type="button" class="ctx-agent-chip" data-cmd="ctxagentchip" data-key="${esc(ctx)}" data-prompt="${esc(ch.text)}">${esc(ch.label)}</button>`).join('')}</div>`
     :'';
-  return `<section class="ctx-agent-dock" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(preset.label)}">
-    ${drawerHtml}
-    ${chipsHtml}
-    <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
-      <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
-      <div class="composer-bar">
-        <div class="composer-meta"></div>
-        <div class="composer-actions">
-          <button type="submit" class="composer-send-btn" aria-label="发送" ${isSending?'disabled':''}>${ICONS.send}</button>
+  return `<section class="ctx-agent-dock ${isOpen?'is-conversing':''}" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(preset.label)}">
+    ${streamHtml}
+    <div class="ctx-agent-composer-wrap">
+      ${chipsHtml}
+      <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
+        <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+        <div class="composer-bar">
+          <div class="composer-meta"></div>
+          <div class="composer-actions">
+            <button type="submit" class="composer-send-btn" aria-label="发送" ${isSending?'disabled':''}>${ICONS.send}</button>
+          </div>
         </div>
-      </div>
-    </form>
+      </form>
+    </div>
   </section>`;
 }
 

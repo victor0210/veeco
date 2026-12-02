@@ -32,7 +32,7 @@ async function sendContextualAgentTurn(pageCtx,rawText){
   ctxAgentDockState.open[ctx]=true;
   ctxAgentDockState.sending=ctx;
   render();
-  const scrollDock=()=>{const sc=document.getElementById('ctxAgentScroll_'+ctx);if(sc)sc.scrollTop=sc.scrollHeight;};
+  const scrollDock=()=>{const rootEl=document.getElementById('root');if(rootEl)rootEl.scrollTop=rootEl.scrollHeight;};
   scrollDock();
   try{
     const payload={
