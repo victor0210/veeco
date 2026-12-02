@@ -263,9 +263,87 @@ class AgyCoreTests(unittest.TestCase):
                 agents.run_agent(job, lambda: True)
         self.assertTrue(captured_args)
         idx = captured_args[0].index("--print-timeout")
-        self.assertEqual(captured_args[0][idx + 1], "870s")
+        self.assertEqual(captured_args[0][idx + 1], "0s")
         self.assertIn("尚未结束", str(ctx.exception))
         self.assertNotIn("请检查该节点的账号", str(ctx.exception))
+
+    def test_activity_watchdog_aborts_hung_process_and_keeps_active_process_alive(self) -> None:
+        from workbench.store import Problem
+
+        self.assertAlmostEqual(agents._parse_ps_cpu_seconds("0:01.25"), 1.25, places=2)
+        self.assertAlmostEqual(agents._parse_ps_cpu_seconds("01:02:03"), 3723.0, places=2)
+        self.assertAlmostEqual(agents._parse_ps_cpu_seconds("1-00:00:05"), 86405.0, places=2)
+
+        ws = self.root / "ws-watchdog"
+        ws.mkdir(parents=True, exist_ok=True)
+        base_job = {
+            "id": "t-watchdog",
+            "line": "personal",
+            "title": "长任务活性检测",
+            "body": "执行长任务",
+            "flow": "brief",
+            "stage": 0,
+            "phase": "交付草稿",
+            "phases": ["交付草稿", "验收"],
+            "runner": "antigravity",
+            "exec_mode": "full",
+            "criteria": "完整回应",
+            "workspace_dir": str(ws),
+            "previous": [],
+            "materials": [],
+            "notes": [],
+            "shared": [],
+        }
+
+        class _HungProc:
+            def __init__(self):
+                self.pid = -1
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                self.returncode = -15
+                return self.returncode
+
+        class _ActiveProc:
+            def __init__(self, stdout_f):
+                self.pid = -1
+                self.returncode = None
+                self._stdout_f = stdout_f
+                self._ticks = 0
+
+            def poll(self):
+                self._ticks += 1
+                # Emit incremental progress every tick so idle watchdog resets continuously
+                if self._ticks <= 3:
+                    self._stdout_f.write(f"step {self._ticks}\n".encode())
+                    self._stdout_f.flush()
+                    return None
+                self.returncode = 0
+                return 0
+
+        env_cfg = {
+            "APLIOT_AGENT_MODE": "real",
+            "APLIOT_AGY_BIN": "agy",
+            "APLIOT_AGY_LOCK_FILE": str(self.root / "agy-wd.lock"),
+            "APLIOT_STAGE_IDLE_TIMEOUT_SEC": "1",
+            "APLIOT_STAGE_MAX_WALL_SEC": "60",
+        }
+        with patch.dict(os.environ, env_cfg, clear=False), \
+             patch("workbench.agents._resolve_binary", return_value="/usr/local/bin/agy"), \
+             patch("workbench.agents.os.killpg"):
+            # 1) Completely silent hung process -> aborted by idle watchdog
+            with patch("workbench.agents.subprocess.Popen", side_effect=lambda *a, **kw: _HungProc()):
+                with self.assertRaises(Problem) as ctx:
+                    agents.run_agent(base_job, lambda: True)
+            self.assertIn("无输出或进展", str(ctx.exception))
+
+            # 2) Active process emitting progress beyond idle threshold -> completes cleanly
+            with patch("workbench.agents.subprocess.Popen", side_effect=lambda *a, **kw: _ActiveProc(kw["stdout"])):
+                res = agents.run_agent(base_job, lambda: True)
+            self.assertIn("step 3", res["output"])
 
 
 if __name__ == "__main__":

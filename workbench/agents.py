@@ -802,24 +802,129 @@ def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None)
     }
 
 
-def _stage_timeout_sec() -> int:
-    raw = str(os.getenv("APLIOT_STAGE_TIMEOUT_SEC") or "").strip()
+def _stage_idle_timeout_sec() -> int:
+    raw = str(os.getenv("APLIOT_STAGE_IDLE_TIMEOUT_SEC") or "").strip()
     if raw:
         try:
-            return max(60, min(3600, int(raw)))
+            return max(0, int(raw))
         except ValueError:
             pass
-    return 900
+    return 600
 
 
-def _agy_print_timeout_sec(stage_timeout: int) -> int:
-    raw = str(os.getenv("APLIOT_AGY_PRINT_TIMEOUT") or "").strip().rstrip("sS")
+def _stage_max_wall_sec() -> int:
+    for key in ("APLIOT_STAGE_MAX_WALL_SEC", "APLIOT_STAGE_TIMEOUT_SEC"):
+        raw = str(os.getenv(key) or "").strip()
+        if raw:
+            try:
+                return max(0, int(raw))
+            except ValueError:
+                pass
+    return 14400
+
+
+def _agy_print_timeout_arg() -> str:
+    raw = str(os.getenv("APLIOT_AGY_PRINT_TIMEOUT") or "").strip()
     if raw:
+        if raw.isdigit():
+            return f"{raw}s"
+        return raw
+    return "0s"
+
+
+def _parse_ps_cpu_seconds(raw: str) -> float:
+    s = str(raw or "").strip()
+    if not s:
+        return 0.0
+    days = 0.0
+    if "-" in s:
+        d_part, s = s.split("-", 1)
         try:
-            return max(30, min(stage_timeout, int(raw)))
+            days = float(d_part)
         except ValueError:
-            pass
-    return max(60, stage_timeout - 30)
+            days = 0.0
+    parts = s.split(":")
+    try:
+        if len(parts) == 3:
+            return days * 86400.0 + float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
+        if len(parts) == 2:
+            return days * 86400.0 + float(parts[0]) * 60.0 + float(parts[1])
+        return days * 86400.0 + float(parts[0])
+    except ValueError:
+        return 0.0
+
+
+def _sample_pgid_activity(pgid: int) -> tuple[tuple[int, ...], float]:
+    if pgid <= 0:
+        return (), 0.0
+    try:
+        out = subprocess.check_output(
+            ["ps", "-axo", "pid=,pgid=,time="],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+    except Exception:
+        return (), 0.0
+    pids: list[int] = []
+    cpu_total = 0.0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        try:
+            p = int(parts[0])
+            g = int(parts[1])
+        except ValueError:
+            continue
+        if g == pgid:
+            pids.append(p)
+            cpu_total += _parse_ps_cpu_seconds(parts[2])
+    pids.sort()
+    return tuple(pids), cpu_total
+
+
+def _sample_dir_signature(root: Path, max_entries: int = 400) -> tuple[int, int, int]:
+    """Return lightweight (count, total_size, max_mtime_ns) for task work_dir."""
+    count = 0
+    total_size = 0
+    max_mtime = 0
+    try:
+        st0 = root.stat()
+        max_mtime = st0.st_mtime_ns
+    except OSError:
+        return 0, 0, 0
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack and count < max_entries:
+        cur, depth = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if count >= max_entries:
+                        break
+                    name = entry.name
+                    if name.startswith(".") or name in ("node_modules", "__pycache__", ".git"):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    count += 1
+                    total_size += int(st.st_size)
+                    if st.st_mtime_ns > max_mtime:
+                        max_mtime = st.st_mtime_ns
+                    if depth < 2 and entry.is_dir(follow_symlinks=False):
+                        stack.append((Path(entry.path), depth + 1))
+        except OSError:
+            continue
+    return count, total_size, max_mtime
+
+
+def _fd_size(file_obj) -> int:
+    try:
+        return int(os.fstat(file_obj.fileno()).st_size)
+    except Exception:
+        return 0
 
 
 def run_agent(job, still_owned, *, on_live_lines=None):
@@ -867,7 +972,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
             cwd_target = proj_root if (proj_root and (proj_ctx or {}).get("path_exists")) else (ws_dir_raw or os.getcwd())
             from . import custom_agents
-            ca_out = custom_agents.run_custom_cli_agent(ca_cfg, prompt, cwd_target, timeout=300)
+            ca_timeout = _stage_max_wall_sec() or 14400
+            ca_out = custom_agents.run_custom_cli_agent(ca_cfg, prompt, cwd_target, timeout=ca_timeout)
             if not still_owned():
                 raise Problem("任务已暂停或领取失效", 409)
             return _finalize_stage_result(ca_out, last)
@@ -913,6 +1019,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     skills_paths=skill_dirs,
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                     finalize=_finalize_stage_result,
+                    timeout=_stage_max_wall_sec(),
                 )
             if effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True):
                 set_live_activity(tid, phase=phase, runner=runner, current=f"正在通过 {prov_label} 准备 Cua 工具…")
@@ -1143,12 +1250,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 agy_bin = _resolve_binary(agy_raw) or agy_raw
                 task_model = str((job.get("model_params") or {}).get("model") or "").strip()
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
-                stage_timeout = _stage_timeout_sec()
-                agy_timeout = _agy_print_timeout_sec(stage_timeout)
+                agy_timeout_arg = _agy_print_timeout_arg()
                 if full_local:
-                    args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout",f"{agy_timeout}s"]
+                    args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout",agy_timeout_arg]
                 else:
-                    args = [agy_bin,"--sandbox","--disable-slash-commands","--print-timeout",f"{agy_timeout}s"]
+                    args = [agy_bin,"--sandbox","--disable-slash-commands","--print-timeout",agy_timeout_arg]
                 if agy_model:
                     args.extend(["--model", agy_model])
                 if eff_cli_params["effort"] in ("low", "medium", "high", "xhigh", "max"):
@@ -1204,12 +1310,18 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 proc = subprocess.Popen(args,stdin=incoming,stdout=stdout,stderr=stderr,cwd=str(work_dir),env=env,start_new_session=True)
                 with _ACTIVE_PROCS_LOCK:
                     _ACTIVE_PROCS[tid] = proc
-                stage_timeout = _stage_timeout_sec()
-                agy_timeout = _agy_print_timeout_sec(stage_timeout)
+                idle_timeout = _stage_idle_timeout_sec()
+                max_wall = _stage_max_wall_sec()
                 start = time.monotonic()
+                last_activity = start
+                last_io_sig = (_fd_size(stdout), _fd_size(stderr), out.stat().st_mtime_ns if out.exists() else 0)
+                last_dir_sig = _sample_dir_signature(work_dir)
+                last_pids, last_cpu = _sample_pgid_activity(proc.pid)
+                last_heavy_probe = start
                 try:
                     while proc.poll() is None:
                         time.sleep(1)
+                        now_mono = time.monotonic()
                         live_lines = _peek_fd_lines(stderr)
                         if not live_lines and not last:
                             live_lines = _peek_fd_lines(stdout)
@@ -1220,15 +1332,34 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     on_live_lines(live_lines)
                                 except Exception:
                                     pass
-                        if time.monotonic()-start > stage_timeout:
-                            raise Problem(executor+" 阶段超时")
+                        io_sig = (_fd_size(stdout), _fd_size(stderr), out.stat().st_mtime_ns if out.exists() else 0)
+                        if io_sig != last_io_sig:
+                            last_io_sig = io_sig
+                            last_activity = now_mono
+                        if now_mono - last_heavy_probe >= 5.0:
+                            last_heavy_probe = now_mono
+                            dir_sig = _sample_dir_signature(work_dir)
+                            if dir_sig != last_dir_sig:
+                                last_dir_sig = dir_sig
+                                last_activity = now_mono
+                            pids, cpu = _sample_pgid_activity(proc.pid)
+                            if pids != last_pids or (cpu - last_cpu) >= 0.05:
+                                last_pids = pids
+                                if cpu > last_cpu:
+                                    last_cpu = cpu
+                                last_activity = now_mono
+                        if idle_timeout > 0 and (now_mono - last_activity) > idle_timeout:
+                            idle_mins = max(1, round(idle_timeout / 60))
+                            raise Problem(f"{executor} 连续 {idle_mins} 分钟无输出或进展，已中止并释放工位（中间产物已保留）")
+                        if max_wall > 0 and (now_mono - start) > max_wall:
+                            wall_hrs = round(max_wall / 3600, 1)
+                            raise Problem(f"{executor} 单阶段持续超过 {wall_hrs} 小时上限，已中止并释放工位（中间产物已保留）")
                         if not still_owned():
                             raise Problem("任务已暂停或领取失效",409)
                     err_tail = _extract_cli_error_summary(stderr, 220)
                     if proc.returncode:
                         if executor == "antigravity" and ("print_timeout" in err_tail or "DEADLINE_EXCEEDED" in err_tail):
-                            mins = max(1, round(agy_timeout / 60))
-                            raise Problem(f"antigravity 本轮执行超过 {mins} 分钟尚未结束（中间产物已保留在任务目录），可缩小任务范围或调大 APLIOT_STAGE_TIMEOUT_SEC")
+                            raise Problem("antigravity 单轮执行达到 CLI 超时阈值尚未结束（中间产物已保留在任务目录），可检查 APLIOT_AGY_PRINT_TIMEOUT 配置")
                         detail = f"：{err_tail}" if err_tail else ""
                         raise Problem(f"{executor} 退出码 {proc.returncode}，请检查该节点的账号、网络与 CLI 权限{detail}")
                     stdout.seek(0)

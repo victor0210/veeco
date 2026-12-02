@@ -409,9 +409,11 @@ def _extract_agy_usage(agent, model_name: str) -> dict | None:
         return None
 
 
-def _run_agy_coroutine(coro, *, timeout: int = 300):
+def _run_agy_coroutine(coro, *, timeout: int = 14400):
     async def _bounded():
-        return await asyncio.wait_for(coro, timeout=timeout)
+        if timeout and timeout > 0:
+            return await asyncio.wait_for(coro, timeout=timeout)
+        return await coro
 
     try:
         asyncio.get_running_loop()
@@ -426,7 +428,9 @@ def _run_agy_coroutine(coro, *, timeout: int = 300):
 
         th = threading.Thread(target=_runner, name="veeco-agy-async", daemon=True)
         th.start()
-        th.join(timeout=timeout + 5)
+        th.join(timeout=(timeout + 5) if (timeout and timeout > 0) else None)
+        if th.is_alive():
+            raise asyncio.TimeoutError("AGY Core coroutine timed out")
         if "error" in holder:
             raise holder["error"]
         return holder.get("result")
@@ -467,7 +471,7 @@ def run_model_task_stage(
     on_progress=None,
     finalize=None,
     chat_fn=None,
-    timeout: int = 300,
+    timeout: int = 14400,
 ) -> dict:
     """Execute a Veeco standalone model task stage through the Google Antigravity SDK Agent Core."""
     if not still_owned():
@@ -505,14 +509,47 @@ def run_model_task_stage(
         return types.HookResult(allow=True)
 
     async def _exec(config) -> tuple[str, dict | None]:
+        stop_hb = asyncio.Event()
+
+        async def _lease_keeper():
+            while not stop_hb.is_set():
+                try:
+                    await asyncio.wait_for(stop_hb.wait(), timeout=20.0)
+                    return
+                except asyncio.TimeoutError:
+                    if not still_owned():
+                        raise Problem("任务已暂停或领取失效", 409)
+
         async with Agent(config) as agent:
-            response = await agent.chat(prompt)
-            text = (await response.text()).strip()
-            usage = _extract_agy_usage(agent, str(provider_cfg.get("model") or ""))
-            return text, usage
+            hb_task = asyncio.create_task(_lease_keeper())
+            chat_task = asyncio.create_task(agent.chat(prompt))
+            try:
+                done, pending = await asyncio.wait(
+                    {hb_task, chat_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if hb_task in done:
+                    chat_task.cancel()
+                    try:
+                        await chat_task
+                    except BaseException:
+                        pass
+                    hb_task.result()  # re-raises Problem("任务已暂停或领取失效", 409)
+                response = chat_task.result()
+                text = (await response.text()).strip()
+                usage = _extract_agy_usage(agent, str(provider_cfg.get("model") or ""))
+                return text, usage
+            finally:
+                stop_hb.set()
+                hb_task.cancel()
+                try:
+                    await hb_task
+                except BaseException:
+                    pass
 
     use_native = _should_use_native_gemini(provider_cfg) and chat_fn is None
     use_direct_local = _should_use_direct_local_openai(provider_cfg) and chat_fn is None
+    bridge_http_timeout = min(timeout, 180) if (timeout and timeout > 0) else 180
 
     try:
         if use_native or use_direct_local:
@@ -529,7 +566,7 @@ def run_model_task_stage(
             )
             content, usage = _run_agy_coroutine(_exec(cfg), timeout=timeout)
         else:
-            with ProviderOpenAIBridge(provider_cfg, chat_fn=chat_fn, timeout=min(timeout, 120)) as bridge:
+            with ProviderOpenAIBridge(provider_cfg, chat_fn=chat_fn, timeout=bridge_http_timeout) as bridge:
                 cfg = build_agy_agent_config(
                     provider_cfg,
                     effective_mode=effective_mode,
