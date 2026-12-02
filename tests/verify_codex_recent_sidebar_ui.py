@@ -195,11 +195,19 @@ def run():
             page.wait_for_timeout(180)
             page.screenshot(path=str(OUT_DIR / "05-codex-sidebar-light.png"))
 
+            # Verify toggle button stays in same X slot with consistent 3-icon header & active highlight
+            toggle_flat_box = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
+            assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 1
+            assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 3
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
             page.locator('#orgs .sb-org-group').first.wait_for()
+            toggle_proj_box = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
+            assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 0
+            assert abs(toggle_flat_box["x"] - toggle_proj_box["x"]) <= 1.5, (toggle_flat_box, toggle_proj_box)
             page.screenshot(path=str(OUT_DIR / "06-project-tree-toggled-light.png"))
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
             page.locator('#orgs .sb-feed').wait_for()
+            assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 1
 
             bare_selects = page.evaluate("document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length")
             assert bare_selects == 0, f"Bare selects found: {bare_selects}"

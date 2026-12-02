@@ -3337,10 +3337,13 @@ function shell(opts={}){
   }
 
   // Module 2: Codex-style Recent Feed (default) or Project Tree
-  if(sbView.groupBy==='flat'){
-    const feedActs=
-      `<button type="button" class="sb-sec-btn ${orgViewOpen?'is-open':''} ${filtered?'is-filtered':''}" data-cmd="orgviewmenu" data-tip="${esc(filterTip)}" data-tip-pos="bottom" aria-label="筛选与视图设置" aria-haspopup="menu" aria-expanded="${orgViewOpen}">${ICONS.sliders}</button>`+
-      `<button type="button" class="sb-sec-btn" data-cmd="sbviewtoggleview" data-tip="切换按项目分组" data-tip-pos="bottom" aria-label="切换按项目分组">${ICONS.folder}</button>`;
+  const isFlatMode=sbView.groupBy==='flat';
+  const toggleViewTip=isFlatMode?'最近任务流（点击切回按项目分组）':'切换最近任务流';
+  const sbHeaderActs=
+    `<button type="button" class="sb-sec-btn ${isFlatMode?'is-active':''}" data-cmd="sbviewtoggleview" data-tip="${esc(toggleViewTip)}" data-tip-pos="bottom" aria-label="${esc(toggleViewTip)}" aria-pressed="${isFlatMode}">${ICONS.clock}</button>`+
+    `<button type="button" class="sb-sec-btn ${orgViewOpen?'is-open':''} ${filtered?'is-filtered':''}" data-cmd="orgviewmenu" data-tip="${esc(filterTip)}" data-tip-pos="bottom" aria-label="筛选与视图设置" aria-haspopup="menu" aria-expanded="${orgViewOpen}">${ICONS.sliders}</button>`+
+    `<button type="button" class="sb-sec-btn" data-cmd="line" data-tip="新建或导入项目" data-tip-pos="bottom" aria-label="新建项目">${ICONS.folderPlus}</button>`;
+  if(isFlatMode){
     const filterChipHtml=sbView.projectFilter
       ?`<div class="sb-feed-filter-bar"><button type="button" class="sb-feed-filter-chip" data-cmd="sbviewset" data-key="projectFilter:" data-tip="清除项目筛选" data-tip-pos="bottom"><span>${esc(lineName(sbView.projectFilter))}</span><span aria-hidden="true">×</span></button></div>`
       :'';
@@ -3395,7 +3398,7 @@ function shell(opts={}){
           return renderSbFeedRow(it,orgTitle,selItemId);
         }).join('');
         return `<div class="sb-feed-group" data-feed-group="${esc(sec.key)}">`+
-          sbFeedGroupHeader(sec.label,idx===0?feedActs:'')+
+          sbFeedGroupHeader(sec.label,idx===0?sbHeaderActs:'')+
           (idx===0?filterChipHtml:'')+
           `<div class="sb-flat-list">${rowsHtml}</div>`+
         `</div>`;
@@ -3405,7 +3408,7 @@ function shell(opts={}){
       const emptyLabel=sbView.archivedOnly?tr('sidebar.archived',{},'已归档'):tr('sidebar.recentTasks',{},'最近任务');
       const emptyHint=sbView.archivedOnly?'暂无已归档条目':(filtered?'当前筛选下暂无任务':'暂无最近任务，点上方「新会话」开始');
       $('#orgs').innerHTML=`<div class="sb-feed">`+
-        sbFeedGroupHeader(emptyLabel,feedActs)+
+        sbFeedGroupHeader(emptyLabel,sbHeaderActs)+
         filterChipHtml+
         `<div class="sb-empty-state"><div class="sb-empty-hint">${esc(emptyHint)}</div>${filtered?'<button type="button" class="sb-empty-reset" data-cmd="sbviewreset">重置筛选</button>':''}</div>`+
       `</div>`;
@@ -3420,11 +3423,7 @@ function shell(opts={}){
       ?`<div class="sb-empty-state"><div class="sb-empty-hint">${sbView.archivedOnly?'暂无已归档条目':'当前筛选下暂无条目'}</div><button type="button" class="sb-empty-reset" data-cmd="sbviewreset">重置筛选</button></div>`
       :(orderedLines.length?`<div class="sb-pin-empty">${esc(tr('sidebar.allProjectsPinned',{},'全部项目已置顶'))}</div>`:''));
     const projectsCollapsed=collapsedSbSections.has('projects');
-    const projectsActs=
-      `<button type="button" class="sb-sec-btn" data-cmd="sbviewtoggleview" data-tip="切换最近任务流" data-tip-pos="bottom" aria-label="切换最近任务流">${ICONS.clock}</button>`+
-      `<button type="button" class="sb-sec-btn ${orgViewOpen?'is-open':''} ${filtered?'is-filtered':''}" data-cmd="orgviewmenu" data-tip="${esc(filterTip)}" data-tip-pos="bottom" aria-label="项目视图与筛选" aria-haspopup="menu" aria-expanded="${orgViewOpen}">${ICONS.sliders}</button>`+
-      `<button type="button" class="sb-sec-btn" data-cmd="line" data-tip="新建或导入项目" data-tip-pos="bottom" aria-label="新建项目">${ICONS.folderPlus}</button>`;
-    $('#orgs').innerHTML=sbSectionHeader('projects',tr('sidebar.projects',{},'项目'),{collapsed:projectsCollapsed,actsHtml:projectsActs})+
+    $('#orgs').innerHTML=sbSectionHeader('projects',tr('sidebar.projects',{},'项目'),{collapsed:projectsCollapsed,actsHtml:sbHeaderActs})+
       (projectsCollapsed?'':`<div class="sb-org-tree">${treeBodyHtml}</div>`);
   }
 
