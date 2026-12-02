@@ -9944,7 +9944,8 @@ html[data-native-titlebar="on"]:not(.is-native-fullscreen) .wf-ob-dialog>.wf-ob-
 /* 2-Pane Native Split Sheet (Skills Left, Controls + Pinned CTA Right) */
 .wf-ob-split{flex:1;min-height:0;min-width:0;width:100%;max-width:100%;display:grid;grid-template-columns:minmax(0,1fr) clamp(360px,28vw,440px)}
 .wf-ob-left{min-height:0;min-width:0;overflow:hidden;padding:0;border-left:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column}
-.wf-ob-rail-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:12px 14px 16px;display:flex;flex-direction:column;gap:10px}
+.wf-ob-rail-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:12px 14px 16px;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
+.wf-ob-rail-scroll::-webkit-scrollbar{width:0;height:0;display:none}
 .wf-ob-rail-foot{flex-shrink:0;padding:12px 14px 14px;border-top:1px solid var(--border);background:var(--bg-card);display:flex;flex-direction:column;gap:8px}
 .wf-ob-rail-foot-acts{display:flex;flex-direction:column;gap:6px}
 .wf-ob-start-btn{width:100%;min-height:42px;padding:9px 18px;border-radius:10px;font-size:14px;font-weight:600;justify-content:center;letter-spacing:.01em}
