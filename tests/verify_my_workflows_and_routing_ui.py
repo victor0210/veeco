@@ -220,12 +220,29 @@ def main():
             _assert_no_bare_selects(b, "onboarding-scanned-dark")
             assert b.locator("#workflowOnboardRoot [data-cmd='wfobcomplete']").is_visible(), "Expected direct 立即开始使用 button"
             b.screenshot(path=str(OUT_DIR / "11-onboarding-scanned-default-picker-dark.png"))
-            # Open inline detail config for Codex CLI (model / effort / speed / context window)
-            b.locator('#workflowOnboardRoot [data-cmd="wfobtogglecfg"][data-key="builtin:codex"]').click()
+            # Open inline detail config for Antigravity (single sub-field + object models) & verify zero [object Object]
+            b.evaluate("""() => {
+                const agy = (workflowHubState.ob.discovery?.builtin_agents || []).find(a => a.id === 'antigravity');
+                if (agy && (!agy.models || !agy.models.length)) {
+                    agy.models = [
+                        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+                        { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+                    ];
+                }
+                renderWorkflowOnboardingOverlay();
+            }""")
+            b.locator('#workflowOnboardRoot [data-cmd="wfobtogglecfg"][data-key="builtin:antigravity"]').click()
             b.locator("#workflowOnboardRoot .wf-detail-cfg").wait_for(state="visible")
             _assert_no_bare_selects(b, "onboarding-agent-detail-cfg-dark")
+            b.locator('#workflowOnboardRoot [data-picker-trigger="wfObCfgModel_antigravity"]').click()
+            b.locator("#apPopover:not([hidden])").wait_for(state="visible")
+            pop_txt = b.locator("#apPopover").inner_text()
+            assert "[object Object]" not in pop_txt, f"Object model leaked into picker: {pop_txt}"
+            assert "Gemini 4 Neon (High)" in pop_txt, f"Expected real model label in picker: {pop_txt}"
+            b.wait_for_timeout(180)
             b.screenshot(path=str(OUT_DIR / "13-onboarding-agent-detail-cfg-dark.png"))
-            b.locator('#workflowOnboardRoot [data-cmd="wfobtogglecfg"][data-key="builtin:codex"]').first.click()
+            b.keyboard.press("Escape")
+            b.locator('#workflowOnboardRoot [data-cmd="wfobtogglecfg"][data-key="builtin:antigravity"]').first.click()
             # Verify inline oMLX Key setup & LM Studio guidance (no dead fake switches!)
             b.evaluate("""() => {
                 workflowHubState.ob.discovery.local_models = [

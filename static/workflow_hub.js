@@ -2191,6 +2191,16 @@ function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok
   </div>`;
 }
 
+function _wfNormalizeModelOpt(m) {
+  if (m && typeof m === 'object') {
+    const val = String(m.id || m.value || m.model || m.name || '').trim();
+    const lbl = String(m.label || m.name || val).trim();
+    return val ? { value: val, label: lbl || val } : null;
+  }
+  const val = String(m || '').trim();
+  return val ? { value: val, label: val } : null;
+}
+
 function _wfObInlineDetailHtml(ob, kind, item) {
   const pickerOk = typeof richPicker === 'function';
   const pickerField = (id, label, field, curVal, options, cfgId) => {
@@ -2218,15 +2228,18 @@ function _wfObInlineDetailHtml(ob, kind, item) {
     const curSpeed = cfg.speed !== undefined ? cfg.speed : (item.speed || '');
     const curCtx = cfg.context_window !== undefined ? cfg.context_window : (item.context_window || '');
     const caps = item.capabilities || {};
-    const modelList = Array.isArray(item.models) ? item.models.filter(Boolean) : [];
+    const seenVals = new Set();
+    const normModels = (Array.isArray(item.models) ? item.models : [])
+      .map(_wfNormalizeModelOpt)
+      .filter(o => o && !seenVals.has(o.value) && seenVals.add(o.value));
     const modelOpts = [
       { value: '', label: item.local_default_model ? `默认 (${item.local_default_model})` : '跟随 CLI 默认' },
-      ...modelList.map(m => ({ value: m, label: m })),
+      ...normModels,
     ];
     if (curModel && !modelOpts.some(o => o.value === curModel)) {
       modelOpts.push({ value: curModel, label: curModel });
     }
-    const modelHtml = modelList.length
+    const modelHtml = normModels.length
       ? pickerField(`wfObCfgModel_${item.id}`, '模型', 'model', curModel, modelOpts, item.id)
       : `<label class="sf-field">
           <span class="sf-label">模型</span>
@@ -2266,9 +2279,8 @@ function _wfObInlineDetailHtml(ob, kind, item) {
     const hasCustom = Boolean(ob.builtinConfigs && ob.builtinConfigs[item.id] && Object.keys(ob.builtinConfigs[item.id]).length);
     return `<div class="wf-local-inline-cfg wf-detail-cfg">
       ${modelHtml}
-      ${subFields.length ? `<div class="wf-cfg-grid">${subFields.join('')}</div>` : ''}
+      ${subFields.length ? `<div class="wf-cfg-grid${subFields.length === 1 ? ' is-single' : ''}">${subFields.join('')}</div>` : ''}
       <div class="wf-cfg-foot">
-        ${item.path ? `<code class="truncate" title="${esc(item.path)}">${esc(item.path)}</code>` : '<span></span>'}
         <div class="wf-cfg-foot-acts">
           ${hasCustom ? `<button type="button" class="btn-sm subtle" data-cmd="wfobresetcfg" data-key="builtin:${esc(item.id)}">恢复默认</button>` : ''}
           <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="builtin:${esc(item.id)}">收起</button>
@@ -2301,7 +2313,6 @@ function _wfObInlineDetailHtml(ob, kind, item) {
         item.slug
       )}
       <div class="wf-cfg-foot">
-        ${item.resolved_bin ? `<code class="truncate" title="${esc(item.resolved_bin)}">${esc(item.resolved_bin)}</code>` : '<span></span>'}
         <div class="wf-cfg-foot-acts">
           ${hasCustom ? `<button type="button" class="btn-sm subtle" data-cmd="wfobresetcfg" data-key="eco:${esc(item.slug)}">恢复默认</button>` : ''}
           <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="eco:${esc(item.slug)}">收起</button>
@@ -2312,17 +2323,13 @@ function _wfObInlineDetailHtml(ob, kind, item) {
 
   if (kind === 'local') {
     const cfg = (ob.localModelConfigs && ob.localModelConfigs[item.preset]) || {};
-    const mList = Array.isArray(item.models) ? item.models.filter(Boolean) : [];
-    const curModel = cfg.model || mList[0] || '';
-    const modelHtml = mList.length
-      ? pickerField(
-          `wfObCfgLocalModel_${item.preset}`,
-          '默认模型',
-          'model',
-          curModel,
-          mList.map(m => ({ value: m, label: m })),
-          item.preset
-        )
+    const seenL = new Set();
+    const mOpts = (Array.isArray(item.models) ? item.models : [])
+      .map(_wfNormalizeModelOpt)
+      .filter(o => o && !seenL.has(o.value) && seenL.add(o.value));
+    const curModel = cfg.model || (mOpts[0]?.value) || '';
+    const modelHtml = mOpts.length
+      ? pickerField(`wfObCfgLocalModel_${item.preset}`, '默认模型', 'model', curModel, mOpts, item.preset)
       : `<label class="sf-field">
           <span class="sf-label">默认模型</span>
           <input type="text" class="sf-input" data-ob-cfg-kind="local" data-ob-cfg-id="${esc(item.preset)}" data-ob-cfg-field="model" value="${esc(curModel)}" placeholder="输入本机模型名" autocomplete="off">
@@ -2330,7 +2337,6 @@ function _wfObInlineDetailHtml(ob, kind, item) {
     return `<div class="wf-local-inline-cfg wf-detail-cfg">
       ${modelHtml}
       <div class="wf-cfg-foot">
-        ${item.base_url ? `<code class="truncate" title="${esc(item.base_url)}">${esc(item.base_url)}</code>` : '<span></span>'}
         <div class="wf-cfg-foot-acts">
           <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="local:${esc(item.preset)}">收起</button>
         </div>
@@ -2344,8 +2350,10 @@ function _wfObInlineDetailHtml(ob, kind, item) {
     const curEffort = cfg.effort !== undefined ? cfg.effort : (item.effort || '');
     const curSpeed = cfg.speed !== undefined ? cfg.speed : (item.speed || '');
     const caps = item.capabilities || {};
-    const mList = Array.isArray(item.models) ? item.models.filter(Boolean) : [];
-    const mOpts = mList.map(m => ({ value: m, label: m }));
+    const seenM = new Set();
+    const mOpts = (Array.isArray(item.models) ? item.models : [])
+      .map(_wfNormalizeModelOpt)
+      .filter(o => o && !seenM.has(o.value) && seenM.add(o.value));
     if (curModel && !mOpts.some(o => o.value === curModel)) mOpts.unshift({ value: curModel, label: curModel });
     const modelHtml = mOpts.length
       ? pickerField(`wfObCfgProvModel_${item.id}`, '默认模型', 'model', curModel, mOpts, item.id)
@@ -2376,9 +2384,8 @@ function _wfObInlineDetailHtml(ob, kind, item) {
     }
     return `<div class="wf-local-inline-cfg wf-detail-cfg">
       ${modelHtml}
-      ${subFields.length ? `<div class="wf-cfg-grid">${subFields.join('')}</div>` : ''}
+      ${subFields.length ? `<div class="wf-cfg-grid${subFields.length === 1 ? ' is-single' : ''}">${subFields.join('')}</div>` : ''}
       <div class="wf-cfg-foot">
-        <span></span>
         <div class="wf-cfg-foot-acts">
           <button type="button" class="btn-sm subtle" data-cmd="wfobtogglecfg" data-key="model:${esc(item.id)}">收起</button>
         </div>

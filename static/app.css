@@ -12536,13 +12536,15 @@ html[data-theme="dark"] .wf-ob-default-ctrl .ap-form-picker-btn,
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+.wf-cfg-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
 .wf-cfg-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border);
+  padding-top: 2px;
 }
 .wf-cfg-foot code {
   font-size: 10.5px;
