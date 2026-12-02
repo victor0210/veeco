@@ -90,15 +90,23 @@ def main():
                 pg.on("pageerror", lambda err, t=tag: errors.append(f"{t}:pageerror:{err}"))
                 pg.on("console", lambda msg, t=tag: errors.append(f"{t}:console:{msg.text}") if ("Content Security Policy" in msg.text or msg.type == "error") else None)
 
-            # 1) Agent chat default engine must be first Agent (Codex), NOT local Ollama
+            # 1) Agent chat default engine must be first Agent (Codex), NOT local Ollama and NOT 对话助手
             b.goto(url + "/#pair=desk-mw", wait_until="domcontentloaded")
             b.locator("#agentInput").wait_for(state="visible")
+            b.evaluate("applyTheme('dark'); render();")
             trig_txt = b.locator('[data-picker-trigger="agentExecAgent"]').inner_text()
             assert "Ollama" not in trig_txt, f"Default composer engine must NOT be local Ollama, got: {trig_txt}"
-            assert "Codex" in trig_txt or "默认" in trig_txt, f"Expected default Agent label, got: {trig_txt}"
+            assert "对话助手" not in trig_txt, f"Default composer engine must NOT be 对话助手, got: {trig_txt}"
+            assert "Codex" in trig_txt, f"Expected first Agent (Codex) selected by default, got: {trig_txt}"
+            b.locator('[data-picker-trigger="agentExecAgent"]').click()
+            b.locator("#apPopover").wait_for(state="visible")
+            pop_txt = b.locator("#apPopover").inner_text()
+            assert "工作台对话助手" not in pop_txt, f"工作台对话助手 must be removed from picker: {pop_txt}"
+            assert b.locator('#apPopover .ap-cascade-l1-opt.is-selected[data-value="codex"]').count() == 1, "First enabled Agent must be selected"
+            b.screenshot(path=str(OUT_DIR / "00-composer-dropdown-no-chat-dark.png"))
+            b.keyboard.press("Escape")
 
             # 2) Settings -> Routing Policy & Dual-Role Orchestrator Modal
-            b.evaluate("applyTheme('dark'); render();")
             b.get_by_role("button", name="接入与设置", exact=True).click()
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
             b.locator("#settingsModalRoot #set-sec-routing .rc-default-strip").wait_for(state="visible")

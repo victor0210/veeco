@@ -472,7 +472,6 @@ function agentView(){
       dot:'ok',
       selected:draftAgent===p.agent_id,
     })),
-    {value:'chat',label:'工作台对话助手',shortLabel:'对话助手',badge:'只读梳理',icon:'chat',sepBefore:true,selected:draftAgent==='chat'},
   ];
 
   const latestCardIdx=new Map();
@@ -500,7 +499,7 @@ function agentView(){
       agentId:curExecAgent,modelParams:curExecParams,
       threadId:isDraftNew?'':(thread.id||''),
       disabled:isChatSending,
-      includeChat:true,includeLocal:isDraftNew,
+      includeChat:false,includeLocal:isDraftNew,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })

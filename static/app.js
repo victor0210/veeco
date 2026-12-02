@@ -656,7 +656,7 @@ function makeDraftThread(targetLine=line,modelOverride='',opts={}){
     title:draftTitle,
     model:chosen,
     runtime:ac.preferred_runtime||'',
-    execAgent:opts.execAgent||'auto',
+    execAgent:opts.execAgent||'',
     execMode:opts.execMode||'turbo',
     execEnv:opts.execEnv||'local',
     execParams:opts.execParams?{...opts.execParams}:{model:'',effort:'',speed:'',context_window:''},

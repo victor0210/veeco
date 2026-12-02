@@ -1490,39 +1490,33 @@ function resolveThreadExecState(thread,ac,isDraftNew=false){
   const core=ac||data?.agent_core||{};
   const empty=typeof emptyModelParams==='function'?emptyModelParams():{model:'',effort:'',speed:'',context_window:''};
   const norm=typeof normalizeClientModelParams==='function'?normalizeClientModelParams:(()=>empty);
-  if(isDraftNew){
-    return {agent:t.execAgent||'auto',params:norm(t.execParams),stale:false};
-  }
   const provItems=Array.isArray(data?.providers?.items)?data.providers.items:[];
   const readyProviders=provItems.filter(p=>p&&p.ready);
-  const hasEnabledAgent=Boolean(
-    (Array.isArray(data?.providers?.enabled_cli_agents)&&data.providers.enabled_cli_agents.length)
-    ||(Array.isArray(data?.providers?.enabled_custom_agents)&&data.providers.enabled_custom_agents.length)
-    ||core.has_enabled_agent
-  );
-  const isLocalPid=pid=>{
-    const hit=provItems.find(p=>p&&p.id===pid);
-    if(hit&&typeof hit.is_local==='boolean')return hit.is_local;
-    return /ollama|omlx|lmstudio/.test(String(pid||'').toLowerCase());
-  };
-  const fallbackAgent=()=>{
-    const activePid=String(core.active_provider||'').trim().toLowerCase();
-    if(activePid&&isExecModelProviderReady('model:'+activePid)&&!(hasEnabledAgent&&isLocalPid(activePid))){
-      return 'model:'+activePid;
-    }
+  const pickFirstEngine=()=>{
+    const defAgent=String(data?.providers?.default_engine?.agent||core?.default_engine?.agent||'').trim().toLowerCase();
+    if(defAgent&&defAgent!=='auto'&&defAgent!=='local')return defAgent;
+    const enabledClis=Array.isArray(data?.providers?.enabled_cli_agents)?data.providers.enabled_cli_agents:[];
+    if(enabledClis.length)return String(enabledClis[0]).trim().toLowerCase();
+    const enabledCustom=Array.isArray(data?.providers?.enabled_custom_agents)?data.providers.enabled_custom_agents:[];
+    if(enabledCustom.length)return String(enabledCustom[0]).trim().toLowerCase();
     const cloudProv=readyProviders.find(p=>!p.is_local);
     if(cloudProv)return cloudProv.agent_id||('model:'+cloudProv.id);
-    if(hasEnabledAgent)return 'chat';
     if(readyProviders.length)return readyProviders[0].agent_id||('model:'+readyProviders[0].id);
-    return 'chat';
+    return 'auto';
   };
+  const routingRoleActive=Boolean(data?.providers?.routing?.mode==='role'&&data?.providers?.routing?.effective);
+  if(isDraftNew){
+    const rawDraft=String(t.execAgent||'').trim().toLowerCase();
+    const draftAgent=(!rawDraft||rawDraft==='chat'||(rawDraft==='auto'&&!routingRoleActive))?pickFirstEngine():rawDraft;
+    return {agent:draftAgent,params:norm(t.execParams),stale:false};
+  }
   const rawSaved=String(t.execAgent||t.exec_agent||'').trim().toLowerCase();
   let agent=rawSaved;
   let stale=false;
-  if(!agent){
-    agent=fallbackAgent();
+  if(!agent||agent==='chat'||(agent==='auto'&&!routingRoleActive)){
+    agent=pickFirstEngine();
   }else if(!t.execAgent&&agent.startsWith('model:')&&!isExecModelProviderReady(agent)){
-    agent=fallbackAgent();
+    agent=pickFirstEngine();
     stale=true;
   }
   let params=empty;
@@ -1792,7 +1786,12 @@ function _cascadeLevel1Html(st){
   const readyProviders=provItems.filter(p=>p&&p.ready);
   const routingProfiles=Array.isArray(data?.providers?.routing?.profiles)?data.providers.routing.profiles:[];
   const customAgents=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents.filter(ca=>ca&&ca.enabled):[];
-  const cliList=['antigravity','codex','claude'];
+  const baseCli=['codex','claude','antigravity'];
+  const savedOrder=Array.isArray(data?.providers?.agent_order)?data.providers.agent_order:[];
+  const cliList=[
+    ...savedOrder.filter(id=>baseCli.includes(id)),
+    ...baseCli.filter(id=>!savedOrder.includes(id)),
+  ];
   if(avail.deepseek)cliList.push('deepseek');
   if(avail.grokbot||st.allowOfflineCli)cliList.push('grokbot');
 
