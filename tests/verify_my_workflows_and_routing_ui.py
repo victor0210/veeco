@@ -123,9 +123,28 @@ def main():
             b.locator("#settingsModalRoot .rc-prof-row", has_text="强统筹快执行").wait_for(state="visible")
             b.locator("#settingsModalRoot .set-modal-close").click()
 
-            # 3) My Workflows: Prompt-create -> Canvas -> Schema Inspector -> Run & Human Gate Approve (Dark + Light)
+            # 3) My Workflows: Empty Template Gallery icons (Dark + Light + Mobile) -> Prompt-create -> Canvas -> Schema Inspector -> Run & Human Gate Approve
             b.locator('#nav [data-cmd="page"][data-key="workflow"]').click()
             b.locator("#myWorkflowsShell .mw-empty-stage").wait_for(state="visible")
+            assert b.locator("#myWorkflowsShell .mw-tpl-card .mw-tpl-ico svg").count() == 4, "Each of 4 workflow demo cards must render a paired icon"
+            assert b.locator("#myWorkflowsShell .mw-tpl-card .mw-tpl-step .mw-tpl-step-ico svg").count() >= 18, "Each workflow demo step pill must render its node icon"
+            _assert_no_inline_styles_in_new_ui(b, "mw-empty-gallery-dark")
+            b.screenshot(path=str(OUT_DIR / "02b-my-workflows-empty-templates-dark.png"))
+            b.evaluate("applyTheme('light'); render();")
+            b.wait_for_timeout(120)
+            b.screenshot(path=str(OUT_DIR / "02c-my-workflows-empty-templates-light.png"))
+            b.evaluate("applyTheme('dark'); render();")
+            b.wait_for_timeout(100)
+
+            # Mobile 390x844 empty gallery check before creating workflows
+            a.goto(url + "/#pair=mob-mw", wait_until="domcontentloaded")
+            a.wait_for_timeout(350)
+            a.evaluate("page='workflow'; render();")
+            a.locator("#myWorkflowsShell .mw-empty-stage").wait_for(state="visible")
+            overflow_empty = a.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
+            assert not overflow_empty, "Mobile My Workflows empty gallery must have zero horizontal overflow"
+            a.screenshot(path=str(OUT_DIR / "02d-mobile-my-workflows-empty-390.png"))
+
             b.fill("#mwPromptInput", "每天工作日9点订阅飞书消息，用Python脚本去重清洗，任务分解，人工审核后派Codex执行并做结果Review")
             b.locator('#mwPromptForm button[type="submit"]').click()
             b.locator(".mw-plan-preview").wait_for(state="visible")

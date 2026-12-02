@@ -383,6 +383,8 @@ MY_WORKFLOW_TEMPLATES: list[dict] = [
         "id": "tpl_daily_im_tasks",
         "name": "定时订阅消息 → 拆解审核交付",
         "description": "每天定时拉取订阅消息，脚本清洗去重后由 Agent 拆解任务，经人工审核再执行与 Review",
+        "icon": "calendarCheck",
+        "tone": "info",
         "nodes": [
             _make_node("n_trigger", "trigger.cron", "工作日早 9 点", {"cron": "0 9 * * 1-5", "payload_note": "汇总过去 24 小时订阅消息"}, {"x": 44, "y": 64}),
             _make_node("n_clean", "script.python", "脚本清洗去重", {"code": "import json, sys\nctx = json.loads(sys.stdin.read() or '{}')\nraw = str(ctx.get('input') or ctx.get('prev_output') or '').strip()\nlines = [ln.strip() for ln in raw.splitlines() if ln.strip()]\nprint('\\n'.join(dict.fromkeys(lines)) or '无新增待处理消息')"}, {"x": 312, "y": 64}),
@@ -396,6 +398,8 @@ MY_WORKFLOW_TEMPLATES: list[dict] = [
         "id": "tpl_data_analysis",
         "name": "数据拉取 → 脚本统计 → 智能分析",
         "description": "固定脚本提取并汇总数据，再交给 Agent 生成异常洞察与复盘报告",
+        "icon": "barChart",
+        "tone": "ok",
         "nodes": [
             _make_node("n_trigger", "trigger.manual", "手动启动", {"input_hint": "输入分析主题、时间范围或粘贴原始 CSV/JSON"}, {"x": 44, "y": 80}),
             _make_node("n_script", "script.python", "数据预处理脚本", {"code": "import json, sys\nctx = json.loads(sys.stdin.read() or '{}')\ntext = str(ctx.get('input') or '').strip()\nprint(f'输入字符数: {len(text)}\\n摘要:\\n{text[:1200]}')"}, {"x": 312, "y": 80}),
@@ -407,6 +411,8 @@ MY_WORKFLOW_TEMPLATES: list[dict] = [
         "id": "tpl_goal_delivery",
         "name": "目标分阶 → 任务拆解 → 执行验收",
         "description": "从大目标出发自动拆里程碑与子任务，经人工拍板后自动执行并 Review",
+        "icon": "target",
+        "tone": "warn",
         "nodes": [
             _make_node("n_trigger", "trigger.manual", "输入目标", {"input_hint": "描述本阶段要达成的业务或研发目标"}, {"x": 44, "y": 80}),
             _make_node("n_goal", "agent.goal_split", "目标分阶", {"engine": "auto", "horizon": "sprint"}, {"x": 312, "y": 80}),
@@ -420,6 +426,8 @@ MY_WORKFLOW_TEMPLATES: list[dict] = [
         "id": "tpl_blank",
         "name": "极简空白工作流",
         "description": "手动触发 + 1 个 Prompt 自定义 Agent 节点，自由扩展任意步骤",
+        "icon": "spark",
+        "tone": "neutral",
         "nodes": [
             _make_node("n_trigger", "trigger.manual", "手动启动", {}, {"x": 64, "y": 96}),
             _make_node("n_agent", "agent.prompt", "智能处理", {"engine": "auto"}, {"x": 360, "y": 96}),

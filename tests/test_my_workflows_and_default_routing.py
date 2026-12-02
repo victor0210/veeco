@@ -128,6 +128,11 @@ class DefaultRoutingAndMyWorkflowsTests(unittest.TestCase):
             types = {n["type"] for n in reg["node_types"]}
             for expected in ("trigger.cron", "trigger.channel", "script.python", "tool.mcp", "agent.analysis", "agent.goal_split", "agent.task_split", "agent.execute", "agent.review", "gate.approval", "control.branch"):
                 self.assertIn(expected, types)
+            tpls = my_workflows.list_templates()
+            self.assertEqual(len(tpls), 4)
+            for tpl in tpls:
+                self.assertTrue(tpl.get("icon"), f"Template {tpl.get('id')} missing icon")
+                self.assertIn(tpl.get("tone"), {"info", "ok", "warn", "neutral"})
 
             # Prompt compiler creates mixed script + agent + human gate workflow
             plan = my_workflows.plan_my_workflow(db, self.store.root, {

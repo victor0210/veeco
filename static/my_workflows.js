@@ -665,7 +665,7 @@ function _mwRenderPromptComposerHtml(hasDraft) {
       </div>
     </div>` : ''}
     <div class="mw-prompt-chips">
-      ${chips.map(c => `<button type="button" class="sf-mini-chip" data-cmd="mwpromptchip" data-key="${esc(c)}">${esc(c.length > 34 ? c.slice(0, 33) + '…' : c)}</button>`).join('')}
+      ${chips.map(c => `<button type="button" class="sf-mini-chip mw-prompt-chip" data-cmd="mwpromptchip" data-key="${esc(c)}"><span class="mw-chip-ico" aria-hidden="true">${ICONS.spark}</span><span>${esc(c.length > 34 ? c.slice(0, 33) + '…' : c)}</span></button>`).join('')}
     </div>
     <form id="mwPromptForm" class="wf-omni-card composer-box mw-prompt-box">
       <textarea id="mwPromptInput" rows="2" placeholder="用一句话创建或修改工作流（支持定时、订阅消息、固定脚本、数据分析、目标分阶、任务分解、人工审核、执行与 Review）…">${esc(myWorkflowsState.promptText || '')}</textarea>
@@ -677,6 +677,20 @@ function _mwRenderPromptComposerHtml(hasDraft) {
   </div>`;
 }
 
+function _mwTemplateVisual(tpl) {
+  const byId = {
+    tpl_daily_im_tasks: { icon: 'calendarCheck', tone: 'info' },
+    tpl_data_analysis: { icon: 'barChart', tone: 'ok' },
+    tpl_goal_delivery: { icon: 'target', tone: 'warn' },
+    tpl_blank: { icon: 'spark', tone: 'neutral' },
+  };
+  const fallback = byId[tpl?.id] || { icon: 'flow', tone: 'neutral' };
+  const iconKey = tpl?.icon || fallback.icon;
+  const toneRaw = String(tpl?.tone || fallback.tone || 'neutral').trim().toLowerCase();
+  const tone = ['info', 'ok', 'warn', 'neutral'].includes(toneRaw) ? toneRaw : 'neutral';
+  return { icon: ICONS[iconKey] || ICONS.flow || ICONS.spark, tone };
+}
+
 function _mwRenderEmptyGalleryHtml() {
   const tpls = _mwTemplates();
   return `<div class="mw-empty-stage">
@@ -685,14 +699,25 @@ function _mwRenderEmptyGalleryHtml() {
       <p>自由组合定时触发、订阅消息、固定脚本、Agentic Prompt 节点与人工审核，或直接用下方一句话生成。</p>
     </div>
     <div class="mw-tpl-grid">
-      ${tpls.map(t => `<button type="button" class="mw-tpl-card" data-cmd="mwcreatetpl" data-key="${esc(t.id)}">
+      ${tpls.map(t => {
+        const vis = _mwTemplateVisual(t);
+        const nodes = Array.isArray(t.nodes) ? t.nodes : [];
+        return `<button type="button" class="mw-tpl-card is-tone-${esc(vis.tone)}" data-cmd="mwcreatetpl" data-key="${esc(t.id)}">
         <div class="mw-tpl-head">
-          <strong>${esc(t.name)}</strong>
-          <span class="chip">${(t.nodes || []).length} 节点</span>
+          <span class="mw-tpl-ico is-tone-${esc(vis.tone)}" aria-hidden="true">${vis.icon}</span>
+          <strong class="mw-tpl-name">${esc(t.name)}</strong>
+          <span class="chip mw-tpl-count">${nodes.length} 节点</span>
         </div>
         <p>${esc(t.description || '')}</p>
-        <div class="mw-tpl-chain">${(t.nodes || []).map(n => `<span>${esc(n.title)}</span>`).join('<i>›</i>')}</div>
-      </button>`).join('')}
+        <div class="mw-tpl-chain">${nodes.map((n, idx) => {
+          const spec = _mwSpecByType(n.type);
+          const nIcon = ICONS[spec.icon] || ICONS.spark;
+          const kind = n.kind || spec.kind || 'agent';
+          const sep = idx < nodes.length - 1 ? '<i class="mw-tpl-sep" aria-hidden="true">›</i>' : '';
+          return `<span class="mw-tpl-chain-item"><span class="mw-tpl-step"><span class="mw-tpl-step-ico is-kind-${esc(kind)}" aria-hidden="true">${nIcon}</span><span>${esc(n.title)}</span></span>${sep}</span>`;
+        }).join('')}</div>
+      </button>`;
+      }).join('')}
     </div>
   </div>`;
 }
