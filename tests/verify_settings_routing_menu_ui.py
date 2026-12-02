@@ -110,10 +110,11 @@ def main():
             })""")
             assert light_chrome == {"sb": "rgb(242, 244, 247)", "rail": "rgb(233, 236, 239)", "tb": "rgb(242, 244, 247)"}, f"Light chrome must follow light theme: {light_chrome}"
             b.screenshot(path=str(OUT_DIR / "00a-desktop-rail-office-idle-light.png"))
-            b.locator('.sb-sec-btn[data-cmd="orgviewmenu"]').click()
-            b.locator(".ap-org-menu.ap-view-menu").wait_for(state="visible")
-            menu_bg = b.evaluate("getComputedStyle(document.querySelector('.ap-org-menu.ap-view-menu')).backgroundColor")
-            assert menu_bg == "rgb(255, 255, 255)", f"Sidebar dropdown menu must use light surface in light theme, got {menu_bg}"
+            assert b.locator('.sb-sec-btn[data-cmd="orgviewmenu"]').count() == 0
+            b.locator('#appTitlebar [data-cmd="sessionmenu"]').click()
+            b.locator("#apSessionMenu.ap-org-menu").wait_for(state="visible")
+            menu_bg = b.evaluate("getComputedStyle(document.querySelector('#apSessionMenu.ap-org-menu')).backgroundColor")
+            assert menu_bg == "rgb(255, 255, 255)", f"Dropdown menu must use light surface in light theme, got {menu_bg}"
             b.screenshot(path=str(OUT_DIR / "00a-desktop-light-sb-menu.png"))
             b.keyboard.press("Escape")
 
@@ -130,14 +131,14 @@ def main():
             assert abs(z75["wsH"] - z75["vh"]) <= 2, f"75% zoom must fill full viewport height without bottom void: {z75}"
             assert z75["sbBottom"] >= z75["vh"] - 2 and z75["rootBottom"] >= z75["vh"] - 10, f"75% zoom sidebar/root cut short: {z75}"
             assert z75["toggleLeft"] >= 76, f"75% zoom macOS sidebar toggle collides with traffic lights: {z75}"
-            b.locator('.sb-sec-btn[data-cmd="orgviewmenu"]').click()
-            b.locator(".ap-org-menu.ap-view-menu").wait_for(state="visible")
+            b.locator('#appTitlebar [data-cmd="sessionmenu"]').click()
+            b.locator("#apSessionMenu.ap-org-menu").wait_for(state="visible")
             z75_menu = b.evaluate("""() => {
-                const btn = document.querySelector('.sb-sec-btn[data-cmd="orgviewmenu"]').getBoundingClientRect();
-                const m = document.querySelector('.ap-org-menu.ap-view-menu').getBoundingClientRect();
-                return { dx: Math.abs(m.left - btn.left), dy: m.top - btn.bottom };
+                const btn = document.querySelector('#appTitlebar [data-cmd="sessionmenu"]').getBoundingClientRect();
+                const m = document.querySelector('#apSessionMenu.ap-org-menu').getBoundingClientRect();
+                return { dx: Math.abs(m.right - btn.right), dy: m.top - btn.bottom };
             }""")
-            assert z75_menu["dx"] <= 3 and 0 <= z75_menu["dy"] <= 14, f"75% zoom popover misaligned: {z75_menu}"
+            assert z75_menu["dx"] <= 4 and 0 <= z75_menu["dy"] <= 14, f"75% zoom popover misaligned: {z75_menu}"
             b.screenshot(path=str(OUT_DIR / "00d-desktop-zoom-75-light-menu.png"))
             b.keyboard.press("Escape")
             b.evaluate("applyTheme('dark'); render();")

@@ -580,11 +580,6 @@ function loadSbView(){
     const parsed=JSON.parse(raw);
     if(!parsed||typeof parsed!=='object')return base;
     if(['project','flat'].includes(parsed.groupBy))base.groupBy=parsed.groupBy;
-    if(['status','updated'].includes(parsed.itemSort))base.itemSort=parsed.itemSort;
-    if(['default','recent','name'].includes(parsed.projectSort))base.projectSort=parsed.projectSort;
-    if(['all','attention','active','threads'].includes(parsed.statusFilter))base.statusFilter=parsed.statusFilter;
-    if(typeof parsed.projectFilter==='string')base.projectFilter=parsed.projectFilter;
-    if(typeof parsed.archivedOnly==='boolean')base.archivedOnly=parsed.archivedOnly;
   }catch(_){}
   return base;
 }
@@ -3341,7 +3336,6 @@ function shell(opts={}){
   const toggleViewTip=isFlatMode?'最近任务流（点击切回按项目分组）':'切换最近任务流';
   const sbHeaderActs=
     `<button type="button" class="sb-sec-btn ${isFlatMode?'is-active':''}" data-cmd="sbviewtoggleview" data-tip="${esc(toggleViewTip)}" data-tip-pos="bottom" aria-label="${esc(toggleViewTip)}" aria-pressed="${isFlatMode}">${ICONS.clock}</button>`+
-    `<button type="button" class="sb-sec-btn ${orgViewOpen?'is-open':''} ${filtered?'is-filtered':''}" data-cmd="orgviewmenu" data-tip="${esc(filterTip)}" data-tip-pos="bottom" aria-label="筛选与视图设置" aria-haspopup="menu" aria-expanded="${orgViewOpen}">${ICONS.sliders}</button>`+
     `<button type="button" class="sb-sec-btn" data-cmd="line" data-tip="新建或导入项目" data-tip-pos="bottom" aria-label="新建项目">${ICONS.folderPlus}</button>`;
   if(isFlatMode){
     const filterChipHtml=sbView.projectFilter

@@ -178,31 +178,20 @@ def run():
             assert abs(before_h - after_h) <= 1.5, f"Hover height jumped: {before_h} -> {after_h}"
             page.screenshot(path=str(OUT_DIR / "02-codex-sidebar-hover-dark.png"))
 
-            page.locator('#orgs [data-cmd="orgviewmenu"]').click()
-            page.locator("#apOrgViewMenu").wait_for(state="visible")
-            page.locator('#apOrgViewMenu [data-submenu="scope"]').hover()
-            page.locator("#apOrgViewSubmenu").wait_for(state="visible")
-            page.screenshot(path=str(OUT_DIR / "03-codex-sidebar-filter-menu-dark.png"))
-            page.locator('#apOrgViewSubmenu [data-cmd="sbviewset"][data-key="projectFilter:vmeg_core"]').click()
-            page.locator('#orgs .sb-feed-filter-chip', has_text="vmeg-core").wait_for()
-            assert page.locator('#orgs [data-cmd="orgviewmenu"].is-filtered').count() == 1
-            assert page.locator('#orgs .sb-feed-row').count() == 2
-            page.screenshot(path=str(OUT_DIR / "04-codex-sidebar-filtered-dark.png"))
-            page.locator('#orgs .sb-feed-filter-chip').click()
-            page.wait_for_function("() => document.querySelectorAll('#orgs .sb-feed-row').length >= 7")
-
+            assert page.locator('#orgs [data-cmd="orgviewmenu"]').count() == 0
             page.evaluate("applyTheme('light'); render();")
             page.wait_for_timeout(180)
             page.screenshot(path=str(OUT_DIR / "05-codex-sidebar-light.png"))
 
-            # Verify toggle button stays in same X slot with consistent 3-icon header & active highlight
+            # Verify toggle button stays in same X slot with consistent 2-icon header (clock + new project) & active highlight
             toggle_flat_box = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
             assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 1
-            assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 3
+            assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 2
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
             page.locator('#orgs .sb-org-group').first.wait_for()
             toggle_proj_box = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
             assert page.locator('#orgs [data-cmd="sbviewtoggleview"].is-active').count() == 0
+            assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 2
             assert abs(toggle_flat_box["x"] - toggle_proj_box["x"]) <= 1.5, (toggle_flat_box, toggle_proj_box)
             page.screenshot(path=str(OUT_DIR / "06-project-tree-toggled-light.png"))
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
