@@ -918,11 +918,15 @@
   }
 
   function renderTaskTodolistCard(t, detail) {
-    if (!t || t.flow === 'archive') return '';
+    if (!t || t.flow === 'archive' || t.flow === 'quick') return '';
     if (t.status === 'waiting' && t.reason === 'plan_confirm') return '';
     const todo = detail?.todolist || t.todolist;
     const items = Array.isArray(todo?.items) ? todo.items : [];
     if (!items.length) return '';
+    if (todo?.source === 'heuristic' && items.length <= 3 && items.every(x => Number(x?.stage || 0) === 0)) {
+      const steps = typeof taskPhases === 'function' ? taskPhases(t) : (typeof data !== 'undefined' && data?.flows?.[t.flow] ? data.flows[t.flow] : []);
+      if (steps.length <= 1) return '';
+    }
 
     const doneCount = items.filter(x => x.status === 'done' || x.status === 'skipped').length;
     const total = items.length;

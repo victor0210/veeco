@@ -709,7 +709,7 @@ def confirm(db, ids):
         db.execute("INSERT INTO tasks(id,line,status,created,updated) VALUES(?,?,'queued',?,?)",
                    (c["id"],line,now(),now()))
         _sync_task_phases_for_confirm(db, c["id"], c["flow"], c["agent"])
-        if _is_routing_agent(c["agent"]) and c["flow"] != "archive" and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
+        if _is_routing_agent(c["agent"]) and c["flow"] not in ("archive", "quick") and not db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone():
             from . import task_todolist, uploads
             has_atts = bool(uploads.attachments_map(db).get(c["id"]))
             task_todolist.seed_heuristic_todolist(
@@ -718,6 +718,7 @@ def confirm(db, ids):
                 title=c["title"],
                 body=c["body"],
                 flow=c["flow"],
+                agent=c["agent"],
                 round_no=1,
                 line=line,
                 has_attachments=has_atts,
@@ -1128,19 +1129,20 @@ def continue_task(db, tid, data):
         db.execute("DELETE FROM task_plans WHERE task=?", (tid,))
     _sync_task_phases_for_confirm(db, tid, next_flow, agent)
     from . import task_todolist
-    if _is_routing_agent(agent) and next_flow != "archive" and not data.get("plan_mode"):
+    if _is_routing_agent(agent) and next_flow not in ("archive", "quick") and not data.get("plan_mode"):
         task_todolist.seed_heuristic_todolist(
             db,
             tid,
             title=c["title"],
             body=prompt,
             flow=next_flow,
+            agent=agent,
             round_no=next_round,
             line=c["line"],
             has_attachments=bool(new_atts),
             task_mode=mode,
         )
-    elif not _is_routing_agent(agent) or next_flow == "archive":
+    elif not _is_routing_agent(agent) or next_flow in ("archive", "quick"):
         task_todolist.delete_todolist(db, tid)
     db.execute("""UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
                   revision=revision+1,updated=? WHERE id=?""", (stamp, tid))
@@ -1373,7 +1375,10 @@ def claim(db, available, line=None, *, remote=False):
                    (lease,stamp+90,stamp,c["id"]))
         event(db,c["id"],"start",phases[stage]+" · "+agent)
         cur_todo = None
-        if c["agent"] == "auto" and c["flow"] != "archive":
+        if c["flow"] not in ("archive", "quick") and (
+            _is_routing_agent(c["agent"])
+            or db.execute("SELECT 1 FROM task_plans WHERE task=?", (c["id"],)).fetchone()
+        ):
             try:
                 from . import task_todolist
                 cur_todo = task_todolist.on_stage_claimed(

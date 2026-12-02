@@ -1459,7 +1459,10 @@ def work_once(store, capabilities=None):
                 c_map = {c["id"]: c for c in custom_agents.list_custom_agents(db) if c.get("enabled")}
                 job["_custom_agent_cfg"] = c_map.get(runner_id)
         from . import task_todolist
-        is_routing_auto = (str(job.get("agent") or "") == "auto" or str(job.get("agent") or "").startswith("route:")) and (job.get("flow") != "archive")
+        is_routing_auto = (
+            (str(job.get("agent") or "") == "auto" or str(job.get("agent") or "").startswith("route:"))
+            and (job.get("flow") not in ("archive", "quick"))
+        )
         if is_routing_auto:
             task_todolist.plan_with_brain_async(store, job, round_no=round_no)
 

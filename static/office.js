@@ -6259,10 +6259,25 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   let summaryTitle = '';
   let liveLineText = '';
   let actionHint = '';
+  let isVerify = false;
   if (t.status === 'running') {
-    const isVerify = doneCount > 0 || Number(t.stage || 0) >= Math.max(0, steps.length - 1);
-    summaryTitle = isVerify ? '正在复核结果' : `${profAlias} 思考与执行中`;
-    liveLineText = realLive || (isVerify ? '正在核对交付依据与验收项…' : '正在读取上下文并分析要求…');
+    const stageIdx = Math.max(0, Number(t.stage || 0));
+    const curPhaseName = String(steps[stageIdx] || '').trim();
+    isVerify = steps.length > 1 && (
+      /验收|复核|核对|审阅|review|verify/i.test(curPhaseName) ||
+      (doneCount > 0 && stageIdx >= steps.length - 1)
+    );
+    const isQuickFlow = t.flow === 'quick' || (steps.length <= 1 && /直接回复|直出/.test(curPhaseName));
+    if (isVerify) {
+      summaryTitle = '正在复核结果';
+      liveLineText = realLive || '正在核对交付依据与验收项…';
+    } else if (isQuickFlow) {
+      summaryTitle = `${profAlias} 思考中`;
+      liveLineText = realLive || '正在组织回复…';
+    } else {
+      summaryTitle = `${profAlias} 思考与执行中`;
+      liveLineText = realLive || '正在读取上下文并分析要求…';
+    }
   } else if (isBackoff) {
     summaryTitle = `等待 ${profAlias} 自动重试`;
     liveLineText = realLive || '上一轮执行异常，冷却后自动重新调度…';
@@ -6329,7 +6344,7 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     `<div class="cf-work-stages">${officeStagesHtml(steps, t)}</div>`,
     logHtml,
     draftDigest?.headlineShort
-      ? `<div class="briefing-draft-preview"><small>上一阶段初稿已产出，正在核验</small><span>${esc(draftDigest.headlineShort)}</span></div>`
+      ? `<div class="briefing-draft-preview"><small>${isVerify ? '上一阶段初稿已产出，正在核验' : '上一阶段产出摘要'}</small><span>${esc(draftDigest.headlineShort)}</span></div>`
       : '',
     !guide.issueText && guide.collapsedErr
       ? `<div class="cf-work-err-note"><small>上次尝试报错（后台自动重试中）</small><div class="reading">${renderOfficeRichText('brief', guide.collapsedErr)}</div></div>`

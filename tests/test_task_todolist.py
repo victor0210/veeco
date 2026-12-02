@@ -299,6 +299,66 @@ class TaskTodolistTests(unittest.TestCase):
                 )
                 self.assertFalse(ctx["has_deepseek_key"])
 
+    def test_quick_greeting_skips_todolist_and_clears_on_quick_followup(self) -> None:
+        with self.store.tx() as db:
+            # 1. Simple greeting inferred as quick must NOT seed or plan a todolist even with agent='auto'
+            cid_hi = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="hello",
+                    body="hello",
+                    agent="auto",
+                    reviewer="auto",
+                ),
+            )
+            c_hi = db.execute("SELECT flow FROM candidates WHERE id=?", (cid_hi,)).fetchone()
+            self.assertEqual(c_hi["flow"], "quick")
+            confirm(db, [dict(id=cid_hi, version=1)])
+            self.assertIsNone(task_todolist.get_todolist(db, cid_hi))
+
+            job_hi = claim(db, {"antigravity", "codex", "claude"})
+            self.assertIsNotNone(job_hi)
+            self.assertEqual(job_hi["id"], cid_hi)
+            self.assertIsNone(job_hi.get("todolist"))
+            self.assertIsNone(task_todolist.get_todolist(db, cid_hi))
+
+        # plan_with_brain_async must refuse quick jobs
+        called = []
+        ran = task_todolist.plan_with_brain_async(
+            self.store,
+            job_hi,
+            round_no=1,
+            chat_fn=lambda payload, timeout=10: called.append(payload) or {},
+            sync=True,
+        )
+        self.assertFalse(ran)
+        self.assertEqual(called, [])
+
+        with self.store.tx() as db:
+            finish(db, job_hi, {"output": "你好，有什么我可以帮你？"})
+            self.assertIsNone(task_todolist.get_todolist(db, cid_hi))
+
+            # 2. Multi-stage task gets todolist; downgrading followup to quick ("谢谢") removes it
+            cid_multi = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="排查 API 超时并补回归测试",
+                    body="分析接口超时原因并修复，补充单元测试",
+                    flow="build",
+                    agent="auto",
+                    reviewer="auto",
+                ),
+            )
+            confirm(db, [dict(id=cid_multi, version=1)])
+            self.assertIsNotNone(task_todolist.get_todolist(db, cid_multi))
+            rev = db.execute("SELECT revision FROM tasks WHERE id=?", (cid_multi,)).fetchone()["revision"]
+            continue_task(db, cid_multi, {"prompt": "谢谢", "agent": "auto", "revision": rev})
+            c_after = db.execute("SELECT flow FROM candidates WHERE id=?", (cid_multi,)).fetchone()
+            self.assertEqual(c_after["flow"], "quick")
+            self.assertIsNone(task_todolist.get_todolist(db, cid_multi))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,37 @@ def _feature_summary(title: str, body: str, flow: str, has_attachments: bool, ta
         return "analysis", "常规任务"
 
 
+def _is_routing_spec(agent: str) -> bool:
+    norm = str(agent or "").strip().lower()
+    return norm == "auto" or norm.startswith("route:")
+
+
+def should_use_todolist(
+    *,
+    agent: str = "auto",
+    flow: str = "brief",
+    title: str = "",
+    body: str = "",
+    phases: list[str] | None = None,
+    has_attachments: bool = False,
+    task_mode: str = "full",
+    has_plan: bool = False,
+) -> bool:
+    clean_flow = str(flow or "brief").strip().lower()
+    if clean_flow in ("archive", "quick"):
+        return False
+    if has_plan:
+        return True
+    if not _is_routing_spec(agent):
+        return False
+    clean_phases = [str(p).strip() for p in (phases or []) if str(p).strip()]
+    if len(clean_phases) <= 1 and not has_attachments and str(task_mode or "full").strip().lower() != "computer_use":
+        domain, _ = _feature_summary(title, body, clean_flow, has_attachments, task_mode)
+        if domain == "quick":
+            return False
+    return True
+
+
 def _heuristic_items(
     *,
     title: str,
@@ -246,8 +277,6 @@ def _heuristic_items(
             titles = ["打开目标页面并采集上下文", "执行核对与关键交互操作", f"整理核验结果并{p0}"]
         elif domain == "vision":
             titles = ["识别附件图片中的核心信息", "结合需求分析定位要点", f"输出结构化结论并{p0}"]
-        elif domain == "quick":
-            titles = ["解析核心意图与上下文", "组织精炼结论与关键依据", "核对准确性并输出回复"]
         else:
             titles = ["梳理需求范围与已有背景", "完成分析提炼与核心内容", f"自检完整性并{p0}"]
         for idx, step_title in enumerate(titles):
@@ -305,6 +334,7 @@ def seed_heuristic_todolist(
     title: str = "",
     body: str = "",
     flow: str = "brief",
+    agent: str = "auto",
     phases: list[str] | None = None,
     stage_specs: list[dict] | None = None,
     round_no: int = 1,
@@ -313,6 +343,17 @@ def seed_heuristic_todolist(
     task_mode: str = "full",
 ) -> dict | None:
     eff_phases = list(phases) if phases else task_phases(db, tid, flow)
+    if not should_use_todolist(
+        agent=agent,
+        flow=flow,
+        title=title,
+        body=body,
+        phases=eff_phases,
+        has_attachments=has_attachments,
+        task_mode=task_mode,
+    ):
+        delete_todolist(db, tid)
+        return None
     eff_specs = stage_specs if stage_specs is not None else task_stage_specs(db, tid)
     items, summary = _heuristic_items(
         title=title,
@@ -429,15 +470,19 @@ def on_stage_claimed(
     task_mode: str = "full",
     has_attachments: bool = False,
 ) -> dict | None:
+    cand = candidate_row or {}
+    cand_flow = str(cand.get("flow") or "brief").strip().lower()
+    if cand_flow in ("archive", "quick"):
+        return None
     todo = get_todolist(db, tid)
     if todo is None:
-        cand = candidate_row or {}
         todo = seed_heuristic_todolist(
             db,
             tid,
             title=str(cand.get("title") or ""),
             body=str(cand.get("body") or ""),
-            flow=str(cand.get("flow") or "brief"),
+            flow=cand_flow,
+            agent=str(cand.get("agent") or "auto"),
             phases=phases,
             stage_specs=stage_specs,
             round_no=round_no,
@@ -561,7 +606,13 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
         with store.tx() as db:
             t_row = db.execute("SELECT id, status, stage, line FROM tasks WHERE id=?", (tid,)).fetchone()
             c_row = db.execute("SELECT title, body, flow, criteria, agent FROM candidates WHERE id=?", (tid,)).fetchone()
-            if not t_row or not c_row or t_row["status"] == "done" or c_row["agent"] != "auto" or c_row["flow"] == "archive":
+            if (
+                not t_row
+                or not c_row
+                or t_row["status"] == "done"
+                or not _is_routing_spec(c_row["agent"])
+                or c_row["flow"] in ("archive", "quick")
+            ):
                 return
             todo = get_todolist(db, tid)
             if todo and (todo["source"] in ("brain", "plan") or int(todo.get("round") or 1) > round_no):
@@ -637,7 +688,11 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
 
 def plan_with_brain_async(store, job: dict, *, round_no: int = 1, chat_fn=None, sync: bool = False) -> bool:
     tid = str((job or {}).get("id") or "").strip()
-    if not tid or (job or {}).get("agent") != "auto" or (job or {}).get("flow") == "archive":
+    if (
+        not tid
+        or not _is_routing_spec((job or {}).get("agent") or "")
+        or str((job or {}).get("flow") or "").strip().lower() in ("archive", "quick")
+    ):
         return False
     if chat_fn is None and (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return False
@@ -694,7 +749,13 @@ def _run_brain_monitor(
         with store.tx() as db:
             t_row = db.execute("SELECT status, stage FROM tasks WHERE id=?", (tid,)).fetchone()
             c_row = db.execute("SELECT agent, flow FROM candidates WHERE id=?", (tid,)).fetchone()
-            if not t_row or not c_row or t_row["status"] == "done" or c_row["agent"] != "auto" or c_row["flow"] == "archive":
+            if (
+                not t_row
+                or not c_row
+                or t_row["status"] == "done"
+                or not _is_routing_spec(c_row["agent"])
+                or c_row["flow"] in ("archive", "quick")
+            ):
                 return
             cur = get_todolist(db, tid)
             if not cur or int(cur.get("round") or 1) > round_no:
