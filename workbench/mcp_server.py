@@ -1,11 +1,14 @@
 """Scoped read-only and draft-only MCP server and in-process toolbox for Apliot."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import urllib.error
+import urllib.request
 
-from . import goals_plans, knowledge, schedules, workflows
+from . import goals_plans, knowledge, mcp_hub, schedules, workflows
 from .agents import available as available_agents, computer_use_capabilities, validate_computer_use_assignment
 from .store import AGENTS, FLOWS, Problem, Store, create_candidate, now, one, rows, uid
 
@@ -182,6 +185,51 @@ def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dic
     rec["result_id"] = result_id
     _persist_proposal(db, rec)
     return {"proposal": rec, "result_id": result_id, "idempotent": False}
+
+
+def confirm_mcp_tool_proposal(store: Store, proposal_id: str, overrides: dict | None = None) -> dict:
+    """Confirm and execute an `mcp_tool_proposal` outside SQLite tx, idempotently."""
+    ov = overrides if isinstance(overrides, dict) else {}
+    with store.tx() as db:
+        rec = get_proposal(db, proposal_id)
+        if rec.get("kind") != "mcp_tool_proposal":
+            raise Problem("非 MCP 工具提案")
+        if rec.get("status") == "confirmed":
+            return {"proposal": rec, "result_id": rec.get("result_id") or "", "idempotent": True}
+        if rec.get("status") == "dismissed":
+            raise Problem("该提案已取消，请重新发起", 409)
+        payload = dict(rec.get("payload") or {})
+        if isinstance(ov.get("arguments"), dict):
+            payload["arguments"] = ov["arguments"]
+        server_id = str(payload.get("server_id") or "").strip()
+        tool_name = str(payload.get("tool_name") or "").strip()
+        arguments = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+        line = str(rec.get("line") or "personal")
+        runner = str(payload.get("runner") or "")
+        task_id = str(payload.get("task_id") or "")
+
+    out = mcp_hub.call_hub_tool(
+        store,
+        line=line,
+        exec_mode="full",
+        runner=runner,
+        task_id=task_id,
+        full_tool_name="veeco_mcp_call",
+        arguments={"server_id": server_id, "tool_name": tool_name, "arguments": arguments},
+        confirmed=True,
+    )
+    with store.tx() as db:
+        cur = get_proposal(db, proposal_id)
+        if cur.get("status") == "confirmed":
+            return {"proposal": cur, "result_id": cur.get("result_id") or "", "idempotent": True}
+        cur_payload = dict(cur.get("payload") or {})
+        cur_payload["arguments"] = arguments
+        cur_payload["result"] = out
+        cur["payload"] = cur_payload
+        cur["status"] = "confirmed"
+        cur["result_id"] = f"{server_id}:{tool_name}"
+        _persist_proposal(db, cur)
+        return {"proposal": cur, "result_id": cur["result_id"], "result": out, "idempotent": False}
 
 
 def parse_schedule_from_text(text: str, *, line: str = "personal") -> dict:
@@ -970,7 +1018,49 @@ def _write_mcp_message(stdout, payload: dict, framed: bool):
     stdout.flush()
 
 
-def handle_mcp_request(toolbox: ScopedToolbox, msg: dict) -> dict | None:
+def _hub_rpc_proxy(action: str, payload: dict) -> dict | None:
+    """Forward Hub operations to the live in-process Veeco McpHubPool over loopback HTTP when available."""
+    url = (os.environ.get("APLIOT_MCP_HUB_URL") or "").strip()
+    token = (os.environ.get("APLIOT_MCP_HUB_TOKEN") or "").strip()
+    if not url or not token:
+        return None
+    body = json.dumps({"action": action, **payload}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Veeco-Hub-Token": token,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=35.0) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        try:
+            err_body = json.loads(exc.read().decode("utf-8", "replace"))
+            if isinstance(err_body, dict) and err_body.get("error"):
+                raise Problem(str(err_body["error"]), exc.code) from exc
+        except Problem:
+            raise
+        except Exception:
+            pass
+        return None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def handle_mcp_request(
+    toolbox: ScopedToolbox,
+    msg: dict,
+    *,
+    include_hub: bool = False,
+    hub_only: bool = False,
+    exec_mode: str = "full",
+    runner: str = "",
+    task_id: str = "",
+) -> dict | None:
     """Handle one JSON-RPC 2.0 MCP request dict and return response dict (or None for notifications)."""
     method = msg.get("method")
     req_id = msg.get("id")
@@ -981,25 +1071,90 @@ def handle_mcp_request(toolbox: ScopedToolbox, msg: dict) -> dict | None:
         result = {
             "protocolVersion": "2024-11-05",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "apliot-scoped-mcp", "version": "1.0.0"},
+            "serverInfo": {"name": "veeco-mcp-hub" if include_hub else "apliot-scoped-mcp", "version": "1.1.0"},
         }
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
-        tools = [
-            {
-                "name": item["function"]["name"],
-                "description": item["function"]["description"],
-                "inputSchema": item["function"]["parameters"],
-            }
-            for item in toolbox.schemas()
-        ]
+        tools: list[dict] = []
+        if not hub_only:
+            tools.extend(
+                {
+                    "name": item["function"]["name"],
+                    "description": item["function"]["description"],
+                    "inputSchema": item["function"]["parameters"],
+                }
+                for item in toolbox.schemas()
+            )
+        if include_hub:
+            hub_tools: list[dict] | None = None
+            proxied = _hub_rpc_proxy(
+                "list_tools",
+                {"line": toolbox.line, "exec_mode": exec_mode, "runner": runner},
+            )
+            if isinstance(proxied, dict) and isinstance(proxied.get("tools"), list):
+                hub_tools = proxied["tools"]
+            if hub_tools is None:
+                try:
+                    hub_tools = mcp_hub.list_hub_tools(
+                        toolbox.store,
+                        line=toolbox.line,
+                        exec_mode=exec_mode,
+                        runner=runner,
+                    )
+                except Exception:
+                    hub_tools = []
+            for t in hub_tools:
+                if not isinstance(t, dict) or not t.get("name"):
+                    continue
+                tools.append({
+                    "name": str(t["name"]),
+                    "description": str(t.get("description") or ""),
+                    "inputSchema": t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object", "properties": {}},
+                })
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
     if method == "tools/call":
         name = str(params.get("name") or "")
         args = params.get("arguments") or {}
         try:
+            is_hub_tool = include_hub and (name.startswith("mcp__") or name in ("veeco_mcp_discover", "veeco_mcp_call"))
+            if is_hub_tool:
+                proxied = _hub_rpc_proxy(
+                    "call_tool",
+                    {
+                        "line": toolbox.line,
+                        "exec_mode": exec_mode,
+                        "runner": runner,
+                        "task_id": task_id,
+                        "tool_name": name,
+                        "arguments": args if isinstance(args, dict) else {},
+                    },
+                )
+                if isinstance(proxied, dict) and "result" in proxied:
+                    out = proxied["result"]
+                else:
+                    out = mcp_hub.call_hub_tool(
+                        toolbox.store,
+                        line=toolbox.line,
+                        exec_mode=exec_mode,
+                        runner=runner,
+                        task_id=task_id,
+                        full_tool_name=name,
+                        arguments=args if isinstance(args, dict) else {},
+                    )
+                if isinstance(out, dict) and isinstance(out.get("content"), list):
+                    return {"jsonrpc": "2.0", "id": req_id, "result": out}
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}],
+                        "isError": False,
+                    },
+                }
+            if hub_only:
+                raise Problem(f"未知的 Hub 工具：{name}", 404)
             out = toolbox.call(name, args)
             return {
                 "jsonrpc": "2.0",
@@ -1025,7 +1180,16 @@ def handle_mcp_request(toolbox: ScopedToolbox, msg: dict) -> dict | None:
     }
 
 
-def serve_stdio(store: Store, line: str = ""):
+def serve_stdio(
+    store: Store,
+    line: str = "",
+    *,
+    include_hub: bool = False,
+    hub_only: bool = False,
+    exec_mode: str = "full",
+    runner: str = "",
+    task_id: str = "",
+):
     """Run MCP stdio server loop until EOF."""
     toolbox = ScopedToolbox(store, line=line)
     stdin = sys.stdin.buffer
@@ -1034,17 +1198,38 @@ def serve_stdio(store: Store, line: str = ""):
         msg, framed = _read_mcp_message(stdin)
         if msg is None:
             break
-        resp = handle_mcp_request(toolbox, msg)
+        resp = handle_mcp_request(
+            toolbox,
+            msg,
+            include_hub=include_hub,
+            hub_only=hub_only,
+            exec_mode=exec_mode,
+            runner=runner,
+            task_id=task_id,
+        )
         if resp is not None:
             _write_mcp_message(stdout, resp, framed)
 
 
 def main():
-    p = argparse.ArgumentParser(description="Apliot Scoped MCP Server")
+    p = argparse.ArgumentParser(description="Veeco Scoped MCP Server & Aggregating Hub")
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--line", default="")
+    p.add_argument("--mode", default="full")
+    p.add_argument("--runner", default="")
+    p.add_argument("--task", default="")
+    p.add_argument("--include-hub", action="store_true")
+    p.add_argument("--hub-only", action="store_true")
     args = p.parse_args()
-    serve_stdio(Store(args.data), line=args.line)
+    serve_stdio(
+        Store(args.data),
+        line=args.line,
+        include_hub=bool(args.include_hub or args.hub_only),
+        hub_only=bool(args.hub_only),
+        exec_mode=args.mode,
+        runner=args.runner,
+        task_id=args.task,
+    )
 
 
 if __name__ == "__main__":

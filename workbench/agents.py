@@ -17,7 +17,7 @@ except ImportError:  # Python < 3.11 fallback
 import tempfile
 import time
 
-from . import agy_core, artifacts, browser_pool, cua, deepseek_bridge, providers, skills, uploads
+from . import agy_core, artifacts, browser_pool, cua, deepseek_bridge, mcp_hub, providers, skills, uploads
 from .deepseek_bridge import DeepSeekResponsesBridge
 from .store import Problem, claim, digest, event, finish, now, one, pack
 
@@ -629,11 +629,24 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CLI_STDERR_NOISE_RE = re.compile(
-    r"(?:failed to load skill\b.*SKILL\.md|invalid description:|deprecated.*use |warning:\s*exceeded skills context budget\b)",
+    r"(?:"
+    r"failed to load skill\b.*SKILL\.md"
+    r"|invalid description:"
+    r"|deprecated.*use "
+    r"|warning:\s*exceeded skills context budget\b"
+    r"|\b(?:ERROR|WARN|INFO|DEBUG|TRACE)\s+(?:rmcp|codex_rmcp|codex_core::mcp|mcp_client)::"
+    r"|worker quit with fatal:\s*Transport channel closed"
+    r"|when AuthRequired\("
+    r"|closed,\s*when AuthRequired"
+    r"|may behave unpredictably\.\s*To suppress"
+    r"|suppress_unstable_features_warning"
+    r"|Under-development features enabled"
+    r")",
     re.I,
 )
 _LIVE_NOISE_RE = re.compile(
     r"^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)"
+    r"|(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+(?:ERROR|WARN|INFO|DEBUG|TRACE)\s+(?:rmcp|codex_rmcp|codex_core|mcp_client)::)"
     r"|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)",
     re.I,
 )
@@ -788,6 +801,142 @@ def _extract_cli_error_summary(stderr_fp, limit=220):
     if len(joined) > limit:
         return "…" + joined[-(limit - 1):]
     return joined
+
+
+def _toml_val(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    return json.dumps(str(v), ensure_ascii=False)
+
+
+def _prepare_veeco_codex_home(
+    scratch_dir: str,
+    *,
+    src_codex_home: str = "",
+    store_root: str = "",
+    line: str = "",
+    exec_mode: str = "full",
+    task_id: str = "",
+    explicit_model: str = "",
+    full_local: bool = True,
+    cua_bin: str = "",
+    work_dir: str = "",
+) -> str:
+    """Create an isolated CODEX_HOME that preserves auth/model/skills while routing MCP exclusively via Veeco Hub."""
+    iso_home = Path(scratch_dir) / ".veeco_codex_home"
+    iso_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    src_home = Path(src_codex_home).expanduser() if src_codex_home else (Path.home() / ".codex")
+    for name in ("auth.json", "models_cache.json", "skills", "AGENTS.md", "instructions.md"):
+        src_p = src_home / name
+        dst_p = iso_home / name
+        if src_p.exists() and not dst_p.exists():
+            try:
+                os.symlink(src_p, dst_p)
+            except OSError:
+                if src_p.is_file():
+                    try:
+                        shutil.copy2(src_p, dst_p)
+                    except OSError:
+                        pass
+
+    toml_lines: list[str] = ["suppress_unstable_features_warning = true"]
+    src_cfg = src_home / "config.toml"
+    if src_cfg.is_file() and tomllib is not None:
+        try:
+            parsed = tomllib.loads(src_cfg.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            parsed = {}
+        if isinstance(parsed, dict):
+            cfg_model = str(parsed.get("model") or "").strip()
+            if not explicit_model and cfg_model:
+                toml_lines.append(f"model = {_toml_val(cfg_model)}")
+            cfg_provider = str(parsed.get("model_provider") or "").strip()
+            if cfg_provider:
+                toml_lines.append(f"model_provider = {_toml_val(cfg_provider)}")
+                mps = parsed.get("model_providers")
+                if isinstance(mps, dict) and isinstance(mps.get(cfg_provider), dict):
+                    mp_obj = mps[cfg_provider]
+                    safe_sec = re.sub(r"[^A-Za-z0-9_-]", "", cfg_provider)
+                    if safe_sec == cfg_provider:
+                        toml_lines.append(f"\n[model_providers.{safe_sec}]")
+                        for k, v in mp_obj.items():
+                            if not re.fullmatch(r"[A-Za-z0-9_-]+", str(k)):
+                                continue
+                            if isinstance(v, (bool, int, float, str)):
+                                toml_lines.append(f"{k} = {_toml_val(v)}")
+
+    if full_local and store_root:
+        cmd, cmd_args, cmd_env = mcp_hub.build_hub_stdio_command(
+            store_root,
+            line=line,
+            exec_mode=exec_mode,
+            runner="codex",
+            task_id=task_id,
+            include_workbench_tools=True,
+        )
+        toml_lines.append("\n[mcp_servers.veeco_hub]")
+        toml_lines.append(f"command = {_toml_val(cmd)}")
+        toml_lines.append("args = [" + ", ".join(_toml_val(a) for a in cmd_args) + "]")
+        if cmd_env:
+            toml_lines.append("\n[mcp_servers.veeco_hub.env]")
+            for k, v in cmd_env.items():
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
+                    toml_lines.append(f"{k} = {_toml_val(v)}")
+
+    if full_local and cua_bin:
+        toml_lines.append("\n[mcp_servers.cua_driver]")
+        toml_lines.append(f"command = {_toml_val(cua_bin)}")
+        toml_lines.append('args = ["mcp"]')
+        cua_env: dict[str, str] = {}
+        perm = (os.getenv("CUA_DRIVER_PERMISSION_MODE") or "standard").strip()
+        if perm:
+            cua_env["CUA_DRIVER_PERMISSION_MODE"] = perm
+        if work_dir:
+            cua_env["APLIOT_TASK_WORKSPACE"] = work_dir
+        if cua_env:
+            toml_lines.append("\n[mcp_servers.cua_driver.env]")
+            for k, v in cua_env.items():
+                toml_lines.append(f"{k} = {_toml_val(v)}")
+
+    (iso_home / "config.toml").write_text("\n".join(toml_lines) + "\n", encoding="utf-8")
+    return str(iso_home)
+
+
+def _write_veeco_claude_mcp_config(
+    scratch_dir: str,
+    *,
+    store_root: str,
+    line: str = "",
+    exec_mode: str = "full",
+    task_id: str = "",
+    cua_bin: str = "",
+    work_dir: str = "",
+) -> str:
+    """Write a scoped Claude Code `--mcp-config` JSON file pointing strictly to Veeco MCP Hub."""
+    servers: dict[str, dict] = {}
+    if store_root:
+        cmd, cmd_args, cmd_env = mcp_hub.build_hub_stdio_command(
+            store_root,
+            line=line,
+            exec_mode=exec_mode,
+            runner="claude",
+            task_id=task_id,
+            include_workbench_tools=True,
+        )
+        servers["veeco_hub"] = {"command": cmd, "args": cmd_args, "env": cmd_env}
+    if cua_bin:
+        cua_env: dict[str, str] = {}
+        perm = (os.getenv("CUA_DRIVER_PERMISSION_MODE") or "standard").strip()
+        if perm:
+            cua_env["CUA_DRIVER_PERMISSION_MODE"] = perm
+        if work_dir:
+            cua_env["APLIOT_TASK_WORKSPACE"] = work_dir
+        servers["cua_driver"] = {"command": cua_bin, "args": ["mcp"], "env": cua_env}
+    cfg_path = Path(scratch_dir) / "veeco_claude_mcp.json"
+    cfg_path.write_text(json.dumps({"mcpServers": servers}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(cfg_path)
 
 
 def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None) -> dict[str, str]:
@@ -1021,19 +1170,31 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     work_dir=work_dir,
                     app_data_dir=app_data_dir,
                     skills_paths=skill_dirs,
+                    store_root=job.get("_store_root") or "",
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                     finalize=_finalize_stage_result,
                     timeout=_stage_max_wall_sec(),
                 )
-            if effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True):
-                set_live_activity(tid, phase=phase, runner=runner, current=f"正在通过 {prov_label} 准备 Cua 工具…")
-                prompt = _build_prompt(job, True, last, job_atts, computer_use=True)
+            has_hub_mcps = bool(job.get("_mcp_has_hub_tools") and job.get("_store_root"))
+            use_cua_direct = effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True)
+            if use_cua_direct or has_hub_mcps:
+                set_live_activity(
+                    tid,
+                    phase=phase,
+                    runner=runner,
+                    current=f"正在通过 {prov_label} 准备工具环境…" if has_hub_mcps else f"正在通过 {prov_label} 准备 Cua 工具…",
+                )
+                prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=use_cua_direct)
                 return cua.run_provider_computer_use(
                     job,
                     prompt,
                     last,
                     still_owned,
                     provider_cfg=eff_prov,
+                    use_cua=use_cua_direct,
+                    store_root=job.get("_store_root") or "",
+                    exec_mode=effective_mode,
+                    runner=runner,
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                 )
             set_live_activity(tid, phase=phase, runner=runner, current=f"正在调用 {prov_label} ({eff_prov.get('model') or ''})…")
@@ -1082,14 +1243,20 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             if not still_owned():
                 raise Problem("任务已暂停或领取失效", 409)
             ds_cua_default = (os.getenv("APLIOT_DEEPSEEK_CUA") or "").strip().lower() in ("1", "true", "on") and bool(cua.driver_bin())
-            if effective_mode == "computer_use" or (effective_mode == "full" and ds_cua_default):
-                set_live_activity(tid, phase=phase, runner=runner, current="正在准备 Cua 电脑操控工具…")
-                prompt = _build_prompt(job, True, last, job_atts, computer_use=True)
+            ds_use_cua = effective_mode == "computer_use" or (effective_mode == "full" and ds_cua_default)
+            ds_has_hub = bool(job.get("_mcp_has_hub_tools") and job.get("_store_root"))
+            if ds_use_cua or ds_has_hub:
+                set_live_activity(tid, phase=phase, runner=runner, current="正在准备 DeepSeek 工具环境…")
+                prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=ds_use_cua)
                 return cua.run_deepseek_computer_use(
                     job,
                     prompt,
                     last,
                     still_owned,
+                    use_cua=ds_use_cua,
+                    store_root=job.get("_store_root") or "",
+                    exec_mode=effective_mode,
+                    runner=runner,
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                 )
             set_live_activity(tid, phase=phase, runner=runner, current="正在调用 DeepSeek 推理分析…")
@@ -1182,6 +1349,9 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             executor = runner
             eff_cli_params = _resolve_runner_params(executor, job)
             bridge_ctx = nullcontext()
+            passthrough_env = (os.getenv("APLIOT_MCP_PASSTHROUGH_CLI") or "").strip().lower() in ("1", "true", "on")
+            isolate_cli_mcp = (job.get("_mcp_isolate") is not False) and not passthrough_env
+            job_store_root = str(job.get("_store_root") or "").strip()
             if executor == "codex":
                 codex_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
                 codex_bin = _resolve_binary(codex_raw) or codex_raw
@@ -1207,7 +1377,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     for att in prompt_atts:
                         args[-1:-1] = ["-i", att["path"]]
                     model = (task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or "").strip()
-                    config = Path.home()/".codex"/"config.toml"
+                    src_codex_home = str(env.get("CODEX_HOME") or os.getenv("CODEX_HOME") or "").strip()
+                    config = (Path(src_codex_home).expanduser() if src_codex_home else (Path.home()/".codex"))/"config.toml"
                     if not model and config.is_file():
                         if tomllib is not None:
                             with config.open("rb") as fp:
@@ -1216,6 +1387,19 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', config.read_text("utf-8", "replace"), re.M)
                             if m_cfg:
                                 model = m_cfg.group(1)
+                    if full_local and isolate_cli_mcp:
+                        env["CODEX_HOME"] = _prepare_veeco_codex_home(
+                            scratch_dir,
+                            src_codex_home=src_codex_home,
+                            store_root=job_store_root,
+                            line=str(job.get("line") or ""),
+                            exec_mode=effective_mode,
+                            task_id=tid,
+                            explicit_model=model,
+                            full_local=True,
+                            cua_bin=cua.driver_bin() or "",
+                            work_dir=ws_raw or str(work_dir),
+                        )
                     extra_flags: list[str] = []
                     if model:
                         extra_flags.extend(["-m", model])
@@ -1242,6 +1426,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 claude_model = (task_model or os.getenv("APLIOT_CLAUDE_MODEL") or providers.cli_agent_model("claude") or "").strip()
                 if full_local:
                     args = [claude_bin, "-p", prompt, "--output-format", "text", "--permission-mode", "bypassPermissions"]
+                    if isolate_cli_mcp and job_store_root:
+                        mcp_cfg_file = _write_veeco_claude_mcp_config(
+                            scratch_dir,
+                            store_root=job_store_root,
+                            line=str(job.get("line") or ""),
+                            exec_mode=effective_mode,
+                            task_id=tid,
+                            cua_bin=cua.driver_bin() or "",
+                            work_dir=ws_raw or str(work_dir),
+                        )
+                        args.extend(["--strict-mcp-config", "--mcp-config", mcp_cfg_file])
                 else:
                     args = [claude_bin, "-p", prompt, "--output-format", "text", "--tools", ""]
                 if claude_model:
@@ -1458,6 +1653,16 @@ def work_once(store, capabilities=None):
                 else:
                     job["managed_project_dir"] = str(line_context.managed_project_dir(store.root, job["line"], create=True))
             runner_id = str(job.get("runner") or "")
+            job["_store_root"] = str(store.root)
+            job["_mcp_isolate"] = mcp_hub.should_isolate_cli_mcp(db)
+            direct_mcps, on_demand_mcps = mcp_hub.resolve_servers_for_context(
+                db,
+                line=str(job.get("line") or ""),
+                exec_mode=str(job.get("exec_mode") or "full"),
+                runner=runner_id,
+                prompt_text=f"{job.get('title','')}\n{job.get('body','')}",
+            )
+            job["_mcp_has_hub_tools"] = bool(direct_mcps or on_demand_mcps)
             if runner_id.startswith("model:"):
                 pid = runner_id.split(":", 1)[1]
                 job["_provider_cfg"] = providers.resolve_active_provider(db, store.root, pid)

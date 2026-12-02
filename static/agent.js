@@ -203,6 +203,27 @@ function renderProposalCard(kind, pid){
       </div>
     </article>`;
   }
+
+  if(kind==='mcp_tool_proposal'){
+    const srvLabel=p.server_name||p.server_id||'MCP';
+    const toolLabel=p.tool_name||'tool';
+    if(st==='confirmed'){
+      return `<article class="card inline-settled proposal-card"><div class="row">${org(prop.line)}${pill('✓ 已执行 MCP 写操作','ok')}<span class="chip">${esc(srvLabel)}</span></div><div class="row"><h3>${esc(toolLabel)}</h3></div></article>`;
+    }
+    if(st==='dismissed'){
+      return `<div class="inline-retired">${pill('已取消该 MCP 写操作提案','muted')}</div>`;
+    }
+    const argPreview=JSON.stringify(p.arguments||{}).slice(0,220);
+    return `<article class="card proposal-card is-mcp" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(prop.line)}${pill('MCP 写操作确认','warn')}<span class="chip">${esc(srvLabel)}</span></div></div>
+      <h3>${esc(toolLabel)}</h3>
+      <p class="hint">参数：${esc(argPreview)}</p>
+      <div class="actions">
+        ${button('确认执行','proposalconfirm',pid,'primary btn-sm')}
+        ${button('取消','proposaldismiss',pid,'btn-ghost btn-sm')}
+      </div>
+    </article>`;
+  }
   return '';
 }
 
@@ -269,7 +290,7 @@ function renderContextualAgentDock(pageCtx){
 
 function renderInlineCard(card){
   if(!card||!card.kind)return '';
-  if(['knowledge_proposal','goal_proposal','schedule_proposal'].includes(card.kind)){
+  if(['knowledge_proposal','goal_proposal','schedule_proposal','mcp_tool_proposal'].includes(card.kind)){
     return renderProposalCard(card.kind,card.id);
   }
   if(card.kind==='candidate'){

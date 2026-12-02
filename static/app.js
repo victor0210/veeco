@@ -1430,7 +1430,7 @@ async function refresh(quiet=false){
       ||Boolean(document.getElementById('apOverviewPopover'))
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
-      ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
+      ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
       ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(document.activeElement?.id)
       ||Boolean(document.activeElement?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
@@ -3392,7 +3392,7 @@ async function command(cmd,key,triggerEl=null){
       delete ctxAgentDockState.proposalOv[pid];
       render();
       const k=res?.proposal?.kind;
-      toast(k==='knowledge_proposal'?'已接入知识库并开始同步':(k==='goal_proposal'?'已立项并启动首个里程碑':'已创建定时任务'));
+      toast(k==='knowledge_proposal'?'已接入知识库并开始同步':(k==='goal_proposal'?'已立项并启动首个里程碑':(k==='mcp_tool_proposal'?'已确认并执行 MCP 写操作':'已创建定时任务')));
       break;
     }
     case 'proposaldismiss':{
@@ -3895,6 +3895,112 @@ async function command(cmd,key,triggerEl=null){
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
       toast(nextVal?'已启用 DeepSeek 后台执行工位':'已停用 DeepSeek 后台执行工位');
+      break;}
+    case 'mcptoggleisolate':{
+      const curPol=data?.mcp_hub?.policy||{isolate_cli_mcp:true,passthrough_native_cli:false};
+      const curIso=curPol.isolate_cli_mcp!==false&&!curPol.passthrough_native_cli;
+      const nextIso=!curIso;
+      const r=await api('/api/mcp/policy',{isolate_cli_mcp:nextIso,passthrough_native_cli:!nextIso});
+      data=r.state;
+      render();
+      toast(nextIso?'已开启 Veeco MCP Hub 统一收敛与 CLI 隔离':'已切换为透传本机 CLI 原生 MCP 配置');
+      break;}
+    case 'mcpdiscover':{
+      if(typeof mcpHubUi!=='undefined')mcpHubUi.discovering=true;
+      render();
+      try{
+        const r=await api('/api/mcp/discover',{});
+        data=r.state;
+        const addedN=(r.discovered_added||[]).length;
+        toast(addedN?`新发现 ${addedN} 个本机 CLI MCP（默认关闭，可按需授权启用）`:'扫描完成，未发现新增本机 MCP');
+      }finally{
+        if(typeof mcpHubUi!=='undefined')mcpHubUi.discovering=false;
+        render();
+      }
+      break;}
+    case 'mcpopenform':{
+      if(typeof mcpHubUi!=='undefined'){
+        mcpHubUi.editingId='';
+        mcpHubUi.draft=_mcpDefaultDraft(null);
+        mcpHubUi.formOpen=true;
+      }
+      render();
+      break;}
+    case 'mcpcloseform':{
+      if(typeof mcpHubUi!=='undefined'){
+        mcpHubUi.formOpen=false;
+        mcpHubUi.editingId='';
+        mcpHubUi.draft=null;
+      }
+      render();
+      break;}
+    case 'mcpedit':{
+      const srv=(data?.mcp_hub?.servers||[]).find(x=>x.id===key);
+      if(!srv)break;
+      if(typeof mcpHubUi!=='undefined'){
+        mcpHubUi.editingId=srv.id;
+        mcpHubUi.draft=_mcpDefaultDraft(srv);
+        mcpHubUi.formOpen=true;
+      }
+      render();
+      break;}
+    case 'mcptoggleline':{
+      if(typeof mcpHubUi==='undefined'||!mcpHubUi.draft)break;
+      const formEl=document.getElementById('mcpServerForm');
+      if(formEl)syncMcpFormDraft(formEl);
+      const curLines=Array.isArray(mcpHubUi.draft.lines)?[...mcpHubUi.draft.lines]:[];
+      const idx=curLines.indexOf(key);
+      if(idx>=0)curLines.splice(idx,1);else if(key)curLines.push(key);
+      mcpHubUi.draft.lines=curLines;
+      render();
+      break;}
+    case 'mcptoggle':{
+      const [sid,flag]=String(key||'').split(':');
+      if(!sid)break;
+      const enabled=flag==='1';
+      const r=await api('/api/mcp/toggle',{id:sid,enabled});
+      data=r.state;
+      render();
+      toast(enabled?`已启用 MCP：${sid}`:`已停用 MCP：${sid}`);
+      break;}
+    case 'mcpprobe':{
+      if(!key)break;
+      if(typeof mcpHubUi!=='undefined')mcpHubUi.busyId=key;
+      render();
+      try{
+        const r=await api('/api/mcp/probe',{id:key});
+        data=r.state;
+        if(r.ok)toast(`✓ ${key} 连通正常（${r.ms}ms）`);
+        else if(r.health_status==='auth_required')toast(`${key} 需要配置认证 Token（HTTP 401/403）`,'warn');
+        else toast(`${key} 检测异常：${r.error||'连接失败'}`,'warn');
+      }finally{
+        if(typeof mcpHubUi!=='undefined')mcpHubUi.busyId='';
+        render();
+      }
+      break;}
+    case 'mcpprobeall':{
+      if(typeof mcpHubUi!=='undefined')mcpHubUi.probingAll=true;
+      render();
+      try{
+        const r=await api('/api/mcp/probe',{enabled_only:false});
+        data=r.state;
+        const okN=(r.results||[]).filter(x=>x.ok).length;
+        const totN=(r.results||[]).length;
+        toast(totN?`MCP 巡检完成：${okN}/${totN} 健康可用`:'暂无可巡检的 MCP 服务');
+      }finally{
+        if(typeof mcpHubUi!=='undefined')mcpHubUi.probingAll=false;
+        render();
+      }
+      break;}
+    case 'mcpdelete':{
+      if(!key)break;
+      const r=await api('/api/mcp/delete',{id:key});
+      data=r.state;
+      if(typeof mcpHubUi!=='undefined'&&mcpHubUi.editingId===key){
+        mcpHubUi.formOpen=false;mcpHubUi.editingId='';mcpHubUi.draft=null;
+      }
+      render();
+      toast(`已移除 MCP：${key}`);
       break;}
     case 'rescanproviders':{
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof triggerWizardAgentScan==='function'){
@@ -5460,6 +5566,18 @@ document.addEventListener('change',async e=>{
     if(typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,nextLine);
     return;
   }
+  if(['mcpTransportPicker','mcpScopePicker','mcpAccessPicker','mcpLoadPicker'].includes(e.target.id)){
+    const formEl=document.getElementById('mcpServerForm');
+    if(formEl&&typeof syncMcpFormDraft==='function')syncMcpFormDraft(formEl);
+    if(typeof mcpHubUi!=='undefined'&&mcpHubUi.draft){
+      if(e.target.id==='mcpTransportPicker')mcpHubUi.draft.transport=e.target.value||'http';
+      if(e.target.id==='mcpScopePicker')mcpHubUi.draft.scope=e.target.value||'global';
+      if(e.target.id==='mcpAccessPicker')mcpHubUi.draft.access_mode=e.target.value||'confirm_write';
+      if(e.target.id==='mcpLoadPicker')mcpHubUi.draft.load_policy=e.target.value||'always';
+      render();
+    }
+    return;
+  }
   if(e.target.id==='uiLocalePicker'){
     try{
       const nextLoc=e.target.value||'zh-CN';
@@ -5497,8 +5615,65 @@ document.addEventListener('keydown',e=>{
     sendContextualAgentTurn(ctx,e.target.value);
   }
 });
+function syncMcpFormDraft(formEl){
+  if(!formEl||typeof mcpHubUi==='undefined'||!mcpHubUi.draft)return;
+  const d=mcpHubUi.draft;
+  const g=n=>formEl.elements[n]?String(formEl.elements[n].value||''):null;
+  if(g('name')!==null)d.name=g('name');
+  if(g('transport')!==null)d.transport=g('transport')||'http';
+  if(g('url')!==null)d.url=g('url');
+  if(g('bearer_token')!==null)d.bearer_token=g('bearer_token');
+  if(g('bearer_token_env_var')!==null)d.bearer_token_env_var=g('bearer_token_env_var');
+  if(g('command')!==null)d.command=g('command');
+  if(g('args')!==null)d.args=g('args');
+  if(g('cwd')!==null)d.cwd=g('cwd');
+  if(g('env_text')!==null)d.env_text=g('env_text');
+  if(g('scope')!==null)d.scope=g('scope')||'global';
+  if(g('access_mode')!==null)d.access_mode=g('access_mode')||'confirm_write';
+  if(g('load_policy')!==null)d.load_policy=g('load_policy')||'always';
+}
 document.addEventListener('submit',async e=>{
   e.preventDefault();const f=e.target;
+  if(f.id==='mcpServerForm'){
+    try{
+      syncMcpFormDraft(f);
+      const d=mcpHubUi.draft||_mcpDefaultDraft();
+      const envObj={};
+      for(const line of String(d.env_text||'').split('\n')){
+        const idx=line.indexOf('=');
+        if(idx>0){
+          const k=line.slice(0,idx).trim();
+          const v=line.slice(idx+1).trim();
+          if(k&&v)envObj[k]=v;
+        }
+      }
+      const payload={
+        id:d.id||'',
+        name:String(d.name||'').trim(),
+        transport:d.transport||'http',
+        url:String(d.url||'').trim(),
+        bearer_token:String(d.bearer_token||'').trim(),
+        bearer_token_env_var:String(d.bearer_token_env_var||'').trim(),
+        command:String(d.command||'').trim(),
+        args:String(d.args||'').trim(),
+        cwd:String(d.cwd||'').trim(),
+        env:envObj,
+        scope:d.scope||'global',
+        lines:d.scope==='lines'?(d.lines||[]):[],
+        access_mode:d.access_mode||'confirm_write',
+        load_policy:d.load_policy||'always',
+        enabled:d.id?Boolean(d.enabled):true,
+      };
+      const r=await api('/api/mcp/save',payload);
+      data=r.state;
+      mcpHubUi.formOpen=false;
+      mcpHubUi.editingId='';
+      mcpHubUi.draft=null;
+      render();
+      toast(`已保存 MCP 配置：${r.server?.name||payload.name}`);
+    }catch(err){fail(err);}
+    return;
+  }
   if(f.classList?.contains('ctx-agent-form')){
     const ctx=f.dataset.ctxPage||'knowledge';
     const raw=String(f.elements.message?.value||'').trim();

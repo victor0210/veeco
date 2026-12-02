@@ -946,9 +946,30 @@ def _execute_single_node(
         return {"status": "done", "output": (proc.stdout or "").strip(), "meta": {"runner": "shell", "returncode": 0}}
 
     if ntype == "tool.mcp":
+        from . import mcp_hub
         from .mcp_server import ScopedToolbox
+        from .store import Store
         tool_name = str(cfg.get("tool_name") or "workspace_brief").strip()
         q = _interpolate_template(cfg.get("query_template") or "{{prev}}", ctx).strip()
+        if store_root and (tool_name.startswith("mcp__") or tool_name in ("veeco_mcp_discover", "veeco_mcp_call")):
+            raw_args = cfg.get("arguments") if isinstance(cfg.get("arguments"), dict) else {}
+            hub_args = dict(raw_args)
+            if q and not hub_args:
+                try:
+                    parsed_q = json.loads(q)
+                    if isinstance(parsed_q, dict):
+                        hub_args = parsed_q
+                except ValueError:
+                    hub_args = {"query": q}
+            res = mcp_hub.call_hub_tool(
+                Store(Path(store_root)),
+                line=line or "",
+                exec_mode="full",
+                runner="workflow",
+                full_tool_name=tool_name,
+                arguments=hub_args,
+            )
+            return {"status": "done", "output": json.dumps(res, ensure_ascii=False, indent=2)[:4000], "meta": {"runner": "mcp_hub", "tool": tool_name}}
         tb = ScopedToolbox(db, line or "")
         args = {}
         if tool_name == "search_knowledge":

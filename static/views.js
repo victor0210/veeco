@@ -4486,6 +4486,263 @@ function usageView(){
       `</section>`+
     `</div>`;
 }
+const mcpHubUi={formOpen:false,editingId:'',draft:null,busyId:'',probingAll:false,discovering:false};
+function _mcpDefaultDraft(srv=null){
+  if(srv){
+    const envLines=Object.entries(srv.env||{}).map(([k,v])=>`${k}=${v}`).join('\n');
+    return {
+      id:srv.id||'',
+      name:srv.name||srv.id||'',
+      transport:srv.transport==='http'?'http':'stdio',
+      url:srv.url||'',
+      bearer_token:'',
+      bearer_token_env_var:srv.bearer_token_env_var||'',
+      command:srv.command||'',
+      args:Array.isArray(srv.args)?srv.args.join(' '):'',
+      cwd:srv.cwd||'',
+      env_text:envLines,
+      scope:srv.scope==='lines'?'lines':'global',
+      lines:Array.isArray(srv.lines)?[...srv.lines]:[],
+      access_mode:srv.access_mode||'confirm_write',
+      load_policy:srv.load_policy||'always',
+      enabled:Boolean(srv.enabled),
+      has_secrets:Boolean(srv.has_secrets),
+      secret_header_hints:srv.secret_header_hints||{},
+    };
+  }
+  return {
+    id:'',name:'',transport:'http',url:'',bearer_token:'',bearer_token_env_var:'',
+    command:'',args:'',cwd:'',env_text:'',scope:'global',lines:[],
+    access_mode:'confirm_write',load_policy:'always',enabled:true,has_secrets:false,secret_header_hints:{},
+  };
+}
+function renderMcpHubSection(){
+  const hub=data?.mcp_hub||{};
+  const servers=Array.isArray(hub.servers)?hub.servers:[];
+  const policy=hub.policy||{isolate_cli_mcp:true,passthrough_native_cli:false};
+  const audit=Array.isArray(hub.audit)?hub.audit:[];
+  const isolateOn=policy.isolate_cli_mcp!==false&&!policy.passthrough_native_cli;
+  const allLines=Array.isArray(data?.lines)?data.lines:[];
+
+  const policyCard=`<div class="set-rows-card mcp-policy-card">`+settingRow({
+    icon:ICONS.shield,
+    name:'统一收敛模式（Veeco MCP Hub）',
+    tag:isolateOn?'已隔离 CLI 杂项':'透传原生 CLI',
+    desc:isolateOn
+      ?'Codex / Claude / Antigravity 与独立模型统一经 Veeco Hub 按组织线挂载，未登录或故障 MCP 不阻塞也不污染思考流'
+      :'兼容透传模式：本机 CLI 将直接读取各自的原生配置文件（如 ~/.codex/config.toml）',
+    tone:isolateOn?'ok':'warn',
+    hideChip:true,
+    label:isolateOn?'已开启':'未开启',
+    action:`<button type="button" role="switch" aria-checked="${isolateOn?'true':'false'}" aria-label="统一收敛模式开关" class="ap-switch ${isolateOn?'is-on':''}" data-cmd="mcptoggleisolate"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`,
+  })+`</div>`;
+
+  let formHtml='';
+  if(mcpHubUi.formOpen){
+    const d=mcpHubUi.draft||_mcpDefaultDraft();
+    const isHttp=d.transport==='http';
+    const isLines=d.scope==='lines';
+    const secHintKeys=Object.entries(d.secret_header_hints||{}).map(([k,v])=>`${k}: ${v}`).join(' · ');
+    const transportPicker=richPicker({
+      id:'mcpTransportPicker',name:'transport',title:'传输协议',ariaLabel:'MCP 传输协议',
+      extraClass:'mcp-picker-wrap',btnClass:'mcp-picker',
+      options:[
+        {value:'http',selected:d.transport==='http',label:'远程 HTTP (Streamable HTTP)',shortLabel:'HTTP 远程',desc:'通过 URL + Bearer Token 连接远程 MCP'},
+        {value:'stdio',selected:d.transport==='stdio',label:'本地 Stdio 进程',shortLabel:'Stdio 本地',desc:'通过本机命令启动 stdio MCP 进程'},
+      ],
+    });
+    const scopePicker=richPicker({
+      id:'mcpScopePicker',name:'scope',title:'组织线作用域',ariaLabel:'MCP 作用域',
+      extraClass:'mcp-picker-wrap',btnClass:'mcp-picker',
+      options:[
+        {value:'global',selected:d.scope!=='lines',label:'全部组织线（全局可用）',shortLabel:'全部组织线',desc:'所有组织线均可调用此 MCP'},
+        {value:'lines',selected:d.scope==='lines',label:'指定组织线隔离',shortLabel:'指定组织线',desc:'仅授权选中的业务线使用，防越界'},
+      ],
+    });
+    const accessPicker=richPicker({
+      id:'mcpAccessPicker',name:'access_mode',title:'写操作风控',ariaLabel:'MCP 访问模式',
+      extraClass:'mcp-picker-wrap',btnClass:'mcp-picker',
+      options:[
+        {value:'confirm_write',selected:d.access_mode==='confirm_write',label:'写入需人工确认（推荐）',shortLabel:'写入需确认',desc:'读工具直接执行，写/发送/支付工具先出确认卡'},
+        {value:'read_only',selected:d.access_mode==='read_only',label:'仅开放只读工具',shortLabel:'仅只读',desc:'自动屏蔽所有写操作，也可用于沙盒模式'},
+        {value:'full',selected:d.access_mode==='full',label:'完全授权（读写直通）',shortLabel:'完全授权',desc:'读写工具均自动执行，全程记审计日志'},
+      ],
+    });
+    const loadPicker=richPicker({
+      id:'mcpLoadPicker',name:'load_policy',title:'挂载时机',ariaLabel:'MCP 加载策略',
+      extraClass:'mcp-picker-wrap',btnClass:'mcp-picker',
+      options:[
+        {value:'always',selected:d.load_policy!=='on_demand',label:'始终挂载到授权组织线',shortLabel:'始终挂载',desc:'每次对话自动提供该 MCP 工具'},
+        {value:'on_demand',selected:d.load_policy==='on_demand',label:'按需发现（@mcp 或目录展开）',shortLabel:'按需发现',desc:'平时零上下文占用，需要时由 Hub 按需调起'},
+      ],
+    });
+    const linesPickerHtml=isLines
+      ?`<div class="mcp-field mcp-field-full">
+          <label class="mcp-lbl">授权组织线</label>
+          <div class="mcp-line-chips">
+            ${allLines.map(l=>{
+              const on=(d.lines||[]).includes(l.id);
+              return `<button type="button" class="mcp-line-chip ${on?'is-on':''}" data-cmd="mcptoggleline" data-key="${esc(l.id)}">${esc(l.name||l.id)}</button>`;
+            }).join('')}
+          </div>
+        </div>`
+      :'';
+    formHtml=`<form id="mcpServerForm" class="mcp-form-card">
+      <div class="mcp-form-head">
+        <strong>${d.id?`配置 MCP · ${esc(d.name||d.id)}`:'接入新 MCP 服务'}</strong>
+        <button type="button" class="btn-sm subtle" data-cmd="mcpcloseform">收起</button>
+      </div>
+      <div class="mcp-form-grid">
+        <div class="mcp-field">
+          <label class="mcp-lbl" for="mcpNameInput">服务名称</label>
+          <input id="mcpNameInput" name="name" type="text" required placeholder="例如 cloudflare / github / 内部网关" value="${esc(d.name||'')}">
+        </div>
+        <div class="mcp-field">
+          <label class="mcp-lbl">传输协议</label>
+          ${transportPicker}
+        </div>
+        ${isHttp?`
+          <div class="mcp-field mcp-field-full">
+            <label class="mcp-lbl" for="mcpUrlInput">服务 URL</label>
+            <input id="mcpUrlInput" name="url" type="url" required placeholder="https://mcp.example.com/mcp" value="${esc(d.url||'')}">
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl" for="mcpTokenInput">Bearer Token / 认证密钥</label>
+            <input id="mcpTokenInput" name="bearer_token" type="password" autocomplete="off" placeholder="${d.has_secrets?'已加密保存在本机 · 留空保持不变':'留空表示免认证或改用环境变量'}" value="">
+            ${secHintKeys?`<small class="mcp-field-hint">已保存凭证：${esc(secHintKeys)}</small>`:''}
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl" for="mcpBearerEnvInput">Token 环境变量名（可选）</label>
+            <input id="mcpBearerEnvInput" name="bearer_token_env_var" type="text" placeholder="例如 CLOUDFLARE_API_TOKEN" value="${esc(d.bearer_token_env_var||'')}">
+          </div>
+        `:`
+          <div class="mcp-field">
+            <label class="mcp-lbl" for="mcpCmdInput">启动命令（command）</label>
+            <input id="mcpCmdInput" name="command" type="text" required placeholder="例如 npx / uvx / python3" value="${esc(d.command||'')}">
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl" for="mcpArgsInput">启动参数（空格分隔）</label>
+            <input id="mcpArgsInput" name="args" type="text" placeholder="例如 -y @modelcontextprotocol/server-filesystem /path" value="${esc(d.args||'')}">
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl" for="mcpCwdInput">工作目录（可选）</label>
+            <input id="mcpCwdInput" name="cwd" type="text" placeholder="/path/to/workdir" value="${esc(d.cwd||'')}">
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl" for="mcpEnvInput">环境变量（每行 KEY=VALUE，敏感项自动隔离存密）</label>
+            <textarea id="mcpEnvInput" name="env_text" rows="2" placeholder="API_KEY=xxx">${esc(d.env_text||'')}</textarea>
+          </div>
+        `}
+        <div class="mcp-field">
+          <label class="mcp-lbl">组织线作用域</label>
+          ${scopePicker}
+        </div>
+        <div class="mcp-field">
+          <label class="mcp-lbl">写操作风控</label>
+          ${accessPicker}
+        </div>
+        <div class="mcp-field">
+          <label class="mcp-lbl">挂载时机</label>
+          ${loadPicker}
+        </div>
+        ${linesPickerHtml}
+      </div>
+      <div class="mcp-form-foot">
+        <button type="button" class="btn-sm subtle" data-cmd="mcpcloseform">取消</button>
+        <button type="submit" class="btn-sm primary">保存配置</button>
+      </div>
+    </form>`;
+  }
+
+  const srcLabels={codex:'Codex',claude:'Claude',gemini:'Gemini',manual:'手动',builtin:'内置'};
+  const accessLabels={read_only:'仅只读',confirm_write:'写入需确认',full:'完全授权'};
+  const stageMeta=s=>{
+    if(s.private_host_only)return ['off','宿主私有'];
+    if(s.health_status==='auth_required')return ['warn','需认证'];
+    if(s.health_status==='error')return ['err','连接异常'];
+    if(s.stage==='verified')return ['ok',`已验通 · ${s.tool_count||0} 工具`];
+    if(s.health_status==='ok'||s.stage==='healthy')return ['ok',`健康 · ${s.tool_count||0} 工具`];
+    if(s.stage==='authorized')return ['info','已授权 · 待检测'];
+    return ['off','已发现'];
+  };
+
+  const listHtml=servers.length
+    ?`<div class="set-rows-card mcp-list-card">${servers.map(s=>{
+        const [stTone,stLbl]=stageMeta(s);
+        const on=Boolean(s.enabled)&&!s.private_host_only;
+        const probing=mcpHubUi.busyId===s.id||mcpHubUi.probingAll;
+        const scopeTxt=s.scope==='lines'&&Array.isArray(s.lines)&&s.lines.length
+          ?s.lines.map(lid=>lineName(lid)).join('、')
+          :'全部组织线';
+        const endpointTxt=s.transport==='http'
+          ?(s.url||'未填 URL')
+          :[s.command,...(Array.isArray(s.args)?s.args:[])].filter(Boolean).join(' ');
+        const secHints=Object.entries(s.secret_header_hints||{}).map(([k,v])=>`${k}:${v}`).join(' ');
+        const subParts=[endpointTxt,secHints?`凭证 ${secHints}`:'',s.last_error||''].filter(Boolean);
+        return `<div class="lw-agent-card mcp-server-card ${on?'is-on':''} ${s.private_host_only?'is-private':''}">
+          <div class="lw-agent-main-row">
+            <div class="lw-agent-lead">
+              <span class="lw-agent-ico" aria-hidden="true">${ICONS.plug}</span>
+              <div class="lw-agent-meta">
+                <div class="lw-agent-title-row">
+                  <strong>${esc(s.name||s.id)}</strong>
+                  <span class="chip">${esc(srcLabels[s.source]||s.source||'手动')}</span>
+                  <span class="chip">${s.transport==='http'?'HTTP':'Stdio'}</span>
+                  <span class="chip">${esc(scopeTxt)}</span>
+                  <span class="chip">${esc(accessLabels[s.access_mode]||'写入需确认')}</span>
+                  ${s.load_policy==='on_demand'?'<span class="chip">按需</span>':''}
+                  <span class="mcp-status-pill is-${stTone}"><i class="mcp-status-dot" aria-hidden="true"></i>${esc(stLbl)}</span>
+                </div>
+                <small class="mcp-sub-line" title="${esc(subParts.join(' · '))}">${esc(subParts.join(' · '))}</small>
+              </div>
+            </div>
+            <div class="lw-agent-ctrl mcp-row-ctrl">
+              ${s.private_host_only?'':`<button type="button" class="btn-sm subtle" data-cmd="mcpprobe" data-key="${esc(s.id)}" ${probing?'disabled':''}>${probing?'检测中…':'检测'}</button>`}
+              <button type="button" class="btn-sm subtle" data-cmd="mcpedit" data-key="${esc(s.id)}">配置</button>
+              <button type="button" class="btn-sm subtle" data-cmd="mcpdelete" data-key="${esc(s.id)}">删除</button>
+              <button type="button" role="switch" aria-checked="${on?'true':'false'}" aria-label="启用 MCP ${esc(s.name||s.id)}" class="ap-switch ${on?'is-on':''}" data-cmd="mcptoggle" data-key="${esc(s.id)}:${on?'0':'1'}" ${s.private_host_only?'disabled':''}><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+            </div>
+          </div>
+        </div>`;
+      }).join('')}</div>`
+    :`<div class="lw-model-empty mcp-empty-card">
+        <strong>尚未纳管外部 MCP 服务</strong>
+        <p class="hint">点击「扫描发现」可一键盘点本机 Codex / Claude / Gemini 已配置的 MCP（默认关闭，需逐一确认授权与组织线），或手动接入新服务。</p>
+        <div class="lw-model-empty-acts">
+          <button type="button" class="btn-sm primary" data-cmd="mcpdiscover">${ICONS.refresh}<span>扫描本机 MCP</span></button>
+          <button type="button" class="btn-sm" data-cmd="mcpopenform">+ 手动接入 MCP</button>
+        </div>
+      </div>`;
+
+  const enabledWithTools=servers.filter(s=>s.enabled&&Array.isArray(s.tools_cache)&&s.tools_cache.length);
+  const toolsBlock=enabledWithTools.length
+    ?enabledWithTools.map(s=>`<div class="mcp-tools-group">
+        <div class="mcp-tools-head"><strong>${esc(s.name||s.id)}</strong><span>${s.tools_cache.length} 项工具</span></div>
+        <div class="mcp-tools-chips">${s.tools_cache.slice(0,24).map(t=>`<span class="mcp-tool-chip" title="${esc(t.description||t.name)}">${esc(t.name)}</span>`).join('')}${s.tools_cache.length>24?`<span class="mcp-tool-chip">+${s.tools_cache.length-24}</span>`:''}</div>
+      </div>`).join('')
+    :'<p class="hint">启用并检测通过后的 MCP 工具会缓存显示在此。</p>';
+
+  const auditBlock=audit.length
+    ?`<div class="mcp-audit-list">${audit.slice(0,12).map(a=>`<div class="mcp-audit-row">
+        <span class="mcp-audit-dot ${a.ok?'is-ok':'is-err'}" aria-hidden="true"></span>
+        <span class="mcp-audit-tool">${esc(a.server_id)} / ${esc(a.tool)}</span>
+        <span class="chip">${esc(lineName(a.line||'personal'))}</span>
+        <span class="mcp-audit-meta">${esc(a.runner||'hub')} · ${Number(a.duration_ms||0)}ms${a.detail&&a.detail!=='ok'?' · '+esc(a.detail):''}</span>
+      </div>`).join('')}</div>`
+    :'<p class="hint">尚无 Hub 工具调用记录。</p>';
+
+  const diagFold=`<details class="set-diag-fold">
+    <summary>${ICONS.wrench}<span>已挂载工具与 Hub 调用审计</span><small>${enabledWithTools.reduce((n,s)=>n+s.tools_cache.length,0)} 项工具 · ${audit.length} 条记录</small></summary>
+    <div class="set-diag-body">
+      <div class="set-sub">已缓存工具目录</div>
+      ${toolsBlock}
+      <div class="set-sub">近期调用审计</div>
+      ${auditBlock}
+    </div>
+  </details>`;
+
+  return `<div class="mcp-hub-wrap">${policyCard}${formHtml}${listHtml}${diagFold}</div>`;
+}
 function sourceRowIcon(kind){
   if(kind==='feishu'||kind==='dingtalk'||kind==='wechat')return ICONS.chat;
   if(kind==='imap')return ICONS.inbox;
@@ -4688,6 +4945,12 @@ function settingsView(opts={}){
   const aiHeadActions=(hasAnyLocalAgent?`<button type="button" class="btn-sm" data-cmd="checkallcustomagents" ${checkAllBusy?'disabled':''}>${checkAllBusy?'<span class="lw-health-spin" aria-hidden="true"></span>':ICONS.check}<span>${checkAllBusy?'检查中…':'健康检查'}</span></button>`:'')
     +`<button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>`
     +`<button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="manual"><span>接入新 Agent +</span></button>`;
+  const mcpSummary=data?.mcp_hub?.summary||{};
+  const mcpEnabledCount=Number(mcpSummary.enabled||0);
+  const mcpHeadActions=(Number(mcpSummary.total||0)>0?`<button type="button" class="btn-sm" data-cmd="mcpprobeall" ${mcpHubUi.probingAll?'disabled':''}>${mcpHubUi.probingAll?'<span class="lw-health-spin" aria-hidden="true"></span>':ICONS.check}<span>${mcpHubUi.probingAll?'检测中…':'健康检查'}</span></button>`:'')
+    +`<button type="button" class="btn-sm" data-cmd="mcpdiscover" ${mcpHubUi.discovering?'disabled':''}>${ICONS.refresh}<span>${mcpHubUi.discovering?'扫描中…':'扫描发现'}</span></button>`
+    +`<button type="button" class="btn-sm primary" data-cmd="mcpopenform"><span>接入新 MCP +</span></button>`;
+  const mcpHubSection=renderMcpHubSection();
   const groups=[
     {id:'set-sec-ai',navLabel:'本机 Agent',navIcon:ICONS.terminal,navCount:totalHealthyAgentCount?String(totalHealthyAgentCount):'',
       title:'本机 Agent',desc:'自动发现本机已安装的 Agent，支持健康检查与模型设定；关闭或异常的不会接手任务',
@@ -4698,6 +4961,12 @@ function settingsView(opts={}){
     {id:'set-sec-models',navLabel:'独立模型',navIcon:ICONS.server,navCount:enabledModels.length?String(enabledModels.length):'',
       title:'独立模型',desc:'直接接入 OpenAI / Anthropic / Gemini / 通义千问 / Ollama 等模型 API，可直接派工执行，无需依赖本机 CLI',
       customBody:standaloneSection,
+      sections:[],
+      foot:''},
+    {id:'set-sec-mcp',navLabel:'MCP 工具',navIcon:ICONS.plug,navCount:mcpEnabledCount?String(mcpEnabledCount):'',
+      title:'MCP 工具',desc:'将各 CLI 与独立模型的外部 MCP 统一收敛至 Veeco MCP Hub，按组织线隔离授权、故障不污染对话',
+      actions:mcpHeadActions,
+      customBody:mcpHubSection,
       sections:[],
       foot:''},
     {id:'set-sec-routing',navLabel:'调度策略',navIcon:ICONS.sliders,navCount:routingProfiles.length?String(routingProfiles.length):'',

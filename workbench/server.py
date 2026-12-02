@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
-               goals_plans, handoff, knowledge, line_context, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
+               goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -281,6 +281,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "agent_core":agent_core.agent_status(db, store_root),
         "agent_threads":agent_core.list_threads(db),
         "agent_proposals":mcp_server.list_proposals(db),
+        "mcp_hub":mcp_hub.list_servers(db, store_root, include_audit=True),
         "providers":prov_state,
         "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True),
         "my_workflows":my_workflows.list_my_workflows(db),
@@ -1094,6 +1095,39 @@ def handler(store, secure=False, *, local_desktop=False):
             if not post and path=="/health":
                 self.reply(200,{"ok":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
                 return
+            if post and path == "/api/internal/mcp-hub":
+                peer_host = str((self.client_address or ("", 0))[0] or "")
+                _, expected_tok = mcp_hub.get_runtime_hub_endpoint()
+                got_tok = str(self.headers.get("X-Veeco-Hub-Token") or "")
+                if peer_host not in ("127.0.0.1", "::1", "localhost") or not expected_tok or not hmac.compare_digest(got_tok, expected_tok):
+                    self.reply(403, {"error": "禁止访问内部 MCP Hub 接口"})
+                    return
+                body_obj = self.request_data()
+                action = str(body_obj.get("action") or "").strip()
+                if action == "list_tools":
+                    tools = mcp_hub.list_hub_tools(
+                        store,
+                        line=str(body_obj.get("line") or ""),
+                        exec_mode=str(body_obj.get("exec_mode") or "full"),
+                        runner=str(body_obj.get("runner") or ""),
+                        prompt_text=str(body_obj.get("prompt_text") or ""),
+                    )
+                    self.reply(200, {"tools": tools})
+                    return
+                if action == "call_tool":
+                    out = mcp_hub.call_hub_tool(
+                        store,
+                        line=str(body_obj.get("line") or ""),
+                        exec_mode=str(body_obj.get("exec_mode") or "full"),
+                        runner=str(body_obj.get("runner") or ""),
+                        task_id=str(body_obj.get("task_id") or ""),
+                        full_tool_name=str(body_obj.get("tool_name") or ""),
+                        arguments=body_obj.get("arguments") if isinstance(body_obj.get("arguments"), dict) else {},
+                        confirmed=bool(body_obj.get("confirmed")),
+                    )
+                    self.reply(200, {"result": out})
+                    return
+                raise Problem("不支持的 MCP Hub 内部动作")
             if not post and path == "/api/browser/ext/ws":
                 if not local_desktop or secure:
                     self.reply(403, {"error": "扩展桥接仅支持本机桌面回环访问"})
@@ -1708,9 +1742,44 @@ def handler(store, secure=False, *, local_desktop=False):
                     session = self.session(db)
                     pid = str(data.get("id") or "").strip()
                     overrides = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
-                    res = mcp_server.confirm_proposal(db, pid, overrides)
-                    res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                    prop_rec = mcp_server.get_proposal(db, pid)
+                    is_mcp_prop = prop_rec.get("kind") == "mcp_tool_proposal"
+                    if not is_mcp_prop:
+                        res = mcp_server.confirm_proposal(db, pid, overrides)
+                        res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                if is_mcp_prop:
+                    res = mcp_server.confirm_mcp_tool_proposal(store, pid, overrides)
+                    with store.tx() as db:
+                        res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                 self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/mcp/probe":
+                with store.tx() as db:
+                    session = self.session(db)
+                sid = str(data.get("id") or "").strip()
+                if sid:
+                    res = mcp_hub.probe_server(store, sid)
+                else:
+                    res = mcp_hub.probe_all_servers(store, enabled_only=bool(data.get("enabled_only", False)))
+                with store.tx() as db:
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {**res, "state": state}, headers=headers)
+                return
+            if post and path == "/api/mcp/call":
+                with store.tx() as db:
+                    session = self.session(db)
+                out = mcp_hub.call_hub_tool(
+                    store,
+                    line=str(data.get("line") or "personal"),
+                    exec_mode=str(data.get("exec_mode") or "full"),
+                    runner="manual",
+                    full_tool_name=str(data.get("tool") or "veeco_mcp_call"),
+                    arguments=data.get("arguments") if isinstance(data.get("arguments"), dict) else {},
+                    confirmed=bool(data.get("confirmed")),
+                )
+                with store.tx() as db:
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, {"result": out, "state": state}, headers=headers)
                 return
             if post and path == "/api/agent/proposal/dismiss":
                 with store.tx() as db:
@@ -2010,6 +2079,23 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif not post and path.startswith("/api/line/context/"):
                         lid = path.removeprefix("/api/line/context/").strip("/")
                         result = line_context.line_context_detail(db, lid, store_root=store.root)
+                    elif not post and path == "/api/mcp/servers":
+                        result = mcp_hub.list_servers(db, store.root, include_audit=True)
+                    elif post and path == "/api/mcp/discover":
+                        res = mcp_hub.discover_local_mcps(db, store.root)
+                        result = {**res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/mcp/save":
+                        res = mcp_hub.save_server(db, store.root, data)
+                        result = {**res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/mcp/toggle":
+                        res = mcp_hub.toggle_server(db, store.root, str(data.get("id") or ""), bool(data.get("enabled")))
+                        result = {**res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/mcp/delete":
+                        res = mcp_hub.delete_server(db, store.root, str(data.get("id") or ""))
+                        result = {**res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/mcp/policy":
+                        pol = mcp_hub.save_policy(db, data)
+                        result = {"policy": pol, "mcp_hub": mcp_hub.list_servers(db, store.root, include_audit=True), "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
                     elif not post and path == "/api/skills":
                         qs = parse_qs(parsed_url.query)
                         result = skills.list_skills(

@@ -12769,3 +12769,318 @@ html[data-theme="dark"] #toast,
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* ===== Unified Veeco MCP Hub Settings ===== */
+.mcp-hub-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mcp-policy-card,
+.mcp-list-card {
+  min-width: 0;
+  max-width: 100%;
+}
+.mcp-server-card {
+  min-width: 0;
+  max-width: 100%;
+}
+.mcp-server-card .lw-agent-main-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mcp-server-card .lw-agent-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+}
+.mcp-server-card .lw-agent-meta {
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+}
+.mcp-server-card .lw-agent-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.mcp-form-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-card);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+html[data-theme="dark"] .mcp-form-card {
+  background: rgba(255, 255, 255, 0.03);
+}
+.mcp-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-form-head strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mcp-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.mcp-field-full {
+  grid-column: 1 / -1;
+}
+.mcp-lbl {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink-2);
+}
+.mcp-field input[type="text"],
+.mcp-field input[type="url"],
+.mcp-field input[type="password"],
+.mcp-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  padding: 7px 10px;
+  font-family: inherit;
+}
+.mcp-field textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  resize: vertical;
+}
+.mcp-field-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+}
+.mcp-picker-wrap {
+  display: flex;
+  width: 100%;
+}
+.mcp-picker {
+  width: 100%;
+  justify-content: space-between;
+}
+.mcp-line-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mcp-line-chip {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-2);
+  border-radius: 99px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.mcp-line-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+.mcp-line-chip.is-on {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+}
+.mcp-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.mcp-server-card.is-private {
+  opacity: 0.72;
+}
+.mcp-sub-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.mcp-row-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.mcp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+.mcp-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--ink-3);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.mcp-status-pill.is-ok .mcp-status-dot { background: #10B981; }
+.mcp-status-pill.is-warn .mcp-status-dot { background: #F59E0B; }
+.mcp-status-pill.is-err .mcp-status-dot { background: #EF4444; }
+.mcp-status-pill.is-info .mcp-status-dot { background: #3B82F6; }
+.mcp-tools-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+}
+.mcp-tools-group + .mcp-tools-group {
+  border-top: 1px solid var(--border);
+}
+.mcp-tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.mcp-tools-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.mcp-tool-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-2);
+}
+.mcp-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-audit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.mcp-audit-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+.mcp-audit-dot.is-ok { background: #10B981; }
+.mcp-audit-dot.is-err { background: #EF4444; }
+.mcp-audit-tool {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.mcp-audit-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+@media (max-width: 760px) {
+  .mcp-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .mcp-policy-card .set-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mcp-policy-card .set-row-lead {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .mcp-list-card,
+  .mcp-server-card {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+  .mcp-server-card .lw-agent-main-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .mcp-server-card .lw-agent-lead {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .mcp-server-card .lw-agent-meta {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .mcp-server-card .mcp-sub-line {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mcp-row-ctrl {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    box-sizing: border-box;
+  }
+}

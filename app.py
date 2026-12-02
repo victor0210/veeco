@@ -104,10 +104,13 @@ def main():
     secure = bool(args.cert and args.key)
     if not secure and not ipaddress.ip_address(args.host).is_loopback:
         p.error("非回环地址必须指定 --cert 和 --key")
-    from workbench import providers
+    from workbench import mcp_hub, providers
     with store.tx() as db:
         providers.sync_runtime_overrides(db)
     server = ThreadingHTTPServer((args.host,args.port),handler(store,secure,local_desktop=(args.host=="127.0.0.1" and not secure)))
+    if not secure and ipaddress.ip_address(args.host).is_loopback:
+        hub_tok = mcp_hub.ensure_runtime_hub_token()
+        mcp_hub.set_runtime_hub_endpoint(f"http://127.0.0.1:{server.server_port}/api/internal/mcp-hub", hub_tok)
     if secure:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(args.cert,args.key)
@@ -162,6 +165,10 @@ def main():
         server.serve_forever()
     finally:
         stop.set()
+        try:
+            mcp_hub.HUB_POOL.close_all()
+        except Exception:
+            pass
         lan_server = lan_state.get("server")
         if lan_server is not None:
             set_lan_listener_status(False, "", 8766, "")

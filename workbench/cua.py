@@ -1,4 +1,5 @@
 """Unified Cua Driver (MIT) MCP bridge & bounded tool-calling loop for Apliot."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -6,8 +7,8 @@ import shutil
 import subprocess
 import time
 
-from . import deepseek_bridge
-from .store import Problem
+from . import deepseek_bridge, mcp_hub
+from .store import Problem, Store
 
 MAX_TOOL_TEXT_BYTES = 14000
 
@@ -256,8 +257,12 @@ def run_provider_computer_use(
     finalize=None,
     on_progress=None,
     max_steps: int = 12,
+    use_cua: bool = True,
+    store_root: Path | str | None = None,
+    exec_mode: str = "full",
+    runner: str = "",
 ) -> dict:
-    """Execute a standalone model provider task stage with Cua Driver MCP tools in a bounded loop."""
+    """Execute a standalone model provider task stage with Cua Driver and/or Veeco MCP Hub tools."""
     if call_chat is not None:
         chat_fn = call_chat
     elif provider_cfg is not None:
@@ -274,15 +279,48 @@ def run_provider_computer_use(
 
     model = model or (provider_cfg or {}).get("model") or os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
     ws_dir = str(job.get("workspace_dir") or "").strip() if isinstance(job, dict) else ""
-    sess_cm = mk_session(workspace_dir=ws_dir) if session_factory is None else mk_session()
+    line = str(job.get("line") or "") if isinstance(job, dict) else ""
+    tid = str(job.get("id") or "") if isinstance(job, dict) else ""
+    eff_runner = runner or (str(job.get("runner") or "") if isinstance(job, dict) else "")
+    hub_store = Store(Path(store_root)) if store_root else None
+    hub_tools = []
+    if hub_store is not None:
+        try:
+            hub_tools = mcp_hub.list_hub_tools(
+                hub_store,
+                line=line,
+                exec_mode=exec_mode,
+                runner=eff_runner,
+                prompt_text=prompt,
+            )
+        except Exception:
+            hub_tools = []
+    hub_tool_names = {str(t.get("name") or "") for t in hub_tools if isinstance(t, dict)}
+
+    sess_cm = (
+        (mk_session(workspace_dir=ws_dir) if session_factory is None else mk_session())
+        if use_cua
+        else nullcontext(None)
+    )
     with sess_cm as sess:
-        mcp_tools = sess.list_tools()
-        openai_tools = mcp_tools_to_openai(mcp_tools)
-        _safe_progress(on_progress, f"已加载 {len(openai_tools)} 项 Cua 桌面/浏览器工具")
-        sys_msg = _DEEPSEEK_CUA_SYSTEM
+        cua_tools = sess.list_tools() if sess is not None else []
+        openai_tools = mcp_tools_to_openai([*cua_tools, *hub_tools])
+        if cua_tools and hub_tools:
+            _safe_progress(on_progress, f"已加载 {len(cua_tools)} 项 Cua 工具 + {len(hub_tools)} 项 Veeco MCP Hub 工具")
+        elif hub_tools:
+            _safe_progress(on_progress, f"已加载 {len(hub_tools)} 项 Veeco MCP Hub 工具")
+        else:
+            _safe_progress(on_progress, f"已加载 {len(openai_tools)} 项 Cua 桌面/浏览器工具")
+        sys_msg = (
+            _DEEPSEEK_CUA_SYSTEM
+            if use_cua
+            else "你正在 Veeco 工作台内执行任务，可调用已授权的 Veeco MCP Hub 工具获取实时信息或执行受控操作，最终用清晰简洁的中文给出核验结果。\n"
+        )
+        if hub_tools:
+            sys_msg += "\n已挂载当前组织线授权的 Veeco MCP Hub 外部工具；如遇需要人工确认的写操作提案，请在回复中明确告知提案编号。\n"
         if ws_dir:
             sys_msg += f"\n本任务持久化产物目录：`{ws_dir}`（请将需保留给用户的文件写入该目录）。"
-        if getattr(sess, "instructions", ""):
+        if sess is not None and getattr(sess, "instructions", ""):
             sys_msg += "\n\nDriver 指引摘要：\n" + sess.instructions[:1200]
         messages: list[dict] = [
             {"role": "system", "content": sys_msg},
@@ -294,13 +332,15 @@ def run_provider_computer_use(
             if not still_owned():
                 raise Problem("任务已暂停或领取失效", 409)
             _safe_progress(on_progress, f"第 {step_idx + 1} 步 · 正在思考下一步操作…")
-            resp = chat_fn({
+            chat_req = {
                 "model": model,
                 "messages": messages,
-                "tools": openai_tools,
-                "tool_choice": "auto",
                 "temperature": 0.2,
-            })
+            }
+            if openai_tools:
+                chat_req["tools"] = openai_tools
+                chat_req["tool_choice"] = "auto"
+            resp = chat_fn(chat_req)
             choices = resp.get("choices") or []
             msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
             if not isinstance(msg, dict):
@@ -330,9 +370,24 @@ def run_provider_computer_use(
                 except ValueError:
                     targs = {}
                 hint = _tool_hint(targs)
-                _safe_progress(on_progress, f"调用 Cua 工具：{tname}" + (f" ({hint})" if hint else ""))
+                is_hub = hub_store is not None and (tname in hub_tool_names or tname.startswith("mcp__") or tname in ("veeco_mcp_discover", "veeco_mcp_call"))
+                _safe_progress(on_progress, f"调用 {'MCP Hub' if is_hub else 'Cua'} 工具：{tname}" + (f" ({hint})" if hint else ""))
                 try:
-                    tool_out = sess.call_tool(tname, targs)
+                    if is_hub and hub_store is not None:
+                        raw_res = mcp_hub.call_hub_tool(
+                            hub_store,
+                            line=line,
+                            exec_mode=exec_mode,
+                            runner=eff_runner,
+                            task_id=tid,
+                            full_tool_name=tname,
+                            arguments=targs,
+                        )
+                        tool_out = sanitize_mcp_result(raw_res) if isinstance(raw_res, dict) and "content" in raw_res else json.dumps(raw_res, ensure_ascii=False)
+                    elif sess is not None:
+                        tool_out = sess.call_tool(tname, targs)
+                    else:
+                        tool_out = json.dumps({"error": f"工具不可用：{tname}"}, ensure_ascii=False)
                 except Exception as exc:
                     tool_out = json.dumps({"error": str(exc)}, ensure_ascii=False)
                 messages.append({
@@ -370,8 +425,12 @@ def run_deepseek_computer_use(
     finalize=None,
     on_progress=None,
     max_steps: int = 12,
+    use_cua: bool = True,
+    store_root: Path | str | None = None,
+    exec_mode: str = "full",
+    runner: str = "deepseek",
 ) -> dict:
-    """Backward-compatible alias for DeepSeek Cua Driver MCP execution."""
+    """Backward-compatible alias for DeepSeek Cua / MCP Hub execution."""
     return run_provider_computer_use(
         job,
         prompt,
@@ -382,4 +441,8 @@ def run_deepseek_computer_use(
         finalize=finalize,
         on_progress=on_progress,
         max_steps=max_steps,
+        use_cua=use_cua,
+        store_root=store_root,
+        exec_mode=exec_mode,
+        runner=runner,
     )

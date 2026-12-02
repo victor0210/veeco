@@ -114,6 +114,13 @@
 - **验证方式**：`rg` 全仓排查同类入口 + `git diff --staged` 敏感信息核查。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
+### `VEECO-ENG-005` · 外部 MCP 统一收敛至 Veeco MCP Hub 与 CLI 隔离
+- **状态**：`active`
+- **适用范围**：`workbench/mcp_hub.py`、`workbench/mcp_server.py`、`workbench/agents.py`、`workbench/agy_core.py`、`workbench/cua.py`、`workbench/my_workflows.py`
+- **规则**：外部 MCP 服务统一在 Veeco 注册表纳管，敏感请求头与环境变量强制拆分存入 `<store_root>/mcp_secrets.json`（`0o600`），严禁写入 SQLite 或回显明文；默认开启 CLI 隔离（Codex 隔离 `CODEX_HOME`、Claude `--strict-mcp-config`、Antigravity `mcp_servers`、独立模型 API 复用 Hub 工具环），仅下发当前组织线授权且健康的工具，写操作受 `read_only` / `confirm_write` 门禁约束；宿主私有管道（如 `codex_app`/`node_repl`）不纳入通用 Hub，CLI `rmcp::` 等启动杂音须在实时流中过滤。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_mcp_hub.py`、`PYTHONPATH=. python3 tests/verify_mcp_hub_ui.py`。
+- **权威出处**：[产品与技术设计.md](../../../../产品与技术设计.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-02）
+
 ---
 
 ## 4. 桌面端规范（`VEECO-DESK`）

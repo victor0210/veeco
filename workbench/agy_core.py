@@ -315,6 +315,10 @@ def build_agy_agent_config(
     skills_paths: list[str] | None = None,
     bridge_base_url: str = "",
     cua_bin: str = "",
+    store_root: Path | str | None = None,
+    line: str = "",
+    runner: str = "",
+    task_id: str = "",
     pre_tool_hook=None,
     lightweight: bool = False,
 ):
@@ -348,6 +352,24 @@ def build_agy_agent_config(
                 command=cua_bin,
                 args=["mcp"],
                 env=cua_env,
+            )
+        )
+    if store_root:
+        from . import mcp_hub
+        hub_cmd, hub_args, hub_env = mcp_hub.build_hub_stdio_command(
+            store_root,
+            line=line,
+            exec_mode=effective_mode,
+            runner=runner or "antigravity",
+            task_id=task_id,
+            include_workbench_tools=True,
+        )
+        mcp_servers.append(
+            types.McpStdioServer(
+                name="veeco_hub",
+                command=hub_cmd,
+                args=hub_args,
+                env=hub_env,
             )
         )
 
@@ -468,6 +490,7 @@ def run_model_task_stage(
     work_dir: Path | str | None = None,
     app_data_dir: Path | str | None = None,
     skills_paths: list[str] | None = None,
+    store_root: Path | str | None = None,
     on_progress=None,
     finalize=None,
     chat_fn=None,
@@ -552,6 +575,9 @@ def run_model_task_stage(
     bridge_http_timeout = min(timeout, 180) if (timeout and timeout > 0) else 180
 
     try:
+        job_line = str((job or {}).get("line") or "")
+        job_runner = str((job or {}).get("runner") or "")
+        eff_store_root = store_root or (job or {}).get("_store_root") or ""
         if use_native or use_direct_local:
             cfg = build_agy_agent_config(
                 provider_cfg,
@@ -561,6 +587,10 @@ def run_model_task_stage(
                 skills_paths=skills_paths,
                 bridge_base_url="" if use_native else str(provider_cfg.get("base_url") or ""),
                 cua_bin=cua_bin,
+                store_root=eff_store_root,
+                line=job_line,
+                runner=job_runner,
+                task_id=tid,
                 pre_tool_hook=_guard_and_report,
                 lightweight=use_direct_local,
             )
@@ -575,6 +605,10 @@ def run_model_task_stage(
                     skills_paths=skills_paths,
                     bridge_base_url=bridge.base_url,
                     cua_bin=cua_bin,
+                    store_root=eff_store_root,
+                    line=job_line,
+                    runner=job_runner,
+                    task_id=tid,
                     pre_tool_hook=_guard_and_report,
                     lightweight=False,
                 )
