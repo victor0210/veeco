@@ -180,12 +180,35 @@ def main():
             assert b.locator("#workflowOnboardRoot .wf-ob-zero-badges").count() == 0, "Useless zero-count badges must be removed"
             assert b.locator("#workflowOnboardRoot .wf-ob-foot").count() == 0, "Bottom footer must stay hidden before scan"
             b.screenshot(path=str(OUT_DIR / "08-onboarding-radar-idle-dark.png"))
-            # Trigger in-place radar scanning transition and assert ZERO vertical layout shift (<= 0.5px)
+            # Trigger in-place radar scanning transition after idle spin and assert ZERO vertical layout shift (<= 0.5px) + beam/node phase lock
+            b.wait_for_timeout(420)
             before_top = b.evaluate("document.querySelector('#workflowOnboardRoot .wf-sonar-field').getBoundingClientRect().top")
             b.evaluate("workflowHubState.ob.scanning = true; _wfTransitionRadarToScanning(workflowHubState.ob);")
             b.locator("#workflowOnboardRoot .wf-ob-radar-stage.is-scanning .wf-radar-live-msg").wait_for(state="visible")
             after_top = b.evaluate("document.querySelector('#workflowOnboardRoot .wf-sonar-field').getBoundingClientRect().top")
             assert abs(after_top - before_top) <= 0.5, f"Sonar field shifted vertically on scan start: {before_top} -> {after_top}"
+            b.wait_for_timeout(180)
+            phase_check = b.evaluate("""() => {
+                const field = document.querySelector('#workflowOnboardRoot .wf-sonar-field');
+                const beam = field.querySelector('.wf-sonar-beam');
+                const ba = beam.getAnimations()[0];
+                const beamDeg = ((((ba?.currentTime || 0) % 10000) + 10000) % 10000) / 10000 * 360;
+                const fr = field.getBoundingClientRect();
+                const cx = fr.left + fr.width / 2, cy = fr.top + fr.height / 2;
+                const litBehind = [];
+                field.querySelectorAll('.wf-sonar-node').forEach(n => {
+                    const op = parseFloat(getComputedStyle(n).opacity || '0');
+                    if (op > 0.70) {
+                        const nr = n.getBoundingClientRect();
+                        const ang = ((Math.atan2((nr.left + nr.width / 2) - cx, -((nr.top + nr.height / 2) - cy)) * 180) / Math.PI + 360) % 360;
+                        const behind = ((beamDeg - ang) % 360 + 360) % 360;
+                        litBehind.push({ cls: n.className, op: Number(op.toFixed(2)), behind: Number(behind.toFixed(1)) });
+                    }
+                });
+                return { beamDeg: Number(beamDeg.toFixed(1)), litBehind };
+            }""")
+            for item in phase_check["litBehind"]:
+                assert 0 <= item["behind"] <= 95, f"Lit sonar node out of phase with beam: {phase_check}"
             b.screenshot(path=str(OUT_DIR / "09-onboarding-radar-scanning-dark.png"))
             b.evaluate("applyTheme('light'); renderWorkflowOnboardingOverlay();")
             b.wait_for_timeout(80)

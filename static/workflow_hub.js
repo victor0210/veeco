@@ -1914,12 +1914,37 @@ function _wfSyncRadarPhaseDom(phaseIdx) {
 }
 
 function _wfSetSonarSpeed(rootEl, fast) {
-  const beam = rootEl?.querySelector?.('.wf-sonar-beam');
-  if (!beam || typeof beam.getAnimations !== 'function') return;
+  const field = rootEl?.querySelector?.('.wf-sonar-field');
+  const beam = field?.querySelector?.('.wf-sonar-beam');
+  if (!field || !beam || typeof beam.getAnimations !== 'function') return;
+  const PERIOD_MS = 10000;
+  const rate = fast ? 4 : 1;
+  // Flush style/layout so newly added .is-active node animations exist synchronously
+  const fr = field.getBoundingClientRect();
+  let beamTime = 0;
   beam.getAnimations().forEach(anim => {
     try {
-      anim.playbackRate = fast ? 3.8 : 1;
+      anim.playbackRate = rate;
+      if (typeof anim.currentTime === 'number' && Number.isFinite(anim.currentTime)) {
+        beamTime = ((anim.currentTime % PERIOD_MS) + PERIOD_MS) % PERIOD_MS;
+      }
     } catch (_) {}
+  });
+  if (!fast || fr.width <= 0 || fr.height <= 0) return;
+  const cx = fr.left + fr.width / 2;
+  const cy = fr.top + fr.height / 2;
+  field.querySelectorAll('.wf-sonar-node').forEach(node => {
+    const nr = node.getBoundingClientRect();
+    const dx = (nr.left + nr.width / 2) - cx;
+    const dy = (nr.top + nr.height / 2) - cy;
+    const angleDeg = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+    const targetTime = (((beamTime - (angleDeg / 360) * PERIOD_MS) % PERIOD_MS) + PERIOD_MS) % PERIOD_MS;
+    node.getAnimations().forEach(anim => {
+      try {
+        anim.playbackRate = rate;
+        anim.currentTime = targetTime;
+      } catch (_) {}
+    });
   });
 }
 
@@ -2463,6 +2488,10 @@ function renderWorkflowOnboardingOverlay() {
     </section>`;
 
   if (typeof syncAllApPickers === 'function') syncAllApPickers(rootEl);
+
+  if (step === 1 && ob.scanning) {
+    _wfSetSonarSpeed(rootEl, true);
+  }
 
   if (step === 1) {
     const defSel = rootEl.querySelector('#wfObDefaultEngine');
