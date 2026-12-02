@@ -1393,19 +1393,35 @@ function kbCards(){
     return '<div class="kb-empty-inline"><span>暂无知识源</span><small>在下方直接粘贴文档链接或说明来源即可接入</small></div>';
   }
   const connMap={local_fs:'本地文件',public_web:'公网文档',feishu_doc:'飞书文档',dingtalk_doc:'钉钉文档',browser_session:'登录态网页',mcp_source:'MCP 源'};
-  const modeMap={on_demand:'按需检索',always_attach:'常驻参考',explicit_only:'仅 @ 引用'};
-  return '<div class="kb-grid">'+sources.map(s=>{
+  const modeMap={on_demand:'按需检索',always_attach:'每次带入',explicit_only:'仅 @ 提及'};
+  return '<div class="kb-list">'+sources.map(s=>{
     const connLbl=connMap[s.connector]||kbProviders[s.provider]||s.provider;
     const modeLbl=modeMap[s.trigger_mode||'on_demand']||'按需检索';
-    const canWrite=!['web','browser','mcp'].includes(String(s.provider||''));
-    return '<article class="kb-source-card"><div class="kb-card-meta">'+chips(lineName(s.line),connLbl,modeLbl,s.enabled?s.health:'已停用')+'</div>'+
-    '<h3 class="kb-card-title">'+esc(s.name)+'</h3><p class="kb-card-locator">'+esc(s.locator)+'</p>'+
-    '<p class="kb-card-sub">'+esc((s.writable?'读取并追加新经验':'只读')+(s.synced?' · 最近读取 '+time(s.synced):'')+(s.pending?' · 待核实或待写入 '+s.pending+' 项':''))+'</p>'+
-    '<div class="actions">'+(s.enabled?button('立即同步','kbrefresh',s.id,'btn-sm'):'')+
-    button('策略：'+modeLbl,'kbcyclemode',s.id,'btn-sm')+
-    button(s.enabled?'停用':'启用','kbenabled',s.id,'btn-sm')+
-    (canWrite?button(s.writable?'关闭回写':'开启回写','kbwritable',s.id,'btn-sm'):'')+
-    button('移除','kbremove',s.id,'btn-sm subtle')+'</div></article>';
+    const isOk=Boolean(s.enabled)&&s.health==='已同步';
+    const isWarn=Boolean(s.enabled)&&s.health&&s.health!=='已同步'&&s.health!=='待同步';
+    const dotCls=isOk?'is-ok':(isWarn?'is-warn':'is-off');
+    const stText=!s.enabled?'已停用':(s.health||'待同步');
+    const subParts=[connLbl,lineName(s.line),stText];
+    if(s.synced)subParts.push('更新于 '+time(s.synced));
+    if(s.writable)subParts.push('允许回写');
+    const canWrite=s.provider==='local'||s.writable;
+    return `<article class="kb-source-row ${s.enabled?'':'is-disabled'}">`+
+      `<div class="kb-row-main">`+
+        `<div class="kb-row-title-line">`+
+          `<span class="kb-status-dot ${dotCls}" title="${esc(stText)}" aria-hidden="true"></span>`+
+          `<h3 class="kb-row-title">${esc(s.name)}</h3>`+
+          `<span class="kb-row-meta">${esc(subParts.join(' · '))}</span>`+
+        `</div>`+
+        `<p class="kb-row-locator truncate" title="${esc(s.locator)}">${esc(s.locator)}</p>`+
+      `</div>`+
+      `<div class="kb-row-acts">`+
+        `<button type="button" class="kb-mode-pill" data-cmd="kbcyclemode" data-key="${esc(s.id)}" title="点击切换使用方式">${esc(modeLbl)}</button>`+
+        (s.enabled?button('同步','kbrefresh',s.id,'btn-ghost btn-sm'):'')+
+        button(s.enabled?'停用':'启用','kbenabled',s.id,'btn-ghost btn-sm')+
+        (canWrite?button(s.writable?'关闭回写':'开启回写','kbwritable',s.id,'btn-ghost btn-sm'):'')+
+        button('移除','kbremove',s.id,'btn-danger-ghost btn-sm')+
+      `</div>`+
+    `</article>`;
   }).join('')+'</div>';
 }
 function form(id,body,submit,opts={}){const acts=opts.compact?'<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button><button type="submit" class="primary">'+esc(submit)+'</button></div>':'<button class="primary">'+esc(submit)+'</button>';return '<form id="'+id+'">'+body+acts+'</form>';}

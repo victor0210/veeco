@@ -182,9 +182,10 @@ def main():
             assert "按需检索" in b.locator('#knowledgePage .proposal-card.is-kb').inner_text()
             b.screenshot(path=str(OUT_DIR / "02d-knowledge-agentic-proposal-dark.png"))
             b.locator('#knowledgePage .proposal-card.is-kb [data-cmd="proposalconfirm"]').click()
-            b.locator('#knowledgePage .kb-source-card', has_text="产品规范库").wait_for()
-            assert "飞书文档" in b.locator('#knowledgePage .kb-source-card').first.inner_text()
-            assert "按需检索" in b.locator('#knowledgePage .kb-source-card').first.inner_text()
+            b.locator('#knowledgePage .kb-source-row', has_text="产品规范库").wait_for()
+            assert "飞书文档" in b.locator('#knowledgePage .kb-source-row').first.inner_text()
+            assert "按需检索" in b.locator('#knowledgePage .kb-source-row').first.inner_text()
+            b.screenshot(path=str(OUT_DIR / "02d2-knowledge-row-dark.png"))
 
             # Cross-domain: create a normal task right from Knowledge page dock + verify traceability
             b.locator("#ctxAgentInput_knowledge").fill("帮我创建一个调研任务：梳理刚接入的产品规范库核心要点")
