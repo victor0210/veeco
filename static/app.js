@@ -946,7 +946,7 @@ async function sendAgentMessage(text){
     render();
     if(failed){
       const restoreEl=document.getElementById('agentInput');
-      if(restoreEl&&!restoreEl.value)restoreEl.value=msg;
+      if(restoreEl&&!restoreEl.value){restoreEl.value=msg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
     }
     scrollChatBottom();
   }
@@ -995,7 +995,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
     isChatSending=false;
     render();
     const restoreEl=document.getElementById('agentInput');
-    if(restoreEl&&!restoreEl.value)restoreEl.value=msg;
+    if(restoreEl&&!restoreEl.value){restoreEl.value=msg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
     toast(err?.message||'下发失败');
   }
 }
@@ -3229,7 +3229,7 @@ async function command(cmd,key,triggerEl=null){
       const promptTxt=String(triggerEl?.dataset?.prompt||'').trim();
       ctxAgentDockState.drafts[ctx]=promptTxt;
       const inp=document.getElementById('ctxAgentInput_'+ctx);
-      if(inp){inp.value=promptTxt;inp.focus();inp.setSelectionRange(promptTxt.length,promptTxt.length);}
+      if(inp){inp.value=promptTxt;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(inp);inp.focus();inp.setSelectionRange(promptTxt.length,promptTxt.length);}
       else render();
       break;
     }

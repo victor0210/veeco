@@ -210,8 +210,34 @@ def main():
             b.locator("#agentInput").press("Enter")
             assert "@产品规范库 " in b.locator("#agentInput").input_value()
             b.locator("#agentInput").type("里的验收规范")
+            # Verify Option B inline composer highlight mirror matches exact typography & highlights @产品规范库
+            hl_info = b.evaluate("""() => {
+              const ta = document.getElementById('agentInput');
+              const bd = document.querySelector('#agentForm .kb-mention-backdrop');
+              const hl = bd ? bd.querySelector('.kb-mention-hl') : null;
+              if (!ta || !bd || !hl) return null;
+              const csTa = getComputedStyle(ta);
+              const csBd = getComputedStyle(bd);
+              const rTa = ta.getBoundingClientRect();
+              const rBd = bd.getBoundingClientRect();
+              return {
+                text: hl.textContent,
+                fontMatch: csTa.fontSize === csBd.fontSize && csTa.lineHeight === csBd.lineHeight && csTa.paddingLeft === csBd.paddingLeft && csTa.paddingTop === csBd.paddingTop,
+                rectDrift: Math.abs(rTa.left - rBd.left) + Math.abs(rTa.top - rBd.top) + Math.abs(rTa.width - rBd.width),
+                hlBg: getComputedStyle(hl).backgroundColor,
+              };
+            }""")
+            assert hl_info and hl_info["text"] == "@产品规范库" and hl_info["fontMatch"] and hl_info["rectDrift"] <= 1.0, hl_info
+            b.screenshot(path=str(OUT_DIR / "02e2b-at-mention-inline-dark.png"))
+            # Also verify light mode inline highlight
+            b.locator("#themeToggle").click()
+            b.wait_for_timeout(120)
+            b.screenshot(path=str(OUT_DIR / "02e2c-at-mention-inline-light.png"))
+            b.locator("#themeToggle").click()
+            b.wait_for_timeout(120)
             b.locator("#agentSend").click()
             b.locator(".kb-ref-chip", has_text="@产品规范库").wait_for()
+            b.locator(".msg-bubble-user .kb-mention-pill", has_text="@产品规范库").wait_for()
             b.screenshot(path=str(OUT_DIR / "02e3-kb-shared-chip-dark.png"))
             b.locator('.kb-ref-chip [data-cmd="kbunbind"]').first.click()
             b.wait_for_function("() => document.querySelectorAll('.kb-ref-chip').length === 0")

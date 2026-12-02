@@ -4909,7 +4909,8 @@ function renderCfAttachments(atts){
   return `<div class="cf-user-atts">${list.map(a=>`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||'图片')}" loading="lazy"></button>`).join('')}</div>`;
 }
 function renderCfUserTurn(text,atts,extraHtml=''){
-  return `<div class="cf-user">${renderCfAttachments(atts)}<div class="cf-user-pill">${esc(text||'')}</div>${extraHtml}</div>`;
+  const bodyHtml=typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(text||'',{mode:'pill'}):esc(text||'');
+  return `<div class="cf-user">${renderCfAttachments(atts)}<div class="cf-user-pill">${bodyHtml}</div>${extraHtml}</div>`;
 }
 const SCHEDULE_PRESETS = [
   {id:'ai-brief',icon:'cpu',title:'AI 工程与工具动态速递',desc:'每周一汇总 AI Agent 编排、开发工具链与模型发布重要更新。',repeat_kind:'weekly',weekday:1,time_of_day:'09:00',instructions:'搜集本周 AI 编码助手、Agent 编排框架与主流大模型的重要更新，按影响范围和可执行建议整理一份简报。'},
@@ -5114,6 +5115,7 @@ function render(opts={}){
   if(folEl&&followupDraft&&!sessionFollowupBusy)folEl.value=followupDraft;
   const mcEl=document.getElementById('mcComposeInput');
   if(mcEl&&mcDraft&&!(typeof mobileCodexState!=='undefined'&&mobileCodexState.compose.busy))mcEl.value=mcDraft;
+  if(typeof syncAllKbMentionBackdrops==='function')syncAllKbMentionBackdrops(root);
   if(shouldPin){pinChatBottom=false;scrollChatBottom();}
   if(focusKey&&!focused.isConnected&&!modal.open){
     const el=Array.from(document.querySelectorAll('[data-cmd]')).find(x=>x.dataset.cmd===focusKey&&x.dataset.key===focusId&&x.offsetWidth);

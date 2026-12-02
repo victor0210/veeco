@@ -49,6 +49,48 @@ const CTX_AGENT_PRESETS={
   },
 };
 
+function formatKbMentionsHtml(rawText, { mode = 'pill' } = {}){
+  const text=String(rawText||'');
+  const sources=(data?.knowledge_sources||[])
+    .filter(s=>s&&String(s.name||'').trim()&&(mode==='pill'||s.enabled))
+    .map(s=>String(s.name).trim());
+  const uniqueNames=Array.from(new Set(sources)).sort((a,b)=>b.length-a.length);
+  const trail=mode==='backdrop'&&text.endsWith('\n')?'\u200b':'';
+  if(!text||!uniqueNames.length||!text.includes('@'))return esc(text)+trail;
+  const escRe=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const re=new RegExp(`@(?:${uniqueNames.map(escRe).join('|')})(?![A-Za-z0-9_])`,'gi');
+  const tag=mode==='backdrop'?'mark':'span';
+  const cls=mode==='backdrop'?'kb-mention-hl':'kb-mention-pill';
+  let out='';
+  let last=0;
+  let m;
+  while((m=re.exec(text))!==null){
+    const start=m.index;
+    if(start>0&&/[A-Za-z0-9._%+-]/.test(text[start-1]))continue;
+    const mention=m[0];
+    out+=esc(text.slice(last,start));
+    out+=`<${tag} class="${cls}">${esc(mention)}</${tag}>`;
+    last=start+mention.length;
+  }
+  out+=esc(text.slice(last));
+  return out+trail;
+}
+
+function syncKbMentionBackdrop(el){
+  if(!el||!el.matches?.('textarea[data-kb-mention="1"]'))return;
+  const wrap=el.closest?.('.kb-mention-wrap');
+  const backdrop=wrap?.querySelector?.('.kb-mention-backdrop');
+  if(!backdrop)return;
+  backdrop.innerHTML=formatKbMentionsHtml(el.value||'',{mode:'backdrop'});
+  backdrop.scrollTop=el.scrollTop||0;
+  backdrop.scrollLeft=el.scrollLeft||0;
+}
+
+function syncAllKbMentionBackdrops(rootEl){
+  const scope=rootEl||document;
+  scope.querySelectorAll?.('textarea[data-kb-mention="1"]').forEach(syncKbMentionBackdrop);
+}
+
 function renderBoundKbChips({ lineId = '', threadId = '', taskId = '' } = {}){
   const bindings=data?.knowledge_bindings||{};
   const allSources=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
@@ -207,7 +249,10 @@ function renderContextualAgentDock(pageCtx){
         ${boundKbHtml}
         ${chipsHtml}
         <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
-          <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" data-kb-mention="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+          <div class="kb-mention-wrap">
+            <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draft,{mode:'backdrop'})}</div>
+            <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="1" data-kb-mention="1" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+          </div>
           <div class="composer-bar">
             <div class="composer-meta"></div>
             <div class="composer-actions">
@@ -256,7 +301,7 @@ function renderInlineCard(card){
 
 function renderMessage(msg, idx, latestCardIdx){
   if(msg.role==='user'){
-    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}"><div class="msg-bubble-user">${esc(msg.content)}</div></div>`;
+    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}"><div class="msg-bubble-user">${formatKbMentionsHtml(msg.content,{mode:'pill'})}</div></div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
   const traceHtml=tools.length
@@ -509,7 +554,10 @@ function agentView(){
               </div>
               ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||'')})}
               <form id="agentForm" class="composer-box">
-                <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
+                <div class="kb-mention-wrap">
+                  <div class="kb-mention-backdrop" aria-hidden="true"></div>
+                  <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
+                </div>
                 <div class="composer-bar">
                   <div class="composer-meta">
                     <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="更多操作与流程" data-tip-pos="top" aria-label="更多操作与流程" aria-expanded="false">${ICONS.plus}</button>
@@ -911,7 +959,10 @@ function sessionView(){
   const boundTaskKbHtml=renderBoundKbChips({lineId:t.line||'',taskId:t.id||''});
   const composerHtml=t.status==='done'
     ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
-        <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
+        <div class="kb-mention-wrap">
+          <div class="kb-mention-backdrop" aria-hidden="true"></div>
+          <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
+        </div>
         <div class="session-composer-bar">
           <div class="composer-meta">
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
@@ -925,7 +976,10 @@ function sessionView(){
         </div>
       </form>`
     :`${boundTaskKbHtml}${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''}" data-task-id="${esc(t.id)}">
-        <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(composePh)}"></textarea>
+        <div class="kb-mention-wrap">
+          <div class="kb-mention-backdrop" aria-hidden="true"></div>
+          <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(composePh)}"></textarea>
+        </div>
         <div class="session-composer-bar">
           <div class="actions">
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="uploadartifact" data-key="${esc(t.id)}" title="上传文件到任务目录" aria-label="上传文件">${ICONS.plus}</button>
@@ -1078,6 +1132,7 @@ function sessionView(){
   document.addEventListener('input',e=>{
     const t=e.target;
     if(!t?.matches?.('textarea[data-kb-mention="1"]'))return;
+    syncKbMentionBackdrop(t);
     const tok=atTokenAtCursor(t);
     if(!tok){
       if(activeEl===t)closeAtPopover();
@@ -1086,6 +1141,15 @@ function sessionView(){
     hiIdx=0;
     renderAtPopover(t,tok);
   });
+  document.addEventListener('scroll',e=>{
+    const t=e.target;
+    if(!t?.matches?.('textarea[data-kb-mention="1"]'))return;
+    const backdrop=t.closest?.('.kb-mention-wrap')?.querySelector?.('.kb-mention-backdrop');
+    if(backdrop){
+      backdrop.scrollTop=t.scrollTop||0;
+      backdrop.scrollLeft=t.scrollLeft||0;
+    }
+  },true);
   document.addEventListener('keydown',e=>{
     if(!isAtPopoverOpen()||!activeEl||e.target!==activeEl)return;
     if(typeof window.isImeEnter==='function'&&window.isImeEnter(e))return;

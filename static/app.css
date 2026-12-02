@@ -11040,3 +11040,77 @@ html[data-theme="dark"] .proposal-seg-btn.is-active {
     background: transparent;
   }
 }
+
+/* Inline @Knowledge Mention Highlight (Composer Mirror Backdrop + Sent Bubble Pill) */
+.kb-mention-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+.kb-mention-wrap textarea[data-kb-mention="1"] {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  box-sizing: border-box;
+}
+.kb-mention-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  border: 0;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.56;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  color: transparent;
+  background: transparent;
+}
+.ctx-agent-form .kb-mention-backdrop {
+  padding: 2px 4px;
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.kb-mention-hl {
+  display: inline;
+  padding: 1px 0;
+  border-radius: 4px;
+  color: transparent;
+  background: rgba(37, 99, 235, 0.13);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.13);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+html[data-theme="dark"] .kb-mention-hl,
+.skin-codex .kb-mention-hl {
+  background: rgba(96, 165, 250, 0.22);
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.22);
+}
+.kb-mention-pill {
+  display: inline;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(37, 99, 235, 0.11);
+  color: #1D4ED8;
+  font-weight: 550;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+html[data-theme="dark"] .kb-mention-pill,
+.skin-codex .kb-mention-pill {
+  background: rgba(96, 165, 250, 0.18);
+  color: #93C5FD;
+}
