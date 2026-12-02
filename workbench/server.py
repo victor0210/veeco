@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
-               goals_plans, handoff, knowledge, line_context, office, office_skins, platform_os, providers, relay_push,
+               goals_plans, handoff, knowledge, line_context, mcp_server, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -279,6 +279,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "browser_pool":browser_pool.fast_slots_summary(),
         "agent_core":agent_core.agent_status(db, store_root),
         "agent_threads":agent_core.list_threads(db),
+        "agent_proposals":mcp_server.list_proposals(db),
         "providers":prov_state,
         "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True),
         "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop),
@@ -1681,10 +1682,28 @@ def handler(store, secure=False, *, local_desktop=False):
                     line_override=line_override,
                     provider_id=data.get("provider_id"),
                     model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
+                    page_context=str(data.get("page_context") or "agent"),
                 )
                 with store.tx() as db:
                     result["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                 self.reply(200, result, headers=headers)
+                return
+            if post and path == "/api/agent/proposal/confirm":
+                with store.tx() as db:
+                    session = self.session(db)
+                    pid = str(data.get("id") or "").strip()
+                    overrides = data.get("overrides") if isinstance(data.get("overrides"), dict) else {}
+                    res = mcp_server.confirm_proposal(db, pid, overrides)
+                    res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/agent/proposal/dismiss":
+                with store.tx() as db:
+                    session = self.session(db)
+                    pid = str(data.get("id") or "").strip()
+                    prop = mcp_server.dismiss_proposal(db, pid)
+                    res = {"proposal": prop, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                self.reply(200, res, headers=headers)
                 return
             if post and path == "/api/agent/verify":
                 with store.tx() as db:

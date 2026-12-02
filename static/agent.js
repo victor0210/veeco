@@ -1,7 +1,210 @@
 'use strict';
 
+const KB_CONNECTOR_LABELS={
+  local_fs:'本地文件',
+  public_web:'公网文档',
+  feishu_doc:'飞书文档',
+  dingtalk_doc:'钉钉文档',
+  browser_session:'登录态网页',
+  mcp_source:'MCP 源',
+};
+const KB_TRIGGER_LABELS={
+  on_demand:'按需检索',
+  always_attach:'常驻参考',
+  explicit_only:'仅 @ 引用',
+};
+const CTX_AGENT_PRESETS={
+  knowledge:{
+    label:'知识库对话集成',
+    placeholder:'直接描述要接入的知识源（如飞书链接、本地 .md 文件或需登录的文档）及用途；也可随时建任务、立目标或设定时任务…',
+    hint:'统一对话协议 · 优先引导知识源接入，也支持跨页面建任务 / 立目标 / 设定时任务',
+    chips:[
+      {label:'接入飞书知识库',text:'我想接入飞书知识库 https://example.feishu.cn/wiki/demo ，只读，写方案和调研时按需参考'},
+      {label:'挂载本地 Markdown',text:'帮我把本地文档 研发规范.md 挂载到当前组织线，按需检索'},
+      {label:'接入需登录网页文档',text:'接入需要登录的线上产品文档 https://docs.example.com/internal ，只读参考'},
+      {label:'建个关联任务',text:'帮我创建一个调研任务：梳理当前组织线已接入的知识库并总结关键规范'},
+    ],
+  },
+  projects:{
+    label:'目标对话立项',
+    placeholder:'用一句话描述想达成的长期目标，或直接接入知识源、创建定时任务与普通任务…',
+    hint:'统一对话协议 · 优先引导目标立项与拆解，也支持跨页面操作',
+    chips:[
+      {label:'立项长期目标',text:'帮我设定一个长期目标：本周完成核心页面体验优化并补齐自动化回归'},
+      {label:'安排周复盘定时任务',text:'每周五下午 5 点自动汇总本周目标进度并生成复盘简报'},
+      {label:'接入参考文档',text:'接入飞书知识库 https://example.feishu.cn/wiki/okr 作为目标参考，只读按需检索'},
+    ],
+  },
+  schedules:{
+    label:'定时任务对话编排',
+    placeholder:'用自然语言描述定时周期与要做的事（如“每天早 9 点汇总进度”），也可随时立目标或建任务…',
+    hint:'统一对话协议 · 优先引导定时任务创建，也支持跨页面操作',
+    chips:[
+      {label:'每天早 9 点汇总',text:'每天早上 9 点帮我汇总一次待确认与进行中的任务进度'},
+      {label:'每周一巡检竞品',text:'每周一下午 3 点调研并整理竞品最新动态'},
+      {label:'设定长期目标',text:'帮我立项一个目标：建立稳定的每周自动化巡检与汇报闭环'},
+    ],
+  },
+  skills:{
+    label:'Skills 与工作台对话',
+    placeholder:'直接对话起草任务、接入知识源、设定目标或安排定时任务…',
+    hint:'统一对话协议 · 支持跨页面建任务 / 接入知识库 / 立目标 / 设定时任务',
+    chips:[
+      {label:'起草执行任务',text:'帮我创建一个研发任务：核对当前项目已启用的 Skills 并输出优化建议'},
+      {label:'接入规范文档',text:'把本地文档 团队规范.md 挂载为按需检索知识源'},
+      {label:'设定周期巡检',text:'每周一早上 10 点检查一次工具与环境可用状态'},
+    ],
+  },
+};
+
+function renderProposalCard(kind, pid){
+  const prop=data?.agent_proposals?.[pid];
+  if(!prop)return `<div class="inline-retired">${pill('该提案记录已归档或不可用','muted')}</div>`;
+  const st=prop.status||'pending';
+  const basePayload=prop.payload||{};
+  const ov=(typeof ctxAgentDockState!=='undefined'&&ctxAgentDockState.proposalOv?.[pid])||{};
+  const p={...basePayload,...ov};
+
+  if(kind==='knowledge_proposal'){
+    const connLbl=KB_CONNECTOR_LABELS[p.connector]||p.provider||'知识源';
+    const tmode=p.trigger_mode||'on_demand';
+    const tLbl=KB_TRIGGER_LABELS[tmode]||'按需检索';
+    const writable=Boolean(p.writable);
+    const canWrite=!['web','browser','mcp'].includes(String(p.provider||''));
+    if(st==='confirmed'){
+      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已接入知识库','ok')}<span class="chip">${esc(connLbl)}</span><span class="chip">${esc(tLbl)}</span></div><div class="row"><h3>${esc(p.name||'外部知识源')}</h3><div class="actions">${button('查看知识库','page','knowledge','btn-ghost btn-sm')}</div></div></article>`;
+    }
+    if(st==='dismissed'){
+      return `<div class="inline-retired">${pill('已取消该知识源接入提案','muted')}</div>`;
+    }
+    const authTone=p.auth_state==='ready'?'ok':(p.auth_state==='error'?'warn':'run');
+    const authLbl=p.auth_state==='ready'?'探测就绪':(p.auth_state==='needs_auth'?'需鉴权授权':(p.auth_state==='error'?'需修正地址':'待核实'));
+    const authAction=p.auth_state==='needs_auth'
+      ?(p.provider==='browser'
+        ?button('打开隔离浏览器池','page','settings','btn-sm subtle')
+        :button('前往配置凭证','page','settings','btn-sm subtle'))
+      :'';
+    return `<article class="focus-stage proposal-card is-kb" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill(authLbl,authTone)}<span class="chip">${esc(connLbl)}</span><span class="chip">${writable?'读取并追加':'只读'}</span></div></div>
+      <h3>${esc(p.name||'外部知识源')}</h3>
+      <label class="proposal-field"><span>源地址 / 文件名</span><input type="text" class="proposal-locator-in" data-proposal-field="locator" data-proposal-id="${esc(pid)}" value="${esc(p.locator||'')}" placeholder="输入文档链接、ID 或本地 .md 文件名"></label>
+      ${p.auth_hint?`<div class="proposal-auth-note"><span>${esc(p.auth_hint)}</span>${authAction}</div>`:''}
+      ${p.preview?`<div class="proposal-preview"><small>试抓预览</small><p>${esc(p.preview)}</p></div>`:''}
+      <div class="proposal-policy-row">
+        <span class="proposal-policy-lbl">触发策略</span>
+        <div class="proposal-seg">
+          ${[['on_demand','按需检索'],['always_attach','常驻参考'],['explicit_only','仅 @ 引用']].map(([mk,ml])=>
+            `<button type="button" class="proposal-seg-btn ${tmode===mk?'is-active':''}" data-cmd="proposaltmode" data-key="${esc(pid)}:${mk}">${ml}</button>`
+          ).join('')}
+        </div>
+        ${canWrite?`<button type="button" class="proposal-seg-btn ${writable?'is-active':''}" data-cmd="proposalwrite" data-key="${esc(pid)}">${writable?'已开启回写':'切换可回写'}</button>`:''}
+      </div>
+      <div class="actions">
+        ${button('确认接入','proposalconfirm',pid,'primary btn-sm')}
+        ${button('取消','proposaldismiss',pid,'btn-ghost btn-sm')}
+      </div>
+    </article>`;
+  }
+
+  if(kind==='goal_proposal'){
+    if(st==='confirmed'){
+      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已立项并启动推进','ok')}</div><div class="row"><h3>${esc(p.title||'新目标')}</h3><div class="actions">${prop.result_id?button('打开目标详情','goaldetail',prop.result_id,'btn-ghost btn-sm'):button('前往目标页','page','projects','btn-ghost btn-sm')}</div></div></article>`;
+    }
+    if(st==='dismissed'){
+      return `<div class="inline-retired">${pill('已取消该目标立项提案','muted')}</div>`;
+    }
+    const ms=Array.isArray(p.milestones)?p.milestones.slice(0,3):[];
+    return `<article class="focus-stage proposal-card is-goal" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('长期目标提案','run')}<span class="chip">${ms.length} 个里程碑</span></div></div>
+      <h3>${esc(p.title||'新建目标')}</h3>
+      ${p.summary?`<p class="hint">${esc(p.summary)}</p>`:''}
+      ${ms.length?`<ul class="proposal-ms-list">${ms.map((m,i)=>`<li><span class="mono">M${i+1}</span><span>${esc(m.title||'')}</span></li>`).join('')}</ul>`:''}
+      <div class="actions">
+        ${button('确认立项','proposalconfirm',pid,'primary btn-sm')}
+        ${button('取消','proposaldismiss',pid,'btn-ghost btn-sm')}
+      </div>
+    </article>`;
+  }
+
+  if(kind==='schedule_proposal'){
+    if(st==='confirmed'){
+      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已创建定时任务','ok')}<span class="chip">${esc(p.summary||'')}</span></div><div class="row"><h3>${esc(p.title||'定时任务')}</h3><div class="actions">${button('查看定时任务','page','schedules','btn-ghost btn-sm')}</div></div></article>`;
+    }
+    if(st==='dismissed'){
+      return `<div class="inline-retired">${pill('已取消该定时任务提案','muted')}</div>`;
+    }
+    return `<article class="focus-stage proposal-card is-sched" data-proposal-id="${esc(pid)}">
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('定时任务提案','run')}<span class="chip">${esc(p.summary||'每天 09:00')}</span></div></div>
+      <h3>${esc(p.title||'定时任务')}</h3>
+      ${p.instructions?`<p class="hint">${esc(String(p.instructions).slice(0,180))}</p>`:''}
+      <div class="actions">
+        ${button('确认创建定时任务','proposalconfirm',pid,'primary btn-sm')}
+        ${button('取消','proposaldismiss',pid,'btn-ghost btn-sm')}
+      </div>
+    </article>`;
+  }
+  return '';
+}
+
+function renderContextualAgentDock(pageCtx){
+  const ctx=String(pageCtx||'knowledge');
+  const preset=CTX_AGENT_PRESETS[ctx]||CTX_AGENT_PRESETS.knowledge;
+  const st=(typeof ctxAgentDockState!=='undefined')?ctxAgentDockState:{threads:{},open:{},sending:'',drafts:{}};
+  const thread=st.threads?.[ctx]||null;
+  const msgs=Array.isArray(thread?.messages)?thread.messages:[];
+  const isSending=st.sending===ctx;
+  const isOpen=Boolean(st.open?.[ctx]&&(msgs.length>0||isSending));
+  const draft=String(st.drafts?.[ctx]||'');
+  const latestCardIdx=new Map();
+  msgs.forEach((m,i)=>{
+    for(const c of (m.cards||[]))if(c?.kind)latestCardIdx.set(c.kind+':'+(c.id||''),i);
+  });
+  const drawerHtml=isOpen
+    ?`<div class="ctx-agent-drawer" data-ctx-drawer="${esc(ctx)}">
+        <div class="ctx-agent-drawer-head">
+          <div class="ctx-agent-drawer-title">${ICONS.spark}<strong>${esc(preset.label)}</strong><span class="ctx-agent-count">${msgs.length} 条记录</span></div>
+          <div class="ctx-agent-drawer-acts">
+            ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">完整会话回溯 ›</button>`:''}
+            <button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentnew" data-key="${esc(ctx)}">新对话</button>
+            <button type="button" class="icon-btn-xs" data-cmd="ctxagenttoggle" data-key="${esc(ctx)}" aria-label="收起对话">×</button>
+          </div>
+        </div>
+        <div class="ctx-agent-drawer-scroll" id="ctxAgentScroll_${esc(ctx)}">
+          ${msgs.slice(-8).map((m,i)=>renderMessage(m,Math.max(0,msgs.length-8)+i,latestCardIdx)).join('')}
+          ${isSending?`<div class="msg-row msg-assistant msg-typing"><div class="msg-head"><span class="agent-avatar">${ICONS.spark}</span><strong>Veeco Agent</strong></div><div class="typing-dots"><span></span><span></span><span></span><small>正在探测并生成归一化提案…</small></div></div>`:''}
+        </div>
+      </div>`
+    :(msgs.length
+      ?`<div class="ctx-agent-collapsed-bar">
+          <button type="button" class="ctx-agent-pill-toggle" data-cmd="ctxagenttoggle" data-key="${esc(ctx)}">${ICONS.spark}<span>展开本页对话与提案卡 (${msgs.length})</span></button>
+          ${thread?.id?`<button type="button" class="btn-ghost btn-sm" data-cmd="ctxagentopen" data-key="${esc(ctx)}">会话回溯 ›</button>`:''}
+        </div>`
+      :'');
+  const chipsHtml=(!isOpen&&!msgs.length)
+    ?`<div class="ctx-agent-chips">${preset.chips.map(ch=>`<button type="button" class="ctx-agent-chip" data-cmd="ctxagentchip" data-key="${esc(ctx)}" data-prompt="${esc(ch.text)}">${esc(ch.label)}</button>`).join('')}</div>`
+    :'';
+  return `<section class="ctx-agent-dock" data-ctx-agent-dock="${esc(ctx)}" aria-label="${esc(preset.label)}">
+    ${drawerHtml}
+    ${chipsHtml}
+    <form class="composer-box ctx-agent-form" data-ctx-page="${esc(ctx)}">
+      <textarea id="ctxAgentInput_${esc(ctx)}" class="ctx-agent-input" name="message" rows="2" placeholder="${esc(preset.placeholder)}" aria-label="${esc(preset.label)}" ${isSending?'disabled':''}>${esc(draft)}</textarea>
+      <div class="composer-bar">
+        <div class="composer-meta">
+          <span class="ctx-agent-hint">${ICONS.spark}<span>${esc(preset.hint)}</span></span>
+        </div>
+        <div class="composer-actions">
+          <button type="submit" class="composer-send-btn" aria-label="发送" ${isSending?'disabled':''}>${ICONS.send}</button>
+        </div>
+      </div>
+    </form>
+  </section>`;
+}
+
 function renderInlineCard(card){
   if(!card||!card.kind)return '';
+  if(['knowledge_proposal','goal_proposal','schedule_proposal'].includes(card.kind)){
+    return renderProposalCard(card.kind,card.id);
+  }
   if(card.kind==='candidate'){
     const c=data.candidates.find(x=>x.id===card.id);
     if(c)return `<div class="inline-card-wrap" data-inline-candidate="${esc(c.id)}">${focusCard(c)}</div>`;

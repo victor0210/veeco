@@ -4242,22 +4242,26 @@ function knowledgeView(){
   const sources=scoped(data.knowledge_sources||[]);
   const enabledCount=sources.filter(s=>s.enabled).length;
   const lineLbl=line?lineName(line):'全部组织线';
-  return topbar('知识库',button('添加知识源','kbadd','','primary'))+
-    `<div class="page-pad kb-page" id="knowledgePage">`+
-      `<div class="kb-lite-bar">`+
-        `<div class="kb-lite-meta">`+
-          `<span class="kb-lite-stat">已绑定 <strong>${sources.length}</strong> 个文档源</span>`+
-          `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
-          `<span class="kb-lite-stat">启用中 <strong>${enabledCount}</strong></span>`+
-          `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
-          `<span class="kb-lite-scope">${esc(lineLbl)}</span>`+
+  const dockHtml=typeof renderContextualAgentDock==='function'?renderContextualAgentDock('knowledge'):'';
+  return topbar('知识库',button('添加知识源','kbadd','','btn-ghost btn-sm'))+
+    `<div class="page-pad kb-page has-ctx-dock" id="knowledgePage">`+
+      `<div class="kb-main-scroll">`+
+        `<div class="kb-lite-bar">`+
+          `<div class="kb-lite-meta">`+
+            `<span class="kb-lite-stat">已接入 <strong>${sources.length}</strong> 个知识源</span>`+
+            `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
+            `<span class="kb-lite-stat">启用中 <strong>${enabledCount}</strong></span>`+
+            `<span class="kb-lite-sep" aria-hidden="true">·</span>`+
+            `<span class="kb-lite-scope">${esc(lineLbl)}</span>`+
+          `</div>`+
+          `<span class="kb-lite-note">统一协议归一化（按需检索 / 默认只读 / 组织线隔离），底部直接对话接入或管理</span>`+
         `</div>`+
-        `<span class="kb-lite-note">经验与避坑已内置按需自动生效，知识库能力持续规划中</span>`+
+        `<section class="kb-section">`+
+          `<div class="kb-section-head"><h2>已接入知识源</h2><small>本地文件、公网文档、飞书/钉钉与登录态网页统一归一展示与按需检索</small></div>`+
+          `${kbCards()}`+
+        `</section>`+
       `</div>`+
-      `<section class="kb-section">`+
-        `<div class="kb-section-head"><h2>外部文档源</h2><small>按组织线挂载本地 Markdown、飞书或钉钉文档（默认只读，各组织线严格隔离）</small></div>`+
-        `${kbCards()}`+
-      `</section>`+
+      `${dockHtml}`+
     `</div>`;
 }
 function renderUsageTrendSvg(byDay){
@@ -5013,7 +5017,7 @@ function schedulesView(){
           ${completed.length?`<details class="sched-group"><summary>已完成 (${completed.length})</summary><div class="sched-group-items">${completed.map(renderListRow).join('')}</div></details>`:''}
         </div>
       </aside>
-      <section class="sched-main-pane">${mainHtml}</section>
+      <section class="sched-main-pane has-ctx-dock"><div class="sched-main-body">${mainHtml}</div>${typeof renderContextualAgentDock==='function'?renderContextualAgentDock('schedules'):''}</section>
     </div>`;
 }
 function render(opts={}){

@@ -14,6 +14,44 @@ const flows={quick:'快速回复',brief:'文稿交付',research:'调研报告',b
 const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSeek',antigravity:'Antigravity',grokbot:'Grok Bot','model:openai':'OpenAI 模型','model:anthropic':'Anthropic 模型','model:gemini':'Gemini 模型','model:grok':'Grok 模型','model:deepseek':'DeepSeek 模型','model:qwen':'通义千问','model:custom':'自定义模型'};
 const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'流程编排',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
 const usageViewState={days:30,line:'',data:null,loading:false};
+const ctxAgentDockState={threads:{},open:{},sending:'',drafts:{},proposalOv:{}};
+async function sendContextualAgentTurn(pageCtx,rawText){
+  const ctx=String(pageCtx||'knowledge');
+  const text=String(rawText||'').trim();
+  if(!text||ctxAgentDockState.sending)return;
+  const existing=ctxAgentDockState.threads[ctx];
+  const curLine=line||'';
+  const reuseThread=existing&&existing.id&&String(existing.line||'')===String(curLine||'');
+  const optimisticMsg={role:'user',content:text,created:Math.floor(Date.now()/1000)};
+  if(reuseThread){
+    existing.messages=[...(existing.messages||[]),optimisticMsg];
+  }else{
+    ctxAgentDockState.threads[ctx]={id:'',line:curLine,title:text.slice(0,24),messages:[optimisticMsg]};
+  }
+  ctxAgentDockState.drafts[ctx]='';
+  ctxAgentDockState.open[ctx]=true;
+  ctxAgentDockState.sending=ctx;
+  render();
+  const scrollDock=()=>{const sc=document.getElementById('ctxAgentScroll_'+ctx);if(sc)sc.scrollTop=sc.scrollHeight;};
+  scrollDock();
+  try{
+    const payload={
+      message:text,
+      line:curLine,
+      page_context:ctx,
+      ...(reuseThread?{thread_id:existing.id}:{create_new:true}),
+    };
+    const res=await api('/api/agent/chat',payload);
+    if(res?.thread)ctxAgentDockState.threads[ctx]=res.thread;
+    if(res?.state)data=res.state;
+  }catch(err){
+    fail(err);
+  }finally{
+    ctxAgentDockState.sending='';
+    render();
+    scrollDock();
+  }
+}
 async function loadUsageSummary(days,lineId){
   const d=Math.max(1,Math.min(365,Number(days||usageViewState.days||30)));
   const l=String(lineId!==undefined?lineId:(usageViewState.line||''));
@@ -1288,7 +1326,7 @@ async function refresh(quiet=false){
       ||Boolean(document.getElementById('apOverviewPopover'))
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
-      ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.rc-profiles-bar,.rc-compose-editor'))
+      ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
       ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput'].includes(document.activeElement?.id);
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
@@ -1348,14 +1386,23 @@ function sourceCards(sources){
 function kbCards(){
   const sources=scoped(data.knowledge_sources||[]);
   if(!sources.length){
-    return '<div class="kb-empty-inline"><span>暂未绑定外部文档</span><small>按组织线添加本地 Markdown、飞书或钉钉文档作为参考知识源（默认只读，按需开启经验回写）。</small></div>';
+    return '<div class="kb-empty-inline"><span>暂未接入外部知识源</span><small>直接在下方对话框说明你要接入的飞书/钉钉链接、本地文件或需登录网页即可，Agent 会自动探测、归一化协议并给出确认卡。</small></div>';
   }
-  return '<div class="kb-grid">'+sources.map(s=>
-    '<article class="kb-source-card"><div class="kb-card-meta">'+chips(lineName(s.line),kbProviders[s.provider],s.enabled?s.health:'已停用')+'</div>'+
+  const connMap={local_fs:'本地文件',public_web:'公网文档',feishu_doc:'飞书文档',dingtalk_doc:'钉钉文档',browser_session:'登录态网页',mcp_source:'MCP 源'};
+  const modeMap={on_demand:'按需检索',always_attach:'常驻参考',explicit_only:'仅 @ 引用'};
+  return '<div class="kb-grid">'+sources.map(s=>{
+    const connLbl=connMap[s.connector]||kbProviders[s.provider]||s.provider;
+    const modeLbl=modeMap[s.trigger_mode||'on_demand']||'按需检索';
+    const canWrite=!['web','browser','mcp'].includes(String(s.provider||''));
+    return '<article class="kb-source-card"><div class="kb-card-meta">'+chips(lineName(s.line),connLbl,modeLbl,s.enabled?s.health:'已停用')+'</div>'+
     '<h3 class="kb-card-title">'+esc(s.name)+'</h3><p class="kb-card-locator">'+esc(s.locator)+'</p>'+
     '<p class="kb-card-sub">'+esc((s.writable?'读取并追加新经验':'只读')+(s.synced?' · 最近读取 '+time(s.synced):'')+(s.pending?' · 待核实或待写入 '+s.pending+' 项':''))+'</p>'+
     '<div class="actions">'+(s.enabled?button('立即同步','kbrefresh',s.id,'btn-sm'):'')+
-    button(s.enabled?'停用':'启用','kbenabled',s.id,'btn-sm')+button(s.writable?'关闭回写':'开启回写','kbwritable',s.id,'btn-sm')+button('移除','kbremove',s.id,'btn-sm subtle')+'</div></article>').join('')+'</div>';
+    button('策略：'+modeLbl,'kbcyclemode',s.id,'btn-sm')+
+    button(s.enabled?'停用':'启用','kbenabled',s.id,'btn-sm')+
+    (canWrite?button(s.writable?'关闭回写':'开启回写','kbwritable',s.id,'btn-sm'):'')+
+    button('移除','kbremove',s.id,'btn-sm subtle')+'</div></article>';
+  }).join('')+'</div>';
 }
 function form(id,body,submit,opts={}){const acts=opts.compact?'<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">取消</button><button type="submit" class="primary">'+esc(submit)+'</button></div>':'<button class="primary">'+esc(submit)+'</button>';return '<form id="'+id+'">'+body+acts+'</form>';}
 async function openConnectMobileModal(){
@@ -3153,6 +3200,93 @@ async function command(cmd,key,triggerEl=null){
       if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===key)officeState.taskDetail=fresh;
       data=await api('/api/state');
       render();toast('已压缩历史轮次以节省上下文');
+      break;
+    }
+    case 'ctxagentchip':{
+      const ctx=String(key||'knowledge');
+      const promptTxt=String(triggerEl?.dataset?.prompt||'').trim();
+      ctxAgentDockState.drafts[ctx]=promptTxt;
+      const inp=document.getElementById('ctxAgentInput_'+ctx);
+      if(inp){inp.value=promptTxt;inp.focus();inp.setSelectionRange(promptTxt.length,promptTxt.length);}
+      else render();
+      break;
+    }
+    case 'ctxagenttoggle':{
+      const ctx=String(key||'knowledge');
+      ctxAgentDockState.open[ctx]=!ctxAgentDockState.open[ctx];
+      render();
+      break;
+    }
+    case 'ctxagentnew':{
+      const ctx=String(key||'knowledge');
+      delete ctxAgentDockState.threads[ctx];
+      ctxAgentDockState.open[ctx]=false;
+      ctxAgentDockState.drafts[ctx]='';
+      render();
+      break;
+    }
+    case 'ctxagentopen':{
+      const ctx=String(key||'knowledge');
+      const th=ctxAgentDockState.threads[ctx];
+      if(th?.id){
+        activeThread=await api('/api/agent/thread/'+th.id);
+        page='agent';
+        render();
+        scrollChatBottom();
+      }
+      break;
+    }
+    case 'proposaltmode':{
+      const [pid,mode]=String(key||'').split(':');
+      if(pid&&mode){
+        ctxAgentDockState.proposalOv[pid]={...(ctxAgentDockState.proposalOv[pid]||{}),trigger_mode:mode};
+        render();
+      }
+      break;
+    }
+    case 'proposalwrite':{
+      const pid=String(key||'');
+      const prop=data?.agent_proposals?.[pid];
+      if(pid&&prop){
+        const curOv=ctxAgentDockState.proposalOv[pid]||{};
+        const curVal=curOv.writable!==undefined?Boolean(curOv.writable):Boolean(prop.payload?.writable);
+        ctxAgentDockState.proposalOv[pid]={...curOv,writable:!curVal};
+        render();
+      }
+      break;
+    }
+    case 'proposalconfirm':{
+      const pid=String(key||'');
+      const ov={...(ctxAgentDockState.proposalOv[pid]||{})};
+      const locIn=document.querySelector(`.proposal-locator-in[data-proposal-id="${CSS.escape(pid)}"]`);
+      if(locIn)ov.locator=String(locIn.value||'').trim();
+      const res=await api('/api/agent/proposal/confirm',{id:pid,overrides:ov});
+      if(res?.state)data=res.state;
+      delete ctxAgentDockState.proposalOv[pid];
+      render();
+      const k=res?.proposal?.kind;
+      toast(k==='knowledge_proposal'?'已接入知识库并开始同步':(k==='goal_proposal'?'已立项并启动首个里程碑':'已创建定时任务'));
+      break;
+    }
+    case 'proposaldismiss':{
+      const pid=String(key||'');
+      const res=await api('/api/agent/proposal/dismiss',{id:pid});
+      if(res?.state)data=res.state;
+      delete ctxAgentDockState.proposalOv[pid];
+      render();
+      toast('已取消该提案');
+      break;
+    }
+    case 'kbcyclemode':{
+      const s=(data.knowledge_sources||[]).find(x=>x.id===key);
+      if(!s)break;
+      const order=['on_demand','always_attach','explicit_only'];
+      const curIdx=order.indexOf(s.trigger_mode||'on_demand');
+      const nextMode=order[(curIdx+1)%order.length];
+      await api('/api/knowledge/policy',{id:s.id,version:s.version,trigger_mode:nextMode});
+      await refresh();
+      const lbl={on_demand:'按需检索',always_attach:'常驻参考',explicit_only:'仅 @ 引用'}[nextMode];
+      toast('触发策略已切换为：'+lbl);
       break;
     }
     case 'usagedays':{
@@ -5138,8 +5272,35 @@ document.addEventListener('change',async e=>{
   }
   if(e.target.dataset.check){if(e.target.checked)selected.add(e.target.dataset.check);else selected.delete(e.target.dataset.check);render();}
 });
+document.addEventListener('input',e=>{
+  if(e.target?.classList?.contains('ctx-agent-input')){
+    const ctx=e.target.closest('.ctx-agent-form')?.dataset?.ctxPage||'';
+    if(ctx)ctxAgentDockState.drafts[ctx]=e.target.value;
+    e.target.style.height='auto';
+    e.target.style.height=Math.min(160,Math.max(46,e.target.scrollHeight))+'px';
+    return;
+  }
+  if(e.target?.classList?.contains('proposal-locator-in')){
+    const pid=e.target.dataset.proposalId||'';
+    if(pid)ctxAgentDockState.proposalOv[pid]={...(ctxAgentDockState.proposalOv[pid]||{}),locator:e.target.value};
+  }
+});
+document.addEventListener('keydown',e=>{
+  if(e.target?.classList?.contains('ctx-agent-input')&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
+    e.preventDefault();
+    const formEl=e.target.closest('.ctx-agent-form');
+    const ctx=formEl?.dataset?.ctxPage||'knowledge';
+    sendContextualAgentTurn(ctx,e.target.value);
+  }
+});
 document.addEventListener('submit',async e=>{
   e.preventDefault();const f=e.target;
+  if(f.classList?.contains('ctx-agent-form')){
+    const ctx=f.dataset.ctxPage||'knowledge';
+    const raw=String(f.elements.message?.value||'').trim();
+    if(raw)await sendContextualAgentTurn(ctx,raw);
+    return;
+  }
   if(f.id==='agentForm'){
     const rawMsg=String(f.elements.message?.value||'').trim();
     const isDraft=!activeThread||activeThread.isDraft||!activeThread.id;

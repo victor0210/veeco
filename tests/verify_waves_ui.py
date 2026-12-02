@@ -164,14 +164,36 @@ def main():
             b.locator("#themeToggle").click()
             b.wait_for_timeout(180)
             b.screenshot(path=str(OUT_DIR / "02-usage-light.png"))
-            # Also check simplified Knowledge page
+            # Also check simplified Knowledge page + Unified Agentic Dock (KB integration + cross-domain task + traceability)
             b.locator('#nav [data-key="knowledge"]').click()
             b.locator("#knowledgePage").wait_for()
             assert b.locator("#kbUsageBand").count() == 0
+            b.locator("#ctxAgentInput_knowledge").wait_for()
             b.screenshot(path=str(OUT_DIR / "02b-knowledge-light.png"))
             b.locator("#themeToggle").click()
             b.wait_for_timeout(150)
             b.screenshot(path=str(OUT_DIR / "02c-knowledge-dark.png"))
+
+            # Conversational Feishu KB integration -> normalized proposal card -> confirm
+            b.locator("#ctxAgentInput_knowledge").fill("我想接入飞书 https://demo.feishu.cn/wiki/abc999 的《产品规范库》，只读，调研时按需参考")
+            b.locator("#ctxAgentInput_knowledge").press("Enter")
+            b.locator('#knowledgePage .proposal-card.is-kb').wait_for()
+            assert "飞书文档" in b.locator('#knowledgePage .proposal-card.is-kb').inner_text()
+            assert "按需检索" in b.locator('#knowledgePage .proposal-card.is-kb').inner_text()
+            b.screenshot(path=str(OUT_DIR / "02d-knowledge-agentic-proposal-dark.png"))
+            b.locator('#knowledgePage .proposal-card.is-kb [data-cmd="proposalconfirm"]').click()
+            b.locator('#knowledgePage .kb-source-card', has_text="产品规范库").wait_for()
+            assert "飞书文档" in b.locator('#knowledgePage .kb-source-card').first.inner_text()
+            assert "按需检索" in b.locator('#knowledgePage .kb-source-card').first.inner_text()
+
+            # Cross-domain: create a normal task right from Knowledge page dock + verify traceability
+            b.locator("#ctxAgentInput_knowledge").fill("帮我创建一个调研任务：梳理刚接入的产品规范库核心要点")
+            b.locator("#ctxAgentInput_knowledge").press("Enter")
+            b.locator('#knowledgePage .inline-card-wrap[data-inline-candidate]').wait_for()
+            b.screenshot(path=str(OUT_DIR / "02e-knowledge-cross-domain-dark.png"))
+            b.locator('#knowledgePage [data-cmd="ctxagentopen"][data-key="knowledge"]').click()
+            b.locator("#agentInput").wait_for()
+            assert "产品规范库" in b.locator(".chat-stream").inner_text()
 
             # 2. Running Task Queue Bar + Context Meter Pill (below answer, borderless compact model picker)
             b.evaluate(f"openSession('task', '{run_tid}')")

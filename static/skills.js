@@ -294,6 +294,7 @@ function skillsView() {
         `</div>` +
       `</section>` +
       `<div id="skillsListRegion" class="sk-list-region">${renderSkillsListHtml()}</div>` +
+      `${typeof renderContextualAgentDock === 'function' ? renderContextualAgentDock('skills') : ''}` +
     `</div>`;
 }
 

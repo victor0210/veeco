@@ -1340,7 +1340,8 @@ def claim(db, available, line=None, *, remote=False):
             seen_ids = {r["id"] for r in explicit_refs}
             notes = list(explicit_refs) + [n for n in auto_notes if n["id"] not in seen_ids]
             from .knowledge import context as knowledge_context
-            documents = knowledge_context(db,c["line"])
+            kb_query = f"{c['title']} {c['body'][:400]} {c['criteria'][:200]}"
+            documents = knowledge_context(db, c["line"], query=kb_query, flow=c["flow"])
             notes.extend(documents)
             if documents:
                 event(db,c["id"],"knowledge","本阶段知识版本："+pack([

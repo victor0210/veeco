@@ -37,6 +37,27 @@ _BLOCKED_INTENT_RE = re.compile(r"(?:例外|阻塞|异常|卡住|回执|失败|\
 _ACTIVE_INTENT_RE = re.compile(r"(?:进度|进行中|执行中|跑得怎么样|运行中|\brunning\b|\bactive\b)", re.I)
 _DONE_INTENT_RE = re.compile(r"(?:交付|报告|结果|已完成|产物|\bdone\b|\bdeliverable\b)", re.I)
 _KNOWLEDGE_INTENT_RE = re.compile(r"(?:知识|经验|手册|规范|检查项|反馈|\bknowledge\b)", re.I)
+_KB_CONNECT_INTENT_RE = re.compile(
+    r"(?:(?:接入|集成|绑定|挂载|关联|导入|同步|连接|添加).{0,24}(?:知识库|知识源|文档|飞书|钉钉|notion|confluence|语雀|网页|本地|目录|vault|markdown|\.md|https?://))"
+    r"|(?:(?:飞书|钉钉|notion|confluence|语雀|https?://[^\s]+).{0,24}(?:知识库|知识源|文档|接入|集成|挂载|绑定|同步|只读|回写))",
+    re.I,
+)
+_GOAL_INTENT_RE = re.compile(
+    r"(?:(?:设定|设置|新建|创建|立项|新增|制定|定一个?).{0,10}(?:长期)?目标)|(?:目标立项|拆解里程碑|\bcreate\s+goal\b|\bset\s+goal\b)",
+    re.I,
+)
+_SCHEDULE_INTENT_RE = re.compile(
+    r"(?:(?:设置|创建|新建|加一个?|安排).{0,8}(?:定时|定期|周期|循环|提醒))|(?:(?:每天|每日|每周|每星期|每月|每(?:隔)?\s*\d+\s*小时|工作日|周一到周五).{1,36}(?:执行|汇总|发|查|巡检|生成|提醒|同步|跑|报告|复盘))",
+    re.I,
+)
+_PAGE_CONTEXT_HINTS = {
+    "knowledge": "当前位于「知识库」视图：优先引导用户以对话方式集成、探测、调整或检索各类异构知识源（调用 propose_knowledge_source / search_knowledge），同时完全支持跨页面直接创建任务、设定目标或安排定时任务。",
+    "projects": "当前位于「长期目标」视图：优先引导立项与里程碑拆解（调用 propose_goal），同时完全支持直接接入知识源、创建定时任务或起草待确认任务。",
+    "schedules": "当前位于「定时任务」视图：优先引导解析周期并生成定时任务提案（调用 propose_schedule），同时完全支持直接设定目标、接入知识源或起草待确认任务。",
+    "skills": "当前位于「Skills」视图：可协助讨论技能组合，同时完全支持直接起草任务、接入知识源、设定目标或创建定时任务。",
+    "workflow": "当前位于「流程编排」视图：可协助编排流程或跨页面起草任务、设定目标、接入知识源与定时任务。",
+    "agent": "当前位于「Agent 工作台」主对话视图：用户可直接在一个会话内完成任务交办、目标立项、定时任务创建与知识库集成，全部走统一结构化确认卡。",
+}
 _ENGINE_INTENT_RE = re.compile(r"(?:引擎|codex|deepseek|模型|就绪|配置|\bengine\b)", re.I)
 _COMPUTER_USE_INTENT_RE = re.compile(r"(?:computer[-_\s]?use|操作电脑|控制电脑|授权.*?电脑|桌面操作|使用我的电脑|操控电脑)", re.I)
 _COMPUTER_USE_QUERY_RE = re.compile(r"(?:哪些|哪个|支不支持|支持情况|能支持|能不能|支持吗|可用吗|怎么用)", re.I)
@@ -347,6 +368,12 @@ def _summarize_tool_result(name: str, result: dict) -> str:
         return f"列出 {len(result.get('workflows') or [])} 个固定流程"
     if name == "draft_candidate":
         return f"已起草待确认候选「{result.get('title','')}」"
+    if name == "propose_knowledge_source":
+        return f"已生成知识源接入协议「{result.get('name','')}」({result.get('connector','')})"
+    if name == "propose_goal":
+        return f"已生成目标立项提案「{result.get('title','')}」"
+    if name == "propose_schedule":
+        return f"已生成定时任务提案「{result.get('title','')}」({result.get('summary','')})"
     if name == "propose_card":
         return f"挂载 {result.get('kind','')} 交互卡"
     return "已完成"
@@ -389,6 +416,7 @@ def _system_prompt(
     *,
     runtime_label: str = "",
     model_name: str = "",
+    page_context: str = "agent",
 ) -> str:
     brief = ScopedToolbox(store, line=line).call("get_workspace_briefing", {})
     counts = brief["counts"]
@@ -397,6 +425,7 @@ def _system_prompt(
     cu_unsupported = "、".join(k for k, v in (cu.get("engines") or {}).items() if not v.get("supported")) or "deepseek、grokbot、local"
     scope_desc = f"单一组织线 `{line}`（严格隔离，禁止读取或操作其他组织线）" if line else "全部组织线只读总览（起草新任务未指定时默认归入 `personal`）"
     proj_block = _format_project_prompt_block(store, line, user_text=user_text)
+    ctx_hint = _PAGE_CONTEXT_HINTS.get(str(page_context or "agent").strip().lower(), _PAGE_CONTEXT_HINTS["agent"])
     rt = str(runtime_label or "").strip()
     md = str(model_name or "").strip()
     if rt and md:
@@ -411,12 +440,13 @@ def _system_prompt(
         "你是 Veeco 个人 AI 工作台的主协作智能体。\n"
         + runtime_line
         + f"当前组织线作用域：{scope_desc}。\n"
+        + f"当前窗口上下文：{ctx_hint}\n"
         + proj_block +
         f"实时概览：待确认 {counts['pending_candidates']} 项、例外停靠 {counts['blocked']} 项、推进中 {counts['active']} 项、已交付 {counts['done']} 项。\n"
         f"本机 Computer-Use（授权操作电脑）探测：{'已就绪' if cu.get('enabled') else '未就绪'}；仅支持 {cu_supported}；不支持 {cu_unsupported}。\n"
         "必须遵守的产品安全铁律：\n"
-        "1. 新任务必须由用户本人点击界面按钮确认。绝对不要把用户的『同意/确认/派工』口头回复当作确认成功；遇到这类消息，调用 list_candidates 与 propose_card 把待确认决策卡呈现出来，明确告知由本人点击按钮。\n"
-        "2. 需要新建或整理任务时，只调用 draft_candidate 生成『待确认 (pending)』候选并附上卡片。\n"
+        "1. 新任务、知识源接入、目标立项与定时任务创建必须由用户本人点击界面确认卡按钮生效。绝对不要把用户的口头回复当作已确认；请调用 draft_candidate / propose_knowledge_source / propose_goal / propose_schedule 生成结构化提案卡。\n"
+        "2. 无论用户在哪个页面发起对话，都要支持跨能力协同（例如在主会话里设定目标/定时任务/接入知识库，或在知识库页直接起草新任务），优先结合当前窗口上下文理解简短指令。\n"
         "3. 当用户在对话中授权使用电脑（computer-use）完成本机操作时：调用 draft_candidate 且显式设置 `exec_mode=\"computer_use\"`、仅分配受支持的引擎（优先 antigravity，其次 codex）；绝对禁止将 deepseek、grokbot、local 或 archive 流程分配到 `computer_use`。\n"
         "4. 回答要简洁、冷静、商业专业、立足工具实际返回值；不要编造不存在的数据或声明已发布/已发送。"
     )
@@ -529,12 +559,12 @@ def run_codex_deepseek_turn(store: Store, line: str, user_text: str, history: li
     return reply_text, traces, cards
 
 
-def run_provider_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, provider_cfg: dict, *, chat_fn=None, effort: str = ""):
+def run_provider_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, provider_cfg: dict, *, chat_fn=None, effort: str = "", page_context: str = "agent", thread_id: str = ""):
     """Execute multi-round pluggable AI provider tool calling using ScopedToolbox."""
     caller = chat_fn or (lambda p: providers.call_provider_chat(provider_cfg, p))
-    toolbox = ScopedToolbox(store, line=line)
+    toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
     prov_label = str((provider_cfg or {}).get("label") or (provider_cfg or {}).get("id") or "").strip()
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -588,11 +618,11 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
     return final_text, traces, toolbox.emitted_cards
 
 
-def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, *, chat_fn=None):
+def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, *, chat_fn=None, page_context: str = "agent", thread_id: str = ""):
     """Execute multi-round DeepSeek Chat Completions tool calling using ScopedToolbox."""
     caller = chat_fn or call_deepseek_chat
-    toolbox = ScopedToolbox(store, line=line)
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model)}]
+    toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
@@ -668,10 +698,11 @@ def _infer_draft_fields(user_text: str):
     return title, body, flow
 
 
-def run_local_deterministic_turn(store: Store, line: str, user_text: str, history: list[dict]):
+def run_local_deterministic_turn(store: Store, line: str, user_text: str, history: list[dict], *, page_context: str = "agent", thread_id: str = ""):
     """Zero-network deterministic orchestrator over ScopedToolbox."""
-    toolbox = ScopedToolbox(store, line=line)
+    toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
     traces = []
+    ctx = str(page_context or "agent").strip().lower()
 
     def invoke(name, args=None):
         t0 = time.monotonic()
@@ -680,7 +711,14 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
         return res
 
     text = user_text.strip()
-    is_confirm = bool(_CONFIRM_INTENT_RE.search(text)) and not bool(_DRAFT_INTENT_RE.search(text))
+    has_url = bool(re.search(r"https?://[^\s]+", text, re.I))
+    has_md_file = bool(re.search(r"[^\s/\\]+\.(?:md|txt)\b", text, re.I))
+    explicit_goal = bool(_GOAL_INTENT_RE.search(text))
+    explicit_sched = bool(_SCHEDULE_INTENT_RE.search(text))
+    explicit_kb_connect = bool(_KB_CONNECT_INTENT_RE.search(text))
+    explicit_task_draft = bool(re.search(r"(?:(?:新建|创建|建|起草|生成|交办)(?:一条|一个)?(?:调研|研发|文稿|归档|执行)?(?:任务|候选)|交办|起草|写成|整理成|调研报告|\bcreate\s+task\b)", text, re.I))
+
+    is_confirm = bool(_CONFIRM_INTENT_RE.search(text)) and not (explicit_task_draft or explicit_kb_connect or explicit_goal or explicit_sched or bool(_DRAFT_INTENT_RE.search(text)))
     if is_confirm:
         cands = invoke("list_candidates")["candidates"]
         if cands:
@@ -753,6 +791,60 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
             f"当前宿主已启用**授权操作电脑（Computer-Use）**。为确保安全，只有支持本地操控的节点才会被分配：\n\n"
             + "\n".join(summary_lines)
             + "\n\n你可以直接在指令中说明要在本机执行的操作，或在工作台输入框把执行模式切换为 **「授权操作电脑」**。",
+            traces,
+            toolbox.emitted_cards,
+        )
+
+    # Cross-domain Agentic proposals (priority guided by page_context, never restricted to one page)
+    wants_kb_connect = (not explicit_task_draft and not explicit_goal and not explicit_sched) and (
+        explicit_kb_connect
+        or (
+            ctx == "knowledge"
+            and (has_url or has_md_file or bool(re.search(r"飞书|钉钉|网页|本地|目录|知识|文档|notion|confluence|语雀|mcp|登录|接入|挂载|集成", text, re.I)))
+            and not bool(re.search(r"^(?:查一下|搜索|检索|看看有哪些|有哪些)", text))
+        )
+    )
+    if wants_kb_connect:
+        plan = invoke("propose_knowledge_source", {"text": text})
+        tmode_cn = {"on_demand": "按需检索", "always_attach": "常驻参考", "explicit_only": "仅 @ 引用"}.get(plan.get("trigger_mode"), "按需检索")
+        acc_cn = "读取并追加" if plan.get("writable") else "只读"
+        auth_note = f"\n\n**鉴权提示**：{plan['auth_hint']}" if plan.get("auth_hint") else ""
+        return (
+            f"已为你归一化生成知识源接入方案：**{plan['name']}**（驱动：`{plan['connector']}` · 策略：`{tmode_cn}` · 权限：`{acc_cn}`）。"
+            f"{auth_note}\n\n请核对下方接入卡参数（可直接微调触发策略或地址），点击 **「确认接入」** 正式生效。",
+            traces,
+            toolbox.emitted_cards,
+        )
+
+    wants_goal = explicit_goal or (
+        ctx == "projects"
+        and not explicit_task_draft
+        and not explicit_sched
+        and not explicit_kb_connect
+        and len(text) >= 6
+    )
+    if wants_goal:
+        gplan = invoke("propose_goal", {"intent": text})
+        ms_count = len(gplan.get("milestones") or [])
+        return (
+            f"已为你起草长期目标提案：**{gplan['title']}**（已自动拆解 {ms_count} 个推进里程碑）。\n\n"
+            "请核对下方目标立项卡，点击 **「确认立项」** 后将创建目标并启动首个里程碑。",
+            traces,
+            toolbox.emitted_cards,
+        )
+
+    wants_sched = explicit_sched or (
+        ctx == "schedules"
+        and not explicit_task_draft
+        and not explicit_goal
+        and not explicit_kb_connect
+        and len(text) >= 4
+    )
+    if wants_sched:
+        splan = invoke("propose_schedule", {"text": text})
+        return (
+            f"已解析定时任务提案：**{splan['title']}**（周期：**{splan['summary']}**）。\n\n"
+            "请核对下方卡片，点击 **「确认创建定时任务」** 立即生效并绑定至本会话便于回溯。",
             traces,
             toolbox.emitted_cards,
         )
@@ -847,6 +939,7 @@ def chat_turn(
     line_override: str | None = None,
     provider_id: str | None = None,
     model_params: dict | None = None,
+    page_context: str = "agent",
 ) -> dict:
     """Execute one Agent conversation turn without holding any SQLite write lock during LLM/CLI calls."""
     clean_text = field({"body": user_text}, "body", 20000).strip()
@@ -924,17 +1017,22 @@ def chat_turn(
     fallback_note = ""
     live_verified = False
     actual_runtime = preferred
+    clean_ctx = str(page_context or "agent").strip().lower() or "agent"
     if preferred == "provider-direct" and active_prov:
         try:
             reply_text, traces, cards = run_provider_direct_turn(
                 store, target_line, clean_text, history, chosen_model, active_prov,
                 effort=norm_params.get("effort", ""),
+                page_context=clean_ctx,
+                thread_id=thread_id,
             )
             live_verified = True
         except Problem as exc:
             fallback_note = f"{active_prov['label']} 调用未通过（{exc}），已自动降级本地确定性编排。\n\n"
             actual_runtime = "local-deterministic"
-            reply_text, traces, cards = run_local_deterministic_turn(store, target_line, clean_text, history)
+            reply_text, traces, cards = run_local_deterministic_turn(
+                store, target_line, clean_text, history, page_context=clean_ctx, thread_id=thread_id,
+            )
     elif preferred == "codex-deepseek":
         try:
             reply_text, traces, cards = run_codex_deepseek_turn(store, target_line, clean_text, history, chosen_model)
@@ -943,15 +1041,21 @@ def chat_turn(
             if status["deepseek_key_configured"]:
                 fallback_note = f"Codex CLI 调用未通过（{exc}），已自动切换 DeepSeek 直连工具引擎。\n\n"
                 actual_runtime = "deepseek-direct"
-                reply_text, traces, cards = run_deepseek_direct_turn(store, target_line, clean_text, history, chosen_model)
+                reply_text, traces, cards = run_deepseek_direct_turn(
+                    store, target_line, clean_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id,
+                )
                 live_verified = True
             else:
                 raise
     elif preferred == "deepseek-direct":
-        reply_text, traces, cards = run_deepseek_direct_turn(store, target_line, clean_text, history, chosen_model)
+        reply_text, traces, cards = run_deepseek_direct_turn(
+            store, target_line, clean_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id,
+        )
         live_verified = True
     else:
-        reply_text, traces, cards = run_local_deterministic_turn(store, target_line, clean_text, history)
+        reply_text, traces, cards = run_local_deterministic_turn(
+            store, target_line, clean_text, history, page_context=clean_ctx, thread_id=thread_id,
+        )
 
     if fallback_note:
         reply_text = fallback_note + reply_text

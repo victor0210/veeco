@@ -1284,9 +1284,13 @@
       </article>`;
     }).join('');
 
-    const bodyHtml = `<section class="page-pad goals-page">
-      ${filterBar}
-      ${cardsHtml ? `<div class="grid goals-grid">${cardsHtml}</div>` : empty('尚无匹配的目标', '只需输入一句话目标，系统会自动补全成功标准与推进里程碑，全程自主推进只在卡点或终验时叫你。')}
+    const dockHtml = typeof renderContextualAgentDock === 'function' ? renderContextualAgentDock('projects') : '';
+    const bodyHtml = `<section class="page-pad goals-page has-ctx-dock">
+      <div class="goals-main-body">
+        ${filterBar}
+        ${cardsHtml ? `<div class="grid goals-grid">${cardsHtml}</div>` : empty('尚无匹配的目标', '直接在下方输入一句话目标，系统会自动补全成功标准与推进里程碑，全程自主推进只在卡点或终验时叫你。')}
+      </div>
+      ${dockHtml}
     </section>`;
     return topbar('目标', button('新增目标', 'goal', '', 'primary')) + bodyHtml;
   }

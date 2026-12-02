@@ -481,6 +481,95 @@ class AgentCoreTests(unittest.TestCase):
             rows_after = {r["id"]: r for r in agent_core.list_threads(db)}
             self.assertEqual(rows_after[tid]["last_excerpt"], "已定位到旧版 Admin 后台入口与仓库路径。")
 
+    def test_unified_agentic_cross_domain_proposals_and_normalized_kb_protocol(self):
+        from workbench import knowledge, mcp_server
+
+        with self.store.tx() as db:
+            th_agent = agent_core.create_thread(db, line="personal", title="主会话", store_root=self.store.root)
+            th_kb = agent_core.create_thread(db, line="personal", title="知识库会话", store_root=self.store.root)
+
+        with patch.dict(os.environ, {"APLIOT_AGENT_MODE": "local"}):
+            # 1) In normal chat (page_context="agent"), set a Goal -> goal_proposal card -> confirm idempotently
+            r_goal = agent_core.chat_turn(
+                self.store, th_agent["id"], "帮我设定一个长期目标：本月完成移动端验收优化并补齐自动化回归", page_context="agent"
+            )
+            g_cards = [c for c in r_goal["assistant_message"]["cards"] if c["kind"] == "goal_proposal"]
+            self.assertEqual(len(g_cards), 1)
+            with self.store.tx() as db:
+                c1 = mcp_server.confirm_proposal(db, g_cards[0]["id"])
+                c2 = mcp_server.confirm_proposal(db, g_cards[0]["id"])
+                self.assertTrue(c2["idempotent"])
+                self.assertEqual(c1["result_id"], c2["result_id"])
+                self.assertEqual(one(db, "SELECT count(*) AS n FROM goals")["n"], 1)
+
+            # 2) In normal chat (page_context="agent"), set a Schedule -> schedule_proposal card -> confirm
+            r_sched = agent_core.chat_turn(
+                self.store, th_agent["id"], "每天早上 9 点帮我汇总一次项目进度", page_context="agent"
+            )
+            s_cards = [c for c in r_sched["assistant_message"]["cards"] if c["kind"] == "schedule_proposal"]
+            self.assertEqual(len(s_cards), 1)
+            with self.store.tx() as db:
+                sc = mcp_server.confirm_proposal(db, s_cards[0]["id"])
+                self.assertTrue(sc["result_id"])
+                srow = one(db, "SELECT title, repeat_kind, time_of_day, session_id FROM schedules WHERE id=?", (sc["result_id"],))
+                self.assertEqual(srow["repeat_kind"], "daily")
+                self.assertEqual(srow["time_of_day"], "09:00")
+                self.assertEqual(srow["session_id"], th_agent["id"])
+
+            # 3) In Knowledge page (page_context="knowledge"), integrate Feishu KB via natural language
+            r_kb = agent_core.chat_turn(
+                self.store,
+                th_kb["id"],
+                "我想集成我飞书 https://demo.feishu.cn/wiki/abc123 的《产品需求库》，只读，调研时按需参考",
+                page_context="knowledge",
+            )
+            kb_cards = [c for c in r_kb["assistant_message"]["cards"] if c["kind"] == "knowledge_proposal"]
+            self.assertEqual(len(kb_cards), 1)
+            with self.store.tx() as db:
+                prop = mcp_server.get_proposal(db, kb_cards[0]["id"])
+                self.assertEqual(prop["payload"]["provider"], "feishu")
+                self.assertEqual(prop["payload"]["connector"], "feishu_doc")
+                self.assertEqual(prop["payload"]["trigger_mode"], "on_demand")
+                self.assertFalse(prop["payload"]["writable"])
+                res_kb = mcp_server.confirm_proposal(db, kb_cards[0]["id"])
+                listed = knowledge.listing(db)
+                hit = next(x for x in listed if x["id"] == res_kb["result_id"])
+                self.assertEqual(hit["name"], "产品需求库")
+                self.assertEqual(hit["connector"], "feishu_doc")
+                self.assertEqual(hit["trigger_mode"], "on_demand")
+                self.assertIn("research", hit["applicable_flows"])
+
+            # 4) Right inside Knowledge page (page_context="knowledge"), create a normal task!
+            r_task = agent_core.chat_turn(
+                self.store,
+                th_kb["id"],
+                "帮我创建一个调研任务：梳理刚接入的产品需求库并输出关键风险",
+                page_context="knowledge",
+            )
+            t_cards = [c for c in r_task["assistant_message"]["cards"] if c["kind"] == "candidate"]
+            self.assertEqual(len(t_cards), 1)
+
+            # 5) Verify normalized on_demand vs explicit_only gating prevents context bloat
+            with self.store.tx() as db:
+                src_od = knowledge.configure(db, "add", {
+                    "line": "personal", "provider": "local", "name": "支付风控规范", "locator": "pay.md",
+                    "writable": False, "trigger_mode": "on_demand",
+                })["id"]
+                src_ex = knowledge.configure(db, "add", {
+                    "line": "personal", "provider": "local", "name": "私密清单", "locator": "secret.md",
+                    "writable": False, "trigger_mode": "explicit_only",
+                })["id"]
+                db.execute("UPDATE knowledge_sources SET fingerprint='h1', content='支付风控退款拦截规则与校验口径' WHERE id=?", (src_od,))
+                db.execute("UPDATE knowledge_sources SET fingerprint='h2', content='只有显式提及才注入的内容' WHERE id=?", (src_ex,))
+                # Unrelated query -> 0 injected docs
+                self.assertEqual(knowledge.context(db, "personal", query="整理新款咖啡豆烘培风味菜单"), [])
+                # Relevant query -> only on_demand matching doc
+                rel_ctx = knowledge.context(db, "personal", query="排查支付风控退款校验异常")
+                self.assertEqual([d["id"] for d in rel_ctx], [src_od])
+                # Explicit @mention -> injects explicit_only doc
+                exp_ctx = knowledge.context(db, "personal", query="请参考 @私密清单 核对")
+                self.assertEqual([d["id"] for d in exp_ctx], [src_ex])
+
 
 if __name__ == "__main__":
     unittest.main()

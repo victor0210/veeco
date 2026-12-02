@@ -5,9 +5,257 @@ from pathlib import Path
 import re
 import sys
 
-from . import knowledge, workflows
+from . import goals_plans, knowledge, schedules, workflows
 from .agents import available as available_agents, computer_use_capabilities, validate_computer_use_assignment
-from .store import AGENTS, FLOWS, Problem, Store, create_candidate, one, rows, uid
+from .store import AGENTS, FLOWS, Problem, Store, create_candidate, now, one, rows, uid
+
+_PROPOSAL_PREFIX = "agent_proposal:"
+_WEEKDAY_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 0, "天": 0}
+
+
+def save_proposal(db, *, kind: str, line: str, payload: dict, thread_id: str = "") -> dict:
+    pid = uid()
+    stamp = now()
+    rec = {
+        "id": pid,
+        "kind": kind,
+        "line": line or "personal",
+        "thread_id": thread_id or "",
+        "status": "pending",
+        "result_id": "",
+        "payload": payload,
+        "created": stamp,
+        "updated": stamp,
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+        (_PROPOSAL_PREFIX + pid, json.dumps(rec, ensure_ascii=False)),
+    )
+    return rec
+
+
+def get_proposal(db, proposal_id: str) -> dict:
+    clean = str(proposal_id or "").strip()
+    row = db.execute("SELECT value FROM meta WHERE key=?", (_PROPOSAL_PREFIX + clean,)).fetchone()
+    if not row or not row["value"]:
+        raise Problem("未找到对应的提案记录", 404)
+    try:
+        parsed = json.loads(row["value"])
+        if isinstance(parsed, dict):
+            return parsed
+    except (ValueError, TypeError):
+        pass
+    raise Problem("提案数据已损坏", 500)
+
+
+def list_proposals(db, *, limit: int = 80) -> dict[str, dict]:
+    out: list[dict] = []
+    for r in rows(db, "SELECT value FROM meta WHERE key LIKE ?", (_PROPOSAL_PREFIX + "%",)):
+        try:
+            parsed = json.loads(r["value"] or "{}")
+            if isinstance(parsed, dict) and parsed.get("id"):
+                out.append(parsed)
+        except (ValueError, TypeError):
+            pass
+    out.sort(key=lambda x: int(x.get("updated") or x.get("created") or 0), reverse=True)
+    return {item["id"]: item for item in out[:limit]}
+
+
+def _persist_proposal(db, rec: dict) -> dict:
+    rec["updated"] = now()
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+        (_PROPOSAL_PREFIX + rec["id"], json.dumps(rec, ensure_ascii=False)),
+    )
+    return rec
+
+
+def dismiss_proposal(db, proposal_id: str) -> dict:
+    rec = get_proposal(db, proposal_id)
+    if rec.get("status") == "confirmed":
+        return rec
+    rec["status"] = "dismissed"
+    return _persist_proposal(db, rec)
+
+
+def confirm_proposal(db, proposal_id: str, overrides: dict | None = None) -> dict:
+    """Idempotently confirm and materialize an Agentic proposal into real Workbench state."""
+    rec = get_proposal(db, proposal_id)
+    if rec.get("status") == "confirmed":
+        return {"proposal": rec, "result_id": rec.get("result_id") or "", "idempotent": True}
+    if rec.get("status") == "dismissed":
+        raise Problem("该提案已取消，请重新发起", 409)
+
+    ov = overrides if isinstance(overrides, dict) else {}
+    payload = dict(rec.get("payload") or {})
+    for k, v in ov.items():
+        if v is not None:
+            payload[k] = v
+
+    kind = rec.get("kind")
+    result_id = ""
+    if kind == "knowledge_proposal":
+        target_line = str(payload.get("line") or rec.get("line") or "personal").strip()
+        prov = str(payload.get("provider") or "web").strip()
+        loc = str(payload.get("locator") or "").strip()
+        if not loc:
+            raise Problem("请先填写知识源文档地址或文件名")
+        name = str(payload.get("name") or "").strip() or "外部知识源"
+        writable = bool(payload.get("writable"))
+        if prov in ("web", "browser", "mcp"):
+            writable = False
+        res = knowledge.configure(
+            db,
+            "add",
+            {
+                "line": target_line,
+                "provider": prov,
+                "name": name,
+                "locator": loc,
+                "writable": writable,
+                "connector": payload.get("connector") or knowledge.CONNECTOR_FOR_PROVIDER.get(prov, "public_web"),
+                "trigger_mode": payload.get("trigger_mode") or "on_demand",
+                "applicable_flows": payload.get("applicable_flows") or [],
+                "auth_state": payload.get("auth_state") or "ready",
+                "auth_hint": payload.get("auth_hint") or "",
+                "summary": payload.get("summary") or "",
+                "sync_policy": payload.get("sync_policy") or "interval",
+            },
+        )
+        result_id = str(res.get("id") or "")
+        payload["line"] = target_line
+        payload["provider"] = prov
+        payload["locator"] = loc
+        payload["name"] = name
+        payload["writable"] = writable
+    elif kind == "goal_proposal":
+        target_line = str(payload.get("line") or rec.get("line") or "personal").strip()
+        res = goals_plans.launch_goal(
+            db,
+            {
+                "line": target_line,
+                "title": payload.get("title") or "新目标",
+                "summary": payload.get("summary") or "",
+                "due": payload.get("due") or "",
+                "autonomy": payload.get("autonomy") or "auto",
+                "criteria": payload.get("criteria") or [],
+                "boundaries": payload.get("boundaries") or [],
+                "milestones": payload.get("milestones") or [],
+                "auto_schedule_review": bool(payload.get("auto_schedule_review", True)),
+                "request_id": rec["id"],
+            },
+        )
+        result_id = str(res.get("id") or "")
+        payload["line"] = target_line
+    elif kind == "schedule_proposal":
+        target_line = str(payload.get("line") or rec.get("line") or "personal").strip()
+        res = schedules.mutate(
+            db,
+            "create",
+            {
+                "line": target_line,
+                "title": payload.get("title") or "定时任务",
+                "instructions": payload.get("instructions") or payload.get("title") or "",
+                "repeat_kind": payload.get("repeat_kind") or "daily",
+                "time_of_day": payload.get("time_of_day") or "09:00",
+                "weekday": int(payload.get("weekday", 1)),
+                "day_of_month": int(payload.get("day_of_month", 1)),
+                "interval_hours": int(payload.get("interval_hours", 4)),
+                "cron_expr": payload.get("cron_expr") or "",
+                "flow": payload.get("flow") or "brief",
+                "agent": payload.get("agent") or "auto",
+                "confirm_mode": payload.get("confirm_mode") or "auto",
+                "session_kind": "thread" if rec.get("thread_id") else "",
+                "session_id": rec.get("thread_id") or "",
+                "request_id": rec["id"],
+            },
+        )
+        result_id = str(res.get("id") or "")
+        payload["line"] = target_line
+    else:
+        raise Problem("不支持的提案类型")
+
+    rec["payload"] = payload
+    rec["status"] = "confirmed"
+    rec["result_id"] = result_id
+    _persist_proposal(db, rec)
+    return {"proposal": rec, "result_id": result_id, "idempotent": False}
+
+
+def parse_schedule_from_text(text: str, *, line: str = "personal") -> dict:
+    """Parse natural-language schedule intent into a normalized schedule proposal payload."""
+    raw = str(text or "").strip()
+    repeat_kind = "daily"
+    weekday = 1
+    day_of_month = 1
+    interval_hours = 4
+    time_of_day = "09:00"
+
+    m_hm = re.search(r"(\d{1,2})\s*[:：点时]\s*(\d{1,2})?", raw)
+    if m_hm:
+        hr = int(m_hm.group(1))
+        mn = int(m_hm.group(2) or 0)
+        if re.search(r"下午|晚上|晚间|pm", raw, re.I) and 1 <= hr <= 11:
+            hr += 12
+        hr = max(0, min(23, hr))
+        mn = max(0, min(59, mn))
+        time_of_day = f"{hr:02d}:{mn:02d}"
+    elif re.search(r"晚上|晚间|下班", raw):
+        time_of_day = "18:30"
+    elif re.search(r"中午|午间", raw):
+        time_of_day = "12:00"
+
+    m_int = re.search(r"每(?:隔)?\s*(\d{1,2})\s*(?:个)?小时", raw)
+    m_wk = re.search(r"每(?:周|星期)([一二三四五六日天])", raw)
+    m_mon = re.search(r"每月\s*(\d{1,2})\s*[日号]?", raw)
+    if m_int:
+        repeat_kind = "interval"
+        interval_hours = max(1, min(168, int(m_int.group(1))))
+    elif re.search(r"工作日|周一到周五", raw):
+        repeat_kind = "weekdays"
+    elif m_wk:
+        repeat_kind = "weekly"
+        weekday = _WEEKDAY_MAP.get(m_wk.group(1), 1)
+    elif m_mon:
+        repeat_kind = "monthly"
+        day_of_month = max(1, min(28, int(m_mon.group(1))))
+    else:
+        repeat_kind = "daily"
+
+    flow = "brief"
+    if re.search(r"调研|竞品|巡检|扫描|分析", raw):
+        flow = "research"
+    elif re.search(r"代码|构建|测试|回归", raw):
+        flow = "build"
+
+    cleaned = re.sub(
+        r"^(?:请|帮我|麻烦)?(?:设置|创建|新建|加一个?|安排)(?:一个)?(?:定时任务|提醒|定期任务)?[：:\s]*",
+        "",
+        raw,
+    ).strip()
+    title = re.sub(r"[。！？!?]+$", "", cleaned)[:36] or "新建定时任务"
+    summary_map = {
+        "daily": f"每天 {time_of_day}",
+        "weekdays": f"工作日 {time_of_day}",
+        "weekly": f"每周{'日一二三四五六'[weekday]} {time_of_day}",
+        "monthly": f"每月 {day_of_month} 日 {time_of_day}",
+        "interval": f"每 {interval_hours} 小时",
+    }
+    return {
+        "line": line or "personal",
+        "title": title,
+        "instructions": cleaned or raw,
+        "repeat_kind": repeat_kind,
+        "time_of_day": time_of_day,
+        "weekday": weekday,
+        "day_of_month": day_of_month,
+        "interval_hours": interval_hours,
+        "cron_expr": "",
+        "flow": flow,
+        "agent": "auto",
+        "confirm_mode": "auto",
+        "summary": summary_map.get(repeat_kind, f"每天 {time_of_day}"),
+    }
 
 _SIGNAL_PATTERNS = (
     (re.compile(r"报错|错误弹窗|\berror\b|\bexception\b", re.I), "报错"),
@@ -102,11 +350,15 @@ def extract_weekly_clues(body: str) -> list[dict]:
 class ScopedToolbox:
     """Enforces organization-line isolation and manual-confirmation invariants for every Agent tool call."""
 
-    CARD_KINDS = ("candidate", "task", "exception", "deliverable", "engine_status", "workflows", "knowledge")
+    CARD_KINDS = (
+        "candidate", "task", "exception", "deliverable", "engine_status",
+        "workflows", "knowledge", "knowledge_proposal", "goal_proposal", "schedule_proposal",
+    )
 
-    def __init__(self, store: Store, line: str = ""):
+    def __init__(self, store: Store, line: str = "", thread_id: str = ""):
         self.store = store
         self.line = line or ""
+        self.thread_id = thread_id or ""
         self.emitted_cards = []
 
     def schemas(self) -> list[dict]:
@@ -219,6 +471,55 @@ class ScopedToolbox:
             {
                 "type": "function",
                 "function": {
+                    "name": "propose_knowledge_source",
+                    "description": "根据用户自然语言与链接/路径，自动识别知识源驱动、鉴权状态与归一化使用策略（按需检索/常驻/仅@、只读/回写），生成待用户确认的知识库接入卡（绝不绕过确认直接落库）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string", "description": "用户描述的知识源需求或地址"},
+                            "locator": {"type": "string", "description": "可选：提取出的 HTTPS 链接、文档 ID 或本地文件名"},
+                            "provider": {"type": "string", "enum": ["local", "web", "feishu", "dingtalk", "browser", "mcp"]},
+                            "name": {"type": "string", "description": "可选：知识源显示名称"},
+                            "trigger_mode": {"type": "string", "enum": ["on_demand", "always_attach", "explicit_only"]},
+                            "writable": {"type": "boolean", "description": "是否允许回写（默认 false 只读）"},
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "propose_goal",
+                    "description": "根据用户意图自动生成包含成功标准与推进里程碑的长期目标提案卡，供用户点击确认立项（可在任意页面对话触发）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "intent": {"type": "string", "description": "用户希望达成的长期目标描述"},
+                            "due": {"type": "string", "description": "可选：复盘日期 YYYY-MM-DD"},
+                        },
+                        "required": ["intent"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "propose_schedule",
+                    "description": "根据用户自然语言周期描述生成定时任务提案卡，供用户点击确认创建（可在任意页面对话触发）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string", "description": "定时任务完整描述（含时间周期与执行内容）"},
+                            "title": {"type": "string", "description": "可选：简短标题"},
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "propose_card",
                     "description": "在对话流中挂载一张实时交互卡片（如待确认决策卡、例外处置卡、交付阅读卡或引擎状态卡），供用户点击确认或查看。",
                     "parameters": {
@@ -266,6 +567,12 @@ class ScopedToolbox:
             return self._list_workflows()
         if name == "draft_candidate":
             return self._draft_candidate(args)
+        if name == "propose_knowledge_source":
+            return self._propose_knowledge_source(args)
+        if name == "propose_goal":
+            return self._propose_goal(args)
+        if name == "propose_schedule":
+            return self._propose_schedule(args)
         if name == "propose_card":
             return self._propose_card(
                 str(args.get("kind") or ""),
@@ -470,7 +777,75 @@ class ScopedToolbox:
             sources = [s for s in sources if q in (s["name"] + s["excerpt"]).lower()]
             notes = [n for n in notes if q in n["body"].lower()]
             tips = [t for t in tips if q in t["advice"].lower()]
-        return {"scope_line": self.line or "all", "knowledge_sources": sources[:6], "notes": notes[:6], "tips": tips[:6]}
+        with self.store.tx() as db:
+            snippets = knowledge.search_sources(db, self.line, query, max_chars=2000) if query else []
+        return {
+            "scope_line": self.line or "all",
+            "knowledge_sources": sources[:6],
+            "matched_snippets": snippets,
+            "notes": notes[:6],
+            "tips": tips[:6],
+        }
+
+    def _propose_knowledge_source(self, args: dict) -> dict:
+        target_line = self.line or str(args.get("line") or "").strip() or "personal"
+        with self.store.tx() as db:
+            plan = knowledge.probe_and_plan(
+                db,
+                self.store.root,
+                text=str(args.get("text") or ""),
+                line=target_line,
+                locator=str(args.get("locator") or ""),
+                provider=str(args.get("provider") or ""),
+                name=str(args.get("name") or ""),
+                trigger_mode=str(args.get("trigger_mode") or ""),
+                writable=args.get("writable") if isinstance(args.get("writable"), bool) else None,
+            )
+            rec = save_proposal(db, kind="knowledge_proposal", line=plan["line"], payload=plan, thread_id=self.thread_id)
+        self._add_card("knowledge_proposal", rec["id"], plan.get("auth_hint") or "请核对归一化接入协议后确认接入")
+        return {"proposal_id": rec["id"], "requires_manual_confirm": True, **plan}
+
+    def _propose_goal(self, args: dict) -> dict:
+        intent = str(args.get("intent") or args.get("text") or "").strip()
+        if not intent:
+            raise Problem("请说明想设定的目标内容")
+        target_line = self.line or str(args.get("line") or "").strip() or "personal"
+        due = str(args.get("due") or "").strip()[:20]
+        with self.store.tx() as db:
+            if not db.execute("SELECT 1 FROM lines WHERE id=?", (target_line,)).fetchone():
+                first = db.execute("SELECT id FROM lines ORDER BY rowid LIMIT 1").fetchone()
+                target_line = first["id"] if first else "personal"
+            plan = goals_plans._heuristic_goal_proposal(intent)
+            payload = {
+                "line": target_line,
+                "title": plan.get("title") or intent[:40],
+                "summary": plan.get("summary") or intent[:180],
+                "due": due,
+                "autonomy": "auto",
+                "criteria": plan.get("criteria") or [],
+                "boundaries": plan.get("boundaries") or [],
+                "milestones": plan.get("milestones") or [],
+                "auto_schedule_review": bool(due),
+            }
+            rec = save_proposal(db, kind="goal_proposal", line=target_line, payload=payload, thread_id=self.thread_id)
+        self._add_card("goal_proposal", rec["id"], "已生成目标立项与里程碑方案，请确认立项")
+        return {"proposal_id": rec["id"], "requires_manual_confirm": True, **payload}
+
+    def _propose_schedule(self, args: dict) -> dict:
+        raw_text = str(args.get("text") or "").strip()
+        if not raw_text:
+            raise Problem("请说明定时任务的执行周期与内容")
+        target_line = self.line or str(args.get("line") or "").strip() or "personal"
+        with self.store.tx() as db:
+            if not db.execute("SELECT 1 FROM lines WHERE id=?", (target_line,)).fetchone():
+                first = db.execute("SELECT id FROM lines ORDER BY rowid LIMIT 1").fetchone()
+                target_line = first["id"] if first else "personal"
+            payload = parse_schedule_from_text(raw_text, line=target_line)
+            if args.get("title"):
+                payload["title"] = str(args["title"]).strip()[:60]
+            rec = save_proposal(db, kind="schedule_proposal", line=target_line, payload=payload, thread_id=self.thread_id)
+        self._add_card("schedule_proposal", rec["id"], f"周期：{payload['summary']}，请确认创建")
+        return {"proposal_id": rec["id"], "requires_manual_confirm": True, **payload}
 
     def _list_workflows(self) -> dict:
         cond, params = self._scope_sql("line")
