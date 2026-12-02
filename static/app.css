@@ -2402,6 +2402,7 @@ html[data-theme="dark"] .chip.is-cu,.skin-codex .chip.is-cu{background:rgba(56,1
 .cf-work-retry .chip{font-size:11px;padding:1px 6px}
 .cf-work-chev{display:inline-block;font-size:14px;line-height:1;opacity:.6;transition:transform .16s ease;flex-shrink:0}
 .cf-work-details[open]>.cf-work-summary .cf-work-chev{transform:rotate(90deg)}
+.cf-work-details.has-live-line:not([open])>.cf-work-summary .cf-work-chev{display:none}
 @keyframes live-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.22);opacity:.55}}
 .live-pulse-dot{width:6px;height:6px;border-radius:50%;background:#3B82F6;box-shadow:0 0 0 2.5px rgba(59,130,246,0.18);flex-shrink:0;animation:live-pulse 1.8s ease-in-out infinite}
 .briefing-live-card.is-warn .live-pulse-dot{background:#F59E0B;box-shadow:0 0 0 2.5px rgba(245,158,11,0.2)}
@@ -2413,12 +2414,13 @@ html[data-theme="dark"] .chip.is-cu,.skin-codex .chip.is-cu{background:rgba(56,1
 .cf-work-live-line.is-shimmer .cf-work-live-text{color:var(--bubble-ink-2,var(--ink-2));animation:cf-shimmer 2.2s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){.live-pulse-dot,.cf-work-live-line.is-shimmer .cf-work-live-text{animation:none!important}.cf-work-live-line.is-shimmer .cf-work-live-text{color:var(--bubble-ink-2,var(--ink-2))}}
 .cf-work-body{margin-top:6px;padding:4px 0 6px 12px;border-left:2px solid var(--bubble-border,var(--border));display:grid;gap:8px}
-.cf-work-stages .office-stages{display:flex;flex-wrap:wrap;gap:6px}
-.cf-work-stages .pipe-box{flex:1 1 120px;display:flex;flex-direction:row-reverse;align-items:center;justify-content:space-between;gap:6px;padding:6px 10px;border-radius:8px;background:var(--bubble-muted-bg,var(--bg-subtle));border:1px solid var(--bubble-border,var(--border))}
-.cf-work-stages .pipe-box .pipe-head{display:inline-flex;align-items:center;gap:5px;flex-shrink:0;font-size:12px;color:var(--bubble-ink-3,var(--ink-3))}
+.cf-work-stages .office-stages{display:flex;flex-wrap:wrap;gap:5px}
+.cf-work-stages .pipe-box{flex:0 1 auto;display:inline-flex;flex-direction:row-reverse;align-items:center;gap:6px;padding:3px 9px;border-radius:99px;background:var(--bubble-muted-bg,var(--bg-subtle));border:1px solid var(--bubble-border,var(--border))}
+.cf-work-stages .pipe-box .pipe-head{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;font-size:11px;color:var(--bubble-ink-3,var(--ink-3))}
 .cf-work-stages .pipe-box .pipe-head small{display:none}
-.cf-work-stages .pipe-box strong{font-size:13px;font-weight:580;color:var(--bubble-ink,var(--ink))}
-.cf-work-stages .pipe-box.current-stage{background:rgba(59,130,246,0.10);border-color:rgba(59,130,246,0.36)}
+.cf-work-stages .pipe-box strong{font-size:12px;font-weight:500;color:var(--bubble-ink-2,var(--ink-2))}
+.cf-work-stages .pipe-box.current-stage{background:var(--bg-hover);border-color:var(--border-strong)}
+.cf-work-stages .pipe-box.current-stage strong{color:var(--bubble-ink,var(--ink))}
 .cf-work-stages .pipe-box.done{background:var(--ok-soft);border-color:var(--ok-border)}
 .cf-work-stages .pipe-box.halt{background:var(--warn-soft);border-color:var(--warn-border)}
 .cf-work-log{font-family:var(--font-mono);font-size:12px;line-height:1.55;color:var(--bubble-ink-3,var(--ink-3));display:grid;gap:2px;max-height:180px;overflow-y:auto;padding:6px 10px;border-radius:8px;background:var(--bubble-muted-bg,var(--bg-subtle))}
@@ -6368,7 +6370,7 @@ html[data-theme="dark"] .ap-mparams-btn.is-fast .ap-opt-lead,
   max-width: 270px;
 }
 .select-pill.is-exec-cascade.select-pill-ghost > .ap-picker-btn.composer-ghost-picker {
-  max-width: 210px;
+  max-width: 256px;
   border: 0;
   background: transparent;
   min-height: 24px;
@@ -6376,6 +6378,15 @@ html[data-theme="dark"] .ap-mparams-btn.is-fast .ap-opt-lead,
   padding: 0 6px;
   font-size: 12px;
   font-weight: 460;
+}
+.select-pill.is-exec-cascade > .ap-picker-btn .ap-opt-logo {
+  width: 15px;
+  height: 15px;
+}
+.select-pill.is-exec-cascade > .ap-picker-btn .ap-opt-logo .vendor-ico-img,
+.select-pill.is-exec-cascade > .ap-picker-btn .ap-opt-logo .icon {
+  width: 14px;
+  height: 14px;
 }
 .select-pill.is-exec-cascade.select-pill-ghost > .ap-picker-btn.composer-ghost-picker:hover,
 .select-pill.is-exec-cascade.select-pill-ghost.is-open > .ap-picker-btn.composer-ghost-picker {

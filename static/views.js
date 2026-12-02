@@ -678,7 +678,10 @@ function apLeadHtml(icon,dot,logo){
   if(logo){
     const raw=String(logo).trim();
     let ico='';
-    if(raw==='auto')ico=ICONS.spark;
+    if(raw==='auto'||raw.startsWith('route:'))ico=ICONS.spark;
+    else if(raw==='none')ico=ICONS.minus||'';
+    else if(raw==='chat')ico=ICONS.chat;
+    else if(raw==='local')ico=ICONS.laptop;
     else if(raw.startsWith('model:')){
       const body=raw.slice(6);
       const pid=body.split(':')[0]||'';
@@ -1620,13 +1623,16 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     const friendly=formatFriendlyModelLabel(ctx,effModel);
     const effEffort=p.effort||(!friendly.variantEffort?ctx.defaults.effort:'');
     const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
-    const parts=[shortProv];
-    if(effModel)parts.push(friendly.baseLabel||effModel);
-    if(friendly.variantEffort)parts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
-    else if(effEffort)parts.push(EFFORT_META[effEffort]?.short||effEffort);
-    if(supportsCtx&&p.context_window)parts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+    const modelParts=[];
+    if(effModel)modelParts.push(friendly.baseLabel||effModel);
+    if(friendly.variantEffort)modelParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
+    else if(effEffort)modelParts.push(EFFORT_META[effEffort]?.short||effEffort);
+    if(supportsCtx&&p.context_window)modelParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+    const fullParts=[shortProv,...modelParts];
+    const parts=(useLogos&&effModel)?modelParts:fullParts;
     return {
       label:parts.join(' · '),
+      fullLabel:fullParts.join(' · '),
       icon:'',
       dot:isExecModelProviderReady(aid)?'ok':'off',
       logo:logoFor,
@@ -1635,27 +1641,31 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     };
   }
   const alias=layout.profiles?.[aid]?.alias||ctx.targetLabel||aid;
-  const effModel=p.model||ctx.defaults.model;
+  const effModel=p.model||ctx.defaults.model||(useLogos?ctx.localDefaultModel:'');
   const friendly=formatFriendlyModelLabel(ctx,effModel);
   const effEffort=p.effort||(!friendly.variantEffort?ctx.defaults.effort:'');
   const effSpeed=p.speed||ctx.defaults.speed;
   const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
   const hasCustom=Boolean(p.model||p.effort||p.speed||(supportsCtx&&p.context_window));
-  const parts=[alias];
+  const detailParts=[];
   if(hasCustom){
     if(p.model||effModel){
-      parts.push(friendly.baseLabel||p.model||effModel);
-      if(friendly.variantEffort)parts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
+      detailParts.push(friendly.baseLabel||p.model||effModel);
+      if(friendly.variantEffort)detailParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
     }
-    if(p.effort)parts.push(EFFORT_META[p.effort]?.short||p.effort);
-    else if(!p.model&&effEffort)parts.push(EFFORT_META[effEffort]?.short||effEffort);
-    if(supportsCtx&&p.context_window)parts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
-    if(effSpeed==='fast')parts.push('1.5×');
+    if(p.effort)detailParts.push(EFFORT_META[p.effort]?.short||p.effort);
+    else if(!p.model&&effEffort)detailParts.push(EFFORT_META[effEffort]?.short||effEffort);
+    if(supportsCtx&&p.context_window)detailParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+    if(effSpeed==='fast')detailParts.push('1.5×');
   }else if(effSpeed==='fast'){
-    parts.push('1.5×');
+    detailParts.push('1.5×');
   }
+  const fullParts=[alias,...detailParts];
+  const omitAlias=Boolean(useLogos&&hasCustom&&(p.model||effModel));
+  const parts=omitAlias?detailParts:fullParts;
   return {
     label:parts.join(' · '),
+    fullLabel:fullParts.join(' · '),
     icon:'',
     dot:avail[aid]?'ok':'off',
     logo:logoFor,
@@ -1736,7 +1746,8 @@ function renderExecCascadePicker(cfg={}){
     trig.hasCustom?'is-custom':'',
     isOpen?'is-open':'',
   ].filter(Boolean).join(' ');
-  const btnTip=(trig.label&&trig.label!==title)?`${title} · ${trig.label}`:title;
+  const tipLabel=trig.fullLabel||trig.label;
+  const btnTip=(tipLabel&&tipLabel!==title)?`${title} · ${tipLabel}`:title;
 
   return `<span class="select-pill is-custom-picker is-exec-cascade ${esc(cfg.extraClass||'')}"`
     +` data-picker-kind="exec-cascade"`
@@ -2501,7 +2512,8 @@ function syncExecCascadeTrigger(trigger,agentId,params){
   if(lbl)lbl.textContent=trig.label;
   const baseTitle=wrap?.dataset.pickerTitle||'';
   if(baseTitle){
-    trigger.title=(trig.label&&trig.label!==baseTitle)?`${baseTitle} · ${trig.label}`:baseTitle;
+    const tipLabel=trig.fullLabel||trig.label;
+    trigger.title=(tipLabel&&tipLabel!==baseTitle)?`${baseTitle} · ${tipLabel}`:baseTitle;
   }
   trigger.classList.toggle('is-fast',Boolean(trig.isFast));
   trigger.classList.toggle('is-custom',Boolean(trig.hasCustom));
@@ -5946,15 +5958,18 @@ function syncTurnRailActive(scrollEl,rail){
   if(anchors.length<2)return;
   const scrollRect=scrollEl.getBoundingClientRect();
   const refY=scrollRect.top+Math.min(120,scrollRect.height*0.28);
+  const maxScroll=Math.max(0,scrollEl.scrollHeight-scrollEl.clientHeight);
   let activeIdx=0;
-  if(scrollEl.scrollTop<=8){
-    activeIdx=0;
+  if(maxScroll<=16){
+    activeIdx=anchors.length-1;
   }else if((scrollEl.scrollHeight-scrollEl.scrollTop-scrollEl.clientHeight)<=16){
     let found=-1;
     for(let i=anchors.length-1;i>=0;i--){
       if(anchors[i].getBoundingClientRect().top<scrollRect.bottom-16){found=i;break;}
     }
     activeIdx=found>=0?found:anchors.length-1;
+  }else if(scrollEl.scrollTop<=8){
+    activeIdx=0;
   }else{
     for(let i=0;i<anchors.length;i++){
       if(anchors[i].getBoundingClientRect().top<=refY)activeIdx=i;

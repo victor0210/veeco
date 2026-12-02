@@ -6330,7 +6330,13 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     clockHtml = `<span class="cf-work-clock">${time(t.updated || t.created)}</span>`;
   }
 
-  const isWorkOpen = typeof openWorkStreams !== 'undefined' && openWorkStreams.has(t.id);
+  const workRound = Math.max(
+    1,
+    Array.isArray(detail?.turns) ? detail.turns.filter(x => x && x.role === 'user').length : 0,
+    Number(t.round_count || t.turn_count || 0) || 1
+  );
+  const workKey = `${t.id}:r${workRound}`;
+  const isWorkOpen = typeof openWorkStreams !== 'undefined' && openWorkStreams.has(workKey);
   const showEvents = opts.showEvents !== false && Boolean(detail?.events?.length);
   const logHtml = liveLines.length
     ? `<div class="cf-work-log" aria-label="实时工作记录">${liveLines.slice(-10).map(ln => `<div class="cf-work-log-line">${esc(ln)}</div>`).join('')}</div>`
@@ -6341,7 +6347,6 @@ function renderInlineWorkStream(t, detail, opts = {}) {
       ).join('')}</div>`
     : '';
   const bodyParts = [
-    `<div class="cf-work-stages">${officeStagesHtml(steps, t)}</div>`,
     logHtml,
     draftDigest?.headlineShort
       ? `<div class="briefing-draft-preview"><small>${isVerify ? '上一阶段初稿已产出，正在核验' : '上一阶段产出摘要'}</small><span>${esc(draftDigest.headlineShort)}</span></div>`
@@ -6353,7 +6358,7 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   ].filter(Boolean).join('');
 
   return `<div class="briefing-live-card cf-work-stream is-${tone}">
-    <details class="cf-work-details" data-work-id="${esc(t.id)}" ${isWorkOpen ? 'open' : ''}>
+    <details class="cf-work-details${liveLineText ? ' has-live-line' : ''}" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
       <summary class="cf-work-summary">
         ${guide.pulse ? '<span class="live-pulse-dot" aria-hidden="true"></span>' : ''}
         <span class="cf-work-title">${esc(summaryTitle)}</span>
@@ -7284,7 +7289,7 @@ function renderOfficeOmniDock(avail) {
             <input id="officeOmniFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
             <button type="button" class="composer-plus-btn omni-icon-btn" data-omni-pick="1" data-tip="添加图片附件" data-tip-pos="top" aria-label="添加图片">${ICONS.plus}</button>
             ${typeof renderExecCascadePicker === 'function'
-              ? renderExecCascadePicker({ id: 'officeOmniAgent', scope: 'omni', agentId: officeState.omniAgent || 'auto', modelParams: officeState.omniParams, disabled: busy, extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', includeLocal: true })
+              ? renderExecCascadePicker({ id: 'officeOmniAgent', scope: 'omni', agentId: officeState.omniAgent || 'auto', modelParams: officeState.omniParams, disabled: busy, useLogos: true, extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', includeLocal: true })
               : richPicker({ id: 'officeOmniAgent', title: '执行 Agent', ariaLabel: '选择执行 Agent', layout: 'compact', extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', options: agentPickerOpts })}
           </div>
           <div class="composer-actions omni-right">
@@ -7485,6 +7490,7 @@ function renderOfficeBriefingBubble(g, avail) {
       agentId: (t.agent && t.agent !== 'local') ? t.agent : 'auto',
       modelParams: t.model_params,
       disabled: t.status === 'publishing',
+      useLogos: true,
       extraClass: 'select-pill-briefing select-pill-ghost select-pill-exec',
       btnClass: 'composer-picker-btn composer-ghost-picker briefing-mode-select',
     })

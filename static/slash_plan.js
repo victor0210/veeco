@@ -776,6 +776,7 @@
           ...(ctx.agent ? { agent: ctx.agent } : {}),
           revision: ctx.revision,
         });
+        if (typeof clearWorkStreamOpen === 'function') clearWorkStreamOpen(ctx.followupTaskId);
         _clearComposerInput(ctx);
         data = await api('/api/state');
         const fresh = await api('/api/task/' + ctx.followupTaskId);

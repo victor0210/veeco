@@ -4602,7 +4602,7 @@ def main():
 
             # Session-linked schedule inside quick task session
             b.evaluate("async (tid) => { await refresh(); await openSession('task', tid); }", quick_tid)
-            b.locator('.session-composer-bar [data-cmd="schedfromsession"]').click()
+            b.locator('.session-answer-acts [data-cmd="schedfromsession"]').click()
             b.locator("#schedform .sched-linked-banner").wait_for()
             b.locator("#schedform [name=title]").fill("每小时巡检 test1")
             b.locator("#schedform [name=instructions]").fill("每小时自动检查一次 test1 状态")

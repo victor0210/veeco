@@ -499,7 +499,7 @@ function agentView(){
       agentId:curExecAgent,modelParams:curExecParams,
       threadId:isDraftNew?'':(thread.id||''),
       disabled:isChatSending,
-      includeChat:false,includeLocal:isDraftNew,
+      includeChat:false,includeLocal:isDraftNew,useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })
@@ -968,7 +968,7 @@ function sessionView(){
     ?renderExecCascadePicker({
       id:'sessionFollowupAgent',scope:'followup',taskId:t.id,
       agentId:curFollowAgent,modelParams:curFollowParams,
-      disabled:sessionFollowupBusy,
+      disabled:sessionFollowupBusy,useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })
@@ -977,7 +977,7 @@ function sessionView(){
     ?renderExecCascadePicker({
       id:'sessionActiveAgent',scope:'session-active',taskId:t.id,
       agentId:activeCfgAgent,modelParams:activeCfgParams,
-      disabled:t.status==='publishing',
+      disabled:t.status==='publishing',useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })
@@ -1002,7 +1002,6 @@ function sessionView(){
           <div class="composer-meta">
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
             ${followupExecHtml}
-            <button type="button" class="icon-btn desktop-only" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建与本会话关联的定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
           </div>
           <div class="composer-actions">
             ${richPicker({id:'sessionFollowupMode',title:'执行与审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:'select-pill-inline select-pill-ghost select-pill-mode mode-turbo',btnClass:'composer-picker-btn composer-ghost-picker mode-turbo',disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive','turbo')})}
@@ -1023,7 +1022,6 @@ function sessionView(){
             ${activeExecHtml}
             ${richPicker({id:'sessionPrioritySelect',title:'调度优先级',ariaLabel:'调整任务优先级',layout:'detailed',extraClass:`select-pill-inline select-pill-ghost select-pill-prio prio-${Number(t.priority??1)}`,btnClass:`composer-picker-btn composer-ghost-picker prio-${Number(t.priority??1)}`,options:priorityPickerOptions(t.priority)})}
             ${t.release?'':`<button type="button" class="icon-btn desktop-only" data-cmd="wait" data-key="" title="等待或复查" aria-label="等待或复查">${ICONS.clock}</button>`}
-            <button type="button" class="icon-btn desktop-only" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建与本会话关联的定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
             ${data.notes.length?`<button type="button" class="icon-btn desktop-only" data-cmd="reference" data-key="" title="引用知识" aria-label="引用知识">${ICONS.book}</button>`:''}
           </div>
           <div class="composer-actions">

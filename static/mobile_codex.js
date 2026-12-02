@@ -674,7 +674,7 @@ function mobileComposeView() {
         `<div class="mc-ctx-row">${richPicker({ id: 'mcCtxTerminal', title: '连接终端', ariaLabel: '选择连接终端', layout: 'detailed', extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', options: termOpts })}</div>`+
         `<div class="mc-ctx-row">${richPicker({ id: 'mcCtxLine', title: '项目上下文', ariaLabel: '项目上下文', layout: 'compact', extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', options: lineOpts })}</div>`+
         `<div class="mc-ctx-row">${typeof renderExecCascadePicker === 'function'
-          ? renderExecCascadePicker({ id: 'mcCtxAgent', scope: 'mobile', agentId: cmp.agent || 'auto', modelParams: cmp.modelParams, extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', includeLocal: true })
+          ? renderExecCascadePicker({ id: 'mcCtxAgent', scope: 'mobile', agentId: cmp.agent || 'auto', modelParams: cmp.modelParams, useLogos: true, extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', includeLocal: true })
           : richPicker({ id: 'mcCtxAgent', title: '执行引擎', ariaLabel: '选择执行引擎', layout: 'detailed', extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', options: agentOpts })}</div>`+
       `</div>`+
       `<form id="mcComposeForm" class="mc-compose-card">`+

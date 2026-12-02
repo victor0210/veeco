@@ -87,6 +87,22 @@ function agentDisplayLabel(id){
 const agentPairs=Object.entries(names).filter(([k])=>k!=='local'&&!k.startsWith('model:'));
 const root=$('#root'), modal=$('#modal');
 let data, page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent', tab='candidates', line='', selected=new Set(), openWorkStreams=new Set(), toastTimer, pollTimer, editingTask=null, canvasTask=null, activeThread=null, sessionTarget=null, sessionTaskDetail=null, sessionTaskLoading='', sessionTab='result', sessionFollowupBusy=false, isChatSending=false, agentChatAbort=null, pinChatBottom=true, draftKey='', pendingArtifactTaskId='', artLibItems=[], artLibRootDir='', artLibScope=null, artLibLoading=false, ctxArtKind='', ovArtKind='', selectedScheduleId='', isLoading=false;
+function clearWorkStreamOpen(tid){
+  const clean=String(tid||'').trim();
+  if(!clean||typeof openWorkStreams==='undefined')return;
+  for(const k of [...openWorkStreams]){
+    if(k===clean||k.startsWith(clean+':'))openWorkStreams.delete(k);
+  }
+}
+function syncTurnRailForElement(el){
+  if(!el||typeof syncTurnRailActive!=='function')return;
+  const scrollEl=el.closest?.('#sessionScroll, #chatScroll, .briefing-body');
+  const rail=scrollEl?.parentElement?.querySelector?.('.ap-turn-rail');
+  if(!scrollEl||!rail)return;
+  const run=()=>syncTurnRailActive(scrollEl,rail);
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(run);
+  else run();
+}
 const ctxLineDetailCache=new Map();
 const autoAckInFlight=new Set();
 let _artFetchSeq=0;
@@ -5560,6 +5576,7 @@ document.addEventListener('submit',async e=>{
           model_params:chosenFollowParams,
           revision:rev,
         });
+        clearWorkStreamOpen(originId);
         data=await api('/api/state');
         sessionTab='process';
         const box=document.getElementById('sessionFollowupInput');
@@ -5652,6 +5669,7 @@ document.addEventListener('submit',async e=>{
             id:tid,prompt:raw,exec_mode:execMode,plan_mode:isPlan,agent:followAgent,
             model_params:followParams,attachment_ids:bAtts.map(a=>a.id),revision:rev,
           });
+          clearWorkStreamOpen(tid);
           data=await api('/api/state');
           const fresh=await api('/api/task/'+tid);
           const box=document.getElementById('officeBriefingReplyInput');
@@ -6184,6 +6202,7 @@ document.addEventListener('click',e=>{
     if(details.open)openWorkStreams.add(wid);
     else openWorkStreams.delete(wid);
   }
+  syncTurnRailForElement(details);
 });
 document.addEventListener('change',async e=>{
   const sel=e.target;
@@ -6350,6 +6369,7 @@ document.addEventListener('toggle',e=>{
     if(det.open)openWorkStreams.add(wid);
     else openWorkStreams.delete(wid);
   }
+  syncTurnRailForElement(det);
 },true);
 function scheduleNextRefresh(){
   clearTimeout(pollTimer);

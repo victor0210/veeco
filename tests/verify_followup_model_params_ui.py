@@ -1,4 +1,4 @@
-"""Playwright E2E regression test for CLI model & reasoning effort persistence across multi-turn follow-ups."""
+"""Playwright E2E regression test for CLI model & effort persistence + session UX polish (5 items)."""
 import os
 import tempfile
 import threading
@@ -80,7 +80,7 @@ def main():
         try:
             a, b = device(390, "phone-followup-mp"), device(1440, "desktop-followup-mp")
 
-            # 1. Select Antigravity + Gemini 4 Neon (XHigh) in dark mode
+            # 1. Select Antigravity + Gemini 4 Neon (XHigh) in dark mode -> logo + "Gemini 4 Neon · 超高" (no CLI name prefix)
             b.locator('.sb-newchat[data-cmd="newthread"]').click()
             b.locator("#agentInput").wait_for()
             b.locator("#themeToggle").click()
@@ -96,15 +96,16 @@ def main():
             pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-variant="gemini-4-neon-xhigh"]').click()
             pop.wait_for(state="detached")
 
-            lbl = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text()
-            assert "Antigravity" in lbl and "Gemini 4 Neon · 超高" in lbl, lbl
+            lbl = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text().strip()
+            assert lbl == "Gemini 4 Neon · 超高", lbl
+            assert b.locator('[data-picker-trigger="agentExecAgent"] .ap-opt-logo img[src*="antigravity.svg"]').count() == 1
 
             # 2. Switching project line while composing draft must preserve execParams
             pick_option(b, "agentLine", "personal")
-            lbl_after_line = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text()
-            assert "Antigravity" in lbl_after_line and "Gemini 4 Neon · 超高" in lbl_after_line, lbl_after_line
+            lbl_after_line = b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text().strip()
+            assert lbl_after_line == "Gemini 4 Neon · 超高", lbl_after_line
 
-            # 3. Round 1 -> done -> Round 2 follow-up WITHOUT touching picker must preserve model_params
+            # 3. Round 1 -> done -> composer has logo + model/effort and NO calendar button
             b.locator("#agentInput").fill("hello")
             with b.expect_response(lambda res: res.url.endswith("/api/candidate/run") and res.status == 200) as r1:
                 b.locator("#agentSend").click()
@@ -113,9 +114,17 @@ def main():
             finish_task(tid, "Hi! I'm ready—what can I help you with?", "smoke-r1")
             b.evaluate("refresh()")
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
-            f1_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text()
-            assert "Antigravity" in f1_lbl and "Gemini 4 Neon · 超高" in f1_lbl, f1_lbl
+            f1_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text().strip()
+            assert f1_lbl == "Gemini 4 Neon · 超高", f1_lbl
+            assert b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-opt-logo img[src*="antigravity.svg"]').count() == 1
+            assert b.locator('.session-composer-bar [data-cmd="schedfromsession"]').count() == 0
 
+            # 4. Send Round 2 without touching picker -> running state checks:
+            #    - single chevron (top summary chevron hidden, bottom live-line chevron visible)
+            #    - turn dot rail keeps LATEST (2nd) dot active when short content fits viewport
+            #    - expanding thinking details has NO single-stage "直接回复" box (.cf-work-stages)
+            #    - collapsing thinking details STILL keeps LATEST (2nd) dot active
+            #    - no calendar button in active composer bar
             b.locator("#sessionFollowupInput").fill("hello round 2")
             with b.expect_response(lambda res: res.url.endswith("/api/task/followup") and res.status == 200) as r2:
                 b.locator("#sessionFollowupSend").click()
@@ -123,27 +132,41 @@ def main():
             d2 = b.evaluate("async (id) => api('/api/task/' + encodeURIComponent(id))", tid)
             assert d2["model_params"] == {"model": "gemini-4-neon-xhigh"}, d2
 
+            with s.tx() as db:
+                db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (now(), tid))
+            b.evaluate("refresh()")
+            b.locator(".session-workspace .cf-work-live-line").wait_for(state="visible")
+            assert b.locator('.session-composer-bar [data-cmd="schedfromsession"]').count() == 0
+            assert not b.locator(".session-workspace .cf-work-summary .cf-work-chev").is_visible()
+            assert b.locator(".session-workspace .cf-work-live-line .cf-work-chev").is_visible()
+            assert b.locator(".session-workspace .ap-turn-dot.is-active").get_attribute("data-turn-index") == "2"
+            capture(b, "running-single-chev-dark")
+
+            # Expand thinking details -> single-stage quick flow must NOT render .cf-work-stages box
+            b.locator(".session-workspace .cf-work-live-line").click()
+            b.locator(".session-workspace .cf-work-details[open]").wait_for(state="visible")
+            assert b.locator(".session-workspace .cf-work-summary .cf-work-chev").is_visible()
+            assert b.locator(".session-workspace .cf-work-stages").count() == 0
+            capture(b, "running-expanded-clean-dark")
+
+            # Collapse thinking details -> turn dot MUST stay on latest (index 2), NOT jump to top (index 1)
+            b.locator(".session-workspace .cf-work-summary").click()
+            b.wait_for_timeout(120)
+            assert b.locator(".session-workspace .ap-turn-dot.is-active").get_attribute("data-turn-index") == "2"
+
+            # Re-open Round 2 thinking details, finish Round 2, then send Round 3 -> Round 3 MUST start collapsed!
+            b.locator(".session-workspace .cf-work-live-line").click()
+            b.locator(".session-workspace .cf-work-details[open]").wait_for(state="visible")
+
             finish_task(tid, "Hey again! Ready for round 2.", "smoke-r2")
             b.evaluate("refresh()")
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
-            f2_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text()
-            assert "Antigravity" in f2_lbl and "Gemini 4 Neon · 超高" in f2_lbl, f2_lbl
+            f2_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text().strip()
+            assert f2_lbl == "Gemini 4 Neon · 超高", f2_lbl
+            assert b.locator(".session-workspace .ap-turn-dot.is-active").get_attribute("data-turn-index") == "2"
             capture(b, "followup-persisted-dark")
 
-            # Check popover open state in dark mode + zero bare <select>
-            assert b.evaluate("document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length") == 0
-            b.locator('[data-picker-trigger="sessionFollowupAgent"]').click()
-            pop.wait_for(state="visible")
-            pop.locator('.ap-cascade-l1-opt[data-value="antigravity"]').hover()
-            pop.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-            pop.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2="v:gemini-4-neon"]').hover()
-            pop.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
-            b.wait_for_timeout(150)
-            capture(b, "followup-popover-dark")
-            b.keyboard.press("Escape")
-            pop.wait_for(state="detached")
-
-            # 4. Navigate away & reopen task (resets local followup state), then send Round 3 -> still preserved
+            # Navigate away & reopen task (resets local followup state), then send Round 3 -> model_params preserved AND thinking starts collapsed
             b.locator('.sb-newchat[data-cmd="newthread"]').click()
             b.locator("#agentInput").wait_for()
             b.evaluate("(id) => openSession('task', id)", tid)
@@ -153,8 +176,9 @@ def main():
                 b.locator("#sessionFollowupSend").click()
             d3 = b.evaluate("async (id) => api('/api/task/' + encodeURIComponent(id))", tid)
             assert d3["model_params"] == {"model": "gemini-4-neon-xhigh"}, d3
+            assert b.locator(".session-workspace .cf-work-details[open]").count() == 0
 
-            # 5. Switch model/effort via #sessionActiveAgent while running/paused -> finishes -> Round 4 keeps new Codex effort
+            # 5. Switch model/effort via #sessionActiveAgent while paused -> finishes -> Round 4 keeps Codex High + OpenAI logo
             with s.tx() as db:
                 db.execute("UPDATE tasks SET status='paused', updated=? WHERE id=?", (now(), tid))
             b.evaluate("refresh()")
@@ -172,8 +196,9 @@ def main():
             finish_task(tid, "Codex high ready.", "smoke-r3")
             b.evaluate("refresh()")
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
-            f3_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text()
-            assert "Codex" in f3_lbl and "高" in f3_lbl, f3_lbl
+            f3_lbl = b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-picker-label').inner_text().strip()
+            assert "高" in f3_lbl, f3_lbl
+            assert b.locator('[data-picker-trigger="sessionFollowupAgent"] .ap-opt-logo img[src*="openai.svg"]').count() == 1
 
             b.locator("#sessionFollowupInput").fill("hello round 4 codex")
             with b.expect_response(lambda res: res.url.endswith("/api/task/followup") and res.status == 200):
@@ -187,6 +212,7 @@ def main():
             b.locator("#themeToggle").click()
             b.wait_for_timeout(120)
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').wait_for(state="visible")
+            assert b.evaluate("document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length") == 0
             capture(b, "followup-persisted-light")
 
             b.locator('[data-picker-trigger="sessionFollowupAgent"]').click()
@@ -209,7 +235,7 @@ def main():
             capture(a, "followup-mobile-390")
 
             assert not errors, errors
-            print("多轮追问 CLI 模型与思考强度持久化 E2E 回归全部通过。")
+            print("多轮追问保参与 5 项会话体验优化 E2E 回归全部通过。")
         finally:
             browser.close()
             server.shutdown()
