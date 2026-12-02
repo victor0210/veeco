@@ -2121,7 +2121,7 @@ function _wfRenderRadarGraphicHtml(scanning) {
       <span class="wf-sonar-beam"></span>
     </div>
     <span class="wf-sonar-core">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 6.8L12 18.8L18.5 6.8" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      ${typeof agentHeroMarkSvg === 'function' ? agentHeroMarkSvg() : ((typeof ICONS !== 'undefined' && ICONS.logo) || '')}
     </span>
     ${nodes.map(n => `<span class="wf-sonar-node ${n.cls}">${ico(n.id, n.label)}</span>`).join('')}
   </div>`;
