@@ -2450,9 +2450,7 @@ function renderWorkflowOnboardingOverlay() {
     : '';
 
   const stepperHtml = `<div class="wf-ob-head-row">
-    <div class="wf-ob-stepper" aria-label="新用户引导">
-      <span class="wf-ob-step is-active"><span>1</span>扫描并装配 Agent、模型与 Skills</span>
-    </div>
+    <span aria-hidden="true"></span>
     ${headActionsHtml}
   </div>`;
 
