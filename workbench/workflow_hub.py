@@ -1643,6 +1643,13 @@ def apply_discovered_ecosystem(db, store_root: Path | str | None, data: dict) ->
             except Problem:
                 pass
 
+    default_agent = providers.normalize_agent_spec(str(data.get("default_agent") or ""))
+    if default_agent and default_agent not in ("auto", "local") and not default_agent.startswith("route:"):
+        if not default_agent.startswith("model:"):
+            cur_order = providers.agent_priority_order(providers._load_config(db))
+            next_order = [default_agent] + [a for a in cur_order if a != default_agent]
+            providers.save_routing_policy(db, store_root, {"agent_order": next_order})
+
     hub = (
         save_workflow_hub(db, store_root, data["workflow_hub"])
         if isinstance(data.get("workflow_hub"), dict)

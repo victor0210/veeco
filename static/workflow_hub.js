@@ -41,12 +41,19 @@ const workflowHubState = {
     step: 1,
     scanned: false,
     scanning: false,
+    scanPhase: 0,
     scanError: '',
     discovery: null,
     selectedBuiltins: [],
     selectedEcoSlugs: [],
     selectedModelIds: [],
     selectedLocalModels: [],
+    selectedDefaultEngine: '',
+    localCfgPreset: '',
+    localCfgKey: '',
+    localCfgModel: '',
+    localCfgBusy: false,
+    localCfgError: '',
     selectedSkills: [],
     skillQuery: '',
     skillSource: 'all',
@@ -1873,29 +1880,79 @@ function openWorkflowOnboarding(opts = {}) {
   else renderWorkflowOnboardingOverlay();
 }
 
+let _wfRadarTickerTimer = null;
+
+function _wfStopRadarTicker() {
+  if (_wfRadarTickerTimer) {
+    clearInterval(_wfRadarTickerTimer);
+    _wfRadarTickerTimer = null;
+  }
+}
+
 function closeWorkflowOnboarding() {
   _wfStopObDemoTimer();
+  _wfStopRadarTicker();
   workflowHubState.ob.open = false;
   if (typeof render === 'function') render();
   else renderWorkflowOnboardingOverlay();
+}
+
+const _WF_RADAR_PHASES = [
+  '只读探测主干终端 Agent（Codex / Claude Code / Antigravity）',
+  '识别本机扩展 CLI 生态（Hermes / Cursor / OpenCode / Aider）',
+  '探测本机推理服务（Ollama / oMLX / LM Studio）',
+  '索引各生态本地 Skills 与工具资产',
+];
+
+function _wfSyncRadarPhaseDom(phaseIdx) {
+  const root = document.getElementById('workflowOnboardRoot');
+  if (!root) return;
+  const rows = root.querySelectorAll('.wf-radar-step');
+  rows.forEach((el, idx) => {
+    el.classList.toggle('is-done', idx < phaseIdx);
+    el.classList.toggle('is-active', idx === phaseIdx);
+  });
+  const liveTxt = root.querySelector('.wf-radar-live-msg');
+  if (liveTxt) {
+    liveTxt.textContent = _WF_RADAR_PHASES[Math.min(phaseIdx, _WF_RADAR_PHASES.length - 1)] || _WF_RADAR_PHASES[0];
+  }
 }
 
 async function _wfObRunScan() {
   const ob = workflowHubState.ob;
   if (ob.scanning) return;
   ob.scanning = true;
+  ob.scanPhase = 0;
   ob.scanError = '';
   renderWorkflowOnboardingOverlay();
+  _wfStopRadarTicker();
+  _wfRadarTickerTimer = setInterval(() => {
+    if (!ob.scanning) {
+      _wfStopRadarTicker();
+      return;
+    }
+    ob.scanPhase = Math.min(_WF_RADAR_PHASES.length - 1, Number(ob.scanPhase || 0) + 1);
+    _wfSyncRadarPhaseDom(ob.scanPhase);
+  }, 420);
+  const startedAt = Date.now();
   try {
     const res = await api('/api/workflow/hub/discover', {});
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < 950) {
+      await new Promise(resolve => setTimeout(resolve, 950 - elapsed));
+    }
+    ob.scanPhase = _WF_RADAR_PHASES.length;
+    _wfSyncRadarPhaseDom(ob.scanPhase);
     ob.discovery = res || {};
     ob.scanned = true;
     ob.selectedBuiltins = (res.builtin_agents || []).filter(a => a.installed).map(a => a.id);
     ob.selectedEcoSlugs = (res.ecosystem_agents || []).filter(a => a.installed).map(a => a.slug);
     ob.selectedModelIds = (res.models || []).filter(m => m.ready).map(m => m.id);
-    ob.selectedLocalModels = (res.local_models || [])
-      .filter(lm => lm.running && !lm.auth_required)
-      .map(lm => lm.preset);
+    const hasCloudOrAgent = ob.selectedBuiltins.length > 0 || ob.selectedEcoSlugs.length > 0 || ob.selectedModelIds.length > 0;
+    ob.selectedLocalModels = hasCloudOrAgent
+      ? []
+      : (res.local_models || []).filter(lm => lm.running && !lm.auth_required).map(lm => lm.preset);
+    ob.selectedDefaultEngine = _wfObResolveDefaultEngine(ob);
     ob.selectedSkills = (res.skills?.items || []).map(s => s.id);
     ob.skillQuery = '';
     ob.skillSource = 'all';
@@ -1904,9 +1961,46 @@ async function _wfObRunScan() {
     ob.scanError = err?.message || '扫描本机能力失败';
     toast(ob.scanError);
   } finally {
+    _wfStopRadarTicker();
     ob.scanning = false;
     renderWorkflowOnboardingOverlay();
   }
+}
+
+function _wfObPickedEngineOptions(ob) {
+  const disc = ob?.discovery || {};
+  const opts = [];
+  const builtinsById = Object.fromEntries((disc.builtin_agents || []).map(b => [b.id, b]));
+  for (const id of (ob.selectedBuiltins || [])) {
+    const b = builtinsById[id];
+    opts.push({ value: id, label: b?.label || id, shortLabel: (b?.label || id).replace(/\s*CLI.*$/i, ''), badge: 'Agent' });
+  }
+  const ecoBySlug = Object.fromEntries((disc.ecosystem_agents || []).map(e => [e.slug, e]));
+  for (const slug of (ob.selectedEcoSlugs || [])) {
+    const e = ecoBySlug[slug];
+    const aid = e?.id || `cli:${slug}`;
+    opts.push({ value: aid, label: e?.name || slug, shortLabel: e?.name || slug, badge: 'Agent' });
+  }
+  const modelsById = Object.fromEntries((disc.models || []).map(m => [m.id, m]));
+  for (const mid of (ob.selectedModelIds || [])) {
+    const m = modelsById[mid];
+    opts.push({ value: `model:${mid}`, label: m ? `${m.label} (${m.model || ''})` : mid, shortLabel: m?.label || mid, badge: '云端模型' });
+  }
+  const localsByPreset = Object.fromEntries((disc.local_models || []).map(l => [l.preset, l]));
+  for (const preset of (ob.selectedLocalModels || [])) {
+    const lm = localsByPreset[preset];
+    opts.push({ value: `model:conn_${preset}`, label: lm?.label || preset, shortLabel: lm?.label || preset, badge: '本机' });
+  }
+  return opts;
+}
+
+function _wfObResolveDefaultEngine(ob) {
+  const opts = _wfObPickedEngineOptions(ob);
+  if (!opts.length) return '';
+  if (ob.selectedDefaultEngine && opts.some(o => o.value === ob.selectedDefaultEngine)) {
+    return ob.selectedDefaultEngine;
+  }
+  return opts[0].value;
 }
 
 function _wfObApplyPayloadFromState() {
@@ -1914,12 +2008,13 @@ function _wfObApplyPayloadFromState() {
   const disc = ob.discovery || {};
   const chosenEco = (disc.ecosystem_agents || []).filter(a => (ob.selectedEcoSlugs || []).includes(a.slug));
   const chosenLocal = (disc.local_models || []).filter(lm => (ob.selectedLocalModels || []).includes(lm.preset));
+  const defaultAgent = _wfObResolveDefaultEngine(ob);
   return {
     builtin_ids: ob.selectedBuiltins || [],
     ecosystem_agents: chosenEco,
     model_ids: ob.selectedModelIds || [],
     local_models: chosenLocal,
-    workflow_hub: ob.draft,
+    default_agent: defaultAgent,
   };
 }
 
@@ -1986,32 +2081,83 @@ function _wfObUpdateSkillCounters(rootEl, ob) {
   }
 }
 
-function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok = true, disabled = false }) {
-  return `<button type="button" class="wf-eng-row ${picked ? 'is-picked' : ''} ${disabled ? 'is-disabled' : ''}" data-cmd="${esc(cmd)}" data-key="${esc(key)}" aria-pressed="${picked ? 'true' : 'false'}" title="${esc(title || sub || label)}">
+function _wfScanEngineRowHtml({ cmd, key, label, sub, title, icoHtml, picked, ok = true, disabled = false, actionLabel = '', actionTone = '' }) {
+  const rightCtrl = actionLabel
+    ? `<span class="wf-eng-action-pill ${actionTone ? 'is-' + esc(actionTone) : ''}">${esc(actionLabel)}</span>`
+    : `<span class="wf-row-switch ${picked ? 'is-on' : ''}" aria-hidden="true"><span class="wf-row-switch-thumb"></span></span>`;
+  return `<button type="button" class="wf-eng-row ${picked ? 'is-picked' : ''} ${disabled ? 'is-disabled' : ''} ${actionLabel ? 'has-action' : ''}" data-cmd="${esc(cmd)}" data-key="${esc(key)}" aria-pressed="${picked ? 'true' : 'false'}" title="${esc(title || sub || label)}">
     <span class="wf-scan-ico" aria-hidden="true">${icoHtml || _WF_MODEL_SVG}</span>
     <span class="wf-eng-meta">
       <span class="wf-eng-name"><span class="wf-eng-dot ${ok ? 'is-ok' : ''}" aria-hidden="true"></span><span class="truncate">${esc(label)}</span></span>
       ${sub ? `<span class="wf-eng-sub truncate">${esc(sub)}</span>` : ''}
     </span>
-    <span class="wf-row-switch ${picked ? 'is-on' : ''}" aria-hidden="true"><span class="wf-row-switch-thumb"></span></span>
+    ${rightCtrl}
   </button>`;
+}
+
+function _wfRenderRadarGraphicHtml(scanning) {
+  const blips = [
+    { cls: 'b1', label: 'Codex' },
+    { cls: 'b2', label: 'Claude Code' },
+    { cls: 'b3', label: 'Antigravity' },
+    { cls: 'b4', label: '扩展 CLI' },
+    { cls: 'b5', label: '本地模型' },
+    { cls: 'b6', label: 'Skills' },
+  ];
+  return `<div class="wf-radar-scope ${scanning ? 'is-active' : 'is-idle'}" aria-hidden="true">
+    <span class="wf-radar-ring r1"></span>
+    <span class="wf-radar-ring r2"></span>
+    <span class="wf-radar-ring r3"></span>
+    <span class="wf-radar-ring r4"></span>
+    <span class="wf-radar-axis is-h"></span>
+    <span class="wf-radar-axis is-v"></span>
+    <span class="wf-radar-axis is-d1"></span>
+    <span class="wf-radar-axis is-d2"></span>
+    <span class="wf-radar-wave w1"></span>
+    <span class="wf-radar-wave w2"></span>
+    <span class="wf-radar-beam"></span>
+    <span class="wf-radar-core">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.5L12 19L19 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </span>
+    ${blips.map(b => `<span class="wf-radar-blip ${b.cls}"><i class="wf-radar-dot"></i><em>${esc(b.label)}</em></span>`).join('')}
+  </div>`;
 }
 
 function _wfObStep1ScanHtml(ob) {
   const disc = ob.discovery;
-  if (!ob.scanned || !disc) {
-    return `<div class="wf-ob-empty-scan">
-      <div class="wf-ob-zero-badges">
-        <span class="wf-ob-zero-chip">已启用 Agent：<strong>0</strong></span>
-        <span class="wf-ob-zero-chip">已接入独立模型：<strong>0</strong></span>
-        <span class="wf-ob-zero-chip">已配套 Skills：<strong>0</strong></span>
-      </div>
-      <h2>第 1 步：授权扫描并装配你电脑里已有的 Agent 与 Skills</h2>
-      <p class="hint">新用户首次进入从空白状态起步。点击授权后，Veeco 只读扫描本机已安装的 <strong>Codex / Claude Code / Antigravity / Hermes / Pi / OpenClaw / OpenCode / Aider / Goose / Cursor / Kimi / Qwen</strong> 等 16+ 终端 Agent，以及各生态配套 Skills，供下一步自由插拔进流程画布。</p>
-      ${ob.scanError ? `<p class="feedback error">${esc(ob.scanError)}</p>` : ''}
-      <div class="wf-card-acts">
-        <button type="button" class="btn-sm primary" data-cmd="wfobscan" ${ob.scanning ? 'disabled' : ''}>${ob.scanning ? '正在只读扫描本机环境…' : '🔍 授权并一键扫描本机 Agent 与 Skills'}</button>
-        <button type="button" class="btn-sm" data-cmd="wfobmanualsetup">+ 手动添加 Agent / 独立模型</button>
+  if (ob.scanning || !ob.scanned || !disc) {
+    const isScan = Boolean(ob.scanning);
+    const phase = Number(ob.scanPhase || 0);
+    return `<div class="wf-ob-radar-stage ${isScan ? 'is-scanning' : ''}">
+      <div class="wf-ob-radar-ambient" aria-hidden="true"></div>
+      <div class="wf-ob-radar-shell">
+        ${_wfRenderRadarGraphicHtml(isScan)}
+        <div class="wf-ob-radar-copy">
+          ${isScan ? `
+            <div class="wf-radar-badge"><i class="wf-radar-live-dot" aria-hidden="true"></i><span>只读环境探测中</span></div>
+            <h2>正在扫描你电脑里的 Agent、模型与 Skills</h2>
+            <p class="wf-radar-live-msg">${esc(_WF_RADAR_PHASES[Math.min(phase, _WF_RADAR_PHASES.length - 1)])}</p>
+            <div class="wf-radar-steps" role="status" aria-live="polite">
+              ${_WF_RADAR_PHASES.map((txt, idx) => `<div class="wf-radar-step ${idx < phase ? 'is-done' : (idx === phase ? 'is-active' : '')}">
+                <span class="wf-radar-step-ico" aria-hidden="true">${idx < phase ? _WF_CHECK_SVG : '<i></i>'}</span>
+                <span>${esc(txt)}</span>
+              </div>`).join('')}
+            </div>
+          ` : `
+            <div class="wf-ob-zero-badges">
+              <span class="wf-ob-zero-chip">已启用 Agent：<strong>0</strong></span>
+              <span class="wf-ob-zero-chip">已接入独立模型：<strong>0</strong></span>
+              <span class="wf-ob-zero-chip">已配套 Skills：<strong>0</strong></span>
+            </div>
+            <h2>第 1 步：授权扫描并装配你电脑里已有的 Agent 与 Skills</h2>
+            <p class="hint">点击授权后，Veeco 只读扫描本机已安装的 <strong>Codex / Claude Code / Antigravity / Hermes / Cursor / OpenCode / Aider</strong> 等终端 Agent、本地推理服务与配套 Skills，绝不修改原配置。</p>
+            ${ob.scanError ? `<p class="feedback error">${esc(ob.scanError)}</p>` : ''}
+            <div class="wf-card-acts wf-radar-acts">
+              <button type="button" class="btn-sm primary wf-radar-cta" data-cmd="wfobscan">授权并一键扫描本机环境</button>
+              <button type="button" class="btn-sm" data-cmd="wfobmanualsetup">+ 手动添加 Agent / 独立模型</button>
+            </div>
+          `}
+        </div>
       </div>
     </div>`;
   }
@@ -2133,7 +2279,42 @@ function _wfObStep1ScanHtml(ob) {
           ${localModels.map(lm => {
             const picked = (ob.selectedLocalModels || []).includes(lm.preset);
             const cnt = Array.isArray(lm.models) ? lm.models.length : 0;
-            const badge = lm.auth_required ? '需手动填 Key' : (lm.running ? (cnt ? `${cnt} 模型运行中` : '运行中') : '未启动');
+            const isOpen = ob.localCfgPreset === lm.preset;
+            const needsKey = Boolean(lm.auth_required && lm.running);
+            const notRunning = !lm.running;
+            const badge = needsKey ? '已运行 · 需填本地 Key' : (lm.running ? (cnt ? `${cnt} 模型运行中` : '运行中') : '未启动本地服务');
+            const actionLabel = needsKey ? (isOpen ? '收起' : '填写 Key') : (notRunning ? (isOpen ? '收起' : '未启动') : '');
+            const actionTone = needsKey ? 'accent' : (notRunning ? 'muted' : '');
+            let inlineHtml = '';
+            if (isOpen && needsKey) {
+              inlineHtml = `<div class="wf-local-inline-cfg">
+                <div class="wf-local-inline-meta">
+                  <strong>就地接入 ${esc(lm.label)}</strong>
+                  <code>${esc(lm.base_url)}</code>
+                </div>
+                <label class="sf-field">
+                  <span class="sf-label">本地 API Key</span>
+                  <input id="wfObLocalKey" type="password" class="sf-input" value="${esc(ob.localCfgKey || '')}" placeholder="粘贴 ${esc(lm.label)} 的本地 API Key" autocomplete="off">
+                </label>
+                <label class="sf-field">
+                  <span class="sf-label">默认模型名（可选）</span>
+                  <input id="wfObLocalModel" type="text" class="sf-input" value="${esc(ob.localCfgModel || (lm.models && lm.models[0]) || 'local-model')}" placeholder="如：qwen3-coder-30b" autocomplete="off">
+                </label>
+                ${ob.localCfgError ? `<div class="wf-local-inline-err">${esc(ob.localCfgError)}</div>` : ''}
+                <div class="wf-local-inline-acts">
+                  <button type="button" class="btn-sm subtle" data-cmd="wfobcloselocalcfg">取消</button>
+                  <button type="button" class="btn-sm primary" data-cmd="wfobsavelocalcfg" data-key="${esc(lm.preset)}" ${ob.localCfgBusy ? 'disabled' : ''}>${ob.localCfgBusy ? '接入中…' : '保存并接入'}</button>
+                </div>
+              </div>`;
+            } else if (isOpen && notRunning) {
+              inlineHtml = `<div class="wf-local-inline-cfg is-hint">
+                <p>检测到已安装 <strong>${esc(lm.label)}</strong>，但本地服务（<code>${esc(lm.base_url)}</code>）尚未启动。先启动应用并开启 Local Server，再点下方重新检测即可接入。</p>
+                <div class="wf-local-inline-acts">
+                  <button type="button" class="btn-sm subtle" data-cmd="wfobcloselocalcfg">知道了</button>
+                  <button type="button" class="btn-sm primary" data-cmd="wfobscan">重新检测</button>
+                </div>
+              </div>`;
+            }
             return _wfScanEngineRowHtml({
               cmd: 'wfobpicklocalmodel',
               key: lm.preset,
@@ -2143,8 +2324,10 @@ function _wfObStep1ScanHtml(ob) {
               icoHtml: _WF_MODEL_SVG,
               picked,
               ok: Boolean(lm.running && !lm.auth_required),
-              disabled: Boolean(lm.auth_required || !lm.running),
-            });
+              disabled: false,
+              actionLabel,
+              actionTone,
+            }) + inlineHtml;
           }).join('')}
           ${models.map(m => _wfScanEngineRowHtml({
             cmd: 'wfobpickmodel',
@@ -2210,66 +2393,57 @@ function renderWorkflowOnboardingOverlay() {
       </div>`
     : '';
 
-  const headActionsHtml = (step === 1 && ob.scanned)
+  const headActionsHtml = (ob.scanned && !ob.scanning)
     ? `<div class="wf-ob-head-acts">
         <button type="button" class="btn-sm" data-cmd="wfobmanualsetup">+ 手动添加</button>
-        <button type="button" class="btn-sm" data-cmd="wfobscan" ${ob.scanning ? 'disabled' : ''}>${ob.scanning ? '扫描中…' : '↻ 重新扫描'}</button>
+        <button type="button" class="btn-sm" data-cmd="wfobscan" ${ob.scanning ? 'disabled' : ''}>↻ 重新扫描</button>
       </div>`
     : '';
 
   const stepperHtml = `<div class="wf-ob-head-row">
-    <div class="wf-ob-stepper" role="tablist" aria-label="新用户引导步骤">
-      <button type="button" class="wf-ob-step ${step === 1 ? 'is-active' : 'is-done'}" data-cmd="wfobstep" data-key="1"><span>${step > 1 ? '✓' : '1'}</span>授权扫描 Agent 与 Skills</button>
-      <span class="wf-ob-sep" aria-hidden="true">›</span>
-      <button type="button" class="wf-ob-step ${step === 2 ? 'is-active' : ''}" data-cmd="wfobstep" data-key="2" ${canStep2 ? '' : 'disabled'}><span>2</span>流程编排</button>
+    <div class="wf-ob-stepper" aria-label="新用户引导">
+      <span class="wf-ob-step is-active"><span>1</span>扫描并装配 Agent、模型与 Skills</span>
     </div>
     ${headActionsHtml}
   </div>`;
 
-  let bodyHtml = '';
-  if (step === 1) {
-    bodyHtml = `<div class="wf-ob-pane">${_wfObStep1ScanHtml(ob)}</div>`;
-  } else {
-    const pickedSkills = _wfObSelectedSkillsList(ob);
-    const health = _wfEvaluateGraphHealth(stages, ob.draft?.edges, catalog);
+  const bodyHtml = `<div class="wf-ob-pane">${_wfObStep1ScanHtml(ob)}</div>`;
 
-    const drawerHtml = _wfRenderNodeDrawerHtml(ob.draft, ob.selectedId, catalog, _wfBaseHub(), {
-      onboarding: true,
-      skillsList: pickedSkills,
-      open: Boolean(ob.inspectorOpen),
-    });
-    const composerHtml = _wfRenderBottomComposerHtml(ob, { onboarding: true, stages });
-
-    bodyHtml = `<div class="wf-ob-pane ${ob.fullscreen ? 'is-fullscreen-mode' : ''}">
-      <div class="wf-comfy-layout is-ob is-single-col ${ob.fullscreen ? 'is-fullscreen' : ''}">
-        ${_wfRenderComfyCanvasHtml(stages, ob.selectedId, catalog, ob.vp, {
-          scope: 'ob',
-          templateId: ob.draft?.template_id || '',
-          compact: !ob.fullscreen,
-          fullscreen: ob.fullscreen,
-          health,
-          drawerHtml,
-          composerHtml,
+  const defOpts = (ob.scanned && !ob.scanning) ? _wfObPickedEngineOptions(ob) : [];
+  const curDef = _wfObResolveDefaultEngine(ob);
+  ob.selectedDefaultEngine = curDef;
+  const defPickerHtml = (defOpts.length && typeof richPicker === 'function')
+    ? `<div class="wf-ob-default-pick">
+        <span class="wf-ob-default-lbl">默认引擎</span>
+        ${richPicker({
+          id: 'wfObDefaultEngine',
+          name: 'default_engine',
+          title: '选择默认执行引擎',
+          ariaLabel: '选择默认执行引擎',
+          layout: 'compact',
+          extraClass: 'select-pill-inline',
+          btnClass: 'ap-form-picker-btn',
+          options: defOpts.map(o => ({ ...o, selected: o.value === curDef })),
         })}
-      </div>
-    </div>`;
-  }
+      </div>`
+    : '';
 
-  const nextStepLabel = !ob.scanned
+  const startBtnLabel = !ob.scanned
     ? '请先扫描本机或手动添加至少 1 个 Agent'
-    : (pickedCount > 0 ? '下一步：编排画布 →' : '请至少勾选 1 个 Agent 或模型');
-  const footLeftHtml = step > 1
-    ? `<button type="button" class="btn-sm" data-cmd="wfobstep" data-key="1">← 上一步</button>`
-    : (ob.scanned ? `<span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>` : '');
+    : (pickedCount > 0 ? '立即开始使用 →' : '请至少勾选 1 个 Agent 或模型');
+  const footLeftHtml = (ob.scanned && !ob.scanning)
+    ? `<div class="wf-ob-foot-left-row">
+        <span class="wf-ob-foot-sum" id="wfObFootSummary">已选 ${pickedCount} 个执行引擎 · ${ob.selectedSkills.length} 个 Skills</span>
+        ${defPickerHtml}
+      </div>`
+    : '';
   const footHtml = `<div class="wf-ob-foot">
     <div>${footLeftHtml}</div>
     <div class="wf-ob-foot-r">
-      ${step === 1
-        ? `<button type="button" class="btn-sm primary" data-cmd="wfobstep" data-key="2" ${canStep2 ? '' : 'disabled'}>${nextStepLabel}</button>`
-        : (isSandbox
-          ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出（保持原数据不变）</button>
-             <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit">应用扫描能力与画布到当前工作台 ✓</button>`
-          : `<button type="button" class="btn-sm primary" data-cmd="wfobcomplete">应用配置，开始使用 Veeco ✓</button>`)}
+      ${isSandbox
+        ? `<button type="button" class="btn-sm subtle" data-cmd="wfobexit">仅体验退出</button>
+           <button type="button" class="btn-sm primary" data-cmd="wfobapplyandexit" ${canStep2 ? '' : 'disabled'}>${pickedCount > 0 ? '应用配置并开始使用 ✓' : startBtnLabel}</button>`
+        : `<button type="button" class="btn-sm primary" data-cmd="wfobcomplete" ${canStep2 ? '' : 'disabled'}>${startBtnLabel}</button>`}
     </div>
   </div>`;
 
@@ -2286,6 +2460,20 @@ function renderWorkflowOnboardingOverlay() {
   if (typeof syncAllApPickers === 'function') syncAllApPickers(rootEl);
 
   if (step === 1) {
+    const defSel = rootEl.querySelector('#wfObDefaultEngine');
+    if (defSel) {
+      defSel.addEventListener('change', () => {
+        ob.selectedDefaultEngine = String(defSel.value || '');
+      });
+    }
+    const localKeyEl = rootEl.querySelector('#wfObLocalKey');
+    if (localKeyEl) {
+      localKeyEl.addEventListener('input', () => { ob.localCfgKey = localKeyEl.value; });
+    }
+    const localModelEl = rootEl.querySelector('#wfObLocalModel');
+    if (localModelEl) {
+      localModelEl.addEventListener('input', () => { ob.localCfgModel = localModelEl.value; });
+    }
     const skListEl = rootEl.querySelector('.wf-skill-list');
     if (skListEl && prevListScroll) skListEl.scrollTop = prevListScroll;
     const filterEl = rootEl.querySelector('#wfObSkillFilter');
@@ -2838,14 +3026,80 @@ async function handleWorkflowHubCommand(cmd, key) {
     case 'wfobpicklocalmodel': {
       ob.selectedLocalModels = Array.isArray(ob.selectedLocalModels) ? ob.selectedLocalModels : [];
       const lm = (ob.discovery?.local_models || []).find(x => x.preset === key);
-      if (lm && lm.auth_required) {
-        toast(`${lm.label} 已开启鉴权，请进入后在「独立模型 API」手动填入本地 Key 接入`);
+      if (lm && (lm.auth_required || !lm.running)) {
+        if (ob.localCfgPreset === key) {
+          ob.localCfgPreset = '';
+        } else {
+          ob.localCfgPreset = key;
+          ob.localCfgKey = '';
+          ob.localCfgModel = (lm.models && lm.models[0]) || 'local-model';
+          ob.localCfgError = '';
+        }
+        renderWorkflowOnboardingOverlay();
+        if (ob.localCfgPreset === key) {
+          document.getElementById('wfObLocalKey')?.focus({ preventScroll: true });
+        }
         return true;
       }
       const idx = ob.selectedLocalModels.indexOf(key);
       if (idx >= 0) ob.selectedLocalModels.splice(idx, 1);
       else ob.selectedLocalModels.push(key);
       renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobcloselocalcfg': {
+      ob.localCfgPreset = '';
+      ob.localCfgError = '';
+      renderWorkflowOnboardingOverlay();
+      return true;
+    }
+    case 'wfobsavelocalcfg': {
+      const lm = (ob.discovery?.local_models || []).find(x => x.preset === key);
+      if (!lm || ob.localCfgBusy) return true;
+      const keyVal = String(document.getElementById('wfObLocalKey')?.value ?? ob.localCfgKey ?? '').trim();
+      const modelVal = String(document.getElementById('wfObLocalModel')?.value ?? ob.localCfgModel ?? '').trim() || 'local-model';
+      if (!keyVal) {
+        ob.localCfgError = `请先输入 ${lm.label} 的本地 API Key`;
+        renderWorkflowOnboardingOverlay();
+        document.getElementById('wfObLocalKey')?.focus({ preventScroll: true });
+        return true;
+      }
+      ob.localCfgBusy = true;
+      ob.localCfgError = '';
+      renderWorkflowOnboardingOverlay();
+      try {
+        const res = await api('/api/providers/save', {
+          create_custom: true,
+          slug: lm.preset,
+          label: lm.label,
+          protocol: lm.protocol || 'openai',
+          base_url: lm.base_url,
+          model: modelVal,
+          api_key: keyVal,
+          key_optional: false,
+          enabled: true,
+          worker_enabled: false,
+          set_active: false,
+        });
+        const items = res?.providers?.items || [];
+        const saved = items.find(p => p && p.base_url === lm.base_url) || items.find(p => p && p.id && p.id.includes(lm.preset));
+        if (saved) {
+          ob.discovery.models = Array.isArray(ob.discovery.models) ? ob.discovery.models : [];
+          if (!ob.discovery.models.some(m => m.id === saved.id)) {
+            ob.discovery.models.push({ id: saved.id, label: saved.label, model: saved.model, ready: true });
+          }
+          if (!ob.selectedModelIds.includes(saved.id)) ob.selectedModelIds.push(saved.id);
+          ob.discovery.local_models = (ob.discovery.local_models || []).filter(x => x.preset !== key);
+        }
+        ob.localCfgPreset = '';
+        ob.localCfgKey = '';
+        toast(`✓ 已接入 ${lm.label}（${modelVal}）`);
+      } catch (err) {
+        ob.localCfgError = err?.message || `接入 ${lm.label} 失败，请检查 Key 与端口`;
+      } finally {
+        ob.localCfgBusy = false;
+        renderWorkflowOnboardingOverlay();
+      }
       return true;
     }
     case 'wfobskillsource': {
@@ -3157,9 +3411,9 @@ async function handleWorkflowHubCommand(cmd, key) {
         workflowHubState.dirty = false;
         workflowHubState.vpInited = false;
         closeWorkflowOnboarding();
-        page = 'workflow';
+        page = 'agent';
         render();
-        toast('✓ 已应用扫描到的 Agent、Skills 与流程画布');
+        toast('✓ 已应用所选引擎与默认配置，开始使用 Veeco');
       } catch (err) {
         toast(err?.message || '应用配置失败');
       }
@@ -3174,9 +3428,9 @@ async function handleWorkflowHubCommand(cmd, key) {
         workflowHubState.dirty = false;
         workflowHubState.vpInited = false;
         closeWorkflowOnboarding();
-        page = 'workflow';
+        page = 'agent';
         render();
-        toast('✓ 初始化完成，已进入 Veeco 流程画布');
+        toast('✓ 初始化完成，已就绪！工作流可随时在「我的工作流」中编排');
       } catch (err) {
         toast(err?.message || '保存配置失败');
       }

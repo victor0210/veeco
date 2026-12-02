@@ -174,6 +174,40 @@ def main():
             assert not overflow, "Mobile My Workflows view must have zero horizontal overflow"
             a.screenshot(path=str(OUT_DIR / "07-mobile-my-workflows-390.png"))
 
+            # 5) Fresh Onboarding Radar Scan & 1-Step Default Engine Finish (Dark + Light)
+            b.evaluate("applyTheme('dark'); openWorkflowOnboarding({ mode: 'live' });")
+            b.locator("#workflowOnboardRoot .wf-ob-radar-stage .wf-radar-scope").wait_for(state="visible")
+            assert b.locator("#workflowOnboardRoot .wf-ob-step").count() == 1, "Onboarding must not show Step 2 流程编排"
+            b.screenshot(path=str(OUT_DIR / "08-onboarding-radar-idle-dark.png"))
+            # Trigger active radar scanning state for visual capture
+            b.evaluate("workflowHubState.ob.scanning = true; workflowHubState.ob.scanPhase = 1; renderWorkflowOnboardingOverlay();")
+            b.locator("#workflowOnboardRoot .wf-ob-radar-stage.is-scanning .wf-radar-steps").wait_for(state="visible")
+            b.screenshot(path=str(OUT_DIR / "09-onboarding-radar-scanning-dark.png"))
+            b.evaluate("applyTheme('light'); renderWorkflowOnboardingOverlay();")
+            b.wait_for_timeout(80)
+            b.screenshot(path=str(OUT_DIR / "10-onboarding-radar-scanning-light.png"))
+            # Run real scan and check 1-step default engine picker + 立即开始使用 button
+            b.evaluate("applyTheme('dark'); workflowHubState.ob.scanning = false; _wfObRunScan();")
+            b.locator("#workflowOnboardRoot .wf-ob-split").wait_for(state="visible", timeout=15000)
+            b.locator("#workflowOnboardRoot [data-picker-trigger='wfObDefaultEngine']").wait_for(state="visible")
+            _assert_no_bare_selects(b, "onboarding-scanned-dark")
+            assert b.locator("#workflowOnboardRoot [data-cmd='wfobcomplete']").is_visible(), "Expected direct 立即开始使用 button"
+            b.screenshot(path=str(OUT_DIR / "11-onboarding-scanned-default-picker-dark.png"))
+            # Verify inline oMLX Key setup & LM Studio guidance (no dead fake switches!)
+            b.evaluate("""() => {
+                workflowHubState.ob.discovery.local_models = [
+                    { preset: 'omlx', label: '本机 oMLX', base_url: 'http://127.0.0.1:8000/v1', protocol: 'openai', models: ['qwen3-coder-30b'], installed: true, running: true, auth_required: true, key_optional: false },
+                    { preset: 'lmstudio', label: 'LM Studio', base_url: 'http://127.0.0.1:1234/v1', protocol: 'openai', models: [], installed: true, running: false, auth_required: false, key_optional: true }
+                ];
+                renderWorkflowOnboardingOverlay();
+            }""")
+            b.locator('#workflowOnboardRoot [data-cmd="wfobpicklocalmodel"][data-key="omlx"]').click()
+            b.locator('#workflowOnboardRoot .wf-local-inline-cfg #wfObLocalKey').wait_for(state="visible")
+            b.screenshot(path=str(OUT_DIR / "12-onboarding-inline-omlx-key-dark.png"))
+            b.locator('#workflowOnboardRoot [data-cmd="wfobcloselocalcfg"]').click()
+            b.locator("#workflowOnboardRoot [data-cmd='wfobcomplete']").click()
+            b.locator("#agentInput").wait_for(state="visible")
+
             assert not errors, f"Console/page/CSP errors found: {errors}"
             print("ALL MY WORKFLOWS & DEFAULT ROUTING UI CHECKS PASSED!")
         finally:
