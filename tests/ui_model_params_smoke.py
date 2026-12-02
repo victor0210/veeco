@@ -114,7 +114,7 @@ def main():
             pop.wait_for(state="visible")
             l1_panel = pop.locator(".ap-cascade-panel.is-level-1")
             pop_txt = l1_panel.inner_text()
-            assert "自定义调度模式" in pop_txt and "添加自定义调度策略" in pop_txt, pop_txt
+            assert "调度模式与执行引擎" not in pop_txt and "直连三方" not in pop_txt and "直连模型" not in pop_txt, pop_txt
             assert "agent" in pop_txt.lower() and "model" in pop_txt.lower(), pop_txt
             l1_box = l1_panel.bounding_box()
             assert l1_box and l1_box["width"] >= 328, l1_box

@@ -242,6 +242,21 @@ def main():
             b.locator('.kb-ref-chip [data-cmd="kbunbind"]').first.click()
             b.wait_for_function("() => document.querySelectorAll('.kb-ref-chip').length === 0")
 
+            # Verify cleaned execution engine cascade popover (no redundant headers/subtitles/footer/默认 prefix)
+            b.locator('.sb-newchat[data-cmd="newthread"]').click()
+            b.locator('[data-picker-trigger="agentExecAgent"]').wait_for()
+            trig_txt = b.locator('[data-picker-trigger="agentExecAgent"]').inner_text()
+            assert not trig_txt.strip().startswith("默认 ·"), trig_txt
+            b.locator('[data-picker-trigger="agentExecAgent"]').click()
+            b.locator("#apPopover.is-exec-cascade .ap-cascade-panel.is-level-1").wait_for()
+            b.wait_for_timeout(180)
+            pop_txt = b.locator("#apPopover.is-exec-cascade .ap-cascade-panel.is-level-1").inner_text()
+            for banned in ("调度模式与执行引擎", "自定义调度模式", "添加自定义调度策略", "直连三方", "直连模型", "恢复默认自动调度", "管理自定义调度策略"):
+                assert banned not in pop_txt, f"Unexpected '{banned}' in popover: {pop_txt}"
+            assert "agent" in pop_txt.lower() and "model" in pop_txt.lower(), pop_txt
+            b.screenshot(path=str(OUT_DIR / "02e4-clean-engine-picker-dark.png"))
+            b.keyboard.press("Escape")
+
             # Check Skills page with tall overflowing list: bottom composer stays pinned inside viewport at scrollTop = 0
             b.locator('#nav [data-key="skills"]').click()
             b.locator("#ctxAgentInput_skills").wait_for()

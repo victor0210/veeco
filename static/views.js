@@ -1557,7 +1557,7 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   }
   if(aid==='auto'){
     const defEng=data?.providers?.default_engine;
-    const defLbl=defEng?.agent&&defEng?.label?`默认 · ${String(defEng.label).replace(/\s*CLI.*$/i,'').slice(0,18)}`:'自动调度';
+    const defLbl=defEng?.agent&&defEng?.label?String(defEng.label).replace(/\s*CLI.*$/i,'').slice(0,18):'自动调度';
     return {label:defLbl,icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
   }
   if(aid==='none'){
@@ -1806,30 +1806,24 @@ function _cascadeLevel1Html(st){
       const isNone=st.agent==='none';
       html+=`<div class="ap-cascade-row-wrap"><button type="button" class="ap-popover-opt ap-cascade-l1-opt${isNone?' is-selected':''}" role="menuitemradio" aria-checked="${isNone}" data-value="none" data-cascade-leaf="1"><span class="ap-opt-lead">${ICONS.minus}</span><span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">不启用备选</span></span></span><span class="ap-opt-check" aria-hidden="true">${isNone?ICONS.check:''}</span></button></div>`;
     }
-  }else{
-    html+=`<div class="ap-cascade-sec-label">自定义调度模式</div>`;
-    if(!routingProfiles.length){
-      html+=`<button type="button" class="ap-cascade-foot-btn is-guide" data-cmd="newroutingprofilemodal" data-key="">${ICONS.plus}<span>添加自定义调度策略…</span></button>`;
-    }else{
-      for(const pr of routingProfiles){
-        const val=`route:${pr.id}`;
-        const isSel=st.agent===val;
-        const isExp=st.activeL1===val;
-        html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(val)}">`
-          +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected is-highlighted':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(val)}" data-cascade-l1="${esc(val)}">`
-            +`<span class="ap-opt-lead">${ICONS.spark}</span>`
-            +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(pr.name)}</span></span></span>`
-            +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
-          +`</button>`
-          +`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(val)}" aria-label="预览 ${esc(pr.name)} 调度流水线">${ICONS.chevronRight}</button>`
-        +`</div>`;
-      }
-      html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="newroutingprofilemodal" data-key="">${ICONS.plus}<span>新建调度策略…</span></button>`;
+  }else if(routingProfiles.length){
+    for(const pr of routingProfiles){
+      const val=`route:${pr.id}`;
+      const isSel=st.agent===val;
+      const isExp=st.activeL1===val;
+      html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(val)}">`
+        +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected is-highlighted':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(val)}" data-cascade-l1="${esc(val)}">`
+          +`<span class="ap-opt-lead">${ICONS.spark}</span>`
+          +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(pr.name)}</span></span></span>`
+          +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
+        +`</button>`
+        +`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(val)}" aria-label="预览 ${esc(pr.name)} 调度流水线">${ICONS.chevronRight}</button>`
+      +`</div>`;
     }
   }
 
-  html+=`<div class="ap-popover-sep" role="separator"></div>`;
-  html+=`<div class="ap-cascade-sec-label">Agent · 直连三方</div>`;
+  if(html)html+=`<div class="ap-popover-sep" role="separator"></div>`;
+  html+=`<div class="ap-cascade-sec-label">Agent</div>`;
   const cliHealthById=Object.fromEntries((Array.isArray(data?.providers?.cli_agents)?data.providers.cli_agents:[]).filter(Boolean).map(c=>[c.id,c.health_status||'untested']));
   for(const aid of cliList){
     const ok=Boolean(avail[aid]);
@@ -1873,25 +1867,24 @@ function _cascadeLevel1Html(st){
   }
 
   html+=`<div class="ap-popover-sep" role="separator"></div>`;
-  html+=`<div class="ap-cascade-sec-label">Model · 直连模型</div>`;
+  html+=`<div class="ap-cascade-sec-label">Model</div>`;
   if(readyProviders.length){
     const orderedProvs=[...readyProviders.filter(p=>!p.is_local),...readyProviders.filter(p=>p.is_local)];
     for(const p of orderedProvs){
       const aid=p.agent_id;
       const isSel=st.agent===aid;
       const isExp=st.activeL1===aid;
-      const effModel=(isSel&&st.params.model)?st.params.model:p.model;
       html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(aid)}">`
         +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-l1="${esc(aid)}">`
           +`<span class="ap-opt-lead"><i class="ap-opt-dot dot-${p.worker_enabled?'ok':'muted'}"></i></span>`
-          +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span>${p.is_local?'<span class="ap-opt-badge">本机</span>':''}${effModel?`<span class="ap-opt-badge">${esc(effModel)}</span>`:''}</span></span>`
+          +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span></span></span>`
           +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
         +`</button>`
         +`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(p.label)} 模型列表">${ICONS.chevronRight}</button>`
       +`</div>`;
     }
   }else{
-    html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="opensettings" data-key="set-sec-models">${ICONS.sliders}<span>接入直连模型 API…</span></button>`;
+    html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="opensettings" data-key="set-sec-models">${ICONS.sliders}<span>接入模型 API…</span></button>`;
   }
 
   if(st.includeChat||st.includeLocal){
@@ -1904,13 +1897,6 @@ function _cascadeLevel1Html(st){
       const isChat=st.agent==='chat';
       html+=`<div class="ap-cascade-row-wrap"><button type="button" class="ap-popover-opt ap-cascade-l1-opt${isChat?' is-selected':''}" role="menuitemradio" aria-checked="${isChat}" data-value="chat" data-cascade-leaf="1"><span class="ap-opt-lead">${ICONS.chat}</span><span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">工作台对话助手</span><span class="ap-opt-badge">只读梳理</span></span></span><span class="ap-opt-check" aria-hidden="true">${isChat?ICONS.check:''}</span></button></div>`;
     }
-  }
-  if(!st.hideCustomRouting){
-    html+=`<div class="ap-popover-sep" role="separator"></div>`;
-    if(st.agent!=='auto'&&st.agent!=='chat'&&st.agent!=='local'){
-      html+=`<button type="button" class="ap-cascade-foot-btn" data-cascade-pick-route="auto">${ICONS.restore}<span>恢复默认自动调度</span></button>`;
-    }
-    html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="opensettings" data-key="set-sec-routing">${ICONS.sliders}<span>管理自定义调度策略…</span></button>`;
   }
   return html;
 }
@@ -2257,8 +2243,8 @@ function _renderExecCascadeDom(forceFull=false){
     }else if(st.mobileLevel===2&&st.mobileAgent){
       inner=_cascadeLevel2Html(st,st.mobileAgent,{mobile:true});
     }else{
-      inner=`<div class="ap-cascade-head"><strong>${esc(st.title||'调度模式与执行引擎')}</strong></div>`
-        +`<div class="ap-cascade-list" role="menu">${_cascadeLevel1Html(st)}</div>`;
+      const headHtml=st.workflowPicker?`<div class="ap-cascade-head"><strong>${esc(st.title||'选择执行引擎')}</strong></div>`:'';
+      inner=`${headHtml}<div class="ap-cascade-list" role="menu">${_cascadeLevel1Html(st)}</div>`;
     }
     pop.innerHTML=`<div class="ap-cascade-panel is-mobile-panel">${inner}</div>`;
     _positionExecCascadePanels();
@@ -2270,8 +2256,8 @@ function _renderExecCascadeDom(forceFull=false){
     const prevS1=p1?.querySelector('.ap-cascade-list')?.scrollTop||0;
     p1=document.createElement('div');
     p1.className='ap-cascade-panel is-level-1';
-    p1.innerHTML=`<div class="ap-cascade-head"><strong>${esc(st.title||'调度模式与执行引擎')}</strong></div>`
-      +`<div class="ap-cascade-list" role="menu">${_cascadeLevel1Html(st)}</div>`;
+    const headHtml=st.workflowPicker?`<div class="ap-cascade-head"><strong>${esc(st.title||'选择执行引擎')}</strong></div>`:'';
+    p1.innerHTML=`${headHtml}<div class="ap-cascade-list" role="menu">${_cascadeLevel1Html(st)}</div>`;
     pop.innerHTML='';
     pop.appendChild(p1);
     const l1List=p1.querySelector('.ap-cascade-list');
