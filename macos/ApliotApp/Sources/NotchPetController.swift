@@ -1549,6 +1549,7 @@ final class NotchPetController {
     private var isHoverExpanded = false
     private var isPinned = false
     private var hasAutoBubble = false
+    private var suppressHoverUntil: Date = .distantPast
     private var expandProgress: CGFloat = 0
     private var targetProgress: CGFloat = 0
 
@@ -1753,10 +1754,14 @@ final class NotchPetController {
         let cv = NotchPetView(frame: NSRect(origin: .zero, size: geo.windowFrame.size))
         cv.geometry = geo
         cv.onSelectTaskItem = { [weak self] itemId, itemKind in
-            if !(self?.isPinned ?? false) {
-                self?.isHoverExpanded = false
-                self?.hasAutoBubble = false
-                self?.updateExpansionTarget()
+            if let self {
+                self.markItemSeen(itemId: itemId, itemKind: itemKind)
+                if !self.isPinned {
+                    self.isHoverExpanded = false
+                    self.hasAutoBubble = false
+                    self.suppressHoverUntil = Date().addingTimeInterval(0.8)
+                    self.updateExpansionTarget()
+                }
             }
             self?.onSelectTask?(itemId, itemKind)
         }
@@ -1817,6 +1822,9 @@ final class NotchPetController {
             collapseGraceTimer?.invalidate()
             collapseGraceTimer = nil
             cv.updateHover(at: localPt)
+            if Date() < suppressHoverUntil {
+                return
+            }
             if !isHoverExpanded && hoverDwellTimer == nil {
                 if expandProgress > 0.15 {
                     isHoverExpanded = true
@@ -1841,6 +1849,7 @@ final class NotchPetController {
             hoverDwellTimer?.invalidate()
             hoverDwellTimer = nil
             cv.clearHoverHighlights()
+            suppressHoverUntil = min(suppressHoverUntil, Date().addingTimeInterval(0.14))
             if isHoverExpanded && collapseGraceTimer == nil {
                 collapseGraceTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -1922,6 +1931,65 @@ final class NotchPetController {
         p.setFrame(geo.windowFrame, display: true)
         cv.frame = NSRect(origin: .zero, size: geo.windowFrame.size)
         cv.needsDisplay = true
+    }
+
+    private func markItemSeen(itemId: String, itemKind: String) {
+        let cleanId = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKind = itemKind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "task" : itemKind
+        guard !cleanId.isEmpty else { return }
+
+        if let cv = contentView {
+            let cur = cv.payload
+            if let idx = cur.tasks.firstIndex(where: { $0.id == cleanId && $0.kind == cleanKind }) {
+                let target = cur.tasks[idx]
+                let isAttn = target.bucket == "attention" || target.status == "blocked" || target.status == "pending"
+                let isRev = target.bucket == "review" || target.status == "review"
+                if isAttn || isRev {
+                    var nextTasks = cur.tasks
+                    nextTasks.remove(at: idx)
+                    let nextBlk = target.status == "blocked" ? max(0, cur.blockedCount - 1) : cur.blockedCount
+                    let nextPend = (isAttn && target.status != "blocked") ? max(0, cur.pendingCount - 1) : cur.pendingCount
+                    let nextRev = isRev ? max(0, cur.reviewCount - 1) : cur.reviewCount
+                    cv.payload = NotchStatusPayload(
+                        ok: cur.ok,
+                        enabled: cur.enabled,
+                        autoExpand: cur.autoExpand,
+                        requiresAgentSetup: cur.requiresAgentSetup,
+                        pendingCount: nextPend,
+                        blockedCount: nextBlk,
+                        runningCount: cur.runningCount,
+                        reviewCount: nextRev,
+                        attentionCount: nextBlk + nextPend,
+                        ceoAvatar: cur.ceoAvatar,
+                        tasks: nextTasks,
+                        agents: cur.agents
+                    )
+                    cv.needsDisplay = true
+                }
+            }
+        }
+
+        let url = baseURL.appendingPathComponent("api/notch/seen")
+        var req = URLRequest(url: url, timeoutInterval: 2.0)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "items": [["kind": cleanKind, "id": cleanId]]
+        ])
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            guard let data,
+                  let http = resp as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let notchDict = obj["notch"],
+                  let notchData = try? JSONSerialization.data(withJSONObject: notchDict),
+                  let decoded = try? JSONDecoder().decode(NotchStatusPayload.self, from: notchData) else {
+                return
+            }
+            Task { @MainActor in
+                self?.applyPayload(decoded)
+            }
+        }.resume()
     }
 
     private func fetchStatus() {

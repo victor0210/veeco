@@ -197,6 +197,9 @@ function syncTurnRailForElement(el){
 const ctxLineDetailCache=new Map();
 const autoAckInFlight=new Set();
 const autoAckRecent=new Map();
+const notchSeenInFlight=new Set();
+const notchSeenRecent=new Map();
+let _lastNativeActiveViewKey='';
 let _artFetchSeq=0;
 const NAV_STATE_KEY='apliot.navState.v1';
 let navHistory=[], navIdx=-1, navSuppress=false, navStateRestored=false;
@@ -242,6 +245,7 @@ async function restorePersistedNavState(){
         try{sessionTaskDetail=await api('/api/task/'+snap.sessionId);editingTask=sessionTaskDetail;}catch{}
         if(canAutoAckInForeground()&&matchTask?.status==='done'&&!matchTask.acked_at)autoAckDeliveredTask(snap.sessionId);
       }
+      if(canAutoAckInForeground())markNotchAttentionSeen([{kind:rKind,id:snap.sessionId}]);
       return;
     }
     nextPage='agent';
@@ -303,6 +307,7 @@ async function navigateHistory(delta){
         try{sessionTaskDetail=await api('/api/task/'+snap.sessionId);editingTask=sessionTaskDetail;}catch{}
       }
       if(rKind==='task'&&matchTask?.status==='done'&&!matchTask.acked_at)autoAckDeliveredTask(snap.sessionId);
+      markNotchAttentionSeen([{kind:rKind,id:snap.sessionId}]);
     }else if(snap.page==='agent'){
       page='agent';
       if(snap.threadId==='__draft__'){
@@ -703,13 +708,116 @@ function activeViewedTaskId(){
   }
   return '';
 }
-function autoAckActiveViewTask(force=false){
+function activeViewedNotchItems(){
+  if(modal.open)return [];
+  const out=[];
+  const push=(kind,id)=>{
+    const k=String(kind||'task').trim();
+    const v=String(id||'').trim();
+    if(v&&!out.some(x=>x.kind===k&&x.id===v))out.push({kind:k,id:v});
+  };
+  if(detailId)push('task',detailId);
+  if(canvasTask?.id)push('task',canvasTask.id);
+  if(page==='session'&&sessionTarget?.id){
+    push(sessionTarget.kind==='candidate'?'candidate':'task',sessionTarget.id);
+  }
+  if(page==='office'&&typeof officeState!=='undefined'){
+    if(officeState.briefingTaskId)push('task',officeState.briefingTaskId);
+    if((officeState.theaterOpen||officeState.floatDrawerOpen)&&officeState.selected?.id){
+      const sk=officeState.selected.kind;
+      if(['task','done'].includes(sk))push('task',officeState.selected.id);
+      else if(['candidate','candidates'].includes(sk))push('candidate',officeState.selected.id);
+    }
+  }
+  if(page==='workflow'&&typeof myWorkflowsState!=='undefined'&&myWorkflowsState?.selectedWorkflowId){
+    const wfId=String(myWorkflowsState.selectedWorkflowId);
+    for(const g of (data?.pending_workflow_gates||[])){
+      if(g&&String(g.workflow_id||'')===wfId&&g.run_id){
+        push('workflow_gate',`${wfId}:${g.run_id}`);
+      }
+    }
+  }
+  return out;
+}
+function syncNativeActiveView(){
+  try{
+    if(typeof window==='undefined'||typeof window.apliotNative?.setActiveView!=='function')return;
+    const focused=canAutoAckInForeground();
+    const items=activeViewedNotchItems();
+    const key=`${focused?1:0}|${items.map(x=>`${x.kind}:${x.id}`).join(',')}`;
+    if(key===_lastNativeActiveViewKey)return;
+    _lastNativeActiveViewKey=key;
+    window.apliotNative.setActiveView({focused,items}).catch(()=>{});
+  }catch{}
+}
+function _clientAttentionSig(kind,id){
+  if(!data)return '';
+  if(kind==='task'){
+    const t=(data.tasks||[]).find(x=>x&&x.id===id);
+    if(!t||t.archived_at)return '';
+    const rsn=String(t.reason||'').trim();
+    const isAttn=t.status==='blocked'||(t.status==='waiting'&&(rsn==='plan_confirm'||rsn==='agent_question'));
+    if(!isAttn)return '';
+    return `${t.status}:${Number(t.revision||0)}:${Number(t.updated||0)}:${rsn.slice(0,80)}`;
+  }
+  if(kind==='candidate'){
+    const c=(data.candidates||[]).find(x=>x&&x.id===id);
+    if(!c||c.archived_at||(c.status&&c.status!=='pending'))return '';
+    return `pending:${Number(c.version||1)}:${Number(c.created||0)}`;
+  }
+  if(kind==='workflow_gate'){
+    const g=(data.pending_workflow_gates||[]).find(x=>x&&`${x.workflow_id||''}:${x.run_id||''}`===id);
+    if(!g)return '';
+    return `pending:${String(g.node_id||g.node_title||'').trim()}:${Number(g.started_at||0)}`;
+  }
+  return '';
+}
+function markNotchAttentionSeen(items,opts={}){
+  const forceSend=Boolean(opts?.force);
+  if(!Array.isArray(items)||!items.length)return false;
+  const toSend=[];
+  const keys=[];
+  for(const raw of items){
+    if(!raw)continue;
+    const kind=String(raw.kind||'task').trim();
+    const id=String(raw.id||'').trim();
+    if(!id)continue;
+    const key=`${kind}:${id}`;
+    if(notchSeenInFlight.has(key))continue;
+    const sig=_clientAttentionSig(kind,id);
+    if(!sig&&!forceSend)continue;
+    const effectiveSig=sig||`force:${Date.now()}`;
+    if(!forceSend&&notchSeenRecent.get(key)===effectiveSig)continue;
+    notchSeenInFlight.add(key);
+    if(sig)notchSeenRecent.set(key,sig);
+    toSend.push({kind,id});
+    keys.push(key);
+  }
+  if(!toSend.length)return false;
+  api('/api/notch/seen',{items:toSend}).then(()=>{
+    notifyNativeNotchRefresh();
+  }).catch(()=>{
+    for(const k of keys)notchSeenRecent.delete(k);
+  }).finally(()=>{
+    for(const k of keys)notchSeenInFlight.delete(k);
+  });
+  return true;
+}
+function autoSeenActiveAttention(force=false){
+  syncNativeActiveView();
   if(!force&&!canAutoAckInForeground())return false;
+  const items=activeViewedNotchItems();
+  if(!items.length)return false;
+  return markNotchAttentionSeen(items);
+}
+function autoAckActiveViewTask(force=false){
+  const seenNow=autoSeenActiveAttention(force);
+  if(!force&&!canAutoAckInForeground())return seenNow;
   const tid=activeViewedTaskId();
-  if(!tid)return false;
+  if(!tid)return seenNow;
   const live=data?.tasks?.find(x=>x.id===tid);
-  if(!live||live.status!=='done'||live.acked_at)return false;
-  return autoAckDeliveredTask(tid);
+  if(!live||live.status!=='done'||live.acked_at)return seenNow;
+  return autoAckDeliveredTask(tid)||seenNow;
 }
 function autoAckDeliveredTask(id){
   if(!id||autoAckInFlight.has(id))return false;
@@ -765,6 +873,7 @@ function fetchSessionTaskDetail(id){
       sessionTaskDetail=detail;
       if(page==='session')editingTask=detail;
       if(page==='session'&&detail?.status==='done'&&!detail?.acked_at&&canAutoAckInForeground())autoAckDeliveredTask(id);
+      if(page==='session'&&canAutoAckInForeground())markNotchAttentionSeen([{kind:'task',id}]);
       if(page==='session')render();
     }
   }).catch(()=>{}).finally(()=>{if(sessionTaskLoading===id)sessionTaskLoading='';});
@@ -818,12 +927,16 @@ async function openSession(kind,id){
       editingTask=sessionTaskDetail;
     }
     const didAutoAck=Boolean(live?.status==='done'&&!live?.acked_at&&autoAckDeliveredTask(id));
+    markNotchAttentionSeen([{kind:'task',id}]);
+    syncNativeActiveView();
     render({syncSidebarOnly:canSyncSb&&!didAutoAck});
     scrollSessionPane(true);
     return;
   }
   focusedId=id;
   editingTask=null;
+  markNotchAttentionSeen([{kind:resolvedKind,id}]);
+  syncNativeActiveView();
   render({syncSidebarOnly:canSyncSb});
   resetPageScroll();
 }
@@ -8014,10 +8127,14 @@ document.addEventListener('visibilitychange',()=>{
   }
 });
 window.addEventListener('focus',()=>{
+  syncNativeActiveView();
   if(data){
     autoAckActiveViewTask();
     maybeAutoSyncCliLogins(false);
   }
+});
+window.addEventListener('blur',()=>{
+  syncNativeActiveView();
 });
 document.addEventListener('keydown',()=>{
   if(data&&!document.hidden)autoAckActiveViewTask(true);

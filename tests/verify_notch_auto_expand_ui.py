@@ -108,12 +108,40 @@ def run() -> None:
                     )
                     np.wait_for_timeout(180)
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
+                    assert np.locator("#statusText").inner_text() == "需接管 · 1"
                     assert np.locator("#autoExpandBtn").get_attribute("aria-checked") == "true"
                     expand_evts = np.evaluate("() => window.__ipcEvents.filter(x => x.type === 'expand' && x.expanded)")
                     assert len(expand_evts) >= 1 and expand_evts[-1]["height"] >= 110, expand_evts
                     np.screenshot(path=str(out_dir / "02-notch-auto-expanded-attention.png"))
 
-                    # 4) Attention cleared externally -> MUST auto-collapse when pointer is outside!
+                    # 3b) Clicking the attention card immediately dismisses it, collapses, and suppresses hover bounce-back!
+                    np.locator('[data-tid="t-run-1"]').click()
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert np.locator("#statusText").inner_text() == "待命中"
+                    open_evts = np.evaluate("() => window.__ipcEvents.filter(x => x.type === 'open_task')")
+                    assert open_evts and open_evts[-1]["tid"] == "t-run-1", open_evts
+                    # Immediate synthetic mouseenter during post-click cooldown must NOT re-expand
+                    np.locator("#island").dispatch_event("mouseenter")
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    np.screenshot(path=str(out_dir / "02b-notch-clicked-dismissed.png"))
+                    # Expire cooldown via mouseleave + wait so subsequent tests can hover normally
+                    np.locator("#island").dispatch_event("mouseleave")
+                    np.wait_for_timeout(300)
+
+                    # 4) Re-expand via new attention item, then clear externally -> MUST auto-collapse when pointer is outside!
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 0, attention_count: 1, pending_count: 1, blocked_count: 0, review_count: 0,
+                          tasks: [{
+                            id: 't-plan-2', kind: 'task', bucket: 'attention', status: 'pending',
+                            title: '方案待批准', agent: 'codex', agent_label: 'Codex',
+                            activity: '执行方案待批准 · 点击审批', updated_at: 1700000135, elapsed_sec: 1
+                          }],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
+                    assert np.locator("#statusText").inner_text() == "待审批 · 1"
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -220,6 +248,50 @@ def run() -> None:
                     # Quick Jump Cmd+K check
                     p.keyboard.press("Escape")
                     p.locator("#settingsModalRoot").wait_for(state="hidden")
+
+                    # Foreground active session auto-marks blocked attention as seen -> Notch clears automatically
+                    from workbench.store import confirm, create_candidate, now as store_now
+                    with store.tx() as db:
+                        fg_cid = create_candidate(
+                            db,
+                            dict(
+                                line="personal",
+                                title="前台会话受阻测试",
+                                body="nihao",
+                                flow="brief",
+                                agent="codex",
+                                reviewer="codex",
+                            ),
+                        )
+                        confirm(db, [dict(id=fg_cid, version=1)])
+                        db.execute(
+                            "UPDATE tasks SET status='blocked', revision=3, reason=?, updated=? WHERE id=?",
+                            ("Hermes 执行失败 (1): No Google OAuth credentials found.", store_now(), fg_cid),
+                        )
+                    p.bring_to_front()
+                    with p.expect_response(lambda r: r.url.endswith("/api/notch/seen") and r.status == 200) as seen_resp:
+                        p.evaluate(f"async () => {{ await refresh(true); await openSession('task', {json.dumps(fg_cid)}); }}")
+                    seen_json = seen_resp.value.json()
+                    assert seen_json["ok"] is True
+                    assert f"task:{fg_cid}" in seen_json["marked"], seen_json
+                    assert seen_json["notch"]["attention_count"] == 0, seen_json["notch"]
+
+                    # Verify session stream vs composer horizontal alignment <= 1.5px in both Light & Dark themes
+                    p.locator(".session-stream").wait_for(state="visible")
+                    for theme_name in ("light", "dark"):
+                        p.evaluate(f"document.documentElement.dataset.theme = {json.dumps(theme_name)}")
+                        p.wait_for_timeout(80)
+                        align = p.evaluate(
+                            """() => {
+                              const s = document.querySelector('.session-stream')?.getBoundingClientRect();
+                              const c = document.querySelector('.session-composer-box')?.getBoundingClientRect();
+                              if (!s || !c) return null;
+                              return { leftDiff: Math.abs(s.left - c.left), rightDiff: Math.abs(s.right - c.right) };
+                            }"""
+                        )
+                        assert align and align["leftDiff"] <= 1.5 and align["rightDiff"] <= 1.5, align
+                        p.screenshot(path=str(out_dir / f"08-session-blocked-seen-{theme_name}.png"))
+
                     p.keyboard.press("Meta+k" if os.uname().sysname == "Darwin" else "Control+k")
                     p.locator("dialog#modal.dialog-jump").wait_for(state="visible")
                     p.get_by_label("搜索页面、流程或任务").fill("自动展开")

@@ -102,6 +102,7 @@ let notchEnabled = true;
 let notchAutoExpand = true;
 let notchExpanded = false;
 let notchPollTimer = null;
+let activeMainViewKeys = new Set();
 
 let sharedSession = null;
 let cleanChromeUA = '';
@@ -832,13 +833,69 @@ async function updateNotchConfig(patch = {}, { syncBackend = true, notifyMain = 
   return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
 }
 
+function isMainWindowActivelyViewing(kind, id) {
+  if (!mainWin || mainWin.isDestroyed() || !mainWin.isVisible() || !mainWin.isFocused()) return false;
+  const k = `${String(kind || 'task').trim()}:${String(id || '').trim()}`;
+  return activeMainViewKeys.has(k);
+}
+
+function filterOutViewedNotchItems(raw, viewedKeys) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.tasks) || !viewedKeys.size) return raw;
+  let removedBlocked = 0;
+  let removedPending = 0;
+  let removedReview = 0;
+  const nextTasks = [];
+  for (const t of raw.tasks) {
+    if (!t || typeof t !== 'object') continue;
+    const key = `${t.kind || 'task'}:${t.id}`;
+    const isAttn = t.bucket === 'attention' || t.status === 'blocked' || t.status === 'pending';
+    const isRev = t.bucket === 'review' || t.status === 'review';
+    if ((isAttn || isRev) && viewedKeys.has(key)) {
+      if (t.status === 'blocked') removedBlocked += 1;
+      else if (isAttn) removedPending += 1;
+      else if (isRev) removedReview += 1;
+      continue;
+    }
+    nextTasks.push(t);
+  }
+  if (!removedBlocked && !removedPending && !removedReview) return raw;
+  const blockedCount = Math.max(0, Number(raw.blocked_count || 0) - removedBlocked);
+  const pendingCount = Math.max(0, Number(raw.pending_count || 0) - removedPending);
+  const reviewCount = Math.max(0, Number(raw.review_count || 0) - removedReview);
+  return {
+    ...raw,
+    blocked_count: blockedCount,
+    pending_count: pendingCount,
+    review_count: reviewCount,
+    attention_count: blockedCount + pendingCount,
+    tasks: nextTasks,
+  };
+}
+
 async function pollNotchStatusOnce() {
   try {
-    const data = await httpGetJson(`${VEECO_BASE}/api/notch/status`, 1800);
+    let data = await httpGetJson(`${VEECO_BASE}/api/notch/status`, 1800);
     const yieldToSwift = hasNativeSwiftNotchHost();
     if (yieldToSwift) {
       if (notchWin && !notchWin.isDestroyed() && notchWin.isVisible()) notchWin.hide();
       return;
+    }
+    if (data && Array.isArray(data.tasks) && activeMainViewKeys.size > 0) {
+      const autoSeenItems = [];
+      const viewedNow = new Set();
+      for (const t of data.tasks) {
+        if (!t || !t.id) continue;
+        const kind = String(t.kind || 'task');
+        const isAttnOrRev = t.bucket === 'attention' || t.bucket === 'review' || t.status === 'blocked' || t.status === 'pending' || t.status === 'review';
+        if (isAttnOrRev && isMainWindowActivelyViewing(kind, t.id)) {
+          autoSeenItems.push({ kind, id: String(t.id) });
+          viewedNow.add(`${kind}:${t.id}`);
+        }
+      }
+      if (autoSeenItems.length > 0) {
+        data = filterOutViewedNotchItems(data, viewedNow);
+        httpPostJson(`${VEECO_BASE}/api/notch/seen`, { items: autoSeenItems }, 1500).catch(() => {});
+      }
     }
     if (data && typeof data.enabled === 'boolean' && data.enabled !== notchEnabled) {
       setNotchEnabled(data.enabled);
@@ -1090,8 +1147,22 @@ function registerIpcHandlers() {
     updateNotchConfig({ auto_expand: Boolean(autoExpand) }).catch(() => {});
   });
   ipcMain.on('veeco:notch-open-task', (_ev, payload) => {
+    notchExpanded = false;
+    positionNotchWindow(false);
+    const tid = String(payload?.taskId || '').trim();
+    const kind = String(payload?.kind || 'task').trim() || 'task';
+    if (tid) {
+      activeMainViewKeys.add(`${kind}:${tid}`);
+      httpPostJson(`${VEECO_BASE}/api/notch/seen`, { items: [{ kind, id: tid }] }, 1800)
+        .then(res => {
+          if (res?.notch && notchWin && !notchWin.isDestroyed() && notchEnabled && !hasNativeSwiftNotchHost()) {
+            notchWin.webContents.send('veeco:notch-data', res.notch);
+          }
+        })
+        .catch(() => {});
+    }
     showMainWindow();
-    if (mainWin && !mainWin.isDestroyed() && payload?.taskId) {
+    if (mainWin && !mainWin.isDestroyed() && tid) {
       mainWin.webContents.send('veeco:navigate-task', payload);
     }
   });
@@ -1210,6 +1281,30 @@ function registerIpcHandlers() {
       }
       case 'notchRefresh': {
         pollNotchStatusOnce();
+        return { ok: true };
+      }
+      case 'setActiveView': {
+        const items = Array.isArray(params?.items) ? params.items : [];
+        const next = new Set();
+        for (const it of items) {
+          if (it && it.id) next.add(`${String(it.kind || 'task').trim()}:${String(it.id).trim()}`);
+        }
+        activeMainViewKeys = next;
+        if (next.size > 0 && mainWin && !mainWin.isDestroyed() && mainWin.isFocused()) {
+          pollNotchStatusOnce();
+        }
+        return { ok: true };
+      }
+      case 'notchSeen': {
+        const items = Array.isArray(params?.items) ? params.items : [];
+        if (items.length > 0) {
+          try {
+            const res = await httpPostJson(`${VEECO_BASE}/api/notch/seen`, { items }, 1800);
+            if (res?.notch && notchWin && !notchWin.isDestroyed() && notchEnabled && !hasNativeSwiftNotchHost()) {
+              notchWin.webContents.send('veeco:notch-data', res.notch);
+            }
+          } catch {}
+        }
         return { ok: true };
       }
       case 'revealInFolder': {

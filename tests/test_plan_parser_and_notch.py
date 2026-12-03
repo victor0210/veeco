@@ -295,6 +295,76 @@ class PlanParserAndNotchTests(unittest.TestCase):
             self.assertEqual(cand_entry["bucket"], "attention")
             self.assertGreater(cand_entry["updated_at"], 0)
 
+    def test_notch_hermes_error_label_and_seen_dismissal_resurfaces_on_new_revision(self) -> None:
+        with self.store.tx() as db:
+            cid = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="现在deepseek还有多少额度",
+                    body="nihao",
+                    flow="brief",
+                    agent="cli:hermes",
+                    reviewer="cli:hermes",
+                ),
+            )
+            confirm(db, [dict(id=cid, version=1)])
+            err_msg = (
+                "Hermes 执行失败 (1): hermes -z: agent failed: "
+                "No Google OAuth credentials found. Run `hermes auth add google-gemini-cli` first."
+            )
+            db.execute(
+                "UPDATE tasks SET status='blocked', revision=5, reason=?, updated=? WHERE id=?",
+                (err_msg, now(), cid),
+            )
+
+            st_before = server.build_notch_status(db, self.store.root)
+            self.assertEqual(st_before["blocked_count"], 1)
+            self.assertEqual(st_before["attention_count"], 1)
+            entry = next(x for x in st_before["tasks"] if x["id"] == cid)
+            self.assertEqual(entry["agent_label"], "Hermes")
+            self.assertNotIn("翻看项目文件", entry["activity"])
+            self.assertIn("Hermes 执行失败", entry["activity"])
+
+            # Viewing in foreground or clicking in Notch marks current revision seen -> disappears from Notch
+            marked = server.mark_notch_seen(db, [{"kind": "task", "id": cid}])
+            self.assertEqual(marked, [f"task:{cid}"])
+            st_seen = server.build_notch_status(db, self.store.root)
+            self.assertEqual(st_seen["blocked_count"], 0)
+            self.assertEqual(st_seen["attention_count"], 0)
+            self.assertEqual([x for x in st_seen["tasks"] if x["id"] == cid], [])
+            # Task row itself remains blocked in workbench DB
+            t_row = db.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
+            self.assertEqual(t_row["status"], "blocked")
+
+            # A new turn that blocks at a higher revision resurfaces in Notch
+            db.execute(
+                "UPDATE tasks SET status='blocked', revision=6, reason=?, updated=? WHERE id=?",
+                ("Hermes 执行失败 (1): token expired", now() + 5, cid),
+            )
+            st_again = server.build_notch_status(db, self.store.root)
+            self.assertEqual(st_again["blocked_count"], 1)
+            self.assertEqual(st_again["attention_count"], 1)
+            self.assertEqual(len([x for x in st_again["tasks"] if x["id"] == cid]), 1)
+
+            # Candidate seen dismissal keeps candidate pending in DB while clearing Notch alert
+            cand_id = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="待拍板新需求",
+                    body="确认排期",
+                    flow="brief",
+                    agent="codex",
+                    reviewer="codex",
+                ),
+            )
+            self.assertEqual(server.build_notch_status(db, self.store.root)["pending_count"], 1)
+            server.mark_notch_seen(db, {"kind": "candidate", "id": cand_id})
+            self.assertEqual(server.build_notch_status(db, self.store.root)["pending_count"], 0)
+            c_row = db.execute("SELECT status FROM candidates WHERE id=?", (cand_id,)).fetchone()
+            self.assertEqual(c_row["status"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

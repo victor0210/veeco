@@ -293,6 +293,8 @@
     let seenAttention = new Map();
     let isPointerInside = false;
     let autoExpandedByAttention = false;
+    let lastAutoExpandAt = 0;
+    let suppressHoverExpandUntil = 0;
     let collapseTimer = null;
     let tick = 0;
 
@@ -392,17 +394,22 @@
       seenAttention = nextAttention;
 
       const run = Number(latest.running_count || 0);
-      const attn = Number(latest.attention_count || 0);
+      const pend = Number(latest.pending_count || 0);
+      const blk = Number(latest.blocked_count || 0);
+      const attn = Number(latest.attention_count ?? (pend + blk));
       const rev = Number(latest.review_count || 0);
       statusDot.className = 'dot ' + (attn > 0 ? 'is-warn' : (run > 0 ? 'is-run' : 'is-idle'));
-      if (attn > 0) statusText.textContent = `待审批 · ${attn}`;
-      else if (run > 0) statusText.textContent = `执行中 · ${run}`;
+      if (attn > 0) {
+        if (blk > 0 && pend === 0) statusText.textContent = `需接管 · ${blk}`;
+        else if (pend > 0 && blk === 0) statusText.textContent = `待审批 · ${pend}`;
+        else statusText.textContent = `待处理 · ${attn}`;
+      } else if (run > 0) statusText.textContent = `执行中 · ${run}`;
       else if (rev > 0) statusText.textContent = `新交付 · ${rev}`;
       else statusText.textContent = '待命中';
 
       const items = allTasks.slice(0, 4);
       if (!items.length) {
-        taskList.innerHTML = '<div class="empty">当前没有进行中或待审批任务</div>';
+        taskList.innerHTML = '<div class="empty">当前没有进行中或待处理任务</div>';
       } else {
         taskList.innerHTML = items.map(t => {
           const isRun = t.bucket === 'running' || t.status === 'running' || t.status === 'queued';
@@ -422,11 +429,12 @@
           </button>`;
         }).join('');
       }
-      footSummary.textContent = `运行 ${run} · 待审批 ${attn} · 提醒 ${rev}`;
+      footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 提醒 ${rev}`;
       drawPet();
 
       if (hasNewAttention && autoExpandEnabled) {
         autoExpandedByAttention = true;
+        lastAutoExpandAt = Date.now();
         setOpen(true);
       } else if (autoExpandedByAttention && nextAttention.size === 0 && !isPointerInside) {
         autoExpandedByAttention = false;
@@ -468,19 +476,66 @@
       }
     }
 
+    function collapseFromAction(cooldownMs = 750) {
+      autoExpandedByAttention = false;
+      isPointerInside = false;
+      suppressHoverExpandUntil = Date.now() + cooldownMs;
+      setOpen(false);
+    }
+
+    function dismissClickedItemOptimistically(tid, kind) {
+      if (!latest || !Array.isArray(latest.tasks)) return;
+      const idx = latest.tasks.findIndex(t => t && String(t.id) === String(tid) && String(t.kind || 'task') === String(kind || 'task'));
+      if (idx < 0) return;
+      const target = latest.tasks[idx];
+      const isAttn = isAttentionTask(target);
+      const isRev = target.bucket === 'review' || target.status === 'review';
+      if (!isAttn && !isRev) return;
+      const nextTasks = latest.tasks.filter((_, i) => i !== idx);
+      let blk = Number(latest.blocked_count || 0);
+      let pend = Number(latest.pending_count || 0);
+      let rev = Number(latest.review_count || 0);
+      if (target.status === 'blocked' || target.bucket === 'blocked') blk = Math.max(0, blk - 1);
+      else if (isAttn) pend = Math.max(0, pend - 1);
+      else if (isRev) rev = Math.max(0, rev - 1);
+      render({
+        ...latest,
+        blocked_count: blk,
+        pending_count: pend,
+        review_count: rev,
+        attention_count: blk + pend,
+        tasks: nextTasks,
+      });
+    }
+
     island.addEventListener('mouseenter', () => {
+      if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150) return;
+      if (Date.now() < suppressHoverExpandUntil) return;
       isPointerInside = true;
       if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
       setOpen(true);
     });
+    island.addEventListener('mousemove', () => {
+      if (Date.now() < suppressHoverExpandUntil) return;
+      if (!isPointerInside) {
+        isPointerInside = true;
+        if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+        setOpen(true);
+      }
+    });
     island.addEventListener('mouseleave', () => {
       isPointerInside = false;
       autoExpandedByAttention = false;
+      suppressHoverExpandUntil = Math.min(suppressHoverExpandUntil, Date.now() + 140);
       collapseTimer = setTimeout(() => setOpen(false), 260);
     });
     document.getElementById('bar').addEventListener('click', () => {
-      autoExpandedByAttention = false;
-      setOpen(!expanded);
+      if (expanded) collapseFromAction(650);
+      else {
+        autoExpandedByAttention = false;
+        suppressHoverExpandUntil = 0;
+        setOpen(true);
+      }
     });
     autoExpandBtn.addEventListener('click', e => {
       e.stopPropagation();
@@ -491,17 +546,18 @@
     });
     document.getElementById('openMainBtn').addEventListener('click', e => {
       e.stopPropagation();
-      autoExpandedByAttention = false;
       window.veecoNotch?.openMain();
-      setOpen(false);
+      collapseFromAction(750);
     });
     taskList.addEventListener('click', e => {
       const btn = e.target.closest('[data-tid]');
       if (!btn) return;
       e.stopPropagation();
-      autoExpandedByAttention = false;
-      window.veecoNotch?.openTask(btn.dataset.tid, btn.dataset.kind || 'task');
-      setOpen(false);
+      const tid = btn.dataset.tid;
+      const kind = btn.dataset.kind || 'task';
+      dismissClickedItemOptimistically(tid, kind);
+      window.veecoNotch?.openTask(tid, kind);
+      collapseFromAction(800);
     });
 
     window.__veecoNotchTest = {

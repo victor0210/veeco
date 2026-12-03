@@ -63,6 +63,9 @@
       const explicit = String(kind || '').trim().toLowerCase();
       if (explicit === 'workflow_gate') {
         const wfId = cleanId.split(':', 1)[0];
+        if (typeof markNotchAttentionSeen === 'function') {
+          markNotchAttentionSeen([{ kind: 'workflow_gate', id: cleanId }], { force: true });
+        }
         if (typeof page !== 'undefined') page = 'workflow';
         if (typeof myWorkflowsState !== 'undefined') {
           myWorkflowsState.surface = 'my';
@@ -78,6 +81,9 @@
         else if (Array.isArray(data.candidates) && data.candidates.some(c => c && c.id === cleanId)) resolvedKind = 'candidate';
       }
       resolvedKind = resolvedKind || 'task';
+      if (typeof markNotchAttentionSeen === 'function') {
+        markNotchAttentionSeen([{ kind: resolvedKind, id: cleanId }], { force: true });
+      }
       if (typeof openSession === 'function') {
         await openSession(resolvedKind, cleanId);
       } else if (typeof selectOfficeItem === 'function') {
@@ -141,6 +147,8 @@
     setNotchPet: enabled => invoke('setNotchPet', { enabled: Boolean(enabled) }),
     setNotchConfig: cfg => invoke('setNotchConfig', cfg && typeof cfg === 'object' ? cfg : {}),
     refreshNotch: () => invoke('notchRefresh', {}),
+    setActiveView: view => invoke('setActiveView', view && typeof view === 'object' ? view : {}),
+    markNotchSeen: items => invoke('notchSeen', { items: Array.isArray(items) ? items : [] }),
     getZoom: () => invoke('getZoom', {}),
     setZoom: (op = 'reset', factor) => invoke('setZoom', {
       op: String(op || 'reset'),

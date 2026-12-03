@@ -3786,6 +3786,7 @@ function syncSidebarActiveSelection(overrideCmd,overrideKey){
   return matched;
 }
 function shell(opts={}){
+  if(typeof syncNativeActiveView==='function')syncNativeActiveView();
   $('#sidebar').hidden=false;$('#nav').hidden=false;$('#mobileNav').hidden=false;
   if(opts?.syncSidebarOnly&&document.querySelector('#orgs .sb-tree-item')){
     if(!opts?.skipTitlebar)renderAppTitlebar();

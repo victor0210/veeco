@@ -369,6 +369,7 @@ def set_ui_prefs(db, data: dict) -> dict:
 
 
 NOTCH_CONFIG_KEY = "desktop:notch_pet"
+NOTCH_SEEN_KEY = "desktop:notch_seen"
 _NOTCH_SHORT_LABELS = {
     "codex": "Codex",
     "claude": "Claude",
@@ -376,6 +377,7 @@ _NOTCH_SHORT_LABELS = {
     "gemini": "Gemini",
     "gemini_cli": "Gemini",
 }
+_NOTCH_FILE_CMD_RE = re.compile(r"(?:^|[\s;|&(/])(?:which|rg|grep|find|ls|cat|head|tail|wc|sed)\s")
 
 
 def _clip_notch_text(raw: str, limit: int) -> str:
@@ -390,6 +392,10 @@ def _humanize_notch_activity(raw: str, stage_label: str = "", status: str = "") 
         return "已完成 · 点击查看交付"
     txt = " ".join(str(raw or "").split()).strip()
     if not txt:
+        if status == "blocked":
+            return "等待你的确认或补充信息"
+        if status == "pending":
+            return "等待你审批确认"
         return f"正在推进 · {stage_label}" if stage_label else "正在思考与执行任务…"
 
     for prefix in ("正在执行命令：", "正在执行命令:", "执行命令：", "执行命令:"):
@@ -397,18 +403,19 @@ def _humanize_notch_activity(raw: str, stage_label: str = "", status: str = "") 
             txt = txt[len(prefix):].strip()
 
     low = txt.lower()
-    if any(k in low for k in ("apliot-browser", "playwright", "chrome", "chromium", "selenium", "web_search", "duckduckgo")):
-        return "正在打开专属浏览器查看网页…"
-    if any(k in low for k in ("unittest", "pytest", "node --test", "ui_smoke", "vitest", "jest", "npm test")):
-        return "正在运行测试核对结果…"
-    if any(k in low for k in ("swiftc", "build.sh", "vite build", "npm run build", "cargo build")):
-        return "正在编译打包并验证…"
-    if any(k in low for k in ("git status", "git diff", "git log", "git show")):
-        return "正在检查代码变更记录…"
-    if any(k in low for k in ("which ", "rg ", "grep ", "find ", "ls ", "cat ", "head ", "tail ", "wc ", "sed ")):
-        return "正在翻看项目文件与线索…"
-    if any(k in low for k in ("curl ", "http://", "https://")):
-        return "正在请求并核对接口数据…"
+    if status not in ("blocked", "pending"):
+        if any(k in low for k in ("apliot-browser", "playwright", "chrome", "chromium", "selenium", "web_search", "duckduckgo")):
+            return "正在打开专属浏览器查看网页…"
+        if any(k in low for k in ("unittest", "pytest", "node --test", "ui_smoke", "vitest", "jest", "npm test")):
+            return "正在运行测试核对结果…"
+        if any(k in low for k in ("swiftc", "build.sh", "vite build", "npm run build", "cargo build")):
+            return "正在编译打包并验证…"
+        if any(k in low for k in ("git status", "git diff", "git log", "git show")):
+            return "正在检查代码变更记录…"
+        if _NOTCH_FILE_CMD_RE.search(low):
+            return "正在翻看项目文件与线索…"
+        if any(k in low for k in ("curl ", "http://", "https://")):
+            return "正在请求并核对接口数据…"
 
     looks_like_shell = (
         low.startswith(("/bin/zsh", "/bin/bash", "sh -c", "zsh -c", "bash -c", "$ ", "python3 ", "python ", "node ", "npx "))
@@ -416,8 +423,9 @@ def _humanize_notch_activity(raw: str, stage_label: str = "", status: str = "") 
         or ("/users/" in low)
         or ("--" in txt and any(ch in txt for ch in ("'", "\"", "|", "&&", ";")))
     )
-    # Strip leaked DSML / XML tool-call tags so Notch never renders raw markup.
+    # Strip leaked DSML / XML tool-call tags and inline code backticks so Notch stays clean.
     txt = re.sub(r"</?(?:\s*[|｜]+\s*DSML\s*[|｜]+[^>]*|(?:antml:)?(?:function_calls|tool_call|invoke|parameter|thinking|thought)\b[^>]*)>", "", txt, flags=re.IGNORECASE).strip()
+    txt = txt.replace("`", "").strip()
     if not txt or re.fullmatch(r"[\W_]+", txt):
         if status == "blocked":
             return "等待你的确认或补充信息"
@@ -425,6 +433,11 @@ def _humanize_notch_activity(raw: str, stage_label: str = "", status: str = "") 
             return "等待你审批确认"
         return f"正在推进 · {stage_label}" if stage_label else "正在处理任务…"
     if looks_like_shell:
+        if status == "blocked":
+            has_err_hint = any(k in low for k in ("失败", "错误", "超时", "拒绝", "权限", "登录", "error", "failed", "timeout", "denied", "credentials"))
+            return txt if has_err_hint else "执行已停靠 · 点击查看详情"
+        if status == "pending":
+            return "等待你审批确认"
         return f"正在推进 · {stage_label}" if stage_label else "正在处理终端与文件步骤…"
     return txt
 
@@ -457,20 +470,159 @@ def set_notch_config(db, enabled: bool | None = None, *, auto_expand: bool | Non
     return payload
 
 
-def _resolve_notch_avatar(agent_id: str, line_id: str, layouts_map: dict, default_agent: str = "codex") -> dict:
+def _notch_attention_sig(kind: str, row_obj: dict) -> str:
+    if kind == "candidate":
+        return f"{str(row_obj.get('status') or 'pending').strip()}:{int(row_obj.get('version') or 1)}:{int(row_obj.get('created') or 0)}"
+    if kind == "workflow_gate":
+        node_key = str(row_obj.get("node_id") or row_obj.get("node_title") or "").strip()
+        return f"pending:{node_key}:{int(row_obj.get('started_at') or 0)}"
+    return (
+        f"{str(row_obj.get('status') or '').strip()}:"
+        f"{int(row_obj.get('revision') or 0)}:"
+        f"{int(row_obj.get('updated') or 0)}:"
+        f"{str(row_obj.get('reason') or '').strip()[:80]}"
+    )
+
+
+def get_notch_seen_map(db) -> dict[str, dict]:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (NOTCH_SEEN_KEY,)).fetchone()
+    if not row or not row["value"]:
+        return {}
+    try:
+        parsed = json.loads(row["value"])
+        if isinstance(parsed, dict):
+            return {
+                str(k): v
+                for k, v in parsed.items()
+                if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("sig"), str)
+            }
+    except (ValueError, TypeError):
+        pass
+    return {}
+
+
+def _is_notch_attention_seen(seen_map: dict[str, dict], kind: str, item_id: str, row_obj: dict) -> bool:
+    rec = seen_map.get(f"{kind}:{item_id}")
+    if not isinstance(rec, dict):
+        return False
+    return rec.get("sig") == _notch_attention_sig(kind, row_obj)
+
+
+def mark_notch_seen(db, raw_items) -> list[str]:
+    items: list[dict] = []
+    if isinstance(raw_items, list):
+        items = [x for x in raw_items if isinstance(x, dict)]
+    elif isinstance(raw_items, dict):
+        if isinstance(raw_items.get("items"), list):
+            items = [x for x in raw_items["items"] if isinstance(x, dict)]
+        elif raw_items.get("id") or raw_items.get("taskId"):
+            items = [raw_items]
+    if not items:
+        return []
+
+    cur_ts = now()
+    seen_map = get_notch_seen_map(db)
+    pending_gates_cache: list[dict] | None = None
+    marked: list[str] = []
+
+    for it in items[:50]:
+        kind = str(it.get("kind") or "task").strip().lower()
+        if kind in ("done", "tasks"):
+            kind = "task"
+        elif kind == "candidates":
+            kind = "candidate"
+        raw_id = str(it.get("id") or it.get("taskId") or "").strip()
+        if not raw_id or len(raw_id) > 180:
+            continue
+
+        if kind == "task":
+            t_row = db.execute(
+                "SELECT id, status, revision, updated, reason FROM tasks WHERE id=?",
+                (raw_id,),
+            ).fetchone()
+            if not t_row:
+                continue
+            t_dict = dict(t_row)
+            st = str(t_dict.get("status") or "")
+            rsn = str(t_dict.get("reason") or "").strip()
+            if st == "done":
+                try:
+                    ack_tasks(db, [raw_id], True)
+                    marked.append(f"task:{raw_id}")
+                except Problem:
+                    pass
+            elif st == "blocked" or (st == "waiting" and rsn in ("plan_confirm", "agent_question")):
+                key = f"task:{raw_id}"
+                seen_map[key] = {"sig": _notch_attention_sig("task", t_dict), "at": cur_ts}
+                marked.append(key)
+        elif kind == "candidate":
+            c_row = db.execute(
+                "SELECT id, status, version, created FROM candidates WHERE id=?",
+                (raw_id,),
+            ).fetchone()
+            if not c_row:
+                continue
+            c_dict = dict(c_row)
+            if str(c_dict.get("status") or "") == "pending":
+                key = f"candidate:{raw_id}"
+                seen_map[key] = {"sig": _notch_attention_sig("candidate", c_dict), "at": cur_ts}
+                marked.append(key)
+        elif kind == "workflow_gate":
+            if pending_gates_cache is None:
+                pending_gates_cache = my_workflows.list_pending_workflow_gates(db, limit=50)
+            for g in pending_gates_cache:
+                wf_id = str(g.get("workflow_id") or "")
+                gid = f"{wf_id}:{g.get('run_id') or ''}"
+                if raw_id == gid or (raw_id == wf_id and wf_id):
+                    key = f"workflow_gate:{gid}"
+                    seen_map[key] = {"sig": _notch_attention_sig("workflow_gate", g), "at": cur_ts}
+                    marked.append(key)
+
+    cutoff = cur_ts - 30 * 86400
+    pruned_items = sorted(
+        ((k, v) for k, v in seen_map.items() if int(v.get("at") or 0) >= cutoff),
+        key=lambda kv: int(kv[1].get("at") or 0),
+        reverse=True,
+    )[:240]
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (NOTCH_SEEN_KEY, json.dumps(dict(pruned_items), ensure_ascii=False)),
+    )
+    return marked
+
+
+def _clean_notch_agent_label(raw_label: str, fallback: str = "") -> str:
+    lbl = str(raw_label or "").strip()
+    for suffix in (" Agent CLI", " CLI", " (agy)", " Agent"):
+        if lbl.endswith(suffix) and len(lbl) > len(suffix):
+            lbl = lbl[: -len(suffix)].strip()
+    return lbl or fallback
+
+
+def _resolve_notch_avatar(
+    agent_id: str,
+    line_id: str,
+    layouts_map: dict,
+    default_agent: str = "codex",
+    agent_labels: dict[str, str] | None = None,
+) -> dict:
     raw = str(agent_id or "").strip().lower()
+    is_explicit_external = False
     if raw == "ceo":
         sprite = "ceo"
     elif raw in ("codex", "claude", "antigravity", "deepseek", "grokbot", "local"):
         sprite = raw
     elif raw.startswith("grok"):
         sprite = "grokbot"
-    elif raw in ("gemini",) or raw.startswith("model:"):
+        is_explicit_external = True
+    elif raw in ("gemini", "gemini_cli") or raw.startswith("model:"):
         sprite = "deepseek"
+        is_explicit_external = True
     elif not raw or raw == "auto":
         sprite = default_agent
     else:
         sprite = default_agent
+        is_explicit_external = True
 
     line_layout = layouts_map.get(line_id)
     if isinstance(line_layout, dict) and (line_id == "all" or int(line_layout.get("version") or 0) > 0):
@@ -482,9 +634,16 @@ def _resolve_notch_avatar(agent_id: str, line_id: str, layouts_map: dict, defaul
     else:
         profiles = (layout.get("profiles") if isinstance(layout, dict) else None) or {}
         prof = profiles.get(sprite) or office.DEFAULT_PROFILES.get(sprite) or office.DEFAULT_PROFILES["codex"]
+    explicit_label = (agent_labels or {}).get(raw, "")
+    if is_explicit_external and explicit_label:
+        resolved_label = explicit_label
+    elif is_explicit_external and raw.startswith("cli:"):
+        resolved_label = raw.removeprefix("cli:").replace("_", " ").strip().title() or sprite
+    else:
+        resolved_label = str(prof.get("alias") or explicit_label or _NOTCH_SHORT_LABELS.get(sprite, sprite)).strip() or sprite
     return {
         "agent": sprite,
-        "label": str(prof.get("alias") or _NOTCH_SHORT_LABELS.get(sprite, sprite)).strip() or sprite,
+        "label": resolved_label,
         "style_idx": int(prof.get("style_idx") or 0),
         "shirt": str(prof.get("shirt") or ("#1E293B" if sprite == "ceo" else "#2563EB")),
         "accessory": str(prof.get("accessory") or ("crown" if sprite == "ceo" else "none")),
@@ -494,8 +653,23 @@ def _resolve_notch_avatar(agent_id: str, line_id: str, layouts_map: dict, defaul
 def build_notch_status(db, store_root) -> dict:
     cur_ts = now()
     cfg = get_notch_config(db)
+    seen_map = get_notch_seen_map(db)
     prov = providers.list_providers(db, store_root)
-    enabled_clis = [c for c in (prov.get("cli_agents") or []) if c.get("installed") and c.get("enabled")]
+    all_clis = list(prov.get("cli_agents") or [])
+    enabled_clis = [c for c in all_clis if c.get("installed") and c.get("enabled")]
+    agent_labels: dict[str, str] = dict(_NOTCH_SHORT_LABELS)
+    for c in all_clis:
+        cid = str(c.get("id") or "").strip().lower()
+        if cid:
+            agent_labels[cid] = _clean_notch_agent_label(c.get("name") or c.get("label") or cid, cid)
+    for m in (prov.get("models") or []):
+        mid = str(m.get("id") or "").strip().lower()
+        if mid:
+            mlbl = str(m.get("label") or mid).strip()
+            agent_labels[f"model:{mid}"] = mlbl
+            for pm in (m.get("pinned_models") or []):
+                agent_labels[f"model:{mid}:{str(pm).strip().lower()}"] = str(pm).strip()[:16] or mlbl
+
     arch = archive_map(db)
     acks = ack_map(db)
     layouts_map = office.listing(db)
@@ -504,15 +678,15 @@ def build_notch_status(db, store_root) -> dict:
     pending_cands = [
         c for c in rows(
             db,
-            "SELECT id, title, line, agent, created FROM candidates WHERE status='pending' ORDER BY created DESC, rowid DESC",
+            "SELECT id, title, line, agent, status, version, created FROM candidates WHERE status='pending' ORDER BY created DESC, rowid DESC",
         )
         if ("candidate", c["id"]) not in arch
+        and not _is_notch_attention_seen(seen_map, "candidate", str(c["id"]), c)
     ]
-    pending_count = len(pending_cands)
 
     task_rows = rows(
         db,
-        """SELECT t.id, t.status, t.stage, t.created, t.updated, t.line, t.reason,
+        """SELECT t.id, t.status, t.revision, t.stage, t.created, t.updated, t.line, t.reason,
                   c.title, substr(c.body, 1, 400) AS body_excerpt, c.flow, c.agent,
                   (SELECT s.agent FROM steps s WHERE s.task=t.id ORDER BY s.stage DESC LIMIT 1) AS step_agent,
                   (SELECT e.body FROM events e WHERE e.task=t.id AND e.kind NOT IN ('turn_user','turn_assistant') ORDER BY e.id DESC LIMIT 1) AS last_event
@@ -529,21 +703,37 @@ def build_notch_status(db, store_root) -> dict:
         else:
             t["session_title"] = t.get("title") or "未命名任务"
             t["current_title"] = t.get("title") or "未命名任务"
+
+    def _is_waiting_approval(t_row: dict) -> bool:
+        return t_row.get("status") == "waiting" and str(t_row.get("reason") or "").strip() in ("plan_confirm", "agent_question")
+
+    def _is_task_attention_seen(t_row: dict) -> bool:
+        if t_row.get("status") == "blocked" or _is_waiting_approval(t_row):
+            return _is_notch_attention_seen(seen_map, "task", str(t_row["id"]), t_row)
+        return False
+
     active_tasks = [
         t for t in task_rows
         if ("task", t["id"]) not in arch
+        and not _is_task_attention_seen(t)
         and (t["status"] != "done" or acks.get(t["id"], 0) == 0 or int(t.get("updated") or 0) >= cur_ts - 20)
     ]
     unacked_done_tasks = [
         t for t in task_rows
         if ("task", t["id"]) not in arch and t["status"] == "done" and acks.get(t["id"], 0) == 0
     ]
-    def _is_waiting_approval(t_row: dict) -> bool:
-        return t_row.get("status") == "waiting" and str(t_row.get("reason") or "").strip() in ("plan_confirm", "agent_question")
 
     blocked_tasks = [t for t in active_tasks if t["status"] == "blocked"]
     waiting_approval_tasks = [t for t in active_tasks if _is_waiting_approval(t)]
-    pending_gates = my_workflows.list_pending_workflow_gates(db, limit=12)
+    pending_gates = [
+        g for g in my_workflows.list_pending_workflow_gates(db, limit=12)
+        if not _is_notch_attention_seen(
+            seen_map,
+            "workflow_gate",
+            f"{g.get('workflow_id') or ''}:{g.get('run_id') or ''}",
+            g,
+        )
+    ]
     running_tasks = [
         t for t in active_tasks
         if t["status"] in ("running", "queued") or (t["status"] == "waiting" and not _is_waiting_approval(t))
@@ -614,7 +804,7 @@ def build_notch_status(db, store_root) -> dict:
             activity = "待命 · 准备接单"
         agents_out.append({
             "id": cid,
-            "label": _NOTCH_SHORT_LABELS.get(cid, str(cli.get("label") or cid).replace(" CLI", "").replace(" (agy)", "")),
+            "label": agent_labels.get(cid.lower(), _clean_notch_agent_label(cli.get("label") or cid, cid)),
             "status": best_state,
             "task_id": task_id,
             "title": title,
@@ -626,11 +816,11 @@ def build_notch_status(db, store_root) -> dict:
     def _task_entry(row_obj: dict, *, kind: str, bucket: str, status: str, activity_txt: str, default_ag: str) -> dict:
         lid = str(row_obj.get("line") or "")
         ag_raw = effective_agent(row_obj) if kind == "task" else str(row_obj.get("agent") or "").strip().lower()
-        av = _resolve_notch_avatar(ag_raw, lid, layouts_map, default_agent=default_ag)
+        av = _resolve_notch_avatar(ag_raw, lid, layouts_map, default_agent=default_ag, agent_labels=agent_labels)
         stamp = int(row_obj.get("updated") or row_obj.get("created") or cur_ts)
         display_title = row_obj.get("current_title") or row_obj.get("title") or "未命名任务"
         sess_title = row_obj.get("session_title") or row_obj.get("title") or display_title
-        return {
+        entry = {
             "id": str(row_obj["id"]),
             "kind": kind,
             "bucket": bucket,
@@ -648,6 +838,9 @@ def build_notch_status(db, store_root) -> dict:
             "updated_at": stamp,
             "elapsed_sec": max(0, cur_ts - stamp),
         }
+        if bucket == "attention":
+            entry["attention_sig"] = _notch_attention_sig(kind, row_obj)
+        return entry
 
     tasks_out: list[dict] = []
     # 1) Attention / Approval items first (plan confirmation, agent questions, blocked tasks, pending candidates, workflow gates)
@@ -663,7 +856,7 @@ def build_notch_status(db, store_root) -> dict:
         tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待审批 · 点击拍板派工", default_ag="ceo"))
     for g in pending_gates:
         glid = str(g.get("line") or "")
-        av = _resolve_notch_avatar("ceo", glid, layouts_map, default_agent="ceo")
+        av = _resolve_notch_avatar("ceo", glid, layouts_map, default_agent="ceo", agent_labels=agent_labels)
         gstamp = int(g.get("started_at") or cur_ts)
         wf_name = str(g.get("workflow_name") or "自定义流程")
         node_title = str(g.get("node_title") or "人工审核")
@@ -684,6 +877,7 @@ def build_notch_status(db, store_root) -> dict:
             "accessory": av["accessory"],
             "updated_at": gstamp,
             "elapsed_sec": max(0, cur_ts - gstamp),
+            "attention_sig": _notch_attention_sig("workflow_gate", g),
         })
 
     # 2) Running / Queued tasks
@@ -705,7 +899,7 @@ def build_notch_status(db, store_root) -> dict:
     for t in unacked_done_tasks:
         tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt="已交付 · 点击查看", default_ag="codex"))
 
-    ceo_avatar = _resolve_notch_avatar("ceo", "all", layouts_map, default_agent="ceo")
+    ceo_avatar = _resolve_notch_avatar("ceo", "all", layouts_map, default_agent="ceo", agent_labels=agent_labels)
 
     return {
         "ok": True,
@@ -2224,7 +2418,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     name="手机浏览器" if any(x in agent for x in ("iPhone","Android","Mobile")) else "桌面浏览器"
                     headers["Set-Cookie"] = self.start_session(db,name)
                     result = {"ok":True}
-                elif (not post and path == "/api/notch/status") or (post and path == "/api/notch/config"):
+                elif (not post and path == "/api/notch/status") or (post and path in ("/api/notch/config", "/api/notch/seen")):
                     authorized = False
                     try:
                         self.session(db)
@@ -2238,6 +2432,13 @@ def handler(store, secure=False, *, local_desktop=False):
                         raise Problem("需要登录后访问", 401)
                     if not post:
                         result = build_notch_status(db, store.root)
+                    elif path == "/api/notch/seen":
+                        marked = mark_notch_seen(db, data)
+                        result = {
+                            "ok": True,
+                            "marked": marked,
+                            "notch": build_notch_status(db, store.root),
+                        }
                     else:
                         has_en = isinstance(data, dict) and "enabled" in data
                         has_ae = isinstance(data, dict) and "auto_expand" in data
