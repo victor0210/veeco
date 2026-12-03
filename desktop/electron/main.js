@@ -1106,6 +1106,10 @@ function registerIpcHandlers() {
         setNotchEnabled(Boolean(params.enabled));
         return { ok: true, enabled: notchEnabled };
       }
+      case 'notchRefresh': {
+        pollNotchStatusOnce();
+        return { ok: true };
+      }
       case 'revealInFolder': {
         if (params.path) shell.showItemInFolder(String(params.path));
         return { ok: true };

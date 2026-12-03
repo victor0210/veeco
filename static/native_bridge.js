@@ -121,6 +121,7 @@
     }),
     openExternal: url => invoke('openExternal', { url: String(url || '') }),
     setNotchPet: enabled => invoke('setNotchPet', { enabled: Boolean(enabled) }),
+    refreshNotch: () => invoke('notchRefresh', {}),
     getZoom: () => invoke('getZoom', {}),
     setZoom: (op = 'reset', factor) => invoke('setZoom', {
       op: String(op || 'reset'),
