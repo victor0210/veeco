@@ -3455,6 +3455,7 @@ async function command(cmd,key,triggerEl=null){
         if(!settingsSection)settingsSection='set-sec-ai';
         render();
       }
+      if(typeof maybeAutoSyncCliLogins==='function')maybeAutoSyncCliLogins(false);
       if(scrollRouting){
         document.querySelector('#settingsModalRoot .lw-routing-box,.settings-page .lw-routing-box')?.scrollIntoView({behavior:'auto',block:'start'});
       }
@@ -3913,6 +3914,7 @@ async function command(cmd,key,triggerEl=null){
         if(!settingsOpen)settingsSection='set-sec-ai';
         settingsOpen=true;
         render();
+        if(typeof maybeAutoSyncCliLogins==='function')maybeAutoSyncCliLogins(false);
         break;
       }
       settingsOpen=false;
@@ -5810,8 +5812,9 @@ async function command(cmd,key,triggerEl=null){
       const res=await api('/api/providers/agents/custom',{action:'open_login',id:key});
       const cmd=String(res.command||'').trim();
       if(cmd&&navigator.clipboard?.writeText){navigator.clipboard.writeText(cmd).catch(()=>{});}
-      if(res.opened)toast(`已在终端运行「${cmd}」，完成后点击状态标签复检`);
-      else if(cmd)toast(`已复制登录命令「${cmd}」，请在终端运行后点击状态标签复检`);
+      if(typeof armPendingCliLoginSync==='function')armPendingCliLoginSync(key);
+      if(res.opened)toast(`已在终端打开「${cmd}」，完成登录后将自动同步状态`);
+      else if(cmd)toast(`已复制登录命令「${cmd}」，在终端完成登录后将自动同步状态`);
       break;}
     case 'copyagentfix':{
       const ca=(data?.providers?.custom_agents||[]).find(x=>x&&x.id===key)
@@ -7590,16 +7593,82 @@ document.addEventListener('wheel',e=>{
   if(e.deltaY<-2)_streamUserScrolledUp=true;
   else if(e.deltaY>2&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<40)_streamUserScrolledUp=false;
 },{passive:true});
+const _pendingCliLoginIds=new Map();
+const _autoAuthRecheckAt=new Map();
+const _autoAuthInFlight=new Set();
+let _cliLoginSyncTimer=0;
+function _schedulePendingCliLoginPoll(){
+  clearTimeout(_cliLoginSyncTimer);
+  _cliLoginSyncTimer=0;
+  const nowMs=Date.now();
+  for(const [id,exp] of _pendingCliLoginIds.entries()){
+    if(nowMs>exp)_pendingCliLoginIds.delete(id);
+  }
+  if(!_pendingCliLoginIds.size)return;
+  _cliLoginSyncTimer=setTimeout(async()=>{
+    try{if(!document.hidden)await maybeAutoSyncCliLogins(true);}finally{_schedulePendingCliLoginPoll();}
+  },4500);
+}
+function armPendingCliLoginSync(agentId){
+  const clean=String(agentId||'').trim();
+  if(!clean)return;
+  _pendingCliLoginIds.set(clean,Date.now()+240000);
+  _autoAuthRecheckAt.delete(clean);
+  _schedulePendingCliLoginPoll();
+}
+async function maybeAutoSyncCliLogins(onlyPending=false){
+  if(!data||document.hidden)return;
+  const nowMs=Date.now();
+  const candidates=[];
+  for(const [id,exp] of _pendingCliLoginIds.entries()){
+    if(nowMs>exp){_pendingCliLoginIds.delete(id);continue;}
+    candidates.push(id);
+  }
+  if(!onlyPending&&(settingsOpen||page==='settings'||(modal.open&&document.getElementById('launchWizardBody')))){
+    for(const ca of (data?.providers?.custom_agents||[])){
+      if(ca&&ca.enabled&&ca.health_status==='auth_required'&&!candidates.includes(ca.id))candidates.push(ca.id);
+    }
+    for(const cli of (data?.providers?.cli_agents||[])){
+      if(cli&&cli.enabled&&cli.health_status==='auth_required'&&!candidates.includes(cli.id))candidates.push(cli.id);
+    }
+  }
+  if(!candidates.length)return;
+  for(const aid of candidates){
+    if(_autoAuthInFlight.has(aid))continue;
+    const isExplicit=_pendingCliLoginIds.has(aid);
+    const lastAt=_autoAuthRecheckAt.get(aid)||0;
+    if(nowMs-lastAt<(isExplicit?3500:25000))continue;
+    _autoAuthRecheckAt.set(aid,nowMs);
+    _autoAuthInFlight.add(aid);
+    const reqDeleteSeq=customAgentDeleteSeq;
+    try{
+      const res=await api('/api/providers/agents/custom',{action:'test',id:aid});
+      if(res?.state)data=sanitizeCustomAgentState(res.state,reqDeleteSeq!==customAgentDeleteSeq);
+      if(res?.ok){
+        _pendingCliLoginIds.delete(aid);
+        if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
+        render();
+        toast(`✓ ${res.name||aid} 登录已自动同步，状态正常`);
+      }
+    }catch{}finally{
+      _autoAuthInFlight.delete(aid);
+    }
+  }
+}
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden&&data){
     autoAckActiveViewTask();
+    maybeAutoSyncCliLogins(false);
     if(!isChatSending&&(Date.now()-_lastStateFetchAt)>2000){
       refresh(true);
     }
   }
 });
 window.addEventListener('focus',()=>{
-  if(data)autoAckActiveViewTask();
+  if(data){
+    autoAckActiveViewTask();
+    maybeAutoSyncCliLogins(false);
+  }
 });
 document.addEventListener('keydown',()=>{
   if(data&&!document.hidden)autoAckActiveViewTask(true);

@@ -616,13 +616,19 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
         self.assertTrue(pi_caps["model"])
         self.assertIn("xhigh", pi_caps["efforts"])
 
-        # Argument injection for model/effort/speed/context_window
+        # Argument injection for model/effort/speed/context_window (plus automatic --trust for cursor_agent)
         self.assertEqual(
             custom_agents._inject_custom_cli_model_args(
                 {"slug": "cursor_agent"}, ["-p", "{prompt}"],
                 {"model": "claude-opus-4-8", "effort": "high", "speed": "fast", "context_window": "1m"},
             ),
-            ["--model", "claude-opus-4-8[context=1m,effort=high,fast=true]", "-p", "{prompt}"],
+            ["--model", "claude-opus-4-8[context=1m,effort=high,fast=true]", "-p", "--trust", "{prompt}"],
+        )
+        self.assertEqual(
+            custom_agents._inject_custom_cli_model_args(
+                {"slug": "cursor_agent"}, ["-p", "{prompt}"], None,
+            ),
+            ["-p", "--trust", "{prompt}"],
         )
         self.assertEqual(
             custom_agents._inject_custom_cli_model_args(
@@ -708,6 +714,19 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             cur_item = next(c for c in res["state"]["providers"]["custom_agents"] if c["id"] == "cli:cursor_agent")
             self.assertEqual(cur_item["health_status"], "healthy")
             self.assertEqual([m["id"] for m in cur_item["models"]], ["gpt-5.2", "composer-2.5"])
+
+            cli_saved = req_json("/api/providers/cli", {
+                "agent": "cli:cursor_agent",
+                "model": "composer-2.5",
+                "effort": "high",
+            })
+            cur_after = next(c for c in cli_saved["state"]["providers"]["custom_agents"] if c["id"] == "cli:cursor_agent")
+            self.assertEqual(cur_after["model"], "composer-2.5")
+            self.assertEqual(cur_after["effort"], "high")
+            from workbench import agents
+            resolved_p = agents._resolve_runner_params("cli:cursor_agent", {})
+            self.assertEqual(resolved_p["model"], "composer-2.5")
+            self.assertEqual(resolved_p["effort"], "high")
 
     def test_cursor_agent_workspace_trust_and_readonly_flags(self) -> None:
         from workbench import custom_agents

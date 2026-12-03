@@ -193,7 +193,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
         "slug": "cursor_agent",
         "name": "Cursor",
         "command": "cursor-agent",
-        "args": ["-p", "{prompt}"],
+        "args": ["-p", "--trust", "{prompt}"],
         "prompt_mode": "arg",
         "capabilities": ["code", "analysis"],
         "description": "Cursor 命令行非交互执行入口",
@@ -521,6 +521,54 @@ def parse_openclaw_models_output(raw_text: str) -> list[dict]:
     return out
 
 
+_SYS_PROXY_CACHE: tuple[float, dict[str, str]] = (0.0, {})
+
+
+def _detect_macos_system_proxy() -> dict[str, str]:
+    """Read macOS system HTTP/HTTPS proxy via `scutil --proxy` when shell proxy vars are absent."""
+    global _SYS_PROXY_CACHE
+    if sys.platform != "darwin":
+        return {}
+    if any(os.environ.get(k) for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")):
+        return {}
+    now_mono = time.monotonic()
+    ts_c, cached = _SYS_PROXY_CACHE
+    if ts_c and (now_mono - ts_c) < 15.0:
+        return dict(cached)
+    out: dict[str, str] = {}
+    try:
+        r = subprocess.run(["/usr/sbin/scutil", "--proxy"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1.5, check=False)
+        if r.returncode == 0 and r.stdout:
+            kv: dict[str, str] = {}
+            for ln in r.stdout.splitlines():
+                if " : " in ln:
+                    k, v = ln.split(" : ", 1)
+                    kv[k.strip()] = v.strip()
+            if kv.get("HTTPEnable") == "1" and kv.get("HTTPProxy") and kv.get("HTTPPort"):
+                hp = f"http://{kv['HTTPProxy']}:{kv['HTTPPort']}"
+                out["HTTP_PROXY"] = hp
+                out["http_proxy"] = hp
+            if kv.get("HTTPSEnable") == "1" and kv.get("HTTPSProxy") and kv.get("HTTPSPort"):
+                sp = f"http://{kv['HTTPSProxy']}:{kv['HTTPSPort']}"
+                out["HTTPS_PROXY"] = sp
+                out["https_proxy"] = sp
+            if out:
+                out["NO_PROXY"] = "127.0.0.1,localhost,::1"
+                out["no_proxy"] = "127.0.0.1,localhost,::1"
+    except Exception:
+        out = {}
+    _SYS_PROXY_CACHE = (now_mono, dict(out))
+    return out
+
+
+def _cli_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(base_env if base_env is not None else os.environ)
+    for k, v in _detect_macos_system_proxy().items():
+        if not env.get(k):
+            env[k] = v
+    return env
+
+
 def discover_custom_cli_models(manifest: dict, *, force_refresh: bool = False, db=None) -> list[dict]:
     """Auto-discover available models for a custom CLI agent (fast local config or CLI list command)."""
     aid = str(manifest.get("id") or "").strip().lower()
@@ -566,7 +614,7 @@ def discover_custom_cli_models(manifest: dict, *, force_refresh: bool = False, d
     argv, parser = spec
     models: list[dict] = []
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=6, check=False)
+        r = subprocess.run(argv, env=_cli_subprocess_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8, check=False)
         if r.returncode == 0 and (r.stdout or "").strip():
             models = parser(r.stdout)
     except Exception:
@@ -1620,20 +1668,38 @@ def infer_custom_cli(db, keyword: str) -> dict:
     return infer_custom_cli_unlocked(keyword, existing)
 
 
+def _is_cursor_agent_manifest(manifest: dict) -> bool:
+    slug = str(manifest.get("slug") or "").strip().lower()
+    cmd_base = Path(str(manifest.get("command") or "")).name.lower()
+    return slug == "cursor_agent" or cmd_base in ("cursor-agent", "cursor_agent")
+
+
+def _normalize_headless_cli_args(manifest: dict, args: list[str]) -> list[str]:
+    out = [str(x) for x in (args or [])]
+    if _is_cursor_agent_manifest(manifest):
+        has_print = any(tok in ("-p", "--print") for tok in out)
+        has_trust = "--trust" in out
+        if has_print and not has_trust:
+            idx = next((i for i, tok in enumerate(out) if tok in ("-p", "--print")), 0)
+            out.insert(idx + 1, "--trust")
+    return out
+
+
 def _inject_custom_cli_model_args(manifest: dict, args: list[str], model_params: dict | None) -> list[str]:
+    base_args = _normalize_headless_cli_args(manifest, args)
     if not isinstance(model_params, dict):
-        return list(args)
+        return base_args
     model = str(model_params.get("model") or "").strip()
     effort = str(model_params.get("effort") or "").strip().lower()
     speed = str(model_params.get("speed") or "").strip().lower()
     ctx_win = str(model_params.get("context_window") or "").strip().lower()
     if not (model or effort or speed or ctx_win):
-        return list(args)
+        return base_args
     if any(SHELL_META_RE.search(v) for v in (model, effort, speed, ctx_win) if v):
-        return list(args)
+        return base_args
 
     slug = str(manifest.get("slug") or "").strip().lower()
-    out = list(args)
+    out = list(base_args)
     has_model_flag = any(tok in ("-m", "--model") or tok.startswith("--model=") for tok in out)
     has_think_flag = any(tok in ("--thinking", "--effort", "--reasoning-effort") for tok in out)
 
@@ -1736,7 +1802,9 @@ def run_custom_cli_agent(
         res = subprocess.run(
             [cmd, *final_args],
             cwd=cwd_str if os.path.isdir(cwd_str) else None,
+            env=_cli_subprocess_env(),
             input=prompt if mode == "stdin" else None,
+            stdin=None if mode == "stdin" else subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -1952,9 +2020,8 @@ def _probe_builtin_cli(cli_item: dict, timeout: int = 30) -> dict:
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix=f"veeco-cli-check-{cid}-") as td:
-        probe_env: dict[str, str] | None = None
+        probe_env: dict[str, str] = _cli_subprocess_env()
         if cid == "codex":
-            probe_env = dict(os.environ)
             probe_env["CODEX_HOME"] = _prepare_codex_probe_home(td, explicit_model=model)
         try:
             res = subprocess.run(
@@ -2042,7 +2109,13 @@ def commit_test_custom_agent_result(db, plan: dict, res: dict) -> dict:
             _apply_probe_result_to_raw(raw_map[aid], res, now())
             cfg["custom_agents"] = raw_map
             providers._save_config(db, cfg)
-    return {"id": aid, "name": plan["name"], **res}
+        if res.get("ok"):
+            disc_models = res.get("discovered_models")
+            if isinstance(disc_models, list) and disc_models:
+                providers._save_persisted_cli_models(db, aid, disc_models)
+            else:
+                _CUSTOM_CLI_MODELS_CACHE.pop(aid, None)
+    return {"id": aid, "name": plan["name"], **{k: v for k, v in res.items() if k != "discovered_models"}}
 
 
 def test_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = None) -> dict:
@@ -2101,7 +2174,10 @@ def commit_check_all_custom_agents_results(db, plan: dict, results_by_id: dict[s
     for m in custom_targets:
         aid = m["id"]
         if aid in raw_map and isinstance(raw_map[aid], dict) and aid in results_by_id:
-            _apply_probe_result_to_raw(raw_map[aid], results_by_id[aid], ts)
+            r_item = results_by_id[aid]
+            _apply_probe_result_to_raw(raw_map[aid], r_item, ts)
+            if r_item.get("ok") and isinstance(r_item.get("discovered_models"), list) and r_item["discovered_models"]:
+                providers._save_persisted_cli_models(db, aid, r_item["discovered_models"])
             changed = True
     if changed:
         cfg["cli_health"] = h_map
