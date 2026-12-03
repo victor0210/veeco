@@ -1956,9 +1956,129 @@ function buildArtifactPreviewBodyHtml(res,opts={}){
   }
   return `<div class="art-bin-card"><strong>${esc(m.name||'二进制文件')}</strong><p class="hint">${esc(m.mime||'application/octet-stream')} · ${esc(formatBytes(m.size))}</p></div>`;
 }
+let _ctxWsSearchTimer=0;
+function renderInlineFilePreviewPane(res,keyId){
+  const curPane=document.getElementById('ctxPaneFile');
+  if(!curPane||!res)return;
+  const m=res.meta||{};
+  const isWs=Boolean(m.is_workspace_file);
+  const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
+  const isMd=res.kind==='markdown';
+  const mode=(isMd&&ctxFileViewMode==='raw')?'raw':'preview';
+  const viewerHtml=(isMd&&mode==='raw')
+    ?`<div class="md-code-card art-code-box"><div class="md-code-head"><span class="md-code-lang">markdown</span><button type="button" class="md-copy-btn" data-copy-code="1">复制</button></div><pre><code>${esc(res.content||'')}</code></pre></div>`
+      +(res.truncated?'<p class="hint">文件较大，仅展示前 128 KB 内容。</p>':'')
+    :buildArtifactPreviewBodyHtml(res);
+  const mdSwitch=isMd
+    ?`<div class="ctx-file-mode-seg" role="tablist" aria-label="Markdown 视图模式">
+        <button type="button" class="ctx-file-mode-btn ${mode==='preview'?'is-active':''}" data-ctx-file-mode="preview" role="tab" aria-selected="${mode==='preview'?'true':'false'}">Preview</button>
+        <button type="button" class="ctx-file-mode-btn ${mode==='raw'?'is-active':''}" data-ctx-file-mode="raw" role="tab" aria-selected="${mode==='raw'?'true':'false'}">Raw</button>
+      </div>`
+    :'';
+  curPane.innerHTML=`<div class="ctx-file-head">
+      <div class="ctx-file-meta truncate" title="${esc(m.rel_path||m.name||'')}">
+        ${m.task_title?`<button type="button" class="art-task-jump" data-cmd="jumpcollabtask" data-key="${esc(m.task)}">${esc(m.task_title)}</button> · `:''}
+        <span>${esc(m.rel_path||m.name||'')}</span> · <span>${esc(formatBytes(m.size))}</span>
+      </div>
+      <div class="ctx-file-acts">
+        ${mdSwitch}
+        ${!isWs?`<button type="button" class="icon-btn" data-cmd="previewartifact" data-key="${esc(m.id||keyId)}" title="大窗预览" aria-label="大窗预览">${ICONS.expand}</button>`:''}
+        ${m.download_url?`<a class="icon-btn" href="${esc(m.download_url)}" download="${esc(m.name||'file')}" title="下载" aria-label="下载">${ICONS.download}</a>`:''}
+        ${isNative?`<button type="button" class="icon-btn" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}" title="QuickLook" aria-label="QuickLook">${ICONS.eye}</button>`:''}
+        ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(m.abs_path)}" title="Finder 显示" aria-label="Finder 显示">${ICONS.external}</button>`:''}
+        ${!isWs?`<button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||keyId)}" title="删除" aria-label="删除">${ICONS.trash}</button>`:''}
+      </div>
+    </div>
+    <div class="ctx-file-body">${viewerHtml}</div>`;
+}
+async function ensureWorkspaceTreeDir(lineId,relDir='',force=false){
+  const lid=String(lineId||'').trim();
+  if(!lid)return null;
+  let lineMap=ctxTreeCache.get(lid);
+  if(!lineMap){lineMap=new Map();ctxTreeCache.set(lid,lineMap);}
+  const normDir=String(relDir||'').replace(/^\/+|\/+$/g,'');
+  const prev=lineMap.get(normDir);
+  if(!force&&prev&&(prev.loading||Array.isArray(prev.entries)))return prev;
+  lineMap.set(normDir,{loading:true,entries:prev?.entries||[],truncated:false,error:''});
+  try{
+    const res=await api(`/api/line/tree?line=${encodeURIComponent(lid)}&path=${encodeURIComponent(normDir)}`);
+    const entry={loading:false,entries:Array.isArray(res?.entries)?res.entries:[],truncated:Boolean(res?.truncated),error:''};
+    lineMap.set(normDir,entry);
+    if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+    return entry;
+  }catch(err){
+    const entry={loading:false,entries:[],truncated:false,error:err?.message||'目录读取失败'};
+    lineMap.set(normDir,entry);
+    if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+    return entry;
+  }
+}
+async function toggleWorkspaceTreeDir(lineId,relDir=''){
+  const lid=String(lineId||'').trim();
+  const normDir=String(relDir||'').replace(/^\/+|\/+$/g,'');
+  if(!lid||!normDir)return;
+  let expSet=ctxTreeExpanded.get(lid);
+  if(!expSet){expSet=new Set();ctxTreeExpanded.set(lid,expSet);}
+  if(expSet.has(normDir)){
+    expSet.delete(normDir);
+    if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+    return;
+  }
+  expSet.add(normDir);
+  if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+  await ensureWorkspaceTreeDir(lid,normDir,false);
+}
+function ensureWorkspaceFileSearch(lineId,q){
+  const lid=String(lineId||'').trim();
+  const qNorm=String(q||'').trim().toLowerCase();
+  if(!lid||!qNorm)return;
+  const sKey=`${lid}::${qNorm}`;
+  if(ctxWsSearchCache.has(sKey))return;
+  if(_ctxWsSearchTimer)clearTimeout(_ctxWsSearchTimer);
+  _ctxWsSearchTimer=setTimeout(async()=>{
+    try{
+      const res=await api(`/api/line/files?line=${encodeURIComponent(lid)}&q=${encodeURIComponent(qNorm)}&limit=36`);
+      ctxWsSearchCache.set(sKey,Array.isArray(res?.items)?res.items:[]);
+      if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+    }catch{}
+  },140);
+}
+async function openWorkspaceFilePreviewInline(lineId,relPath){
+  const lid=String(lineId||'').trim();
+  const cleanRel=String(relPath||'').replace(/^\/+/,'');
+  if(!lid||!cleanRel)return;
+  const wsId=`ws:${lid}:${cleanRel}`;
+  const baseName=cleanRel.split('/').pop()||cleanRel;
+  ctxFileViewMode='preview';
+  ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,loading:true};
+  if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
+  if(page==='office'&&typeof officeState!=='undefined'){
+    officeState.drawerCollapsed=true;officeState.floatDrawerOpen=false;
+  }
+  if(typeof renderContextSidePanel==='function')renderContextSidePanel();
+  if(typeof setCtxPanelMode==='function')setCtxPanelMode('file');
+  const pane=document.getElementById('ctxPaneFile');
+  if(pane)pane.innerHTML='<div class="ctx-file-loading hint">正在读取工作区文件…</div>';
+  try{
+    const res=await api(`/api/line/file-preview?line=${encodeURIComponent(lid)}&path=${encodeURIComponent(cleanRel)}`);
+    if(!ctxFilePreview||ctxFilePreview.id!==wsId)return;
+    const m=res.meta||{};
+    ctxFilePreview={id:wsId,name:m.name||baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,meta:m,res,loading:false};
+    if(typeof refreshContextSideHead==='function')refreshContextSideHead();
+    renderInlineFilePreviewPane(res,wsId);
+  }catch(err){
+    if(ctxFilePreview?.id===wsId){
+      ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,loading:false,error:err?.message||'无法读取文件'};
+      if(typeof refreshContextSideHead==='function')refreshContextSideHead();
+      const curPane=document.getElementById('ctxPaneFile');
+      if(curPane)curPane.innerHTML=`<div class="ctx-file-loading error">${esc(ctxFilePreview.error)}</div>`;
+    }
+  }
+}
 async function openArtifactPreviewInline(aid){
   if(typeof isMobileViewport==='function'&&isMobileViewport())return openArtifactPreviewModal(aid);
   const existing=(typeof artLibItems!=='undefined'&&Array.isArray(artLibItems))?artLibItems.find(x=>x.id===aid):null;
+  ctxFileViewMode='preview';
   ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:true};
   if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
   if(page==='office'&&typeof officeState!=='undefined'){
@@ -1972,26 +2092,9 @@ async function openArtifactPreviewInline(aid){
     const res=await api('/api/artifact/'+encodeURIComponent(aid)+'/preview');
     if(!ctxFilePreview||ctxFilePreview.id!==aid)return;
     const m=res.meta||{};
-    const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
-    ctxFilePreview={id:aid,name:m.name||existing?.name||'文件预览',meta:m,loading:false};
+    ctxFilePreview={id:aid,name:m.name||existing?.name||'文件预览',meta:m,res,loading:false};
     if(typeof refreshContextSideHead==='function')refreshContextSideHead();
-    const viewerHtml=buildArtifactPreviewBodyHtml(res);
-    const curPane=document.getElementById('ctxPaneFile');
-    if(!curPane)return;
-    curPane.innerHTML=`<div class="ctx-file-head">
-        <div class="ctx-file-meta truncate">
-          ${m.task_title?`<button type="button" class="art-task-jump" data-cmd="jumpcollabtask" data-key="${esc(m.task)}">${esc(m.task_title)}</button> · `:''}
-          <span>${esc(m.rel_path||'')}</span> · <span>${esc(formatBytes(m.size))}</span>
-        </div>
-        <div class="ctx-file-acts">
-          <button type="button" class="icon-btn" data-cmd="previewartifact" data-key="${esc(m.id||aid)}" title="大窗预览" aria-label="大窗预览">${ICONS.expand}</button>
-          <a class="icon-btn" href="${esc(m.download_url)}" download="${esc(m.name||'artifact')}" title="下载" aria-label="下载">${ICONS.download}</a>
-          ${isNative?`<button type="button" class="icon-btn" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}" title="QuickLook" aria-label="QuickLook">${ICONS.eye}</button>`:''}
-          ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(m.abs_path)}" title="Finder 显示" aria-label="Finder 显示">${ICONS.external}</button>`:''}
-          <button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||aid)}" title="删除" aria-label="删除">${ICONS.trash}</button>
-        </div>
-      </div>
-      <div class="ctx-file-body">${viewerHtml}</div>`;
+    renderInlineFilePreviewPane(res,aid);
   }catch(err){
     if(ctxFilePreview?.id===aid){
       ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:false,error:err?.message||'无法读取文件'};
@@ -6427,6 +6530,33 @@ async function command(cmd,key,triggerEl=null){
     case 'artifacts':await toggleOverviewPopover(triggerEl);break;
     case 'previewartifact':await openArtifactPreviewModal(key);break;
     case 'ctxpreviewartifact':await openArtifactPreviewInline(key);break;
+    case 'ctxpreviewwsfile':await openWorkspaceFilePreviewInline(triggerEl?.dataset?.line||resolveActiveProjectLine(),key||'');break;
+    case 'togglewstree':await toggleWorkspaceTreeDir(triggerEl?.dataset?.line||resolveActiveProjectLine(),key||'');break;
+    case 'refreshwstree':{
+      const lid=String(key||triggerEl?.dataset?.line||resolveActiveProjectLine()||'').trim();
+      if(lid){
+        ctxTreeCache.delete(lid);
+        ctxWsSearchCache.clear();
+        await ensureWorkspaceTreeDir(lid,'',true);
+        const expSet=ctxTreeExpanded.get(lid);
+        if(expSet){
+          for(const d of [...expSet])await ensureWorkspaceTreeDir(lid,d,true);
+        }
+      }
+      break;
+    }
+    case 'openctxartifacts':{
+      if(typeof ctxFilesTab!=='undefined')ctxFilesTab='artifacts';
+      if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
+      if(typeof renderContextSidePanel==='function')renderContextSidePanel();
+      if(typeof setCtxPanelMode==='function')setCtxPanelMode('home');
+      const curL=resolveActiveProjectLine();
+      if(typeof ensureProjectArtifacts==='function')await ensureProjectArtifacts(curL,true);
+      if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+      const sec=document.getElementById('ctxSecFiles');
+      if(sec)sec.scrollIntoView({behavior:'smooth',block:'start'});
+      break;
+    }
     case 'imgpreview':openImageLightbox(key,triggerEl?.dataset?.caption||'图片预览');break;
     case 'deleteartifact':{
       const res=await api('/api/artifact/delete',{id:key});
@@ -6689,6 +6819,26 @@ document.addEventListener('click',async e=>{
       el.classList.toggle('is-active',(el.dataset.ovArtKind||'')===ovArtKind);
     }
     refreshOverviewArtifactRows();
+    return;
+  }
+  const ctxFilesSegBtn=e.target.closest?.('[data-ctx-files-tab]');
+  if(ctxFilesSegBtn){
+    const nextTab=ctxFilesSegBtn.dataset.ctxFilesTab||'workspace';
+    if(typeof ctxFilesTab!=='undefined')ctxFilesTab=nextTab;
+    if(typeof refreshContextSideDynamic==='function')refreshContextSideDynamic();
+    const curL=resolveActiveProjectLine();
+    if(nextTab==='workspace'&&curL&&typeof ensureWorkspaceTreeDir==='function'){
+      ensureWorkspaceTreeDir(curL,'').catch(()=>{});
+    }else if(nextTab==='artifacts'&&typeof ensureProjectArtifacts==='function'){
+      ensureProjectArtifacts(curL).catch(()=>{});
+    }
+    return;
+  }
+  const ctxFileModeBtn=e.target.closest?.('[data-ctx-file-mode]');
+  if(ctxFileModeBtn){
+    const nextMode=ctxFileModeBtn.dataset.ctxFileMode==='raw'?'raw':'preview';
+    if(typeof ctxFileViewMode!=='undefined')ctxFileViewMode=nextMode;
+    if(ctxFilePreview?.res)renderInlineFilePreviewPane(ctxFilePreview.res,ctxFilePreview.id);
     return;
   }
   const ctxPill=e.target.closest?.('[data-ctx-art-kind]');

@@ -897,3 +897,284 @@ def list_line_files(db, lid: str, query: str = "", limit: int = 24, *, store_roo
         "root_path": str(root),
         "items": [it for _, _, _, it in scored[:cap]],
     }
+
+
+_TREE_IGNORE_NAMES = frozenset({
+    ".DS_Store",
+    "Thumbs.db",
+    "__pycache__",
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".next",
+    ".nuxt",
+    "DerivedData",
+})
+
+_SECRET_FILE_NAMES = frozenset({
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "credentials.json",
+    "auth.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+})
+
+_SECRET_FILE_EXTS = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
+
+
+def _is_secret_workspace_file(path: Path) -> bool:
+    name = path.name.lower()
+    if name in _SECRET_FILE_NAMES:
+        return True
+    if name.startswith(".env.") and name not in (".env.example", ".env.sample", ".env.template"):
+        return True
+    if path.suffix.lower() in _SECRET_FILE_EXTS:
+        return True
+    return False
+
+
+def _resolve_line_root(db, lid: str) -> tuple[str, Path | None, str]:
+    clean_id = str(lid or "").strip()
+    if not clean_id:
+        return ("", None, "")
+    row = db.execute("SELECT root_path FROM line_contexts WHERE line=?", (clean_id,)).fetchone()
+    raw_root = str((row["root_path"] if isinstance(row, sqlite3.Row) else row[0]) or "").strip() if row else ""
+    if not raw_root:
+        return (clean_id, None, "")
+    try:
+        root = Path(raw_root).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return (clean_id, None, raw_root)
+    if not root.exists() or not root.is_dir():
+        return (clean_id, None, raw_root)
+    return (clean_id, root, str(root))
+
+
+def _resolve_workspace_entry(root: Path, rel_path: str) -> tuple[Path, str]:
+    raw = str(rel_path or "").replace("\\", "/").strip().strip("/")
+    if not raw:
+        return (root, "")
+    parts = [p for p in raw.split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        raise Problem("非法工作区路径", 400)
+    candidate = root.joinpath(*parts)
+    if candidate.is_symlink():
+        raise Problem("不支持直接访问符号链接文件", 403)
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise Problem(f"无法读取路径：{exc}", 400) from exc
+    if not _is_under(resolved, root):
+        raise Problem("路径超出当前工作区目录范围", 403)
+    norm_rel = resolved.relative_to(root).as_posix() if resolved != root else ""
+    return (resolved, norm_rel)
+
+
+def list_line_tree(
+    db,
+    lid: str,
+    rel_dir: str = "",
+    *,
+    store_root: Path | None = None,
+    include_abs: bool = True,
+    limit: int = 200,
+) -> dict:
+    """List one directory level under a project line's bound root_path for the right-hand Workspace file tree."""
+    from . import artifacts as _artifacts
+
+    clean_id, root, raw_root = _resolve_line_root(db, lid)
+    if not root:
+        return {
+            "line": clean_id,
+            "root_name": Path(raw_root).name if raw_root else "",
+            "root_path": raw_root if include_abs else "",
+            "path": "",
+            "entries": [],
+            "truncated": False,
+        }
+
+    target, norm_rel = _resolve_workspace_entry(root, rel_dir)
+    if not target.exists() or not target.is_dir():
+        raise Problem("目录不存在", 404)
+
+    cap = max(20, min(400, int(limit or 200)))
+    dirs: list[dict] = []
+    files: list[dict] = []
+    try:
+        children = list(target.iterdir())
+    except OSError as exc:
+        raise Problem(f"无法读取目录：{exc}", 403) from exc
+
+    for child in children:
+        name = child.name
+        if not name or name in _TREE_IGNORE_NAMES:
+            continue
+        if child.is_symlink():
+            continue
+        try:
+            st = child.stat()
+            resolved = child.resolve()
+        except OSError:
+            continue
+        if not _is_under(resolved, root):
+            continue
+        c_rel = resolved.relative_to(root).as_posix()
+        if child.is_dir():
+            entry = {
+                "name": name,
+                "path": c_rel,
+                "is_dir": True,
+                "kind": "dir",
+                "size": 0,
+                "mtime": int(st.st_mtime),
+            }
+            if include_abs:
+                entry["abs_path"] = str(resolved)
+            dirs.append(entry)
+        elif child.is_file():
+            mime, kind, previewable = _artifacts.classify_file(resolved)
+            if _is_secret_workspace_file(resolved):
+                previewable = False
+            entry = {
+                "name": name,
+                "path": c_rel,
+                "is_dir": False,
+                "kind": kind,
+                "mime": mime,
+                "size": int(st.st_size),
+                "mtime": int(st.st_mtime),
+                "previewable": previewable,
+            }
+            if include_abs:
+                entry["abs_path"] = str(resolved)
+            files.append(entry)
+
+    dirs.sort(key=lambda x: x["name"].lower())
+    files.sort(key=lambda x: x["name"].lower())
+    combined = dirs + files
+    truncated = len(combined) > cap
+    return {
+        "line": clean_id,
+        "root_name": root.name,
+        "root_path": str(root) if include_abs else "",
+        "path": norm_rel,
+        "entries": combined[:cap],
+        "truncated": truncated,
+    }
+
+
+def preview_line_file(
+    db,
+    lid: str,
+    rel_path: str,
+    *,
+    store_root: Path | None = None,
+    include_abs: bool = True,
+) -> dict:
+    """Read-only safe preview payload for a file inside a project line's bound root_path."""
+    import csv
+    import io
+    from urllib.parse import quote as _quote
+    from . import artifacts as _artifacts
+
+    clean_id, root, _ = _resolve_line_root(db, lid)
+    if not root:
+        raise Problem("当前项目尚未绑定本地工作目录", 404)
+    target, norm_rel = _resolve_workspace_entry(root, rel_path)
+    if not norm_rel or not target.exists() or not target.is_file():
+        raise Problem("文件不存在", 404)
+    if _is_secret_workspace_file(target):
+        raise Problem("敏感凭证文件不支持直接预览", 403)
+
+    st = target.stat()
+    size = int(st.st_size)
+    mime, kind, _ = _artifacts.classify_file(target)
+    raw_url = f"/api/line/file-raw?line={_quote(clean_id)}&path={_quote(norm_rel)}"
+    dl_url = f"{raw_url}&download=1"
+    meta: dict = {
+        "id": f"ws:{clean_id}:{norm_rel}",
+        "line": clean_id,
+        "rel_path": norm_rel,
+        "name": target.name,
+        "mime": mime,
+        "kind": kind,
+        "size": size,
+        "updated": int(st.st_mtime),
+        "is_workspace_file": True,
+        "raw_url": raw_url,
+        "download_url": dl_url,
+    }
+    if include_abs:
+        meta["abs_path"] = str(target)
+
+    if kind == "image":
+        return {"meta": meta, "kind": "image", "url": raw_url}
+
+    if kind in ("table", "markdown", "code", "text"):
+        raw = target.read_bytes()[: _artifacts.MAX_PREVIEW_TEXT_BYTES + 1]
+        truncated = len(raw) > _artifacts.MAX_PREVIEW_TEXT_BYTES
+        if truncated:
+            raw = raw[: _artifacts.MAX_PREVIEW_TEXT_BYTES]
+        text = raw.decode("utf-8", errors="replace")
+        if kind == "table":
+            delim = "\t" if target.suffix.lower() == ".tsv" else ","
+            reader = csv.reader(io.StringIO(text), delimiter=delim)
+            all_rows: list[list[str]] = []
+            for idx, r in enumerate(reader):
+                if idx > _artifacts.MAX_PREVIEW_ROWS:
+                    truncated = True
+                    break
+                all_rows.append(r)
+            headers = all_rows[0] if all_rows else []
+            body_rows = all_rows[1:] if len(all_rows) > 1 else []
+            return {
+                "meta": meta,
+                "kind": "table",
+                "headers": headers,
+                "rows": body_rows,
+                "truncated": truncated,
+            }
+        return {
+            "meta": meta,
+            "kind": kind,
+            "ext": target.suffix.lower().lstrip("."),
+            "content": text,
+            "truncated": truncated,
+        }
+
+    return {"meta": meta, "kind": "binary", "download_url": dl_url}
+
+
+def load_line_file_raw(
+    db,
+    lid: str,
+    rel_path: str,
+    *,
+    store_root: Path | None = None,
+) -> tuple[bytes, str, str, bool]:
+    """Read raw bytes of a non-secret workspace file for image display or download."""
+    from . import artifacts as _artifacts
+
+    _, root, _ = _resolve_line_root(db, lid)
+    if not root:
+        raise Problem("当前项目尚未绑定本地工作目录", 404)
+    target, norm_rel = _resolve_workspace_entry(root, rel_path)
+    if not norm_rel or not target.exists() or not target.is_file():
+        raise Problem("文件不存在", 404)
+    if _is_secret_workspace_file(target):
+        raise Problem("敏感凭证文件不支持直接下载", 403)
+    if target.stat().st_size > 25 * 1024 * 1024:
+        raise Problem("文件超过 25MB，请直接在本地 Finder 打开", 413)
+    mime, _, _ = _artifacts.classify_file(target)
+    force_att = (mime in _artifacts._FORCE_ATTACHMENT_MIMES) or (mime not in _artifacts._INLINE_SAFE_MIMES)
+    return (target.read_bytes(), mime, target.name, force_att)

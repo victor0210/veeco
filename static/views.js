@@ -472,7 +472,8 @@ function toggleSidebarPane(){
   }
   return setSidebarCollapsed(!isSidebarCollapsed());
 }
-let ctxPanelMode='home',ctxBrowserOpen=false,ctxFilePreview=null,ctxTasksExpanded=false,ctxFilesExpanded=false,_ctxHeadCache='';
+let ctxPanelMode='home',ctxBrowserOpen=false,ctxFilePreview=null,ctxTasksExpanded=false,ctxFilesExpanded=false,ctxFilesTab='workspace',ctxFileViewMode='preview',_ctxHeadCache='';
+const ctxTreeCache=new Map(),ctxTreeExpanded=new Map(),ctxWsSearchCache=new Map();
 function isCtxPanelOpen(){
   try{return localStorage.getItem(CTX_PANEL_OPEN_KEY)==='1';}catch{return false;}
 }
@@ -5987,6 +5988,7 @@ function renderArtifactStrip(task,detail,opts={}){
       </button>`).join('')}</div>`
     :'';
 
+  const isMob=Boolean(typeof isMobileViewport==='function'&&isMobileViewport());
   const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="previewartifact" data-key="${esc(a.id)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
     `<span class="mc-art-row-main">${artifactKindIcon(a.kind)}<span class="cf-art-name">${esc(a.name)}</span></span>`+
     `<span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(a.kind))}</span><small class="cf-art-size">${esc(formatBytes(a.size))}</small></span>`+
@@ -5994,12 +5996,29 @@ function renderArtifactStrip(task,detail,opts={}){
   const moreHtml=restItems.length>limit
     ?`<button type="button" class="mc-art-more" data-cmd="martexpand" data-key="${esc(expandKey)}"><span>${expanded?'收起其余文件':`查看另外 ${extraCount} 个文件`}</span>${expanded?ICONS.chevronDown:ICONS.chevronRight}</button>`
     :'';
-  const listWrapHtml=rowsHtml
-    ?`<div class="cf-art-inline-list">
+  let listWrapHtml='';
+  if(restItems.length){
+    if(isMob){
+      listWrapHtml=`<div class="cf-art-inline-list">
         <div class="mc-art-list">${rowsHtml}${moreHtml}</div>
-        ${(isNative&&hasWs)?`<div class="cf-art-foot-acts"><span class="cf-art-foot-label">任务产物 · ${restItems.length} 个文件</span><button type="button" class="cf-art-act" data-cmd="revealworkspace" data-key="${esc(task.id)}" title="在 Finder 打开产物目录">${ICONS.external}<span>Finder</span></button></div>`:''}
-      </div>`
-    :'';
+      </div>`;
+    }else if(restItems.length===1&&!thumbsHtml){
+      const single=restItems[0];
+      listWrapHtml=`<div class="cf-art-compact-row">
+        <button type="button" class="cf-art-chip mc-art-row is-compact" data-cmd="previewartifact" data-key="${esc(single.id)}" ${single.abs_path?`data-abs-path="${esc(single.abs_path)}"`:''} title="${esc(single.rel_path+' · '+formatBytes(single.size))}">
+          <span class="mc-art-row-main">${artifactKindIcon(single.kind)}<span class="cf-art-name">${esc(single.name)}</span></span>
+          <span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(single.kind))}</span><small class="cf-art-size">${esc(formatBytes(single.size))}</small></span>
+        </button>
+      </div>`;
+    }else{
+      const lbl=thumbsHtml?`其余 ${restItems.length} 个产物文件`:`${restItems.length} 个产物文件`;
+      listWrapHtml=`<div class="cf-art-drawer-row">
+        <button type="button" class="cf-art-drawer-link" data-cmd="openctxartifacts" data-key="${esc(task.id)}" title="在右侧面板查看本轮产物与工作区文件">
+          ${ICONS.folder}<span>${esc(lbl)}</span><span class="cf-art-drawer-hint">右侧查看 ›</span>
+        </button>
+      </div>`;
+    }
+  }
   return `<div class="cf-artifact-strip is-a2ui">
     ${protoLeadHtml}
     ${thumbsHtml}
@@ -7288,11 +7307,96 @@ function renderContextSideHeadHtml(ctxLine){
     </div>
   </div>`;
 }
+function renderWorkspaceTreeNodes(ctxLine,relDir,depth){
+  const lineMap=ctxTreeCache.get(ctxLine);
+  const node=lineMap?lineMap.get(relDir):null;
+  if(!node||node.loading){
+    return `<div class="ctx-tree-status hint" data-depth="${Math.min(6,depth)}">正在加载目录…</div>`;
+  }
+  if(node.error){
+    return `<div class="ctx-tree-status hint" data-depth="${Math.min(6,depth)}">${esc(node.error)}</div>`;
+  }
+  const entries=Array.isArray(node.entries)?node.entries:[];
+  if(!entries.length){
+    return `<div class="ctx-tree-status hint" data-depth="${Math.min(6,depth)}">空目录</div>`;
+  }
+  const expSet=ctxTreeExpanded.get(ctxLine)||new Set();
+  const activeWsId=(ctxFilePreview&&ctxFilePreview.isWorkspaceFile)?ctxFilePreview.id:'';
+  const dClamped=Math.min(6,depth);
+  let out='';
+  for(const ent of entries){
+    if(ent.is_dir){
+      const isOpen=expSet.has(ent.path);
+      out+=`<button type="button" class="ctx-tree-row is-dir${isOpen?' is-open':''}" data-depth="${dClamped}" data-cmd="togglewstree" data-line="${esc(ctxLine)}" data-key="${esc(ent.path)}" title="${esc(ent.path)}" aria-expanded="${isOpen?'true':'false'}">`+
+        `<span class="ctx-tree-chev" aria-hidden="true">${isOpen?ICONS.chevronDown:ICONS.chevronRight}</span>`+
+        `<span class="ctx-tree-ico" aria-hidden="true">${ICONS.folder}</span>`+
+        `<span class="ctx-tree-name truncate">${esc(ent.name)}</span>`+
+      `</button>`;
+      if(isOpen){
+        out+=renderWorkspaceTreeNodes(ctxLine,ent.path,depth+1);
+      }
+    }else{
+      const wsId=`ws:${ctxLine}:${ent.path}`;
+      const isActive=activeWsId===wsId;
+      out+=`<button type="button" class="ctx-tree-row is-file${isActive?' is-active':''}" data-depth="${dClamped}" data-cmd="ctxpreviewwsfile" data-line="${esc(ctxLine)}" data-key="${esc(ent.path)}" title="${esc(ent.path+' · '+formatBytes(ent.size))}">`+
+        `<span class="ctx-tree-chev is-spacer" aria-hidden="true"></span>`+
+        `<span class="ctx-tree-ico" aria-hidden="true">${artifactKindIcon(ent.kind||'file')}</span>`+
+        `<span class="ctx-tree-name truncate">${esc(ent.name)}</span>`+
+      `</button>`;
+    }
+  }
+  if(node.truncated){
+    out+=`<div class="ctx-tree-status hint" data-depth="${dClamped}">目录项较多，已展示前 ${entries.length} 项</div>`;
+  }
+  return out;
+}
+function renderWorkspaceTreeSectionHtml(ctxLine,ctx,q,isNative){
+  if(!ctxLine||!ctx?.root_path||!ctx?.path_exists){
+    return `<div class="ctx-tree-empty">
+      <p class="hint ctx-empty-hint">${ctxLine?'当前项目尚未绑定本地目录':'选择左侧项目后可浏览工作区目录树'}</p>
+      ${ctxLine?`<button type="button" class="btn-ghost btn-sm" data-cmd="linecfg" data-key="${esc(ctxLine)}">绑定工作区目录</button>`:''}
+    </div>`;
+  }
+  const rootName=ctx.root_name||String(ctx.root_path).split('/').filter(Boolean).pop()||'工作区';
+  if(q){
+    const sKey=`${ctxLine}::${q}`;
+    const hits=ctxWsSearchCache.get(sKey);
+    if(!hits){
+      return '<div class="ctx-tree-status hint" data-depth="0">正在检索工作区文件…</div>';
+    }
+    if(!hits.length){
+      return '<p class="hint ctx-empty-hint">工作区中没有匹配的文件</p>';
+    }
+    const activeWsId=(ctxFilePreview&&ctxFilePreview.isWorkspaceFile)?ctxFilePreview.id:'';
+    return `<div class="ctx-ws-tree">${hits.filter(it=>!it.is_dir).map(it=>{
+      const wsId=`ws:${ctxLine}:${it.path}`;
+      const isActive=activeWsId===wsId;
+      const slash=it.path.lastIndexOf('/');
+      const parentDir=slash>0?it.path.slice(0,slash):'';
+      return `<button type="button" class="ctx-tree-row is-file is-search-hit${isActive?' is-active':''}" data-depth="0" data-cmd="ctxpreviewwsfile" data-line="${esc(ctxLine)}" data-key="${esc(it.path)}" title="${esc(it.path)}">`+
+        `<span class="ctx-tree-ico" aria-hidden="true">${ICONS.fileText}</span>`+
+        `<span class="ctx-tree-hit-text"><strong class="truncate">${esc(it.name)}</strong>${parentDir?`<small class="truncate">${esc(parentDir)}</small>`:''}</span>`+
+      `</button>`;
+    }).join('')}</div>`;
+  }
+  return `<div class="ctx-ws-tree">
+    <div class="ctx-tree-root-bar">
+      <span class="ctx-tree-root-title truncate" title="${esc(ctx.root_path)}">${ICONS.folder}<span>${esc(rootName)}</span></span>
+      <div class="ctx-tree-root-acts">
+        <button type="button" class="icon-btn" data-cmd="refreshwstree" data-line="${esc(ctxLine)}" data-key="${esc(ctxLine)}" title="刷新目录树" aria-label="刷新目录树">${ICONS.refresh}</button>
+        ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(ctx.root_path)}" title="在 Finder 打开工作区" aria-label="在 Finder 打开工作区">${ICONS.external}</button>`:''}
+      </div>
+    </div>
+    <div class="ctx-tree-nodes">${renderWorkspaceTreeNodes(ctxLine,'',0)}</div>
+  </div>`;
+}
 function renderContextSideDynamicHtml(ctxLine){
   const q=String(document.getElementById('ctxPanelSearch')?.value||'').trim().toLowerCase();
   const kind=typeof ctxArtKind!=='undefined'?ctxArtKind:'';
   const activeObj=ctxLine?(data?.lines||[]).find(l=>l.id===ctxLine):null;
   const ctx=activeObj?.context||{};
+  const hasWorkspaceDir=Boolean(ctxLine&&ctx.root_path&&ctx.path_exists);
+  const effectiveFilesTab=(ctxFilesTab==='workspace'&&hasWorkspaceDir)?'workspace':'artifacts';
   const detail=(typeof ctxLineDetailCache!=='undefined'&&ctxLine)?ctxLineDetailCache.get(ctxLine):null;
   const docFiles=Array.isArray(detail?.doc_files)?detail.doc_files:(Array.isArray(ctx.doc_files)?ctx.doc_files:[]);
   const instructions=String(detail?.instructions??ctx.instructions??'').trim();
@@ -7341,8 +7445,7 @@ function renderContextSideDynamicHtml(ctxLine){
       <div class="ctx-tile-top">${ICONS.compose}</div>
       <div class="ctx-tile-text"><strong>新建交办</strong><small class="truncate">快速派活</small></div>
     </button>
-  </div>
-  ${ctxLine&&ctx.root_path&&ctx.path_exists&&isNative?`<button type="button" class="ctx-action-row ctx-finder-row" data-cmd="nativereveal" data-key="${esc(ctx.root_path)}">${ICONS.folder}<span>在 Finder 打开项目目录</span>${ICONS.external}</button>`:''}`;
+  </div>`;
   const lineSwitcher=(!ctxLine&&(data?.lines||[]).length>1)
     ?`<div class="ctx-line-pills">${(data.lines||[]).map(l=>`<button type="button" class="ctx-line-pill" data-cmd="org" data-key="${esc(l.id)}">${esc(l.name)}</button>`).join('')}</div>`
     :'';
@@ -7363,7 +7466,7 @@ function renderContextSideDynamicHtml(ctxLine){
     ?visibleTasks.map(item=>`<button type="button" class="ctx-task-row" data-cmd="session" data-key="${item.kind}:${esc(item.id)}"><span class="ctx-task-dot is-${item.dot}"></span><span class="ctx-task-title truncate">${esc(item.title)}</span><small>${esc(item.statusLabel)}</small></button>`).join('')
       +(combinedTasks.length>5&&!q?`<button type="button" class="ctx-expand-btn" data-ctx-expand="tasks">${ctxTasksExpanded?'收起':'查看全部 '+combinedTasks.length+' 条'}</button>`:'')
     :`<p class="hint ctx-empty-hint">${q?'没有匹配的进行中任务':'当前项目暂无进行中或待确认任务'}</p>`;
-  const fileLimit=(q||kind||ctxFilesExpanded)?40:6;
+  const fileLimit=(q||kind||ctxFilesExpanded)?40:10;
   const visibleArts=filteredArts.slice(0,fileLimit);
   const artsListHtml=typeof artLibLoading!=='undefined'&&artLibLoading&&!scopedArts.length
     ?'<p class="hint ctx-empty-hint">正在加载文件产物…</p>'
@@ -7381,27 +7484,34 @@ function renderContextSideDynamicHtml(ctxLine){
             ${isNative&&it.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(it.abs_path)}" title="Finder 显示">${ICONS.external}</button>`:''}
           </div>
         </div>`).join('')
-        +(filteredArts.length>6&&!q&&!kind?`<button type="button" class="ctx-expand-btn" data-ctx-expand="files">${ctxFilesExpanded?'收起':'查看全部 '+filteredArts.length+' 个文件'}</button>`:'')
+        +(filteredArts.length>10&&!q&&!kind?`<button type="button" class="ctx-expand-btn" data-ctx-expand="files">${ctxFilesExpanded?'收起':'查看全部 '+filteredArts.length+' 个文件'}</button>`:'')
       :`<p class="hint ctx-empty-hint">${q||kind?'没有匹配的文件产物':'当前项目暂无文件产物'}</p>`);
+  const filesSectionHtml=`<section id="ctxSecFiles" class="ctx-section">
+      <div class="ctx-sec-head is-files-head">
+        <div class="ctx-files-seg" role="tablist" aria-label="右侧文件来源">
+          ${hasWorkspaceDir?`<button type="button" class="ctx-files-seg-btn ${effectiveFilesTab==='workspace'?'is-active':''}" data-ctx-files-tab="workspace" role="tab" aria-selected="${effectiveFilesTab==='workspace'?'true':'false'}">工作区</button>`:''}
+          <button type="button" class="ctx-files-seg-btn ${effectiveFilesTab==='artifacts'?'is-active':''}" data-ctx-files-tab="artifacts" role="tab" aria-selected="${effectiveFilesTab==='artifacts'?'true':'false'}">任务产物<em>${scopedArts.length}</em></button>
+        </div>
+        ${effectiveFilesTab==='artifacts'&&isNative&&rootDir?`<button type="button" class="textlink" data-cmd="nativereveal" data-key="${esc(rootDir)}">打开目录</button>`:''}
+      </div>
+      ${effectiveFilesTab==='workspace'
+        ?renderWorkspaceTreeSectionHtml(ctxLine,ctx,q,isNative)
+        :`<div class="ctx-kind-pills" role="group" aria-label="筛选产物类型">
+            ${kindPills.map(([v,lbl])=>`<button type="button" class="ctx-kind-pill ${kind===v?'is-active':''}" data-ctx-art-kind="${esc(v)}">${esc(lbl)}</button>`).join('')}
+          </div>
+          <div class="ctx-art-list">${artsListHtml}</div>`}
+    </section>`;
+  const tasksSectionHtml=`<section id="ctxSecTasks" class="ctx-section">
+      <div class="ctx-sec-head"><span>进行中与待确认 <em>${combinedTasks.length}</em></span></div>
+      <div class="ctx-task-list">${taskRowsHtml}</div>
+    </section>`;
   return `<section id="ctxSecQuick" class="ctx-section">
       ${lineSwitcher}
       ${quickGrid}
       ${ctxDetailsHtml}
     </section>
-    <section id="ctxSecTasks" class="ctx-section">
-      <div class="ctx-sec-head"><span>进行中与待确认 <em>${combinedTasks.length}</em></span></div>
-      <div class="ctx-task-list">${taskRowsHtml}</div>
-    </section>
-    <section id="ctxSecFiles" class="ctx-section">
-      <div class="ctx-sec-head">
-        <span>文件产物 <em>${filteredArts.length}</em></span>
-        ${isNative&&rootDir?`<button type="button" class="textlink" data-cmd="nativereveal" data-key="${esc(rootDir)}">打开根目录</button>`:''}
-      </div>
-      <div class="ctx-kind-pills" role="group" aria-label="筛选产物类型">
-        ${kindPills.map(([v,lbl])=>`<button type="button" class="ctx-kind-pill ${kind===v?'is-active':''}" data-ctx-art-kind="${esc(v)}">${esc(lbl)}</button>`).join('')}
-      </div>
-      <div class="ctx-art-list">${artsListHtml}</div>
-    </section>`;
+    ${filesSectionHtml}
+    ${tasksSectionHtml}`;
 }
 function refreshContextSideDynamic(){
   const panel=document.getElementById('contextSidePanel');
@@ -7445,6 +7555,11 @@ function renderContextSidePanel(){
       searchEl.oninput=()=>{
         const hintEl=document.getElementById('ctxOmniUrlHint');
         if(hintEl)hintEl.hidden=!parseOmniboxUrl(searchEl.value);
+        const qVal=String(searchEl.value||'').trim().toLowerCase();
+        const curL=resolveActiveProjectLine();
+        if(qVal&&curL&&typeof ensureWorkspaceFileSearch==='function'){
+          ensureWorkspaceFileSearch(curL,qVal);
+        }
         refreshContextSideDynamic();
       };
       searchEl.onkeydown=async e=>{
@@ -7462,10 +7577,10 @@ function renderContextSidePanel(){
           }
           return;
         }
-        const firstArt=document.querySelector('#ctxSideDynamic [data-cmd="ctxpreviewartifact"]');
-        if(firstArt&&searchEl.value.trim()){
+        const firstFile=document.querySelector('#ctxSideDynamic [data-cmd="ctxpreviewwsfile"], #ctxSideDynamic [data-cmd="ctxpreviewartifact"]');
+        if(firstFile&&searchEl.value.trim()){
           e.preventDefault();
-          firstArt.click();
+          firstFile.click();
           return;
         }
         const firstTask=document.querySelector('#ctxSideDynamic [data-cmd="session"]');
@@ -7486,6 +7601,12 @@ function renderContextSidePanel(){
   }
   if(ctxLine&&typeof ensureLineContextDetail==='function'){
     ensureLineContextDetail(ctxLine).catch(()=>{});
+  }
+  if(ctxLine&&typeof ensureWorkspaceTreeDir==='function'){
+    const activeObj=(data?.lines||[]).find(l=>l.id===ctxLine);
+    if(activeObj?.context?.root_path&&activeObj?.context?.path_exists){
+      ensureWorkspaceTreeDir(ctxLine,'').catch(()=>{});
+    }
   }
 }
 let _apTurnNavReady=false,_apTurnCardTimer=0,_apTurnCardHideTimer=0,_apTurnFlashTimer=0,_apTurnCardTarget=null,_apTurnCardRail=null;

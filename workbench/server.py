@@ -2530,6 +2530,34 @@ def handler(store, secure=False, *, local_desktop=False):
                         except ValueError:
                             lim = 24
                         result = line_context.list_line_files(db, lid, query=q_str, limit=lim, store_root=store.root)
+                    elif not post and path == "/api/line/tree":
+                        qsp = parse_qs(parsed_url.query)
+                        lid = (qsp.get("line") or [""])[0]
+                        rel_dir = (qsp.get("path") or [""])[0]
+                        result = line_context.list_line_tree(
+                            db, lid, rel_dir=rel_dir, store_root=store.root, include_abs=local_desktop
+                        )
+                    elif not post and path == "/api/line/file-preview":
+                        qsp = parse_qs(parsed_url.query)
+                        lid = (qsp.get("line") or [""])[0]
+                        rel_path = (qsp.get("path") or [""])[0]
+                        result = line_context.preview_line_file(
+                            db, lid, rel_path=rel_path, store_root=store.root, include_abs=local_desktop
+                        )
+                    elif not post and path == "/api/line/file-raw":
+                        qsp = parse_qs(parsed_url.query)
+                        lid = (qsp.get("line") or [""])[0]
+                        rel_path = (qsp.get("path") or [""])[0]
+                        raw_bytes, mime, fname, force_att = line_context.load_line_file_raw(
+                            db, lid, rel_path=rel_path, store_root=store.root
+                        )
+                        dl = force_att or str((qsp.get("download") or [""])[0]).lower() in ("1", "true", "yes")
+                        raw_hdrs = {**headers}
+                        if dl:
+                            raw_hdrs["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(fname)}"
+                            raw_hdrs["Content-Security-Policy"] = "sandbox"
+                        self.reply(200, raw_bytes, mime, headers=raw_hdrs)
+                        return
                     elif not post and path.startswith("/api/line/context/"):
                         lid = path.removeprefix("/api/line/context/").strip("/")
                         result = line_context.line_context_detail(db, lid, store_root=store.root)

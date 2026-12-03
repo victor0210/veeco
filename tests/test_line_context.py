@@ -472,6 +472,49 @@ class LineContextTests(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT id FROM lines WHERE id='proj1'").fetchone())
             self.assertIsNone(db.execute("SELECT id FROM tasks WHERE id=?", (tid3,)).fetchone())
 
+    def test_workspace_tree_and_safe_file_preview(self):
+        with tempfile.TemporaryDirectory() as proj_dir:
+            root = Path(proj_dir)
+            (root / "docs").mkdir()
+            (root / "docs" / "工程记录.md").write_text("# 标题\n\n- 条目 1\n", encoding="utf-8")
+            (root / "static").mkdir()
+            (root / "static" / "app.js").write_text("console.log('ok');\n", encoding="utf-8")
+            (root / "__pycache__").mkdir()
+            (root / "__pycache__" / "x.pyc").write_bytes(b"123")
+            (root / ".env").write_text("SECRET=123\n", encoding="utf-8")
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+
+            with self.store.tx() as db:
+                line_context.save_line_context(db, {"line": "personal", "root_path": str(root)})
+
+                root_tree = line_context.list_line_tree(db, "personal", "")
+                names = [e["name"] for e in root_tree["entries"]]
+                # Directories sorted first, __pycache__ ignored
+                self.assertEqual(names[:2], ["docs", "static"])
+                self.assertIn("README.md", names)
+                self.assertNotIn("__pycache__", names)
+
+                docs_tree = line_context.list_line_tree(db, "personal", "docs")
+                self.assertEqual([e["path"] for e in docs_tree["entries"]], ["docs/工程记录.md"])
+
+                # Path traversal blocked
+                with self.assertRaises(Problem):
+                    line_context.list_line_tree(db, "personal", "../etc")
+                with self.assertRaises(Problem):
+                    line_context.preview_line_file(db, "personal", "../secret.txt")
+
+                # Secret file preview & raw download blocked
+                with self.assertRaises(Problem):
+                    line_context.preview_line_file(db, "personal", ".env")
+                with self.assertRaises(Problem):
+                    line_context.load_line_file_raw(db, "personal", ".env")
+
+                # Markdown preview works cleanly
+                md_prev = line_context.preview_line_file(db, "personal", "docs/工程记录.md")
+                self.assertEqual(md_prev["kind"], "markdown")
+                self.assertIn("# 标题", md_prev["content"])
+                self.assertTrue(md_prev["meta"]["is_workspace_file"])
+
 
 if __name__ == "__main__":
     unittest.main()

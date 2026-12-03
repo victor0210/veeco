@@ -183,10 +183,22 @@ def main() -> None:
             )
             ws_multi = artifacts.task_workspace(Path(st.root), "personal", multi_tid)
             (ws_multi / "desktop-dark.png").write_bytes(png_bytes)
+            (ws_multi / "desktop-light.png").write_bytes(png_bytes)
             (ws_multi / "desktop-popover.png").write_bytes(png_bytes)
+            (ws_multi / "mobile-dark.png").write_bytes(png_bytes)
             artifacts.scan_and_sync_artifacts(db, Path(st.root), "personal", multi_tid, round_no=1)
             # Simulate legacy overwritten round=2 while updated timestamp still belongs to Round 1 (t_r1 + 25)
             db.execute("UPDATE task_artifacts SET round=2, created=?, updated=? WHERE task=?", (t_r1 + 25, t_r1 + 25, multi_tid))
+
+            # Bind `personal` line to a sample project directory so the right-hand Workspace file tree can be verified
+            proj_dir = Path(tmp) / "apliot-sample"
+            (proj_dir / "docs").mkdir(parents=True, exist_ok=True)
+            (proj_dir / "docs" / "产品工程记录.md").write_text("# 产品工程记录\n\n- 工作区文件树预览就绪\n", encoding="utf-8")
+            (proj_dir / "static").mkdir(parents=True, exist_ok=True)
+            (proj_dir / "static" / "views.js").write_text("function hello() { return 1; }\n", encoding="utf-8")
+            (proj_dir / "README.md").write_text("# Veeco Sample Workspace\n", encoding="utf-8")
+            from workbench import line_context as _lc
+            _lc.save_line_context(db, {"line": "personal", "root_path": str(proj_dir)})
 
         stream_bus.start_stage(pretool_tid, phase="执行中", runner="codex", model="gpt-5.4")
         stream_bus.publish(pretool_tid, "text_delta", {"delta": "我用 caveman 技能，简短回。"})
@@ -478,15 +490,44 @@ def main() -> None:
               return {
                 totalStrips: allStrips.length,
                 priorHasImgs: priorStrip ? priorStrip.querySelectorAll('img').length : 0,
+                bulkyListCount: priorStrip ? priorStrip.querySelectorAll('.cf-art-inline-list').length : 0,
+                drawerLinkText: priorStrip?.querySelector('.cf-art-drawer-link')?.innerText?.trim() || '',
                 curUserText: curUser?.innerText?.trim() || '',
                 priorStripAboveCurUser,
               };
             }""")
             assert multi_check["totalStrips"] == 1, f"Round 1 artifacts leaked into Round 2: {multi_check}"
             assert multi_check["priorHasImgs"] == 2, multi_check
+            assert multi_check["bulkyListCount"] == 0, f"Desktop chat stream must NOT render bulky file list box: {multi_check}"
+            assert "其余 2 个产物文件" in multi_check["drawerLinkText"], multi_check
             assert "你好你好" in multi_check["curUserText"], multi_check
             assert multi_check["priorStripAboveCurUser"] is True, f"Round 2 message ended up above Round 1 artifacts: {multi_check}"
             page.screenshot(path=str(out_dir / "05c-multiround-artifact-scoped-dark.png"))
+
+            #    5e) Click quiet "其余 2 个产物文件 · 右侧查看 ›" -> opens right drawer to Artifacts tab,
+            #        then switch to "工作区" (Workspace file tree) -> expand `docs/` -> open `产品工程记录.md` -> toggle Preview / Raw!
+            page.locator(".session-stream .cf-art-drawer-link").click()
+            page.locator("#contextSidePanel:not([hidden]) #ctxSecFiles .ctx-art-row").first.wait_for()
+            page.wait_for_timeout(160)
+            page.locator('#contextSidePanel [data-ctx-files-tab="workspace"]').click()
+            page.locator('#contextSidePanel .ctx-tree-row.is-dir', has_text="docs").wait_for()
+            page.locator('#contextSidePanel .ctx-tree-row.is-dir', has_text="docs").click()
+            page.locator('#contextSidePanel .ctx-tree-row.is-file', has_text="产品工程记录.md").wait_for()
+            page.wait_for_timeout(140)
+            page.screenshot(path=str(out_dir / "05d-workspace-file-tree-dark.png"))
+
+            page.locator('#contextSidePanel .ctx-tree-row.is-file', has_text="产品工程记录.md").click()
+            page.locator('#ctxPaneFile .ctx-file-body').wait_for()
+            page.wait_for_timeout(150)
+            assert "工作区文件树预览就绪" in page.locator('#ctxPaneFile .ctx-file-body').inner_text()
+            assert page.locator('#ctxPaneFile [data-ctx-file-mode="raw"]').count() == 1
+            page.screenshot(path=str(out_dir / "05e-workspace-file-preview-dark.png"))
+            page.locator('#ctxPaneFile [data-ctx-file-mode="raw"]').click()
+            page.wait_for_timeout(100)
+            assert "# 产品工程记录" in page.locator('#ctxPaneFile pre code').inner_text()
+            # Close right panel cleanly before remaining checks
+            page.locator('#contextSidePanel [data-cmd="tbrightpanel"]').click()
+            page.wait_for_timeout(100)
 
             # 6) Agent Chat View (collapsed Worked-for fold + borderless message + A2UI candidate card)
             page.evaluate("""async (thId) => {
