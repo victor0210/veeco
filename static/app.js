@@ -1057,8 +1057,15 @@ async function dispatchNewSessionTask(rawText,opts={}){
   if(!msg||isChatSending)return;
   if(!activeThread)activeThread=makeDraftThread(line);
   const isDraft=!activeThread.id||Boolean(activeThread.isDraft);
-  const chosenAgent=activeThread.execAgent||(!isDraft?activeThread.exec_agent:'')||'auto';
-  const chosenParams=activeThread.execParams||(!isDraft?activeThread.exec_params:null);
+  const ac=data?.agent_core||{};
+  const resolvedExec=(typeof resolveThreadExecState==='function')
+    ?resolveThreadExecState(activeThread,ac,isDraft)
+    :{
+      agent:activeThread.execAgent||(!isDraft?activeThread.exec_agent:'')||'auto',
+      params:activeThread.execParams||(!isDraft?activeThread.exec_params:null),
+    };
+  const chosenAgent=resolvedExec.agent||'auto';
+  const chosenParams=resolvedExec.params||null;
   const mode=activeThread.execMode||'turbo';
   const env=activeThread.execEnv||'local';
   const isPlan=mode==='plan'&&chosenAgent!=='local';
@@ -3023,7 +3030,9 @@ async function command(cmd,key,triggerEl=null){
         const thObj=(data?.agent_threads||[]).find(x=>x.id===sId)||(activeThread?.id===sId?activeThread:null);
         sTitle=thObj?.title||'对话会话';
         sLine=thObj?.line||sLine;
-        sAgent=thObj?.execAgent||'auto';
+        sAgent=(typeof resolveThreadExecState==='function'&&thObj)
+          ?resolveThreadExecState(thObj,data?.agent_core,Boolean(thObj.isDraft||!thObj.id)).agent
+          :(thObj?.execAgent||thObj?.exec_agent||'auto');
       }
       openScheduleModal({sessionKind:sKind,sessionId:sId,sessionTitle:sTitle,line:sLine,agent:sAgent,fromSession:true});
       break;}

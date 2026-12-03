@@ -148,7 +148,21 @@ def main():
                     const stream = document.querySelector('.session-stream').getBoundingClientRect();
                     const comp = document.querySelector('.session-composer-box').getBoundingClientRect();
                     const rawSel = document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length;
-                    const onDemandChip = document.querySelector('.kb-ref-chip.is-ondemand')?.innerText || '';
+                    const kbChipCount = document.querySelectorAll('.kb-ref-chip').length;
+                    const prevDefault = data.providers?.default_engine;
+                    const prevOrder = data.providers?.agent_order;
+                    if (data.providers) {
+                        data.providers.default_engine = { agent: 'antigravity', label: 'Antigravity' };
+                        data.providers.agent_order = ['antigravity', 'codex', 'claude'];
+                    }
+                    const testAvail = { codex: true, claude: true, antigravity: true };
+                    const engQuickExplicit = resolveTaskEngine({ flow: 'quick', status: 'queued', stage: 0, agent: 'antigravity', reviewer: 'auto' }, testAvail);
+                    const engQuickAuto = resolveTaskEngine({ flow: 'quick', status: 'queued', stage: 0, agent: 'auto', reviewer: 'auto' }, testAvail);
+                    const draftResolved = resolveThreadExecState({ isDraft: true, execAgent: '' }, data.agent_core || {}, true).agent;
+                    if (data.providers) {
+                        data.providers.default_engine = prevDefault;
+                        data.providers.agent_order = prevOrder;
+                    }
                     return {
                         todoTop: todo.top,
                         workTop: work.top,
@@ -157,14 +171,20 @@ def main():
                         leftDiff: Math.abs(stream.left - comp.left),
                         rightDiff: Math.abs(stream.right - comp.right),
                         rawSel,
-                        onDemandChip,
+                        kbChipCount,
+                        engQuickExplicit,
+                        engQuickAuto,
+                        draftResolved,
                     };
                 }""")
                 assert order["draftOpen"] is False, f"Draft must start collapsed: {order}"
                 assert order["todoTop"] < order["workTop"] < order["draftTop"], f"Order wrong: {order}"
                 assert order["leftDiff"] <= 1.5 and order["rightDiff"] <= 1.5, f"Alignment > 1.5px: {order}"
                 assert order["rawSel"] == 0, f"Bare <select> found: {order}"
-                assert "按需" in order["onDemandChip"], f"Expected on-demand KB chip: {order}"
+                assert order["kbChipCount"] == 0, f"Passive line KB chip should stay hidden above composer: {order}"
+                assert order["engQuickExplicit"] == "antigravity", f"Quick explicit engine wrong: {order}"
+                assert order["engQuickAuto"] == "antigravity", f"Quick auto engine fell back to codex: {order}"
+                assert order["draftResolved"] == "antigravity", f"Draft default engine wrong: {order}"
 
                 page.screenshot(path=str(shot_dir / "01-running-session-light.png"))
 
@@ -174,6 +194,41 @@ def main():
                 page.screenshot(path=str(shot_dir / "02-running-session-dark.png"))
 
                 # Open Titlebar ... menu -> 耗时诊断 (Debug)
+                # First verify queued quick task with antigravity default renders "正在派给 Antigravity" (never Codex) and 0 passive KB chips on mobile
+                queued_check = page.evaluate("""() => {
+                    const prevDefault = data.providers?.default_engine;
+                    const prevOrder = data.providers?.agent_order;
+                    const prevAgents = data.agents;
+                    if (data.providers) {
+                        data.providers.default_engine = { agent: 'antigravity', label: 'Antigravity' };
+                        data.providers.agent_order = ['antigravity', 'codex', 'claude'];
+                    }
+                    data.agents = ['codex', 'claude', 'antigravity', 'local'];
+                    const html = renderInlineWorkStream(
+                        { id: 'q-test', flow: 'quick', status: 'queued', stage: 0, agent: 'auto', reviewer: 'auto', updated: Math.floor(Date.now() / 1000) },
+                        null,
+                        { engOk: true }
+                    );
+                    if (data.providers) {
+                        data.providers.default_engine = prevDefault;
+                        data.providers.agent_order = prevOrder;
+                    }
+                    data.agents = prevAgents;
+                    return { html };
+                }""")
+                assert "正在派给 Antigravity" in queued_check["html"], queued_check
+                assert "Codex" not in queued_check["html"], queued_check
+
+                # Mobile 390x844 session view check (no passive KB chip, no overflow)
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.wait_for_timeout(200)
+                mob_ses = page.evaluate("() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth, kbChips: document.querySelectorAll('.kb-ref-chip').length })")
+                assert mob_ses["sw"] <= mob_ses["iw"], f"Mobile session overflow: {mob_ses}"
+                assert mob_ses["kbChips"] == 0, f"Mobile session should not show passive line KB chip: {mob_ses}"
+                page.screenshot(path=str(shot_dir / "02b-running-session-mobile-390.png"))
+                page.set_viewport_size({"width": 1360, "height": 860})
+                page.wait_for_timeout(150)
+
                 page.locator('#appTitlebar [data-cmd="sessionmenu"]').click()
                 page.locator('#apSessionMenu [data-cmd="opendebug"]').first.click()
                 page.wait_for_selector(".dbg-shell .dbg-kpi-grid", timeout=8000)

@@ -109,29 +109,20 @@ function renderBoundKbChips({ lineId = '', threadId = '', taskId = '', inline = 
   const byId=new Map(allSources.map(s=>[s.id,s]));
   const threadSet=new Set((threadId&&bindings.threads?.[threadId])||[]);
   const taskSet=new Set((taskId&&bindings.tasks?.[taskId])||[]);
-  const lineSet=new Set((lineId&&bindings.lines?.[lineId])||[]);
   const ordered=[];
   const seen=new Set();
-  for(const id of [...threadSet,...taskSet,...lineSet]){
+  for(const id of [...threadSet,...taskSet]){
     if(seen.has(id)||!byId.has(id))continue;
     seen.add(id);
-    const directSession=threadSet.has(id)||taskSet.has(id);
-    const inLine=lineSet.has(id);
-    const scopeKind=inLine?'line':(taskSet.has(id)?'task':'thread');
-    const scopeId=inLine?lineId:(taskSet.has(id)?taskId:threadId);
-    const srcObj=byId.get(id);
-    const isOnDemand=inLine&&!directSession&&(srcObj?.trigger_mode||'on_demand')!=='always_attach';
-    ordered.push({src:srcObj,inLine,directSession,isOnDemand,scopeKind,scopeId,alsoSession:(inLine&&directSession)});
+    const scopeKind=taskSet.has(id)?'task':'thread';
+    const scopeId=taskSet.has(id)?taskId:threadId;
+    ordered.push({src:byId.get(id),scopeKind,scopeId});
   }
   if(!ordered.length)return '';
   const chips=ordered.map(it=>{
-    const scopeTip=it.isOnDemand
-      ?'项目已挂载 · 问题相关时自动检索，无关问题不注入 · 点击 × 取消'
-      :(it.inLine?'本项目共享 · 点击 × 取消':'本会话引用 · 点击 × 取消');
-    const extraKey=it.alsoSession?(threadId?`|thread:${threadId}`:(taskId?`|task:${taskId}`:'')):'';
-    const unbindKey=`${it.scopeKind}:${it.scopeId}:${it.src.id}${extraKey}`;
-    const modeTag=it.isOnDemand?'<span class="kb-ref-mode">按需</span>':'';
-    return `<span class="kb-ref-chip${it.isOnDemand?' is-ondemand':''}" title="${esc(scopeTip)}"><span class="kb-ref-name truncate">@${esc(it.src.name)}</span>${modeTag}<button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="${esc(scopeTip)}">×</button></span>`;
+    const scopeTip='本会话引用 · 点击 × 取消';
+    const unbindKey=`${it.scopeKind}:${it.scopeId}:${it.src.id}`;
+    return `<span class="kb-ref-chip" title="${esc(scopeTip)}"><span class="kb-ref-name truncate">@${esc(it.src.name)}</span><button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="${esc(scopeTip)}">×</button></span>`;
   }).join('');
   if(inline)return `<span class="kb-ref-inline" aria-label="已引用知识库">${chips}</span>`;
   return `<div class="kb-ref-strip" aria-label="已引用知识库">${chips}</div>`;

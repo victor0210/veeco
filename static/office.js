@@ -594,16 +594,17 @@ function isQuickTaskDelivery(t, steps) {
 
 function isValidEngineId(eng) {
   const s = String(eng || '').trim();
-  return Boolean(s && (ENGINE_PROFILES.includes(s) || s.startsWith('model:')));
+  return Boolean(s && (ENGINE_PROFILES.includes(s) || s.startsWith('model:') || s.startsWith('cli:')));
 }
 
 function resolveTaskEngine(t, avail) {
   if (!t) return 'local';
   if (t.flow === 'archive') return 'local';
   const steps = typeof taskPhases === 'function' ? taskPhases(t) : (data?.flows?.[t.flow] || []);
+  const reviewPhaseRe = /^(?:核对原文|验收|测试与验收)$|验收|复核|审阅|review|verify/i;
   if (t.status === 'done') {
     if (Array.isArray(t.steps) && t.steps.length) {
-      const hasMultiReview = t.steps.length > 1 && ['核对原文', '验收', '测试与验收'].includes(steps[t.steps.length - 1]);
+      const hasMultiReview = t.steps.length > 1 && reviewPhaseRe.test(String(steps[t.steps.length - 1] || ''));
       const delivStep = hasMultiReview ? t.steps[t.steps.length - 2] : t.steps[t.steps.length - 1];
       if (isValidEngineId(delivStep?.agent)) return delivStep.agent;
     }
@@ -617,7 +618,11 @@ function resolveTaskEngine(t, avail) {
     const actual = t.last_start.split(' · ').pop().trim();
     if (isValidEngineId(actual)) return actual;
   }
-  const isFinalReview = steps.length > 0 && t.stage >= steps.length - 1;
+  const phaseName = String(steps[t.stage] || '');
+  const stageSpec = Array.isArray(t.stage_specs) ? t.stage_specs[t.stage] : null;
+  const isFinalReview = stageSpec
+    ? stageSpec.role === 'review'
+    : (steps.length > 1 && t.stage >= steps.length - 1 && reviewPhaseRe.test(phaseName));
   const explicit = isFinalReview ? t.reviewer : t.agent;
   if (['codex', 'claude', 'deepseek', 'antigravity', 'grokbot'].includes(explicit) || String(explicit || '').startsWith('model:') || String(explicit || '').startsWith('cli:')) return explicit;
   const baseRouting = data?.providers?.routing;
@@ -625,7 +630,6 @@ function resolveTaskEngine(t, avail) {
     ? ((baseRouting?.profiles || []).find(p => p && p.id === explicit.slice(6)) || baseRouting)
     : baseRouting;
   if ((explicit === 'auto' || String(explicit || '').startsWith('route:')) && routing?.mode === 'role') {
-    const phaseName = steps[t.stage] || '';
     const isPlan = !isFinalReview && ['思考规划', '调研', '设计'].includes(phaseName);
     if (isPlan && routing.planner && routing.planner !== 'auto' && avail[routing.planner]) return routing.planner;
     if (isFinalReview && routing.reviewer && routing.reviewer !== 'auto' && avail[routing.reviewer]) return routing.reviewer;
@@ -636,11 +640,18 @@ function resolveTaskEngine(t, avail) {
       }
     }
   }
-  if (avail.codex) return 'codex';
-  if (avail.claude) return 'claude';
-  if (avail.antigravity) return 'antigravity';
-  if (avail.deepseek) return 'deepseek';
-  if (avail.grokbot) return 'grokbot';
+  const defAgent = String(data?.providers?.default_engine?.agent || '').trim().toLowerCase();
+  if (defAgent && defAgent !== 'auto' && defAgent !== 'local' && avail[defAgent]) return defAgent;
+  const prefOrder = [
+    ...(Array.isArray(data?.providers?.agent_order) ? data.providers.agent_order : []),
+    ...(Array.isArray(routing?.agent_order) ? routing.agent_order : []),
+    ...(Array.isArray(data?.providers?.enabled_cli_agents) ? data.providers.enabled_cli_agents : []),
+    'codex', 'claude', 'antigravity', 'deepseek', 'grokbot',
+  ];
+  for (const cand of prefOrder) {
+    const key = String(cand || '').trim().toLowerCase();
+    if (key && key !== 'auto' && key !== 'local' && avail[key]) return key;
+  }
   const modelList = typeof enabledModelAgentEntries === 'function' ? enabledModelAgentEntries() : [];
   if (modelList.length) return modelList[0].agent_id;
   return 'local';
