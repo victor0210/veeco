@@ -1402,7 +1402,7 @@ function renderModelParamsPopoverHtml(scope,agentId){
           const meta=EFFORT_META[v.effort]||{short:v.effort,hint:''};
           const hintTxt=singleOnly?'仅支持当前档位':meta.hint;
           return `<button type="button" class="ap-mp-depth-opt ${act?'is-active':''}" role="option" aria-selected="${act}" data-cmd="mparamset" data-key="variant:${esc(v.id)}">`+
-            `<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span>${hintTxt?`<small>${esc(hintTxt)}</small>`:''}</span>`+
+            `<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span></span>`+
             `<span class="ap-mp-check">${act?ICONS.check:''}</span>`+
           `</button>`;
         }).join('')+
@@ -1418,7 +1418,7 @@ function renderModelParamsPopoverHtml(scope,agentId){
           const act=effActive===e;
           const meta=EFFORT_META[e]||{short:e,hint:''};
           return `<button type="button" class="ap-mp-depth-opt ${act?'is-active':''}" role="option" aria-selected="${act}" data-cmd="mparamset" data-key="effort:${esc(e)}">`+
-            `<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span>${meta.hint?`<small>${esc(meta.hint)}</small>`:''}</span>`+
+            `<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span></span>`+
             `<span class="ap-mp-check">${act?ICONS.check:''}</span>`+
           `</button>`;
         }).join('')+
@@ -1430,18 +1430,13 @@ function renderModelParamsPopoverHtml(scope,agentId){
     `<div class="ap-mp-col is-models">`+
       `<div class="ap-mp-head"><div class="ap-mp-head-row"><strong>${esc(ctx.targetLabel)} · 模型</strong>${(!ctx.isProvider&&ctx.supportsModelRefresh)?`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRefreshing?'is-spinning':''}" data-cmd="mparamrefresh" data-key="${esc(ctx.targetAgent)}" title="从本地 CLI 重新识别模型" aria-label="刷新 ${esc(ctx.targetLabel)} 模型列表" ${isRefreshing?'disabled':''}>${ICONS.refresh}</button>`:''}</div>${autoNote}</div>`+
       `<div class="ap-mp-model-list" role="listbox" aria-label="选择运行模型">`+
-        `<button type="button" class="ap-mp-opt ${!p.model?'is-selected':''}" role="option" aria-selected="${!p.model}" data-cmd="mparamset" data-key="model:">`+
-          `<span class="ap-mp-opt-main"><span class="ap-mp-opt-title">跟随默认</span><small class="truncate">${esc(defaultModelLbl)}</small></span>`+
-          `<span class="ap-mp-opt-trail">${(!p.model&&p.effort)?`<span class="ap-mp-depth-tag">${esc(EFFORT_META[p.effort]?.short||p.effort)}</span>`:''}<span class="ap-mp-check">${!p.model?ICONS.check:''}</span></span>`+
-        `</button>`+
         families.map(fam=>{
           const sel=Boolean(activeFamily&&activeFamily.key===fam.key);
           const cmdKey=fam.mode==='variant'?`family:${fam.key}`:`model:${fam.id}`;
-          const activeDepth=sel?(fam.mode==='variant'?(selectedMatch?.variant?.effort||''):p.effort):'';
           const hasCascade=fam.mode==='variant'?fam.variants.length>1:Boolean((fam.efforts?.length||baseEfforts.length)>0);
           return `<button type="button" class="ap-mp-opt ${sel?'is-selected':''}" role="option" aria-selected="${sel}" data-cmd="mparamset" data-key="${esc(cmdKey)}">`+
             `<span class="ap-mp-opt-main"><span class="ap-mp-opt-title truncate">${esc(fam.label)}</span></span>`+
-            `<span class="ap-mp-opt-trail">${activeDepth?`<span class="ap-mp-depth-tag">${esc(EFFORT_META[activeDepth]?.short||activeDepth)}</span>`:''}${sel?`<span class="ap-mp-check">${ICONS.check}</span>`:''}${hasCascade?`<span class="ap-mp-chev" aria-hidden="true">${ICONS.chevronRight}</span>`:''}</span>`+
+            `<span class="ap-mp-opt-trail">${sel?`<span class="ap-mp-check">${ICONS.check}</span>`:''}${hasCascade?`<span class="ap-mp-chev" aria-hidden="true">${ICONS.chevronRight}</span>`:''}</span>`+
           `</button>`;
         }).join('')+
         (families.length===0?`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到可用模型列表'}</div>`:'')+
@@ -1872,18 +1867,9 @@ function _cascadeLevel1Html(st){
       const isSel=st.agent===id||(id.startsWith('model:')&&st.agent.startsWith(`${id}:`));
       const isExp=st.activeL1===id;
       const lead=apLeadHtml('','',id);
-      let subTag='';
-      if(isModelCapable&&isSel){
-        const curSub=formatExecCascadeTrigger(st.agent,st.params).label;
-        const ctx=resolveModelParamsContext(st.agent);
-        const baseAlias=String(ctx.targetLabel||item.label||'').replace(/\s*模型$/,'');
-        if(curSub&&curSub!==baseAlias&&curSub!==item.label){
-          subTag=curSub.replace(`${baseAlias} · `,'');
-        }
-      }
       const badgeHtml=isAuto
         ?'<span class="ap-opt-badge tone-accent">推荐</span>'
-        :(!item.ready?'<span class="ap-opt-badge">未启用</span>':(subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''));
+        :(!item.ready?'<span class="ap-opt-badge">未启用</span>':'');
       wfHtml+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" ${isModelCapable?`data-cascade-hover-l1="${esc(id)}"`:''}>`
         +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(id)}" ${isModelCapable?`data-cascade-l1="${esc(id)}"`:'data-cascade-leaf="1"'}>`
           +lead
@@ -1968,14 +1954,12 @@ function _cascadeLevel1Html(st){
     const alias=layout.profiles?.[aid]?.alias||(aid==='codex'?'Codex':(aid==='claude'?'Claude Code':(aid==='antigravity'?'Antigravity':(aid==='deepseek'?'DeepSeek':'Grok Bot'))));
     const ctx=resolveModelParamsContext(aid);
     const hasSub=clickable&&(['antigravity','codex','claude','gemini'].includes(aid)||ctx.models.length>0);
-    const curSub=isSel?formatExecCascadeTrigger(aid,st.params).label:'';
-    const subTag=(isSel&&curSub&&curSub!==alias)?curSub.replace(alias+' · ',''):'';
     const badgeTxt=!ok?(st.allowOfflineCli?'未开启':'未配置'):(cliBad?(healthBadgeOf(hs,true)||'异常'):'');
     const rowTip=!clickable?disabledTipOf(alias,hs,cliObj?.health_summary||'',cliObj?.fix_command||'',Boolean(cliObj?.installed!==false)):'';
     html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
         +apLeadHtml('','',aid)
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}</span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
       +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(alias)} 模型与参数">${ICONS.chevronRight}</button>`
@@ -2004,8 +1988,6 @@ function _cascadeLevel1Html(st){
       ||(Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0)
       ||(Array.isArray(ctx.models)&&ctx.models.length>0)
     );
-    const curSub=isSel?formatExecCascadeTrigger(aid,st.params).label:'';
-    const subTag=(isSel&&curSub&&curSub!==ca.name)?curSub.replace(ca.name+' · ',''):'';
     const hsBadge=isBad?(healthBadgeOf(hs,Boolean(ca.installed))||'不可用'):(isUntested?'待检测':'');
     const rowTip=isBad
       ?disabledTipOf(ca.name,hs,ca.health_summary||'',ca.fix_command||'',Boolean(ca.installed))
@@ -2013,7 +1995,7 @@ function _cascadeLevel1Html(st){
     html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:'data-cascade-leaf="1"'}>`
         +apLeadHtml('','',aid)
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}</span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
       +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(ca.name)} 模型与参数">${ICONS.chevronRight}</button>`
@@ -2222,13 +2204,11 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
 
   html+=`<div class="ap-cascade-list" role="menu">`;
   if(isVariant){
-    const singleOnly=fam.variants.length<=1;
     for(const v of fam.variants){
       const act=isSelAgent&&effModelId===v.id;
       const meta=EFFORT_META[v.effort]||{short:v.effort,hint:''};
-      const hintTxt=singleOnly?'仅支持当前档位':meta.hint;
       html+=`<button type="button" class="ap-mp-depth-opt${act?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-variant="${esc(v.id)}">`
-        +`<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span>${hintTxt?`<small>${esc(hintTxt)}</small>`:''}</span>`
+        +`<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span></span>`
         +`<span class="ap-mp-check">${act?ICONS.check:''}</span>`
       +`</button>`;
     }
@@ -2239,7 +2219,7 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
       const act=matchedModel&&effActive===e;
       const meta=EFFORT_META[e]||{short:e,hint:''};
       html+=`<button type="button" class="ap-mp-depth-opt${act?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(fam.id)}" data-cascade-l3-effort="${esc(e)}">`
-        +`<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span>${meta.hint?`<small>${esc(meta.hint)}</small>`:''}</span>`
+        +`<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span></span>`
         +`<span class="ap-mp-check">${act?ICONS.check:''}</span>`
       +`</button>`;
     }
