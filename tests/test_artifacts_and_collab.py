@@ -680,3 +680,23 @@ class ArtifactsAndCollabTests(unittest.TestCase):
                 f.write_text("sys", encoding="utf-8")
                 agy_core._cleanup_sdk_materialized_skills(cws, had_skills_dir=False, had_system_dir=False)
                 self.assertFalse((cws / "skills").exists())
+
+    def test_scan_and_sync_preserves_round_and_stage_for_unchanged_artifacts(self):
+        with self.store.tx() as db:
+            cid = create_candidate(db, {"line": "personal", "title": "多轮产物归属", "body": "第一轮任务", "flow": "brief"})
+            confirm(db, [{"id": cid, "version": 1}])
+            ws = artifacts.task_workspace(self.store.root, "personal", cid, create=True)
+            (ws / "round1-shot.png").write_bytes(b"\x89PNG\r\n\x1a\nround1")
+            s1 = artifacts.scan_and_sync_artifacts(db, self.store.root, "personal", cid, stage=1, round_no=11)
+            self.assertEqual(len(s1), 1)
+            self.assertEqual(s1[0]["round"], 11)
+            self.assertEqual(s1[0]["stage"], 1)
+
+            # Second round rescans workspace with an added file: unchanged round1 file MUST keep round=11 & stage=1
+            (ws / "round2-notes.md").write_text("# round 2\n", encoding="utf-8")
+            s2 = artifacts.scan_and_sync_artifacts(db, self.store.root, "personal", cid, stage=0, round_no=12)
+            by_name = {x["name"]: x for x in s2}
+            self.assertEqual(by_name["round1-shot.png"]["round"], 11)
+            self.assertEqual(by_name["round1-shot.png"]["stage"], 1)
+            self.assertEqual(by_name["round2-notes.md"]["round"], 12)
+            self.assertEqual(by_name["round2-notes.md"]["stage"], 0)

@@ -739,6 +739,7 @@ function sessionView(){
           ${priorPart.leadHtml}
           <div class="cf-prose reading">${renderOfficeRichText(t.flow,priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
+          ${renderArtifactStrip(t,detail,{round:Number(rno),userTurns})}
           <div class="cf-trace-line">${aIcon}<span>${esc(aAlias)}</span>${a.at?` · ${time(a.at)}`:''}</div>
         </div>`:''}
       </div>`;
@@ -781,6 +782,7 @@ function sessionView(){
     :'';
   const ctxMeterHtml=typeof renderContextMeterPill==='function'?renderContextMeterPill(t,detail):'';
 
+  const curArtOpts=userTurns.length?{round:Number(latestUser?.round||1),userTurns}:{};
   let streamBody='';
   if(hasDelivery){
     const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
@@ -846,7 +848,7 @@ function sessionView(){
           <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,finalDelivText)}</div>
         </article>
         ${curTurnPart.tailCardsHtml}
-        ${renderArtifactStrip(t,detail)}
+        ${renderArtifactStrip(t,detail,curArtOpts)}
         ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
@@ -921,7 +923,7 @@ function sessionView(){
           <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,finalDelivText)}</div>
         </article>`:''}
         ${curTurnPart.tailCardsHtml}
-        ${renderArtifactStrip(t,detail)}
+        ${renderArtifactStrip(t,detail,curArtOpts)}
         ${renderCollabStrip(t,detail)}
         ${answerFooterHtml}
         <div class="session-trace-row">
@@ -1008,7 +1010,7 @@ function sessionView(){
       ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveStream})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
       :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent a2ui-turn-flow">${stageDraftFoldHtml}</div>`:''));
 
-    const artifactStripHtml=renderArtifactStrip(t,detail);
+    const artifactStripHtml=renderArtifactStrip(t,detail,curArtOpts);
     const collabStripHtml=renderCollabStrip(t,detail);
     let tailInlineWorkHtml='';
     if(inlineWorkHtml){

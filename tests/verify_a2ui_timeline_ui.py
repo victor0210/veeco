@@ -155,6 +155,39 @@ def main() -> None:
             )
             artifacts.save_user_artifact(db, Path(st.root), live_tid, "pricing_compare.csv", b"tier,price\nfree,0\nweekly,4.9\n")
 
+            # Seed a multi-round task reproducing 95873e68.jpg:
+            # Round 1 delivered screenshots at t0 - 120 (even with legacy overwritten round=2);
+            # Round 2 ("你好你好") just started at t0 and is currently running with zero new artifacts.
+            multi_tid = create_candidate(db, {
+                "line": "personal",
+                "title": "验证多轮产物归属",
+                "body": "把回车保护缩短到 1 毫秒并截图验证",
+                "flow": "quick",
+                "agent": "codex",
+            })
+            confirm(db, [{"id": multi_tid, "version": 1}])
+            _ = claim(db, {"codex"})
+            t_r1 = ts_sup - 120
+            db.execute("DELETE FROM events WHERE task=? AND kind IN ('turn_user','turn_assistant')", (multi_tid,))
+            db.execute(
+                "INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)",
+                (multi_tid, "turn_user", pack({"round": 1, "prompt": "把回车保护缩短到 1 毫秒并截图验证", "agent": "codex"}), t_r1),
+            )
+            db.execute(
+                "INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)",
+                (multi_tid, "turn_assistant", pack({"round": 1, "text": "已缩短并完成截图验证，见下方 0666543。", "agent": "codex"}), t_r1 + 25),
+            )
+            db.execute(
+                "INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)",
+                (multi_tid, "turn_user", pack({"round": 2, "prompt": "你好你好", "agent": "codex"}), ts_sup),
+            )
+            ws_multi = artifacts.task_workspace(Path(st.root), "personal", multi_tid)
+            (ws_multi / "desktop-dark.png").write_bytes(png_bytes)
+            (ws_multi / "desktop-popover.png").write_bytes(png_bytes)
+            artifacts.scan_and_sync_artifacts(db, Path(st.root), "personal", multi_tid, round_no=1)
+            # Simulate legacy overwritten round=2 while updated timestamp still belongs to Round 1 (t_r1 + 25)
+            db.execute("UPDATE task_artifacts SET round=2, created=?, updated=? WHERE task=?", (t_r1 + 25, t_r1 + 25, multi_tid))
+
         stream_bus.start_stage(pretool_tid, phase="执行中", runner="codex", model="gpt-5.4")
         stream_bus.publish(pretool_tid, "text_delta", {"delta": "我用 caveman 技能，简短回。"})
 
@@ -429,6 +462,31 @@ def main() -> None:
             assert final_stream_check["finalColor"] == "rgb(250, 250, 250)", final_stream_check
             assert "哈哈，打个招呼" in final_stream_check["finalText"], final_stream_check
             page.screenshot(path=str(out_dir / "05b-live-final-no-caret-dark.png"))
+
+            #    5d) Multi-round task: Round 1's screenshots MUST stay attached to Round 1 in `.turn-history-thread`
+            #        ABOVE Round 2's user bubble ("你好你好"), NEVER leaked below Round 2's "Codex 思考中"!
+            page.evaluate("async (tid) => { await openSession('task', tid); }", multi_tid)
+            page.locator(".session-stream .turn-history-thread .cf-artifact-strip").wait_for()
+            page.wait_for_timeout(160)
+            multi_check = page.evaluate("""() => {
+              const priorStrip = document.querySelector('.session-stream .turn-history-thread .cf-agent.is-prior .cf-artifact-strip');
+              const curUser = document.querySelector('.session-stream [data-cf-latest="1"]');
+              const allStrips = [...document.querySelectorAll('.session-stream .cf-artifact-strip')];
+              const priorStripAboveCurUser = Boolean(
+                priorStrip && curUser && (priorStrip.compareDocumentPosition(curUser) & Node.DOCUMENT_POSITION_FOLLOWING)
+              );
+              return {
+                totalStrips: allStrips.length,
+                priorHasImgs: priorStrip ? priorStrip.querySelectorAll('img').length : 0,
+                curUserText: curUser?.innerText?.trim() || '',
+                priorStripAboveCurUser,
+              };
+            }""")
+            assert multi_check["totalStrips"] == 1, f"Round 1 artifacts leaked into Round 2: {multi_check}"
+            assert multi_check["priorHasImgs"] == 2, multi_check
+            assert "你好你好" in multi_check["curUserText"], multi_check
+            assert multi_check["priorStripAboveCurUser"] is True, f"Round 2 message ended up above Round 1 artifacts: {multi_check}"
+            page.screenshot(path=str(out_dir / "05c-multiround-artifact-scoped-dark.png"))
 
             # 6) Agent Chat View (collapsed Worked-for fold + borderless message + A2UI candidate card)
             page.evaluate("""async (thId) => {

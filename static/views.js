@@ -5925,12 +5925,40 @@ function isChatVisibleArtifact(a){
   if(/(?:^|\/)(?:tmp|temp|logs|__pycache__|\.cache)\//i.test(rel))return false;
   return true;
 }
-function renderArtifactStrip(task,detail){
-  const items=(Array.isArray(detail?.artifacts)?detail.artifacts:[]).filter(isChatVisibleArtifact);
+function resolveArtifactRound(a,userTurns){
+  const sorted=(Array.isArray(userTurns)?userTurns:[]).slice().sort((x,y)=>Number(x.round||0)-Number(y.round||0));
+  if(!sorted.length)return Math.max(1,Number(a?.round||1));
+  if(sorted.length===1)return Number(sorted[0].round||1);
+  const artTs=Number(a?.updated||a?.created||0);
+  if(artTs>0){
+    let byTs=null;
+    for(const u of sorted){
+      const uAt=Number(u.at||0);
+      if(uAt>0&&uAt<=artTs+2)byTs=u;
+    }
+    if(byTs){
+      const sameSec=sorted.filter(u=>Math.abs(Number(u.at||0)-Number(byTs.at||0))<=2);
+      if(sameSec.length>1){
+        const exact=sameSec.find(u=>Number(u.round||0)===Number(a?.round||0));
+        if(exact)return Number(exact.round||1);
+      }
+      return Number(byTs.round||1);
+    }
+  }
+  const explicit=sorted.find(u=>Number(u.round||0)===Number(a?.round||0));
+  return explicit?Number(explicit.round||1):Number(sorted[0].round||1);
+}
+function renderArtifactStrip(task,detail,opts={}){
+  const rawItems=Array.isArray(opts.items)?opts.items:(Array.isArray(detail?.artifacts)?detail.artifacts:[]);
+  const scopedItems=(typeof opts.round==='number'&&Array.isArray(opts.userTurns)&&opts.userTurns.length)
+    ?rawItems.filter(a=>resolveArtifactRound(a,opts.userTurns)===opts.round)
+    :rawItems;
+  const items=scopedItems.filter(isChatVisibleArtifact);
   if(!items.length)return '';
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative);
   const hasWs=Boolean(detail?.workspace_dir);
-  const expanded=Boolean(typeof mobileCodexState!=='undefined'&&mobileCodexState.expandedArtifacts?.has(task.id));
+  const expandKey=typeof opts.round==='number'?`${task.id}:r${opts.round}`:task.id;
+  const expanded=Boolean(typeof mobileCodexState!=='undefined'&&mobileCodexState.expandedArtifacts?.has(expandKey));
   const limit=4;
   const protoItem=items.find(a=>/\.(?:html?|htm|svg)$/i.test(String(a.name||'')))||null;
   const previewImages=items.filter(a=>a.kind==='image'&&a.download_url&&!/\.svg$/i.test(String(a.name||''))).slice(0,2);
@@ -5964,7 +5992,7 @@ function renderArtifactStrip(task,detail){
     `<span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(a.kind))}</span><small class="cf-art-size">${esc(formatBytes(a.size))}</small></span>`+
   `</button>`).join('');
   const moreHtml=restItems.length>limit
-    ?`<button type="button" class="mc-art-more" data-cmd="martexpand" data-key="${esc(task.id)}"><span>${expanded?'收起其余文件':`查看另外 ${extraCount} 个文件`}</span>${expanded?ICONS.chevronDown:ICONS.chevronRight}</button>`
+    ?`<button type="button" class="mc-art-more" data-cmd="martexpand" data-key="${esc(expandKey)}"><span>${expanded?'收起其余文件':`查看另外 ${extraCount} 个文件`}</span>${expanded?ICONS.chevronDown:ICONS.chevronRight}</button>`
     :'';
   const listWrapHtml=rowsHtml
     ?`<div class="cf-art-inline-list">

@@ -8090,6 +8090,7 @@ function renderOfficeBriefingBubble(g, avail) {
           ${priorPart.leadHtml}
           <div class="cf-prose reading">${renderOfficeRichText(t.flow, priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
+          ${typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail, { round: Number(rno), userTurns }) : ''}
           <div class="cf-trace-line">${esc(aAlias)} · 第 ${rno} 轮${a.at ? ` · ${time(a.at)}` : ''}</div>
         </div>` : ''}
       </div>`;
@@ -8097,11 +8098,12 @@ function renderOfficeBriefingBubble(g, avail) {
     if (priorHtml) turnHistoryHtml = `<div class="turn-history-thread">${priorHtml}</div>`;
   }
 
+  const curArtOpts = userTurns.length ? { round: Number(latestUser?.round || 1), userTurns } : {};
   const planCardHtml = typeof renderPlanConfirmCard === 'function' ? renderPlanConfirmCard(t, detail) : '';
   const qaCardHtml = typeof renderAgentQuestionCard === 'function' ? renderAgentQuestionCard(t, detail) : '';
   const todoCardHtml = typeof renderTaskTodolistCard === 'function' ? renderTaskTodolistCard(t, detail) : '';
   const queueBarHtml = typeof renderTaskQueueBar === 'function' ? renderTaskQueueBar(t, detail) : '';
-  const artStripInline = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail) : '';
+  const artStripInline = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail, curArtOpts) : '';
   const collabStripInline = typeof renderCollabStrip === 'function' ? renderCollabStrip(t, detail) : '';
   let bodyHtml = '';
   if (t.status === 'done') {
@@ -8202,7 +8204,7 @@ function renderOfficeBriefingBubble(g, avail) {
 
   const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts)}</div>`;
   const hasInlineDoneArt = t.status === 'done' && Boolean(detail?.delivery);
-  const artStripHtml = (!hasInlineDoneArt && typeof renderArtifactStrip === 'function') ? renderArtifactStrip(t, detail) : '';
+  const artStripHtml = (!hasInlineDoneArt && typeof renderArtifactStrip === 'function') ? renderArtifactStrip(t, detail, curArtOpts) : '';
   const collabStripHtml = (!hasInlineDoneArt && typeof renderCollabStrip === 'function') ? renderCollabStrip(t, detail) : '';
   const streamHtml = `<div class="cf-stream">
     ${firstTurnAt ? `<div class="cf-date-sep">${esc(time(firstTurnAt))}</div>` : ''}
