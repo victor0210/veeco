@@ -946,12 +946,22 @@ if(typeof document!=='undefined'&&!globalThis.__apPickerBound){
     if(trig){e.preventDefault();e.stopPropagation();openApPicker(trig);return;}
   });
   document.addEventListener('pointerdown',e=>{
+    const qPop=document.getElementById('apQuotaPopover');
+    if(qPop&&!e.target.closest?.('#apQuotaPopover')&&!e.target.closest?.('#railQuotaBtn')){
+      closeStandaloneQuotaPopover();
+    }
     const pop=document.getElementById('apPopover');
     if(!pop)return;
     if(e.target.closest?.('#apPopover')||(_apOpenTrigger&&_apOpenTrigger.contains(e.target)))return;
     closeApPicker();
   });
   document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&document.getElementById('apQuotaPopover')){
+      e.preventDefault();e.stopImmediatePropagation();
+      closeStandaloneQuotaPopover();
+      document.getElementById('railQuotaBtn')?.focus({preventScroll:true});
+      return;
+    }
     const pop=document.getElementById('apPopover');
     if(!pop)return;
     if(pop.classList.contains('is-exec-cascade')&&typeof handleExecCascadeKeydown==='function'){
@@ -979,7 +989,7 @@ if(typeof document!=='undefined'&&!globalThis.__apPickerBound){
       if(cur){e.preventDefault();e.stopImmediatePropagation();commitApPickerChoice(cur);}
     }
   },true);
-  window.addEventListener('resize',()=>closeApPicker());
+  window.addEventListener('resize',()=>{closeApPicker();closeStandaloneQuotaPopover();});
 }
 const EFFORT_META={
   none:{short:'关闭',label:'关闭',hint:'关闭额外思考'},
@@ -1906,6 +1916,177 @@ function _cascadeQuotaDetailHtml(agentId,{mobile=false,side=false}={}){
   return html;
 }
 
+function renderQuotaRailBtnHtml(){
+  const qSnap=data?.agent_quotas||{};
+  const items=Array.isArray(qSnap.items)?qSnap.items:[];
+  const supported=items.filter(it=>it&&it.supported);
+  const pcts=supported.map(it=>it.min_remaining_pct).filter(v=>v!==null&&v!==undefined&&Number.isFinite(Number(v))).map(Number);
+  const minPct=pcts.length?Math.min(...pcts):100;
+  const hasAny=items.length>0;
+  const status=pcts.length?(minPct<=0?'exhausted':(minPct<=20?'low':'ok')):'ok';
+  const r=7.5;
+  const c=2*Math.PI*r;
+  const dashOff=(c*(1-Math.max(0,Math.min(100,minPct))/100)).toFixed(2);
+  const ringSvg=`<svg class="icon icon-sm ap-rail-quota-svg is-${status}" viewBox="0 0 20 20" aria-hidden="true">`
+    +`<circle class="ap-rail-quota-bg" cx="10" cy="10" r="${r}" fill="none" stroke-width="1.8"></circle>`
+    +(pcts.length?`<circle class="ap-rail-quota-fg" cx="10" cy="10" r="${r}" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${dashOff}" transform="rotate(-90 10 10)"></circle>`:'')
+    +`<circle class="ap-rail-quota-dot" cx="10" cy="10" r="1.6"></circle>`
+  +`</svg>`;
+  const tip=pcts.length
+    ?`Coding Agent 实时额度 · 最低剩余 ${minPct}%`
+    :(hasAny?'Coding Agent 实时额度':'Coding Agent 实时额度（点击查看）');
+  const isOpen=Boolean(typeof document!=='undefined'&&document.getElementById('apQuotaPopover'));
+  return `<button id="railQuotaBtn" class="sb-rail-btn sb-rail-quota ${isOpen?'is-active':''} ${status!=='ok'?'is-'+status:''}" type="button" data-cmd="togglequotapop" data-tip="${esc(tip)}" data-tip-pos="right" aria-haspopup="dialog" aria-expanded="${isOpen}" aria-label="${esc(tip)}">${ringSvg}</button>`;
+}
+
+function renderStandaloneQuotaPopoverHtml(){
+  const qSnap=data?.agent_quotas||{};
+  const allItems=Array.isArray(qSnap.items)?qSnap.items:[];
+  const supported=allItems.filter(it=>it&&it.supported);
+  const unsupported=allItems.filter(it=>it&&!it.supported);
+  const isRef=Boolean((typeof usageQuotaState!=='undefined'&&usageQuotaState.refreshing)||qSnap.refreshing);
+  const updTxt=qSnap.updated_at?`更新于 ${relativeTime(qSnap.updated_at)}`:(isRef?'正在读取…':'尚未读取');
+
+  let bodyHtml='';
+  if(supported.length){
+    bodyHtml+=supported.map(q=>{
+      const aid=String(q.agent_id||'');
+      const groups=Array.isArray(q.groups)?q.groups:[];
+      let inner='';
+      for(const g of groups){
+        const wins=Array.isArray(g.windows)?g.windows:[];
+        if(!wins.length)continue;
+        if(g.name&&(groups.length>1||g.name!==`${q.label} 额度`)){
+          inner+=`<div class="ap-quota-grp-title">${esc(g.name)}</div>`;
+        }
+        for(const w of wins){
+          const rem=Math.max(0,Math.min(100,Number(w.remaining_pct??0)));
+          const used=Math.max(0,Math.min(100,100-rem));
+          const wStatus=rem<=0?'exhausted':(rem<=20?'low':'ok');
+          const rst=formatQuotaResetCountdown(w.reset_at);
+          inner+=`<div class="ap-quota-win-block">`
+            +`<div class="ap-quota-win-top">`
+              +`<span class="ap-quota-win-name">${esc(w.label||'限额')}</span>`
+              +`<span class="ap-quota-win-pct ${wStatus!=='ok'?'is-'+wStatus:''}">${rem}% 剩余</span>`
+            +`</div>`
+            +`<progress class="usage-prog ap-quota-bar ${wStatus!=='ok'?'is-'+wStatus:''}" value="${rem}" max="100" aria-label="${esc(q.label)} ${esc(w.label||'限额')} 剩余 ${rem}%"></progress>`
+            +`<div class="ap-quota-win-sub"><span>已用 ${used}%</span><span>${esc(rst||'无需重置')}</span></div>`
+          +`</div>`;
+        }
+      }
+      if(q.credits&&q.credits.display){
+        inner+=`<div class="ap-quota-credit-row">`
+          +`<span class="ap-quota-win-name">${esc(q.credits.label||'Credits')}</span>`
+          +`<strong class="ap-quota-credit-val">${esc(q.credits.display)}</strong>`
+        +`</div>`;
+      }
+      return `<section class="ap-qpop-agent" data-quota-agent="${esc(aid)}">`
+        +`<div class="ap-qpop-agent-head">`
+          +`<span class="ap-quota-head-lead">${apLeadHtml('','',aid)}<strong>${esc(q.label||aid)}</strong>${q.plan?`<span class="ap-opt-badge">${esc(q.plan)}</span>`:''}</span>`
+          +(q.manage_url?`<a class="ap-quota-foot-link" href="${esc(q.manage_url)}" target="_blank" rel="noopener noreferrer">管理</a>`:'')
+        +`</div>`
+        +`<div class="ap-qpop-agent-body">${inner}</div>`
+      +`</section>`;
+    }).join('');
+  }else{
+    bodyHtml+=`<div class="ap-quota-empty">${isRef?'正在读取已登录 Agent 的实时额度…':'暂无可读取实时额度的 Coding Agent'}</div>`;
+  }
+
+  if(unsupported.length){
+    bodyHtml+=`<div class="ap-qpop-unsup">`
+      +`<span class="ap-qpop-unsup-lbl">未开放实时接口</span>`
+      +`<div class="ap-qpop-unsup-list">${unsupported.map(u=>{
+        const lbl=`${u.label||u.agent_id}${u.plan?' · '+u.plan:''}`;
+        const tip=u.note||'该 CLI 暂未开放额度查询接口';
+        return u.manage_url
+          ?`<a class="ap-qpop-unsup-chip" href="${esc(u.manage_url)}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}">${esc(lbl)}</a>`
+          :`<span class="ap-qpop-unsup-chip" title="${esc(tip)}">${esc(lbl)}</span>`;
+      }).join('')}</div>`
+    +`</div>`;
+  }
+
+  return `<div class="ap-qpop-head">`
+    +`<strong>Agent 实时额度</strong>`
+    +`<span class="ap-qpop-head-right">`
+      +`<span class="ap-quota-updated">${esc(updTxt)}</span>`
+      +`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRef?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="" title="刷新全部额度" aria-label="刷新全部额度" ${isRef?'disabled':''}>${ICONS.refresh}</button>`
+    +`</span>`
+  +`</div>`
+  +`<div class="ap-qpop-scroll">${bodyHtml}</div>`
+  +`<div class="ap-quota-panel-foot">`
+    +`<span class="ap-quota-updated">Codex · Claude · Antigravity · Cursor</span>`
+    +`<button type="button" class="ap-quota-foot-link" data-cmd="openusage">查看全部用量</button>`
+  +`</div>`;
+}
+
+function closeStandaloneQuotaPopover(){
+  const pop=document.getElementById('apQuotaPopover');
+  if(pop)pop.remove();
+  const btn=document.getElementById('railQuotaBtn');
+  if(btn){
+    btn.classList.remove('is-active');
+    btn.setAttribute('aria-expanded','false');
+  }
+}
+
+function refreshStandaloneQuotaPopoverInPlace(){
+  const navEl=document.getElementById('quotaNav');
+  if(navEl)navEl.innerHTML=renderQuotaRailBtnHtml();
+  const pop=document.getElementById('apQuotaPopover');
+  if(!pop)return;
+  const sc=pop.querySelector('.ap-qpop-scroll')?.scrollTop||0;
+  pop.innerHTML=renderStandaloneQuotaPopoverHtml();
+  const nextSc=pop.querySelector('.ap-qpop-scroll');
+  if(nextSc&&sc)nextSc.scrollTop=sc;
+}
+
+function toggleStandaloneQuotaPopover(trigger){
+  const existing=document.getElementById('apQuotaPopover');
+  if(existing){closeStandaloneQuotaPopover();return;}
+  if(typeof closeApPicker==='function')closeApPicker();
+  if(typeof closeModelParamsPopover==='function')closeModelParamsPopover();
+  const btn=trigger||document.getElementById('railQuotaBtn');
+  const dark=document.documentElement.dataset.theme==='dark';
+  const pop=document.createElement('div');
+  pop.id='apQuotaPopover';
+  pop.className=`ap-popover ap-quota-standalone-pop ${dark?'is-dark':'is-light'}`;
+  pop.setAttribute('role','dialog');
+  pop.setAttribute('aria-label','Coding Agent 实时额度');
+  pop.innerHTML=renderStandaloneQuotaPopoverHtml();
+  document.body.appendChild(pop);
+
+  const {w:vw,h:vh}=zoomedViewport();
+  const margin=12;
+  const br=btn?zoomedRect(btn):{right:52,bottom:vh-56};
+  const pr=zoomedRect(pop);
+  const w=Math.min(pr.width||312,vw-margin*2);
+  const left=Math.max(margin,Math.min(br.right+10,vw-w-margin));
+  pop.style.left=Math.round(left)+'px';
+  pop.style.bottom=Math.max(margin,Math.round(vh-br.bottom))+'px';
+  pop.style.top='auto';
+  pop.style.maxHeight=Math.min(680,Math.max(260,vh-margin*2))+'px';
+
+  if(btn){
+    btn.classList.add('is-active');
+    btn.setAttribute('aria-expanded','true');
+  }
+  pop.addEventListener('click',e=>{
+    const openBtn=e.target.closest?.('[data-cmd="openusage"]');
+    if(openBtn){
+      e.preventDefault();e.stopPropagation();
+      closeStandaloneQuotaPopover();
+      if(typeof command==='function')command('page','usage',openBtn);
+      return;
+    }
+    const refBtn=e.target.closest?.('[data-cmd="usagequotarefresh"]');
+    if(refBtn){
+      e.preventDefault();e.stopPropagation();
+      if(typeof refreshAgentQuotas==='function')refreshAgentQuotas('',{silent:false});
+      return;
+    }
+  });
+}
+
 function _execCascadeLabelHtml(trig){
   const main=String(trig?.primaryLabel||trig?.label||'').trim();
   const meta=String(trig?.metaLabel||'').trim();
@@ -2547,28 +2728,6 @@ function _positionExecCascadePanels(){
     p3.style.left=Math.round(l3Left)+'px';
     p3.style.top=Math.round(top3)+'px';
   }
-
-  const pQ=pop.querySelector('.ap-cascade-panel.is-quota-side');
-  if(pQ&&st.quotaAgent){
-    const rect1Final=zoomedRect(p1);
-    const rQ=zoomedRect(pQ);
-    const wQ=Math.min(rQ.width||262,vw-margin*2);
-    const maxHQ=Math.min(440,vh-margin*2);
-    pQ.style.maxHeight=maxHQ+'px';
-    const hQ=Math.min(pQ.scrollHeight||rQ.height||180,maxHQ);
-    const leftQ=rect1Final.left-gap-wQ;
-    if(leftQ>=margin&&!l2Flipped){
-      pQ.hidden=false;
-      const rowQ=p1.querySelector(`[data-cascade-quota-hover="${CSS.escape(st.quotaAgent)}"]`)||p1.querySelector(`[data-cascade-hover-l1="${CSS.escape(st.quotaAgent)}"]`)||p1;
-      const rowRectQ=zoomedRect(rowQ);
-      const preferredTop=Math.min(rowRectQ.top-8,rect1Final.bottom-hQ);
-      const topQ=Math.max(margin,Math.min(preferredTop,vh-hQ-margin));
-      pQ.style.left=Math.round(leftQ)+'px';
-      pQ.style.top=Math.round(topQ)+'px';
-    }else{
-      pQ.hidden=true;
-    }
-  }
 }
 
 function _renderExecCascadeDom(forceFull=false){
@@ -2637,20 +2796,6 @@ function _renderExecCascadeDom(forceFull=false){
   }else if(p3){
     p3.remove();
   }
-
-  let pQ=pop.querySelector('.ap-cascade-panel.is-quota-side');
-  const qTarget=st.quotaAgent||'';
-  const qObj=qTarget?getAgentQuota(qTarget):null;
-  if(qObj){
-    const prevQ=pQ?.dataset.quotaAgent||'';
-    if(!pQ||forceFull||prevQ!==qTarget){
-      if(!pQ){pQ=document.createElement('div');pQ.className='ap-cascade-panel is-quota-side';pop.appendChild(pQ);}
-      pQ.dataset.quotaAgent=qTarget;
-      pQ.innerHTML=_cascadeQuotaDetailHtml(qTarget,{mobile:false,side:true});
-    }
-  }else if(pQ){
-    pQ.remove();
-  }
   _positionExecCascadePanels();
 }
 
@@ -2716,7 +2861,6 @@ function openExecCascadePopover(trigger){
     params:normalizeClientModelParams(parsedParams),
     activeL1:autoOpenL1,
     activeL2FamKey:'',
-    quotaAgent:getAgentQuota(autoOpenL1||curAgent)?(autoOpenL1||curAgent):'',
     mobileLevel:1,
     mobileAgent:'',
     mobileFamKey:'',
@@ -2745,35 +2889,21 @@ function openExecCascadePopover(trigger){
   pop.addEventListener('pointermove',e=>{
     if(!_apCascadeState||_apCascadeState.isMobile)return;
     if(_apCascadeCloseTimer){clearTimeout(_apCascadeCloseTimer);_apCascadeCloseTimer=0;}
-    const qRow=e.target.closest?.('[data-cascade-quota-hover]');
-    if(qRow){
-      const nextQ=qRow.dataset.cascadeQuotaHover||'';
-      if(nextQ&&_apCascadeState.quotaAgent!==nextQ){
-        _apCascadeState.quotaAgent=nextQ;
-        _renderExecCascadeDom();
-      }
-    }
     const l1Row=e.target.closest?.('[data-cascade-hover-l1]');
     if(l1Row){
       const nextL1=l1Row.dataset.cascadeHoverL1||'';
-      const nextQuota=getAgentQuota(nextL1)?nextL1:'';
-      if((nextL1&&_apCascadeState.activeL1!==nextL1)||_apCascadeState.quotaAgent!==nextQuota){
-        if(nextL1&&_apCascadeState.activeL1!==nextL1){
-          _apCascadeState.activeL1=nextL1;
-          _apCascadeState.activeL2FamKey='';
-          _maybeAutoRefreshCascadeAgent(nextL1);
-        }
-        _apCascadeState.quotaAgent=nextQuota;
+      if(nextL1&&_apCascadeState.activeL1!==nextL1){
+        _apCascadeState.activeL1=nextL1;
+        _apCascadeState.activeL2FamKey='';
         _renderExecCascadeDom();
+        _maybeAutoRefreshCascadeAgent(nextL1);
       }
       return;
     }
     const leafL1=e.target.closest?.('[data-cascade-leaf="1"]');
-    if(leafL1&&(_apCascadeState.activeL1||_apCascadeState.activeL2FamKey||_apCascadeState.quotaAgent)){
-      const nextQ=leafL1.closest?.('[data-cascade-quota-hover]')?.dataset.cascadeQuotaHover||'';
+    if(leafL1&&(_apCascadeState.activeL1||_apCascadeState.activeL2FamKey)){
       _apCascadeState.activeL1='';
       _apCascadeState.activeL2FamKey='';
-      _apCascadeState.quotaAgent=nextQ;
       _renderExecCascadeDom();
       return;
     }
@@ -3735,6 +3865,8 @@ function shell(opts={}){
   $('#nav').innerHTML=links.map(k=>railButton(navLabels[k],'page',k,ICONS[pageIcons[k]],k==='agent'?(page==='agent'||page==='session'):page===k,badges[k]||0)).join('');
   const officeNavEl=$('#officeNav');
   if(officeNavEl)officeNavEl.innerHTML=railButton(navLabels.office,'page','office',ICONS.officeWork,page==='office'||page==='skins',0,'is-work-featured');
+  const quotaNavEl=$('#quotaNav');
+  if(quotaNavEl)quotaNavEl.innerHTML=renderQuotaRailBtnHtml();
   $('#settingsNav').innerHTML=railButton(navLabels.settings,'page','settings',ICONS.settings,settingsOpen||page==='settings');
 
   const selItemId=page==='session'?sessionTarget?.id:(page==='office'?officeState?.selected?.id:(page==='agent'?activeThread?.id:''));

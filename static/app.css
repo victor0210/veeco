@@ -11682,6 +11682,144 @@ progress.ap-quota-bar.is-exhausted::-moz-progress-bar {
   color: #fff;
 }
 
+/* Standalone Rail Quota Button & Popover */
+.ap-rail-quota-svg .ap-rail-quota-bg {
+  stroke: currentColor;
+  opacity: 0.28;
+}
+.ap-rail-quota-svg.is-ok .ap-rail-quota-fg {
+  stroke: currentColor;
+  opacity: 0.92;
+}
+.ap-rail-quota-svg.is-low .ap-rail-quota-fg {
+  stroke: #f59e0b;
+}
+.ap-rail-quota-svg.is-exhausted .ap-rail-quota-fg {
+  stroke: #ef4444;
+}
+.ap-rail-quota-svg .ap-rail-quota-dot {
+  fill: currentColor;
+  opacity: 0.55;
+}
+.ap-rail-quota-svg.is-low .ap-rail-quota-dot {
+  fill: #f59e0b;
+  opacity: 1;
+}
+.ap-rail-quota-svg.is-exhausted .ap-rail-quota-dot {
+  fill: #ef4444;
+  opacity: 1;
+}
+.ap-quota-standalone-pop {
+  position: fixed;
+  z-index: 1200;
+  width: 316px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.ap-qpop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-head {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+.ap-qpop-head > strong {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-head > strong {
+  color: rgba(255, 255, 255, 0.94);
+}
+.ap-qpop-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ap-qpop-scroll {
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+  padding: 8px 8px 10px;
+}
+.ap-qpop-agent {
+  display: grid;
+  gap: 8px;
+}
+.ap-qpop-agent + .ap-qpop-agent {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-agent + .ap-qpop-agent {
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+.ap-qpop-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ap-qpop-agent-head strong {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ink);
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-agent-head strong {
+  color: rgba(255, 255, 255, 0.94);
+}
+.ap-qpop-agent-body {
+  display: grid;
+  gap: 8px;
+}
+.ap-qpop-unsup {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-unsup {
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+.ap-qpop-unsup-lbl {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-unsup-lbl {
+  color: rgba(255, 255, 255, 0.44);
+}
+.ap-qpop-unsup-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ap-qpop-unsup-chip {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  background: var(--bg-inset);
+  padding: 2px 8px;
+  border-radius: 5px;
+  text-decoration: none;
+}
+.ap-quota-standalone-pop.is-dark .ap-qpop-unsup-chip {
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.08);
+}
+a.ap-qpop-unsup-chip:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.ap-quota-standalone-pop.is-dark a.ap-qpop-unsup-chip:hover {
+  color: #fff;
+}
+
 /* Usage Page Live Quota Cards */
 .usage-quotas-sec {
   padding-bottom: 4px;

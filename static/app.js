@@ -27,6 +27,7 @@ function scheduleQuotaPollIfNeeded(){
         data.agent_quotas=q;
         if(typeof syncAllApPickers==='function')syncAllApPickers();
         if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
+        if(typeof refreshStandaloneQuotaPopoverInPlace==='function')refreshStandaloneQuotaPopoverInPlace();
         if(page==='usage')render();
         if(q.refreshing)scheduleQuotaPollIfNeeded();
       }
@@ -40,6 +41,7 @@ async function refreshAgentQuotas(agentId='',{silent=false}={}){
   usageQuotaState.refreshingAgent=aid;
   if(page==='usage')render();
   if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
+  if(typeof refreshStandaloneQuotaPopoverInPlace==='function')refreshStandaloneQuotaPopoverInPlace();
   try{
     const res=await api('/api/usage/quotas/refresh',aid?{agent:aid}:{});
     if(res&&typeof res==='object'&&data){
@@ -53,6 +55,7 @@ async function refreshAgentQuotas(agentId='',{silent=false}={}){
     usageQuotaState.refreshingAgent='';
     if(typeof syncAllApPickers==='function')syncAllApPickers();
     if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
+    if(typeof refreshStandaloneQuotaPopoverInPlace==='function')refreshStandaloneQuotaPopoverInPlace();
     if(page==='usage')render();
   }
 }
@@ -4718,6 +4721,10 @@ async function command(cmd,key,triggerEl=null){
     }
     case 'usagequotarefresh':{
       await refreshAgentQuotas(key||'');
+      break;
+    }
+    case 'togglequotapop':{
+      if(typeof toggleStandaloneQuotaPopover==='function')toggleStandaloneQuotaPopover(triggerEl);
       break;
     }
     case 'usagepricing':{
