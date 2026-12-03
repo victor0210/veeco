@@ -13998,3 +13998,129 @@ html[data-theme="dark"] .mcp-form-card {
     padding: 12px;
   }
 }
+
+/* Session explicit review bar & clean reader surface */
+.theater-conclusion {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.theater-conclusion > * {
+  min-width: 0;
+}
+.theater-conclusion p,
+.conc-body {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.conc-review-bar,
+.session-review-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.conc-review-bar {
+  margin-top: 2px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+}
+.session-review-bar {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+html[data-theme="dark"] .session-review-bar,
+.session-shell.skin-codex .session-review-bar {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+.session-review-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.conc-review-hint {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+.conc-review-bar .primary.btn-sm,
+.session-review-bar .primary.btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 560;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.conc-review-bar .primary.btn-sm .icon,
+.session-review-bar .primary.btn-sm .icon {
+  width: 13px;
+  height: 13px;
+}
+html[data-theme="dark"] .conc-review-bar .primary.btn-sm,
+html[data-theme="dark"] .session-review-bar .primary.btn-sm,
+.session-shell.skin-codex .conc-review-bar .primary.btn-sm,
+.session-shell.skin-codex .session-review-bar .primary.btn-sm {
+  background: #F4F4F5;
+  color: #111215;
+  border-color: transparent;
+}
+html[data-theme="dark"] .conc-review-bar .primary.btn-sm:hover,
+html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
+.session-shell.skin-codex .conc-review-bar .primary.btn-sm:hover,
+.session-shell.skin-codex .session-review-bar .primary.btn-sm:hover {
+  background: #FFFFFF;
+}
+.reader-canvas {
+  overflow-y: auto;
+  align-items: center;
+}
+.reader-paper {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 820px;
+  min-height: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: none;
+}
+.reader-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.reader-meta-sep {
+  opacity: 0.45;
+}
+.reader-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+@media (max-width: 760px) {
+  .conc-review-bar .primary.btn-sm,
+  .session-review-bar .primary.btn-sm {
+    width: 100%;
+    justify-content: center;
+    height: 36px;
+  }
+}

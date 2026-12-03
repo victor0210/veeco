@@ -278,7 +278,6 @@ function fetchSessionTaskDetail(id){
       sessionTaskDetail=detail;
       if(page==='session')editingTask=detail;
       if(page==='session')render();
-      autoAckDeliveredTask(id);
     }
   }).catch(()=>{}).finally(()=>{if(sessionTaskLoading===id)sessionTaskLoading='';});
 }
@@ -331,7 +330,6 @@ async function openSession(kind,id){
     }
     render({syncSidebarOnly:canSyncSb});
     scrollSessionPane(live?.status!=='done');
-    autoAckDeliveredTask(id);
     return;
   }
   focusedId=id;
@@ -1420,7 +1418,6 @@ async function refresh(quiet=false){
           const id=current.id,detail=await api('/api/task/'+id);
           if(sessionTarget?.id===id){sessionTaskDetail=detail;editingTask=detail;officeDetailRefreshed=true;}
         }
-        if(current?.status==='done'&&!current.acked_at)autoAckDeliveredTask(current.id);
       }
     }else if(page==='office'&&typeof officeState!=='undefined'&&(officeState.briefingTaskId||['task','done'].includes(officeState.selected?.kind))&&!modal.open){
       const watchId=officeState.briefingTaskId||officeState.selected?.id;
@@ -2884,6 +2881,8 @@ async function command(cmd,key,triggerEl=null){
       if(page==='session'&&sessionTaskDetail?.id===key){
         sessionTaskDetail=await api('/api/task/'+key);
         editingTask=sessionTaskDetail;
+      }else if(detailId===key){
+        editingTask=await api('/api/task/'+key);
       }
       if(page==='office'&&typeof officeState!=='undefined'){
         if(officeState.briefingTaskId===key&&typeof animateCloseOfficeBriefing==='function'){

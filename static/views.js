@@ -3898,14 +3898,14 @@ function todoBlockedCard(t){
       `<button type="button" class="btn-sm btn-ghost" data-cmd="takeovervisible" data-key="${esc(takeover.slot)}:${esc(t.id)}">弹出窗口</button>`+
       `<button type="button" class="btn-sm btn-ghost" data-cmd="takeoverresume" data-key="${esc(t.id)}">继续执行</button>`;
   }else if(isReleaseVerify){
-    acts=button('详情','task',t.id,'btn-ghost btn-sm')+button('重新核对回执','resumetask',t.id,'primary btn-sm');
+    acts=button('查看会话','session','task:'+t.id,'btn-ghost btn-sm')+button('重新核对回执','resumetask',t.id,'primary btn-sm');
   }else{
-    acts=button('详情','task',t.id,'btn-ghost btn-sm')+button('会话','session','task:'+t.id,'btn-ghost btn-sm')+button('恢复执行','resumetask',t.id,'primary btn-sm');
+    acts=button('查看会话','session','task:'+t.id,'btn-ghost btn-sm')+button('恢复执行','resumetask',t.id,'primary btn-sm');
   }
   const metaParts=[org(t.line),esc(agentDisplayLabel(t.agent)),ts?time(ts):'',takeover?esc(takeover.label):''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
   return `<article class="todo-card is-blocked" data-todo-kind="blocked" data-todo-id="${esc(t.id)}">`+
     `<div class="todo-row-main">`+
-      `<div class="todo-row-top">${todoSt('warn','需接管')}<button type="button" class="todo-card-title" data-cmd="task" data-key="${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-top">${todoSt('warn','需接管')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
       `<div class="todo-row-sub"><p class="todo-card-summary">${esc(reasonSummary)}</p></div>`+
     `</div>`+
     `<div class="todo-card-acts">${acts}</div>`+
@@ -3939,10 +3939,10 @@ function todoReviewCard(t){
   const metaParts=[org(t.line),engLabel?esc(engLabel):'',ts?time(ts):'',t.turns_count>1?`${t.turns_count} 轮`:'',t.artifacts_count?`${t.artifacts_count} 产物`:''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
   return `<article class="todo-card is-review" data-todo-kind="review" data-todo-id="${esc(t.id)}">`+
     `<div class="todo-row-main">`+
-      `<div class="todo-row-top">${todoSt('ok','待验收')}<button type="button" class="todo-card-title" data-cmd="task" data-key="${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-top">${todoSt('ok','待验收')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
       `<div class="todo-row-sub"><p class="todo-card-summary">${esc(summary)}</p></div>`+
     `</div>`+
-    `<div class="todo-card-acts">${button('阅读报告','task',t.id,'btn-ghost btn-sm')}${button('追问','session','task:'+t.id,'btn-ghost btn-sm')}${button('✓ 验收通过','acktask',t.id,'primary btn-sm')}</div>`+
+    `<div class="todo-card-acts">${button('查看详情','session','task:'+t.id,'btn-ghost btn-sm')}${button('✓ 验收通过','acktask',t.id,'primary btn-sm')}</div>`+
     `</article>`;
 }
 function todoDoneRow(t){
@@ -3954,10 +3954,10 @@ function todoDoneRow(t){
   const metaParts=[org(t.line),esc(agentDisplayLabel(t.delivery_agent||t.agent||'auto')),ts?time(ts):''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
   return `<article class="todo-card is-done" data-todo-kind="done" data-todo-id="${esc(t.id)}">`+
     `<div class="todo-row-main">`+
-      `<div class="todo-row-top">${todoSt(t.acked_at?'muted':'ok',t.acked_at?'已签收':'待验收')}<button type="button" class="todo-card-title" data-cmd="task" data-key="${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-top">${todoSt(t.acked_at?'muted':'ok',t.acked_at?'已签收':'待验收')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
       (summary?`<div class="todo-row-sub"><p class="todo-card-summary">${esc(summary)}</p></div>`:'')+
     `</div>`+
-    `<div class="todo-card-acts">${button('阅读报告','task',t.id,'btn-ghost btn-sm')}${button('追问','session','task:'+t.id,'btn-ghost btn-sm')}${t.acked_at?'':button('✓ 验收通过','acktask',t.id,'primary btn-sm')}</div>`+
+    `<div class="todo-card-acts">${button('查看详情','session','task:'+t.id,'btn-ghost btn-sm')}${t.acked_at?'':button('✓ 验收通过','acktask',t.id,'primary btn-sm')}</div>`+
     `</article>`;
 }
 function todoComposerHtml(){
@@ -4342,8 +4342,17 @@ function markdown(text){
 }
 function readerView(t){
   const d=t.delivery,target=t.release?.destination||'本工作台',phases=taskPhases(t);
-  return topbar('交付阅读',button('复制','copy')+button('下载 .md','download')+button('设定时任务','schedfromsession','task:'+t.id,'desktop-only'),t.title)+
-    `<div class="mobile-only reader-switch"><button type="button" data-cmd="readerpanel" data-key="body" aria-pressed="${readerPanel==='body'}">报告正文</button><button type="button" data-cmd="readerpanel" data-key="audit" aria-pressed="${readerPanel==='audit'}">回执与轨迹</button></div><div class="reader-shell panel-${readerPanel}"><section class="reader-canvas"><article class="focus-stage reader-paper"><div class="row">${org(t.line)}${pill('已验收交付','ok')}</div><h2>${esc(t.title)}</h2><div class="receipt">✓ 已交付至 ${esc(target)} · ${time(d.created)}</div><div class="reading">${t.flow==='archive'?'<pre>'+esc(d.body)+'</pre>':markdown(d.body)}</div><div class="loop-footer">${button('记录使用反馈','feedback')}${button('创建定时任务','schedfromsession','task:'+t.id)}</div></article></section>
+  const isAcked=Boolean(t.acked_at);
+  const topActs=[
+    button('返回对话','session','task:'+t.id,'btn-ghost btn-sm'),
+    button('复制','copy','','btn-ghost btn-sm'),
+    button('下载 .md','download','','btn-ghost btn-sm'),
+    button('反馈','feedback','','btn-ghost btn-sm desktop-only'),
+    button('设定时任务','schedfromsession','task:'+t.id,'btn-ghost btn-sm desktop-only'),
+    isAcked?'':button('✓ 验收通过','acktask',t.id,'primary btn-sm'),
+  ].filter(Boolean).join('');
+  return topbar('交付阅读',topActs,t.title)+
+    `<div class="mobile-only reader-switch"><button type="button" data-cmd="readerpanel" data-key="body" aria-pressed="${readerPanel==='body'}">报告正文</button><button type="button" data-cmd="readerpanel" data-key="audit" aria-pressed="${readerPanel==='audit'}">回执与轨迹</button></div><div class="reader-shell panel-${readerPanel}"><section class="reader-canvas"><article class="reader-paper"><div class="reader-meta-line">${org(t.line)}<span class="reader-meta-sep">·</span>${pill(isAcked?'已验收':'待验收',isAcked?'muted':'ok')}<span class="reader-meta-sep">·</span><span>${esc(target)}</span><span class="reader-meta-sep">·</span><span>${time(d.created)}</span></div><h2 class="reader-title">${esc(t.title)}</h2><div class="reading">${t.flow==='archive'?'<pre>'+esc(d.body)+'</pre>':markdown(d.body)}</div></article></section>
     <aside class="audit"><h2>交付凭证</h2>${contract('交付时间',time(d.created))}${contract('交付目的地',target)}${t.release?contract('外部回执',t.release.receipt||'待核对'):''}<details data-disclosure="hash"><summary>内容校验 · SHA-256</summary><code class="hash">${esc(d.hash)}</code></details><h2>执行与验收轨迹</h2>${t.steps.map(s=>`<div class="tl-item"><span class="tl-dot">✓</span><div><strong>${esc(phases[s.stage]||('阶段 '+(s.stage+1)))}</strong>${hint((names[s.agent]||s.agent)+' · '+time(s.created))}</div></div>`).join('')}
     ${t.comparison.expected?hint('预判 · '+t.comparison.expected+'　实际 · '+t.comparison.actual):''}${auditDetails(t)}</aside></div>`;
 }
