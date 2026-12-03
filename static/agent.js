@@ -994,17 +994,18 @@ function sessionView(){
     const streamSnap=(typeof liveTaskStreams!=='undefined')?liveTaskStreams.get(t.id):null;
     const rawStreamTxt=String(streamSnap?.text||'');
     const liveDraftText=(typeof streamSnap?.shownLen==='number')?rawStreamTxt.slice(0,streamSnap.shownLen):rawStreamTxt;
-    const hasLiveInterleaved=Boolean(Array.isArray(streamSnap?.blocks)&&streamSnap.blocks.some(b=>b.type==='tool_group'));
-    const liveInnerHtml=(liveDraftText||hasLiveInterleaved)
-      ?((hasLiveInterleaved&&typeof renderLiveInterleavedStreamHtml==='function')
+    const hasLiveToolBlocks=Boolean(Array.isArray(streamSnap?.blocks)&&streamSnap.blocks.some(b=>b.type==='tool_group'));
+    const hasLiveStream=Boolean(liveDraftText.trim()||hasLiveToolBlocks);
+    const liveInnerHtml=(liveDraftText||hasLiveToolBlocks)
+      ?(typeof renderLiveInterleavedStreamHtml==='function'
         ?renderLiveInterleavedStreamHtml(t.id,t.flow,streamSnap)
-        :`${renderOfficeRichText(t.flow,liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`)
+        :`<div class="a2ui-prose-seg reading">${renderOfficeRichText(t.flow,liveDraftText)}</div>`)
       :'';
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
-      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText||hasLiveInterleaved)?'':' is-empty'}${hasLiveInterleaved?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
+      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText||hasLiveToolBlocks)?'':' is-empty'}${hasLiveToolBlocks?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
       :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
-      ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveInterleaved})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
+      ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveStream})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
       :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent a2ui-turn-flow">${stageDraftFoldHtml}</div>`:''));
 
     const artifactStripHtml=renderArtifactStrip(t,detail);

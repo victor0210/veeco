@@ -405,23 +405,24 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
   if(!draftEl||draftEl.dataset.streamTid!==tid)return;
   const visibleTxt=fullTxt.slice(0,st.shownLen);
   const blks=Array.isArray(st?.blocks)?st.blocks:[];
-  const hasInterleaved=Boolean(blks.some(b=>b.type==='tool_group'));
+  const hasToolBlocks=Boolean(blks.some(b=>b.type==='tool_group'));
+  const hasLiveStream=Boolean(visibleTxt.trim()||hasToolBlocks);
   const blkSig=_liveBlocksSig(st);
-  const renderKey=`${st.shownLen}#${blkSig}`;
+  const renderKey=`${st.shownLen}#${st?._textClosed?1:0}#${blkSig}`;
   const siblingWork=draftEl.parentElement?.querySelector?.('.cf-work-stream');
-  if(siblingWork)siblingWork.classList.toggle('has-interleaved-live',hasInterleaved);
-  if(visibleTxt||hasInterleaved){
+  if(siblingWork)siblingWork.classList.toggle('has-interleaved-live',hasLiveStream);
+  if(visibleTxt||hasToolBlocks){
     if(draftEl.dataset.renderedKey!==renderKey){
       draftEl.dataset.renderedKey=renderKey;
       draftEl.dataset.renderedLen=String(st.shownLen);
       draftEl.classList.remove('is-empty');
-      draftEl.classList.toggle('is-interleaved',hasInterleaved);
+      draftEl.classList.toggle('is-interleaved',hasToolBlocks);
       const flow=draftEl.dataset.flow||'quick';
-      if(hasInterleaved&&typeof renderLiveInterleavedStreamHtml==='function'){
+      if(typeof renderLiveInterleavedStreamHtml==='function'){
         draftEl.innerHTML=renderLiveInterleavedStreamHtml(tid,flow,st);
       }else{
         const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
-        draftEl.innerHTML=`${rendered}<span class="live-stream-caret" aria-hidden="true"></span>`;
+        draftEl.innerHTML=`<div class="a2ui-prose-seg reading">${rendered}</div>`;
       }
       if(scEl&&!_streamUserScrolledUp&&(scEl.scrollHeight-scEl.scrollTop-scEl.clientHeight)<140){
         scEl.scrollTop=scEl.scrollHeight;
@@ -556,7 +557,8 @@ function syncTaskEventStream(){
       st.thinking=String(d.thinking||'');
       st.tools=Array.isArray(d.tools)?d.tools:[];
       st.blocks=Array.isArray(d.blocks)?d.blocks:[];
-      st._textClosed=Boolean(st.blocks.length&&st.blocks[st.blocks.length-1].type!=='text');
+      const lastBlk=st.blocks.length?st.blocks[st.blocks.length-1]:null;
+      st._textClosed=Boolean(d.text_closed||(lastBlk&&(lastBlk.type!=='text'||lastBlk.role==='commentary')));
       st.statusLine=String(d.status_line||'');
       st.phase=String(d.phase||'');
       st.runner=String(d.runner||'');

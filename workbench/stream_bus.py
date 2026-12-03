@@ -100,6 +100,7 @@ class _TaskStreamState:
             "thinking": "".join(self.thinking_parts),
             "tools": list(self.tools),
             "blocks": a2ui.finalize_stream_blocks(self.blocks, force_done=self.done),
+            "text_closed": self._text_closed,
             "status_line": self.status_line,
             "usage": dict(self.usage) if self.usage else {},
             "done": self.done,

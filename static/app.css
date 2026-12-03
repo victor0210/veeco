@@ -15437,19 +15437,19 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.a2ui-turn-flow > .session-live-draft {
+  margin-top: 0;
+}
 .session-live-draft.is-empty {
   display: none;
 }
-.session-live-draft > p:last-of-type {
-  display: inline;
-}
 .live-stream-caret {
   display: inline-block;
-  width: 7px;
-  height: 14px;
-  margin-left: 3px;
-  vertical-align: -2px;
-  border-radius: 2px;
+  width: 2.5px;
+  height: 15px;
+  margin-left: 2.5px;
+  vertical-align: -2.5px;
+  border-radius: 1.5px;
   background: var(--ink-2);
   animation: apStreamCaret 0.9s steps(2, start) infinite;
 }
@@ -15512,9 +15512,6 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
 }
 .a2ui-prose-seg p {
   margin: 0;
-}
-.a2ui-prose-seg.has-caret > p:last-of-type {
-  display: inline;
 }
 .a2ui-prose-seg.is-commentary,
 .a2ui-prose-seg.reading.is-commentary,

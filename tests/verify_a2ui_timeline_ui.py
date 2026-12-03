@@ -127,6 +127,20 @@ def main() -> None:
             confirm(db, [{"id": live_tid, "version": 1}])
             _ = claim(db, {"codex"})
 
+            # Seed pre-tool text-only running task (zero tool_group blocks yet, reproducing 15c8d6de.png)
+            pretool_tid = create_candidate(db, {
+                "line": "personal",
+                "title": "你想聊啥？？",
+                "body": "你想聊啥？？",
+                "flow": "quick",
+                "agent": "codex",
+            })
+            confirm(db, [{"id": pretool_tid, "version": 1}])
+            _ = claim(db, {"codex"})
+
+        stream_bus.start_stage(pretool_tid, phase="执行中", runner="codex", model="gpt-5.4")
+        stream_bus.publish(pretool_tid, "text_delta", {"delta": "我用 caveman 技能，简短回。"})
+
         # Publish real mid-flight interleaved events to stream_bus for live_tid
         stream_bus.publish(live_tid, "text_delta", {
             "delta": "我会用 market-research 技能做一轮对标。先核对 LecturePilot 已有的付费流程，再看同类怎么设免费额度、何时提示升级，以及录音、翻译和 Agent 分别怎么收费。"
@@ -309,11 +323,44 @@ def main() -> None:
             page.screenshot(path=str(out_dir / "04-office-briefing-bubble-dark.png"))
 
             # 5) Live Interleaved Stream via real /api/task/<tid>/stream SSE!
-            #    During execution, commentary ("我会用 market-research 技能...") IS visible live, with zero duplicate top header!
-            # Ensure `codex` engine appears online (`is-run`) so live interleaved stream hides redundant `.cf-work-stream`
+            #    5a) First verify text-only pre-tool streaming (zero tool_group blocks yet):
+            #        caret MUST sit inline inside `<p>` on the exact same line right after `。` (never wrapped below `<p>`),
+            #        redundant `Codex 回复中 Xs ›` header MUST be hidden, and `segment_break` MUST immediately clear caret.
             page.evaluate("""() => {
               if (Array.isArray(data?.agents) && !data.agents.includes('codex')) data.agents.push('codex');
             }""")
+            page.evaluate("async (tid) => { await openSession('task', tid); }", pretool_tid)
+            page.locator("#sessionLiveDraft .a2ui-prose-seg p .live-stream-caret").wait_for()
+            page.wait_for_timeout(160)
+            pretool_check = page.evaluate("""() => {
+              const draft = document.getElementById('sessionLiveDraft');
+              const p = draft?.querySelector('.a2ui-prose-seg p');
+              const caret = draft?.querySelector('.live-stream-caret');
+              const workCard = document.querySelector('.session-stream .cf-work-stream');
+              const dupHeaderHidden = !workCard || getComputedStyle(workCard).display === 'none';
+              const pr = p?.getBoundingClientRect();
+              const cr = caret?.getBoundingClientRect();
+              return {
+                caretParentTag: caret?.parentElement?.tagName || '',
+                dupHeaderHidden,
+                caretRightOfTextStart: Boolean(pr && cr && cr.left > pr.left + 80),
+                sameLine: Boolean(pr && cr && Math.abs((cr.top + cr.height / 2) - (pr.top + pr.height / 2)) <= 6),
+                pr: pr ? { left: pr.left, top: pr.top, height: pr.height } : null,
+                cr: cr ? { left: cr.left, top: cr.top, height: cr.height } : null,
+              };
+            }""")
+            assert pretool_check["caretParentTag"] == "P", pretool_check
+            assert pretool_check["dupHeaderHidden"] is True, pretool_check
+            assert pretool_check["caretRightOfTextStart"] is True, f"Caret did not sit at end of line: {pretool_check}"
+            assert pretool_check["sameLine"] is True, f"Pre-tool caret wrapped onto new line below <p>: {pretool_check}"
+            page.screenshot(path=str(out_dir / "05a-live-pretool-inline-caret-dark.png"))
+
+            stream_bus.publish(pretool_tid, "segment_break", {})
+            page.wait_for_timeout(150)
+            assert page.locator("#sessionLiveDraft .live-stream-caret").count() == 0, "Caret must disappear immediately on segment_break"
+            assert "我用 caveman 技能，简短回。" in page.locator("#sessionLiveDraft").inner_text()
+
+            #    5b) During interleaved tool execution, commentary ("我会用 market-research 技能...") IS visible live, with zero duplicate top header!
             page.evaluate("async (tid) => { await openSession('task', tid); }", live_tid)
             page.locator("#sessionLiveDraft.is-interleaved .a2ui-tool-row").first.wait_for()
             page.wait_for_timeout(180)

@@ -187,6 +187,22 @@ class TestA2uiProtocolAndInterleavedTimeline(unittest.TestCase):
         self.assertEqual(run_skill_grp["summary"], "正在阅读 Caveman 技能")
         self.assertEqual(run_skill_grp["icon"], "book")
 
+    def test_stream_snapshot_preserves_closed_commentary_state(self):
+        tid = "task-pretool-caret"
+        try:
+            stream_bus.start_stage(tid, phase="执行中", runner="codex", model="gpt-5.4")
+            stream_bus.publish(tid, "text_delta", {"delta": "我用 caveman 技能，简短回。"})
+            with stream_bus.subscribe(tid) as (snap_open, _):
+                self.assertFalse(snap_open["text_closed"])
+                self.assertEqual(snap_open["blocks"][-1]["role"], "final")
+
+            stream_bus.publish(tid, "segment_break", {})
+            with stream_bus.subscribe(tid) as (snap_closed, _):
+                self.assertTrue(snap_closed["text_closed"])
+                self.assertEqual(snap_closed["blocks"][-1]["role"], "commentary")
+        finally:
+            stream_bus.clear(tid)
+
 
 if __name__ == "__main__":
     unittest.main()

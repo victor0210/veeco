@@ -498,7 +498,8 @@ def finalize_stream_blocks(
         if out[i].get("type") == "tool_group":
             break
         if out[i].get("type") == "text":
-            out[i]["role"] = "final"
+            if force_done or out[i].get("role") != "commentary":
+                out[i]["role"] = "final"
             break
     return out
 
