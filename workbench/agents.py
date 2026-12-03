@@ -17,7 +17,7 @@ except ImportError:  # Python < 3.11 fallback
 import tempfile
 import time
 
-from . import acp_client, agy_core, artifacts, browser_pool, claude_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, uploads
+from . import acp_client, agy_core, artifacts, browser_pool, claude_client, codex_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, uploads
 
 _REAL_AGY_RUN_STAGE = agy_core.run_model_task_stage
 _REAL_CUA_RUN_STAGE = cua.run_provider_computer_use
@@ -672,9 +672,19 @@ _CLI_STDERR_NOISE_RE = re.compile(
     re.I,
 )
 _LIVE_NOISE_RE = re.compile(
-    r"^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)"
+    r"^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:|Reading additional input from stdin)"
     r"|(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+(?:ERROR|WARN|INFO|DEBUG|TRACE)\s+(?:rmcp|codex_rmcp|codex_core|mcp_client)::)"
     r"|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)",
+    re.I,
+)
+_PROMPT_ECHO_RE = re.compile(
+    r"(?:"
+    r"【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权"
+    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】"
+    r"|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中"
+    r"|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)"
+    r"|Codex is ignoring \d+ unrecognized configuration"
+    r")",
     re.I,
 )
 _LIVE_LOCK = threading.Lock()
@@ -698,9 +708,14 @@ def cancel_task_process(tid: str) -> bool:
         claude_cancelled = claude_client.cancel_task(clean_id)
     except Exception:
         claude_cancelled = False
+    codex_cancelled = False
+    try:
+        codex_cancelled = codex_client.cancel_task(clean_id)
+    except Exception:
+        codex_cancelled = False
     with _ACTIVE_PROCS_LOCK:
         proc = _ACTIVE_PROCS.pop(clean_id, None)
-    killed = acp_cancelled or claude_cancelled
+    killed = acp_cancelled or claude_cancelled or codex_cancelled
     if proc is not None and proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -711,19 +726,36 @@ def cancel_task_process(tid: str) -> bool:
     return killed
 
 
+def _decode_pread_tail_utf8(raw_bytes: bytes, *, sliced_head: bool) -> str:
+    """Decode a tail byte slice without emitting mid-codepoint replacement chars or mid-line fragments."""
+    if not raw_bytes:
+        return ""
+    buf = raw_bytes
+    while buf and (buf[0] & 0xC0) == 0x80:
+        buf = buf[1:]
+    if sliced_head and b"\n" in buf:
+        buf = buf.split(b"\n", 1)[1]
+    return buf.decode("utf-8", "replace").lstrip("\ufffd")
+
+
 def _clean_live_line(raw_line: str, limit: int = 140) -> str:
-    txt = _ANSI_ESCAPE_RE.sub("", str(raw_line or "")).strip()
+    txt = _ANSI_ESCAPE_RE.sub("", str(raw_line or "")).lstrip("\ufffd").strip()
     if not txt:
         return ""
     if txt.startswith("{") or txt.startswith("["):
         return ""
-    if _CLI_STDERR_NOISE_RE.search(txt) or _LIVE_NOISE_RE.search(txt):
+    if _CLI_STDERR_NOISE_RE.search(txt) or _LIVE_NOISE_RE.search(txt) or _PROMPT_ECHO_RE.search(txt):
         return ""
     collapsed = " ".join(txt.split())
     return (collapsed[: limit - 1] + "…") if len(collapsed) > limit else collapsed
 
 
-def _peek_fd_lines(fp, limit: int = 12, skip_lines: set[str] | None = None) -> list[str]:
+def _peek_fd_lines(
+    fp,
+    limit: int = 12,
+    skip_lines: set[str] | None = None,
+    prompt_text: str = "",
+) -> list[str]:
     """Read trailing readable lines from an open temp fd via pread without mutating its offset."""
     if fp is None:
         return []
@@ -733,10 +765,12 @@ def _peek_fd_lines(fp, limit: int = 12, skip_lines: set[str] | None = None) -> l
         if size <= 0:
             return []
         chunk_size = min(size, 16384)
-        raw_bytes = os.pread(fd, chunk_size, max(0, size - chunk_size))
+        offset = max(0, size - chunk_size)
+        raw_bytes = os.pread(fd, chunk_size, offset)
     except OSError:
         return []
-    text = raw_bytes.decode("utf-8", "replace")
+    text = _decode_pread_tail_utf8(raw_bytes, sliced_head=(offset > 0))
+    prompt_norm = " ".join(prompt_text.split()) if prompt_text else ""
     cleaned: list[str] = []
     for ln in text.splitlines():
         item = _clean_live_line(ln)
@@ -744,6 +778,10 @@ def _peek_fd_lines(fp, limit: int = 12, skip_lines: set[str] | None = None) -> l
             continue
         if skip_lines and item in skip_lines:
             continue
+        if prompt_norm:
+            probe = item[:-1].strip() if item.endswith("…") else item
+            if len(probe) >= 14 and probe in prompt_norm:
+                continue
         if not cleaned or cleaned[-1] != item:
             cleaned.append(item)
     return cleaned[-limit:]
@@ -829,12 +867,13 @@ def _extract_cli_error_summary(stderr_fp, limit=220):
     """Return trailing actionable stderr text, filtering benign skill-load noise."""
     stderr_fp.seek(0, os.SEEK_END)
     size = stderr_fp.tell()
-    stderr_fp.seek(max(0, size - 16384))
-    raw = _ANSI_ESCAPE_RE.sub("", stderr_fp.read().decode("utf-8", "replace"))
+    offset = max(0, size - 16384)
+    stderr_fp.seek(offset)
+    raw = _ANSI_ESCAPE_RE.sub("", _decode_pread_tail_utf8(stderr_fp.read(), sliced_head=(offset > 0)))
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if not lines:
         return ""
-    useful = [ln for ln in lines if not _CLI_STDERR_NOISE_RE.search(ln)]
+    useful = [ln for ln in lines if not _CLI_STDERR_NOISE_RE.search(ln) and not _PROMPT_ECHO_RE.search(ln)]
     pool = useful or lines
     joined = " ".join(pool[-4:])
     if len(joined) > limit:
@@ -891,6 +930,12 @@ def _prepare_veeco_codex_home(
             cfg_model = str(parsed.get("model") or "").strip()
             if not explicit_model and cfg_model:
                 toml_lines.append(f"model = {_toml_val(cfg_model)}")
+            cfg_eff = str(parsed.get("model_reasoning_effort") or "").strip()
+            if cfg_eff:
+                toml_lines.append(f"model_reasoning_effort = {_toml_val(cfg_eff)}")
+            cfg_tier = str(parsed.get("service_tier") or "").strip()
+            if cfg_tier:
+                toml_lines.append(f"service_tier = {_toml_val(cfg_tier)}")
             cfg_provider = str(parsed.get("model_provider") or "").strip()
             if cfg_provider:
                 toml_lines.append(f"model_provider = {_toml_val(cfg_provider)}")
@@ -905,6 +950,16 @@ def _prepare_veeco_codex_home(
                                 continue
                             if isinstance(v, (bool, int, float, str)):
                                 toml_lines.append(f"{k} = {_toml_val(v)}")
+            feats = parsed.get("features")
+            if isinstance(feats, dict) and feats:
+                feat_lines = [
+                    f"{k} = {_toml_val(v)}"
+                    for k, v in feats.items()
+                    if re.fullmatch(r"[A-Za-z0-9_-]+", str(k)) and isinstance(v, bool) and k not in ("hooks", "memories", "chronicle")
+                ]
+                if feat_lines:
+                    toml_lines.append("\n[features]")
+                    toml_lines.extend(feat_lines)
 
     if full_local and store_root:
         cmd, cmd_args, cmd_env = mcp_hub.build_hub_stdio_command(
@@ -1145,10 +1200,13 @@ def run_agent(job, still_owned, *, on_live_lines=None):
         effective_mode = "full"
     full_local = effective_mode in ("full", "computer_use") and job["runner"] in ("antigravity", "codex", "claude")
     runner_cu = (effective_mode == "computer_use") or full_local
-    job_atts = [a for a in (job.get("attachments") or []) if isinstance(a, dict) and a.get("path")]
+    raw_job_atts = job.get("current_turn_attachments") if "current_turn_attachments" in job else job.get("attachments")
+    job_atts = [a for a in (raw_job_atts or []) if isinstance(a, dict) and a.get("path")]
     tid = str(job.get("id") or "")
     phase = str(job.get("phase") or "")
     runner = str(job.get("runner") or "")
+    if tid:
+        stream_bus.start_stage(tid, phase=phase, runner=runner, transport="cli")
     try:
         if runner.startswith("cli:"):
             if not still_owned():
@@ -1474,51 +1532,199 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     bridge = DeepSeekResponsesBridge()
                     bridge_ctx = bridge
                 else:
-                    if full_local:
+                    task_mp = job.get("model_params") if isinstance(job.get("model_params"), dict) else {}
+                    task_effort = str(task_mp.get("effort") or "").strip()
+                    model = (task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or "").strip()
+                    src_codex_home = str(env.get("CODEX_HOME") or os.getenv("CODEX_HOME") or "").strip()
+                    config = (Path(src_codex_home).expanduser() if src_codex_home else (Path.home()/".codex"))/"config.toml"
+                    cfg_service_tier = ""
+                    if config.is_file():
+                        if tomllib is not None:
+                            try:
+                                with config.open("rb") as fp:
+                                    _parsed_cdx = tomllib.load(fp)
+                                if isinstance(_parsed_cdx, dict):
+                                    if not model:
+                                        model = str(_parsed_cdx.get("model") or "").strip()
+                                    cfg_service_tier = str(_parsed_cdx.get("service_tier") or "").strip()
+                            except Exception:
+                                pass
+                        elif not model:
+                            m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', config.read_text("utf-8", "replace"), re.M)
+                            if m_cfg:
+                                model = m_cfg.group(1)
+                    from .store import _QUICK_PING_RE, is_quick_request
+                    b_trim = str(job.get("body") or "").strip()
+                    t_trim = str(job.get("title") or "").strip()
+                    is_pure_ping = bool(
+                        not last
+                        and not prompt_atts
+                        and effective_mode != "computer_use"
+                        and _QUICK_PING_RE.match(b_trim or t_trim)
+                    )
+                    is_quick_turn = job.get("flow") == "quick"
+                    if not is_quick_turn and not last and not job.get("previous") and not job.get("artifacts"):
+                        is_quick_turn = is_quick_request(
+                            "",
+                            b_trim,
+                            has_attachments=bool(prompt_atts),
+                            exec_mode=str(job.get("exec_mode") or "full"),
+                            target=str(job.get("target") or ""),
+                        )
+                    codex_eff = eff_cli_params["effort"]
+                    if is_pure_ping:
+                        mapped_eff = "minimal" if task_effort == "minimal" else "low"
+                    elif codex_eff:
+                        mapped_eff = "xhigh" if codex_eff == "max" else codex_eff
+                    elif is_quick_turn and not task_effort:
+                        mapped_eff = "low"
+                    else:
+                        mapped_eff = ""
+                    codex_spd = eff_cli_params["speed"]
+                    if codex_spd == "fast":
+                        eff_service_tier = "priority"
+                    elif codex_spd == "standard":
+                        eff_service_tier = "standard"
+                    else:
+                        eff_service_tier = cfg_service_tier
+                    img_paths = [
+                        att["path"]
+                        for att in prompt_atts
+                        if att.get("kind") == "image" or str(att.get("mime") or "").lower().startswith("image/") or not att.get("mime")
+                    ]
+                    if codex_client.is_enabled() and subprocess.Popen is _REAL_POPEN:
+                        pers_base = Path(job_store_root) if job_store_root else Path(tempfile.gettempdir()) / f"veeco-cdx-{os.getuid()}"
+                        pers_home = ""
+                        if full_local and isolate_cli_mcp:
+                            pers_home = codex_client.prepare_persistent_codex_home(
+                                pers_base,
+                                src_codex_home=src_codex_home,
+                                store_root=job_store_root,
+                                line=str(job.get("line") or ""),
+                                exec_mode=effective_mode,
+                                explicit_model=model,
+                                full_local=True,
+                                include_mcp=not is_pure_ping,
+                                cua_bin=cua.driver_bin() or "",
+                                work_dir=ws_raw or str(work_dir),
+                            )
+                        elif src_codex_home:
+                            pers_home = src_codex_home
+                        eff_cdx_cwd = (ws_raw or str(scratch_dir)) if is_pure_ping else str(work_dir)
+                        Path(eff_cdx_cwd).mkdir(mode=0o700, parents=True, exist_ok=True)
+                        try:
+                            stream_bus.start_stage(tid, phase=phase, runner=executor, model=model, transport="codex_app")
+                            set_live_activity(tid, phase=phase, runner=executor, current="正在通过 Codex 常驻通道执行…")
+
+                            def _codex_live(cur_line: str, lines_buf: list[str]) -> None:
+                                set_live_activity(tid, phase=phase, runner=executor, current=cur_line, lines=lines_buf)
+                                if callable(on_live_lines):
+                                    try:
+                                        on_live_lines(lines_buf)
+                                    except Exception:
+                                        pass
+
+                            cdx_res = codex_client.run_codex_app_server_turn(
+                                codex_bin=codex_bin,
+                                tid=tid,
+                                prompt=prompt,
+                                work_dir=eff_cdx_cwd,
+                                full_local=False if is_pure_ping else full_local,
+                                env=env,
+                                codex_home=pers_home,
+                                model=model,
+                                effort=mapped_eff,
+                                service_tier=eff_service_tier,
+                                image_paths=img_paths,
+                                prefer_quick=is_pure_ping or is_quick_turn,
+                                still_owned=still_owned,
+                                idle_timeout=_stage_idle_timeout_sec(),
+                                max_wall=_stage_max_wall_sec(),
+                                on_live_update=_codex_live,
+                                on_stream_event=lambda ev, data: stream_bus.publish(tid, ev, data),
+                            )
+                            gen_imgs = []
+                            if full_local and not last:
+                                scan_dirs = []
+                                if ws_raw:
+                                    scan_dirs.append(Path(ws_raw))
+                                if work_dir not in scan_dirs:
+                                    scan_dirs.append(work_dir)
+                                if Path(scratch_dir) not in scan_dirs:
+                                    scan_dirs.append(Path(scratch_dir))
+                                seen_targets = set()
+                                for sdir in scan_dirs:
+                                    for img_item in _collect_local_images(cdx_res["text"], sdir):
+                                        new_tgts = [t for t in img_item["targets"] if t not in seen_targets]
+                                        if not new_tgts:
+                                            continue
+                                        seen_targets.update(new_tgts)
+                                        gen_imgs.append({**img_item, "targets": new_tgts})
+                            finalized = _finalize_stage_result(cdx_res["text"], last)
+                            if isinstance(finalized, dict):
+                                if cdx_res.get("usage"):
+                                    finalized["usage"] = cdx_res["usage"]
+                                if cdx_res.get("model"):
+                                    finalized["model"] = str(cdx_res["model"])
+                                if gen_imgs and "output" in finalized:
+                                    finalized["_generated_images"] = gen_imgs
+                                ctx_bd = {
+                                    "body": len(str(job.get("body") or "")),
+                                    "conversation": len(pack(job.get("conversation") or [])) if job.get("conversation") else 0,
+                                    "notes_kb": len(pack(job.get("notes") or [])) if job.get("notes") else 0,
+                                    "project": len(pack(job.get("project_context") or {})) if job.get("project_context") else 0,
+                                    "previous": len(pack(job.get("previous") or [])) if job.get("previous") else 0,
+                                    "todolist": len(pack(job.get("todolist") or {})) if job.get("todolist") else 0,
+                                }
+                                finalized["_perf"] = {
+                                    "transport": "codex_app_warm" if cdx_res.get("app_server_warm") else "codex_app_cold",
+                                    "session_new_ms": int(cdx_res.get("session_new_ms") or 0),
+                                    "prompt_chars": len(prompt),
+                                    "context_breakdown": ctx_bd,
+                                    "ttfo_ms": int(cdx_res.get("ttfo_ms") or 0),
+                                    "runner_wall_ms": int(cdx_res.get("runner_wall_ms") or 0),
+                                    "model": str(cdx_res.get("model") or model or ""),
+                                    "effort": str(mapped_eff or eff_cli_params.get("effort") or ""),
+                                    "mcp_isolated": bool(isolate_cli_mcp and full_local),
+                                    "exit_code": 0,
+                                    "output_chars": len(str(finalized.get("output") or "")),
+                                }
+                            return finalized
+                        except codex_client.CodexAppServerUnavailableError:
+                            pass
+                    if full_local and not is_pure_ping:
                         args = [codex_bin,"exec","--ephemeral","--skip-git-repo-check",
                                 "--dangerously-bypass-approvals-and-sandbox","-o",str(out),"-"]
                     else:
                         args = [codex_bin,"exec","--ignore-user-config","--ignore-rules","--ephemeral",
                                 "--skip-git-repo-check","--sandbox","read-only","--disable","shell_tool",
                                 "-o",str(out),"-"]
-                    for att in prompt_atts:
-                        args[-1:-1] = ["-i", att["path"]]
-                    model = (task_model or os.getenv("APLIOT_CODEX_MODEL") or providers.cli_agent_model("codex") or "").strip()
-                    src_codex_home = str(env.get("CODEX_HOME") or os.getenv("CODEX_HOME") or "").strip()
-                    config = (Path(src_codex_home).expanduser() if src_codex_home else (Path.home()/".codex"))/"config.toml"
-                    if not model and config.is_file():
-                        if tomllib is not None:
-                            with config.open("rb") as fp:
-                                model = tomllib.load(fp).get("model")
-                        else:
-                            m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', config.read_text("utf-8", "replace"), re.M)
-                            if m_cfg:
-                                model = m_cfg.group(1)
+                    for img_p in img_paths:
+                        args[-1:-1] = ["-i", img_p]
                     if full_local and isolate_cli_mcp:
                         env["CODEX_HOME"] = _prepare_veeco_codex_home(
                             scratch_dir,
                             src_codex_home=src_codex_home,
-                            store_root=job_store_root,
+                            store_root="" if is_pure_ping else job_store_root,
                             line=str(job.get("line") or ""),
                             exec_mode=effective_mode,
                             task_id=tid,
                             explicit_model=model,
                             full_local=True,
-                            cua_bin=cua.driver_bin() or "",
+                            cua_bin="" if is_pure_ping else (cua.driver_bin() or ""),
                             work_dir=ws_raw or str(work_dir),
                         )
                     extra_flags: list[str] = []
                     if model:
                         extra_flags.extend(["-m", model])
-                    codex_eff = eff_cli_params["effort"]
-                    if codex_eff:
-                        mapped_eff = "xhigh" if codex_eff == "max" else codex_eff
+                    if mapped_eff:
                         extra_flags.extend(["-c", f'model_reasoning_effort="{mapped_eff}"'])
-                    codex_spd = eff_cli_params["speed"]
                     if codex_spd == "fast":
-                        extra_flags.extend(["-c", 'service_tier="fast"', "-c", "features.fast_mode=true"])
+                        extra_flags.extend(["-c", 'service_tier="priority"', "-c", "features.fast_mode=true"])
                     elif codex_spd == "standard":
                         extra_flags.extend(["-c", 'service_tier="standard"'])
+                    elif eff_service_tier:
+                        extra_flags.extend(["-c", f'service_tier="{eff_service_tier}"'])
                     codex_ctx = eff_cli_params["context_window"]
                     codex_ctx_toks = providers.context_window_to_tokens(codex_ctx)
                     if codex_ctx_toks > 0:
@@ -1798,9 +2004,9 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         elapsed_now = time.monotonic() - start
                         time.sleep(0.12 if elapsed_now < 3.0 else 0.25)
                         now_mono = time.monotonic()
-                        live_lines = _peek_fd_lines(stderr, skip_lines=skip_echo)
-                        if not live_lines and not last:
-                            live_lines = _peek_fd_lines(stdout, skip_lines=skip_echo)
+                        live_lines = _peek_fd_lines(stderr, skip_lines=skip_echo, prompt_text=stdin or prompt)
+                        if not live_lines and not last and executor != "codex":
+                            live_lines = _peek_fd_lines(stdout, skip_lines=skip_echo, prompt_text=stdin or prompt)
                         if live_lines:
                             if not first_output_mono:
                                 first_output_mono = now_mono

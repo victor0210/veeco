@@ -6443,7 +6443,7 @@ function _isWorkStepNoise(s) {
   const txt = String(s || '').trim();
   if (!txt) return true;
   if (/^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(txt)) return true;
-  if (/^正在(?:通过 ACP|通过 Claude|启动本地执行环境|准备 DeepSeek|读取上下文并分析|组织回复|调用\s+\S+…?$)/.test(txt)) return true;
+  if (/^正在(?:通过 ACP|通过 Claude|通过 Codex|启动本地执行环境|准备 DeepSeek|读取上下文并分析|组织回复|调用\s+\S+…?$)/.test(txt)) return true;
   return false;
 }
 
@@ -6614,21 +6614,14 @@ function parseWorkStepEntry(entry) {
       count: 1,
     };
   }
-  // 8) Concise milestone / heading
-  const shortText = core.length > 76 ? `${core.slice(0, 75).trim()}…` : core;
-  return {
-    callId,
-    status,
-    verb: '',
-    target: shortText,
-    fullText: core,
-    extMeta: null,
-    range: '',
-    isPath: false,
-    detailCmd: '',
-    dedupeKey: `misc:${shortText}`,
-    count: 1,
-  };
+  // 8) Markdown bold reasoning summary heading (**...**) vs raw prose/reply lines
+  if (core.startsWith('**') && core.endsWith('**') && core.length > 4 && core.length <= 100) {
+    const cleanHead = core.replace(/^\*+|\*+$/g, '').trim();
+    if (cleanHead) {
+      return { isThinkingProse: true, thinkingHeadline: cleanHead, text: cleanHead };
+    }
+  }
+  return { isThinkingProse: true, text: core };
 }
 
 function buildWorkSteps(t, detail, streamSnap) {
@@ -6644,11 +6637,24 @@ function buildWorkSteps(t, detail, streamSnap) {
   }
   const steps = [];
   let hasThinkingProse = Boolean(streamSnap?.thinking);
+  let thinkingHeadline = '';
+  const rawTh = String(streamSnap?.thinking || '').trim();
+  if (rawTh) {
+    const thLines = rawTh.split('\n').map(x => x.trim()).filter(Boolean);
+    for (let i = thLines.length - 1; i >= 0; i--) {
+      const ln = thLines[i];
+      if (ln.startsWith('**') && ln.endsWith('**') && ln.length > 4 && ln.length <= 100) {
+        thinkingHeadline = ln.replace(/^\*+|\*+$/g, '').trim();
+        break;
+      }
+    }
+  }
   for (const src of rawSources) {
     const item = parseWorkStepEntry(src);
     if (!item) continue;
     if (item.isThinkingProse) {
       hasThinkingProse = true;
+      if (item.thinkingHeadline) thinkingHeadline = item.thinkingHeadline;
       continue;
     }
     let merged = false;
@@ -6714,21 +6720,19 @@ function buildWorkSteps(t, detail, streamSnap) {
     totalSteps: steps.length,
     doneSteps,
     activeHeadline,
+    thinkingHeadline,
     hasRunningTool,
     isThinking: Boolean(t?.status === 'running' && !hasRunningTool && (hasThinkingProse || capped.length > 0)),
   };
 }
 
 function resolveLiveWorkTitle(profAlias, opts = {}) {
-  const { isVerify, isQuickFlow, stepsInfo, streamSnap, rawRealLive } = opts || {};
+  const { isVerify, stepsInfo, streamSnap } = opts || {};
   if (isVerify) return '正在核验结果';
-  const liveHeadline = String(stepsInfo?.activeHeadline || '').trim();
-  if (liveHeadline) return liveHeadline;
-  const liveStr = String(rawRealLive || '').trim();
-  if (liveStr && !/^正在(?:通过|启动|准备)/.test(liveStr)) return liveStr;
   const hasStreamText = Boolean(String(streamSnap?.text || '').trim());
   if (hasStreamText) return `${profAlias} 回复中`;
-  return isQuickFlow ? `${profAlias} 思考中` : `${profAlias} 思考中`;
+  if (stepsInfo?.hasRunningTool && stepsInfo.activeHeadline) return stepsInfo.activeHeadline;
+  return `${profAlias} 思考中`;
 }
 
 function renderWorkStepsHtml(stepsInfo, t) {
@@ -6846,9 +6850,11 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   const rawRealLive = String(detail?.live_activity?.current || t.live_summary || '').trim();
   const parsedCurrent = parseWorkStepEntry(rawRealLive);
   const cleanCurrentLine = stepsInfo.activeHeadline
+    || stepsInfo.thinkingHeadline
     || (parsedCurrent && !parsedCurrent.isThinkingProse
       ? (parsedCurrent.verb ? `${parsedCurrent.verb} ${parsedCurrent.target}` : parsedCurrent.target)
-      : '');
+      : (parsedCurrent?.thinkingHeadline || ''));
+  const hasLiveStreamReply = Boolean(String(streamSnap?.text || '').trim());
 
   let summaryTitle = '';
   let liveLineText = '';
@@ -6870,7 +6876,9 @@ function renderInlineWorkStream(t, detail, opts = {}) {
       streamSnap,
       rawRealLive: cleanCurrentLine || rawRealLive,
     });
-    if (isVerify) {
+    if (hasLiveStreamReply) {
+      liveLineText = '';
+    } else if (isVerify) {
       liveLineText = cleanCurrentLine || '正在核对交付依据与验收项…';
     } else if (stepsInfo.hasRunningTool || stepsInfo.totalSteps > 0) {
       liveLineText = cleanCurrentLine || '正在推进任务步骤…';

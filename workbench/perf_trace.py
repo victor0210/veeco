@@ -415,7 +415,12 @@ def diagnose_task(report: dict) -> list[dict]:
                 ),
                 "saving_ms": max(0, ttfo - 2000),
             })
-        elif flow == "quick" and wall >= 15000 and runner in ("antigravity", "codex", "claude"):
+        elif (
+            flow == "quick"
+            and wall >= 15000
+            and runner in ("antigravity", "codex", "claude")
+            and str(s.get("transport") or "") not in ("acp_warm", "codex_app_warm", "claude_stream_warm")
+        ):
             findings.append({
                 "severity": "warn",
                 "code": "slow_quick_cli",

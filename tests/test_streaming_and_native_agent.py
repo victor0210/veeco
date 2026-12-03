@@ -14,9 +14,9 @@ import time
 import unittest
 import urllib.request
 
-from workbench import claude_client, native_agent, stream_bus
+from workbench import claude_client, codex_client, native_agent, stream_bus
 from workbench.server import handler
-from workbench.store import Store, confirm, create_candidate, digest, now, recover_orphaned_leases, task_phases
+from workbench.store import Store, claim, confirm, continue_task, create_candidate, digest, finish, now, recover_orphaned_leases, task_phases
 
 
 class StreamingAndNativeAgentTests(unittest.TestCase):
@@ -366,6 +366,174 @@ for e in events:
             self.assertIn("--resume", calls[1]["argv"])
             self.assertIn("sess-xyz-1", calls[1]["argv"])
             claude_client.clear_task_session(tid)
+
+    def test_followup_clears_stale_stream_bus_and_isolates_current_turn_attachments(self) -> None:
+        import base64
+        from workbench import uploads
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(folder)
+            with store.tx() as db:
+                up = uploads.save_upload_bytes(db, store.root, "personal", png_1px, "r1.png")
+                tid = create_candidate(db, {
+                    "line": "personal",
+                    "title": "你好",
+                    "body": "看看这张图",
+                    "flow": "quick",
+                    "agent": "antigravity",
+                    "reviewer": "antigravity",
+                })
+                uploads.bind_attachments(db, tid, "personal", [up["id"]])
+                confirm(db, [{"id": tid, "version": 1}])
+                job1 = claim(db, {"antigravity", "codex"})
+                self.assertEqual(len(job1["current_turn_attachments"]), 1)
+                stream_bus.start_stage(tid, phase="直接回复", runner="antigravity", transport="acp")
+                stream_bus.publish(tid, "text_delta", {"delta": "第一轮旧回复不应泄漏到第二轮"})
+                finish(db, job1, {"output": "第一轮旧回复不应泄漏到第二轮"})
+
+            snap_after_r1 = stream_bus.get_snapshot(tid)
+            self.assertIsNotNone(snap_after_r1)
+            self.assertTrue(snap_after_r1["done"])
+
+            with store.tx() as db:
+                continue_task(db, tid, {"prompt": "你好", "agent": "codex"})
+            # Immediately after followup (even before worker claim), stale Round-1 text must be gone
+            self.assertIsNone(stream_bus.get_snapshot(tid))
+
+            with store.tx() as db:
+                job2 = claim(db, {"antigravity", "codex"})
+            self.assertEqual(job2["runner"], "codex")
+            self.assertEqual(job2["current_turn_attachments"], [])
+            self.assertEqual(len(job2["attachments"]), 1)
+            snap_claimed = stream_bus.get_snapshot(tid)
+            self.assertIsNotNone(snap_claimed)
+            self.assertEqual(snap_claimed["text"], "")
+            self.assertFalse(snap_claimed["done"])
+            stream_bus.clear(tid)
+
+    def test_sse_ignores_stale_done_snapshot_when_db_task_still_running(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(folder)
+            with store.tx() as db:
+                db.execute("INSERT INTO sessions(token,until,id,name) VALUES(?,?,?,?)", (digest("tok-stale"), now() + 3600, "s1", "test"))
+                tid = create_candidate(db, {"line": "personal", "title": "防闪测试", "flow": "quick", "agent": "codex"})
+                confirm(db, [{"id": tid, "version": 1}])
+                _ = claim(db, {"codex"})
+            # Inject an artificially stale done=True snapshot while task is 'running' in SQLite
+            stream_bus.start_stage(tid, phase="直接回复", runner="antigravity", transport="acp")
+            stream_bus.publish(tid, "text_delta", {"delta": "旧轮次残留句子"})
+            stream_bus.publish(tid, "done", {"tid": tid, "status": "done"})
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
+            port = httpd.server_address[1]
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                def _finish_fresh_round():
+                    time.sleep(0.18)
+                    stream_bus.start_stage(tid, phase="直接回复", runner="codex", transport="codex_app")
+                    stream_bus.publish(tid, "text_delta", {"delta": "新轮次真实回复"})
+                    stream_bus.publish(tid, "done", {"tid": tid, "status": "done"})
+
+                threading.Thread(target=_finish_fresh_round, daemon=True).start()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/task/{tid}/stream",
+                    headers={"Cookie": "apliot=tok-stale", "Authorization": "Bearer tok-stale"},
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    body = resp.read().decode("utf-8")
+                self.assertNotIn("旧轮次残留句子", body)
+                self.assertIn("新轮次真实回复", body)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                stream_bus.clear(tid)
+
+    def test_codex_app_server_warm_pool_and_streaming(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            spawn_log = ws / "spawns.log"
+            fake_codex = ws / "fake-codex"
+            fake_codex.write_text(
+                f"""#!/usr/bin/env python3
+import json, sys
+argv = sys.argv[1:]
+if "app-server" in argv and "--help" in argv:
+    print("Run the app server --stdio")
+    sys.exit(0)
+with open({str(spawn_log)!r}, "a", encoding="utf-8") as lf:
+    lf.write("spawn\\n")
+turn_seq = 0
+for raw in sys.stdin:
+    ln = raw.strip()
+    if not ln:
+        continue
+    msg = json.loads(ln)
+    rid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        print(json.dumps({{"id": rid, "result": {{"userAgent": "codex-test"}}}}), flush=True)
+    elif method == "thread/start":
+        turn_seq += 1
+        print(json.dumps({{"id": rid, "result": {{"thread": {{"id": f"th-{{turn_seq}}"}}, "model": params.get("model") or "gpt-6.2-sol", "modelProvider": "openai", "cwd": params.get("cwd") or "", "approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": "danger-full-access"}}}}), flush=True)
+    elif method == "turn/start":
+        th_id = params["threadId"]
+        t_id = f"turn-{{turn_seq}}"
+        print(json.dumps({{"id": rid, "result": {{"turn": {{"id": t_id, "status": "inProgress", "items": []}}}}}}), flush=True)
+        print(json.dumps({{"method": "item/reasoning/summaryTextDelta", "params": {{"threadId": th_id, "turnId": t_id, "itemId": "r1", "summaryIndex": 0, "delta": "分析请求\\n"}}}}), flush=True)
+        print(json.dumps({{"method": "item/started", "params": {{"threadId": th_id, "turnId": t_id, "startedAtMs": 1, "item": {{"id": "c1", "type": "commandExecution", "command": "pwd", "cwd": str({str(ws)!r}), "status": "inProgress"}}}}}}), flush=True)
+        print(json.dumps({{"method": "item/completed", "params": {{"threadId": th_id, "turnId": t_id, "completedAtMs": 2, "item": {{"id": "c1", "type": "commandExecution", "command": "pwd", "cwd": str({str(ws)!r}), "aggregatedOutput": "/tmp", "exitCode": 0, "status": "completed"}}}}}}), flush=True)
+        print(json.dumps({{"method": "item/agentMessage/delta", "params": {{"threadId": th_id, "turnId": t_id, "itemId": "m1", "delta": "你好，"}}}}), flush=True)
+        print(json.dumps({{"method": "item/agentMessage/delta", "params": {{"threadId": th_id, "turnId": t_id, "itemId": "m1", "delta": "极速流式！"}}}}), flush=True)
+        print(json.dumps({{"method": "thread/tokenUsage/updated", "params": {{"threadId": th_id, "turnId": t_id, "tokenUsage": {{"last": {{"inputTokens": 300, "cachedInputTokens": 200, "outputTokens": 12, "reasoningOutputTokens": 4, "totalTokens": 312}}, "total": {{"inputTokens": 300, "cachedInputTokens": 200, "outputTokens": 12, "reasoningOutputTokens": 4, "totalTokens": 312}}}}}}}}), flush=True)
+        print(json.dumps({{"method": "turn/completed", "params": {{"threadId": th_id, "turn": {{"id": t_id, "status": "completed", "items": [{{"id": "m1", "type": "agentMessage", "text": "你好，极速流式！"}}]}} }}}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            fake_codex.chmod(fake_codex.stat().st_mode | stat.S_IEXEC)
+            codex_client.shutdown_all()
+            try:
+                evs: list[tuple[str, dict]] = []
+                r1 = codex_client.run_codex_app_server_turn(
+                    codex_bin=str(fake_codex),
+                    tid="t-cdx-1",
+                    prompt="你好",
+                    work_dir=str(ws),
+                    full_local=True,
+                    env=dict(os.environ),
+                    model="gpt-6.2-sol",
+                    effort="low",
+                    service_tier="priority",
+                    prefer_quick=True,
+                    on_stream_event=lambda e, d: evs.append((e, d)),
+                )
+                self.assertFalse(r1["app_server_warm"])
+                self.assertEqual(r1["text"], "你好，极速流式！")
+                self.assertEqual(r1["usage"]["input_tokens"], 100)
+                self.assertEqual(r1["usage"]["cache_read_tokens"], 200)
+                self.assertTrue(any(e == "text_delta" and d.get("delta") == "极速流式！" for e, d in evs))
+                self.assertTrue(any(e == "tool_start" and d.get("name") == "run_shell" for e, d in evs))
+
+                r2 = codex_client.run_codex_app_server_turn(
+                    codex_bin=str(fake_codex),
+                    tid="t-cdx-2",
+                    prompt="再来一次",
+                    work_dir=str(ws),
+                    full_local=True,
+                    env=dict(os.environ),
+                    model="gpt-6.2-sol",
+                    effort="low",
+                    service_tier="priority",
+                    prefer_quick=True,
+                )
+                self.assertTrue(r2["app_server_warm"])
+                self.assertEqual(r2["text"], "你好，极速流式！")
+                spawns = [x for x in spawn_log.read_text(encoding="utf-8").splitlines() if x.strip()]
+                self.assertEqual(len(spawns), 1)
+            finally:
+                codex_client.shutdown_all()
 
 
 if __name__ == "__main__":

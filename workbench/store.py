@@ -1088,6 +1088,11 @@ def task_action(db, tid, action, data):
                 raise Problem("请指定未来复查时间或已绑定的信息源")
         if action == "resume":
             db.execute("DELETE FROM meta WHERE key IN (?, ?)", ("archive:task:" + tid, "takeover:" + tid))
+            try:
+                from . import stream_bus
+                stream_bus.reset(tid)
+            except Exception:
+                pass
         db.execute("""UPDATE tasks SET status=?,reason=?,wake=?,lease='',expires=0,tries=0,updated=? WHERE id=?""",
                    (state,reason,wake,now(),tid))
         event(db,tid,action,reason)
@@ -1125,6 +1130,11 @@ def stop_line_tasks(db, line_id: str) -> dict:
             (stamp, tid),
         )
         event(db, tid, "stop", "已手动停止")
+        try:
+            from . import stream_bus
+            stream_bus.publish(tid, "done", {"tid": tid, "status": "paused"})
+        except Exception:
+            pass
         stopped_ids.append(tid)
     return {"line": clean_id, "stopped_task_ids": stopped_ids, "count": len(stopped_ids)}
 
@@ -1434,6 +1444,11 @@ def continue_task(db, tid, data):
     db.execute("""UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
                   revision=revision+1,updated=? WHERE id=?""", (stamp, tid))
     event(db, tid, "followup", f"第 {next_round} 轮继续追问（{mode} · {agent}）")
+    try:
+        from . import stream_bus
+        stream_bus.reset(tid)
+    except Exception:
+        pass
     resolved_titles = resolve_task_titles(db, [{"id": tid, "title": next_title, "body": prompt}]).get(tid, {})
     return {
         "id": tid,
@@ -1860,6 +1875,36 @@ def claim(db, available, line=None, *, remote=False):
                     "round": tr["round"], "role": tr["role"], "agent": tr["agent"],
                     "exec_mode": tr["exec_mode"], "at": tr["at"], "text": txt,
                 })
+        current_turn_atts = atts
+        user_turns_only = [tr for tr in raw_turns if tr.get("role") == "user"]
+        if len(user_turns_only) > 1:
+            latest_ut = user_turns_only[-1]
+            cur_att_ids = {
+                str(a.get("id") or "")
+                for a in (latest_ut.get("attachments") or [])
+                if isinstance(a, dict) and a.get("id")
+            }
+            latest_ut_at = int(latest_ut.get("at") or 0)
+            mat_ev_ids = [
+                r["id"]
+                for r in rows(
+                    db,
+                    "SELECT id FROM events WHERE task=? AND kind='material' AND created>=?",
+                    (c["id"], latest_ut_at),
+                )
+            ]
+            if mat_ev_ids:
+                ev_att_map = uploads.message_attachments_map(db, "event_attachments", mat_ev_ids)
+                for items in ev_att_map.values():
+                    for it in (items or []):
+                        if isinstance(it, dict) and it.get("id"):
+                            cur_att_ids.add(str(it["id"]))
+            current_turn_atts = [a for a in atts if str(a.get("id") or "") in cur_att_ids] if cur_att_ids else []
+        try:
+            from . import stream_bus
+            stream_bus.start_stage(c["id"], phase=phases[stage], runner=agent)
+        except Exception:
+            pass
         browser_slot = ""
         browser_pool_root = ""
         try:
@@ -1901,7 +1946,7 @@ def claim(db, available, line=None, *, remote=False):
             )
         except Exception:
             pass
-        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,
+        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}

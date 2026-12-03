@@ -313,7 +313,28 @@ def get_snapshot(tid: str) -> dict | None:
         return None
     with _LOCK:
         st = _STREAMS.get(clean_id)
-        return st.snapshot_dict() if st is not None else None
+        if st is None:
+            return None
+        if st.seq == 0 and not st.text_len and not st.thinking_len and not st.tools and not st.status_line:
+            return None
+        return st.snapshot_dict()
+
+
+def reset(tid: str) -> None:
+    """Clear buffered text/tools/done state in-place while preserving active SSE subscribers."""
+    clean_id = str(tid or "").strip()
+    if not clean_id:
+        return
+    with _LOCK:
+        st = _STREAMS.get(clean_id)
+        if st is not None:
+            st.reset_for_stage(phase="", runner="", model="", transport="")
+            st.phase = ""
+            st.runner = ""
+            st.model = ""
+            st.transport = ""
+            st.usage = {}
+            st.seq = 0
 
 
 def clear(tid: str) -> None:

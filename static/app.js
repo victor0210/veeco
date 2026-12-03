@@ -443,14 +443,16 @@ function patchLiveTaskStreamDom(tid){
         if(listEl)listEl.scrollTop=listEl.scrollHeight;
       }
     }
-    if(info.activeHeadline){
+    const subLiveLine=info.activeHeadline||info.thinkingHeadline||'';
+    if(subLiveLine&&!fullTxt.trim()){
       for(const liveEl of document.querySelectorAll('.session-stream .cf-work-live-text, #officeBriefingBubble .cf-work-live-text')){
-        if(liveEl.textContent!==info.activeHeadline)liveEl.textContent=info.activeHeadline;
+        if(liveEl.textContent!==subLiveLine)liveEl.textContent=subLiveLine;
       }
     }
-  }else if(st.statusLine){
-    for(const liveEl of document.querySelectorAll('.session-stream .cf-work-live-text, #officeBriefingBubble .cf-work-live-text')){
-      if(liveEl.textContent!==st.statusLine)liveEl.textContent=st.statusLine;
+  }
+  if(fullTxt.trim()){
+    for(const btnEl of document.querySelectorAll('.session-stream .cf-work-live-line, #officeBriefingBubble .cf-work-live-line')){
+      btnEl.hidden=true;
     }
   }
   for(const titleEl of document.querySelectorAll(`.cf-work-title[data-work-title-tid="${CSS.escape(tid)}"]`)){
@@ -649,7 +651,14 @@ function syncTaskEventStream(){
     closeTaskEventStream();
     refresh(true,{forceRender:true}).finally(()=>{
       const stAfter=liveTaskStreams.get(targetTid);
-      if(stAfter&&stAfter._finishing)liveTaskStreams.delete(targetTid);
+      const tAfter=data?.tasks?.find(x=>x.id===targetTid);
+      if(stAfter&&stAfter._finishing){
+        if(tAfter&&['queued','running','publishing'].includes(tAfter.status)){
+          liveTaskStreams.set(targetTid,{text:'',shownLen:0,_lastRenderedLen:-1,thinking:'',tools:[],statusLine:'',phase:'',runner:''});
+        }else{
+          liveTaskStreams.delete(targetTid);
+        }
+      }
     });
   });
   es.addEventListener('error',()=>{
@@ -3553,6 +3562,7 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
   if(['blocked','paused','waiting'].includes(t.status)){
     const t2=await api('/api/task/'+tid);
     await api('/api/task/action',{id:tid,revision:t2.revision,action:'resume'});
+    if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
     resumed=true;
   }
   if(typeof clearComposerAttachments==='function')clearComposerAttachments('supplement',tid);
@@ -4380,6 +4390,7 @@ async function command(cmd,key,triggerEl=null){
       if(!key)break;
       const fresh=await api('/api/task/'+key);
       await api('/api/task/action',{id:key,revision:fresh.revision,action:'resume'});
+      if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(key);
       data=await api('/api/state');
       if(editingTask?.id===key)editingTask=await api('/api/task/'+key);
       render();
@@ -7200,6 +7211,8 @@ document.addEventListener('submit',async e=>{
           revision:rev,
         });
         followSucceeded=true;
+        if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(originId);
+        if(_taskStreamTid===originId&&typeof closeTaskEventStream==='function')closeTaskEventStream();
         autoAckRecent.delete(originId);
         if(typeof _stateEtag!=='undefined')_stateEtag='';
         notifyNativeNotchRefresh();

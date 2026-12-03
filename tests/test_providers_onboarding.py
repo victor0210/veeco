@@ -942,7 +942,7 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
         self.assertEqual(cdx_cmd[cdx_cmd.index("-m") + 1], "o3")
         cdx_joined = " ".join(cdx_cmd)
         self.assertIn('model_reasoning_effort="xhigh"', cdx_joined)
-        self.assertIn('service_tier="fast"', cdx_joined)
+        self.assertIn('service_tier="priority"', cdx_joined)
         self.assertIn("features.fast_mode=true", cdx_joined)
         self.assertIn("model_context_window=1000000", cdx_joined)
 

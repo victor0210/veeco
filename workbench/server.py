@@ -1256,6 +1256,8 @@ def mutate(db,path,data,store_root=None):
             option_index=int(opt_idx) if opt_idx is not None and str(opt_idx).strip() != "" else None,
             revision=int(rev) if rev is not None and str(rev).strip() != "" else None,
         )
+        from . import stream_bus
+        stream_bus.reset(tid)
         return {"id": tid, "task": task_row}
     if path == "/api/tab-bridge/grant":
         grant = tab_bridge.create_grant(
@@ -1729,6 +1731,15 @@ def handler(store, secure=False, *, local_desktop=False):
                         _write_sse("done", {"tid": tid, "status": t_row["status"], "revision": int(t_row["revision"] or 0)})
                         return
                     with stream_bus.subscribe(tid) as (snap, sub_q):
+                        if snap is not None and snap.get("done"):
+                            try:
+                                with store.read() as db:
+                                    chk_row = db.execute("SELECT status,revision FROM tasks WHERE id=?", (tid,)).fetchone()
+                            except sqlite3.Error:
+                                chk_row = None
+                            if chk_row and chk_row["status"] not in ("done", "blocked", "paused"):
+                                stream_bus.reset(tid)
+                                snap = None
                         if snap is not None:
                             _write_sse("snapshot", snap)
                             if snap.get("done"):

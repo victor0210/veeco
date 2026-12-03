@@ -194,6 +194,8 @@ function _dbgRenderDetailPane(rep) {
             const transportMap = {
               acp_warm: 'ACP 热连接',
               acp_cold: 'ACP 首次初始化',
+              codex_app_warm: 'Codex 常驻热连接',
+              codex_app_cold: 'Codex 常驻初始化',
               native_stream: 'Veeco 原生流式',
               claude_stream: 'Claude 流式',
               claude_stream_warm: 'Claude 热会话',

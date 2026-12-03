@@ -3395,7 +3395,7 @@ function sbTaskExcerpt(t){
   let livePick='';
   if(t.status==='running'&&t.live_summary){
     const ps=typeof parseWorkStepEntry==='function'?parseWorkStepEntry(t.live_summary):null;
-    livePick=(ps&&!ps.isThinkingProse)?(ps.verb?`${ps.verb} ${ps.target}`:ps.target):(ps?.isThinkingProse?'思考中…':t.live_summary);
+    livePick=(ps&&!ps.isThinkingProse)?(ps.verb?`${ps.verb} ${ps.target}`:ps.target):(ps?.thinkingHeadline||'思考中…');
   }
   const curTurnPick=(t.current_title&&t.current_title!==t.title)?t.current_title:'';
   const picks=[
