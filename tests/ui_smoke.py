@@ -858,8 +858,10 @@ def main():
               const msg = document.querySelector('.session-workspace .theater-msg.is-delivery')?.getBoundingClientRect();
               const conc = document.querySelector('.session-workspace .theater-conclusion')?.getBoundingClientRect();
               const acts = document.querySelector('.session-workspace .cf-agent .session-msg-actions')?.getBoundingClientRect();
-              const btn = document.querySelector('.session-workspace .cf-agent .session-msg-actions .icon-btn')?.getBoundingClientRect();
-              const ico = document.querySelector('.session-workspace .cf-agent .session-msg-actions .icon-btn .icon')?.getBoundingClientRect();
+              const btns = [...document.querySelectorAll('.session-workspace .cf-agent .session-msg-actions .icon-btn')];
+              const btn = btns[0]?.getBoundingClientRect();
+              const btn2 = btns[1]?.getBoundingClientRect();
+              const ico = btns[0]?.querySelector('.icon')?.getBoundingClientRect();
               return msg && conc && acts && btn && ico ? {
                 msgTop: msg.top,
                 concTop: conc.top,
@@ -868,14 +870,16 @@ def main():
                 gap: acts.top - conc.bottom,
                 btnW: btn.width,
                 btnH: btn.height,
+                btnGap: btn2 ? (btn2.left - btn.right) : 0,
                 icoW: ico.width,
                 icoH: ico.height,
               } : null;
             }""")
             assert session_order and session_order["msgTop"] < session_order["concTop"], session_order
-            assert session_order["gap"] <= 28, session_order
-            assert session_order["btnW"] >= 33 and session_order["btnH"] >= 33, session_order
-            assert session_order["icoW"] >= 17.5 and session_order["icoH"] >= 17.5, session_order
+            assert 2 <= session_order["gap"] <= 14, session_order
+            assert 20 <= session_order["btnW"] <= 26 and 20 <= session_order["btnH"] <= 26, session_order
+            assert session_order["btnGap"] <= 2, session_order
+            assert 12 <= session_order["icoW"] <= 14.5 and 12 <= session_order["icoH"] <= 14.5, session_order
             assert b.locator("#sessionFollowupForm .ap-ctx-pill").count() == 0
             assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 1
             fu_picker = b.evaluate("""() => {
