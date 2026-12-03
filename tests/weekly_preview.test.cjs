@@ -95,3 +95,15 @@ test('extractResultDigest preserves long headline without truncation and keeps u
   assert.ok(digest.headlineShort.length<=150);
   assert.ok(digest.headlineShort.endsWith('…'));
 });
+
+test('markdown preserves nested bullet and ordered list hierarchy',()=>{
+  const out=box.markdown([
+    '- **全站前端统一接入**：',
+    '  - 在 `views.js` 新增解析器',
+    '  - 在 `agent.js` 补齐预览条',
+    '- **验证与实机状态**：',
+    '  1. 离线回归全通',
+    '  2. 本机服务已重启',
+  ].join('\n'));
+  assert.match(out,/<ul><li><strong>全站前端统一接入<\/strong>：<ul><li>在 <code class="md-inline-code">views\.js<\/code> 新增解析器<\/li><li>在 <code class="md-inline-code">agent\.js<\/code> 补齐预览条<\/li><\/ul><\/li><li><strong>验证与实机状态<\/strong>：<ol><li>离线回归全通<\/li><li>本机服务已重启<\/li><\/ol><\/li><\/ul>/);
+});

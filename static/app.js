@@ -406,6 +406,13 @@ function syncTaskEventStream(){
       }
     }catch{}
   });
+  es.addEventListener('text_reset',()=>{
+    const st=ensureState();
+    st.text='';
+    st.shownLen=0;
+    st._lastRenderedLen=-1;
+    scheduleLiveStreamPatch(targetTid);
+  });
   es.addEventListener('thinking_delta',ev=>{
     try{
       const d=JSON.parse(ev.data||'{}');

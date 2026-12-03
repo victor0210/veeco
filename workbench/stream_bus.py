@@ -179,6 +179,9 @@ def publish(
                 keep = delta[: _MAX_TEXT_CHARS - st.text_len]
                 st.text_parts.append(keep)
                 st.text_len += len(keep)
+        elif etype == "text_reset":
+            st.text_parts.clear()
+            st.text_len = 0
         elif etype == "thinking_delta":
             delta = str(data.get("delta") or "")
             if delta and st.thinking_len < _MAX_THINKING_CHARS:

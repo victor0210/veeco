@@ -72,6 +72,28 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
                 time.sleep(2.5)
                 send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "cancelled"}}}})
                 continue
+            if "MULTI_STEP_NARRATION" in prompt_txt:
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "I am now running unit tests before finalizing."}}}}}},
+                }})
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run_tests", "status": "in_progress"}}}},
+                }})
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "run_tests", "status": "completed"}}}},
+                }})
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "**核心结论**：已修复全部问题。"}}}}}},
+                }})
+                send({{
+                    "jsonrpc": "2.0", "id": mid,
+                    "result": {{"stopReason": "end_turn"}},
+                }})
+                continue
             send({{
                 "jsonrpc": "2.0", "method": "session/update",
                 "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_thought_chunk", "content": {{"type": "text", "text": "分析本地环境\\n"}}}}}},
@@ -202,6 +224,25 @@ class AcpClientTests(unittest.TestCase):
                 full_local=True,
                 env=dict(os.environ),
             )
+
+    def test_pre_tool_narration_dropped_from_final_reply_and_resets_stream(self):
+        events = []
+
+        def on_stream(etype, payload):
+            events.append((etype, payload))
+
+        res = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="t_narr",
+            prompt="MULTI_STEP_NARRATION",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            on_stream_event=on_stream,
+        )
+        self.assertEqual(res["text"], "**核心结论**：已修复全部问题。")
+        self.assertNotIn("I am now running unit tests", res["text"])
+        self.assertTrue(any(et == "text_reset" for et, _ in events))
 
 
 if __name__ == "__main__":

@@ -478,6 +478,7 @@ class _AcpWorker:
 
             # 3. session/prompt with streaming updates
             text_chunks: list[str] = []
+            final_chunks: list[str] = []
             live_lines: list[str] = []
             thought_buf: list[str] = []
             first_output_mono = 0.0
@@ -522,6 +523,7 @@ class _AcpWorker:
                             if not first_output_mono:
                                 first_output_mono = time.monotonic()
                             text_chunks.append(txt)
+                            final_chunks.append(txt)
                             if on_stream_event is not None:
                                 try:
                                     on_stream_event("text_delta", {"delta": txt})
@@ -556,6 +558,15 @@ class _AcpWorker:
                 elif kind in ("tool_call", "tool_call_update"):
                     if not first_output_mono:
                         first_output_mono = time.monotonic()
+                    # Text emitted BEFORE a subsequent tool call is intermediate progress
+                    # narration (e.g. "I am now running tests..."), not the final reply.
+                    if final_chunks:
+                        final_chunks.clear()
+                        if on_stream_event is not None:
+                            try:
+                                on_stream_event("text_reset", {})
+                            except Exception:
+                                pass
                     tev = _extract_tool_event(upd)
                     lbl = tev["label"]
                     if lbl:
@@ -621,7 +632,7 @@ class _AcpWorker:
                 raise Problem(f"antigravity (ACP) 返回错误：{err_msg}")
 
             p_res = p_resp.get("result") or {}
-            out_text = "".join(text_chunks).strip()
+            out_text = "".join(final_chunks).strip() or "".join(text_chunks).strip()
             if not out_text:
                 stop_reason = str(p_res.get("stopReason") or "")
                 raise Problem(f"antigravity (ACP) 未返回文本输出（stopReason={stop_reason or 'empty'}）")

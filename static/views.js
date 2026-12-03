@@ -4344,10 +4344,46 @@ function markdown(text){
       }).join('')+'</ul>');
       continue;
     }
-    if(/^\s*([-*]|\d+\.)\s/.test(s)){
-      const ol=/^\d/.test(s),pat=ol?/^\d+\.\s+/:/^[-*]\s+/;
-      const list=[s];while(i<lines.length&&pat.test(lines[i].trim()))list.push(lines[i++].trim());
-      const tag=ol?'ol':'ul';html.push(`<${tag}>`+list.map(x=>'<li>'+inline(x.replace(pat,''))+'</li>').join('')+`</${tag}>`);continue;
+    if(/^\s*(?:[-*+]|\d+\.)\s+/.test(rawLine)){
+      const listLines=[];
+      let curRaw=rawLine;
+      while(true){
+        const m=curRaw.match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
+        if(!m)break;
+        const indent=m[1].replace(/\t/g,'  ').length;
+        const ordered=/^\d+\./.test(m[2]);
+        listLines.push({indent,ordered,text:m[3]});
+        if(i>=lines.length||!/^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]))break;
+        curRaw=lines[i++];
+      }
+      const renderList=(items,startIdx,baseIndent)=>{
+        const firstOrdered=items[startIdx].ordered;
+        const tag=firstOrdered?'ol':'ul';
+        let out=`<${tag}>`;
+        let k=startIdx;
+        while(k<items.length){
+          const it=items[k];
+          if(it.indent<baseIndent)break;
+          if(it.indent===baseIndent&&it.ordered!==firstOrdered)break;
+          let liHtml=inline(it.text);
+          k++;
+          while(k<items.length&&items[k].indent>baseIndent){
+            const sub=renderList(items,k,items[k].indent);
+            liHtml+=sub.html;
+            k=sub.nextIdx;
+          }
+          out+=`<li>${liHtml}</li>`;
+        }
+        out+=`</${tag}>`;
+        return {html:out,nextIdx:k};
+      };
+      let idx=0;
+      while(idx<listLines.length){
+        const built=renderList(listLines,idx,listLines[idx].indent);
+        html.push(built.html);
+        idx=built.nextIdx;
+      }
+      continue;
     }
     if(/^---+$/.test(s)){html.push('<hr>');continue;}
     if(s.startsWith('>')){
