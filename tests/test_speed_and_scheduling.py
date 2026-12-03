@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from workbench import acp_client, agents, perf_trace, server, task_queue
-from workbench.store import Store, claim, confirm, create_candidate, digest, infer_flow, now, task_action, task_phases
+from workbench.store import Store, claim, confirm, create_candidate, digest, finish, infer_flow, now, task_action, task_phases
 from tests.test_acp_client import FAKE_ACP_SCRIPT
 
 
@@ -197,6 +197,35 @@ class SpeedAndSchedulingTests(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_non_retryable_auth_error_blocks_immediately(self):
+        """Permanent auth/config CLI errors must block on attempt 1 instead of looping 3 retries."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            with store.tx() as db:
+                cid = create_candidate(
+                    db,
+                    {
+                        "line": "personal",
+                        "title": "检查 Cursor CLI 鉴权失败不重试",
+                        "body": "核对鉴权错误应直接停靠而非反复冷却重试",
+                        "flow": "quick",
+                        "agent": "codex",
+                    },
+                )
+                confirm(db, [{"id": cid, "version": 1}])
+                job = claim(db, ["codex"])
+                self.assertIsNotNone(job)
+                finish(
+                    db,
+                    job,
+                    error="Cursor Agent CLI 执行失败 (1): Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable.",
+                )
+                row = db.execute("SELECT status, tries, wake, reason FROM tasks WHERE id=?", (cid,)).fetchone()
+                self.assertEqual(row["status"], "blocked")
+                self.assertEqual(row["tries"], 1)
+                self.assertEqual(row["wake"], 0)
+                self.assertIn("Authentication required", row["reason"])
 
 
 if __name__ == "__main__":

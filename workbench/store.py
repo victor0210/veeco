@@ -1944,6 +1944,14 @@ def detect_browser_takeover_output(output: str, runner: str = "", default_slot: 
     return {"slot": slot, "reason": txt[:300]}
 
 
+_NON_RETRYABLE_ERROR_RE = re.compile(
+    r"authentication required|please run ['\"]?[^'\"]*login|not logged in|invalid api[_ ]?key|"
+    r"incorrect api key|unauthorized|\(401\)|\(403\)|command not found|no such file or directory|"
+    r"enoent|未配置|未检测到|未找到.*(?:cli|命令)|需要登录|鉴权失败|api[_ ]?key.*(?:missing|invalid|required)",
+    re.I,
+)
+
+
 def finish(db, job, result=None, error=None):
     tid = job["id"]
     t_row = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
@@ -1963,10 +1971,16 @@ def finish(db, job, result=None, error=None):
     from . import task_todolist
     if error:
         observe(db,job,False,error)
-        blocked = t["tries"] >= 3
+        non_retryable = bool(_NON_RETRYABLE_ERROR_RE.search(str(error or "")))
+        blocked = non_retryable or (t["tries"] >= 3)
         db.execute("UPDATE tasks SET status=?,lease='',reason=?,wake=?,updated=? WHERE id=?",
-                   ("blocked" if blocked else "queued",error[:2000],now()+min(60,5*t["tries"]),now(),tid))
+                   ("blocked" if blocked else "queued",error[:2000],0 if blocked else now()+min(60,5*t["tries"]),now(),tid))
         event(db,tid,"error",error[:2000])
+        try:
+            from . import stream_bus
+            stream_bus.publish(tid, "done", {"tid": tid, "stage": stage, "status": "blocked" if blocked else "queued"})
+        except Exception:
+            pass
         task_todolist.on_stage_finished(
             db, tid, stage=stage, phases=phases,
             status="blocked" if blocked else "queued",

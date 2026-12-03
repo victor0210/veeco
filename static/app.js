@@ -243,11 +243,29 @@ const lineName=id=>data.lines.find(x=>x.id===id)?.name||id;
 const scoped=items=>items.filter(x=>!line||x.line===line);
 const linePairs=()=>data.lines.map(x=>[x.id,x.name]);
 const time=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
-function scrollSessionPane(toBottom=false){
+function scrollSessionPane(toBottom=true){
   const sc=document.getElementById('sessionScroll');
   if(!sc)return;
+  const pinBottom=()=>{
+    const cur=document.getElementById('sessionScroll');
+    if(!cur||cur!==sc)return;
+    cur.scrollTop=cur.scrollHeight;
+  };
   if(toBottom){
-    sc.scrollTop=sc.scrollHeight;
+    _streamUserScrolledUp=false;
+    pinBottom();
+    if(typeof requestAnimationFrame==='function'){
+      requestAnimationFrame(()=>{
+        if(!_streamUserScrolledUp)pinBottom();
+        requestAnimationFrame(()=>{if(!_streamUserScrolledUp)pinBottom();});
+      });
+    }
+    const imgs=sc.querySelectorAll('img');
+    for(const img of imgs){
+      if(!img.complete){
+        img.addEventListener('load',()=>{if(!_streamUserScrolledUp)pinBottom();},{once:true});
+      }
+    }
     return;
   }
   const latest=sc.querySelector('[data-cf-latest="1"]');
@@ -258,7 +276,7 @@ function scrollSessionPane(toBottom=false){
     sc.scrollTop=(sc.scrollHeight-latestTop<=sc.clientHeight)?sc.scrollHeight:Math.min(maxTop,latestTop);
     return;
   }
-  sc.scrollTop=sc.scrollHeight<=sc.clientHeight+120?sc.scrollHeight:0;
+  sc.scrollTop=sc.scrollHeight;
 }
 function isTaskDetailStale(detail,live){
   if(!live)return false;
@@ -703,6 +721,7 @@ async function openSession(kind,id){
   }
   sessionTarget={kind:resolvedKind,id};
   page='session';
+  _streamUserScrolledUp=false;
   const canSyncSb=typeof syncSidebarActiveSelection==='function'&&syncSidebarActiveSelection('session',`${resolvedKind}:${id}`);
   if(resolvedKind==='task'){
     const live=data?.tasks?.find(x=>x.id===id);
@@ -716,7 +735,7 @@ async function openSession(kind,id){
     }
     const didAutoAck=Boolean(live?.status==='done'&&!live?.acked_at&&autoAckDeliveredTask(id));
     render({syncSidebarOnly:canSyncSb&&!didAutoAck});
-    scrollSessionPane(live?.status!=='done');
+    scrollSessionPane(true);
     return;
   }
   focusedId=id;
@@ -1134,7 +1153,19 @@ function defaultFallbackLine(){
 }
 function scrollChatBottom(){
   const sc=document.getElementById('chatScroll');
-  if(sc)sc.scrollTop=sc.scrollHeight;
+  if(!sc)return;
+  const pin=()=>{
+    const cur=document.getElementById('chatScroll');
+    if(!cur||cur!==sc)return;
+    cur.scrollTop=cur.scrollHeight;
+  };
+  pin();
+  if(typeof requestAnimationFrame==='function'){
+    requestAnimationFrame(()=>{pin();requestAnimationFrame(pin);});
+  }
+  for(const img of sc.querySelectorAll('img')){
+    if(!img.complete)img.addEventListener('load',pin,{once:true});
+  }
 }
 function buildDraftBriefingText(targetLine=''){
   const cleanLine=String(targetLine||'').trim();
@@ -1875,6 +1906,7 @@ async function refresh(quiet=false,opts={}){
       ||Number(detail.turns_count||Math.max((detail.turns||[]).filter(x=>x.role==='user').length,1))!==Number(live.turns_count||1)
     );
     let sseHandledQuietly=false;
+    let sessionStableQuietly=false;
     if(detailId&&!modal.open){
       const current=data.tasks.find(t=>t.id===detailId);
       if(current&&editingTask?.revision!==current.revision){
@@ -1899,6 +1931,9 @@ async function refresh(quiet=false,opts={}){
         }else if(current&&isTaskDetailStale(sessionTaskDetail,current)){
           const id=current.id,detail=await api('/api/task/'+id);
           if(sessionTarget?.id===id){sessionTaskDetail=detail;editingTask=detail;officeDetailRefreshed=true;}
+        }else if(quiet&&!forceRender&&current&&sessionTaskDetail&&sessionTaskDetail.id===current.id&&!hasCoreTaskChange(sessionTaskDetail,current)&&String(sessionTaskDetail.reason||'')===String(current.reason||'')&&Number(sessionTaskDetail.wake||0)===Number(current.wake||0)){
+          // Viewed task is completely unchanged; skip tearing down #sessionScroll on unrelated state polls.
+          sessionStableQuietly=true;
         }
       }
     }else if(page==='office'&&typeof officeState!=='undefined'&&(officeState.briefingTaskId||['task','done'].includes(officeState.selected?.kind))&&!modal.open){
@@ -1939,8 +1974,8 @@ async function refresh(quiet=false,opts={}){
       ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
       ||Boolean(activeEl?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
-    if(sseHandledQuietly&&!officeDetailRefreshed&&!forceRender&&!sesStatusChanged){
-      if(typeof shell==='function')shell({syncSidebarOnly:true});
+    if((sseHandledQuietly||sessionStableQuietly)&&!officeDetailRefreshed&&!forceRender&&!sesStatusChanged){
+      if(typeof shell==='function')shell({syncSidebarOnly:Boolean(sseHandledQuietly&&!autoAckedNow&&!stateChanged)});
     }else if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
       const patchedOffice=quiet&&page==='office'&&changed&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace();
       if(!patchedOffice&&(!busyOfficeInput||forceRender||sesStatusChanged)){
