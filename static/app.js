@@ -2030,48 +2030,69 @@ async function refresh(quiet=false,opts={}){
     const activeEl=document.activeElement;
     const activeId=activeEl?.id||'';
     const isSessionComposerEl=['officeComposerInput','sessionFollowupInput'].includes(activeId);
+    const activeInSessionComposer=Boolean(page==='session'&&activeEl?.closest?.('footer.session-composer'));
+    const hasOpenInteractivePop=Boolean(
+      document.getElementById('apPopover')
+      ||document.getElementById('apAtPopover')
+      ||document.getElementById('apModelParamsPopover')
+      ||document.getElementById('apSessionMenu')
+      ||document.getElementById('apAgentPlusMenu')
+    );
+    const canPatchSessionInPlace=Boolean(
+      page==='session'
+      &&sessionTarget?.kind==='task'
+      &&document.querySelector('.session-workspace footer.session-composer')
+      &&document.getElementById('sessionScroll')?.dataset.taskId===String(sessionTarget.id||'')
+    );
     const composerHasText=isSessionComposerEl&&Boolean(String(activeEl?.value||'').trim());
     const changed=stateChanged||officeDetailRefreshed||autoAckedNow||forceRender||activeThread?.updated!==prevUpdated||(activeThread?.messages?.length||0)!==prevCount;
     const activeIsEditable=Boolean(activeEl&&(activeEl.matches?.('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),textarea,[contenteditable="true"]'))&&!isSessionComposerEl);
     const busyOfficeInput=(typeof officeState!=='undefined'&&officeState.diyMode&&['diyPetName','diyProfileAlias','diyStationLabel','diyBlueprintBox'].includes(activeId))
-      ||Boolean(document.getElementById('apPopover'))
-      ||Boolean(document.getElementById('apAtPopover'))
-      ||Boolean(document.getElementById('apModelParamsPopover'))
+      ||(!canPatchSessionInPlace&&hasOpenInteractivePop)
       ||Boolean(document.getElementById('apOverviewPopover'))
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
       ||Boolean(activeEl?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card,#settingsModalRoot'))
-      ||(isSessionComposerEl&&composerHasText&&!forceRender&&!sesStatusChanged)
+      ||(!canPatchSessionInPlace&&isSessionComposerEl&&composerHasText&&!forceRender&&!sesStatusChanged)
       ||(quiet&&activeIsEditable&&!forceRender)
-      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
+      ||(!canPatchSessionInPlace&&['sessionActiveAgent','sessionFollowupAgent','sessionFollowupMode'].includes(activeId))
+      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
       ||Boolean(activeEl?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if((sseHandledQuietly||sessionStableQuietly)&&!officeDetailRefreshed&&!forceRender&&!sesStatusChanged){
       if(typeof shell==='function')shell({syncSidebarOnly:Boolean(sseHandledQuietly&&!autoAckedNow&&!stateChanged)});
     }else if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
       const patchedOffice=quiet&&page==='office'&&changed&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace();
-      if(!patchedOffice&&(!busyOfficeInput||forceRender||sesStatusChanged)){
-        const savedFocus=isSessionComposerEl
-          ?{id:activeId,val:String(activeEl.value||''),start:activeEl.selectionStart,end:activeEl.selectionEnd}
-          :null;
-        if(!quiet||activeThread?.messages?.length!==prevCount)pinChatBottom=true;
-        render({quietPoll:Boolean(quiet&&!forceRender)});
-        if(savedFocus){
-          const targetId=document.getElementById(savedFocus.id)
-            ?savedFocus.id
-            :(savedFocus.id==='officeComposerInput'?'sessionFollowupInput':'officeComposerInput');
-          const nextEl=document.getElementById(targetId);
-          if(nextEl&&!nextEl.disabled){
-            if(savedFocus.val&&!nextEl.value){
-              nextEl.value=savedFocus.val;
-              if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(nextEl);
-            }
-            try{
-              nextEl.focus({preventScroll:true});
-              if(typeof savedFocus.start==='number'&&typeof savedFocus.end==='number'){
-                nextEl.setSelectionRange(savedFocus.start,savedFocus.end);
+      if(!patchedOffice){
+        if(!canPatchSessionInPlace&&hasOpenInteractivePop){
+          if(typeof _apDeferredRenderAfterPopover!=='undefined')_apDeferredRenderAfterPopover=true;
+        }else if(!busyOfficeInput||forceRender||sesStatusChanged||canPatchSessionInPlace){
+          const savedFocus=isSessionComposerEl
+            ?{id:activeId,el:activeEl,val:String(activeEl.value||''),start:activeEl.selectionStart,end:activeEl.selectionEnd}
+            :null;
+          if(!quiet||activeThread?.messages?.length!==prevCount)pinChatBottom=true;
+          const keepComposerQuiet=Boolean(
+            (quiet&&!forceRender)
+            ||(canPatchSessionInPlace&&(hasOpenInteractivePop||activeInSessionComposer||quiet))
+          );
+          render({quietPoll:keepComposerQuiet});
+          if(savedFocus&&!savedFocus.el?.isConnected){
+            const targetId=document.getElementById(savedFocus.id)
+              ?savedFocus.id
+              :(savedFocus.id==='officeComposerInput'?'sessionFollowupInput':'officeComposerInput');
+            const nextEl=document.getElementById(targetId);
+            if(nextEl&&!nextEl.disabled){
+              if(savedFocus.val&&!nextEl.value){
+                nextEl.value=savedFocus.val;
+                if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(nextEl);
               }
-            }catch{}
+              try{
+                nextEl.focus({preventScroll:true});
+                if(typeof savedFocus.start==='number'&&typeof savedFocus.end==='number'){
+                  nextEl.setSelectionRange(savedFocus.start,savedFocus.end);
+                }
+              }catch{}
+            }
           }
         }
       }
