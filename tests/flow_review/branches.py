@@ -733,11 +733,14 @@ def _run_office_diy_degraded(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox)
     def _s4():
         page.locator('#settingsNav [data-cmd="page"][data-key="settings"], [data-cmd="opensettings"]').first.click()
         page.locator("#settingsModalRoot").wait_for(state="visible")
-        page.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-computer"]').click()
-        page.locator("#settingsModalRoot #set-sec-computer").wait_for(state="visible")
-        return "Inspected Computer & Browser Pool settings (isolated pool posture)"
+        assert page.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-computer"]').count() == 0
+        page.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-appearance"]').click()
+        page.locator("#settingsModalRoot #set-sec-appearance [data-cmd='togglenotchpet']").wait_for(state="visible")
+        page.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-devices"]').click()
+        page.locator("#settingsModalRoot #set-sec-devices").wait_for(state="visible")
+        return "Inspected Appearance (Notch Pet) & Devices (on-demand tab/screen auth) settings"
 
-    ctx.step("settings-computer-browser-pool", "设置中心：电脑操控与隔离浏览器池面板", page, _s4)
+    ctx.step("settings-appearance-and-devices", "设置中心：外观桌宠与设备按需授权面板", page, _s4)
 
     def _s5():
         page.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-models"]').click()

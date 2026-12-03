@@ -446,7 +446,7 @@ function renderAutopilotPanelHtml(opts = {}) {
   const channelHint = opts.showChannelHint && !channelsConnected
     ? `<div class="ap-channel-skip-bar">
         <span>未接外部消息源：直接对话或下目标会自动跳过「消息接收 / 加工」，直接从拆解与执行切入。</span>
-        <button type="button" class="textlink" data-cmd="opensettings" data-key="set-sec-channels">去接入飞书 / 邮件 ›</button>
+        <button type="button" class="textlink" data-cmd="opensettings" data-key="set-sec-sources">去接入飞书 / 邮件 ›</button>
       </div>`
     : '';
   return `<section class="ap-autopilot-panel" aria-label="默认流程自动推进模式">

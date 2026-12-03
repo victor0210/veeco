@@ -254,21 +254,24 @@ def main():
             b.wait_for_timeout(80)
             capture(b, "06b-settings-dark")
             b.evaluate("document.documentElement.dataset.theme = 'light'")
-            # Switch to Computer & Browser tab, toggle Notch Pet off -> close Settings -> restore via left rail shortcut
-            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-computer"]').click()
-            b.locator("#settingsModalRoot #set-sec-computer").wait_for()
-            assert b.locator('#settingsModalRoot #set-sec-computer [data-cmd="togglenotchpet"]').count() == 1
+            # Computer & Browser tab was merged away; Notch Pet lives in Appearance, legacy deep-link routes to Devices
+            assert b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-computer"]').count() == 0
+            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-appearance"]').click()
+            b.locator("#settingsModalRoot #set-sec-appearance").wait_for()
+            assert b.locator('#settingsModalRoot #set-sec-appearance [data-cmd="togglenotchpet"]').count() == 1
             assert b.locator('#notchPetToggle[data-cmd="togglenotchpet"]').count() == 1
             with b.expect_response(lambda res: res.url.endswith("/api/notch/config") and res.status == 200):
-                b.locator('#settingsModalRoot #set-sec-computer [data-cmd="togglenotchpet"]').click()
-            assert b.locator('#settingsModalRoot #set-sec-computer [data-cmd="togglenotchpet"]').get_attribute("aria-checked") == "false"
+                b.locator('#settingsModalRoot #set-sec-appearance [data-cmd="togglenotchpet"]').click()
+            assert b.locator('#settingsModalRoot #set-sec-appearance [data-cmd="togglenotchpet"]').get_attribute("aria-checked") == "false"
             b.locator('#settingsModalRoot .set-modal-close').click()
             b.locator("#settingsModalRoot").wait_for(state="hidden")
             with b.expect_response(lambda res: res.url.endswith("/api/notch/config") and res.status == 200):
                 b.locator('#notchPetToggle').click()
             click(b, "接入与设置")
-            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-computer"]').click()
-            assert b.locator('#settingsModalRoot #set-sec-computer [data-cmd="togglenotchpet"]').get_attribute("aria-checked") == "true"
+            b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-appearance"]').click()
+            assert b.locator('#settingsModalRoot #set-sec-appearance [data-cmd="togglenotchpet"]').get_attribute("aria-checked") == "true"
+            b.evaluate("() => command('opensettings', 'set-sec-computer')")
+            b.locator("#settingsModalRoot #set-sec-devices").wait_for()
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-ai"]').click()
             b.locator("#settingsModalRoot #set-sec-ai").wait_for()
             # Manually enable codex + antigravity from candidates before entering Pixel Office.

@@ -136,12 +136,12 @@
 
 ## 5. 浏览器池与远程桥接规范（`VEECO-BROW`）
 
-### `VEECO-BROW-001` · 默认隔离浏览器池与单页扩展护栏
+### `VEECO-BROW-001` · 默认隔离浏览器池、非生产 Store 隔离与单页扩展护栏
 - **状态**：`active`
-- **适用范围**：`workbench/browser_pool.py`、`workbench/tab_bridge.py`、`extensions/veeco-tab-bridge/`、`workbench/remote_screen.py`
-- **规则**：默认强制使用独立隔离 Chrome 池（端口 `9301–9304`），严禁静默触碰个人日常 Chrome；单标签页扩展仅申请最小权限（`activeTab` + `scripting`），须经 SHA-256 口令与 `tab_id + origin` 双锁定，任务完结自动收回授权；远程受控投屏保持降帧（`<= 2 fps`）与空闲自动断流（`120s`）。
-- **验证方式**：`tests/test_browser_pool.py`、`tests/test_wave2_wave3_extensions_nodes.py`。
-- **权威出处**：[docs/产品演进路线图.md](../../../../docs/产品演进路线图.md)
+- **适用范围**：`workbench/browser_pool.py`、`workbench/store.py`、`workbench/server.py`、`workbench/tab_bridge.py`、`extensions/veeco-tab-bridge/`、`workbench/remote_screen.py`、`static/views.js`
+- **规则**：默认强制使用独立隔离 Chrome 池（端口 `9301–9304`），严禁静默触碰个人日常 Chrome；非默认 `.runtime` 的 `Store`（如单元测试临时目录或隔离沙盒，即使未显式注入 `APLIOT_BROWSER_POOL_DIR`）必须经 `pool_root_for_store()` / `pool_root_for_db()` 自动隔离至 `<store_root>/browser-pool`，严禁写入本机 `~/.apliot/browser-pool/registry.json` 耗尽自定义端口池（`9305–9349`），且启动与查询时自动清理已删组织线的孤儿 `line_*` 槽位；设置页不平铺底层驱动或 CDP 端口列表（专属浏览器接管统一走工作台顶栏/菜单入口，桌宠归入 `#set-sec-appearance`，单页扩展与受控桌面接管归入 `#set-sec-devices`）；单标签页扩展仅申请最小权限（`activeTab` + `scripting`），须经 SHA-256 口令与 `tab_id + origin` 双锁定，任务完结自动收回授权；远程受控投屏保持降帧（`<= 2 fps`）与空闲自动断流（`120s`）。
+- **验证方式**：`tests/test_browser_pool.py`（含 `test_store_isolated_pool_root_and_orphan_line_prune`）、`tests/verify_settings_cleanup_ui.py`、`tests/test_wave2_wave3_extensions_nodes.py`。
+- **权威出处**：[docs/产品演进路线图.md](../../../../docs/产品演进路线图.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
 
 ---
 

@@ -542,10 +542,12 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     cua_hint = "优先调用 `cua-driver`（MCP `cua-driver` 工具或 `cua-driver call` 命令行，支持后台不抢焦点读取桌面窗口控件树，操作浏览器时须严格遵守下文隔离规则），也可" if cua.driver_bin() else "可"
     runner = str(job.get("runner") or "codex").strip().lower()
     explicit_slot = str(job.get("browser_slot") or "").strip().lower()
+    bp_root_raw = str(job.get("browser_pool_root") or "").strip()
+    bp_root = Path(bp_root_raw) if bp_root_raw else None
     if explicit_slot:
-        slot_info = browser_pool.slot_spec(explicit_slot, create_custom=True)
+        slot_info = browser_pool.slot_spec(explicit_slot, create_custom=True, root=bp_root)
     else:
-        slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+        slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False, root=bp_root)
     tab_group_name = f"{runner}:{job.get('line') or 'personal'}"
     browser_note = (
         f"【浏览器强隔离规则（必守）】除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
@@ -1415,10 +1417,14 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 if cur_path:
                     env["PATH"] = cur_path
                 explicit_slot = str(job.get("browser_slot") or "").strip().lower()
+                bp_root_raw = str(job.get("browser_pool_root") or "").strip()
+                bp_root = Path(bp_root_raw) if bp_root_raw else None
                 if explicit_slot:
-                    runner_slot = browser_pool.slot_spec(explicit_slot, create_custom=True)
+                    runner_slot = browser_pool.slot_spec(explicit_slot, create_custom=True, root=bp_root)
                 else:
-                    runner_slot = browser_pool.slot_spec(job["runner"] if job["runner"] in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False)
+                    runner_slot = browser_pool.slot_spec(job["runner"] if job["runner"] in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False, root=bp_root)
+                if bp_root_raw and not env.get("APLIOT_BROWSER_POOL_DIR"):
+                    env["APLIOT_BROWSER_POOL_DIR"] = bp_root_raw
                 env["APLIOT_BROWSER_SLOT"] = runner_slot["slot"]
                 env["APLIOT_BROWSER_CDP_URL"] = runner_slot["cdp_url"]
                 env["APLIOT_BROWSER_TAB_GROUP"] = f"{runner}:{job.get('line') or 'personal'}"

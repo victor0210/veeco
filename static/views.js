@@ -15,6 +15,7 @@ const ICONS = {
     search: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
     check: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
     alert: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+    bell: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
     arrow: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
     chevronDown: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
     copy: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
@@ -4949,30 +4950,25 @@ function sourceRowIcon(kind){
 function deviceRowIcon(name){
   return /iphone|android|mobile|手机|ipad|pixel|xiaomi|huawei/i.test(String(name||''))?ICONS.phone:ICONS.laptop;
 }
+function normalizeSettingsSection(sec){
+  if(sec==='set-sec-computer')return 'set-sec-devices';
+  if(sec==='set-sec-channels')return 'set-sec-sources';
+  return sec||'set-sec-ai';
+}
 function settingsView(opts={}){
   const isModal=Boolean(opts?.modal);
   const sources=scoped(data.sources),targets=scoped(data.targets);
-  const cu=data.computer_use||{};
-  const bp=data.browser_pool||{};
-  const bpSlots=Array.isArray(bp.slots)?bp.slots:[];
   const notchOn=data?.notch_pet?.enabled!==false;
-  const cuRows=[
-    {icon:ICONS.pet,name:'刘海屏 Agent 桌宠',tag:notchOn?'桌面常驻':'已隐藏',desc:'在 Mac 顶部刘海或状态栏以像素小人实时展示各 Agent 状态，悬停看动态、点击直达任务',tone:notchOn?'ok':'off',hideChip:true,label:notchOn?'已开启':'已隐藏',action:`<button type="button" role="switch" aria-checked="${notchOn}" aria-label="刘海屏 Agent 桌宠开关" class="ap-switch ${notchOn?'is-on':''}" data-cmd="togglenotchpet"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`},
-    {icon:ICONS.laptop,name:cu.driver?.name||'Cua Driver (MIT)',tag:cu.driver?.available?'macOS AX':'',desc:cu.driver?.available?'桌面控件树与系统能力已就绪，允许员工操作授权窗口':'未检测到桌面驱动（仅影响桌面 App 操控；专属浏览器仍可用）',tone:cu.driver?.available?'ok':'warn',label:cu.driver?.available?'已就绪':'未安装'},
-    ...bpSlots.map(s=>{
-      const portMatch=String(s.cdp_url||'').match(/:(\d+)$/);
-      const portTag=portMatch?(':'+portMatch[1]):'';
-      return {
-        icon:ICONS.globe,
-        name:s.label||s.slot,
-        tag:portTag,
-        desc:`持久化隔离窗口（不串号、免个人弹窗）${s.running?(s.mode==='visible'?' · 前台运行中':' · 后台运行中'):' · 按需启动'}`,
-        tone:bp.available?'ok':'warn',
-        label:bp.available?(s.running?'运行中':'就绪'):'未检测到 Chrome',
-        action:bp.available?button('实时接管','browserpool',s.slot,'btn-sm'):''
-      };
-    })
-  ];
+  const notchRow={
+    icon:ICONS.pet,
+    name:'刘海屏 Agent 桌宠',
+    tag:notchOn?'桌面常驻':'已隐藏',
+    desc:'在 Mac 顶部刘海或状态栏以像素小人实时展示各 Agent 状态，悬停看动态、点击直达任务',
+    tone:notchOn?'ok':'off',
+    hideChip:true,
+    label:notchOn?'已开启':'已隐藏',
+    action:`<button type="button" role="switch" aria-checked="${notchOn}" aria-label="刘海屏 Agent 桌宠开关" class="ap-switch ${notchOn?'is-on':''}" data-cmd="togglenotchpet"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`,
+  };
   const subHealth=data.subsystem_health||{};
   const degradedSubs=Object.entries(subHealth).filter(([,v])=>v&&v.status==='degraded').map(([k,v])=>({
     icon:ICONS.wrench,name:`可选后台通道 · ${k}`,desc:v.detail||'初始化异常（已自动隔离，不阻塞工作台运行）',tone:'off',label:'已跳过',
@@ -5062,9 +5058,9 @@ function settingsView(opts={}){
     })),
     ...(!tabGrants.length?[{
       icon:ICONS.globe,
-      name:'单标签页显式授权扩展（extensions/veeco-tab-bridge）',
+      name:'单标签页显式授权（Chrome 扩展）',
       tag:'Opt-In',
-      desc:'默认仍坚守隔离浏览器池；仅当用户主动授权指定页才可读该页只读摘要，任务完成自动收回',
+      desc:'仅对手动授权的指定网页读取只读摘要，任务完成自动收回',
       tone:'info',
       label:'按需启用',
       action:button('新建授权','tabgrant','','btn-sm'),
@@ -5086,7 +5082,7 @@ function settingsView(opts={}){
       tag:'≤2 FPS',
       desc:'遇到非浏览器桌面弹窗时按需开启，120s 无操作自动断流，不常驻录屏',
       tone:'info',
-      label:'已就绪',
+      label:'按需启用',
       action:button('开启接管','rscreenstart','','btn-sm'),
     }]:[]),
   ];
@@ -5173,14 +5169,10 @@ function settingsView(opts={}){
       sections:[],
       foot:''},
     {id:'set-sec-appearance',navLabel:'外观与界面',navIcon:ICONS.palette,navCount:'',
-      title:'外观与界面',desc:'统一配置全局颜色主题、任务会话阅读皮肤与界面语言',
+      title:'外观与界面',desc:'统一配置全局颜色主题、任务会话阅读皮肤、刘海屏桌宠与界面语言',
       customBody:appearanceBody,
-      sections:[['',[localeRow]]],
+      sections:[['',[notchRow,localeRow]]],
       foot:''},
-    {id:'set-sec-computer',navLabel:'电脑与浏览器',navIcon:ICONS.laptop,navCount:bpSlots.length?String(bpSlots.length):'',
-      title:'电脑与专属浏览器',desc:'给每个员工独立隔离的 Chrome 窗口与桌面操控授权，互不抢个人浏览器',
-      actions:button('打开实时接管台','browserpool','antigravity','btn-sm')+button('新建单标签授权','tabgrant','','btn-sm'),
-      sections:[['隔离浏览器池与桌面驱动',cuRows],['单标签页显式授权（Chrome 扩展）',tabRows],['受控桌面接管（按需低帧率）',rScreenRows]]},
     {id:'set-sec-sources',navLabel:'消息来源',navIcon:ICONS.inbox,navCount:sources.length?String(sources.length):'',
       title:'消息来源',desc:'飞书群、周报或邮箱线索进入待确认池，经你确认才变正式任务',
       actions:button('绑定飞书会话','imsource','','btn-sm')+button('绑定周报群','weeklybind','','btn-sm')+button('添加来源','source','','btn-sm'),
@@ -5191,12 +5183,13 @@ function settingsView(opts={}){
       sections:[['',[{icon:ICONS.fileText,name:'本工作台',tag:'默认',desc:'默认交付位置，支持在线阅读、对比与下载产物',tone:'ok',label:'默认'},
         ...targets.map(t=>({icon:ICONS.sendOut,name:t.name,tag:t.kind,desc:lineName(t.line)+' · 授权回写目标',tone:'ok',label:'已授权'}))]]]},
     {id:'set-sec-devices',navLabel:'设备与安全',navIcon:ICONS.shield,navCount:(data.devices||[]).length?String((data.devices||[]).length):'',
-      title:'设备与安全',desc:'管理当前配对的手机伴侣、远程 SSH 执行节点、移动推送与运行环境',
+      title:'设备与安全',desc:'管理当前配对的手机伴侣、远程 SSH 执行节点、按需页面/桌面授权与运行环境',
       actions:button('连接手机与配对','connectmobile','','btn-sm')+button('添加 SSH 节点','sshnew','','btn-sm')+(staleDesktopCount?button(`清理旧桌面会话 (${staleDesktopCount})`,'cleanupdevices','','btn-sm subtle'):''),
       sections:[
         ['已配对终端',(data.devices||[]).map(d=>({icon:deviceRowIcon(d.name),name:d.name,desc:d.current?'正在使用的这台设备':'配对到期 '+time(d.until),tone:d.current?'ok':'info',label:d.current?'当前设备':'已配对',action:d.current?'':button('断开设备','revoke',d.id,'btn-sm subtle')}))],
         ['运行环境与移动推送',[platRow,relayRow]],
         ['远程 SSH 执行节点（Linux / macOS）',sshRows],
+        ['按需单页授权与桌面接管',[...tabRows,...rScreenRows]],
       ],
       foot:button('退出此设备','logout','','btn-sm subtle')},
   ];
@@ -5211,7 +5204,8 @@ function settingsView(opts={}){
   const effectiveOk=okCount+totalHealthyAgentCount+(provReady?1:0);
   const first=warnRows[0];
   const firstGroupId=first?(groups.find(g=>[...g.sections,...(g.diagSections||[])].some(([,r])=>r.includes(first)))?.id||''):'';
-  const activeId=groups.some(g=>g.id===settingsSection)?settingsSection:groups[0].id;
+  const normSection=normalizeSettingsSection(settingsSection);
+  const activeId=groups.some(g=>g.id===normSection)?normSection:groups[0].id;
   const activeGroup=groups.find(g=>g.id===activeId)||groups[0];
 
   const navItemsHtml=groups.map(g=>{

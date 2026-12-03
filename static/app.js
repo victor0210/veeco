@@ -3336,11 +3336,12 @@ async function command(cmd,key,triggerEl=null){
         break;
       }
       let scrollRouting=false;
-      if(key==='set-sec-routing'){
+      const nextSec=key?(typeof normalizeSettingsSection==='function'?normalizeSettingsSection(key):key):'';
+      if(nextSec==='set-sec-routing'){
         settingsSection='set-sec-routing';
         scrollRouting=true;
-      }else if(key){
-        settingsSection=key;
+      }else if(nextSec){
+        settingsSection=nextSec;
       }
       if(typeof isMobileViewport==='function'&&isMobileViewport()){
         settingsOpen=false;
@@ -4441,7 +4442,7 @@ async function command(cmd,key,triggerEl=null){
       hint('使用本机已登录的 lark-cli 轮询该会话，新消息进入所选组织线的待确认，不会向群内发送内容。'),'绑定会话'));setVal('line',line||defaultFallbackLine());break;
     case 'verifyagent':{const r=await api('/api/agent/verify',{});data=r.state;render();toast((r.test?.provider?r.test.provider+' ':'DeepSeek ')+'接口连通正常');break;}
     case 'settingsjump':{
-      settingsSection=key||'set-sec-ai';
+      settingsSection=typeof normalizeSettingsSection==='function'?normalizeSettingsSection(key):(key||'set-sec-ai');
       render();
       const sc=document.querySelector('#settingsModalRoot .set-pane-scroll, .settings-page .set-pane-scroll');
       if(sc)sc.scrollTop=0;
@@ -5766,7 +5767,7 @@ async function command(cmd,key,triggerEl=null){
       }
       break;}
     case 'settingssec':{
-      if(key){settingsSection=key;if(!isMobileViewport?.())settingsOpen=true;else page='settings';render();}
+      if(key){settingsSection=typeof normalizeSettingsSection==='function'?normalizeSettingsSection(key):key;if(!isMobileViewport?.())settingsOpen=true;else page='settings';render();}
       break;}
     case 'toggleroutingbriefplan':{
       const nextVal=!(data?.providers?.routing?.brief_plan!==false);

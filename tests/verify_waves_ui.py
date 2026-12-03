@@ -357,10 +357,11 @@ def main():
             b.locator('.ap-qa-card button[type="submit"]').click()
             b.wait_for_function("() => !document.querySelector('.ap-qa-card')")
 
-            # 4. Settings: Computer & Tab Bridge + Remote Screen
+            # 4. Settings: Devices (merged Tab Bridge + Remote Screen + SSH Nodes + Relay/Push)
             b.locator('#settingsNav [data-cmd="page"][data-key="settings"]').click()
             b.locator("#settingsModalRoot #set-sec-ai").wait_for()
-            b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-computer"]').click()
+            assert b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-computer"]').count() == 0
+            b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-devices"]').click()
             b.locator('#settingsModalRoot [data-cmd="tabgrant"]').first.click()
             b.locator("#modal #tabgrantform").wait_for()
             _assert_no_bare_selects(b)
@@ -374,7 +375,6 @@ def main():
             b.locator('#settingsModalRoot [data-cmd="tabrevoke"]').click()
 
             # 5. Settings: Devices + SSH Nodes + Relay/Push
-            b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-devices"]').click()
             b.locator('#settingsModalRoot [data-cmd="sshnew"]').first.click()
             b.locator("#modal #sshnodeform").wait_for()
             _assert_no_bare_selects(b)

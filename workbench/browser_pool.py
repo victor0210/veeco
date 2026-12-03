@@ -450,6 +450,9 @@ _SPECIAL_KEYS = {
 }
 
 
+_DEFAULT_RUNTIME_DIR = (Path(__file__).resolve().parent.parent / ".runtime").resolve()
+
+
 def pool_root() -> Path:
     env = (os.getenv("APLIOT_BROWSER_POOL_DIR") or "").strip()
     root = Path(env).expanduser() if env else (Path.home() / ".apliot" / "browser-pool")
@@ -459,6 +462,78 @@ def pool_root() -> Path:
     except OSError:
         pass
     return root
+
+
+def pool_root_for_store(store_or_db_root: Path | str | None = None) -> Path:
+    """Resolve isolated browser-pool root for non-default Store dirs (e.g. unit tests / sandboxes)."""
+    env = (os.getenv("APLIOT_BROWSER_POOL_DIR") or "").strip()
+    if env:
+        return pool_root()
+    if store_or_db_root:
+        try:
+            resolved = Path(store_or_db_root).expanduser().resolve()
+            if resolved.is_file():
+                resolved = resolved.parent
+            if resolved != _DEFAULT_RUNTIME_DIR:
+                custom_root = resolved / "browser-pool"
+                custom_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                try:
+                    custom_root.chmod(0o700)
+                except OSError:
+                    pass
+                return custom_root
+        except OSError:
+            pass
+    return pool_root()
+
+
+def pool_root_for_db(db) -> Path:
+    """Resolve browser-pool root matching the SQLite connection's Store directory."""
+    env = (os.getenv("APLIOT_BROWSER_POOL_DIR") or "").strip()
+    if env:
+        return pool_root()
+    try:
+        row = db.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2] or "") if row and len(row) > 2 else ""
+        if db_file:
+            return pool_root_for_store(Path(db_file).parent)
+        import tempfile
+        mem_root = Path(tempfile.gettempdir()) / f"apliot-mem-bp-{os.getpid()}"
+        mem_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return mem_root
+    except Exception:
+        return pool_root()
+
+
+def prune_orphan_line_slots(valid_line_ids: list[str] | set[str], *, root: Path | None = None) -> list[str]:
+    """Remove non-running auto-created `line_*` custom slots whose org lines no longer exist."""
+    r, profiles_dir, state_dir = _ensure_dirs(root)
+    keep_slots = {line_slot_name(str(lid)) for lid in (valid_line_ids or []) if str(lid or "").strip()}
+    reg = _load_registry(r)
+    removed: list[str] = []
+    for slot in list(reg.keys()):
+        if slot in DEFAULT_SLOTS or not slot.startswith("line_") or slot in keep_slots:
+            continue
+        meta = reg.get(slot)
+        port = int(meta.get("port") or 0) if isinstance(meta, dict) else 0
+        if port and _port_open(port, timeout=0.03):
+            continue
+        reg.pop(slot, None)
+        removed.append(slot)
+        for sf in (state_dir / f"{slot}.json", state_dir / f"{slot}.groups.json"):
+            try:
+                sf.unlink(missing_ok=True)
+            except OSError:
+                pass
+        prof_dir = profiles_dir / slot
+        try:
+            if prof_dir.is_dir() and not any(prof_dir.iterdir()):
+                prof_dir.rmdir()
+        except OSError:
+            pass
+    if removed:
+        _save_registry(r, reg)
+    return removed
 
 
 def _ensure_dirs(root: Path | None = None) -> tuple[Path, Path, Path]:
@@ -695,12 +770,12 @@ def _pick_target(tabs: list[dict], target_id: str | None = None, state: dict | N
     return tabs[0] if tabs else None
 
 
-def fast_slots_summary() -> dict:
+def fast_slots_summary(*, root: Path | None = None) -> dict:
     """Fast non-blocking snapshot summary (<5ms) suitable for /api/state polling."""
     has_chrome = chrome_available()
     slots = []
     running_count = 0
-    for spec in _all_slot_specs():
+    for spec in _all_slot_specs(root=root):
         is_up = _port_open(spec["port"], timeout=0.03)
         st = _read_state_file(spec["state_file"]) if is_up else {}
         if is_up:
@@ -769,9 +844,9 @@ def _slot_status_for_spec(spec: dict) -> dict:
     }
 
 
-def list_slots() -> list[dict]:
+def list_slots(*, root: Path | None = None) -> list[dict]:
     """Full status of all configured slots including open page tabs for running browsers."""
-    return [_slot_status_for_spec(spec) for spec in _all_slot_specs()]
+    return [_slot_status_for_spec(spec) for spec in _all_slot_specs(root=root)]
 
 
 def get_slot_status(slot_name: str) -> dict:

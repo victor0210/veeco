@@ -1088,3 +1088,38 @@ class BrowserPoolTests(unittest.TestCase):
                 self.assertEqual(res["group"]["color"], "green")
                 self.assertEqual(res["lease"]["generation"], 1)
                 m_ctrl.assert_called_once()
+
+    def test_store_isolated_pool_root_and_orphan_line_prune(self) -> None:
+        from workbench.server import mutate
+        from workbench.store import Store, claim, confirm, create_candidate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_global = Path(tmp) / "fake-global-pool"
+            isolated_store_dir = Path(tmp) / "isolated-store"
+            env_overrides = {k: v for k, v in os.environ.items() if k != "APLIOT_BROWSER_POOL_DIR"}
+            with patch.dict(os.environ, env_overrides, clear=True), \
+                 patch.object(browser_pool, "pool_root", return_value=fake_global):
+                st = Store(isolated_store_dir)
+                with st.tx() as db:
+                    lid = mutate(db, "/api/line", {"name": "TempLine", "git_mode": "readonly"})["id"]
+                    cid = create_candidate(db, {
+                        "line": lid, "title": "隔离池测试", "body": "检查槽位目录",
+                        "flow": "brief", "agent": "codex", "reviewer": "codex",
+                    })
+                    confirm(db, [{"id": cid, "version": 1}])
+                    job = claim(db, {"codex"})
+                self.assertIsNotNone(job)
+                expected_bp = (isolated_store_dir / "browser-pool").resolve()
+                self.assertEqual(Path(job["browser_pool_root"]).resolve(), expected_bp)
+                self.assertFalse((fake_global / "registry.json").exists())
+                self.assertTrue((expected_bp / "registry.json").is_file())
+
+                # Manual non-line slot + orphan line slot + live line slot
+                browser_pool.slot_spec("crm-qa", create_custom=True, root=expected_bp)
+                browser_pool.slot_for_line("deleted-line-id", "已删业务线", create=True, root=expected_bp)
+                removed = browser_pool.prune_orphan_line_slots(["personal", lid], root=expected_bp)
+                self.assertEqual(removed, ["line_deleted-line-id"])
+                reg_after = browser_pool._load_registry(expected_bp)
+                self.assertIn("crm-qa", reg_after)
+                self.assertIn(browser_pool.line_slot_name(lid), reg_after)
+                self.assertNotIn("line_deleted-line-id", reg_after)

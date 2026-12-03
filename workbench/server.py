@@ -260,7 +260,10 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     prov_state = providers.list_providers(db, store_root)
     avail_agents = sorted(available())
     cu_caps = computer_use_capabilities()
-    bp_summary = cu_caps.get("browser_pool") or browser_pool.fast_slots_summary()
+    bp_root = browser_pool.pool_root_for_store(store_root)
+    bp_summary = browser_pool.fast_slots_summary(root=bp_root)
+    if isinstance(cu_caps, dict):
+        cu_caps = {**cu_caps, "browser_pool": bp_summary}
     out = {
         "weekly_packets":rows(db,"SELECT p.candidate,p.week,p.included,p.skipped,p.start,p.cutoff,b.workflow FROM weekly_packets p JOIN weekly_bindings b ON b.source=p.source WHERE p.candidate IS NOT NULL"),
         "workflows":workflows.listing(db),
@@ -1074,9 +1077,12 @@ def mutate(db,path,data,store_root=None):
 
 
 def handler(store, secure=False, *, local_desktop=False):
+    bp_root = browser_pool.pool_root_for_store(store.root)
     try:
         with store.tx() as db:
             providers.sync_runtime_overrides(db, store.root)
+            live_line_ids = [r["id"] for r in rows(db, "SELECT id FROM lines")]
+        browser_pool.prune_orphan_line_slots(live_line_ids, root=bp_root)
     except Exception:
         pass
 
@@ -1720,16 +1726,17 @@ def handler(store, secure=False, *, local_desktop=False):
                 with store.tx() as db:
                     self.session(db)
                     line_rows = rows(db, "SELECT id, name FROM lines ORDER BY id")
+                browser_pool.prune_orphan_line_slots([lr["id"] for lr in line_rows], root=bp_root)
                 line_slots = {}
                 for lr in line_rows:
                     try:
-                        sp = browser_pool.slot_for_line(lr["id"], lr["name"], create=True)
+                        sp = browser_pool.slot_for_line(lr["id"], lr["name"], create=True, root=bp_root)
                         line_slots[lr["id"]] = sp["slot"]
                     except Exception:
                         pass
                 self.reply(200, {
                     "available": browser_pool.chrome_available(),
-                    "slots": browser_pool.list_slots(),
+                    "slots": browser_pool.list_slots(root=bp_root),
                     "line_slots": line_slots,
                     "shared_slot": browser_pool.SHARED_PRIMARY_SLOT,
                     "default_bg_mode": browser_pool.default_bg_mode(),

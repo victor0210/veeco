@@ -1861,16 +1861,19 @@ def claim(db, available, line=None, *, remote=False):
                     "exec_mode": tr["exec_mode"], "at": tr["at"], "text": txt,
                 })
         browser_slot = ""
+        browser_pool_root = ""
         try:
             scope_row = db.execute("SELECT value FROM meta WHERE key=?", ("browser:slot_scope",)).fetchone()
             slot_scope = str(scope_row["value"] or "line").strip().lower() if scope_row else "line"
             from . import browser_pool
+            bp_root = browser_pool.pool_root_for_db(db)
+            browser_pool_root = str(bp_root)
             if slot_scope == "shared":
                 browser_slot = browser_pool.SHARED_PRIMARY_SLOT
             elif slot_scope != "agent":
                 lrow = db.execute("SELECT name FROM lines WHERE id=?", (c["line"],)).fetchone()
                 lname = str(lrow["name"] or "") if lrow else ""
-                browser_slot = browser_pool.slot_for_line(c["line"], lname, create=True)["slot"]
+                browser_slot = browser_pool.slot_for_line(c["line"], lname, create=True, root=bp_root)["slot"]
         except Exception:
             browser_slot = ""
         try:
@@ -1898,7 +1901,7 @@ def claim(db, available, line=None, *, remote=False):
             )
         except Exception:
             pass
-        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"lease":lease,"notes":notes,"attachments":atts,
+        return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
