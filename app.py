@@ -135,7 +135,7 @@ def main():
                     )
         except Exception:
             pass
-        workers = max(1, min(8, int(os.getenv("APLIOT_WORKERS", "4") or 4)))
+        workers = max(1, min(12, int(os.getenv("APLIOT_WORKERS", "8") or 8)))
         _start_daemon("knowledge_sync", "workbench.knowledge", "sync_loop")
         for worker_idx in range(workers):
             _start_daemon(f"worker_{worker_idx}", "workbench.agents", "loop", kwargs_dict={"handle_release": worker_idx == 0})

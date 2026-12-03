@@ -670,12 +670,7 @@ def main():
             b.locator("#officeBriefingBubble .cf-work-summary").click()
             assert not b.evaluate("Boolean(document.querySelector('#officeBriefingBubble details.cf-work-details')?.open)")
             assert b.locator("#officeBriefingBubble .cf-work-live-line").is_visible()
-            # Inline Priority picker updates immediately without opening any heavy modal
-            with b.expect_response(lambda res: res.url.endswith("/api/task/action") and res.status == 200):
-                pick_option(b, "briefingPrioritySelect", "2")
-            assert "优先级 · 高" in b.locator('[data-picker-trigger="briefingPrioritySelect"]').inner_text()
-            with b.expect_response(lambda res: res.url.endswith("/api/task/action") and res.status == 200):
-                pick_option(b, "briefingPrioritySelect", "1")
+            assert b.locator('[data-picker-trigger="briefingPrioritySelect"]').count() == 0
             assert b.locator("dialog[open]").count() == 0
             # Polling timer isolation regression: toast() must NEVER cancel pollTimer
             poll_ok = b.evaluate("""() => {
@@ -1000,7 +995,7 @@ def main():
             b.locator(".session-workspace .briefing-live-card.cf-work-stream").wait_for()
             assert b.locator(".session-workspace .cf-work-summary").is_visible()
             assert b.locator(".session-workspace .cf-work-live-line").is_visible()
-            assert b.locator('[data-picker-trigger="sessionPrioritySelect"]').is_visible()
+            assert b.locator('[data-picker-trigger="sessionPrioritySelect"]').count() == 0
             assert b.locator(".session-stages-bar").count() == 0
             sess_align = b.evaluate("""() => {
               const st = document.querySelector('.session-workspace .session-stream')?.getBoundingClientRect();
@@ -1236,9 +1231,9 @@ def main():
             assert any(a.get("action") == "start" and int(a.get("width") or 0) >= 360 for a in bp_actions), bp_actions
             assert b.evaluate("document.querySelectorAll('#contextSidePanel select').length") == 0
             assert b.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            b.locator('#ctxPaneBrowser [data-live-menu="slots"]').click()
-            b.locator("#apLiveMenu [data-live-slot]").first.wait_for()
-            assert b.locator("#apLiveMenu [data-live-slot]").count() >= 4
+            assert b.locator('#ctxPaneBrowser [data-live-menu="slots"]').count() == 0
+            b.locator('#ctxPaneBrowser [data-live-menu="more"]').click()
+            b.locator("#apLiveMenu .ap-org-menu-item").first.wait_for()
             b.keyboard.press("Escape")
             b.locator("#apLiveMenu").wait_for(state="detached")
             b.wait_for_timeout(140)
@@ -3827,7 +3822,7 @@ def main():
             assert "已手动取消执行" in b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-msg').inner_text()
             assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-callout-err').count() == 0
             assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-work-action-hint').count() == 0
-            assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-resume').is_visible()
+            assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-resume').count() == 0
             b.locator('#officeBriefingBubble [data-office-briefing="close"]').click()
 
             # Verify sidebar row Stop button stops sess_task_id & matches Antigravity hover polish

@@ -774,7 +774,8 @@ class _AcpWorker:
 
 
 _POOL_LOCK = threading.Lock()
-_POOL: dict[tuple[str, str, str], _AcpWorker] = {}
+_POOL: dict[tuple[str, str, str], list[_AcpWorker]] = {}
+_MAX_POOL_WORKERS = 6
 _ACTIVE_SESSIONS_LOCK = threading.Lock()
 _ACTIVE_SESSIONS: dict[str, tuple[_AcpWorker, str]] = {}
 
@@ -784,11 +785,19 @@ def _get_worker(agy_bin: str, *, full_local: bool, env: dict[str, str], lane: st
     clean_lane = "quick" if str(lane or "").strip().lower() == "quick" else "main"
     key = (str(agy_bin), mode_key, clean_lane)
     with _POOL_LOCK:
-        worker = _POOL.get(key)
-        if worker is None:
-            worker = _AcpWorker(str(agy_bin), f"{mode_key}-{clean_lane}", full_local=full_local, env=env)
-            _POOL[key] = worker
-        return worker
+        bucket = _POOL.setdefault(key, [])
+        # Prefer an already-warm idle worker; if all warm workers are busy, spawn a parallel worker.
+        for w in bucket:
+            if not w.lock.locked() and w.is_alive() and not w.is_expired():
+                return w
+        for w in bucket:
+            if not w.lock.locked():
+                return w
+        if len(bucket) < _MAX_POOL_WORKERS:
+            w = _AcpWorker(str(agy_bin), f"{mode_key}-{clean_lane}-{len(bucket)}", full_local=full_local, env=env)
+            bucket.append(w)
+            return w
+        return bucket[int(time.monotonic() * 1000) % len(bucket)]
 
 
 def run_agy_acp_turn(
@@ -892,7 +901,7 @@ def warmup_pool_async(
 
 def pool_status() -> list[dict[str, Any]]:
     with _POOL_LOCK:
-        workers = list(_POOL.values())
+        workers = [w for bucket in _POOL.values() for w in bucket]
     out = []
     for w in workers:
         out.append({
@@ -907,7 +916,7 @@ def pool_status() -> list[dict[str, Any]]:
 
 def shutdown_all() -> None:
     with _POOL_LOCK:
-        workers = list(_POOL.values())
+        workers = [w for bucket in _POOL.values() for w in bucket]
         _POOL.clear()
     for w in workers:
         try:

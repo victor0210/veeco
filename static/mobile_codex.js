@@ -718,7 +718,6 @@ function mobileComposeView() {
             `<button type="button" class="mc-tool-btn ${modeMeta.cls}" data-cmd="mapprovalsheet" title="${esc(modeMeta.title)}" aria-label="选择操作审批方式">${modeMeta.icon}</button>`+
           `</div>`+
           `<div class="mc-compose-tools">`+
-            `${richPicker({ id: 'mcComposePrio', title: '调度优先级', ariaLabel: '调度优先级', layout: 'detailed', align: 'right', extraClass: 'select-pill-mc-prio', btnClass: 'mc-prio-btn', options: prioOpts })}`+
             `<button type="submit" id="mcComposeSend" class="mc-send-btn" ${cmp.busy || cmp.uploading ? 'disabled' : ''} aria-label="发送任务">${ICONS.send}</button>`+
           `</div>`+
         `</div>`+

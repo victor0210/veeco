@@ -1082,10 +1082,9 @@ function sessionView(){
             <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
             <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="supplement" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-            ${canResume?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="${verifyReceipt?'重新核对回执':'仅恢复执行'}" aria-label="${verifyReceipt?'重新核对回执':'仅恢复执行'}">${ICONS.play}</button>`:''}
+            ${canResume&&verifyReceipt?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="重新核对回执" aria-label="重新核对回执">${ICONS.play}</button>`:''}
             ${canPause&&!canStop?`<button type="button" class="icon-btn" data-cmd="pause" data-key="" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`:''}
             ${activeExecHtml}
-            ${richPicker({id:'sessionPrioritySelect',title:'调度优先级',ariaLabel:'调整任务优先级',layout:'detailed',extraClass:`select-pill-inline select-pill-ghost select-pill-prio prio-${Number(t.priority??1)}`,btnClass:`composer-picker-btn composer-ghost-picker prio-${Number(t.priority??1)}`,options:priorityPickerOptions(t.priority)})}
             ${t.release?'':`<button type="button" class="icon-btn desktop-only" data-cmd="wait" data-key="" title="等待或复查" aria-label="等待或复查">${ICONS.clock}</button>`}
             ${data.notes.length?`<button type="button" class="icon-btn desktop-only" data-cmd="reference" data-key="" title="引用知识" aria-label="引用知识">${ICONS.book}</button>`:''}
           </div>

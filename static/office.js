@@ -6975,11 +6975,10 @@ function renderInlineWorkStream(t, detail, opts = {}) {
       ? `<div class="cf-paused-msg reading">${renderOfficeRichText('brief', pausedMsg.text)}</div>`
       : `<p class="cf-paused-msg">${esc(pausedMsg.text)}</p>`;
     const tsHtml = pausedMeta.stopAt ? ` · ${time(pausedMeta.stopAt)}` : '';
-    const resumeBtnHtml = `<button type="button" class="cf-paused-resume" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>继续执行</span></button>`;
     return `<div class="briefing-live-card cf-work-stream is-paused">
       ${topTraceHtml}
       ${msgHtml}
-      <div class="cf-trace-line cf-paused-meta">${engIcon}<span>${esc(profAlias)}</span>${tsHtml}<span class="cf-paused-sep" aria-hidden="true">·</span>${resumeBtnHtml}</div>
+      <div class="cf-trace-line cf-paused-meta">${engIcon}<span>${esc(profAlias)}</span>${tsHtml}</div>
     </div>`;
   }
 
@@ -7168,9 +7167,8 @@ function renderOfficeTheater(g, avail) {
                 <div class="actions">
                   <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
                   <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="supplement" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-                  ${canResume ? button(verifyReceipt ? '直接重新核对/恢复' : '仅恢复执行', 'officetaskaction', 'resume:' + t.id, 'btn-sm') : ''}
+                  ${canResume && verifyReceipt ? button('重新核对回执', 'officetaskaction', 'resume:' + t.id, 'btn-sm') : ''}
                   ${canPause ? button('暂停后续动作', 'officetaskaction', 'pause:' + t.id, 'btn-sm') : ''}
-                  ${button('调整优先级', 'officetaskaction', 'priority:' + t.id, 'btn-sm')}
                 </div>
                 <button type="submit" class="primary">${canResume ? '补充并恢复执行 ↑' : '追加材料 ↑'}</button>
               </div>
@@ -8133,19 +8131,10 @@ function renderOfficeBriefingBubble(g, avail) {
        ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
     : `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
        <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-       ${(['blocked', 'paused', 'waiting'].includes(t.status) && !(t.status === 'waiting' && t.reason === 'plan_confirm'))
-        ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>${verifyReceipt ? '重新核对回执' : '恢复执行'}</span></button>`
-        : (canStop || (t.status === 'waiting' && t.reason === 'plan_confirm') ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}
-       ${briefingExecHtml}
-       ${richPicker({
-         id: 'briefingPrioritySelect',
-         title: '调度优先级',
-         ariaLabel: '调整任务优先级',
-         layout: 'detailed',
-         extraClass: `select-pill-briefing select-pill-ghost select-pill-prio prio-${Number(t.priority ?? 1)}`,
-         btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select prio-${Number(t.priority ?? 1)}`,
-         options: priorityPickerOptions(t.priority),
-       })}`;
+       ${verifyReceipt && ['blocked', 'paused', 'waiting'].includes(t.status)
+        ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>重新核对回执</span></button>`
+        : (canStop || ['blocked', 'paused', 'waiting'].includes(t.status) ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}
+       ${briefingExecHtml}`;
 
   if (t.status === 'done' && !t.acked_at && typeof autoAckDeliveredTask === 'function') {
     autoAckDeliveredTask(t.id);

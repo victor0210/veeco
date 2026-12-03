@@ -836,12 +836,7 @@ function _buildLiveBodyHtml(isInline) {
         ${!isExtEngine && !isNativeMode && cur?.running && cur.mode === 'visible'
           ? `<button type="button" class="btn-sm" data-live-act="park" title="零重启退回后台，不丢登录态与标签页">收回后台</button>`
           : ''}
-        ${!isExtEngine ? `<button type="button" class="ap-live-slot-chip" data-live-menu="slots" title="${isElectronCdp ? `内置 120Hz Chromium · 共享 CDP (${window.apliotNative?.capabilities?.cdpPort || 9304})` : (isNativeMode ? '原生极速浏览 · 点击切换引擎' : `切换浏览器引擎/槽位（端口 ${esc(cur.port || '')}）`)}" aria-haspopup="menu">
-          <i class="ap-opt-dot ${isNativeMode || cur.running ? 'dot-ok' : 'dot-off'}"></i>
-          <span>${esc(slotShort)}</span>
-          ${ICONS.chevronDown}
-        </button>
-        <button type="button" class="icon-btn" data-live-menu="more" title="浏览器更多操作" aria-label="浏览器更多操作" aria-haspopup="menu">${ICONS.moreDots}</button>` : ''}
+        ${!isExtEngine ? `<button type="button" class="icon-btn" data-live-menu="more" title="浏览器更多操作" aria-label="浏览器更多操作" aria-haspopup="menu">${ICONS.moreDots}</button>` : ''}
       </div>
     </div>`;
 
@@ -851,8 +846,8 @@ function _buildLiveBodyHtml(isInline) {
   } else if (_apLiveStarting) {
     stageHtml = `<div class="ap-live-empty is-loading">
       <span class="ap-live-spinner" aria-hidden="true"></span>
-      <strong>正在启动 ${esc(liveSlotDisplayName(cur.slot))}…</strong>
-      <p class="hint">后台无窗运行，全 Agent 共享稳态 Profile。</p>
+      <strong>正在启动浏览器…</strong>
+      <p class="hint">请稍候，正在准备页面环境。</p>
     </div>`;
   } else if (_apLiveError) {
     stageHtml = `<div class="ap-live-empty">
@@ -866,9 +861,7 @@ function _buildLiveBodyHtml(isInline) {
     stageHtml = `<div id="apLiveNativeHost" class="ap-live-native-host">
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
           <strong>在上方输入网址开始浏览</strong>
-          <p class="hint">${isElectronCdp
-            ? `内置真实 Chromium（120Hz 原生渲染 · 共享 CDP :${esc(window.apliotNative?.capabilities?.cdpPort || 9304)}），所有 Agent 直接共用同一登录态。`
-            : '当前为原生只读预览；如需与 Agent 共享登录态，请切回共享真浏览器。'}</p>
+          <p class="hint">在此登录的网页状态可直接供 Agent 协助处理任务。</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
@@ -880,8 +873,8 @@ function _buildLiveBodyHtml(isInline) {
         <img id="apLiveStreamImg" hidden alt="实时浏览器画面" draggable="false">
         <textarea id="apLiveImeProxy" class="ap-live-ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="浏览器键盘输入代理"></textarea>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
-          <strong>在上方输入网址，或随时人工接管</strong>
-          <p class="hint">当前使用 ${esc(liveSlotDisplayName(cur.slot))}（真有头后台无窗运行），所有 Agent 共享稳态 Profile。</p>
+          <strong>在上方输入网址开始浏览</strong>
+          <p class="hint">在此登录的网页状态可直接供 Agent 协助处理任务。</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
@@ -889,8 +882,8 @@ function _buildLiveBodyHtml(isInline) {
       </div>`;
   } else {
     stageHtml = `<div class="ap-live-empty">
-      <strong>${esc(liveSlotDisplayName(cur.slot))} 尚未运行</strong>
-      <p class="hint">点击下方立即后台启动，或直接在上方地址栏输入网址。</p>
+      <strong>浏览器尚未启动</strong>
+      <p class="hint">点击下方立即启动，或直接在上方地址栏输入网址。</p>
       <div class="actions">
         <button type="button" class="primary" data-live-act="start">立即启动</button>
       </div>
@@ -1140,7 +1133,6 @@ async function openBrowserLiveMenu(kind, triggerEl) {
       ];
     } else {
       items = [
-        ...(isElectronCdp ? [{ id: 'native:copycdp', label: `复制共享 CDP (${cdpUrl})` }] : []),
         { id: 'cmd:popout', label: '弹出独立大窗口' },
         ...(!isElectronCdp ? [{ id: 'act:visible', label: '在桌面 Chrome 窗口打开当前页' }] : []),
         { type: 'separator' },
@@ -1229,7 +1221,6 @@ async function openBrowserLiveMenu(kind, triggerEl) {
         : (canDock ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-cmd="dock">${ICONS.sidebar}<span>停靠回右侧栏</span></button>` : '')}
       <button type="button" class="ap-org-menu-item" role="menuitem" data-live-cmd="toggleime">${ICONS.compose}<span>${_apLiveShowImeBar ? '隐藏底部文本输入条' : '显示底部文本输入条'}</span></button>
       <div class="ap-org-menu-sep" role="separator"></div>
-      ${cur?.cdp_url ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-cmd="copycdp" data-cdp="${esc(cur.cdp_url)}">${ICONS.copy}<span>复制 CDP (${esc(cur.port || '')})</span></button>` : ''}
       <button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="reset">${ICONS.refresh}<span>重置当前登录态</span></button>
       ${cur?.running ? `<button type="button" class="ap-org-menu-item is-danger" role="menuitem" data-live-act="stop">${ICONS.stop}<span>停止当前浏览器</span></button>` : ''}`;
   }

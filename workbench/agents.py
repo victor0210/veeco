@@ -1634,10 +1634,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             target=str(job.get("target") or ""),
                         )
                     acp_lane = "quick" if is_quick_turn else "main"
+                    slot_lane = "" if os.getenv("APLIOT_AGY_LOCK_FILE", "").strip() else f"task-{tid}"
                     prefer_fast = bool(is_quick_turn and not task_model and not task_effort)
                     acp_model_arg = task_model if prefer_fast else agy_model
                     try:
-                        with antigravity_slot(still_owned, lane=acp_lane):
+                        with antigravity_slot(still_owned, lane=slot_lane):
                             stream_bus.start_stage(tid, phase=phase, runner=executor, model=acp_model_arg, transport="acp")
                             set_live_activity(tid, phase=phase, runner=executor, current="正在通过 ACP 常驻通道调度执行…")
 
@@ -1741,7 +1742,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             else:
                 args = [os.environ["APLIOT_GROKBOT_ADAPTER"]]
                 stdin = prompt
-            slot = antigravity_slot(still_owned) if executor == "antigravity" else nullcontext()
+            agy_cli_lane = "" if os.getenv("APLIOT_AGY_LOCK_FILE", "").strip() else f"task-{tid}"
+            slot = antigravity_slot(still_owned, lane=agy_cli_lane) if executor == "antigravity" else nullcontext()
             with bridge_ctx as active_bridge, slot, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as incoming:
                 if active_bridge is not None:
                     toml_lines = [

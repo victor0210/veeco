@@ -72,6 +72,8 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
                 time.sleep(2.5)
                 send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "cancelled"}}}})
                 continue
+            if "PARALLEL_HOLD" in prompt_txt:
+                time.sleep(0.35)
             if "MULTI_STEP_NARRATION" in prompt_txt:
                 send({{
                     "jsonrpc": "2.0", "method": "session/update",
@@ -243,6 +245,37 @@ class AcpClientTests(unittest.TestCase):
         self.assertEqual(res["text"], "**核心结论**：已修复全部问题。")
         self.assertNotIn("I am now running unit tests", res["text"])
         self.assertTrue(any(et == "text_reset" for et, _ in events))
+
+    def test_concurrent_main_turns_run_in_parallel_without_blocking(self):
+        import concurrent.futures, time
+
+        t0 = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(
+                acp_client.run_agy_acp_turn,
+                agy_bin=str(self.bin_path),
+                tid="par_1",
+                prompt="PARALLEL_HOLD A",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+            f2 = pool.submit(
+                acp_client.run_agy_acp_turn,
+                agy_bin=str(self.bin_path),
+                tid="par_2",
+                prompt="PARALLEL_HOLD B",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+            r1 = f1.result(timeout=5)
+            r2 = f2.result(timeout=5)
+        elapsed = time.monotonic() - t0
+        pid1 = r1["text"].split()[0]
+        pid2 = r2["text"].split()[0]
+        self.assertNotEqual(pid1, pid2)
+        self.assertLess(elapsed, 0.7)
 
 
 if __name__ == "__main__":
