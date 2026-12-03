@@ -4774,6 +4774,10 @@ function markdown(text){
     });
     s=s.replace(/\[([^\]]+)\]\(([^)\n]+)\)/g,(_,label,rawSpec)=>{
       const url=cleanMdUrlSpec(rawSpec);
+      // A host filesystem path is a source reference, not a workbench route.
+      if(/^(?:file:|[a-z]:[\\/]|\/(?:Users|Volumes|home|private|tmp|mnt)\/)/i.test(url)||/^\/(?!\/).+:\d+(?::\d+)?$/.test(url)){
+        return stash(`${esc(label)} <code class="md-inline-code">${esc(url)}</code>`);
+      }
       if(/^(?:https?:\/\/|\/)/i.test(url))return stash(`<a class="md-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`);
       return stash(esc(label));
     });

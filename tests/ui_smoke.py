@@ -19,6 +19,49 @@ from workbench.server import handler
 from workbench.store import Store, claim, confirm, continue_task, create_candidate, digest, finish, now
 
 
+def check_ime_enter(composer):
+    result = composer.evaluate("""el => {
+      const form = el.form;
+      const originalNow = performance.now;
+      let time = Math.floor(originalNow.call(performance)) - 2;
+      let submits = 0;
+      performance.now = () => time;
+      form.requestSubmit = () => { submits++; };
+      const compose = type => el.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+      const enter = (options = {}) => el.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', bubbles: true, cancelable: true, ...options,
+      }));
+      try {
+        compose('compositionstart');
+        enter();
+        const duringComposition = submits;
+        compose('compositionend');
+        time += 0.5;
+        const canceledWithinWindow = !enter();
+        const withinWindow = submits;
+        time += 0.5;
+        enter({ isComposing: true });
+        enter({ keyCode: 229 });
+        const withImeFlags = submits;
+        enter();
+        const atWindowEnd = submits;
+        enter({ shiftKey: true });
+        return { duringComposition, canceledWithinWindow, withinWindow, withImeFlags, atWindowEnd, submits };
+      } finally {
+        performance.now = originalNow;
+        delete form.requestSubmit;
+      }
+    }""")
+    assert result == {
+        "duringComposition": 0,
+        "canceledWithinWindow": True,
+        "withinWindow": 0,
+        "withImeFlags": 0,
+        "atWindowEnd": 1,
+        "submits": 1,
+    }, result
+
+
 def main():
     with tempfile.TemporaryDirectory() as folder, patch.dict(
         os.environ,
@@ -127,6 +170,8 @@ def main():
             a.locator("#agentInput").wait_for()
             b.locator('.mode-switch [data-key="session"]').click()
             b.locator("#agentInput").wait_for()
+            check_ime_enter(a.locator("#agentInput"))
+            check_ime_enter(b.locator("#agentInput"))
 
             # 1. Conversational task drafting in Agent Home (never auto-confirms)
             pick_option(a, "agentExecAgent", "chat")
@@ -972,6 +1017,7 @@ def main():
 
             # Submit a follow-up from #sessionFollowupForm in review mode -> manual confirm Candidate Session (never auto-confirms)
             pick_option(b, "sessionFollowupMode", "review")
+            check_ime_enter(b.locator("#sessionFollowupInput"))
             b.locator("#sessionFollowupInput").fill("据此补充明天成都早晚温差提醒")
             with b.expect_response(lambda res: res.url.endswith("/api/candidate") and res.status == 200):
                 b.locator("#sessionFollowupSend").click()
@@ -1007,6 +1053,7 @@ def main():
               return st && comp ? { l: Math.abs(st.left - comp.left), r: Math.abs(st.right - comp.right) } : { l: 999, r: 999 };
             }""")
             assert sess_align["l"] <= 1.5 and sess_align["r"] <= 1.5, sess_align
+            check_ime_enter(b.locator("#officeComposerInput"))
             b.locator("#officeComposerInput").fill("补充：明早 7 点半骑车出门")
             with b.expect_response(lambda res: res.url.endswith("/api/task/action") and res.status == 200):
                 b.locator('#officeComposerForm button[type="submit"]').click()
@@ -1679,19 +1726,9 @@ def main():
             b.locator('#themeToggle').click()
             b.wait_for_timeout(100)
 
-            # 1) IME Enter regression: compositionend + immediate Enter must NOT submit premature draft
+            # 1) IME Enter bounds on the Office composer.
             b.locator("#officeOmniInput").click()
-            b.locator("#officeOmniInput").fill("浏览器打开检查")
-            b.evaluate("""() => {
-              const el = document.getElementById('officeOmniInput');
-              el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'liulanqi' }));
-              el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '浏览器打开检查' }));
-            }""")
-            b.keyboard.press("Enter")
-            b.wait_for_timeout(140)
-            assert b.locator('#orgs .sb-tree-item', has_text="浏览器打开检查").count() == 0
-            assert b.locator("#officeOmniInput").input_value() == "浏览器打开检查"
-            b.locator("#officeOmniInput").fill("")
+            check_ime_enter(b.locator("#officeOmniInput"))
             b.keyboard.press("Escape")
             b.wait_for_timeout(200)
 

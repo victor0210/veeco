@@ -48,6 +48,24 @@ test('markdown auto-links backtick URLs, domains, and bare URLs without linking 
   assert.doesNotMatch(out,/href="javascript:/i);
 });
 
+test('markdown displays local file references as text and preserves web and artifact links',()=>{
+  const out=box.markdown([
+    '[发送逻辑](/Users/example/apliot/static/app.js:8258)',
+    '[配置](</Volumes/Work Drive/app.toml>)',
+    '[日志](file:///tmp/run.log)',
+    '[源码](/workspace/app.py:12:4)',
+    '[报告](/api/artifact/demo/preview)',
+    '[说明](https://example.com/docs)',
+  ].join('\n'));
+  assert.match(out,/发送逻辑 <code class="md-inline-code">\/Users\/example\/apliot\/static\/app\.js:8258<\/code>/);
+  assert.match(out,/<code class="md-inline-code">\/Volumes\/Work Drive\/app\.toml<\/code>/);
+  assert.match(out,/<code class="md-inline-code">file:\/\/\/tmp\/run\.log<\/code>/);
+  assert.match(out,/<code class="md-inline-code">\/workspace\/app\.py:12:4<\/code>/);
+  assert.deepEqual([...out.matchAll(/href="([^"]+)"/g)].map(([,href])=>href),[
+    '/api/artifact/demo/preview', 'https://example.com/docs',
+  ]);
+});
+
 test('markdown table assigns col-compact, col-wide, and alignment classes',()=>{
   const out=box.markdown([
     '| 页/位次 | 产品名称 | 展示域名与路径 (`<cite>`) | 类型 | 核心定位（据页面摘要/评分） |',

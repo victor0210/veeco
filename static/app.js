@@ -8260,7 +8260,7 @@ window.isImeEnter=function isImeEnter(e){
   if(!e)return false;
   if(_imeComposing||e.isComposing||e.keyCode===229||e.which===229||e.key==='Process')return true;
   // macOS WebKit/Safari fires compositionend right before the confirming Enter keydown.
-  if(_imeEndedAt&&(performance.now()-_imeEndedAt)<120){
+  if(_imeEndedAt&&(performance.now()-_imeEndedAt)<1){
     if(e.key==='Enter')e.preventDefault();
     return true;
   }
