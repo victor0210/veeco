@@ -1010,14 +1010,6 @@ function sessionView(){
 
     const artifactStripHtml=renderArtifactStrip(t,detail);
     const collabStripHtml=renderCollabStrip(t,detail);
-    if(artifactStripHtml){
-      const artMaxTs=Math.max(maxStepTs,...(detail?.artifacts||[]).map(a=>Number(a.updated||a.created||0)),Number(t.created||0));
-      convoItems.push({ts:artMaxTs,seq:50,html:artifactStripHtml});
-    }
-    if(collabStripHtml){
-      const colTs=maxStepTs||firstCollabAt||Number(t.created||0);
-      convoItems.push({ts:colTs,seq:55,html:collabStripHtml});
-    }
     let tailInlineWorkHtml='';
     if(inlineWorkHtml){
       tailInlineWorkHtml=inlineWorkHtml;
@@ -1043,6 +1035,8 @@ function sessionView(){
       ${planCardHtml?`<div class="cf-agent">${planCardHtml}</div>`:''}
       ${qaCardHtml?`<div class="cf-agent">${qaCardHtml}</div>`:''}
       ${tailInlineWorkHtml}
+      ${artifactStripHtml}
+      ${collabStripHtml}
       ${renderSessionSchedulesStrip('task',t.id)}
       ${eventsHtml}
       ${ctxMeterHtml?`<div class="session-answer-footer is-live">${ctxMeterHtml}</div>`:''}

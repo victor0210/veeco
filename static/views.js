@@ -5914,8 +5914,19 @@ function artifactKindIcon(kind){
 function artifactKindTag(kind){
   return {table:'CSV/表格',markdown:'Markdown',code:'代码',image:'图片',text:'文本',file:'文件'}[kind]||'文件';
 }
+function isChatVisibleArtifact(a){
+  if(!a)return false;
+  const size=Number(a.size||0);
+  if(size<=0)return false;
+  const name=String(a.name||'').trim().toLowerCase();
+  const rel=String(a.rel_path||'').trim().toLowerCase();
+  if(!name)return false;
+  if(/\.(?:log|tmp|temp|bak|swp|swo|lock|pid|pyc|pyo|orig|rej)$/i.test(name))return false;
+  if(/(?:^|\/)(?:tmp|temp|logs|__pycache__|\.cache)\//i.test(rel))return false;
+  return true;
+}
 function renderArtifactStrip(task,detail){
-  const items=Array.isArray(detail?.artifacts)?detail.artifacts:[];
+  const items=(Array.isArray(detail?.artifacts)?detail.artifacts:[]).filter(isChatVisibleArtifact);
   if(!items.length)return '';
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative);
   const hasWs=Boolean(detail?.workspace_dir);
@@ -5958,7 +5969,7 @@ function renderArtifactStrip(task,detail){
   const listWrapHtml=rowsHtml
     ?`<div class="cf-art-inline-list">
         <div class="mc-art-list">${rowsHtml}${moreHtml}</div>
-        ${(isNative&&hasWs)?`<div class="cf-art-foot-acts"><button type="button" class="cf-art-act" data-cmd="revealworkspace" data-key="${esc(task.id)}" title="在 Finder 打开产物目录">${ICONS.external}<span>Finder</span></button></div>`:''}
+        ${(isNative&&hasWs)?`<div class="cf-art-foot-acts"><span class="cf-art-foot-label">任务产物 · ${restItems.length} 个文件</span><button type="button" class="cf-art-act" data-cmd="revealworkspace" data-key="${esc(task.id)}" title="在 Finder 打开产物目录">${ICONS.external}<span>Finder</span></button></div>`:''}
       </div>`
     :'';
   return `<div class="cf-artifact-strip is-a2ui">

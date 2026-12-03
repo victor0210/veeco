@@ -127,7 +127,7 @@ def main() -> None:
             confirm(db, [{"id": live_tid, "version": 1}])
             _ = claim(db, {"codex"})
 
-            # Seed pre-tool text-only running task (zero tool_group blocks yet, reproducing 15c8d6de.png)
+            # Seed pre-tool text-only running task (zero tool_group blocks yet, with consecutive user supplement + scratch logs)
             pretool_tid = create_candidate(db, {
                 "line": "personal",
                 "title": "你想聊啥？？",
@@ -137,6 +137,23 @@ def main() -> None:
             })
             confirm(db, [{"id": pretool_tid, "version": 1}])
             _ = claim(db, {"codex"})
+            ts_sup = now()
+            db.execute(
+                "INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)",
+                (pretool_tid, "material", "顺便确认一下这个点", ts_sup),
+            )
+            ws_pre = artifacts.task_workspace(Path(st.root), "personal", pretool_tid)
+            (ws_pre / "ime-check").mkdir(parents=True, exist_ok=True)
+            (ws_pre / "ime-check" / "ui-smoke.log").write_bytes(b"")
+            (ws_pre / "ime-check" / "unit.log").write_bytes(b"ok 1\n")
+            artifacts.scan_and_sync_artifacts(db, Path(st.root), "personal", pretool_tid)
+
+            # Add a consecutive user supplement + real CSV deliverable to live_tid to verify placement below live draft (never between user turns)
+            db.execute(
+                "INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)",
+                (live_tid, "material", "顺便输出对比表 CSV", ts_sup),
+            )
+            artifacts.save_user_artifact(db, Path(st.root), live_tid, "pricing_compare.csv", b"tier,price\nfree,0\nweekly,4.9\n")
 
         stream_bus.start_stage(pretool_tid, phase="执行中", runner="codex", model="gpt-5.4")
         stream_bus.publish(pretool_tid, "text_delta", {"delta": "我用 caveman 技能，简短回。"})
@@ -344,15 +361,20 @@ def main() -> None:
                 dupHeaderHidden,
                 liveTextColor: seg ? getComputedStyle(seg).color : '',
                 text: draft?.innerText?.trim() || '',
+                artifactStrips: document.querySelectorAll('.session-stream .cf-artifact-strip').length,
+                supCount: document.querySelectorAll('.session-stream [data-cf-supplement="1"]').length,
               };
             }""")
             assert pretool_check["carets"] == 0, pretool_check
             assert pretool_check["dupHeaderHidden"] is True, pretool_check
             assert pretool_check["liveTextColor"] == "rgb(250, 250, 250)", pretool_check
             assert "我用 caveman 技能，简短回。" in pretool_check["text"], pretool_check
+            assert pretool_check["supCount"] == 1, pretool_check
+            assert pretool_check["artifactStrips"] == 0, f"Scratch .log / 0B files must NOT appear in chat stream: {pretool_check}"
             page.screenshot(path=str(out_dir / "05a-live-pretool-no-caret-dark.png"))
 
-            #    5b) During interleaved tool execution, commentary ("我会用 market-research 技能...") IS visible live, zero carets, zero duplicate top header!
+            #    5b) During interleaved tool execution, commentary ("我会用 market-research 技能...") IS visible live, zero carets, zero duplicate top header,
+            #        and real CSV deliverables appear AFTER both consecutive user messages and #sessionLiveDraft (never between user messages)!
             page.evaluate("async (tid) => { await openSession('task', tid); }", live_tid)
             page.locator("#sessionLiveDraft.is-interleaved .a2ui-tool-row").first.wait_for()
             page.wait_for_timeout(180)
@@ -363,12 +385,21 @@ def main() -> None:
               const dupHeaderHidden = !workCard || getComputedStyle(workCard).display === 'none';
               const carets = draft.querySelectorAll('.live-stream-caret').length;
               const hasLiveSkillAnnouncement = draft.innerText.includes('我会用 market-research 技能做一轮对标');
-              return { rows, dupHeaderHidden, carets, hasLiveSkillAnnouncement };
+              const sup = document.querySelector('.session-stream [data-cf-supplement="1"]');
+              const strip = document.querySelector('.session-stream .cf-artifact-strip');
+              const stripBelowDraft = Boolean(
+                strip && draft && sup
+                && (sup.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING)
+                && (draft.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING)
+              );
+              return { rows, dupHeaderHidden, carets, hasLiveSkillAnnouncement, stripBelowDraft, stripText: strip?.innerText?.trim() || '' };
             }""")
             assert len(live_check["rows"]) == 2, live_check
             assert live_check["dupHeaderHidden"] is True, live_check
             assert live_check["hasLiveSkillAnnouncement"] is True, live_check
             assert live_check["carets"] == 0, live_check
+            assert live_check["stripBelowDraft"] is True, f"Artifact strip must render below user messages & live draft: {live_check}"
+            assert "pricing_compare.csv" in live_check["stripText"], live_check
             page.screenshot(path=str(out_dir / "05-live-interleaved-codex-redbox.png"))
 
             #    5c) Skill read (`cat .../caveman/SKILL.md`) renders as `已阅读 Caveman 技能` (book icon), followed by bright final streaming prose without caret!
