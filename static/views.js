@@ -2927,8 +2927,13 @@ function sbCleanExcerpt(raw,title=''){
   return cleaned.length>140?(cleaned.slice(0,140)+'…'):cleaned;
 }
 function sbTaskExcerpt(t){
+  let livePick='';
+  if(t.status==='running'&&t.live_summary){
+    const ps=typeof parseWorkStepEntry==='function'?parseWorkStepEntry(t.live_summary):null;
+    livePick=(ps&&!ps.isThinkingProse)?(ps.verb?`${ps.verb} ${ps.target}`:ps.target):(ps?.isThinkingProse?'思考中…':t.live_summary);
+  }
   const picks=[
-    t.status==='running'?t.live_summary:'',
+    livePick,
     t.status==='blocked'?t.reason:'',
     t.delivery_excerpt,
     t.last_start,

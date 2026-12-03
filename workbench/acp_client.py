@@ -58,16 +58,32 @@ def _normalize_acp_usage(raw_usage: dict | None) -> dict | None:
     }
 
 
-def _extract_tool_label(upd: dict) -> str:
+def _extract_tool_event(upd: dict) -> dict:
+    call_id = str(upd.get("toolCallId") or upd.get("id") or "").strip()[:64]
     title = str(upd.get("title") or upd.get("name") or upd.get("toolName") or "").strip()
     kind = str(upd.get("kind") or "").strip()
-    status = str(upd.get("status") or "").strip()
+    status = str(upd.get("status") or "").strip().lower()
+    is_done = status in ("completed", "done", "failed", "error", "cancelled")
+    ok = status not in ("failed", "error", "cancelled")
+    label = ""
     if title:
-        prefix = "正在执行" if status in ("", "pending", "in_progress") else ("已完成" if status == "completed" else status)
-        return f"{prefix}：{title[:100]}"
-    if kind:
-        return f"调用工具：{kind[:80]}"
-    return ""
+        prefix = "正在执行" if status in ("", "pending", "in_progress") else ("已完成" if status in ("completed", "done") else status)
+        label = f"{prefix}：{title[:120]}"
+    elif kind:
+        label = f"调用工具：{kind[:80]}"
+    return {
+        "call_id": call_id,
+        "title": title[:120],
+        "kind": kind[:32],
+        "status": status,
+        "is_done": is_done,
+        "ok": ok,
+        "label": label,
+    }
+
+
+def _extract_tool_label(upd: dict) -> str:
+    return _extract_tool_event(upd)["label"]
 
 
 class _AcpWorker:
@@ -467,18 +483,26 @@ class _AcpWorker:
             first_output_mono = 0.0
             t_prompt0 = time.monotonic()
 
-            def _push_live(line_text: str) -> None:
+            def _push_live(line_text: str, *, replace_title: str = "") -> None:
                 norm = " ".join(str(line_text or "").split()).strip()
                 clean_ln = (norm[:199].rstrip() + "…") if len(norm) > 200 else norm
                 if not clean_ln:
                     return
-                if not live_lines or live_lines[-1] != clean_ln:
+                replaced = False
+                if replace_title:
+                    running_prefixes = (f"正在执行：{replace_title}", f"正在执行: {replace_title}")
+                    for idx in range(len(live_lines) - 1, -1, -1):
+                        if live_lines[idx] in running_prefixes:
+                            live_lines[idx] = clean_ln
+                            replaced = True
+                            break
+                if not replaced and (not live_lines or live_lines[-1] != clean_ln):
                     live_lines.append(clean_ln)
-                    if len(live_lines) > 20:
-                        del live_lines[:-20]
+                    if len(live_lines) > 30:
+                        del live_lines[:-30]
                 if on_live_update is not None:
                     try:
-                        on_live_update(clean_ln, list(live_lines[-12:]))
+                        on_live_update(clean_ln, list(live_lines[-18:]))
                     except Exception:
                         pass
 
@@ -522,17 +546,30 @@ class _AcpWorker:
                                 thought_buf.clear()
                                 thought_buf.append(parts[-1])
                                 for ln in parts[:-1]:
-                                    if ln.strip():
-                                        _push_live(ln)
+                                    s_ln = ln.strip()
+                                    if not s_ln:
+                                        continue
+                                    if s_ln.startswith("**") and s_ln.endswith("**") and 4 < len(s_ln) <= 96:
+                                        _push_live(s_ln.strip("*").strip())
+                                    elif len(s_ln) <= 48 and any("\u4e00" <= ch <= "\u9fff" for ch in s_ln):
+                                        _push_live(s_ln)
                 elif kind in ("tool_call", "tool_call_update"):
                     if not first_output_mono:
                         first_output_mono = time.monotonic()
-                    lbl = _extract_tool_label(upd)
+                    tev = _extract_tool_event(upd)
+                    lbl = tev["label"]
                     if lbl:
-                        _push_live(lbl)
+                        _push_live(lbl, replace_title=tev["title"] if tev["is_done"] else "")
                         if on_stream_event is not None:
                             try:
-                                on_stream_event("tool_start", {"label": lbl, "name": str(upd.get("title") or upd.get("name") or "")[:64]})
+                                ev_name = "tool_end" if tev["is_done"] else "tool_start"
+                                on_stream_event(ev_name, {
+                                    "call_id": tev["call_id"],
+                                    "name": tev["title"][:64],
+                                    "kind": tev["kind"],
+                                    "label": lbl,
+                                    "ok": tev["ok"],
+                                })
                             except Exception:
                                 pass
 

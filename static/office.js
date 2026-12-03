@@ -6256,6 +6256,13 @@ function formatTraceEvent(e) {
     delivered: '交付',
     memory: '记忆',
     knowledge: '知识',
+    project_context: '项目',
+    turn_user: '提问',
+    turn_assistant: '回复',
+    stage_start: '阶段',
+    plan_proposed: '方案',
+    plan_approved: '批准',
+    plan_rejected: '打回',
     material: '补充',
     config: '配置',
     rejected: '打回',
@@ -6270,6 +6277,18 @@ function formatTraceEvent(e) {
     reference: '引用',
   };
   const label = kindMap[kind] || kind || '事件';
+  if (kind === 'project_context') {
+    try {
+      const parsed = JSON.parse(raw);
+      const name = String(parsed?.name || parsed?.root_name || '').trim();
+      const br = String(parsed?.git_branch || '').trim();
+      const docs = Array.isArray(parsed?.docs) ? parsed.docs.length : 0;
+      const parts = [name ? `已载入项目 ${name}` : '已载入项目上下文'];
+      if (br) parts.push(`分支 ${br}`);
+      if (docs) parts.push(`规范 ${docs} 份`);
+      return { label, text: parts.join(' · ') };
+    } catch {}
+  }
   if (kind === 'memory') {
     try {
       const parsed = JSON.parse(raw);
@@ -6298,7 +6317,364 @@ function formatTraceEvent(e) {
       if (txt) return { label, text: String(txt).slice(0, 140) };
     } catch {}
   }
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const txt = parsed.summary || parsed.message || parsed.title || parsed.prompt || parsed.name || parsed.text || '';
+        if (txt) return { label, text: String(txt).replace(/\s+/g, ' ').trim().slice(0, 140) };
+      }
+      return { label, text: '已记录结构化上下文' };
+    } catch {}
+  }
   return { label, text: raw.slice(0, 140) };
+}
+
+const WORK_STEP_EXT_MAP = {
+  ts: { tag: 'TS', cls: 'is-ts' },
+  tsx: { tag: 'TSX', cls: 'is-ts' },
+  js: { tag: 'JS', cls: 'is-js' },
+  jsx: { tag: 'JSX', cls: 'is-js' },
+  mjs: { tag: 'JS', cls: 'is-js' },
+  cjs: { tag: 'JS', cls: 'is-js' },
+  py: { tag: 'PY', cls: 'is-py' },
+  css: { tag: 'CSS', cls: 'is-css' },
+  scss: { tag: 'SCSS', cls: 'is-css' },
+  html: { tag: 'HTML', cls: 'is-html' },
+  md: { tag: 'MD', cls: 'is-md' },
+  json: { tag: 'JSON', cls: 'is-json' },
+  yml: { tag: 'YAML', cls: 'is-json' },
+  yaml: { tag: 'YAML', cls: 'is-json' },
+  sh: { tag: 'SH', cls: 'is-sh' },
+  zsh: { tag: 'SH', cls: 'is-sh' },
+  sql: { tag: 'SQL', cls: 'is-ts' },
+  go: { tag: 'GO', cls: 'is-ts' },
+  rs: { tag: 'RS', cls: 'is-js' },
+  swift: { tag: 'SW', cls: 'is-js' },
+};
+
+function _workStepFileInfo(rawPath) {
+  let clean = String(rawPath || '').trim().replace(/^["'`]|["'`]$/g, '');
+  let range = '';
+  const hashM = clean.match(/^(.*?)(#L\d+(?:-L?\d+)?)$/);
+  if (hashM) {
+    clean = hashM[1];
+    range = hashM[2];
+  } else {
+    const colM = clean.match(/^(.*?):(\d+(?:-\d+)?)$/);
+    if (colM && !/^[a-z]+:$/i.test(colM[1])) {
+      clean = colM[1];
+      range = `#L${colM[2]}`;
+    }
+  }
+  const segs = clean.split('/').filter(Boolean);
+  const base = segs.length ? segs[segs.length - 1] : clean;
+  const display = segs.length > 2 ? `${segs[segs.length - 2]}/${base}` : clean;
+  const dotIdx = base.lastIndexOf('.');
+  const extKey = dotIdx > 0 ? base.slice(dotIdx + 1).toLowerCase() : '';
+  const extMeta = WORK_STEP_EXT_MAP[extKey] || null;
+  return { fullPath: clean, display, extMeta, range };
+}
+
+function _isWorkStepNoise(s) {
+  const txt = String(s || '').trim();
+  if (!txt) return true;
+  if (/^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(txt)) return true;
+  if (/^正在(?:通过 ACP|通过 Claude|启动本地执行环境|准备 DeepSeek|读取上下文并分析|组织回复|调用\s+\S+…?$)/.test(txt)) return true;
+  return false;
+}
+
+function parseWorkStepEntry(entry) {
+  const isObj = entry && typeof entry === 'object';
+  const rawStr = String(isObj ? (entry.label || entry.name || '') : (entry || '')).replace(/\s+/g, ' ').trim();
+  if (!rawStr || _isWorkStepNoise(rawStr)) return null;
+  let status = isObj && entry.status
+    ? (entry.status === 'running' ? 'running' : (entry.status === 'error' ? 'error' : 'done'))
+    : 'done';
+  let core = rawStr;
+  if (/^正在执行\s*[:：]\s*/.test(core)) {
+    if (!isObj || !entry.status) status = 'running';
+    core = core.replace(/^正在执行\s*[:：]\s*/, '').trim();
+  } else if (/^(?:已完成|执行完成)\s*[:：]\s*/.test(core)) {
+    if (!isObj || !entry.status) status = 'done';
+    core = core.replace(/^(?:已完成|执行完成)\s*[:：]\s*/, '').trim();
+  } else if (/^(?:failed|error|失败|错误)\s*[:：]\s*/i.test(core)) {
+    status = 'error';
+    core = core.replace(/^(?:failed|error|失败|错误)\s*[:：]\s*/i, '').trim();
+  }
+  if (!core || _isWorkStepNoise(core)) return null;
+  const callId = isObj ? String(entry.call_id || '').trim() : '';
+
+  // 1) File read / view / analyze
+  const readM = core.match(/^(?:File|Read|View|Inspect|Analyze|Analyzed|read_file|查看文件|读取文件|查看|读取)\s+(.+)$/i);
+  if (readM) {
+    const fi = _workStepFileInfo(readM[1]);
+    return {
+      callId,
+      status,
+      verb: '查看',
+      target: fi.display,
+      fullText: fi.fullPath + (fi.range ? ` ${fi.range}` : ''),
+      extMeta: fi.extMeta,
+      range: fi.range,
+      isPath: true,
+      detailCmd: '',
+      dedupeKey: `read:${fi.fullPath}:${fi.range}`,
+      count: 1,
+    };
+  }
+  // 2) File edit / write
+  const editM = core.match(/^(?:Edit|Edited|Write|Wrote|Modify|Modified|Patch|Update|edit_file|write_file|修改文件|写入文件|编辑|修改|写入)\s+(.+)$/i);
+  if (editM) {
+    const fi = _workStepFileInfo(editM[1]);
+    return {
+      callId,
+      status,
+      verb: '修改',
+      target: fi.display,
+      fullText: fi.fullPath + (fi.range ? ` ${fi.range}` : ''),
+      extMeta: fi.extMeta,
+      range: fi.range,
+      isPath: true,
+      detailCmd: '',
+      dedupeKey: `edit:${fi.fullPath}`,
+      count: 1,
+    };
+  }
+  // 3) Search / grep / glob
+  const grepM = core.match(/^(?:git\s+grep|grep|rg|ag|fd|find|glob|glob_files|grep_files|search_web|search|搜索代码|检索文件|搜索|检索|查找)\b\s*(.*)$/i);
+  if (grepM) {
+    const rest = String(grepM[1] || '').trim();
+    const cleaned = rest
+      .replace(/(?:^|\s)--?[a-zA-Z0-9-]+(?==\S+)?(?=\s|$)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || core;
+    const summary = cleaned.length > 72 ? `${cleaned.slice(0, 71).trim()}…` : cleaned;
+    return {
+      callId,
+      status,
+      verb: '搜索',
+      target: summary,
+      fullText: core,
+      extMeta: null,
+      range: '',
+      isPath: false,
+      detailCmd: core.length > 44 ? core : '',
+      dedupeKey: `search:${core}`,
+      count: 1,
+    };
+  }
+  // 4) Shell command
+  const runPrefixM = core.match(/^(?:Ran|Run|Exec|run_shell|运行命令|执行命令|运行|执行)\s*[:：]?\s*(.+)$/i);
+  const isShellCmd = Boolean(runPrefixM) || /^(?:git|npm|pnpm|yarn|npx|node|python|python3|pytest|bash|sh|zsh|curl|ls|cat|head|tail|sed|awk|docker|make|cargo|go|swift|sqlite3|lsof|ps|mkdir|cp|mv|rm)\b/.test(core);
+  if (isShellCmd) {
+    const cmd = (runPrefixM ? runPrefixM[1] : core).trim();
+    const summary = cmd.length > 72 ? `${cmd.slice(0, 71).trim()}…` : cmd;
+    return {
+      callId,
+      status,
+      verb: '运行',
+      target: summary,
+      fullText: cmd,
+      extMeta: null,
+      range: '',
+      isPath: false,
+      detailCmd: cmd.length > 44 ? cmd : '',
+      dedupeKey: `run:${cmd}`,
+      count: 1,
+    };
+  }
+  // 5) Tool / MCP / Browser
+  const toolM = core.match(/^(?:桌面\/浏览器|MCP\s*工具|调用工具|浏览器)\s*[:：]?\s*(.+)$/i);
+  if (toolM) {
+    const tName = toolM[1].trim();
+    return {
+      callId,
+      status,
+      verb: '调用',
+      target: tName,
+      fullText: tName,
+      extMeta: null,
+      range: '',
+      isPath: false,
+      detailCmd: '',
+      dedupeKey: `tool:${tName}`,
+      count: 1,
+    };
+  }
+  // 6) Skip raw internal monologue / chain-of-thought English prose walls
+  const looksLikeProse = core.length > 48 && /[a-z]{3,}\s+[a-z]{3,}\s+[a-z]{3,}/i.test(core) && !/[\\/]/.test(core);
+  if (looksLikeProse) {
+    return { isThinkingProse: true, text: core };
+  }
+  // 7) Bare path with known extension
+  if (/^[\w./-]+\.(?:ts|tsx|js|jsx|py|css|html|md|json|yml|yaml|sh|sql|go|rs|swift)(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+)?)?$/i.test(core)) {
+    const fi = _workStepFileInfo(core);
+    return {
+      callId,
+      status,
+      verb: '查看',
+      target: fi.display,
+      fullText: fi.fullPath + (fi.range ? ` ${fi.range}` : ''),
+      extMeta: fi.extMeta,
+      range: fi.range,
+      isPath: true,
+      detailCmd: '',
+      dedupeKey: `read:${fi.fullPath}:${fi.range}`,
+      count: 1,
+    };
+  }
+  // 8) Concise milestone / heading
+  const shortText = core.length > 76 ? `${core.slice(0, 75).trim()}…` : core;
+  return {
+    callId,
+    status,
+    verb: '',
+    target: shortText,
+    fullText: core,
+    extMeta: null,
+    range: '',
+    isPath: false,
+    detailCmd: '',
+    dedupeKey: `misc:${shortText}`,
+    count: 1,
+  };
+}
+
+function buildWorkSteps(t, detail, streamSnap) {
+  const rawSources = [];
+  const sseTools = Array.isArray(streamSnap?.tools) ? streamSnap.tools : [];
+  const pollLines = Array.isArray(detail?.live_activity?.lines) ? detail.live_activity.lines : [];
+  // Prefer structured SSE tools when populated; merge poll lines first for any pre-SSE history
+  if (pollLines.length) {
+    for (const ln of pollLines) rawSources.push(ln);
+  }
+  if (sseTools.length) {
+    for (const tl of sseTools) rawSources.push(tl);
+  }
+  const steps = [];
+  let hasThinkingProse = Boolean(streamSnap?.thinking);
+  for (const src of rawSources) {
+    const item = parseWorkStepEntry(src);
+    if (!item) continue;
+    if (item.isThinkingProse) {
+      hasThinkingProse = true;
+      continue;
+    }
+    let merged = false;
+    if (item.callId) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].callId && steps[i].callId === item.callId) {
+          steps[i].status = item.status;
+          steps[i].target = item.target;
+          steps[i].fullText = item.fullText;
+          if (item.range) steps[i].range = item.range;
+          merged = true;
+          break;
+        }
+      }
+    }
+    if (!merged) {
+      // Merge running -> done for same dedupeKey, and collapse repeated consecutive reads of the same file
+      for (let i = steps.length - 1; i >= Math.max(0, steps.length - 4); i--) {
+        if (steps[i].dedupeKey === item.dedupeKey) {
+          if (steps[i].status === 'running' && item.status !== 'running') {
+            steps[i].status = item.status;
+            merged = true;
+            break;
+          }
+          if (i === steps.length - 1 && item.verb === '查看') {
+            if (steps[i].status === 'done' && item.status === 'running') {
+              steps[i].status = 'running';
+              steps[i].count = (steps[i].count || 1) + 1;
+              merged = true;
+              break;
+            }
+            if (steps[i].status === item.status) {
+              steps[i].count = (steps[i].count || 1) + 1;
+              merged = true;
+              break;
+            }
+          } else if (steps[i].status === item.status) {
+            merged = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!merged) steps.push(item);
+  }
+  const capped = steps.slice(-14);
+  const runningStep = [...capped].reverse().find(s => s.status === 'running');
+  const latestStep = runningStep || capped[capped.length - 1] || null;
+  let activeHeadline = '';
+  if (latestStep) {
+    const v = latestStep.verb ? (runningStep ? `正在${latestStep.verb}` : latestStep.verb) : '';
+    activeHeadline = v ? `${v} ${latestStep.target}` : latestStep.target;
+  }
+  const hasRunningTool = Boolean(runningStep);
+  const doneSteps = steps.filter(s => s.status !== 'running').length;
+  return {
+    steps: capped,
+    totalSteps: steps.length,
+    doneSteps,
+    activeHeadline,
+    hasRunningTool,
+    isThinking: Boolean(t?.status === 'running' && !hasRunningTool && (hasThinkingProse || capped.length > 0)),
+  };
+}
+
+function resolveLiveWorkTitle(profAlias, opts = {}) {
+  const { isVerify, isQuickFlow, stepsInfo, streamSnap, rawRealLive } = opts || {};
+  if (isVerify) return '正在复核结果';
+  const totalSteps = Number(stepsInfo?.totalSteps ?? stepsInfo?.steps?.length ?? 0);
+  const doneSteps = Number(stepsInfo?.doneSteps ?? 0);
+  const sseTools = Array.isArray(streamSnap?.tools) ? streamSnap.tools : [];
+  const hasRunningTool = Boolean(stepsInfo?.hasRunningTool || sseTools.some(x => x && x.status === 'running'));
+  const liveStr = String(rawRealLive || stepsInfo?.activeHeadline || '').trim();
+  const hasToolWork = totalSteps > 0
+    || sseTools.length > 0
+    || /^(正在|已完成|查看|读取|修改|编辑|搜索|运行|执行|检查|调用|写入|构建|测试)/.test(liveStr);
+  const hasStreamText = Boolean(String(streamSnap?.text || '').trim());
+  if (hasRunningTool) {
+    const curNo = totalSteps > 0 ? Math.min(doneSteps + 1, totalSteps) : 0;
+    return curNo > 0 ? `${profAlias} 执行中 · 第 ${curNo} 步` : `${profAlias} 执行中`;
+  }
+  if (hasToolWork) {
+    return doneSteps > 0 ? `${profAlias} 执行中 · 已完成 ${doneSteps} 步` : `${profAlias} 执行中`;
+  }
+  if (hasStreamText) return `${profAlias} 回复中`;
+  return isQuickFlow ? `${profAlias} 思考中` : `${profAlias} 执行中`;
+}
+
+function renderWorkStepsHtml(stepsInfo, t) {
+  const steps = Array.isArray(stepsInfo?.steps) ? stepsInfo.steps : [];
+  const rows = steps.map(s => {
+    const cls = `cf-step-row is-${s.status}`;
+    const verbHtml = s.verb ? `<span class="cf-step-verb">${esc(s.verb)}</span>` : '';
+    const extHtml = s.extMeta ? `<span class="cf-ext-tag ${s.extMeta.cls}">${esc(s.extMeta.tag)}</span>` : '';
+    const targetCls = `cf-step-target truncate${s.isPath ? ' is-path' : ''}`;
+    const rangeHtml = s.range ? `<span class="cf-step-range">${esc(s.range)}</span>` : '';
+    const cntHtml = s.count > 1 ? `<span class="cf-step-count">×${s.count}</span>` : '';
+    if (s.detailCmd) {
+      return `<details class="cf-step-cmd">
+        <summary class="${cls}">${verbHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span><span class="cf-step-chev" aria-hidden="true">›</span></summary>
+        <code class="cf-step-cmd-full">${esc(s.detailCmd)}</code>
+      </details>`;
+    }
+    return `<div class="${cls}">${verbHtml}${extHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span>${rangeHtml}${cntHtml}</div>`;
+  });
+  if (stepsInfo?.isThinking && t?.status === 'running') {
+    const tailVerb = rows.length > 0 ? '继续推进中…' : '思考中…';
+    rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${tailVerb}</span></div>`);
+  }
+  if (!rows.length) {
+    if (t?.status === 'running' || t?.status === 'queued' || t?.status === 'publishing') {
+      return `<div class="cf-step-list"><div class="cf-step-row is-thinking"><span class="cf-step-verb">正在分析需求并准备上下文…</span></div></div>`;
+    }
+    return '';
+  }
+  return `<div class="cf-step-list" aria-label="实时执行环节">${rows.join('')}</div>`;
 }
 
 function renderInlineWorkStream(t, detail, opts = {}) {
@@ -6317,15 +6693,20 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   const tone = exc || !engOk || isBackoff ? 'warn' : 'run';
   const latestDraft = detail?.steps?.length ? detail.steps[detail.steps.length - 1] : null;
   const draftDigest = latestDraft ? extractResultDigest(latestDraft.output) : null;
-  const liveLines = Array.isArray(detail?.live_activity?.lines) ? detail.live_activity.lines : [];
-  const _isLiveNoise = s => /^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(String(s || '').trim());
+  const streamSnap = (typeof liveTaskStreams !== 'undefined') ? liveTaskStreams.get(t.id) : null;
+  const stepsInfo = buildWorkSteps(t, detail, streamSnap);
   const rawRealLive = String(detail?.live_activity?.current || t.live_summary || '').trim();
-  const realLive = _isLiveNoise(rawRealLive) ? '' : rawRealLive;
+  const parsedCurrent = parseWorkStepEntry(rawRealLive);
+  const cleanCurrentLine = stepsInfo.activeHeadline
+    || (parsedCurrent && !parsedCurrent.isThinkingProse
+      ? (parsedCurrent.verb ? `${parsedCurrent.verb} ${parsedCurrent.target}` : parsedCurrent.target)
+      : '');
 
   let summaryTitle = '';
   let liveLineText = '';
   let actionHint = '';
   let isVerify = false;
+  let isQuickFlow = false;
   if (t.status === 'running') {
     const stageIdx = Math.max(0, Number(t.stage || 0));
     const curPhaseName = String(steps[stageIdx] || '').trim();
@@ -6333,26 +6714,32 @@ function renderInlineWorkStream(t, detail, opts = {}) {
       /验收|复核|核对|审阅|review|verify/i.test(curPhaseName) ||
       (doneCount > 0 && stageIdx >= steps.length - 1)
     );
-    const isQuickFlow = t.flow === 'quick' || (steps.length <= 1 && /直接回复|直出/.test(curPhaseName));
+    isQuickFlow = t.flow === 'quick' || (steps.length <= 1 && /直接回复|直出/.test(curPhaseName));
+    summaryTitle = resolveLiveWorkTitle(profAlias, {
+      isVerify,
+      isQuickFlow,
+      stepsInfo,
+      streamSnap,
+      rawRealLive: cleanCurrentLine || rawRealLive,
+    });
     if (isVerify) {
-      summaryTitle = '正在复核结果';
-      liveLineText = realLive || '正在核对交付依据与验收项…';
+      liveLineText = cleanCurrentLine || '正在核对交付依据与验收项…';
+    } else if (stepsInfo.hasRunningTool || stepsInfo.totalSteps > 0) {
+      liveLineText = cleanCurrentLine || '正在推进任务步骤…';
     } else if (isQuickFlow) {
-      summaryTitle = `${profAlias} 思考中`;
-      liveLineText = realLive || '正在组织回复…';
+      liveLineText = cleanCurrentLine || '正在组织回复…';
     } else {
-      summaryTitle = `${profAlias} 思考与执行中`;
-      liveLineText = realLive || '正在读取上下文并分析要求…';
+      liveLineText = cleanCurrentLine || '正在读取上下文并分析要求…';
     }
   } else if (isBackoff) {
     summaryTitle = `等待 ${profAlias} 自动重试`;
-    liveLineText = realLive || '上一轮执行异常，冷却后自动重新调度…';
+    liveLineText = cleanCurrentLine || '上一轮执行异常，冷却后自动重新调度…';
   } else if (t.status === 'publishing') {
     summaryTitle = '正在发布并核实回执';
-    liveLineText = realLive || '正在写入目标并回读校验摘要…';
+    liveLineText = cleanCurrentLine || '正在写入目标并回读校验摘要…';
   } else if (t.status === 'queued') {
     summaryTitle = engOk ? `正在派给 ${profAlias}` : `缺少「${profAlias}」执行入口`;
-    if (engOk) liveLineText = realLive || '正在启动工作线程…';
+    if (engOk) liveLineText = cleanCurrentLine || '正在启动工作线程…';
   } else if (t.status === 'blocked') {
     summaryTitle = verifyReceipt ? '发布回执待核实' : '已停靠 · 需要你处理';
     actionHint = verifyReceipt
@@ -6403,32 +6790,25 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   );
   const workKey = `${t.id}:r${workRound}`;
   const isWorkOpen = typeof openWorkStreams !== 'undefined' && openWorkStreams.has(workKey);
-  const showEvents = opts.showEvents !== false && Boolean(detail?.events?.length);
-  const logHtml = liveLines.length
-    ? `<div class="cf-work-log" aria-label="实时工作记录">${liveLines.slice(-10).map(ln => `<div class="cf-work-log-line">${esc(ln)}</div>`).join('')}</div>`
-    : '';
-  const eventsTraceHtml = showEvents
-    ? `<div class="cf-work-events"><p class="hint">交办原文：${esc(t.body || t.title)}</p>${(detail.events || []).slice(0, 6).map(e => {
-        const fe = formatTraceEvent(e);
-        return `<div class="cf-work-ev-row"><span class="chip">${esc(fe.label)}</span><span>${esc(fe.text)}</span><small class="hint">${time(e.created)}</small></div>`;
-      }).join('')}</div>`
+  const stepsHtml = renderWorkStepsHtml(stepsInfo, t);
+  const stepsHostHtml = stepsHtml
+    ? `<div class="cf-work-steps-host" data-steps-tid="${esc(t.id)}">${stepsHtml}</div>`
     : '';
   const bodyParts = [
-    logHtml,
+    stepsHostHtml,
     draftDigest?.headlineShort
       ? `<div class="briefing-draft-preview"><small>${isVerify ? '上一阶段初稿已产出，正在核验' : '上一阶段产出摘要'}</small><span>${esc(draftDigest.headlineShort)}</span></div>`
       : '',
     !guide.issueText && guide.collapsedErr
       ? `<div class="cf-work-err-note"><small>上次尝试报错（后台自动重试中）</small><div class="reading">${renderOfficeRichText('brief', guide.collapsedErr)}</div></div>`
       : '',
-    eventsTraceHtml,
   ].filter(Boolean).join('');
 
   return `<div class="briefing-live-card cf-work-stream is-${tone}">
     <details class="cf-work-details${liveLineText ? ' has-live-line' : ''}" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
       <summary class="cf-work-summary">
         ${guide.pulse ? '<span class="live-pulse-dot" aria-hidden="true"></span>' : ''}
-        <span class="cf-work-title">${esc(summaryTitle)}</span>
+        <span class="cf-work-title" data-work-title-tid="${esc(t.id)}" data-work-alias="${esc(profAlias)}" data-work-verify="${isVerify ? '1' : '0'}" data-work-quick="${isQuickFlow ? '1' : '0'}">${esc(summaryTitle)}</span>
         ${guide.retryChip ? `<span class="cf-work-retry">${guide.retryChip}</span>` : ''}
         ${clockHtml ? `<span class="cf-work-sep" aria-hidden="true">·</span>${clockHtml}` : ''}
         <span class="cf-work-chev" aria-hidden="true">›</span>

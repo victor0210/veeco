@@ -17,7 +17,7 @@ _LOCK = threading.Lock()
 _MAX_TASKS = 48
 _MAX_TEXT_CHARS = 120_000
 _MAX_THINKING_CHARS = 40_000
-_MAX_TOOLS = 24
+_MAX_TOOLS = 40
 _TTL_AFTER_DONE_SEC = 180.0
 
 
@@ -186,30 +186,64 @@ def publish(
                 st.thinking_parts.append(keep)
                 st.thinking_len += len(keep)
         elif etype == "tool_start":
-            tool_item = {
-                "name": str(data.get("name") or "")[:64],
-                "label": str(data.get("label") or data.get("name") or "")[:160],
-                "status": "running",
-                "ts": int(time.time()),
-            }
-            st.tools.append(tool_item)
-            if tool_item["label"]:
-                st.status_line = tool_item["label"]
-        elif etype == "tool_end":
+            call_id = str(data.get("call_id") or "")[:64]
             name = str(data.get("name") or "")[:64]
+            kind = str(data.get("kind") or "")[:32]
+            label = str(data.get("label") or name or "")[:160]
+            updated = False
+            if call_id:
+                for item in reversed(st.tools):
+                    if item.get("call_id") == call_id:
+                        if label:
+                            item["label"] = label
+                        if kind:
+                            item["kind"] = kind
+                        item["status"] = "running"
+                        updated = True
+                        break
+            if not updated:
+                st.tools.append({
+                    "call_id": call_id,
+                    "name": name,
+                    "kind": kind,
+                    "label": label,
+                    "status": "running",
+                    "ts": int(time.time()),
+                })
+            if label:
+                st.status_line = label
+        elif etype == "tool_end":
+            call_id = str(data.get("call_id") or "")[:64]
+            name = str(data.get("name") or "")[:64]
+            kind = str(data.get("kind") or "")[:32]
             label = str(data.get("label") or "")[:160]
             ok = bool(data.get("ok", True))
             updated = False
-            for item in reversed(st.tools):
-                if item.get("status") == "running" and (not name or item.get("name") == name):
-                    item["status"] = "ok" if ok else "error"
-                    if label:
-                        item["label"] = label
-                    updated = True
-                    break
+            if call_id:
+                for item in reversed(st.tools):
+                    if item.get("call_id") == call_id:
+                        item["status"] = "ok" if ok else "error"
+                        if label:
+                            item["label"] = label
+                        if kind:
+                            item["kind"] = kind
+                        updated = True
+                        break
+            if not updated:
+                for item in reversed(st.tools):
+                    if item.get("status") == "running" and (not name or item.get("name") == name):
+                        item["status"] = "ok" if ok else "error"
+                        if label:
+                            item["label"] = label
+                        if kind:
+                            item["kind"] = kind
+                        updated = True
+                        break
             if not updated and (label or name):
                 st.tools.append({
+                    "call_id": call_id,
                     "name": name,
+                    "kind": kind,
                     "label": label or name,
                     "status": "ok" if ok else "error",
                     "ts": int(time.time()),
