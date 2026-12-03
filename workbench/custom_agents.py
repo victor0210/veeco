@@ -364,7 +364,7 @@ def _hermes_local_models_and_default() -> tuple[list[dict], str]:
             pass
 
     # Extract `default_model:` and custom_providers `model:` lines (skip whisper/tts audio models)
-    for m_line in re.finditer(r"(?m)^[ \t]+(?:default_model|model):\s*([^\n#]+)", txt):
+    for m_line in re.finditer(r"(?m)^[ \t]+(?:-\s*)?(?:default_model|model):\s*([^\n#]+)", txt):
         cand = m_line.group(1).strip().strip("'\"")
         low = cand.lower()
         if low in ("base", "tiny", "small", "medium", "large", "large-v2", "large-v3", "turbo"):
@@ -1005,8 +1005,15 @@ def list_custom_agents(db=None, cfg: dict | None = None, *, dropin_dir: Path | s
             "speeds": list(m_caps.get("speeds") or []),
             "context_windows": list(m_caps.get("context_windows") or []),
         }
+        item["capabilities"] = dict(item["model_capabilities"])
         item["supports_model_select"] = bool(m_caps.get("model"))
         item["supports_model_refresh"] = bool(m_caps.get("supports_refresh") and resolved)
+        cur_params = providers.cli_agent_params(aid, db=db, cfg=loaded)
+        cur_model = str(cur_params.get("model") or "").strip()
+        item["model"] = cur_model
+        item["effort"] = str(cur_params.get("effort") or "").strip()
+        item["speed"] = str(cur_params.get("speed") or "").strip()
+        item["context_window"] = str(cur_params.get("context_window") or "").strip()
         local_def = local_default_model_for_custom_cli(item) if resolved else ""
         item["local_default_model"] = local_def
         cached_entry = _CUSTOM_CLI_MODELS_CACHE.get(aid)
@@ -1020,6 +1027,8 @@ def list_custom_agents(db=None, cfg: dict | None = None, *, dropin_dir: Path | s
             item_models = []
         if local_def and not any(m.get("id") == local_def for m in item_models):
             item_models.insert(0, {"id": local_def, "label": local_def})
+        if cur_model and not any(m.get("id") == cur_model for m in item_models):
+            item_models.insert(0, {"id": cur_model, "label": cur_model})
         item["models"] = item_models
         out.append(item)
     return out

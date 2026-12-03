@@ -739,6 +739,73 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
         self.assertEqual(diag["health_status"], "config_error")
         self.assertIn("信任", diag["health_summary"])
 
+    def test_unified_custom_cli_default_model_params_and_runner_inheritance(self) -> None:
+        from workbench import agents as wb_agents, custom_agents, providers
+
+        fake_home = self.root / "fake_home"
+        hermes_dir = fake_home / ".hermes"
+        hermes_dir.mkdir(parents=True)
+        (hermes_dir / "config.yaml").write_text(
+            "model:\n  provider: custom\n  model: Qwen3.6-35B-A3B-4bit\ncustom_providers:\n  - model: deepseek-chat\n",
+            encoding="utf-8",
+        )
+        fake_hermes = self.root / "hermes"
+        fake_hermes.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        fake_hermes.chmod(0o755)
+
+        with patch("workbench.custom_agents.Path.home", return_value=fake_home), \
+             patch("workbench.custom_agents._resolve_command", return_value=str(fake_hermes)):
+            with self.store.tx() as db:
+                custom_agents.save_custom_agent(
+                    db,
+                    {
+                        "slug": "hermes",
+                        "name": "Hermes",
+                        "command": str(fake_hermes),
+                        "args": ["chat", "-q", "{prompt}"],
+                        "prompt_mode": "arg",
+                        "enabled": True,
+                    },
+                )
+                prov0 = providers.list_providers(db, self.store.root)
+                h0 = next(x for x in prov0["custom_agents"] if x["id"] == "cli:hermes")
+                self.assertEqual(h0["local_default_model"], "Qwen3.6-35B-A3B-4bit")
+                self.assertEqual(h0["model"], "")
+                self.assertEqual(h0["capabilities"], h0["model_capabilities"])
+                self.assertTrue(h0["supports_model_select"])
+
+                # Save default model + effort via unified /api/providers/cli storage
+                prov1 = providers.save_cli_settings(
+                    db,
+                    self.store.root,
+                    {"agent": "cli:hermes", "model": "deepseek-chat", "effort": "high"},
+                )
+                h1 = next(x for x in prov1["custom_agents"] if x["id"] == "cli:hermes")
+                self.assertEqual(h1["model"], "deepseek-chat")
+                self.assertEqual(h1["effort"], "high")
+
+                # Batch params dict also accepts cli:* agents
+                prov2 = providers.save_cli_settings(
+                    db,
+                    self.store.root,
+                    {"params": {"cli:hermes": {"effort": "low"}}},
+                )
+                h2 = next(x for x in prov2["custom_agents"] if x["id"] == "cli:hermes")
+                self.assertEqual(h2["model"], "deepseek-chat")
+                self.assertEqual(h2["effort"], "low")
+
+            # Runtime _resolve_runner_params inherits saved cli:hermes defaults and respects per-task override
+            resolved_default = wb_agents._resolve_runner_params("cli:hermes", {})
+            self.assertEqual(resolved_default["model"], "deepseek-chat")
+            self.assertEqual(resolved_default["effort"], "low")
+
+            resolved_override = wb_agents._resolve_runner_params(
+                "cli:hermes",
+                {"model_params": {"model": "Qwen3.6-35B-A3B-4bit", "effort": "high"}},
+            )
+            self.assertEqual(resolved_override["model"], "Qwen3.6-35B-A3B-4bit")
+            self.assertEqual(resolved_override["effort"], "high")
+
 
 if __name__ == "__main__":
     unittest.main()

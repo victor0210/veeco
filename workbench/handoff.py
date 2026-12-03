@@ -13,7 +13,7 @@ def _engine_context_limit(db, agent: str, model_params: dict | None = None) -> i
     if cw_toks > 0:
         return cw_toks
     aid = str(agent or "").strip()
-    if aid in ("codex", "claude", "antigravity", "gemini"):
+    if aid in ("codex", "claude", "antigravity", "gemini") or aid.startswith("cli:"):
         cli_cw = providers.cli_agent_params(aid, db=db).get("context_window") or ""
         cli_toks = providers.context_window_to_tokens(cli_cw)
         if cli_toks > 0:

@@ -1149,13 +1149,81 @@ function compactClientModelParams(raw){
   }
   return out;
 }
+function findLocalCliAgentSpec(agentId,provOverride=null){
+  const target=String(agentId||'').trim().toLowerCase();
+  const prov=provOverride||data?.providers||{};
+  const clis=Array.isArray(prov.cli_agents)?prov.cli_agents:[];
+  const cList=Array.isArray(prov.custom_agents)?prov.custom_agents:[];
+  const obDisc=(typeof workflowHubState!=='undefined'&&workflowHubState?.ob?.discovery)?workflowHubState.ob.discovery:null;
+  const obBuiltins=Array.isArray(obDisc?.builtin_agents)?obDisc.builtin_agents:[];
+  const obEco=Array.isArray(obDisc?.ecosystem_agents)?obDisc.ecosystem_agents:[];
+  const cliNameMap={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity',gemini:'Gemini'};
+  if(target.startsWith('cli:')){
+    const ca=cList.find(x=>x&&x.id===target)||null;
+    const dc=obEco.find(x=>x&&x.id===target)||null;
+    const src=ca||dc;
+    const rawCaps=src?.capabilities||src?.model_capabilities||null;
+    const caps=(rawCaps&&typeof rawCaps==='object')
+      ?{
+          model:Boolean(rawCaps.model),
+          efforts:Array.isArray(rawCaps.efforts)?rawCaps.efforts:[],
+          speeds:Array.isArray(rawCaps.speeds)?rawCaps.speeds:[],
+          context_windows:Array.isArray(rawCaps.context_windows)?rawCaps.context_windows:[],
+        }
+      :{model:false,efforts:[],speeds:[],context_windows:[]};
+    const models=(Array.isArray(ca?.models)&&ca.models.length)?ca.models:(Array.isArray(dc?.models)?dc.models:[]);
+    return {
+      found:Boolean(src),
+      id:src?.id||target,
+      label:src?.name||src?.label||target,
+      isCustomCli:true,
+      installed:Boolean(src?.installed),
+      supportsModelSelect:Boolean(src?.supports_model_select??caps.model),
+      supportsModelRefresh:Boolean(src?.supports_model_refresh),
+      localDefaultModel:String(src?.local_default_model||''),
+      defaults:{
+        model:String(src?.model||''),
+        effort:String(src?.effort||''),
+        speed:String(src?.speed||''),
+        context_window:String(src?.context_window||''),
+      },
+      models,
+      capabilities:caps,
+      canSaveDefault:Boolean(src&&(caps.model||caps.efforts.length||caps.speeds.length||caps.context_windows.length)),
+    };
+  }
+  const c=clis.find(x=>x&&x.id===target)||null;
+  const dc=obBuiltins.find(x=>x&&x.id===target)||null;
+  const src=c||dc;
+  const defCaps={model:true,efforts:['low','medium','high'],speeds:[],context_windows:[]};
+  const cModels=(Array.isArray(c?.models)&&c.models.length)?c.models:(Array.isArray(dc?.models)?dc.models:[]);
+  const cCaps=(c?.capabilities&&Object.keys(c.capabilities).length)?c.capabilities:((dc?.capabilities&&Object.keys(dc.capabilities).length)?dc.capabilities:defCaps);
+  return {
+    found:Boolean(src),
+    id:src?src.id:target,
+    label:cliNameMap[target]||src?.label||target,
+    isCustomCli:false,
+    installed:Boolean(src?.installed),
+    supportsModelSelect:Boolean(src?.supports_model_select??cCaps.model),
+    supportsModelRefresh:Boolean(src?.supports_model_refresh),
+    localDefaultModel:String(c?.local_default_model||dc?.local_default_model||''),
+    defaults:{
+      model:String(c?.model||dc?.model||''),
+      effort:String(c?.effort||dc?.effort||''),
+      speed:String(c?.speed||dc?.speed||''),
+      context_window:String(c?.context_window||dc?.context_window||''),
+    },
+    models:cModels,
+    capabilities:cCaps,
+    canSaveDefault:Boolean(src&&['codex','claude','antigravity','gemini'].includes(src.id)),
+  };
+}
 function resolveModelParamsContext(agentId){
   const rawAgent=String(agentId||'auto').trim().toLowerCase()||'auto';
   const prov=data?.providers||{};
   const clis=Array.isArray(prov.cli_agents)?prov.cli_agents:[];
   const provItems=Array.isArray(prov.items)?prov.items:[];
   const obDisc=(typeof workflowHubState!=='undefined'&&workflowHubState?.ob?.discovery)?workflowHubState.ob.discovery:null;
-  const obBuiltins=Array.isArray(obDisc?.builtin_agents)?obDisc.builtin_agents:[];
   const obModels=Array.isArray(obDisc?.models)?obDisc.models:[];
   const routing=prov.routing||{};
   let target=rawAgent;
@@ -1215,58 +1283,22 @@ function resolveModelParamsContext(agentId){
       canSaveDefault:Boolean(p),
     };
   }
-  if(target.startsWith('cli:')){
-    const cList=Array.isArray(prov.custom_agents)?prov.custom_agents:[];
-    const ca=cList.find(x=>x&&x.id===target)||null;
-    const obEco=(typeof workflowHubState!=='undefined'&&Array.isArray(workflowHubState?.ob?.discovery?.ecosystem_agents))
-      ?workflowHubState.ob.discovery.ecosystem_agents.find(x=>x&&x.id===target)
-      :null;
-    const src=ca||obEco;
-    const mCaps=(src?.model_capabilities&&typeof src.model_capabilities==='object')
-      ?src.model_capabilities
-      :{model:false,efforts:[],speeds:[],context_windows:[]};
-    const cModels=Array.isArray(src?.models)?src.models:[];
-    return {
-      isAuto,
-      rawAgent,
-      targetAgent:target,
-      isProvider:false,
-      providerId:'',
-      targetLabel:src?.name||target,
-      localDefaultModel:String(src?.local_default_model||''),
-      supportsModelRefresh:Boolean(src?.supports_model_refresh),
-      installed:Boolean(src?.installed),
-      defaults:{model:'',effort:'',speed:'',context_window:''},
-      models:cModels,
-      capabilities:mCaps,
-      canSaveDefault:false,
-    };
-  }
-  const c=clis.find(x=>x&&x.id===target)||null;
-  const dc=obBuiltins.find(x=>x&&x.id===target)||null;
-  const cliNameMap={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity',gemini:'Gemini'};
-  const defCaps={model:true,efforts:['low','medium','high'],speeds:[],context_windows:[]};
-  const cModels=(Array.isArray(c?.models)&&c.models.length)?c.models:(Array.isArray(dc?.models)?dc.models:[]);
-  const cCaps=(c?.capabilities&&Object.keys(c.capabilities).length)?c.capabilities:((dc?.capabilities&&Object.keys(dc.capabilities).length)?dc.capabilities:defCaps);
+  const spec=findLocalCliAgentSpec(target,prov);
   return {
     isAuto,
     rawAgent,
-    targetAgent:c?c.id:(dc?dc.id:target),
+    targetAgent:spec.id,
     isProvider:false,
     providerId:'',
-    targetLabel:cliNameMap[target]||c?.label||dc?.label||target,
-    localDefaultModel:String(c?.local_default_model||dc?.local_default_model||''),
-    supportsModelRefresh:Boolean(c?.supports_model_refresh||dc?.supports_model_refresh),
-    installed:Boolean(c?.installed||dc?.installed),
-    defaults:{
-      model:String(c?.model||dc?.model||''),
-      effort:String(c?.effort||dc?.effort||''),
-      speed:String(c?.speed||dc?.speed||''),
-      context_window:String(c?.context_window||dc?.context_window||''),
-    },
-    models:cModels,
-    capabilities:cCaps,
-    canSaveDefault:Boolean((c||dc)&&['codex','claude','antigravity','gemini'].includes((c||dc).id)),
+    targetLabel:spec.label,
+    localDefaultModel:spec.localDefaultModel,
+    supportsModelSelect:spec.supportsModelSelect,
+    supportsModelRefresh:spec.supportsModelRefresh,
+    installed:spec.installed,
+    defaults:spec.defaults,
+    models:spec.models,
+    capabilities:spec.capabilities,
+    canSaveDefault:spec.canSaveDefault,
   };
 }
 function getModelParamsForScope(scope){

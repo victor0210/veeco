@@ -3302,13 +3302,14 @@ async function command(cmd,key,triggerEl=null){
     case 'toggleclispeed':{
       const aid=String(key||'').trim().toLowerCase();
       if(!aid)break;
-      const curCli=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid);
+      const curCli=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid)||(data?.providers?.custom_agents||[]).find(c=>c&&c.id===aid);
       const nextSpd=curCli?.speed==='fast'?'standard':'fast';
       const r=await api('/api/providers/cli',{agent:aid,speed:nextSpd});
       data=r.state;
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
-      toast(nextSpd==='fast'?`${names[aid]||aid} 已开启 1.5× 加速`:`${names[aid]||aid} 已切回标准速度`);
+      const lbl=typeof agentDisplayLabel==='function'?agentDisplayLabel(aid):(names[aid]||aid);
+      toast(nextSpd==='fast'?`${lbl} 已开启 1.5× 加速`:`${lbl} 已切回标准速度`);
       break;}
     case 'togglesbsec':{if(typeof toggleSbSection==='function'){toggleSbSection(key);render();}break;}
     case 'togglepin':{
@@ -4716,7 +4717,8 @@ async function command(cmd,key,triggerEl=null){
       if(document.getElementById('apModelParamsPopover')&&typeof refreshModelParamsPopoverInPlace==='function')refreshModelParamsPopoverInPlace();
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
-      toast(`已刷新 ${names[aid]||aid} 可用模型列表 (${Array.isArray(r.models)?r.models.length:0})`);
+      const lbl=typeof agentDisplayLabel==='function'?agentDisplayLabel(aid):(names[aid]||aid);
+      toast(`已刷新 ${lbl} 可用模型列表 (${Array.isArray(r.models)?r.models.length:0})`);
       break;}
     case 'saveclimodelcustom':{
       const aid=key||'';
@@ -4729,7 +4731,8 @@ async function command(cmd,key,triggerEl=null){
       if(typeof onboardingUi!=='undefined')onboardingUi.customCliModelAgent='';
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
-      toast(`${names[aid]||aid} 已切换为 ${val}`);
+      const lbl=typeof agentDisplayLabel==='function'?agentDisplayLabel(aid):(names[aid]||aid);
+      toast(`${lbl} 已切换为 ${val}`);
       break;}
     case 'cancelclimodelcustom':{
       if(typeof onboardingUi!=='undefined')onboardingUi.customCliModelAgent='';
@@ -6384,7 +6387,7 @@ document.addEventListener('change',async e=>{
     try{
       if(typeof onboardingUi!=='undefined'&&onboardingUi.customCliModelAgent===aid)onboardingUi.customCliModelAgent='';
       const payload={agent:aid};
-      const cliEntry=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid);
+      const cliEntry=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid)||(data?.providers?.custom_agents||[]).find(c=>c&&c.id===aid);
       const families=typeof groupModelFamilies==='function'?groupModelFamilies(cliEntry?.models):[];
       if(val.startsWith('family:')){
         const famKey=val.slice('family:'.length);
@@ -6405,7 +6408,8 @@ document.addEventListener('change',async e=>{
       data=r.state;
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
-      toast(val?`${names[aid]||aid} 运行模型已设为 ${val}`:`${names[aid]||aid} 已恢复默认模型`);
+      const lbl=typeof agentDisplayLabel==='function'?agentDisplayLabel(aid):(names[aid]||aid);
+      toast(val?`${lbl} 运行模型已设为 ${val}`:`${lbl} 已恢复默认模型`);
     }catch(err){
       fail(err);
     }
@@ -6415,13 +6419,14 @@ document.addEventListener('change',async e=>{
     const aid=e.target.id.slice('cliEffort_'.length);
     const chosenEffort=String(e.target.value||'');
     try{
-      const cliEntry=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid);
+      const cliEntry=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid)||(data?.providers?.custom_agents||[]).find(c=>c&&c.id===aid);
       const families=typeof groupModelFamilies==='function'?groupModelFamilies(cliEntry?.models):[];
-      const hit=typeof findFamilyForModelId==='function'?findFamilyForModelId(families,cliEntry?.model):null;
+      const effModelId=cliEntry?.model||cliEntry?.local_default_model||(families[0]?(families[0].mode==='variant'?families[0].defaultVariantId:families[0].id):'');
+      const hit=typeof findFamilyForModelId==='function'?findFamilyForModelId(families,effModelId):null;
       const payload={agent:aid};
       if(hit?.family?.mode==='variant'){
         const picked=hit.family.variants.find(v=>v.effort===chosenEffort)||hit.family.variants[0];
-        payload.model=picked?picked.id:cliEntry.model;
+        payload.model=picked?picked.id:effModelId;
         payload.effort='';
       }else{
         payload.effort=chosenEffort;
@@ -6430,7 +6435,8 @@ document.addEventListener('change',async e=>{
       data=r.state;
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
-      toast(`${names[aid]||aid} 默认思考深度已更新`);
+      const lbl=typeof agentDisplayLabel==='function'?agentDisplayLabel(aid):(names[aid]||aid);
+      toast(`${lbl} 默认思考深度已更新`);
     }catch(err){fail(err);}
     return;
   }
@@ -6441,7 +6447,8 @@ document.addEventListener('change',async e=>{
       data=r.state;
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();
       else render();
-      toast(`${names[aid]||aid} 默认上下文长度已更新`);
+      const lbl=typeof agentDisplayLabel==='function'?agentDisplayLabel(aid):(names[aid]||aid);
+      toast(`${lbl} 默认上下文长度已更新`);
     }catch(err){fail(err);}
     return;
   }

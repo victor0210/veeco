@@ -978,7 +978,7 @@ def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None)
     task_p = providers.normalize_model_params(task_raw, strict=False)
     if runner.startswith("model:") and isinstance(prov_cfg, dict):
         base_p = providers.normalize_model_params(prov_cfg, strict=False)
-    elif runner in ("codex", "claude", "antigravity", "gemini"):
+    elif runner in ("codex", "claude", "antigravity", "gemini") or runner.startswith("cli:"):
         base_p = providers.cli_agent_params(runner)
     else:
         base_p = {"model": "", "effort": "", "speed": "", "context_window": ""}

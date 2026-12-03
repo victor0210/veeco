@@ -1839,7 +1839,7 @@ def claim(db, available, line=None, *, remote=False):
         eff_ctx = raw_task_params.get("context_window") or ""
         if not eff_ctx:
             from . import providers
-            if agent in ("codex", "claude", "antigravity", "gemini"):
+            if agent in ("codex", "claude", "antigravity", "gemini") or str(agent or "").startswith("cli:"):
                 eff_ctx = providers.cli_agent_params(agent, db=db).get("context_window") or ""
             elif str(agent or "").startswith("model:"):
                 eff_ctx = (providers.resolve_active_provider(db, None, agent.split(":", 1)[1]) or {}).get("context_window") or ""

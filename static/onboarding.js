@@ -1795,61 +1795,65 @@ function renderProviderHubSection(opts = {}) {
     return `<button type="button" class="lw-health-badge is-muted" data-cmd="testcustomagent" data-key="${esc(aid)}" title="尚未检查，点击开始健康检查"><i class="rc-dot is-off"></i><span>待检查</span></button>`;
   };
 
-  const renderInstalledRow = c => {
-    const isOn = Boolean(c.enabled);
-    const title = cliDisplayName(c);
-    const hs = c.health_status || (c.verified_at ? 'healthy' : 'untested');
-    const isBad = isUnhealthyStatus(hs);
-    const isChecking = isAgentChecking(c.id);
-    const showModelRow = Boolean(c.supports_model_select && (!compact || isOn));
+  const buildCliInlineModelControls = (c, title, { showModelRow, isOn, isBad, includeTrailingSep = true }) => {
     const pickerFn = typeof richPicker === 'function' ? richPicker : null;
+    if (!showModelRow || !pickerFn) return { inlineCtrlsHtml: '', customRowHtml: '' };
+    const ctx = typeof resolveModelParamsContext === 'function' ? resolveModelParamsContext(c.id) : null;
     const isCustom = onboardingUi.customCliModelAgent === c.id;
-    const defaultOptLabel = c.local_default_model ? `跟随 CLI 默认（${c.local_default_model}）` : '跟随 CLI 默认';
-    const families = typeof groupModelFamilies === 'function' ? groupModelFamilies(c.models) : [];
-    const activeMatch = (c.model && typeof findFamilyForModelId === 'function') ? findFamilyForModelId(families, c.model) : null;
+    const modelsList = (ctx && Array.isArray(ctx.models) && ctx.models.length) ? ctx.models : (Array.isArray(c.models) ? c.models : []);
+    const caps = (ctx && ctx.capabilities) ? ctx.capabilities : (c.capabilities || c.model_capabilities || {});
+    const supportsModelSelect = Boolean(c.supports_model_select ?? caps.model);
+    const supportsModelRefresh = Boolean((ctx ? ctx.supportsModelRefresh : c.supports_model_refresh) || c.supports_model_refresh);
+    const savedModel = String((ctx ? ctx.defaults?.model : c.model) || c.model || '');
+    const savedEffort = String((ctx ? ctx.defaults?.effort : c.effort) || c.effort || '');
+    const savedSpeed = String((ctx ? ctx.defaults?.speed : c.speed) || c.speed || '');
+    const localDefModel = String((ctx ? ctx.localDefaultModel : c.local_default_model) || c.local_default_model || '');
+
+    const families = typeof groupModelFamilies === 'function' ? groupModelFamilies(modelsList) : [];
+    const effModelId = savedModel || localDefModel || (families[0] ? (families[0].mode === 'variant' ? families[0].defaultVariantId : families[0].id) : (modelsList[0]?.id || ''));
+    const activeMatch = (effModelId && typeof findFamilyForModelId === 'function') ? findFamilyForModelId(families, effModelId) : null;
     const discoveredOpts = families.length
-      ? families.map((fam, idx) => {
+      ? families.map(fam => {
           const val = fam.mode === 'variant' ? `family:${fam.key}` : fam.id;
           const sel = Boolean(activeMatch && activeMatch.family.key === fam.key);
-          return { value: val, label: fam.label, shortLabel: fam.label, dot: sel ? 'ok' : 'muted', selected: sel, sepBefore: idx === 0 };
+          return { value: val, label: fam.label, shortLabel: fam.label, selected: sel };
         })
-      : (Array.isArray(c.models) ? c.models : []).map((m, idx) => ({
-          value: m.id,
-          label: m.label || m.id,
-          shortLabel: m.label || m.id,
-          dot: c.model === m.id ? 'ok' : 'muted',
-          selected: c.model === m.id,
-          sepBefore: idx === 0,
-        }));
-    const modelOpts = [
-      { value: '', label: defaultOptLabel, shortLabel: '默认模型', icon: 'spark', badge: '默认', selected: !c.model },
-      ...discoveredOpts,
-      { value: '__custom__', label: '自定义模型 ID…', shortLabel: '自定义', icon: 'compose', selected: false, sepBefore: true },
-    ];
+      : modelsList.map(m => {
+          const sel = effModelId === m.id;
+          return { value: m.id, label: m.label || m.id, shortLabel: m.label || m.id, selected: sel };
+        });
+    const fallbackModelLabel = localDefModel || '默认模型';
+    const modelOpts = discoveredOpts.length
+      ? [
+          ...discoveredOpts,
+          { value: '__custom__', label: '自定义模型 ID…', shortLabel: '自定义', icon: 'compose', selected: false, sepBefore: true },
+        ]
+      : [
+          { value: '', label: fallbackModelLabel, shortLabel: fallbackModelLabel, selected: !savedModel },
+          { value: '__custom__', label: '自定义模型 ID…', shortLabel: '自定义', icon: 'compose', selected: false, sepBefore: true },
+        ];
+
     let paramsHtml = '';
-    const caps = c.capabilities || c.model_capabilities || {};
     const effs = Array.isArray(caps.efforts) ? caps.efforts : [];
     const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
     if (effs.length || hasFast) {
-      const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
+      const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { minimal: { short: '极简' }, low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
       const isVarFam = Boolean(activeMatch && activeMatch.family && activeMatch.family.mode === 'variant');
       const effList = isVarFam
         ? activeMatch.family.efforts
         : ((activeMatch?.family?.efforts?.length ? activeMatch.family.efforts : effs).filter(e => Boolean(effMeta[e])));
+      const fallbackEff = savedEffort || activeMatch?.family?.defaultEffort || (effList.includes('medium') ? 'medium' : (effList[0] || ''));
       const effOpts = isVarFam
         ? effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: activeMatch.variant?.effort === e }))
-        : [{ value: '', label: '默认思考深度', shortLabel: '默认深度', selected: !c.effort }, ...effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: c.effort === e }))];
-      const isFast = c.speed === 'fast';
+        : effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: fallbackEff === e }));
+      const isFast = savedSpeed === 'fast';
       paramsHtml = `<div class="lw-agent-params-row">
-        ${effs.length ? pickerFn({ id: 'cliEffort_' + c.id, title: `${title} 思考深度`, ariaLabel: `${title} 思考深度`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: effOpts }) : ''}
+        ${effList.length ? pickerFn({ id: 'cliEffort_' + c.id, title: `${title} 思考深度`, ariaLabel: `${title} 思考深度`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: effOpts }) : ''}
         ${hasFast ? `<button type="button" class="lw-speed-chip ${isFast ? 'is-fast' : ''}" role="switch" aria-checked="${isFast}" data-cmd="toggleclispeed" data-key="${esc(c.id)}" title="1.5× 加速">${ICONS.bolt}<span>1.5×</span></button>` : ''}
       </div>`;
     }
-    const refreshModelBtnHtml = c.supports_model_refresh
-      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="刷新 ${esc(title)} 模型列表">${ICONS.refresh}</button>`
-      : '';
-    const inlineCtrlsHtml = `<div class="lw-agent-inline-ctrls ${isOn && !isBad ? '' : 'is-muted'}">
-        ${pickerFn({
+    const modelPickerHtml = supportsModelSelect
+      ? pickerFn({
           id: 'cliModel_' + c.id,
           title: `${title} 运行模型`,
           ariaLabel: `${title} 运行模型`,
@@ -1858,13 +1862,22 @@ function renderProviderHubSection(opts = {}) {
           extraClass: 'select-pill-inline select-pill-ghost lw-cli-model-picker',
           btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn',
           options: modelOpts,
-        })}
+        })
+      : '';
+    const refreshModelBtnHtml = supportsModelRefresh
+      ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="刷新 ${esc(title)} 模型列表">${ICONS.refresh}</button>`
+      : '';
+    if (!modelPickerHtml && !paramsHtml && !refreshModelBtnHtml) {
+      return { inlineCtrlsHtml: '', customRowHtml: '' };
+    }
+    const inlineCtrlsHtml = `<div class="lw-agent-inline-ctrls ${isOn && !isBad ? '' : 'is-muted'}">
+        ${modelPickerHtml}
         ${paramsHtml}
         ${refreshModelBtnHtml}
-      </div><span class="lw-ctrl-sep" aria-hidden="true"></span>`;
-    const customRowHtml = isCustom
+      </div>${includeTrailingSep ? '<span class="lw-ctrl-sep" aria-hidden="true"></span>' : ''}`;
+    const customRowHtml = supportsModelSelect && isCustom
       ? `<div class="lw-cli-model-custom">
-          <input id="cliModelCustomInput_${esc(c.id)}" type="text" value="${esc(c.model || '')}" placeholder="输入本地 CLI 支持的模型 ID" autocomplete="off">
+          <input id="cliModelCustomInput_${esc(c.id)}" type="text" value="${esc(savedModel)}" placeholder="输入本地 CLI 支持的模型 ID" autocomplete="off">
           <button type="button" class="btn-sm primary" data-cmd="saveclimodelcustom" data-key="${esc(c.id)}">保存</button>
           <button type="button" class="btn-sm subtle" data-cmd="cancelclimodelcustom" data-key="${esc(c.id)}">取消</button>
         </div>`
@@ -2031,6 +2044,10 @@ function renderProviderHubSection(opts = {}) {
       : '';
 
     const tipText = [ca.description || '', `${ca.command} ${(ca.args || []).join(' ')}`.trim()].filter(Boolean).join(' · ') || ca.name;
+    const caCaps = ca.capabilities || ca.model_capabilities || {};
+    const hasParamCaps = Boolean(ca.supports_model_select || caCaps.model || (Array.isArray(caCaps.efforts) && caCaps.efforts.length) || (Array.isArray(caCaps.speeds) && caCaps.speeds.length));
+    const showModelRow = Boolean(hasParamCaps && !isPending && (!isBad || (Array.isArray(ca.models) && ca.models.length) || ca.model));
+    const { inlineCtrlsHtml, customRowHtml } = buildCliInlineModelControls(ca, ca.name || ca.id, { showModelRow, isOn, isBad, includeTrailingSep: false });
     return `<div class="lw-agent-card is-ext-agent ${isOn && !isBad ? 'is-on' : ''} ${isPending ? 'is-pending' : ''} ${isBad ? 'is-unhealthy' : ''}" title="${esc(tipText)}">
       <div class="lw-agent-main-row">
         <div class="lw-agent-lead">
@@ -2039,6 +2056,7 @@ function renderProviderHubSection(opts = {}) {
           ${badgeHtml}
         </div>
         <div class="lw-agent-right">
+          ${inlineCtrlsHtml}
           <div class="lw-agent-ext-acts">
             ${fixBtnHtml}
             <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deletecustomagent" data-key="${esc(ca.id)}" title="移除 ${esc(ca.name)}" aria-label="移除 ${esc(ca.name)}">×</button>
@@ -2051,6 +2069,7 @@ function renderProviderHubSection(opts = {}) {
           </div>
         </div>
       </div>
+      ${customRowHtml}
       ${diagHtml}
     </div>`;
   };

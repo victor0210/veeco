@@ -2406,6 +2406,11 @@ def delete_provider_secret(db, store_root: Path | str | None, provider_id: str) 
     return list_providers(db, store_root)
 
 
+def _is_configurable_cli_agent(aid: str) -> bool:
+    clean = str(aid or "").strip().lower()
+    return clean in ("codex", "claude", "antigravity", "gemini") or (clean.startswith("cli:") and len(clean) > 4)
+
+
 def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
     if not isinstance(data, dict):
         raise Problem("参数格式无效")
@@ -2416,11 +2421,18 @@ def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
     params_map = dict(overrides.get("params") or {}) if isinstance(overrides.get("params"), dict) else {}
     aid = str(data.get("agent") or "").strip().lower()
     if "agent" in data and "enabled" in data:
-        if aid not in ("codex", "claude", "antigravity", "gemini", "grokbot"):
+        if aid.startswith("cli:") and isinstance(cfg.get("custom_agents"), dict) and aid in cfg["custom_agents"]:
+            ca_map = dict(cfg.get("custom_agents") or {})
+            ca_ent = dict(ca_map.get(aid) or {})
+            ca_ent["enabled"] = bool(data.get("enabled"))
+            ca_map[aid] = ca_ent
+            cfg["custom_agents"] = ca_map
+        elif aid in ("codex", "claude", "antigravity", "gemini", "grokbot"):
+            enabled_map[aid] = bool(data.get("enabled"))
+        else:
             raise Problem("不支持的 Agent 类型")
-        enabled_map[aid] = bool(data.get("enabled"))
     if "agent" in data and "model" in data:
-        if aid not in ("codex", "claude", "antigravity", "gemini"):
+        if not _is_configurable_cli_agent(aid):
             raise Problem("不支持为该 Agent 配置模型")
         clean_model = _validate_model_name(data.get("model"))
         if clean_model:
@@ -2428,7 +2440,7 @@ def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
         else:
             models_map.pop(aid, None)
     if "agent" in data and any(k in data for k in ("effort", "speed", "context_window")):
-        if aid not in ("codex", "claude", "antigravity", "gemini"):
+        if not _is_configurable_cli_agent(aid):
             raise Problem("不支持为该 Agent 配置模型参数")
         cur_p = dict(params_map.get(aid) or {}) if isinstance(params_map.get(aid), dict) else {}
         for pkey in ("effort", "speed", "context_window"):
@@ -2449,7 +2461,7 @@ def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
     if isinstance(data.get("models"), dict):
         for k, v in data["models"].items():
             mk = str(k).strip().lower()
-            if mk not in ("codex", "claude", "antigravity", "gemini"):
+            if not _is_configurable_cli_agent(mk):
                 raise Problem("不支持为该 Agent 配置模型")
             clean_m = _validate_model_name(v)
             if clean_m:
@@ -2459,7 +2471,7 @@ def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
     if isinstance(data.get("params"), dict):
         for k, v in data["params"].items():
             pk = str(k).strip().lower()
-            if pk not in ("codex", "claude", "antigravity", "gemini"):
+            if not _is_configurable_cli_agent(pk):
                 raise Problem("不支持为该 Agent 配置模型参数")
             cleaned_p = compact_model_params(normalize_model_params(v, strict=True))
             if cleaned_p:
