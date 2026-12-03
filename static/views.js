@@ -1367,18 +1367,10 @@ function renderModelParamsPopoverHtml(scope,agentId){
   const models=Array.isArray(ctx.models)?ctx.models:[];
   const allModels=(p.model&&!models.some(m=>m.id===p.model))?[{id:p.model,label:p.model},...models]:models;
   const families=groupModelFamilies(allModels);
-  const selectedMatch=p.model?findFamilyForModelId(families,p.model):null;
   const defaultRefModel=ctx.defaults.model||(!ctx.isProvider?ctx.localDefaultModel:'');
+  const effModelId=p.model||defaultRefModel||(families[0]?(families[0].mode==='variant'?families[0].defaultVariantId:families[0].id):'');
+  const selectedMatch=effModelId?findFamilyForModelId(families,effModelId):null;
   const defaultMatch=defaultRefModel?findFamilyForModelId(families,defaultRefModel):null;
-
-  const formatRefLabel=mid=>{
-    if(!mid)return '';
-    const f=formatFriendlyModelLabel(ctx,mid);
-    return f.variantEffort?`${f.baseLabel} · ${EFFORT_META[f.variantEffort]?.short||f.variantEffort}`:f.baseLabel;
-  };
-  let defaultModelLbl=ctx.isProvider?'未指定':'CLI 默认';
-  if(ctx.defaults.model)defaultModelLbl=formatRefLabel(ctx.defaults.model);
-  else if(!ctx.isProvider&&ctx.localDefaultModel)defaultModelLbl=formatRefLabel(ctx.localDefaultModel);
 
   const isRefreshing=!ctx.isProvider&&_apMparamsRefreshing.has(ctx.targetAgent);
   const effSpeed=p.speed||ctx.defaults.speed||'standard';
@@ -1395,17 +1387,17 @@ function renderModelParamsPopoverHtml(scope,agentId){
   const activeEfforts=isVariantCascade
     ?activeFamily.efforts
     :(activeFamily?.efforts?.length?activeFamily.efforts:fallbackEfforts).filter(e=>Boolean(EFFORT_META[e]));
-  const cascadeTargetLbl=activeFamily?activeFamily.label:'跟随默认';
+  const cascadeTargetLbl=activeFamily?activeFamily.label:(ctx.targetLabel||'');
   const defaultParamEffort=activeFamily?.defaultEffort||(!activeFamily&&defaultMatch?.family?.defaultEffort)||'';
 
   let cascadeSectionHtml='';
   if(isVariantCascade){
     const singleOnly=activeFamily.variants.length<=1;
     cascadeSectionHtml=`<div class="ap-mp-sec is-cascade">`+
-      `<div class="ap-mp-sec-title"><span>思考深度</span><span class="ap-mp-cascade-target truncate" title="${esc(cascadeTargetLbl)}">${esc(cascadeTargetLbl)}</span></div>`+
+      `<div class="ap-mp-sec-title"><span>思考深度</span>${cascadeTargetLbl?`<span class="ap-mp-cascade-target truncate" title="${esc(cascadeTargetLbl)}">${esc(cascadeTargetLbl)}</span>`:''}</div>`+
       `<div class="ap-mp-cascade-list" role="listbox" aria-label="选择思考深度">`+
         activeFamily.variants.map(v=>{
-          const act=p.model===v.id;
+          const act=effModelId===v.id;
           const meta=EFFORT_META[v.effort]||{short:v.effort,hint:''};
           const hintTxt=singleOnly?'仅支持当前档位':meta.hint;
           return `<button type="button" class="ap-mp-depth-opt ${act?'is-active':''}" role="option" aria-selected="${act}" data-cmd="mparamset" data-key="variant:${esc(v.id)}">`+
@@ -1416,18 +1408,13 @@ function renderModelParamsPopoverHtml(scope,agentId){
       `</div>`+
     `</div>`;
   }else if(activeEfforts.length){
-    const defHint=ctx.defaults.effort
-      ?`已设默认 · ${EFFORT_META[ctx.defaults.effort]?.short||ctx.defaults.effort}`
-      :(defaultParamEffort?`模型默认 · ${EFFORT_META[defaultParamEffort]?.short||defaultParamEffort}`:'跟随 CLI 默认');
+    const fallbackEff=ctx.defaults.effort||defaultParamEffort||(activeEfforts.includes('medium')?'medium':activeEfforts[0]);
+    const effActive=p.effort||fallbackEff;
     cascadeSectionHtml=`<div class="ap-mp-sec is-cascade">`+
-      `<div class="ap-mp-sec-title"><span>思考深度</span><span class="ap-mp-cascade-target truncate" title="${esc(cascadeTargetLbl)}">${esc(cascadeTargetLbl)}</span></div>`+
+      `<div class="ap-mp-sec-title"><span>思考深度</span>${cascadeTargetLbl?`<span class="ap-mp-cascade-target truncate" title="${esc(cascadeTargetLbl)}">${esc(cascadeTargetLbl)}</span>`:''}</div>`+
       `<div class="ap-mp-cascade-list" role="listbox" aria-label="选择思考深度">`+
-        `<button type="button" class="ap-mp-depth-opt ${!p.effort?'is-active':''}" role="option" aria-selected="${!p.effort}" data-cmd="mparamset" data-key="effort:">`+
-          `<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">默认</span><small class="truncate">${esc(defHint)}</small></span>`+
-          `<span class="ap-mp-check">${!p.effort?ICONS.check:''}</span>`+
-        `</button>`+
         activeEfforts.map(e=>{
-          const act=p.effort===e;
+          const act=effActive===e;
           const meta=EFFORT_META[e]||{short:e,hint:''};
           return `<button type="button" class="ap-mp-depth-opt ${act?'is-active':''}" role="option" aria-selected="${act}" data-cmd="mparamset" data-key="effort:${esc(e)}">`+
             `<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span>${meta.hint?`<small>${esc(meta.hint)}</small>`:''}</span>`+
@@ -2154,25 +2141,19 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
   }
   const {ctx,curP,families}=_cascadeLevel2Data(st,agentId);
   const isSelAgent=st.agent===agentId;
-  const selectedMatch=curP.model?findFamilyForModelId(families,curP.model):null;
-  const activeFamily=selectedMatch?selectedMatch.family:null;
   const defaultRefModel=ctx.defaults.model||(!ctx.isProvider?ctx.localDefaultModel:'');
-  const formatRefLabel=mid=>{
-    if(!mid)return '';
-    const f=formatFriendlyModelLabel(ctx,mid);
-    return f.variantEffort?`${f.baseLabel} · ${EFFORT_META[f.variantEffort]?.short||f.variantEffort}`:f.baseLabel;
-  };
-  let defaultModelLbl=ctx.isProvider?'未指定':'CLI 默认';
-  if(ctx.defaults.model)defaultModelLbl=formatRefLabel(ctx.defaults.model);
-  else if(!ctx.isProvider&&ctx.localDefaultModel)defaultModelLbl=formatRefLabel(ctx.localDefaultModel);
+  const effModelId=curP.model||defaultRefModel||(families[0]?(families[0].mode==='variant'?families[0].defaultVariantId:families[0].id):'');
+  const selectedMatch=effModelId?findFamilyForModelId(families,effModelId):null;
+  const activeFamily=selectedMatch?selectedMatch.family:null;
   const isRefreshing=!ctx.isProvider&&_apMparamsRefreshing.has(ctx.targetAgent);
-  const isDefActive=isSelAgent&&!curP.model;
   const defHasL3=Boolean(
     (Array.isArray(ctx.capabilities?.efforts)&&ctx.capabilities.efforts.some(e=>Boolean(EFFORT_META[e])))
     ||(Array.isArray(ctx.capabilities?.speeds)&&ctx.capabilities.speeds.includes('fast'))
     ||(Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0)
   );
-  const defExp=st.activeL2FamKey==='__default__';
+  if(!families.length&&defHasL3&&!isRefreshing){
+    return _cascadeLevel3Html(st,agentId,'__default__',{mobile});
+  }
 
   let html='';
   if(mobile){
@@ -2222,10 +2203,12 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
   const {ctx,curP,families}=_cascadeLevel2Data(st,agentId);
   const isDefaultFam=famKey==='__default__';
   const fam=isDefaultFam
-    ?{key:'__default__',id:'',label:'跟随默认',mode:'param',defaultEffort:'',efforts:null}
+    ?{key:'__default__',id:'',label:ctx.targetLabel||'思考深度',mode:'param',defaultEffort:'',efforts:null}
     :families.find(f=>f.key===famKey);
   if(!fam)return '';
   const isSelAgent=st.agent===agentId;
+  const defaultRefModel=ctx.defaults.model||(!ctx.isProvider?ctx.localDefaultModel:'');
+  const effModelId=curP.model||defaultRefModel||(families[0]?(families[0].mode==='variant'?families[0].defaultVariantId:families[0].id):'');
   const baseEfforts=Array.isArray(ctx.capabilities?.efforts)?ctx.capabilities.efforts:[];
   const ctxWins=Array.isArray(ctx.capabilities?.context_windows)?ctx.capabilities.context_windows:[];
   const hasFast=Array.isArray(ctx.capabilities?.speeds)&&ctx.capabilities.speeds.includes('fast');
@@ -2233,7 +2216,7 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
   const activeEfforts=(fam.efforts?.length?fam.efforts:baseEfforts).filter(e=>Boolean(EFFORT_META[e]));
   const effSpeed=(isSelAgent&&curP.speed)?curP.speed:(ctx.defaults.speed||'standard');
   const isFast=effSpeed==='fast';
-  const matchedModel=isSelAgent&&(isDefaultFam?!curP.model:(isVariant?fam.variants.some(v=>v.id===curP.model):curP.model===fam.id));
+  const matchedModel=isSelAgent&&(isDefaultFam?true:(isVariant?fam.variants.some(v=>v.id===effModelId):effModelId===fam.id));
 
   let html='';
   if(mobile){
@@ -2249,7 +2232,7 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
   if(isVariant){
     const singleOnly=fam.variants.length<=1;
     for(const v of fam.variants){
-      const act=isSelAgent&&curP.model===v.id;
+      const act=isSelAgent&&effModelId===v.id;
       const meta=EFFORT_META[v.effort]||{short:v.effort,hint:''};
       const hintTxt=singleOnly?'仅支持当前档位':meta.hint;
       html+=`<button type="button" class="ap-mp-depth-opt${act?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-variant="${esc(v.id)}">`
@@ -2258,16 +2241,10 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
       +`</button>`;
     }
   }else if(activeEfforts.length){
-    const defHint=ctx.defaults.effort
-      ?`已设默认 · ${EFFORT_META[ctx.defaults.effort]?.short||ctx.defaults.effort}`
-      :(fam.defaultEffort?`模型默认 · ${EFFORT_META[fam.defaultEffort]?.short||fam.defaultEffort}`:'跟随默认');
-    const actDef=matchedModel&&!curP.effort;
-    html+=`<button type="button" class="ap-mp-depth-opt${actDef?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(fam.id)}" data-cascade-l3-effort="">`
-      +`<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">默认</span><small class="truncate">${esc(defHint)}</small></span>`
-      +`<span class="ap-mp-check">${actDef?ICONS.check:''}</span>`
-    +`</button>`;
+    const fallbackEff=ctx.defaults.effort||fam.defaultEffort||(activeEfforts.includes('medium')?'medium':activeEfforts[0]);
+    const effActive=(matchedModel&&curP.effort)?curP.effort:fallbackEff;
     for(const e of activeEfforts){
-      const act=matchedModel&&curP.effort===e;
+      const act=matchedModel&&effActive===e;
       const meta=EFFORT_META[e]||{short:e,hint:''};
       html+=`<button type="button" class="ap-mp-depth-opt${act?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(fam.id)}" data-cascade-l3-effort="${esc(e)}">`
         +`<span class="ap-mp-depth-main"><span class="ap-mp-depth-name">${esc(meta.short)}</span>${meta.hint?`<small>${esc(meta.hint)}</small>`:''}</span>`
