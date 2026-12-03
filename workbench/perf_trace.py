@@ -131,6 +131,8 @@ def record_stage_exec(
     finish_ms: int = 0,
     model: str = "",
     effort: str = "",
+    transport: str = "",
+    session_new_ms: int = 0,
     mcp_isolated: bool | None = None,
     output_chars: int = 0,
     usage: dict | None = None,
@@ -175,6 +177,10 @@ def record_stage_exec(
         target["model"] = str(model)
     if effort:
         target["effort"] = str(effort)
+    if transport:
+        target["transport"] = str(transport)
+    if session_new_ms:
+        target["session_new_ms"] = max(0, int(session_new_ms))
     if mcp_isolated is not None:
         target["mcp_isolated"] = bool(mcp_isolated)
     target["output_chars"] = max(0, int(output_chars or 0))
@@ -400,8 +406,8 @@ def diagnose_task(report: dict) -> list[dict]:
             })
             break
 
-    # 4. Antigravity MCP isolation gap
-    agy_stages = [s for s in cur_stages if str(s.get("runner") or "") == "antigravity"]
+    # 4. Antigravity MCP isolation gap (only for cold CLI path, not warm ACP)
+    agy_stages = [s for s in cur_stages if str(s.get("runner") or "") == "antigravity" and str(s.get("transport") or "") not in ("acp_warm", "acp_cold")]
     if agy_stages and any(s.get("mcp_isolated") is False for s in agy_stages):
         findings.append({
             "severity": "info",

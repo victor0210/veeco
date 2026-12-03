@@ -191,8 +191,10 @@ function _dbgRenderDetailPane(rep) {
           </div>
           <div class="dbg-wf-rows">${rStages.map(s => {
             const runnerLbl = names[s.runner] || s.runner || '未知';
+            const transportLbl = s.transport === 'acp_warm' ? 'ACP 热连接' : (s.transport === 'acp_cold' ? 'ACP 首次初始化' : '');
             const metaBadges = [
               `<span class="chip">${esc(runnerLbl)}</span>`,
+              transportLbl ? `<span class="chip">${esc(transportLbl)}</span>` : '',
               s.model ? `<span class="chip">${esc(s.model)}</span>` : '',
               s.effort ? `<span class="chip">effort:${esc(s.effort)}</span>` : '',
               s.mcp_isolated === true ? `<span class="chip">MCP隔离</span>` : (s.mcp_isolated === false ? `<span class="chip">宿主MCP</span>` : ''),

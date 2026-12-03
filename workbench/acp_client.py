@@ -1,0 +1,658 @@
+"""Persistent Agent Client Protocol (ACP) stdio client pool for warm Antigravity execution."""
+from __future__ import annotations
+
+import atexit
+import collections
+import json
+import os
+import queue
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from .store import Problem
+
+
+class AcpUnavailableError(RuntimeError):
+    """Raised when the target binary does not support ACP or fails initial handshake."""
+
+
+def is_agy_acp_enabled() -> bool:
+    raw = (os.getenv("APLIOT_AGY_ACP") or "1").strip().lower()
+    if raw in ("0", "false", "off", "no"):
+        return False
+    if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
+        return False
+    return True
+
+
+def _idle_ttl_sec() -> float:
+    raw = (os.getenv("APLIOT_AGY_ACP_IDLE_SEC") or "900").strip()
+    try:
+        v = float(raw)
+        return max(30.0, v) if v > 0 else 900.0
+    except ValueError:
+        return 900.0
+
+
+def _normalize_acp_usage(raw_usage: dict | None) -> dict | None:
+    if not isinstance(raw_usage, dict) or not raw_usage:
+        return None
+    in_tok = int(raw_usage.get("inputTokens") or raw_usage.get("input_tokens") or 0)
+    out_tok = int(raw_usage.get("outputTokens") or raw_usage.get("output_tokens") or 0)
+    cr_tok = int(raw_usage.get("cachedReadTokens") or raw_usage.get("cache_read_tokens") or 0)
+    cw_tok = int(raw_usage.get("cachedWriteTokens") or raw_usage.get("cache_write_tokens") or 0)
+    tot_tok = int(raw_usage.get("totalTokens") or raw_usage.get("total_tokens") or (in_tok + out_tok))
+    if not (in_tok or out_tok or tot_tok):
+        return None
+    return {
+        "input_tokens": max(0, in_tok),
+        "output_tokens": max(0, out_tok),
+        "cache_read_tokens": max(0, cr_tok),
+        "cache_write_tokens": max(0, cw_tok),
+        "total_tokens": max(0, tot_tok),
+        "estimated": False,
+    }
+
+
+def _extract_tool_label(upd: dict) -> str:
+    title = str(upd.get("title") or upd.get("name") or upd.get("toolName") or "").strip()
+    kind = str(upd.get("kind") or "").strip()
+    status = str(upd.get("status") or "").strip()
+    if title:
+        prefix = "正在执行" if status in ("", "pending", "in_progress") else ("已完成" if status == "completed" else status)
+        return f"{prefix}：{title[:100]}"
+    if kind:
+        return f"调用工具：{kind[:80]}"
+    return ""
+
+
+class _AcpWorker:
+    """Single long-lived `agy acp` stdio process with threaded JSON-RPC reader."""
+
+    def __init__(self, agy_bin: str, mode_key: str, *, full_local: bool, env: dict[str, str]):
+        self.agy_bin = agy_bin
+        self.mode_key = mode_key
+        self.full_local = full_local
+        self.env = dict(env)
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen | None = None
+        self._msg_q: queue.Queue = queue.Queue()
+        self._stderr_tail: collections.deque[str] = collections.deque(maxlen=40)
+        self._req_id = 0
+        self._initialized = False
+        self._last_used = 0.0
+        self._agent_info: dict[str, Any] = {}
+        self._write_lock = threading.Lock()
+
+    def is_alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None and self._initialized
+
+    def is_expired(self) -> bool:
+        if not self.is_alive():
+            return True
+        return (time.monotonic() - self._last_used) > _idle_ttl_sec()
+
+    def close(self) -> None:
+        proc = self.proc
+        self.proc = None
+        self._initialized = False
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                    try:
+                        proc.wait(timeout=1)
+                    except Exception:
+                        pass
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+
+    def _stderr_summary(self) -> str:
+        lines = [ln for ln in self._stderr_tail if ln.strip()]
+        return " | ".join(lines[-4:])[:240]
+
+    def _next_id(self) -> int:
+        self._req_id += 1
+        return self._req_id
+
+    def _send(self, payload: dict) -> None:
+        proc = self.proc
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            raise RuntimeError("ACP 进程已退出")
+        raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        with self._write_lock:
+            proc.stdin.write(raw)
+            proc.stdin.flush()
+
+    def _drain_queue(self) -> None:
+        while True:
+            try:
+                self._msg_q.get_nowait()
+            except queue.Empty:
+                break
+
+    def _start_threads(self, proc: subprocess.Popen) -> None:
+        q = self._msg_q
+        err_tail = self._stderr_tail
+
+        def _read_stdout():
+            try:
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    q.put(("msg", msg))
+            except Exception as exc:
+                q.put(("err", str(exc)))
+            finally:
+                q.put(("eof", None))
+
+        def _read_stderr():
+            try:
+                assert proc.stderr is not None
+                for raw in proc.stderr:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if line:
+                        err_tail.append(line[:240])
+            except Exception:
+                pass
+
+        threading.Thread(target=_read_stdout, daemon=True, name=f"veeco-acp-out-{self.mode_key}").start()
+        threading.Thread(target=_read_stderr, daemon=True, name=f"veeco-acp-err-{self.mode_key}").start()
+
+    def ensure_started(self, *, init_timeout: float = 20.0) -> tuple[bool, int]:
+        """Ensure warm process is initialized. Returns (was_warm, init_ms)."""
+        if self.is_alive() and not self.is_expired():
+            return True, 0
+        self.close()
+        self._msg_q = queue.Queue()
+        self._stderr_tail.clear()
+        self._req_id = 0
+        args = [self.agy_bin, "acp", "--disable-telemetry"]
+        if self.full_local:
+            args.append("--dangerously-skip-permissions")
+        else:
+            args.append("--sandbox")
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=self.env,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise AcpUnavailableError(f"无法启动 ACP 进程：{exc}") from exc
+        self.proc = proc
+        self._start_threads(proc)
+        try:
+            rid = self._next_id()
+            self._send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": {"name": "veeco", "version": "1.0.0"},
+                },
+            })
+            resp = self._wait_response(rid, timeout=init_timeout, allow_abort=False)
+            if "error" in resp:
+                err_msg = str((resp.get("error") or {}).get("message") or resp.get("error"))
+                raise AcpUnavailableError(f"ACP initialize 失败：{err_msg}")
+            self._agent_info = (resp.get("result") or {}).get("agentInfo") or {}
+            self._initialized = True
+            self._last_used = time.monotonic()
+            return False, int((time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            detail = self._stderr_summary()
+            self.close()
+            if isinstance(exc, AcpUnavailableError):
+                raise
+            raise AcpUnavailableError(f"ACP 初始化异常：{exc}" + (f" ({detail})" if detail else "")) from exc
+
+    def _handle_server_request(self, msg: dict, *, allow_tools: bool) -> None:
+        rid = msg.get("id")
+        method = str(msg.get("method") or "")
+        params = msg.get("params") or {}
+        if method == "session/request_permission":
+            options = params.get("options") if isinstance(params.get("options"), list) else []
+            chosen = ""
+            if allow_tools:
+                for opt in options:
+                    if isinstance(opt, dict) and str(opt.get("kind") or "") in ("allow_always", "allow_once"):
+                        chosen = str(opt.get("optionId") or "")
+                        break
+                if not chosen and options and isinstance(options[0], dict):
+                    chosen = str(options[0].get("optionId") or "allow_once")
+                self._send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": chosen or "allow_once"}}})
+            else:
+                self._send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "cancelled"}}})
+            return
+        self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Unsupported client method: {method}"}})
+
+    def _wait_response(
+        self,
+        req_id: int,
+        *,
+        timeout: float = 30.0,
+        idle_timeout: float = 0.0,
+        still_owned: Callable[[], bool] | None = None,
+        on_notification: Callable[[dict], None] | None = None,
+        allow_tools: bool = True,
+        allow_abort: bool = True,
+        session_id: str = "",
+    ) -> dict:
+        t_start = time.monotonic()
+        last_activity = t_start
+        while True:
+            now_mono = time.monotonic()
+            if timeout > 0 and (now_mono - t_start) > timeout:
+                if session_id:
+                    self.send_cancel(session_id)
+                raise TimeoutError(f"ACP 请求超时 ({int(timeout)}s)")
+            if idle_timeout > 0 and (now_mono - last_activity) > idle_timeout:
+                if session_id:
+                    self.send_cancel(session_id)
+                idle_mins = max(1, round(idle_timeout / 60))
+                raise Problem(f"antigravity (ACP) 连续 {idle_mins} 分钟无输出或进展，已中止并释放工位")
+            if allow_abort and still_owned is not None and not still_owned():
+                if session_id:
+                    self.send_cancel(session_id)
+                raise Problem("任务已暂停或领取失效", 409)
+            try:
+                kind, payload = self._msg_q.get(timeout=0.5)
+            except queue.Empty:
+                if self.proc is None or self.proc.poll() is not None:
+                    detail = self._stderr_summary()
+                    raise RuntimeError("ACP 进程意外退出" + (f"：{detail}" if detail else ""))
+                continue
+            if kind == "eof":
+                detail = self._stderr_summary()
+                raise RuntimeError("ACP 连接关闭" + (f"：{detail}" if detail else ""))
+            if kind == "err":
+                raise RuntimeError(f"ACP 读取异常：{payload}")
+            msg = payload
+            last_activity = time.monotonic()
+            if "id" in msg and msg["id"] == req_id and ("result" in msg or "error" in msg):
+                return msg
+            if "id" in msg and "method" in msg:
+                self._handle_server_request(msg, allow_tools=allow_tools)
+                continue
+            if on_notification is not None:
+                on_notification(msg)
+
+    def send_cancel(self, session_id: str) -> None:
+        if not session_id:
+            return
+        try:
+            self._send({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {"sessionId": session_id},
+            })
+        except Exception:
+            pass
+
+    def close_session_best_effort(self, session_id: str) -> None:
+        if not session_id or not self.is_alive():
+            return
+        try:
+            rid = self._next_id()
+            self._send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "method": "session/close",
+                "params": {"sessionId": session_id},
+            })
+            self._wait_response(rid, timeout=5.0, allow_abort=False)
+        except Exception:
+            pass
+
+    def run_turn(
+        self,
+        *,
+        tid: str,
+        prompt: str,
+        work_dir: str,
+        model: str = "",
+        effort: str = "",
+        plan_readonly: bool = False,
+        mcp_servers: list[dict] | None = None,
+        still_owned: Callable[[], bool] | None = None,
+        idle_timeout: float = 0.0,
+        max_wall: float = 0.0,
+        on_live_update: Callable[[str, list[str]], None] | None = None,
+    ) -> dict[str, Any]:
+        with self.lock:
+            was_warm, init_ms = self.ensure_started()
+            self._drain_queue()
+            t_turn0 = time.monotonic()
+
+            # 1. session/new
+            t_snew = time.monotonic()
+            rid_new = self._next_id()
+            self._send({
+                "jsonrpc": "2.0",
+                "id": rid_new,
+                "method": "session/new",
+                "params": {"cwd": str(work_dir), "mcpServers": list(mcp_servers or [])},
+            })
+            s_resp = self._wait_response(rid_new, timeout=30.0, still_owned=still_owned)
+            if "error" in s_resp:
+                err_msg = str((s_resp.get("error") or {}).get("message") or s_resp.get("error"))
+                raise Problem(f"antigravity (ACP) 创建会话失败：{err_msg}")
+            s_res = s_resp.get("result") or {}
+            session_id = str(s_res.get("sessionId") or "")
+            if not session_id:
+                raise Problem("antigravity (ACP) 未返回有效 sessionId")
+            session_new_ms = int((time.monotonic() - t_snew) * 1000)
+
+            # 2. Configure model / thought_level / mode if requested
+            avail_models = {
+                str(m.get("modelId") or "")
+                for m in ((s_res.get("models") or {}).get("availableModels") or [])
+                if isinstance(m, dict) and m.get("modelId")
+            }
+            cur_model = str((s_res.get("models") or {}).get("currentModelId") or "")
+            clean_model = str(model or "").strip()
+            clean_effort = str(effort or "").strip().lower()
+            if clean_effort == "max":
+                clean_effort = "xhigh"
+            effective_model = cur_model
+
+            try:
+                if plan_readonly:
+                    rid_mode = self._next_id()
+                    self._send({
+                        "jsonrpc": "2.0", "id": rid_mode, "method": "session/set_config_option",
+                        "params": {"sessionId": session_id, "configId": "mode", "value": "plan"},
+                    })
+                    self._wait_response(rid_mode, timeout=10.0, allow_abort=False)
+
+                combined_id = f"{clean_model}-{clean_effort}" if (clean_model and clean_effort) else clean_model
+                if combined_id and combined_id in avail_models:
+                    rid_m = self._next_id()
+                    self._send({
+                        "jsonrpc": "2.0", "id": rid_m, "method": "session/set_model",
+                        "params": {"sessionId": session_id, "modelId": combined_id},
+                    })
+                    m_resp = self._wait_response(rid_m, timeout=10.0, allow_abort=False)
+                    if "error" not in m_resp:
+                        effective_model = combined_id
+                else:
+                    if clean_model:
+                        rid_m = self._next_id()
+                        self._send({
+                            "jsonrpc": "2.0", "id": rid_m, "method": "session/set_config_option",
+                            "params": {"sessionId": session_id, "configId": "model", "value": clean_model},
+                        })
+                        m_resp = self._wait_response(rid_m, timeout=10.0, allow_abort=False)
+                        if "error" not in m_resp:
+                            effective_model = clean_model
+                    if clean_effort in ("low", "medium", "high", "xhigh"):
+                        rid_e = self._next_id()
+                        self._send({
+                            "jsonrpc": "2.0", "id": rid_e, "method": "session/set_config_option",
+                            "params": {"sessionId": session_id, "configId": "thought_level", "value": clean_effort},
+                        })
+                        self._wait_response(rid_e, timeout=10.0, allow_abort=False)
+            except Exception:
+                # Config option failure is non-fatal; proceed with server default model
+                pass
+
+            # 3. session/prompt with streaming updates
+            text_chunks: list[str] = []
+            live_lines: list[str] = []
+            thought_buf: list[str] = []
+            first_output_mono = 0.0
+            t_prompt0 = time.monotonic()
+
+            def _push_live(line_text: str) -> None:
+                clean_ln = " ".join(str(line_text or "").split()).strip()[:130]
+                if not clean_ln:
+                    return
+                if not live_lines or live_lines[-1] != clean_ln:
+                    live_lines.append(clean_ln)
+                    if len(live_lines) > 20:
+                        del live_lines[:-20]
+                if on_live_update is not None:
+                    try:
+                        on_live_update(clean_ln, list(live_lines[-12:]))
+                    except Exception:
+                        pass
+
+            def _on_notif(msg: dict) -> None:
+                nonlocal first_output_mono
+                if msg.get("method") != "session/update":
+                    return
+                upd = (msg.get("params") or {}).get("update") or {}
+                if not isinstance(upd, dict):
+                    return
+                kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
+                if kind == "agent_message_chunk":
+                    content = upd.get("content") or {}
+                    if isinstance(content, dict) and content.get("type") == "text":
+                        txt = str(content.get("text") or "")
+                        if txt:
+                            if not first_output_mono:
+                                first_output_mono = time.monotonic()
+                            text_chunks.append(txt)
+                elif kind == "agent_thought_chunk":
+                    content = upd.get("content") or {}
+                    if isinstance(content, dict) and content.get("type") == "text":
+                        txt = str(content.get("text") or "")
+                        if txt:
+                            if not first_output_mono:
+                                first_output_mono = time.monotonic()
+                            thought_buf.append(txt)
+                            joined = "".join(thought_buf)
+                            if "\n" in joined:
+                                parts = joined.split("\n")
+                                thought_buf.clear()
+                                thought_buf.append(parts[-1])
+                                for ln in parts[:-1]:
+                                    if ln.strip():
+                                        _push_live(ln)
+                elif kind in ("tool_call", "tool_call_update"):
+                    if not first_output_mono:
+                        first_output_mono = time.monotonic()
+                    lbl = _extract_tool_label(upd)
+                    if lbl:
+                        _push_live(lbl)
+
+            if tid:
+                with _ACTIVE_SESSIONS_LOCK:
+                    _ACTIVE_SESSIONS[tid] = (self, session_id)
+            recycle_worker = False
+            try:
+                rid_p = self._next_id()
+                self._send({
+                    "jsonrpc": "2.0",
+                    "id": rid_p,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": session_id,
+                        "prompt": [{"type": "text", "text": prompt}],
+                    },
+                })
+                p_resp = self._wait_response(
+                    rid_p,
+                    timeout=max_wall if max_wall > 0 else 14400.0,
+                    idle_timeout=idle_timeout,
+                    still_owned=still_owned,
+                    on_notification=_on_notif,
+                    allow_tools=(self.full_local and not plan_readonly),
+                    session_id=session_id,
+                )
+            except Problem:
+                recycle_worker = True
+                raise
+            except Exception as exc:
+                recycle_worker = True
+                raise Problem(f"antigravity (ACP) 执行异常：{exc}") from exc
+            finally:
+                if tid:
+                    with _ACTIVE_SESSIONS_LOCK:
+                        cur = _ACTIVE_SESSIONS.get(tid)
+                        if cur and cur[1] == session_id:
+                            _ACTIVE_SESSIONS.pop(tid, None)
+                if recycle_worker:
+                    self.close()
+                else:
+                    self.close_session_best_effort(session_id)
+                    self._last_used = time.monotonic()
+
+            if "error" in p_resp:
+                err_obj = p_resp.get("error") or {}
+                err_msg = str(err_obj.get("message") or err_obj)
+                raise Problem(f"antigravity (ACP) 返回错误：{err_msg}")
+
+            p_res = p_resp.get("result") or {}
+            out_text = "".join(text_chunks).strip()
+            if not out_text:
+                stop_reason = str(p_res.get("stopReason") or "")
+                raise Problem(f"antigravity (ACP) 未返回文本输出（stopReason={stop_reason or 'empty'}）")
+
+            now_mono = time.monotonic()
+            wall_ms = int((now_mono - t_turn0) * 1000)
+            ttfo_ms = int((first_output_mono - t_prompt0) * 1000) if first_output_mono else int((now_mono - t_prompt0) * 1000)
+            return {
+                "text": out_text,
+                "usage": _normalize_acp_usage(p_res.get("usage")),
+                "model": effective_model,
+                "stop_reason": str(p_res.get("stopReason") or ""),
+                "acp_warm": was_warm,
+                "acp_init_ms": init_ms,
+                "session_new_ms": session_new_ms,
+                "ttfo_ms": max(0, ttfo_ms),
+                "runner_wall_ms": max(0, wall_ms),
+            }
+
+
+_POOL_LOCK = threading.Lock()
+_POOL: dict[tuple[str, str], _AcpWorker] = {}
+_ACTIVE_SESSIONS_LOCK = threading.Lock()
+_ACTIVE_SESSIONS: dict[str, tuple[_AcpWorker, str]] = {}
+
+
+def _get_worker(agy_bin: str, *, full_local: bool, env: dict[str, str]) -> _AcpWorker:
+    mode_key = "full" if full_local else "sandbox"
+    key = (str(agy_bin), mode_key)
+    with _POOL_LOCK:
+        worker = _POOL.get(key)
+        if worker is None:
+            worker = _AcpWorker(str(agy_bin), mode_key, full_local=full_local, env=env)
+            _POOL[key] = worker
+        return worker
+
+
+def run_agy_acp_turn(
+    *,
+    agy_bin: str,
+    tid: str,
+    prompt: str,
+    work_dir: str,
+    full_local: bool,
+    env: dict[str, str],
+    model: str = "",
+    effort: str = "",
+    plan_readonly: bool = False,
+    mcp_servers: list[dict] | None = None,
+    still_owned: Callable[[], bool] | None = None,
+    idle_timeout: float = 0.0,
+    max_wall: float = 0.0,
+    on_live_update: Callable[[str, list[str]], None] | None = None,
+) -> dict[str, Any]:
+    worker = _get_worker(agy_bin, full_local=full_local, env=env)
+    return worker.run_turn(
+        tid=tid,
+        prompt=prompt,
+        work_dir=work_dir,
+        model=model,
+        effort=effort,
+        plan_readonly=plan_readonly,
+        mcp_servers=mcp_servers,
+        still_owned=still_owned,
+        idle_timeout=idle_timeout,
+        max_wall=max_wall,
+        on_live_update=on_live_update,
+    )
+
+
+def cancel_task(tid: str) -> bool:
+    clean = str(tid or "").strip()
+    if not clean:
+        return False
+    with _ACTIVE_SESSIONS_LOCK:
+        pair = _ACTIVE_SESSIONS.get(clean)
+    if not pair:
+        return False
+    worker, session_id = pair
+    worker.send_cancel(session_id)
+    return True
+
+
+def pool_status() -> list[dict[str, Any]]:
+    with _POOL_LOCK:
+        workers = list(_POOL.values())
+    out = []
+    for w in workers:
+        out.append({
+            "bin": w.agy_bin,
+            "mode": w.mode_key,
+            "alive": w.is_alive(),
+            "agent_info": dict(w._agent_info),
+            "idle_sec": round(max(0.0, time.monotonic() - w._last_used), 1) if w._last_used else 0.0,
+        })
+    return out
+
+
+def shutdown_all() -> None:
+    with _POOL_LOCK:
+        workers = list(_POOL.values())
+        _POOL.clear()
+    for w in workers:
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+atexit.register(shutdown_all)

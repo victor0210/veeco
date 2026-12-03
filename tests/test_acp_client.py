@@ -1,0 +1,192 @@
+import os
+import stat
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from workbench import acp_client
+from workbench.store import Problem
+
+
+FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
+    #!{sys.executable}
+    import json, os, sys, time
+
+    if len(sys.argv) < 2 or sys.argv[1] != "acp":
+        sys.stderr.write("unsupported mode\\n")
+        sys.exit(2)
+
+    pid = os.getpid()
+    sess_counter = 0
+    selected_model = "gemini-4-neon-high"
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        mid = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params") or {{}}
+        if method == "initialize":
+            send({{
+                "jsonrpc": "2.0", "id": mid,
+                "result": {{
+                    "protocolVersion": 1,
+                    "agentInfo": {{"name": "Fake ACP", "version": "1.0.0"}},
+                }},
+            }})
+        elif method == "session/new":
+            sess_counter += 1
+            send({{
+                "jsonrpc": "2.0", "id": mid,
+                "result": {{
+                    "sessionId": f"s-{{pid}}-{{sess_counter}}",
+                    "models": {{
+                        "currentModelId": selected_model,
+                        "availableModels": [
+                            {{"modelId": "gemini-4-neon-high", "name": "Neon High"}},
+                            {{"modelId": "gemini-4-neon-low", "name": "Neon Low"}},
+                        ],
+                    }},
+                }},
+            }})
+        elif method == "session/set_model":
+            selected_model = params.get("modelId") or selected_model
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        elif method == "session/set_config_option":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        elif method == "session/close":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        elif method == "session/prompt":
+            sid = params.get("sessionId", "")
+            prompt_txt = ((params.get("prompt") or [{{}}])[0]).get("text", "")
+            if "SLOW_CANCEL" in prompt_txt:
+                time.sleep(2.5)
+                send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "cancelled"}}}})
+                continue
+            send({{
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_thought_chunk", "content": {{"type": "text", "text": "分析本地环境\\n"}}}}}},
+            }})
+            send({{
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {{"sessionId": sid, "update": {{"sessionUpdate": "tool_call", "title": "读取配置", "status": "in_progress"}}}},
+            }})
+            send({{
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"PID={{pid}} MODEL={{selected_model}} ECHO={{prompt_txt}}"}}}}}},
+            }})
+            send({{
+                "jsonrpc": "2.0", "id": mid,
+                "result": {{
+                    "stopReason": "end_turn",
+                    "usage": {{"inputTokens": 120, "outputTokens": 24, "cachedReadTokens": 10, "totalTokens": 144}},
+                }},
+            }})
+""")
+
+
+class AcpClientTests(unittest.TestCase):
+    def setUp(self):
+        acp_client.shutdown_all()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin_path = Path(self.tmp.name) / "fake_agy"
+        self.bin_path.write_text(FAKE_ACP_SCRIPT, encoding="utf-8")
+        self.bin_path.chmod(self.bin_path.stat().st_mode | stat.S_IXUSR)
+
+    def tearDown(self):
+        acp_client.shutdown_all()
+        self.tmp.cleanup()
+
+    def test_persistent_warm_reuse_streaming_model_and_usage(self):
+        live_seen = []
+
+        def on_live(cur, buf):
+            live_seen.append(cur)
+
+        r1 = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="t1",
+            prompt="hello 1",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            model="gemini-4-neon",
+            effort="low",
+            on_live_update=on_live,
+        )
+        self.assertFalse(r1["acp_warm"])
+        self.assertEqual(r1["model"], "gemini-4-neon-low")
+        self.assertIn("ECHO=hello 1", r1["text"])
+        self.assertEqual(r1["usage"]["input_tokens"], 120)
+        self.assertEqual(r1["usage"]["output_tokens"], 24)
+        self.assertEqual(r1["usage"]["cache_read_tokens"], 10)
+        self.assertEqual(r1["usage"]["total_tokens"], 144)
+        self.assertTrue(any("分析本地环境" in x for x in live_seen))
+        self.assertTrue(any("读取配置" in x for x in live_seen))
+
+        # Second turn reuses the EXACT SAME warm ACP process (same PID!)
+        r2 = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="t2",
+            prompt="hello 2",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+        )
+        self.assertTrue(r2["acp_warm"])
+        pid1 = r1["text"].split()[0]
+        pid2 = r2["text"].split()[0]
+        self.assertEqual(pid1, pid2)
+        self.assertIn("ECHO=hello 2", r2["text"])
+
+        # Sandbox mode uses a separate isolated ACP process (different PID!)
+        r_sb = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="t3",
+            prompt="hello sandbox",
+            work_dir=self.tmp.name,
+            full_local=False,
+            env=dict(os.environ),
+        )
+        self.assertFalse(r_sb["acp_warm"])
+        self.assertNotEqual(pid1, r_sb["text"].split()[0])
+
+    def test_cancel_when_lease_lost_and_unavailable_fallback(self):
+        checks = iter([True, True, False])
+        with self.assertRaises(Problem) as ctx:
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path),
+                tid="t_cancel",
+                prompt="SLOW_CANCEL",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+                still_owned=lambda: next(checks, False),
+            )
+        self.assertEqual(ctx.exception.status, 409)
+
+        # Bad binary raises AcpUnavailableError cleanly for fallback
+        bad_bin = Path(self.tmp.name) / "bad_agy"
+        bad_bin.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        bad_bin.chmod(0o755)
+        with self.assertRaises(acp_client.AcpUnavailableError):
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(bad_bin),
+                tid="t_bad",
+                prompt="hi",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

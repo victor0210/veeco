@@ -17,9 +17,11 @@ except ImportError:  # Python < 3.11 fallback
 import tempfile
 import time
 
-from . import agy_core, artifacts, browser_pool, cua, deepseek_bridge, mcp_hub, providers, skills, uploads
+from . import acp_client, agy_core, artifacts, browser_pool, cua, deepseek_bridge, mcp_hub, providers, skills, uploads
 from .deepseek_bridge import DeepSeekResponsesBridge
 from .store import Problem, claim, digest, event, finish, now, one, pack
+
+_REAL_POPEN = subprocess.Popen
 
 
 def _resolve_binary(executable):
@@ -657,13 +659,18 @@ _ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
 
 
 def cancel_task_process(tid: str) -> bool:
-    """Terminate any live CLI subprocess running for the given task ID."""
+    """Terminate any live CLI subprocess or ACP session running for the given task ID."""
     clean_id = str(tid or "").strip()
     if not clean_id:
         return False
+    acp_cancelled = False
+    try:
+        acp_cancelled = acp_client.cancel_task(clean_id)
+    except Exception:
+        acp_cancelled = False
     with _ACTIVE_PROCS_LOCK:
         proc = _ACTIVE_PROCS.pop(clean_id, None)
-    killed = False
+    killed = acp_cancelled
     if proc is not None and proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -1451,6 +1458,84 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 agy_bin = _resolve_binary(agy_raw) or agy_raw
                 task_model = str((job.get("model_params") or {}).get("model") or "").strip()
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
+                if acp_client.is_agy_acp_enabled() and subprocess.Popen is _REAL_POPEN:
+                    try:
+                        with antigravity_slot(still_owned):
+                            set_live_activity(tid, phase=phase, runner=executor, current="正在通过 ACP 常驻通道调度执行…")
+
+                            def _acp_live(cur_line: str, lines_buf: list[str]) -> None:
+                                set_live_activity(tid, phase=phase, runner=executor, current=cur_line, lines=lines_buf)
+                                if callable(on_live_lines):
+                                    try:
+                                        on_live_lines(lines_buf)
+                                    except Exception:
+                                        pass
+
+                            acp_res = acp_client.run_agy_acp_turn(
+                                agy_bin=agy_bin,
+                                tid=tid,
+                                prompt=prompt,
+                                work_dir=str(work_dir),
+                                full_local=full_local,
+                                env=env,
+                                model=agy_model,
+                                effort=eff_cli_params["effort"],
+                                plan_readonly=plan_readonly,
+                                still_owned=still_owned,
+                                idle_timeout=_stage_idle_timeout_sec(),
+                                max_wall=_stage_max_wall_sec(),
+                                on_live_update=_acp_live,
+                            )
+                        gen_imgs = []
+                        if full_local and not last:
+                            scan_dirs = []
+                            if ws_raw:
+                                scan_dirs.append(Path(ws_raw))
+                            if work_dir not in scan_dirs:
+                                scan_dirs.append(work_dir)
+                            if Path(scratch_dir) not in scan_dirs:
+                                scan_dirs.append(Path(scratch_dir))
+                            seen_targets = set()
+                            for sdir in scan_dirs:
+                                for img_item in _collect_local_images(acp_res["text"], sdir):
+                                    new_tgts = [t for t in img_item["targets"] if t not in seen_targets]
+                                    if not new_tgts:
+                                        continue
+                                    seen_targets.update(new_tgts)
+                                    gen_imgs.append({**img_item, "targets": new_tgts})
+                        finalized = _finalize_stage_result(acp_res["text"], last)
+                        if isinstance(finalized, dict):
+                            if acp_res.get("usage"):
+                                finalized["usage"] = acp_res["usage"]
+                            if acp_res.get("model"):
+                                finalized["model"] = str(acp_res["model"])
+                            if gen_imgs and "output" in finalized:
+                                finalized["_generated_images"] = gen_imgs
+                            ctx_bd = {
+                                "body": len(str(job.get("body") or "")),
+                                "conversation": len(pack(job.get("conversation") or [])) if job.get("conversation") else 0,
+                                "notes_kb": len(pack(job.get("notes") or [])) if job.get("notes") else 0,
+                                "project": len(pack(job.get("project_context") or {})) if job.get("project_context") else 0,
+                                "previous": len(pack(job.get("previous") or [])) if job.get("previous") else 0,
+                                "todolist": len(pack(job.get("todolist") or {})) if job.get("todolist") else 0,
+                            }
+                            finalized["_perf"] = {
+                                "transport": "acp_warm" if acp_res.get("acp_warm") else "acp_cold",
+                                "acp_init_ms": int(acp_res.get("acp_init_ms") or 0),
+                                "session_new_ms": int(acp_res.get("session_new_ms") or 0),
+                                "prompt_chars": len(prompt),
+                                "context_breakdown": ctx_bd,
+                                "ttfo_ms": int(acp_res.get("ttfo_ms") or 0),
+                                "runner_wall_ms": int(acp_res.get("runner_wall_ms") or 0),
+                                "model": str(acp_res.get("model") or agy_model or ""),
+                                "effort": str(eff_cli_params.get("effort") or ""),
+                                "mcp_isolated": None,
+                                "exit_code": 0,
+                                "output_chars": len(str(finalized.get("output") or "")),
+                            }
+                        return finalized
+                    except acp_client.AcpUnavailableError:
+                        pass
                 agy_timeout_arg = _agy_print_timeout_arg()
                 if full_local:
                     args = [agy_bin,"--dangerously-skip-permissions","--disable-slash-commands","--print-timeout",agy_timeout_arg]
@@ -1769,6 +1854,8 @@ def work_once(store, capabilities=None):
                     finish_ms=int((time.monotonic() - _fin_t0) * 1000),
                     model=str(pinfo.get("model") or (result.get("model") if isinstance(result, dict) else "") or ""),
                     effort=str(pinfo.get("effort") or ""),
+                    transport=str(pinfo.get("transport") or "cli"),
+                    session_new_ms=int(pinfo.get("session_new_ms") or 0),
                     mcp_isolated=pinfo.get("mcp_isolated"),
                     output_chars=int(pinfo.get("output_chars") or len(str((result or {}).get("output") or ""))),
                     usage=(result.get("usage") if isinstance(result, dict) else None),
