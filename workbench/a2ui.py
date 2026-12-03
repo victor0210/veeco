@@ -71,6 +71,19 @@ def _short_target_path(raw_path: str) -> str:
     return f"{parts[-2]}/{parts[-1]}"[:64]
 
 
+def _extract_skill_display_name(raw_text: str) -> str:
+    s = str(raw_text or "").replace("\\", "/")
+    m = re.search(r"(?:^|[/\"'\s])([A-Za-z0-9._-]+)/(?:SKILL\.md)\b", s, re.I)
+    if not m:
+        return ""
+    slug = m.group(1).strip()
+    if not slug or slug in (".", "..", "skills"):
+        return ""
+    if re.fullmatch(r"[a-z]+", slug):
+        return slug[0].upper() + slug[1:]
+    return slug
+
+
 def humanize_tool_item(tool: dict[str, Any]) -> dict[str, Any]:
     """Normalize a raw tool call dict into semantic category, verb, and human target."""
     raw_name = str(tool.get("name") or "").strip()
@@ -112,13 +125,16 @@ def humanize_tool_item(tool: dict[str, Any]) -> dict[str, Any]:
             tgt = _short_target_path(raw_path) or "相关资料与代码"
         return {"category": "research", "verb": "调研" if "web" in low_name or "search" in low_name else "检索", "target": tgt[:68], "status": status}
 
-    # 4. File read / inspect
+    # 4. File read / inspect (with dedicated Skill SKILL.md recognition)
     if (
         raw_kind in ("read", "view")
         or low_name in ("read", "read_file", "view_file", "cat", "head", "tail", "ls", "list_dir")
-        or re.match(r"^(?:查看|读取|浏览)\b", clean_lbl)
+        or re.match(r"^(?:查看|读取|浏览|阅读)\b", clean_lbl)
     ):
-        tgt = _short_target_path(raw_path) or re.sub(r"^(?:查看|读取|浏览)\s*", "", clean_lbl).strip()
+        skill_name = _extract_skill_display_name(raw_path or clean_lbl)
+        if skill_name:
+            return {"category": "skill", "verb": "阅读", "target": f"{skill_name} 技能", "status": status}
+        tgt = _short_target_path(raw_path) or re.sub(r"^(?:查看|读取|浏览|阅读)\s*", "", clean_lbl).strip()
         if not tgt or tgt.lower() == low_name:
             tgt = "项目文件"
         return {"category": "read", "verb": "查看", "target": tgt[:68], "status": status}
@@ -150,6 +166,9 @@ def humanize_tool_item(tool: dict[str, Any]) -> dict[str, Any]:
         if re.search(r"\bgit\s+(?:status|diff|log|show)\b", cmd_src):
             return {"category": "read", "verb": "核对", "target": "Git 变更状态", "status": status}
         if not re.search(r"[|>;]|&&", cmd_src) and re.match(r"^\s*(?:cat|head|tail|sed\s+-n)\b", cmd_src):
+            skill_name = _extract_skill_display_name(cmd_src)
+            if skill_name:
+                return {"category": "skill", "verb": "阅读", "target": f"{skill_name} 技能", "status": status}
             tail_args = re.sub(r"^\s*(?:cat|head|tail|sed\s+-n)\b", "", cmd_src).strip()
             tokens = [
                 tok.strip("'\"")
@@ -188,13 +207,15 @@ def summarize_tool_group(tools: list[dict[str, Any]]) -> dict[str, str]:
     status = "running" if running_item else ("error" if has_error else "ok")
 
     cats = {p["category"] for p in parsed}
-    if "command" in cats and len(cats) == 1:
+    if cats == {"skill"}:
+        icon = "book"
+    elif "command" in cats and len(cats) == 1:
         icon = "terminal"
     elif "edit" in cats:
         icon = "edit"
     elif "browser" in cats:
         icon = "browser"
-    elif cats <= {"research", "read"}:
+    elif cats <= {"research", "read", "skill"}:
         icon = "search"
     else:
         icon = "tool"
@@ -203,7 +224,8 @@ def summarize_tool_group(tools: list[dict[str, Any]]) -> dict[str, str]:
         v = running_item["verb"]
         t = running_item["target"]
         phrase = f"正在{v} {t}".strip() if v else (t if t.startswith("正在") else f"正在处理 {t}")
-        return {"summary": phrase[:88], "status": status, "icon": "terminal" if running_item["category"] == "command" else icon}
+        run_ico = "book" if running_item["category"] == "skill" else ("terminal" if running_item["category"] == "command" else icon)
+        return {"summary": phrase[:88], "status": status, "icon": run_ico}
 
     prefix = "执行异常：" if status == "error" else "已"
     if len(parsed) == 1:
@@ -223,7 +245,12 @@ def summarize_tool_group(tools: list[dict[str, Any]]) -> dict[str, str]:
         if t and t not in unique_targets:
             unique_targets.append(t)
 
-    if cats <= {"research", "read"}:
+    if cats == {"skill"}:
+        lead = unique_targets[0] if unique_targets else "技能说明"
+        extra = f" 等 {len(unique_targets)} 项技能" if len(unique_targets) > 1 else ""
+        return {"summary": f"已阅读 {lead}{extra}"[:88], "status": status, "icon": "book"}
+
+    if cats <= {"research", "read", "skill"}:
         research_targets = [p["target"] for p in parsed if p["category"] == "research" and p["target"] not in ("相关资料与代码", "仓库代码引用")]
         if research_targets:
             lead = research_targets[0]

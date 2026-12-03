@@ -164,7 +164,7 @@ class TestA2uiProtocolAndInterleavedTimeline(unittest.TestCase):
             mh.safe(False)
             self.assertEqual(mstatus[0], 200)
 
-        # Shell file-read commands humanize cleanly to semantic read step instead of raw `已执行 cat ...`
+        # Skill SKILL.md reads humanize to Codex-style book icon + `已阅读 <Name> 技能` / `正在阅读 <Name> 技能`
         cat_grp = a2ui.summarize_tool_group([
             {
                 "name": "run_shell",
@@ -174,8 +174,18 @@ class TestA2uiProtocolAndInterleavedTimeline(unittest.TestCase):
                 "status": "ok",
             }
         ])
-        self.assertEqual(cat_grp["summary"], "已查看 caveman/SKILL.md")
-        self.assertEqual(cat_grp["icon"], "search")
+        self.assertEqual(cat_grp["summary"], "已阅读 Caveman 技能")
+        self.assertEqual(cat_grp["icon"], "book")
+
+        run_skill_grp = a2ui.summarize_tool_group([
+            {
+                "name": "read_file",
+                "path": "/Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "status": "running",
+            }
+        ])
+        self.assertEqual(run_skill_grp["summary"], "正在阅读 Caveman 技能")
+        self.assertEqual(run_skill_grp["icon"], "book")
 
 
 if __name__ == "__main__":

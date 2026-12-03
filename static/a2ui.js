@@ -6,11 +6,13 @@
    ============================================================================ */
 
 const A2UI_OPEN_TOOL_GROUPS = new Set();
+const A2UI_OPEN_WORKED_FOLDS = new Set();
 const A2UI_EXPANDED_PROSE = new Set();
 
 const A2UI_ICONS = {
   wrench: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>',
   search: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  book: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>',
   terminal: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5h4"/></svg>',
   edit: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   browser: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/></svg>',
@@ -38,6 +40,12 @@ const A2UI_MCP_TOOL_MAP = {
 if (typeof document !== 'undefined') {
   document.addEventListener('toggle', e => {
     const det = e.target;
+    const wfKey = det?.dataset?.a2uiWorkedKey;
+    if (wfKey) {
+      if (det.open) A2UI_OPEN_WORKED_FOLDS.add(wfKey);
+      else A2UI_OPEN_WORKED_FOLDS.delete(wfKey);
+      return;
+    }
     const tgKey = det?.dataset?.a2uiToolKey;
     if (!tgKey) return;
     if (det.open) A2UI_OPEN_TOOL_GROUPS.add(tgKey);
@@ -74,6 +82,27 @@ function a2uiShortPath(rawPath) {
   if (!segs.length) return p.slice(0, 48);
   if (segs.length === 1) return segs[0].slice(0, 56);
   return `${segs[segs.length - 2]}/${segs[segs.length - 1]}`.slice(0, 64);
+}
+
+function a2uiExtractSkillName(rawText) {
+  const s = String(rawText || '').replace(/\\/g, '/');
+  const m = s.match(/(?:^|[/'"\s])([A-Za-z0-9._-]+)\/SKILL\.md\b/i);
+  if (!m) return '';
+  const slug = m[1].trim();
+  if (!slug || slug === '.' || slug === '..' || slug === 'skills') return '';
+  return /^[a-z]+$/.test(slug) ? `${slug[0].toUpperCase()}${slug.slice(1)}` : slug;
+}
+
+function a2uiFormatWorkedDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s <= 0) return '';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem === 0 ? `${m}m` : `${m}m ${rem}s`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm === 0 ? `${h}h` : `${h}h ${rm}m`;
 }
 
 function a2uiHumanizeTool(tool) {
@@ -121,9 +150,13 @@ function a2uiHumanizeTool(tool) {
   if (
     ['read', 'view'].includes(rawKind)
     || ['read', 'read_file', 'view_file', 'cat', 'head', 'tail', 'ls', 'list_dir'].includes(lowName)
-    || /^(?:查看|读取|浏览)/u.test(cleanLbl)
+    || /^(?:查看|读取|浏览|阅读)/u.test(cleanLbl)
   ) {
-    let tgt = a2uiShortPath(rawPath) || cleanLbl.replace(/^(?:查看|读取|浏览)\s*/u, '').trim();
+    const skillName = a2uiExtractSkillName(rawPath || cleanLbl);
+    if (skillName) {
+      return { category: 'skill', verb: '阅读', target: `${skillName} 技能`, status };
+    }
+    let tgt = a2uiShortPath(rawPath) || cleanLbl.replace(/^(?:查看|读取|浏览|阅读)\s*/u, '').trim();
     if (!tgt || tgt.toLowerCase() === lowName) tgt = '项目文件';
     return { category: 'read', verb: '查看', target: tgt.slice(0, 68), status };
   }
@@ -157,6 +190,10 @@ function a2uiHumanizeTool(tool) {
       return { category: 'read', verb: '核对', target: 'Git 变更状态', status };
     }
     if (!/[|>;]|&&/.test(cmdSrc) && /^\s*(?:cat|head|tail|sed\s+-n)\b/.test(cmdSrc)) {
+      const skillName = a2uiExtractSkillName(cmdSrc);
+      if (skillName) {
+        return { category: 'skill', verb: '阅读', target: `${skillName} 技能`, status };
+      }
       const tailArgs = cmdSrc.replace(/^\s*(?:cat|head|tail|sed\s+-n)\b/, '').trim();
       const tokens = tailArgs
         .split(/\s+/)
@@ -193,19 +230,23 @@ function a2uiSummarizeToolGroup(tools) {
 
   const cats = new Set(parsed.map(p => p.category));
   let icon = 'wrench';
-  if (cats.size === 1 && cats.has('command')) icon = 'terminal';
+  if (cats.size === 1 && cats.has('skill')) icon = 'book';
+  else if (cats.size === 1 && cats.has('command')) icon = 'terminal';
   else if (cats.has('edit')) icon = 'edit';
   else if (cats.has('browser')) icon = 'browser';
-  else if ([...cats].every(c => c === 'research' || c === 'read')) icon = 'search';
+  else if ([...cats].every(c => c === 'research' || c === 'read' || c === 'skill')) icon = 'search';
 
   if (runningItem) {
     const phrase = runningItem.verb
       ? `正在${runningItem.verb} ${runningItem.target}`.trim()
       : (runningItem.target.startsWith('正在') ? runningItem.target : `正在处理 ${runningItem.target}`);
+    const runIcon = runningItem.category === 'skill'
+      ? 'book'
+      : (runningItem.category === 'command' ? 'terminal' : icon);
     return {
       summary: phrase.slice(0, 88),
       status,
-      icon: runningItem.category === 'command' ? 'terminal' : icon,
+      icon: runIcon,
     };
   }
 
@@ -225,7 +266,13 @@ function a2uiSummarizeToolGroup(tools) {
     if (p.target && !uniqueTargets.includes(p.target)) uniqueTargets.push(p.target);
   }
 
-  if ([...cats].every(c => c === 'research' || c === 'read')) {
+  if (cats.size === 1 && cats.has('skill')) {
+    const lead = uniqueTargets[0] || '技能说明';
+    const extra = uniqueTargets.length > 1 ? ` 等 ${uniqueTargets.length} 项技能` : '';
+    return { summary: `已阅读 ${lead}${extra}`.slice(0, 88), status, icon: 'book' };
+  }
+
+  if ([...cats].every(c => c === 'research' || c === 'read' || c === 'skill')) {
     const resTargets = parsed
       .filter(p => p.category === 'research' && p.target !== '相关资料与代码' && p.target !== '仓库代码引用')
       .map(p => p.target);
@@ -262,7 +309,10 @@ function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0) {
   const computed = a2uiSummarizeToolGroup(tools);
   const status = block?.status || computed.status || 'ok';
   const summary = String(block?.summary || computed.summary || '已完成工具操作').trim();
-  const iconKind = status === 'error' ? 'alert' : (status === 'running' ? 'terminal' : (block?.icon || computed.icon || 'wrench'));
+  const rawIcon = block?.icon || computed.icon || '';
+  const iconKind = status === 'error'
+    ? 'alert'
+    : ((rawIcon && rawIcon !== 'tool') ? rawIcon : (status === 'running' ? 'terminal' : 'wrench'));
   const iconSvg = A2UI_ICONS[iconKind] || A2UI_ICONS.wrench;
   const tgKey = `${keyPrefix}:${idx}`;
   const isOpen = A2UI_OPEN_TOOL_GROUPS.has(tgKey);
@@ -409,14 +459,18 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
 
   // Find index of the last text block (represents final synthesis when force_done)
   let lastTextIdx = -1;
+  let lastToolGroupIdx = -1;
   for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i] && list[i].type === 'text' && String(list[i].text || '').trim()) {
+    if (lastTextIdx < 0 && list[i] && list[i].type === 'text' && String(list[i].text || '').trim()) {
       lastTextIdx = i;
-      break;
+    }
+    if (lastToolGroupIdx < 0 && list[i] && list[i].type === 'tool_group') {
+      lastToolGroupIdx = i;
     }
   }
 
-  const leadParts = [];
+  const processParts = [];
+  const deliverableLeadParts = [];
   const tailCards = [];
   let finalText = '';
 
@@ -428,7 +482,7 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
     if (!blk || typeof blk !== 'object') return;
     if (blk.type === 'tool_group') {
       const html = renderA2uiToolGroupRow(blk, keyPrefix, idx);
-      if (html) leadParts.push(html);
+      if (html) processParts.push(html);
       return;
     }
     if (blk.type === 'text') {
@@ -436,17 +490,25 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
       if (!txt.trim()) return;
       if (opts.separateFinalText && idx === lastTextIdx && (!opts.isLive || blk.role !== 'commentary')) {
         finalText = txt;
-      } else {
-        if (resolvedFinal && txt.trim() === resolvedFinal.trim()) return;
-        leadParts.push(`<div class="a2ui-prose-seg reading${blk.role === 'commentary' ? ' is-commentary' : ''}">${renderA2uiProseHtml(txt, flow, { renderRichText: opts.renderRichText !== false })}</div>`);
+        return;
       }
+      if (resolvedFinal && txt.trim() === resolvedFinal.trim()) return;
+      const hasLaterA2ui = list.some((b, j) => j > idx && b && b.type === 'a2ui');
+      const isPreFinalProcess = !opts.isLive && (
+        idx <= lastToolGroupIdx
+        || (blk.role === 'commentary' && lastTextIdx >= 0 && idx < lastTextIdx && !hasLaterA2ui)
+      );
+      const segHtml = `<div class="a2ui-prose-seg reading${isPreFinalProcess ? ' is-commentary' : ''}">${renderA2uiProseHtml(txt, flow, { renderRichText: opts.renderRichText !== false })}</div>`;
+      if (isPreFinalProcess) processParts.push(segHtml);
+      else deliverableLeadParts.push(segHtml);
       return;
     }
     if (blk.type === 'a2ui') {
       const cardHtml = renderA2uiSurface(blk, opts);
       if (!cardHtml) return;
       if (lastTextIdx >= 0 && idx > lastTextIdx) tailCards.push(cardHtml);
-      else leadParts.push(cardHtml);
+      else if (!opts.isLive && idx < lastToolGroupIdx) processParts.push(cardHtml);
+      else deliverableLeadParts.push(cardHtml);
     }
   });
 
@@ -454,11 +516,32 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
     finalText = fallbackText;
   }
 
+  const hasDeliverable = Boolean(
+    deliverableLeadParts.length
+    || String(finalText || '').trim()
+    || tailCards.length
+  );
+  let processFoldHtml = '';
+  if (processParts.length) {
+    const wfKey = `wf:${keyPrefix}`;
+    const isWfOpen = !hasDeliverable || A2UI_OPEN_WORKED_FOLDS.has(wfKey);
+    const durLabel = a2uiFormatWorkedDuration(opts.workedSec);
+    const sumLabel = durLabel ? `已工作 ${durLabel}` : '查看思考与执行过程';
+    processFoldHtml = `<details class="a2ui-worked-fold" data-a2ui-worked-key="${esc(wfKey)}"${isWfOpen ? ' open' : ''}>
+      <summary class="a2ui-worked-sum">
+        <span class="a2ui-worked-label">${esc(sumLabel)}</span>
+        <span class="a2ui-worked-chev" aria-hidden="true">›</span>
+      </summary>
+      <div class="a2ui-worked-body">${processParts.join('')}</div>
+    </details>`;
+  }
+
+  const combinedLead = (processFoldHtml ? [processFoldHtml, ...deliverableLeadParts] : deliverableLeadParts).join('');
   return {
-    leadHtml: leadParts.join(''),
+    leadHtml: combinedLead,
     finalText,
     tailCardsHtml: tailCards.length ? `<div class="inline-cards a2ui-cards-stack">${tailCards.join('')}</div>` : '',
-    hasInterleavedLead: leadParts.length > 0,
+    hasInterleavedLead: Boolean(combinedLead),
   };
 }
 

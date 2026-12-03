@@ -259,7 +259,7 @@ function renderContextualAgentDock(pageCtx){
           </div>
         </div>
         <div class="chat-stream ctx-agent-stream" id="ctxAgentScroll_${esc(ctx)}">
-          ${msgs.slice(-8).map((m,i)=>renderMessage(m,Math.max(0,msgs.length-8)+i,latestCardIdx)).join('')}
+          ${msgs.slice(-8).map((m,i)=>renderMessage(m,Math.max(0,msgs.length-8)+i,latestCardIdx,msgs)).join('')}
           ${isSending?`<div class="cf-work-stream ctx-agent-working"><span class="cf-work-dot" aria-hidden="true"></span><span>思考与处理中…</span></div>`:''}
         </div>
       </div>`
@@ -331,7 +331,7 @@ function renderInlineCard(card){
   return '';
 }
 
-function renderMessage(msg, idx, latestCardIdx){
+function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
   if(msg.role==='user'){
     const attHtml=Array.isArray(msg.attachments)&&msg.attachments.length?renderCfAttachments(msg.attachments):'';
     return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}<div class="msg-bubble-user">${formatKbMentionsHtml(msg.content,{mode:'pill'})}</div></div>`;
@@ -339,6 +339,10 @@ function renderMessage(msg, idx, latestCardIdx){
   const tools=Array.isArray(msg.tools)?msg.tools:[];
   const rawCards=Array.isArray(msg.cards)?msg.cards:[];
   const shouldRenderCard=key=>!latestCardIdx||latestCardIdx.get(key)===idx;
+  const prevMsg=(Array.isArray(allMsgs)&&idx>0)?allMsgs[idx-1]:null;
+  const workedSec=(prevMsg?.role==='user'&&prevMsg.created&&msg.created&&Number(msg.created)>=Number(prevMsg.created))
+    ?Math.max(1,Number(msg.created)-Number(prevMsg.created))
+    :0;
   let bodyFlowHtml='';
   if(typeof partitionTurnBlocks==='function'&&Array.isArray(msg.blocks)&&msg.blocks.length){
     const part=partitionTurnBlocks(msg.blocks,msg.content||'',{
@@ -347,6 +351,7 @@ function renderMessage(msg, idx, latestCardIdx){
       renderRichText:false,
       dedupeCardKey:true,
       shouldRenderCard,
+      workedSec,
     });
     bodyFlowHtml=`${part.leadHtml}${part.tailCardsHtml}`;
   }else{
@@ -569,7 +574,7 @@ function agentView(){
                   <div class="agent-hero-mark">${agentHeroMarkSvg()}</div>
                   <h2 class="agent-hero-title">${esc(heroTitle)}</h2>
                 </div>`
-              :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx)).join('')}
+              :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx,msgs)).join('')}
                 ${(!isDraftNew&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
                 ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
                 ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum"><svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5h4"/></svg><span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
@@ -724,8 +729,9 @@ function sessionView(){
       const aIcon=typeof vendorIconHtml==='function'?vendorIconHtml(aEng,aAlias):'';
       const aid=u?`ses-r-${rno}`:'';
       if(u)sessionTurnItems.push({id:aid,text:String(u.text||''),at:Number(u.at||0),kind:''});
+      const pDurSec=(u?.at&&a?.at&&Number(a.at)>=Number(u.at))?Math.max(1,Number(a.at)-Number(u.at)):0;
       const priorPart=(a&&typeof partitionTurnBlocks==='function')
-        ?partitionTurnBlocks(a.blocks,a.text||'',{keyPrefix:`ses-p-${t.id}-${rno}`,flow:t.flow,separateFinalText:true,renderRichText:true})
+        ?partitionTurnBlocks(a.blocks,a.text||'',{keyPrefix:`ses-p-${t.id}-${rno}`,flow:t.flow,separateFinalText:true,renderRichText:true,workedSec:pDurSec})
         :{leadHtml:'',finalText:a?.text||'',tailCardsHtml:''};
       return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''}>
         ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:''):''}
@@ -811,8 +817,11 @@ function sessionView(){
     }).join('');
     const engIcon=typeof vendorIconHtml==='function'?vendorIconHtml(eng,profAlias):ICONS.cpu;
     const latestAsst=[...turns].reverse().find(x=>x&&x.role==='assistant'&&(!latestUser||x.round>=latestUser.round))||null;
+    const curStartAt=Number(latestUser?.at||t.created||0);
+    const curEndAt=Number(latestAsst?.at||detail.delivery.created||t.updated||0);
+    const curDurSec=(curStartAt>0&&curEndAt>=curStartAt)?Math.max(1,curEndAt-curStartAt):0;
     const curTurnPart=(typeof partitionTurnBlocks==='function'&&latestAsst?.blocks?.length)
-      ?partitionTurnBlocks(latestAsst.blocks,bodyContent,{keyPrefix:`ses-cur-${t.id}`,flow:t.flow,separateFinalText:true,renderRichText:true})
+      ?partitionTurnBlocks(latestAsst.blocks,bodyContent,{keyPrefix:`ses-cur-${t.id}`,flow:t.flow,separateFinalText:true,renderRichText:true,workedSec:curDurSec})
       :{leadHtml:'',finalText:bodyContent,tailCardsHtml:''};
     const finalDelivText=curTurnPart.finalText||bodyContent;
     const traceMetaInline=`<div class="cf-trace-line is-inline-meta">${engIcon}<span>${esc(profAlias)}</span>${(!isQuick&&hasExtDest)?` · ${esc(destLabel)}`:''} · ${time(detail.delivery.created)}</div>`;
@@ -985,14 +994,14 @@ function sessionView(){
     const streamSnap=(typeof liveTaskStreams!=='undefined')?liveTaskStreams.get(t.id):null;
     const rawStreamTxt=String(streamSnap?.text||'');
     const liveDraftText=(typeof streamSnap?.shownLen==='number')?rawStreamTxt.slice(0,streamSnap.shownLen):rawStreamTxt;
-    const hasLiveInterleaved=Boolean(liveDraftText&&Array.isArray(streamSnap?.blocks)&&streamSnap.blocks.some(b=>b.type==='tool_group'));
-    const liveInnerHtml=liveDraftText
+    const hasLiveInterleaved=Boolean(Array.isArray(streamSnap?.blocks)&&streamSnap.blocks.some(b=>b.type==='tool_group'));
+    const liveInnerHtml=(liveDraftText||hasLiveInterleaved)
       ?((hasLiveInterleaved&&typeof renderLiveInterleavedStreamHtml==='function')
         ?renderLiveInterleavedStreamHtml(t.id,t.flow,streamSnap)
         :`${renderOfficeRichText(t.flow,liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`)
       :'';
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
-      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${liveDraftText?'':' is-empty'}${hasLiveInterleaved?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
+      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText||hasLiveInterleaved)?'':' is-empty'}${hasLiveInterleaved?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
       :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
       ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveInterleaved})}${liveDraftHtml}${stageDraftFoldHtml}</div>`

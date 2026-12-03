@@ -405,12 +405,12 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
   if(!draftEl||draftEl.dataset.streamTid!==tid)return;
   const visibleTxt=fullTxt.slice(0,st.shownLen);
   const blks=Array.isArray(st?.blocks)?st.blocks:[];
-  const hasInterleaved=Boolean(visibleTxt&&blks.some(b=>b.type==='tool_group'));
+  const hasInterleaved=Boolean(blks.some(b=>b.type==='tool_group'));
   const blkSig=_liveBlocksSig(st);
   const renderKey=`${st.shownLen}#${blkSig}`;
   const siblingWork=draftEl.parentElement?.querySelector?.('.cf-work-stream');
   if(siblingWork)siblingWork.classList.toggle('has-interleaved-live',hasInterleaved);
-  if(visibleTxt){
+  if(visibleTxt||hasInterleaved){
     if(draftEl.dataset.renderedKey!==renderKey){
       draftEl.dataset.renderedKey=renderKey;
       draftEl.dataset.renderedLen=String(st.shownLen);

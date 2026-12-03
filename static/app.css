@@ -15522,11 +15522,69 @@ html[data-theme="dark"] .a2ui-prose-seg.reading.is-commentary,
 .skin-codex .a2ui-prose-seg.reading.is-commentary {
   font-size: 13.5px;
   line-height: 1.62;
-  color: var(--bubble-ink-3, var(--ink-3));
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+.session-live-draft .a2ui-prose-seg.is-commentary,
+.session-live-draft .a2ui-prose-seg.reading.is-commentary,
+html[data-theme="dark"] .session-live-draft .a2ui-prose-seg.reading.is-commentary,
+.skin-codex .session-live-draft .a2ui-prose-seg.reading.is-commentary {
+  font-size: 14.5px;
+  line-height: 1.72;
+  color: var(--bubble-ink, var(--ink));
 }
 .a2ui-prose-seg.is-commentary + .a2ui-tool-row,
 .a2ui-tool-row + .a2ui-prose-seg.is-commentary {
   margin-top: -4px;
+}
+
+/* Codex-style collapsed "Worked for Xs ›" process fold on completed turns */
+.a2ui-worked-fold {
+  border: 0;
+  background: transparent;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.a2ui-worked-sum {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  color: var(--bubble-ink-3, var(--ink-3));
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: color 0.14s ease;
+}
+.a2ui-worked-sum::-webkit-details-marker {
+  display: none;
+}
+.a2ui-worked-sum:hover {
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+.a2ui-worked-chev {
+  font-size: 13.5px;
+  line-height: 1;
+  opacity: 0.78;
+  transition: transform 0.14s ease;
+  flex-shrink: 0;
+}
+.a2ui-worked-fold[open] .a2ui-worked-chev {
+  transform: rotate(90deg);
+}
+.a2ui-worked-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 6px 0 2px 2px;
+  padding: 2px 0 2px 12px;
+  border-left: 1.5px solid var(--bubble-border, var(--border));
+  min-width: 0;
 }
 .a2ui-prose-seg code {
   background: rgba(15, 23, 42, 0.055);
@@ -15692,8 +15750,11 @@ html[data-theme="dark"] .a2ui-prose-seg code,
   word-break: break-word;
 }
 
-/* Suppress duplicate secondary shimmer line when #sessionLiveDraft renders interleaved tool rows */
+/* Suppress duplicate work-stream header/line when #sessionLiveDraft renders interleaved commentary + tool rows */
 .cf-work-stream.has-interleaved-live .cf-work-live-line {
+  display: none;
+}
+.cf-work-stream.is-run.has-interleaved-live:not(:has(.cf-work-details[open])):not(:has(.cf-callout-err)):not(:has(.cf-takeover-bar)):not(:has(.cf-work-action-hint)) {
   display: none;
 }
 

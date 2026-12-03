@@ -216,6 +216,8 @@ def main() -> None:
               const ws = document.querySelector('.session-workspace');
               const stream = ws.querySelector('.session-stream').getBoundingClientRect();
               const comp = ws.querySelector('.session-composer-box').getBoundingClientRect();
+              const workedFold = ws.querySelector('.a2ui-worked-fold');
+              const workedLabel = workedFold?.querySelector('.a2ui-worked-label')?.innerText?.trim() || '';
               const toolRows = [...ws.querySelectorAll('.a2ui-tool-row')];
               const metricGrids = ws.querySelectorAll('.a2ui-metric-grid');
               const metricGrid = metricGrids[0] || null;
@@ -230,8 +232,12 @@ def main() -> None:
               return {
                 diffL: Math.abs(stream.left - comp.left),
                 diffR: Math.abs(stream.right - comp.right),
+                workedFoldExists: Boolean(workedFold),
+                workedFoldOpen: Boolean(workedFold?.open),
+                workedLabel,
+                preSkillHiddenInResult: !streamText.includes('我会用 market-research 技能做一轮对标'),
                 toolCount: toolRows.length,
-                toolSummary: toolRows[0]?.querySelector('.a2ui-tool-text')?.innerText || '',
+                toolSummary: toolRows[0]?.querySelector('.a2ui-tool-text')?.textContent?.trim() || '',
                 metricGridCount: metricGrids.length,
                 metricCells: metricGrid?.querySelectorAll('.a2ui-metric-cell').length || 0,
                 paraCount: streamText.split('现有方案已经把').length - 1,
@@ -242,6 +248,9 @@ def main() -> None:
               };
             }""")
             assert metrics_dark["diffL"] <= 1.5 and metrics_dark["diffR"] <= 1.5, metrics_dark
+            assert metrics_dark["workedFoldExists"] and not metrics_dark["workedFoldOpen"], metrics_dark
+            assert metrics_dark["workedLabel"].startswith("已工作 "), metrics_dark
+            assert metrics_dark["preSkillHiddenInResult"] is True, f"Skill preamble must be folded out of final result: {metrics_dark}"
             assert metrics_dark["toolCount"] >= 1, metrics_dark
             assert "已调研 LecturePilot 付费设计与竞品" in metrics_dark["toolSummary"], metrics_dark
             assert metrics_dark["metricGridCount"] == 1 and metrics_dark["metricCells"] == 3, metrics_dark
@@ -252,7 +261,10 @@ def main() -> None:
             assert metrics_dark["inlineStyles"] == 0, metrics_dark
             page.screenshot(path=str(out_dir / "01-desktop-codex-dark-session.png"))
 
-            # 2) Expanded Tool Group Drawer + Popover Open State
+            # 2) Expand "已工作 Xs ›" Fold -> Expanded Tool Group Drawer + Popover Open State
+            page.locator(".session-workspace .a2ui-worked-fold > summary").first.click()
+            page.wait_for_timeout(120)
+            assert "我会用 market-research 技能做一轮对标" in page.locator(".session-workspace .a2ui-worked-body").inner_text()
             page.locator(".session-workspace .a2ui-tool-row summary").first.click()
             page.wait_for_timeout(150)
             assert page.locator(".session-workspace .a2ui-tool-row[open] .a2ui-tool-item").count() == 2
@@ -261,8 +273,10 @@ def main() -> None:
             page.screenshot(path=str(out_dir / "02-desktop-codex-tool-and-popover.png"))
             page.keyboard.press("Escape")
             page.wait_for_timeout(100)
+            page.locator(".session-workspace .a2ui-worked-fold > summary").first.click()
+            page.wait_for_timeout(80)
 
-            # 3) Desktop Light Skin Session View
+            # 3) Desktop Light Skin Session View (collapsed Worked-for state)
             page.evaluate("document.documentElement.setAttribute('data-theme', 'light'); localStorage.setItem('apliot_bubble_skin', 'auto'); render();")
             page.wait_for_timeout(180)
             page.screenshot(path=str(out_dir / "03-desktop-light-session.png"))
@@ -281,37 +295,45 @@ def main() -> None:
             brief_align = page.evaluate("""() => {
               const st = document.querySelector('#officeBriefingBubble .cf-stream').getBoundingClientRect();
               const cp = document.querySelector('#officeBriefingBubble .briefing-composer-card').getBoundingClientRect();
+              const wf = document.querySelector('#officeBriefingBubble .a2ui-worked-fold');
               return {
                 diffL: Math.abs(st.left - cp.left),
                 diffR: Math.abs(st.right - cp.right),
-                toolSummary: document.querySelector('#officeBriefingBubble .a2ui-tool-text')?.innerText || '',
+                wfCollapsed: Boolean(wf && !wf.open),
+                toolSummary: document.querySelector('#officeBriefingBubble .a2ui-tool-text')?.textContent?.trim() || '',
               };
             }""")
             assert brief_align["diffL"] <= 1.5 and brief_align["diffR"] <= 1.5, brief_align
+            assert brief_align["wfCollapsed"] is True, brief_align
             assert "已调研 LecturePilot 付费设计与竞品" in brief_align["toolSummary"], brief_align
             page.screenshot(path=str(out_dir / "04-office-briefing-bubble-dark.png"))
 
             # 5) Live Interleaved Stream via real /api/task/<tid>/stream SSE!
+            #    During execution, commentary ("我会用 market-research 技能...") IS visible live, with zero duplicate top header!
+            # Ensure `codex` engine appears online (`is-run`) so live interleaved stream hides redundant `.cf-work-stream`
+            page.evaluate("""() => {
+              if (Array.isArray(data?.agents) && !data.agents.includes('codex')) data.agents.push('codex');
+            }""")
             page.evaluate("async (tid) => { await openSession('task', tid); }", live_tid)
             page.locator("#sessionLiveDraft.is-interleaved .a2ui-tool-row").first.wait_for()
             page.wait_for_timeout(180)
             live_check = page.evaluate("""() => {
               const draft = document.getElementById('sessionLiveDraft');
               const rows = [...draft.querySelectorAll('.a2ui-tool-row')].map(r => r.innerText.trim());
-              const workSecVisible = document.querySelector('.session-stream .cf-work-stream .cf-work-live-line');
-              const secHidden = !workSecVisible || getComputedStyle(workSecVisible).display === 'none';
+              const workCard = document.querySelector('.session-stream .cf-work-stream');
+              const dupHeaderHidden = !workCard || getComputedStyle(workCard).display === 'none';
               const caretsWhileToolTail = draft.querySelectorAll('.live-stream-caret').length;
-              const titleWhileToolRunning = document.querySelector('.session-stream .cf-work-title')?.innerText.trim() || '';
-              return { rows, secHidden, caretsWhileToolTail, titleWhileToolRunning };
+              const hasLiveSkillAnnouncement = draft.innerText.includes('我会用 market-research 技能做一轮对标');
+              return { rows, dupHeaderHidden, caretsWhileToolTail, hasLiveSkillAnnouncement };
             }""")
             assert len(live_check["rows"]) == 2, live_check
-            assert live_check["secHidden"] is True, live_check
+            assert live_check["dupHeaderHidden"] is True, live_check
+            assert live_check["hasLiveSkillAnnouncement"] is True, live_check
             assert live_check["caretsWhileToolTail"] == 0, f"Caret must NOT appear on closed commentary above tools: {live_check}"
-            assert "执行中" in live_check["titleWhileToolRunning"], live_check
             page.screenshot(path=str(out_dir / "05-live-interleaved-codex-redbox.png"))
 
-            # 5b) Tool ends (`status: ok`), model thinking before final reply -> still zero orphan caret above tool row,
-            #     `cat .../caveman/SKILL.md` humanizes to `已查看 caveman/SKILL.md`, then active final text has inline caret!
+            # 5b) Skill read (`cat .../caveman/SKILL.md`) renders as `正在阅读 Caveman 技能` -> `已阅读 Caveman 技能` (book icon),
+            #     still zero orphan caret above tool row, then active final text has inline caret!
             stream_bus.publish(live_tid, "tool_end", {
                 "call_id": "l2",
                 "name": "run_shell",
@@ -326,12 +348,10 @@ def main() -> None:
               return {
                 carets: draft.querySelectorAll('.live-stream-caret').length,
                 lastToolRow: [...draft.querySelectorAll('.a2ui-tool-text')].pop()?.innerText.trim() || '',
-                workTitle: document.querySelector('.session-stream .cf-work-title')?.innerText.trim() || '',
               };
             }""")
             assert post_tool_check["carets"] == 0, f"Orphan caret leaked above finished tool row: {post_tool_check}"
-            assert post_tool_check["lastToolRow"] == "已查看 caveman/SKILL.md", post_tool_check
-            assert "思考中" in post_tool_check["workTitle"], post_tool_check
+            assert post_tool_check["lastToolRow"] == "已阅读 Caveman 技能", post_tool_check
 
             stream_bus.publish(live_tid, "text_delta", {"delta": "哈哈，打个招呼也挺好。"})
             page.wait_for_timeout(200)
@@ -341,29 +361,18 @@ def main() -> None:
               const lastSeg = segs[segs.length - 1];
               const p = lastSeg?.querySelector('p:last-of-type');
               const caret = lastSeg?.querySelector('.live-stream-caret');
-              const commSeg = draft.querySelector('.a2ui-prose-seg.is-commentary');
-              const commCs = commSeg ? getComputedStyle(commSeg) : null;
-              const finCs = lastSeg ? getComputedStyle(lastSeg) : null;
               const pr = p?.getBoundingClientRect();
               const cr = caret?.getBoundingClientRect();
               return {
                 caretCount: draft.querySelectorAll('.live-stream-caret').length,
                 sameLine: Boolean(pr && cr && Math.abs((cr.top + cr.height / 2) - (pr.bottom - 12)) <= 14),
-                commFont: commCs ? parseFloat(commCs.fontSize) : 0,
-                finFont: finCs ? parseFloat(finCs.fontSize) : 0,
-                commColor: commCs ? commCs.color : '',
-                finColor: finCs ? finCs.color : '',
-                workTitle: document.querySelector('.session-stream .cf-work-title')?.innerText.trim() || '',
               };
             }""")
             assert inline_caret_check["caretCount"] == 1, inline_caret_check
             assert inline_caret_check["sameLine"] is True, f"Caret wrapped onto new line: {inline_caret_check}"
-            assert inline_caret_check["commFont"] < inline_caret_check["finFont"], inline_caret_check
-            assert inline_caret_check["commColor"] != inline_caret_check["finColor"], inline_caret_check
-            assert "回复中" in inline_caret_check["workTitle"], inline_caret_check
             page.screenshot(path=str(out_dir / "05b-live-final-inline-caret-dark.png"))
 
-            # 6) Agent Chat View (borderless message + semantic MCP tool row + A2UI candidate card)
+            # 6) Agent Chat View (collapsed Worked-for fold + borderless message + A2UI candidate card)
             page.evaluate("""async (thId) => {
               activeThread = await api('/api/agent/thread/' + encodeURIComponent(thId));
               sessionTarget = null;
@@ -374,10 +383,12 @@ def main() -> None:
             page.wait_for_timeout(180)
             chat_check = page.evaluate("""() => ({
               headCount: document.querySelectorAll('.chat-stream .msg-assistant .msg-head').length,
-              toolText: document.querySelector('.chat-stream .msg-assistant .a2ui-tool-text')?.innerText || '',
+              wfCollapsed: Boolean(document.querySelector('.chat-stream .msg-assistant .a2ui-worked-fold') && !document.querySelector('.chat-stream .msg-assistant .a2ui-worked-fold').open),
+              toolText: document.querySelector('.chat-stream .msg-assistant .a2ui-tool-text')?.textContent?.trim() || '',
               hasCard: Boolean(document.querySelector('.chat-stream .msg-assistant .inline-cards')),
             })""")
             assert chat_check["headCount"] == 0, chat_check
+            assert chat_check["wfCollapsed"] is True, chat_check
             assert "已核对" in chat_check["toolText"] or "已完成" in chat_check["toolText"], chat_check
             assert chat_check["hasCard"], chat_check
             page.screenshot(path=str(out_dir / "06-agent-chat-view-dark.png"))

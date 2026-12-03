@@ -8080,8 +8080,9 @@ function renderOfficeBriefingBubble(g, avail) {
       const aAlias = layout.profiles?.[a?.agent]?.alias || names[a?.agent] || a?.agent || profAlias;
       const aid = u ? `br-r-${rno}` : '';
       if (u) briefingTurnItems.push({ id: aid, text: String(u.text || ''), at: Number(u.at || 0), kind: '' });
+      const pDurSec = (u?.at && a?.at && Number(a.at) >= Number(u.at)) ? Math.max(1, Number(a.at) - Number(u.at)) : 0;
       const priorPart = (a && typeof partitionTurnBlocks === 'function')
-        ? partitionTurnBlocks(a.blocks, a.text || '', { keyPrefix: `br-p-${t.id}-${rno}`, flow: t.flow, separateFinalText: true, renderRichText: true })
+        ? partitionTurnBlocks(a.blocks, a.text || '', { keyPrefix: `br-p-${t.id}-${rno}`, flow: t.flow, separateFinalText: true, renderRichText: true, workedSec: pDurSec })
         : { leadHtml: '', finalText: a?.text || '', tailCardsHtml: '' };
       return `<div class="turn-pair cf-round"${aid ? ` data-turn-anchor="${esc(aid)}"` : ''}>
         ${u ? renderCfUserTurn(u.text, u.attachments) : ''}
@@ -8106,8 +8107,11 @@ function renderOfficeBriefingBubble(g, avail) {
   if (t.status === 'done') {
     if (t.status === 'done' && detail?.delivery) {
       const latestAsst = [...turns].reverse().find(x => x && x.role === 'assistant' && (!latestUser || x.round >= latestUser.round)) || null;
+      const curStartAt = Number(latestUser?.at || t.created || 0);
+      const curEndAt = Number(latestAsst?.at || detail.delivery.created || t.updated || 0);
+      const curDurSec = (curStartAt > 0 && curEndAt >= curStartAt) ? Math.max(1, curEndAt - curStartAt) : 0;
       const curTurnPart = (typeof partitionTurnBlocks === 'function' && latestAsst?.blocks?.length)
-        ? partitionTurnBlocks(latestAsst.blocks, detail.delivery.body, { keyPrefix: `br-cur-${t.id}`, flow: t.flow, separateFinalText: true, renderRichText: true })
+        ? partitionTurnBlocks(latestAsst.blocks, detail.delivery.body, { keyPrefix: `br-cur-${t.id}`, flow: t.flow, separateFinalText: true, renderRichText: true, workedSec: curDurSec })
         : { leadHtml: '', finalText: detail.delivery.body, tailCardsHtml: '' };
       const finalBodyTxt = curTurnPart.finalText || detail.delivery.body;
       if (t.flow === 'archive') {
@@ -8159,14 +8163,14 @@ function renderOfficeBriefingBubble(g, avail) {
     const streamSnap = (typeof liveTaskStreams !== 'undefined') ? liveTaskStreams.get(t.id) : null;
     const rawStreamTxt = String(streamSnap?.text || '');
     const liveDraftText = (typeof streamSnap?.shownLen === 'number') ? rawStreamTxt.slice(0, streamSnap.shownLen) : rawStreamTxt;
-    const hasLiveInterleaved = Boolean(liveDraftText && Array.isArray(streamSnap?.blocks) && streamSnap.blocks.some(b => b.type === 'tool_group'));
-    const liveInnerHtml = liveDraftText
+    const hasLiveInterleaved = Boolean(Array.isArray(streamSnap?.blocks) && streamSnap.blocks.some(b => b.type === 'tool_group'));
+    const liveInnerHtml = (liveDraftText || hasLiveInterleaved)
       ? ((hasLiveInterleaved && typeof renderLiveInterleavedStreamHtml === 'function')
         ? renderLiveInterleavedStreamHtml(t.id, t.flow, streamSnap)
         : `${renderOfficeRichText(t.flow, liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`)
       : '';
     const liveDraftHtml = ['queued', 'running', 'publishing'].includes(t.status)
-      ? `<div id="officeBriefingLiveDraft" class="session-live-draft a2ui-turn-flow reading${liveDraftText ? '' : ' is-empty'}${hasLiveInterleaved ? ' is-interleaved' : ''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
+      ? `<div id="officeBriefingLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText || hasLiveInterleaved) ? '' : ' is-empty'}${hasLiveInterleaved ? ' is-interleaved' : ''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
       : '';
     bodyHtml = `<div class="cf-agent a2ui-turn-flow">${planCardHtml}${qaCardHtml}${todoCardHtml}${renderInlineWorkStream(t, detail, { engOk, verifyReceipt, profAlias, steps, showEvents: true, hasInterleavedLive: hasLiveInterleaved })}${liveDraftHtml}</div>`;
   }

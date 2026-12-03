@@ -787,8 +787,7 @@ def run_codex_app_server_turn(
                             on_stream_event("segment_break", {"item_id": item_id})
                         if text_chunks and not "".join(text_chunks).endswith("\n\n"):
                             text_chunks.append("\n\n")
-                        if final_chunks and not "".join(final_chunks).endswith("\n\n"):
-                            final_chunks.append("\n\n")
+                        final_chunks.clear()
                     seen_msg_item_ids.append(item_id)
                 text_chunks.append(delta)
                 final_chunks.append(delta)
