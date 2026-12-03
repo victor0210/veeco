@@ -3806,13 +3806,9 @@ function syncSidebarActiveSelection(overrideCmd,overrideKey){
   if(typeof document==='undefined')return false;
   const sb=document.getElementById('sidebar');
   if(!sb)return false;
-  let targetCmd=overrideCmd||'';
-  let targetKey=overrideKey||'';
-  if(!targetCmd){
-    if(page==='agent'&&activeThread?.id){targetCmd='thread';targetKey=String(activeThread.id);}
-    else if(page==='session'&&sessionTarget?.id){targetCmd='session';targetKey=`${sessionTarget.kind||'task'}:${sessionTarget.id}`;}
-    else if(page==='office'&&typeof officeState!=='undefined'&&officeState?.selected?.id){targetCmd='session';targetKey=`${officeState.selected.kind||'task'}:${officeState.selected.id}`;}
-  }
+  const activeTarget=resolveActiveSidebarTarget(overrideCmd,overrideKey);
+  const targetCmd=activeTarget.cmd;
+  const targetKey=activeTarget.key;
   let matched=false;
   sb.querySelectorAll('.sb-tree-row').forEach(row=>{
     const btn=row.querySelector('.sb-tree-item');
@@ -3821,16 +3817,25 @@ function syncSidebarActiveSelection(overrideCmd,overrideKey){
     if(btn)btn.classList.toggle('active',hit);
     if(hit)matched=true;
   });
+  const archVisibleActive=Boolean(sb.querySelector('#sbArchived .sb-tree-row.is-active'));
+  const effectiveOrgId=activeTarget.hasItem?activeTarget.orgId:(line||'');
+  let missingInOpenTreeGroup=false;
   sb.querySelectorAll('.sb-org-group').forEach(grp=>{
     const orgBtn=grp.querySelector('.sb-org-btn[data-cmd="org"]');
     const oid=orgBtn?.dataset.key||'';
-    const isAct=Boolean(oid&&line===oid);
-    grp.classList.toggle('is-scoped',isAct);
+    const isScoped=Boolean(oid&&line===oid);
+    grp.classList.toggle('is-scoped',isScoped);
+    const isOpen=grp.classList.contains('is-open');
+    const hasVisibleActiveChild=Boolean(isOpen&&grp.querySelector('.sb-org-items .sb-tree-row.is-active'));
+    if(isOpen&&activeTarget.hasItem&&!activeTarget.archived&&!sbView.archivedOnly&&oid===activeTarget.orgId&&!hasVisibleActiveChild){
+      missingInOpenTreeGroup=true;
+    }
+    const isHeadActive=Boolean(effectiveOrgId&&oid===effectiveOrgId&&(!activeTarget.hasItem||(!hasVisibleActiveChild&&!archVisibleActive)));
     const head=grp.querySelector('.sb-org-head');
-    if(head)head.classList.toggle('is-active',isAct);
-    if(orgBtn)orgBtn.classList.toggle('active',isAct);
+    if(head)head.classList.toggle('is-active',isHeadActive);
+    if(orgBtn)orgBtn.classList.toggle('active',isHeadActive);
   });
-  return matched;
+  return matched&&!missingInOpenTreeGroup;
 }
 function shell(opts={}){
   if(typeof syncNativeActiveView==='function')syncNativeActiveView();
@@ -3937,9 +3942,25 @@ function shell(opts={}){
   const DEFAULT_FLAT_VISIBLE=24;
   const DEFAULT_RECENTS_VISIBLE=8;
   const DEFAULT_ARCH_VISIBLE=8;
-  const activeItemKey=page==='agent'&&activeThread?.id?`thread:${activeThread.id}`:(selItemId?`item:${selItemId}`:'');
+  const activeTarget=resolveActiveSidebarTarget();
+  const activeItemKey=activeTarget.hasItem?(activeTarget.cmd==='thread'?`thread:${activeTarget.id}`:`item:${activeTarget.id}`):'';
   const matchesActiveRow=r=>Boolean(activeItemKey&&((r.kind==='thread'&&activeItemKey===`thread:${r.id}`)||(r.kind!=='thread'&&activeItemKey===`item:${r.id}`)));
   const hideEmpty=sbView.statusFilter!=='all'||sbView.archivedOnly;
+
+  const archLine=sbView.groupBy==='flat'?(sbView.projectFilter||''):(sbView.projectFilter||line||'');
+  const archLineMatch=x=>!archLine||x.line===archLine;
+  const archivedItems=[
+    ...(data.tasks||[]).filter(t=>t.archived_at&&archLineMatch(t)).map(t=>({kind:'task',orgId:t.line||'',cmd:'session',id:t.id,key:'task:'+t.id,title:t.title,tag:'任务',ts:t.archived_at})),
+    ...(data.candidates||[]).filter(c=>c.archived_at&&archLineMatch(c)).map(c=>({kind:'candidate',orgId:c.line||'',cmd:'session',id:c.id,key:'candidate:'+c.id,title:c.title,tag:'待审',ts:c.archived_at})),
+    ...(data.agent_threads||[]).filter(t=>t.archived_at&&(!archLine||!t.line||t.line===archLine)).map(t=>({kind:'thread',orgId:t.line||'',cmd:'thread',id:t.id,key:t.id,title:t.title,tag:'对话',ts:t.archived_at})),
+  ].sort((a,b)=>(b.ts||0)-(a.ts||0));
+  const archShowAll=expandedOrgLists.has('__archived__');
+  let visibleArchItems=archShowAll?archivedItems:archivedItems.slice(0,DEFAULT_ARCH_VISIBLE);
+  if(!archShowAll&&archivedItems.length>DEFAULT_ARCH_VISIBLE&&activeTarget.hasItem&&activeTarget.archived){
+    const actArchIdx=archivedItems.findIndex(it=>it.cmd===activeTarget.cmd&&String(it.key)===activeTarget.key);
+    if(actArchIdx>=DEFAULT_ARCH_VISIBLE)visibleArchItems=[...visibleArchItems,archivedItems[actArchIdx]];
+  }
+  const archVisibleActive=Boolean(!sbView.archivedOnly&&showArchived&&activeTarget.hasItem&&visibleArchItems.some(it=>it.cmd===activeTarget.cmd&&String(it.key)===activeTarget.key));
 
   const orgViewOpen=Boolean(document.getElementById('apOrgViewMenu'));
   const filtered=isSbViewFiltered();
@@ -3976,7 +3997,7 @@ function shell(opts={}){
           const orgTitle=it.orgId?lineName(it.orgId):tr('app.name',{},'Veeco');
           return renderSbTreeRow(it,orgTitle,selItemId,{context:'pinned'});
         }).join('');
-        const pinProjectsHtml=pinnedLines.map(l=>renderOrgGroup(l,{getOrgRows,autoCollapseEmpty:pinAutoCollapse,DEFAULT_ORG_VISIBLE,matchesActiveRow,selItemId,inPinned:true})).join('');
+        const pinProjectsHtml=pinnedLines.map(l=>renderOrgGroup(l,{getOrgRows,autoCollapseEmpty:pinAutoCollapse,DEFAULT_ORG_VISIBLE,matchesActiveRow,selItemId,activeTarget,archVisibleActive,inPinned:true})).join('');
         const pinBody=(!pinnedCollapsed)
           ?`<div class="sb-pin-body">`+
             (pinItemsHtml?`<div class="sb-pin-items">${pinItemsHtml}</div>`:'')+
@@ -4069,7 +4090,7 @@ function shell(opts={}){
       .filter(l=>!sbView.projectFilter||l.id===sbView.projectFilter);
     const visibleLines=hideEmpty?baseLines.filter(l=>getOrgRows(l.id).length>0||line===l.id):baseLines;
     const autoCollapseEmpty=visibleLines.length>=3;
-    const orgGroupsHtml=visibleLines.map(l=>renderOrgGroup(l,{getOrgRows,autoCollapseEmpty,DEFAULT_ORG_VISIBLE,matchesActiveRow,selItemId,inPinned:false})).join('');
+    const orgGroupsHtml=visibleLines.map(l=>renderOrgGroup(l,{getOrgRows,autoCollapseEmpty,DEFAULT_ORG_VISIBLE,matchesActiveRow,selItemId,activeTarget,archVisibleActive,inPinned:false})).join('');
     const treeBodyHtml=orgGroupsHtml||(hideEmpty||sbView.projectFilter
       ?`<div class="sb-empty-state"><div class="sb-empty-hint">${sbView.archivedOnly?'暂无已归档条目':'当前筛选下暂无条目'}</div><button type="button" class="sb-empty-reset" data-cmd="sbviewreset">重置筛选</button></div>`
       :(orderedLines.length?`<div class="sb-pin-empty">${esc(tr('sidebar.allProjectsPinned',{},'全部项目已置顶'))}</div>`:''));

@@ -4173,6 +4173,8 @@ async function command(cmd,key,triggerEl=null){
     case 'thread':{
       if(typeof setCtxMaximized==='function')setCtxMaximized(false);
       settingsOpen=false;
+      const thMeta=(data?.agent_threads||[]).find(x=>String(x.id)===String(key||''));
+      if(line&&thMeta?.line&&thMeta.line!==line){line=thMeta.line;if(typeof resetOfficeDraftOnOrgSwitch==='function')resetOfficeDraftOnOrgSwitch();}
       const instantMatched=typeof syncSidebarActiveSelection==='function'&&syncSidebarActiveSelection('thread',String(key||''));
       const t=await api('/api/agent/thread/'+key);
       let collapsedAny=false;

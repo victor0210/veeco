@@ -208,6 +208,54 @@ def run():
             assert page.locator('#orgs .sb-sec-acts .sb-sec-btn').count() == 2
             assert abs(toggle_flat_box["x"] - toggle_proj_box["x"]) <= 0.5, (toggle_flat_box, toggle_proj_box)
             page.screenshot(path=str(OUT_DIR / "06-project-tree-toggled-light.png"))
+
+            # Verify mutual-exclusion highlight between project header (.sb-org-head) and child session (.sb-tree-item)
+            page.locator('#orgs [data-cmd="org"][data-key="apliot_proj"]').click()
+            page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="apliot_proj"]) .sb-tree-item[data-key="task:t_prio_3"]').click()
+            page.locator(".session-workspace").wait_for(state="visible")
+            assert page.evaluate("line") == "apliot_proj"
+            assert page.locator('#orgs .sb-org-head.is-active').count() == 0, "Expanded project header must NOT highlight when child session is active"
+            assert page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="apliot_proj"]) .sb-tree-item[data-key="task:t_prio_3"].active').count() == 1
+            page.screenshot(path=str(OUT_DIR / "06b-project-tree-child-only-light.png"))
+
+            page.evaluate("applyTheme('dark'); render();")
+            page.wait_for_timeout(150)
+            assert page.locator('#orgs .sb-org-head.is-active').count() == 0
+            assert page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="apliot_proj"]) .sb-tree-item[data-key="task:t_prio_3"].active').count() == 1
+            page.screenshot(path=str(OUT_DIR / "06c-project-tree-child-only-dark.png"))
+
+            # Collapsing active project hides child -> project header highlights instead
+            page.locator('#orgs [data-cmd="toggleorg"][data-key="apliot_proj"]').click()
+            assert page.locator('#orgs .sb-org-head.is-active').count() == 1
+            assert page.locator('#orgs .sb-org-head:has([data-cmd="org"][data-key="apliot_proj"]).is-active').count() == 1
+            page.screenshot(path=str(OUT_DIR / "06d-project-tree-collapsed-active-dark.png"))
+
+            # Expanding restores child highlight and clears project header highlight
+            page.locator('#orgs [data-cmd="toggleorg"][data-key="apliot_proj"]').click()
+            assert page.locator('#orgs .sb-org-head.is-active').count() == 0
+            assert page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="apliot_proj"]) .sb-tree-item[data-key="task:t_prio_3"].active').count() == 1
+
+            # Blank draft new session in project -> no active child row, so project header highlights
+            apliot_head = page.locator('#orgs .sb-org-head:has([data-cmd="org"][data-key="apliot_proj"])')
+            apliot_head.hover()
+            apliot_head.locator('[data-cmd="orgnewthread"]').click()
+            page.locator("#agentInput").wait_for(state="visible")
+            assert page.locator('#orgs .sb-org-items .sb-tree-item.active').count() == 0
+            assert page.locator('#orgs .sb-org-head.is-active').count() == 1
+            assert page.locator('#orgs .sb-org-head:has([data-cmd="org"][data-key="apliot_proj"]).is-active').count() == 1
+            page.screenshot(path=str(OUT_DIR / "06e-project-tree-draft-org-active-dark.png"))
+
+            # Cross-project thread click updates line & highlights only the target thread row
+            page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="vmeg_core"]) .sb-tree-item[data-cmd="thread"]').first.click()
+            page.locator(".msg-bubble-user", has_text="旧版 Admin 后台代码").wait_for(state="visible")
+            assert page.evaluate("line") == "vmeg_core"
+            assert page.locator('#orgs .sb-org-head.is-active').count() == 0
+            assert page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="vmeg_core"]) .sb-tree-item[data-cmd="thread"].active').count() == 1
+
+            # Restore t_prio_3 session and light theme for subsequent toggle geometry checks
+            page.evaluate("applyTheme('light');")
+            page.locator('#orgs .sb-tree-item[data-key="task:t_prio_3"]').click()
+            page.locator(".session-workspace").wait_for(state="visible")
             page.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
             page.locator('#orgs .sb-feed').wait_for()
             toggle_flat_box2 = page.locator('#orgs [data-cmd="sbviewtoggleview"]').bounding_box()
