@@ -1833,7 +1833,7 @@ function renderQuotaPillHtml(agentId){
   return `<span class="ap-opt-quota ${tone}">${esc(q.summary_text)}</span>`;
 }
 
-function _cascadeQuotaDetailHtml(agentId,{mobile=false}={}){
+function _cascadeQuotaDetailHtml(agentId,{mobile=false,side=false}={}){
   const q=getAgentQuota(agentId);
   const ctx=resolveModelParamsContext(agentId);
   const title=ctx?.targetLabel||q?.label||agentId;
@@ -1846,8 +1846,8 @@ function _cascadeQuotaDetailHtml(agentId,{mobile=false}={}){
       +`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRef?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="${esc(agentId)}" title="刷新额度" aria-label="刷新 ${esc(title)} 额度" ${isRef?'disabled':''}>${ICONS.refresh}</button>`
     +`</div>`;
   }else{
-    html+=`<div class="ap-cascade-head">`
-      +`<span class="ap-quota-head-lead"><strong class="truncate">实时额度</strong>${q?.plan?`<span class="ap-opt-badge">${esc(q.plan)}</span>`:''}</span>`
+    html+=`<div class="ap-cascade-head ap-quota-side-head">`
+      +`<span class="ap-quota-head-lead">${side?apLeadHtml('','',agentId):''}<strong class="truncate">${esc(side?title:'实时额度')}</strong>${q?.plan?`<span class="ap-opt-badge">${esc(q.plan)}</span>`:''}</span>`
       +`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRef?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="${esc(agentId)}" title="刷新额度" aria-label="刷新 ${esc(title)} 额度" ${isRef?'disabled':''}>${ICONS.refresh}</button>`
     +`</div>`;
   }
@@ -1864,11 +1864,16 @@ function _cascadeQuotaDetailHtml(agentId,{mobile=false}={}){
       }
       for(const w of wins){
         const rem=Math.max(0,Math.min(100,Number(w.remaining_pct??0)));
+        const used=Math.max(0,Math.min(100,100-rem));
         const wStatus=rem<=0?'exhausted':(rem<=20?'low':'ok');
         const rst=formatQuotaResetCountdown(w.reset_at);
-        html+=`<div class="ap-quota-win-row">`
-          +`<div class="ap-quota-win-left"><span class="ap-quota-win-name">${esc(w.label||'限额')}</span>${rst?`<small class="ap-quota-win-reset">${esc(rst)}</small>`:''}</div>`
-          +`<div class="ap-quota-win-right"><span class="ap-quota-win-pct ${wStatus!=='ok'?'is-'+wStatus:''}">${rem}%</span>${quotaRingSvg(rem,wStatus)}</div>`
+        html+=`<div class="ap-quota-win-block">`
+          +`<div class="ap-quota-win-top">`
+            +`<span class="ap-quota-win-name">${esc(w.label||'限额')}</span>`
+            +`<span class="ap-quota-win-right"><span class="ap-quota-win-pct ${wStatus!=='ok'?'is-'+wStatus:''}">${rem}% 剩余</span></span>`
+          +`</div>`
+          +`<progress class="usage-prog ap-quota-bar ${wStatus!=='ok'?'is-'+wStatus:''}" value="${rem}" max="100" aria-label="${esc(title)} ${esc(w.label||'限额')} 剩余 ${rem}%"></progress>`
+          +`<div class="ap-quota-win-sub"><span>已用 ${used}%</span>${rst?`<span>${esc(rst)}</span>`:'<span>无需重置</span>'}</div>`
         +`</div>`;
       }
       html+=`</div>`;
@@ -1890,7 +1895,7 @@ function _cascadeQuotaDetailHtml(agentId,{mobile=false}={}){
   }
   html+=`</div>`;
 
-  const updTxt=q?.updated_at?relativeTime(q.updated_at):'未更新';
+  const updTxt=q?.updated_at?`更新于 ${relativeTime(q.updated_at)}`:'未更新';
   html+=`<div class="ap-quota-panel-foot">`
     +`<span class="ap-quota-updated">${esc(updTxt)}</span>`
     +`<span class="ap-quota-foot-links">`
@@ -2131,7 +2136,7 @@ function _cascadeLevel1Html(st){
     const badgeTxt=!ok?(st.allowOfflineCli?'未开启':'未配置'):(cliBad?(healthBadgeOf(hs,true)||'异常'):'');
     const rowTip=!clickable?disabledTipOf(alias,hs,cliObj?.health_summary||'',cliObj?.fix_command||'',Boolean(cliObj?.installed!==false)):'';
     const qPillHtml=clickable?renderQuotaPillHtml(aid):'';
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${clickable&&getAgentQuota(aid)?` data-cascade-quota-hover="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}</span></span>`
@@ -2171,7 +2176,7 @@ function _cascadeLevel1Html(st){
     const rowTip=isBad
       ?disabledTipOf(ca.name,hs,ca.health_summary||'',ca.fix_command||'',Boolean(ca.installed))
       :(isUntested?`${ca.name}：尚未完成连通检测，可直接试用或前往「设置 → 本机 Agent」一键检测`:'');
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${clickable&&getAgentQuota(aid)?` data-cascade-quota-hover="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:'data-cascade-leaf="1"'}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}</span></span>`
@@ -2192,7 +2197,7 @@ function _cascadeLevel1Html(st){
       const isSel=st.agent===aid;
       const isExp=st.activeL1===aid;
       const qPillHtml=renderQuotaPillHtml(aid);
-      html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(aid)}">`
+      html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(aid)}"${getAgentQuota(aid)?` data-cascade-quota-hover="${esc(aid)}"`:''}>`
         +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-l1="${esc(aid)}">`
           +apLeadHtml('','',aid)
           +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span></span></span>`
@@ -2356,7 +2361,7 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     html+=`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到可用模型列表'}</div>`;
   }
   html+=`</div>`;
-  if(agentQuota){
+  if(agentQuota&&mobile){
     const isQuotaExp=st.activeL2FamKey==='__quota__';
     const qPill=renderQuotaPillHtml(agentId);
     html+=`<div class="ap-popover-sep" role="separator"></div>`
@@ -2542,6 +2547,28 @@ function _positionExecCascadePanels(){
     p3.style.left=Math.round(l3Left)+'px';
     p3.style.top=Math.round(top3)+'px';
   }
+
+  const pQ=pop.querySelector('.ap-cascade-panel.is-quota-side');
+  if(pQ&&st.quotaAgent){
+    const rect1Final=zoomedRect(p1);
+    const rQ=zoomedRect(pQ);
+    const wQ=Math.min(rQ.width||262,vw-margin*2);
+    const maxHQ=Math.min(440,vh-margin*2);
+    pQ.style.maxHeight=maxHQ+'px';
+    const hQ=Math.min(pQ.scrollHeight||rQ.height||180,maxHQ);
+    const leftQ=rect1Final.left-gap-wQ;
+    if(leftQ>=margin&&!l2Flipped){
+      pQ.hidden=false;
+      const rowQ=p1.querySelector(`[data-cascade-quota-hover="${CSS.escape(st.quotaAgent)}"]`)||p1.querySelector(`[data-cascade-hover-l1="${CSS.escape(st.quotaAgent)}"]`)||p1;
+      const rowRectQ=zoomedRect(rowQ);
+      const preferredTop=Math.min(rowRectQ.top-8,rect1Final.bottom-hQ);
+      const topQ=Math.max(margin,Math.min(preferredTop,vh-hQ-margin));
+      pQ.style.left=Math.round(leftQ)+'px';
+      pQ.style.top=Math.round(topQ)+'px';
+    }else{
+      pQ.hidden=true;
+    }
+  }
 }
 
 function _renderExecCascadeDom(forceFull=false){
@@ -2610,6 +2637,20 @@ function _renderExecCascadeDom(forceFull=false){
   }else if(p3){
     p3.remove();
   }
+
+  let pQ=pop.querySelector('.ap-cascade-panel.is-quota-side');
+  const qTarget=st.quotaAgent||'';
+  const qObj=qTarget?getAgentQuota(qTarget):null;
+  if(qObj){
+    const prevQ=pQ?.dataset.quotaAgent||'';
+    if(!pQ||forceFull||prevQ!==qTarget){
+      if(!pQ){pQ=document.createElement('div');pQ.className='ap-cascade-panel is-quota-side';pop.appendChild(pQ);}
+      pQ.dataset.quotaAgent=qTarget;
+      pQ.innerHTML=_cascadeQuotaDetailHtml(qTarget,{mobile:false,side:true});
+    }
+  }else if(pQ){
+    pQ.remove();
+  }
   _positionExecCascadePanels();
 }
 
@@ -2675,6 +2716,7 @@ function openExecCascadePopover(trigger){
     params:normalizeClientModelParams(parsedParams),
     activeL1:autoOpenL1,
     activeL2FamKey:'',
+    quotaAgent:getAgentQuota(autoOpenL1||curAgent)?(autoOpenL1||curAgent):'',
     mobileLevel:1,
     mobileAgent:'',
     mobileFamKey:'',
@@ -2703,21 +2745,35 @@ function openExecCascadePopover(trigger){
   pop.addEventListener('pointermove',e=>{
     if(!_apCascadeState||_apCascadeState.isMobile)return;
     if(_apCascadeCloseTimer){clearTimeout(_apCascadeCloseTimer);_apCascadeCloseTimer=0;}
+    const qRow=e.target.closest?.('[data-cascade-quota-hover]');
+    if(qRow){
+      const nextQ=qRow.dataset.cascadeQuotaHover||'';
+      if(nextQ&&_apCascadeState.quotaAgent!==nextQ){
+        _apCascadeState.quotaAgent=nextQ;
+        _renderExecCascadeDom();
+      }
+    }
     const l1Row=e.target.closest?.('[data-cascade-hover-l1]');
     if(l1Row){
       const nextL1=l1Row.dataset.cascadeHoverL1||'';
-      if(nextL1&&_apCascadeState.activeL1!==nextL1){
-        _apCascadeState.activeL1=nextL1;
-        _apCascadeState.activeL2FamKey='';
+      const nextQuota=getAgentQuota(nextL1)?nextL1:'';
+      if((nextL1&&_apCascadeState.activeL1!==nextL1)||_apCascadeState.quotaAgent!==nextQuota){
+        if(nextL1&&_apCascadeState.activeL1!==nextL1){
+          _apCascadeState.activeL1=nextL1;
+          _apCascadeState.activeL2FamKey='';
+          _maybeAutoRefreshCascadeAgent(nextL1);
+        }
+        _apCascadeState.quotaAgent=nextQuota;
         _renderExecCascadeDom();
-        _maybeAutoRefreshCascadeAgent(nextL1);
       }
       return;
     }
     const leafL1=e.target.closest?.('[data-cascade-leaf="1"]');
-    if(leafL1&&(_apCascadeState.activeL1||_apCascadeState.activeL2FamKey)){
+    if(leafL1&&(_apCascadeState.activeL1||_apCascadeState.activeL2FamKey||_apCascadeState.quotaAgent)){
+      const nextQ=leafL1.closest?.('[data-cascade-quota-hover]')?.dataset.cascadeQuotaHover||'';
       _apCascadeState.activeL1='';
       _apCascadeState.activeL2FamKey='';
+      _apCascadeState.quotaAgent=nextQ;
       _renderExecCascadeDom();
       return;
     }
@@ -2913,7 +2969,7 @@ function handleExecCascadeClick(e){
   const qRefBtn=e.target.closest?.('[data-cmd="usagequotarefresh"]');
   if(qRefBtn){
     e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
-    const key=qRefBtn.dataset.key||st.activeL1||st.mobileAgent||'';
+    const key=qRefBtn.dataset.key||st.quotaAgent||st.activeL1||st.mobileAgent||'';
     if(typeof refreshAgentQuotas==='function')refreshAgentQuotas(key,{silent:false});
     return true;
   }
@@ -4855,8 +4911,90 @@ function usageView(){
     `</div>`
     :`<div class="usage-empty-row"><span>暂无调用明细</span><small>支持用量回传的执行记录会按时间倒序列出。</small></div>`;
 
+function renderUsageQuotasSection(){
+  const qSnap=data?.agent_quotas||{};
+  const allItems=Array.isArray(qSnap.items)?qSnap.items:[];
+  const supported=allItems.filter(it=>it&&it.supported);
+  const unsupported=allItems.filter(it=>it&&!it.supported);
+  const isRefAll=Boolean((typeof usageQuotaState!=='undefined'&&usageQuotaState.refreshing&&!usageQuotaState.refreshingAgent)||qSnap.refreshing);
+  const updTxt=qSnap.updated_at?`更新于 ${relativeTime(qSnap.updated_at)}`:(isRefAll?'正在读取本机 Agent 额度…':'尚未读取');
+
+  let bodyHtml='';
+  if(supported.length){
+    bodyHtml+=`<div class="usage-quota-grid">`+supported.map(q=>{
+      const aid=String(q.agent_id||'');
+      const isRefOne=Boolean(typeof usageQuotaState!=='undefined'&&usageQuotaState.refreshing&&(!usageQuotaState.refreshingAgent||usageQuotaState.refreshingAgent===aid));
+      const groups=Array.isArray(q.groups)?q.groups:[];
+      let rowsHtml='';
+      for(const g of groups){
+        const wins=Array.isArray(g.windows)?g.windows:[];
+        if(!wins.length)continue;
+        if(g.name&&(groups.length>1||g.name!==`${q.label} 额度`)){
+          rowsHtml+=`<div class="usage-quota-grp-name">${esc(g.name)}</div>`;
+        }
+        for(const w of wins){
+          const rem=Math.max(0,Math.min(100,Number(w.remaining_pct??0)));
+          const tone=rem<=0?'is-exhausted':(rem<=20?'is-low':'');
+          const rst=formatQuotaResetCountdown(w.reset_at);
+          rowsHtml+=`<div class="usage-quota-win">`
+            +`<div class="usage-quota-win-meta">`
+              +`<span class="usage-quota-win-label">${esc(w.label||'限额')}${rst?`<small>${esc(rst)}</small>`:''}</span>`
+              +`<span class="usage-quota-win-num ${tone}">${rem}%</span>`
+            +`</div>`
+            +`<progress class="usage-prog usage-quota-prog ${tone}" value="${rem}" max="100" aria-label="${esc(q.label)} ${esc(w.label||'限额')} 剩余 ${rem}%"></progress>`
+          +`</div>`;
+        }
+      }
+      if(q.credits&&q.credits.display){
+        const cTone=q.status==='exhausted'?'is-exhausted':(q.status==='low'?'is-low':'');
+        rowsHtml+=`<div class="usage-quota-credit">`
+          +`<span>${esc(q.credits.label||'Credits')}${q.credits.detail?`<small>${esc(q.credits.detail)}</small>`:''}</span>`
+          +`<strong class="${cTone}">${esc(q.credits.display)}</strong>`
+        +`</div>`;
+      }
+      const cardTone=q.status==='exhausted'?'is-exhausted':(q.status==='low'?'is-low':'');
+      return `<article class="usage-quota-card ${cardTone}" data-quota-agent="${esc(aid)}">`
+        +`<header class="usage-quota-card-head">`
+          +`<div class="usage-quota-card-title">${apLeadHtml('','',aid)}<strong>${esc(q.label||aid)}</strong>${q.plan?`<span class="usage-tag">${esc(q.plan)}</span>`:''}</div>`
+          +`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRefOne?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="${esc(aid)}" title="刷新 ${esc(q.label||aid)} 额度" aria-label="刷新 ${esc(q.label||aid)} 额度" ${isRefOne?'disabled':''}>${ICONS.refresh}</button>`
+        +`</header>`
+        +`<div class="usage-quota-card-body">${rowsHtml}</div>`
+        +(q.note||q.error||q.manage_url?`<footer class="usage-quota-card-foot"><span class="truncate">${esc(q.error||q.note||'')}</span>${q.manage_url?`<a class="usage-quota-manage" href="${esc(q.manage_url)}" target="_blank" rel="noopener noreferrer">管理用量</a>`:''}</footer>`:'')
+      +`</article>`;
+    }).join('')+`</div>`;
+  }else{
+    bodyHtml+=`<div class="usage-empty-row"><span>${isRefAll?'正在探测已登录 Coding Agent 实时额度…':'暂无可读取实时额度的 Coding Agent'}</span><small>支持展示 Codex、官方 Claude Code、Antigravity 与 Cursor 订阅额度。</small></div>`;
+  }
+
+  if(unsupported.length){
+    bodyHtml+=`<div class="usage-quota-unsupported-bar" aria-label="暂不支持自动读取额度的 Agent">`
+      +`<span class="usage-quota-unsupported-lbl">未开放实时接口</span>`
+      +`<div class="usage-quota-unsupported-list">${unsupported.map(u=>{
+        const planPart=u.plan?` · ${u.plan}`:'';
+        const tip=u.note||'该 CLI 暂未开放额度查询接口';
+        const inner=`${esc(u.label||u.agent_id)}${esc(planPart)}`;
+        return u.manage_url
+          ?`<a class="usage-quota-unsup-chip" href="${esc(u.manage_url)}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}">${inner}</a>`
+          :`<span class="usage-quota-unsup-chip" title="${esc(tip)}">${inner}</span>`;
+      }).join('')}</div>`
+    +`</div>`;
+  }
+
+  return `<section class="usage-section usage-quotas-sec" id="usageQuotasSection" aria-label="Coding Agent 实时额度">`
+    +`<div class="usage-section-head">`
+      +`<h2>Coding Agent 实时额度</h2>`
+      +`<div class="usage-quota-head-actions">`
+        +`<span class="usage-section-meta">${esc(updTxt)}</span>`
+        +`<button type="button" class="btn-ghost btn-xs usage-quota-ref-btn ${isRefAll?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="" ${isRefAll?'disabled':''}>${ICONS.refresh}<span>${isRefAll?'刷新中…':'刷新额度'}</span></button>`
+      +`</div>`
+    +`</div>`
+    +bodyHtml
+  +`</section>`;
+}
+
   return topbar('用量',button('自定义费率','usagepricing','','btn-sm'))+
     `<div class="page-pad usage-page" id="usagePage">`+
+      renderUsageQuotasSection()+
       `<div class="usage-toolbar">`+
         `<div class="usage-seg" role="group" aria-label="统计时间范围">${rangeBtns}</div>`+
         `<div class="usage-toolbar-right">${linePickerHtml}</div>`+

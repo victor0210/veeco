@@ -376,6 +376,13 @@ def run_claude_stream_turn(
                         elif blk.get("type") == "tool_use" and blk.get("name"):
                             lbl = f"调用工具 {blk['name']}"
                             _push_live(lbl)
+            elif mtype == "rate_limit_event":
+                rl_info = payload.get("rate_limit_info") if isinstance(payload.get("rate_limit_info"), dict) else payload
+                try:
+                    from . import agent_quota as _aq
+                    _aq.record_passive_claude_rate_limit(rl_info, store_root=os.getenv("APLIOT_DATA_DIR") or None)
+                except Exception:
+                    pass
             elif mtype == "result":
                 if payload.get("is_error"):
                     is_error_result = True

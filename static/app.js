@@ -15,6 +15,24 @@ const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSee
 const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',debug:'开发者调试',settings:'接入与设置'};
 const usageViewState={days:30,line:'',data:null,loading:false};
 const usageQuotaState={refreshing:false,refreshingAgent:''};
+let quotaPollTimer=0;
+function scheduleQuotaPollIfNeeded(){
+  if(quotaPollTimer){clearTimeout(quotaPollTimer);quotaPollTimer=0;}
+  if(!data?.agent_quotas?.refreshing)return;
+  quotaPollTimer=setTimeout(async()=>{
+    quotaPollTimer=0;
+    try{
+      const q=await api('/api/usage/quotas');
+      if(q&&typeof q==='object'&&data){
+        data.agent_quotas=q;
+        if(typeof syncAllApPickers==='function')syncAllApPickers();
+        if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
+        if(page==='usage')render();
+        if(q.refreshing)scheduleQuotaPollIfNeeded();
+      }
+    }catch(_){}
+  },2500);
+}
 async function refreshAgentQuotas(agentId='',{silent=false}={}){
   const aid=String(agentId||'').trim().toLowerCase();
   if(usageQuotaState.refreshing)return;
@@ -98,6 +116,7 @@ async function loadUsageSummary(days,lineId){
   }finally{
     usageViewState.loading=false;
     if(page==='usage')render();
+    scheduleQuotaPollIfNeeded();
   }
 }
 names.auto='自动调度';
