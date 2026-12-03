@@ -99,6 +99,8 @@ def run() -> None:
                     menu_txt = page.locator("#apAgentPlusMenu").inner_text()
                     for expected in ("添加上下文", "文件与图片", "文件夹", "引用", "快捷指令", "浏览器", "表单交办"):
                         assert expected in menu_txt, f"Missing {expected!r} in Agent + menu: {menu_txt}"
+                    for dup in ("@ 引用", "/ 快捷指令"):
+                        assert dup not in menu_txt, f"Duplicate symbol prefix {dup!r} in Agent + menu: {menu_txt}"
                     page.screenshot(path=str(out_dir / "04-agent-add-context-dark.png"))
                     page.keyboard.press("Escape")
                     page.locator("#apAgentPlusMenu").wait_for(state="detached")
@@ -127,6 +129,8 @@ def run() -> None:
                     ses_menu_txt = page.locator("#apAgentPlusMenu").inner_text()
                     for expected in ("添加上下文", "文件与图片", "文件夹", "引用", "快捷指令", "浏览器"):
                         assert expected in ses_menu_txt, f"Missing {expected!r} in Session + menu: {ses_menu_txt}"
+                    for dup in ("@ 引用", "/ 快捷指令"):
+                        assert dup not in ses_menu_txt, f"Duplicate symbol prefix {dup!r} in Session + menu: {ses_menu_txt}"
                     # Ensure popover is cleanly positioned inside viewport
                     pop_geo = page.locator("#apAgentPlusMenu").evaluate(
                         """el => {
