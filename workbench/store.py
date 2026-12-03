@@ -284,9 +284,9 @@ _QUICK_FILE_RE = re.compile(
     re.I,
 )
 _QUICK_HEAVY_RE = re.compile(
-    r"导出|生成|保存|写入|创建|新建|整理|汇总|抓取|爬取|打开|点击|截图|截屏|登录|扫码|搜索|查询|翻译|改写|润色|扩写|起草|撰写|"
-    r"周报|日报|月报|方案|计划|表格|图表|PPT|PDF|CSV|Excel|Markdown|文档|邮件|飞书|微信|日程|天气|股价|汇率|新闻|报价|价格|官网|教程|步骤|"
-    r"帮我(?:查|找|做|写|看|核|算|改|建|删|发|读|分析|总结|梳理)",
+    r"导出|生成|保存|写入|创建|新建|整理|汇总|抓取|爬取|打开|点击|截图|截屏|登录|扫码|翻译|改写|润色|扩写|起草|撰写|"
+    r"周报|日报|月报|方案|计划|表格|图表|PPT|PDF|CSV|Excel|Markdown|文档|邮件|飞书|微信|日程|官网|教程|步骤|"
+    r"帮我(?:做|写|核|改|建|删|发|读|分析|总结|梳理)",
     re.I,
 )
 _QUICK_PING_RE = re.compile(
@@ -298,7 +298,9 @@ _QUICK_PING_RE = re.compile(
 )
 _QUICK_QA_RE = re.compile(
     r"(?:你是谁|你叫什么|你能做什么|你能干嘛|有什么功能|怎么用你|介绍一下你自己|"
-    r"^\s*\d+\s*[+\-*/×÷]\s*\d+|等于几|是什么意思|怎么读|怎么拼|星期几|几点)",
+    r"^\s*\d+\s*[+\-*/×÷]\s*\d+|等于几|是什么意思|啥意思|怎么读|怎么拼|星期几|周几|几点|几号|日期|时差|"
+    r"天气|气温|温度|下雨|下雪|冷不冷|热不热|穿什么|汇率|股价|金价|油价|币价|新闻|热搜|"
+    r"咋样|怎么样|是什么|有哪些|有多少|能不能|可不可以|为什么|在哪|哪里|多远|多久|几岁|谁是)",
     re.I,
 )
 
@@ -311,7 +313,7 @@ def is_quick_request(
     exec_mode: str = "full",
     target: str = "",
 ) -> bool:
-    """Return True when input is a trivial ping/test/greeting or ultra-short simple Q&A."""
+    """Return True when input is a trivial ping/test/greeting or short everyday Q&A/lookup."""
     if has_attachments or str(exec_mode or "").strip().lower() == "computer_use" or bool(str(target or "").strip()):
         return False
     t_str = str(title or "").strip()
@@ -328,6 +330,8 @@ def is_quick_request(
     lines = [ln for ln in combined.splitlines() if ln.strip()]
     if len(lines) >= 3 or len(combined) > 80:
         return False
+    if "@" in combined:
+        return False
     if (
         _QUICK_URL_OR_DOMAIN_RE.search(combined)
         or _QUICK_FILE_RE.search(combined)
@@ -340,7 +344,7 @@ def is_quick_request(
         return False
     if len(lines) == 1 and _QUICK_PING_RE.match(lines[0]):
         return True
-    if len(lines) == 1 and len(combined) <= 45 and _QUICK_QA_RE.search(combined):
+    if len(lines) == 1 and len(combined) <= 50 and _QUICK_QA_RE.search(combined):
         return True
     return False
 

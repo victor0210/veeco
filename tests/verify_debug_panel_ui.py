@@ -149,6 +149,9 @@ def main():
                     const comp = document.querySelector('.session-composer-box').getBoundingClientRect();
                     const rawSel = document.querySelectorAll('select:not(.select-pill.is-custom-picker > select)').length;
                     const kbChipCount = document.querySelectorAll('.kb-ref-chip').length;
+                    const sumChev = document.querySelector('.cf-work-summary .cf-work-chev');
+                    const sumChevVis = sumChev ? getComputedStyle(sumChev).display !== 'none' : false;
+                    const lineChevCnt = document.querySelectorAll('.cf-work-live-line .cf-work-chev').length;
                     const prevDefault = data.providers?.default_engine;
                     const prevOrder = data.providers?.agent_order;
                     if (data.providers) {
@@ -172,6 +175,8 @@ def main():
                         rightDiff: Math.abs(stream.right - comp.right),
                         rawSel,
                         kbChipCount,
+                        sumChevVis,
+                        lineChevCnt,
                         engQuickExplicit,
                         engQuickAuto,
                         draftResolved,
@@ -181,6 +186,7 @@ def main():
                 assert order["todoTop"] < order["workTop"] < order["draftTop"], f"Order wrong: {order}"
                 assert order["leftDiff"] <= 1.5 and order["rightDiff"] <= 1.5, f"Alignment > 1.5px: {order}"
                 assert order["rawSel"] == 0, f"Bare <select> found: {order}"
+                assert order["sumChevVis"] is True and order["lineChevCnt"] == 0, f"Chevron must stay on top summary row: {order}"
                 assert order["kbChipCount"] == 0, f"Passive line KB chip should stay hidden above composer: {order}"
                 assert order["engQuickExplicit"] == "antigravity", f"Quick explicit engine wrong: {order}"
                 assert order["engQuickAuto"] == "antigravity", f"Quick auto engine fell back to codex: {order}"

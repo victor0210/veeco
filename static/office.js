@@ -6381,7 +6381,6 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     </details>
     ${liveLineText ? `<button type="button" class="cf-work-live-line ${t.status === 'running' || t.status === 'publishing' ? 'is-shimmer' : ''}" data-work-toggle="1">
       <span class="cf-work-live-text">${esc(liveLineText)}</span>
-      <span class="cf-work-chev" aria-hidden="true">›</span>
     </button>` : ''}
     ${guide.issueText ? `<div class="cf-callout-err reading">${renderOfficeRichText('brief', guide.issueText)}</div>` : ''}
     ${takeoverHtml}

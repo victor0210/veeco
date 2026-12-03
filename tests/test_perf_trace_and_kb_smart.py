@@ -77,6 +77,14 @@ class PerfTraceAndSmartKbTests(unittest.TestCase):
             "正在读取 workbench.sqlite3 配置表",
         )
 
+    def test_simple_everyday_lookups_route_to_quick_without_heavy_plan(self):
+        self.assertEqual(store.infer_flow("", "今天天气咋样"), "quick")
+        self.assertEqual(store.infer_flow("", "现在有哪些mcp可以接入？"), "quick")
+        self.assertEqual(store.infer_flow("", "美元汇率多少"), "quick")
+        self.assertEqual(store.infer_flow("", "整理今天同步结论"), "brief")
+        self.assertEqual(store.infer_flow("", "@PixRipple Wiki 核对退款风控"), "brief")
+        self.assertEqual(store.infer_flow("", "调研对比三款竞品"), "research")
+
     def test_perf_trace_records_waterfall_and_diagnoses_same_engine_review(self):
         with self.st.tx() as db:
             cid = store.create_candidate(db, {

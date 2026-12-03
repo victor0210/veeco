@@ -407,9 +407,17 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 for k, v in proj_ctx.items()
                 if k in ("name", "instructions", "selected_skills", "stage_skills", "stage_skill_mode", "stage_skill_label") and v
             }
+        from .store import _QUICK_PING_RE
+        is_pure_ping = bool(_QUICK_PING_RE.match(b_str or t_str))
+        if is_pure_ping or not full_local:
+            return (
+                "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
+                "无需套用固定报告分段或列举系统能力与工具说明，也不要执行无关的本地命令、文件写入或浏览器操作。\n"
+                + pack(quick_ctx)
+            )
         return (
-            "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
-            "无需套用固定报告分段或列举系统能力与工具说明，也不要执行无关的本地命令、文件写入或浏览器操作。\n"
+            "请直接、自然、简洁地回答用户问题。若涉及天气、时间、汇率或本机配置/工具等实时信息，可直接用轻量命令或工具快速查实后用几句话直给结论（简要注明地点、时间或来源即可）；"
+            "无需套用长报告分段、不要拆解多步计划或列举无关能力说明，也不要修改文件或执行外部发送。\n"
             + pack(quick_ctx)
         )
     context = {k: job[k] for k in ("title", "body", "criteria", "phase", "previous", "materials", "notes", "shared")}
@@ -1471,6 +1479,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     except Exception:
                                         pass
 
+                            acp_effort = eff_cli_params["effort"] or ("low" if job.get("flow") == "quick" else "")
                             acp_res = acp_client.run_agy_acp_turn(
                                 agy_bin=agy_bin,
                                 tid=tid,
@@ -1479,7 +1488,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 full_local=full_local,
                                 env=env,
                                 model=agy_model,
-                                effort=eff_cli_params["effort"],
+                                effort=acp_effort,
                                 plan_readonly=plan_readonly,
                                 still_owned=still_owned,
                                 idle_timeout=_stage_idle_timeout_sec(),

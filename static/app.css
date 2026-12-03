@@ -2403,7 +2403,6 @@ html[data-theme="dark"] .chip.is-cu,.skin-codex .chip.is-cu{background:rgba(56,1
 .cf-work-retry .chip{font-size:11px;padding:1px 6px}
 .cf-work-chev{display:inline-block;font-size:14px;line-height:1;opacity:.6;transition:transform .16s ease;flex-shrink:0}
 .cf-work-details[open]>.cf-work-summary .cf-work-chev{transform:rotate(90deg)}
-.cf-work-details.has-live-line:not([open])>.cf-work-summary .cf-work-chev{display:none}
 @keyframes live-pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.22);opacity:.55}}
 .live-pulse-dot{width:6px;height:6px;border-radius:50%;background:#3B82F6;box-shadow:0 0 0 2.5px rgba(59,130,246,0.18);flex-shrink:0;animation:live-pulse 1.8s ease-in-out infinite}
 .briefing-live-card.is-warn .live-pulse-dot{background:#F59E0B;box-shadow:0 0 0 2.5px rgba(245,158,11,0.2)}
