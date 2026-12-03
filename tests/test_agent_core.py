@@ -573,6 +573,38 @@ class AgentCoreTests(unittest.TestCase):
                 knowledge.unbind_source(db, "thread", th_agent["id"], src_at)
                 self.assertEqual(knowledge.context(db, "personal", query="查看风控规范", thread_id=th_agent["id"]), [])
 
+    def test_chat_turn_persists_attachments_and_enforces_line_isolation(self):
+        """Direct agent chat accepts pasted image attachment_ids (including empty text) and enforces org line scope."""
+        import base64
+        from workbench import uploads
+        from workbench.store import Problem
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", ("line_b", "项目B"))
+            up_p = uploads.save_upload_bytes(db, self.store.root, "personal", png_1px, "shot.png")
+            up_b = uploads.save_upload_bytes(db, self.store.root, "line_b", png_1px, "other.png")
+            th_p = agent_core.create_thread(db, line="personal", title="贴图对话", store_root=self.store.root, include_briefing=False)
+            th_global = agent_core.create_thread(db, line="", title="全局贴图", store_root=self.store.root, include_briefing=False)
+
+        with patch.object(agent_core, "agent_status", return_value={
+            "preferred_runtime": "local-deterministic", "default_model": "deepseek-chat", "deepseek_key_configured": False,
+        }):
+            # Same line with empty message succeeds and stores attachment on user message
+            res = agent_core.chat_turn(self.store, th_p["id"], "", attachment_ids=[up_p["id"]])
+            self.assertEqual(res["user_message"]["content"], "请分析附带图片")
+            self.assertEqual([a["id"] for a in res["user_message"].get("attachments", [])], [up_p["id"]])
+
+            # Cross-line attachment must be rejected with 403
+            with self.assertRaises(Problem) as ctx:
+                agent_core.chat_turn(self.store, th_p["id"], "跨线尝试", attachment_ids=[up_b["id"]])
+            self.assertEqual(ctx.exception.status, 403)
+
+            # Unscoped global thread accepts valid uploaded image from workspace
+            res_g = agent_core.chat_turn(self.store, th_global["id"], "看看这张图", attachment_ids=[up_p["id"]])
+            self.assertEqual([a["id"] for a in res_g["user_message"].get("attachments", [])], [up_p["id"]])
+
 
 if __name__ == "__main__":
     unittest.main()

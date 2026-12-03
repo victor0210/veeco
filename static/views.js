@@ -5335,6 +5335,237 @@ function renderCfUserTurn(text,atts,extraHtml=''){
   const bodyHtml=typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(cleanText,{mode:'pill'}):esc(cleanText);
   return `<div class="cf-user">${renderCfAttachments(atts)}<div class="cf-user-pill">${bodyHtml}</div>${extraHtml}</div>`;
 }
+
+const CHAT_IMAGE_EXT_RE=/\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|jfif)$/i;
+const CHAT_NATIVE_IMAGE_MIMES=new Set(['image/png','image/jpeg','image/webp','image/gif']);
+const CHAT_MAX_IMAGE_BYTES=5*1024*1024;
+const CHAT_MAX_ATTACHMENTS=4;
+
+function isLikelyImageFile(file){
+  if(!file)return false;
+  const type=String(file.type||'').toLowerCase();
+  if(type.startsWith('image/'))return true;
+  const name=String(file.name||'');
+  return CHAT_IMAGE_EXT_RE.test(name);
+}
+
+function extractClipboardImageFiles(clipboardData){
+  if(!clipboardData)return [];
+  const files=[];
+  const seen=new Set();
+  const pushUnique=f=>{
+    if(!f||!isLikelyImageFile(f))return;
+    const key=`${f.name||''}:${f.size||0}:${f.type||''}:${f.lastModified||0}`;
+    if(seen.has(key))return;
+    seen.add(key);
+    files.push(f);
+  };
+  for(const item of Array.from(clipboardData.items||[])){
+    if(item.kind!=='file')continue;
+    const f=item.getAsFile?.();
+    if(f&&((item.type&&item.type.startsWith('image/'))||isLikelyImageFile(f)))pushUnique(f);
+  }
+  for(const f of Array.from(clipboardData.files||[])){
+    pushUnique(f);
+  }
+  return files;
+}
+
+function extractDropImageFiles(dataTransfer){
+  if(!dataTransfer)return [];
+  const files=[];
+  const seen=new Set();
+  const pushUnique=f=>{
+    if(!f||!isLikelyImageFile(f))return;
+    const key=`${f.name||''}:${f.size||0}:${f.type||''}:${f.lastModified||0}`;
+    if(seen.has(key))return;
+    seen.add(key);
+    files.push(f);
+  };
+  for(const f of Array.from(dataTransfer.files||[]))pushUnique(f);
+  if(!files.length){
+    for(const item of Array.from(dataTransfer.items||[])){
+      if(item.kind==='file'){
+        const f=item.getAsFile?.();
+        if(f)pushUnique(f);
+      }
+    }
+  }
+  return files;
+}
+
+function readBlobAsDataUrl(blob){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result||''));
+    reader.onerror=()=>reject(new Error('读取图片失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function normalizeImageFilename(rawName,ext){
+  const base=String(rawName||'').trim().replace(/^.*[/\\]/,'');
+  if(!base)return `pasted-image${ext}`;
+  if(CHAT_IMAGE_EXT_RE.test(base))return base.replace(CHAT_IMAGE_EXT_RE,ext);
+  return `${base}${ext}`;
+}
+
+async function prepareImageUploadPayload(file){
+  if(!file)throw new Error('无效图片文件');
+  const mime=String(file.type||'').toLowerCase();
+  const isNative=CHAT_NATIVE_IMAGE_MIMES.has(mime);
+  if(isNative&&file.size>0&&file.size<=CHAT_MAX_IMAGE_BYTES){
+    const ext=mime==='image/jpeg'?'.jpg':(mime==='image/webp'?'.webp':(mime==='image/gif'?'.gif':'.png'));
+    return {
+      filename:file.name&&file.name.trim()?file.name.trim():`pasted-image${ext}`,
+      dataUrl:await readBlobAsDataUrl(file),
+    };
+  }
+  const canCanvas=typeof createImageBitmap==='function'&&typeof document!=='undefined';
+  if(canCanvas&&mime!=='image/gif'){
+    let bmp=null;
+    try{
+      bmp=await createImageBitmap(file);
+      const maxDim=file.size>CHAT_MAX_IMAGE_BYTES?2560:4096;
+      const scale=Math.min(1,maxDim/Math.max(bmp.width||1,bmp.height||1));
+      const w=Math.max(1,Math.round((bmp.width||1)*scale));
+      const h=Math.max(1,Math.round((bmp.height||1)*scale));
+      const canvas=document.createElement('canvas');
+      canvas.width=w;
+      canvas.height=h;
+      const ctx=canvas.getContext('2d');
+      if(ctx){
+        ctx.drawImage(bmp,0,0,w,h);
+        const toBlobAsync=(type,q)=>new Promise(res=>canvas.toBlob(b=>res(b),type,q));
+        let outBlob=await toBlobAsync('image/png');
+        let outExt='.png';
+        if(!outBlob||outBlob.size>CHAT_MAX_IMAGE_BYTES){
+          outBlob=await toBlobAsync('image/jpeg',0.88);
+          outExt='.jpg';
+        }
+        if(outBlob&&outBlob.size>CHAT_MAX_IMAGE_BYTES){
+          outBlob=await toBlobAsync('image/jpeg',0.74);
+          outExt='.jpg';
+        }
+        if(outBlob&&outBlob.size>0&&outBlob.size<=CHAT_MAX_IMAGE_BYTES){
+          return {
+            filename:normalizeImageFilename(file.name,outExt),
+            dataUrl:await readBlobAsDataUrl(outBlob),
+          };
+        }
+      }
+    }catch(_){
+      // Fall through to raw bytes if file is already under size limit and backend magic bytes recognize it.
+    }finally{
+      if(bmp&&typeof bmp.close==='function')bmp.close();
+    }
+  }
+  if(file.size>CHAT_MAX_IMAGE_BYTES){
+    throw new Error(`${file.name||'图片'} 超过 5MB 限制，已跳过`);
+  }
+  return {
+    filename:file.name&&file.name.trim()?file.name.trim():'pasted-image.png',
+    dataUrl:await readBlobAsDataUrl(file),
+  };
+}
+
+const chatComposerAtts={
+  agent:{items:[],uploading:false,line:''},
+  followup:{items:[],uploading:false,taskId:''},
+  supplement:{items:[],uploading:false,taskId:''},
+};
+
+function getComposerAttBucket(scope,scopeKey=''){
+  const bucket=chatComposerAtts[scope];
+  if(!bucket)return {items:[],uploading:false,taskId:'',line:''};
+  if((scope==='followup'||scope==='supplement')&&scopeKey&&bucket.taskId&&bucket.taskId!==scopeKey){
+    bucket.items=[];
+    bucket.uploading=false;
+    bucket.taskId=scopeKey;
+  }else if((scope==='followup'||scope==='supplement')&&scopeKey&&!bucket.taskId){
+    bucket.taskId=scopeKey;
+  }
+  return bucket;
+}
+
+function clearComposerAttachments(scope,scopeKey=''){
+  const bucket=chatComposerAtts[scope];
+  if(!bucket)return;
+  bucket.items=[];
+  bucket.uploading=false;
+  if(scope==='followup'||scope==='supplement')bucket.taskId=scopeKey||'';
+  if(scope==='agent')bucket.line='';
+}
+
+function removeComposerAttachment(scope,aid){
+  const bucket=chatComposerAtts[scope];
+  if(!bucket)return;
+  bucket.items=(bucket.items||[]).filter(a=>a.id!==aid);
+  render();
+}
+
+function renderComposerAttStrip(scope,opts={}){
+  const bucket=getComposerAttBucket(scope,opts.taskId||'');
+  const atts=bucket.items||[];
+  if(!atts.length&&!bucket.uploading)return '';
+  const note=opts.showVisionHint&&!bucket.uploading&&atts.length
+    ?`<span class="composer-att-note">已附 ${atts.length} 张 · 自动优先派给 Antigravity 识图</span>`
+    :'';
+  return `<div class="composer-att-strip" data-composer-att-strip="${esc(scope)}">
+    ${atts.map(a=>`<div class="composer-att-item">
+      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img src="${esc(a.url)}" alt="${esc(a.filename||'图片')}"></button>
+      <button type="button" class="composer-att-rm" data-composer-att-rm="${esc(scope)}" data-att-id="${esc(a.id)}" aria-label="移除图片">×</button>
+    </div>`).join('')}
+    ${bucket.uploading?'<span class="composer-att-loading">上传图片中…</span>':''}
+    ${note}
+  </div>`;
+}
+
+async function uploadComposerImageFiles(fileList,scope,opts={}){
+  const files=Array.from(fileList||[]).filter(isLikelyImageFile);
+  if(!files.length)return false;
+  const bucket=getComposerAttBucket(scope,opts.taskId||'');
+  const slotsLeft=CHAT_MAX_ATTACHMENTS-(bucket.items||[]).length;
+  if(slotsLeft<=0){
+    toast(`单条消息最多附带 ${CHAT_MAX_ATTACHMENTS} 张图片`);
+    return false;
+  }
+  const fallbackLine=typeof defaultFallbackLine==='function'?defaultFallbackLine():'personal';
+  const targetLine=String(opts.line||'').trim()||fallbackLine;
+  bucket.uploading=true;
+  if(scope==='agent')bucket.line=targetLine;
+  if(scope==='followup'||scope==='supplement')bucket.taskId=opts.taskId||bucket.taskId||'';
+  render();
+  let uploadedCount=0;
+  try{
+    for(const file of files.slice(0,slotsLeft)){
+      let prepared;
+      try{
+        prepared=await prepareImageUploadPayload(file);
+      }catch(err){
+        toast(err?.message||'读取图片失败');
+        continue;
+      }
+      const uploaded=await api('/api/office/upload',{
+        line:targetLine,
+        filename:prepared.filename,
+        data_base64:prepared.dataUrl,
+      });
+      bucket.items=bucket.items||[];
+      bucket.items.push(uploaded);
+      uploadedCount++;
+    }
+  }catch(err){
+    toast(err?.message||'图片上传失败');
+  }finally{
+    bucket.uploading=false;
+    render();
+    if(opts.focusId){
+      document.getElementById(opts.focusId)?.focus({preventScroll:true});
+    }
+  }
+  return uploadedCount>0;
+}
 const SCHEDULE_PRESETS = [
   {id:'ai-brief',icon:'cpu',title:'AI 工程与工具动态速递',desc:'每周一汇总 AI Agent 编排、开发工具链与模型发布重要更新。',repeat_kind:'weekly',weekday:1,time_of_day:'09:00',instructions:'搜集本周 AI 编码助手、Agent 编排框架与主流大模型的重要更新，按影响范围和可执行建议整理一份简报。'},
   {id:'weekly-issues',icon:'inbox',title:'每周客户反馈与工单汇总',desc:'每周五梳理本周客户反馈、去重同类工单并列出优先处理项。',repeat_kind:'weekly',weekday:5,time_of_day:'17:00',instructions:'汇总本周客户反馈与问题单，按问题类型合并去重，标出重复频次和影响范围，输出待处理优先级清单。'},
@@ -5557,7 +5788,10 @@ function render(opts={}){
   const input=document.getElementById('agentInput');
   if(input&&draftText&&!isChatSending)input.value=draftText;
   const compEl=document.getElementById('officeComposerInput');
-  if(compEl&&officeCompDraft)compEl.value=officeCompDraft;
+  if(compEl&&officeCompDraft){
+    compEl.value=officeCompDraft;
+    compEl.closest('form')?.classList.add('has-draft');
+  }
   const folEl=document.getElementById('sessionFollowupInput');
   if(folEl&&followupDraft&&!sessionFollowupBusy)folEl.value=followupDraft;
   const mcEl=document.getElementById('mcComposeInput');

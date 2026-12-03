@@ -333,7 +333,8 @@ function renderInlineCard(card){
 
 function renderMessage(msg, idx, latestCardIdx){
   if(msg.role==='user'){
-    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}"><div class="msg-bubble-user">${formatKbMentionsHtml(msg.content,{mode:'pill'})}</div></div>`;
+    const attHtml=Array.isArray(msg.attachments)&&msg.attachments.length?renderCfAttachments(msg.attachments):'';
+    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}<div class="msg-bubble-user">${formatKbMentionsHtml(msg.content,{mode:'pill'})}</div></div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
   const traceHtml=tools.length
@@ -585,13 +586,15 @@ function agentView(){
                 </div>`:''}
               </div>
               <form id="agentForm" class="composer-box">
+                ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
                 <div class="kb-mention-wrap">
                   <div class="kb-mention-backdrop" aria-hidden="true"></div>
                   <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
                 </div>
                 <div class="composer-bar">
                   <div class="composer-meta">
-                    <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="更多操作与流程" data-tip-pos="top" aria-label="更多操作与流程" aria-expanded="false">${ICONS.plus}</button>
+                    <input id="agentImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+                    <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="更多操作与图片附件" data-tip-pos="top" aria-label="更多操作与图片附件" aria-expanded="false">${ICONS.plus}</button>
                     ${execSelectorHtml}
                   </div>
                   <div class="composer-actions">
@@ -600,7 +603,7 @@ function agentView(){
                       :''}
                     ${isChatSending
                       ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-                      :`<button type="submit" id="agentSend" class="composer-send-btn" aria-label="发送" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+                      :`<button type="submit" id="agentSend" class="composer-send-btn" ${typeof chatComposerAtts!=='undefined'&&chatComposerAtts.agent?.uploading?'disabled':''} aria-label="发送" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
                   </div>
                 </div>
               </form>
@@ -926,7 +929,7 @@ function sessionView(){
           ts:evTs,
           seq:90+Number(ev.id||0),
           turnAnchor:{id:supId,text:bodyStr,at:evTs,kind:'supplement'},
-          html:`<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`,
+          html:`<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,Array.isArray(ev.attachments)?ev.attachments:[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`,
         });
       }
     }
@@ -1036,31 +1039,40 @@ function sessionView(){
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
   const isQueueCompose=['running','queued','publishing'].includes(t.status);
   const boundTaskKbHtml=renderBoundKbChips({lineId:t.line||'',taskId:t.id||''});
+  const followAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',t.id):{items:[],uploading:false};
+  const supAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('supplement',t.id):{items:[],uploading:false};
+  const hasSupAtts=Boolean(supAttBucket.items?.length);
   const composerHtml=t.status==='done'
     ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
+        ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
           <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
         </div>
         <div class="session-composer-bar">
           <div class="composer-meta">
+            <input id="sessionFollowupFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
+            <button type="button" class="composer-plus-btn desktop-only" data-composer-pick="followup" data-tip="添加图片或粘贴截图 (⌘V)" data-tip-pos="top" aria-label="添加图片">${ICONS.image}</button>
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
             ${richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:'select-pill-inline select-pill-ghost select-pill-mode mode-turbo',btnClass:'composer-picker-btn composer-ghost-picker mode-turbo',disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive','turbo')})}
-            <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
+            <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>
       </form>`
-    :`${boundTaskKbHtml}${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''}" data-task-id="${esc(t.id)}">
+    :`${boundTaskKbHtml}${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''} ${hasSupAtts?'has-draft':''}" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}">
+        ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('supplement',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
           <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(composePh)}"></textarea>
         </div>
         <div class="session-composer-bar">
           <div class="actions">
-            <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="uploadartifact" data-key="${esc(t.id)}" title="上传文件到任务目录" aria-label="上传文件">${ICONS.plus}</button>
+            <input id="sessionSupplementFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+            <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
+            <button type="button" class="icon-btn desktop-only" data-composer-pick="supplement" data-tip="添加图片或粘贴截图 (⌘V)" data-tip-pos="top" aria-label="添加图片">${ICONS.image}</button>
             ${canResume?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="${verifyReceipt?'重新核对回执':'仅恢复执行'}" aria-label="${verifyReceipt?'重新核对回执':'仅恢复执行'}">${ICONS.play}</button>`:''}
             ${canPause&&!canStop?`<button type="button" class="icon-btn" data-cmd="pause" data-key="" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`:''}
             ${activeExecHtml}
@@ -1071,7 +1083,7 @@ function sessionView(){
           <div class="composer-actions">
             ${isQueueCompose?`<button type="button" class="btn-ghost btn-sm" data-cmd="queuecompose" data-key="${esc(t.id)}" title="加入运行排队（可随时编辑或撤回，回合结束后自动执行）">＋ 排队</button>`:''}
             ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
-            <button type="submit" class="composer-send-btn" title="${canResume?'补充并恢复执行 (Enter)':'追加材料给员工 (Enter)'}" aria-label="${canResume?'补充并恢复执行':'追加材料'}">${ICONS.send}</button>
+            <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} title="${canResume?'补充并恢复执行 (Enter)':'追加材料给员工 (Enter)'}" aria-label="${canResume?'补充并恢复执行':'追加材料'}">${ICONS.send}</button>
           </div>
         </div>
       </form>`;

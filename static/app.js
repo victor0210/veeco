@@ -1229,9 +1229,11 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
   }
 }
 
-async function sendAgentMessage(text){
-  const msg=String(text||'').trim();
-  if(!msg||isChatSending)return;
+async function sendAgentMessage(text,opts={}){
+  const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
+  const rawMsg=String(text||'').trim();
+  if((!rawMsg&&!atts.length)||isChatSending)return;
+  const msg=rawMsg||'请分析附带图片';
   const creatingNew=!activeThread||activeThread.isDraft||!activeThread.id||(activeThread.line||'')!==(line||'');
   if(creatingNew&&(!activeThread||!activeThread.isDraft||(activeThread.line||'')!==(line||''))){
     activeThread=makeDraftThread(line);
@@ -1258,7 +1260,7 @@ async function sendAgentMessage(text){
     ||ac.default_model
     ||'deepseek-chat';
   const snippet=msg.split(/\r?\n/)[0].slice(0,24).trim();
-  const optimistic={id:'pending-'+Date.now(),role:'user',content:msg,runtime:'',model:'',tools:[],cards:[],created:Math.floor(Date.now()/1000)};
+  const optimistic={id:'pending-'+Date.now(),role:'user',content:msg,attachments:atts,runtime:'',model:'',tools:[],cards:[],created:Math.floor(Date.now()/1000)};
   activeThread={
     ...activeThread,
     title:(creatingNew&&snippet)?snippet:activeThread.title,
@@ -1266,6 +1268,8 @@ async function sendAgentMessage(text){
   };
   const input=document.getElementById('agentInput');
   if(input){input.value='';input.style.height='';}
+  const prevAgentAtts=[...atts];
+  if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent');
   isChatSending=true;
   page='agent';
   render();
@@ -1275,9 +1279,10 @@ async function sendAgentMessage(text){
   try{
     const compactP=typeof compactClientModelParams==='function'?compactClientModelParams(curExecParams):{};
     const sendParams=Object.keys(compactP).length>0||Boolean(prevThread?.execParams);
+    const attIds=atts.map(a=>a.id).filter(Boolean);
     const payload=creatingNew
-      ?{thread_id:'',create_new:true,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{})}
-      :{thread_id:threadId,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{})};
+      ?{thread_id:'',create_new:true,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{})}
+      :{thread_id:threadId,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{})};
     const res=await api('/api/agent/chat',payload,agentChatAbort?{signal:agentChatAbort.signal}:{});
     activeThread=res.thread;
     sessionTarget={kind:'thread',id:res.thread.id};
@@ -1286,6 +1291,7 @@ async function sendAgentMessage(text){
   }catch(err){
     failed=true;
     activeThread=prevThread;
+    if(prevAgentAtts.length&&typeof chatComposerAtts!=='undefined')chatComposerAtts.agent.items=prevAgentAtts;
     if(err?.name!=='AbortError')toast(err.message);
   }finally{
     agentChatAbort=null;
@@ -1293,14 +1299,16 @@ async function sendAgentMessage(text){
     render();
     if(failed){
       const restoreEl=document.getElementById('agentInput');
-      if(restoreEl&&!restoreEl.value){restoreEl.value=msg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
+      if(restoreEl&&!restoreEl.value&&rawMsg){restoreEl.value=rawMsg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
     }
     scrollChatBottom();
   }
 }
 async function dispatchNewSessionTask(rawText,opts={}){
-  const msg=String(rawText||'').trim();
-  if(!msg||isChatSending)return;
+  const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
+  const rawMsg=String(rawText||'').trim();
+  if((!rawMsg&&!atts.length)||isChatSending)return;
+  const msg=rawMsg||'分析所附图片内容并给出结论';
   if(!activeThread)activeThread=makeDraftThread(line);
   const isDraft=!activeThread.id||Boolean(activeThread.isDraft);
   const ac=data?.agent_core||{};
@@ -1334,12 +1342,15 @@ async function dispatchNewSessionTask(rawText,opts={}){
     :msg;
   const input=document.getElementById('agentInput');
   if(input){input.value='';input.style.height='';}
+  const prevAgentAtts=[...atts];
+  if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent');
   isChatSending=true;
   render();
   try{
     const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
       line:targetLine,title,body:bodyPayload,flow,criteria,agent,reviewer:agent,
       exec_mode:execMode,plan_mode:isPlan,model_params:typeof compactClientModelParams==='function'?compactClientModelParams(chosenParams):{},
+      attachments:atts.map(a=>a.id).filter(Boolean),
       target:'',request_id:crypto.randomUUID(),
     });
     data=await api('/api/state');
@@ -1349,9 +1360,10 @@ async function dispatchNewSessionTask(rawText,opts={}){
     scheduleNextRefresh();
   }catch(err){
     isChatSending=false;
+    if(prevAgentAtts.length&&typeof chatComposerAtts!=='undefined')chatComposerAtts.agent.items=prevAgentAtts;
     render();
     const restoreEl=document.getElementById('agentInput');
-    if(restoreEl&&!restoreEl.value){restoreEl.value=msg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
+    if(restoreEl&&!restoreEl.value&&rawMsg){restoreEl.value=rawMsg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
     toast(err?.message||'下发失败');
   }
 }
@@ -2324,6 +2336,7 @@ function openAgentPlusMenu(triggerEl){
   const g=groups();
   const hasThread=Boolean(activeThread?.id&&!activeThread.isDraft);
   const items=[];
+  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-composer-pick="agent">${ICONS.image}<span>添加图片附件</span></button>`);
   items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="new" data-key="">${ICONS.compose}<span>表单交办</span></button>`);
   items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${hasThread?'schedfromsession':'schednew'}" data-key="${hasThread?'thread:'+esc(activeThread.id):''}">${ICONS.calendarCheck}<span>${hasThread?'关联定时任务':'新建定时任务'}</span></button>`);
   items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
@@ -2753,18 +2766,22 @@ async function taskAction(action,extra={}){
   else if(canvasTask?.id===id){const t=await api('/api/task/'+id);canvasTask=t;editingTask=t;close();render();}
   else{close();render();}
 }
-async function submitOfficeSupplement(tid,rawText){
-  const text=String(rawText||'').trim();
-  if(!text){toast('请输入要补充的材料或说明');return;}
+async function submitOfficeSupplement(tid,rawText,opts={}){
+  const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
+  const rawTrim=String(rawText||'').trim();
+  if(!rawTrim&&!atts.length){toast('请输入要补充的材料或粘贴截图');return;}
+  const text=rawTrim||'结合附带图片补充处理';
   if(!tid)return;
   let resumed=false;
   const t=await api('/api/task/'+tid);
-  await api('/api/task/action',{id:tid,revision:t.revision,action:'material',body:text});
+  const attIds=atts.map(a=>a.id).filter(Boolean);
+  await api('/api/task/action',{id:tid,revision:t.revision,action:'material',body:text,...(attIds.length?{attachment_ids:attIds}:{})});
   if(['blocked','paused','waiting'].includes(t.status)){
     const t2=await api('/api/task/'+tid);
     await api('/api/task/action',{id:tid,revision:t2.revision,action:'resume'});
     resumed=true;
   }
+  if(typeof clearComposerAttachments==='function')clearComposerAttachments('supplement',tid);
   data=await api('/api/state');
   const fresh=await api('/api/task/'+tid);
   if(typeof officeState!=='undefined')officeState.taskDetail=fresh;
@@ -6265,7 +6282,11 @@ document.addEventListener('submit',async e=>{
     return;
   }
   if(f.id==='agentForm'){
+    const agentBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('agent'):{items:[],uploading:false};
+    if(agentBucket.uploading)return;
+    const agentAtts=[...(agentBucket.items||[])];
     const rawMsg=String(f.elements.message?.value||'').trim();
+    if(!rawMsg&&!agentAtts.length){document.getElementById('agentInput')?.focus();return;}
     const isDraft=!activeThread||activeThread.isDraft||!activeThread.id;
     const ac=data?.agent_core||{};
     const curExecAgent=(typeof resolveThreadExecState==='function')
@@ -6274,7 +6295,7 @@ document.addEventListener('submit',async e=>{
         ?(activeThread?.execAgent||'auto')
         :(activeThread?.execAgent||activeThread?.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat')));
     const willDispatchTask=curExecAgent!=='chat'&&(isDraft||!curExecAgent.startsWith('model:'));
-    if(rawMsg&&typeof dispatchSlashCommand==='function'){
+    if(rawMsg&&!agentAtts.length&&typeof dispatchSlashCommand==='function'){
       const tLine=(activeThread?.line!==undefined&&activeThread?.line!==null&&activeThread?.line!=='')?String(activeThread.line):(line||defaultFallbackLine());
       if(await dispatchSlashCommand(rawMsg,{
         source:'agent',inputId:'agentInput',line:tLine,
@@ -6284,23 +6305,26 @@ document.addEventListener('submit',async e=>{
       }))return;
     }
     if(willDispatchTask){
-      let refOpts={};
+      let refOpts={attachments:agentAtts};
       if(!isDraft&&activeThread){
         const msgs=activeThread.messages||[];
         const lastAsst=[...msgs].reverse().find(m=>m.role==='assistant'&&m.content);
-        refOpts={refTitle:activeThread.title||'原会话',refSummary:lastAsst?String(lastAsst.content).slice(0,260):''};
+        refOpts={attachments:agentAtts,refTitle:activeThread.title||'原会话',refSummary:lastAsst?String(lastAsst.content).slice(0,260):''};
       }
       await dispatchNewSessionTask(f.elements.message?.value,refOpts);
     }else{
-      await sendAgentMessage(f.elements.message?.value);
+      await sendAgentMessage(f.elements.message?.value,{attachments:agentAtts});
     }
     return;
   }
   if(f.id==='sessionFollowupForm'){
-    if(sessionFollowupBusy)return;
-    const raw=String(f.elements.body?.value||'').trim();
-    if(!raw){toast('请输入追问或后续任务要求');document.getElementById('sessionFollowupInput')?.focus();return;}
     const originId=f.dataset.originTask||'';
+    const followBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',originId):{items:[],uploading:false};
+    if(sessionFollowupBusy||followBucket.uploading)return;
+    const followAtts=[...(followBucket.items||[])];
+    const rawText=String(f.elements.body?.value||'').trim();
+    if(!rawText&&!followAtts.length){toast('请输入追问、后续任务要求或粘贴截图');document.getElementById('sessionFollowupInput')?.focus();return;}
+    const raw=rawText||'结合附带图片继续处理';
     const originLine=f.dataset.originLine||line||defaultFallbackLine();
     const originTask=data.tasks.find(x=>x.id===originId);
     const taskForFollow=(sessionTaskDetail?.id===originId?sessionTaskDetail:originTask)||originTask;
@@ -6312,8 +6336,8 @@ document.addEventListener('submit',async e=>{
     const chosenFollowParams=typeof compactClientModelParams==='function'?compactClientModelParams(followExec.params):{};
     const mode=document.getElementById('sessionFollowupMode')?.value||'turbo';
     const revNow=sessionTaskDetail?.id===originId?sessionTaskDetail.revision:originTask?.revision;
-    if(typeof dispatchSlashCommand==='function'){
-      if(await dispatchSlashCommand(raw,{
+    if(rawText&&!followAtts.length&&typeof dispatchSlashCommand==='function'){
+      if(await dispatchSlashCommand(rawText,{
         source:'sessionFollowup',inputId:'sessionFollowupInput',line:originLine,
         taskId:originId,followupTaskId:(originTask&&originTask.flow!=='archive')?originId:'',
         agent:chosenAgent,revision:revNow,sessionTitle:originTask?.title||'',
@@ -6326,6 +6350,7 @@ document.addEventListener('submit',async e=>{
     if(run&&flow!=='archive'&&typeof ensureAgentReadyForAction==='function'){
       if(!ensureAgentReadyForAction('继续追问并派发执行前，请先开启至少 1 个本机 Agent',()=>{$('#sessionFollowupForm')?.requestSubmit();}))return;
     }
+    const attIds=followAtts.map(a=>a.id).filter(Boolean);
     sessionFollowupBusy=true;render();
     try{
       if(run&&originTask&&originTask.flow!=='archive'){
@@ -6333,8 +6358,10 @@ document.addEventListener('submit',async e=>{
         const res=await api('/api/task/followup',{
           id:originId,prompt:raw,exec_mode:execMode,plan_mode:isPlan,agent:chosenAgent,
           model_params:chosenFollowParams,
+          ...(attIds.length?{attachment_ids:attIds}:{}),
           revision:rev,
         });
+        if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
         clearWorkStreamOpen(originId);
         data=await api('/api/state');
         sessionTab='process';
@@ -6356,8 +6383,10 @@ document.addEventListener('submit',async e=>{
         const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
           line:originLine,title,body:fullBody,flow,criteria,agent:chosenAgent,reviewer:chosenAgent,
           exec_mode:execMode,plan_mode:isPlan,model_params:chosenFollowParams,
+          ...(attIds.length?{attachments:attIds}:{}),
           target:'',request_id:crypto.randomUUID(),
         });
+        if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
         data=await api('/api/state');
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
@@ -6370,11 +6399,13 @@ document.addEventListener('submit',async e=>{
     return;
   }
   if(f.id==='officeComposerForm'){
-    if(f.dataset.busy)return;
-    const rawSup=String(f.elements.body?.value||'').trim();
     const curTid=f.dataset.taskId||'';
+    const supBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('supplement',curTid):{items:[],uploading:false};
+    if(f.dataset.busy||supBucket.uploading)return;
+    const supAtts=[...(supBucket.items||[])];
+    const rawSup=String(f.elements.body?.value||'').trim();
     const curTask=data?.tasks?.find(x=>x.id===curTid);
-    if(rawSup&&typeof dispatchSlashCommand==='function'){
+    if(rawSup&&!supAtts.length&&typeof dispatchSlashCommand==='function'){
       if(await dispatchSlashCommand(rawSup,{
         source:'sessionSupplement',inputId:'officeComposerInput',
         line:curTask?.line||line||defaultFallbackLine(),taskId:curTid,sessionTitle:curTask?.title||'',
@@ -6382,7 +6413,7 @@ document.addEventListener('submit',async e=>{
     }
     const btns=f.querySelectorAll('button:not([disabled])');
     f.dataset.busy='1';btns.forEach(b=>b.disabled=true);
-    try{await submitOfficeSupplement(f.dataset.taskId,f.elements.body?.value);}
+    try{await submitOfficeSupplement(curTid,f.elements.body?.value,{attachments:supAtts});}
     catch(err){toast(err.message||'提交失败');}
     finally{delete f.dataset.busy;btns.forEach(b=>b.disabled=false);}
     return;
@@ -6472,7 +6503,7 @@ document.addEventListener('submit',async e=>{
       }else{
         const box=document.getElementById('officeBriefingReplyInput');
         if(box)box.value='';
-        await submitOfficeSupplement(tid,raw);
+        await submitOfficeSupplement(tid,raw,{attachments:bAtts});
         if(typeof officeState!=='undefined'){
           officeState.briefingTaskId=tid;
           officeState.briefingReplyDraft='';
@@ -6996,6 +7027,11 @@ document.addEventListener('change',async e=>{
       return;
     }
     line=nextLine;
+    const resolvedNextLine=nextLine||defaultFallbackLine();
+    if(typeof chatComposerAtts!=='undefined'&&chatComposerAtts.agent?.items?.length&&chatComposerAtts.agent.line&&chatComposerAtts.agent.line!==resolvedNextLine){
+      clearComposerAttachments('agent');
+      toast('已切换项目并清空原附带图片');
+    }
     if(activeThread?.isDraft){
       activeThread=makeDraftThread(nextLine,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv,execParams:activeThread.execParams});
       render();
@@ -7086,7 +7122,8 @@ document.addEventListener('change',async e=>{
 document.addEventListener('input',e=>{
   if(e.target?.id==='officeComposerInput'){
     const f=e.target.closest('form');
-    if(f)f.classList.toggle('has-draft',Boolean(e.target.value.trim()));
+    const supAttLen=typeof chatComposerAtts!=='undefined'?(chatComposerAtts.supplement?.items?.length||0):0;
+    if(f)f.classList.toggle('has-draft',Boolean(e.target.value.trim()||supAttLen));
   }
   if(e.target?.id==='routingProfileName'){
     if(window._routingUiState)window._routingUiState.profileNameDraft=e.target.value;
@@ -7667,4 +7704,130 @@ document.addEventListener('keyup',e=>{
       }
     },{passive:true});
   }
+})();
+
+// Unified image paste, drag-drop, file-picker, and remove handlers for Agent / Session / Theater chat composers.
+(function initUnifiedChatImagePaste(){
+  function resolveComposerMeta(targetEl){
+    const el=targetEl instanceof Element?targetEl:null;
+    const form=el?.closest?.('#agentForm,#sessionFollowupForm,#officeComposerForm');
+    if(form){
+      if(form.id==='agentForm'){
+        const explicit=(activeThread?.line!==undefined&&activeThread?.line!==null)?String(activeThread.line):String(line||'');
+        return {scope:'agent',line:explicit||defaultFallbackLine(),taskId:'',focusId:'agentInput',form};
+      }
+      if(form.id==='sessionFollowupForm'){
+        const tid=form.dataset.originTask||sessionTarget?.id||'';
+        const task=data?.tasks?.find(x=>x.id===tid);
+        return {scope:'followup',line:form.dataset.originLine||task?.line||line||defaultFallbackLine(),taskId:tid,focusId:'sessionFollowupInput',form};
+      }
+      if(form.id==='officeComposerForm'){
+        const tid=form.dataset.taskId||sessionTarget?.id||'';
+        const task=data?.tasks?.find(x=>x.id===tid);
+        return {scope:'supplement',line:form.dataset.taskLine||task?.line||line||defaultFallbackLine(),taskId:tid,focusId:'officeComposerInput',form};
+      }
+    }
+    // Fallback when user hits Cmd+V with focus on page body (not inside another input or open modal)
+    const tag=el?.tagName;
+    if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||el?.isContentEditable)return null;
+    if(typeof modal!=='undefined'&&modal?.open)return null;
+    if(typeof settingsOpen!=='undefined'&&settingsOpen)return null;
+    if(page==='agent'){
+      const f=document.getElementById('agentForm');
+      if(f)return resolveComposerMeta(f);
+    }
+    if(page==='session'){
+      const f=document.getElementById('sessionFollowupForm')||document.getElementById('officeComposerForm');
+      if(f)return resolveComposerMeta(f);
+    }
+    if(page==='office'){
+      const f=document.getElementById('officeComposerForm');
+      if(f)return resolveComposerMeta(f);
+    }
+    return null;
+  }
+
+  document.addEventListener('click',e=>{
+    const pick=e.target?.closest?.('[data-composer-pick]');
+    if(pick){
+      const scope=pick.dataset.composerPick;
+      closeAgentPlusMenu();
+      const inputId=scope==='agent'?'agentImageFile':(scope==='followup'?'sessionFollowupFile':'sessionSupplementFile');
+      const inp=document.getElementById(inputId);
+      if(inp){inp.value='';inp.click();}
+      return;
+    }
+    const rm=e.target?.closest?.('[data-composer-att-rm]');
+    if(rm){
+      e.preventDefault();
+      e.stopPropagation();
+      const scope=rm.dataset.composerAttRm;
+      const aid=rm.dataset.attId;
+      if(scope&&aid&&typeof removeComposerAttachment==='function')removeComposerAttachment(scope,aid);
+    }
+  });
+
+  document.addEventListener('change',e=>{
+    const t=e.target;
+    if(!t)return;
+    if(t.id==='agentImageFile'){
+      if(t.files?.length&&typeof uploadComposerImageFiles==='function'){
+        const meta=resolveComposerMeta(document.getElementById('agentForm'));
+        if(meta)uploadComposerImageFiles(t.files,meta.scope,meta);
+      }
+      t.value='';
+      return;
+    }
+    if(t.id==='sessionFollowupFile'){
+      if(t.files?.length&&typeof uploadComposerImageFiles==='function'){
+        const meta=resolveComposerMeta(document.getElementById('sessionFollowupForm'));
+        if(meta)uploadComposerImageFiles(t.files,meta.scope,meta);
+      }
+      t.value='';
+      return;
+    }
+    if(t.id==='sessionSupplementFile'){
+      if(t.files?.length&&typeof uploadComposerImageFiles==='function'){
+        const meta=resolveComposerMeta(document.getElementById('officeComposerForm'));
+        if(meta)uploadComposerImageFiles(t.files,meta.scope,meta);
+      }
+      t.value='';
+    }
+  });
+
+  document.addEventListener('paste',e=>{
+    if(typeof extractClipboardImageFiles!=='function'||typeof uploadComposerImageFiles!=='function')return;
+    const meta=resolveComposerMeta(e.target);
+    if(!meta)return;
+    const files=extractClipboardImageFiles(e.clipboardData);
+    if(!files.length)return;
+    e.preventDefault();
+    uploadComposerImageFiles(files,meta.scope,meta);
+  });
+
+  document.addEventListener('dragover',e=>{
+    const form=e.target?.closest?.('#agentForm,#sessionFollowupForm,#officeComposerForm');
+    if(!form)return;
+    if(Array.from(e.dataTransfer?.types||[]).includes('Files')){
+      e.preventDefault();
+      form.classList.add('is-dragover');
+    }
+  });
+
+  document.addEventListener('dragleave',e=>{
+    const form=e.target?.closest?.('#agentForm,#sessionFollowupForm,#officeComposerForm');
+    if(form&&!form.contains(e.relatedTarget))form.classList.remove('is-dragover');
+  });
+
+  document.addEventListener('drop',e=>{
+    const form=e.target?.closest?.('#agentForm,#sessionFollowupForm,#officeComposerForm');
+    if(!form)return;
+    form.classList.remove('is-dragover');
+    if(typeof extractDropImageFiles!=='function'||typeof uploadComposerImageFiles!=='function')return;
+    const files=extractDropImageFiles(e.dataTransfer);
+    if(!files.length)return;
+    e.preventDefault();
+    const meta=resolveComposerMeta(form);
+    if(meta)uploadComposerImageFiles(files,meta.scope,meta);
+  });
 })();

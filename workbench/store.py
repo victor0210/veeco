@@ -268,7 +268,8 @@ def one(db, sql, args=()):
 
 
 def event(db, task, kind, body):
-    db.execute("INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)", (task,kind,body,now()))
+    cur = db.execute("INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)", (task,kind,body,now()))
+    return cur.lastrowid
 
 
 _ARCHIVE_FLOW_RE = re.compile(r"原文归档|逐字保留|归档原文|保留原文|原样归档")
@@ -319,6 +320,174 @@ _QUICK_QA_RE = re.compile(
     r"咋样|怎么样|是什么|有哪些|有多少|能不能|可不可以|为什么|在哪|哪里|多远|多久|几岁|谁是)",
     re.I,
 )
+_GENERIC_SESSION_TITLES = {
+    "今日工作台",
+    "新对话",
+    "新会话",
+    "new session",
+    "未命名任务",
+    "延续任务",
+    "后续跟进",
+    "结合附带图片继续处理",
+    "结合附带图片补充处理",
+    "请分析附带图片",
+    "分析所附图片内容并给出结论",
+    "帮我看看",
+    "看下",
+    "看看",
+}
+_MINOR_FOLLOWUP_RE = re.compile(
+    r"^(?:继续(?:吧|执行|处理|推进|往下|做|改|写)?|好(?:的|吧|了|呀|啊)?|可以(?:了|吗|呀|啊)?|行(?:吧|啊)?|"
+    r"没问题|确认(?:一下|执行|通过)?|批准(?:执行)?|同意|按这个(?:来|做|执行)?|按方案(?:来|做|执行)?|就这样(?:吧)?|"
+    r"开始(?:吧|执行)?|执行(?:吧)?|运行(?:吧)?|重试(?:一下)?|再试试|试试(?:看)?|再来一次|再看看|再看下|帮我再看看|"
+    r"看看结果|验收(?:一下)?|提交(?:吧)?|收到|明白|知道了|谢谢|多谢|麻烦了|辛苦了|"
+    r"go(?:\s+ahead)?|continue|proceed|retry|run\s+it|do\s+it|lgtm|yes|yep|sure|approved?|confirm|"
+    r"looks\s+good|sounds\s+good|thanks|thank\s+you)[\s!！?？。.,，~～]*$",
+    re.I,
+)
+_TITLE_DSML_RE = re.compile(
+    r"</?(?:\s*[|｜]+\s*DSML\s*[|｜]+[^>]*|(?:antml:)?(?:function_calls|tool_call|invoke|parameter|thinking|thought)\b[^>]*)>",
+    re.I,
+)
+
+
+def derive_task_title(raw_text: str, limit: int = 36) -> str:
+    """Extract a clean single-line title from user prompt text."""
+    cleaned = _SYSTEM_CONTEXT_FOOTER_RE.sub("", str(raw_text or "")).strip()
+    cleaned = _TITLE_DSML_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return ""
+    picked = ""
+    for ln in cleaned.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("---") or s.startswith("【工作台") or s.startswith("[system"):
+            continue
+        s = re.sub(r"^(?:#{1,6}|>|[-*+•])\s+", "", s).strip()
+        s = " ".join(s.split()).strip()
+        if s:
+            picked = s
+            break
+    if not picked:
+        return ""
+    if limit > 0 and len(picked) > limit:
+        return picked[: max(1, limit - 1)].rstrip() + "…"
+    return picked
+
+
+def is_trivial_title(text: str) -> bool:
+    """Return True when title is empty, a greeting/ping, or a generic placeholder."""
+    clean = derive_task_title(text, limit=180)
+    if not clean or re.fullmatch(r"[\W_]+", clean):
+        return True
+    if clean.lower() in _GENERIC_SESSION_TITLES:
+        return True
+    return bool(_QUICK_PING_RE.match(clean))
+
+
+def is_minor_followup_prompt(text: str) -> bool:
+    """Return True when a follow-up message is only a short ack/nudge rather than a new task topic."""
+    clean = derive_task_title(text, limit=180)
+    if not clean:
+        return True
+    if is_trivial_title(clean):
+        return True
+    if len(clean) <= 2:
+        return True
+    return bool(_MINOR_FOLLOWUP_RE.match(clean))
+
+
+def _manual_title_key(kind: str, item_id: str) -> str:
+    clean_kind = str(kind or "").strip().lower()
+    norm_kind = "thread" if clean_kind == "thread" else "task"
+    return f"title_manual:{norm_kind}:{str(item_id or '').strip()}"
+
+
+def is_manual_title(db, kind: str, item_id: str) -> bool:
+    clean_id = str(item_id or "").strip()
+    if not clean_id:
+        return False
+    row = db.execute("SELECT value FROM meta WHERE key=?", (_manual_title_key(kind, clean_id),)).fetchone()
+    return bool(row and str(row["value"] or "").strip())
+
+
+def resolve_task_titles(db, task_rows: list[dict], *, limit: int = 36) -> dict[str, dict[str, str]]:
+    """Resolve both stable session_title and current-turn current_title for a batch of task rows."""
+    if not task_rows:
+        return {}
+    tids = [str(r.get("id") or "") for r in task_rows if r.get("id")]
+    if not tids:
+        return {}
+    manual_ids = {
+        r["key"].split(":", 2)[2]
+        for r in rows(db, "SELECT key FROM meta WHERE key LIKE 'title_manual:task:%'")
+        if len(r["key"].split(":", 2)) == 3
+    }
+    placeholders = ",".join("?" for _ in tids)
+    turn_events = rows(
+        db,
+        f"SELECT task, id, body FROM events WHERE kind='turn_user' AND task IN ({placeholders}) ORDER BY id ASC",
+        tuple(tids),
+    )
+    turns_by_task: dict[str, list[tuple[int, str]]] = {}
+    for ev in turn_events:
+        data = _parse_json_obj(ev["body"])
+        try:
+            rno = int(data.get("round") or 1)
+        except (TypeError, ValueError):
+            rno = 1
+        turns_by_task.setdefault(ev["task"], []).append((rno, str(data.get("prompt") or "")))
+
+    out: dict[str, dict[str, str]] = {}
+    for r in task_rows:
+        tid = str(r.get("id") or "")
+        if not tid:
+            continue
+        raw_title = str(r.get("title") or "").strip()
+        raw_body = str(r.get("body") if r.get("body") is not None else (r.get("body_excerpt") or "")).strip()
+        manual = tid in manual_ids
+        user_turns = turns_by_task.get(tid) or []
+        is_multi_turn = len(user_turns) >= 2
+
+        first_substantive = ""
+        latest_substantive = ""
+        latest_substantive_round = 0
+        for rno, prompt in user_turns:
+            cand = derive_task_title(prompt, limit=limit)
+            if cand and not is_minor_followup_prompt(cand):
+                if not first_substantive:
+                    first_substantive = cand
+                latest_substantive = cand
+                latest_substantive_round = rno
+        body_cand = derive_task_title(raw_body, limit=limit)
+        body_is_substantive = bool(body_cand and not is_minor_followup_prompt(body_cand))
+        if not first_substantive and body_is_substantive:
+            first_substantive = body_cand
+
+        if manual or (raw_title and not is_trivial_title(raw_title)):
+            session_title = raw_title or "未命名任务"
+        elif first_substantive:
+            session_title = first_substantive
+        else:
+            session_title = raw_title or "未命名任务"
+
+        if is_multi_turn:
+            if latest_substantive and latest_substantive_round >= 2:
+                current_title = latest_substantive
+            elif latest_substantive and is_trivial_title(session_title):
+                current_title = latest_substantive
+            else:
+                current_title = session_title
+        else:
+            if not manual and is_trivial_title(raw_title) and body_is_substantive:
+                current_title = body_cand
+            else:
+                current_title = session_title
+
+        out[tid] = {
+            "session_title": session_title,
+            "current_title": current_title,
+        }
+    return out
 
 
 def is_quick_request(
@@ -547,16 +716,20 @@ def rename_item(db, kind: str, item_id: str, new_title: str) -> dict:
         if not title or len(title) > 120:
             raise Problem("请检查会话名称（1–120 字）")
         row = one(db, "SELECT id, line, title FROM agent_threads WHERE id=?", (clean_id,))
-        db.execute("UPDATE agent_threads SET title=?, updated=? WHERE id=?", (title, now(), clean_id))
+        stamp = now()
+        db.execute("UPDATE agent_threads SET title=?, updated=? WHERE id=?", (title, stamp, clean_id))
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_manual_title_key("thread", clean_id), str(stamp)))
         return {"ok": True, "kind": "thread", "id": clean_id, "title": title, "line": row["line"]}
 
     if not title or len(title) > 180:
         raise Problem("请检查名称（1–180 字）")
     row = one(db, "SELECT id, line, title FROM candidates WHERE id=?", (clean_id,))
+    stamp = now()
     db.execute("UPDATE candidates SET title=? WHERE id=?", (title, clean_id))
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_manual_title_key("task", clean_id), str(stamp)))
     has_task = db.execute("SELECT id FROM tasks WHERE id=?", (clean_id,)).fetchone()
     if has_task:
-        db.execute("UPDATE tasks SET updated=? WHERE id=?", (now(), clean_id))
+        db.execute("UPDATE tasks SET updated=? WHERE id=?", (stamp, clean_id))
     return {"ok": True, "kind": clean_kind, "id": clean_id, "title": title, "line": row["line"]}
 
 
@@ -571,7 +744,10 @@ def delete_item(db, kind: str, item_id: str) -> dict:
         row = one(db, "SELECT id, line, title FROM agent_threads WHERE id=?", (clean_id,))
         db.execute("UPDATE schedules SET session_kind='', session_id='' WHERE session_kind='thread' AND session_id=?", (clean_id,))
         db.execute("DELETE FROM agent_messages WHERE thread=?", (clean_id,))
-        db.execute("DELETE FROM meta WHERE key IN (?, ?, ?)", (f"archive:thread:{clean_id}", f"pin:thread:{clean_id}", f"thread_exec:{clean_id}"))
+        db.execute(
+            "DELETE FROM meta WHERE key IN (?, ?, ?, ?)",
+            (f"archive:thread:{clean_id}", f"pin:thread:{clean_id}", f"thread_exec:{clean_id}", _manual_title_key("thread", clean_id)),
+        )
         db.execute("DELETE FROM agent_threads WHERE id=?", (clean_id,))
         return {
             "ok": True,
@@ -591,8 +767,8 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
             db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
             db.execute(
-                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?)",
-                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}"),
+                "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?)",
+                (f"archive:candidate:{clean_id}", f"pin:candidate:{clean_id}", f"task_mode:{clean_id}", f"task_phases:{clean_id}", f"task_stage_specs:{clean_id}", f"task_params:{clean_id}", _manual_title_key("task", clean_id)),
             )
             db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
             return {
@@ -631,7 +807,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
     db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
     db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
     db.execute(
-        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             f"task_mode:{clean_id}",
             f"task_phases:{clean_id}",
@@ -646,6 +822,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             f"archive:candidate:{clean_id}",
             f"pin:task:{clean_id}",
             f"pin:candidate:{clean_id}",
+            _manual_title_key("task", clean_id),
         ),
     )
     db.execute("DELETE FROM tasks WHERE id=?", (clean_id,))
@@ -837,8 +1014,20 @@ def task_action(db, tid, action, data):
         db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
         event(db,tid,"reference","已授权本任务引用笔记 "+note)
     elif action == "material":
+        att_ids = data.get("attachment_ids")
+        added_atts = []
+        if att_ids:
+            from . import uploads
+            added_atts = uploads.append_attachments(db, tid, t["line"], att_ids)
+        raw_body = str(data.get("body") or "").strip()
+        if not raw_body and added_atts:
+            raw_body = "结合附带图片补充处理"
+        clean_body = field({"body": raw_body}, "body", 40000)
         db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
-        event(db,tid,action,field(data,"body",40000))
+        ev_id = event(db,tid,action,clean_body)
+        if added_atts and ev_id:
+            from . import uploads
+            uploads.bind_message_attachments(db, "event_attachments", ev_id, added_atts)
     elif action in ("pause","stop","resume","wait"):
         state = {"pause":"paused","stop":"paused","resume":"queued","wait":"waiting"}[action]
         release = db.execute("SELECT state FROM releases WHERE task=?",(tid,)).fetchone()
@@ -1127,8 +1316,17 @@ def continue_task(db, tid, data):
     elif agent != c["agent"] and next_reviewer == c["agent"]:
         next_reviewer = agent
     stamp = now()
-    db.execute("UPDATE candidates SET body=?,flow=?,criteria=?,agent=?,reviewer=?,version=version+1 WHERE id=?",
-               (prompt, next_flow, next_criteria, agent, next_reviewer, tid))
+    next_title = str(c["title"] or "").strip() or "未命名任务"
+    prompt_headline = derive_task_title(prompt, limit=36)
+    if (
+        prompt_headline
+        and not is_minor_followup_prompt(prompt_headline)
+        and not is_manual_title(db, "task", tid)
+        and is_trivial_title(next_title)
+    ):
+        next_title = prompt_headline
+    db.execute("UPDATE candidates SET title=?,body=?,flow=?,criteria=?,agent=?,reviewer=?,version=version+1 WHERE id=?",
+               (next_title, prompt, next_flow, next_criteria, agent, next_reviewer, tid))
     db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + tid, mode))
     if _is_routing_agent(agent):
         save_task_params(db, tid, {}, strict=True)
@@ -1164,7 +1362,7 @@ def continue_task(db, tid, data):
         task_todolist.seed_heuristic_todolist(
             db,
             tid,
-            title=c["title"],
+            title=next_title,
             body=prompt,
             flow=next_flow,
             agent=agent,
@@ -1178,7 +1376,16 @@ def continue_task(db, tid, data):
     db.execute("""UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
                   revision=revision+1,updated=? WHERE id=?""", (stamp, tid))
     event(db, tid, "followup", f"第 {next_round} 轮继续追问（{mode} · {agent}）")
-    return {"id": tid, "round": next_round, "exec_mode": mode, "agent": agent, "turns": task_turns(db, tid)}
+    resolved_titles = resolve_task_titles(db, [{"id": tid, "title": next_title, "body": prompt}]).get(tid, {})
+    return {
+        "id": tid,
+        "round": next_round,
+        "exec_mode": mode,
+        "agent": agent,
+        "title": resolved_titles.get("session_title") or next_title,
+        "current_title": resolved_titles.get("current_title") or next_title,
+        "turns": task_turns(db, tid),
+    }
 
 
 def _resolve_auto_agent(db, c, pool, atts, peer_contexts, *, is_plan: bool, is_review: bool, cu_ordered: list[str] | None = None, task_mode: str = "full", remote: bool = False, stage_spec: dict | None = None, agent_spec: str = "auto"):

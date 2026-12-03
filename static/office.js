@@ -517,7 +517,10 @@ function readFileAsDataUrl(file) {
 }
 
 async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = '') {
-  const files = Array.from(fileList || []).filter(f => f && (!f.type || f.type.startsWith('image/')));
+  const isImg = typeof isLikelyImageFile === 'function'
+    ? isLikelyImageFile
+    : (f => Boolean(f && (!f.type || f.type.startsWith('image/'))));
+  const files = Array.from(fileList || []).filter(isImg);
   if (!files.length) return;
   const isBrief = target === 'briefing';
   const curAtts = isBrief ? (officeState.briefingAttachments || []) : (officeState.omniAttachments || []);
@@ -532,15 +535,25 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
   render();
   try {
     for (const file of files.slice(0, slotsLeft)) {
-      if (file.size > 5 * 1024 * 1024) {
-        toast(`${file.name} 超过 5MB 限制，已跳过`);
-        continue;
+      let prepared;
+      if (typeof prepareImageUploadPayload === 'function') {
+        try {
+          prepared = await prepareImageUploadPayload(file);
+        } catch (err) {
+          toast(err?.message || '读取图片失败');
+          continue;
+        }
+      } else {
+        if (file.size > 5 * 1024 * 1024) {
+          toast(`${file.name} 超过 5MB 限制，已跳过`);
+          continue;
+        }
+        prepared = { filename: file.name || 'image.png', dataUrl: await readFileAsDataUrl(file) };
       }
-      const dataUrl = await readFileAsDataUrl(file);
       const uploaded = await api('/api/office/upload', {
         line: targetLine,
-        filename: file.name || 'image.png',
-        data_base64: dataUrl,
+        filename: prepared.filename,
+        data_base64: prepared.dataUrl,
       });
       if (isBrief) {
         officeState.briefingAttachments = officeState.briefingAttachments || [];
@@ -6983,10 +6996,13 @@ function renderOfficeTheater(g, avail) {
               <div class="actions">${button('复制正文', 'copy', t.id, 'primary')}${button('下载 .md', 'officetaskaction', 'download:' + t.id)}${button('记录使用反馈', 'officetaskaction', 'feedback:' + t.id)}${button('设定时任务', 'schedfromsession', 'task:' + t.id)}</div>
               <button type="button" class="btn-ghost" data-office-theater="close">返回办公室</button>
             </div>`
-          : `<form id="officeComposerForm" class="theater-composer-form" data-task-id="${esc(t.id)}">
-              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" placeholder="直接补充参数、城市、背景材料或修订要求（按 Enter 发送，Shift+Enter 换行）…"></textarea>
+          : `<form id="officeComposerForm" class="theater-composer-form" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}">
+              ${typeof renderComposerAttStrip === 'function' ? renderComposerAttStrip('supplement', { taskId: t.id }) : ''}
+              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" placeholder="直接补充参数、城市、背景材料或粘贴截图 (⌘V)…"></textarea>
               <div class="theater-composer-bar">
                 <div class="actions">
+                  <input id="sessionSupplementFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+                  <button type="button" class="icon-btn" data-composer-pick="supplement" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.image}</button>
                   ${canResume ? button(verifyReceipt ? '直接重新核对/恢复' : '仅恢复执行', 'officetaskaction', 'resume:' + t.id, 'btn-sm') : ''}
                   ${canPause ? button('暂停后续动作', 'officetaskaction', 'pause:' + t.id, 'btn-sm') : ''}
                   ${button('调整优先级', 'officetaskaction', 'priority:' + t.id, 'btn-sm')}
@@ -7890,7 +7906,7 @@ function renderOfficeBriefingBubble(g, avail) {
   const renderSupItem = (ev, i) => {
     const supId = `br-sup-${ev.id || i}`;
     briefingTurnItems.push({ id: supId, text: String(ev.body || ''), at: Number(ev.created || 0), kind: 'supplement' });
-    return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(String(ev.body || ''), [], `<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
+    return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(String(ev.body || ''), Array.isArray(ev.attachments) ? ev.attachments : [], `<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
   };
   const beforeSupMsgs = (t.status === 'running' && lastStartAt > 0)
     ? materialMsgs.filter(ev => Number(ev.created || 0) < lastStartAt)
@@ -7944,7 +7960,9 @@ function renderOfficeBriefingBubble(g, avail) {
        <button type="button" class="icon-btn" data-briefing-pick="1" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.plus}</button>
        ${briefingExecHtml}
        ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
-    : `${(['blocked', 'paused', 'waiting'].includes(t.status) && !(t.status === 'waiting' && t.reason === 'plan_confirm'))
+    : `<input id="officeBriefingFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+       <button type="button" class="icon-btn" data-briefing-pick="1" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.plus}</button>
+       ${(['blocked', 'paused', 'waiting'].includes(t.status) && !(t.status === 'waiting' && t.reason === 'plan_confirm'))
         ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>${verifyReceipt ? '重新核对回执' : '恢复执行'}</span></button>`
         : (canStop || (t.status === 'waiting' && t.reason === 'plan_confirm') ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}
        ${briefingExecHtml}
@@ -8938,18 +8956,26 @@ document.addEventListener('input', ev => {
 
 document.addEventListener('paste', ev => {
   if (page !== 'office') return;
-  const targetId = ev.target?.id;
-  if (targetId !== 'officeOmniInput' && targetId !== 'officeBriefingReplyInput') return;
-  const files = [];
-  for (const item of ev.clipboardData?.items || []) {
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const f = item.getAsFile();
-      if (f) files.push(f);
+  const el = ev.target instanceof Element ? ev.target : null;
+  let targetKind = '';
+  if (el?.id === 'officeBriefingReplyInput' || el?.closest?.('#officeBriefingReplyForm')) {
+    targetKind = 'briefing';
+  } else if (el?.id === 'officeOmniInput' || el?.closest?.('#officeOmniForm') || el?.closest?.('#officeOmniDock')) {
+    targetKind = 'omni';
+  } else if (!officeState.diyMode && !(typeof modal !== 'undefined' && modal?.open) && !(typeof settingsOpen !== 'undefined' && settingsOpen)) {
+    const tag = el?.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !el?.isContentEditable && !document.getElementById('officeComposerForm')) {
+      if (document.getElementById('officeBriefingReplyForm')) targetKind = 'briefing';
+      else if (document.getElementById('officeOmniForm')) targetKind = 'omni';
     }
   }
+  if (!targetKind) return;
+  const files = typeof extractClipboardImageFiles === 'function'
+    ? extractClipboardImageFiles(ev.clipboardData)
+    : Array.from(ev.clipboardData?.items || []).filter(it => it.kind === 'file' && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
   if (files.length) {
     ev.preventDefault();
-    const isBrief = targetId === 'officeBriefingReplyInput';
+    const isBrief = targetKind === 'briefing';
     const bForm = isBrief ? document.getElementById('officeBriefingReplyForm') : null;
     uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', bForm?.dataset.taskLine || '');
   }
@@ -8957,31 +8983,34 @@ document.addEventListener('paste', ev => {
 
 document.addEventListener('dragover', ev => {
   if (page !== 'office') return;
-  const dock = ev.target.closest?.('#officeOmniDock');
-  if (!dock) return;
+  const host = ev.target?.closest?.('#officeOmniDock,#officeBriefingReplyForm');
+  if (!host) return;
   if (Array.from(ev.dataTransfer?.types || []).includes('Files')) {
     ev.preventDefault();
-    dock.classList.add('is-dragover');
+    host.classList.add('is-dragover');
   }
 });
 
 document.addEventListener('dragleave', ev => {
   if (page !== 'office') return;
-  const dock = ev.target.closest?.('#officeOmniDock');
-  if (dock && !dock.contains(ev.relatedTarget)) {
-    dock.classList.remove('is-dragover');
+  const host = ev.target?.closest?.('#officeOmniDock,#officeBriefingReplyForm');
+  if (host && !host.contains(ev.relatedTarget)) {
+    host.classList.remove('is-dragover');
   }
 });
 
 document.addEventListener('drop', ev => {
   if (page !== 'office') return;
-  const dock = ev.target.closest?.('#officeOmniDock');
-  if (!dock) return;
-  dock.classList.remove('is-dragover');
-  const files = Array.from(ev.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
+  const host = ev.target?.closest?.('#officeOmniDock,#officeBriefingReplyForm');
+  if (!host) return;
+  host.classList.remove('is-dragover');
+  const files = typeof extractDropImageFiles === 'function'
+    ? extractDropImageFiles(ev.dataTransfer)
+    : Array.from(ev.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
   if (files.length) {
     ev.preventDefault();
-    uploadOfficeImageFiles(files);
+    const isBrief = host.id === 'officeBriefingReplyForm';
+    uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', isBrief ? (host.dataset.taskLine || '') : '');
   }
 });
 

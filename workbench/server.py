@@ -25,7 +25,7 @@ from .agents import (available, cancel_task_process, computer_use_capabilities, 
                      validate_computer_use_assignment)
 from .grok import routines
 from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,infer_flow,ingest,
-                    is_valid_agent_spec,now,one,pack,pin_map,rename_item,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
+                    is_valid_agent_spec,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
 STATIC = Path(__file__).resolve().parent.parent/"static"
 
@@ -208,10 +208,17 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
                                                 THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
                         (SELECT substr(d.body, 1, 500) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
                         (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
-                        substr(c.body, 1, 240) AS body_excerpt,
+                        substr(c.body, 1, 400) AS body_excerpt,
                         c.title,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON c.id=t.id
                         ORDER BY t.priority DESC,t.created DESC,t.rowid DESC""")
+    title_map = resolve_task_titles(db, task_rows)
     for t in task_rows:
+        tinfo = title_map.get(t["id"])
+        if tinfo:
+            t["title"] = tinfo["session_title"]
+            t["current_title"] = tinfo["current_title"]
+        else:
+            t["current_title"] = t["title"]
         t["attachments"] = att_map.get(t["id"], [])
         t["exec_mode"] = mode_map.get(t["id"], "full")
         t["model_params"] = params_map.get(t["id"], {})
@@ -483,13 +490,22 @@ def build_notch_status(db, store_root) -> dict:
     task_rows = rows(
         db,
         """SELECT t.id, t.status, t.stage, t.created, t.updated, t.line, t.reason,
-                  c.title, c.flow, c.agent,
+                  c.title, substr(c.body, 1, 400) AS body_excerpt, c.flow, c.agent,
                   (SELECT s.agent FROM steps s WHERE s.task=t.id ORDER BY s.stage DESC LIMIT 1) AS step_agent,
                   (SELECT e.body FROM events e WHERE e.task=t.id AND e.kind NOT IN ('turn_user','turn_assistant') ORDER BY e.id DESC LIMIT 1) AS last_event
            FROM tasks t JOIN candidates c ON c.id=t.id
            WHERE t.status IN ('queued','running','blocked','waiting','done')
            ORDER BY t.updated DESC, t.rowid DESC""",
     )
+    notch_titles = resolve_task_titles(db, task_rows, limit=48)
+    for t in task_rows:
+        tinfo = notch_titles.get(t["id"])
+        if tinfo:
+            t["session_title"] = tinfo["session_title"]
+            t["current_title"] = tinfo["current_title"]
+        else:
+            t["session_title"] = t.get("title") or "未命名任务"
+            t["current_title"] = t.get("title") or "未命名任务"
     active_tasks = [
         t for t in task_rows
         if ("task", t["id"]) not in arch
@@ -554,7 +570,7 @@ def build_notch_status(db, store_root) -> dict:
         elapsed_sec = 0
         if best:
             task_id = str(best["id"])
-            title = _clip_notch_text(best.get("title") or "", 26)
+            title = _clip_notch_text(best.get("current_title") or best.get("title") or "", 26)
             elapsed_sec = max(0, cur_ts - int(best.get("updated") or best.get("created") or cur_ts))
             if best_state == "blocked":
                 raw_act = best.get("reason") or best.get("last_event") or "等待你的确认或补充信息"
@@ -588,12 +604,15 @@ def build_notch_status(db, store_root) -> dict:
         ag_raw = effective_agent(row_obj) if kind == "task" else str(row_obj.get("agent") or "").strip().lower()
         av = _resolve_notch_avatar(ag_raw, lid, layouts_map, default_agent=default_ag)
         stamp = int(row_obj.get("updated") or row_obj.get("created") or cur_ts)
+        display_title = row_obj.get("current_title") or row_obj.get("title") or "未命名任务"
+        sess_title = row_obj.get("session_title") or row_obj.get("title") or display_title
         return {
             "id": str(row_obj["id"]),
             "kind": kind,
             "bucket": bucket,
             "status": status,
-            "title": _clip_notch_text(row_obj.get("title") or "未命名任务", 28),
+            "title": _clip_notch_text(display_title, 28),
+            "session_title": _clip_notch_text(sess_title, 28),
             "activity": _clip_notch_text(activity_txt, 36),
             "line": lid,
             "line_label": _clip_notch_text(line_names.get(lid, lid or "个人工作"), 12),
@@ -1786,15 +1805,17 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             if post and path == "/api/agent/chat":
                 clean_msg = str(data.get("message") or "").strip()
+                raw_att_ids = data.get("attachment_ids") if isinstance(data.get("attachment_ids"), list) else []
                 with store.tx() as db:
                     session = self.session(db)
-                    if not clean_msg:
+                    if not clean_msg and not raw_att_ids:
                         raise Problem("请输入消息内容")
+                    effective_msg = clean_msg or "请分析附带图片"
                     tid = str(data.get("thread_id") or "").strip()
                     if not tid:
                         target_line = str(data.get("line") or "")
                         if data.get("create_new"):
-                            snippet = clean_msg.splitlines()[0][:24].strip() or "新会话"
+                            snippet = effective_msg.splitlines()[0][:24].strip() or "新会话"
                             tid = agent_core.create_thread(
                                 db,
                                 line=target_line,
@@ -1816,6 +1837,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     provider_id=data.get("provider_id"),
                     model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
                     page_context=str(data.get("page_context") or "agent"),
+                    attachment_ids=raw_att_ids or None,
                 )
                 with store.tx() as db:
                     result["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
@@ -2460,7 +2482,13 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["comparison"] = compare(db,tid)
                         result["feedback"] = next(iter(rows(db,"SELECT * FROM feedback WHERE task=?",(tid,))),None)
                         result["steps"] = rows(db,"SELECT * FROM steps WHERE task=? ORDER BY stage",(tid,))
-                        result["events"] = rows(db,"SELECT kind,body,created FROM events WHERE task=? AND kind NOT IN ('turn_user','turn_assistant') ORDER BY id DESC",(tid,))
+                        ev_rows = rows(db,"SELECT id,kind,body,created FROM events WHERE task=? AND kind NOT IN ('turn_user','turn_assistant') ORDER BY id DESC",(tid,))
+                        ev_att_map = uploads.message_attachments_map(db, "event_attachments", [r["id"] for r in ev_rows if r.get("kind") == "material"])
+                        for ev_r in ev_rows:
+                            atts_for_ev = ev_att_map.get(str(ev_r["id"]))
+                            if atts_for_ev:
+                                ev_r["attachments"] = atts_for_ev
+                        result["events"] = ev_rows
                         result["release"] = next(iter(rows(db,"SELECT r.state,r.receipt,g.name AS destination FROM releases r JOIN targets g ON r.target=g.id WHERE r.task=?",(tid,))),None)
                         result["delivery"] = next(iter(rows(db,"SELECT * FROM deliveries WHERE task=?",(tid,))),None)
                         result["attachments"] = uploads.attachments_map(db).get(tid, [])
@@ -2473,6 +2501,12 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["model_params"] = task_params_map(db).get(tid, {})
                         result["phases"] = task_phases(db, tid, result["flow"])
                         result["turns"] = task_turns(db, tid, task_row=result, candidate_row=result)
+                        tinfo = resolve_task_titles(db, [result]).get(tid)
+                        if tinfo:
+                            result["title"] = tinfo["session_title"]
+                            result["current_title"] = tinfo["current_title"]
+                        else:
+                            result["current_title"] = result.get("title") or ""
                         arch_row = db.execute("SELECT value FROM meta WHERE key=?", ("archive:task:" + tid,)).fetchone()
                         result["archived_at"] = int(arch_row["value"]) if arch_row and str(arch_row["value"]).isdigit() else 0
                         pin_row = db.execute("SELECT value FROM meta WHERE key=?", ("pin:task:" + tid,)).fetchone()

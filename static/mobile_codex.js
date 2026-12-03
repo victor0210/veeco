@@ -952,7 +952,10 @@ function openMobilePairSheet() {
 
 async function uploadMobileComposeImages(fileList) {
   const cmp = ensureComposeDefaults();
-  const files = Array.from(fileList || []).filter(f => f && (!f.type || f.type.startsWith('image/')));
+  const isImg = typeof isLikelyImageFile === 'function'
+    ? isLikelyImageFile
+    : (f => Boolean(f && (!f.type || f.type.startsWith('image/'))));
+  const files = Array.from(fileList || []).filter(isImg);
   if (!files.length) return;
   const left = 4 - (cmp.attachments || []).length;
   if (left <= 0) {
@@ -963,20 +966,31 @@ async function uploadMobileComposeImages(fileList) {
   if (page === 'mcompose') render();
   try {
     for (const file of files.slice(0, left)) {
-      if (file.size > 5 * 1024 * 1024) {
-        toast(`${file.name} 超过 5MB 限制，已跳过`);
-        continue;
+      let prepared;
+      if (typeof prepareImageUploadPayload === 'function') {
+        try {
+          prepared = await prepareImageUploadPayload(file);
+        } catch (err) {
+          toast(err?.message || '读取图片失败');
+          continue;
+        }
+      } else {
+        if (file.size > 5 * 1024 * 1024) {
+          toast(`${file.name} 超过 5MB 限制，已跳过`);
+          continue;
+        }
+        const b64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || ''));
+          r.onerror = () => reject(new Error('读取图片失败'));
+          r.readAsDataURL(file);
+        });
+        prepared = { filename: file.name || 'photo.png', dataUrl: b64 };
       }
-      const b64 = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result || ''));
-        r.onerror = () => reject(new Error('读取图片失败'));
-        r.readAsDataURL(file);
-      });
       const uploaded = await api('/api/office/upload', {
         line: cmp.line || line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal'),
-        filename: file.name || 'photo.png',
-        data_base64: b64,
+        filename: prepared.filename,
+        data_base64: prepared.dataUrl,
       });
       cmp.attachments.push(uploaded);
     }
@@ -1253,11 +1267,35 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     scheduleMobileRoutePreview();
   });
 
+  document.addEventListener('paste', e => {
+    if (page !== 'mcompose') return;
+    if (e.target?.id !== 'mcComposeInput' && !e.target?.closest?.('#mcComposeForm')) return;
+    const files = typeof extractClipboardImageFiles === 'function'
+      ? extractClipboardImageFiles(e.clipboardData)
+      : [];
+    if (files.length) {
+      e.preventDefault();
+      uploadMobileComposeImages(files);
+    }
+  });
+
   document.addEventListener('change', e => {
     const t = e.target;
     if (!t) return;
     if (t.id === 'mcPhotoInput' || t.id === 'mcCameraInput') {
-      if (t.files?.length) uploadMobileComposeImages(t.files);
+      if (t.files?.length) {
+        if (page === 'session' && sessionTarget?.kind === 'task' && sessionTarget?.id && typeof uploadComposerImageFiles === 'function') {
+          const curTask = (data?.tasks || []).find(x => x.id === sessionTarget.id);
+          const isDone = curTask?.status === 'done';
+          uploadComposerImageFiles(t.files, isDone ? 'followup' : 'supplement', {
+            line: curTask?.line || line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal'),
+            taskId: sessionTarget.id,
+            focusId: isDone ? 'sessionFollowupInput' : 'officeComposerInput',
+          });
+        } else {
+          uploadMobileComposeImages(t.files);
+        }
+      }
       t.value = '';
       return;
     }

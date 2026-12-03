@@ -1366,6 +1366,66 @@ class OfficeTests(unittest.TestCase):
             self.assertIn("material", ev_kinds)
             self.assertIn("resume", ev_kinds)
 
+    def test_material_action_attaches_images_and_surfaces_on_task_detail(self):
+        """Pasting images into an active/paused task supplement binds them and exposes them on material events."""
+        import base64
+        from workbench import uploads
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with self.store.tx() as db:
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("mat-code"), now() + 300))
+            cid = create_candidate(db, {
+                "line": "personal", "title": "带图补充测试", "body": "请先检查初始配置",
+                "flow": "brief", "criteria": "完整回应", "agent": "antigravity", "reviewer": "antigravity",
+                "target": "", "request_id": "mat-att-req",
+            })
+            confirm(db, [{"id": cid, "version": 1}])
+            up = uploads.save_upload_bytes(db, self.store.root, "personal", png_1px, "clip.png")
+
+        cls = handler(self.store)
+
+        def invoke(path, payload=None, cookie=""):
+            h = object.__new__(cls)
+            h.path = path
+            h.headers = Message()
+            if cookie:
+                h.headers["Cookie"] = cookie
+            if payload is not None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                h.headers["Content-Type"] = "application/json"
+                h.headers["Content-Length"] = str(len(raw))
+                h.rfile = io.BytesIO(raw)
+            else:
+                h.rfile = io.BytesIO()
+            captured = []
+            h.reply = lambda code, body, mime="application/json", headers=None: captured.append((code, body, mime, headers or {}))
+            h.safe(payload is not None)
+            return captured[0]
+
+        code, _, _, hdrs = invoke("/api/pair", {"code": "mat-code"})
+        self.assertEqual(code, 200)
+        cookie = hdrs["Set-Cookie"].split(";", 1)[0]
+
+        code, detail0, _, _ = invoke(f"/api/task/{cid}", cookie=cookie)
+        self.assertEqual(code, 200)
+        code, _, _, _ = invoke("/api/task/action", {
+            "id": cid,
+            "revision": detail0["revision"],
+            "action": "material",
+            "body": "",
+            "attachment_ids": [up["id"]],
+        }, cookie=cookie)
+        self.assertEqual(code, 200)
+
+        code, detail1, _, _ = invoke(f"/api/task/{cid}", cookie=cookie)
+        self.assertEqual(code, 200)
+        self.assertEqual([a["id"] for a in detail1["attachments"]], [up["id"]])
+        mat_events = [e for e in detail1["events"] if e["kind"] == "material"]
+        self.assertEqual(len(mat_events), 1)
+        self.assertEqual(mat_events[0]["body"], "结合附带图片补充处理")
+        self.assertEqual([a["id"] for a in mat_events[0].get("attachments", [])], [up["id"]])
+
 
 if __name__ == "__main__":
     unittest.main()

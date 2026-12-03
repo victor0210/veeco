@@ -122,7 +122,7 @@ def load_upload(db, root: Path, aid: str):
 MAX_TASK_ATTACHMENTS = 8
 
 
-def _resolve_upload_items(db, line: str, attachment_ids) -> list[dict]:
+def _resolve_upload_items(db, line: str, attachment_ids, *, allow_any_line: bool = False) -> list[dict]:
     if not attachment_ids:
         return []
     if not isinstance(attachment_ids, list):
@@ -142,7 +142,7 @@ def _resolve_upload_items(db, line: str, attachment_ids) -> list[dict]:
         if not row:
             raise Problem("所选图片附件不存在")
         meta = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
-        if meta.get("line") != line:
+        if not allow_any_line and meta.get("line") != line:
             raise Problem("附件不属于当前组织线", 403)
         items.append({
             "id": aid,
@@ -153,6 +153,56 @@ def _resolve_upload_items(db, line: str, attachment_ids) -> list[dict]:
             "rel": meta["rel"],
         })
     return items
+
+
+def resolve_chat_attachments(db, line: str, attachment_ids, root: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """Resolve uploads for an Agent chat turn (strictly line-scoped when thread has a line)."""
+    clean_line = str(line or "").strip()
+    items = _resolve_upload_items(db, clean_line, attachment_ids, allow_any_line=(clean_line == ""))
+    if not items:
+        return [], []
+    public_items = [_strip_public(it) for it in items]
+    resolved_items = []
+    base = Path(root).resolve() if root else None
+    up_root = (base / "uploads").resolve() if base else None
+    for it in items:
+        pub = _strip_public(it)
+        if base and up_root and isinstance(it.get("rel"), str):
+            full = (base / it["rel"]).resolve()
+            if full.is_relative_to(up_root) and full.is_file():
+                pub = {**pub, "path": str(full)}
+        resolved_items.append(pub)
+    return public_items, resolved_items
+
+
+def bind_message_attachments(db, prefix: str, item_id: str | int, public_items: list[dict]) -> list[dict]:
+    """Persist public attachment list for a message/event ID in meta without schema migration."""
+    if not public_items or item_id is None or str(item_id).strip() == "":
+        return []
+    clean = [_strip_public(it) for it in public_items if isinstance(it, dict) and it.get("id")]
+    if not clean:
+        return []
+    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"{prefix}:{item_id}", pack(clean)))
+    return clean
+
+
+def message_attachments_map(db, prefix: str, item_ids) -> dict[str, list[dict]]:
+    """Load public attachment lists keyed by string item ID."""
+    ids = [str(x).strip() for x in (item_ids or []) if x is not None and str(x).strip() != ""]
+    if not ids:
+        return {}
+    keys = [f"{prefix}:{x}" for x in ids]
+    placeholders = ",".join("?" for _ in keys)
+    out: dict[str, list[dict]] = {}
+    for row in rows(db, f"SELECT key, value FROM meta WHERE key IN ({placeholders})", tuple(keys)):
+        k = row["key"].split(":", 1)[1]
+        try:
+            items = json.loads(row["value"] or "[]")
+        except ValueError:
+            items = []
+        if isinstance(items, list) and items:
+            out[k] = [_strip_public(it) for it in items if isinstance(it, dict)]
+    return out
 
 
 def bind_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:

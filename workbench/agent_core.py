@@ -17,7 +17,20 @@ from .deepseek_bridge import (
     call_deepseek_chat,
 )
 from .mcp_server import ScopedToolbox, extract_weekly_clues
-from .store import Problem, Store, field, now, one, pack, rows, uid
+from .store import (
+    Problem,
+    Store,
+    derive_task_title,
+    field,
+    is_manual_title,
+    is_minor_followup_prompt,
+    is_trivial_title,
+    now,
+    one,
+    pack,
+    rows,
+    uid,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_threads(
@@ -268,7 +281,15 @@ def get_thread(db, thread_id: str) -> dict:
     thread["exec_agent"] = ea
     thread["exec_params"] = ep
     msgs = rows(db, "SELECT * FROM agent_messages WHERE thread=? ORDER BY created ASC,rowid ASC", (thread_id,))
-    thread["messages"] = [_decode_message(m) for m in msgs]
+    from . import uploads
+    msg_att_map = uploads.message_attachments_map(db, "agent_msg_attachments", [m["id"] for m in msgs if m.get("role") == "user"])
+    decoded = []
+    for m in msgs:
+        item = _decode_message(m)
+        if item.get("role") == "user" and item.get("id") in msg_att_map:
+            item["attachments"] = msg_att_map[item["id"]]
+        decoded.append(item)
+    thread["messages"] = decoded
     return thread
 
 
@@ -967,11 +988,13 @@ def chat_turn(
     provider_id: str | None = None,
     model_params: dict | None = None,
     page_context: str = "agent",
+    attachment_ids: list | None = None,
 ) -> dict:
     """Execute one Agent conversation turn without holding any SQLite write lock during LLM/CLI calls."""
-    clean_text = field({"body": user_text}, "body", 20000).strip()
-    if not clean_text:
+    raw_clean = str(user_text or "").strip()
+    if not raw_clean and not attachment_ids:
         raise Problem("请输入消息内容")
+    clean_text = field({"body": raw_clean or "请分析附带图片"}, "body", 20000).strip()
 
     norm_params = providers.normalize_model_params(model_params, strict=False) if isinstance(model_params, dict) else {"model": "", "effort": "", "speed": "", "context_window": ""}
     clean_pid = str(provider_id or "").strip().lower()
@@ -1024,10 +1047,18 @@ def chat_turn(
         ][::-1]
         user_msg_id = uid()
         stamp = now()
+        public_atts: list[dict] = []
+        resolved_atts: list[dict] = []
+        if attachment_ids:
+            from . import uploads
+            public_atts, resolved_atts = uploads.resolve_chat_attachments(db, target_line, attachment_ids, store.root)
         db.execute(
             "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
             (user_msg_id, thread_id, "user", clean_text, "", "", "[]", "[]", stamp),
         )
+        if public_atts:
+            from . import uploads
+            uploads.bind_message_attachments(db, "agent_msg_attachments", user_msg_id, public_atts)
         from . import knowledge
         knowledge.record_mentions_from_text(
             db, clean_text, line=target_line, thread_id=thread_id, share_to_line=False,
@@ -1049,10 +1080,17 @@ def chat_turn(
     live_verified = False
     actual_runtime = preferred
     clean_ctx = str(page_context or "agent").strip().lower() or "agent"
+    llm_user_text = clean_text
+    if resolved_atts:
+        att_lines = [
+            f"- {a.get('filename') or 'image'} ({a.get('mime') or 'image'}, 本地路径: {a.get('path') or a.get('url')})"
+            for a in resolved_atts
+        ]
+        llm_user_text = clean_text + "\n\n[用户随本消息附带图片]\n" + "\n".join(att_lines)
     if preferred == "provider-direct" and active_prov:
         try:
             reply_text, traces, cards = run_provider_direct_turn(
-                store, target_line, clean_text, history, chosen_model, active_prov,
+                store, target_line, llm_user_text, history, chosen_model, active_prov,
                 effort=norm_params.get("effort", ""),
                 page_context=clean_ctx,
                 thread_id=thread_id,
@@ -1062,30 +1100,30 @@ def chat_turn(
             fallback_note = f"{active_prov['label']} 调用未通过（{exc}），已自动降级本地确定性编排。\n\n"
             actual_runtime = "local-deterministic"
             reply_text, traces, cards = run_local_deterministic_turn(
-                store, target_line, clean_text, history, page_context=clean_ctx, thread_id=thread_id,
+                store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id,
             )
     elif preferred == "codex-deepseek":
         try:
-            reply_text, traces, cards = run_codex_deepseek_turn(store, target_line, clean_text, history, chosen_model)
+            reply_text, traces, cards = run_codex_deepseek_turn(store, target_line, llm_user_text, history, chosen_model)
             live_verified = True
         except Problem as exc:
             if status["deepseek_key_configured"]:
                 fallback_note = f"Codex CLI 调用未通过（{exc}），已自动切换 DeepSeek 直连工具引擎。\n\n"
                 actual_runtime = "deepseek-direct"
                 reply_text, traces, cards = run_deepseek_direct_turn(
-                    store, target_line, clean_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id,
+                    store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id,
                 )
                 live_verified = True
             else:
                 raise
     elif preferred == "deepseek-direct":
         reply_text, traces, cards = run_deepseek_direct_turn(
-            store, target_line, clean_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id,
+            store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id,
         )
         live_verified = True
     else:
         reply_text, traces, cards = run_local_deterministic_turn(
-            store, target_line, clean_text, history, page_context=clean_ctx, thread_id=thread_id,
+            store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id,
         )
 
     if fallback_note:
@@ -1111,9 +1149,9 @@ def chat_turn(
             (asst_id, thread_id, "assistant", reply_text, actual_runtime, chosen_model, pack(traces), pack(cards), done_stamp),
         )
         new_title = thread["title"]
-        if thread["title"] in ("今日工作台", "新对话", "新会话", "New Session"):
-            snippet = clean_text.splitlines()[0][:24].strip()
-            if snippet:
+        if not is_manual_title(db, "thread", thread_id) and is_trivial_title(thread["title"]):
+            snippet = derive_task_title(clean_text, limit=28)
+            if snippet and not is_minor_followup_prompt(snippet):
                 new_title = snippet
         db.execute(
             "UPDATE agent_threads SET title=?,runtime=?,updated=? WHERE id=?",
