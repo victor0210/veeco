@@ -284,6 +284,141 @@ class DefaultRoutingAndMyWorkflowsTests(unittest.TestCase):
             self.assertEqual(provs["conn_ollama"]["model"], "qwen3:14b")
             self.assertTrue(provs["conn_ollama"]["worker_enabled"])
 
+    def test_unified_autopilot_cron_sync_gates_and_upgrade(self) -> None:
+        from workbench import goals_plans, schedules
+        from workbench.store import create_candidate, now as store_now
+
+        with patch.dict(os.environ, {"APLIOT_DISABLE_LARK_PROBE": "1"}, clear=False), self.store.tx() as db:
+            # 1) 2-tier autopilot mode persistence & digest
+            hub0 = workflow_hub.get_workflow_hub(db, self.store.root)
+            self.assertEqual(hub0["autopilot_mode"], "checkpoint")
+            self.assertFalse(hub0["channels_connected"])
+            hub1 = workflow_hub.save_workflow_hub(db, self.store.root, {"autopilot_mode": "full_auto"})
+            self.assertEqual(hub1["autopilot_mode"], "full_auto")
+            with self.assertRaises(Problem):
+                workflow_hub.save_workflow_hub(db, self.store.root, {"autopilot_mode": "invalid_mode"})
+            workflow_hub.save_workflow_hub(db, self.store.root, {"autopilot_mode": "checkpoint"})
+
+            # 2) Saving custom workflow with trigger.cron auto-syncs into schedules table
+            wf = my_workflows.save_my_workflow(db, {
+                "line": "personal",
+                "name": "每日竞品巡检流",
+                "description": "每天早 9 点自动巡检并人工审核",
+                "definition": {
+                    "version": 2,
+                    "nodes": [
+                        {"id": "t1", "type": "trigger.cron", "title": "每天早 9 点", "config": {"cron": "0 9 * * *", "timezone": "Asia/Shanghai", "payload_note": "抓取昨日更新"}},
+                        {"id": "g1", "type": "gate.approval", "title": "关键点拍板", "config": {"prompt": "请核对巡检摘要后放行"}},
+                        {"id": "a1", "type": "agent.execute", "title": "整理归档", "config": {"engine": "auto", "prompt": "归档：{{prev}}"}},
+                    ],
+                    "edges": [
+                        {"id": "e1", "from": "t1", "to": "g1", "label": ""},
+                        {"id": "e2", "from": "g1", "to": "a1", "label": "通过"},
+                    ],
+                },
+            })
+            self.assertIn("linked_schedule", wf)
+            sched_id = wf["linked_schedule"]["id"]
+            all_scheds = schedules.listing(db)
+            synced = next((s for s in all_scheds if s["id"] == sched_id), None)
+            self.assertIsNotNone(synced)
+            self.assertEqual(synced["source_kind"], "workflow")
+            self.assertEqual(synced["session_id"], wf["id"])
+            self.assertEqual(synced["status"], "active")
+
+            # Pausing workflow disables synced schedule
+            wf_paused = my_workflows.save_my_workflow(db, {
+                "id": wf["id"],
+                "revision": wf["revision"],
+                "enabled": False,
+                "definition": wf["definition"],
+            })
+            self.assertEqual(wf_paused["linked_schedule"]["status"], "paused")
+
+            # Re-enable workflow and force due tick -> triggers real workflow run -> pauses at gate.approval
+            wf_on = my_workflows.save_my_workflow(db, {
+                "id": wf["id"],
+                "revision": wf_paused["revision"],
+                "enabled": True,
+                "definition": wf["definition"],
+            })
+            cur_ts = store_now()
+            db.execute("UPDATE schedules SET next_run_at=? WHERE id=?", (cur_ts - 5, sched_id))
+
+        triggered = schedules.tick_due(self.store, now_ts=cur_ts)
+        self.assertEqual(triggered, 1)
+
+        with self.store.tx() as db:
+            gates = my_workflows.list_pending_workflow_gates(db)
+            self.assertEqual(len(gates), 1)
+            self.assertEqual(gates[0]["workflow_id"], wf["id"])
+            self.assertEqual(gates[0]["node_title"], "关键点拍板")
+            dig = workflow_hub.get_autopilot_digest(db, self.store.root)
+            self.assertEqual(dig["pending_gates"], 1)
+            self.assertGreaterEqual(dig["workflow_runs_24h"], 1)
+            self.assertGreaterEqual(dig["schedule_runs_24h"], 1)
+
+            # Approve gate -> clears pending gate list
+            done_run = my_workflows.decide_workflow_gate(
+                db,
+                self.store.root,
+                gates[0]["run_id"],
+                {"decision": "approve", "revision": gates[0]["revision"]},
+            )
+            self.assertEqual(done_run["status"], "done")
+            self.assertEqual(my_workflows.list_pending_workflow_gates(db), [])
+
+            # 3) Upgrade standalone light schedule -> custom workflow (in-place, no duplicate schedule)
+            s_res = schedules.mutate(db, "create", {
+                "line": "personal",
+                "title": "晚间日志巡检",
+                "instructions": "检查今日错误日志并输出摘要",
+                "repeat_kind": "daily",
+                "time_of_day": "21:00",
+                "confirm_mode": "pending",
+            })
+            before_cnt = len(schedules.listing(db))
+            up_wf = my_workflows.upgrade_schedule_to_workflow(db, s_res["id"])
+            after_scheds = schedules.listing(db)
+            self.assertEqual(len(after_scheds), before_cnt)
+            up_sched = next(s for s in after_scheds if s["id"] == s_res["id"])
+            self.assertEqual(up_sched["source_kind"], "workflow")
+            self.assertEqual(up_sched["session_id"], up_wf["id"])
+            self.assertTrue(any(n["type"] == "gate.approval" for n in up_wf["definition"]["nodes"]))
+
+            # 4) Distill task -> reusable custom workflow
+            cid = create_candidate(db, {
+                "line": "personal",
+                "title": "周报汇总整理",
+                "body": "梳理本周核心进度、阻塞项与下周计划",
+                "flow": "brief",
+                "criteria": "分模块列出事实进度与风险",
+                "agent": "codex",
+                "reviewer": "auto",
+            }, source="manual", external="wf-from-task-1")
+            from_task_wf = my_workflows.create_workflow_from_task(db, cid)
+            self.assertEqual(from_task_wf["name"], "周报汇总整理")
+            self.assertEqual(from_task_wf["trigger_type"], "manual")
+
+            # 5) Goal due review schedule carries source_kind='goal'
+            g_launch = goals_plans.launch_goal(db, {
+                "line": "personal",
+                "title": "Q4 性能优化目标",
+                "metric": "核心接口 P95 < 120ms",
+                "due": "2030-06-15",
+                "auto_schedule_review": True,
+                "milestones": [{"title": "压测基线", "criteria": "产出压测报告"}],
+            })
+            g_sched_id = g_launch["goal"]["schedule_id"]
+            self.assertTrue(g_sched_id)
+            g_sched = next(s for s in schedules.listing(db) if s["id"] == g_sched_id)
+            self.assertEqual(g_sched["source_kind"], "goal")
+            self.assertEqual(g_sched["session_id"], g_launch["goal"]["id"])
+
+            # 6) Deleting custom workflow removes its synced schedule
+            my_workflows.delete_my_workflow(db, wf["id"])
+            self.assertFalse(any(s["id"] == sched_id for s in schedules.listing(db)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ from .store import AGENTS, FLOWS, Problem, confirm, continue_task, create_candid
 REPEAT_KINDS = ("once", "hourly", "daily", "weekly", "monthly", "custom")
 EXEC_MODES = ("full", "sandbox", "computer_use")
 CONFIRM_MODES = ("auto", "pending")
-SESSION_KINDS = ("", "task", "thread")
+SESSION_KINDS = ("", "task", "thread", "workflow", "goal")
 SESSION_MODES = ("followup", "new_task")
 WEEKDAY_NAMES = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
 
@@ -302,6 +302,22 @@ def _enrich_rows(db, items: list[dict], *, include_runs: bool = True) -> list[di
         r["id"]: r["title"]
         for r in rows(db, "SELECT id, title FROM agent_threads")
     }
+    workflow_titles = {}
+    try:
+        workflow_titles = {
+            r["id"]: r["name"]
+            for r in rows(db, "SELECT id, name FROM my_workflows WHERE archived=0")
+        }
+    except Exception:
+        pass
+    goal_titles = {}
+    try:
+        goal_titles = {
+            r["id"]: r["title"]
+            for r in rows(db, "SELECT id, title FROM goals")
+        }
+    except Exception:
+        pass
     runs_by_sched: dict[str, list[dict]] = {}
     if include_runs:
         run_rows = rows(
@@ -329,12 +345,38 @@ def _enrich_rows(db, items: list[dict], *, include_runs: bool = True) -> list[di
         if sk == "task" and sid:
             row["session_title"] = task_titles.get(sid, "")
             row["session_exists"] = sid in task_titles
+            row["source_kind"] = "session"
+            row["source_label"] = "关联会话"
         elif sk == "thread" and sid:
             row["session_title"] = thread_titles.get(sid, "")
             row["session_exists"] = sid in thread_titles
+            row["source_kind"] = "session"
+            row["source_label"] = "关联会话"
+        elif sk == "workflow" and sid:
+            row["session_title"] = workflow_titles.get(sid, "")
+            row["session_exists"] = sid in workflow_titles
+            row["source_kind"] = "workflow"
+            row["source_label"] = "自定义流程"
+        elif sk == "goal" and sid:
+            row["session_title"] = goal_titles.get(sid, "")
+            row["session_exists"] = sid in goal_titles
+            row["source_kind"] = "goal"
+            row["source_label"] = "目标复盘"
         else:
             row["session_title"] = ""
             row["session_exists"] = False
+            req_k = str(row.get("request_key") or "")
+            if req_k.startswith("goal_due_"):
+                gid = req_k.removeprefix("goal_due_")
+                row["session_kind"] = "goal"
+                row["session_id"] = gid
+                row["session_title"] = goal_titles.get(gid, "")
+                row["session_exists"] = gid in goal_titles
+                row["source_kind"] = "goal"
+                row["source_label"] = "目标复盘"
+            else:
+                row["source_kind"] = "standalone"
+                row["source_label"] = "轻定时"
         if include_runs:
             row["recent_runs"] = runs_by_sched.get(row["id"], [])
         out.append(row)
@@ -458,6 +500,12 @@ def _normalize_spec(db, data: dict, *, existing: dict | None = None) -> dict:
             raise Problem("关联会话与所属项目不一致")
     elif session_kind == "thread":
         one(db, "SELECT id FROM agent_threads WHERE id=?", (session_id,))
+    elif session_kind == "workflow":
+        from . import my_workflows
+        my_workflows.ensure_schema(db)
+        one(db, "SELECT id FROM my_workflows WHERE id=? AND archived=0", (session_id,))
+    elif session_kind == "goal":
+        one(db, "SELECT id FROM goals WHERE id=?", (session_id,))
 
     session_mode = str(data.get("session_mode") if data.get("session_mode") is not None else (existing["session_mode"] if existing else "followup")).strip().lower() or "followup"
     if session_mode not in SESSION_MODES:
@@ -495,7 +543,7 @@ def _default_criteria(flow: str) -> str:
     return "完整回应交办内容，注明依据和待验证事项"
 
 
-def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False) -> str | None:
+def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False, store_root=None) -> str | None:
     scheduled_for = cur_ts if manual else int(s.get("next_run_at") or cur_ts)
     dup = db.execute(
         "SELECT task_id FROM schedule_runs WHERE schedule_id=? AND scheduled_for=?",
@@ -508,71 +556,101 @@ def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False) -> str | Non
     run_status = "triggered"
     run_summary = ""
 
-    use_followup = (
-        s.get("session_kind") == "task"
-        and bool(s.get("session_id"))
-        and s.get("session_mode") == "followup"
-    )
-    if use_followup:
-        t_row = db.execute("SELECT id, status FROM tasks WHERE id=?", (s["session_id"],)).fetchone()
-        if t_row:
-            if t_row["status"] in ("running", "publishing"):
-                if manual:
-                    raise Problem("关联会话当前正在执行中，请等待本轮完成后再立即运行", 409)
-                db.execute(
-                    "UPDATE schedules SET next_run_at=?, last_error=?, updated=? WHERE id=?",
-                    (cur_ts + 30, "关联会话仍在执行中，30 秒后重试", cur_ts, s["id"]),
+    if s.get("session_kind") == "workflow" and s.get("session_id"):
+        from . import my_workflows
+        my_workflows.ensure_schema(db)
+        wf_row = db.execute(
+            "SELECT id, enabled FROM my_workflows WHERE id=? AND archived=0",
+            (s["session_id"],),
+        ).fetchone()
+        if not wf_row:
+            raise Problem("关联的自定义流程已删除", 404)
+        wf_run = my_workflows.start_workflow_run(
+            db,
+            store_root,
+            s["session_id"],
+            {
+                "input": s.get("instructions") or "",
+                "trigger_source": "manual" if manual else "schedule",
+            },
+        )
+        triggered_task_id = str(wf_run.get("id") or "")
+        wf_st = str(wf_run.get("status") or "done")
+        if wf_st == "waiting_gate":
+            run_status = "pending"
+            run_summary = "流程已运行至人工审核点，等待拍板"
+        elif wf_st == "failed":
+            run_status = "failed"
+            run_summary = f"流程执行失败：{str(wf_run.get('error') or '')[:80]}"
+        else:
+            run_status = "triggered"
+            run_summary = "已自动运行自定义流程"
+    else:
+        use_followup = (
+            s.get("session_kind") == "task"
+            and bool(s.get("session_id"))
+            and s.get("session_mode") == "followup"
+        )
+        if use_followup:
+            t_row = db.execute("SELECT id, status FROM tasks WHERE id=?", (s["session_id"],)).fetchone()
+            if t_row:
+                if t_row["status"] in ("running", "publishing"):
+                    if manual:
+                        raise Problem("关联会话当前正在执行中，请等待本轮完成后再立即运行", 409)
+                    db.execute(
+                        "UPDATE schedules SET next_run_at=?, last_error=?, updated=? WHERE id=?",
+                        (cur_ts + 30, "关联会话仍在执行中，30 秒后重试", cur_ts, s["id"]),
+                    )
+                    return None
+                res = continue_task(
+                    db,
+                    s["session_id"],
+                    {
+                        "prompt": s["instructions"],
+                        "agent": s["agent"],
+                        "exec_mode": s.get("exec_mode") or "full",
+                    },
                 )
-                return None
-            res = continue_task(
+                triggered_task_id = s["session_id"]
+                run_summary = f"在关联会话推进第 {res.get('round', '')} 轮"
+            else:
+                use_followup = False
+
+        if not use_followup:
+            next_num = int(s.get("run_count") or 0) + 1
+            title = s["title"] if (s["repeat_kind"] == "once" and next_num == 1) else f"{s['title']} · 第 {next_num} 次"
+            body = s["instructions"]
+            if s.get("session_kind") == "thread" and s.get("session_id"):
+                th = db.execute("SELECT title FROM agent_threads WHERE id=?", (s["session_id"],)).fetchone()
+                if th and th["title"]:
+                    body = f"[关联会话：{th['title']}]\n\n{body}"
+            flow = s.get("flow") if s.get("flow") in FLOWS else infer_flow(title, body, agent=s["agent"], exec_mode=s.get("exec_mode") or "full")
+            cid = create_candidate(
                 db,
-                s["session_id"],
                 {
-                    "prompt": s["instructions"],
+                    "line": s["line"],
+                    "title": title[:180],
+                    "body": body[:40000],
+                    "flow": flow,
+                    "criteria": _default_criteria(flow),
                     "agent": s["agent"],
+                    "reviewer": "auto",
+                    "target": "",
                     "exec_mode": s.get("exec_mode") or "full",
                 },
+                source=f"schedule:{s['id']}",
+                external=f"{s['id']}:{scheduled_for}",
             )
-            triggered_task_id = s["session_id"]
-            run_summary = f"在关联会话推进第 {res.get('round', '')} 轮"
-        else:
-            use_followup = False
-
-    if not use_followup:
-        next_num = int(s.get("run_count") or 0) + 1
-        title = s["title"] if (s["repeat_kind"] == "once" and next_num == 1) else f"{s['title']} · 第 {next_num} 次"
-        body = s["instructions"]
-        if s.get("session_kind") == "thread" and s.get("session_id"):
-            th = db.execute("SELECT title FROM agent_threads WHERE id=?", (s["session_id"],)).fetchone()
-            if th and th["title"]:
-                body = f"[关联会话：{th['title']}]\n\n{body}"
-        flow = s.get("flow") if s.get("flow") in FLOWS else infer_flow(title, body, agent=s["agent"], exec_mode=s.get("exec_mode") or "full")
-        cid = create_candidate(
-            db,
-            {
-                "line": s["line"],
-                "title": title[:180],
-                "body": body[:40000],
-                "flow": flow,
-                "criteria": _default_criteria(flow),
-                "agent": s["agent"],
-                "reviewer": "auto",
-                "target": "",
-                "exec_mode": s.get("exec_mode") or "full",
-            },
-            source=f"schedule:{s['id']}",
-            external=f"{s['id']}:{scheduled_for}",
-        )
-        exec_mode = s.get("exec_mode") or "full"
-        if exec_mode != "full":
-            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + cid, exec_mode))
-        if s.get("confirm_mode") == "auto":
-            confirm(db, [{"id": cid, "version": 1}])
-            run_summary = "已自动触发并派工"
-        else:
-            run_status = "pending"
-            run_summary = "已生成待确认任务"
-        triggered_task_id = cid
+            exec_mode = s.get("exec_mode") or "full"
+            if exec_mode != "full":
+                db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + cid, exec_mode))
+            if s.get("confirm_mode") == "auto":
+                confirm(db, [{"id": cid, "version": 1}])
+                run_summary = "已自动触发并派工"
+            else:
+                run_status = "pending"
+                run_summary = "已生成待确认任务"
+            triggered_task_id = cid
 
     db.execute(
         """INSERT INTO schedule_runs(id, schedule_id, scheduled_for, started_at, task_id, status, summary)
@@ -604,7 +682,7 @@ def _trigger_one(db, s: dict, cur_ts: int, *, manual: bool = False) -> str | Non
     return triggered_task_id
 
 
-def mutate(db, action: str, data: dict, now_ts: int | None = None) -> dict:
+def mutate(db, action: str, data: dict, now_ts: int | None = None, *, store_root=None) -> dict:
     cur_ts = now() if now_ts is None else int(now_ts)
     if action == "create":
         spec = _normalize_spec(db, data)
@@ -690,7 +768,7 @@ def mutate(db, action: str, data: dict, now_ts: int | None = None) -> dict:
         return {"id": sid, "status": target_status, "next_run_at": next_run_at}
 
     if action == "run_now":
-        tid = _trigger_one(db, row, cur_ts, manual=True)
+        tid = _trigger_one(db, row, cur_ts, manual=True, store_root=store_root)
         return {"id": sid, "task_id": tid or "", "status": "triggered"}
 
     if action == "delete":
@@ -713,7 +791,7 @@ def tick_due(store, now_ts: int | None = None) -> int:
         )
         for s in due:
             try:
-                tid = _trigger_one(db, s, cur_ts, manual=False)
+                tid = _trigger_one(db, s, cur_ts, manual=False, store_root=store.root)
                 if tid:
                     triggered += 1
             except Exception as exc:

@@ -634,7 +634,7 @@ function relativeTime(ts){
 function modeSwitcher(activeMode){
   return `<div class="mode-switch" role="tablist" aria-label="主舞台视图切换">`+
     `<button type="button" role="tab" class="mode-tab ${activeMode==='office'?'active':''}" aria-selected="${activeMode==='office'}" data-cmd="mode" data-key="office" data-tip="像素办公室全景调度" data-tip-pos="bottom">${ICONS.office}<span>办公室调度</span></button>`+
-    `<button type="button" role="tab" class="mode-tab ${activeMode==='workflow'?'active':''}" aria-selected="${activeMode==='workflow'}" data-cmd="mode" data-key="workflow" data-tip="创建、管理与编排我的工作流" data-tip-pos="bottom">${ICONS.branch}<span>我的工作流</span></button>`+
+    `<button type="button" role="tab" class="mode-tab ${activeMode==='workflow'?'active':''}" aria-selected="${activeMode==='workflow'}" data-cmd="mode" data-key="workflow" data-tip="配置默认流程与自定义流程" data-tip-pos="bottom">${ICONS.branch}<span>工作流</span></button>`+
     `<button type="button" role="tab" class="mode-tab ${activeMode==='session'?'active':''}" aria-selected="${activeMode==='session'}" data-cmd="mode" data-key="session" data-tip="沉浸式全屏任务会话" data-tip-pos="bottom">${ICONS.chat}<span>会话</span></button>`+
     `</div>`;
 }
@@ -3988,8 +3988,49 @@ function todoComposerHtml(){
     `</div>`+
   `</form>`;
 }
+function todoWorkflowGateCard(g){
+  const preview=(g.preview||g.gate_prompt||'等待你确认放行后继续执行').replace(/\s+/g,' ').trim();
+  const metaParts=[g.line?org(g.line):'',esc(g.node_title||'人工审核'),g.started_at?time(g.started_at):''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
+  const gateKey=`${g.run_id}:${Number(g.revision||1)}`;
+  return `<article class="todo-card is-candidate is-wf-gate" data-todo-kind="workflow_gate" data-todo-id="${esc(g.run_id)}">`+
+    `<div class="todo-row-main">`+
+      `<div class="todo-row-top">${todoSt('info','流程审核')}<button type="button" class="todo-card-title" data-cmd="mwopengate" data-key="${esc(g.workflow_id)}">${esc(g.workflow_name||'自定义流程')}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-sub"><p class="todo-card-summary">${esc(preview)}</p></div>`+
+    `</div>`+
+    `<div class="todo-card-acts">${button('查看流程','mwopengate',g.workflow_id,'btn-ghost btn-sm')}${button('打回','todowfgatereject',gateKey,'btn-ghost btn-sm')}${button('✓ 放行继续','todowfgateapprove',gateKey,'primary btn-sm')}</div>`+
+    `</article>`;
+}
+function todoAutopilotStripHtml(){
+  const dig=data?.autopilot_digest||{};
+  const mode=String(data?.workflow_hub?.autopilot_mode||dig.autopilot_mode||'checkpoint')==='full_auto'?'full_auto':'checkpoint';
+  const isFull=mode==='full_auto';
+  const modeLabel=isFull?'全自动托管':'关键点确认';
+  const done24=Number(dig.done_24h||0);
+  const running=Number(dig.running_tasks||0);
+  const sched24=Number(dig.schedule_runs_24h||0);
+  const wf24=Number(dig.workflow_runs_24h||0);
+  const goals=Number(dig.active_goals||0);
+  const parts=[
+    running?`运行中 ${running}`:'',
+    done24?`24h 完成 ${done24}`:'',
+    sched24?`定时触发 ${sched24}`:'',
+    wf24?`流程运行 ${wf24}`:'',
+    goals?`活跃目标 ${goals}`:'',
+  ].filter(Boolean);
+  const summaryText=parts.length?parts.join(' · '):'常规收集、拆解与自检静默推进，关键节点汇总于此';
+  return `<div class="todo-autopilot-strip">`+
+    `<button type="button" class="todo-ap-mode-btn ${isFull?'is-warn':''}" data-cmd="autopilotmenu" aria-haspopup="menu" title="切换默认推进挡位">`+
+      `<i class="todo-ap-dot ${isFull?'is-warn':''}" aria-hidden="true"></i>`+
+      `<span>${esc(modeLabel)}</span>`+
+      `<span class="todo-ap-caret" aria-hidden="true">▾</span>`+
+    `</button>`+
+    `<span class="todo-ap-summary truncate">${esc(summaryText)}</span>`+
+    `<button type="button" class="todo-ap-link" data-cmd="mwopenhub">默认流程 ›</button>`+
+  `</div>`;
+}
 function todayView(){
   const g=groups(),cs=g.candidates;
+  const pendingGates=(data?.pending_workflow_gates||[]).filter(x=>!line||!x.line||x.line===line);
   const dateMeta=new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'});
   const topActions=button('回到对话','page','agent','btn-ghost')+button('最近交付','tab','done','btn-ghost')+button('＋ 新建交办','new');
   if(detailId){
@@ -4001,7 +4042,8 @@ function todayView(){
   }
   const blocked=g.blocked;
   const review=g.done.filter(t=>!t.acked_at);
-  const totalTodo=blocked.length+cs.length+review.length;
+  const candTotal=cs.length+pendingGates.length;
+  const totalTodo=blocked.length+candTotal+review.length;
   const hasEngine=typeof hasEnabledCliAgent==='function'
     ?hasEnabledCliAgent()
     :((data?.agents||[]).some(a=>a&&a!=='local'&&a!=='grokbot')||(typeof enabledModelAgentEntries==='function'&&enabledModelAgentEntries().length>0));
@@ -4009,7 +4051,7 @@ function todayView(){
   const filterItems=[
     {k:'all',label:'全部待办',count:totalTodo,tone:''},
     {k:'blocked',label:'需接管',count:blocked.length,tone:blocked.length?'has-warn':''},
-    {k:'candidates',label:'待拍板',count:cs.length,tone:cs.length?'has-info':''},
+    {k:'candidates',label:'待拍板',count:candTotal,tone:candTotal?'has-info':''},
     {k:'review',label:'待验收',count:review.length,tone:review.length?'has-ok':''},
     ...(activeTab==='done'?[{k:'done',label:'最近交付',count:g.done.length,tone:''}]:[]),
   ];
@@ -4027,9 +4069,13 @@ function todayView(){
     const weeklyPackets=data.weekly_packets||[];
     const normalCands=showCand?cs.filter(c=>!weeklyPackets.some(p=>p.candidate===c.id)):[];
     const weeklyCands=showCand?cs.filter(c=>weeklyPackets.some(p=>p.candidate===c.id)):[];
+    const candRows=[
+      ...(showCand?pendingGates.map(todoWorkflowGateCard):[]),
+      ...normalCands.map(c=>todoCandidateCard(c,cs.length)),
+    ];
     const activeGroups=[
       showBlocked&&blocked.length?{label:'需接管',count:blocked.length,rows:blocked.map(todoBlockedCard),extra:''}:null,
-      showCand&&cs.length?{label:'待拍板',count:cs.length,rows:normalCands.map(c=>todoCandidateCard(c,cs.length)),extra:weeklyCands.map(c=>todoCandidateCard(c,cs.length)).join('')}:null,
+      showCand&&candTotal?{label:'待拍板',count:candTotal,rows:candRows,extra:weeklyCands.map(c=>todoCandidateCard(c,cs.length)).join('')}:null,
       showReview&&review.length?{label:'待验收',count:review.length,rows:review.map(todoReviewCard),extra:''}:null,
     ].filter(Boolean);
     const showHeads=activeTab==='all'&&activeGroups.length>1;
@@ -4040,9 +4086,9 @@ function todayView(){
     });
   }
   const emptyMap={
-    all:['当下没有需要你处理的事','在下方直接派发新任务，或等待 Agent 完成汇报。',button('前往像素办公室','page','office','btn-ghost btn-sm')],
+    all:['当下没有需要你拍板的事','常规任务与流程正在后台静默推进；可在下方直接派活，或去像素办公室查看实时进展。',button('前往像素办公室','page','office','btn-ghost btn-sm')],
     blocked:['暂无需要接管的事项','没有执行阻塞或人工验证停靠。',''],
-    candidates:['暂无待拍板事项','所有草稿或采集线索均已确认或归档。',''],
+    candidates:['暂无待拍板事项','所有草稿、线索与流程审核点均已处理。',''],
     review:['暂无待验收交付','Agent 完成任务后会出现在这里等你签收。',''],
     done:['暂无交付结果','已验收的交付物会出现在这里。',''],
   };
@@ -4050,7 +4096,7 @@ function todayView(){
   const feedHtml=sections.length
     ?`<div class="todo-feed">${sections.join('')}</div>`
     :`<div class="todo-feed"><div class="todo-zen-empty"><h3>${esc(empTitle)}</h3><p>${esc(empDesc)}</p>${empAct}</div></div>`;
-  return topbar('我的待办',topActions,dateMeta)+`<div class="todo-workspace"><div class="todo-scroll"><div class="todo-scroll-inner">${alertHtml}${filterBarHtml}${feedHtml}</div></div><div class="todo-composer-dock">${todoComposerHtml()}</div></div>`;
+  return topbar('我的待办',topActions,dateMeta)+`<div class="todo-workspace"><div class="todo-scroll"><div class="todo-scroll-inner">${alertHtml}${todoAutopilotStripHtml()}${filterBarHtml}${feedHtml}</div></div><div class="todo-composer-dock">${todoComposerHtml()}</div></div>`;
 }
 function monitorView(g){
   const items=g[tab],t=items.find(x=>x.id===detailId)||items[0];
@@ -5284,9 +5330,11 @@ function schedulesView(){
   const cur=all.find(s=>s.id===selectedScheduleId)||null;
   const renderListRow=s=>{
     const sel=cur?.id===s.id;
-    const sessTag=s.session_id?(s.session_exists?(s.session_title||'关联会话'):'原会话已移除'):'';
+    const srcKind=s.source_kind||(s.session_kind==='workflow'?'workflow':(s.session_kind==='goal'?'goal':(s.session_id?'session':'standalone')));
+    const srcLbl=s.source_label||(srcKind==='workflow'?'自定义流程':(srcKind==='goal'?'目标复盘':(srcKind==='session'?'关联会话':'轻定时')));
+    const sessTag=s.session_id?(s.session_exists?(s.session_title||srcLbl):'原关联对象已移除'):'';
     return `<button type="button" class="sched-list-item ${sel?'is-active':''}" data-cmd="schedselect" data-key="${esc(s.id)}">
-      <div class="sched-list-row-top"><strong class="truncate">${esc(s.title)}</strong>${s.status==='paused'?'<span class="sched-state-dot is-paused" title="已暂停"></span>':(s.status==='completed'?'<span class="sched-state-dot is-done" title="已完成"></span>':'<span class="sched-state-dot is-active" title="运行中"></span>')}</div>
+      <div class="sched-list-row-top"><strong class="truncate">${esc(s.title)}</strong>${srcKind!=='standalone'?`<span class="sched-src-tag is-${esc(srcKind)}">${esc(srcLbl)}</span>`:''}${s.status==='paused'?'<span class="sched-state-dot is-paused" title="已暂停"></span>':(s.status==='completed'?'<span class="sched-state-dot is-done" title="已完成"></span>':'<span class="sched-state-dot is-active" title="运行中"></span>')}</div>
       <div class="sched-list-meta truncate">${esc(s.summary||'')} · ${esc(formatScheduleNext(s))}</div>
       ${sessTag?`<div class="sched-list-sess truncate">${ICONS.link}<span>${esc(sessTag)}</span></div>`:''}
     </button>`;
@@ -5294,7 +5342,7 @@ function schedulesView(){
   const renderPresetGrid=()=>`<div class="sched-hero">
     <div class="sched-hero-ico" aria-hidden="true">${ICONS.calendarCheck}</div>
     <h2>定时任务</h2>
-    <p class="hint">按一次性或固定周期自动触发执行；也可以在任意会话内直接挂载与该会话绑定的定时任务。</p>
+    <p class="hint">统一管理所有按时间自动触发的事项：10 秒建轻定时（随时可升级为自定义流程），同时自动汇总带定时触发的自定义流程与目标复盘。</p>
     <div class="sched-preset-grid">
       ${SCHEDULE_PRESETS.map(p=>`<button type="button" class="sched-preset-card" data-cmd="schedpreset" data-key="${esc(p.id)}">
         <span class="sched-preset-ico" aria-hidden="true">${ICONS[p.icon]||ICONS.calendarCheck}</span>
@@ -5306,22 +5354,29 @@ function schedulesView(){
   if(cur){
     const tone=cur.status==='active'?'ok':(cur.status==='paused'?'muted':'ok');
     const stLabel=cur.status==='active'?'运行中':(cur.status==='paused'?'已暂停':'已完成');
+    const srcKind=cur.source_kind||(cur.session_kind==='workflow'?'workflow':(cur.session_kind==='goal'?'goal':(cur.session_id?'session':'standalone')));
+    const srcLbl=cur.source_label||(srcKind==='workflow'?'自定义流程':(srcKind==='goal'?'目标复盘':(srcKind==='session'?'关联会话':'轻定时')));
     const sessBtn=cur.session_kind&&cur.session_id&&cur.session_exists
-      ?(cur.session_kind==='task'
-        ?`<button type="button" class="sched-session-link" data-cmd="session" data-key="task:${esc(cur.session_id)}">${ICONS.link}<span>关联任务会话 · ${esc(cur.session_title||cur.session_id)}</span><span class="sched-link-go">打开会话 ›</span></button>`
-        :`<button type="button" class="sched-session-link" data-cmd="thread" data-key="${esc(cur.session_id)}">${ICONS.link}<span>关联对话 · ${esc(cur.session_title||cur.session_id)}</span><span class="sched-link-go">打开对话 ›</span></button>`)
-      :(cur.session_id?`<div class="sched-session-link is-missing">${ICONS.link}<span>关联会话已删除，后续将作为独立任务执行</span></div>`:'');
+      ?(cur.session_kind==='workflow'
+        ?`<button type="button" class="sched-session-link" data-cmd="mwopenworkflow" data-key="${esc(cur.session_id)}">${ICONS.branch}<span>关联自定义流程 · ${esc(cur.session_title||cur.session_id)}</span><span class="sched-link-go">打开流程画布 ›</span></button>`
+        :(cur.session_kind==='goal'
+          ?`<button type="button" class="sched-session-link" data-cmd="page" data-key="projects">${ICONS.target}<span>所属长期目标 · ${esc(cur.session_title||cur.session_id)}</span><span class="sched-link-go">查看目标 ›</span></button>`
+          :(cur.session_kind==='task'
+            ?`<button type="button" class="sched-session-link" data-cmd="session" data-key="task:${esc(cur.session_id)}">${ICONS.link}<span>关联任务会话 · ${esc(cur.session_title||cur.session_id)}</span><span class="sched-link-go">打开会话 ›</span></button>`
+            :`<button type="button" class="sched-session-link" data-cmd="thread" data-key="${esc(cur.session_id)}">${ICONS.link}<span>关联对话 · ${esc(cur.session_title||cur.session_id)}</span><span class="sched-link-go">打开对话 ›</span></button>`)))
+      :(cur.session_id?`<div class="sched-session-link is-missing">${ICONS.link}<span>关联对象已删除，后续将作为独立任务执行</span></div>`:'');
     const runs=Array.isArray(cur.recent_runs)?cur.recent_runs:[];
     mainHtml=`<article class="sched-detail">
       <div class="sched-detail-head">
         <div>
-          <div class="marks">${org(cur.line)}${pill(stLabel,tone)}<span class="chip">${esc(cur.summary||'')}</span><span class="chip">${esc(agentDisplayLabel(cur.agent||'auto'))}</span><span class="chip">${cur.confirm_mode==='pending'?'先入待确认':'到期自动执行'}</span></div>
+          <div class="marks">${org(cur.line)}${pill(stLabel,tone)}<span class="chip">${esc(srcLbl)}</span><span class="chip">${esc(cur.summary||'')}</span>${srcKind==='workflow'?'':`<span class="chip">${esc(agentDisplayLabel(cur.agent||'auto'))}</span><span class="chip">${cur.confirm_mode==='pending'?'先入待确认':'到期自动执行'}</span>`}</div>
           <h2>${esc(cur.title)}</h2>
           <p class="hint">${esc(formatScheduleNext(cur))}${cur.run_count?` · 已触发 ${cur.run_count} 次`:''}${cur.last_run_at?` · 上次 ${time(cur.last_run_at)}`:''}</p>
         </div>
         <div class="actions">
           ${button('立即运行','schedrunnow',cur.id,'primary')}
-          ${button('编辑','schededit',cur.id)}
+          ${srcKind==='standalone'?button('升级为自定义流程','schedupgrade',cur.id):''}
+          ${srcKind==='workflow'?button('编辑流程','mwopenworkflow',cur.session_id):button('编辑','schededit',cur.id)}
           ${cur.status!=='completed'?button(cur.status==='active'?'暂停':'恢复','schedtoggle',cur.id):''}
           ${button('删除','scheddelete',cur.id,'btn-danger-ghost')}
         </div>
@@ -5329,17 +5384,20 @@ function schedulesView(){
       ${cur.last_error?`<div class="warn-note">上次调度提示：${esc(cur.last_error)}</div>`:''}
       ${sessBtn}
       <div class="sched-inst-card">
-        <div class="sched-inst-label">执行指令</div>
+        <div class="sched-inst-label">${srcKind==='workflow'?'触发输入说明':'执行指令'}</div>
         <pre class="sched-inst-body">${esc(cur.instructions)}</pre>
       </div>
       <div class="sched-runs-sec">
         <div class="sched-runs-head"><h3>最近执行记录</h3>${runs.length?`<small class="hint">最近 ${runs.length} 次</small>`:''}</div>
         ${runs.length?`<div class="sched-runs-list">${runs.map(r=>{
-          const rLbl=r.status==='pending'?'待确认':'已触发';
+          const rLbl=r.status==='pending'?'待审核/确认':'已触发';
           const canOpen=Boolean(r.task_id);
+          const openBtn=srcKind==='workflow'&&cur.session_id
+            ?button('查看流程运行','mwopengate',cur.session_id,'btn-ghost btn-sm')
+            :(canOpen?button('查看会话','session','task:'+r.task_id,'btn-ghost btn-sm'):'');
           return `<div class="sched-run-row">
             <div class="sched-run-info"><strong>${esc(r.task_title||cur.title)}</strong><small>${time(r.started_at)} · ${esc(r.summary||rLbl)}</small></div>
-            ${canOpen?button('查看会话','session','task:'+r.task_id,'btn-ghost btn-sm'):''}
+            ${openBtn}
           </div>`;
         }).join('')}</div>`:`<p class="hint">尚未触发过。点击右上角「立即运行」可立刻测试一次。</p>`}
       </div>

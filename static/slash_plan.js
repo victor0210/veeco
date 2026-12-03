@@ -1264,7 +1264,7 @@
             ${org(g.line)}
             ${pill(st.label, st.tone)}
             ${g.autonomy === 'auto' ? '<span class="chip">全自动</span>' : ''}
-            ${g.schedule_id ? '<span class="chip">自动复盘</span>' : ''}
+            ${g.schedule_id ? `<button type="button" class="chip goal-sched-chip" data-cmd="schedopen" data-key="${_esc(g.schedule_id)}" title="查看关联的定时复盘任务">自动复盘 ›</button>` : ''}
           </div>
           <button type="button" class="icon-btn goal-more-btn" data-goal-menu="${_esc(g.id)}" aria-label="目标更多操作" aria-haspopup="menu">${_ico('moreDots')}</button>
         </div>
@@ -1443,7 +1443,7 @@
       const html = `<div class="goal-detail-modal">
         <div class="goal-propose-meta">
           ${org(g.line)} ${pill(st.label, st.tone)}
-          ${g.due ? `<span class="chip">复盘 ${_esc(g.due)}</span>` : ''}
+          ${g.due ? (g.schedule_id ? `<button type="button" class="chip goal-sched-chip" data-cmd="schedopen" data-key="${_esc(g.schedule_id)}">复盘 ${_esc(g.due)} ›</button>` : `<span class="chip">复盘 ${_esc(g.due)}</span>`) : ''}
         </div>
         <h3>${_esc(g.title)}</h3>
         ${g.summary ? `<p class="hint">${_esc(g.summary)}</p>` : ''}

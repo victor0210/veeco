@@ -13,6 +13,21 @@ PHASE_GROUPS = ("ingest", "triage", "goal", "plan", "execute", "review", "distil
 GATE_MODES = ("auto", "confirm", "bypass")
 INGEST_MODES = ("hybrid", "manual_only")
 SKILL_MODES = ("auto", "pin", "off")
+AUTOPILOT_MODES = ("checkpoint", "full_auto")
+AUTOPILOT_MODE_META = (
+    {
+        "id": "checkpoint",
+        "label": "关键点确认",
+        "description": "常规收集、拆解、执行与自检自动推进，仅在方向拍板、高风险操作或异常时问我",
+        "tone": "default",
+    },
+    {
+        "id": "full_auto",
+        "label": "全自动托管",
+        "description": "已授权范围内端到端自动推进并发布，仅在阻塞卡点或最终结案时提醒",
+        "tone": "warn",
+    },
+)
 PRESET_GUARDRAIL_RULES = (
     "改数据库/迁移",
     "删除/覆盖文件",
@@ -628,6 +643,7 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
             "version": 1,
             "template_id": "quick_3",
             "name": "极简 3 步闭环",
+            "autopilot_mode": "checkpoint",
             "architect_note": "",
             "stages": stages,
             "edges": _default_edges_for_stages(stages),
@@ -750,10 +766,17 @@ def normalize_workflow_hub(raw, routing_policy: dict | None = None, *, strict: b
     raw_edges = raw.get("edges") if isinstance(raw, dict) and "edges" in raw else None
     edges = _normalize_edges(raw_edges, stage_ids, cleaned, strict=strict)
 
+    raw_ap = str(raw.get("autopilot_mode") or "checkpoint").strip().lower()
+    if raw_ap not in AUTOPILOT_MODES:
+        if strict:
+            raise Problem("无效的自动推进模式", 400)
+        raw_ap = "checkpoint"
+
     return {
         "version": 1,
         "template_id": _clean_text(raw.get("template_id") or "", 32),
         "name": _clean_text(raw.get("name") or "极简 3 步闭环", 64) or "极简 3 步闭环",
+        "autopilot_mode": raw_ap,
         "architect_note": _clean_text(raw.get("architect_note") or "", 400),
         "stages": cleaned,
         "edges": edges,
@@ -829,7 +852,50 @@ def _collect_telemetry(db, store_root: Path | str | None = None, *, fast: bool =
     elif store_root:
         cred_file = Path(store_root) / "feishu_credentials.json"
         telem["feishu_ready"] = cred_file.is_file()
+    telem["channels_connected"] = bool(telem.get("sources_enabled") or telem.get("feishu_ready"))
     return telem
+
+
+def get_autopilot_digest(db, store_root: Path | str | None = None) -> dict:
+    """Return compact quiet-run summary for Today / Key Decisions view."""
+    stored = _load_stored_hub(db)
+    cfg = normalize_workflow_hub(stored, None)
+    telem = _collect_telemetry(db, store_root, fast=True)
+    since = now() - 86400
+    digest = {
+        "autopilot_mode": cfg.get("autopilot_mode") or "checkpoint",
+        "channels_connected": bool(telem.get("channels_connected")),
+        "done_24h": 0,
+        "running_tasks": int(telem.get("running_tasks") or 0),
+        "active_goals": int(telem.get("active_goals") or 0),
+        "schedule_runs_24h": 0,
+        "workflow_runs_24h": 0,
+        "pending_gates": 0,
+    }
+    if db is None:
+        return digest
+    try:
+        digest["done_24h"] = int(db.execute(
+            "SELECT count(*) FROM tasks WHERE status='done' AND updated>=?", (since,)
+        ).fetchone()[0])
+    except Exception:
+        pass
+    try:
+        digest["schedule_runs_24h"] = int(db.execute(
+            "SELECT count(*) FROM schedule_runs WHERE started_at>=?", (since,)
+        ).fetchone()[0])
+    except Exception:
+        pass
+    try:
+        digest["workflow_runs_24h"] = int(db.execute(
+            "SELECT count(*) FROM my_workflow_runs WHERE started_at>=?", (since,)
+        ).fetchone()[0])
+        digest["pending_gates"] = int(db.execute(
+            "SELECT count(*) FROM my_workflow_runs WHERE status='waiting_gate'"
+        ).fetchone()[0])
+    except Exception:
+        pass
+    return digest
 
 
 def get_workflow_hub(db, store_root: Path | str | None = None, *, fast: bool = False) -> dict:
@@ -880,10 +946,13 @@ def get_workflow_hub(db, store_root: Path | str | None = None, *, fast: bool = F
             except Exception:
                 avail_skills = []
 
+    telem = _collect_telemetry(db, store_root, fast=fast)
     return {
         **cfg,
+        "autopilot_modes": list(AUTOPILOT_MODE_META),
+        "channels_connected": bool(telem.get("channels_connected")),
         "phase_meta": PHASE_GROUP_META,
-        "telemetry": _collect_telemetry(db, store_root, fast=fast),
+        "telemetry": telem,
         "recent_tips": recent_tips,
         "recent_workflows": recent_workflows,
         "available_skills": avail_skills,
@@ -938,7 +1007,15 @@ def save_workflow_hub(db, store_root: Path | str | None, payload: dict) -> dict:
         return get_workflow_hub(db, store_root)
 
     routing_policy = providers.get_routing_policy(db)
-    norm = normalize_workflow_hub(payload, routing_policy=routing_policy, strict=True)
+    effective_payload = dict(payload)
+    if "stages" not in effective_payload and "autopilot_mode" in effective_payload:
+        cur_cfg = normalize_workflow_hub(_load_stored_hub(db), routing_policy=routing_policy)
+        effective_payload = {**cur_cfg, **effective_payload}
+    elif "autopilot_mode" not in effective_payload:
+        prev = _load_stored_hub(db)
+        if isinstance(prev, dict) and prev.get("autopilot_mode") in AUTOPILOT_MODES:
+            effective_payload["autopilot_mode"] = prev["autopilot_mode"]
+    norm = normalize_workflow_hub(effective_payload, routing_policy=routing_policy, strict=True)
     norm["updated_at"] = now()
     db.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",

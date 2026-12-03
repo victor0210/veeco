@@ -12,7 +12,7 @@ const empty = (title,body,action='')=>'<div class="empty"><h3>'+esc(title)+'</h3
 const statuses={queued:'待执行',running:'执行中',waiting:'等待材料或复查',paused:'已暂停',blocked:'需处理',done:'已交付',publishing:'发布核实中',remote:'等待云端回执'};
 const flows={quick:'快速回复',brief:'文稿交付',research:'调研报告',build:'研发交付',archive:'原文归档'};
 const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSeek',antigravity:'Antigravity',grokbot:'Grok Bot','model:openai':'OpenAI 模型','model:anthropic':'Anthropic 模型','model:gemini':'Gemini 模型','model:grok':'Grok 模型','model:deepseek':'DeepSeek 模型','model:qwen':'通义千问','model:custom':'自定义模型'};
-const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'我的工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
+const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
 const usageViewState={days:30,line:'',data:null,loading:false};
 const ctxAgentDockState={threads:{},open:{},sending:'',drafts:{},proposalOv:{}};
 async function sendContextualAgentTurn(pageCtx,rawText){
@@ -1595,6 +1595,7 @@ function openItemMenu(itemKey,triggerEl){
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
+  closeAutopilotMenu();
   if(typeof closeBriefingMenu==='function')closeBriefingMenu();
   closeAgentPlusMenu();
   closeOrgViewMenu();
@@ -1660,6 +1661,7 @@ function openOrgMenu(lineId,triggerEl){
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
+  closeAutopilotMenu();
   if(typeof closeBriefingMenu==='function')closeBriefingMenu();
   closeAgentPlusMenu();
   closeItemMenu();
@@ -1753,6 +1755,7 @@ function openOrgViewMenu(triggerEl){
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
+  closeAutopilotMenu();
   closeAgentPlusMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
@@ -1834,6 +1837,7 @@ function openSessionMenu(triggerEl){
       }
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="task:${esc(task.id)}">${ICONS.compose}<span>重命名任务</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(task.id)}">${ICONS.calendarCheck}<span>创建定时任务</span></button>`);
+      items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="tasksaveworkflow" data-key="${esc(task.id)}">${ICONS.branch}<span>存为自定义流程</span></button>`);
       if(hasDel){
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sessiontrace" data-key="${esc(task.id)}">${ICONS.clock}<span>查看执行与验收过程</span></button>`);
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="copy" data-key="${esc(task.id)}">${ICONS.copy}<span>复制正文</span></button>`);
@@ -1895,6 +1899,52 @@ function openSessionMenu(triggerEl){
   menu.style.top=top+'px';
 }
 
+function closeAutopilotMenu(){
+  const m=document.getElementById('apAutopilotMenu');
+  if(m)m.remove();
+  document.querySelectorAll('[data-cmd="autopilotmenu"]').forEach(b=>{b.classList.remove('is-active');b.setAttribute('aria-expanded','false');});
+}
+function openAutopilotMenu(triggerEl){
+  const existing=document.getElementById('apAutopilotMenu');
+  if(existing){closeAutopilotMenu();return;}
+  closeAutopilotMenu();
+  closeSessionMenu();
+  closeItemMenu();
+  closeOrgMenu();
+  closeBriefingMenu();
+  const mode=String(data?.workflow_hub?.autopilot_mode||data?.autopilot_digest?.autopilot_mode||'checkpoint')==='full_auto'?'full_auto':'checkpoint';
+  const shieldOk='<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.8-4-1.5-7-5.3-7-9.8V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.6-3.8"/></svg>';
+  const shieldWarn='<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.8-4-1.5-7-5.3-7-9.8V6l7-3z"/><path d="M12 8.5v4.2"/><circle cx="12" cy="15.8" r="0.8" fill="currentColor" stroke="none"/></svg>';
+  const chk='<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const opts=[
+    {id:'checkpoint',label:'关键点确认',desc:'常规收集、拆解、执行与自检自动推进，仅在方向拍板、高风险操作或异常时问我',tone:'default',icon:shieldOk},
+    {id:'full_auto',label:'全自动托管',desc:'已授权范围内端到端自动推进并发布，仅在阻塞卡点或最终结案时提醒',tone:'warn',icon:shieldWarn},
+  ];
+  const menu=document.createElement('div');
+  menu.id='apAutopilotMenu';
+  menu.className='ap-autopilot-menu';
+  menu.setAttribute('role','menu');
+  menu.setAttribute('aria-label','切换自动推进模式');
+  menu.innerHTML=opts.map(o=>{
+    const act=mode===o.id;
+    return `<button type="button" role="menuitemradio" aria-checked="${act?'true':'false'}" class="ap-autopilot-opt is-tone-${o.tone} ${act?'is-active':''}" data-cmd="autopilotmode" data-key="${o.id}">
+      <span class="ap-autopilot-ico">${o.icon}</span>
+      <span class="ap-autopilot-copy"><strong>${esc(o.label)}</strong><small>${esc(o.desc)}</small></span>
+      <span class="ap-autopilot-check" aria-hidden="true">${act?chk:''}</span>
+    </button>`;
+  }).join('');
+  document.body.appendChild(menu);
+  const btn=triggerEl||document.querySelector('[data-cmd="autopilotmenu"]');
+  if(btn){btn.classList.add('is-active');btn.setAttribute('aria-expanded','true');}
+  const rect=btn?zoomedRect(btn):{left:120,right:240,top:60,bottom:92};
+  const {w:vw,h:vh}=zoomedViewport();
+  const mw=menu.offsetWidth||360,mh=menu.offsetHeight||156;
+  const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.left)));
+  const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
+  menu.style.left=left+'px';
+  menu.style.top=top+'px';
+}
+
 function closeBriefingMenu(){
   const m=document.getElementById('apBriefingMenu');
   if(m)m.remove();
@@ -1910,6 +1960,7 @@ function openBriefingMenu(taskId,triggerEl){
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
+  closeAutopilotMenu();
   closeAgentPlusMenu();
   closeOrgViewMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
@@ -1961,6 +2012,7 @@ function openAgentPlusMenu(triggerEl){
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
+  closeAutopilotMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
   if(typeof hideApTooltip==='function')hideApTooltip();
@@ -2406,6 +2458,7 @@ async function command(cmd,key,triggerEl=null){
   if(cmd!=='artifacts'&&typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(cmd!=='itemmenu')closeItemMenu();
   if(cmd!=='sessionmenu')closeSessionMenu();
+  if(cmd!=='autopilotmenu')closeAutopilotMenu();
   if(cmd!=='briefingmenu')closeBriefingMenu();
   if(cmd!=='agentplus')closeAgentPlusMenu();
   if(cmd!=='orgviewmenu'&&cmd!=='sbviewsub')closeOrgViewMenu();
@@ -2599,6 +2652,7 @@ async function command(cmd,key,triggerEl=null){
     case 'sessionmenu':{openSessionMenu(triggerEl);break;}
     case 'sessiontrace':{
       closeSessionMenu();
+  closeAutopilotMenu();
       const el=document.getElementById('sessionProcessDetails');
       if(!el){toast('暂无执行与验收过程记录');break;}
       el.open=true;
@@ -2606,6 +2660,7 @@ async function command(cmd,key,triggerEl=null){
       break;}
     case 'opensettings':{
       closeSessionMenu();
+  closeAutopilotMenu();
       if(modal.open)close();
       if(key==='set-sec-routing:new'&&typeof openRoutingProfileModal==='function'){
         openRoutingProfileModal();
@@ -2633,6 +2688,7 @@ async function command(cmd,key,triggerEl=null){
       break;}
     case 'editroutingprofile':{
       closeSessionMenu();
+  closeAutopilotMenu();
       if(typeof openRoutingProfileModal==='function'){
         openRoutingProfileModal({profileId:key});
       }
@@ -2990,6 +3046,84 @@ async function command(cmd,key,triggerEl=null){
         if(sm)sm.hidden=true;
       }
       break;}
+    case 'schedupgrade':{
+      const res=await api('/api/schedule/upgrade-workflow',{id:key});
+      if(Array.isArray(res?.items))data.my_workflows=res.items;
+      if(Array.isArray(res?.schedules))data.schedules=res.schedules;
+      page='workflow';
+      if(typeof myWorkflowsState!=='undefined'){
+        myWorkflowsState.surface='my';
+        myWorkflowsState.viewMode='canvas';
+        if(res?.workflow){
+          myWorkflowsState.activeId=res.workflow.id;
+          myWorkflowsState.draft=JSON.parse(JSON.stringify(res.workflow));
+          myWorkflowsState.dirty=false;
+        }
+      }
+      render();
+      resetPageScroll();
+      toast('已升级为自定义流程，并保留原定时触发');
+      break;}
+    case 'tasksaveworkflow':{
+      closeSessionMenu();
+  closeAutopilotMenu();
+      const res=await api('/api/my-workflows/from-task',{task_id:key});
+      if(Array.isArray(res?.items))data.my_workflows=res.items;
+      page='workflow';
+      if(typeof myWorkflowsState!=='undefined'){
+        myWorkflowsState.surface='my';
+        myWorkflowsState.viewMode='canvas';
+        if(res?.workflow){
+          myWorkflowsState.activeId=res.workflow.id;
+          myWorkflowsState.draft=JSON.parse(JSON.stringify(res.workflow));
+          myWorkflowsState.dirty=false;
+        }
+      }
+      render();
+      resetPageScroll();
+      toast('已将本次任务沉淀为自定义流程');
+      break;}
+    case 'autopilotmenu':{
+      openAutopilotMenu(triggerEl);
+      break;}
+    case 'autopilotmode':{
+      closeAutopilotMenu();
+      const nextMode=key==='full_auto'?'full_auto':'checkpoint';
+      const res=await api('/api/workflow/hub/autopilot',{autopilot_mode:nextMode});
+      if(res?.workflow_hub)data.workflow_hub=res.workflow_hub;
+      if(res?.autopilot_digest)data.autopilot_digest=res.autopilot_digest;
+      render();
+      toast(nextMode==='full_auto'?'已切换为「全自动托管」':'已切换为「关键点确认」');
+      break;}
+    case 'mwopenhub':{
+      closeAutopilotMenu();
+      page='workflow';
+      if(typeof myWorkflowsState!=='undefined')myWorkflowsState.surface='system_hub';
+      render();
+      resetPageScroll();
+      break;}
+    case 'mwopenworkflow':
+    case 'mwopengate':{
+      page='workflow';
+      if(typeof myWorkflowsState!=='undefined'){
+        myWorkflowsState.surface='my';
+        myWorkflowsState.viewMode=cmd==='mwopengate'?'runs':'canvas';
+      }
+      if(typeof _mwSelectWorkflow==='function')_mwSelectWorkflow(key);
+      else render();
+      resetPageScroll();
+      break;}
+    case 'todowfgateapprove':
+    case 'todowfgatereject':{
+      const [rid,rev]=String(key||'').split(':');
+      const decision=cmd==='todowfgateapprove'?'approve':'reject';
+      const res=await api('/api/my-workflows/run/decide',{run_id:rid,revision:Number(rev||1),decision,comment:''});
+      if(Array.isArray(res?.items))data.my_workflows=res.items;
+      if(Array.isArray(res?.pending_workflow_gates))data.pending_workflow_gates=res.pending_workflow_gates;
+      if(res?.autopilot_digest)data.autopilot_digest=res.autopilot_digest;
+      render();
+      toast(decision==='approve'?'已放行该流程并继续执行':'已打回该审核节点');
+      break;}
     case 'page':{
       if(typeof setCtxMaximized==='function')setCtxMaximized(false);
       if(modal.open)close();
@@ -3063,6 +3197,7 @@ async function command(cmd,key,triggerEl=null){
     case 'renameitem':{
       closeItemMenu();
       closeSessionMenu();
+  closeAutopilotMenu();
       const found=findSidebarItem(key);
       if(!found){toast('该条目不存在或已删除');break;}
       const {kind,id,item}=found;
@@ -3125,6 +3260,7 @@ async function command(cmd,key,triggerEl=null){
     case 'deleteitem':{
       closeOrgMenu();
       closeSessionMenu();
+  closeAutopilotMenu();
       closeBriefingMenu();
       const [dkind,...rest]=String(key||'').split(':'),did=rest.join(':');
       if(!dkind||!did)break;
@@ -5251,6 +5387,8 @@ document.addEventListener('pointerdown',e=>{
   if(orgMenu&&!orgMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="orgmenu"]'))closeOrgMenu();
   const sesMenu=document.getElementById('apSessionMenu');
   if(sesMenu&&!sesMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="sessionmenu"]'))closeSessionMenu();
+  const apMenu=document.getElementById('apAutopilotMenu');
+  if(apMenu&&!apMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="autopilotmenu"]'))closeAutopilotMenu();
   const briefMenu=document.getElementById('apBriefingMenu');
   if(briefMenu&&!briefMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="briefingmenu"]'))closeBriefingMenu();
   const plusMenu=document.getElementById('apAgentPlusMenu');
@@ -5267,6 +5405,7 @@ window.addEventListener('resize',()=>{
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
+  closeAutopilotMenu();
   closeBriefingMenu();
   closeAgentPlusMenu();
   closeOrgViewMenu();
@@ -5276,9 +5415,9 @@ window.addEventListener('resize',()=>{
 });
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!window.isImeEnter?.(e)){
-    const hadMenu=Boolean(document.getElementById('apModelParamsPopover')||document.getElementById('apItemMenu')||document.getElementById('apOrgMenu')||document.getElementById('apSessionMenu')||document.getElementById('apBriefingMenu')||document.getElementById('apAgentPlusMenu')||document.getElementById('apOrgViewMenu'));
+    const hadMenu=Boolean(document.getElementById('apModelParamsPopover')||document.getElementById('apItemMenu')||document.getElementById('apOrgMenu')||document.getElementById('apSessionMenu')||document.getElementById('apAutopilotMenu')||document.getElementById('apBriefingMenu')||document.getElementById('apAgentPlusMenu')||document.getElementById('apOrgViewMenu'));
     if(typeof closeModelParamsPopover==='function')closeModelParamsPopover();
-    closeItemMenu();closeOrgMenu();closeSessionMenu();closeBriefingMenu();closeAgentPlusMenu();closeOrgViewMenu();
+    closeItemMenu();closeOrgMenu();closeSessionMenu();closeAutopilotMenu();closeBriefingMenu();closeAgentPlusMenu();closeOrgViewMenu();
     if(hadMenu){e.preventDefault();e.stopImmediatePropagation();}
   }
 });

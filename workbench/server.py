@@ -284,7 +284,9 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "mcp_hub":mcp_hub.list_servers(db, store_root, include_audit=True),
         "providers":prov_state,
         "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True),
+        "autopilot_digest":workflow_hub.get_autopilot_digest(db, store_root),
         "my_workflows":my_workflows.list_my_workflows(db),
+        "pending_workflow_gates":my_workflows.list_pending_workflow_gates(db),
         "my_workflow_registry":my_workflows.get_node_registry(),
         "my_workflow_templates":my_workflows.list_templates(),
         "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop),
@@ -630,14 +632,14 @@ def devices(db, session):
     return rows(db,"SELECT id,name,until,token=? AS current FROM sessions WHERE until>? ORDER BY (token=?) DESC, until DESC",(session,now(),session))
 
 
-def mutate(db,path,data):
+def mutate(db,path,data,store_root=None):
     line = data.get("line")
     if path == "/api/im/weekly":
         return weekly.bind(db,data)
     if path.startswith("/api/workflow/"):
         return workflows.mutate(db,path.removeprefix("/api/workflow/"),data)
     if path.startswith("/api/schedule/"):
-        return schedules.mutate(db,path.removeprefix("/api/schedule/"),data)
+        return schedules.mutate(db,path.removeprefix("/api/schedule/"),data,store_root=store_root)
     if path == "/api/knowledge/bind":
         sk = str(data.get("scope_kind") or "").strip().lower()
         sid = str(data.get("scope_id") or "").strip()
@@ -2168,8 +2170,17 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = {
                             "ok": True,
                             "workflow_hub": hub,
+                            "autopilot_digest": workflow_hub.get_autopilot_digest(db, store.root),
                             "providers": providers.list_providers(db, store.root),
                             "onboarding": providers.get_onboarding_state(db, store.root, local_desktop=local_desktop),
+                        }
+                    elif post and path == "/api/workflow/hub/autopilot":
+                        mode = str(data.get("autopilot_mode") or data.get("mode") or "").strip().lower()
+                        hub = workflow_hub.save_workflow_hub(db, store.root, {"autopilot_mode": mode})
+                        result = {
+                            "ok": True,
+                            "workflow_hub": hub,
+                            "autopilot_digest": workflow_hub.get_autopilot_digest(db, store.root),
                         }
                     elif post and path == "/api/workflow/hub/plan":
                         result = workflow_hub.plan_workflow_from_prompt(db, store.root, data)
@@ -2182,6 +2193,15 @@ def handler(store, secure=False, *, local_desktop=False):
                             **applied,
                             "onboarding": ob,
                             "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)},
+                        }
+                    elif post and path == "/api/schedule/upgrade-workflow":
+                        sid = str(data.get("id") or data.get("schedule_id") or "").strip()
+                        wf = my_workflows.upgrade_schedule_to_workflow(db, sid)
+                        result = {
+                            "ok": True,
+                            "workflow": wf,
+                            "items": my_workflows.list_my_workflows(db),
+                            "schedules": schedules.listing(db),
                         }
                     elif not post and path == "/api/my-workflows/registry":
                         result = {
@@ -2198,25 +2218,43 @@ def handler(store, secure=False, *, local_desktop=False):
                         }
                     elif post and path == "/api/my-workflows/save":
                         wf = my_workflows.save_my_workflow(db, data)
-                        result = {"ok": True, "workflow": wf, "items": my_workflows.list_my_workflows(db)}
+                        result = {"ok": True, "workflow": wf, "items": my_workflows.list_my_workflows(db), "schedules": schedules.listing(db)}
                     elif post and path == "/api/my-workflows/delete":
                         wid = str(data.get("id") or "").strip()
                         my_workflows.delete_my_workflow(db, wid)
-                        result = {"ok": True, "id": wid, "items": my_workflows.list_my_workflows(db)}
+                        result = {"ok": True, "id": wid, "items": my_workflows.list_my_workflows(db), "schedules": schedules.listing(db), "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db)}
                     elif post and path == "/api/my-workflows/duplicate":
                         wid = str(data.get("id") or "").strip()
                         wf = my_workflows.duplicate_my_workflow(db, wid)
+                        result = {"ok": True, "workflow": wf, "items": my_workflows.list_my_workflows(db), "schedules": schedules.listing(db)}
+                    elif post and path == "/api/my-workflows/from-task":
+                        tid = str(data.get("task_id") or data.get("id") or "").strip()
+                        wf = my_workflows.create_workflow_from_task(db, tid)
                         result = {"ok": True, "workflow": wf, "items": my_workflows.list_my_workflows(db)}
                     elif post and path == "/api/my-workflows/plan":
                         result = my_workflows.plan_my_workflow(db, store.root, data)
                     elif post and path == "/api/my-workflows/run":
                         wid = str(data.get("id") or data.get("workflow_id") or "").strip()
                         run = my_workflows.start_workflow_run(db, store.root, wid, data)
-                        result = {"ok": True, "run": run, "workflow": my_workflows.get_my_workflow(db, wid), "items": my_workflows.list_my_workflows(db)}
+                        result = {
+                            "ok": True,
+                            "run": run,
+                            "workflow": my_workflows.get_my_workflow(db, wid),
+                            "items": my_workflows.list_my_workflows(db),
+                            "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db),
+                            "autopilot_digest": workflow_hub.get_autopilot_digest(db, store.root),
+                        }
                     elif post and path == "/api/my-workflows/run/decide":
                         rid = str(data.get("run_id") or data.get("id") or "").strip()
                         run = my_workflows.decide_workflow_gate(db, store.root, rid, data)
-                        result = {"ok": True, "run": run, "workflow": my_workflows.get_my_workflow(db, run["workflow_id"]), "items": my_workflows.list_my_workflows(db)}
+                        result = {
+                            "ok": True,
+                            "run": run,
+                            "workflow": my_workflows.get_my_workflow(db, run["workflow_id"]),
+                            "items": my_workflows.list_my_workflows(db),
+                            "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db),
+                            "autopilot_digest": workflow_hub.get_autopilot_digest(db, store.root),
+                        }
                     elif not post and path == "/api/my-workflows/runs":
                         qs = parse_qs(parsed_url.query)
                         wid = str((qs.get("workflow_id") or [""])[0] or "")
@@ -2395,7 +2433,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         headers["Set-Cookie"]="apliot=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"
                         result = {}
                     elif post:
-                        result = mutate(db,path,data)
+                        result = mutate(db,path,data,store_root=store.root)
                         if isinstance(result, dict) and result.get("cancel_ids"):
                             cancel_ids.extend(result.pop("cancel_ids") or [])
                         if path == "/api/task/action" and data.get("action") in ("pause", "stop"):

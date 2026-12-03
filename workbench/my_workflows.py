@@ -588,6 +588,150 @@ def _decode_workflow_row(row: dict, run_summary: dict | None = None) -> dict:
     return item
 
 
+def _default_line_id(db) -> str:
+    row = db.execute("SELECT id FROM lines WHERE id='personal'").fetchone()
+    if row:
+        return "personal"
+    row2 = db.execute("SELECT id FROM lines ORDER BY rowid ASC LIMIT 1").fetchone()
+    return str(row2["id"]) if row2 else "personal"
+
+
+def _linked_schedules_map(db) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    try:
+        from . import schedules as sched_mod
+        s_rows = rows(
+            db,
+            "SELECT * FROM schedules WHERE session_kind='workflow' AND session_id!=''",
+        )
+        for sr in s_rows:
+            wid = str(sr["session_id"] or "")
+            if not wid:
+                continue
+            try:
+                summary = sched_mod.format_summary(sr)
+            except Exception:
+                summary = sr.get("cron_expr") or sr.get("repeat_kind") or ""
+            out[wid] = {
+                "id": sr["id"],
+                "status": sr["status"],
+                "next_run_at": int(sr.get("next_run_at") or 0),
+                "last_run_at": int(sr.get("last_run_at") or 0),
+                "run_count": int(sr.get("run_count") or 0),
+                "cron_expr": sr.get("cron_expr") or "",
+                "timezone": sr.get("timezone") or "",
+                "summary": summary,
+            }
+    except Exception:
+        pass
+    return out
+
+
+def _sync_workflow_schedule(db, wf_id: str) -> dict | None:
+    """Bidirectionally sync a workflow's trigger.cron node to the unified schedules table."""
+    from . import schedules as sched_mod
+    wf_row = db.execute("SELECT * FROM my_workflows WHERE id=?", (wf_id,)).fetchone()
+    existing = db.execute(
+        "SELECT * FROM schedules WHERE session_kind='workflow' AND session_id=?",
+        (wf_id,),
+    ).fetchone()
+    if not wf_row or int(wf_row["archived"] or 0) != 0:
+        if existing:
+            db.execute("DELETE FROM schedule_runs WHERE schedule_id=?", (existing["id"],))
+            db.execute("DELETE FROM schedules WHERE id=?", (existing["id"],))
+        return None
+    try:
+        defn = json.loads(wf_row["definition"] or "{}")
+    except Exception:
+        defn = {}
+    cron_node = next(
+        (n for n in (defn.get("nodes") or []) if isinstance(n, dict) and n.get("type") == "trigger.cron"),
+        None,
+    )
+    if not cron_node:
+        if existing:
+            db.execute("DELETE FROM schedule_runs WHERE schedule_id=?", (existing["id"],))
+            db.execute("DELETE FROM schedules WHERE id=?", (existing["id"],))
+        return None
+
+    cfg = cron_node.get("config") if isinstance(cron_node.get("config"), dict) else {}
+    cron_expr = str(cfg.get("cron") or "0 9 * * 1-5").strip()
+    tz_name = str(cfg.get("timezone") or "Asia/Shanghai").strip()
+    note = str(cfg.get("payload_note") or wf_row["description"] or f"定时运行工作流「{wf_row['name']}」").strip()
+    line_id = str(wf_row["line"] or "").strip() or _default_line_id(db)
+    target_status = "active" if int(wf_row["enabled"] or 0) else "paused"
+    cur_ts = now()
+
+    spec = {
+        "repeat_kind": "custom",
+        "cron_expr": cron_expr,
+        "timezone": tz_name,
+        "time_of_day": "09:00",
+        "weekday": 1,
+        "day_of_month": 1,
+        "interval_hours": 1,
+        "run_at": 0,
+    }
+    try:
+        next_run_at = sched_mod.compute_next_run(spec, cur_ts) if target_status == "active" else 0
+    except Problem:
+        cron_expr = "0 9 * * 1-5"
+        spec["cron_expr"] = cron_expr
+        next_run_at = sched_mod.compute_next_run(spec, cur_ts) if target_status == "active" else 0
+
+    if existing:
+        db.execute(
+            """UPDATE schedules
+               SET line=?, title=?, instructions=?, repeat_kind='custom', cron_expr=?, timezone=?,
+                   status=?, next_run_at=?, last_error='', version=version+1, updated=?
+               WHERE id=?""",
+            (
+                line_id,
+                str(wf_row["name"])[:120],
+                note[:40000],
+                cron_expr,
+                tz_name,
+                target_status,
+                next_run_at,
+                cur_ts,
+                existing["id"],
+            ),
+        )
+        sid = existing["id"]
+    else:
+        sid = uid()
+        req_key = f"wf_cron_{wf_id}"
+        db.execute(
+            """INSERT OR REPLACE INTO schedules(
+                 id, line, title, instructions, repeat_kind, time_of_day, weekday, day_of_month,
+                 interval_hours, cron_expr, run_at, timezone, flow, agent, exec_mode, confirm_mode,
+                 session_kind, session_id, session_mode, status, next_run_at, request_key,
+                 version, created, updated
+               ) VALUES(?,?,?,?,'custom','09:00',1,1,1,?,0,?,'brief','auto','full','auto','workflow',?,'new_task',?,?,?,1,?,?)""",
+            (
+                sid,
+                line_id,
+                str(wf_row["name"])[:120],
+                note[:40000],
+                cron_expr,
+                tz_name,
+                wf_id,
+                target_status,
+                next_run_at,
+                req_key,
+                cur_ts,
+                cur_ts,
+            ),
+        )
+    return {
+        "id": sid,
+        "status": target_status,
+        "next_run_at": next_run_at,
+        "cron_expr": cron_expr,
+        "timezone": tz_name,
+    }
+
+
 def list_my_workflows(db, line: str | None = None) -> list[dict]:
     ensure_schema(db)
     if line:
@@ -610,7 +754,14 @@ def list_my_workflows(db, line: str | None = None) -> list[dict]:
            ) latest ON latest.max_rid = r.rowid""",
     )
     last_by_wf = {r["workflow_id"]: dict(r) for r in run_rows}
-    return [_decode_workflow_row(r, last_by_wf.get(r["id"])) for r in wf_rows]
+    sched_by_wf = _linked_schedules_map(db)
+    out = []
+    for r in wf_rows:
+        item = _decode_workflow_row(r, last_by_wf.get(r["id"]))
+        if r["id"] in sched_by_wf:
+            item["linked_schedule"] = sched_by_wf[r["id"]]
+        out.append(item)
+    return out
 
 
 def get_my_workflow(db, workflow_id: str) -> dict:
@@ -619,6 +770,9 @@ def get_my_workflow(db, workflow_id: str) -> dict:
     runs = list_workflow_runs(db, workflow_id=workflow_id, limit=12)
     wf = _decode_workflow_row(row, runs[0] if runs else None)
     wf["runs"] = runs
+    sched_map = _linked_schedules_map(db)
+    if workflow_id in sched_map:
+        wf["linked_schedule"] = sched_map[workflow_id]
     return wf
 
 
@@ -675,6 +829,7 @@ def save_my_workflow(db, data: dict) -> dict:
                     wid,
                 ),
             )
+            _sync_workflow_schedule(db, wid)
             return get_my_workflow(db, wid)
 
     if not name:
@@ -695,6 +850,7 @@ def save_my_workflow(db, data: dict) -> dict:
             stamp,
         ),
     )
+    _sync_workflow_schedule(db, new_id)
     return get_my_workflow(db, new_id)
 
 
@@ -702,6 +858,7 @@ def delete_my_workflow(db, workflow_id: str) -> dict:
     ensure_schema(db)
     one(db, "SELECT id FROM my_workflows WHERE id=? AND archived=0", (workflow_id,))
     db.execute("UPDATE my_workflows SET archived=1, enabled=0, revision=revision+1, updated=? WHERE id=?", (now(), workflow_id))
+    _sync_workflow_schedule(db, workflow_id)
     return {"ok": True, "id": workflow_id}
 
 
@@ -713,6 +870,185 @@ def duplicate_my_workflow(db, workflow_id: str) -> dict:
         "description": src["description"],
         "enabled": src["enabled"],
         "definition": src["definition"],
+    })
+
+
+def list_pending_workflow_gates(db, limit: int = 20) -> list[dict]:
+    """Return workflow runs currently paused at a gate.approval node for unified Today/Inbox review."""
+    ensure_schema(db)
+    run_rows = rows(
+        db,
+        """SELECT r.id, r.workflow_id, r.line, r.trigger_source, r.status, r.current_node_id,
+                  r.revision, r.started_at, r.context_json, w.name AS workflow_name
+           FROM my_workflow_runs r
+           JOIN my_workflows w ON w.id = r.workflow_id
+           WHERE r.status='waiting_gate' AND w.archived=0
+           ORDER BY r.started_at DESC, r.rowid DESC
+           LIMIT ?""",
+        (max(1, min(50, int(limit or 20))),),
+    )
+    out = []
+    for r in run_rows:
+        nr = db.execute(
+            """SELECT node_title, input_text, output_text, meta_json, started_at
+               FROM my_workflow_node_runs
+               WHERE run_id=? AND node_id=? AND status='waiting_gate'
+               ORDER BY rowid DESC LIMIT 1""",
+            (r["id"], r["current_node_id"]),
+        ).fetchone()
+        meta = {}
+        if nr and nr["meta_json"]:
+            try:
+                meta = json.loads(nr["meta_json"])
+            except Exception:
+                meta = {}
+        preview = str((nr["input_text"] if nr else "") or "").strip()
+        if not preview:
+            try:
+                ctx = json.loads(r["context_json"] or "{}")
+                preview = str(ctx.get("prev_output") or ctx.get("input") or "").strip()
+            except Exception:
+                preview = ""
+        out.append({
+            "run_id": r["id"],
+            "workflow_id": r["workflow_id"],
+            "workflow_name": r["workflow_name"],
+            "line": r["line"] or "",
+            "trigger_source": r["trigger_source"] or "manual",
+            "node_id": r["current_node_id"],
+            "node_title": (nr["node_title"] if nr else "") or "人工审核",
+            "gate_prompt": str(meta.get("gate_prompt") or "请核对上游产出无误后点击放行。"),
+            "reject_target": str(meta.get("reject_target") or ""),
+            "preview": preview[:360],
+            "revision": int(r["revision"] or 1),
+            "started_at": int(r["started_at"] or 0),
+        })
+    return out
+
+
+def _schedule_to_cron_expr(row: dict) -> str:
+    kind = str(row.get("repeat_kind") or "daily").lower()
+    if kind == "custom" and str(row.get("cron_expr") or "").strip():
+        return str(row["cron_expr"]).strip()
+    tod = str(row.get("time_of_day") or "09:00").strip()
+    parts = tod.split(":")
+    hh = int(parts[0]) if len(parts) == 2 and parts[0].isdigit() else 9
+    mm = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 0
+    if kind == "hourly":
+        iv = max(1, int(row.get("interval_hours") or 1))
+        return f"{mm} */{iv} * * *" if iv > 1 else f"{mm} * * * *"
+    if kind == "weekly":
+        wd = int(row.get("weekday") or 1)
+        cron_wd = 0 if wd == 7 else wd
+        return f"{mm} {hh} * * {cron_wd}"
+    if kind == "monthly":
+        dom = max(1, min(31, int(row.get("day_of_month") or 1)))
+        return f"{mm} {hh} {dom} * *"
+    return f"{mm} {hh} * * *"
+
+
+def upgrade_schedule_to_workflow(db, schedule_id: str) -> dict:
+    """Upgrade a standalone light schedule into a multi-step custom workflow and link the schedule to it."""
+    ensure_schema(db)
+    s_row = one(db, "SELECT * FROM schedules WHERE id=?", (schedule_id,))
+    if s_row["session_kind"] == "workflow" and s_row["session_id"]:
+        return get_my_workflow(db, s_row["session_id"])
+
+    cron_expr = _schedule_to_cron_expr(s_row)
+    tz_name = str(s_row["timezone"] or "Asia/Shanghai").strip() or "Asia/Shanghai"
+    exec_mode = str(s_row["exec_mode"] or "full").strip() or "full"
+    eng = str(s_row["agent"] or "auto").strip() or "auto"
+    inst = str(s_row["instructions"] or "").strip()
+
+    nodes = [
+        _make_node("n_trigger", "trigger.cron", "定时触发", {
+            "cron": cron_expr,
+            "timezone": tz_name,
+            "payload_note": inst[:200],
+        }, {"x": 44, "y": 64}),
+        _make_node("n_exec", "agent.execute", "执行任务", {
+            "engine": eng,
+            "exec_mode": exec_mode,
+            "prompt": f"{inst}\n\n上游触发说明：\n{{{{prev}}}}",
+        }, {"x": 312, "y": 64}),
+        _make_node("n_review", "agent.review", "自动复核", {
+            "engine": "auto",
+            "prompt": "核对产出是否完整、可验证并给出 PASS 或 REJECT 结论：\n{{prev}}",
+            "reject_target": "n_exec",
+            "max_loops": 2,
+        }, {"x": 580, "y": 64}),
+    ]
+    edges = [
+        {"id": "e1", "from": "n_trigger", "to": "n_exec", "label": ""},
+        {"id": "e2", "from": "n_exec", "to": "n_review", "label": ""},
+    ]
+    if str(s_row["confirm_mode"] or "auto") == "pending":
+        nodes.insert(1, _make_node("n_gate", "gate.approval", "人工拍板", {
+            "prompt": "定时触发后先确认本次执行范围，通过后继续推进。",
+            "reject_target": "",
+            "require_comment_on_reject": True,
+        }, {"x": 312, "y": 64}))
+        nodes[2]["pos"] = {"x": 580, "y": 64}
+        nodes[3]["pos"] = {"x": 848, "y": 64}
+        edges = [
+            {"id": "e1", "from": "n_trigger", "to": "n_gate", "label": ""},
+            {"id": "e2", "from": "n_gate", "to": "n_exec", "label": "通过"},
+            {"id": "e3", "from": "n_exec", "to": "n_review", "label": ""},
+        ]
+
+    # Convert the existing schedule row in place so there is no duplicate alarm
+    new_wf_id = f"wf_{uid()[:10]}"
+    db.execute(
+        "UPDATE schedules SET session_kind='workflow', session_id=?, session_mode='new_task', request_key=?, updated=? WHERE id=?",
+        (new_wf_id, f"wf_cron_{new_wf_id}", now(), schedule_id),
+    )
+    return save_my_workflow(db, {
+        "id": new_wf_id,
+        "line": s_row["line"],
+        "name": str(s_row["title"] or "定时流程")[:64],
+        "description": f"由定时任务升级：{inst[:120]}",
+        "enabled": s_row["status"] == "active",
+        "definition": {"version": 2, "nodes": nodes, "edges": edges},
+    })
+
+
+def create_workflow_from_task(db, task_id: str) -> dict:
+    """Distill a completed or existing task into a reusable multi-step custom workflow."""
+    ensure_schema(db)
+    cand = one(db, "SELECT * FROM candidates WHERE id=?", (task_id,))
+    title = str(cand["title"] or "复用流程").strip()[:64]
+    body = str(cand["body"] or "").strip()
+    criteria = str(cand["criteria"] or "产出完整、可核验的交付结果").strip()
+    agent = str(cand["agent"] or "auto").strip() or "auto"
+    reviewer = str(cand["reviewer"] or "auto").strip() or "auto"
+
+    nodes = [
+        _make_node("n_trigger", "trigger.manual", "输入本次材料", {
+            "input_hint": f"输入本次「{title}」的新增材料或背景",
+            "default_input": body[:300],
+        }, {"x": 44, "y": 64}),
+        _make_node("n_exec", "agent.execute", "按既定经验执行", {
+            "engine": agent,
+            "exec_mode": "full",
+            "prompt": f"参考历史成功做法完成「{title}」：\n{body[:1500]}\n\n本次输入：\n{{{{prev}}}}",
+        }, {"x": 312, "y": 64}),
+        _make_node("n_review", "agent.review", "按标准自动复核", {
+            "engine": reviewer,
+            "prompt": f"按以下验收标准核对产出，不达标则打回重做：\n{criteria}\n\n待核对内容：\n{{{{prev}}}}",
+            "reject_target": "n_exec",
+            "max_loops": 2,
+        }, {"x": 580, "y": 64}),
+    ]
+    edges = [
+        {"id": "e1", "from": "n_trigger", "to": "n_exec", "label": ""},
+        {"id": "e2", "from": "n_exec", "to": "n_review", "label": ""},
+    ]
+    return save_my_workflow(db, {
+        "line": cand["line"],
+        "name": title,
+        "description": f"由历史任务沉淀的可复用流程（验收口径：{criteria[:80]}）",
+        "enabled": True,
+        "definition": {"version": 2, "nodes": nodes, "edges": edges},
     })
 
 

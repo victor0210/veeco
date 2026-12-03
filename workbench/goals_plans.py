@@ -605,6 +605,8 @@ def _maybe_create_due_schedule(db, line_id: str, gid: str, title: str, metric: s
             "once_time": "09:30",
             "confirm_mode": "auto",
             "flow": "brief",
+            "session_kind": "goal",
+            "session_id": gid,
             "request_id": f"goal_due_{gid}",
         },
     )
