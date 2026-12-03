@@ -535,6 +535,85 @@ for raw in sys.stdin:
             finally:
                 codex_client.shutdown_all()
 
+    def test_pread_utf8_mid_char_slice_and_prompt_echo_filter(self) -> None:
+        from workbench import agents
+        prompt_head = (
+            "你正在用户授权的本机 macOS 环境中处理工作台任务，请主动从本机环境或工具实际查询并简要注明地点、时间与依据；"
+            "区分实际查得的证据与推断，不得声称未执行的测试或上线。"
+            "【项目上下文与工作目录】当前工作目录（cwd）已指向项目目录 `/Users/demo/apliot`。"
+        )
+        # Construct >16KB buffer so `size - 16384` lands right inside the 3-byte UTF-8 sequence of '注'
+        json_tail = "\n" + ("{" + "\"k\":\"" + ("x" * 16300) + "\"}\n")
+        prefix = "OpenAI Codex\nuser\n" + prompt_head
+        target_idx = prefix.encode("utf-8").index("注明地点".encode("utf-8")) + 1  # mid-codepoint inside '注'
+        total_wanted = target_idx + 16384
+        pad_needed = max(0, total_wanted - len((prefix + json_tail).encode("utf-8")))
+        payload = (prefix + "\n" + ("{" + "\"p\":\"" + ("y" * pad_needed) + "\"}\n") + "Running pytest -q\n").encode("utf-8")
+        with tempfile.TemporaryFile() as tf:
+            tf.write(payload)
+            tf.flush()
+            lines = agents._peek_fd_lines(tf, prompt_text=prompt_head)
+        for ln in lines:
+            self.assertNotIn("\ufffd", ln)
+            self.assertNotIn("明地点", ln)
+            self.assertNotIn("项目上下文与工作目录", ln)
+        self.assertIn("Running pytest -q", lines)
+
+    def test_codex_shell_unwrap_and_pinyin_ping_followup_scoping(self) -> None:
+        import base64
+        from workbench import agents, uploads
+        from workbench.store import task_action
+
+        tinfo = codex_client._format_thread_item_tool({
+            "id": "cmd_wrap_1",
+            "type": "commandExecution",
+            "command": "/bin/zsh -lc 'pytest -q tests/test_office.py'",
+            "status": "inProgress",
+        })
+        self.assertIsNotNone(tinfo)
+        self.assertEqual(tinfo["cmd"], "pytest -q tests/test_office.py")
+        self.assertEqual(tinfo["label"], "运行命令: pytest -q tests/test_office.py")
+
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(folder)
+            with store.tx() as db:
+                up = uploads.save_upload_bytes(db, store.root, "personal", png_1px, "shot.png")
+                tid = create_candidate(db, {
+                    "line": "personal",
+                    "title": "排查截图",
+                    "body": "帮我看下这张截图",
+                    "flow": "brief",
+                    "agent": "codex",
+                    "reviewer": "codex",
+                })
+                uploads.bind_attachments(db, tid, "personal", [up["id"]])
+                confirm(db, [{"id": tid, "version": 1}])
+                rev1 = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+                task_action(db, tid, "material", {"body": "第一轮补充说明", "interrupt": False, "revision": rev1})
+                j1 = claim(db, {"codex"})
+                self.assertEqual(len(j1["current_turn_attachments"]), 1)
+                self.assertEqual(len(j1["materials"]), 1)
+                finish(db, j1, {"output": "已完成截图分析"})
+                j1_rev = claim(db, {"codex"})
+                if j1_rev:
+                    finish(db, j1_rev, {"pass": True, "output": "ok"})
+                continue_task(db, tid, {
+                    "prompt": "nihao",
+                    "agent": "codex",
+                    "model_params": {"model": "gpt-6.2-astra", "effort": "high"},
+                })
+                j2 = claim(db, {"codex"})
+            self.assertEqual(j2["flow"], "quick")
+            self.assertEqual(j2["current_turn_attachments"], [])
+            self.assertEqual(j2["materials"], [])
+            built = agents._build_prompt(j2, True, False, j2["current_turn_attachments"])
+            self.assertNotIn("【项目上下文与工作目录】", built)
+            self.assertNotIn("用户随任务附带了本地图片", built)
+            self.assertIn("用 1–2 句简短确认就绪", built)
+
 
 if __name__ == "__main__":
     unittest.main()

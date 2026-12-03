@@ -542,10 +542,14 @@ def merge_into_task(
         upsert_context_card(db, target_id)
         return {"id": target_id, "merged": True, "mode": "followup", "round": res["round"]}
 
+    added_atts = []
     if attachments:
         from . import uploads
-        uploads.append_attachments(db, target_id, line, attachments)
-    event(db, target_id, "material", clean_body)
+        added_atts = uploads.append_attachments(db, target_id, line, attachments)
+    ev_id = event(db, target_id, "material", clean_body)
+    if added_atts and ev_id:
+        from . import uploads
+        uploads.bind_message_attachments(db, "event_attachments", ev_id, added_atts)
     db.execute("DELETE FROM meta WHERE key=?", ("archive:task:" + target_id,))
     stamp = now()
     if t["status"] in ("paused", "waiting", "blocked"):

@@ -443,10 +443,17 @@ function patchLiveTaskStreamDom(tid){
         if(listEl)listEl.scrollTop=listEl.scrollHeight;
       }
     }
-    const subLiveLine=info.activeHeadline||info.thinkingHeadline||'';
-    if(subLiveLine&&!fullTxt.trim()){
-      for(const liveEl of document.querySelectorAll('.session-stream .cf-work-live-text, #officeBriefingBubble .cf-work-live-text')){
-        if(liveEl.textContent!==subLiveLine)liveEl.textContent=subLiveLine;
+    const rawStatus=String(st.statusLine||'').replace(/^\*+|\*+$/g,'').trim();
+    const safeStatus=(rawStatus&&(typeof _isWorkStepNoise!=='function'||!_isWorkStepNoise(rawStatus)))?rawStatus:'';
+    const subLiveLine=info.activeHeadline||info.thinkingHeadline||safeStatus||'';
+    if(!fullTxt.trim()){
+      for(const btnEl of document.querySelectorAll('.session-stream .cf-work-live-line, #officeBriefingBubble .cf-work-live-line')){
+        if(btnEl.hidden)btnEl.hidden=false;
+      }
+      if(subLiveLine){
+        for(const liveEl of document.querySelectorAll('.session-stream .cf-work-live-text, #officeBriefingBubble .cf-work-live-text')){
+          if(liveEl.textContent!==subLiveLine)liveEl.textContent=subLiveLine;
+        }
       }
     }
   }

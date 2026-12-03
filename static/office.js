@@ -6439,17 +6439,37 @@ function _workStepFileInfo(rawPath) {
   return { fullPath: clean, display, extMeta, range };
 }
 
+function _unwrapWorkStepShellCmd(rawCmd) {
+  let s = String(rawCmd || '').trim();
+  if (!s) return '';
+  const m = s.match(/^(?:\/usr\/bin\/env\s+)?(?:\/bin\/|\/usr\/bin\/|\/opt\/homebrew\/bin\/)?(?:zsh|bash|sh)\s+-(?:lc|c)\s+([\s\S]+)$/);
+  if (m) {
+    let inner = m[1].trim();
+    if (inner.length >= 2 && inner.startsWith("'") && inner.endsWith("'")) {
+      inner = inner.slice(1, -1).replace(/'\\''/g, "'");
+    } else if (inner.length >= 2 && inner.startsWith('"') && inner.endsWith('"')) {
+      inner = inner.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    if (inner.trim()) s = inner.trim();
+  }
+  return s;
+}
+
 function _isWorkStepNoise(s) {
-  const txt = String(s || '').trim();
+  const txt = String(s || '').replace(/^[\uFFFD\s]+/, '').trim();
   if (!txt) return true;
-  if (/^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(txt)) return true;
+  if (/^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:|Reading additional input from stdin)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(txt)) return true;
   if (/^正在(?:通过 ACP|通过 Claude|通过 Codex|启动本地执行环境|准备 DeepSeek|读取上下文并分析|组织回复|调用\s+\S+…?$)/.test(txt)) return true;
+  if (/(?:【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)|Codex is ignoring \d+ unrecognized)/i.test(txt)) return true;
   return false;
 }
 
 function parseWorkStepEntry(entry) {
   const isObj = entry && typeof entry === 'object';
-  const rawStr = String(isObj ? (entry.label || entry.name || '') : (entry || '')).replace(/\s+/g, ' ').trim();
+  const rawStr = String(isObj ? (entry.label || entry.name || '') : (entry || ''))
+    .replace(/^[\uFFFD\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!rawStr || _isWorkStepNoise(rawStr)) return null;
   let status = isObj && entry.status
     ? (entry.status === 'running' ? 'running' : (entry.status === 'error' ? 'error' : 'done'))
@@ -6465,9 +6485,10 @@ function parseWorkStepEntry(entry) {
     status = 'error';
     core = core.replace(/^(?:failed|error|失败|错误)\s*[:：]\s*/i, '').trim();
   }
+  core = _unwrapWorkStepShellCmd(core);
   if (!core || _isWorkStepNoise(core)) return null;
   const callId = isObj ? String(entry.call_id || '').trim() : '';
-  const metaCmd = isObj ? String(entry.cmd || '').trim() : '';
+  const metaCmd = isObj ? _unwrapWorkStepShellCmd(entry.cmd || '') : '';
   const metaCwd = isObj ? String(entry.cwd || '').trim() : '';
   const metaOut = isObj ? String(entry.output || '').trim() : '';
   const metaPath = isObj ? String(entry.path || '').trim() : '';
@@ -6551,9 +6572,37 @@ function parseWorkStepEntry(entry) {
   }
   // 4) Shell command
   const runPrefixM = core.match(/^(?:Ran|Run|Exec|run_shell|运行命令|执行命令|运行|执行)\s*[:：]?\s*(.+)$/i);
+  const unwrappedCore = runPrefixM ? _unwrapWorkStepShellCmd(runPrefixM[1]) : core;
+  const subGrepM = runPrefixM && !metaOut ? unwrappedCore.match(/^(?:git\s+grep|grep|rg|ag|fd|find)\b\s*(.*)$/i) : null;
+  if (subGrepM) {
+    const rest = String(subGrepM[1] || '').trim();
+    const cleaned = rest
+      .replace(/(?:^|\s)--?[a-zA-Z0-9-]+(?==\S+)?(?=\s|$)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || unwrappedCore;
+    const summary = cleaned.length > 72 ? `${cleaned.slice(0, 71).trim()}…` : cleaned;
+    const effCmd = metaCmd || (unwrappedCore.length > 44 ? unwrappedCore : '');
+    return {
+      callId,
+      status,
+      verb: '搜索',
+      target: summary,
+      fullText: metaCmd || unwrappedCore,
+      extMeta: null,
+      range: '',
+      added: 0,
+      removed: 0,
+      isPath: false,
+      detailCmd: effCmd,
+      cwd: metaCwd,
+      output: metaOut,
+      dedupeKey: `search:${metaCmd || unwrappedCore}`,
+      count: 1,
+    };
+  }
   const isShellCmd = Boolean(runPrefixM) || Boolean(metaCmd) || /^(?:git|npm|pnpm|yarn|npx|node|python|python3|pytest|bash|sh|zsh|curl|ls|cat|head|tail|sed|awk|docker|make|cargo|go|swift|sqlite3|lsof|ps|mkdir|cp|mv|rm)\b/.test(core);
   if (isShellCmd) {
-    const labelCmd = (runPrefixM ? runPrefixM[1] : core).trim();
+    const labelCmd = unwrappedCore.trim();
     const summary = labelCmd.length > 72 ? `${labelCmd.slice(0, 71).trim()}…` : labelCmd;
     const effCmd = metaCmd || (labelCmd.length > 44 ? labelCmd : (metaOut ? labelCmd : ''));
     return {
@@ -6628,12 +6677,11 @@ function buildWorkSteps(t, detail, streamSnap) {
   const rawSources = [];
   const sseTools = Array.isArray(streamSnap?.tools) ? streamSnap.tools : [];
   const pollLines = Array.isArray(detail?.live_activity?.lines) ? detail.live_activity.lines : [];
-  // Prefer structured SSE tools when populated; merge poll lines first for any pre-SSE history
-  if (pollLines.length) {
-    for (const ln of pollLines) rawSources.push(ln);
-  }
+  // Prefer authoritative chronological SSE tools when populated; fall back to poll lines for plain CLI
   if (sseTools.length) {
     for (const tl of sseTools) rawSources.push(tl);
+  } else if (pollLines.length) {
+    for (const ln of pollLines) rawSources.push(ln);
   }
   const steps = [];
   let hasThinkingProse = Boolean(streamSnap?.thinking);
@@ -6646,6 +6694,15 @@ function buildWorkSteps(t, detail, streamSnap) {
       if (ln.startsWith('**') && ln.endsWith('**') && ln.length > 4 && ln.length <= 100) {
         thinkingHeadline = ln.replace(/^\*+|\*+$/g, '').trim();
         break;
+      }
+    }
+  }
+  if (sseTools.length && pollLines.length) {
+    for (const ln of pollLines) {
+      const pItem = parseWorkStepEntry(ln);
+      if (pItem?.isThinkingProse) {
+        hasThinkingProse = true;
+        if (pItem.thinkingHeadline) thinkingHeadline = pItem.thinkingHeadline;
       }
     }
   }
@@ -6731,7 +6788,13 @@ function resolveLiveWorkTitle(profAlias, opts = {}) {
   if (isVerify) return '正在核验结果';
   const hasStreamText = Boolean(String(streamSnap?.text || '').trim());
   if (hasStreamText) return `${profAlias} 回复中`;
-  if (stepsInfo?.hasRunningTool && stepsInfo.activeHeadline) return stepsInfo.activeHeadline;
+  const total = Number(stepsInfo?.totalSteps || 0);
+  if (stepsInfo?.hasRunningTool) {
+    return total > 1 ? `${profAlias} 执行中 · 第 ${total} 步` : `${profAlias} 执行中`;
+  }
+  if (total > 0) {
+    return `${profAlias} 思考中 · 已完成 ${Number(stepsInfo?.doneSteps || total)} 步`;
+  }
   return `${profAlias} 思考中`;
 }
 
@@ -6763,13 +6826,19 @@ function renderWorkStepsHtml(stepsInfo, t) {
     }
     return `<div class="${cls}">${verbHtml}${extHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span>${rangeHtml}${diffHtml}${cntHtml}</div>`;
   });
+  const thHead = String(stepsInfo?.thinkingHeadline || '').trim();
   if (stepsInfo?.isThinking && t?.status === 'running') {
-    const tailVerb = rows.length > 0 ? '继续思考中…' : '思考中…';
-    rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${tailVerb}</span></div>`);
+    if (thHead) {
+      rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">思考</span><span class="cf-step-target truncate" title="${esc(thHead)}">${esc(thHead)}</span></div>`);
+    } else {
+      const tailVerb = rows.length > 0 ? '继续思考中…' : '思考中…';
+      rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${tailVerb}</span></div>`);
+    }
   }
   if (!rows.length) {
     if (t?.status === 'running' || t?.status === 'queued' || t?.status === 'publishing') {
-      return `<div class="cf-step-list"><div class="cf-step-row is-thinking"><span class="cf-step-verb">正在分析需求并准备上下文…</span></div></div>`;
+      const idleLabel = thHead || (t?.flow === 'quick' ? '正在组织回复…' : '正在分析需求并准备上下文…');
+      return `<div class="cf-step-list"><div class="cf-step-row is-thinking"><span class="cf-step-verb">${esc(idleLabel)}</span></div></div>`;
     }
     return '';
   }

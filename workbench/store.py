@@ -178,12 +178,13 @@ def _sync_task_phases_for_confirm(db, tid: str, flow: str, agent: str) -> None:
     routing: dict = {}
     if flow not in ("archive", "quick") and _is_routing_agent(agent):
         from . import providers, uploads
-        atts = uploads.resolved_attachments(db, tid)
+        all_atts = uploads.resolved_attachments(db, tid)
+        cur_atts, _ = _current_round_attachments_and_materials(db, tid, all_atts, include_materials=False)
         mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + str(tid or ""),)).fetchone()
         task_mode = mode_row[0] if mode_row else "full"
         text = f"{c['title']}\n{c['body']}" if c else ""
         routing = providers.resolve_effective_routing_policy(
-            db, agent_spec=agent, text=text, flow=flow, has_attachments=bool(atts), task_mode=task_mode,
+            db, agent_spec=agent, text=text, flow=flow, has_attachments=bool(cur_atts), task_mode=task_mode,
         )
         stages = routing.get("stages") or []
         if routing.get("mode") == "role" and routing.get("custom_stages") and stages and (flow != "brief" or routing.get("brief_plan", True)):
@@ -329,6 +330,7 @@ _QUICK_HEAVY_RE = re.compile(
 )
 _QUICK_PING_RE = re.compile(
     r"^(?:test(?:ing)?\d*|demo\d*|ping|pong|hello(?:\s+world|\s+there)?|hi+(?:\s+there)?|hey+(?:\s+there)?|yo+|ok(?:ay)?|"
+    r"ni\s*hao|nin\s*hao|ha\s*lou|zao(?:\s*an)?|wan\s*an|xie\s*xie|(?:ha){2,}|(?:he){2,}|emm+|"
     r"好的(?:谢谢)?|收到|测试(?:一下|下)?|试试|在吗|在么|在不在|干嘛呢|在干嘛|"
     r"你好[呀啊吗嘛]?|您好|哈喽[呀啊]?|嗨+|早|早安|早上好|下午好|晚上好|晚安|谢谢|感谢|"
     r"哈哈+|呵呵+|嗯+|啊+|哦+|\d{1,6}|[a-z]{1,6}\d{1,4})[\s!！?？。.,，~～]*$",
@@ -1161,6 +1163,41 @@ def _public_cand_attachments(db, tid):
     ]
 
 
+def _current_round_attachments_and_materials(db, tid: str, all_atts: list[dict], *, include_materials: bool = True):
+    """Scope attachments and supplement materials strictly to the active multi-turn round."""
+    turn_rows = rows(
+        db,
+        "SELECT id, body FROM events WHERE task=? AND kind='turn_user' ORDER BY id DESC",
+        (tid,),
+    )
+    if len(turn_rows) <= 1:
+        mats = rows(db, "SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id DESC LIMIT 10", (tid,)) if include_materials else []
+        return all_atts, mats
+    latest_ev = turn_rows[0]
+    latest_eid = int(latest_ev["id"] or 0)
+    latest_data = _parse_json_obj(latest_ev["body"])
+    cur_att_ids = {
+        str(a.get("id") or "")
+        for a in (latest_data.get("attachments") or [])
+        if isinstance(a, dict) and a.get("id")
+    }
+    mat_rows = rows(
+        db,
+        "SELECT id, body FROM events WHERE task=? AND kind='material' AND id>? ORDER BY id DESC LIMIT 10",
+        (tid, latest_eid),
+    )
+    if mat_rows:
+        from . import uploads
+        ev_att_map = uploads.message_attachments_map(db, "event_attachments", [r["id"] for r in mat_rows])
+        for items in ev_att_map.values():
+            for it in (items or []):
+                if isinstance(it, dict) and it.get("id"):
+                    cur_att_ids.add(str(it["id"]))
+    cur_atts = [a for a in all_atts if str(a.get("id") or "") in cur_att_ids] if cur_att_ids else []
+    mats = [{"body": r["body"]} for r in mat_rows] if include_materials else []
+    return cur_atts, mats
+
+
 def _initial_turn_attachments(db, tid):
     """Return Round-1 candidate attachments excluding any later supplement (material) event uploads."""
     atts = _public_cand_attachments(db, tid)
@@ -1535,6 +1572,7 @@ def claim(db, available, line=None, *, remote=False):
     for c in jobs:
         from . import uploads
         atts = uploads.resolved_attachments(db, c["id"])
+        current_turn_atts, round_materials = _current_round_attachments_and_materials(db, c["id"], atts)
         mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + c["id"],)).fetchone()
         task_mode = mode_row[0] if mode_row else "full"
         phases = task_phases(db, c["id"], c["flow"])
@@ -1641,7 +1679,7 @@ def claim(db, available, line=None, *, remote=False):
                     event(db, c["id"], "route_match", pack({"stage": stage, "stage_key": stage_key, "agent": agent, "matched_rules": dispatch_eval.get("matched_rules") or []}))
                 else:
                     agent = _resolve_auto_agent(
-                        db, c, cu_pool, atts, peer_contexts,
+                        db, c, cu_pool, current_turn_atts, peer_contexts,
                         is_plan=is_plan, is_review=is_review, cu_ordered=cu_pool, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
                     )
             elif agent not in cu_supported:
@@ -1657,7 +1695,7 @@ def claim(db, available, line=None, *, remote=False):
                 event(db, c["id"], "route_match", pack({"stage": stage, "stage_key": stage_key, "agent": agent, "matched_rules": dispatch_eval.get("matched_rules") or []}))
             else:
                 agent = _resolve_auto_agent(
-                    db, c, cand_pool, atts, peer_contexts,
+                    db, c, cand_pool, current_turn_atts, peer_contexts,
                     is_plan=is_plan, is_review=is_review, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
                 )
         if agent not in available:
@@ -1706,7 +1744,7 @@ def claim(db, available, line=None, *, remote=False):
             if memory_trace:
                 event(db,c["id"],"memory",pack({"stage":stage,"items":memory_trace}))
             shared = rows(db,"SELECT DISTINCT key FROM meta WHERE key LIKE 'shared:%'")
-        material = rows(db,"SELECT body FROM events WHERE task=? AND kind='material' ORDER BY id DESC LIMIT 10",(c["id"],))
+        material = round_materials
         db.execute("UPDATE tasks SET status='running',lease=?,expires=?,tries=tries+1,reason='',wake=0,updated=? WHERE id=?",
                    (lease,stamp+90,stamp,c["id"]))
         event(db,c["id"],"start",phases[stage]+" · "+agent)
@@ -1728,7 +1766,7 @@ def claim(db, available, line=None, *, remote=False):
                     candidate_row=c,
                     stage_specs=specs,
                     task_mode=task_mode,
-                    has_attachments=bool(atts),
+                    has_attachments=bool(current_turn_atts),
                 )
             except Exception:
                 cur_todo = None
@@ -1811,7 +1849,7 @@ def claim(db, available, line=None, *, remote=False):
                     agent_spec=c["agent"],
                     text=f"{c['title']}\n{c['body']}",
                     flow=c["flow"],
-                    has_attachments=bool(atts),
+                    has_attachments=bool(current_turn_atts),
                     task_mode=task_mode,
                 )
                 if eff_pol.get("mode") == "role":
@@ -1828,7 +1866,7 @@ def claim(db, available, line=None, *, remote=False):
                     feat = smart_routing.classify_task_features(
                         f"{c['title']}\n{c['body']}",
                         flow=c["flow"],
-                        has_attachments=bool(atts),
+                        has_attachments=bool(current_turn_atts),
                         task_mode=task_mode,
                     )
                     lane_key = "computer_use" if task_mode == "computer_use" else ("quick" if c["flow"] == "quick" else feat.get("domain", "analysis"))
@@ -1875,31 +1913,6 @@ def claim(db, available, line=None, *, remote=False):
                     "round": tr["round"], "role": tr["role"], "agent": tr["agent"],
                     "exec_mode": tr["exec_mode"], "at": tr["at"], "text": txt,
                 })
-        current_turn_atts = atts
-        user_turns_only = [tr for tr in raw_turns if tr.get("role") == "user"]
-        if len(user_turns_only) > 1:
-            latest_ut = user_turns_only[-1]
-            cur_att_ids = {
-                str(a.get("id") or "")
-                for a in (latest_ut.get("attachments") or [])
-                if isinstance(a, dict) and a.get("id")
-            }
-            latest_ut_at = int(latest_ut.get("at") or 0)
-            mat_ev_ids = [
-                r["id"]
-                for r in rows(
-                    db,
-                    "SELECT id FROM events WHERE task=? AND kind='material' AND created>=?",
-                    (c["id"], latest_ut_at),
-                )
-            ]
-            if mat_ev_ids:
-                ev_att_map = uploads.message_attachments_map(db, "event_attachments", mat_ev_ids)
-                for items in ev_att_map.values():
-                    for it in (items or []):
-                        if isinstance(it, dict) and it.get("id"):
-                            cur_att_ids.add(str(it["id"]))
-            current_turn_atts = [a for a in atts if str(a.get("id") or "") in cur_att_ids] if cur_att_ids else []
         try:
             from . import stream_bus
             stream_bus.start_stage(c["id"], phase=phases[stage], runner=agent)

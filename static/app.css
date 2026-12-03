@@ -2471,8 +2471,9 @@ html[data-theme="dark"] .chip.is-cu,.skin-codex .chip.is-cu{background:rgba(56,1
 
 .briefing-live-card{display:flex;flex-direction:column;gap:5px;padding:2px 0;border:0;border-radius:0;background:transparent}
 .briefing-live-card.is-paused{gap:8px}
-.cf-work-details{margin:0}
-.cf-work-summary{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:500;color:var(--bubble-ink-3,var(--ink-3));cursor:pointer;list-style:none;padding:2px 0;transition:color .14s ease}
+.cf-work-details{margin:0;min-width:0}
+.cf-work-summary{display:inline-flex;align-items:center;gap:7px;max-width:100%;min-width:0;font-size:13.5px;font-weight:500;color:var(--bubble-ink-3,var(--ink-3));cursor:pointer;list-style:none;padding:2px 0;transition:color .14s ease}
+.cf-work-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cf-work-summary::-webkit-details-marker{display:none}
 .cf-work-summary:hover{color:var(--bubble-ink,var(--ink))}
 .cf-work-summary.is-static{cursor:default}

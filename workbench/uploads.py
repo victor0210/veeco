@@ -317,8 +317,20 @@ def attachments_map(db) -> dict[str, list[dict]]:
     return out
 
 
-def resolved_attachments(db, cid: str, root: Path | None = None) -> list[dict]:
+def resolved_attachments(
+    db,
+    cid: str,
+    root: Path | None = None,
+    *,
+    allow_ids: set[str] | list[str] | None = None,
+) -> list[dict]:
     """Resolve attachment paths on disk for agent execution."""
+    if allow_ids is not None:
+        wanted = {str(x or "").strip() for x in allow_ids if str(x or "").strip()}
+        if not wanted:
+            return []
+    else:
+        wanted = None
     row = db.execute("SELECT value FROM meta WHERE key=?", (f"cand_attachments:{cid}",)).fetchone()
     if not row:
         return []
@@ -337,6 +349,10 @@ def resolved_attachments(db, cid: str, root: Path | None = None) -> list[dict]:
         return []
     resolved = []
     for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        if wanted is not None and str(it.get("id") or "").strip() not in wanted:
+            continue
         rel = it.get("rel")
         if not isinstance(rel, str):
             continue
