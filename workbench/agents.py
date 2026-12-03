@@ -461,7 +461,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         ]
     if prompt_atts:
         context["attachments"] = [
-            {"filename": a["filename"], "mime": a["mime"], "size": a["size"], "path": a["path"]}
+            {"filename": a["filename"], "mime": a["mime"], "kind": a.get("kind") or ("image" if str(a.get("mime") or "").startswith("image/") else "file"), "size": a["size"], "path": a["path"]}
             for a in prompt_atts
         ]
     conv_note = (
@@ -568,9 +568,15 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         "严禁未经用户明确指令修改密码/凭据、删除无关个人文件或对外发送消息、提交付款与发布账号内容。"
         if (full_local and want_cu) else browser_note
     )
+    has_non_image_att = any(
+        (a.get("kind") == "file") or (not str(a.get("mime") or "").lower().startswith("image/"))
+        for a in (prompt_atts or [])
+    )
     img_note = (
-        ("用户随任务附带了本地图片（见 attachments 中的 path），请用读图/文件工具直接查看图片内容后再作答，不得凭空猜测图中细节。"
-         if full_local else "任务附带了沙盒工作目录内图片（见 attachments 中的 path），请在支持读图时读取核对；若当前只读纯文本执行节点无法查看图片内容，请如实说明需要识图模型或用户补充描述。")
+        (("用户随任务附带了本地文件/图片（见 attachments 中的 path），请用文件或读图工具直接查看内容后再作答，不得凭空猜测细节。"
+          if has_non_image_att
+          else "用户随任务附带了本地图片（见 attachments 中的 path），请用读图/文件工具直接查看图片内容后再作答，不得凭空猜测图中细节。")
+         if full_local else "任务附带了沙盒工作目录内附件（见 attachments 中的 path），请在支持读取时核对；若当前只读纯文本执行节点无法查看图片或二进制内容，请如实说明需要识图模型或用户补充描述。")
         if prompt_atts else ""
     )
     phase_name = str(job.get("phase") or "").strip()
@@ -2049,6 +2055,11 @@ def work_once(store, capabilities=None):
             stage_requeued = bool(t_after and t_after["status"] == "queued")
         if stage_requeued:
             wake_workers()
+        try:
+            from . import agent_quota as _aq
+            _aq.notify_task_completed(store.root, job.get("runner"))
+        except Exception:
+            pass
         if is_routing_auto and not stage_done and isinstance(result, dict) and result.get("output"):
             task_todolist.monitor_progress_async(
                 store,

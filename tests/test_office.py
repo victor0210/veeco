@@ -1472,6 +1472,95 @@ class OfficeTests(unittest.TestCase):
             self.assertTrue(any("顺便带上这张截图一起修" in m["body"] for m in reclaimed["materials"]))
             self.assertEqual([a["id"] for a in reclaimed["attachments"]], [up["id"]])
 
+    def test_office_upload_general_file_and_line_files_endpoint(self):
+        from pathlib import Path
+        from workbench import line_context
+        from workbench.server import handler
+
+        cls = handler(self.store)
+
+        def invoke(path, body=None, cookie=None):
+            h = object.__new__(cls)
+            h.path = path
+            h.headers = Message()
+            if cookie:
+                h.headers["Cookie"] = cookie
+            if body is not None:
+                raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                h.headers["Content-Type"] = "application/json"
+                h.headers["Content-Length"] = str(len(raw))
+                h.rfile = io.BytesIO(raw)
+            else:
+                h.rfile = io.BytesIO()
+            captured = []
+            h.reply = lambda code, payload, mime="application/json", headers=None: captured.append((code, payload, mime, headers or {}))
+            h.safe(body is not None)
+            return captured[0]
+
+        with self.store.tx() as db:
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("file-code"), now() + 300))
+            proj_dir = self.store.root / "demo-repo"
+            (proj_dir / "docs").mkdir(parents=True, exist_ok=True)
+            (proj_dir / ".git").mkdir(parents=True, exist_ok=True)
+            (proj_dir / "README.md").write_text("# Demo\n", encoding="utf-8")
+            (proj_dir / "docs" / "spec.md").write_text("Spec\n", encoding="utf-8")
+            (proj_dir / ".git" / "config").write_text("hidden\n", encoding="utf-8")
+            line_context.save_line_context(db, {"line": "personal", "root_path": str(proj_dir)})
+
+        code, _, _, hdrs = invoke("/api/pair", {"code": "file-code"})
+        self.assertEqual(code, 200)
+        cookie = hdrs["Set-Cookie"].split(";", 1)[0]
+
+        # 1) General markdown file upload with kind='file'
+        md_bytes = b"# Weekly Plan\n- Ship Add Context menu\n"
+        code, up_md, _, _ = invoke("/api/office/upload", {
+            "line": "personal",
+            "filename": "plan.md",
+            "kind": "file",
+            "data_base64": base64.b64encode(md_bytes).decode("ascii"),
+        }, cookie=cookie)
+        self.assertEqual(code, 200)
+        self.assertEqual(up_md["kind"], "file")
+        self.assertEqual(up_md["filename"], "plan.md")
+
+        # 2) Served safely as attachment with sandbox CSP & nosniff
+        code, raw_out, _, dl_hdrs = invoke(up_md["url"], cookie=cookie)
+        self.assertEqual(code, 200)
+        self.assertEqual(raw_out, md_bytes)
+        self.assertEqual(dl_hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("attachment;", dl_hdrs.get("Content-Disposition", ""))
+        self.assertEqual(dl_hdrs.get("Content-Security-Policy"), "sandbox")
+
+        # 3) Unsupported executable/svg rejected even with kind='file'
+        code, bad_exe, _, _ = invoke("/api/office/upload", {
+            "line": "personal",
+            "filename": "run.exe",
+            "kind": "file",
+            "data_base64": base64.b64encode(b"MZ90").decode("ascii"),
+        }, cookie=cookie)
+        self.assertEqual(code, 400)
+        self.assertIn("PNG", bad_exe["error"])
+
+        # 4) Image uploaded via unified kind='file' picker is still recognized as kind='image'
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        code, up_img, _, _ = invoke("/api/office/upload", {
+            "line": "personal",
+            "filename": "shot.png",
+            "kind": "file",
+            "data_base64": base64.b64encode(png_1px).decode("ascii"),
+        }, cookie=cookie)
+        self.assertEqual(code, 200)
+        self.assertEqual(up_img["kind"], "image")
+
+        # 5) /api/line/files returns project files and ignores .git
+        code, lf, _, _ = invoke("/api/line/files?line=personal&q=spec", cookie=cookie)
+        self.assertEqual(code, 200)
+        paths = [it["path"] for it in lf["items"]]
+        self.assertIn("docs/spec.md", paths)
+        self.assertFalse(any(".git" in p for p in paths))
+
 
 if __name__ == "__main__":
     unittest.main()

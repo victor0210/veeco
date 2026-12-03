@@ -593,8 +593,8 @@ function agentView(){
                 </div>
                 <div class="composer-bar">
                   <div class="composer-meta">
-                    <input id="agentImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-                    <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="更多操作与图片附件" data-tip-pos="top" aria-label="更多操作与图片附件" aria-expanded="false">${ICONS.plus}</button>
+                    <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
+                    <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="添加上下文与更多操作" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
                     ${execSelectorHtml}
                   </div>
                   <div class="composer-actions">
@@ -1060,9 +1060,9 @@ function sessionView(){
         </div>
         <div class="session-composer-bar">
           <div class="composer-meta">
-            <input id="sessionFollowupFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+            <input id="sessionFollowupFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
-            <button type="button" class="composer-plus-btn desktop-only" data-composer-pick="followup" data-tip="添加图片或粘贴截图 (⌘V)" data-tip-pos="top" aria-label="添加图片">${ICONS.image}</button>
+            <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="followup" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
@@ -1079,9 +1079,9 @@ function sessionView(){
         </div>
         <div class="session-composer-bar">
           <div class="actions">
-            <input id="sessionSupplementFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+            <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
-            <button type="button" class="icon-btn desktop-only" data-composer-pick="supplement" data-tip="添加图片或粘贴截图 (⌘V)" data-tip-pos="top" aria-label="添加图片">${ICONS.image}</button>
+            <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="supplement" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${canResume?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="${verifyReceipt?'重新核对回执':'仅恢复执行'}" aria-label="${verifyReceipt?'重新核对回执':'仅恢复执行'}">${ICONS.play}</button>`:''}
             ${canPause&&!canStop?`<button type="button" class="icon-btn" data-cmd="pause" data-key="" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`:''}
             ${activeExecHtml}
@@ -1125,8 +1125,12 @@ function sessionView(){
   let activeToken=null;
   let matches=[];
   let hiIdx=0;
+  let fileFetchSeq=0;
+  let fileFetchTimer=0;
+  const lineFilesCache=new Map();
 
   function closeAtPopover(){
+    if(fileFetchTimer){clearTimeout(fileFetchTimer);fileFetchTimer=0;}
     const pop=document.getElementById('apAtPopover');
     if(pop)pop.remove();
     activeEl=null;
@@ -1142,7 +1146,7 @@ function sessionView(){
     const val=String(el.value||'');
     const pos=typeof el.selectionStart==='number'?el.selectionStart:val.length;
     const before=val.slice(0,pos);
-    const m=before.match(/(?:^|[\s(（\[【，,。])@([^\s@]{0,36})$/);
+    const m=before.match(/(?:^|[\s(（\[【，,。])@([^\s@]{0,48})$/);
     if(!m)return null;
     const query=m[1]||'';
     const start=pos-query.length-1;
@@ -1151,24 +1155,107 @@ function sessionView(){
   function resolveContextLine(el){
     const form=el?.closest?.('form');
     if(form?.dataset?.originLine)return form.dataset.originLine;
+    if(form?.dataset?.taskLine)return form.dataset.taskLine;
+    if(el?.id==='officeOmniInput'&&typeof activeOmniLine==='function')return String(activeOmniLine()||'');
     if(el?.id==='agentInput'&&typeof activeThread!=='undefined'&&activeThread?.line!==undefined){
       return String(activeThread.line||'');
     }
     return typeof line!=='undefined'?String(line||''):'';
   }
-  function filterSources(query,curLine){
+  function resolveCurrentTaskId(el){
+    const form=el?.closest?.('form');
+    return String(form?.dataset?.originTask||form?.dataset?.taskId||'');
+  }
+  function filterKbSources(query,curLine){
     const all=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
     const scopedList=curLine?all.filter(s=>s.line===curLine):all;
     const pool=scopedList.length?scopedList:all;
     const q=String(query||'').trim().toLowerCase();
-    if(!q)return pool.slice(0,10);
-    return pool.filter(s=>String(s.name||'').toLowerCase().includes(q)||String(s.locator||'').toLowerCase().includes(q)).slice(0,10);
+    const list=q
+      ?pool.filter(s=>String(s.name||'').toLowerCase().includes(q)||String(s.locator||'').toLowerCase().includes(q))
+      :pool;
+    const lineMap=data?.knowledge_bindings?.lines||{};
+    return list.slice(0,6).map(s=>{
+      const connLbl=KB_CONNECTOR_LABELS[s.connector]||s.provider||'文档';
+      const shared=Array.isArray(lineMap[s.line])&&lineMap[s.line].includes(s.id);
+      return {
+        kind:'kb',
+        insert:`@${s.name} `,
+        title:s.name,
+        sub:`${connLbl} · ${lineName(s.line)}`,
+        badge:shared?'已共享':'知识库',
+        icon:ICONS.book,
+      };
+    });
   }
-  function commitSelection(src){
-    if(!activeEl||!activeToken||!src)return;
+  function filterCachedFiles(query,curLine){
+    if(!curLine)return [];
+    const q=String(query||'').trim().toLowerCase();
+    const exactKey=`${curLine}:${q}`;
+    const baseKey=`${curLine}:`;
+    const cached=lineFilesCache.get(exactKey)||lineFilesCache.get(baseKey);
+    if(!cached||!Array.isArray(cached.items))return [];
+    const items=q
+      ?cached.items.filter(f=>String(f.path||'').toLowerCase().includes(q)||String(f.name||'').toLowerCase().includes(q))
+      :cached.items;
+    return items.slice(0,8).map(f=>({
+      kind:'file',
+      insert:`@${f.path} `,
+      title:f.name||f.path,
+      sub:f.path,
+      badge:f.is_dir?'目录':'文件',
+      icon:f.is_dir?ICONS.folder:ICONS.fileText,
+    }));
+  }
+  function filterRecentTasks(query,curLine,excludeTaskId){
+    const all=(data?.tasks||[]).filter(t=>t&&!t.archived_at&&t.id!==excludeTaskId);
+    const scopedList=curLine?all.filter(t=>t.line===curLine):all;
+    const pool=scopedList.length?scopedList:all;
+    const q=String(query||'').trim().toLowerCase();
+    const list=q
+      ?pool.filter(t=>String(t.current_title||t.title||'').toLowerCase().includes(q))
+      :pool;
+    return list.slice(0,4).map(t=>{
+      const label=String(t.current_title||t.title||'任务').replace(/\s+/g,' ').trim();
+      return {
+        kind:'task',
+        insert:`@任务「${label}」 `,
+        title:label,
+        sub:`${lineName(t.line)} · ${t.status==='done'?'已交付':'进行中'}`,
+        badge:'任务',
+        icon:ICONS.chat,
+      };
+    });
+  }
+  function lineHasRootPath(curLine){
+    if(!curLine)return false;
+    const ln=(data?.lines||[]).find(l=>l&&l.id===curLine);
+    return Boolean(ln?.context?.root_path);
+  }
+  function maybeFetchLineFiles(el,token,curLine){
+    if(!curLine||!lineHasRootPath(curLine)||typeof api!=='function')return;
+    const q=String(token?.query||'').trim().toLowerCase();
+    const key=`${curLine}:${q}`;
+    const prev=lineFilesCache.get(key);
+    if(prev&&Date.now()-prev.at<15000)return;
+    if(fileFetchTimer){clearTimeout(fileFetchTimer);fileFetchTimer=0;}
+    const seq=++fileFetchSeq;
+    fileFetchTimer=setTimeout(async()=>{
+      try{
+        const res=await api(`/api/line/files?line=${encodeURIComponent(curLine)}&q=${encodeURIComponent(q)}&limit=16`);
+        lineFilesCache.set(key,{items:Array.isArray(res?.items)?res.items:[],at:Date.now()});
+        if(seq===fileFetchSeq&&activeEl===el&&isAtPopoverOpen()){
+          const freshTok=atTokenAtCursor(el);
+          if(freshTok)renderAtPopover(el,freshTok,{skipFetch:true,forceShow:true});
+        }
+      }catch{}
+    },q?90:0);
+  }
+  function commitSelection(item){
+    if(!activeEl||!activeToken||!item)return;
     const el=activeEl;
     const val=String(el.value||'');
-    const insert=`@${src.name} `;
+    const insert=item.insert||`@${item.title} `;
     const nextVal=val.slice(0,activeToken.start)+insert+val.slice(activeToken.end);
     const nextPos=activeToken.start+insert.length;
     el.value=nextVal;
@@ -1184,48 +1271,93 @@ function sessionView(){
     if(!pop)return;
     pop.querySelectorAll('.ap-at-item').forEach((btn,i)=>{
       btn.classList.toggle('is-active',i===hiIdx);
+      btn.setAttribute('aria-selected',i===hiIdx?'true':'false');
     });
   }
-  function renderAtPopover(el,token){
+  function renderAtPopover(el,token,{skipFetch=false,forceShow=false}={}){
     const curLine=resolveContextLine(el);
-    matches=filterSources(token.query,curLine);
-    if(!matches.length){closeAtPopover();return;}
+    const excludeTid=resolveCurrentTaskId(el);
+    if(!skipFetch)maybeFetchLineFiles(el,token,curLine);
+    const kbItems=filterKbSources(token.query,curLine);
+    const fileItems=filterCachedFiles(token.query,curLine);
+    const taskItems=filterRecentTasks(token.query,curLine,excludeTid);
+    matches=[...kbItems,...fileItems,...taskItems];
+    if(!matches.length&&!forceShow&&!lineHasRootPath(curLine)){closeAtPopover();return;}
     activeEl=el;
     activeToken=token;
-    hiIdx=Math.min(hiIdx,matches.length-1);
+    hiIdx=Math.min(hiIdx,Math.max(0,matches.length-1));
     let pop=document.getElementById('apAtPopover');
     if(!pop){
       pop=document.createElement('div');
       pop.id='apAtPopover';
       pop.className='ap-at-popover';
       pop.setAttribute('role','listbox');
-      pop.setAttribute('aria-label','选择要引用的知识库');
+      pop.setAttribute('aria-label','选择要引用的上下文');
       document.body.appendChild(pop);
     }
-    const lineMap=data?.knowledge_bindings?.lines||{};
-    pop.innerHTML=`<div class="ap-at-head">引用知识库</div>`+
-      matches.map((s,i)=>{
-        const connLbl=KB_CONNECTOR_LABELS[s.connector]||s.provider||'文档';
-        const shared=Array.isArray(lineMap[s.line])&&lineMap[s.line].includes(s.id);
-        return `<button type="button" class="ap-at-item ${i===hiIdx?'is-active':''}" data-at-idx="${i}" role="option" aria-selected="${i===hiIdx}">`+
-          `<span class="ap-at-ico">${ICONS.book}</span>`+
-          `<span class="ap-at-main"><strong class="truncate">${esc(s.name)}</strong><small class="truncate">${esc(connLbl)} · ${esc(lineName(s.line))}</small></span>`+
-          (shared?`<span class="ap-at-badge">已共享</span>`:'')+
-        `</button>`;
-      }).join('');
-    const anchor=el.closest('.composer-box,.session-composer-box')||el;
+    const groupsHtml=[];
+    let idx=0;
+    const pushGroup=(title,list)=>{
+      if(!list.length)return;
+      groupsHtml.push(`<div class="ap-at-head">${esc(title)}</div>`);
+      for(const it of list){
+        const curIdx=idx++;
+        groupsHtml.push(
+          `<button type="button" class="ap-at-item ${curIdx===hiIdx?'is-active':''}" data-at-idx="${curIdx}" role="option" aria-selected="${curIdx===hiIdx}">`+
+            `<span class="ap-at-ico">${it.icon}</span>`+
+            `<span class="ap-at-main"><strong class="truncate">${esc(it.title)}</strong><small class="truncate">${esc(it.sub||'')}</small></span>`+
+            (it.badge?`<span class="ap-at-badge">${esc(it.badge)}</span>`:'')+
+          `</button>`
+        );
+      }
+    };
+    pushGroup('知识库',kbItems);
+    pushGroup('项目文件',fileItems);
+    pushGroup('近期任务',taskItems);
+    if(!groupsHtml.length){
+      groupsHtml.push(`<div class="ap-at-head">@ 引用上下文</div><div class="ap-at-empty">${token.query?'未找到匹配的知识库、项目文件或任务':'暂无可引用项，可在项目设置绑定本地目录或添加知识库'}</div>`);
+    }
+    pop.innerHTML=groupsHtml.join('');
+    const anchor=el.closest('.composer-box,.session-composer-box,.briefing-composer-card')||el;
     const rect=typeof zoomedRect==='function'?zoomedRect(anchor):anchor.getBoundingClientRect();
     const vp=typeof zoomedViewport==='function'?zoomedViewport():{w:window.innerWidth,h:window.innerHeight};
     const vpW=Number(vp.w||vp.width||window.innerWidth);
     const vpH=Number(vp.h||vp.height||window.innerHeight);
-    const popW=Math.min(360,Math.max(240,Math.round(rect.width*0.52)));
+    const popW=Math.min(380,Math.max(250,Math.round(rect.width*0.54)));
     pop.style.width=popW+'px';
     const left=Math.max(10,Math.min(vpW-popW-10,rect.left));
     pop.style.left=left+'px';
-    const popH=Math.min(260,pop.offsetHeight||120);
+    const popH=Math.min(280,pop.offsetHeight||120);
     const openUp=rect.top>popH+16;
     pop.style.top=(openUp?Math.max(10,rect.top-popH-6):Math.min(vpH-popH-10,rect.bottom+6))+'px';
   }
+
+  window.openComposerAtMention=function openComposerAtMention(el){
+    if(!el)return;
+    el.focus({preventScroll:true});
+    const val=String(el.value||'');
+    const pos=typeof el.selectionStart==='number'?el.selectionStart:val.length;
+    const before=val.slice(0,pos);
+    const after=val.slice(pos);
+    const existingTok=atTokenAtCursor(el);
+    if(existingTok){
+      hiIdx=0;
+      renderAtPopover(el,existingTok,{forceShow:true});
+      return;
+    }
+    const needSpace=before.length>0&&!/[\s(（\[【，,。]$/.test(before);
+    const ins=needSpace?' @':'@';
+    el.value=before+ins+after;
+    const nextPos=pos+ins.length;
+    try{el.setSelectionRange(nextPos,nextPos);}catch{}
+    syncKbMentionBackdrop(el);
+    const tok=atTokenAtCursor(el);
+    if(tok){
+      hiIdx=0;
+      renderAtPopover(el,tok,{forceShow:true});
+    }
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  };
 
   document.addEventListener('input',e=>{
     const t=e.target;
@@ -1237,7 +1369,7 @@ function sessionView(){
       return;
     }
     hiIdx=0;
-    renderAtPopover(t,tok);
+    renderAtPopover(t,tok,{forceShow:true});
   });
   document.addEventListener('scroll',e=>{
     const t=e.target;

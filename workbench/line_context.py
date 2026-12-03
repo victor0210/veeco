@@ -796,3 +796,104 @@ def delete_line(db, line_id: str, *, force: bool = True) -> dict:
         "deleted_tasks": len(task_ids),
         "deleted_threads": len(thread_ids),
     }
+
+
+_LIST_IGNORE_DIRS = frozenset({
+    ".git", ".hg", ".svn", ".runtime", ".venv", "venv", "node_modules",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    "dist", "build", ".next", ".nuxt", ".output", ".cache", "target",
+    "Pods", ".gradle", ".idea", ".vscode", "DerivedData", "coverage",
+})
+
+
+def list_line_files(db, lid: str, query: str = "", limit: int = 24, *, store_root: Path | None = None) -> dict:
+    """List matching project files/dirs under a line's configured root_path for @ Mentions."""
+    clean_id = str(lid or "").strip()
+    if not clean_id:
+        return {"line": "", "root_path": "", "items": []}
+    row = db.execute("SELECT root_path FROM line_contexts WHERE line=?", (clean_id,)).fetchone()
+    raw_root = str((row["root_path"] if isinstance(row, sqlite3.Row) else row[0]) or "").strip() if row else ""
+    if not raw_root:
+        return {"line": clean_id, "root_path": "", "items": []}
+    try:
+        root = Path(raw_root).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return {"line": clean_id, "root_path": "", "items": []}
+    if not root.exists() or not root.is_dir():
+        return {"line": clean_id, "root_path": raw_root, "items": []}
+
+    q = str(query or "").strip().lower()
+    cap = max(1, min(60, int(limit or 24)))
+    scored: list[tuple[int, int, str, dict]] = []
+    scanned = 0
+    max_scan = 2500
+
+    for dirpath, dirnames, filenames in os.walk(str(root), topdown=True, followlinks=False):
+        cur = Path(dirpath)
+        try:
+            rel_dir = cur.relative_to(root)
+        except ValueError:
+            dirnames[:] = []
+            continue
+        depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d and not d.startswith(".") and d not in _LIST_IGNORE_DIRS and depth < 4
+        )
+        for d in dirnames:
+            scanned += 1
+            if scanned > max_scan:
+                break
+            rel_str = (rel_dir / d).as_posix() if depth else d
+            low_path = rel_str.lower()
+            low_name = d.lower()
+            if q:
+                if low_name == q:
+                    rank = 1
+                elif low_name.startswith(q):
+                    rank = 2
+                elif q in low_name:
+                    rank = 3
+                elif q in low_path:
+                    rank = 4
+                else:
+                    continue
+            else:
+                if depth > 1:
+                    continue
+                rank = 2 + depth
+            scored.append((rank, depth, low_path, {"path": rel_str, "name": d, "is_dir": True}))
+        if scanned > max_scan:
+            break
+        for fn in sorted(filenames):
+            if not fn or fn == ".DS_Store" or (fn.startswith(".") and not q):
+                continue
+            scanned += 1
+            if scanned > max_scan:
+                break
+            rel_str = (rel_dir / fn).as_posix() if depth else fn
+            low_path = rel_str.lower()
+            low_name = fn.lower()
+            if q:
+                if low_name == q:
+                    rank = 0
+                elif low_name.startswith(q):
+                    rank = 1
+                elif q in low_name:
+                    rank = 2
+                elif q in low_path:
+                    rank = 3
+                else:
+                    continue
+            else:
+                rank = depth
+            scored.append((rank, depth, low_path, {"path": rel_str, "name": fn, "is_dir": False}))
+        if scanned > max_scan:
+            break
+
+    scored.sort(key=lambda x: (x[0], x[1], len(x[2]), x[2]))
+    return {
+        "line": clean_id,
+        "root_path": str(root),
+        "items": [it for _, _, _, it in scored[:cap]],
+    }

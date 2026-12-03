@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
+from . import (agent_core, agent_quota, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
                goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
@@ -312,6 +312,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         "ui_prefs":get_ui_prefs(db),
         "office_layouts":office.listing(db),
         "usage_summary":usage.usage_summary(db, days=30),
+        "agent_quotas":agent_quota.get_agent_quotas(db, store_root),
         "tab_grants":tab_bridge.list_grants(db),
         "ssh_nodes":ssh_nodes.list_nodes(db),
         "remote_relay":relay_push.get_relay_config(db),
@@ -1571,7 +1572,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             headers = {}
             if post:
-                body_limit = 14_500_000 if path == "/api/artifact/upload" else (7_500_000 if path == "/api/office/upload" else 300000)
+                body_limit = 14_500_000 if path in ("/api/artifact/upload", "/api/office/upload") else 300000
                 data = self.request_data(limit=body_limit)
             if post and path == "/api/browser/ext/pair":
                 if not local_desktop or secure:
@@ -2008,6 +2009,36 @@ def handler(store, secure=False, *, local_desktop=False):
                     state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                 self.reply(200, {**res, "state": state}, headers=headers)
                 return
+            if path == "/api/usage/quotas/refresh" and post:
+                aid = str(data.get("agent") or "").strip().lower() or None
+                with store.tx() as db:
+                    self.session(db)
+                    plan = agent_quota.prepare_quota_probe_plan(db, store.root, only_agent=aid)
+                fresh = agent_quota.run_quota_probe_unlocked(plan) if not agent_quota._probe_disabled() else {}
+                with store.tx() as db:
+                    if fresh:
+                        quotas_res = agent_quota.commit_quota_snapshot(db, store.root, plan, fresh)
+                    else:
+                        quotas_res = agent_quota.get_agent_quotas(db, store.root, trigger_bg_refresh=False)
+                self.reply(200, quotas_res, headers=headers)
+                return
+            if path == "/api/usage/quotas" and not post:
+                qs = parse_qs(parsed_url.query)
+                do_refresh = str((qs.get("refresh") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                aid = str((qs.get("agent") or [""])[0] or "").strip().lower() or None
+                if do_refresh and not agent_quota._probe_disabled():
+                    with store.tx() as db:
+                        self.session(db)
+                        plan = agent_quota.prepare_quota_probe_plan(db, store.root, only_agent=aid)
+                    fresh = agent_quota.run_quota_probe_unlocked(plan)
+                    with store.tx() as db:
+                        quotas_res = agent_quota.commit_quota_snapshot(db, store.root, plan, fresh)
+                else:
+                    with store.tx() as db:
+                        self.session(db)
+                        quotas_res = agent_quota.get_agent_quotas(db, store.root)
+                self.reply(200, quotas_res, headers=headers)
+                return
             if path == "/api/providers/cli-models":
                 qs = parse_qs(parsed_url.query) if not post else {}
                 aid = str((data.get("agent") if post else (qs.get("agent") or ["antigravity"])[0]) or "antigravity")
@@ -2278,6 +2309,15 @@ def handler(store, secure=False, *, local_desktop=False):
                             bool(data.get("pinned", True)),
                         )
                         result = {**pin_res, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif not post and path == "/api/line/files":
+                        qsp = parse_qs(parsed_url.query)
+                        lid = (qsp.get("line") or [""])[0]
+                        q_str = (qsp.get("q") or [""])[0]
+                        try:
+                            lim = int((qsp.get("limit") or ["24"])[0])
+                        except ValueError:
+                            lim = 24
+                        result = line_context.list_line_files(db, lid, query=q_str, limit=lim, store_root=store.root)
                     elif not post and path.startswith("/api/line/context/"):
                         lid = path.removeprefix("/api/line/context/").strip("/")
                         result = line_context.line_context_detail(db, lid, store_root=store.root)
@@ -2558,8 +2598,14 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = artifacts.delete_artifact(db, store.root, str(data.get("id") or ""))
                     elif not post and path.startswith("/api/office/upload/"):
                         aid = path.removeprefix("/api/office/upload/")
-                        raw_bytes, mime, _ = uploads.load_upload(db, store.root, aid)
-                        self.reply(200, raw_bytes, mime, headers=headers)
+                        raw_bytes, mime, meta = uploads.load_upload(db, store.root, aid)
+                        out_headers = dict(headers)
+                        out_headers["X-Content-Type-Options"] = "nosniff"
+                        if not uploads.is_inline_safe_upload(meta):
+                            fname_safe = quote(str(meta.get("filename") or "file"))
+                            out_headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname_safe}"
+                            out_headers["Content-Security-Policy"] = "sandbox"
+                        self.reply(200, raw_bytes, mime, headers=out_headers)
                         return
                     elif not post and path.startswith("/api/goal/"):
                         gid = path.removeprefix("/api/goal/").strip("/")

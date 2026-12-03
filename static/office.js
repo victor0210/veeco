@@ -499,34 +499,49 @@ function officeScopeLineLabel() {
 
 function renderOfficeAttachments(list) {
   if (!Array.isArray(list) || !list.length) return '';
-  return `<div class="office-att-strip">${list.map(a =>
-    `<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="点击查看大图">
-      <img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename || '图片附件')}">
-      <span>${esc(a.filename || '图片')}</span>
-    </button>`
-  ).join('')}</div>`;
+  return `<div class="office-att-strip">${list.map(a => {
+    const isImg = typeof isImageAttachment === 'function'
+      ? isImageAttachment(a)
+      : String(a?.mime || '').toLowerCase().startsWith('image/');
+    if (isImg) {
+      return `<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="点击查看大图">
+        <img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename || '图片附件')}">
+        <span>${esc(a.filename || '图片')}</span>
+      </button>`;
+    }
+    const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
+    return `<a class="office-att-link is-file" href="${esc(a.url)}" download="${esc(a.filename || 'file')}" title="${esc(a.filename || '文件附件')}${sz ? ` (${sz})` : ''}">
+      ${ICONS.fileText}
+      <span>${esc(a.filename || '文件')}</span>
+    </a>`;
+  }).join('')}</div>`;
 }
 
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onerror = () => reject(new Error('读取文件失败'));
     reader.readAsDataURL(file);
   });
 }
 
 async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = '') {
-  const isImg = typeof isLikelyImageFile === 'function'
-    ? isLikelyImageFile
-    : (f => Boolean(f && (!f.type || f.type.startsWith('image/'))));
-  const files = Array.from(fileList || []).filter(isImg);
-  if (!files.length) return;
+  const isAllowed = typeof isSupportedComposerFile === 'function'
+    ? isSupportedComposerFile
+    : (typeof isLikelyImageFile === 'function'
+      ? isLikelyImageFile
+      : (f => Boolean(f && (!f.type || f.type.startsWith('image/')))));
+  const files = Array.from(fileList || []).filter(isAllowed);
+  if (!files.length) {
+    if (fileList && fileList.length) toast('仅支持常见图片、PDF、Markdown、表格与代码文件');
+    return;
+  }
   const isBrief = target === 'briefing';
   const curAtts = isBrief ? (officeState.briefingAttachments || []) : (officeState.omniAttachments || []);
   const slotsLeft = 4 - curAtts.length;
   if (slotsLeft <= 0) {
-    toast('单个指令最多附带 4 张图片');
+    toast('单个指令最多附带 4 个文件/图片');
     return;
   }
   const targetLine = explicitLine || activeOmniLine();
@@ -536,9 +551,16 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
   try {
     for (const file of files.slice(0, slotsLeft)) {
       let prepared;
-      if (typeof prepareImageUploadPayload === 'function') {
+      if (typeof prepareComposerFilePayload === 'function') {
         try {
-          prepared = await prepareImageUploadPayload(file);
+          prepared = await prepareComposerFilePayload(file);
+        } catch (err) {
+          toast(err?.message || '读取文件失败');
+          continue;
+        }
+      } else if (typeof prepareImageUploadPayload === 'function') {
+        try {
+          prepared = { ...(await prepareImageUploadPayload(file)), kind: 'image' };
         } catch (err) {
           toast(err?.message || '读取图片失败');
           continue;
@@ -548,12 +570,13 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
           toast(`${file.name} 超过 5MB 限制，已跳过`);
           continue;
         }
-        prepared = { filename: file.name || 'image.png', dataUrl: await readFileAsDataUrl(file) };
+        prepared = { filename: file.name || 'image.png', dataUrl: await readFileAsDataUrl(file), kind: 'image' };
       }
       const uploaded = await api('/api/office/upload', {
         line: targetLine,
         filename: prepared.filename,
         data_base64: prepared.dataUrl,
+        ...(prepared.kind === 'file' ? { kind: 'file' } : {}),
       });
       if (isBrief) {
         officeState.briefingAttachments = officeState.briefingAttachments || [];
@@ -563,7 +586,7 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
       }
     }
   } catch (err) {
-    toast(err.message || '图片上传失败');
+    toast(err.message || '附件上传失败');
   } finally {
     if (isBrief) officeState.briefingUploading = false;
     else officeState.omniUploading = false;
@@ -6750,6 +6773,58 @@ function renderWorkStepsHtml(stepsInfo, t) {
   return `<div class="cf-step-list${scrollCls}" aria-label="实时执行环节">${rows.join('')}</div>`;
 }
 
+function formatPausedDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 1) return '';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem === 0 ? `${m}m` : `${m}m ${String(rem).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm === 0 ? `${h}h` : `${h}h ${rm}m`;
+}
+
+function resolvePausedWorkMeta(t, detail) {
+  const events = Array.isArray(detail?.events) ? detail.events : [];
+  const turns = Array.isArray(detail?.turns) ? detail.turns : [];
+  const userTurns = turns.filter(x => x && x.role === 'user');
+  const latestUserAt = userTurns.length ? Number(userTurns[userTurns.length - 1]?.at || 0) : 0;
+
+  let stopAt = 0;
+  for (const ev of events) {
+    if (ev && (ev.kind === 'stop' || ev.kind === 'pause')) {
+      const ts = Number(ev.created || 0);
+      if (ts > stopAt) stopAt = ts;
+    }
+  }
+  if (!stopAt) stopAt = Number(t?.updated || 0);
+
+  let startAt = 0;
+  for (const ev of events) {
+    if (!ev) continue;
+    if (['start', 'resume', 'confirm', 'followup'].includes(ev.kind)) {
+      const ts = Number(ev.created || 0);
+      if (ts > 0 && ts <= stopAt && (!latestUserAt || ts >= latestUserAt) && ts > startAt) {
+        startAt = ts;
+      }
+    }
+  }
+  if (!startAt) startAt = latestUserAt || Number(t?.created || 0);
+  const rawDur = (startAt > 0 && stopAt > startAt) ? (stopAt - startAt) : 0;
+  const workedSec = (rawDur >= 1 && rawDur <= 86400) ? rawDur : 0;
+  return { stopAt, workedSec, workedLabel: formatPausedDuration(workedSec) };
+}
+
+function resolvePausedMessage(t, guide) {
+  const raw = String(t?.reason || guide?.issueText || '').trim();
+  if (!raw) return { text: '已暂停本次执行。', isRich: false, isCancelled: false };
+  if (raw === '已手动停止') return { text: '已手动取消执行。', isRich: false, isCancelled: true };
+  if (raw === '已取消执行方案') return { text: '已取消当前执行方案。', isRich: false, isCancelled: true };
+  if (raw === '目标已暂停') return { text: '所属长期目标已暂停。', isRich: false, isCancelled: false };
+  return { text: raw, isRich: true, isCancelled: /取消|停止/.test(raw) };
+}
+
 function renderInlineWorkStream(t, detail, opts = {}) {
   const avail = engineAvailability();
   const eng = resolveTaskEngine(t, avail);
@@ -6877,6 +6952,37 @@ function renderInlineWorkStream(t, detail, opts = {}) {
       : '',
   ].filter(Boolean).join('');
 
+  if (t.status === 'paused') {
+    const pausedMeta = resolvePausedWorkMeta(t, detail);
+    const pausedMsg = resolvePausedMessage(t, guide);
+    const engIcon = typeof vendorIconHtml === 'function' ? vendorIconHtml(eng, profAlias) : ICONS.cpu;
+    const hasTrace = Boolean(bodyParts);
+    const traceSummaryLabel = pausedMeta.workedLabel
+      ? `已执行 ${pausedMeta.workedLabel}`
+      : '查看已执行过程';
+    const topTraceHtml = hasTrace
+      ? `<details class="cf-work-details" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
+          <summary class="cf-work-summary">
+            <span class="cf-work-title" data-work-title-tid="${esc(t.id)}" data-work-alias="${esc(profAlias)}">${esc(traceSummaryLabel)}</span>
+            <span class="cf-work-chev" aria-hidden="true">›</span>
+          </summary>
+          <div class="cf-work-body cf-trace-body">${bodyParts}</div>
+        </details>`
+      : (pausedMeta.workedLabel
+          ? `<div class="cf-work-summary is-static"><span class="cf-work-title">${esc(traceSummaryLabel)}</span></div>`
+          : '');
+    const msgHtml = pausedMsg.isRich
+      ? `<div class="cf-paused-msg reading">${renderOfficeRichText('brief', pausedMsg.text)}</div>`
+      : `<p class="cf-paused-msg">${esc(pausedMsg.text)}</p>`;
+    const tsHtml = pausedMeta.stopAt ? ` · ${time(pausedMeta.stopAt)}` : '';
+    const resumeBtnHtml = `<button type="button" class="cf-paused-resume" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>继续执行</span></button>`;
+    return `<div class="briefing-live-card cf-work-stream is-paused">
+      ${topTraceHtml}
+      ${msgHtml}
+      <div class="cf-trace-line cf-paused-meta">${engIcon}<span>${esc(profAlias)}</span>${tsHtml}<span class="cf-paused-sep" aria-hidden="true">·</span>${resumeBtnHtml}</div>
+    </div>`;
+  }
+
   const showSecondaryLive = Boolean(liveLineText && liveLineText !== summaryTitle);
   return `<div class="briefing-live-card cf-work-stream is-${tone}">
     <details class="cf-work-details${showSecondaryLive ? ' has-live-line' : ''}" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
@@ -6947,18 +7053,29 @@ function renderOfficeTheater(g, avail) {
       </article>`
     : '';
 
-  const issueCard = verdict && !hasDelivery
-    ? `<article class="theater-msg ${exc ? 'is-warn' : 'is-agent'}">
+  const isPaused = t.status === 'paused';
+  const pausedMsg = isPaused ? resolvePausedMessage(t, null) : null;
+  const issueCard = isPaused && !hasDelivery
+    ? `<article class="theater-msg is-agent is-paused">
         <div class="theater-msg-head">
-          <span class="theater-avatar ${exc ? 'is-warn' : ''}">${exc ? '!' : '●'}</span>
-          <strong>${exc ? '需要你决策 · 验收未通过或执行停靠' : '最新阶段进展说明'}</strong>
+          <span class="theater-avatar is-paused">‖</span>
+          <strong>${pausedMsg.isCancelled ? '已取消执行' : '已暂停执行'}</strong>
           <span class="hint theater-time">${time(t.updated)}</span>
         </div>
-        <div class="theater-msg-body reading">${renderOfficeRichText('brief', verdict)}</div>
+        <div class="theater-msg-body reading">${pausedMsg.isRich ? renderOfficeRichText('brief', pausedMsg.text) : `<p>${esc(pausedMsg.text)}</p>`}</div>
       </article>`
-    : '';
+    : (verdict && !hasDelivery
+      ? `<article class="theater-msg ${exc ? 'is-warn' : 'is-agent'}">
+          <div class="theater-msg-head">
+            <span class="theater-avatar ${exc ? 'is-warn' : ''}">${exc ? '!' : '●'}</span>
+            <strong>${exc ? '需要你决策 · 验收未通过或执行停靠' : '最新阶段进展说明'}</strong>
+            <span class="hint theater-time">${time(t.updated)}</span>
+          </div>
+          <div class="theater-msg-body reading">${renderOfficeRichText('brief', verdict)}</div>
+        </article>`
+      : '');
 
-  const workingCard = !hasDelivery && !verdict
+  const workingCard = !hasDelivery && !verdict && !isPaused
     ? `<article class="theater-msg is-live">
         <div class="theater-msg-head">
           <span class="theater-avatar">${esc(profAlias.slice(0, 1).toUpperCase())}</span>
@@ -7022,7 +7139,7 @@ function renderOfficeTheater(g, avail) {
     <section class="office-theater" role="dialog" aria-modal="true" aria-label="任务输出与对话详情">
       <header class="theater-head">
         <div class="theater-head-main">
-          <div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : 'run')} <span class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</span></div>
+          <div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : (t.status === 'paused' ? 'muted' : 'run'))} <span class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</span></div>
           <h2>${esc(t.current_title || t.title)}</h2>
         </div>
         <div class="actions theater-head-actions">
@@ -7046,11 +7163,11 @@ function renderOfficeTheater(g, avail) {
             </div>`
           : `<form id="officeComposerForm" class="theater-composer-form" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}">
               ${typeof renderComposerAttStrip === 'function' ? renderComposerAttStrip('supplement', { taskId: t.id }) : ''}
-              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" placeholder="直接补充参数、城市、背景材料或粘贴截图 (⌘V)…"></textarea>
+              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="直接补充参数、城市、背景材料或粘贴截图 (⌘V)…"></textarea>
               <div class="theater-composer-bar">
                 <div class="actions">
-                  <input id="sessionSupplementFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-                  <button type="button" class="icon-btn" data-composer-pick="supplement" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.image}</button>
+                  <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
+                  <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="supplement" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
                   ${canResume ? button(verifyReceipt ? '直接重新核对/恢复' : '仅恢复执行', 'officetaskaction', 'resume:' + t.id, 'btn-sm') : ''}
                   ${canPause ? button('暂停后续动作', 'officetaskaction', 'pause:' + t.id, 'btn-sm') : ''}
                   ${button('调整优先级', 'officetaskaction', 'priority:' + t.id, 'btn-sm')}
@@ -7544,18 +7661,24 @@ function renderOfficeInspector(g, avail) {
     : (isResumable
         ? `<div class="drawer-hero-acts">${button(verifyReceipt ? '重新核对回执' : '恢复执行', 'officetaskaction', 'resume:' + t.id, 'btn-sm primary')}${button('补充材料', 'officetaskaction', 'material:' + t.id, 'btn-sm')}</div>`
         : '');
-  const heroTitle = verdict
-    ? (triage.headline || '需要你核对后决定下一步')
-    : `正在第 ${Math.min(doneCount + 1, total)}/${total} 阶段 · ${currentStep}`;
-  const heroDesc = verdict
-    ? (inspTakeover
-        ? `在专属槽位 ${inspTakeover.label} 完成验证/登录后，点下方「我已完成，继续执行」自动交回。`
-        : triage.detail)
-    : `最近更新 ${time(t.updated)}${detail?.events?.[0] ? ' · ' + (detail.events[0].body || detail.events[0].kind).slice(0, 72) : ''}`;
+  const isPausedTask = t.status === 'paused';
+  const pausedInfo = isPausedTask ? resolvePausedMessage(t, null) : null;
+  const heroTitle = isPausedTask
+    ? pausedInfo.text.replace(/。$/, '')
+    : (verdict
+      ? (triage.headline || '需要你核对后决定下一步')
+      : `正在第 ${Math.min(doneCount + 1, total)}/${total} 阶段 · ${currentStep}`);
+  const heroDesc = isPausedTask
+    ? `最近更新 ${time(t.updated)} · 可点击「恢复执行」或补充新指令继续`
+    : (verdict
+      ? (inspTakeover
+          ? `在专属槽位 ${inspTakeover.label} 完成验证/登录后，点下方「我已完成，继续执行」自动交回。`
+          : triage.detail)
+      : `最近更新 ${time(t.updated)}${detail?.events?.[0] ? ' · ' + (detail.events[0].body || detail.events[0].kind).slice(0, 72) : ''}`);
 
   return `<aside class="office-drawer" aria-label="任务执行细节">
     <div class="office-drawer-head">
-      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : 'run')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒只读</span>' : ''}</div><h3>${esc(t.current_title || t.title)}</h3><small class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</small></div>
+      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : (isPausedTask ? 'muted' : 'run'))} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒只读</span>' : ''}</div><h3>${esc(t.current_title || t.title)}</h3><small class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</small></div>
       <div class="office-head-btns">
         <button type="button" class="btn-ghost btn-sm" data-cmd="session" data-key="task:${esc(t.id)}" title="全宽会话窗口打开">💬</button>
         <button type="button" class="btn-ghost btn-sm" data-office-theater="open" title="大屏对话式查看与回复">⤢ 展开</button>
@@ -7565,9 +7688,9 @@ function renderOfficeInspector(g, avail) {
     <div class="office-drawer-body">
       ${stepperHtml}
       ${!engOk && !['done', 'running', 'publishing'].includes(t.status) ? `<div class="warn-box"><strong>${eng === 'deepseek' ? '纯文本 DeepSeek 执行器已禁用' : '当前节点暂不可用：' + esc(typeof agentDisplayLabel === 'function' ? agentDisplayLabel(eng) : eng)}</strong><p class="hint">${eng === 'deepseek' ? '默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。' : eng === 'grokbot' ? '请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或联系支持切换可用引擎。' : '请前往「设置 → 本机 Agent」完成登录/修复，或在下方切换其他可用 Agent。'}</p><div>${button('前往本机 Agent 设置', 'opensettings', 'set-sec-ai', 'btn-sm')}</div></div>` : ''}
-      <div class="drawer-triage-card ${exc ? 'is-warn' : 'is-run'}">
+      <div class="drawer-triage-card ${exc ? 'is-warn' : (isPausedTask ? 'is-paused' : 'is-run')}">
         <div class="drawer-triage-head">
-          <span class="drawer-triage-eyebrow">${exc ? '⚠ 需要你处理' : '● 当前进展'}</span>
+          <span class="drawer-triage-eyebrow">${exc ? '⚠ 需要你处理' : (isPausedTask ? (pausedInfo.isCancelled ? '已取消' : '已暂停') : '● 当前进展')}</span>
           <button type="button" class="textlink" data-office-theater="open">大屏汇报泡 ⤢</button>
         </div>
         <p class="drawer-triage-title">${esc(heroTitle)}</p>
@@ -7767,22 +7890,32 @@ function renderOfficeOmniDock(avail) {
         </div>
       </div>
       <form id="officeOmniForm" class="composer-box omni-card ${stopTask ? 'is-running-task' : ''} ${hasOmniDraft ? 'has-draft' : ''}">
-        ${atts.length || officeState.omniUploading ? `<div class="omni-att-strip">
-          ${atts.map(a => `<div class="omni-att-item">
-            <img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}">
-            <button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除图片">×</button>
-          </div>`).join('')}
-          ${officeState.omniUploading ? '<span class="omni-att-loading">上传图片中…</span>' : ''}
-          ${!officeState.omniUploading && atts.length && officeState.omniAgent === 'auto' && avail.antigravity
-            ? `<span class="omni-att-note">已附 ${atts.length} 张 · 自动优先派给 Antigravity 识图</span>`
-            : ''}
-        </div>` : ''}
+        ${(() => {
+          const omniCtxHtml = typeof renderComposerCtxChipsHtml === 'function' ? renderComposerCtxChipsHtml('omni') : '';
+          if (!atts.length && !officeState.omniUploading && !omniCtxHtml) return '';
+          const imgCount = atts.filter(a => typeof isImageAttachment === 'function' ? isImageAttachment(a) : true).length;
+          return `<div class="omni-att-strip">
+            ${atts.map(a => {
+              const isImg = typeof isImageAttachment === 'function' ? isImageAttachment(a) : true;
+              if (isImg) {
+                return `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+              }
+              const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
+              return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}${sz ? ` (${sz})` : ''}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span>${sz ? `<small class="composer-ctx-chip-sub">${esc(sz)}</small>` : ''}<button type="button" class="composer-ctx-chip-rm" data-omni-rm="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
+            }).join('')}
+            ${omniCtxHtml}
+            ${officeState.omniUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
+            ${!officeState.omniUploading && imgCount > 0 && officeState.omniAgent === 'auto' && avail.antigravity
+              ? `<span class="omni-att-note">已附 ${imgCount} 张图 · 自动优先派给 Antigravity 识图</span>`
+              : ''}
+          </div>`;
+        })()}
         <div id="omniCollabSlot">${renderOmniCollabBarHtml()}</div>
-        <textarea id="officeOmniInput" name="body" rows="2" data-slash-input="1" placeholder="描述你想交办的任务、输入 / 选用模式或 Skill，或粘贴截图 (⌘V)…">${esc(officeState.omniDraft)}</textarea>
+        <textarea id="officeOmniInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="描述你想交办的任务、输入 / 选用模式或 Skill，或粘贴截图 (⌘V)…">${esc(officeState.omniDraft)}</textarea>
         <div class="composer-bar omni-bar">
           <div class="composer-meta omni-left">
-            <input id="officeOmniFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-            <button type="button" class="composer-plus-btn omni-icon-btn" data-omni-pick="1" data-tip="添加图片附件" data-tip-pos="top" aria-label="添加图片">${ICONS.plus}</button>
+            <input id="officeOmniFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
+            <button type="button" class="composer-plus-btn omni-icon-btn" data-cmd="composerctx" data-key="omni" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${typeof renderExecCascadePicker === 'function'
               ? renderExecCascadePicker({ id: 'officeOmniAgent', scope: 'omni', agentId: officeState.omniAgent || 'auto', modelParams: officeState.omniParams, disabled: busy, useLogos: true, extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', includeLocal: true })
               : richPicker({ id: 'officeOmniAgent', title: '执行 Agent', ariaLabel: '选择执行 Agent', layout: 'compact', extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', options: agentPickerOpts })}
@@ -7820,14 +7953,14 @@ function renderOfficeBriefingBubble(g, avail) {
   const nowSec = Math.floor(Date.now() / 1000);
   const isBackoff = t.status === 'queued' && Number(t.wake || 0) > nowSec;
   const exc = t.status === 'blocked';
-  const tone = t.status === 'done' ? 'ok' : (exc || !engOk || isBackoff ? 'warn' : 'run');
+  const tone = t.status === 'done' ? 'ok' : (exc || !engOk || isBackoff ? 'warn' : (t.status === 'paused' ? 'paused' : 'run'));
   const sayLabel = t.status === 'done'
     ? (t.acked_at ? '已交付 · 可随时追问' : '已完成，向您汇报')
     : exc ? '遇到卡点，需您拍板'
     : isBackoff ? '等待自动重试'
     : (t.status === 'waiting' && t.reason === 'plan_confirm') ? '方案已就绪，请确认后执行'
     : t.status === 'waiting' ? '等待触发条件'
-    : t.status === 'paused' ? '已暂停，等待您的指示'
+    : t.status === 'paused' ? (t.reason === '已手动停止' ? '已取消执行' : '已暂停')
     : '正在推进，向您汇报进度';
 
   const { steps, total, doneCount, currentStep } = stageProgressParts(t);
@@ -7994,12 +8127,12 @@ function renderOfficeBriefingBubble(g, avail) {
     })
     : '';
   const composerLeft = t.status === 'done'
-    ? `<input id="officeBriefingFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-       <button type="button" class="icon-btn" data-briefing-pick="1" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.plus}</button>
+    ? `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
+       <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
        ${briefingExecHtml}
        ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
-    : `<input id="officeBriefingFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-       <button type="button" class="icon-btn" data-briefing-pick="1" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.plus}</button>
+    : `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
+       <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
        ${(['blocked', 'paused', 'waiting'].includes(t.status) && !(t.status === 'waiting' && t.reason === 'plan_confirm'))
         ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>${verifyReceipt ? '重新核对回执' : '恢复执行'}</span></button>`
         : (canStop || (t.status === 'waiting' && t.reason === 'plan_confirm') ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}
@@ -8045,11 +8178,23 @@ function renderOfficeBriefingBubble(g, avail) {
     <footer class="briefing-foot">
       ${queueBarHtml}
       <form id="officeBriefingReplyForm" class="briefing-composer-card ${canStop ? 'is-running-task' : ''} ${hasBriefDraft ? 'has-draft' : ''}" data-task-id="${esc(t.id)}" data-task-status="${esc(t.status)}" data-task-line="${esc(t.line)}">
-        ${bAtts.length || officeState.briefingUploading ? `<div class="briefing-att-strip">
-          ${bAtts.map(a => `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`).join('')}
-          ${officeState.briefingUploading ? '<span class="omni-att-loading">上传图片中…</span>' : ''}
-        </div>` : ''}
-        <textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" placeholder="${t.status === 'done' ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…' : '补充参数、说明或输入 / 指令，按 Enter 发送给员工…'}">${esc(officeState.briefingReplyDraft || '')}</textarea>
+        ${(() => {
+          const bCtxHtml = typeof renderComposerCtxChipsHtml === 'function' ? renderComposerCtxChipsHtml('briefing', t.id) : '';
+          if (!bAtts.length && !officeState.briefingUploading && !bCtxHtml) return '';
+          return `<div class="briefing-att-strip">
+            ${bAtts.map(a => {
+              const isImg = typeof isImageAttachment === 'function' ? isImageAttachment(a) : true;
+              if (isImg) {
+                return `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+              }
+              const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
+              return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}${sz ? ` (${sz})` : ''}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span>${sz ? `<small class="composer-ctx-chip-sub">${esc(sz)}</small>` : ''}<button type="button" class="composer-ctx-chip-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
+            }).join('')}
+            ${bCtxHtml}
+            ${officeState.briefingUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
+          </div>`;
+        })()}
+        <textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1" placeholder="${t.status === 'done' ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…' : '补充参数、说明或输入 / 指令，按 Enter 发送给员工…'}">${esc(officeState.briefingReplyDraft || '')}</textarea>
         <div class="briefing-composer-bar">
           <div class="briefing-composer-left">${composerLeft}</div>
           <div class="briefing-composer-right">

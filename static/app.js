@@ -14,6 +14,30 @@ const flows={quick:'快速回复',brief:'文稿交付',research:'调研报告',b
 const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSeek',antigravity:'Antigravity',grokbot:'Grok Bot','model:openai':'OpenAI 模型','model:anthropic':'Anthropic 模型','model:gemini':'Gemini 模型','model:grok':'Grok 模型','model:deepseek':'DeepSeek 模型','model:qwen':'通义千问','model:custom':'自定义模型'};
 const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',debug:'开发者调试',settings:'接入与设置'};
 const usageViewState={days:30,line:'',data:null,loading:false};
+const usageQuotaState={refreshing:false,refreshingAgent:''};
+async function refreshAgentQuotas(agentId='',{silent=false}={}){
+  const aid=String(agentId||'').trim().toLowerCase();
+  if(usageQuotaState.refreshing)return;
+  usageQuotaState.refreshing=true;
+  usageQuotaState.refreshingAgent=aid;
+  if(page==='usage')render();
+  if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
+  try{
+    const res=await api('/api/usage/quotas/refresh',aid?{agent:aid}:{});
+    if(res&&typeof res==='object'&&data){
+      data.agent_quotas=res;
+    }
+    if(!silent)toast(aid?'已刷新该 Agent 实时额度':'已刷新 Coding Agent 实时额度');
+  }catch(err){
+    if(!silent)fail(err);
+  }finally{
+    usageQuotaState.refreshing=false;
+    usageQuotaState.refreshingAgent='';
+    if(typeof syncAllApPickers==='function')syncAllApPickers();
+    if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
+    if(page==='usage')render();
+  }
+}
 const ctxAgentDockState={threads:{},open:{},sending:'',drafts:{},proposalOv:{}};
 async function sendContextualAgentTurn(pageCtx,rawText){
   const ctx=String(pageCtx||'knowledge');
@@ -1491,9 +1515,11 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
 
 async function sendAgentMessage(text,opts={}){
   const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
+  const prevCtxItems=typeof getComposerCtxItems==='function'?[...getComposerCtxItems('agent')]:[];
   const rawMsg=String(text||'').trim();
-  if((!rawMsg&&!atts.length)||isChatSending)return;
-  const msg=rawMsg||'请分析附带图片';
+  const mergedMsg=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent'):rawMsg;
+  if((!mergedMsg&&!atts.length)||isChatSending)return;
+  const msg=mergedMsg||'请分析附带文件与图片';
   const creatingNew=!activeThread||activeThread.isDraft||!activeThread.id||(activeThread.line||'')!==(line||'');
   if(creatingNew&&(!activeThread||!activeThread.isDraft||(activeThread.line||'')!==(line||''))){
     activeThread=makeDraftThread(line);
@@ -1530,6 +1556,7 @@ async function sendAgentMessage(text,opts={}){
   if(input){input.value='';input.style.height='';}
   const prevAgentAtts=[...atts];
   if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent');
+  if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent');
   isChatSending=true;
   page='agent';
   render();
@@ -1552,6 +1579,7 @@ async function sendAgentMessage(text,opts={}){
     failed=true;
     activeThread=prevThread;
     if(prevAgentAtts.length&&typeof chatComposerAtts!=='undefined')chatComposerAtts.agent.items=prevAgentAtts;
+    if(prevCtxItems.length&&typeof chatComposerCtx!=='undefined')chatComposerCtx.agent.items=prevCtxItems;
     if(err?.name!=='AbortError')toast(err.message);
   }finally{
     agentChatAbort=null;
@@ -1566,9 +1594,11 @@ async function sendAgentMessage(text,opts={}){
 }
 async function dispatchNewSessionTask(rawText,opts={}){
   const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
+  const prevCtxItems=typeof getComposerCtxItems==='function'?[...getComposerCtxItems('agent')]:[];
   const rawMsg=String(rawText||'').trim();
-  if((!rawMsg&&!atts.length)||isChatSending)return;
-  const msg=rawMsg||'分析所附图片内容并给出结论';
+  const mergedMsg=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawMsg,'agent'):rawMsg;
+  if((!mergedMsg&&!atts.length)||isChatSending)return;
+  const msg=mergedMsg||'分析所附文件与图片内容并给出结论';
   if(!activeThread)activeThread=makeDraftThread(line);
   const isDraft=!activeThread.id||Boolean(activeThread.isDraft);
   const ac=data?.agent_core||{};
@@ -1604,6 +1634,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
   if(input){input.value='';input.style.height='';}
   const prevAgentAtts=[...atts];
   if(typeof clearComposerAttachments==='function')clearComposerAttachments('agent');
+  if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('agent');
   isChatSending=true;
   render();
   try{
@@ -1621,6 +1652,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
   }catch(err){
     isChatSending=false;
     if(prevAgentAtts.length&&typeof chatComposerAtts!=='undefined')chatComposerAtts.agent.items=prevAgentAtts;
+    if(prevCtxItems.length&&typeof chatComposerCtx!=='undefined')chatComposerCtx.agent.items=prevCtxItems;
     render();
     const restoreEl=document.getElementById('agentInput');
     if(restoreEl&&!restoreEl.value&&rawMsg){restoreEl.value=rawMsg;if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(restoreEl);}
@@ -2669,46 +2701,297 @@ function openBriefingMenu(taskId,triggerEl){
 function closeAgentPlusMenu(){
   const m=document.getElementById('apAgentPlusMenu');
   if(m)m.remove();
-  const btn=document.querySelector('[data-cmd="agentplus"]');
-  if(btn){btn.classList.remove('is-active');btn.setAttribute('aria-expanded','false');}
+  document.querySelectorAll('[data-cmd="agentplus"],[data-cmd="composerctx"]').forEach(btn=>{
+    btn.classList.remove('is-active');
+    btn.setAttribute('aria-expanded','false');
+  });
 }
-function openAgentPlusMenu(triggerEl){
+
+function _composerScopeMeta(scope){
+  const s=String(scope||'agent').trim()||'agent';
+  if(s==='followup'){
+    const f=document.getElementById('sessionFollowupForm');
+    const tid=f?.dataset?.originTask||sessionTarget?.id||'';
+    const task=data?.tasks?.find(x=>x.id===tid);
+    return {scope:'followup',inputId:'sessionFollowupInput',fileId:'sessionFollowupFile',taskId:tid,line:f?.dataset?.originLine||task?.line||line||defaultFallbackLine()};
+  }
+  if(s==='supplement'){
+    const f=document.getElementById('officeComposerForm');
+    const tid=f?.dataset?.taskId||sessionTarget?.id||'';
+    const task=data?.tasks?.find(x=>x.id===tid);
+    return {scope:'supplement',inputId:'officeComposerInput',fileId:'sessionSupplementFile',taskId:tid,line:f?.dataset?.taskLine||task?.line||line||defaultFallbackLine()};
+  }
+  if(s==='omni'){
+    const lid=typeof activeOmniLine==='function'?activeOmniLine():(line||defaultFallbackLine());
+    return {scope:'omni',inputId:'officeOmniInput',fileId:'officeOmniFile',taskId:'',line:lid};
+  }
+  if(s==='briefing'){
+    const f=document.getElementById('officeBriefingReplyForm');
+    const tid=f?.dataset?.taskId||(typeof officeState!=='undefined'?officeState.briefingTaskId:'')||'';
+    const task=data?.tasks?.find(x=>x.id===tid);
+    return {scope:'briefing',inputId:'officeBriefingReplyInput',fileId:'officeBriefingFile',taskId:tid,line:f?.dataset?.taskLine||task?.line||line||defaultFallbackLine()};
+  }
+  const explicit=(activeThread?.line!==undefined&&activeThread?.line!==null)?String(activeThread.line):String(line||'');
+  return {scope:'agent',inputId:'agentInput',fileId:'agentImageFile',taskId:'',line:explicit||defaultFallbackLine()};
+}
+
+function _isAttachableBrowserUrl(rawUrl){
+  const u=String(rawUrl||'').trim();
+  if(!u||!/^https?:\/\//i.test(u))return false;
+  if(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/?(?:$|[?#])/i.test(u))return false;
+  return true;
+}
+
+function _activeBrowserPageInfoSync(){
+  const natState=(typeof _apLiveNativeState!=='undefined'&&_apLiveNativeState&&Array.isArray(_apLiveNativeState.tabs)&&_apLiveNativeState.tabs.length)
+    ?_apLiveNativeState
+    :(typeof window!=='undefined'&&window._apLiveNativeState&&Array.isArray(window._apLiveNativeState.tabs)?window._apLiveNativeState:null);
+  if(natState){
+    const act=natState.tabs.find(t=>t&&t.id===natState.activeTabId)||natState.tabs[0];
+    if(act&&_isAttachableBrowserUrl(act.url)){
+      let host='';
+      try{host=new URL(act.url).hostname.replace(/^www\./,'');}catch{}
+      return {url:act.url,title:String(act.title||host||act.url).trim(),host,slot:'__native__'};
+    }
+  }
+  const slots=Array.isArray(data?.browser_pool?.slots)?data.browser_pool.slots:[];
+  for(const sl of slots){
+    if(!sl||!sl.running)continue;
+    const tabs=Array.isArray(sl.tabs)?sl.tabs:[];
+    const act=tabs.find(t=>t&&t.active&&_isAttachableBrowserUrl(t.url))||tabs.find(t=>t&&_isAttachableBrowserUrl(t.url));
+    if(act){
+      let host='';
+      try{host=new URL(act.url).hostname.replace(/^www\./,'');}catch{}
+      return {url:act.url,title:String(act.title||host||act.url).trim(),host,slot:sl.slot||'shared'};
+    }
+  }
+  return null;
+}
+
+async function _activeBrowserPageInfo(){
+  const syncHit=_activeBrowserPageInfoSync();
+  if(syncHit)return syncHit;
+  if(typeof window!=='undefined'&&window.apliotNative?.isNative&&typeof window.apliotNative.browserState==='function'){
+    try{
+      const st=await window.apliotNative.browserState();
+      const tabs=Array.isArray(st?.tabs)?st.tabs:[];
+      const act=tabs.find(t=>t&&t.id===st.activeTabId)||tabs[0];
+      if(act&&_isAttachableBrowserUrl(act.url)){
+        let host='';
+        try{host=new URL(act.url).hostname.replace(/^www\./,'');}catch{}
+        return {url:act.url,title:String(act.title||host||act.url).trim(),host,slot:'__native__'};
+      }
+    }catch{}
+  }
+  return null;
+}
+
+function _attachFolderContext(scope,rawPath){
+  const clean=String(rawPath||'').trim();
+  if(!clean)return false;
+  const meta=_composerScopeMeta(scope);
+  const parts=clean.replace(/\/+$/,'').split(/[\\/]/).filter(Boolean);
+  const label=parts[parts.length-1]||clean;
+  if(typeof addComposerCtxItem==='function'){
+    const added=addComposerCtxItem(meta.scope,{kind:'folder',label,path:clean},meta.taskId);
+    render();
+    document.getElementById(meta.inputId)?.focus({preventScroll:true});
+    toast(added?`已添加目录上下文：${label}`:`目录已在上下文中：${label}`);
+    return true;
+  }
+  return false;
+}
+
+function _openWebFolderContextModal(scope){
+  const meta=_composerScopeMeta(scope);
+  const candidates=[];
+  const seen=new Set();
+  for(const l of (data?.lines||[])){
+    const rp=String(l?.context?.root_path||l?.context?.managed_root_path||'').trim();
+    if(rp&&!seen.has(rp)){
+      seen.add(rp);
+      candidates.push({name:l.name||l.id,path:rp,active:l.id===meta.line});
+    }
+  }
+  const listHtml=candidates.length
+    ?`<div class="ctx-folder-quick">
+        <div class="ctx-folder-quick-head">已绑定的项目目录</div>
+        <div class="ctx-folder-quick-list">
+          ${candidates.map(c=>`<button type="button" class="ctx-folder-pick-row ${c.active?'is-cur':''}" data-cmd="ctxpickfolderpath" data-key="${esc(meta.scope)}::${esc(c.path)}">${ICONS.folder}<span class="ctx-folder-pick-main"><strong class="truncate">${esc(c.name)}</strong><small class="mono truncate">${esc(c.path)}</small></span></button>`).join('')}
+        </div>
+      </div>`
+    :'';
+  show('添加文件夹上下文',`
+    <form id="ctxFolderPickForm" data-ctx-scope="${esc(meta.scope)}" class="ctx-folder-form">
+      ${listHtml}
+      <label>本地文件夹路径
+        <input id="ctxFolderPathInput" name="folder_path" placeholder="/Users/.../my-project" autocomplete="off" required autofocus>
+      </label>
+      <div class="hint">提交消息时会随上下文附带该目录路径，供执行 Agent 直接读取分析。</div>
+      <div class="form-foot">
+        <button type="button" class="btn-ghost" data-cmd="closemodal">取消</button>
+        <button type="submit" class="primary">添加目录</button>
+      </div>
+    </form>
+  `,{compact:true});
+}
+
+async function _handleComposerCtxAction(scope,action){
+  const meta=_composerScopeMeta(scope);
+  closeAgentPlusMenu();
+  if(meta.scope==='omni'){
+    document.getElementById('officeOmniDock')?.classList.add('is-focused');
+  }
+  if(action==='files'){
+    const inp=document.getElementById(meta.fileId);
+    if(inp){inp.value='';inp.click();}
+    return;
+  }
+  if(action==='folder'){
+    if(typeof window!=='undefined'&&window.apliotNative?.isNative&&window.apliotNative?.capabilities?.pickDirectory&&typeof window.apliotNative.pickDirectory==='function'){
+      try{
+        const res=await window.apliotNative.pickDirectory('选择要添加的文件夹');
+        if(res&&res.ok&&res.path){
+          _attachFolderContext(meta.scope,res.path);
+        }
+      }catch(err){
+        toast(err?.message||'打开目录选择器失败');
+      }
+      return;
+    }
+    _openWebFolderContextModal(meta.scope);
+    return;
+  }
+  if(action==='mentions'){
+    const el=document.getElementById(meta.inputId);
+    if(el&&typeof window.openComposerAtMention==='function'){
+      window.openComposerAtMention(el);
+    }else if(el){
+      el.focus({preventScroll:true});
+    }
+    return;
+  }
+  if(action==='actions'){
+    const el=document.getElementById(meta.inputId);
+    if(!el)return;
+    el.focus({preventScroll:true});
+    const val=String(el.value||'');
+    const pos=typeof el.selectionStart==='number'?el.selectionStart:val.length;
+    const before=val.slice(0,pos);
+    const after=val.slice(pos);
+    if(!before.trim()){
+      el.value='/'+after;
+      try{el.setSelectionRange(1,1);}catch{}
+    }else{
+      const needSpace=!/[\s(（\[【]$/.test(before);
+      const ins=needSpace?' /':'/';
+      el.value=before+ins+after;
+      const np=pos+ins.length;
+      try{el.setSelectionRange(np,np);}catch{}
+    }
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+    if(!document.getElementById('apSlashPopover')&&el.value.trim()){
+      const cur=String(el.value||'');
+      if(!cur.startsWith('/')){
+        el.value='/'+cur;
+        try{el.setSelectionRange(1,1);}catch{}
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+      }
+    }
+    return;
+  }
+  if(action==='browser'){
+    const activePage=await _activeBrowserPageInfo();
+    if(activePage&&typeof addComposerCtxItem==='function'){
+      const added=addComposerCtxItem(meta.scope,{
+        kind:'browser',
+        label:activePage.title||activePage.host||activePage.url,
+        url:activePage.url,
+        title:activePage.title,
+        host:activePage.host,
+      },meta.taskId);
+      render();
+      document.getElementById(meta.inputId)?.focus({preventScroll:true});
+      toast(added?`已附带当前浏览器页面：${activePage.title||activePage.host}`:'该浏览器页面已在上下文中');
+      return;
+    }
+    if(typeof openBrowserLive==='function'){
+      await openBrowserLive('');
+      toast('已打开 Veeco 浏览器，打开页面后可再次点 + 附带当前页');
+    }else if(typeof openBrowserLiveModal==='function'){
+      await openBrowserLiveModal('antigravity');
+    }else{
+      toast('浏览器面板当前不可用');
+    }
+  }
+}
+
+function openAgentPlusMenu(triggerEl,scope='agent'){
+  const cleanScope=String(scope||'agent').trim()||'agent';
   const existing=document.getElementById('apAgentPlusMenu');
-  if(existing){closeAgentPlusMenu();return;}
+  if(existing&&existing.dataset.scope===cleanScope){closeAgentPlusMenu();return;}
+  closeAgentPlusMenu();
   closeItemMenu();
   closeOrgMenu();
   closeSessionMenu();
   closeAutopilotMenu();
+  closeBriefingMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
   if(typeof hideApTooltip==='function')hideApTooltip();
-  const g=groups();
-  const hasThread=Boolean(activeThread?.id&&!activeThread.isDraft);
+  if(cleanScope==='omni'){
+    document.getElementById('officeOmniDock')?.classList.add('is-focused');
+  }
+  const activeBrowser=_activeBrowserPageInfoSync();
+  const browserBadge=activeBrowser?'当前页':'打开';
   const items=[];
-  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-composer-pick="agent">${ICONS.image}<span>添加图片附件</span></button>`);
-  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="new" data-key="">${ICONS.compose}<span>表单交办</span></button>`);
-  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${hasThread?'schedfromsession':'schednew'}" data-key="${hasThread?'thread:'+esc(activeThread.id):''}">${ICONS.calendarCheck}<span>${hasThread?'关联定时任务':'新建定时任务'}</span></button>`);
-  items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
-  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="candidates">${ICONS.inbox}<span>待我确认 (${g.candidates.length})</span></button>`);
-  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="blocked">${ICONS.alert}<span>例外停靠 (${g.blocked.length})</span></button>`);
-  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="done">${ICONS.check}<span>已交付 (${g.done.length})</span></button>`);
-  items.push(`<div class="ap-org-menu-sep desktop-only" role="separator"></div>`);
-  items.push(`<button type="button" class="ap-org-menu-item desktop-only" role="menuitem" data-cmd="tbrightpanel" data-key="">${ICONS.sidebar}<span>项目上下文面板</span></button>`);
+  items.push(`<div class="ap-ctx-menu-head">添加上下文</div>`);
+  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:files">${ICONS.paperclip}<span>文件与图片</span></button>`);
+  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:folder">${ICONS.folder}<span>文件夹</span></button>`);
+  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:mentions">${ICONS.atSign}<span>引用</span></button>`);
+  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:actions">${ICONS.slashBox}<span>快捷指令</span></button>`);
+  items.push(`<button type="button" class="ap-org-menu-item ap-ctx-item" role="menuitem" data-cmd="ctxaction" data-key="${esc(cleanScope)}:browser">${ICONS.globe}<span>浏览器</span><em class="ap-ctx-item-badge ${activeBrowser?'is-live':''}">${esc(browserBadge)}</em></button>`);
+  if(cleanScope==='agent'){
+    const g=groups();
+    const hasThread=Boolean(activeThread?.id&&!activeThread.isDraft);
+    items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="new" data-key="">${ICONS.compose}<span>表单交办</span></button>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="${hasThread?'schedfromsession':'schednew'}" data-key="${hasThread?'thread:'+esc(activeThread.id):''}">${ICONS.calendarCheck}<span>${hasThread?'关联定时任务':'新建定时任务'}</span></button>`);
+    items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="candidates">${ICONS.inbox}<span>待我确认 (${g.candidates.length})</span></button>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="blocked">${ICONS.alert}<span>例外停靠 (${g.blocked.length})</span></button>`);
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="summon" data-key="done">${ICONS.check}<span>已交付 (${g.done.length})</span></button>`);
+    items.push(`<div class="ap-org-menu-sep desktop-only" role="separator"></div>`);
+    items.push(`<button type="button" class="ap-org-menu-item desktop-only" role="menuitem" data-cmd="tbrightpanel" data-key="">${ICONS.sidebar}<span>项目上下文面板</span></button>`);
+  }
   const menu=document.createElement('div');
   menu.id='apAgentPlusMenu';
-  menu.className='ap-org-menu ap-agent-plus-menu';
+  menu.dataset.scope=cleanScope;
+  menu.className='ap-org-menu ap-agent-plus-menu ap-ctx-popover';
   menu.setAttribute('role','menu');
+  menu.setAttribute('aria-label','添加上下文');
   menu.innerHTML=items.join('');
-  document.body.appendChild(menu);
-  const btn=triggerEl||document.querySelector('[data-cmd="agentplus"]');
+  const fsEl=document.fullscreenElement;
+  const host=(fsEl&&triggerEl&&fsEl.contains(triggerEl))?fsEl:document.body;
+  host.appendChild(menu);
+  const btn=triggerEl||document.querySelector(cleanScope==='agent'?'[data-cmd="agentplus"]':`[data-cmd="composerctx"][data-key="${CSS.escape(cleanScope)}"]`);
   if(btn){btn.classList.add('is-active');btn.setAttribute('aria-expanded','true');}
-  const rect=btn?zoomedRect(btn):{left:180,right:210,top:620,bottom:650};
-  const {w:vw,h:vh}=zoomedViewport();
-  const mw=menu.offsetWidth||216,mh=menu.offsetHeight||240;
-  const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.left)));
-  const top=(rect.top-mh-6>=8)?Math.round(rect.top-mh-6):Math.min(vh-mh-8,Math.round(rect.bottom+6));
-  menu.style.left=left+'px';
-  menu.style.top=top+'px';
+  const positionMenu=()=>{
+    if(!menu.isConnected)return;
+    const rect=btn?zoomedRect(btn):{left:180,right:210,top:620,bottom:650};
+    const {w:vw,h:vh}=zoomedViewport();
+    const mw=menu.offsetWidth||216,mh=menu.offsetHeight||220;
+    const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.left)));
+    const top=(rect.top-mh-8>=8)?Math.round(rect.top-mh-8):Math.min(vh-mh-8,Math.round(rect.bottom+8));
+    menu.style.left=left+'px';
+    menu.style.top=top+'px';
+  };
+  positionMenu();
+  if(cleanScope==='omni'&&typeof requestAnimationFrame==='function'){
+    let frames=0;
+    const track=()=>{if(!menu.isConnected||++frames>12)return;positionMenu();requestAnimationFrame(track);};
+    requestAnimationFrame(track);
+  }
 }
 
 const LINE_IMP_SRC_LABELS={antigravity:'Antigravity',codex:'Codex',claude:'Claude Code'};
@@ -3117,9 +3400,11 @@ async function taskAction(action,extra={}){
 }
 async function submitOfficeSupplement(tid,rawText,opts={}){
   const atts=Array.isArray(opts?.attachments)?opts.attachments:[];
+  const ctxScope=opts?.ctxScope||'supplement';
   const rawTrim=String(rawText||'').trim();
-  if(!rawTrim&&!atts.length){toast('请输入要补充的材料或粘贴截图');return;}
-  const text=rawTrim||'结合附带图片补充处理';
+  const mergedTrim=opts?.skipCtxAppend?rawTrim:(typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawTrim,ctxScope,tid):rawTrim);
+  if(!mergedTrim&&!atts.length){toast('请输入要补充的材料或添加上下文');return;}
+  const text=mergedTrim||'结合附带文件与图片补充处理';
   if(!tid)return;
   let resumed=false;
   let interrupted=false;
@@ -3136,6 +3421,7 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
     resumed=true;
   }
   if(typeof clearComposerAttachments==='function')clearComposerAttachments('supplement',tid);
+  if(typeof clearComposerCtxItems==='function')clearComposerCtxItems(ctxScope,tid);
   data=await api('/api/state');
   const fresh=await api('/api/task/'+tid);
   if(typeof officeState!=='undefined')officeState.taskDetail=fresh;
@@ -3201,7 +3487,7 @@ async function command(cmd,key,triggerEl=null){
   if(cmd!=='sessionmenu')closeSessionMenu();
   if(cmd!=='autopilotmenu')closeAutopilotMenu();
   if(cmd!=='briefingmenu')closeBriefingMenu();
-  if(cmd!=='agentplus')closeAgentPlusMenu();
+  if(cmd!=='agentplus'&&cmd!=='composerctx')closeAgentPlusMenu();
   if(cmd!=='orgviewmenu'&&cmd!=='sbviewsub')closeOrgViewMenu();
   const c=data?.candidates.find(x=>x.id===key);
   if(typeof handleMyWorkflowsCmd==='function'&&handleMyWorkflowsCmd(cmd,key))return;
@@ -3342,7 +3628,21 @@ async function command(cmd,key,triggerEl=null){
       try{await navigator.clipboard.writeText(txt);}catch(_){}
       toast('已复制标题');
       break;}
-    case 'agentplus':{openAgentPlusMenu(triggerEl);break;}
+    case 'agentplus':{openAgentPlusMenu(triggerEl,'agent');break;}
+    case 'composerctx':{openAgentPlusMenu(triggerEl,key||'followup');break;}
+    case 'ctxaction':{
+      const [cScope,...cRest]=String(key||'').split(':');
+      await _handleComposerCtxAction(cScope||'agent',cRest.join(':'));
+      break;}
+    case 'ctxpickfolderpath':{
+      const sepIdx=String(key||'').indexOf('::');
+      if(sepIdx>0){
+        const cScope=key.slice(0,sepIdx);
+        const cPath=key.slice(sepIdx+2);
+        close();
+        _attachFolderContext(cScope,cPath);
+      }
+      break;}
     case 'orgviewmenu':{openOrgViewMenu(triggerEl);break;}
     case 'sbviewtoggleview':{
       sbView.groupBy=sbView.groupBy==='flat'?'project':'flat';
@@ -4395,6 +4695,10 @@ async function command(cmd,key,triggerEl=null){
     case 'usagedays':{
       const d=Number(key||30);
       if(Number.isFinite(d)&&d>0)await loadUsageSummary(d,usageViewState.line);
+      break;
+    }
+    case 'usagequotarefresh':{
+      await refreshAgentQuotas(key||'');
       break;
     }
     case 'usagepricing':{
@@ -6209,7 +6513,7 @@ document.addEventListener('pointerdown',e=>{
   const briefMenu=document.getElementById('apBriefingMenu');
   if(briefMenu&&!briefMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="briefingmenu"]'))closeBriefingMenu();
   const plusMenu=document.getElementById('apAgentPlusMenu');
-  if(plusMenu&&!plusMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="agentplus"]'))closeAgentPlusMenu();
+  if(plusMenu&&!plusMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="agentplus"],[data-cmd="composerctx"]'))closeAgentPlusMenu();
   const viewMenu=document.getElementById('apOrgViewMenu');
   const viewSub=document.getElementById('apOrgViewSubmenu');
   if(viewMenu&&!viewMenu.contains(e.target)&&!(viewSub&&viewSub.contains(e.target))&&!e.target.closest?.('[data-cmd="orgviewmenu"]'))closeOrgViewMenu();
@@ -6661,12 +6965,21 @@ document.addEventListener('submit',async e=>{
     if(raw)await sendContextualAgentTurn(ctx,raw);
     return;
   }
+  if(f.id==='ctxFolderPickForm'){
+    const fp=String(f.elements.folder_path?.value||'').trim();
+    const sc=f.dataset.ctxScope||'agent';
+    if(!fp){toast('请输入本地文件夹路径');return;}
+    close();
+    _attachFolderContext(sc,fp);
+    return;
+  }
   if(f.id==='agentForm'){
     const agentBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('agent'):{items:[],uploading:false};
     if(agentBucket.uploading)return;
     const agentAtts=[...(agentBucket.items||[])];
+    const agentCtx=typeof getComposerCtxItems==='function'?getComposerCtxItems('agent'):[];
     const rawMsg=String(f.elements.message?.value||'').trim();
-    if(!rawMsg&&!agentAtts.length){document.getElementById('agentInput')?.focus();return;}
+    if(!rawMsg&&!agentAtts.length&&!agentCtx.length){document.getElementById('agentInput')?.focus();return;}
     const isDraft=!activeThread||activeThread.isDraft||!activeThread.id;
     const ac=data?.agent_core||{};
     const curExecAgent=(typeof resolveThreadExecState==='function')
@@ -6702,9 +7015,11 @@ document.addEventListener('submit',async e=>{
     const followBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',originId):{items:[],uploading:false};
     if(sessionFollowupBusy||followBucket.uploading)return;
     const followAtts=[...(followBucket.items||[])];
+    const followCtx=typeof getComposerCtxItems==='function'?[...getComposerCtxItems('followup',originId)]:[];
     const rawText=String(f.elements.body?.value||'').trim();
-    if(!rawText&&!followAtts.length){toast('请输入追问、后续任务要求或粘贴截图');document.getElementById('sessionFollowupInput')?.focus();return;}
-    const raw=rawText||'结合附带图片继续处理';
+    const mergedText=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawText,'followup',originId):rawText;
+    if(!mergedText&&!followAtts.length){toast('请输入追问、后续任务要求或添加上下文');document.getElementById('sessionFollowupInput')?.focus();return;}
+    const raw=mergedText||'结合附带文件与图片继续处理';
     const originLine=f.dataset.originLine||line||defaultFallbackLine();
     const originTask=data.tasks.find(x=>x.id===originId);
     const taskForFollow=(sessionTaskDetail?.id===originId?sessionTaskDetail:originTask)||originTask;
@@ -6750,6 +7065,7 @@ document.addEventListener('submit',async e=>{
         if(typeof _stateEtag!=='undefined')_stateEtag='';
         notifyNativeNotchRefresh();
         if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
+        if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('followup',originId);
         clearWorkStreamOpen(originId);
         data=await fetchAppState({lite:true});
         sessionTab='process';
@@ -6776,6 +7092,7 @@ document.addEventListener('submit',async e=>{
         });
         followSucceeded=true;
         if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
+        if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('followup',originId);
         data=await fetchAppState({lite:true});
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
@@ -6819,11 +7136,12 @@ document.addEventListener('submit',async e=>{
   }
   if(f.id==='officeBriefingReplyForm'){
     if(f.dataset.busy)return;
+    const tid=f.dataset.taskId||'',status=f.dataset.taskStatus||'',originLine=f.dataset.taskLine||line||defaultFallbackLine();
     const bAtts=typeof officeState!=='undefined'?(officeState.briefingAttachments||[]):[];
     const rawText=String(f.elements.body?.value??(typeof officeState!=='undefined'?officeState.briefingReplyDraft:'')??'').trim();
-    if(!rawText&&!bAtts.length){toast('请输入回复、后续指令或添加截图');document.getElementById('officeBriefingReplyInput')?.focus();return;}
-    const raw=rawText||'结合附带图片继续处理';
-    const tid=f.dataset.taskId||'',status=f.dataset.taskStatus||'',originLine=f.dataset.taskLine||line||defaultFallbackLine();
+    const mergedText=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawText,'briefing',tid):rawText;
+    if(!mergedText&&!bAtts.length){toast('请输入回复、后续指令或添加上下文');document.getElementById('officeBriefingReplyInput')?.focus();return;}
+    const raw=mergedText||'结合附带文件与图片继续处理';
     const originTask=data.tasks.find(x=>x.id===tid);
     const detailTask=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)?officeState.taskDetail:originTask;
     const revNow=detailTask?.revision??originTask?.revision;
@@ -6867,6 +7185,7 @@ document.addEventListener('submit',async e=>{
             officeState.briefingTaskId=tid;
             officeState.briefingReplyDraft='';
             officeState.briefingAttachments=[];
+            if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
             officeState.taskDetail=fresh;
             officeState.selected={kind:'task',id:tid};
           }
@@ -6894,6 +7213,7 @@ document.addEventListener('submit',async e=>{
             officeState.briefingTaskId='';
             officeState.briefingReplyDraft='';
             officeState.briefingAttachments=[];
+            if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
             officeState.selected={kind:run?'task':'candidate',id:submitted.id};
           }
           render();toast(isPlan?'已进入 Plan 只读调研':(replyMode==='review'?'已加入待确认，可在 CEO 办公室拍板':replyMode==='sandbox'?'已以沙盒只读下发给员工继续处理':'已下发给员工继续处理'));
@@ -6902,11 +7222,12 @@ document.addEventListener('submit',async e=>{
       }else{
         const box=document.getElementById('officeBriefingReplyInput');
         if(box)box.value='';
-        await submitOfficeSupplement(tid,raw,{attachments:bAtts});
+        await submitOfficeSupplement(tid,raw,{attachments:bAtts,ctxScope:'briefing',skipCtxAppend:true});
         if(typeof officeState!=='undefined'){
           officeState.briefingTaskId=tid;
           officeState.briefingReplyDraft='';
           officeState.briefingAttachments=[];
+          if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('briefing',tid);
           officeState.selected={kind:'task',id:tid};
         }
         if(page!=='office'||typeof patchOfficeInPlace!=='function'||!patchOfficeInPlace())render();
@@ -6921,10 +7242,11 @@ document.addEventListener('submit',async e=>{
     if(typeof officeState==='undefined'||officeState.omniBusy||officeState.omniUploading)return;
     const atts=officeState.omniAttachments||[];
     const rawBody=String(f.elements.body?.value??officeState.omniDraft??'').trim();
-    if(!rawBody&&!atts.length){document.getElementById('officeOmniDock')?.classList.add('is-focused');toast('请输入指令或添加截图');document.getElementById('officeOmniInput')?.focus();return;}
+    const mergedBody=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawBody,'omni'):rawBody;
+    if(!mergedBody&&!atts.length){document.getElementById('officeOmniDock')?.classList.add('is-focused');toast('请输入指令或添加上下文');document.getElementById('officeOmniInput')?.focus();return;}
     const targetLine=typeof activeOmniLine==='function'?activeOmniLine():(line||defaultFallbackLine());
     const chosenAgent=officeState.omniAgent||'auto';
-    if(rawBody&&!atts.length&&typeof dispatchSlashCommand==='function'){
+    if(rawBody&&!atts.length&&!(typeof getComposerCtxItems==='function'&&getComposerCtxItems('omni').length)&&typeof dispatchSlashCommand==='function'){
       if(await dispatchSlashCommand(rawBody,{
         source:'officeOmni',inputId:'officeOmniInput',line:targetLine,
         agent:chosenAgent==='local'?'auto':chosenAgent,
@@ -6932,7 +7254,7 @@ document.addEventListener('submit',async e=>{
     }else if(rawBody&&typeof recordRecentSkillsFromText==='function'){
       recordRecentSkillsFromText(rawBody,targetLine);
     }
-    const body=rawBody||'分析所附图片内容并给出结论';
+    const body=mergedBody||'分析所附文件与图片内容并给出结论';
     const firstLine=body.split(/\r?\n/)[0].replace(/^[#*\-\s]+/,'').trim();
     const title=(firstLine.length>36?firstLine.slice(0,35)+'…':firstLine)||'办公室快捷指令';
     const mode=officeState.omniMode||'turbo';
@@ -6963,6 +7285,7 @@ document.addEventListener('submit',async e=>{
       });
       officeState.omniDraft='';
       officeState.omniAttachments=[];
+      if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('omni');
       officeState.omniRoute=null;
       officeState.omniCollabChoice='';
       officeState.omniRouteQuery='';
@@ -8268,6 +8591,15 @@ document.addEventListener('keyup',e=>{
       const scope=rm.dataset.composerAttRm;
       const aid=rm.dataset.attId;
       if(scope&&aid&&typeof removeComposerAttachment==='function')removeComposerAttachment(scope,aid);
+      return;
+    }
+    const rmCtx=e.target?.closest?.('[data-composer-ctx-rm]');
+    if(rmCtx){
+      e.preventDefault();
+      e.stopPropagation();
+      const scope=rmCtx.dataset.composerCtxRm;
+      const cid=rmCtx.dataset.ctxId;
+      if(scope&&cid&&typeof removeComposerCtxItem==='function')removeComposerCtxItem(scope,cid);
     }
   });
 

@@ -1084,11 +1084,16 @@ def chat_turn(
     clean_ctx = str(page_context or "agent").strip().lower() or "agent"
     llm_user_text = clean_text
     if resolved_atts:
+        has_file = any(
+            (a.get("kind") == "file") or (not str(a.get("mime") or "").lower().startswith("image/"))
+            for a in resolved_atts
+        )
         att_lines = [
-            f"- {a.get('filename') or 'image'} ({a.get('mime') or 'image'}, 本地路径: {a.get('path') or a.get('url')})"
+            f"- {a.get('filename') or 'attachment'} ({a.get('mime') or 'application/octet-stream'}, 本地路径: {a.get('path') or a.get('url')})"
             for a in resolved_atts
         ]
-        llm_user_text = clean_text + "\n\n[用户随本消息附带图片]\n" + "\n".join(att_lines)
+        att_header = "[用户随本消息附带文件/图片]" if has_file else "[用户随本消息附带图片]"
+        llm_user_text = clean_text + f"\n\n{att_header}\n" + "\n".join(att_lines)
     if preferred == "provider-direct" and active_prov:
         try:
             reply_text, traces, cards = run_provider_direct_turn(

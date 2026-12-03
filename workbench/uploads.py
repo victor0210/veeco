@@ -1,7 +1,8 @@
-"""Validated image attachments scoped by org line, stored safely under workspace root."""
+"""Validated image and file attachments scoped by org line, stored safely under workspace root."""
 import base64
 import binascii
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -11,8 +12,18 @@ import tempfile
 from .store import Problem, field, now, one, pack, rows, uid
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENTS = 4
 ALLOWED_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+ALLOWED_FILE_EXTS = frozenset({
+    ".pdf", ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl",
+    ".yaml", ".yml", ".xml", ".toml", ".ini", ".conf", ".log", ".diff", ".patch",
+    ".sql", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".css", ".scss",
+    ".html", ".htm", ".sh", ".bash", ".zsh", ".go", ".rs", ".java", ".kt",
+    ".swift", ".c", ".h", ".cpp", ".hpp", ".rb", ".php", ".r", ".ipynb",
+    ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".zip", ".tar", ".gz",
+})
+_INLINE_SAFE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 
 
 def detect_image_magic(raw: bytes):
@@ -30,25 +41,73 @@ def detect_image_magic(raw: bytes):
     return None
 
 
+def _infer_kind(item: dict) -> str:
+    explicit = str(item.get("kind") or "").strip().lower()
+    if explicit in ("image", "file"):
+        return explicit
+    return "image" if str(item.get("mime") or "").lower().startswith("image/") else "file"
+
+
 def _strip_public(item):
-    return {k: item[k] for k in ("id", "filename", "mime", "size", "url") if k in item}
+    out = {k: item[k] for k in ("id", "filename", "mime", "size", "url") if k in item}
+    out["kind"] = _infer_kind(item)
+    return out
 
 
-def save_upload_bytes(db, root: Path, line: str, raw: bytes, filename: str = "") -> dict:
-    """Validate raw image bytes, write safely under line-scoped uploads/, and record metadata."""
+def _safe_file_type(filename: str) -> tuple[str, str] | None:
+    ext = Path(str(filename or "")).suffix.lower()
+    if ext not in ALLOWED_FILE_EXTS:
+        return None
+    if ext == ".md" or ext == ".markdown":
+        return ("text/markdown", ext)
+    if ext == ".csv":
+        return ("text/csv", ext)
+    if ext == ".tsv":
+        return ("text/tab-separated-values", ext)
+    if ext == ".pdf":
+        return ("application/pdf", ext)
+    guessed, _ = mimetypes.guess_type("file" + ext)
+    mime = guessed or "application/octet-stream"
+    if mime in ("text/html", "application/xhtml+xml", "application/javascript", "text/javascript"):
+        mime = "text/plain"
+    return (mime, ext)
+
+
+def save_upload_bytes(
+    db,
+    root: Path,
+    line: str,
+    raw: bytes,
+    filename: str = "",
+    *,
+    allow_file: bool = False,
+) -> dict:
+    """Validate raw image/file bytes, write safely under line-scoped uploads/, and record metadata."""
     clean_line = str(line or "").strip()
     if not clean_line or len(clean_line) > 64:
         raise Problem("请选择所属组织线")
     one(db, "SELECT id FROM lines WHERE id=?", (clean_line,))
-    if not isinstance(raw, (bytes, bytearray)) or not (1 <= len(raw) <= MAX_IMAGE_BYTES):
-        raise Problem("图片大小须在 1B 到 5MB 之间")
+    max_bytes = MAX_FILE_BYTES if allow_file else MAX_IMAGE_BYTES
+    if not isinstance(raw, (bytes, bytearray)) or not (1 <= len(raw) <= max_bytes):
+        limit_mb = max_bytes // (1024 * 1024)
+        raise Problem(f"{'文件' if allow_file else '图片'}大小须在 1B 到 {limit_mb}MB 之间")
     raw_bytes = bytes(raw)
-    kind = detect_image_magic(raw_bytes)
-    if not kind:
+    img_kind = detect_image_magic(raw_bytes)
+    att_kind = "image"
+    if img_kind:
+        if len(raw_bytes) > MAX_IMAGE_BYTES:
+            raise Problem("图片大小须在 1B 到 5MB 之间")
+        mime, ext = img_kind
+    elif allow_file:
+        file_type = _safe_file_type(filename)
+        if not file_type:
+            raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片及常见文档/代码附件")
+        mime, ext = file_type
+        att_kind = "file"
+    else:
         raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片")
-    mime, ext = kind
     name_raw = Path(str(filename or "")).name.strip()[:80]
-    safe_name = name_raw or f"image{ext}"
+    safe_name = name_raw or (f"image{ext}" if att_kind == "image" else f"file{ext}")
 
     up_dir = Path(root) / "uploads"
     up_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -73,6 +132,7 @@ def save_upload_bytes(db, root: Path, line: str, raw: bytes, filename: str = "")
         "line": clean_line,
         "filename": safe_name,
         "mime": mime,
+        "kind": att_kind,
         "size": len(raw_bytes),
         "ext": ext,
         "rel": rel,
@@ -84,24 +144,31 @@ def save_upload_bytes(db, root: Path, line: str, raw: bytes, filename: str = "")
         "line": clean_line,
         "filename": safe_name,
         "mime": mime,
+        "kind": att_kind,
         "size": len(raw_bytes),
         "url": f"/api/office/upload/{aid}",
     }
 
 
 def save_upload(db, root: Path, data: dict) -> dict:
-    """Validate base64 image payload, write safely under uploads/, and record metadata."""
+    """Validate base64 image or file payload, write safely under uploads/, and record metadata."""
     line = field(data, "line", 64)
+    allow_file = str(data.get("kind") or "").strip().lower() == "file"
     raw_b64 = str(data.get("data_base64") or "").strip()
     if raw_b64.lower().startswith("data:") and "," in raw_b64:
         raw_b64 = raw_b64.split(",", 1)[1].strip()
-    if not raw_b64 or len(raw_b64) > 7_200_000:
-        raise Problem("请提供有效的图片内容（最大 5MB）")
+    b64_limit = 14_000_000 if allow_file else 7_200_000
+    if not raw_b64 or len(raw_b64) > b64_limit:
+        raise Problem("请提供有效的文件内容（最大 10MB）" if allow_file else "请提供有效的图片内容（最大 5MB）")
     try:
         raw = base64.b64decode(raw_b64, validate=True)
     except (ValueError, binascii.Error):
-        raise Problem("图片数据编码无效")
-    return save_upload_bytes(db, root, line, raw, str(data.get("filename") or ""))
+        raise Problem("附件数据编码无效")
+    return save_upload_bytes(db, root, line, raw, str(data.get("filename") or ""), allow_file=allow_file)
+
+
+def is_inline_safe_upload(meta: dict) -> bool:
+    return _infer_kind(meta) == "image" and str(meta.get("mime") or "").lower() in _INLINE_SAFE_IMAGE_MIMES
 
 
 def load_upload(db, root: Path, aid: str):
@@ -148,6 +215,7 @@ def _resolve_upload_items(db, line: str, attachment_ids, *, allow_any_line: bool
             "id": aid,
             "filename": meta["filename"],
             "mime": meta["mime"],
+            "kind": _infer_kind(meta),
             "size": meta["size"],
             "url": f"/api/office/upload/{aid}",
             "rel": meta["rel"],

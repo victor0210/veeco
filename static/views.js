@@ -97,7 +97,9 @@ const ICONS = {
     stop: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/></svg>',
     stopCircle: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1.2" fill="currentColor" stroke="none"/></svg>',
     pin: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
-    pinOff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="M2 2l20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></svg>'
+    pinOff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="M2 2l20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></svg>',
+    atSign: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>',
+    slashBox: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9.5 16.5l5-9"/></svg>'
   };
 function tr(key,params={},fallback=''){
   return typeof t==='function'?t(key,params,fallback):(fallback||key);
@@ -1772,6 +1774,133 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   };
 }
 
+function getAgentQuota(agentId){
+  const raw=String(agentId||'').trim().toLowerCase();
+  if(!raw)return null;
+  const byAgent=data?.agent_quotas?.by_agent;
+  if(!byAgent||typeof byAgent!=='object')return null;
+  if(byAgent[raw])return byAgent[raw];
+  if(raw.startsWith('model:')){
+    const base=`model:${raw.slice(6).split(':')[0]}`;
+    if(byAgent[base])return byAgent[base];
+  }
+  return null;
+}
+
+function formatQuotaResetCountdown(resetAt){
+  const ts=Number(resetAt||0);
+  if(!Number.isFinite(ts)||ts<=86400)return '';
+  const diff=Math.max(0,ts-Math.floor(Date.now()/1000));
+  if(diff<=60)return '即将重置';
+  const days=Math.floor(diff/86400);
+  const hrs=Math.floor((diff%86400)/3600);
+  const mins=Math.floor((diff%3600)/60);
+  if(days>0)return hrs>0?`${days}天 ${hrs}h 后重置`:`${days}天后重置`;
+  if(hrs>0)return mins>0?`${hrs}h ${mins}m 后重置`:`${hrs}h 后重置`;
+  return `${Math.max(1,mins)}m 后重置`;
+}
+
+function quotaRingSvg(pct,status='ok'){
+  const clamped=Math.max(0,Math.min(100,Number(pct||0)));
+  const r=6;
+  const c=2*Math.PI*r;
+  const dashOff=(c*(1-clamped/100)).toFixed(2);
+  const cls=status==='exhausted'?'is-exhausted':(status==='low'?'is-low':'is-ok');
+  return `<svg class="ap-quota-ring ${cls}" viewBox="0 0 16 16" aria-hidden="true">`
+    +`<circle class="ap-quota-ring-bg" cx="8" cy="8" r="${r}" fill="none" stroke-width="2"></circle>`
+    +`<circle class="ap-quota-ring-fg" cx="8" cy="8" r="${r}" fill="none" stroke-width="2" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${dashOff}" transform="rotate(-90 8 8)"></circle>`
+  +`</svg>`;
+}
+
+function quotaLowAlertFor(agentId){
+  const q=getAgentQuota(agentId);
+  if(!q||!q.supported)return null;
+  const pct=q.min_remaining_pct;
+  if(q.status==='exhausted'||(pct!==null&&pct!==undefined&&Number(pct)<=0)){
+    return {level:'exhausted',tip:`${q.label||agentId} 额度已耗尽，建议切换其他 Agent`};
+  }
+  if((pct!==null&&pct!==undefined&&Number(pct)<=15)||(q.credits&&q.status==='low')){
+    const detail=q.summary_text?`（剩余 ${q.summary_text}）`:'';
+    return {level:'low',tip:`${q.label||agentId} 额度偏低${detail}，建议留意或切换 Agent`};
+  }
+  return null;
+}
+
+function renderQuotaPillHtml(agentId){
+  const q=getAgentQuota(agentId);
+  if(!q||!q.supported||!q.summary_text)return '';
+  const tone=q.status==='exhausted'?'is-exhausted':(q.status==='low'?'is-low':'');
+  return `<span class="ap-opt-quota ${tone}">${esc(q.summary_text)}</span>`;
+}
+
+function _cascadeQuotaDetailHtml(agentId,{mobile=false}={}){
+  const q=getAgentQuota(agentId);
+  const ctx=resolveModelParamsContext(agentId);
+  const title=ctx?.targetLabel||q?.label||agentId;
+  const isRef=Boolean(typeof usageQuotaState!=='undefined'&&usageQuotaState.refreshing&&(!usageQuotaState.refreshingAgent||usageQuotaState.refreshingAgent===agentId));
+  let html='';
+  if(mobile){
+    html+=`<div class="ap-cascade-head is-drill">`
+      +`<button type="button" class="ap-cascade-back" data-cascade-back="2">${ICONS.back}<span>返回</span></button>`
+      +`<strong class="truncate">${esc(title)} · 额度</strong>`
+      +`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRef?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="${esc(agentId)}" title="刷新额度" aria-label="刷新 ${esc(title)} 额度" ${isRef?'disabled':''}>${ICONS.refresh}</button>`
+    +`</div>`;
+  }else{
+    html+=`<div class="ap-cascade-head">`
+      +`<span class="ap-quota-head-lead"><strong class="truncate">实时额度</strong>${q?.plan?`<span class="ap-opt-badge">${esc(q.plan)}</span>`:''}</span>`
+      +`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRef?'is-spinning':''}" data-cmd="usagequotarefresh" data-key="${esc(agentId)}" title="刷新额度" aria-label="刷新 ${esc(title)} 额度" ${isRef?'disabled':''}>${ICONS.refresh}</button>`
+    +`</div>`;
+  }
+
+  html+=`<div class="ap-quota-panel-body">`;
+  if(q&&q.supported){
+    const groups=Array.isArray(q.groups)?q.groups:[];
+    for(const g of groups){
+      const wins=Array.isArray(g.windows)?g.windows:[];
+      if(!wins.length)continue;
+      html+=`<div class="ap-quota-grp">`;
+      if(g.name&&(groups.length>1||g.name!==`${title} 额度`)){
+        html+=`<div class="ap-quota-grp-title">${esc(g.name)}</div>`;
+      }
+      for(const w of wins){
+        const rem=Math.max(0,Math.min(100,Number(w.remaining_pct??0)));
+        const wStatus=rem<=0?'exhausted':(rem<=20?'low':'ok');
+        const rst=formatQuotaResetCountdown(w.reset_at);
+        html+=`<div class="ap-quota-win-row">`
+          +`<div class="ap-quota-win-left"><span class="ap-quota-win-name">${esc(w.label||'限额')}</span>${rst?`<small class="ap-quota-win-reset">${esc(rst)}</small>`:''}</div>`
+          +`<div class="ap-quota-win-right"><span class="ap-quota-win-pct ${wStatus!=='ok'?'is-'+wStatus:''}">${rem}%</span>${quotaRingSvg(rem,wStatus)}</div>`
+        +`</div>`;
+      }
+      html+=`</div>`;
+    }
+    if(q.credits&&q.credits.display){
+      html+=`<div class="ap-quota-credit-row">`
+        +`<div class="ap-quota-win-left"><span class="ap-quota-win-name">${esc(q.credits.label||'Credits')}</span>${q.credits.detail?`<small class="ap-quota-win-reset">${esc(q.credits.detail)}</small>`:''}</div>`
+        +`<strong class="ap-quota-credit-val ${q.status==='exhausted'?'is-exhausted':(q.status==='low'?'is-low':'')}">${esc(q.credits.display)}</strong>`
+      +`</div>`;
+    }
+    if(q.note){
+      html+=`<div class="ap-quota-note">${esc(q.note)}</div>`;
+    }
+    if(q.error){
+      html+=`<div class="ap-quota-note is-warn">${esc(q.error)}</div>`;
+    }
+  }else{
+    html+=`<div class="ap-quota-empty">${esc(q?.note||'暂未获取到该 Agent 的实时额度')}</div>`;
+  }
+  html+=`</div>`;
+
+  const updTxt=q?.updated_at?relativeTime(q.updated_at):'未更新';
+  html+=`<div class="ap-quota-panel-foot">`
+    +`<span class="ap-quota-updated">${esc(updTxt)}</span>`
+    +`<span class="ap-quota-foot-links">`
+      +(q?.manage_url?`<a class="ap-quota-foot-link" href="${esc(q.manage_url)}" target="_blank" rel="noopener noreferrer">管理</a>`:'')
+      +`<button type="button" class="ap-quota-foot-link" data-cmd="openusage">全部用量</button>`
+    +`</span>`
+  +`</div>`;
+  return html;
+}
+
 function _execCascadeLabelHtml(trig){
   const main=String(trig?.primaryLabel||trig?.label||'').trim();
   const meta=String(trig?.metaLabel||'').trim();
@@ -1851,7 +1980,10 @@ function renderExecCascadePicker(cfg={}){
     isOpen?'is-open':'',
   ].filter(Boolean).join(' ');
   const tipLabel=trig.fullLabel||trig.label;
-  const btnTip=(tipLabel&&tipLabel!==title)?`${title} · ${tipLabel}`:title;
+  const qAlert=quotaLowAlertFor(agentId);
+  const baseBtnTip=(tipLabel&&tipLabel!==title)?`${title} · ${tipLabel}`:title;
+  const btnTip=qAlert?`${baseBtnTip} · ${qAlert.tip}`:baseBtnTip;
+  const qAlertDotHtml=qAlert?`<i class="ap-quota-alert-dot is-${qAlert.level}" aria-hidden="true"></i>`:'';
 
   return `<span class="select-pill is-custom-picker is-exec-cascade ${esc(cfg.extraClass||'')}"`
     +` data-picker-kind="exec-cascade"`
@@ -1876,6 +2008,7 @@ function renderExecCascadePicker(cfg={}){
     +`<button type="button" class="${esc(btnCls)}" data-picker-trigger="${esc(id)}" aria-haspopup="menu" aria-expanded="${isOpen}" aria-label="${esc(ariaLabel)}：${esc(trig.label)}" title="${esc(btnTip)}" ${disabled?'disabled':''}>`
     +lead
     +`<span class="ap-picker-label truncate">${_execCascadeLabelHtml(trig)}</span>`
+    +qAlertDotHtml
     +`<span class="select-pill-caret" aria-hidden="true">${caretSvg}</span>`
     +`</button></span>`;
 }
@@ -1997,10 +2130,12 @@ function _cascadeLevel1Html(st){
     const hasSub=clickable&&(['antigravity','codex','claude','gemini'].includes(aid)||ctx.models.length>0);
     const badgeTxt=!ok?(st.allowOfflineCli?'未开启':'未配置'):(cliBad?(healthBadgeOf(hs,true)||'异常'):'');
     const rowTip=!clickable?disabledTipOf(alias,hs,cliObj?.health_summary||'',cliObj?.fix_command||'',Boolean(cliObj?.installed!==false)):'';
+    const qPillHtml=clickable?renderQuotaPillHtml(aid):'';
     html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}</span></span>`
+        +qPillHtml
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
       +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(alias)} 模型与参数">${ICONS.chevronRight}</button>`
@@ -2022,14 +2157,17 @@ function _cascadeLevel1Html(st){
     const isUntested=!isBad&&hs==='untested';
     const clickable=!isBad||st.allowOfflineCli;
     const ctx=resolveModelParamsContext(aid);
+    const caQuota=clickable?getAgentQuota(aid):null;
     const hasSub=clickable&&Boolean(
       ctx.capabilities?.model
       ||(Array.isArray(ctx.capabilities?.efforts)&&ctx.capabilities.efforts.length>0)
       ||(Array.isArray(ctx.capabilities?.speeds)&&ctx.capabilities.speeds.length>0)
       ||(Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0)
       ||(Array.isArray(ctx.models)&&ctx.models.length>0)
+      ||(caQuota&&caQuota.supported)
     );
     const hsBadge=isBad?(healthBadgeOf(hs,Boolean(ca.installed))||'不可用'):(isUntested?'待检测':'');
+    const qPillHtml=clickable?renderQuotaPillHtml(aid):'';
     const rowTip=isBad
       ?disabledTipOf(ca.name,hs,ca.health_summary||'',ca.fix_command||'',Boolean(ca.installed))
       :(isUntested?`${ca.name}：尚未完成连通检测，可直接试用或前往「设置 → 本机 Agent」一键检测`:'');
@@ -2037,6 +2175,7 @@ function _cascadeLevel1Html(st){
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:'data-cascade-leaf="1"'}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}</span></span>`
+        +qPillHtml
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
       +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(ca.name)} 模型与参数">${ICONS.chevronRight}</button>`
@@ -2052,10 +2191,12 @@ function _cascadeLevel1Html(st){
       const aid=p.agent_id;
       const isSel=st.agent===aid;
       const isExp=st.activeL1===aid;
+      const qPillHtml=renderQuotaPillHtml(aid);
       html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(aid)}">`
         +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-l1="${esc(aid)}">`
           +apLeadHtml('','',aid)
           +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span></span></span>`
+          +qPillHtml
           +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
         +`</button>`
         +`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(p.label)} 模型列表">${ICONS.chevronRight}</button>`
@@ -2175,8 +2316,12 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     ||(Array.isArray(ctx.capabilities?.speeds)&&ctx.capabilities.speeds.includes('fast'))
     ||(Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0)
   );
-  if(!families.length&&defHasL3&&!isRefreshing){
+  const agentQuota=getAgentQuota(agentId);
+  if(!families.length&&defHasL3&&!isRefreshing&&!agentQuota){
     return _cascadeLevel3Html(st,agentId,'__default__',{mobile});
+  }
+  if(!families.length&&!defHasL3&&!isRefreshing&&agentQuota){
+    return _cascadeQuotaDetailHtml(agentId,{mobile});
   }
 
   let html='';
@@ -2211,10 +2356,26 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     html+=`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到可用模型列表'}</div>`;
   }
   html+=`</div>`;
+  if(agentQuota){
+    const isQuotaExp=st.activeL2FamKey==='__quota__';
+    const qPill=renderQuotaPillHtml(agentId);
+    html+=`<div class="ap-popover-sep" role="separator"></div>`
+      +`<div class="ap-cascade-row-wrap ap-cascade-quota-row${isQuotaExp?' is-expanded':''}" data-cascade-hover-l2="__quota__">`
+        +`<button type="button" class="ap-popover-opt ap-cascade-quota-btn" data-cascade-drill-l2="__quota__">`
+          +`<span class="ap-opt-lead">${ICONS.barChart}</span>`
+          +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">查看额度</span></span></span>`
+          +qPill
+        +`</button>`
+        +`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l2="__quota__" aria-label="展开 ${esc(ctx.targetLabel)} 实时额度">${ICONS.chevronRight}</button>`
+      +`</div>`;
+  }
   return html;
 }
 
 function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
+  if(famKey==='__quota__'){
+    return _cascadeQuotaDetailHtml(agentId,{mobile});
+  }
   const {ctx,curP,families}=_cascadeLevel2Data(st,agentId);
   const isDefaultFam=famKey==='__default__';
   const fam=isDefaultFam
@@ -2612,9 +2773,24 @@ function syncExecCascadeTrigger(trigger,agentId,params){
   const lbl=trigger.querySelector('.ap-picker-label');
   if(lbl)lbl.innerHTML=_execCascadeLabelHtml(trig);
   const baseTitle=wrap?.dataset.pickerTitle||'';
+  const qAlert=quotaLowAlertFor(agentId);
   if(baseTitle){
     const tipLabel=trig.fullLabel||trig.label;
-    trigger.title=(tipLabel&&tipLabel!==baseTitle)?`${baseTitle} · ${tipLabel}`:baseTitle;
+    const baseTip=(tipLabel&&tipLabel!==baseTitle)?`${baseTitle} · ${tipLabel}`:baseTitle;
+    trigger.title=qAlert?`${baseTip} · ${qAlert.tip}`:baseTip;
+  }
+  const oldAlertDot=trigger.querySelector('.ap-quota-alert-dot');
+  if(qAlert){
+    if(oldAlertDot){
+      oldAlertDot.className=`ap-quota-alert-dot is-${qAlert.level}`;
+    }else{
+      const caret=trigger.querySelector('.select-pill-caret');
+      const dotHtml=`<i class="ap-quota-alert-dot is-${qAlert.level}" aria-hidden="true"></i>`;
+      if(caret)caret.insertAdjacentHTML('beforebegin',dotHtml);
+      else trigger.insertAdjacentHTML('beforeend',dotHtml);
+    }
+  }else if(oldAlertDot){
+    oldAlertDot.remove();
   }
   trigger.classList.toggle('is-fast',Boolean(trig.isFast));
   trigger.classList.toggle('is-custom',Boolean(trig.hasCustom));
@@ -2732,6 +2908,20 @@ function handleExecCascadeClick(e){
     e.preventDefault();e.stopPropagation();
     const key=refBtn.dataset.key||st.activeL1||st.mobileAgent;
     if(typeof refreshCliModelsForPopover==='function')refreshCliModelsForPopover(key,{silent:false});
+    return true;
+  }
+  const qRefBtn=e.target.closest?.('[data-cmd="usagequotarefresh"]');
+  if(qRefBtn){
+    e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+    const key=qRefBtn.dataset.key||st.activeL1||st.mobileAgent||'';
+    if(typeof refreshAgentQuotas==='function')refreshAgentQuotas(key,{silent:false});
+    return true;
+  }
+  const openUsageBtn=e.target.closest?.('[data-cmd="openusage"]');
+  if(openUsageBtn){
+    e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+    closeApPicker();
+    if(typeof command==='function')command('page','usage',openUsageBtn);
     return true;
   }
 
@@ -5456,10 +5646,32 @@ function renderCollabStrip(task,detail){
     </details>
   </div>`;
 }
+function isImageAttachment(att){
+  if(!att)return false;
+  const k=String(att.kind||'').toLowerCase();
+  if(k==='file')return false;
+  if(k==='image')return true;
+  const m=String(att.mime||'').toLowerCase();
+  if(m.startsWith('image/'))return true;
+  return CHAT_IMAGE_EXT_RE.test(String(att.filename||''));
+}
+function formatAttSize(bytes){
+  const n=Number(bytes||0);
+  if(!n||n<0)return '';
+  if(n<1024)return `${n}B`;
+  if(n<1024*1024)return `${(n/1024).toFixed(n<10240?1:0)}KB`;
+  return `${(n/(1024*1024)).toFixed(1)}MB`;
+}
 function renderCfAttachments(atts){
   const list=Array.isArray(atts)?atts:[];
   if(!list.length)return '';
-  return `<div class="cf-user-atts">${list.map(a=>`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||'图片')}" decoding="async"></button>`).join('')}</div>`;
+  return `<div class="cf-user-atts">${list.map(a=>{
+    if(isImageAttachment(a)){
+      return `<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||'图片')}" decoding="async"></button>`;
+    }
+    const sz=formatAttSize(a.size);
+    return `<a class="cf-user-file" href="${esc(a.url)}" download="${esc(a.filename||'file')}" title="${esc(a.filename||'附件')}${sz?` (${sz})`:''}">${ICONS.fileText}<span class="truncate">${esc(a.filename||'文件')}</span>${sz?`<small>${esc(sz)}</small>`:''}</a>`;
+  }).join('')}</div>`;
 }
 function stripSystemContextFooter(text){
   const raw=String(text||'');
@@ -5473,8 +5685,11 @@ function renderCfUserTurn(text,atts,extraHtml=''){
 }
 
 const CHAT_IMAGE_EXT_RE=/\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|jfif)$/i;
+const CHAT_FILE_EXT_RE=/\.(pdf|txt|md|markdown|csv|tsv|json|jsonl|ya?ml|xml|toml|ini|conf|log|diff|patch|sql|py|mjs|cjs|jsx?|tsx?|css|scss|html?|sh|bash|zsh|go|rs|java|kt|swift|c|h|cpp|hpp|rb|php|r|ipynb|docx?|xlsx?|pptx?|rtf|zip|tar|gz)$/i;
+const CHAT_FILE_ACCEPT='image/png,image/jpeg,image/webp,image/gif,image/avif,image/heic,.pdf,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.toml,.ini,.conf,.log,.diff,.patch,.sql,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.css,.scss,.html,.htm,.sh,.bash,.zsh,.go,.rs,.java,.kt,.swift,.c,.h,.cpp,.hpp,.rb,.php,.r,.ipynb,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.rtf,.zip,.tar,.gz';
 const CHAT_NATIVE_IMAGE_MIMES=new Set(['image/png','image/jpeg','image/webp','image/gif']);
 const CHAT_MAX_IMAGE_BYTES=5*1024*1024;
+const CHAT_MAX_FILE_BYTES=10*1024*1024;
 const CHAT_MAX_ATTACHMENTS=4;
 
 function isLikelyImageFile(file){
@@ -5483,6 +5698,14 @@ function isLikelyImageFile(file){
   if(type.startsWith('image/'))return true;
   const name=String(file.name||'');
   return CHAT_IMAGE_EXT_RE.test(name);
+}
+function isSupportedComposerFile(file){
+  if(!file)return false;
+  if(isLikelyImageFile(file))return true;
+  const name=String(file.name||'');
+  if(CHAT_FILE_EXT_RE.test(name))return true;
+  const type=String(file.type||'').toLowerCase();
+  return type==='application/pdf'||type==='application/json'||type.startsWith('text/');
 }
 
 function extractClipboardImageFiles(clipboardData){
@@ -5523,7 +5746,7 @@ function extractDropImageFiles(dataTransfer){
   const files=[];
   const seen=new Set();
   const pushUnique=f=>{
-    if(!f||!isLikelyImageFile(f))return;
+    if(!f||!isSupportedComposerFile(f))return;
     const key=`${f.name||''}:${f.size||0}:${f.type||''}:${f.lastModified||0}`;
     if(seen.has(key))return;
     seen.add(key);
@@ -5622,6 +5845,91 @@ const chatComposerAtts={
   supplement:{items:[],uploading:false,taskId:''},
 };
 
+const chatComposerCtx={
+  agent:{items:[],scopeKey:''},
+  followup:{items:[],scopeKey:''},
+  supplement:{items:[],scopeKey:''},
+  omni:{items:[],scopeKey:''},
+  briefing:{items:[],scopeKey:''},
+};
+
+function getComposerCtxBucket(scope,scopeKey=''){
+  const b=chatComposerCtx[scope];
+  if(!b)return {items:[],scopeKey:''};
+  if((scope==='followup'||scope==='supplement'||scope==='briefing')&&scopeKey&&b.scopeKey&&b.scopeKey!==scopeKey){
+    b.items=[];
+    b.scopeKey=scopeKey;
+  }else if((scope==='followup'||scope==='supplement'||scope==='briefing')&&scopeKey&&!b.scopeKey){
+    b.scopeKey=scopeKey;
+  }
+  return b;
+}
+
+function getComposerCtxItems(scope,scopeKey=''){
+  return getComposerCtxBucket(scope,scopeKey).items||[];
+}
+
+function addComposerCtxItem(scope,item,scopeKey=''){
+  const b=getComposerCtxBucket(scope,scopeKey);
+  if(!b||!item)return false;
+  const key=item.kind==='folder'?`folder:${item.path||''}`:`browser:${item.url||''}`;
+  if(!key||key.endsWith(':'))return false;
+  if(b.items.some(x=>(x.kind==='folder'?`folder:${x.path||''}`:`browser:${x.url||''}`)===key)){
+    return false;
+  }
+  b.items.push({id:item.id||('ctx-'+Date.now()+'-'+Math.random().toString(36).slice(2,6)),...item});
+  return true;
+}
+
+function removeComposerCtxItem(scope,cid){
+  const b=chatComposerCtx[scope];
+  if(!b)return;
+  b.items=(b.items||[]).filter(x=>x.id!==cid);
+  render();
+}
+
+function clearComposerCtxItems(scope,scopeKey=''){
+  const b=chatComposerCtx[scope];
+  if(!b)return;
+  b.items=[];
+  if(scope==='followup'||scope==='supplement'||scope==='briefing')b.scopeKey=scopeKey||'';
+}
+
+function formatComposerCtxBlock(items){
+  const list=Array.isArray(items)?items.filter(Boolean):[];
+  if(!list.length)return '';
+  const lines=list.map(it=>{
+    if(it.kind==='folder')return `- 本地目录：${it.path}`;
+    if(it.kind==='browser')return `- 浏览器页面：${it.title?`${it.title} (`:''}${it.url}${it.title?')':''}`;
+    return `- ${it.label||''}`;
+  }).filter(Boolean);
+  return lines.length?`[附带上下文]\n${lines.join('\n')}`:'';
+}
+
+function appendComposerCtxToText(rawText,scope,scopeKey=''){
+  const items=getComposerCtxItems(scope,scopeKey);
+  const block=formatComposerCtxBlock(items);
+  const base=String(rawText||'').trim();
+  if(!block)return base;
+  return base?`${base}\n\n${block}`:block;
+}
+
+function renderComposerCtxChipsHtml(scope,scopeKey=''){
+  const items=getComposerCtxItems(scope,scopeKey);
+  if(!items.length)return '';
+  return items.map(it=>{
+    const ico=it.kind==='folder'?ICONS.folder:ICONS.globe;
+    const tip=it.kind==='folder'?(it.path||it.label):(it.url||it.label);
+    const sub=it.kind==='folder'?'目录':(it.host||'网页');
+    return `<span class="composer-ctx-chip is-${esc(it.kind)}" title="${esc(tip)}">
+      <span class="composer-ctx-chip-ico">${ico}</span>
+      <span class="composer-ctx-chip-label truncate">${esc(it.label||tip)}</span>
+      <small class="composer-ctx-chip-sub">${esc(sub)}</small>
+      <button type="button" class="composer-ctx-chip-rm" data-composer-ctx-rm="${esc(scope)}" data-ctx-id="${esc(it.id)}" aria-label="移除上下文">×</button>
+    </span>`;
+  }).join('');
+}
+
 function getComposerAttBucket(scope,scopeKey=''){
   const bucket=chatComposerAtts[scope];
   if(!bucket)return {items:[],uploading:false,taskId:'',line:''};
@@ -5651,30 +5959,68 @@ function removeComposerAttachment(scope,aid){
   render();
 }
 
+function renderComposerAttItemHtml(a,rmAttrName,rmAttrVal){
+  if(isImageAttachment(a)){
+    return `<div class="composer-att-item">
+      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img src="${esc(a.url)}" alt="${esc(a.filename||'图片')}"></button>
+      <button type="button" class="composer-att-rm" ${rmAttrName}="${esc(rmAttrVal)}" data-att-id="${esc(a.id)}" aria-label="移除附件">×</button>
+    </div>`;
+  }
+  const sz=formatAttSize(a.size);
+  return `<span class="composer-ctx-chip is-file" title="${esc(a.filename||'文件')}${sz?` (${sz})`:''}">
+    <span class="composer-ctx-chip-ico">${ICONS.fileText}</span>
+    <span class="composer-ctx-chip-label truncate">${esc(a.filename||'文件')}</span>
+    ${sz?`<small class="composer-ctx-chip-sub">${esc(sz)}</small>`:''}
+    <button type="button" class="composer-ctx-chip-rm" ${rmAttrName}="${esc(rmAttrVal)}" data-att-id="${esc(a.id)}" aria-label="移除文件">×</button>
+  </span>`;
+}
+
 function renderComposerAttStrip(scope,opts={}){
   const bucket=getComposerAttBucket(scope,opts.taskId||'');
   const atts=bucket.items||[];
-  if(!atts.length&&!bucket.uploading)return '';
-  const note=opts.showVisionHint&&!bucket.uploading&&atts.length
-    ?`<span class="composer-att-note">已附 ${atts.length} 张 · 自动优先派给 Antigravity 识图</span>`
+  const ctxHtml=renderComposerCtxChipsHtml(scope,opts.taskId||'');
+  if(!atts.length&&!bucket.uploading&&!ctxHtml)return '';
+  const imgCount=atts.filter(isImageAttachment).length;
+  const note=opts.showVisionHint&&!bucket.uploading&&imgCount>0
+    ?`<span class="composer-att-note">已附 ${imgCount} 张图 · 自动优先派给 Antigravity 识图</span>`
     :'';
   return `<div class="composer-att-strip" data-composer-att-strip="${esc(scope)}">
-    ${atts.map(a=>`<div class="composer-att-item">
-      <button type="button" class="composer-att-preview" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img src="${esc(a.url)}" alt="${esc(a.filename||'图片')}"></button>
-      <button type="button" class="composer-att-rm" data-composer-att-rm="${esc(scope)}" data-att-id="${esc(a.id)}" aria-label="移除图片">×</button>
-    </div>`).join('')}
-    ${bucket.uploading?'<span class="composer-att-loading">上传图片中…</span>':''}
+    ${atts.map(a=>renderComposerAttItemHtml(a,'data-composer-att-rm',scope)).join('')}
+    ${ctxHtml}
+    ${bucket.uploading?'<span class="composer-att-loading">上传附件中…</span>':''}
     ${note}
   </div>`;
 }
 
+async function prepareComposerFilePayload(file){
+  if(!file)throw new Error('无效文件');
+  if(isLikelyImageFile(file)){
+    const img=await prepareImageUploadPayload(file);
+    return {...img,kind:'image'};
+  }
+  if(!isSupportedComposerFile(file)){
+    throw new Error(`暂不支持该文件格式：${file.name||'未知文件'}`);
+  }
+  if(file.size>CHAT_MAX_FILE_BYTES){
+    throw new Error(`${file.name||'文件'} 超过 10MB 限制，已跳过`);
+  }
+  return {
+    filename:file.name&&file.name.trim()?file.name.trim():'file.txt',
+    dataUrl:await readBlobAsDataUrl(file),
+    kind:'file',
+  };
+}
+
 async function uploadComposerImageFiles(fileList,scope,opts={}){
-  const files=Array.from(fileList||[]).filter(isLikelyImageFile);
-  if(!files.length)return false;
+  const files=Array.from(fileList||[]).filter(isSupportedComposerFile);
+  if(!files.length){
+    if(fileList&&fileList.length)toast('仅支持常见图片、PDF、Markdown、表格与代码文件');
+    return false;
+  }
   const bucket=getComposerAttBucket(scope,opts.taskId||'');
   const slotsLeft=CHAT_MAX_ATTACHMENTS-(bucket.items||[]).length;
   if(slotsLeft<=0){
-    toast(`单条消息最多附带 ${CHAT_MAX_ATTACHMENTS} 张图片`);
+    toast(`单条消息最多附带 ${CHAT_MAX_ATTACHMENTS} 个文件/图片`);
     return false;
   }
   const fallbackLine=typeof defaultFallbackLine==='function'?defaultFallbackLine():'personal';
@@ -5688,22 +6034,23 @@ async function uploadComposerImageFiles(fileList,scope,opts={}){
     for(const file of files.slice(0,slotsLeft)){
       let prepared;
       try{
-        prepared=await prepareImageUploadPayload(file);
+        prepared=await prepareComposerFilePayload(file);
       }catch(err){
-        toast(err?.message||'读取图片失败');
+        toast(err?.message||'读取文件失败');
         continue;
       }
       const uploaded=await api('/api/office/upload',{
         line:targetLine,
         filename:prepared.filename,
         data_base64:prepared.dataUrl,
+        ...(prepared.kind==='file'?{kind:'file'}:{}),
       });
       bucket.items=bucket.items||[];
       bucket.items.push(uploaded);
       uploadedCount++;
     }
   }catch(err){
-    toast(err?.message||'图片上传失败');
+    toast(err?.message||'附件上传失败');
   }finally{
     bucket.uploading=false;
     render();
