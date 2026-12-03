@@ -3823,6 +3823,11 @@ def main():
                 b.locator('#officeBriefingReplyForm .composer-stop-btn').click()
             b.wait_for_function("(tid) => data.tasks.find(t => t.id === tid)?.status === 'paused'", arg=omni_task_id)
             b.locator(f'#orgs .sb-tree-item[data-key="task:{omni_task_id}"] .sb-st-paused').wait_for()
+            b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-msg').wait_for()
+            assert "已手动取消执行" in b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-msg').inner_text()
+            assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-callout-err').count() == 0
+            assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-work-action-hint').count() == 0
+            assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-resume').is_visible()
             b.locator('#officeBriefingBubble [data-office-briefing="close"]').click()
 
             # Verify sidebar row Stop button stops sess_task_id & matches Antigravity hover polish
