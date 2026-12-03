@@ -6775,6 +6775,36 @@ function jumpToTurnDot(dot){
   },900);
   hideTurnDotCard();
 }
+let _apTurnResizeObs=null;
+function syncTurnRailFit(rail,scrollEl){
+  if(!rail||!rail.isConnected)return;
+  const host=rail.parentElement;
+  if(!host)return;
+  const hr=host.getBoundingClientRect();
+  if(!hr.width){rail.classList.add('is-narrow-hidden');return;}
+  const isBubble=host.classList.contains('office-briefing-bubble');
+  const contentEl=scrollEl?.querySelector('.session-stream, .agent-thread, .briefing-main');
+  let hide=false;
+  if(typeof window!=='undefined'&&window.innerWidth<=760){
+    hide=true;
+  }else if(isBubble){
+    const cr=contentEl?contentEl.getBoundingClientRect():null;
+    const gutter=cr?(cr.left-hr.left):0;
+    hide=hr.width<560||gutter<20;
+  }else{
+    const cr=contentEl?contentEl.getBoundingClientRect():null;
+    const gutter=cr?(cr.left-hr.left):0;
+    hide=hr.width<840||gutter<34;
+  }
+  rail.classList.toggle('is-narrow-hidden',hide);
+  if(hide&&_apTurnCardRail===rail)hideTurnDotCard();
+}
+function syncAllTurnRailFits(){
+  if(typeof document==='undefined')return;
+  for(const rail of document.querySelectorAll('.ap-turn-rail')){
+    syncTurnRailFit(rail,resolveTurnRailScroll(rail));
+  }
+}
 function bindTurnDotRails(scope=document){
   if(typeof document==='undefined'||!scope)return;
   for(const rail of scope.querySelectorAll('.ap-turn-rail')){
@@ -6792,12 +6822,26 @@ function bindTurnDotRails(scope=document){
         });
       },{passive:true});
     }
+    const host=rail.parentElement;
+    if(host&&typeof ResizeObserver!=='undefined'){
+      if(!_apTurnResizeObs){
+        _apTurnResizeObs=new ResizeObserver(()=>syncAllTurnRailFits());
+      }
+      if(host.dataset.turnResizeObs!=='1'){
+        host.dataset.turnResizeObs='1';
+        _apTurnResizeObs.observe(host);
+      }
+    }
+    syncTurnRailFit(rail,scrollEl);
     syncTurnRailActive(scrollEl,rail);
   }
 }
 function initTurnDotNav(){
   if(typeof document==='undefined'||_apTurnNavReady)return;
   _apTurnNavReady=true;
+  if(typeof window!=='undefined'){
+    window.addEventListener('resize',syncAllTurnRailFits,{passive:true});
+  }
   document.addEventListener('pointerover',e=>{
     if(e.pointerType&&e.pointerType!=='mouse')return;
     const dot=e.target?.closest?.('.ap-turn-dot');
