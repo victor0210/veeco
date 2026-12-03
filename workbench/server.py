@@ -1399,7 +1399,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self.reply(200, svg_file.read_bytes(), "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 raw=file.read_bytes()
                 if path=="/" and local_desktop and not secure and sys.platform=="darwin":

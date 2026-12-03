@@ -244,7 +244,7 @@ class AcpClientTests(unittest.TestCase):
         )
         self.assertEqual(res["text"], "**核心结论**：已修复全部问题。")
         self.assertNotIn("I am now running unit tests", res["text"])
-        self.assertTrue(any(et == "text_reset" for et, _ in events))
+        self.assertTrue(any(et in ("segment_break", "text_reset") for et, _ in events))
 
     def test_concurrent_main_turns_run_in_parallel_without_blocking(self):
         import concurrent.futures, time

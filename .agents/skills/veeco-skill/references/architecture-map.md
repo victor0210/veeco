@@ -22,10 +22,10 @@
 ## 2. 关键模块速查
 
 - **核心存储与任务流**：`workbench/store.py`、`workbench/server.py`、`workbench/triage.py`、`workbench/workflows.py`、`workbench/workflow_hub.py`、`workbench/smart_routing.py`、`workbench/task_queue.py`、`workbench/task_todolist.py`、`workbench/handoff.py`
-- **Agent 与多引擎执行**：`workbench/agents.py`、`workbench/agent_core.py`、`workbench/agy_core.py`、`workbench/deepseek_bridge.py`、`workbench/grok.py`、`workbench/custom_agents.py`、`workbench/cua.py`、`workbench/mcp_server.py`
+- **Agent 与多引擎执行**：`workbench/agents.py`、`workbench/agent_core.py`、`workbench/a2ui.py`、`workbench/stream_bus.py`、`workbench/acp_client.py`、`workbench/codex_client.py`、`workbench/claude_client.py`、`workbench/agy_core.py`、`workbench/deepseek_bridge.py`、`workbench/grok.py`、`workbench/custom_agents.py`、`workbench/cua.py`、`workbench/mcp_server.py`
 - **知识、学习与用量**：`workbench/knowledge.py`、`workbench/learning.py`、`workbench/line_context.py`、`workbench/usage.py`、`workbench/skills.py`
 - **浏览器、扩展与跨端**：`workbench/browser_pool.py`、`workbench/tab_bridge.py`、`workbench/ext_bridge.py`、`workbench/remote_screen.py`、`workbench/ssh_nodes.py`、`workbench/relay_push.py`、`workbench/platform_os.py`、`workbench/desktop.py`
-- **前端核心文件**：`static/app.js`、`static/views.js`、`static/office.js`、`static/onboarding.js`、`static/agent.js`、`static/browser_live.js`、`static/workflow_hub.js`、`static/skills.js`、`static/mobile_codex.js`、`static/app.css`
+- **前端核心文件**：`static/app.js`、`static/views.js`、`static/a2ui.js`、`static/office.js`、`static/onboarding.js`、`static/agent.js`、`static/browser_live.js`、`static/workflow_hub.js`、`static/skills.js`、`static/mobile_codex.js`、`static/app.css`
 - **并行全流程走查框架**：`tests/flow_review_parallel.py`（`list`/`run`/`serve` CLI）、`tests/flow_review/{sandbox,branches,probes,report}.py`（6 分支 `spawn` 进程隔离沙盒、UI/CSP 探针与 Review 包生成）、`tests/test_flow_review_parallel.py`
 
 ## 3. 本机常驻服务与端口

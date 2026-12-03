@@ -15481,3 +15481,454 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
     width: 28%;
   }
 }
+
+/* ============================================================================
+   AG-UI Interleaved Turn Timeline & A2UI 1.0 Component Catalog (VEECO-UI-007)
+   ============================================================================ */
+
+.a2ui-turn-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.a2ui-prose-seg {
+  font-size: 14.5px;
+  line-height: 1.74;
+  color: var(--bubble-ink, var(--ink));
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.a2ui-prose-seg > * + * {
+  margin-top: 10px;
+}
+.a2ui-prose-seg p {
+  margin: 0;
+}
+.a2ui-prose-seg.is-commentary {
+  color: var(--bubble-ink, var(--ink));
+}
+.a2ui-prose-seg code {
+  background: rgba(15, 23, 42, 0.055);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+}
+html[data-theme="dark"] .a2ui-prose-seg code,
+.skin-codex .a2ui-prose-seg code {
+  background: rgba(255, 255, 255, 0.068);
+  color: #D8DCE6;
+}
+
+/* Codex-grade borderless inline semantic tool row */
+.a2ui-tool-row {
+  border: 0;
+  background: transparent;
+  padding: 1px 0;
+  margin: 0;
+  min-width: 0;
+}
+.a2ui-tool-sum {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 2px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 460;
+  color: var(--bubble-ink-3, var(--ink-3));
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: color 0.14s ease;
+}
+.a2ui-tool-row.is-static .a2ui-tool-sum {
+  cursor: default;
+}
+.a2ui-tool-sum::-webkit-details-marker {
+  display: none;
+}
+.a2ui-tool-sum:hover {
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+.a2ui-tool-row .a2ui-ico {
+  width: 13.5px;
+  height: 13.5px;
+  flex-shrink: 0;
+  opacity: 0.78;
+  stroke-width: 1.85;
+}
+.a2ui-tool-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.a2ui-tool-text.is-shimmer {
+  display: inline-block;
+  color: var(--cf-shimmer-base, var(--ink-3));
+  background-color: var(--cf-shimmer-base, var(--ink-3));
+  background-image: linear-gradient(100deg, var(--cf-shimmer-base, var(--ink-3)) 0%, var(--cf-shimmer-base, var(--ink-3)) 40%, var(--cf-shimmer-peak, var(--ink)) 50%, var(--cf-shimmer-base, var(--ink-3)) 60%, var(--cf-shimmer-base, var(--ink-3)) 100%);
+  background-size: 260% 100%;
+  background-position: 100% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: cf-shimmer 3s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .a2ui-tool-text.is-shimmer {
+    animation: none !important;
+    background-image: none !important;
+    -webkit-text-fill-color: currentColor !important;
+    color: var(--bubble-ink-2, var(--ink-2));
+  }
+}
+.a2ui-tool-row.is-error .a2ui-tool-sum {
+  color: var(--warn);
+}
+.a2ui-tool-chev {
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+  transform: translateX(-2px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  flex-shrink: 0;
+}
+.a2ui-tool-sum:hover .a2ui-tool-chev {
+  opacity: 0.72;
+  transform: translateX(0);
+}
+.a2ui-tool-row[open] .a2ui-tool-chev {
+  opacity: 0.78;
+  transform: rotate(90deg);
+}
+.a2ui-tool-drawer {
+  display: grid;
+  gap: 5px;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 1.5px solid var(--bubble-border, var(--border));
+  font-size: 12.5px;
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+.a2ui-tool-item {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.a2ui-tool-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.a2ui-tool-verb {
+  color: var(--bubble-ink-3, var(--ink-3));
+  flex-shrink: 0;
+}
+.a2ui-tool-target {
+  min-width: 0;
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+.a2ui-tool-range {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--bubble-ink-3, var(--ink-3));
+  flex-shrink: 0;
+}
+.a2ui-tool-diff {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.a2ui-tool-diff .is-add { color: #10B981; }
+.a2ui-tool-diff .is-del { color: #EF4444; }
+.a2ui-tool-cmd {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--bubble-ink-3, var(--ink-3));
+  background: transparent;
+  padding: 0;
+}
+.a2ui-tool-out {
+  margin: 2px 0 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bubble-muted-bg, var(--bg-subtle));
+  border: 1px solid var(--bubble-border, var(--border));
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Suppress duplicate secondary shimmer line when #sessionLiveDraft renders interleaved tool rows */
+.cf-work-stream.has-interleaved-live .cf-work-live-line {
+  display: none;
+}
+
+/* Unified single-tier calm footer & action bar */
+.session-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cf-trace-line.is-inline-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-3);
+  padding: 0;
+  margin: 0;
+}
+.a2ui-msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  margin-top: -2px;
+  font-size: 12px;
+  color: var(--ink-3);
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+.msg-assistant:hover .a2ui-msg-meta {
+  opacity: 1;
+}
+.a2ui-meta-copy {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  margin-left: -5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.a2ui-meta-copy:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.a2ui-meta-copy .icon {
+  width: 14px;
+  height: 14px;
+}
+.a2ui-meta-model {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.a2ui-meta-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+/* Codex-style inline prototype trigger & thumbnail preview strip */
+.cf-artifact-strip.is-a2ui {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  overflow: visible;
+  display: grid;
+  gap: 9px;
+  width: 100%;
+}
+.cf-art-proto-row,
+.a2ui-proto-inline {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  line-height: 1.55;
+  min-width: 0;
+}
+.a2ui-proto-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 0;
+  color: #2563EB;
+  font-size: 13.5px;
+  font-weight: 540;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+html[data-theme="dark"] .a2ui-proto-link,
+.skin-codex .a2ui-proto-link {
+  color: #60A5FA;
+}
+.a2ui-proto-link .a2ui-ico {
+  width: 14px;
+  height: 14px;
+}
+.a2ui-proto-link:hover .a2ui-proto-link-title {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.a2ui-proto-sep {
+  color: var(--bubble-ink-3, var(--ink-3));
+}
+.a2ui-proto-desc {
+  color: var(--bubble-ink-2, var(--ink-2));
+  min-width: 0;
+}
+.cf-art-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.cf-art-thumb-card {
+  display: block;
+  width: min(320px, 100%);
+  padding: 0;
+  border-radius: 11px;
+  border: 1px solid var(--bubble-border, var(--border));
+  background: var(--bubble-composer-bg, var(--bg-card));
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+.cf-art-thumb-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.cf-art-thumb-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 196px;
+  object-fit: cover;
+}
+.cf-art-inline-list {
+  border-radius: 11px;
+  border: 1px solid var(--bubble-border, var(--border));
+  background: var(--bubble-composer-bg, var(--bg-card));
+  overflow: hidden;
+}
+.cf-art-foot-acts {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 12px;
+  border-top: 1px solid var(--bubble-border, var(--border));
+}
+
+/* Declarative A2UI 1.0 Component Catalog Surfaces */
+.a2ui-cards-stack {
+  display: grid;
+  gap: 10px;
+  margin-top: 2px;
+}
+.a2ui-card {
+  border-radius: 12px;
+  border: 1px solid var(--bubble-border, var(--border));
+  background: var(--bubble-composer-bg, var(--bg-card));
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.a2ui-card-kicker {
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--bubble-ink-3, var(--ink-3));
+  letter-spacing: 0.01em;
+}
+.a2ui-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+}
+.a2ui-metric-cell {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bubble-muted-bg, var(--bg-subtle));
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.a2ui-metric-lbl {
+  font-size: 11.5px;
+  color: var(--bubble-ink-3, var(--ink-3));
+}
+.a2ui-metric-val {
+  font-size: 17px;
+  font-weight: 640;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  color: var(--bubble-ink, var(--ink));
+}
+.a2ui-metric-delta {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bubble-ink-3, var(--ink-3));
+}
+.a2ui-metric-delta.is-ok { color: var(--ok-ink, #10B981); }
+.a2ui-metric-delta.is-warn { color: var(--warn, #D97706); }
+.a2ui-metric-delta.is-err { color: #EF4444; }
+
+.a2ui-callout {
+  gap: 4px;
+  background: var(--bubble-muted-bg, var(--bg-subtle));
+}
+.a2ui-callout.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.a2ui-callout.is-ok {
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+.a2ui-callout-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bubble-ink, var(--ink));
+}
+.a2ui-callout-body {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+.a2ui-matrix-rec {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--bubble-ink-2, var(--ink-2));
+}
+
+@media (max-width: 760px) {
+  .a2ui-prose-seg {
+    font-size: 14px;
+    line-height: 1.66;
+  }
+  .a2ui-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cf-art-thumb-card {
+    width: 100%;
+  }
+}

@@ -89,6 +89,13 @@
 - **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_custom_agents_and_models.py`、`PYTHONPATH=. python3 tests/verify_unified_cli_agent_hub_ui.py`。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
 
+### `VEECO-UI-007` · 统一 AG-UI 穿插时间线与 A2UI 1.0 声明式组件目录
+- **状态**：`active`
+- **适用范围**：`workbench/{a2ui.py,stream_bus.py,store.py,agent_core.py,acp_client.py,codex_client.py,claude_client.py,native_agent.py}`、`static/{a2ui.js,agent.js,office.js,views.js,app.js,app.css}`
+- **规则**：Agent 单轮输出统一维护有序 `blocks[]`（`text` | `tool_group` | `thinking` | `a2ui`），保留前导过渡短句与工具组的真实穿插时序，同时保持 `deliveries.body` 仅含最终洁净交付正文以确保 SHA-256 与导出纯净；`finalize_stream_blocks()` 跨阶段合并必须满足后缀幂等，严禁重复展开 ```a2ui 代码块；前端统一渲染无外框 `.a2ui-turn-flow` 与单行人类语义工具折叠行 `.a2ui-tool-row`（禁裸露 `mcp__*` 底层函数名或重复外框头像栏），HTML/图片产物优先呈现 `</> 打开可点击原型` 与缩略图并自动从文件表去重，结构化卡片仅允许映射 `A2UI_CATALOG` 受信任组件白名单（零裸 HTML、严格 CSP）。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_a2ui_protocol.py`、`PYTHONPATH=. python3 tests/verify_a2ui_timeline_ui.py`。
+- **权威出处**：[docs/设计规范.md](../../../../docs/设计规范.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
+
 ---
 
 ## 3. 工程健壮性与安全底线（`VEECO-ENG`）

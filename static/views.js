@@ -3643,7 +3643,51 @@ function sbSectionHeader(secKey,label,{collapsed=false,count=0,actsHtml=''}={}){
     `${actsHtml?`<div class="sb-sec-acts">${actsHtml}</div>`:(collapsed&&count?`<span class="sb-org-count">${count}</span>`:'')}`+
   `</div>`;
 }
-function renderOrgGroup(l,{getOrgRows,autoCollapseEmpty,DEFAULT_ORG_VISIBLE,matchesActiveRow,selItemId,inPinned=false}){
+function resolveActiveSidebarTarget(overrideCmd,overrideKey){
+  let cmd=overrideCmd||'';
+  let key=overrideKey||'';
+  let id='';
+  let orgId='';
+  let archived=false;
+  if(cmd){
+    if(cmd==='thread'){
+      id=String(key||'');
+      const th=(data?.agent_threads||[]).find(x=>String(x.id)===id);
+      orgId=String(th?.line||'');
+      archived=Boolean(th?.archived_at);
+    }else if(cmd==='session'){
+      const [,...rest]=String(key||'').split(':');
+      id=rest.join(':');
+      const obj=(data?.tasks||[]).find(x=>String(x.id)===id)||(data?.candidates||[]).find(x=>String(x.id)===id);
+      orgId=String(obj?.line||'');
+      archived=Boolean(obj?.archived_at);
+    }
+  }else if(page==='agent'&&activeThread&&!activeThread.isDraft&&activeThread.id){
+    id=String(activeThread.id);
+    cmd='thread';
+    key=id;
+    orgId=String(activeThread.line||'');
+    archived=Boolean(activeThread.archived_at);
+  }else if(page==='session'&&sessionTarget?.id){
+    id=String(sessionTarget.id);
+    const kind=sessionTarget.kind||'task';
+    cmd=kind==='thread'?'thread':'session';
+    key=cmd==='thread'?id:`${kind}:${id}`;
+    const obj=(data?.tasks||[]).find(x=>String(x.id)===id)||(data?.candidates||[]).find(x=>String(x.id)===id);
+    orgId=String(obj?.line||'');
+    archived=Boolean(obj?.archived_at);
+  }else if(page==='office'&&typeof officeState!=='undefined'&&officeState?.selected?.id){
+    id=String(officeState.selected.id);
+    const kind=officeState.selected.kind||'task';
+    cmd='session';
+    key=`${kind}:${id}`;
+    const obj=(data?.tasks||[]).find(x=>String(x.id)===id)||(data?.candidates||[]).find(x=>String(x.id)===id);
+    orgId=String(obj?.line||'');
+    archived=Boolean(obj?.archived_at);
+  }
+  return {hasItem:Boolean(cmd&&id),cmd,key,id,orgId,archived};
+}
+function renderOrgGroup(l,{getOrgRows,autoCollapseEmpty,DEFAULT_ORG_VISIBLE,matchesActiveRow,selItemId,activeTarget,archVisibleActive=false,inPinned=false}){
   const rows=getOrgRows(l.id);
   const openCount=rows.filter(r=>r.tone!=='ok'&&r.tone!=='chat').length;
   const autoCollapsed=autoCollapseEmpty&&rows.length===0&&line!==l.id&&!manualOrgToggle.has(l.id);
@@ -3655,6 +3699,9 @@ function renderOrgGroup(l,{getOrgRows,autoCollapseEmpty,DEFAULT_ORG_VISIBLE,matc
     const actIdx=rows.findIndex(matchesActiveRow);
     if(actIdx>=limit)visible=[...visible,rows[actIdx]];
   }
+  const hasVisibleActiveChild=Boolean(isOpen&&activeTarget?.hasItem&&visible.some(matchesActiveRow));
+  const effectiveOrgId=activeTarget?.hasItem?activeTarget.orgId:(line||'');
+  const isHeadActive=Boolean(effectiveOrgId&&l.id===effectiveOrgId&&(!activeTarget?.hasItem||(!hasVisibleActiveChild&&!archVisibleActive)));
   const orgTitle=lineName(l.id);
   const ctx=l.context||{};
   const branchChip=ctx.root_path&&ctx.path_exists===false
@@ -3667,9 +3714,9 @@ function renderOrgGroup(l,{getOrgRows,autoCollapseEmpty,DEFAULT_ORG_VISIBLE,matc
       :`<button type="button" class="sb-more-btn" data-cmd="moreorg" data-key="${esc(l.id)}" data-more-state="collapsed">查看全部 (${rows.length})</button>`)
     :'';
   return `<div class="sb-org-group ${line===l.id?'is-scoped':''} ${isOpen?'is-open':'is-collapsed'} ${inPinned?'is-pinned':''}">`+
-    `<div class="sb-org-head ${line===l.id?'is-active':''} ${isOpen?'is-open':'is-collapsed'}">`+
+    `<div class="sb-org-head ${isHeadActive?'is-active':''} ${isOpen?'is-open':'is-collapsed'}">`+
       `<button type="button" class="sb-org-toggle" data-cmd="toggleorg" data-key="${esc(l.id)}" aria-expanded="${isOpen}" aria-label="${isOpen?'折叠':'展开'}${esc(l.name)}" data-tip="${isOpen?'折叠项目':'展开项目'}" data-tip-pos="right">${isOpen?ICONS.folderOpen:ICONS.folder}</button>`+
-      `<button type="button" class="sb-org-btn ${line===l.id?'active':''}" data-cmd="org" data-key="${esc(l.id)}">`+
+      `<button type="button" class="sb-org-btn ${isHeadActive?'active':''}" data-cmd="org" data-key="${esc(l.id)}">`+
         `<span class="sb-org-name truncate">${esc(l.name)}</span>`+
         `${branchChip}${openCount?`<span class="sb-org-count">${openCount}</span>`:''}`+
       `</button>`+
@@ -5865,25 +5912,51 @@ function renderArtifactStrip(task,detail){
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative);
   const hasWs=Boolean(detail?.workspace_dir);
   const expanded=Boolean(typeof mobileCodexState!=='undefined'&&mobileCodexState.expandedArtifacts?.has(task.id));
-  const limit=3;
-  const visible=(expanded||items.length<=limit)?items:items.slice(0,limit);
-  const extraCount=items.length-visible.length;
+  const limit=4;
+  const protoItem=items.find(a=>/\.(?:html?|htm|svg)$/i.test(String(a.name||'')))||null;
+  const previewImages=items.filter(a=>a.kind==='image'&&a.download_url&&!/\.svg$/i.test(String(a.name||''))).slice(0,2);
+  const featuredIds=new Set([
+    ...(protoItem?[protoItem.id]:[]),
+    ...previewImages.map(img=>img.id),
+  ]);
+  const restItems=items.filter(a=>!featuredIds.has(a.id));
+  const visible=(expanded||restItems.length<=limit)?restItems:restItems.slice(0,limit);
+  const extraCount=restItems.length-visible.length;
+
+  const protoLeadHtml=protoItem
+    ?`<div class="cf-art-proto-row">
+        <button type="button" class="a2ui-proto-link" data-cmd="previewartifact" data-key="${esc(protoItem.id)}" ${protoItem.abs_path?`data-abs-path="${esc(protoItem.abs_path)}"`:''}>
+          <svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
+          <span class="a2ui-proto-link-title">打开可点击原型</span>
+        </button>
+        <span class="a2ui-proto-sep" aria-hidden="true">·</span>
+        <span class="a2ui-proto-desc truncate">${esc(protoItem.name)} · ${esc(formatBytes(protoItem.size))}</span>
+      </div>`
+    :'';
+
+  const thumbsHtml=previewImages.length
+    ?`<div class="cf-art-thumbs">${previewImages.map(img=>`<button type="button" class="cf-art-thumb-card" data-cmd="previewartifact" data-key="${esc(img.id)}" title="${esc(img.name)}">
+        <img src="${esc(img.download_url)}" alt="${esc(img.name)}" loading="lazy">
+      </button>`).join('')}</div>`
+    :'';
+
   const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="previewartifact" data-key="${esc(a.id)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
     `<span class="mc-art-row-main">${artifactKindIcon(a.kind)}<span class="cf-art-name">${esc(a.name)}</span></span>`+
     `<span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(a.kind))}</span><small class="cf-art-size">${esc(formatBytes(a.size))}</small></span>`+
   `</button>`).join('');
-  const moreHtml=items.length>limit
+  const moreHtml=restItems.length>limit
     ?`<button type="button" class="mc-art-more" data-cmd="martexpand" data-key="${esc(task.id)}"><span>${expanded?'收起其余文件':`查看另外 ${extraCount} 个文件`}</span>${expanded?ICONS.chevronDown:ICONS.chevronRight}</button>`
     :'';
-  return `<div class="cf-artifact-strip">
-    <div class="cf-art-head">
-      <span class="cf-art-title">${ICONS.folder}<span>已生成 ${items.length} 个产物文件</span></span>
-      <div class="cf-art-acts">
-        <button type="button" class="cf-art-act" data-cmd="uploadartifact" data-key="${esc(task.id)}" title="上传文件到任务目录">${ICONS.plus}<span>上传</span></button>
-        ${isNative&&hasWs?`<button type="button" class="cf-art-act" data-cmd="revealworkspace" data-key="${esc(task.id)}" title="在 Finder 打开产物目录">${ICONS.external}<span>Finder</span></button>`:''}
-      </div>
-    </div>
-    <div class="mc-art-list">${rowsHtml}${moreHtml}</div>
+  const listWrapHtml=rowsHtml
+    ?`<div class="cf-art-inline-list">
+        <div class="mc-art-list">${rowsHtml}${moreHtml}</div>
+        ${(isNative&&hasWs)?`<div class="cf-art-foot-acts"><button type="button" class="cf-art-act" data-cmd="revealworkspace" data-key="${esc(task.id)}" title="在 Finder 打开产物目录">${ICONS.external}<span>Finder</span></button></div>`:''}
+      </div>`
+    :'';
+  return `<div class="cf-artifact-strip is-a2ui">
+    ${protoLeadHtml}
+    ${thumbsHtml}
+    ${listWrapHtml}
   </div>`;
 }
 function renderCollabStrip(task,detail){

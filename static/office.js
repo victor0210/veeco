@@ -7060,7 +7060,8 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   }
 
   const showSecondaryLive = Boolean(liveLineText && liveLineText !== summaryTitle);
-  return `<div class="briefing-live-card cf-work-stream is-${tone}">
+  const interleavedCls = opts.hasInterleavedLive ? ' has-interleaved-live' : '';
+  return `<div class="briefing-live-card cf-work-stream is-${tone}${interleavedCls}">
     <details class="cf-work-details${showSecondaryLive ? ' has-live-line' : ''}" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
       <summary class="cf-work-summary">
         ${(guide.pulse && tone === 'warn') ? '<span class="live-pulse-dot" aria-hidden="true"></span>' : ''}
@@ -8075,11 +8076,16 @@ function renderOfficeBriefingBubble(g, avail) {
       const aAlias = layout.profiles?.[a?.agent]?.alias || names[a?.agent] || a?.agent || profAlias;
       const aid = u ? `br-r-${rno}` : '';
       if (u) briefingTurnItems.push({ id: aid, text: String(u.text || ''), at: Number(u.at || 0), kind: '' });
+      const priorPart = (a && typeof partitionTurnBlocks === 'function')
+        ? partitionTurnBlocks(a.blocks, a.text || '', { keyPrefix: `br-p-${t.id}-${rno}`, flow: t.flow, separateFinalText: true, renderRichText: true })
+        : { leadHtml: '', finalText: a?.text || '', tailCardsHtml: '' };
       return `<div class="turn-pair cf-round"${aid ? ` data-turn-anchor="${esc(aid)}"` : ''}>
         ${u ? renderCfUserTurn(u.text, u.attachments) : ''}
-        ${a ? `<div class="cf-agent is-prior">
-          <div class="cf-trace-line">${esc(aAlias)} · 第 ${rno} 轮已回复${a.at ? ` · ${time(a.at)}` : ''}</div>
-          <div class="cf-prose reading">${renderOfficeRichText(t.flow, a.text || '')}</div>
+        ${a ? `<div class="cf-agent is-prior a2ui-turn-flow">
+          ${priorPart.leadHtml}
+          <div class="cf-prose reading">${renderOfficeRichText(t.flow, priorPart.finalText)}</div>
+          ${priorPart.tailCardsHtml}
+          <div class="cf-trace-line">${esc(aAlias)} · 第 ${rno} 轮${a.at ? ` · ${time(a.at)}` : ''}</div>
         </div>` : ''}
       </div>`;
     }).join('');
@@ -8090,27 +8096,43 @@ function renderOfficeBriefingBubble(g, avail) {
   const qaCardHtml = typeof renderAgentQuestionCard === 'function' ? renderAgentQuestionCard(t, detail) : '';
   const todoCardHtml = typeof renderTaskTodolistCard === 'function' ? renderTaskTodolistCard(t, detail) : '';
   const queueBarHtml = typeof renderTaskQueueBar === 'function' ? renderTaskQueueBar(t, detail) : '';
+  const artStripInline = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail) : '';
+  const collabStripInline = typeof renderCollabStrip === 'function' ? renderCollabStrip(t, detail) : '';
   let bodyHtml = '';
   if (t.status === 'done') {
     if (t.status === 'done' && detail?.delivery) {
+      const latestAsst = [...turns].reverse().find(x => x && x.role === 'assistant' && (!latestUser || x.round >= latestUser.round)) || null;
+      const curTurnPart = (typeof partitionTurnBlocks === 'function' && latestAsst?.blocks?.length)
+        ? partitionTurnBlocks(latestAsst.blocks, detail.delivery.body, { keyPrefix: `br-cur-${t.id}`, flow: t.flow, separateFinalText: true, renderRichText: true })
+        : { leadHtml: '', finalText: detail.delivery.body, tailCardsHtml: '' };
+      const finalBodyTxt = curTurnPart.finalText || detail.delivery.body;
       if (t.flow === 'archive') {
-        bodyHtml = `<div class="cf-agent">
-          <div class="cf-trace-line">${esc(profAlias)} · 原文逐字归档校验通过</div>
+        bodyHtml = `<div class="cf-agent a2ui-turn-flow">
           <pre class="office-pre">${esc(detail.delivery.body)}</pre>
-          <details class="briefing-meta cf-trace"><summary>查看校验凭证 ›</summary><div class="cf-trace-body"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div></details>
+          ${artStripInline}
+          ${collabStripInline}
+          <details class="briefing-meta cf-trace"><summary>${esc(profAlias)} · 原文逐字归档校验通过 ›</summary><div class="cf-trace-body"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div></details>
         </div>`;
       } else if (isQuickTaskDelivery(t, steps)) {
-        bodyHtml = `<div class="cf-agent">
+        bodyHtml = `<div class="cf-agent a2ui-turn-flow">
           ${todoCardHtml}
+          ${curTurnPart.leadHtml}
+          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, finalBodyTxt)}</div>
+          ${curTurnPart.tailCardsHtml}
+          ${artStripInline}
+          ${collabStripInline}
           <div class="cf-trace-line">${esc(profAlias)} · ${time(detail.delivery.created)}</div>
-          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>
         </div>`;
       } else {
         const reviewStep = steps.length > 1 ? (detail.steps || []).find(s => s.stage === steps.length - 1) : null;
-        bodyHtml = `<div class="cf-agent">
+        bodyHtml = `<div class="cf-agent a2ui-turn-flow">
           ${planCardHtml}
           ${todoCardHtml}
-          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>
+          ${curTurnPart.leadHtml}
+          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, finalBodyTxt)}</div>
+          ${curTurnPart.tailCardsHtml}
+          ${artStripInline}
+          ${collabStripInline}
           <details class="briefing-meta cf-trace">
             <summary>${esc(profAlias)} · ${time(detail.delivery.created)} · 依据与校验 ›</summary>
             <div class="cf-trace-body">
@@ -8123,20 +8145,26 @@ function renderOfficeBriefingBubble(g, avail) {
       }
     } else {
       const quick = t.delivery_excerpt ? extractResultDigest(t.delivery_excerpt).headlineShort : '';
-      bodyHtml = `<div class="cf-agent">${quick ? `<div class="cf-lead">${esc(quick)}</div>` : ''}<p class="hint">正在整理完整汇报内容…</p></div>`;
+      bodyHtml = `<div class="cf-agent a2ui-turn-flow">${quick ? `<div class="cf-lead">${esc(quick)}</div>` : ''}<p class="hint">正在整理完整汇报内容…</p></div>`;
     }
   } else if (t.status === 'waiting' && t.reason === 'plan_confirm' && planCardHtml) {
-    bodyHtml = `<div class="cf-agent">${planCardHtml}</div>`;
+    bodyHtml = `<div class="cf-agent a2ui-turn-flow">${planCardHtml}</div>`;
   } else if (t.status === 'waiting' && t.reason === 'agent_question' && qaCardHtml) {
-    bodyHtml = `<div class="cf-agent">${qaCardHtml}</div>`;
+    bodyHtml = `<div class="cf-agent a2ui-turn-flow">${qaCardHtml}</div>`;
   } else {
     const streamSnap = (typeof liveTaskStreams !== 'undefined') ? liveTaskStreams.get(t.id) : null;
     const rawStreamTxt = String(streamSnap?.text || '');
     const liveDraftText = (typeof streamSnap?.shownLen === 'number') ? rawStreamTxt.slice(0, streamSnap.shownLen) : rawStreamTxt;
-    const liveDraftHtml = ['queued', 'running', 'publishing'].includes(t.status)
-      ? `<div id="officeBriefingLiveDraft" class="session-live-draft reading${liveDraftText ? '' : ' is-empty'}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveDraftText ? `${renderOfficeRichText(t.flow, liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>` : ''}</div>`
+    const hasLiveInterleaved = Boolean(liveDraftText && Array.isArray(streamSnap?.blocks) && streamSnap.blocks.some(b => b.type === 'tool_group'));
+    const liveInnerHtml = liveDraftText
+      ? ((hasLiveInterleaved && typeof renderLiveInterleavedStreamHtml === 'function')
+        ? renderLiveInterleavedStreamHtml(t.id, t.flow, streamSnap)
+        : `${renderOfficeRichText(t.flow, liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`)
       : '';
-    bodyHtml = `<div class="cf-agent">${planCardHtml}${qaCardHtml}${todoCardHtml}${renderInlineWorkStream(t, detail, { engOk, verifyReceipt, profAlias, steps, showEvents: true })}${liveDraftHtml}</div>`;
+    const liveDraftHtml = ['queued', 'running', 'publishing'].includes(t.status)
+      ? `<div id="officeBriefingLiveDraft" class="session-live-draft a2ui-turn-flow reading${liveDraftText ? '' : ' is-empty'}${hasLiveInterleaved ? ' is-interleaved' : ''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
+      : '';
+    bodyHtml = `<div class="cf-agent a2ui-turn-flow">${planCardHtml}${qaCardHtml}${todoCardHtml}${renderInlineWorkStream(t, detail, { engOk, verifyReceipt, profAlias, steps, showEvents: true, hasInterleavedLive: hasLiveInterleaved })}${liveDraftHtml}</div>`;
   }
 
   let materialMsgs = [];
@@ -8164,8 +8192,9 @@ function renderOfficeBriefingBubble(g, avail) {
   const supplementAfterHtml = '';
 
   const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts)}</div>`;
-  const artStripHtml = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail) : '';
-  const collabStripHtml = typeof renderCollabStrip === 'function' ? renderCollabStrip(t, detail) : '';
+  const hasInlineDoneArt = t.status === 'done' && Boolean(detail?.delivery);
+  const artStripHtml = (!hasInlineDoneArt && typeof renderArtifactStrip === 'function') ? renderArtifactStrip(t, detail) : '';
+  const collabStripHtml = (!hasInlineDoneArt && typeof renderCollabStrip === 'function') ? renderCollabStrip(t, detail) : '';
   const streamHtml = `<div class="cf-stream">
     ${firstTurnAt ? `<div class="cf-date-sep">${esc(time(firstTurnAt))}</div>` : ''}
     ${turnHistoryHtml}

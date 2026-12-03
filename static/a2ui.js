@@ -1,0 +1,634 @@
+'use strict';
+
+/* ============================================================================
+   Veeco AG-UI Interleaved Timeline & A2UI 1.0 Component Catalog Renderer
+   Strict CSP compliant (zero inline style="", zero data:/blob: URLs).
+   ============================================================================ */
+
+const A2UI_OPEN_TOOL_GROUPS = new Set();
+const A2UI_EXPANDED_PROSE = new Set();
+
+const A2UI_ICONS = {
+  wrench: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>',
+  search: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  terminal: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5h4"/></svg>',
+  edit: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  browser: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/></svg>',
+  codeProto: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>',
+  doc: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  alert: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+};
+
+const A2UI_MCP_TOOL_MAP = {
+  get_workspace_overview: ['核对', '工作台全局进展'],
+  list_tasks: ['核对', '当前任务队列'],
+  get_task_detail: ['查看', '任务详情与上下文'],
+  list_candidates: ['查看', '待确认事项'],
+  list_knowledge_sources: ['检索', '已挂载知识源'],
+  search_knowledge: ['检索', '项目知识库'],
+  read_knowledge_source: ['阅读', '知识库文档'],
+  draft_candidate_task: ['起草', '待确认任务提案'],
+  draft_knowledge_proposal: ['起草', '知识源接入提案'],
+  draft_goal_proposal: ['起草', '长期目标提案'],
+  draft_schedule_proposal: ['起草', '定时任务提案'],
+  list_schedules: ['查看', '定时任务计划'],
+  get_engine_status: ['检查', '本机 Agent 引擎状态'],
+};
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('toggle', e => {
+    const det = e.target;
+    const tgKey = det?.dataset?.a2uiToolKey;
+    if (!tgKey) return;
+    if (det.open) A2UI_OPEN_TOOL_GROUPS.add(tgKey);
+    else A2UI_OPEN_TOOL_GROUPS.delete(tgKey);
+  }, true);
+
+  document.addEventListener('click', e => {
+    const expBtn = e.target?.closest?.('[data-a2ui-expand]');
+    if (expBtn) {
+      const key = expBtn.dataset.a2uiExpand || '';
+      if (key) {
+        if (A2UI_EXPANDED_PROSE.has(key)) A2UI_EXPANDED_PROSE.delete(key);
+        else A2UI_EXPANDED_PROSE.add(key);
+        if (typeof render === 'function') render();
+      }
+      return;
+    }
+    const copyMsgBtn = e.target?.closest?.('[data-a2ui-copy]');
+    if (copyMsgBtn) {
+      const rawTxt = copyMsgBtn.dataset.a2uiCopy || '';
+      if (rawTxt && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(rawTxt).then(() => {
+          if (typeof toast === 'function') toast('已复制回复内容');
+        }).catch(() => {});
+      }
+    }
+  });
+}
+
+function a2uiShortPath(rawPath) {
+  const p = String(rawPath || '').trim().replace(/^['"]|['"]$/g, '');
+  if (!p) return '';
+  const segs = p.replace(/\\/g, '/').split('/').filter(x => x && x !== '.');
+  if (!segs.length) return p.slice(0, 48);
+  if (segs.length === 1) return segs[0].slice(0, 56);
+  return `${segs[segs.length - 2]}/${segs[segs.length - 1]}`.slice(0, 64);
+}
+
+function a2uiHumanizeTool(tool) {
+  const t = tool || {};
+  const rawName = String(t.name || '').trim();
+  const rawLabel = String(t.label || t.summary || '').trim();
+  const rawKind = String(t.kind || '').trim().toLowerCase();
+  const rawPath = String(t.path || '').trim();
+  const rawCmd = String(t.cmd || '').trim();
+  const status = (t.status === 'running' || t.status === 'error') ? t.status : 'ok';
+
+  let baseName = rawName;
+  if (baseName.includes('__')) baseName = baseName.split('__').pop();
+  const lowName = baseName.toLowerCase();
+
+  if (A2UI_MCP_TOOL_MAP[lowName]) {
+    const [verb, defTarget] = A2UI_MCP_TOOL_MAP[lowName];
+    const sumHint = String(t.summary || '').trim();
+    const tgt = (sumHint && sumHint !== '完成') ? sumHint.slice(0, 64) : defTarget;
+    return {
+      category: ['检索', '阅读', '核对', '查看', '检查'].includes(verb) ? 'research' : 'action',
+      verb,
+      target: tgt,
+      status,
+    };
+  }
+
+  const cleanLbl = rawLabel.replace(/^(?:正在执行|已完成|调用工具|执行命令|运行命令)[:：\s]*/u, '').trim();
+
+  if (
+    ['search', 'fetch', 'web'].includes(rawKind)
+    || /search|web|fetch|grep|glob|find|research/.test(lowName)
+    || /^(?:搜索|检索|查询|调研|抓取)/u.test(cleanLbl)
+  ) {
+    let tgt = cleanLbl.replace(/^(?:搜索|检索|查询|调研|抓取)\s*/u, '').trim();
+    if (!tgt || tgt.toLowerCase() === lowName) tgt = a2uiShortPath(rawPath) || '相关资料与代码';
+    return {
+      category: 'research',
+      verb: /web|search/.test(lowName) ? '调研' : '检索',
+      target: tgt.slice(0, 68),
+      status,
+    };
+  }
+
+  if (
+    ['read', 'view'].includes(rawKind)
+    || ['read', 'read_file', 'view_file', 'cat', 'head', 'tail', 'ls', 'list_dir'].includes(lowName)
+    || /^(?:查看|读取|浏览)/u.test(cleanLbl)
+  ) {
+    let tgt = a2uiShortPath(rawPath) || cleanLbl.replace(/^(?:查看|读取|浏览)\s*/u, '').trim();
+    if (!tgt || tgt.toLowerCase() === lowName) tgt = '项目文件';
+    return { category: 'read', verb: '查看', target: tgt.slice(0, 68), status };
+  }
+
+  if (
+    ['edit', 'write', 'patch', 'delete'].includes(rawKind)
+    || ['edit', 'edit_file', 'write', 'write_file', 'apply_patch', 'multiedit'].includes(lowName)
+    || /^(?:修改|编辑|写入|更新|创建)/u.test(cleanLbl)
+  ) {
+    let tgt = a2uiShortPath(rawPath) || cleanLbl.replace(/^(?:修改|编辑|写入|更新|创建)\s*/u, '').trim();
+    if (!tgt || tgt.toLowerCase() === lowName) tgt = '代码与配置文件';
+    return { category: 'edit', verb: '更新', target: tgt.slice(0, 68), status };
+  }
+
+  if (
+    ['execute', 'command', 'bash', 'shell', 'terminal'].includes(rawKind)
+    || ['bash', 'run_command', 'exec', 'shell', 'exec_command'].includes(lowName)
+    || Boolean(rawCmd)
+  ) {
+    const cmdSrc = rawCmd || cleanLbl;
+    if (/\b(?:pytest|unittest|node\s+--test|npm\s+test|ui_smoke|flow_review)\b/.test(cmdSrc)) {
+      return { category: 'command', verb: '运行', target: '自动化测试验证', status };
+    }
+    if (/\b(?:py_compile|node\s+--check|tsc|eslint|ruff|flake8)\b/.test(cmdSrc)) {
+      return { category: 'command', verb: '检查', target: '代码语法与静态规则', status };
+    }
+    if (/\b(?:rg|grep|find|fd)\b/.test(cmdSrc)) {
+      return { category: 'research', verb: '检索', target: '仓库代码引用', status };
+    }
+    if (/\bgit\s+(?:status|diff|log|show)\b/.test(cmdSrc)) {
+      return { category: 'read', verb: '核对', target: 'Git 变更状态', status };
+    }
+    const shortCmd = cmdSrc.replace(/\s+/g, ' ').trim().slice(0, 52);
+    return { category: 'command', verb: '执行', target: shortCmd || '终端命令', status };
+  }
+
+  if (/browser|cua|navigate|screenshot|snapshot|click/.test(lowName)) {
+    const tgt = (cleanLbl && cleanLbl.toLowerCase() !== lowName) ? cleanLbl : '页面与界面状态';
+    return { category: 'browser', verb: '操作', target: tgt.slice(0, 68), status };
+  }
+
+  if (cleanLbl && cleanLbl.toLowerCase() !== lowName && !cleanLbl.startsWith('mcp__')) {
+    return { category: 'action', verb: '', target: cleanLbl.slice(0, 72), status };
+  }
+  const pretty = baseName.replace(/_/g, ' ').trim() || '工作台工具';
+  return { category: 'action', verb: '调用', target: pretty.slice(0, 56), status };
+}
+
+function a2uiSummarizeToolGroup(tools) {
+  const arr = Array.isArray(tools) ? tools.filter(Boolean) : [];
+  if (!arr.length) return { summary: '', status: 'ok', icon: 'wrench' };
+  const parsed = arr.map(a2uiHumanizeTool);
+  const runningItem = [...parsed].reverse().find(p => p.status === 'running') || null;
+  const hasError = parsed.some(p => p.status === 'error');
+  const status = runningItem ? 'running' : (hasError ? 'error' : 'ok');
+
+  const cats = new Set(parsed.map(p => p.category));
+  let icon = 'wrench';
+  if (cats.size === 1 && cats.has('command')) icon = 'terminal';
+  else if (cats.has('edit')) icon = 'edit';
+  else if (cats.has('browser')) icon = 'browser';
+  else if ([...cats].every(c => c === 'research' || c === 'read')) icon = 'search';
+
+  if (runningItem) {
+    const phrase = runningItem.verb
+      ? `正在${runningItem.verb} ${runningItem.target}`.trim()
+      : (runningItem.target.startsWith('正在') ? runningItem.target : `正在处理 ${runningItem.target}`);
+    return {
+      summary: phrase.slice(0, 88),
+      status,
+      icon: runningItem.category === 'command' ? 'terminal' : icon,
+    };
+  }
+
+  if (parsed.length === 1) {
+    const p0 = parsed[0];
+    if (status === 'error') {
+      return { summary: `执行异常：${p0.verb} ${p0.target}`.replace(/\s+/g, ' ').trim().slice(0, 88), status, icon: 'alert' };
+    }
+    const phrase = p0.verb
+      ? `已${p0.verb} ${p0.target}`
+      : (p0.target.startsWith('已') ? p0.target : `已完成 ${p0.target}`);
+    return { summary: phrase.slice(0, 88), status, icon };
+  }
+
+  const uniqueTargets = [];
+  for (const p of parsed) {
+    if (p.target && !uniqueTargets.includes(p.target)) uniqueTargets.push(p.target);
+  }
+
+  if ([...cats].every(c => c === 'research' || c === 'read')) {
+    const resTargets = parsed
+      .filter(p => p.category === 'research' && p.target !== '相关资料与代码' && p.target !== '仓库代码引用')
+      .map(p => p.target);
+    if (resTargets.length) {
+      const extra = uniqueTargets.length > 1 ? ` 等 ${parsed.length} 项内容` : '';
+      return { summary: `已调研 ${resTargets[0]}${extra}`.slice(0, 88), status, icon: 'search' };
+    }
+    const lead = uniqueTargets[0] || '项目上下文';
+    const extra = uniqueTargets.length > 1 ? ` 等 ${uniqueTargets.length} 处文件与资料` : '';
+    return { summary: `已查看 ${lead}${extra}`.slice(0, 88), status, icon: 'search' };
+  }
+
+  if (cats.has('edit')) {
+    const editTargets = [];
+    for (const p of parsed) {
+      if (p.category === 'edit' && !editTargets.includes(p.target)) editTargets.push(p.target);
+    }
+    const lead = editTargets[0] || uniqueTargets[0] || '代码文件';
+    const extra = editTargets.length > 1 ? ` 等 ${editTargets.length} 个文件` : '';
+    const tail = cats.has('command') ? ' 并运行验证' : '';
+    return { summary: `已更新 ${lead}${extra}${tail}`.slice(0, 88), status, icon: 'edit' };
+  }
+
+  const p0 = parsed[0];
+  if (p0.verb) {
+    return { summary: `已${p0.verb} ${p0.target} 等 ${parsed.length} 步操作`.slice(0, 88), status, icon };
+  }
+  return { summary: `已完成 ${p0.target} 等 ${parsed.length} 步操作`.slice(0, 88), status, icon };
+}
+
+function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0) {
+  const tools = Array.isArray(block?.tools) ? block.tools : [];
+  if (!tools.length && !block?.summary) return '';
+  const computed = a2uiSummarizeToolGroup(tools);
+  const status = block?.status || computed.status || 'ok';
+  const summary = String(block?.summary || computed.summary || '已完成工具操作').trim();
+  const iconKind = status === 'error' ? 'alert' : (status === 'running' ? 'terminal' : (block?.icon || computed.icon || 'wrench'));
+  const iconSvg = A2UI_ICONS[iconKind] || A2UI_ICONS.wrench;
+  const tgKey = `${keyPrefix}:${idx}`;
+  const isOpen = A2UI_OPEN_TOOL_GROUPS.has(tgKey);
+
+  if (!tools.length) {
+    return `<div class="a2ui-tool-row is-static is-${esc(status)}">
+      <span class="a2ui-tool-sum">${iconSvg}<span class="a2ui-tool-text${status === 'running' ? ' is-shimmer' : ''}">${esc(summary)}</span></span>
+    </div>`;
+  }
+
+  const detailItemsHtml = tools.map(t => {
+    const p = a2uiHumanizeTool(t);
+    const diffHtml = (Number(t.added) > 0 || Number(t.removed) > 0)
+      ? `<span class="a2ui-tool-diff"><span class="is-add">+${Number(t.added || 0)}</span><span class="is-del">-${Number(t.removed || 0)}</span></span>`
+      : '';
+    const cmdLine = String(t.cmd || '').trim();
+    const outTxt = String(t.output || '').trim();
+    return `<div class="a2ui-tool-item is-${esc(p.status)}">
+      <div class="a2ui-tool-item-main">
+        ${p.verb ? `<span class="a2ui-tool-verb">${esc(p.verb)}</span>` : ''}
+        <span class="a2ui-tool-target truncate">${esc(p.target)}</span>
+        ${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}
+        ${diffHtml}
+      </div>
+      ${cmdLine ? `<code class="a2ui-tool-cmd truncate">$ ${esc(cmdLine)}</code>` : ''}
+      ${outTxt ? `<pre class="a2ui-tool-out">${esc(outTxt.slice(0, 480))}</pre>` : ''}
+    </div>`;
+  }).join('');
+
+  return `<details class="a2ui-tool-row is-${esc(status)}" data-a2ui-tool-key="${esc(tgKey)}"${isOpen ? ' open' : ''}>
+    <summary class="a2ui-tool-sum">
+      ${iconSvg}
+      <span class="a2ui-tool-text${status === 'running' ? ' is-shimmer' : ''}">${esc(summary)}</span>
+      <span class="a2ui-tool-chev" aria-hidden="true">›</span>
+    </summary>
+    <div class="a2ui-tool-drawer">${detailItemsHtml}</div>
+  </details>`;
+}
+
+function renderA2uiSurface(block, opts = {}) {
+  if (!block || block.type !== 'a2ui') return '';
+  const comp = String(block.component || '').trim();
+  const p = block.props && typeof block.props === 'object' ? block.props : {};
+
+  if (['veeco.proposal', 'veeco.task_candidate', 'veeco.task_status', 'veeco.engine_status'].includes(comp)) {
+    const legacyKind = String(p.kind || '').trim();
+    const legacyId = String(p.id || '').trim();
+    if (opts.dedupeCardKey && typeof opts.shouldRenderCard === 'function') {
+      if (!opts.shouldRenderCard(`${legacyKind}:${legacyId}`)) return '';
+    }
+    if (typeof renderInlineCard === 'function') {
+      return renderInlineCard({ kind: legacyKind, id: legacyId, note: p.note || '' });
+    }
+    return '';
+  }
+
+  if (comp === 'veeco.metric_grid') {
+    const items = Array.isArray(p.items) ? p.items.slice(0, 6) : [];
+    if (!items.length) return '';
+    return `<section class="a2ui-card a2ui-metric-grid" aria-label="${esc(p.title || '关键指标')}">
+      ${p.title ? `<div class="a2ui-card-kicker">${esc(p.title)}</div>` : ''}
+      <div class="a2ui-metrics">
+        ${items.map(it => {
+          const tone = ['ok', 'warn', 'err'].includes(it?.tone) ? ` is-${it.tone}` : '';
+          return `<div class="a2ui-metric-cell">
+            <span class="a2ui-metric-lbl">${esc(it?.label || '')}</span>
+            <strong class="a2ui-metric-val">${esc(it?.value ?? '')}</strong>
+            ${it?.delta ? `<small class="a2ui-metric-delta${tone}">${esc(it.delta)}</small>` : ''}
+          </div>`;
+        }).join('')}
+      </div>
+    </section>`;
+  }
+
+  if (comp === 'veeco.callout') {
+    const tone = ['ok', 'warn', 'err', 'info'].includes(p.tone) ? p.tone : 'neutral';
+    return `<aside class="a2ui-card a2ui-callout is-${esc(tone)}">
+      ${p.title ? `<strong class="a2ui-callout-title">${esc(p.title)}</strong>` : ''}
+      ${p.body ? `<p class="a2ui-callout-body">${esc(p.body)}</p>` : ''}
+    </aside>`;
+  }
+
+  if (comp === 'veeco.decision_matrix') {
+    const cols = Array.isArray(p.columns) ? p.columns.slice(0, 6) : [];
+    const rows = Array.isArray(p.rows) ? p.rows.slice(0, 12) : [];
+    if (!cols.length || !rows.length) return '';
+    return `<section class="a2ui-card a2ui-matrix">
+      ${p.title ? `<div class="a2ui-card-kicker">${esc(p.title)}</div>` : ''}
+      <div class="doc-table-wrap">
+        <table class="doc-table">
+          <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${rows.map(r => {
+              const cells = Array.isArray(r) ? r : (Array.isArray(r?.cells) ? r.cells : []);
+              return `<tr>${cols.map((_, ci) => `<td>${esc(cells[ci] ?? '')}</td>`).join('')}</tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+      ${p.recommendation ? `<p class="a2ui-matrix-rec">${esc(p.recommendation)}</p>` : ''}
+    </section>`;
+  }
+
+  if (comp === 'veeco.artifact_preview') {
+    const aid = String(p.artifact_id || p.id || '').trim();
+    const title = String(p.title || p.name || '打开产物预览').trim();
+    const subtitle = String(p.subtitle || p.summary || '').trim();
+    return `<div class="a2ui-proto-inline">
+      <button type="button" class="a2ui-proto-link" ${aid ? `data-cmd="previewartifact" data-key="${esc(aid)}"` : ''}>
+        ${A2UI_ICONS.codeProto}
+        <span class="a2ui-proto-link-title">${esc(title)}</span>
+      </button>
+      ${subtitle ? `<span class="a2ui-proto-sep" aria-hidden="true">·</span><span class="a2ui-proto-desc">${esc(subtitle)}</span>` : ''}
+    </div>`;
+  }
+
+  return '';
+}
+
+function renderA2uiProseHtml(text, flow = 'brief', opts = {}) {
+  const raw = String(text || '');
+  if (!raw.trim()) return '';
+  if (opts.renderRichText && typeof renderOfficeRichText === 'function') {
+    return renderOfficeRichText(flow || 'brief', raw);
+  }
+  if (typeof markdown === 'function') {
+    return markdown(raw);
+  }
+  return `<p>${esc(raw)}</p>`;
+}
+
+/**
+ * Split a turn's `blocks[]` into:
+ *  - `leadHtml`: interleaved commentary prose + compact tool_group rows + mid-turn A2UI surfaces
+ *  - `finalText`: final deliverable prose (so callers like `sessionView` can keep `.theater-msg.is-delivery` around it)
+ *  - `tailCardsHtml`: trailing A2UI catalog cards
+ */
+function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
+  const keyPrefix = opts.keyPrefix || 'turn';
+  const flow = opts.flow || 'brief';
+  const list = Array.isArray(blocks) && blocks.length
+    ? blocks
+    : (fallbackText ? [{ type: 'text', text: fallbackText, role: 'final' }] : []);
+
+  // Find index of the last text block (represents final synthesis when force_done)
+  let lastTextIdx = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i] && list[i].type === 'text' && String(list[i].text || '').trim()) {
+      lastTextIdx = i;
+      break;
+    }
+  }
+
+  const leadParts = [];
+  const tailCards = [];
+  let finalText = '';
+
+  const resolvedFinal = (opts.separateFinalText && lastTextIdx >= 0)
+    ? String(list[lastTextIdx]?.text || '')
+    : '';
+
+  list.forEach((blk, idx) => {
+    if (!blk || typeof blk !== 'object') return;
+    if (blk.type === 'tool_group') {
+      const html = renderA2uiToolGroupRow(blk, keyPrefix, idx);
+      if (html) leadParts.push(html);
+      return;
+    }
+    if (blk.type === 'text') {
+      const txt = String(blk.text || '');
+      if (!txt.trim()) return;
+      if (opts.separateFinalText && idx === lastTextIdx && (!opts.isLive || blk.role !== 'commentary')) {
+        finalText = txt;
+      } else {
+        if (resolvedFinal && txt.trim() === resolvedFinal.trim()) return;
+        leadParts.push(`<div class="a2ui-prose-seg reading${blk.role === 'commentary' ? ' is-commentary' : ''}">${renderA2uiProseHtml(txt, flow, { renderRichText: opts.renderRichText !== false })}</div>`);
+      }
+      return;
+    }
+    if (blk.type === 'a2ui') {
+      const cardHtml = renderA2uiSurface(blk, opts);
+      if (!cardHtml) return;
+      if (lastTextIdx >= 0 && idx > lastTextIdx) tailCards.push(cardHtml);
+      else leadParts.push(cardHtml);
+    }
+  });
+
+  if (opts.separateFinalText && !finalText && fallbackText) {
+    finalText = fallbackText;
+  }
+
+  return {
+    leadHtml: leadParts.join(''),
+    finalText,
+    tailCardsHtml: tailCards.length ? `<div class="inline-cards a2ui-cards-stack">${tailCards.join('')}</div>` : '',
+    hasInterleavedLead: leadParts.length > 0,
+  };
+}
+
+/**
+ * Render live SSE streaming `st.blocks` (commentary + tool_groups + active streaming prose with caret).
+ */
+function renderLiveInterleavedStreamHtml(tid, flow, streamState) {
+  const st = streamState || {};
+  const blocks = Array.isArray(st.blocks) ? st.blocks : [];
+  const fullTxt = String(st.text || '');
+  const shownLen = typeof st.shownLen === 'number' ? st.shownLen : fullTxt.length;
+
+  // Fallback when backend has no structured blocks yet
+  if (!blocks.length) {
+    const visibleTxt = fullTxt.slice(0, shownLen);
+    if (!visibleTxt.trim()) return '';
+    return `${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}<span class="live-stream-caret" aria-hidden="true"></span>`;
+  }
+
+  let budget = shownLen;
+  let lastTextBlockRendered = -1;
+  const parts = [];
+
+  blocks.forEach((blk, idx) => {
+    if (!blk) return;
+    if (blk.type === 'tool_group') {
+      const tgHtml = renderA2uiToolGroupRow(blk, `live:${tid}`, idx);
+      if (tgHtml) parts.push(tgHtml);
+      return;
+    }
+    if (blk.type === 'text') {
+      const raw = String(blk.text || '');
+      if (!raw) return;
+      const take = budget >= raw.length ? raw : raw.slice(0, Math.max(0, budget));
+      budget = Math.max(0, budget - raw.length - 2);
+      if (!take.trim()) return;
+      lastTextBlockRendered = parts.length;
+      parts.push({
+        isText: true,
+        role: blk.role || 'final',
+        text: take,
+      });
+      return;
+    }
+    if (blk.type === 'a2ui') {
+      const cHtml = renderA2uiSurface(blk, {});
+      if (cHtml) parts.push(cHtml);
+    }
+  });
+
+  const isTailToolRunning = blocks.length > 0 && blocks[blocks.length - 1]?.type === 'tool_group' && blocks[blocks.length - 1]?.status === 'running';
+
+  return parts.map((item, i) => {
+    if (typeof item === 'string') return item;
+    const showCaret = (i === lastTextBlockRendered) && !isTailToolRunning;
+    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}${showCaret ? '<span class="live-stream-caret" aria-hidden="true"></span>' : ''}</div>`;
+  }).join('');
+}
+
+/* Client-side incremental `st.blocks` maintenance for real-time SSE events */
+function a2uiResetClientStreamState(phase = '', runner = '') {
+  return {
+    text: '',
+    shownLen: 0,
+    _lastRenderedLen: -1,
+    _lastBlocksSig: '',
+    thinking: '',
+    tools: [],
+    blocks: [],
+    _textClosed: false,
+    _needsParaSep: false,
+    statusLine: '',
+    phase: String(phase || ''),
+    runner: String(runner || ''),
+  };
+}
+
+function a2uiApplyTextDelta(st, deltaStr) {
+  const d = String(deltaStr || '');
+  if (!d) return;
+  if (st._needsParaSep && st.text && !st.text.endsWith('\n\n') && !d.startsWith('\n')) {
+    const sep = st.text.endsWith('\n') ? '\n' : '\n\n';
+    st.text += sep;
+    if (typeof st.shownLen === 'number' && st.shownLen >= st.text.length - sep.length - d.length) {
+      st.shownLen += sep.length;
+    }
+  }
+  st._needsParaSep = false;
+  st.text += d;
+  if (!Array.isArray(st.blocks)) st.blocks = [];
+  const last = st.blocks[st.blocks.length - 1];
+  if (!last || last.type !== 'text' || st._textClosed) {
+    st.blocks.push({ type: 'text', text: d, role: 'final' });
+    st._textClosed = false;
+  } else {
+    last.text += d;
+  }
+}
+
+function a2uiApplySegmentBreak(st) {
+  if (!st) return;
+  st._textClosed = true;
+  if (st.text) st._needsParaSep = true;
+  if (Array.isArray(st.blocks) && st.blocks.length && st.blocks[st.blocks.length - 1].type === 'text') {
+    st.blocks[st.blocks.length - 1].role = 'commentary';
+  }
+}
+
+function a2uiApplyToolEvent(st, d, isEnd = false) {
+  if (!st || !d) return;
+  if (!Array.isArray(st.blocks)) st.blocks = [];
+  const cid = String(d.call_id || '');
+  const name = String(d.name || '');
+  const label = String(d.label || name || '');
+  const kind = String(d.kind || '');
+  const status = isEnd ? (d.ok === false ? 'error' : 'ok') : 'running';
+
+  const mergeMeta = (dst, src) => {
+    for (const k of ['cmd', 'cwd', 'output', 'path', 'range']) {
+      if (src[k]) dst[k] = String(src[k]);
+    }
+    if (Number(src.added) > 0) dst.added = Number(src.added);
+    if (Number(src.removed) > 0) dst.removed = Number(src.removed);
+  };
+
+  if (!isEnd) {
+    st._textClosed = true;
+    if (st.text) st._needsParaSep = true;
+    if (st.blocks.length && st.blocks[st.blocks.length - 1].type === 'text') {
+      st.blocks[st.blocks.length - 1].role = 'commentary';
+    }
+  }
+
+  let updatedGroup = null;
+  if (cid) {
+    for (let bi = st.blocks.length - 1; bi >= 0; bi--) {
+      const blk = st.blocks[bi];
+      if (blk.type !== 'tool_group' || !Array.isArray(blk.tools)) continue;
+      const hit = [...blk.tools].reverse().find(x => x.call_id && x.call_id === cid);
+      if (hit) {
+        hit.status = status;
+        if (label) hit.label = label;
+        if (kind) hit.kind = kind;
+        mergeMeta(hit, d);
+        updatedGroup = blk;
+        break;
+      }
+    }
+  }
+  if (!updatedGroup && isEnd) {
+    for (let bi = st.blocks.length - 1; bi >= 0; bi--) {
+      const blk = st.blocks[bi];
+      if (blk.type !== 'tool_group' || !Array.isArray(blk.tools)) continue;
+      const hit = [...blk.tools].reverse().find(x => x.status === 'running' && (!name || x.name === name));
+      if (hit) {
+        hit.status = status;
+        if (label) hit.label = label;
+        if (kind) hit.kind = kind;
+        mergeMeta(hit, d);
+        updatedGroup = blk;
+        break;
+      }
+    }
+  }
+  if (!updatedGroup && (label || name)) {
+    const newTool = { call_id: cid, name, kind, label: label || name, status };
+    mergeMeta(newTool, d);
+    const tail = st.blocks[st.blocks.length - 1];
+    if (tail && tail.type === 'tool_group') {
+      tail.tools.push(newTool);
+      if (tail.tools.length > 40) tail.tools.splice(0, tail.tools.length - 40);
+      updatedGroup = tail;
+    } else {
+      updatedGroup = { type: 'tool_group', tools: [newTool] };
+      st.blocks.push(updatedGroup);
+    }
+  }
+  if (updatedGroup) {
+    const meta = a2uiSummarizeToolGroup(updatedGroup.tools);
+    updatedGroup.summary = meta.summary;
+    updatedGroup.status = meta.status;
+    updatedGroup.icon = meta.icon;
+  }
+}

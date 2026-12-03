@@ -848,6 +848,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             _manual_title_key("task", clean_id),
         ),
     )
+    db.execute("DELETE FROM meta WHERE key LIKE ?", (f"stage_blocks:{clean_id}:%",))
     db.execute("DELETE FROM tasks WHERE id=?", (clean_id,))
     db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
     return {
@@ -1219,14 +1220,68 @@ def _initial_turn_attachments(db, tid):
     return [a for a in atts if str(a.get("id") or "") not in sup_ids]
 
 
-def _record_assistant_turn(db, tid, body, verdict="", agent="", stamp=None):
+def _save_stage_blocks(db, tid: str, stage: int, output: str) -> list[dict]:
+    from . import a2ui, stream_bus
+    try:
+        blocks = stream_bus.export_stage_blocks(tid, final_body=output)
+    except Exception:
+        blocks = a2ui.extract_a2ui_blocks_from_text(output)
+    if blocks:
+        db.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+            (f"stage_blocks:{tid}:{stage}", pack(blocks)),
+        )
+    return blocks
+
+
+def _load_stage_blocks(db, tid: str, stage: int) -> list[dict]:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"stage_blocks:{tid}:{stage}",)).fetchone()
+    if not row:
+        return []
+    try:
+        val = json.loads((row["value"] if isinstance(row, sqlite3.Row) else row[0]) or "[]")
+    except ValueError:
+        return []
+    return val if isinstance(val, list) else []
+
+
+def _collect_round_blocks(db, tid: str, body: str, *, draft_stage: int | None = None, review_stage: int | None = None) -> list[dict]:
+    from . import a2ui
+    primary: list[dict] = []
+    if draft_stage is not None:
+        primary = _load_stage_blocks(db, tid, draft_stage)
+    if not primary:
+        # Check highest available stage_blocks for this task
+        rows_sb = rows(db, "SELECT key,value FROM meta WHERE key LIKE ? ORDER BY key", (f"stage_blocks:{tid}:%",))
+        for r in rows_sb:
+            try:
+                parsed = json.loads(r["value"] or "[]")
+            except ValueError:
+                parsed = []
+            if isinstance(parsed, list) and parsed:
+                primary = parsed
+                break
+    merged = a2ui.finalize_stream_blocks(primary, final_body=body, force_done=True)
+    if review_stage is not None and review_stage != draft_stage:
+        rev_blocks = _load_stage_blocks(db, tid, review_stage)
+        rev_tools = [b for b in rev_blocks if isinstance(b, dict) and b.get("type") == "tool_group"]
+        if rev_tools:
+            # Insert verification tool_group right before final deliverable text block
+            insert_at = max(0, len(merged) - 1) if (merged and merged[-1].get("type") == "text") else len(merged)
+            merged[insert_at:insert_at] = rev_tools
+    return merged
+
+
+def _record_assistant_turn(db, tid, body, verdict="", agent="", stamp=None, *, blocks: list[dict] | None = None):
     round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()[0])
+    resolved_blocks = blocks if blocks is not None else _collect_round_blocks(db, tid, body)
     payload = {
         "round": round_no,
         "text": body,
         "verdict": (verdict or "")[:1200],
         "agent": agent or "",
         "at": stamp if stamp is not None else now(),
+        "blocks": resolved_blocks,
     }
     event(db, tid, "turn_assistant", pack(payload))
 
@@ -1254,10 +1309,13 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
             round_no = int(data.get("round") or 1)
         except (TypeError, ValueError):
             round_no = 1
+        from . import a2ui
+        raw_blocks = data.get("blocks") if (role == "assistant" and isinstance(data.get("blocks"), list)) else None
         turns.append({
             "round": round_no,
             "role": role,
             "text": text,
+            "blocks": raw_blocks if raw_blocks else (a2ui.extract_a2ui_blocks_from_text(text) if role == "assistant" else []),
             "verdict": str(data.get("verdict") or "") if role == "assistant" else "",
             "agent": str(data.get("agent") or ""),
             "exec_mode": str(data.get("exec_mode") or "") if role == "user" else "",
@@ -1270,6 +1328,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
             "round": 1,
             "role": "user",
             "text": c["body"],
+            "blocks": [],
             "verdict": "",
             "agent": c["agent"],
             "exec_mode": cur_mode,
@@ -1285,6 +1344,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
                 "round": 1,
                 "role": "assistant",
                 "text": deliv["body"],
+                "blocks": _collect_round_blocks(db, tid, deliv["body"]),
                 "verdict": "",
                 "agent": step0["agent"] if step0 else c["agent"],
                 "exec_mode": "",
@@ -1299,6 +1359,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
                     "round": 1,
                     "role": "assistant",
                     "text": step_last["output"],
+                    "blocks": _collect_round_blocks(db, tid, step_last["output"]),
                     "verdict": "",
                     "agent": step_last["agent"],
                     "exec_mode": "",
@@ -1451,6 +1512,7 @@ def continue_task(db, tid, data):
     db.execute("DELETE FROM deliveries WHERE task=?", (tid,))
     db.execute("DELETE FROM releases WHERE task=?", (tid,))
     db.execute("DELETE FROM meta WHERE key IN (?,?,?)", ("ack:task:" + tid, "archive:task:" + tid, "takeover:" + tid))
+    db.execute("DELETE FROM meta WHERE key LIKE ?", (f"stage_blocks:{tid}:%",))
     if data.get("plan_mode"):
         if next_flow in ("quick", "archive"):
             next_flow = "brief"
@@ -2197,6 +2259,7 @@ def finish(db, job, result=None, error=None):
         return
     observe(db,job,True,"阶段结果已接收")
     db.execute("INSERT OR REPLACE INTO steps VALUES(?,?,?,?,?)",(tid,stage,output,job["runner"],now()))
+    _save_stage_blocks(db, tid, stage, output)
     phase_name = phases[stage] if 0 <= stage < len(phases) else ""
     if phase_name == PLAN_CONFIRM_PHASE and not last:
         from . import goals_plans
@@ -2214,14 +2277,16 @@ def finish(db, job, result=None, error=None):
             draft_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (tid, stage - 1)).fetchone()
             draft_agent = draft_row["agent"] if draft_row else job["runner"]
             verdict = output
+            round_blocks = _collect_round_blocks(db, tid, body, draft_stage=stage - 1, review_stage=stage)
         else:
             body = output
             draft_agent = job["runner"]
             verdict = ""
+            round_blocks = _collect_round_blocks(db, tid, body, draft_stage=stage)
         checksum = digest(body)
         if c["target"]:
             db.execute("INSERT OR REPLACE INTO releases(task,target,body,hash,state) VALUES(?,?,?,?,'ready')",(tid,c["target"],body,checksum))
-            _record_assistant_turn(db, tid, body, verdict, draft_agent, now())
+            _record_assistant_turn(db, tid, body, verdict, draft_agent, now(), blocks=round_blocks)
             db.execute("UPDATE tasks SET status='publishing',stage=stage+1,lease='',tries=0,updated=? WHERE id=?",(now(),tid))
             event(db,tid,"release","阶段验收通过，等待授权目标交付")
             task_todolist.on_stage_finished(
@@ -2231,7 +2296,7 @@ def finish(db, job, result=None, error=None):
             if c["flow"] != "quick":
                 collab.on_task_finished(db, tid)
             return
-        archive(db,tid,body,verdict,"工作台", draft_agent=draft_agent)
+        archive(db,tid,body,verdict,"工作台", draft_agent=draft_agent, blocks=round_blocks)
     db.execute("UPDATE tasks SET status=?,stage=stage+1,tries=0,lease='',reason='',wake=0,updated=? WHERE id=?",
                ("done" if last else "queued",now(),tid))
     try:
@@ -2264,14 +2329,14 @@ def finish(db, job, result=None, error=None):
         goals_plans.on_goal_task_finished(db, tid)
 
 
-def archive(db,tid,body,verdict,target_name, *, draft_agent=""):
+def archive(db,tid,body,verdict,target_name, *, draft_agent="", blocks: list[dict] | None = None):
     checksum = digest(body)
     stamp = now()
     c = one(db,"SELECT line,title,agent,flow FROM candidates WHERE id=?", (tid,))
     db.execute("INSERT OR REPLACE INTO deliveries VALUES(?,?,?,?)",(tid,body,checksum,stamp))
     if digest(one(db,"SELECT body FROM deliveries WHERE task=?", (tid,))["body"]) != checksum:
         raise Problem("交付回读失败",500)
-    _record_assistant_turn(db, tid, body, verdict, draft_agent or c["agent"], stamp)
+    _record_assistant_turn(db, tid, body, verdict, draft_agent or c["agent"], stamp, blocks=blocks)
     if not (c["flow"] == "quick" and not verdict):
         phases=rows(db,"SELECT stage,agent FROM steps WHERE task=? ORDER BY stage",(tid,))
         issues=rows(db,"SELECT body FROM events WHERE task=? AND kind IN ('error','rejected','verify') ORDER BY id DESC LIMIT 3",(tid,))

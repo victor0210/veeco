@@ -211,6 +211,13 @@ def _decode_message(row: dict) -> dict:
             item[key] = json.loads(item.get(key) or "[]")
         except ValueError:
             item[key] = []
+    if item.get("role") == "assistant":
+        from . import a2ui
+        item["blocks"] = a2ui.build_agent_message_blocks(
+            str(item.get("content") or ""),
+            item.get("tools") if isinstance(item.get("tools"), list) else [],
+            item.get("cards") if isinstance(item.get("cards"), list) else [],
+        )
     return item
 
 

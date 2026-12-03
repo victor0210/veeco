@@ -663,12 +663,13 @@ class _AcpWorker:
                     if not first_output_mono:
                         first_output_mono = time.monotonic()
                     # Text emitted BEFORE a subsequent tool call is intermediate progress
-                    # narration (e.g. "I am now running tests..."), not the final reply.
+                    # commentary (e.g. "我会先核对已有付费流程..."), preserved as an interleaved
+                    # commentary block in stream_bus while final_chunks stays clean for delivery.
                     if final_chunks:
                         final_chunks.clear()
                         if on_stream_event is not None:
                             try:
-                                on_stream_event("text_reset", {})
+                                on_stream_event("segment_break", {})
                             except Exception:
                                 pass
                     tev = _extract_tool_event(upd)

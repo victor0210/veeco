@@ -899,16 +899,17 @@ def run_native_agent_stage(
                 except json.JSONDecodeError:
                     targs = {}
 
+                call_id = str(tc.get("id") or f"call_{step_idx}_{tname}")[:64]
                 if local_tools is not None and tname in local_names:
                     lbl = local_tools.describe_call(tname, targs)
-                    stream_bus.publish(tid, "tool_start", {"name": tname, "label": lbl})
+                    stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
                     if callable(on_progress):
                         on_progress(lbl)
                     ok, out_txt = local_tools.execute(tname, targs)
-                    stream_bus.publish(tid, "tool_end", {"name": tname, "label": lbl, "ok": ok})
+                    stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
                 elif cua_sess is not None and tname in cua_names:
                     lbl = f"桌面/浏览器 {tname}"
-                    stream_bus.publish(tid, "tool_start", {"name": tname, "label": lbl})
+                    stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl})
                     if callable(on_progress):
                         on_progress(lbl)
                     try:
@@ -917,10 +918,10 @@ def run_native_agent_stage(
                         ok = not bool(res_obj.get("isError"))
                     except Exception as exc:
                         ok, out_txt = False, f"Cua 调用失败: {exc}"
-                    stream_bus.publish(tid, "tool_end", {"name": tname, "label": lbl, "ok": ok})
+                    stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl, "ok": ok})
                 elif hub_store is not None and tname in hub_names:
                     lbl = f"MCP 工具 {tname}"
-                    stream_bus.publish(tid, "tool_start", {"name": tname, "label": lbl})
+                    stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
                     if callable(on_progress):
                         on_progress(lbl)
                     try:
@@ -936,7 +937,7 @@ def run_native_agent_stage(
                         ok = True
                     except Exception as exc:
                         ok, out_txt = False, f"MCP 调用失败: {exc}"
-                    stream_bus.publish(tid, "tool_end", {"name": tname, "label": lbl, "ok": ok})
+                    stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
                 else:
                     ok, out_txt = False, f"未注册工具: {tname}"
 

@@ -13,11 +13,14 @@ import threading
 import time
 from typing import Iterator
 
+from . import a2ui
+
 _LOCK = threading.Lock()
 _MAX_TASKS = 48
 _MAX_TEXT_CHARS = 120_000
 _MAX_THINKING_CHARS = 40_000
 _MAX_TOOLS = 40
+_MAX_BLOCKS = 64
 _TTL_AFTER_DONE_SEC = 180.0
 
 
@@ -34,6 +37,9 @@ class _TaskStreamState:
         "thinking_parts",
         "thinking_len",
         "tools",
+        "blocks",
+        "_text_closed",
+        "_needs_para_sep",
         "status_line",
         "usage",
         "done",
@@ -54,6 +60,9 @@ class _TaskStreamState:
         self.thinking_parts: list[str] = []
         self.thinking_len = 0
         self.tools: deque[dict] = deque(maxlen=_MAX_TOOLS)
+        self.blocks: list[dict] = []
+        self._text_closed = False
+        self._needs_para_sep = False
         self.status_line = ""
         self.usage: dict = {}
         self.done = False
@@ -71,6 +80,9 @@ class _TaskStreamState:
         self.thinking_parts.clear()
         self.thinking_len = 0
         self.tools.clear()
+        self.blocks.clear()
+        self._text_closed = False
+        self._needs_para_sep = False
         self.status_line = ""
         self.done = False
         self.done_at = 0.0
@@ -87,6 +99,7 @@ class _TaskStreamState:
             "text": "".join(self.text_parts),
             "thinking": "".join(self.thinking_parts),
             "tools": list(self.tools),
+            "blocks": a2ui.finalize_stream_blocks(self.blocks, force_done=self.done),
             "status_line": self.status_line,
             "usage": dict(self.usage) if self.usage else {},
             "done": self.done,
@@ -177,11 +190,34 @@ def publish(
             delta = str(data.get("delta") or "")
             if delta and st.text_len < _MAX_TEXT_CHARS:
                 keep = delta[: _MAX_TEXT_CHARS - st.text_len]
+                if st._needs_para_sep and st.text_parts and not st.text_parts[-1].endswith("\n\n") and not keep.startswith("\n"):
+                    sep = "\n\n" if not st.text_parts[-1].endswith("\n") else "\n"
+                    st.text_parts.append(sep)
+                    st.text_len += len(sep)
+                st._needs_para_sep = False
                 st.text_parts.append(keep)
                 st.text_len += len(keep)
+                if not st.blocks or st.blocks[-1].get("type") != "text" or st._text_closed:
+                    if len(st.blocks) < _MAX_BLOCKS:
+                        st.blocks.append({"type": "text", "text": keep, "role": "final"})
+                    elif st.blocks and st.blocks[-1].get("type") == "text":
+                        st.blocks[-1]["text"] += keep
+                    st._text_closed = False
+                else:
+                    st.blocks[-1]["text"] += keep
+        elif etype == "segment_break":
+            st._text_closed = True
+            if st.text_parts:
+                st._needs_para_sep = True
+            if st.blocks and st.blocks[-1].get("type") == "text":
+                st.blocks[-1]["role"] = "commentary"
         elif etype == "text_reset":
             st.text_parts.clear()
             st.text_len = 0
+            st._text_closed = True
+            st._needs_para_sep = False
+            if st.blocks and st.blocks[-1].get("type") == "text":
+                st.blocks[-1]["role"] = "commentary"
         elif etype == "thinking_delta":
             delta = str(data.get("delta") or "")
             if delta and st.thinking_len < _MAX_THINKING_CHARS:
@@ -201,6 +237,11 @@ def publish(
             for k in ("added", "removed"):
                 if isinstance(data.get(k), int) and data[k] > 0:
                     extra_fields[k] = data[k]
+            st._text_closed = True
+            if st.text_parts:
+                st._needs_para_sep = True
+            if st.blocks and st.blocks[-1].get("type") == "text":
+                st.blocks[-1]["role"] = "commentary"
             updated = False
             if call_id:
                 for item in reversed(st.tools):
@@ -213,16 +254,43 @@ def publish(
                         item["status"] = "running"
                         updated = True
                         break
+            new_tool_obj = {
+                "call_id": call_id,
+                "name": name,
+                "kind": kind,
+                "label": label,
+                "status": "running",
+                "ts": int(time.time()),
+                **extra_fields,
+            }
             if not updated:
-                st.tools.append({
-                    "call_id": call_id,
-                    "name": name,
-                    "kind": kind,
-                    "label": label,
-                    "status": "running",
-                    "ts": int(time.time()),
-                    **extra_fields,
-                })
+                st.tools.append(dict(new_tool_obj))
+            # Sync interleaved tool_group block
+            grp_updated = False
+            if call_id:
+                for blk in reversed(st.blocks):
+                    if blk.get("type") != "tool_group":
+                        continue
+                    for b_item in reversed(blk.get("tools") or []):
+                        if b_item.get("call_id") == call_id:
+                            if label:
+                                b_item["label"] = label
+                            if kind:
+                                b_item["kind"] = kind
+                            b_item.update(extra_fields)
+                            b_item["status"] = "running"
+                            grp_updated = True
+                            break
+                    if grp_updated:
+                        break
+            if not grp_updated:
+                if st.blocks and st.blocks[-1].get("type") == "tool_group":
+                    g_tools = st.blocks[-1].setdefault("tools", [])
+                    g_tools.append(dict(new_tool_obj))
+                    if len(g_tools) > _MAX_TOOLS:
+                        del g_tools[:-_MAX_TOOLS]
+                elif len(st.blocks) < _MAX_BLOCKS:
+                    st.blocks.append({"type": "tool_group", "tools": [dict(new_tool_obj)]})
             if label:
                 st.status_line = label
         elif etype == "tool_end":
@@ -262,16 +330,61 @@ def publish(
                         item.update(extra_fields)
                         updated = True
                         break
+            end_tool_obj = {
+                "call_id": call_id,
+                "name": name,
+                "kind": kind,
+                "label": label or name,
+                "status": "ok" if ok else "error",
+                "ts": int(time.time()),
+                **extra_fields,
+            }
             if not updated and (label or name):
-                st.tools.append({
-                    "call_id": call_id,
-                    "name": name,
-                    "kind": kind,
-                    "label": label or name,
-                    "status": "ok" if ok else "error",
-                    "ts": int(time.time()),
-                    **extra_fields,
-                })
+                st.tools.append(dict(end_tool_obj))
+            # Sync interleaved tool_group block
+            grp_updated = False
+            if call_id:
+                for blk in reversed(st.blocks):
+                    if blk.get("type") != "tool_group":
+                        continue
+                    for b_item in reversed(blk.get("tools") or []):
+                        if b_item.get("call_id") == call_id:
+                            b_item["status"] = "ok" if ok else "error"
+                            if label:
+                                b_item["label"] = label
+                            if kind:
+                                b_item["kind"] = kind
+                            b_item.update(extra_fields)
+                            grp_updated = True
+                            break
+                    if grp_updated:
+                        break
+            if not grp_updated:
+                for blk in reversed(st.blocks):
+                    if blk.get("type") != "tool_group":
+                        continue
+                    for b_item in reversed(blk.get("tools") or []):
+                        if b_item.get("status") == "running" and (not name or b_item.get("name") == name):
+                            b_item["status"] = "ok" if ok else "error"
+                            if label:
+                                b_item["label"] = label
+                            if kind:
+                                b_item["kind"] = kind
+                            b_item.update(extra_fields)
+                            grp_updated = True
+                            break
+                    if grp_updated:
+                        break
+            if not grp_updated and (label or name):
+                if st.blocks and st.blocks[-1].get("type") == "tool_group":
+                    st.blocks[-1].setdefault("tools", []).append(dict(end_tool_obj))
+                elif len(st.blocks) < _MAX_BLOCKS:
+                    st.blocks.append({"type": "tool_group", "tools": [dict(end_tool_obj)]})
+        elif etype == "a2ui_block":
+            san = a2ui.sanitize_a2ui_surface(data, idx=len(st.blocks))
+            if san and len(st.blocks) < _MAX_BLOCKS:
+                st._text_closed = True
+                st.blocks.append(san)
         elif etype == "status":
             line = str(data.get("line") or data.get("current") or "").strip()[:160]
             if line:
@@ -318,6 +431,17 @@ def get_snapshot(tid: str) -> dict | None:
         if st.seq == 0 and not st.text_len and not st.thinking_len and not st.tools and not st.status_line:
             return None
         return st.snapshot_dict()
+
+
+def export_stage_blocks(tid: str, *, final_body: str = "") -> list[dict]:
+    """Export finalized interleaved `blocks[]` for a stage before resetting or archiving."""
+    clean_id = str(tid or "").strip()
+    if not clean_id:
+        return a2ui.finalize_stream_blocks([], final_body=final_body, force_done=True)
+    with _LOCK:
+        st = _STREAMS.get(clean_id)
+        raw = [dict(b) for b in st.blocks] if st is not None else []
+    return a2ui.finalize_stream_blocks(raw, final_body=final_body, force_done=True)
 
 
 def reset(tid: str) -> None:

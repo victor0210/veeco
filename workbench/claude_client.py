@@ -255,6 +255,8 @@ def run_claude_stream_turn(
         pass
 
     text_chunks: list[str] = []
+    final_chunks: list[str] = []
+    active_tool_blocks: dict[int, dict[str, Any]] = {}
     fallback_text = ""
     live_lines: list[str] = []
     thought_buf: list[str] = []
@@ -320,17 +322,24 @@ def run_claude_stream_turn(
                 if not isinstance(ev, dict):
                     continue
                 etype = str(ev.get("type") or "")
+                blk_idx = int(ev.get("index") or 0)
                 if etype == "content_block_start":
                     blk = ev.get("content_block") or {}
                     if isinstance(blk, dict) and blk.get("type") == "tool_use":
                         tname = str(blk.get("name") or "")
+                        call_id = str(blk.get("id") or f"claude_{blk_idx}")[:64]
                         if tname:
                             if not first_mono:
                                 first_mono = time.monotonic()
+                            if final_chunks:
+                                final_chunks.clear()
+                                if on_stream_event is not None:
+                                    on_stream_event("segment_break", {})
+                            active_tool_blocks[blk_idx] = {"id": call_id, "name": tname, "json_parts": []}
                             lbl = f"调用工具 {tname}"
                             _push_live(lbl)
                             if on_stream_event is not None:
-                                on_stream_event("tool_start", {"name": tname, "label": lbl})
+                                on_stream_event("tool_start", {"call_id": call_id, "name": tname, "label": lbl})
                 elif etype == "content_block_delta":
                     delta = ev.get("delta") or {}
                     if not isinstance(delta, dict):
@@ -342,8 +351,14 @@ def run_claude_stream_turn(
                             if not first_mono:
                                 first_mono = time.monotonic()
                             text_chunks.append(txt)
+                            final_chunks.append(txt)
                             if on_stream_event is not None:
                                 on_stream_event("text_delta", {"delta": txt})
+                    elif dtype == "input_json_delta":
+                        pj = str(delta.get("partial_json") or "")
+                        tb = active_tool_blocks.get(blk_idx)
+                        if pj and tb is not None and sum(len(x) for x in tb["json_parts"]) < 4096:
+                            tb["json_parts"].append(pj)
                     elif dtype == "thinking_delta":
                         th = str(delta.get("thinking") or "")
                         if th:
@@ -360,6 +375,39 @@ def run_claude_stream_turn(
                                 for ln in parts[:-1]:
                                     if ln.strip():
                                         _push_live(ln)
+                elif etype == "content_block_stop":
+                    tb = active_tool_blocks.pop(blk_idx, None)
+                    if tb is not None and tb.get("json_parts") and on_stream_event is not None:
+                        try:
+                            inp = json.loads("".join(tb["json_parts"]))
+                        except json.JSONDecodeError:
+                            inp = {}
+                        if isinstance(inp, dict):
+                            extra: dict[str, Any] = {"call_id": tb["id"], "name": tb["name"]}
+                            fpath = str(inp.get("file_path") or inp.get("path") or "").strip()
+                            cmd_s = str(inp.get("command") or "").strip()
+                            desc_s = str(inp.get("description") or inp.get("query") or inp.get("pattern") or "").strip()
+                            if fpath:
+                                extra["path"] = fpath[:240]
+                            if cmd_s:
+                                extra["cmd"] = cmd_s[:600]
+                            if desc_s:
+                                extra["label"] = desc_s[:140]
+                            elif fpath:
+                                extra["label"] = f"{tb['name']} {Path(fpath).name}"[:140]
+                            elif cmd_s:
+                                extra["label"] = cmd_s[:140]
+                            if len(extra) > 2:
+                                on_stream_event("tool_start", extra)
+            elif mtype == "user":
+                u_msg = payload.get("message") or {}
+                if isinstance(u_msg, dict) and on_stream_event is not None:
+                    for blk in u_msg.get("content") or []:
+                        if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                            t_id = str(blk.get("tool_use_id") or "")[:64]
+                            is_err = bool(blk.get("is_error"))
+                            if t_id:
+                                on_stream_event("tool_end", {"call_id": t_id, "ok": not is_err})
             elif mtype == "assistant":
                 msg_obj = payload.get("message") or {}
                 if isinstance(msg_obj, dict):
@@ -407,7 +455,7 @@ def run_claude_stream_turn(
                 except OSError:
                     pass
 
-    final_text = ("".join(text_chunks) or fallback_text).strip()
+    final_text = ("".join(final_chunks).strip() or "".join(text_chunks).strip() or fallback_text.strip())
     if rc != 0 and not final_text:
         err_msg = error_detail or " | ".join(list(err_tail)[-4:])
         if prev_sid and ("session" in err_msg.lower() or "resume" in err_msg.lower()):

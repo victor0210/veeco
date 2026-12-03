@@ -337,26 +337,41 @@ function renderMessage(msg, idx, latestCardIdx){
     return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}<div class="msg-bubble-user">${formatKbMentionsHtml(msg.content,{mode:'pill'})}</div></div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
-  const traceHtml=tools.length
-    ?`<details class="tool-trace"><summary>工作台 MCP 工具调用 · ${tools.length} 步（只读 / 起草）</summary><div class="trace-list">${tools.map(t=>`<div class="trace-row"><span class="trace-name mono">${esc(t.name)}</span><span class="trace-sum">${esc(t.summary||'完成')}</span>${t.ms!==undefined?`<small class="mono">${t.ms}ms</small>`:''}</div>`).join('')}</div></details>`
-    :'';
   const rawCards=Array.isArray(msg.cards)?msg.cards:[];
-  const cards=rawCards.map(c=>{
-    const key=c.kind+':'+(c.id||'');
-    if(latestCardIdx&&latestCardIdx.get(key)!==idx)return '';
-    return renderInlineCard(c);
-  }).filter(Boolean).join('');
+  const shouldRenderCard=key=>!latestCardIdx||latestCardIdx.get(key)===idx;
+  let bodyFlowHtml='';
+  if(typeof partitionTurnBlocks==='function'&&Array.isArray(msg.blocks)&&msg.blocks.length){
+    const part=partitionTurnBlocks(msg.blocks,msg.content||'',{
+      keyPrefix:`chat-m-${msg.id||idx}`,
+      separateFinalText:false,
+      renderRichText:false,
+      dedupeCardKey:true,
+      shouldRenderCard,
+    });
+    bodyFlowHtml=`${part.leadHtml}${part.tailCardsHtml}`;
+  }else{
+    const traceHtml=tools.length
+      ?(typeof renderA2uiToolGroupRow==='function'
+        ?renderA2uiToolGroupRow({type:'tool_group',tools},`chat-m-${msg.id||idx}`,0)
+        :`<details class="tool-trace"><summary>已调用 ${tools.length} 项工作台工具</summary><div class="trace-list">${tools.map(t=>`<div class="trace-row"><span class="trace-sum">${esc(t.summary||t.name||'完成')}</span></div>`).join('')}</div></details>`)
+      :'';
+    const cards=rawCards.map(c=>{
+      const key=c.kind+':'+(c.id||'');
+      if(!shouldRenderCard(key))return '';
+      return renderInlineCard(c);
+    }).filter(Boolean).join('');
+    bodyFlowHtml=`${traceHtml}<div class="msg-body">${markdown(msg.content)}</div>${cards?`<div class="inline-cards a2ui-cards-stack">${cards}</div>`:''}`;
+  }
   const showModel=msg.model&&!['local-deterministic','briefing'].includes(msg.runtime);
-  return `<article class="msg-row msg-assistant">
-    <div class="msg-head">
-      <span class="agent-avatar">${ICONS.spark}</span>
-      <strong>Veeco Agent</strong>
-      ${showModel?`<span class="msg-model mono">${esc(msg.model)}</span>`:''}
-      ${msg.created?`<small class="msg-time">${time(msg.created)}</small>`:''}
-    </div>
-    ${traceHtml}
-    <div class="msg-body">${markdown(msg.content)}</div>
-    ${cards?`<div class="inline-cards">${cards}</div>`:''}
+  const rawCopyText=String(msg.content||'').trim();
+  const metaParts=[
+    rawCopyText?`<button type="button" class="a2ui-meta-copy" data-a2ui-copy="${esc(rawCopyText)}" title="复制回复" aria-label="复制回复">${ICONS.copy}</button>`:'',
+    showModel?`<span class="a2ui-meta-model">${esc(msg.model)}</span>`:'',
+    msg.created?`<span class="a2ui-meta-time">${time(msg.created)}</span>`:'',
+  ].filter(Boolean).join('');
+  return `<article class="msg-row msg-assistant a2ui-turn-flow">
+    ${bodyFlowHtml}
+    ${metaParts?`<div class="a2ui-msg-meta">${metaParts}</div>`:''}
   </article>`;
 }
 
@@ -557,7 +572,7 @@ function agentView(){
               :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx)).join('')}
                 ${(!isDraftNew&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
                 ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
-                ${isChatSending?`<div class="msg-row msg-assistant msg-typing"><div class="msg-head"><span class="agent-avatar">${ICONS.spark}</span><strong>Veeco Agent</strong></div><div class="typing-dots"><span></span><span></span><span></span><small>正在调用工作台工具并分析…</small></div></div>`:''}`}
+                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum"><svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5h4"/></svg><span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
           </div>
         </div>
         ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
@@ -709,10 +724,15 @@ function sessionView(){
       const aIcon=typeof vendorIconHtml==='function'?vendorIconHtml(aEng,aAlias):'';
       const aid=u?`ses-r-${rno}`:'';
       if(u)sessionTurnItems.push({id:aid,text:String(u.text||''),at:Number(u.at||0),kind:''});
+      const priorPart=(a&&typeof partitionTurnBlocks==='function')
+        ?partitionTurnBlocks(a.blocks,a.text||'',{keyPrefix:`ses-p-${t.id}-${rno}`,flow:t.flow,separateFinalText:true,renderRichText:true})
+        :{leadHtml:'',finalText:a?.text||'',tailCardsHtml:''};
       return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''}>
         ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:''):''}
-        ${a?`<div class="cf-agent is-prior">
-          <div class="cf-prose reading">${renderOfficeRichText(t.flow,a.text||'')}</div>
+        ${a?`<div class="cf-agent is-prior a2ui-turn-flow">
+          ${priorPart.leadHtml}
+          <div class="cf-prose reading">${renderOfficeRichText(t.flow,priorPart.finalText)}</div>
+          ${priorPart.tailCardsHtml}
           <div class="cf-trace-line">${aIcon}<span>${esc(aAlias)}</span>${a.at?` · ${time(a.at)}`:''}</div>
         </div>`:''}
       </div>`;
@@ -790,6 +810,12 @@ function sessionView(){
       return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,Array.isArray(ev.attachments)?ev.attachments:[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
     }).join('');
     const engIcon=typeof vendorIconHtml==='function'?vendorIconHtml(eng,profAlias):ICONS.cpu;
+    const latestAsst=[...turns].reverse().find(x=>x&&x.role==='assistant'&&(!latestUser||x.round>=latestUser.round))||null;
+    const curTurnPart=(typeof partitionTurnBlocks==='function'&&latestAsst?.blocks?.length)
+      ?partitionTurnBlocks(latestAsst.blocks,bodyContent,{keyPrefix:`ses-cur-${t.id}`,flow:t.flow,separateFinalText:true,renderRichText:true})
+      :{leadHtml:'',finalText:bodyContent,tailCardsHtml:''};
+    const finalDelivText=curTurnPart.finalText||bodyContent;
+    const traceMetaInline=`<div class="cf-trace-line is-inline-meta">${engIcon}<span>${esc(profAlias)}</span>${(!isQuick&&hasExtDest)?` · ${esc(destLabel)}`:''} · ${time(detail.delivery.created)}</div>`;
     const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
           <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
           <button type="button" class="icon-btn" data-cmd="uploadartifact" data-key="${esc(t.id)}" data-tip="上传文件到本任务目录" data-tip-pos="top" aria-label="上传任务文件">${ICONS.folder}</button>
@@ -797,20 +823,21 @@ function sessionView(){
           <button type="button" class="icon-btn" data-cmd="feedback" data-key="" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
           <button type="button" class="icon-btn" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建或关联定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
         </div>`;
-    const answerFooterHtml=`<div class="session-answer-footer">${actionsRow}${ctxMeterHtml}</div>`;
+    const answerFooterHtml=`<div class="session-answer-footer"><div class="session-footer-left">${actionsRow}${traceMetaInline}</div>${ctxMeterHtml}</div>`;
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
     if(isQuick){
       streamBody=`<div class="session-stream">
       ${priorThreadHtml}
       ${promptStrip}
       ${curRoundSupplementsHtml}
-      <div class="cf-agent">
+      <div class="cf-agent a2ui-turn-flow">
         ${todoCardHtml}
+        ${curTurnPart.leadHtml}
         <article class="theater-msg is-delivery">
-          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,bodyContent)}</div>
+          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,finalDelivText)}</div>
         </article>
+        ${curTurnPart.tailCardsHtml}
         ${renderArtifactStrip(t,detail)}
-        <div class="cf-trace-line">${engIcon}<span>${esc(profAlias)}</span> · ${time(detail.delivery.created)}</div>
         ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
@@ -877,14 +904,17 @@ function sessionView(){
       ${priorThreadHtml}
       ${promptStrip}
       ${curRoundSupplementsHtml}
-      <div class="cf-agent">
+      <div class="cf-agent a2ui-turn-flow">
         ${planCardHtml}
         ${todoCardHtml}
-        ${bodyContent?`<article class="theater-msg is-delivery">
-          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,bodyContent)}</div>
+        ${curTurnPart.leadHtml}
+        ${finalDelivText?`<article class="theater-msg is-delivery">
+          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,finalDelivText)}</div>
         </article>`:''}
+        ${curTurnPart.tailCardsHtml}
         ${renderArtifactStrip(t,detail)}
         ${renderCollabStrip(t,detail)}
+        ${answerFooterHtml}
         <div class="session-trace-row">
           <details class="theater-audit-box cf-trace"><summary>依据与校验 ›</summary>
             <div class="cf-trace-body">
@@ -894,8 +924,6 @@ function sessionView(){
           </details>
           ${procDetails}
         </div>
-        <div class="cf-trace-line">${engIcon}<span>${esc(profAlias)}</span>${hasExtDest?` · ${esc(destLabel)}`:''} · ${time(detail.delivery.created)}</div>
-        ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
     </div>`;
@@ -957,12 +985,18 @@ function sessionView(){
     const streamSnap=(typeof liveTaskStreams!=='undefined')?liveTaskStreams.get(t.id):null;
     const rawStreamTxt=String(streamSnap?.text||'');
     const liveDraftText=(typeof streamSnap?.shownLen==='number')?rawStreamTxt.slice(0,streamSnap.shownLen):rawStreamTxt;
+    const hasLiveInterleaved=Boolean(liveDraftText&&Array.isArray(streamSnap?.blocks)&&streamSnap.blocks.some(b=>b.type==='tool_group'));
+    const liveInnerHtml=liveDraftText
+      ?((hasLiveInterleaved&&typeof renderLiveInterleavedStreamHtml==='function')
+        ?renderLiveInterleavedStreamHtml(t.id,t.flow,streamSnap)
+        :`${renderOfficeRichText(t.flow,liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`)
+      :'';
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
-      ?`<div id="sessionLiveDraft" class="session-live-draft reading${liveDraftText?'':' is-empty'}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveDraftText?`${renderOfficeRichText(t.flow,liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`:''}</div>`
+      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${liveDraftText?'':' is-empty'}${hasLiveInterleaved?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
       :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
-      ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
-      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent">${stageDraftFoldHtml}</div>`:''));
+      ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveInterleaved})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
+      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent a2ui-turn-flow">${stageDraftFoldHtml}</div>`:''));
 
     const artifactStripHtml=renderArtifactStrip(t,detail);
     const collabStripHtml=renderCollabStrip(t,detail);
