@@ -1433,7 +1433,7 @@ def _apply_process_overrides(cfg: dict, secrets_map: dict[str, str] | None = Non
         _CLI_PROCESS_OVERRIDES["enabled_model_agents"] = _compute_enabled_model_agents(cfg, secrets_map)
     from . import custom_agents
     _CLI_PROCESS_OVERRIDES["custom_agents"] = [
-        c["id"] for c in custom_agents.list_custom_agents(cfg=cfg) if c.get("enabled")
+        c["id"] for c in custom_agents.list_custom_agents(cfg=cfg) if c.get("healthy_for_auto")
     ]
 
 

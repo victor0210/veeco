@@ -679,7 +679,7 @@ function sessionView(){
   const eng=resolveTaskEngine(t,avail);
   const engOk=avail[eng];
   const layout=activeOfficeLayout();
-  const profAlias=layout.profiles?.[eng]?.alias||names[eng]||eng;
+  const profAlias=typeof agentDisplayLabel==='function'?agentDisplayLabel(eng):(layout.profiles?.[eng]?.alias||names[eng]||eng);
   const {steps,total,doneCount,currentStep}=stageProgressParts(t);
   const exc=t.status==='blocked';
   const hasDelivery=t.status==='done'&&Boolean(detail?.delivery);
@@ -704,14 +704,16 @@ function sessionView(){
     }
     const pairs=[...priorMap.entries()].sort((a,b)=>a[0]-b[0]).map(([rno,pair])=>{
       const u=pair.user,a=pair.assistant;
-      const aAlias=layout.profiles?.[a?.agent]?.alias||names[a?.agent]||a?.agent||profAlias;
+      const aEng=a?.agent||eng;
+      const aAlias=typeof agentDisplayLabel==='function'?agentDisplayLabel(aEng):(layout.profiles?.[aEng]?.alias||names[aEng]||aEng||profAlias);
+      const aIcon=typeof vendorIconHtml==='function'?vendorIconHtml(aEng,aAlias):'';
       const aid=u?`ses-r-${rno}`:'';
       if(u)sessionTurnItems.push({id:aid,text:String(u.text||''),at:Number(u.at||0),kind:''});
       return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''}>
         ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:''):''}
         ${a?`<div class="cf-agent is-prior">
-          <div class="cf-trace-line">${esc(aAlias)} · 第 ${rno} 轮已回复${a.at?` · ${time(a.at)}`:''}</div>
           <div class="cf-prose reading">${renderOfficeRichText(t.flow,a.text||'')}</div>
+          <div class="cf-trace-line">${aIcon}<span>${esc(aAlias)}</span>${a.at?` · ${time(a.at)}`:''}</div>
         </div>`:''}
       </div>`;
     }).join('');
@@ -775,6 +777,18 @@ function sessionView(){
       </details>`
       :'';
     const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(curAsk,latestAtts,promptMeta)}</div>`;
+    const latestRoundAt=Number(latestUser?.at||0);
+    let supIdx=0;
+    const curRoundSupplementsHtml=(detail?.events||[]).filter(ev=>{
+      const bodyStr=String(ev.body||'');
+      const evTs=Number(ev.created||0);
+      return ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||evTs>=latestRoundAt);
+    }).map(ev=>{
+      const supId=`ses-sup-${ev.id||(supIdx++)}`;
+      const bodyStr=String(ev.body||'');
+      sessionTurnItems.push({id:supId,text:bodyStr,at:Number(ev.created||0),kind:'supplement'});
+      return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,Array.isArray(ev.attachments)?ev.attachments:[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
+    }).join('');
     const engIcon=typeof vendorIconHtml==='function'?vendorIconHtml(eng,profAlias):ICONS.cpu;
     const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
           <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
@@ -789,6 +803,7 @@ function sessionView(){
       streamBody=`<div class="session-stream">
       ${priorThreadHtml}
       ${promptStrip}
+      ${curRoundSupplementsHtml}
       <div class="cf-agent">
         ${todoCardHtml}
         <article class="theater-msg is-delivery">
@@ -803,7 +818,7 @@ function sessionView(){
     }else{
       const procSteps=(detail.steps||[]).map(s=>{
         const stepEng=s.agent||eng;
-        const stepAlias=layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng;
+        const stepAlias=typeof agentDisplayLabel==='function'?agentDisplayLabel(stepEng):(layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng);
         const phaseName=steps[s.stage]||`阶段 ${s.stage+1}`;
         return `<div class="session-process-step">
           <div class="cf-trace-line">${esc(stepAlias)} · ${esc(phaseName)} · ${time(s.created)}</div>
@@ -861,6 +876,7 @@ function sessionView(){
       streamBody=`<div class="session-stream">
       ${priorThreadHtml}
       ${promptStrip}
+      ${curRoundSupplementsHtml}
       <div class="cf-agent">
         ${planCardHtml}
         ${todoCardHtml}
@@ -893,7 +909,7 @@ function sessionView(){
       const isPassStage=hasDelivery&&s.stage===steps.length-1;
       if(!hasDelivery&&isPassStage)continue;
       const stepEng=s.agent||eng;
-      const stepAlias=layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng;
+      const stepAlias=typeof agentDisplayLabel==='function'?agentDisplayLabel(stepEng):(layout.profiles?.[stepEng]?.alias||names[stepEng]||stepEng);
       const phaseName=steps[s.stage]||`阶段 ${s.stage+1}`;
       if(phaseName==='制定方案'&&hasPendingPlan)continue;
       const stTs=Number(s.created||0);
