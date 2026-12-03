@@ -6384,7 +6384,7 @@ function _workStepFileInfo(rawPath) {
   }
   const segs = clean.split('/').filter(Boolean);
   const base = segs.length ? segs[segs.length - 1] : clean;
-  const display = segs.length > 2 ? `${segs[segs.length - 2]}/${base}` : clean;
+  const display = base || clean;
   const dotIdx = base.lastIndexOf('.');
   const extKey = dotIdx > 0 ? base.slice(dotIdx + 1).toLowerCase() : '';
   const extMeta = WORK_STEP_EXT_MAP[extKey] || null;
@@ -6419,39 +6419,56 @@ function parseWorkStepEntry(entry) {
   }
   if (!core || _isWorkStepNoise(core)) return null;
   const callId = isObj ? String(entry.call_id || '').trim() : '';
+  const metaCmd = isObj ? String(entry.cmd || '').trim() : '';
+  const metaCwd = isObj ? String(entry.cwd || '').trim() : '';
+  const metaOut = isObj ? String(entry.output || '').trim() : '';
+  const metaPath = isObj ? String(entry.path || '').trim() : '';
+  const metaRange = isObj ? String(entry.range || '').trim() : '';
+  const metaAdded = isObj ? Number(entry.added || 0) : 0;
+  const metaRemoved = isObj ? Number(entry.removed || 0) : 0;
 
   // 1) File read / view / analyze
   const readM = core.match(/^(?:File|Read|View|Inspect|Analyze|Analyzed|read_file|查看文件|读取文件|查看|读取)\s+(.+)$/i);
   if (readM) {
-    const fi = _workStepFileInfo(readM[1]);
+    const fi = _workStepFileInfo(metaPath || readM[1]);
+    const effRange = fi.range || metaRange;
     return {
       callId,
       status,
       verb: '查看',
       target: fi.display,
-      fullText: fi.fullPath + (fi.range ? ` ${fi.range}` : ''),
+      fullText: fi.fullPath + (effRange ? ` ${effRange}` : ''),
       extMeta: fi.extMeta,
-      range: fi.range,
+      range: effRange,
+      added: 0,
+      removed: 0,
       isPath: true,
       detailCmd: '',
-      dedupeKey: `read:${fi.fullPath}:${fi.range}`,
+      cwd: '',
+      output: '',
+      dedupeKey: `read:${fi.fullPath}:${effRange}`,
       count: 1,
     };
   }
   // 2) File edit / write
   const editM = core.match(/^(?:Edit|Edited|Write|Wrote|Modify|Modified|Patch|Update|edit_file|write_file|修改文件|写入文件|编辑|修改|写入)\s+(.+)$/i);
   if (editM) {
-    const fi = _workStepFileInfo(editM[1]);
+    const fi = _workStepFileInfo(metaPath || editM[1]);
+    const effRange = fi.range || metaRange;
     return {
       callId,
       status,
       verb: '修改',
       target: fi.display,
-      fullText: fi.fullPath + (fi.range ? ` ${fi.range}` : ''),
+      fullText: fi.fullPath + (effRange ? ` ${effRange}` : ''),
       extMeta: fi.extMeta,
-      range: fi.range,
+      range: effRange,
+      added: metaAdded,
+      removed: metaRemoved,
       isPath: true,
       detailCmd: '',
+      cwd: '',
+      output: '',
       dedupeKey: `edit:${fi.fullPath}`,
       count: 1,
     };
@@ -6465,37 +6482,47 @@ function parseWorkStepEntry(entry) {
       .replace(/\s+/g, ' ')
       .trim() || core;
     const summary = cleaned.length > 72 ? `${cleaned.slice(0, 71).trim()}…` : cleaned;
+    const effCmd = metaCmd || (core.length > 44 ? core : '');
     return {
       callId,
       status,
       verb: '搜索',
       target: summary,
-      fullText: core,
+      fullText: metaCmd || core,
       extMeta: null,
       range: '',
+      added: 0,
+      removed: 0,
       isPath: false,
-      detailCmd: core.length > 44 ? core : '',
-      dedupeKey: `search:${core}`,
+      detailCmd: effCmd,
+      cwd: metaCwd,
+      output: metaOut,
+      dedupeKey: `search:${metaCmd || core}`,
       count: 1,
     };
   }
   // 4) Shell command
   const runPrefixM = core.match(/^(?:Ran|Run|Exec|run_shell|运行命令|执行命令|运行|执行)\s*[:：]?\s*(.+)$/i);
-  const isShellCmd = Boolean(runPrefixM) || /^(?:git|npm|pnpm|yarn|npx|node|python|python3|pytest|bash|sh|zsh|curl|ls|cat|head|tail|sed|awk|docker|make|cargo|go|swift|sqlite3|lsof|ps|mkdir|cp|mv|rm)\b/.test(core);
+  const isShellCmd = Boolean(runPrefixM) || Boolean(metaCmd) || /^(?:git|npm|pnpm|yarn|npx|node|python|python3|pytest|bash|sh|zsh|curl|ls|cat|head|tail|sed|awk|docker|make|cargo|go|swift|sqlite3|lsof|ps|mkdir|cp|mv|rm)\b/.test(core);
   if (isShellCmd) {
-    const cmd = (runPrefixM ? runPrefixM[1] : core).trim();
-    const summary = cmd.length > 72 ? `${cmd.slice(0, 71).trim()}…` : cmd;
+    const labelCmd = (runPrefixM ? runPrefixM[1] : core).trim();
+    const summary = labelCmd.length > 72 ? `${labelCmd.slice(0, 71).trim()}…` : labelCmd;
+    const effCmd = metaCmd || (labelCmd.length > 44 ? labelCmd : (metaOut ? labelCmd : ''));
     return {
       callId,
       status,
       verb: '运行',
       target: summary,
-      fullText: cmd,
+      fullText: metaCmd || labelCmd,
       extMeta: null,
       range: '',
+      added: 0,
+      removed: 0,
       isPath: false,
-      detailCmd: cmd.length > 44 ? cmd : '',
-      dedupeKey: `run:${cmd}`,
+      detailCmd: effCmd,
+      cwd: metaCwd,
+      output: metaOut,
+      dedupeKey: `run:${metaCmd || labelCmd}`,
       count: 1,
     };
   }
@@ -6584,6 +6611,11 @@ function buildWorkSteps(t, detail, streamSnap) {
           steps[i].target = item.target;
           steps[i].fullText = item.fullText;
           if (item.range) steps[i].range = item.range;
+          if (item.detailCmd) steps[i].detailCmd = item.detailCmd;
+          if (item.cwd) steps[i].cwd = item.cwd;
+          if (item.output) steps[i].output = item.output;
+          if (item.added) steps[i].added = item.added;
+          if (item.removed) steps[i].removed = item.removed;
           merged = true;
           break;
         }
@@ -6641,25 +6673,14 @@ function buildWorkSteps(t, detail, streamSnap) {
 
 function resolveLiveWorkTitle(profAlias, opts = {}) {
   const { isVerify, isQuickFlow, stepsInfo, streamSnap, rawRealLive } = opts || {};
-  if (isVerify) return '正在复核结果';
-  const totalSteps = Number(stepsInfo?.totalSteps ?? stepsInfo?.steps?.length ?? 0);
-  const doneSteps = Number(stepsInfo?.doneSteps ?? 0);
-  const sseTools = Array.isArray(streamSnap?.tools) ? streamSnap.tools : [];
-  const hasRunningTool = Boolean(stepsInfo?.hasRunningTool || sseTools.some(x => x && x.status === 'running'));
-  const liveStr = String(rawRealLive || stepsInfo?.activeHeadline || '').trim();
-  const hasToolWork = totalSteps > 0
-    || sseTools.length > 0
-    || /^(正在|已完成|查看|读取|修改|编辑|搜索|运行|执行|检查|调用|写入|构建|测试)/.test(liveStr);
+  if (isVerify) return '正在核验结果';
+  const liveHeadline = String(stepsInfo?.activeHeadline || '').trim();
+  if (liveHeadline) return liveHeadline;
+  const liveStr = String(rawRealLive || '').trim();
+  if (liveStr && !/^正在(?:通过|启动|准备)/.test(liveStr)) return liveStr;
   const hasStreamText = Boolean(String(streamSnap?.text || '').trim());
-  if (hasRunningTool) {
-    const curNo = totalSteps > 0 ? Math.min(doneSteps + 1, totalSteps) : 0;
-    return curNo > 0 ? `${profAlias} 执行中 · 第 ${curNo} 步` : `${profAlias} 执行中`;
-  }
-  if (hasToolWork) {
-    return doneSteps > 0 ? `${profAlias} 执行中 · 已完成 ${doneSteps} 步` : `${profAlias} 执行中`;
-  }
   if (hasStreamText) return `${profAlias} 回复中`;
-  return isQuickFlow ? `${profAlias} 思考中` : `${profAlias} 执行中`;
+  return isQuickFlow ? `${profAlias} 思考中` : `${profAlias} 思考中`;
 }
 
 function renderWorkStepsHtml(stepsInfo, t) {
@@ -6670,17 +6691,26 @@ function renderWorkStepsHtml(stepsInfo, t) {
     const extHtml = s.extMeta ? `<span class="cf-ext-tag ${s.extMeta.cls}">${esc(s.extMeta.tag)}</span>` : '';
     const targetCls = `cf-step-target truncate${s.isPath ? ' is-path' : ''}`;
     const rangeHtml = s.range ? `<span class="cf-step-range">${esc(s.range)}</span>` : '';
+    const diffHtml = (s.added || s.removed)
+      ? `<span class="cf-step-diff"><span class="is-add">+${Number(s.added || 0)}</span><span class="is-del">-${Number(s.removed || 0)}</span></span>`
+      : '';
     const cntHtml = s.count > 1 ? `<span class="cf-step-count">×${s.count}</span>` : '';
-    if (s.detailCmd) {
+    if (s.detailCmd || s.output) {
+      const cmdLine = s.detailCmd || s.fullText || s.target;
+      const cwdPrefix = s.cwd ? `<span class="cf-term-cwd">${esc(s.cwd)}</span> ` : '';
+      const outBlock = s.output ? `<pre class="cf-term-out">${esc(s.output)}</pre>` : '';
       return `<details class="cf-step-cmd">
         <summary class="${cls}">${verbHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span><span class="cf-step-chev" aria-hidden="true">›</span></summary>
-        <code class="cf-step-cmd-full">${esc(s.detailCmd)}</code>
+        <div class="cf-step-term">
+          <div class="cf-term-head">${cwdPrefix}<span class="cf-term-dollar">$</span> <span class="cf-term-cmd">${esc(cmdLine)}</span></div>
+          ${outBlock}
+        </div>
       </details>`;
     }
-    return `<div class="${cls}">${verbHtml}${extHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span>${rangeHtml}${cntHtml}</div>`;
+    return `<div class="${cls}">${verbHtml}${extHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span>${rangeHtml}${diffHtml}${cntHtml}</div>`;
   });
   if (stepsInfo?.isThinking && t?.status === 'running') {
-    const tailVerb = rows.length > 0 ? '继续推进中…' : '思考中…';
+    const tailVerb = rows.length > 0 ? '继续思考中…' : '思考中…';
     rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${tailVerb}</span></div>`);
   }
   if (!rows.length) {
@@ -6689,7 +6719,8 @@ function renderWorkStepsHtml(stepsInfo, t) {
     }
     return '';
   }
-  return `<div class="cf-step-list" aria-label="实时执行环节">${rows.join('')}</div>`;
+  const scrollCls = rows.length > 6 ? ' is-scrollable' : '';
+  return `<div class="cf-step-list${scrollCls}" aria-label="实时执行环节">${rows.join('')}</div>`;
 }
 
 function renderInlineWorkStream(t, detail, opts = {}) {
@@ -6819,18 +6850,19 @@ function renderInlineWorkStream(t, detail, opts = {}) {
       : '',
   ].filter(Boolean).join('');
 
+  const showSecondaryLive = Boolean(liveLineText && liveLineText !== summaryTitle);
   return `<div class="briefing-live-card cf-work-stream is-${tone}">
-    <details class="cf-work-details${liveLineText ? ' has-live-line' : ''}" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
+    <details class="cf-work-details${showSecondaryLive ? ' has-live-line' : ''}" data-work-id="${esc(workKey)}" ${isWorkOpen ? 'open' : ''}>
       <summary class="cf-work-summary">
-        ${guide.pulse ? '<span class="live-pulse-dot" aria-hidden="true"></span>' : ''}
+        ${(guide.pulse && tone === 'warn') ? '<span class="live-pulse-dot" aria-hidden="true"></span>' : ''}
         <span class="cf-work-title" data-work-title-tid="${esc(t.id)}" data-work-alias="${esc(profAlias)}" data-work-verify="${isVerify ? '1' : '0'}" data-work-quick="${isQuickFlow ? '1' : '0'}">${esc(summaryTitle)}</span>
         ${guide.retryChip ? `<span class="cf-work-retry">${guide.retryChip}</span>` : ''}
-        ${clockHtml ? `<span class="cf-work-sep" aria-hidden="true">·</span>${clockHtml}` : ''}
+        ${clockHtml ? clockHtml : ''}
         <span class="cf-work-chev" aria-hidden="true">›</span>
       </summary>
       <div class="cf-work-body cf-trace-body">${bodyParts}</div>
     </details>
-    ${liveLineText ? `<button type="button" class="cf-work-live-line ${t.status === 'running' || t.status === 'publishing' ? 'is-shimmer' : ''}" data-work-toggle="1">
+    ${showSecondaryLive ? `<button type="button" class="cf-work-live-line ${t.status === 'running' || t.status === 'publishing' ? 'is-shimmer' : ''}" data-work-toggle="1">
       <span class="cf-work-live-text">${esc(liveLineText)}</span>
     </button>` : ''}
     ${guide.issueText ? `<div class="cf-callout-err reading">${renderOfficeRichText('brief', guide.issueText)}</div>` : ''}
@@ -7808,9 +7840,15 @@ function renderOfficeBriefingBubble(g, avail) {
   const latestUser = userTurns.length ? userTurns[userTurns.length - 1] : null;
   const firstTurnAt = Number(userTurns[0]?.at || t.created || t.updated || 0);
   const latestUserText = String(latestUser?.text || t.body || t.title || '').trim();
-  const latestUserAtts = (userTurns.length > 1 && Array.isArray(latestUser?.attachments))
+  const materialAttIds = new Set();
+  for (const ev of (detail?.events || [])) {
+    if (ev.kind === 'material' && Array.isArray(ev.attachments)) {
+      for (const a of ev.attachments) { if (a?.id) materialAttIds.add(a.id); }
+    }
+  }
+  const latestUserAtts = Array.isArray(latestUser?.attachments)
     ? latestUser.attachments
-    : (Array.isArray(t.attachments) ? t.attachments : []);
+    : (Array.isArray(t.attachments) ? t.attachments.filter(a => !materialAttIds.has(a?.id)) : []);
 
   const briefingTurnItems = [];
   let turnHistoryHtml = '';
@@ -7910,14 +7948,8 @@ function renderOfficeBriefingBubble(g, avail) {
     briefingTurnItems.push({ id: supId, text: String(ev.body || ''), at: Number(ev.created || 0), kind: 'supplement' });
     return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(String(ev.body || ''), Array.isArray(ev.attachments) ? ev.attachments : [], `<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
   };
-  const beforeSupMsgs = (t.status === 'running' && lastStartAt > 0)
-    ? materialMsgs.filter(ev => Number(ev.created || 0) < lastStartAt)
-    : materialMsgs;
-  const afterSupMsgs = (t.status === 'running' && lastStartAt > 0)
-    ? materialMsgs.filter(ev => Number(ev.created || 0) >= lastStartAt)
-    : [];
-  const supplementBeforeHtml = beforeSupMsgs.map(renderSupItem).join('');
-  const supplementAfterHtml = afterSupMsgs.map((ev, i) => renderSupItem(ev, beforeSupMsgs.length + i)).join('');
+  const supplementBeforeHtml = materialMsgs.map(renderSupItem).join('');
+  const supplementAfterHtml = '';
 
   const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts)}</div>`;
   const artStripHtml = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail) : '';

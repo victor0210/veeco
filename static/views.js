@@ -5395,7 +5395,8 @@ function extractClipboardImageFiles(clipboardData){
   const seen=new Set();
   const pushUnique=f=>{
     if(!f||!isLikelyImageFile(f))return;
-    const key=`${f.name||''}:${f.size||0}:${f.type||''}:${f.lastModified||0}`;
+    // Exclude lastModified: Chromium/Electron synthesizes Date.now() per access.
+    const key=`${f.name||''}:${f.size||0}:${f.type||''}`;
     if(seen.has(key))return;
     seen.add(key);
     files.push(f);
@@ -5405,8 +5406,18 @@ function extractClipboardImageFiles(clipboardData){
     const f=item.getAsFile?.();
     if(f&&((item.type&&item.type.startsWith('image/'))||isLikelyImageFile(f)))pushUnique(f);
   }
-  for(const f of Array.from(clipboardData.files||[])){
-    pushUnique(f);
+  if(!files.length){
+    for(const f of Array.from(clipboardData.files||[])){
+      pushUnique(f);
+    }
+  }
+  if(files.length>1){
+    const isGenericShot=f=>!f.name||/^image\.[a-z0-9]+$/i.test(String(f.name).trim());
+    const nativeShots=files.filter(f=>isGenericShot(f)&&CHAT_NATIVE_IMAGE_MIMES.has(String(f.type||'').toLowerCase()));
+    const hasOnlyGeneric=files.every(isGenericShot);
+    if(hasOnlyGeneric&&nativeShots.length){
+      return [nativeShots[0]];
+    }
   }
   return files;
 }

@@ -816,7 +816,8 @@ class OfficeTests(unittest.TestCase):
         self.assertIn("**核心结论**", worker_prompt)
         self.assertIn("### 依据与备注", worker_prompt)
         self.assertIn("curl", worker_prompt)
-        self.assertIn("==高亮重点==", worker_prompt)
+        self.assertIn("**加粗**", worker_prompt)
+        self.assertNotIn("==高亮重点==", worker_prompt)
         self.assertIn("```diff", worker_prompt)
         self.assertIn("![图注]", worker_prompt)
 
@@ -1421,10 +1422,55 @@ class OfficeTests(unittest.TestCase):
         code, detail1, _, _ = invoke(f"/api/task/{cid}", cookie=cookie)
         self.assertEqual(code, 200)
         self.assertEqual([a["id"] for a in detail1["attachments"]], [up["id"]])
+        # Round-1 turn MUST NOT show images that were added later via a material supplement.
+        self.assertEqual(detail1["turns"][0]["attachments"], [])
         mat_events = [e for e in detail1["events"] if e["kind"] == "material"]
         self.assertEqual(len(mat_events), 1)
         self.assertEqual(mat_events[0]["body"], "结合附带图片补充处理")
         self.assertEqual([a["id"] for a in mat_events[0].get("attachments", [])], [up["id"]])
+
+    def test_material_action_interrupts_running_task_and_requeues_with_supplement(self):
+        import base64
+        from workbench import uploads
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with self.store.tx() as db:
+            cid = create_candidate(db, {
+                "line": "personal",
+                "title": "清理本地配置",
+                "body": "帮我清理一下本地配置",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "codex",
+            })
+            confirm(db, [{"id": cid, "version": 1}])
+            job = claim(db, {"codex"})
+            self.assertIsNotNone(job)
+            self.assertEqual(one(db, "SELECT status FROM tasks WHERE id=?", (cid,))["status"], "running")
+            up = uploads.save_upload_bytes(db, self.store.root, "personal", png_1px, "shot.png")
+            rev_before = one(db, "SELECT revision FROM tasks WHERE id=?", (cid,))["revision"]
+
+            res = task_action(db, cid, "material", {
+                "revision": rev_before,
+                "body": "顺便带上这张截图一起修",
+                "attachment_ids": [up["id"]],
+            })
+            self.assertIsInstance(res, dict)
+            self.assertTrue(res.get("interrupted"))
+            self.assertEqual(res.get("cancel_ids"), [cid])
+
+            t_after = one(db, "SELECT status, lease, stage, revision FROM tasks WHERE id=?", (cid,))
+            self.assertEqual(t_after["status"], "queued")
+            self.assertEqual(t_after["lease"], "")
+            self.assertEqual(t_after["stage"], 0)
+            self.assertGreater(t_after["revision"], rev_before)
+
+            reclaimed = claim(db, {"codex"})
+            self.assertIsNotNone(reclaimed)
+            self.assertEqual(reclaimed["id"], cid)
+            self.assertTrue(any("顺便带上这张截图一起修" in m["body"] for m in reclaimed["materials"]))
+            self.assertEqual([a["id"] for a in reclaimed["attachments"]], [up["id"]])
 
 
 if __name__ == "__main__":

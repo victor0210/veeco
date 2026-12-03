@@ -107,3 +107,33 @@ test('markdown preserves nested bullet and ordered list hierarchy',()=>{
   ].join('\n'));
   assert.match(out,/<ul><li><strong>全站前端统一接入<\/strong>：<ul><li>在 <code class="md-inline-code">views\.js<\/code> 新增解析器<\/li><li>在 <code class="md-inline-code">agent\.js<\/code> 补齐预览条<\/li><\/ul><\/li><li><strong>验证与实机状态<\/strong>：<ol><li>离线回归全通<\/li><li>本机服务已重启<\/li><\/ol><\/li><\/ul>/);
 });
+
+test('extractClipboardImageFiles deduplicates items/files and macOS PNG+TIFF screenshot pairs',()=>{
+  const f1={name:'image.png',size:4200,type:'image/png',lastModified:1001};
+  const f2={name:'image.png',size:4200,type:'image/png',lastModified:1002};
+  const res1=box.extractClipboardImageFiles({
+    items:[{kind:'file',type:'image/png',getAsFile:()=>f1}],
+    files:[f2],
+  });
+  assert.equal(res1.length,1);
+
+  const fTiff={name:'image.tiff',size:98000,type:'image/tiff',lastModified:1003};
+  const res2=box.extractClipboardImageFiles({
+    items:[
+      {kind:'file',type:'image/png',getAsFile:()=>f1},
+      {kind:'file',type:'image/tiff',getAsFile:()=>fTiff},
+    ],
+    files:[],
+  });
+  assert.equal(res2.length,1);
+  assert.equal(res2[0].type,'image/png');
+
+  const multi=box.extractClipboardImageFiles({
+    items:[
+      {kind:'file',type:'image/png',getAsFile:()=>({name:'a.png',size:100,type:'image/png',lastModified:1})},
+      {kind:'file',type:'image/png',getAsFile:()=>({name:'b.png',size:200,type:'image/png',lastModified:2})},
+    ],
+    files:[],
+  });
+  assert.equal(multi.length,2);
+});

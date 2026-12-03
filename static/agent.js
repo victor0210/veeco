@@ -723,7 +723,15 @@ function sessionView(){
     ?stripSystemContextFooter(latestUser?.text||t.body||t.title||'')
     :String(latestUser?.text||t.body||t.title||'');
   sessionTurnItems.push({id:curAnchorId,text:cleanLatestText,at:Number(latestUser?.at||t.created||0),kind:''});
-  const latestAtts=(userTurns.length>1&&Array.isArray(latestUser?.attachments))?latestUser.attachments:(Array.isArray(t.attachments)?t.attachments:[]);
+  const materialAttIds=new Set();
+  for(const ev of (detail?.events||[])){
+    if(ev.kind==='material'&&Array.isArray(ev.attachments)){
+      for(const a of ev.attachments){if(a?.id)materialAttIds.add(a.id);}
+    }
+  }
+  const latestAtts=Array.isArray(latestUser?.attachments)
+    ?latestUser.attachments
+    :(Array.isArray(t.attachments)?t.attachments.filter(a=>!materialAttIds.has(a?.id)):[]);
   const isBoilerplateCriteria=c=>{
     const s=String(c||'').trim();
     return !s||s==='完整回应交办内容，注明依据和待验证事项'||s==='附真实构建验证与改动说明'||s==='逐字保留原文并校验内容摘要';
@@ -967,11 +975,7 @@ function sessionView(){
     }
     let tailInlineWorkHtml='';
     if(inlineWorkHtml){
-      if(t.status==='running'&&lastStartAt>0){
-        convoItems.push({ts:lastStartAt,seq:80,html:inlineWorkHtml});
-      }else{
-        tailInlineWorkHtml=inlineWorkHtml;
-      }
+      tailInlineWorkHtml=inlineWorkHtml;
     }
 
     convoItems.sort((a,b)=>a.ts-b.ts||a.seq-b.seq);

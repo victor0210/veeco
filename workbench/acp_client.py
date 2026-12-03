@@ -58,6 +58,81 @@ def _normalize_acp_usage(raw_usage: dict | None) -> dict | None:
     }
 
 
+def _shorten_cwd(raw_cwd: str) -> str:
+    s = str(raw_cwd or "").strip()
+    if not s:
+        return ""
+    home = str(Path.home())
+    if s.startswith(home):
+        s = "~" + s[len(home):]
+    parts = [p for p in s.split("/") if p]
+    if len(parts) > 3:
+        prefix = "~/" if s.startswith("~") else "/"
+        return f"{prefix}.../{parts[-2]}/{parts[-1]}"
+    return s
+
+
+def _extract_tool_output_text(upd: dict) -> str:
+    chunks: list[str] = []
+    raw_out = upd.get("rawOutput")
+    if isinstance(raw_out, str) and raw_out.strip():
+        chunks.append(raw_out.strip())
+    elif isinstance(raw_out, dict):
+        for k in ("output", "stdout", "text", "content", "result"):
+            v = raw_out.get(k)
+            if isinstance(v, str) and v.strip():
+                chunks.append(v.strip())
+                break
+    content = upd.get("content")
+    if not chunks and isinstance(content, list):
+        for blk in content:
+            if not isinstance(blk, dict):
+                continue
+            btype = str(blk.get("type") or "").lower()
+            if btype == "content" and isinstance(blk.get("content"), dict):
+                txt = str(blk["content"].get("text") or "").strip()
+                if txt:
+                    chunks.append(txt)
+            elif btype == "text":
+                txt = str(blk.get("text") or "").strip()
+                if txt:
+                    chunks.append(txt)
+    out = "\n".join(chunks).strip()
+    if len(out) > 1600:
+        out = out[:1597].rstrip() + "…"
+    return out
+
+
+def _extract_tool_diff_stats(upd: dict, raw_in: dict) -> tuple[int, int]:
+    added = 0
+    removed = 0
+    content = upd.get("content")
+    if isinstance(content, list):
+        for blk in content:
+            if isinstance(blk, dict) and str(blk.get("type") or "").lower() == "diff":
+                old_t = str(blk.get("oldText") or "")
+                new_t = str(blk.get("newText") or "")
+                old_lines = old_t.splitlines() if old_t else []
+                new_lines = new_t.splitlines() if new_t else []
+                if old_lines or new_lines:
+                    common = min(len(old_lines), len(new_lines))
+                    # Quick line-level delta approximation matching edit summaries
+                    diff_add = max(0, len(new_lines) - len(old_lines))
+                    diff_del = max(0, len(old_lines) - len(new_lines))
+                    changed = sum(1 for idx in range(common) if old_lines[idx] != new_lines[idx])
+                    added += diff_add + changed
+                    removed += diff_del + changed
+    if not (added or removed) and isinstance(raw_in, dict):
+        tgt = raw_in.get("Target") or raw_in.get("old_string") or raw_in.get("oldText")
+        rep = raw_in.get("Replacement") or raw_in.get("new_string") or raw_in.get("newText")
+        if isinstance(tgt, str) and isinstance(rep, str):
+            ol = tgt.splitlines()
+            nl = rep.splitlines()
+            added = max(0, len(nl) - len(ol)) + sum(1 for a, b in zip(ol, nl) if a != b)
+            removed = max(0, len(ol) - len(nl)) + sum(1 for a, b in zip(ol, nl) if a != b)
+    return added, removed
+
+
 def _extract_tool_event(upd: dict) -> dict:
     call_id = str(upd.get("toolCallId") or upd.get("id") or "").strip()[:64]
     title = str(upd.get("title") or upd.get("name") or upd.get("toolName") or "").strip()
@@ -65,6 +140,28 @@ def _extract_tool_event(upd: dict) -> dict:
     status = str(upd.get("status") or "").strip().lower()
     is_done = status in ("completed", "done", "failed", "error", "cancelled")
     ok = status not in ("failed", "error", "cancelled")
+    raw_in = upd.get("rawInput") if isinstance(upd.get("rawInput"), dict) else {}
+
+    cmd = str(raw_in.get("CommandLine") or raw_in.get("command") or raw_in.get("cmd") or "").strip()[:600]
+    cwd = _shorten_cwd(str(raw_in.get("Cwd") or raw_in.get("cwd") or ""))[:120]
+    fpath = str(raw_in.get("Path") or raw_in.get("path") or raw_in.get("file_path") or "").strip()
+    line_range = ""
+    locs = upd.get("locations")
+    if isinstance(locs, list) and locs and isinstance(locs[0], dict):
+        loc0 = locs[0]
+        if not fpath:
+            fpath = str(loc0.get("path") or "").strip()
+        ln = loc0.get("line")
+        if isinstance(ln, int) and ln > 0:
+            line_range = f"#L{ln}"
+    if not line_range:
+        s_ln = raw_in.get("StartLine") or raw_in.get("start_line")
+        e_ln = raw_in.get("EndLine") or raw_in.get("end_line")
+        if isinstance(s_ln, int) and s_ln > 0:
+            line_range = f"#L{s_ln}-{e_ln}" if isinstance(e_ln, int) and e_ln >= s_ln else f"#L{s_ln}"
+    added, removed = _extract_tool_diff_stats(upd, raw_in)
+    output = _extract_tool_output_text(upd) if is_done else ""
+
     label = ""
     if title:
         prefix = "正在执行" if status in ("", "pending", "in_progress") else ("已完成" if status in ("completed", "done") else status)
@@ -79,6 +176,13 @@ def _extract_tool_event(upd: dict) -> dict:
         "is_done": is_done,
         "ok": ok,
         "label": label,
+        "cmd": cmd,
+        "cwd": cwd,
+        "output": output,
+        "path": fpath[:240],
+        "range": line_range[:32],
+        "added": added,
+        "removed": removed,
     }
 
 
@@ -580,6 +684,13 @@ class _AcpWorker:
                                     "kind": tev["kind"],
                                     "label": lbl,
                                     "ok": tev["ok"],
+                                    **({"cmd": tev["cmd"]} if tev["cmd"] else {}),
+                                    **({"cwd": tev["cwd"]} if tev["cwd"] else {}),
+                                    **({"output": tev["output"]} if tev["output"] else {}),
+                                    **({"path": tev["path"]} if tev["path"] else {}),
+                                    **({"range": tev["range"]} if tev["range"] else {}),
+                                    **({"added": tev["added"]} if tev["added"] else {}),
+                                    **({"removed": tev["removed"]} if tev["removed"] else {}),
                                 })
                             except Exception:
                                 pass

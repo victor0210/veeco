@@ -312,7 +312,7 @@ function patchLiveTaskStreamDom(tid){
   if(stepsHost&&typeof buildWorkSteps==='function'&&typeof renderWorkStepsHtml==='function'){
     const info=buildWorkSteps(tObj||{status:'running'},detObj,st);
     latestStepsInfo=info;
-    const sig=JSON.stringify([info.steps.map(x=>[x.verb,x.target,x.status,x.range,x.count]),info.isThinking]);
+    const sig=JSON.stringify([info.steps.map(x=>[x.verb,x.target,x.status,x.range,x.count,x.added||0,x.removed||0,(x.output||'').length]),info.isThinking]);
     if(stepsHost.dataset.stepsSig!==sig){
       stepsHost.dataset.stepsSig=sig;
       stepsHost.innerHTML=renderWorkStepsHtml(info,tObj||{status:'running'});
@@ -430,6 +430,11 @@ function syncTaskEventStream(){
       }
     }catch{}
   });
+  const _mergeToolMeta=(dst,src)=>{
+    for(const k of ['cmd','cwd','output','path','range']){if(src[k])dst[k]=String(src[k]);}
+    if(Number(src.added)>0)dst.added=Number(src.added);
+    if(Number(src.removed)>0)dst.removed=Number(src.removed);
+  };
   es.addEventListener('tool_start',ev=>{
     try{
       const d=JSON.parse(ev.data||'{}');
@@ -441,9 +446,9 @@ function syncTaskEventStream(){
       if(label){
         let hit=null;
         if(cid)hit=st.tools.find(x=>x.call_id&&x.call_id===cid);
-        if(hit){hit.label=label;hit.status='running';if(kind)hit.kind=kind;}
-        else{st.tools.push({call_id:cid,name,kind,label,status:'running'});if(st.tools.length>40)st.tools.splice(0,st.tools.length-40);}
-        const parsed=typeof parseWorkStepEntry==='function'?parseWorkStepEntry({label,name,kind,status:'running'}):null;
+        if(hit){hit.label=label;hit.status='running';if(kind)hit.kind=kind;_mergeToolMeta(hit,d);}
+        else{const item={call_id:cid,name,kind,label,status:'running'};_mergeToolMeta(item,d);st.tools.push(item);if(st.tools.length>40)st.tools.splice(0,st.tools.length-40);}
+        const parsed=typeof parseWorkStepEntry==='function'?parseWorkStepEntry({...d,label,name,kind,status:'running'}):null;
         st.statusLine=(parsed&&!parsed.isThinkingProse)?(parsed.verb?`正在${parsed.verb} ${parsed.target}`:parsed.target):label.slice(0,110);
       }
       scheduleLiveStreamPatch(targetTid);
@@ -464,6 +469,7 @@ function syncTaskEventStream(){
           if(st.tools[i].call_id&&st.tools[i].call_id===cid){
             st.tools[i].status=nextStatus;
             if(label)st.tools[i].label=label;
+            _mergeToolMeta(st.tools[i],d);
             updated=true;break;
           }
         }
@@ -473,12 +479,15 @@ function syncTaskEventStream(){
           if(st.tools[i].status==='running'&&(!name||st.tools[i].name===name)){
             st.tools[i].status=nextStatus;
             if(label)st.tools[i].label=label;
+            _mergeToolMeta(st.tools[i],d);
             updated=true;break;
           }
         }
       }
       if(!updated&&label){
-        st.tools.push({call_id:cid,name,kind,label,status:nextStatus});
+        const item={call_id:cid,name,kind,label,status:nextStatus};
+        _mergeToolMeta(item,d);
+        st.tools.push(item);
         if(st.tools.length>40)st.tools.splice(0,st.tools.length-40);
       }
       scheduleLiveStreamPatch(targetTid);
@@ -2780,9 +2789,14 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
   const text=rawTrim||'结合附带图片补充处理';
   if(!tid)return;
   let resumed=false;
+  let interrupted=false;
   const t=await api('/api/task/'+tid);
   const attIds=atts.map(a=>a.id).filter(Boolean);
-  await api('/api/task/action',{id:tid,revision:t.revision,action:'material',body:text,...(attIds.length?{attachment_ids:attIds}:{})});
+  const actRes=await api('/api/task/action',{id:tid,revision:t.revision,action:'material',body:text,...(attIds.length?{attachment_ids:attIds}:{})});
+  if(actRes?.interrupted){
+    interrupted=true;
+    if(typeof liveTaskStreams!=='undefined')liveTaskStreams.delete(tid);
+  }
   if(['blocked','paused','waiting'].includes(t.status)){
     const t2=await api('/api/task/'+tid);
     await api('/api/task/action',{id:tid,revision:t2.revision,action:'resume'});
@@ -2803,7 +2817,7 @@ async function submitOfficeSupplement(tid,rawText,opts={}){
   }else if(page!=='office'||typeof patchOfficeInPlace!=='function'||!patchOfficeInPlace()){
     render();
   }
-  toast(resumed?'已补充材料并恢复执行':'已补充材料到当前任务');
+  toast(interrupted?'已顶掉上一轮并带着补充内容重新执行':(resumed?'已补充材料并恢复执行':'已补充材料到当前任务'));
   scheduleNextRefresh();
 }
 async function refreshCliModelsForPopover(aid,{silent=false}={}){

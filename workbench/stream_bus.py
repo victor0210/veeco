@@ -193,6 +193,14 @@ def publish(
             name = str(data.get("name") or "")[:64]
             kind = str(data.get("kind") or "")[:32]
             label = str(data.get("label") or name or "")[:160]
+            extra_fields = {}
+            for k, lim in (("cmd", 600), ("cwd", 120), ("output", 1600), ("path", 240), ("range", 32)):
+                val = str(data.get(k) or "").strip()
+                if val:
+                    extra_fields[k] = val[:lim]
+            for k in ("added", "removed"):
+                if isinstance(data.get(k), int) and data[k] > 0:
+                    extra_fields[k] = data[k]
             updated = False
             if call_id:
                 for item in reversed(st.tools):
@@ -201,6 +209,7 @@ def publish(
                             item["label"] = label
                         if kind:
                             item["kind"] = kind
+                        item.update(extra_fields)
                         item["status"] = "running"
                         updated = True
                         break
@@ -212,6 +221,7 @@ def publish(
                     "label": label,
                     "status": "running",
                     "ts": int(time.time()),
+                    **extra_fields,
                 })
             if label:
                 st.status_line = label
@@ -221,6 +231,14 @@ def publish(
             kind = str(data.get("kind") or "")[:32]
             label = str(data.get("label") or "")[:160]
             ok = bool(data.get("ok", True))
+            extra_fields = {}
+            for k, lim in (("cmd", 600), ("cwd", 120), ("output", 1600), ("path", 240), ("range", 32)):
+                val = str(data.get(k) or "").strip()
+                if val:
+                    extra_fields[k] = val[:lim]
+            for k in ("added", "removed"):
+                if isinstance(data.get(k), int) and data[k] > 0:
+                    extra_fields[k] = data[k]
             updated = False
             if call_id:
                 for item in reversed(st.tools):
@@ -230,6 +248,7 @@ def publish(
                             item["label"] = label
                         if kind:
                             item["kind"] = kind
+                        item.update(extra_fields)
                         updated = True
                         break
             if not updated:
@@ -240,6 +259,7 @@ def publish(
                             item["label"] = label
                         if kind:
                             item["kind"] = kind
+                        item.update(extra_fields)
                         updated = True
                         break
             if not updated and (label or name):
@@ -250,6 +270,7 @@ def publish(
                     "label": label or name,
                     "status": "ok" if ok else "error",
                     "ts": int(time.time()),
+                    **extra_fields,
                 })
         elif etype == "status":
             line = str(data.get("line") or data.get("current") or "").strip()[:160]

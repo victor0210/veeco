@@ -977,8 +977,8 @@ def mutate(db,path,data,store_root=None):
         confirm(db,data["items"])
         return {}
     if path == "/api/task/action":
-        task_action(db,data["id"],data["action"],data)
-        return {}
+        res = task_action(db,data["id"],data["action"],data)
+        return res if isinstance(res, dict) else {}
     if path == "/api/task/followup":
         tid = field(data, "id", 120)
         return continue_task(db, tid, data)
@@ -2573,6 +2573,9 @@ def handler(store, secure=False, *, local_desktop=False):
             for tid in cancel_ids:
                 if tid:
                     cancel_task_process(tid)
+                    if isinstance(result, dict) and result.get("interrupted"):
+                        from . import stream_bus
+                        stream_bus.start_stage(tid, phase="重新执行")
             self.reply(200,result,headers=headers)
 
         def safe(self,post):

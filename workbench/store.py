@@ -1023,11 +1023,21 @@ def task_action(db, tid, action, data):
         if not raw_body and added_atts:
             raw_body = "结合附带图片补充处理"
         clean_body = field({"body": raw_body}, "body", 40000)
-        db.execute("UPDATE tasks SET updated=? WHERE id=?",(now(),tid))
-        ev_id = event(db,tid,action,clean_body)
+        stamp = now()
+        ev_id = event(db, tid, action, clean_body)
         if added_atts and ev_id:
             from . import uploads
             uploads.bind_message_attachments(db, "event_attachments", ev_id, added_atts)
+        should_interrupt = t["status"] in ("running", "remote") and bool(data.get("interrupt", True))
+        if should_interrupt:
+            db.execute("DELETE FROM steps WHERE task=?", (tid,))
+            db.execute(
+                """UPDATE tasks SET status='queued',stage=0,lease='',expires=0,tries=0,reason='',wake=0,
+                   revision=revision+1,updated=? WHERE id=?""",
+                (stamp, tid),
+            )
+            return {"interrupted": True, "cancel_ids": [tid]}
+        db.execute("UPDATE tasks SET updated=? WHERE id=?", (stamp, tid))
     elif action in ("pause","stop","resume","wait"):
         state = {"pause":"paused","stop":"paused","resume":"queued","wait":"waiting"}[action]
         release = db.execute("SELECT state FROM releases WHERE task=?",(tid,)).fetchone()
@@ -1114,6 +1124,27 @@ def _public_cand_attachments(db, tid):
     ]
 
 
+def _initial_turn_attachments(db, tid):
+    """Return Round-1 candidate attachments excluding any later supplement (material) event uploads."""
+    atts = _public_cand_attachments(db, tid)
+    if not atts:
+        return []
+    mat_ids = [r["id"] for r in rows(db, "SELECT id FROM events WHERE task=? AND kind='material'", (tid,))]
+    if not mat_ids:
+        return atts
+    from . import uploads
+    ev_att_map = uploads.message_attachments_map(db, "event_attachments", mat_ids)
+    sup_ids = {
+        str(it.get("id") or "")
+        for items in ev_att_map.values()
+        for it in (items or [])
+        if isinstance(it, dict) and it.get("id")
+    }
+    if not sup_ids:
+        return atts
+    return [a for a in atts if str(a.get("id") or "") not in sup_ids]
+
+
 def _record_assistant_turn(db, tid, body, verdict="", agent="", stamp=None):
     round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()[0])
     payload = {
@@ -1168,7 +1199,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
             "verdict": "",
             "agent": c["agent"],
             "exec_mode": cur_mode,
-            "attachments": _public_cand_attachments(db, tid),
+            "attachments": _initial_turn_attachments(db, tid),
             "at": int(c["created"] or 0),
             "_eid": 0,
         })
@@ -1277,7 +1308,7 @@ def continue_task(db, tid, data):
             "prompt": c["body"],
             "agent": c["agent"],
             "exec_mode": cur_mode,
-            "attachments": _public_cand_attachments(db, tid),
+            "attachments": _initial_turn_attachments(db, tid),
             "at": int(c["created"] or 0),
         }))
         has_asst = db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_assistant'", (tid,)).fetchone()[0]
