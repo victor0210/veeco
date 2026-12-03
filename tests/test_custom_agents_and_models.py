@@ -653,6 +653,34 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             ["agent", "--thinking", "medium", "--message", "{prompt}"],
         )
 
+    def test_clean_agent_names_and_legacy_suffix_normalization(self):
+        from workbench import custom_agents
+
+        for spec in custom_agents.KNOWN_CLI_PROBES:
+            self.assertFalse(
+                spec["name"].endswith((" CLI", " Agent")),
+                f"Preset {spec['slug']} should not carry redundant CLI/Agent suffix: {spec['name']}",
+            )
+
+        legacy_cases = [
+            ("cursor_agent", "Cursor Agent CLI", "cursor-agent", "Cursor"),
+            ("hermes", "Hermes Agent", "hermes", "Hermes"),
+            ("openclaw", "OpenClaw CLI", "openclaw", "OpenClaw"),
+            ("opencode", "OpenCode CLI", "opencode", "OpenCode"),
+            ("pi", "Pi Coding Agent", "pi", "Pi Coding"),
+        ]
+        for slug, old_name, cmd, expected in legacy_cases:
+            norm = custom_agents.normalize_custom_agent({"slug": slug, "name": old_name, "command": cmd})
+            self.assertEqual(norm["name"], expected)
+
+        # Custom user alias must remain untouched
+        custom_alias = custom_agents.normalize_custom_agent(
+            {"slug": "cursor_agent", "name": "主力前端 Cursor", "command": "cursor-agent"}
+        )
+        self.assertEqual(custom_alias["name"], "主力前端 Cursor")
+        self.assertEqual(custom_agents._human_cli_name("cursor-agent"), "Cursor")
+        self.assertEqual(custom_agents._human_cli_name("mybot-cli"), "Mybot")
+
 
 if __name__ == "__main__":
     unittest.main()

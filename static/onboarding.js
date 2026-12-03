@@ -1732,7 +1732,7 @@ function cliDisplayName(c) {
   if (c.id === 'codex') return 'Codex';
   if (c.id === 'claude') return 'Claude Code';
   if (c.id === 'antigravity') return 'Antigravity';
-  if (c.id === 'gemini' || c.id === 'gemini_cli') return 'Gemini CLI';
+  if (c.id === 'gemini' || c.id === 'gemini_cli') return 'Gemini';
   return String(c.label || c.id).replace(' CLI', '').replace(' (agy)', '');
 }
 
@@ -2220,7 +2220,7 @@ function renderAgentOnboardModal() {
         <summary>高级参数（可选微调）</summary>
         <div class="oa-adv-body">
           <div class="lw-model-form-grid">
-            <label class="lw-field"><span>显示名称</span><input id="onboardAgentName" type="text" value="${esc(d?.name || '')}" placeholder="如：Aider CLI"></label>
+            <label class="lw-field"><span>显示名称</span><input id="onboardAgentName" type="text" value="${esc(d?.name || '')}" placeholder="如：Aider"></label>
             <label class="lw-field"><span>Agent 标识 (slug)</span><input id="onboardAgentSlug" type="text" value="${esc(d?.slug || '')}" placeholder="纯英文，如 aider"></label>
             <label class="lw-field"><span>可执行命令</span><input id="onboardAgentCmd" type="text" value="${esc(d?.command || '')}" placeholder="命令名或绝对路径，如 aider"></label>
             <label class="lw-field"><span>Prompt 传参方式</span>

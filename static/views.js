@@ -1234,7 +1234,7 @@ function resolveModelParamsContext(agentId){
   }
   const c=clis.find(x=>x&&x.id===target)||null;
   const dc=obBuiltins.find(x=>x&&x.id===target)||null;
-  const cliNameMap={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity',gemini:'Gemini CLI'};
+  const cliNameMap={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity',gemini:'Gemini'};
   const defCaps={model:true,efforts:['low','medium','high'],speeds:[],context_windows:[]};
   const cModels=(Array.isArray(c?.models)&&c.models.length)?c.models:(Array.isArray(dc?.models)?dc.models:[]);
   const cCaps=(c?.capabilities&&Object.keys(c.capabilities).length)?c.capabilities:((dc?.capabilities&&Object.keys(dc.capabilities).length)?dc.capabilities:defCaps);
@@ -1456,9 +1456,8 @@ function renderModelParamsPopoverHtml(scope,agentId){
             `<span class="ap-mp-opt-trail">${activeDepth?`<span class="ap-mp-depth-tag">${esc(EFFORT_META[activeDepth]?.short||activeDepth)}</span>`:''}${sel?`<span class="ap-mp-check">${ICONS.check}</span>`:''}${hasCascade?`<span class="ap-mp-chev" aria-hidden="true">${ICONS.chevronRight}</span>`:''}</span>`+
           `</button>`;
         }).join('')+
-        (families.length===0?`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到预设列表，可前往「独立模型」接入自定义模型'}</div>`:'')+
+        (families.length===0?`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到可用模型列表'}</div>`:'')+
       `</div>`+
-      `<button type="button" class="ap-mp-manage" data-cmd="opensettings" data-key="set-sec-models">${ICONS.plus}<span>超出列表？添加独立模型…</span></button>`+
       `<button type="button" class="ap-mp-manage" data-cmd="opensettings" data-key="${settingsSec}">${ICONS.sliders}<span>管理模型与默认设置…</span></button>`+
     `</div>`+
     `<div class="ap-mp-col is-params">`+
@@ -1985,7 +1984,7 @@ function _cascadeLevel1Html(st){
     const subTag=(isSel&&curSub&&curSub!==alias)?curSub.replace(alias+' · ',''):'';
     const badgeTxt=!ok?(st.allowOfflineCli?'未开启':'未配置'):(cliBad?(healthBadgeOf(hs,true)||'异常'):'');
     const rowTip=!clickable?disabledTipOf(alias,hs,cliObj?.health_summary||'',cliObj?.fix_command||'',Boolean(cliObj?.installed!==false)):'';
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right" data-tip-wrap="1"`:''}>`
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
@@ -2023,7 +2022,7 @@ function _cascadeLevel1Html(st){
     const rowTip=isBad
       ?disabledTipOf(ca.name,hs,ca.health_summary||'',ca.fix_command||'',Boolean(ca.installed))
       :(isUntested?`${ca.name}：尚未完成连通检测，可直接试用或前往「设置 → 本机 Agent」一键检测`:'');
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right" data-tip-wrap="1"`:''}>`
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="${hasSub?'left':'right'}" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:'data-cascade-leaf="1"'}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
@@ -2213,14 +2212,9 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     +`</div>`;
   }
   if(!families.length){
-    html+=`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到预设列表，可前往「独立模型」接入自定义模型'}</div>`;
+    html+=`<div class="ap-mp-empty">${isRefreshing?'正在从本地 CLI 识别模型…':'暂未识别到可用模型列表'}</div>`;
   }
   html+=`</div>`;
-  if(st.catalogScope!=='wf-ob'){
-    const footLabel=ctx.isProvider?'管理独立模型与连接…':'超出列表？添加独立模型…';
-    const footIcon=ctx.isProvider?ICONS.sliders:ICONS.plus;
-    html+=`<button type="button" class="ap-cascade-foot-btn" data-cmd="opensettings" data-key="set-sec-models">${footIcon}<span>${footLabel}</span></button>`;
-  }
   return html;
 }
 

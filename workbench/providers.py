@@ -1525,10 +1525,10 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
     agy_exe = (os.getenv("APLIOT_AGY_BIN") or str(overrides.get("antigravity") or "") or "agy").strip()
     gemini_exe = (os.getenv("APLIOT_GEMINI_BIN") or str(overrides.get("gemini") or "") or "gemini").strip()
     specs = [
-        ("codex", "Codex CLI", codex_exe, "支持后台工位研发/文稿与对话桥接", True),
-        ("claude", "Claude Code CLI", claude_exe, "使用本机已登录的 Anthropic Claude Code CLI 承接任务", True),
-        ("antigravity", "Antigravity CLI (agy)", agy_exe, "支持本机全能力、桌面 Cua 与专属 Chrome", True),
-        ("gemini", "Gemini CLI", gemini_exe, "使用本机安装的 Google Gemini CLI (@google/gemini-cli)", True),
+        ("codex", "Codex", codex_exe, "支持后台工位研发/文稿与对话桥接", True),
+        ("claude", "Claude Code", claude_exe, "使用本机已登录的 Anthropic Claude Code CLI 承接任务", True),
+        ("antigravity", "Antigravity", agy_exe, "支持本机全能力、桌面 Cua 与专属 Chrome", True),
+        ("gemini", "Gemini", gemini_exe, "使用本机安装的 Google Gemini CLI (@google/gemini-cli)", True),
     ]
     cli_health_map = cfg.get("cli_health") if isinstance(cfg.get("cli_health"), dict) else {}
     items = []

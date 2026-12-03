@@ -65,7 +65,7 @@ DEFAULT_DROPIN_DIR = Path.home() / ".veeco" / "agents"
 KNOWN_CLI_PROBES: tuple[dict, ...] = (
     {
         "slug": "hermes",
-        "name": "Hermes Agent",
+        "name": "Hermes",
         "command": "hermes",
         "args": ["-z", "{prompt}"],
         "prompt_mode": "arg",
@@ -74,7 +74,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "pi",
-        "name": "Pi Coding Agent",
+        "name": "Pi Coding",
         "command": "pi",
         "args": ["-p", "{prompt}"],
         "prompt_mode": "arg",
@@ -83,7 +83,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "openclaw",
-        "name": "OpenClaw CLI",
+        "name": "OpenClaw",
         "command": "openclaw",
         "args": ["agent", "--message", "{prompt}"],
         "prompt_mode": "arg",
@@ -92,7 +92,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "aider",
-        "name": "Aider CLI",
+        "name": "Aider",
         "command": "aider",
         "args": ["--yes-always", "--no-auto-commits", "--message-file", "{prompt_file}"],
         "prompt_mode": "file",
@@ -101,7 +101,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "opencode",
-        "name": "OpenCode CLI",
+        "name": "OpenCode",
         "command": "opencode",
         "args": ["run", "{prompt}"],
         "prompt_mode": "arg",
@@ -110,7 +110,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "goose",
-        "name": "Goose CLI",
+        "name": "Goose",
         "command": "goose",
         "args": ["run", "--instructions", "{prompt_file}"],
         "prompt_mode": "file",
@@ -119,7 +119,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "amp",
-        "name": "Amp CLI",
+        "name": "Amp",
         "command": "amp",
         "args": ["-x", "{prompt}"],
         "prompt_mode": "arg",
@@ -128,7 +128,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "cline",
-        "name": "Cline CLI",
+        "name": "Cline",
         "command": "cline",
         "args": ["task", "{prompt}"],
         "prompt_mode": "arg",
@@ -137,7 +137,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "kiro",
-        "name": "Kiro CLI",
+        "name": "Kiro",
         "command": "kiro",
         "args": ["chat", "--no-interactive", "{prompt}"],
         "prompt_mode": "arg",
@@ -146,7 +146,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "qwen",
-        "name": "Qwen Code CLI",
+        "name": "Qwen Code",
         "command": "qwen",
         "args": ["-p", "{prompt}"],
         "prompt_mode": "arg",
@@ -155,7 +155,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "crush",
-        "name": "Crush CLI",
+        "name": "Crush",
         "command": "crush",
         "args": ["run", "{prompt}"],
         "prompt_mode": "arg",
@@ -164,7 +164,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "droid",
-        "name": "Factory Droid CLI",
+        "name": "Factory Droid",
         "command": "droid",
         "args": ["exec", "{prompt}"],
         "prompt_mode": "arg",
@@ -173,7 +173,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "copilot",
-        "name": "GitHub Copilot CLI",
+        "name": "GitHub Copilot",
         "command": "copilot",
         "args": ["-p", "{prompt}"],
         "prompt_mode": "arg",
@@ -182,7 +182,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "kimi",
-        "name": "Kimi CLI",
+        "name": "Kimi",
         "command": "kimi",
         "args": ["-p", "{prompt}"],
         "prompt_mode": "arg",
@@ -191,7 +191,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "cursor_agent",
-        "name": "Cursor Agent CLI",
+        "name": "Cursor",
         "command": "cursor-agent",
         "args": ["-p", "{prompt}"],
         "prompt_mode": "arg",
@@ -200,7 +200,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
     {
         "slug": "qoder",
-        "name": "Qoder CLI",
+        "name": "Qoder",
         "command": "qoder",
         "args": ["-p", "{prompt}"],
         "prompt_mode": "arg",
@@ -208,6 +208,26 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
         "description": "Qoder 终端编程 Agent",
     },
 )
+
+_PRESET_NAME_BY_SLUG: dict[str, str] = {spec["slug"]: spec["name"] for spec in KNOWN_CLI_PROBES}
+_LEGACY_PRESET_NAMES: dict[str, frozenset[str]] = {
+    "hermes": frozenset({"hermes agent", "hermes cli"}),
+    "pi": frozenset({"pi coding agent", "pi cli", "pi agent"}),
+    "openclaw": frozenset({"openclaw cli", "openclaw agent"}),
+    "aider": frozenset({"aider cli", "aider agent"}),
+    "opencode": frozenset({"opencode cli", "opencode agent"}),
+    "goose": frozenset({"goose cli", "goose agent"}),
+    "amp": frozenset({"amp cli", "amp agent"}),
+    "cline": frozenset({"cline cli", "cline agent"}),
+    "kiro": frozenset({"kiro cli", "kiro agent"}),
+    "qwen": frozenset({"qwen code cli", "qwen cli", "qwen agent"}),
+    "crush": frozenset({"crush cli", "crush agent"}),
+    "droid": frozenset({"factory droid cli", "factory droid agent", "droid cli"}),
+    "copilot": frozenset({"github copilot cli", "copilot cli"}),
+    "kimi": frozenset({"kimi cli", "kimi agent"}),
+    "cursor_agent": frozenset({"cursor agent cli", "cursor cli", "cursor agent"}),
+    "qoder": frozenset({"qoder cli", "qoder agent"}),
+}
 
 CUSTOM_CLI_MODEL_CAPABILITIES: dict[str, dict] = {
     "cursor_agent": {
@@ -798,7 +818,9 @@ def normalize_custom_agent(raw: dict, *, strict: bool = False) -> dict:
     if not name:
         if strict:
             raise Problem("Agent 显示名称不能为空", 400)
-        name = slug
+        name = _PRESET_NAME_BY_SLUG.get(slug, slug)
+    elif slug in _PRESET_NAME_BY_SLUG and name.lower() in (_LEGACY_PRESET_NAMES.get(slug, frozenset()) | {slug}):
+        name = _PRESET_NAME_BY_SLUG[slug]
 
     command = str(raw.get("command") or "").strip()
     if not command or len(command) > 200 or SHELL_META_RE.search(command):
@@ -1336,11 +1358,11 @@ def _human_cli_name(raw_cmd: str) -> str:
     stem = Path(str(raw_cmd or "")).name
     stem = re.sub(r"\.(?:sh|py|js|mjs|cjs|ts|exe|bin)$", "", stem, flags=re.I)
     parts = [p for p in re.split(r"[-_.\s]+", stem) if p]
+    while len(parts) > 1 and parts[-1].lower() in ("cli", "agent"):
+        parts.pop()
     if not parts:
-        return "Custom CLI"
+        return "Custom"
     titled = " ".join(p.upper() if p.lower() in ("ai", "cli", "llm", "mcp", "pi") else p.capitalize() for p in parts)
-    if not re.search(r"\b(cli|agent|bot)\b", titled, re.I):
-        titled = f"{titled} CLI"
     return titled[:40]
 
 
@@ -1438,8 +1460,9 @@ def infer_custom_cli_unlocked(keyword: str, existing: dict[str, dict] | None = N
 
     # 1. Check built-in ecosystem presets (exact match first, then fuzzy name/slug/command match)
     preset = None
+    stripped_raw = re.sub(r"\s+(?:agent\s+cli|cli\s+agent|agent|cli)$", "", low_raw).strip()
     for spec in KNOWN_CLI_PROBES:
-        if low_tok in (spec["slug"].lower(), spec["command"].lower()) or low_raw == spec["name"].lower():
+        if low_tok in (spec["slug"].lower(), spec["command"].lower()) or low_raw == spec["name"].lower() or stripped_raw == spec["name"].lower():
             preset = spec
             break
     if preset is None and len(low_raw) >= 2 and os.sep not in raw:
@@ -1448,6 +1471,7 @@ def infer_custom_cli_unlocked(keyword: str, existing: dict[str, dict] | None = N
                 low_raw in spec["slug"].lower()
                 or low_raw in spec["command"].lower()
                 or low_raw in spec["name"].lower()
+                or (len(stripped_raw) >= 2 and stripped_raw in spec["name"].lower())
             ):
                 preset = spec
                 break
@@ -2212,7 +2236,7 @@ Use this skill when integrating a new CLI coding or research agent into the user
 ```json
 {{
   "slug": "aider",
-  "name": "Aider CLI",
+  "name": "Aider",
   "command": "aider",
   "args": ["--yes-always", "--message-file", "{{prompt_file}}"],
   "prompt_mode": "file",
@@ -2230,7 +2254,7 @@ Use this skill when integrating a new CLI coding or research agent into the user
         "skill_markdown": skill_markdown,
         "schema_example": {
             "slug": "my_agent",
-            "name": "My CLI Agent",
+            "name": "My Tool",
             "command": "my-agent",
             "args": ["-p", "{prompt}"],
             "prompt_mode": "arg",
