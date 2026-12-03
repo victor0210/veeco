@@ -6867,29 +6867,56 @@ html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 5px 10px 6px;
-  margin-bottom: 2px;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
-  font-size: 11.5px;
-  font-weight: 580;
+  gap: 6px;
+  padding: 2px 8px 1px;
+  margin-bottom: 0;
+  border-bottom: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
   color: #64748B;
 }
 .ap-popover.is-dark .ap-cascade-head {
-  border-bottom-color: rgba(255, 255, 255, 0.07);
-  color: #8E929B;
+  color: #71717A;
 }
 .ap-cascade-head strong {
-  font-size: 12px;
+  font-size: 10.5px;
   font-weight: 600;
   color: inherit;
 }
+.ap-cascade-head:not(.is-drill) .ap-mp-refresh {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  border-radius: 5px;
+  opacity: 0.65;
+}
+.ap-cascade-head:not(.is-drill) .ap-mp-refresh:hover {
+  opacity: 1;
+}
+.ap-cascade-head:not(.is-drill) .ap-mp-refresh .icon,
+.ap-cascade-head:not(.is-drill) .ap-mp-refresh .icon-sm {
+  width: 11px;
+  height: 11px;
+}
 .ap-cascade-head.is-drill {
   justify-content: flex-start;
+  padding: 5px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  font-size: 12px;
+}
+.ap-popover.is-dark .ap-cascade-head.is-drill {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+  color: #A1A1AA;
 }
 .ap-cascade-head.is-drill strong {
   flex: 1;
   min-width: 0;
+  font-size: 12px;
 }
 .ap-cascade-back {
   display: inline-flex;

@@ -2165,29 +2165,20 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     +`</div>`;
   }else{
     html+=`<div class="ap-cascade-head">`
-      +`<strong class="truncate">${esc(ctx.targetLabel)} · 模型</strong>`
-      +((!ctx.isProvider&&ctx.supportsModelRefresh)?`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRefreshing?'is-spinning':''}" data-cmd="mparamrefresh" data-key="${esc(ctx.targetAgent)}" title="从本地 CLI 重新识别模型" aria-label="刷新 ${esc(ctx.targetLabel)} 模型列表" ${isRefreshing?'disabled':''}>${ICONS.refresh}</button>`:'')
+      +`<strong class="truncate">模型</strong>`
+      +((!ctx.isProvider&&ctx.supportsModelRefresh)?`<button type="button" class="icon-btn-xs ap-mp-refresh ${isRefreshing?'is-spinning':''}" data-cmd="mparamrefresh" data-key="${esc(ctx.targetAgent)}" title="重新识别模型" aria-label="刷新 ${esc(ctx.targetLabel)} 模型列表" ${isRefreshing?'disabled':''}>${ICONS.refresh}</button>`:'')
     +`</div>`;
   }
 
   html+=`<div class="ap-cascade-list" role="menu">`;
-  html+=`<div class="ap-cascade-row-wrap${defExp?' is-expanded':''}" ${defHasL3?'data-cascade-hover-l2="__default__"':''}>`
-    +`<button type="button" class="ap-popover-opt ap-cascade-l2-opt${isDefActive?' is-selected':''}" data-cascade-l2-default="${esc(agentId)}" data-cascade-fam="__default__">`
-      +`<span class="ap-opt-main"><span class="ap-opt-title">跟随默认</span><span class="ap-opt-desc truncate">${esc(defaultModelLbl)}</span></span>`
-      +`<span class="ap-opt-check" aria-hidden="true">${isDefActive?ICONS.check:''}</span>`
-    +`</button>`
-    +(defHasL3?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l2="__default__" aria-label="展开默认模型思考深度">${ICONS.chevronRight}</button>`:'')
-  +`</div>`;
-
   for(const fam of families){
     const sel=Boolean(isSelAgent&&activeFamily&&activeFamily.key===fam.key);
     const isExp=st.activeL2FamKey===fam.key;
     const hasL3=_cascadeHasLevel3(ctx,fam);
-    const activeDepth=sel?(fam.mode==='variant'?(selectedMatch?.variant?.effort||''):curP.effort):'';
     const cmdArg=fam.mode==='variant'?`family:${fam.key}`:`model:${fam.id}`;
     html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" ${hasL3?`data-cascade-hover-l2="${esc(fam.key)}"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l2-opt${sel?' is-selected':''}" data-cascade-l2-agent="${esc(agentId)}" data-cascade-l2-pick="${esc(cmdArg)}" data-cascade-fam="${esc(fam.key)}">`
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(fam.label)}</span>${activeDepth?`<span class="ap-opt-badge">${esc(EFFORT_META[activeDepth]?.short||activeDepth)}</span>`:''}</span></span>`
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(fam.label)}</span></span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${sel?ICONS.check:''}</span>`
       +`</button>`
       +(hasL3?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l2="${esc(fam.key)}" aria-label="展开 ${esc(fam.label)} 思考深度">${ICONS.chevronRight}</button>`:'')
@@ -2267,7 +2258,7 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
     }
     if(hasFast){
       html+=`<div class="ap-cascade-runtime-blk"><button type="button" role="switch" aria-checked="${isFast}" class="ap-mp-speed-btn${isFast?' is-fast':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(isVariant?(matchedModel?curP.model:fam.defaultVariantId):fam.id)}" data-cascade-l3-speed="${isFast?'standard':'fast'}">`
-        +`<span class="ap-mp-speed-lead">${ICONS.bolt}<span><strong>1.5× 加速模式</strong><small>更快响应 · 消耗更多额度</small></span></span>`
+        +`<span class="ap-mp-speed-lead">${ICONS.bolt}<span><strong>1.5× 加速</strong><small>更快响应</small></span></span>`
         +`<span class="ap-switch${isFast?' is-on':''}" aria-hidden="true"><span class="ap-switch-thumb"></span></span>`
       +`</button></div>`;
     }
