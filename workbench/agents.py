@@ -17,7 +17,10 @@ except ImportError:  # Python < 3.11 fallback
 import tempfile
 import time
 
-from . import acp_client, agy_core, artifacts, browser_pool, cua, deepseek_bridge, mcp_hub, providers, skills, uploads
+from . import acp_client, agy_core, artifacts, browser_pool, claude_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, uploads
+
+_REAL_AGY_RUN_STAGE = agy_core.run_model_task_stage
+_REAL_CUA_RUN_STAGE = cua.run_provider_computer_use
 from .deepseek_bridge import DeepSeekResponsesBridge
 from .store import Problem, claim, digest, event, finish, now, one, pack
 
@@ -575,12 +578,12 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     duty_prefix = f"【当前环节「{phase_name}」{role_tag}职能要求】{stage_duty}\n" if stage_duty else (f"【当前环节职能】{stage_role_label}\n" if stage_role_label else "")
     if not last and plan_readonly:
         plan_note = (
-            "【当前为 Plan 只读规划模式（制定方案）】严禁修改任何代码或文件、严禁执行写命令、严禁发起外部发送或发布。"
-            "请结合输入需求、对话上下文与项目只读信息，梳理清晰可执行方案供用户确认。\n"
+            "【当前为 Plan 只读规划模式（制定方案）】严禁调用任何工具、严禁修改代码或文件、严禁执行写命令或对外发送，也不要输出 <function_calls>、<tool_call> 或 DSML 工具调用标签。"
+            "请直接结合输入需求与对话上下文，用纯文本给出清晰、具体的可执行方案供用户确认。\n"
             "仅输出一个 JSON 对象，格式严格如下：\n"
-            '{"summary":"1-2句方案概述","criteria":["可核验验收标准1","可核验验收标准2"],'
+            '{"summary":"1-2句直白方案概述","criteria":["仅在需要明确验收门槛时填写，简单任务可输出空数组[]"],'
             '"questions":[{"id":"q1","question":"仅存在影响方向的关键分歧时提问，无歧义则输出空数组[]","options":[{"label":"推荐方案","recommended":true},{"label":"备选方案","recommended":false}]}],'
-            '"steps":[{"id":"s1","title":"步骤短标题","detail":"具体做法与涉及文件","risk":"low"}]}'
+            '"steps":[{"id":"s1","title":"具体步骤短标题","detail":"具体做法与预期输出","risk":"low"}]}'
             "其中 risk 只能为 low / write / external。"
         )
     elif not last and (phase_name == "思考规划" or str(job.get("stage_role") or "") == "plan"):
@@ -682,9 +685,14 @@ def cancel_task_process(tid: str) -> bool:
         acp_cancelled = acp_client.cancel_task(clean_id)
     except Exception:
         acp_cancelled = False
+    claude_cancelled = False
+    try:
+        claude_cancelled = claude_client.cancel_task(clean_id)
+    except Exception:
+        claude_cancelled = False
     with _ACTIVE_PROCS_LOCK:
         proc = _ACTIVE_PROCS.pop(clean_id, None)
-    killed = acp_cancelled
+    killed = acp_cancelled or claude_cancelled
     if proc is not None and proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -778,6 +786,8 @@ def set_live_activity(
             "lines": next_lines,
             "updated": now(),
         }
+    if not unchanged and cur_val:
+        stream_bus.publish(tid, "status", {"phase": phase_val, "runner": runner_val, "line": cur_val})
 
 
 def clear_live_activity(tid: str) -> None:
@@ -1162,7 +1172,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             if eff_params["model"]:
                 eff_prov["model"] = eff_params["model"]
             prov_label = str(eff_prov.get("label") or runner)
-            if agy_core.is_enabled() and effective_mode != "direct_only":
+            use_agy_core = (
+                (agy_core.run_model_task_stage is not _REAL_AGY_RUN_STAGE and agy_core.is_enabled())
+                or (agy_core.is_enabled() and effective_mode != "direct_only" and (os.getenv("APLIOT_MODEL_USE_AGY_CORE") or "").strip().lower() in ("1", "true", "on"))
+            )
+            if use_agy_core and effective_mode != "direct_only":
                 ws_dir_raw = str(job.get("workspace_dir") or "").strip()
                 proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
                 proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
@@ -1198,6 +1212,57 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 )
             has_hub_mcps = bool(job.get("_mcp_has_hub_tools") and job.get("_store_root"))
             use_cua_direct = effective_mode in ("full", "computer_use") and bool(cua.driver_bin()) and eff_prov.get("use_cua", True)
+            if (use_cua_direct or has_hub_mcps) and cua.run_provider_computer_use is not _REAL_CUA_RUN_STAGE:
+                set_live_activity(
+                    tid,
+                    phase=phase,
+                    runner=runner,
+                    current=f"正在通过 {prov_label} 准备工具环境…" if has_hub_mcps else f"正在通过 {prov_label} 准备 Cua 工具…",
+                )
+                prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=use_cua_direct)
+                return cua.run_provider_computer_use(
+                    job,
+                    prompt,
+                    last,
+                    still_owned,
+                    provider_cfg=eff_prov,
+                    use_cua=use_cua_direct,
+                    store_root=job.get("_store_root") or "",
+                    exec_mode=effective_mode,
+                    runner=runner,
+                    on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
+                )
+            if native_agent.is_enabled():
+                ws_dir_raw = str(job.get("workspace_dir") or "").strip()
+                proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
+                proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
+                proj_ok = bool(proj_root and (proj_ctx or {}).get("path_exists"))
+                work_dir_native = proj_root if (proj_ok and effective_mode != "sandbox") else (ws_dir_raw or None)
+                prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=use_cua_direct)
+                ctx_toks = providers.context_window_to_tokens(eff_params.get("context_window"))
+                max_out = int(eff_prov["max_tokens"]) if isinstance(eff_prov.get("max_tokens"), int) else 4096
+                if not isinstance(eff_prov.get("max_tokens"), int):
+                    if eff_params["effort"] == "max":
+                        max_out = 16384
+                    elif eff_params["effort"] in ("high", "xhigh") or ctx_toks >= 400_000:
+                        max_out = 8192
+                return native_agent.run_native_agent_stage(
+                    job,
+                    prompt,
+                    last,
+                    still_owned,
+                    provider_cfg=eff_prov,
+                    effective_mode=effective_mode,
+                    work_dir=work_dir_native,
+                    use_cua=use_cua_direct,
+                    store_root=job.get("_store_root") or "",
+                    runner=runner,
+                    effort=eff_params["effort"],
+                    speed=eff_params["speed"],
+                    max_tokens=max_out,
+                    on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
+                    finalize=_finalize_stage_result,
+                )
             if use_cua_direct or has_hub_mcps:
                 set_live_activity(
                     tid,
@@ -1445,18 +1510,80 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 claude_bin = _resolve_binary(claude_raw) or claude_raw
                 task_model = str((job.get("model_params") or {}).get("model") or "").strip()
                 claude_model = (task_model or os.getenv("APLIOT_CLAUDE_MODEL") or providers.cli_agent_model("claude") or "").strip()
+                mcp_cfg_file = ""
+                if full_local and isolate_cli_mcp and job_store_root:
+                    mcp_cfg_file = _write_veeco_claude_mcp_config(
+                        scratch_dir,
+                        store_root=job_store_root,
+                        line=str(job.get("line") or ""),
+                        exec_mode=effective_mode,
+                        task_id=tid,
+                        cua_bin=cua.driver_bin() or "",
+                        work_dir=ws_raw or str(work_dir),
+                    )
+                if claude_client.is_enabled() and subprocess.Popen is _REAL_POPEN:
+                    ext_prov_cfg = None
+                    ext_prov_id = (os.getenv("APLIOT_CLAUDE_EXTERNAL_PROVIDER") or "").strip()
+                    if ext_prov_id and job_store_root:
+                        try:
+                            with Store(job_store_root).tx() as _cdb:
+                                ext_prov_cfg = providers.resolve_provider_for_agent(_cdb, f"model:{ext_prov_id}", job_store_root)
+                        except Exception:
+                            ext_prov_cfg = None
+                    try:
+                        stream_bus.start_stage(tid, phase=phase, runner=executor, model=claude_model, transport="claude_stream")
+                        set_live_activity(tid, phase=phase, runner=executor, current="正在通过 Claude 流式通道执行…")
+
+                        def _claude_live(cur_line: str, lines_buf: list[str]) -> None:
+                            set_live_activity(tid, phase=phase, runner=executor, current=cur_line, lines=lines_buf)
+                            if callable(on_live_lines):
+                                try:
+                                    on_live_lines(lines_buf)
+                                except Exception:
+                                    pass
+
+                        c_res = claude_client.run_claude_stream_turn(
+                            claude_bin=claude_bin,
+                            tid=tid,
+                            prompt=prompt,
+                            work_dir=str(work_dir),
+                            full_local=full_local,
+                            env=env,
+                            model=claude_model,
+                            effort=eff_cli_params["effort"],
+                            context_window=eff_cli_params["context_window"] if providers.context_window_to_tokens(eff_cli_params["context_window"]) > 0 else "",
+                            mcp_cfg_file=mcp_cfg_file,
+                            external_provider_cfg=ext_prov_cfg,
+                            resume_session=not last,
+                            still_owned=still_owned,
+                            idle_timeout=_stage_idle_timeout_sec(),
+                            max_wall=_stage_max_wall_sec(),
+                            on_live_update=_claude_live,
+                            on_stream_event=lambda ev, data: stream_bus.publish(tid, ev, data),
+                        )
+                        finalized = _finalize_stage_result(c_res["text"], last)
+                        if isinstance(finalized, dict):
+                            if c_res.get("usage"):
+                                finalized["usage"] = c_res["usage"]
+                            if c_res.get("model"):
+                                finalized["model"] = str(c_res["model"])
+                            finalized["_perf"] = {
+                                "transport": "claude_stream_warm" if c_res.get("resumed") else "claude_stream",
+                                "prompt_chars": len(prompt),
+                                "ttfo_ms": int(c_res.get("ttfo_ms") or 0),
+                                "runner_wall_ms": int(c_res.get("runner_wall_ms") or 0),
+                                "model": str(c_res.get("model") or claude_model or ""),
+                                "effort": str(eff_cli_params.get("effort") or ""),
+                                "mcp_isolated": bool(mcp_cfg_file),
+                                "exit_code": 0,
+                                "output_chars": len(str(finalized.get("output") or "")),
+                            }
+                        return finalized
+                    except claude_client.ClaudeStreamUnavailableError:
+                        pass
                 if full_local:
                     args = [claude_bin, "-p", prompt, "--output-format", "text", "--permission-mode", "bypassPermissions"]
-                    if isolate_cli_mcp and job_store_root:
-                        mcp_cfg_file = _write_veeco_claude_mcp_config(
-                            scratch_dir,
-                            store_root=job_store_root,
-                            line=str(job.get("line") or ""),
-                            exec_mode=effective_mode,
-                            task_id=tid,
-                            cua_bin=cua.driver_bin() or "",
-                            work_dir=ws_raw or str(work_dir),
-                        )
+                    if mcp_cfg_file:
                         args.extend(["--strict-mcp-config", "--mcp-config", mcp_cfg_file])
                 else:
                     args = [claude_bin, "-p", prompt, "--output-format", "text", "--tools", ""]
@@ -1477,6 +1604,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     prefer_fast = bool(job.get("flow") == "quick" and not agy_model and not eff_cli_params["effort"])
                     try:
                         with antigravity_slot(still_owned, lane=acp_lane):
+                            stream_bus.start_stage(tid, phase=phase, runner=executor, model=agy_model, transport="acp")
                             set_live_activity(tid, phase=phase, runner=executor, current="正在通过 ACP 常驻通道调度执行…")
 
                             def _acp_live(cur_line: str, lines_buf: list[str]) -> None:
@@ -1504,6 +1632,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 idle_timeout=_stage_idle_timeout_sec(),
                                 max_wall=_stage_max_wall_sec(),
                                 on_live_update=_acp_live,
+                                on_stream_event=lambda ev, data: stream_bus.publish(tid, ev, data),
                             )
                         gen_imgs = []
                         if full_local and not last:

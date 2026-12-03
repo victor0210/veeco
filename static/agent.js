@@ -596,7 +596,7 @@ function agentView(){
                   </div>
                   <div class="composer-actions">
                     ${willDispatchTask
-                      ?richPicker({id:'agentExecMode',name:'exec_mode',title:'执行与审批模式',ariaLabel:'执行与审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
+                      ?richPicker({id:'agentExecMode',name:'exec_mode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
                       :''}
                     ${isChatSending
                       ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
@@ -941,8 +941,13 @@ function sessionView(){
           <div class="cf-trace-body">${stageDraftBlocks.map(b=>b.html).join('')}</div>
         </details>`
       :'';
+    const streamSnap=(typeof liveTaskStreams!=='undefined')?liveTaskStreams.get(t.id):null;
+    const liveDraftText=String(streamSnap?.text||'');
+    const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
+      ?`<div id="sessionLiveDraft" class="session-live-draft reading${liveDraftText?'':' is-empty'}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveDraftText?`${renderOfficeRichText(t.flow,liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`:''}</div>`
+      :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
-      ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}${stageDraftFoldHtml}</div>`
+      ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
       :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent">${stageDraftFoldHtml}</div>`:''));
 
     const artifactStripHtml=renderArtifactStrip(t,detail);
@@ -1040,7 +1045,7 @@ function sessionView(){
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
-            ${richPicker({id:'sessionFollowupMode',title:'执行与审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:'select-pill-inline select-pill-ghost select-pill-mode mode-turbo',btnClass:'composer-picker-btn composer-ghost-picker mode-turbo',disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive','turbo')})}
+            ${richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:'select-pill-inline select-pill-ghost select-pill-mode mode-turbo',btnClass:'composer-picker-btn composer-ghost-picker mode-turbo',disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive','turbo')})}
             <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>

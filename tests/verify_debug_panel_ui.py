@@ -199,6 +199,18 @@ def main():
                 page.wait_for_timeout(200)
                 page.screenshot(path=str(shot_dir / "02-running-session-dark.png"))
 
+                # Verify real-time SSE token streaming updates #sessionLiveDraft in place without waiting for poll
+                from workbench import stream_bus
+                stream_bus.start_stage(run_id, phase="直接回复", runner="model:deepseek", model="deepseek-flash", transport="native_stream")
+                stream_bus.publish(run_id, "text_delta", {"delta": "SSE 实时吐字验证："})
+                stream_bus.publish(run_id, "text_delta", {"delta": "首字毫秒级直出。"})
+                page.wait_for_function(
+                    "() => (document.getElementById('sessionLiveDraft')?.innerText || '').includes('首字毫秒级直出')",
+                    timeout=5000,
+                )
+                page.screenshot(path=str(shot_dir / "02c-sse-live-stream-dark.png"))
+                stream_bus.clear(run_id)
+
                 # Open Titlebar ... menu -> 耗时诊断 (Debug)
                 # First verify queued quick task with antigravity default renders "正在派给 Antigravity" (never Codex) and 0 passive KB chips on mobile
                 queued_check = page.evaluate("""() => {

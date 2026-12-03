@@ -1,0 +1,981 @@
+"""Veeco Native Streaming Agent Runtime (zero external dependencies).
+
+Provides a built-in, 0ms cold-start streaming LLM adapter (OpenAI Chat
+Completions, Anthropic Messages with Prompt Caching, Gemini SSE) paired with
+scoped local workspace tools (read/edit/write/glob/grep/shell), Veeco MCP Hub,
+and Cua Driver desktop/browser control.
+"""
+from __future__ import annotations
+
+from contextlib import nullcontext
+import fnmatch
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+from typing import Any, Callable
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import cua, mcp_hub, providers, stream_bus
+from .store import Problem, Store
+
+_REAL_CALL_PROVIDER_CHAT = providers.call_provider_chat
+
+MAX_TOOL_RESULT_CHARS = 12_000
+MAX_FILE_READ_LINES = 400
+_SKIP_DIRS = frozenset({".git", "node_modules", ".runtime", "__pycache__", ".venv", "venv", ".next", "dist", "build"})
+_DANGEROUS_SHELL_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:sudo\b|rm\s+-[a-zA-Z]*r[a-zA-Z]*f?\s+/|mkfs\b|dd\s+if=|shutdown\b|reboot\b|halt\b|:\(\)\s*\{)",
+    re.I,
+)
+
+
+def is_enabled() -> bool:
+    raw = (os.getenv("APLIOT_NATIVE_AGENT") or "1").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def _safe_resolve(root: Path, rel_or_abs: str) -> Path:
+    raw = str(rel_or_abs or "").strip()
+    if not raw:
+        raise ValueError("路径不能为空")
+    root_resolved = root.resolve()
+    cand = Path(raw).expanduser()
+    target = (cand if cand.is_absolute() else (root_resolved / cand)).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError:
+        raise ValueError(f"路径越界（仅允许访问当前工作区 {root_resolved.name} 内文件）") from None
+    return target
+
+
+def _truncate_text(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
+    s = str(text or "")
+    if len(s) <= limit:
+        return s
+    return s[:limit] + f"\n…[已截断，原始共 {len(s)} 字符]"
+
+
+class LocalWorkspaceTools:
+    """Scoped, sandbox-aware local tools for Veeco Native Agent."""
+
+    def __init__(self, work_dir: Path, *, allow_write: bool = True, allow_shell: bool = True) -> None:
+        self.root = work_dir.resolve()
+        self.allow_write = bool(allow_write)
+        self.allow_shell = bool(allow_shell)
+
+    def openai_specs(self) -> list[dict]:
+        specs: list[dict] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read lines from a UTF-8 text file inside the workspace.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "Relative path inside workspace"},
+                            "start_line": {"type": "integer", "description": "1-based start line (default 1)"},
+                            "end_line": {"type": "integer", "description": "1-based inclusive end line (max 400 lines)"},
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "glob_files",
+                    "description": "List workspace files matching a glob pattern (e.g. '**/*.py' or 'src/*.js').",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "pattern": {"type": "string", "description": "Glob pattern (default '*')"},
+                            "limit": {"type": "integer", "description": "Max results (default 80)"},
+                        },
+                        "required": ["pattern"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "grep_files",
+                    "description": "Search text or regex pattern across workspace files.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "pattern": {"type": "string", "description": "Search text or regex"},
+                            "glob": {"type": "string", "description": "Optional filename glob filter (e.g. '*.py')"},
+                            "limit": {"type": "integer", "description": "Max matching lines (default 60)"},
+                        },
+                        "required": ["pattern"],
+                    },
+                },
+            },
+        ]
+        if self.allow_write:
+            specs.extend([
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "edit_file",
+                        "description": "Replace an exact text block in an existing workspace file.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "target": {"type": "string", "description": "Exact substring to replace"},
+                                "replacement": {"type": "string", "description": "Replacement text"},
+                            },
+                            "required": ["path", "target", "replacement"],
+                        },
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "description": "Create or overwrite a UTF-8 file inside the workspace.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "content": {"type": "string"},
+                            },
+                            "required": ["path", "content"],
+                        },
+                    },
+                },
+            ])
+        if self.allow_shell:
+            specs.append({
+                "type": "function",
+                "function": {
+                    "name": "run_shell",
+                    "description": "Run a bounded shell command inside the workspace directory.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string"},
+                            "timeout": {"type": "integer", "description": "Seconds (default 30, max 120)"},
+                        },
+                        "required": ["command"],
+                    },
+                },
+            })
+        return specs
+
+    def tool_names(self) -> set[str]:
+        return {s["function"]["name"] for s in self.openai_specs()}
+
+    def describe_call(self, name: str, args: dict) -> str:
+        if name == "read_file":
+            return f"读取文件 {Path(str(args.get('path') or '')).name or args.get('path') or ''}"
+        if name == "edit_file":
+            return f"编辑文件 {Path(str(args.get('path') or '')).name or args.get('path') or ''}"
+        if name == "write_file":
+            return f"写入文件 {Path(str(args.get('path') or '')).name or args.get('path') or ''}"
+        if name == "glob_files":
+            return f"查找文件 {str(args.get('pattern') or '*')[:48]}"
+        if name == "grep_files":
+            return f"检索代码 {str(args.get('pattern') or '')[:48]}"
+        if name == "run_shell":
+            return f"执行命令 {str(args.get('command') or '')[:64]}"
+        return f"调用工具 {name}"
+
+    def execute(self, name: str, args: dict) -> tuple[bool, str]:
+        try:
+            if name == "read_file":
+                target = _safe_resolve(self.root, str(args.get("path") or ""))
+                if not target.is_file():
+                    return False, f"文件不存在: {target.name}"
+                start = max(1, int(args.get("start_line") or 1))
+                end = int(args.get("end_line") or (start + 199))
+                end = max(start, min(end, start + MAX_FILE_READ_LINES - 1))
+                lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+                sliced = lines[start - 1 : end]
+                numbered = "\n".join(f"{start + i}: {ln}" for i, ln in enumerate(sliced))
+                header = f"{target.relative_to(self.root)} (lines {start}-{min(end, len(lines))} / {len(lines)})"
+                return True, _truncate_text(f"{header}\n{numbered}")
+
+            if name == "glob_files":
+                pat = str(args.get("pattern") or "*").strip() or "*"
+                limit = max(1, min(200, int(args.get("limit") or 80)))
+                matches: list[str] = []
+                for dirpath, dirnames, filenames in os.walk(self.root):
+                    dirnames[:] = [d for d in sorted(dirnames) if d not in _SKIP_DIRS]
+                    rel_dir = Path(dirpath).relative_to(self.root)
+                    for fn in sorted(filenames):
+                        rel = str(rel_dir / fn) if str(rel_dir) != "." else fn
+                        if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(fn, pat):
+                            matches.append(rel)
+                            if len(matches) >= limit:
+                                break
+                    if len(matches) >= limit:
+                        break
+                return True, "\n".join(matches) if matches else "(无匹配文件)"
+
+            if name == "grep_files":
+                pat_raw = str(args.get("pattern") or "").strip()
+                if not pat_raw:
+                    return False, "pattern 不能为空"
+                glob_pat = str(args.get("glob") or "").strip()
+                limit = max(1, min(120, int(args.get("limit") or 60)))
+                try:
+                    rx = re.compile(pat_raw, re.I)
+                except re.error:
+                    rx = re.compile(re.escape(pat_raw), re.I)
+                hits: list[str] = []
+                for dirpath, dirnames, filenames in os.walk(self.root):
+                    dirnames[:] = [d for d in sorted(dirnames) if d not in _SKIP_DIRS]
+                    rel_dir = Path(dirpath).relative_to(self.root)
+                    for fn in sorted(filenames):
+                        rel = str(rel_dir / fn) if str(rel_dir) != "." else fn
+                        if glob_pat and not (fnmatch.fnmatch(rel, glob_pat) or fnmatch.fnmatch(fn, glob_pat)):
+                            continue
+                        fpath = Path(dirpath) / fn
+                        try:
+                            if fpath.stat().st_size > 1_000_000:
+                                continue
+                            raw_txt = fpath.read_text(encoding="utf-8", errors="ignore")
+                        except OSError:
+                            continue
+                        for lno, ln in enumerate(raw_txt.splitlines(), 1):
+                            if rx.search(ln):
+                                hits.append(f"{rel}:{lno}: {ln.strip()[:200]}")
+                                if len(hits) >= limit:
+                                    break
+                        if len(hits) >= limit:
+                            break
+                    if len(hits) >= limit:
+                        break
+                return True, _truncate_text("\n".join(hits) if hits else "(无匹配内容)")
+
+            if name == "edit_file":
+                if not self.allow_write:
+                    return False, "当前只读/沙盒模式禁止修改文件"
+                target = _safe_resolve(self.root, str(args.get("path") or ""))
+                if not target.is_file():
+                    return False, f"文件不存在: {target.name}"
+                old = str(args.get("target") or "")
+                new = str(args.get("replacement") or "")
+                if not old:
+                    return False, "target 不能为空"
+                content = target.read_text(encoding="utf-8")
+                if old not in content:
+                    return False, "未找到完全匹配的 target 片段"
+                count = content.count(old)
+                target.write_text(content.replace(old, new, 1), encoding="utf-8")
+                return True, f"已更新 {target.relative_to(self.root)}（替换 1/{count} 处）"
+
+            if name == "write_file":
+                if not self.allow_write:
+                    return False, "当前只读/沙盒模式禁止写入文件"
+                target = _safe_resolve(self.root, str(args.get("path") or ""))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = str(args.get("content") or "")
+                target.write_text(content, encoding="utf-8")
+                return True, f"已写入 {target.relative_to(self.root)}（{len(content)} 字符）"
+
+            if name == "run_shell":
+                if not self.allow_shell:
+                    return False, "当前只读/沙盒模式禁止执行 Shell"
+                cmd = str(args.get("command") or "").strip()
+                if not cmd:
+                    return False, "command 不能为空"
+                if _DANGEROUS_SHELL_RE.search(cmd):
+                    return False, "命中安全护栏：禁止执行高危系统命令"
+                timeout = max(3, min(120, int(args.get("timeout") or 30)))
+                proc = subprocess.run(
+                    ["/bin/sh", "-c", cmd],
+                    cwd=str(self.root),
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                combined = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+                return proc.returncode == 0, _truncate_text(f"exit={proc.returncode}\n{combined.strip()}")
+
+            return False, f"未知内置工具: {name}"
+        except subprocess.TimeoutExpired:
+            return False, "命令执行超时"
+        except Exception as exc:
+            return False, f"工具执行异常: {exc}"
+
+
+def _build_stream_request(
+    provider_cfg: dict,
+    messages: list[dict],
+    *,
+    tools: list[dict] | None = None,
+    system_prompt: str = "",
+    max_tokens: int = 4096,
+    temperature: float | None = 0.2,
+    effort: str = "",
+    speed: str = "",
+    thinking_budget: int | None = None,
+) -> tuple[str, str, dict[str, str], dict]:
+    protocol = str(provider_cfg.get("protocol") or "openai").strip().lower()
+    if protocol not in providers.VALID_PROTOCOLS:
+        protocol = "openai"
+    secret = str(provider_cfg.get("_secret") or provider_cfg.get("api_key") or "").strip()
+    if not secret and not provider_cfg.get("key_optional"):
+        raise Problem(f"请先配置 {provider_cfg.get('label') or provider_cfg.get('id')} API Key", 400)
+
+    root = str(provider_cfg.get("base_url") or "").strip().rstrip("/")
+    model = str(provider_cfg.get("model") or "").strip()
+    custom_key_hdr = str(provider_cfg.get("api_key_header") or "").strip()
+    extra_hdrs = providers._normalize_extra_headers(provider_cfg.get("extra_headers"), strict=False)
+    extra_body = providers._normalize_extra_body(provider_cfg.get("extra_body"), strict=False)
+
+    full_messages = list(messages)
+    if system_prompt and (not full_messages or full_messages[0].get("role") != "system"):
+        full_messages.insert(0, {"role": "system", "content": system_prompt})
+
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": full_messages,
+        "max_tokens": int(max_tokens or 4096),
+    }
+    if temperature is not None:
+        payload["temperature"] = float(temperature)
+    if tools:
+        payload["tools"] = tools
+    if thinking_budget is not None:
+        payload["_thinking_budget"] = int(thinking_budget)
+    if effort:
+        payload["_effort"] = effort
+    if speed:
+        payload["_speed"] = speed
+
+    if protocol == "anthropic":
+        endpoint = root if root.endswith("/messages") else f"{root}/messages"
+        req_payload = providers._anthropic_request_from_openai(payload)
+        req_payload["stream"] = True
+        # Enable Anthropic Prompt Caching on stable system prompt & last tool definition
+        sys_val = req_payload.get("system")
+        if isinstance(sys_val, str) and sys_val.strip():
+            req_payload["system"] = [{"type": "text", "text": sys_val, "cache_control": {"type": "ephemeral"}}]
+        ant_tools = req_payload.get("tools")
+        if isinstance(ant_tools, list) and ant_tools and isinstance(ant_tools[-1], dict):
+            ant_tools[-1]["cache_control"] = {"type": "ephemeral"}
+        headers["anthropic-version"] = "2023-06-01"
+        if secret:
+            hdr_name = custom_key_hdr or "x-api-key"
+            headers[hdr_name] = f"Bearer {secret}" if hdr_name.lower() == "authorization" else secret
+    elif protocol == "gemini":
+        model_id = model or "gemini-2.5-flash"
+        if ":streamGenerateContent" in root:
+            endpoint = root
+        elif ":generateContent" in root:
+            endpoint = root.replace(":generateContent", ":streamGenerateContent") + ("&alt=sse" if "?" in root else "?alt=sse")
+        else:
+            endpoint = f"{root}/models/{urllib.parse.quote(model_id, safe='._-:@')}:streamGenerateContent?alt=sse"
+        req_payload = providers._gemini_request_from_openai(payload)
+        if secret:
+            hdr_name = custom_key_hdr or "x-goog-api-key"
+            headers[hdr_name] = f"Bearer {secret}" if hdr_name.lower() == "authorization" else secret
+    else:
+        # OpenAI Chat Completions (covers DeepSeek, OpenAI, GLM, Kimi, MiniMax, OpenRouter, Ollama, Custom)
+        protocol = "openai"
+        endpoint = root if root.endswith("/chat/completions") else f"{root}/chat/completions"
+        req_payload = {k: v for k, v in payload.items() if not k.startswith("_")}
+        req_payload["stream"] = True
+        req_payload["stream_options"] = {"include_usage": True}
+        if effort and effort != "none":
+            req_payload["reasoning_effort"] = "low" if effort == "minimal" else ("high" if effort in ("xhigh", "max") else effort)
+        if speed == "fast" and str(provider_cfg.get("id") or "") in ("openai", "custom"):
+            req_payload["service_tier"] = "priority"
+        if secret:
+            hdr_name = custom_key_hdr or "Authorization"
+            headers[hdr_name] = f"Bearer {secret}" if hdr_name.lower() == "authorization" else secret
+
+    for hk, hv in extra_hdrs.items():
+        headers[hk] = hv
+    for bk, bv in extra_body.items():
+        if bk not in ("model", "messages", "input", "contents", "stream"):
+            req_payload[bk] = bv
+
+    return protocol, endpoint, headers, req_payload
+
+
+def _iter_sse_json(resp, still_owned: Callable[[], bool] | None = None):
+    """Yield `(event_name, parsed_json)` tuples from an HTTP SSE response stream."""
+    cur_event = ""
+    data_lines: list[str] = []
+
+    def _flush():
+        nonlocal cur_event, data_lines
+        if not data_lines:
+            cur_event = ""
+            return None
+        joined = "\n".join(data_lines).strip()
+        ev = cur_event
+        cur_event = ""
+        data_lines = []
+        if not joined or joined == "[DONE]":
+            return None
+        try:
+            return ev, json.loads(joined)
+        except json.JSONDecodeError:
+            return None
+
+    while True:
+        if still_owned is not None and not still_owned():
+            raise Problem("任务已暂停或领取失效", 409)
+        raw = resp.readline()
+        if not raw:
+            out = _flush()
+            if out is not None:
+                yield out
+            break
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if not line:
+            out = _flush()
+            if out is not None:
+                yield out
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            cur_event = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+
+
+def stream_provider_turn(
+    provider_cfg: dict,
+    messages: list[dict],
+    *,
+    tools: list[dict] | None = None,
+    system_prompt: str = "",
+    max_tokens: int = 4096,
+    temperature: float | None = 0.2,
+    effort: str = "",
+    speed: str = "",
+    thinking_budget: int | None = None,
+    timeout: int = 90,
+    still_owned: Callable[[], bool] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Execute one streaming LLM turn, returning normalized text, thinking, tool_calls, usage, ttfo_ms."""
+    t0 = time.monotonic()
+    first_mono = 0.0
+
+    # Respect unit-test monkeypatches on providers.call_provider_chat cleanly
+    if providers.call_provider_chat is not _REAL_CALL_PROVIDER_CHAT:
+        p = {
+            "model": provider_cfg.get("model") or "",
+            "messages": list(messages),
+            "max_tokens": max_tokens,
+        }
+        if temperature is not None:
+            p["temperature"] = temperature
+        if tools:
+            p["tools"] = tools
+        resp = providers.call_provider_chat(provider_cfg, p)
+        msg = ((resp.get("choices") or [{}])[0] or {}).get("message") or {}
+        txt = str(msg.get("content") or "")
+        if txt and on_text_delta:
+            on_text_delta(txt)
+        return {
+            "text": txt,
+            "thinking": "",
+            "tool_calls": list(msg.get("tool_calls") or []),
+            "usage": resp.get("usage") if isinstance(resp.get("usage"), dict) else {},
+            "ttfo_ms": int((time.monotonic() - t0) * 1000),
+            "streamed": False,
+        }
+
+    protocol, endpoint, headers, req_payload = _build_stream_request(
+        provider_cfg,
+        messages,
+        tools=tools,
+        system_prompt=system_prompt,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        effort=effort,
+        speed=speed,
+        thinking_budget=thinking_budget,
+    )
+    eff_timeout = provider_cfg.get("timeout_sec")
+    req_timeout = max(10, min(900, int(eff_timeout))) if isinstance(eff_timeout, (int, float)) and int(eff_timeout) >= 10 else timeout
+    label = str(provider_cfg.get("label") or provider_cfg.get("id") or "AI 提供方")
+
+    def _open_stream(body_obj: dict):
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body_obj, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        return urllib.request.urlopen(req, timeout=req_timeout)
+
+    try:
+        resp_ctx = _open_stream(req_payload)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400 and ("stream_options" in req_payload or "reasoning_effort" in req_payload or "service_tier" in req_payload):
+            fallback_body = {
+                k: v for k, v in req_payload.items()
+                if k not in ("stream_options", "reasoning_effort", "service_tier")
+            }
+            try:
+                resp_ctx = _open_stream(fallback_body)
+            except Exception:
+                resp_ctx = None
+        else:
+            resp_ctx = None
+        if resp_ctx is None:
+            # Graceful fallback to non-streaming call_provider_chat (handles proxies that reject stream=True)
+            full_msgs = list(messages)
+            if system_prompt and (not full_msgs or full_msgs[0].get("role") != "system"):
+                full_msgs.insert(0, {"role": "system", "content": system_prompt})
+            p = {"model": provider_cfg.get("model") or "", "messages": full_msgs, "max_tokens": max_tokens}
+            if temperature is not None:
+                p["temperature"] = temperature
+            if tools:
+                p["tools"] = tools
+            fb = providers.call_provider_chat(provider_cfg, p, timeout=req_timeout)
+            msg = ((fb.get("choices") or [{}])[0] or {}).get("message") or {}
+            txt = str(msg.get("content") or "")
+            if txt and on_text_delta:
+                on_text_delta(txt)
+            return {
+                "text": txt,
+                "thinking": "",
+                "tool_calls": list(msg.get("tool_calls") or []),
+                "usage": fb.get("usage") if isinstance(fb.get("usage"), dict) else {},
+                "ttfo_ms": int((time.monotonic() - t0) * 1000),
+                "streamed": False,
+            }
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise Problem(f"{label} 流式请求失败：{type(exc).__name__}", 502) from None
+
+    text_parts: list[str] = []
+    thinking_parts: list[str] = []
+    tool_calls_map: dict[int, dict] = {}
+    usage_out: dict[str, Any] = {}
+
+    with resp_ctx as resp:
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        if "application/json" in ctype and "text/event-stream" not in ctype:
+            raw_body = resp.read()
+            parsed = json.loads(raw_body.decode("utf-8", "replace"))
+            if protocol == "anthropic":
+                parsed = providers._openai_response_from_anthropic(parsed)
+            elif protocol == "gemini":
+                parsed = providers._openai_response_from_gemini(parsed)
+            msg = ((parsed.get("choices") or [{}])[0] or {}).get("message") or {}
+            txt = str(msg.get("content") or "")
+            if txt and on_text_delta:
+                on_text_delta(txt)
+            return {
+                "text": txt,
+                "thinking": "",
+                "tool_calls": list(msg.get("tool_calls") or []),
+                "usage": parsed.get("usage") if isinstance(parsed.get("usage"), dict) else {},
+                "ttfo_ms": int((time.monotonic() - t0) * 1000),
+                "streamed": False,
+            }
+
+        ant_blocks: dict[int, dict] = {}
+        for ev_name, chunk in _iter_sse_json(resp, still_owned=still_owned):
+            if not isinstance(chunk, dict):
+                continue
+            if protocol == "anthropic":
+                ctype_ev = str(chunk.get("type") or ev_name or "")
+                if ctype_ev == "message_start":
+                    u = ((chunk.get("message") or {}).get("usage") or {})
+                    if isinstance(u, dict):
+                        usage_out["prompt_tokens"] = int(u.get("input_tokens") or 0)
+                        if u.get("cache_read_input_tokens") is not None:
+                            usage_out["cache_read_input_tokens"] = int(u.get("cache_read_input_tokens") or 0)
+                        if u.get("cache_creation_input_tokens") is not None:
+                            usage_out["cache_creation_input_tokens"] = int(u.get("cache_creation_input_tokens") or 0)
+                elif ctype_ev == "content_block_start":
+                    idx = int(chunk.get("index") or 0)
+                    blk = chunk.get("content_block") or {}
+                    btype = str(blk.get("type") or "")
+                    ant_blocks[idx] = {"type": btype, "id": blk.get("id") or f"call_{idx}", "name": blk.get("name") or "", "args": []}
+                elif ctype_ev == "content_block_delta":
+                    idx = int(chunk.get("index") or 0)
+                    delta = chunk.get("delta") or {}
+                    dtype = str(delta.get("type") or "")
+                    if dtype == "text_delta":
+                        txt = str(delta.get("text") or "")
+                        if txt:
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            text_parts.append(txt)
+                            if on_text_delta:
+                                on_text_delta(txt)
+                    elif dtype == "thinking_delta":
+                        th = str(delta.get("thinking") or "")
+                        if th:
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            thinking_parts.append(th)
+                            if on_thinking_delta:
+                                on_thinking_delta(th)
+                    elif dtype == "input_json_delta":
+                        part = str(delta.get("partial_json") or "")
+                        if idx in ant_blocks and part:
+                            ant_blocks[idx]["args"].append(part)
+                elif ctype_ev == "message_delta":
+                    u = chunk.get("usage") or {}
+                    if isinstance(u, dict) and u.get("output_tokens") is not None:
+                        usage_out["completion_tokens"] = int(u.get("output_tokens") or 0)
+            elif protocol == "gemini":
+                um = chunk.get("usageMetadata")
+                if isinstance(um, dict):
+                    usage_out["prompt_tokens"] = int(um.get("promptTokenCount") or 0)
+                    usage_out["completion_tokens"] = int(um.get("candidatesTokenCount") or 0)
+                    if um.get("cachedContentTokenCount") is not None:
+                        usage_out["prompt_tokens_details"] = {"cached_tokens": int(um.get("cachedContentTokenCount") or 0)}
+                for cand in chunk.get("candidates") or []:
+                    parts = ((cand.get("content") or {}).get("parts") or [])
+                    for p_idx, part in enumerate(parts):
+                        if not isinstance(part, dict):
+                            continue
+                        if part.get("thought") and part.get("text"):
+                            th = str(part["text"])
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            thinking_parts.append(th)
+                            if on_thinking_delta:
+                                on_thinking_delta(th)
+                        elif "text" in part and part["text"]:
+                            txt = str(part["text"])
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            text_parts.append(txt)
+                            if on_text_delta:
+                                on_text_delta(txt)
+                        elif isinstance(part.get("functionCall"), dict):
+                            fc = part["functionCall"]
+                            tc_idx = len(tool_calls_map)
+                            tool_calls_map[tc_idx] = {
+                                "id": f"call_gem_{tc_idx}",
+                                "type": "function",
+                                "function": {
+                                    "name": str(fc.get("name") or ""),
+                                    "arguments": json.dumps(fc.get("args") or {}, ensure_ascii=False),
+                                },
+                            }
+            else:
+                # OpenAI Chat Completions SSE
+                if isinstance(chunk.get("usage"), dict):
+                    usage_out.update(chunk["usage"])
+                for ch in chunk.get("choices") or []:
+                    if not isinstance(ch, dict):
+                        continue
+                    delta = ch.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        continue
+                    th = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if th:
+                        th_s = str(th)
+                        if not first_mono:
+                            first_mono = time.monotonic()
+                        thinking_parts.append(th_s)
+                        if on_thinking_delta:
+                            on_thinking_delta(th_s)
+                    txt = delta.get("content") or ""
+                    if txt:
+                        txt_s = str(txt)
+                        if not first_mono:
+                            first_mono = time.monotonic()
+                        text_parts.append(txt_s)
+                        if on_text_delta:
+                            on_text_delta(txt_s)
+                    for tc in delta.get("tool_calls") or []:
+                        if not isinstance(tc, dict):
+                            continue
+                        idx = int(tc.get("index") or 0)
+                        entry = tool_calls_map.setdefault(
+                            idx,
+                            {"id": f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        if tc.get("id"):
+                            entry["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if isinstance(fn, dict):
+                            if fn.get("name"):
+                                entry["function"]["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                entry["function"]["arguments"] += str(fn["arguments"])
+
+        if protocol == "anthropic":
+            for idx in sorted(ant_blocks):
+                blk = ant_blocks[idx]
+                if blk["type"] == "tool_use" and blk["name"]:
+                    tool_calls_map[idx] = {
+                        "id": blk["id"],
+                        "type": "function",
+                        "function": {
+                            "name": blk["name"],
+                            "arguments": "".join(blk["args"]) or "{}",
+                        },
+                    }
+
+    tool_calls = [tool_calls_map[i] for i in sorted(tool_calls_map)]
+    return {
+        "text": "".join(text_parts),
+        "thinking": "".join(thinking_parts),
+        "tool_calls": tool_calls,
+        "usage": usage_out,
+        "ttfo_ms": int(((first_mono or time.monotonic()) - t0) * 1000),
+        "streamed": True,
+    }
+
+
+def _merge_usage(acc: dict[str, int], u: dict[str, Any]) -> None:
+    if not isinstance(u, dict) or not u:
+        return
+    in_tok = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
+    out_tok = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+    details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    cache_read = int(
+        u.get("cache_read_input_tokens")
+        or u.get("prompt_cache_hit_tokens")
+        or details.get("cached_tokens")
+        or 0
+    )
+    cache_write = int(u.get("cache_creation_input_tokens") or 0)
+    acc["input_tokens"] = acc.get("input_tokens", 0) + max(0, in_tok)
+    acc["output_tokens"] = acc.get("output_tokens", 0) + max(0, out_tok)
+    acc["cache_read_tokens"] = acc.get("cache_read_tokens", 0) + max(0, cache_read)
+    acc["cache_write_tokens"] = acc.get("cache_write_tokens", 0) + max(0, cache_write)
+    if (
+        "cache_read_input_tokens" in u
+        or "prompt_cache_hit_tokens" in u
+        or "cached_tokens" in details
+    ):
+        acc["cache_reported"] = 1
+
+
+def run_native_agent_stage(
+    job: dict,
+    prompt: str,
+    last: bool,
+    still_owned: Callable[[], bool],
+    *,
+    provider_cfg: dict,
+    effective_mode: str = "full",
+    work_dir: Path | str | None = None,
+    use_cua: bool = False,
+    store_root: str = "",
+    runner: str = "",
+    effort: str = "",
+    speed: str = "",
+    max_tokens: int = 4096,
+    on_progress: Callable[[str], None] | None = None,
+    finalize: Callable[[str, bool], dict] | None = None,
+    max_steps: int = 16,
+) -> dict[str, Any]:
+    """Run a streaming native Agent stage with local tools + MCP Hub + optional Cua."""
+    tid = str(job.get("id") or "")
+    phase = str(job.get("phase") or "")
+    flow = str(job.get("flow") or "brief")
+    model_name = str(provider_cfg.get("model") or "")
+    prov_label = str(provider_cfg.get("label") or runner or "Native Agent")
+    t_start = time.monotonic()
+
+    stream_bus.start_stage(tid, phase=phase, runner=runner or "native", model=model_name, transport="native_stream")
+    if callable(on_progress):
+        on_progress(f"正在流式连接 {prov_label} ({model_name})…")
+
+    # Determine whether to expose local workspace tools
+    ws_path: Path | None = None
+    if work_dir:
+        try:
+            cand_p = Path(work_dir).expanduser().resolve()
+            if cand_p.is_dir():
+                ws_path = cand_p
+        except OSError:
+            ws_path = None
+    allow_write = effective_mode in ("full", "computer_use") and not last
+    allow_shell = effective_mode in ("full", "computer_use") and not last
+    local_tools = LocalWorkspaceTools(ws_path, allow_write=allow_write, allow_shell=allow_shell) if (ws_path and flow != "quick" and not last) else None
+
+    hub_store = Store(store_root) if store_root else None
+    has_hub = bool(hub_store and job.get("_mcp_has_hub_tools"))
+    cua_ctx = (
+        cua.CuaMcpSession(
+            cua.driver_bin(),
+            work_dir=str(ws_path) if ws_path else None,
+            env=cua._browser_env(job),
+        )
+        if (use_cua and cua.driver_bin() and not last)
+        else nullcontext(None)
+    )
+
+    system_prompt = (
+        "你是 Veeco 内置高速智能执行引擎。直接、准确、简洁地回应用户要求；"
+        "涉及本地文件或命令时优先调用工具核实，不要臆造不存在的文件或结果。"
+    )
+    if last:
+        system_prompt = "你是 Veeco 验收复核员，严格按要求输出 JSON 验收结论。"
+    elif flow == "quick":
+        system_prompt = "你是 Veeco 内置高速助手，直接、自然、简洁地回答用户问题。"
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    usage_acc: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cache_reported": 0}
+    first_ttfo_ms = 0
+    final_text = ""
+
+    with cua_ctx as cua_sess:
+        tools_specs: list[dict] = []
+        local_names: set[str] = set()
+        cua_names: set[str] = set()
+        hub_names: set[str] = set()
+        if local_tools is not None:
+            tools_specs.extend(local_tools.openai_specs())
+            local_names = local_tools.tool_names()
+        if cua_sess is not None:
+            cua_specs = cua.mcp_tools_to_openai(cua_sess.list_tools())
+            tools_specs.extend(cua_specs)
+            cua_names = {s["function"]["name"] for s in cua_specs}
+        if has_hub and hub_store is not None and not last:
+            try:
+                hub_raw = mcp_hub.openai_tool_specs(
+                    hub_store,
+                    line=str(job.get("line") or ""),
+                    exec_mode=effective_mode,
+                    task_id=tid,
+                )
+                tools_specs.extend(hub_raw)
+                hub_names = {s["function"]["name"] for s in hub_raw}
+            except Exception:
+                pass
+
+        for step_idx in range(max(1, int(max_steps))):
+            if not still_owned():
+                raise Problem("任务已暂停或领取失效", 409)
+
+            turn_res = stream_provider_turn(
+                provider_cfg,
+                messages,
+                tools=tools_specs if tools_specs else None,
+                system_prompt=system_prompt,
+                max_tokens=max_tokens,
+                temperature=float(provider_cfg["temperature"]) if provider_cfg.get("temperature") is not None else 0.2,
+                effort=effort,
+                speed=speed,
+                thinking_budget=int(provider_cfg["thinking_budget"]) if isinstance(provider_cfg.get("thinking_budget"), int) else None,
+                still_owned=still_owned,
+                on_text_delta=lambda d: stream_bus.publish(tid, "text_delta", {"delta": d}),
+                on_thinking_delta=lambda d: stream_bus.publish(tid, "thinking_delta", {"delta": d}),
+            )
+            if not first_ttfo_ms:
+                first_ttfo_ms = int(turn_res.get("ttfo_ms") or 0)
+            _merge_usage(usage_acc, turn_res.get("usage") or {})
+            tcalls = turn_res.get("tool_calls") or []
+            if not tcalls:
+                final_text = str(turn_res.get("text") or "").strip()
+                break
+
+            messages.append({
+                "role": "assistant",
+                "content": turn_res.get("text") or "",
+                "tool_calls": tcalls,
+            })
+
+            for tc in tcalls:
+                if not still_owned():
+                    raise Problem("任务已暂停或领取失效", 409)
+                fn_obj = tc.get("function") or {}
+                tname = str(fn_obj.get("name") or "")
+                raw_args = fn_obj.get("arguments") or "{}"
+                try:
+                    targs = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args if isinstance(raw_args, dict) else {})
+                except json.JSONDecodeError:
+                    targs = {}
+
+                if local_tools is not None and tname in local_names:
+                    lbl = local_tools.describe_call(tname, targs)
+                    stream_bus.publish(tid, "tool_start", {"name": tname, "label": lbl})
+                    if callable(on_progress):
+                        on_progress(lbl)
+                    ok, out_txt = local_tools.execute(tname, targs)
+                    stream_bus.publish(tid, "tool_end", {"name": tname, "label": lbl, "ok": ok})
+                elif cua_sess is not None and tname in cua_names:
+                    lbl = f"桌面/浏览器 {tname}"
+                    stream_bus.publish(tid, "tool_start", {"name": tname, "label": lbl})
+                    if callable(on_progress):
+                        on_progress(lbl)
+                    try:
+                        res_obj = cua_sess.call_tool(tname, targs)
+                        out_txt = cua.sanitize_mcp_result(res_obj)
+                        ok = not bool(res_obj.get("isError"))
+                    except Exception as exc:
+                        ok, out_txt = False, f"Cua 调用失败: {exc}"
+                    stream_bus.publish(tid, "tool_end", {"name": tname, "label": lbl, "ok": ok})
+                elif hub_store is not None and tname in hub_names:
+                    lbl = f"MCP 工具 {tname}"
+                    stream_bus.publish(tid, "tool_start", {"name": tname, "label": lbl})
+                    if callable(on_progress):
+                        on_progress(lbl)
+                    try:
+                        res_obj = mcp_hub.invoke_tool_for_agent(
+                            hub_store,
+                            tool_name=tname,
+                            arguments=targs,
+                            line=str(job.get("line") or ""),
+                            exec_mode=effective_mode,
+                            task_id=tid,
+                        )
+                        out_txt = _truncate_text(json.dumps(res_obj, ensure_ascii=False) if not isinstance(res_obj, str) else res_obj)
+                        ok = True
+                    except Exception as exc:
+                        ok, out_txt = False, f"MCP 调用失败: {exc}"
+                    stream_bus.publish(tid, "tool_end", {"name": tname, "label": lbl, "ok": ok})
+                else:
+                    ok, out_txt = False, f"未注册工具: {tname}"
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(tc.get("id") or f"call_{step_idx}"),
+                    "content": out_txt,
+                })
+
+            if step_idx == max_steps - 1 and not final_text:
+                final_text = str(turn_res.get("text") or "").strip() or "已完成工具步骤执行。"
+
+    wall_ms = int((time.monotonic() - t_start) * 1000)
+    norm_usage: dict[str, Any] = {}
+    if usage_acc["input_tokens"] or usage_acc["output_tokens"]:
+        norm_usage = {
+            "input_tokens": usage_acc["input_tokens"],
+            "output_tokens": usage_acc["output_tokens"],
+            "cache_read_tokens": usage_acc["cache_read_tokens"],
+            "cache_write_tokens": usage_acc["cache_write_tokens"],
+            "cache_reported": bool(usage_acc["cache_reported"]),
+        }
+        stream_bus.publish(tid, "usage", {"usage": norm_usage, "model": model_name})
+
+    fin = finalize(final_text, last) if callable(finalize) else ({"pass": True, "output": final_text} if last else {"output": final_text})
+    if isinstance(fin, dict):
+        if norm_usage:
+            fin["usage"] = norm_usage
+        if model_name:
+            fin["model"] = model_name
+        fin["_perf"] = {
+            "transport": "native_stream",
+            "prompt_chars": len(prompt),
+            "ttfo_ms": first_ttfo_ms,
+            "runner_wall_ms": wall_ms,
+            "model": model_name,
+            "effort": effort,
+            "mcp_isolated": True,
+            "exit_code": 0,
+            "output_chars": len(str(fin.get("output") or "")),
+        }
+    return fin

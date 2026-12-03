@@ -86,7 +86,7 @@ function agentDisplayLabel(id){
 }
 const agentPairs=Object.entries(names).filter(([k])=>k!=='local'&&!k.startsWith('model:'));
 const root=$('#root'), modal=$('#modal');
-let data, page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent', tab='candidates', line='', selected=new Set(), openWorkStreams=new Set(), toastTimer, pollTimer, editingTask=null, canvasTask=null, activeThread=null, sessionTarget=null, sessionTaskDetail=null, sessionTaskLoading='', sessionTab='result', sessionFollowupBusy=false, isChatSending=false, agentChatAbort=null, pinChatBottom=true, draftKey='', pendingArtifactTaskId='', artLibItems=[], artLibRootDir='', artLibScope=null, artLibLoading=false, ctxArtKind='', ovArtKind='', selectedScheduleId='', isLoading=false;
+let data, page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent', tab='candidates', line='', selected=new Set(), openWorkStreams=new Set(), liveTaskStreams=new Map(), _taskStreamES=null, _taskStreamTid='', _taskStreamRaf=0, toastTimer, pollTimer, editingTask=null, canvasTask=null, activeThread=null, sessionTarget=null, sessionTaskDetail=null, sessionTaskLoading='', sessionTab='result', sessionFollowupBusy=false, isChatSending=false, agentChatAbort=null, pinChatBottom=true, draftKey='', pendingArtifactTaskId='', artLibItems=[], artLibRootDir='', artLibScope=null, artLibLoading=false, ctxArtKind='', ovArtKind='', selectedScheduleId='', isLoading=false;
 function clearWorkStreamOpen(tid){
   const clean=String(tid||'').trim();
   if(!clean||typeof openWorkStreams==='undefined')return;
@@ -254,6 +254,145 @@ function isTaskDetailStale(detail,live){
     ||Number(detail.artifacts?.length||0)!==Number(live.artifacts_count||0)
     ||Number(detail.collab_links?.length||0)!==Number(live.collab_count||0)
     ||detailTurns!==Number(live.turns_count||1);
+}
+function closeTaskEventStream(){
+  if(_taskStreamRaf){cancelAnimationFrame(_taskStreamRaf);_taskStreamRaf=0;}
+  if(_taskStreamES){
+    try{_taskStreamES.close();}catch{}
+    _taskStreamES=null;
+  }
+  _taskStreamTid='';
+}
+function patchLiveTaskStreamDom(tid){
+  const st=liveTaskStreams.get(tid);
+  if(!st)return;
+  const draftEl=document.getElementById('sessionLiveDraft');
+  if(draftEl&&draftEl.dataset.streamTid===tid){
+    const txt=String(st.text||'');
+    if(txt){
+      draftEl.classList.remove('is-empty');
+      const flow=draftEl.dataset.flow||'quick';
+      const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,txt):`<p>${esc(txt)}</p>`;
+      draftEl.innerHTML=`${rendered}<span class="live-stream-caret" aria-hidden="true"></span>`;
+      const sc=document.getElementById('sessionScroll');
+      if(sc&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<140){
+        sc.scrollTop=sc.scrollHeight;
+      }
+    }else{
+      draftEl.classList.add('is-empty');
+      draftEl.innerHTML='';
+    }
+  }
+  if(st.statusLine){
+    const liveEl=document.querySelector('.session-stream .cf-work-live-text');
+    if(liveEl&&liveEl.textContent!==st.statusLine)liveEl.textContent=st.statusLine;
+  }
+}
+function scheduleLiveStreamPatch(tid){
+  if(_taskStreamRaf)return;
+  _taskStreamRaf=requestAnimationFrame(()=>{
+    _taskStreamRaf=0;
+    patchLiveTaskStreamDom(tid);
+  });
+}
+function syncTaskEventStream(){
+  if(typeof EventSource==='undefined'){closeTaskEventStream();return;}
+  let targetTid='';
+  if(page==='session'&&sessionTarget?.kind==='task'&&sessionTarget.id){
+    const tObj=data?.tasks?.find(x=>x.id===sessionTarget.id);
+    if(tObj&&['queued','running','publishing'].includes(tObj.status))targetTid=tObj.id;
+  }
+  if(!targetTid){
+    if(_taskStreamES)closeTaskEventStream();
+    return;
+  }
+  if(_taskStreamTid===targetTid&&_taskStreamES&&_taskStreamES.readyState!==2)return;
+  closeTaskEventStream();
+  _taskStreamTid=targetTid;
+  if(!liveTaskStreams.has(targetTid)){
+    liveTaskStreams.set(targetTid,{text:'',thinking:'',tools:[],statusLine:'',phase:'',runner:''});
+  }
+  const es=new EventSource('/api/task/'+encodeURIComponent(targetTid)+'/stream');
+  _taskStreamES=es;
+  const ensureState=()=>{
+    let st=liveTaskStreams.get(targetTid);
+    if(!st){st={text:'',thinking:'',tools:[],statusLine:'',phase:'',runner:''};liveTaskStreams.set(targetTid,st);}
+    return st;
+  };
+  es.addEventListener('snapshot',ev=>{
+    try{
+      const d=JSON.parse(ev.data||'{}');
+      const st=ensureState();
+      st.text=String(d.text||'');
+      st.thinking=String(d.thinking||'');
+      st.tools=Array.isArray(d.tools)?d.tools:[];
+      st.statusLine=String(d.status_line||'');
+      st.phase=String(d.phase||'');
+      st.runner=String(d.runner||'');
+      scheduleLiveStreamPatch(targetTid);
+    }catch{}
+  });
+  es.addEventListener('stage_start',ev=>{
+    try{
+      const d=JSON.parse(ev.data||'{}');
+      liveTaskStreams.set(targetTid,{text:'',thinking:'',tools:[],statusLine:'',phase:String(d.phase||''),runner:String(d.runner||'')});
+      scheduleLiveStreamPatch(targetTid);
+    }catch{}
+  });
+  es.addEventListener('text_delta',ev=>{
+    try{
+      const d=JSON.parse(ev.data||'{}');
+      if(d.delta){
+        const st=ensureState();
+        st.text+=String(d.delta);
+        if(!st.statusLine)st.statusLine='正在实时生成回复…';
+        scheduleLiveStreamPatch(targetTid);
+      }
+    }catch{}
+  });
+  es.addEventListener('thinking_delta',ev=>{
+    try{
+      const d=JSON.parse(ev.data||'{}');
+      if(d.delta){
+        const st=ensureState();
+        st.thinking+=String(d.delta);
+        const lines=st.thinking.split('\n').map(x=>x.trim()).filter(Boolean);
+        if(lines.length)st.statusLine=lines[lines.length-1].slice(0,110);
+        scheduleLiveStreamPatch(targetTid);
+      }
+    }catch{}
+  });
+  es.addEventListener('tool_start',ev=>{
+    try{
+      const d=JSON.parse(ev.data||'{}');
+      const st=ensureState();
+      if(d.label)st.statusLine=String(d.label).slice(0,110);
+      scheduleLiveStreamPatch(targetTid);
+    }catch{}
+  });
+  es.addEventListener('status',ev=>{
+    try{
+      const d=JSON.parse(ev.data||'{}');
+      const st=ensureState();
+      const ln=String(d.line||d.current||'').trim();
+      if(ln)st.statusLine=ln.slice(0,110);
+      scheduleLiveStreamPatch(targetTid);
+    }catch{}
+  });
+  es.addEventListener('stage_done',()=>{
+    refresh(true);
+  });
+  es.addEventListener('done',()=>{
+    liveTaskStreams.delete(targetTid);
+    closeTaskEventStream();
+    refresh(true);
+  });
+  es.addEventListener('error',()=>{
+    if(es.readyState===2&&_taskStreamES===es){
+      _taskStreamES=null;
+      _taskStreamTid='';
+    }
+  });
 }
 function autoAckDeliveredTask(id){
   if(!id||autoAckInFlight.has(id))return;
@@ -1485,7 +1624,7 @@ function setConnectionState(tone,label,title){
   }
 }
 const onMacLoopback=document.documentElement.dataset.localDesktop==='on'&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname);
-function login(){data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
+function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStream();liveTaskStreams.clear();data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
   if(onMacLoopback){
     setConnectionState('warn', '本机工作台', '点击重新进入本机桌面工作台');
     root.innerHTML='<section class="login"><h1>在这台 Mac 上打开工作台</h1>'+hint('双击「打开电脑工作台.command」即可进入。')+button('重新进入','desktoplogin')+'</section>';return;

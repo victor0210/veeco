@@ -5507,6 +5507,7 @@ function render(opts={}){
   else if(page==='workflow'&&typeof wireWorkflowHubEvents==='function')wireWorkflowHubEvents(root);
   if(page==='skills'&&typeof wireSkillsView==='function')wireSkillsView(root);
   if(typeof updateLiveClocks==='function')updateLiveClocks();
+  if(typeof syncTaskEventStream==='function')syncTaskEventStream();
   if(page==='office'&&typeof officeState!=='undefined'&&officeState.briefingTaskId){
     const bBody=document.querySelector('#officeBriefingBubble .briefing-body');
     const sKey=bBody?.dataset.scrollKey||'';

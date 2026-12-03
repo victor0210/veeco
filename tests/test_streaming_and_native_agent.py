@@ -1,0 +1,361 @@
+"""Tests for M1 (SSE stream bus + auto-brief single-stage collapse),
+M2 (Veeco Native Streaming Agent + local tools), and M3 (Claude stream-json + external model injection).
+"""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+from workbench import claude_client, native_agent, stream_bus
+from workbench.server import handler
+from workbench.store import Store, confirm, create_candidate, digest, now, task_phases
+
+
+class StreamingAndNativeAgentTests(unittest.TestCase):
+    def test_stream_bus_snapshot_and_live_fanout(self) -> None:
+        tid = "t-bus-001"
+        stream_bus.clear(tid)
+        stream_bus.start_stage(tid, phase="直接回复", runner="model:deepseek", model="deepseek-chat", transport="native_stream")
+        stream_bus.publish(tid, "thinking_delta", {"delta": "先看问题"})
+        stream_bus.publish(tid, "tool_start", {"name": "read_file", "label": "读取文件 demo.txt"})
+        stream_bus.publish(tid, "tool_end", {"name": "read_file", "label": "读取文件 demo.txt", "ok": True})
+        stream_bus.publish(tid, "text_delta", {"delta": "你好"})
+
+        with stream_bus.subscribe(tid) as (snap, q):
+            self.assertIsNotNone(snap)
+            self.assertEqual(snap["text"], "你好")
+            self.assertEqual(snap["thinking"], "先看问题")
+            self.assertEqual(len(snap["tools"]), 1)
+            self.assertEqual(snap["tools"][0]["status"], "ok")
+
+            stream_bus.publish(tid, "text_delta", {"delta": "世界"})
+            stream_bus.publish(tid, "done", {"tid": tid, "status": "done"})
+            ev1 = q.get(timeout=2)
+            ev2 = q.get(timeout=2)
+            self.assertEqual(ev1["event"], "text_delta")
+            self.assertEqual(ev1["data"]["delta"], "世界")
+            self.assertEqual(ev2["event"], "done")
+        stream_bus.clear(tid)
+
+    def test_auto_inferred_brief_skips_redundant_self_review_while_explicit_brief_keeps_two_stages(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(folder)
+            with store.tx() as db:
+                cid_auto = create_candidate(db, {
+                    "line": "personal",
+                    "title": "整理同步结论",
+                    "body": "帮我整理一下今天同步会的三个重点结论",
+                    "flow": "auto",
+                    "agent": "antigravity",
+                    "reviewer": "antigravity",
+                })
+                confirm(db, [{"id": cid_auto, "version": 1}])
+                phases_auto = task_phases(db, cid_auto, "brief")
+
+                cid_explicit = create_candidate(db, {
+                    "line": "personal",
+                    "title": "显式双阶段",
+                    "body": "显式要求 brief 双阶段交付",
+                    "flow": "brief",
+                    "agent": "antigravity",
+                    "reviewer": "antigravity",
+                })
+                confirm(db, [{"id": cid_explicit, "version": 1}])
+                phases_explicit = task_phases(db, cid_explicit, "brief")
+
+                db.execute("INSERT INTO targets(id,line,name,path,kind) VALUES('tgt1','personal','外部群','/tmp/out.md','markdown')")
+                cid_target = create_candidate(db, {
+                    "line": "personal",
+                    "title": "带外部目标",
+                    "body": "整理今天同步结论并发群",
+                    "flow": "auto",
+                    "agent": "antigravity",
+                    "reviewer": "antigravity",
+                    "target": "tgt1",
+                })
+                confirm(db, [{"id": cid_target, "version": 1}])
+                phases_target = task_phases(db, cid_target, "brief")
+
+            self.assertEqual(phases_auto, ["直接回复"])
+            self.assertEqual(phases_explicit, ["交付草稿", "验收"])
+            self.assertEqual(phases_target, ["交付草稿", "验收"])
+
+    def test_sse_http_endpoint_streams_live_events(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(folder)
+            with store.tx() as db:
+                db.execute("INSERT INTO sessions(token,until,id,name) VALUES(?,?,?,?)", (digest("tok-sse"), now() + 3600, "s1", "test"))
+                tid = create_candidate(db, {"line": "personal", "title": "SSE 测试", "flow": "quick", "agent": "codex"})
+                confirm(db, [{"id": tid, "version": 1}])
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
+            port = httpd.server_address[1]
+            t_srv = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t_srv.start()
+            try:
+                stream_bus.clear(tid)
+                stream_bus.start_stage(tid, phase="直接回复", runner="model:deepseek", transport="native_stream")
+                stream_bus.publish(tid, "text_delta", {"delta": "Hello "})
+
+                def _emit_later():
+                    time.sleep(0.15)
+                    stream_bus.publish(tid, "text_delta", {"delta": "Veeco!"})
+                    stream_bus.publish(tid, "done", {"tid": tid, "status": "done"})
+
+                threading.Thread(target=_emit_later, daemon=True).start()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/task/{tid}/stream",
+                    headers={"Cookie": "apliot=tok-sse", "Authorization": "Bearer tok-sse"},
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                    body = resp.read().decode("utf-8")
+                self.assertIn("event: snapshot", body)
+                self.assertIn("Hello ", body)
+                self.assertIn("event: text_delta", body)
+                self.assertIn("Veeco!", body)
+                self.assertIn("event: done", body)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                stream_bus.clear(tid)
+
+    def test_local_workspace_tools_scoping_and_sandbox(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            tools = native_agent.LocalWorkspaceTools(ws, allow_write=True, allow_shell=True)
+            ok, _ = tools.execute("write_file", {"path": "sub/demo.txt", "content": "alpha\nbeta\ngamma\n"})
+            self.assertTrue(ok)
+            ok, read_out = tools.execute("read_file", {"path": "sub/demo.txt", "start_line": 1, "end_line": 3})
+            self.assertTrue(ok)
+            self.assertIn("2: beta", read_out)
+
+            ok, edit_out = tools.execute("edit_file", {"path": "sub/demo.txt", "target": "beta", "replacement": "BETA_OK"})
+            self.assertTrue(ok)
+            self.assertIn("已更新", edit_out)
+
+            ok, grep_out = tools.execute("grep_files", {"pattern": "BETA_OK"})
+            self.assertTrue(ok)
+            self.assertIn("sub/demo.txt:2", grep_out)
+
+            ok, glob_out = tools.execute("glob_files", {"pattern": "*.txt"})
+            self.assertTrue(ok)
+            self.assertIn("sub/demo.txt", glob_out)
+
+            ok, sh_out = tools.execute("run_shell", {"command": "echo hi-veeco"})
+            self.assertTrue(ok)
+            self.assertIn("hi-veeco", sh_out)
+
+            # Path traversal & dangerous shell blocked
+            ok, esc_out = tools.execute("read_file", {"path": "../../etc/passwd"})
+            self.assertFalse(ok)
+            self.assertIn("越界", esc_out)
+
+            ok, bad_sh = tools.execute("run_shell", {"command": "sudo rm -rf /"})
+            self.assertFalse(ok)
+            self.assertIn("安全护栏", bad_sh)
+
+            # Sandbox blocks write & shell
+            ro = native_agent.LocalWorkspaceTools(ws, allow_write=False, allow_shell=False)
+            self.assertNotIn("write_file", ro.tool_names())
+            self.assertNotIn("run_shell", ro.tool_names())
+            ok, ro_msg = ro.execute("write_file", {"path": "x.txt", "content": "1"})
+            self.assertFalse(ok)
+            self.assertIn("禁止", ro_msg)
+
+    def test_native_agent_openai_and_anthropic_streaming_tool_loop(self) -> None:
+        turn_counter = {"openai": 0}
+        seen_anthropic_req: list[dict] = []
+
+        class _MockLLMHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                if self.path.endswith("/chat/completions"):
+                    turn_counter["openai"] += 1
+                    if turn_counter["openai"] == 1:
+                        chunks = [
+                            {"choices": [{"delta": {"reasoning_content": "先读文件核实"}}]},
+                            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "read_file", "arguments": '{"path":'}}]}}]},
+                            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"hello.txt"}'}}]}}]},
+                            {"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 25, "prompt_tokens_details": {"cached_tokens": 80}}},
+                        ]
+                    else:
+                        chunks = [
+                            {"choices": [{"delta": {"content": "文件内容是："}}]},
+                            {"choices": [{"delta": {"content": "Veeco Fast!"}}]},
+                            {"choices": [], "usage": {"prompt_tokens": 180, "completion_tokens": 15, "prompt_tokens_details": {"cached_tokens": 120}}},
+                        ]
+                    for ch in chunks:
+                        self.wfile.write(f"data: {json.dumps(ch, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                elif self.path.endswith("/messages"):
+                    seen_anthropic_req.append(body)
+                    evs = [
+                        ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 200, "cache_read_input_tokens": 150}}}),
+                        ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+                        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "快速思考"}}),
+                        ("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+                        ("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Anthropic 流式命中缓存"}}),
+                        ("message_delta", {"type": "message_delta", "usage": {"output_tokens": 18}}),
+                    ]
+                    for name, obj in evs:
+                        self.wfile.write(f"event: {name}\ndata: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockLLMHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                ws = Path(folder)
+                (ws / "hello.txt").write_text("Veeco Fast!", encoding="utf-8")
+                tid = "t-native-openai"
+                stream_bus.clear(tid)
+                res = native_agent.run_native_agent_stage(
+                    {"id": tid, "phase": "交付草稿", "flow": "brief", "line": "personal"},
+                    "读取 hello.txt 并告诉我内容",
+                    False,
+                    lambda: True,
+                    provider_cfg={
+                        "id": "deepseek",
+                        "label": "DeepSeek",
+                        "protocol": "openai",
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                        "model": "deepseek-flash",
+                        "_secret": "sk-test",
+                    },
+                    effective_mode="full",
+                    work_dir=ws,
+                    runner="model:deepseek",
+                )
+                self.assertEqual(res["output"], "文件内容是：Veeco Fast!")
+                self.assertEqual(res["_perf"]["transport"], "native_stream")
+                self.assertEqual(res["usage"]["cache_read_tokens"], 200)
+                snap = stream_bus.get_snapshot(tid)
+                self.assertIsNotNone(snap)
+                self.assertIn("Veeco Fast!", snap["text"])
+                self.assertEqual(len(snap["tools"]), 1)
+                self.assertEqual(snap["tools"][0]["name"], "read_file")
+                stream_bus.clear(tid)
+
+                # Anthropic streaming + Prompt Caching check
+                tid_ant = "t-native-ant"
+                stream_bus.clear(tid_ant)
+                res_a = native_agent.run_native_agent_stage(
+                    {"id": tid_ant, "phase": "直接回复", "flow": "quick", "line": "personal"},
+                    "你好",
+                    False,
+                    lambda: True,
+                    provider_cfg={
+                        "id": "anthropic",
+                        "label": "Anthropic",
+                        "protocol": "anthropic",
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                        "model": "claude-sonnet-4-5",
+                        "_secret": "sk-ant-test",
+                    },
+                    effective_mode="full",
+                    work_dir=ws,
+                    runner="model:anthropic",
+                )
+                self.assertEqual(res_a["output"], "Anthropic 流式命中缓存")
+                self.assertEqual(res_a["usage"]["cache_read_tokens"], 150)
+                self.assertTrue(seen_anthropic_req)
+                sys_blocks = seen_anthropic_req[0].get("system")
+                self.assertIsInstance(sys_blocks, list)
+                self.assertEqual(sys_blocks[0].get("cache_control"), {"type": "ephemeral"})
+                stream_bus.clear(tid_ant)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_claude_stream_json_session_resume_and_external_model_env(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            args_log = ws / "args.log"
+            fake_bin = ws / "fake-claude"
+            fake_bin.write_text(
+                f"""#!/usr/bin/env python3
+import json, os, sys
+with open({str(args_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps({{"argv": sys.argv[1:], "base": os.environ.get("ANTHROPIC_BASE_URL", ""), "model": os.environ.get("ANTHROPIC_MODEL", "")}}) + "\\n")
+_ = sys.stdin.read()
+events = [
+    {{"type": "system", "subtype": "init", "session_id": "sess-xyz-1", "model": os.environ.get("ANTHROPIC_MODEL") or "deepseek-flash"}},
+    {{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "thinking_delta", "thinking": "思考中\\n"}}}}}},
+    {{"type": "stream_event", "event": {{"type": "content_block_start", "content_block": {{"type": "tool_use", "name": "Read"}}}}}},
+    {{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "飞快"}}}}}},
+    {{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "回复"}}}}}},
+    {{"type": "result", "session_id": "sess-xyz-1", "is_error": False, "result": "飞快回复", "usage": {{"input_tokens": 500, "output_tokens": 40, "cache_read_input_tokens": 420}}}},
+]
+for e in events:
+    print(json.dumps(e, ensure_ascii=False), flush=True)
+""",
+                encoding="utf-8",
+            )
+            fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+
+            tid = "t-claude-stream-1"
+            claude_client.clear_task_session(tid)
+            streamed: list[tuple[str, dict]] = []
+            ext_cfg = {
+                "protocol": "anthropic",
+                "base_url": "https://api.example.com/anthropic/v1/messages",
+                "model": "deepseek-flash",
+                "_secret": "sk-ext-123",
+            }
+            r1 = claude_client.run_claude_stream_turn(
+                claude_bin=str(fake_bin),
+                tid=tid,
+                prompt="hello",
+                work_dir=str(ws),
+                full_local=True,
+                env=dict(os.environ),
+                external_provider_cfg=ext_cfg,
+                on_stream_event=lambda ev, d: streamed.append((ev, d)),
+            )
+            self.assertEqual(r1["text"], "飞快回复")
+            self.assertFalse(r1["resumed"])
+            self.assertEqual(r1["session_id"], "sess-xyz-1")
+            self.assertEqual(r1["usage"]["cache_read_tokens"], 420)
+            self.assertTrue(any(ev == "text_delta" and d.get("delta") == "飞快" for ev, d in streamed))
+            self.assertTrue(any(ev == "tool_start" and d.get("name") == "Read" for ev, d in streamed))
+
+            # Second turn automatically resumes session_id!
+            r2 = claude_client.run_claude_stream_turn(
+                claude_bin=str(fake_bin),
+                tid=tid,
+                prompt="继续",
+                work_dir=str(ws),
+                full_local=True,
+                env=dict(os.environ),
+                external_provider_cfg=ext_cfg,
+            )
+            self.assertTrue(r2["resumed"])
+            calls = [json.loads(ln) for ln in args_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0]["base"], "https://api.example.com/anthropic")
+            self.assertEqual(calls[0]["model"], "deepseek-flash")
+            self.assertNotIn("--resume", calls[0]["argv"])
+            self.assertIn("--resume", calls[1]["argv"])
+            self.assertIn("sess-xyz-1", calls[1]["argv"])
+            claude_client.clear_task_session(tid)
+
+
+if __name__ == "__main__":
+    unittest.main()

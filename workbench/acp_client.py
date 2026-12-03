@@ -360,6 +360,7 @@ class _AcpWorker:
         idle_timeout: float = 0.0,
         max_wall: float = 0.0,
         on_live_update: Callable[[str, list[str]], None] | None = None,
+        on_stream_event: Callable[[str, dict], None] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             was_warm, init_ms = self.ensure_started()
@@ -496,6 +497,11 @@ class _AcpWorker:
                             if not first_output_mono:
                                 first_output_mono = time.monotonic()
                             text_chunks.append(txt)
+                            if on_stream_event is not None:
+                                try:
+                                    on_stream_event("text_delta", {"delta": txt})
+                                except Exception:
+                                    pass
                 elif kind == "agent_thought_chunk":
                     content = upd.get("content") or {}
                     if isinstance(content, dict) and content.get("type") == "text":
@@ -503,6 +509,11 @@ class _AcpWorker:
                         if txt:
                             if not first_output_mono:
                                 first_output_mono = time.monotonic()
+                            if on_stream_event is not None:
+                                try:
+                                    on_stream_event("thinking_delta", {"delta": txt})
+                                except Exception:
+                                    pass
                             thought_buf.append(txt)
                             joined = "".join(thought_buf)
                             if "\n" in joined:
@@ -518,6 +529,11 @@ class _AcpWorker:
                     lbl = _extract_tool_label(upd)
                     if lbl:
                         _push_live(lbl)
+                        if on_stream_event is not None:
+                            try:
+                                on_stream_event("tool_start", {"label": lbl, "name": str(upd.get("title") or upd.get("name") or "")[:64]})
+                            except Exception:
+                                pass
 
             if tid:
                 with _ACTIVE_SESSIONS_LOCK:
@@ -624,6 +640,7 @@ def run_agy_acp_turn(
     idle_timeout: float = 0.0,
     max_wall: float = 0.0,
     on_live_update: Callable[[str, list[str]], None] | None = None,
+    on_stream_event: Callable[[str, dict], None] | None = None,
 ) -> dict[str, Any]:
     worker = _get_worker(agy_bin, full_local=full_local, env=env, lane=lane)
     return worker.run_turn(
@@ -639,6 +656,7 @@ def run_agy_acp_turn(
         idle_timeout=idle_timeout,
         max_wall=max_wall,
         on_live_update=on_live_update,
+        on_stream_event=on_stream_event,
     )
 
 

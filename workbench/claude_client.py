@@ -1,0 +1,429 @@
+"""Claude Code CLI streaming client (`--output-format stream-json`) with
+per-task `--resume` session reuse and non-destructive external model injection.
+"""
+from __future__ import annotations
+
+from collections import deque
+import json
+import os
+from pathlib import Path
+import queue
+import signal
+import subprocess
+import threading
+import time
+from typing import Any, Callable
+
+from .store import Problem
+
+_LOCK = threading.Lock()
+_ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
+_TASK_SESSIONS: dict[str, str] = {}
+_MAX_SESSION_CACHE = 128
+
+
+class ClaudeStreamUnavailableError(RuntimeError):
+    """Raised when Claude CLI cannot run in stream-json mode; caller may fall back."""
+
+
+def is_enabled() -> bool:
+    raw = (os.getenv("APLIOT_CLAUDE_STREAM") or "1").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
+def get_task_session(tid: str) -> str:
+    clean = str(tid or "").strip()
+    if not clean:
+        return ""
+    with _LOCK:
+        return _TASK_SESSIONS.get(clean, "")
+
+
+def set_task_session(tid: str, session_id: str) -> None:
+    clean = str(tid or "").strip()
+    sid = str(session_id or "").strip()
+    if not clean or not sid:
+        return
+    with _LOCK:
+        _TASK_SESSIONS[clean] = sid
+        if len(_TASK_SESSIONS) > _MAX_SESSION_CACHE:
+            oldest = next(iter(_TASK_SESSIONS))
+            _TASK_SESSIONS.pop(oldest, None)
+
+
+def clear_task_session(tid: str) -> None:
+    clean = str(tid or "").strip()
+    if not clean:
+        return
+    with _LOCK:
+        _TASK_SESSIONS.pop(clean, None)
+
+
+def build_claude_env_for_provider(
+    base_env: dict[str, str],
+    external_provider_cfg: dict | None = None,
+) -> dict[str, str]:
+    """Return a subprocess env dict with optional Anthropic-compatible external model injection.
+
+    Never mutates `~/.claude/settings.json`; overrides stay strictly scoped to the child process.
+    """
+    env = dict(base_env or os.environ)
+    if not isinstance(external_provider_cfg, dict):
+        return env
+    proto = str(external_provider_cfg.get("protocol") or "anthropic").strip().lower()
+    if proto != "anthropic":
+        return env
+    base_url = str(external_provider_cfg.get("base_url") or "").strip().rstrip("/")
+    secret = str(external_provider_cfg.get("_secret") or external_provider_cfg.get("api_key") or "").strip()
+    model = str(external_provider_cfg.get("model") or "").strip()
+    if base_url:
+        if base_url.endswith("/v1/messages"):
+            base_url = base_url[: -len("/v1/messages")]
+        elif base_url.endswith("/messages"):
+            base_url = base_url[: -len("/messages")]
+        env["ANTHROPIC_BASE_URL"] = base_url
+    if secret:
+        env["ANTHROPIC_AUTH_TOKEN"] = secret
+        env["ANTHROPIC_API_KEY"] = secret
+    if model:
+        env["ANTHROPIC_MODEL"] = model
+        env["ANTHROPIC_SMALL_FAST_MODEL"] = model
+    return env
+
+
+def cancel_task(tid: str) -> bool:
+    clean = str(tid or "").strip()
+    if not clean:
+        return False
+    with _LOCK:
+        proc = _ACTIVE_PROCS.get(clean)
+    if proc is None or proc.poll() is not None:
+        return False
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    return True
+
+
+def _extract_usage(raw_usage: dict | None) -> dict[str, Any]:
+    if not isinstance(raw_usage, dict):
+        return {}
+    in_tok = int(raw_usage.get("input_tokens") or 0)
+    out_tok = int(raw_usage.get("output_tokens") or 0)
+    cache_read = int(raw_usage.get("cache_read_input_tokens") or 0)
+    cache_write = int(raw_usage.get("cache_creation_input_tokens") or 0)
+    if not (in_tok or out_tok or cache_read or cache_write):
+        return {}
+    return {
+        "input_tokens": max(0, in_tok),
+        "output_tokens": max(0, out_tok),
+        "cache_read_tokens": max(0, cache_read),
+        "cache_write_tokens": max(0, cache_write),
+        "cache_reported": bool("cache_read_input_tokens" in raw_usage or "cache_creation_input_tokens" in raw_usage),
+    }
+
+
+def _kill_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
+def run_claude_stream_turn(
+    *,
+    claude_bin: str,
+    tid: str,
+    prompt: str,
+    work_dir: str,
+    full_local: bool,
+    env: dict[str, str],
+    model: str = "",
+    effort: str = "",
+    context_window: str = "",
+    mcp_cfg_file: str = "",
+    external_provider_cfg: dict | None = None,
+    resume_session: bool = True,
+    still_owned: Callable[[], bool] | None = None,
+    idle_timeout: float = 0.0,
+    max_wall: float = 0.0,
+    on_live_update: Callable[[str, list[str]], None] | None = None,
+    on_stream_event: Callable[[str, dict], None] | None = None,
+) -> dict[str, Any]:
+    """Execute one Claude Code turn in streaming NDJSON mode (`stream-json`)."""
+    t0 = time.monotonic()
+    first_mono = 0.0
+    prev_sid = get_task_session(tid) if resume_session else ""
+
+    args: list[str] = [
+        claude_bin,
+        "-p",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+    ]
+    if full_local:
+        args.extend(["--permission-mode", "bypassPermissions"])
+        if mcp_cfg_file:
+            args.extend(["--strict-mcp-config", "--mcp-config", mcp_cfg_file])
+    else:
+        args.extend(["--tools", ""])
+    if prev_sid:
+        args.extend(["--resume", prev_sid])
+    if model:
+        args.extend(["--model", model])
+    if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+        args.extend(["--effort", effort])
+    if context_window:
+        args.extend(["--autocompact", context_window])
+
+    proc_env = build_claude_env_for_provider(env, external_provider_cfg)
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=work_dir,
+            env=proc_env,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise ClaudeStreamUnavailableError(f"无法启动 claude stream-json: {exc}") from exc
+
+    if tid:
+        with _LOCK:
+            _ACTIVE_PROCS[tid] = proc
+
+    msg_q: queue.Queue = queue.Queue()
+    err_tail: deque[str] = deque(maxlen=24)
+
+    def _read_stdout():
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                ln = raw.decode("utf-8", "replace").strip()
+                if not ln:
+                    continue
+                try:
+                    obj = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                msg_q.put(("msg", obj))
+        except Exception as exc:
+            msg_q.put(("err", str(exc)))
+        finally:
+            msg_q.put(("eof", None))
+
+    def _read_stderr():
+        try:
+            assert proc.stderr is not None
+            for raw in proc.stderr:
+                ln = raw.decode("utf-8", "replace").strip()
+                if ln:
+                    err_tail.append(ln[:240])
+        except Exception:
+            pass
+
+    threading.Thread(target=_read_stdout, daemon=True, name="claude-stream-out").start()
+    threading.Thread(target=_read_stderr, daemon=True, name="claude-stream-err").start()
+
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(prompt.encode("utf-8"))
+            proc.stdin.close()
+    except OSError:
+        pass
+
+    text_chunks: list[str] = []
+    fallback_text = ""
+    live_lines: list[str] = []
+    thought_buf: list[str] = []
+    session_id = prev_sid
+    effective_model = model
+    usage_norm: dict[str, Any] = {}
+    is_error_result = False
+    error_detail = ""
+    last_activity = time.monotonic()
+
+    def _push_live(line_text: str) -> None:
+        clean_ln = " ".join(str(line_text or "").split()).strip()[:130]
+        if not clean_ln:
+            return
+        if not live_lines or live_lines[-1] != clean_ln:
+            live_lines.append(clean_ln)
+            if len(live_lines) > 20:
+                del live_lines[:-20]
+        if on_live_update is not None:
+            try:
+                on_live_update(clean_ln, list(live_lines[-12:]))
+            except Exception:
+                pass
+
+    try:
+        while True:
+            if still_owned is not None and not still_owned():
+                _kill_proc(proc)
+                raise Problem("任务已暂停或领取失效", 409)
+            now_mono = time.monotonic()
+            if max_wall > 0 and (now_mono - t0) > max_wall:
+                _kill_proc(proc)
+                raise Problem(f"Claude 执行超过最大时长 {int(max_wall)} 秒", 504)
+            if idle_timeout > 0 and (now_mono - last_activity) > idle_timeout:
+                _kill_proc(proc)
+                raise Problem(f"Claude 连续 {int(idle_timeout)} 秒无输出，已自动中止", 504)
+
+            try:
+                kind, payload = msg_q.get(timeout=0.35)
+            except queue.Empty:
+                if proc.poll() is not None:
+                    break
+                continue
+
+            if kind == "eof":
+                break
+            if kind == "err":
+                error_detail = str(payload or "")
+                break
+            if not isinstance(payload, dict):
+                continue
+
+            last_activity = time.monotonic()
+            mtype = str(payload.get("type") or "")
+            if payload.get("session_id"):
+                session_id = str(payload["session_id"])
+
+            if mtype == "system":
+                if payload.get("model"):
+                    effective_model = str(payload["model"])
+            elif mtype == "stream_event":
+                ev = payload.get("event") or {}
+                if not isinstance(ev, dict):
+                    continue
+                etype = str(ev.get("type") or "")
+                if etype == "content_block_start":
+                    blk = ev.get("content_block") or {}
+                    if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                        tname = str(blk.get("name") or "")
+                        if tname:
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            lbl = f"调用工具 {tname}"
+                            _push_live(lbl)
+                            if on_stream_event is not None:
+                                on_stream_event("tool_start", {"name": tname, "label": lbl})
+                elif etype == "content_block_delta":
+                    delta = ev.get("delta") or {}
+                    if not isinstance(delta, dict):
+                        continue
+                    dtype = str(delta.get("type") or "")
+                    if dtype == "text_delta":
+                        txt = str(delta.get("text") or "")
+                        if txt:
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            text_chunks.append(txt)
+                            if on_stream_event is not None:
+                                on_stream_event("text_delta", {"delta": txt})
+                    elif dtype == "thinking_delta":
+                        th = str(delta.get("thinking") or "")
+                        if th:
+                            if not first_mono:
+                                first_mono = time.monotonic()
+                            if on_stream_event is not None:
+                                on_stream_event("thinking_delta", {"delta": th})
+                            thought_buf.append(th)
+                            joined = "".join(thought_buf)
+                            if "\n" in joined:
+                                parts = joined.split("\n")
+                                thought_buf.clear()
+                                thought_buf.append(parts[-1])
+                                for ln in parts[:-1]:
+                                    if ln.strip():
+                                        _push_live(ln)
+            elif mtype == "assistant":
+                msg_obj = payload.get("message") or {}
+                if isinstance(msg_obj, dict):
+                    if msg_obj.get("model"):
+                        effective_model = str(msg_obj["model"])
+                    u = _extract_usage(msg_obj.get("usage"))
+                    if u:
+                        usage_norm = u
+                    for blk in msg_obj.get("content") or []:
+                        if not isinstance(blk, dict):
+                            continue
+                        if blk.get("type") == "text" and blk.get("text") and not text_chunks:
+                            fallback_text = str(blk["text"])
+                        elif blk.get("type") == "tool_use" and blk.get("name"):
+                            lbl = f"调用工具 {blk['name']}"
+                            _push_live(lbl)
+            elif mtype == "result":
+                if payload.get("is_error"):
+                    is_error_result = True
+                    error_detail = str(payload.get("result") or payload.get("error") or "Claude 返回错误")
+                elif payload.get("result") and not text_chunks:
+                    fallback_text = str(payload["result"])
+                u = _extract_usage(payload.get("usage"))
+                if u:
+                    usage_norm = u
+
+        rc = proc.wait(timeout=5)
+    finally:
+        if tid:
+            with _LOCK:
+                if _ACTIVE_PROCS.get(tid) is proc:
+                    _ACTIVE_PROCS.pop(tid, None)
+        _kill_proc(proc)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+    final_text = ("".join(text_chunks) or fallback_text).strip()
+    if rc != 0 and not final_text:
+        err_msg = error_detail or " | ".join(list(err_tail)[-4:])
+        if prev_sid and ("session" in err_msg.lower() or "resume" in err_msg.lower()):
+            clear_task_session(tid)
+        if "unknown option" in err_msg.lower() or "stream-json" in err_msg.lower():
+            raise ClaudeStreamUnavailableError(err_msg)
+        raise Problem(f"Claude 执行失败（exit {rc}）：{err_msg[:240]}", 502)
+    if is_error_result and not final_text:
+        raise Problem(f"Claude 执行失败：{error_detail[:240]}", 502)
+
+    if session_id and tid:
+        set_task_session(tid, session_id)
+    if usage_norm and on_stream_event is not None:
+        on_stream_event("usage", {"usage": usage_norm, "model": effective_model})
+
+    wall_ms = int((time.monotonic() - t0) * 1000)
+    ttfo_ms = int(((first_mono or time.monotonic()) - t0) * 1000)
+    return {
+        "text": final_text,
+        "session_id": session_id,
+        "resumed": bool(prev_sid and session_id == prev_sid),
+        "model": effective_model,
+        "usage": usage_norm,
+        "ttfo_ms": ttfo_ms,
+        "runner_wall_ms": wall_ms,
+    }

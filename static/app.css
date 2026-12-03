@@ -14124,3 +14124,31 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
     height: 36px;
   }
 }
+
+/* Live SSE token streaming draft in sessionView */
+.session-live-draft {
+  margin-top: 8px;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.session-live-draft.is-empty {
+  display: none;
+}
+.session-live-draft > p:last-of-type {
+  display: inline;
+}
+.live-stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--ink-2);
+  animation: apStreamCaret 0.9s steps(2, start) infinite;
+}
+@keyframes apStreamCaret {
+  0%, 49% { opacity: 0.85; }
+  50%, 100% { opacity: 0.12; }
+}

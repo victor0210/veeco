@@ -191,7 +191,14 @@ function _dbgRenderDetailPane(rep) {
           </div>
           <div class="dbg-wf-rows">${rStages.map(s => {
             const runnerLbl = names[s.runner] || s.runner || '未知';
-            const transportLbl = s.transport === 'acp_warm' ? 'ACP 热连接' : (s.transport === 'acp_cold' ? 'ACP 首次初始化' : '');
+            const transportMap = {
+              acp_warm: 'ACP 热连接',
+              acp_cold: 'ACP 首次初始化',
+              native_stream: 'Veeco 原生流式',
+              claude_stream: 'Claude 流式',
+              claude_stream_warm: 'Claude 热会话',
+            };
+            const transportLbl = transportMap[s.transport] || '';
             const metaBadges = [
               `<span class="chip">${esc(runnerLbl)}</span>`,
               transportLbl ? `<span class="chip">${esc(transportLbl)}</span>` : '',

@@ -1,6 +1,7 @@
 """Transactional personal workspace store. All mutations run under BEGIN IMMEDIATE."""
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -167,9 +168,10 @@ def _is_routing_agent(agent: str) -> bool:
 def _sync_task_phases_for_confirm(db, tid: str, flow: str, agent: str) -> None:
     if db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone():
         return
+    c = db.execute("SELECT title,body,target,agent,reviewer FROM candidates WHERE id=?", (tid,)).fetchone()
+    routing: dict = {}
     if flow not in ("archive", "quick") and _is_routing_agent(agent):
         from . import providers, uploads
-        c = db.execute("SELECT title,body FROM candidates WHERE id=?", (tid,)).fetchone()
         atts = uploads.resolved_attachments(db, tid)
         mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + str(tid or ""),)).fetchone()
         task_mode = mode_row[0] if mode_row else "full"
@@ -185,6 +187,20 @@ def _sync_task_phases_for_confirm(db, tid: str, flow: str, agent: str) -> None:
         if flow == "brief" and routing.get("brief_plan_effective"):
             db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(BRIEF_PLANNED_PHASES, ensure_ascii=False)))
+            return
+    if flow == "brief" and os.getenv("APLIOT_BRIEF_SELF_REVIEW", "0").strip().lower() not in ("1", "true", "on"):
+        auto_inf = db.execute("SELECT value FROM meta WHERE key=?", ("auto_flow_inferred:" + str(tid or ""),)).fetchone()
+        has_target = bool(c and c["target"])
+        same_engine = bool(c and (c["reviewer"] in ("auto", c["agent"])))
+        distinct_role_rev = bool(
+            routing.get("mode") == "role"
+            and routing.get("reviewer")
+            and routing.get("reviewer") != "auto"
+            and routing.get("reviewer") != routing.get("executor")
+        )
+        if auto_inf and auto_inf["value"] == "1" and not has_target and same_engine and not distinct_role_rev:
+            db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(["直接回复"], ensure_ascii=False)))
             return
     db.execute("DELETE FROM meta WHERE key IN (?,?)", ("task_phases:" + tid, "task_stage_specs:" + tid))
 CATALOG = {
@@ -431,6 +447,8 @@ def create_candidate(db, data, source="手动", external=None):
     cid = uid()
     db.execute("""INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,created)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
+    if raw_flow in ("", "auto"):
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + cid, "1"))
     from . import knowledge
     knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=False)
     return cid
@@ -613,7 +631,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
     db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
     db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
     db.execute(
-        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             f"task_mode:{clean_id}",
             f"task_phases:{clean_id}",
@@ -623,6 +641,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             f"task_trace:{clean_id}",
             f"takeover:{clean_id}",
             f"ack:task:{clean_id}",
+            f"auto_flow_inferred:{clean_id}",
             f"archive:task:{clean_id}",
             f"archive:candidate:{clean_id}",
             f"pin:task:{clean_id}",
@@ -847,6 +866,12 @@ def task_action(db, tid, action, data):
         db.execute("""UPDATE tasks SET status=?,reason=?,wake=?,lease='',expires=0,tries=0,updated=? WHERE id=?""",
                    (state,reason,wake,now(),tid))
         event(db,tid,action,reason)
+        if action in ("pause", "stop", "wait"):
+            try:
+                from . import stream_bus
+                stream_bus.publish(tid, "done", {"tid": tid, "status": state})
+            except Exception:
+                pass
     else:
         raise Problem("未知动作")
 
@@ -1046,6 +1071,7 @@ def continue_task(db, tid, data):
         )
         if inferred_flow != "quick":
             next_flow = inferred_flow
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + tid, "1"))
             if not str(next_criteria or "").strip():
                 next_criteria = (
                     "逐字保留原文并校验内容摘要"
@@ -1817,6 +1843,11 @@ def finish(db, job, result=None, error=None):
         archive(db,tid,body,verdict,"工作台", draft_agent=draft_agent)
     db.execute("UPDATE tasks SET status=?,stage=stage+1,tries=0,lease='',reason='',wake=0,updated=? WHERE id=?",
                ("done" if last else "queued",now(),tid))
+    try:
+        from . import stream_bus
+        stream_bus.publish(tid, "done" if last else "stage_done", {"tid": tid, "stage": stage, "status": "done" if last else "queued"})
+    except Exception:
+        pass
     task_todolist.on_stage_finished(
         db, tid, stage=stage, phases=phases,
         status="done" if last else "queued",

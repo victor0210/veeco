@@ -1392,6 +1392,62 @@ def handler(store, secure=False, *, local_desktop=False):
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                 return
+            if not post and path.startswith("/api/task/") and path.endswith("/stream"):
+                tid = path.removeprefix("/api/task/").removesuffix("/stream").strip("/")
+                with store.tx() as db:
+                    self.session(db)
+                    t_row = one(db, "SELECT id,status,stage,revision FROM tasks WHERE id=?", (tid,))
+                from . import stream_bus
+                import queue as _q_mod
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+
+                def _write_sse(ev_name: str, payload_obj: dict) -> None:
+                    raw = f"event: {ev_name}\ndata: {json.dumps(payload_obj, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(raw)
+                    self.wfile.flush()
+
+                try:
+                    if t_row["status"] in ("done", "blocked", "paused"):
+                        _write_sse("done", {"tid": tid, "status": t_row["status"], "revision": int(t_row["revision"] or 0)})
+                        return
+                    with stream_bus.subscribe(tid) as (snap, sub_q):
+                        if snap is not None:
+                            _write_sse("snapshot", snap)
+                            if snap.get("done"):
+                                _write_sse("done", {"tid": tid, "status": "done"})
+                                return
+                        started_mono = time.monotonic()
+                        while time.monotonic() - started_mono < 900.0:
+                            try:
+                                item = sub_q.get(timeout=8.0)
+                            except _q_mod.Empty:
+                                with store.tx() as db:
+                                    cur_row = db.execute("SELECT status,revision FROM tasks WHERE id=?", (tid,)).fetchone()
+                                if not cur_row or cur_row["status"] in ("done", "blocked", "paused"):
+                                    _write_sse("done", {
+                                        "tid": tid,
+                                        "status": cur_row["status"] if cur_row else "deleted",
+                                        "revision": int(cur_row["revision"] or 0) if cur_row else 0,
+                                    })
+                                    return
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                                continue
+                            ev_name = str(item.get("event") or "status")
+                            ev_data = item.get("data") if isinstance(item.get("data"), dict) else {}
+                            _write_sse(ev_name, {**ev_data, "seq": item.get("seq", 0)})
+                            if ev_name in ("done", "error"):
+                                return
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
             headers = {}
             if post:
                 body_limit = 14_500_000 if path == "/api/artifact/upload" else (7_500_000 if path == "/api/office/upload" else 300000)
