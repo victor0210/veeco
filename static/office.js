@@ -582,10 +582,19 @@ function engineAvailability() {
     claude: list.includes('claude'),
     deepseek: list.includes('deepseek'),
     antigravity: list.includes('antigravity'),
+    gemini: list.includes('gemini'),
     grokbot: list.includes('grokbot') || grokLines.some(l => !line || l === line),
   };
   for (const id of list) {
-    if (typeof id === 'string' && id.startsWith('model:')) avail[id] = true;
+    if (typeof id === 'string' && (id.startsWith('model:') || id.startsWith('cli:') || id.startsWith('route:'))) avail[id] = true;
+  }
+  for (const ca of (Array.isArray(data?.providers?.custom_agents) ? data.providers.custom_agents : [])) {
+    if (ca?.id && ca.enabled && ca.installed !== false && !['auth_required', 'config_error', 'error', 'missing'].includes(ca.health_status)) {
+      avail[ca.id] = true;
+    }
+  }
+  for (const pr of (Array.isArray(data?.providers?.routing?.profiles) ? data.providers.routing.profiles : [])) {
+    if (pr?.id) avail['route:' + pr.id] = true;
   }
   return avail;
 }
@@ -7555,7 +7564,7 @@ function renderOfficeInspector(g, avail) {
     </div>
     <div class="office-drawer-body">
       ${stepperHtml}
-      ${!engOk && t.status !== 'done' ? `<div class="warn-box"><strong>${eng === 'deepseek' ? '纯文本 DeepSeek 执行器已禁用' : '当前节点缺少执行入口：' + esc(eng)}</strong><p class="hint">${eng === 'deepseek' ? '默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。' : eng === 'grokbot' ? '请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或联系支持切换可用引擎。' : '请前往「接入与设置」检查对应 CLI 或 API Key 配置。'}</p><div>${button('前往接入与设置', 'page', 'settings', 'btn-sm')}</div></div>` : ''}
+      ${!engOk && !['done', 'running', 'publishing'].includes(t.status) ? `<div class="warn-box"><strong>${eng === 'deepseek' ? '纯文本 DeepSeek 执行器已禁用' : '当前节点暂不可用：' + esc(typeof agentDisplayLabel === 'function' ? agentDisplayLabel(eng) : eng)}</strong><p class="hint">${eng === 'deepseek' ? '默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。' : eng === 'grokbot' ? '请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或联系支持切换可用引擎。' : '请前往「设置 → 本机 Agent」完成登录/修复，或在下方切换其他可用 Agent。'}</p><div>${button('前往本机 Agent 设置', 'opensettings', 'set-sec-ai', 'btn-sm')}</div></div>` : ''}
       <div class="drawer-triage-card ${exc ? 'is-warn' : 'is-run'}">
         <div class="drawer-triage-head">
           <span class="drawer-triage-eyebrow">${exc ? '⚠ 需要你处理' : '● 当前进展'}</span>

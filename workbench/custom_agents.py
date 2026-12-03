@@ -708,6 +708,19 @@ def diagnose_custom_agent_error(raw_error: str, manifest: dict | None = None) ->
             "env_key_hint": env_key_hint,
         }
 
+    # 1b. Workspace directory trust prompt
+    if "workspace trust required" in low or "do you trust the contents" in low:
+        trust_cmd = f"{cmd_name or 'cursor-agent'} --trust -p OK" if not SHELL_META_RE.search(cmd_name or "") else ""
+        return {
+            "health_status": "config_error",
+            "health_summary": "当前工作目录尚未获得 CLI 信任授权",
+            "last_error": clean_err or cleaned_full[:240],
+            "fix_kind": "copy_cmd" if trust_cmd else "",
+            "fix_label": "复制授权命令" if trust_cmd else "",
+            "fix_command": trust_cmd,
+            "env_key_hint": env_key_hint,
+        }
+
     # 2. Authentication / expired token / missing API key
     auth_signals = (
         "authentication required",
@@ -1664,12 +1677,22 @@ def run_custom_cli_agent(
     timeout: int = 300,
     *,
     model_params: dict | None = None,
+    trust_workspace: bool = False,
+    readonly: bool = False,
 ) -> str:
     cmd = _resolve_command(str(manifest.get("command") or ""))
     if not cmd:
         raise Problem(f"自定义 Agent「{manifest.get('name') or manifest.get('id')}」命令未就绪：{manifest.get('command')}", 409)
     mode = str(manifest.get("prompt_mode") or "stdin").strip().lower()
     raw_args = _inject_custom_cli_model_args(manifest, list(manifest.get("args") or []), model_params)
+    slug = str(manifest.get("slug") or "").strip().lower()
+    if not slug and str(manifest.get("id") or "").startswith(CUSTOM_AGENT_PREFIX):
+        slug = str(manifest["id"])[len(CUSTOM_AGENT_PREFIX):].strip().lower()
+    if slug == "cursor_agent":
+        if readonly and "--mode" not in raw_args and "--plan" not in raw_args and not any(t.startswith("--mode=") for t in raw_args):
+            raw_args = ["--mode", "ask", *raw_args]
+        if trust_workspace and not any(t in ("--trust", "--yolo", "-f", "--force") for t in raw_args):
+            raw_args = ["--trust", *raw_args]
     cwd_str = str(cwd or os.getcwd())
 
     tmp_path = ""
@@ -1729,9 +1752,60 @@ def run_custom_cli_agent(
 
 def _probe_single_manifest(manifest: dict, timeout: int = 15) -> dict:
     t0 = time.monotonic()
+    if _is_cursor_agent_manifest(manifest):
+        cmd = _resolve_command(str(manifest.get("command") or ""))
+        label = str(manifest.get("name") or manifest.get("id") or "Cursor")
+        if not cmd:
+            diag = diagnose_custom_agent_error(f"未找到本机命令：{manifest.get('command')}", manifest)
+            return {"ok": False, "ms": 0, "preview": "", "error": diag["last_error"], **diag}
+        try:
+            st = subprocess.run(
+                [cmd, "status"],
+                env=_cli_subprocess_env(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=min(timeout, 10),
+                check=False,
+                shell=False,
+            )
+            st_out = strip_ansi_text((st.stdout or "").strip())
+            st_err = strip_ansi_text((st.stderr or "").strip())
+            combined = f"{st_out}\n{st_err}".strip()
+            low = combined.lower()
+            if st.returncode != 0 or any(k in low for k in ("not logged in", "authentication required", "please run", "unauthorized")):
+                ms = int((time.monotonic() - t0) * 1000)
+                diag = diagnose_custom_agent_error(combined or f"{label} 尚未登录", manifest)
+                return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
+            models = discover_custom_cli_models(manifest, force_refresh=True)
+            ms = int((time.monotonic() - t0) * 1000)
+            return {
+                "ok": True,
+                "ms": ms,
+                "preview": (st_out or "Logged in")[:200],
+                "error": "",
+                "health_status": "healthy",
+                "health_summary": "",
+                "fix_kind": "",
+                "fix_label": "",
+                "fix_command": "",
+                "env_key_hint": "",
+                "discovered_models": models,
+            }
+        except subprocess.TimeoutExpired:
+            ms = int((time.monotonic() - t0) * 1000)
+            diag = diagnose_custom_agent_error(f"{label} 状态检查超时", manifest)
+            return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            diag = diagnose_custom_agent_error(str(exc), manifest)
+            return {"ok": False, "ms": ms, "preview": "", "error": diag["last_error"], **diag}
     with tempfile.TemporaryDirectory(prefix="veeco-cli-test-") as td:
         try:
-            out = run_custom_cli_agent(manifest, "Reply with OK in one line.", td, timeout=timeout)
+            out = run_custom_cli_agent(
+                manifest, "Reply with OK in one line.", td,
+                timeout=timeout, trust_workspace=True, readonly=True,
+            )
             ms = int((time.monotonic() - t0) * 1000)
             clean_out = strip_ansi_text(out)
             return {

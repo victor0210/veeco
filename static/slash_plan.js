@@ -1717,15 +1717,15 @@
     const meter = detail?.context_meter || t?.context_meter;
     if (!meter || !meter.max_tokens) return '';
     const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
-    const handoffHtml = meter.engine_switched
-      ? `<span class="ap-handoff-chip" title="将自动装配同线无损交接快照">${_esc(meter.prev_engine)} → ${_esc(meter.current_engine)}</span>`
+    const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
+    const handoffTip = meter.engine_switched
+      ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
       : '';
     const compactBtn = Number(meter.pct || 0) >= 60
       ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
       : '';
-    return `<span class="ap-ctx-pill ${toneCls}" title="当前任务估算上下文占用（${_esc(meter.used_tokens)} / ${_esc(meter.max_tokens)} tokens）">
+    return `<span class="ap-ctx-pill ${toneCls}" title="当前任务估算上下文占用（${_esc(meter.used_tokens)} / ${_esc(meter.max_tokens)} tokens）${_esc(handoffTip)}">
       <span>${_esc(_formatTokCount(meter.used_tokens))} / ${_esc(_formatTokCount(meter.max_tokens))} · ${_esc(meter.pct)}%</span>
-      ${handoffHtml}
       ${compactBtn}
     </span>`;
   }

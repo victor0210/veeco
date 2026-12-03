@@ -1160,7 +1160,15 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             from . import custom_agents
             ca_timeout = _stage_max_wall_sec() or 14400
             ca_params = _resolve_runner_params(runner, job, ca_cfg)
-            ca_out = custom_agents.run_custom_cli_agent(ca_cfg, prompt, cwd_target, timeout=ca_timeout, model_params=ca_params)
+            ca_out = custom_agents.run_custom_cli_agent(
+                ca_cfg,
+                prompt,
+                cwd_target,
+                timeout=ca_timeout,
+                model_params=ca_params,
+                trust_workspace=True,
+                readonly=(effective_mode != "full"),
+            )
             if not still_owned():
                 raise Problem("任务已暂停或领取失效", 409)
             return _finalize_stage_result(ca_out, last)

@@ -748,8 +748,8 @@ function sessionView(){
     runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:''
   )}</div>`;
 
-  const engineWarn=!engOk&&t.status!=='done'
-    ?`<div class="warn-box"><strong>${eng==='deepseek'?'纯文本 DeepSeek 执行器已禁用':'当前节点缺少执行入口：'+esc(eng)}</strong><p class="hint">${eng==='deepseek'?'默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。':eng==='grokbot'?'请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或切换可用引擎。':'请前往「接入与设置」检查对应 CLI 或 API Key 配置。'}</p><div>${button('前往接入与设置','page','settings','btn-sm')}</div></div>`
+  const engineWarn=!engOk&&!['done','running','publishing'].includes(t.status)
+    ?`<div class="warn-box"><strong>${eng==='deepseek'?'纯文本 DeepSeek 执行器已禁用':'当前节点暂不可用：'+esc(profAlias)}</strong><p class="hint">${eng==='deepseek'?'默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。':eng==='grokbot'?'请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或切换可用引擎。':'请前往「设置 → 本机 Agent」完成登录/修复，或在下方切换其他可用 Agent。'}</p><div>${button('前往本机 Agent 设置','opensettings','set-sec-ai','btn-sm')}</div></div>`
     :'';
   const ctxMeterHtml=typeof renderContextMeterPill==='function'?renderContextMeterPill(t,detail):'';
 

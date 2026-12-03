@@ -681,6 +681,64 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
         self.assertEqual(custom_agents._human_cli_name("cursor-agent"), "Cursor")
         self.assertEqual(custom_agents._human_cli_name("mybot-cli"), "Mybot")
 
+    def test_cursor_agent_status_probe_syncs_health_and_models(self) -> None:
+        fake_cursor = self.root / "cursor-agent"
+        fake_cursor.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"status\" ]; then echo '✓ Logged in as dev@example.com'; exit 0; fi\n"
+            "if [ \"$1\" = \"--list-models\" ]; then printf 'Available models\\n\\ngpt-5.2 - GPT-5.2\\ncomposer-2.5 - Composer 2.5\\n'; exit 0; fi\n"
+            "echo OK\n",
+            encoding="utf-8",
+        )
+        fake_cursor.chmod(0o755)
+        _, req_json = self._start_http()
+        with patch("workbench.server.desktop.owner_browser", return_value=True):
+            req_json("/api/desktop/session", {})
+            req_json("/api/providers/agents/custom", {
+                "action": "save",
+                "slug": "cursor_agent",
+                "name": "Cursor",
+                "command": str(fake_cursor),
+                "args": ["-p", "{prompt}"],
+                "prompt_mode": "arg",
+            })
+            res = req_json("/api/providers/agents/custom", {"action": "test", "id": "cli:cursor_agent"})
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["health_status"], "healthy")
+            cur_item = next(c for c in res["state"]["providers"]["custom_agents"] if c["id"] == "cli:cursor_agent")
+            self.assertEqual(cur_item["health_status"], "healthy")
+            self.assertEqual([m["id"] for m in cur_item["models"]], ["gpt-5.2", "composer-2.5"])
+
+    def test_cursor_agent_workspace_trust_and_readonly_flags(self) -> None:
+        from workbench import custom_agents
+
+        echo_cursor = self.root / "cursor-echo"
+        echo_cursor.write_text("#!/bin/sh\necho \"$@\"\n", encoding="utf-8")
+        echo_cursor.chmod(0o755)
+        manifest = {
+            "id": "cli:cursor_agent",
+            "slug": "cursor_agent",
+            "name": "Cursor",
+            "command": str(echo_cursor),
+            "args": ["-p", "{prompt}"],
+            "prompt_mode": "arg",
+        }
+        out_full = custom_agents.run_custom_cli_agent(
+            manifest, "hi", self.root, trust_workspace=True, readonly=False
+        )
+        self.assertEqual(out_full.strip(), "-p --trust hi")
+        out_ro = custom_agents.run_custom_cli_agent(
+            manifest, "hi", self.root, trust_workspace=True, readonly=True
+        )
+        self.assertEqual(out_ro.strip(), "--mode ask -p --trust hi")
+
+        diag = custom_agents.diagnose_custom_agent_error(
+            "Cursor 执行失败 (1): Workspace Trust Required\nDo you trust the contents of this directory?",
+            manifest,
+        )
+        self.assertEqual(diag["health_status"], "config_error")
+        self.assertIn("信任", diag["health_summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

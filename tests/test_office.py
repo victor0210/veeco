@@ -1151,7 +1151,7 @@ class OfficeTests(unittest.TestCase):
             })
             confirm(db, [{"id": tid, "version": 1}])
             j0 = claim(db, {"codex"})
-            finish(db, j0, error="codex 退出码 1：旧错误详情")
+            finish(db, j0, error="codex 连接超时 (ETIMEDOUT)：旧错误详情")
             t_after_err = one(db, "SELECT status, tries, reason, wake FROM tasks WHERE id=?", (tid,))
             self.assertEqual(t_after_err["status"], "queued")
             self.assertIn("旧错误详情", t_after_err["reason"])

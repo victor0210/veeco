@@ -1947,12 +1947,48 @@ def detect_browser_takeover_output(output: str, runner: str = "", default_slot: 
     return {"slot": slot, "reason": txt[:300]}
 
 
-_NON_RETRYABLE_ERROR_RE = re.compile(
-    r"authentication required|please run ['\"]?[^'\"]*login|not logged in|invalid api[_ ]?key|"
-    r"incorrect api key|unauthorized|\(401\)|\(403\)|command not found|no such file or directory|"
-    r"enoent|未配置|未检测到|未找到.*(?:cli|命令)|需要登录|鉴权失败|api[_ ]?key.*(?:missing|invalid|required)",
+_PERMANENT_ERROR_RE = re.compile(
+    r"authentication required|please run ['\"]?[^'\"]*login|not logged in|login required|"
+    r"invalid[_ ]?api[_ ]?key|incorrect api key|missing api key|api[_ ]?key.*(?:missing|invalid|required)|"
+    r"unauthorized|forbidden|\(401\)|\(403\)|http (?:401|403)|accessdenied|"
+    r"credential.*expir|token.*expir|workspace trust required|do you trust the contents|pass --trust|"
+    r"permission denied|operation not permitted|eacces|eperm|sandbox.*denied|interactive.*required|"
+    r"insufficient_quota|billing_hard_limit|credit balance is too low|out of credits|"
+    r"command not found|no such file or directory|enoent|unknown option|unrecognized option|"
+    r"invalid argument|model_not_found|model is not supported|unrecognized key|config invalid|"
+    r"context_length_exceeded|maximum context length|prompt is too long|\(400\)|\(404\)|\(422\)|"
+    r"未配置|未检测到|未找到.*(?:cli|命令)|命令未就绪|需要登录|尚未登录|鉴权失败|凭证已过期|余额不足|额度已用尽|配额已耗尽",
     re.I,
 )
+
+_TRANSIENT_RETRYABLE_ERROR_RE = re.compile(
+    r"etimedout|econnreset|econnrefused|ehostunreach|enetunreach|epipe|eai_again|"
+    r"temporary failure in name resolution|getaddrinfo|name or service not known|"
+    r"connection (?:reset|refused|aborted|closed)|network is unreachable|remote end closed|"
+    r"incomplete read|chunkedencodingerror|broken pipe|ssl.*eof|tls handshake|"
+    r"stream.*(?:closed|interrupted|reset|ended prematurely)|timed out|timeout|"
+    r"rate[_ -]?limit|too many requests|\(429\)|http 429|status 429|overloaded|server_error|"
+    r"bad gateway|service unavailable|gateway timeout|temporarily unavailable|try again later|"
+    r"\((?:500|502|503|504|520|522|524)\)|http (?:500|502|503|504)|"
+    r"database is locked|sqlite_busy|resource temporarily unavailable|"
+    r"连接超时|执行超时|网络超时|请求超时|连接中断|连接被重置|网络异常|网络不可达|服务繁忙|请求过于频繁|触发限流|临时不可用",
+    re.I,
+)
+
+_RATE_LIMIT_RE = re.compile(r"rate[_ -]?limit|too many requests|\(429\)|http 429|status 429|请求过于频繁|触发限流", re.I)
+
+
+def is_transient_retryable_error(error: str) -> bool:
+    txt = str(error or "").strip()
+    if not txt or _PERMANENT_ERROR_RE.search(txt):
+        return False
+    return bool(_TRANSIENT_RETRYABLE_ERROR_RE.search(txt))
+
+
+def _retry_backoff_seconds(tries: int, error: str) -> int:
+    step = max(0, int(tries or 1) - 1)
+    base_unit = 10 if _RATE_LIMIT_RE.search(str(error or "")) else 4
+    return min(60, base_unit * (2 ** step) + secrets.randbelow(3))
 
 
 def finish(db, job, result=None, error=None):
@@ -1974,10 +2010,11 @@ def finish(db, job, result=None, error=None):
     from . import task_todolist
     if error:
         observe(db,job,False,error)
-        non_retryable = bool(_NON_RETRYABLE_ERROR_RE.search(str(error or "")))
-        blocked = non_retryable or (t["tries"] >= 3)
+        retryable = is_transient_retryable_error(error)
+        blocked = (not retryable) or (t["tries"] >= 3)
+        backoff_sec = 0 if blocked else _retry_backoff_seconds(t["tries"], error)
         db.execute("UPDATE tasks SET status=?,lease='',reason=?,wake=?,updated=? WHERE id=?",
-                   ("blocked" if blocked else "queued",error[:2000],0 if blocked else now()+min(60,5*t["tries"]),now(),tid))
+                   ("blocked" if blocked else "queued",error[:2000],0 if blocked else now()+backoff_sec,now(),tid))
         event(db,tid,"error",error[:2000])
         try:
             from . import stream_bus

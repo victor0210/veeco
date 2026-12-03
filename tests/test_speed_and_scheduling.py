@@ -227,6 +227,76 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                 self.assertEqual(row["wake"], 0)
                 self.assertIn("Authentication required", row["reason"])
 
+    def test_transient_allowlist_retries_vs_deterministic_fail_fast(self):
+        """Only transient network/429/5xx errors retry with exponential backoff; deterministic errors fail fast."""
+        from workbench.store import is_transient_retryable_error
+
+        # Deterministic errors must NEVER retry
+        for det_err in (
+            "Cursor 执行失败 (1): ⚠ Workspace Trust Required\nDo you trust the contents of this directory?",
+            "Codex 执行失败 (1): Error: Model 'gpt-99' not found (model_not_found)",
+            "OpenAI API Error (429): insufficient_quota - You exceeded your current quota, check your billing details",
+            "Claude Code 执行失败 (1): error: unknown option '--bad-flag'",
+            "Hermes 执行失败 (1): Unhandled deterministic exit",
+        ):
+            self.assertFalse(is_transient_retryable_error(det_err), f"Should NOT retry: {det_err}")
+
+        # Transient network / rate-limit / 5xx errors MUST retry up to 3 attempts
+        for trans_err in (
+            "Codex 连接超时 (ETIMEDOUT)",
+            "API Error (429): Rate limit reached for requests per minute, please try again later",
+            "Upstream HTTP 503 Service Unavailable (overloaded)",
+            "ConnectionResetError: [Errno 54] Connection reset by peer (ECONNRESET)",
+        ):
+            self.assertTrue(is_transient_retryable_error(trans_err), f"Should retry: {trans_err}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp)
+            with store.tx() as db:
+                # 1. Workspace Trust Required -> blocked on attempt 1 (0 retries)
+                cid_trust = create_candidate(
+                    db,
+                    {"line": "personal", "title": "测试目录信任失败直停", "body": "你好", "flow": "quick", "agent": "codex"},
+                )
+                confirm(db, [{"id": cid_trust, "version": 1}])
+                j_trust = claim(db, ["codex"])
+                finish(db, j_trust, error="Cursor 执行失败 (1): ⚠ Workspace Trust Required")
+                r_trust = db.execute("SELECT status, tries, wake FROM tasks WHERE id=?", (cid_trust,)).fetchone()
+                self.assertEqual(r_trust["status"], "blocked")
+                self.assertEqual(r_trust["tries"], 1)
+                self.assertEqual(r_trust["wake"], 0)
+
+                # 2. Transient ECONNRESET -> queued with backoff on tries 1 & 2, blocked on try 3
+                cid_net = create_candidate(
+                    db,
+                    {"line": "personal", "title": "测试网络瞬断退避重试", "body": "查天气", "flow": "quick", "agent": "codex"},
+                )
+                confirm(db, [{"id": cid_net, "version": 1}])
+                j1 = claim(db, ["codex"])
+                t_before = now()
+                finish(db, j1, error="Upstream ECONNRESET: connection reset by peer")
+                r1 = db.execute("SELECT status, tries, wake FROM tasks WHERE id=?", (cid_net,)).fetchone()
+                self.assertEqual(r1["status"], "queued")
+                self.assertEqual(r1["tries"], 1)
+                self.assertGreaterEqual(r1["wake"], t_before + 4)
+
+                db.execute("UPDATE tasks SET wake=0 WHERE id=?", (cid_net,))
+                j2 = claim(db, ["codex"])
+                t_before2 = now()
+                finish(db, j2, error="HTTP 429 Too Many Requests: rate_limit")
+                r2 = db.execute("SELECT status, tries, wake FROM tasks WHERE id=?", (cid_net,)).fetchone()
+                self.assertEqual(r2["status"], "queued")
+                self.assertEqual(r2["tries"], 2)
+                self.assertGreaterEqual(r2["wake"], t_before2 + 20)
+
+                db.execute("UPDATE tasks SET wake=0 WHERE id=?", (cid_net,))
+                j3 = claim(db, ["codex"])
+                finish(db, j3, error="Upstream HTTP 502 Bad Gateway")
+                r3 = db.execute("SELECT status, tries, wake FROM tasks WHERE id=?", (cid_net,)).fetchone()
+                self.assertEqual(r3["status"], "blocked")
+                self.assertEqual(r3["tries"], 3)
+                self.assertEqual(r3["wake"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

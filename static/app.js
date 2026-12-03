@@ -81,15 +81,53 @@ function enabledModelAgentEntries(){
   const items=Array.isArray(data?.providers?.items)?data.providers.items:[];
   return items.filter(p=>p&&p.ready&&p.worker_enabled);
 }
+function syncAgentNamesFromState(st){
+  const prov=st?.providers;
+  if(!prov||typeof prov!=='object')return;
+  for(const ca of (Array.isArray(prov.custom_agents)?prov.custom_agents:[])){
+    if(ca?.id&&ca?.name)names[ca.id]=ca.name;
+  }
+  for(const pr of (Array.isArray(prov.routing?.profiles)?prov.routing.profiles:[])){
+    if(pr?.id&&pr?.name)names['route:'+pr.id]=pr.name;
+  }
+  for(const m of (Array.isArray(prov.items)?prov.items:[])){
+    if(m?.agent_id&&m?.label)names[m.agent_id]=m.label;
+  }
+}
+const _CLI_FALLBACK_LABELS={
+  cursor_agent:'Cursor',hermes:'Hermes',openclaw:'OpenClaw',opencode:'OpenCode',
+  pi:'Pi Coding',aider:'Aider',goose:'Goose',amp:'Amp',cline:'Cline',kiro:'Kiro',
+  qwen:'Qwen',crush:'Crush',droid:'Factory Droid',copilot:'Copilot',kimi:'Kimi',qoder:'Qoder',
+};
 function agentDisplayLabel(id){
-  const key=String(id||'');
+  const key=String(id||'').trim();
+  if(!key)return '';
+  const layout=(typeof activeOfficeLayout==='function')?activeOfficeLayout():null;
+  const alias=layout?.profiles?.[key]?.alias;
+  if(alias&&alias.toLowerCase()!==key.toLowerCase())return alias;
+  if(names[key])return names[key];
+  if(alias)return alias;
+  if(key.startsWith('cli:')){
+    const cList=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents:[];
+    const hit=cList.find(c=>c&&c.id===key);
+    if(hit?.name)return hit.name;
+    const slug=key.slice(4).toLowerCase();
+    if(_CLI_FALLBACK_LABELS[slug])return _CLI_FALLBACK_LABELS[slug];
+    return slug.replace(/[_-]+/g,' ').replace(/\b\w/g,ch=>ch.toUpperCase());
+  }
+  if(key.startsWith('route:')){
+    const profs=Array.isArray(data?.providers?.routing?.profiles)?data.providers.routing.profiles:[];
+    const hit=profs.find(p=>p&&p.id===key.slice(6));
+    if(hit?.name)return hit.name;
+  }
   if(key.startsWith('model:')){
-    const pid=key.slice(6);
+    const pid=key.slice(6).split(':')[0];
     const items=Array.isArray(data?.providers?.items)?data.providers.items:[];
     const hit=items.find(p=>p&&p.id===pid);
     if(hit?.label)return hit.label;
+    if(names['model:'+pid])return names['model:'+pid];
   }
-  return names[key]||key;
+  return key;
 }
 const agentPairs=Object.entries(names).filter(([k])=>k!=='local'&&!k.startsWith('model:'));
 const root=$('#root'), modal=$('#modal');
@@ -1920,7 +1958,7 @@ async function refresh(quiet=false,opts={}){
     const next=sanitizeCustomAgentState(rawNext,reqDeleteSeq!==customAgentDeleteSeq);
     applyOptimisticAcks(next);
     const stateChanged=!data||JSON.stringify(next)!==JSON.stringify(data);
-    trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;
+    trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;syncAgentNamesFromState(data);
     await restorePersistedNavState();
     await ensureActiveThread(false,false);
     if(page==='agent'&&!activeThread)activeThread=makeDraftThread(line);
