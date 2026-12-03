@@ -5466,6 +5466,7 @@ function render(opts={}){
   else if(page==='skills'&&typeof skillsView==='function')body=skillsView();
   else if(page==='knowledge')body=knowledgeView();
   else if(page==='usage')body=usageView();
+  else if(page==='debug'&&typeof debugPanelView==='function')body=debugPanelView();
   else if(page==='settings')body=settingsView({modal:false});
   else body=typeof goalsView==='function'?goalsView():(topbar('目标',button('新增目标','goal','','primary'))+'<section class="page-pad"><div class="grid">'+empty('尚无长期目标','设置成功标准后可以逐项确认任务。')+'</div></section>');
   renderAppTitlebar();

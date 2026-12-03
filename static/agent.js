@@ -91,6 +91,17 @@ function syncAllKbMentionBackdrops(rootEl){
   scope.querySelectorAll?.('textarea[data-kb-mention="1"]').forEach(syncKbMentionBackdrop);
 }
 
+const _openStageDraftTasks=new Set();
+if(typeof document!=='undefined'){
+  document.addEventListener('toggle',e=>{
+    const det=e.target;
+    const tid=det?.dataset?.stageDraftTask;
+    if(!tid)return;
+    if(det.open)_openStageDraftTasks.add(tid);
+    else _openStageDraftTasks.delete(tid);
+  },true);
+}
+
 function renderBoundKbChips({ lineId = '', threadId = '', taskId = '', inline = false } = {}){
   const bindings=data?.knowledge_bindings||{};
   const allSources=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
@@ -104,17 +115,23 @@ function renderBoundKbChips({ lineId = '', threadId = '', taskId = '', inline = 
   for(const id of [...threadSet,...taskSet,...lineSet]){
     if(seen.has(id)||!byId.has(id))continue;
     seen.add(id);
+    const directSession=threadSet.has(id)||taskSet.has(id);
     const inLine=lineSet.has(id);
     const scopeKind=inLine?'line':(taskSet.has(id)?'task':'thread');
     const scopeId=inLine?lineId:(taskSet.has(id)?taskId:threadId);
-    ordered.push({src:byId.get(id),inLine,scopeKind,scopeId,alsoSession:(inLine&&(threadSet.has(id)||taskSet.has(id)))});
+    const srcObj=byId.get(id);
+    const isOnDemand=inLine&&!directSession&&(srcObj?.trigger_mode||'on_demand')!=='always_attach';
+    ordered.push({src:srcObj,inLine,directSession,isOnDemand,scopeKind,scopeId,alsoSession:(inLine&&directSession)});
   }
   if(!ordered.length)return '';
   const chips=ordered.map(it=>{
-    const scopeTip=it.inLine?'本项目共享 · 点击 × 取消':'本会话引用 · 点击 × 取消';
+    const scopeTip=it.isOnDemand
+      ?'项目已挂载 · 问题相关时自动检索，无关问题不注入 · 点击 × 取消'
+      :(it.inLine?'本项目共享 · 点击 × 取消':'本会话引用 · 点击 × 取消');
     const extraKey=it.alsoSession?(threadId?`|thread:${threadId}`:(taskId?`|task:${taskId}`:'')):'';
     const unbindKey=`${it.scopeKind}:${it.scopeId}:${it.src.id}${extraKey}`;
-    return `<span class="kb-ref-chip" title="${esc(scopeTip)}"><span class="kb-ref-name truncate">@${esc(it.src.name)}</span><button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="${esc(scopeTip)}">×</button></span>`;
+    const modeTag=it.isOnDemand?'<span class="kb-ref-mode">按需</span>':'';
+    return `<span class="kb-ref-chip${it.isOnDemand?' is-ondemand':''}" title="${esc(scopeTip)}"><span class="kb-ref-name truncate">@${esc(it.src.name)}</span>${modeTag}<button type="button" class="kb-ref-x" data-cmd="kbunbind" data-key="${esc(unbindKey)}" aria-label="取消引用 ${esc(it.src.name)}" title="${esc(scopeTip)}">×</button></span>`;
   }).join('');
   if(inline)return `<span class="kb-ref-inline" aria-label="已引用知识库">${chips}</span>`;
   return `<div class="kb-ref-strip" aria-label="已引用知识库">${chips}</div>`;
@@ -881,6 +898,7 @@ function sessionView(){
     }
   }else{
     const convoItems=[];
+    const stageDraftBlocks=[];
     const hasPendingPlan=(detail?.plan||t.plan)?.status==='awaiting_confirm';
     let maxStepTs=0;
     for(const s of (detail?.steps||[])){
@@ -892,10 +910,9 @@ function sessionView(){
       if(phaseName==='制定方案'&&hasPendingPlan)continue;
       const stTs=Number(s.created||0);
       if(stTs>maxStepTs)maxStepTs=stTs;
-      convoItems.push({
-        ts:stTs,
-        seq:Number(s.stage||0),
-        html:`<div class="cf-agent">
+      stageDraftBlocks.push({
+        phaseName,
+        html:`<div class="session-process-step">
           <div class="cf-trace-line">${esc(stepAlias)} · ${esc(phaseName)} · ${time(s.created)}</div>
           <div class="cf-prose reading">${renderOfficeRichText(t.flow,s.output)}</div>
         </div>`,
@@ -926,9 +943,16 @@ function sessionView(){
     const qaCardHtml=typeof renderAgentQuestionCard==='function'?renderAgentQuestionCard(t,detail):'';
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
     const hideWorkForPlanConfirm=(t.status==='waiting'&&t.reason==='plan_confirm'&&Boolean(planCardHtml))||(t.status==='waiting'&&t.reason==='agent_question'&&Boolean(qaCardHtml));
+    const draftFoldOpen=_openStageDraftTasks.has(t.id);
+    const stageDraftFoldHtml=(!hasDelivery&&stageDraftBlocks.length)
+      ?`<details class="cf-trace session-stage-drafts" data-stage-draft-task="${esc(t.id)}" ${draftFoldOpen?'open':''}>
+          <summary>阶段草稿 · 已完成 ${stageDraftBlocks.length} 阶段（${t.status==='running'?'复核与推进中，展开可预览':'待继续推进，展开可查看'}） ›</summary>
+          <div class="cf-trace-body">${stageDraftBlocks.map(b=>b.html).join('')}</div>
+        </details>`
+      :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
-      ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}</div>`
-      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent">${todoCardHtml}</div>`:'');
+      ?`<div class="cf-agent">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true})}${stageDraftFoldHtml}</div>`
+      :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent">${stageDraftFoldHtml}</div>`:''));
 
     const artifactStripHtml=renderArtifactStrip(t,detail);
     const collabStripHtml=renderCollabStrip(t,detail);

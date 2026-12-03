@@ -713,8 +713,23 @@ def plan_with_brain_async(store, job: dict, *, round_no: int = 1, chat_fn=None, 
     return True
 
 
+def _strip_markdown_note(text: str) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("|") and "|" in raw[1:]:
+        return ""
+    if re.match(r"^(?:#+\s*)?(?:\*{1,2})?(?:核心结论|当前可接入|待验证事项|依据与备注)(?:\*{1,2})?[：:]", raw):
+        return ""
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw)
+    cleaned = re.sub(r"(?:==|\*\*|__|~~|`+)", "", cleaned)
+    cleaned = re.sub(r"^\s*(?:#+\s*|[-*•]\s+|\d+\.\s+)", "", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+    return cleaned[:90]
+
+
 def _apply_note_fallback(store, tid: str, *, stage: int, latest_line: str, round_no: int) -> None:
-    clean_line = " ".join(str(latest_line or "").split()).strip()[:110]
+    clean_line = _strip_markdown_note(latest_line)
     if not clean_line:
         return
     with store.tx() as db:
@@ -724,7 +739,7 @@ def _apply_note_fallback(store, tid: str, *, stage: int, latest_line: str, round
         cur = get_todolist(db, tid)
         if not cur or int(cur.get("round") or 1) > round_no:
             return
-        target = next((it for it in cur["items"] if it["status"] == "in_progress"), None) or next(
+        target = next((it for it in cur["items"] if it["status"] == "in_progress" and int(it.get("stage") or 0) == int(stage or 0)), None) or next(
             (it for it in cur["items"] if int(it.get("stage") or 0) == int(stage or 0) and it["status"] != "done"), None
         )
         if not target or target.get("note") == clean_line:

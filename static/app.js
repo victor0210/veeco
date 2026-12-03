@@ -12,7 +12,7 @@ const empty = (title,body,action='')=>'<div class="empty"><h3>'+esc(title)+'</h3
 const statuses={queued:'待执行',running:'执行中',waiting:'等待材料或复查',paused:'已暂停',blocked:'需处理',done:'已交付',publishing:'发布核实中',remote:'等待云端回执'};
 const flows={quick:'快速回复',brief:'文稿交付',research:'调研报告',build:'研发交付',archive:'原文归档'};
 const names={local:'本机',codex:'Codex',claude:'Claude Code',deepseek:'DeepSeek',antigravity:'Antigravity',grokbot:'Grok Bot','model:openai':'OpenAI 模型','model:anthropic':'Anthropic 模型','model:gemini':'Gemini 模型','model:grok':'Grok 模型','model:deepseek':'DeepSeek 模型','model:qwen':'通义千问','model:custom':'自定义模型'};
-const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',settings:'接入与设置'};
+const menus={agent:'Agent 工作台',office:'像素办公室',workflow:'工作流',skins:'皮肤市场',today:'我的待办',schedules:'定时任务',projects:'目标',skills:'Skills',knowledge:'知识库',usage:'用量',debug:'开发者调试',settings:'接入与设置'};
 const usageViewState={days:30,line:'',data:null,loading:false};
 const ctxAgentDockState={threads:{},open:{},sending:'',drafts:{},proposalOv:{}};
 async function sendContextualAgentTurn(pageCtx,rawText){
@@ -170,6 +170,7 @@ async function restorePersistedNavState(){
   page=nextPage;
   if(page==='skills'&&typeof loadSkills==='function')loadSkills(false);
   if(page==='usage'&&typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,usageViewState.line);
+  if(page==='debug'&&typeof loadDebugOverview==='function')loadDebugOverview({silent:false});
 }
 function recordNavSnapshot(){
   if(!data||navSuppress)return;
@@ -1838,6 +1839,7 @@ function openSessionMenu(triggerEl){
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="task:${esc(task.id)}">${ICONS.compose}<span>重命名任务</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(task.id)}">${ICONS.calendarCheck}<span>创建定时任务</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="tasksaveworkflow" data-key="${esc(task.id)}">${ICONS.branch}<span>存为自定义流程</span></button>`);
+      items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="opendebug" data-key="${esc(task.id)}">${ICONS.clock}<span>耗时诊断 (Debug)</span></button>`);
       if(hasDel){
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sessiontrace" data-key="${esc(task.id)}">${ICONS.clock}<span>查看执行与验收过程</span></button>`);
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="copy" data-key="${esc(task.id)}">${ICONS.copy}<span>复制正文</span></button>`);
@@ -1881,6 +1883,7 @@ function openSessionMenu(triggerEl){
     }
   }
   items.push(`<div class="ap-org-menu-sep" role="separator"></div>`);
+  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="opendebug" data-key="">${ICONS.cpu}<span>开发者调试面板 (⌘⇧D)</span></button>`);
   items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="opensettings" data-key="set-sec-appearance">${ICONS.palette}<span>外观与阅读皮肤…</span></button>`);
   const menu=document.createElement('div');
   menu.id='apSessionMenu';
@@ -2657,6 +2660,27 @@ async function command(cmd,key,triggerEl=null){
       if(!el){toast('暂无执行与验收过程记录');break;}
       el.open=true;
       el.scrollIntoView({behavior:'smooth',block:'start'});
+      break;}
+    case 'opendebug':{
+      if(typeof openDebugPanel==='function')openDebugPanel(key||'');
+      break;}
+    case 'debugrefresh':{
+      if(typeof loadDebugOverview==='function')await loadDebugOverview({silent:false});
+      break;}
+    case 'debugselect':{
+      if(typeof loadDebugTaskDetail==='function'&&key)await loadDebugTaskDetail(key,{silent:false});
+      break;}
+    case 'debugcopy':{
+      const payload=(typeof debugPanelState!=='undefined'&&debugPanelState.taskDetail)
+        ?debugPanelState.taskDetail
+        :(typeof debugPanelState!=='undefined'?debugPanelState.overview:null);
+      if(!payload){toast('暂无可复制的诊断数据');break;}
+      try{
+        await navigator.clipboard.writeText(JSON.stringify(payload,null,2));
+        toast('✓ 已复制诊断 JSON 到剪贴板');
+      }catch{
+        toast('复制失败，请检查浏览器剪贴板权限');
+      }
       break;}
     case 'opensettings':{
       closeSessionMenu();
@@ -5705,6 +5729,16 @@ document.addEventListener('change',async e=>{
     if(typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,nextLine);
     return;
   }
+  if(e.target.id==='dbgFlowFilter'&&typeof debugPanelState!=='undefined'){
+    debugPanelState.flowFilter=String(e.target.value||'');
+    if(typeof loadDebugOverview==='function')loadDebugOverview({silent:false});
+    return;
+  }
+  if(e.target.id==='dbgStatusFilter'&&typeof debugPanelState!=='undefined'){
+    debugPanelState.statusFilter=String(e.target.value||'');
+    if(typeof loadDebugOverview==='function')loadDebugOverview({silent:false});
+    return;
+  }
   if(['mcpTransportPicker','mcpScopePicker','mcpAccessPicker','mcpLoadPicker'].includes(e.target.id)){
     const formEl=document.getElementById('mcpServerForm');
     if(formEl&&typeof syncMcpFormDraft==='function')syncMcpFormDraft(formEl);
@@ -5747,6 +5781,17 @@ document.addEventListener('input',e=>{
   }
 });
 document.addEventListener('keydown',e=>{
+  if((e.metaKey||e.ctrlKey)&&e.shiftKey&&(e.key==='D'||e.key==='d')){
+    e.preventDefault();
+    if(page==='debug'){
+      if(typeof navigateHistory==='function'&&canNavBack())navigateHistory(-1);
+      else{page='agent';render();}
+    }else if(typeof openDebugPanel==='function'){
+      const curTid=(page==='session'&&sessionTarget?.kind==='task')?sessionTarget.id:'';
+      openDebugPanel(curTid);
+    }
+    return;
+  }
   if(e.target?.classList?.contains('ctx-agent-input')&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
     e.preventDefault();
     const formEl=e.target.closest('.ctx-agent-form');
@@ -6463,6 +6508,14 @@ modal.addEventListener('close',()=>refresh(true));
       catch(e){if(e.status===401){try{await api('/api/desktop/session',{});}catch{login();return;}}}
     }
     await refresh();
+    try{
+      const qsp=new URLSearchParams(location.search||'');
+      const hsp=new URLSearchParams((location.hash||'').replace(/^#/,''));
+      const wantDebug=qsp.get('debug')==='1'||qsp.get('page')==='debug'||location.hash==='#debug'||hsp.get('page')==='debug';
+      if(wantDebug&&typeof openDebugPanel==='function'){
+        openDebugPanel(qsp.get('task')||hsp.get('task')||'');
+      }
+    }catch{}
     setTimeout(()=>{if(typeof loadSkills==='function')loadSkills(false);},120);
     if(data?.onboarding?.auto_open&&!modal.open){
       if(typeof openWorkflowOnboarding==='function'&&typeof workflowHubState!=='undefined'&&!workflowHubState.ob.autoPrompted){

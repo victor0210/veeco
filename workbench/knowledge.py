@@ -473,7 +473,18 @@ def search_sources(db, line: str, query: str = "", *, max_chars: int = 2400) -> 
     return out
 
 
-def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str] | None = None, task_id: str = "", thread_id: str = ""):
+def _name_match_hit(name: str, q_low: str) -> bool:
+    nm = str(name or "").strip().lower()
+    if not nm or not q_low:
+        return False
+    if nm in q_low:
+        return True
+    stop_words = {"wiki", "doc", "docs", "note", "notes", "kb", "文档", "知识", "知识库", "资料", "手册", "规范"}
+    parts = [p for p in re.findall(r"[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}", nm) if p not in stop_words]
+    return any(p in q_low for p in parts)
+
+
+def context_with_trace(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str] | None = None, task_id: str = "", thread_id: str = "") -> tuple[list[dict], dict]:
     from .learning import relevance_score, tokenize_memory_text
 
     meta_map = _read_meta_map(db)
@@ -483,31 +494,69 @@ def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str]
     else:
         sources = rows(db,"""SELECT id,line,name,provider,fingerprint,content FROM knowledge_sources
                           WHERE enabled=1 AND fingerprint!='' AND content!='' ORDER BY rowid""")
+    trace = {"query_len": len(str(query or "")), "matched": [], "skipped": []}
     if not sources:
-        return []
+        return [], trace
     q_tokens = tokenize_memory_text(query)
-    bound_ids = set(explicit_ids or ()) | effective_source_ids(db, line=line, thread_id=thread_id, task_id=task_id, text=query)
     q_low = str(query or "").lower()
+    direct_ids = set(explicit_ids or ()) | ({m["id"] for m in extract_mentions(db, query, line=line)} if query else set())
+    session_ids = set(get_bound_ids(db, "thread", thread_id) if thread_id else []) | set(get_bound_ids(db, "task", task_id) if task_id else [])
+    line_ids = set(get_bound_ids(db, "line", line) if line else [])
     matched: list[dict] = []
     for raw in sources:
         s = _merge_meta(raw, meta_map.get(raw["id"]))
         app_flows = s.get("applicable_flows") or []
-        if flow and app_flows and flow not in app_flows:
-            continue
         tmode = s.get("trigger_mode") or "always_attach"
-        explicitly_bound = s["id"] in bound_ids or (s["name"] and f"@{s['name'].lower()}" in q_low)
-        if tmode == "explicit_only" and not explicitly_bound:
+        if flow and app_flows and flow not in app_flows:
+            trace["skipped"].append({"id": s["id"], "name": s["name"], "trigger_mode": tmode, "score": 0.0, "reason": "flow_mismatch"})
             continue
-        if tmode == "on_demand" and q_tokens and not explicitly_bound:
-            sc = relevance_score(q_tokens, tokenize_memory_text(f"{s['name']} {s.get('summary','')} {s['content'][:2000]}"))
-            if sc < 0.14:
+        is_direct = (s["id"] in direct_ids) or (bool(s["name"]) and f"@{s['name'].lower()}" in q_low)
+        in_session = s["id"] in session_ids
+        in_line = s["id"] in line_ids
+        any_bound = is_direct or in_session or in_line
+        if tmode == "explicit_only" and not any_bound:
+            trace["skipped"].append({"id": s["id"], "name": s["name"], "trigger_mode": tmode, "score": 0.0, "reason": "explicit_only_unbound"})
+            continue
+        if not line and not any_bound:
+            continue
+        sc = 0.0
+        name_hit = False
+        if q_tokens:
+            sc = relevance_score(q_tokens, tokenize_memory_text(f"{s['name']} {s.get('summary','')} {s['content'][:4000]}"))
+            name_hit = _name_match_hit(s["name"], q_low)
+            if name_hit and sc < 0.35:
+                sc = 0.35
+        if is_direct:
+            reason = "direct_mention"
+        elif tmode == "always_attach":
+            reason = "always_attach"
+        elif any_bound:
+            if q_tokens and sc < 0.08 and not name_hit:
+                trace["skipped"].append({
+                    "id": s["id"],
+                    "name": s["name"],
+                    "trigger_mode": tmode,
+                    "scope": "session" if in_session else "line",
+                    "score": round(sc, 3),
+                    "reason": "low_relevance",
+                })
                 continue
-        if not line and not explicitly_bound:
-            # Never globally inject across all lines when no org line is selected
-            continue
-        matched.append(s)
+            reason = "session_bound_relevant" if in_session else "line_bound_relevant"
+        else:
+            if q_tokens and sc < 0.14 and not name_hit:
+                trace["skipped"].append({
+                    "id": s["id"],
+                    "name": s["name"],
+                    "trigger_mode": tmode,
+                    "scope": "on_demand",
+                    "score": round(sc, 3),
+                    "reason": "low_relevance",
+                })
+                continue
+            reason = "on_demand_relevant"
+        matched.append({**s, "_match_reason": reason, "_match_score": round(sc, 3)})
     if not matched:
-        return []
+        return [], trace
     budget = min(4000, 16000 // len(matched))
     result = []
     for s in matched:
@@ -520,7 +569,20 @@ def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str]
         result.append({"id":s["id"],"name":s["name"],"provider":s["provider"],
                        "connector":s["connector"],"trigger_mode":tmode,
                        "revision":s["fingerprint"],"body":body})
-    return result
+        trace["matched"].append({
+            "id": s["id"],
+            "name": s["name"],
+            "trigger_mode": tmode,
+            "score": s.get("_match_score", 0.0),
+            "reason": s.get("_match_reason", ""),
+            "chars": len(body),
+        })
+    return result, trace
+
+
+def context(db, line, *, query: str = "", flow: str = "", explicit_ids: set[str] | None = None, task_id: str = "", thread_id: str = ""):
+    docs, _ = context_with_trace(db, line, query=query, flow=flow, explicit_ids=explicit_ids, task_id=task_id, thread_id=thread_id)
+    return docs
 
 
 def probe_and_plan(

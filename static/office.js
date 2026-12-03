@@ -6506,9 +6506,9 @@ function renderOfficeTheater(g, avail) {
             <span class="chip">交付：${esc(detail?.release?.destination || '本工作台')}</span>
           </div>
         </article>
-        ${stepMessages}
         ${issueCard}
         ${workingCard}
+        ${stepMessages ? (hasDelivery ? stepMessages : `<details class="theater-trace"><summary>已完成阶段草稿（复核中，展开可预览） ›</summary><div class="cf-trace-body">${stepMessages}</div></details>`) : ''}
         ${eventsHtml}
       </div>`;
 

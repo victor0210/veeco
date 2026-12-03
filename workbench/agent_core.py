@@ -1030,7 +1030,7 @@ def chat_turn(
         )
         from . import knowledge
         knowledge.record_mentions_from_text(
-            db, clean_text, line=target_line, thread_id=thread_id, share_to_line=bool(target_line),
+            db, clean_text, line=target_line, thread_id=thread_id, share_to_line=False,
         )
         db.execute("DELETE FROM meta WHERE key=?", ("archive:thread:" + thread_id,))
         if provider_id is not None or model_params is not None or stale_saved_prov:

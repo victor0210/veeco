@@ -1515,6 +1515,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 max_wall = _stage_max_wall_sec()
                 proc_pid = int(getattr(proc, "pid", 0) or 0)
                 start = time.monotonic()
+                first_output_mono = 0.0
                 last_activity = start
                 last_io_sig = (_fd_size(stdout), _fd_size(stderr), out.stat().st_mtime_ns if out.exists() else 0)
                 last_dir_sig = _sample_dir_signature(work_dir)
@@ -1530,6 +1531,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         if not live_lines and not last:
                             live_lines = _peek_fd_lines(stdout, skip_lines=skip_echo)
                         if live_lines:
+                            if not first_output_mono:
+                                first_output_mono = now_mono
                             set_live_activity(tid, phase=phase, runner=executor, current=live_lines[-1], lines=live_lines)
                             if callable(on_live_lines):
                                 try:
@@ -1538,6 +1541,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     pass
                         io_sig = (_fd_size(stdout), _fd_size(stderr), out.stat().st_mtime_ns if out.exists() else 0)
                         if io_sig != last_io_sig:
+                            if not first_output_mono and (io_sig[0] > 0 or io_sig[1] > 0 or io_sig[2] > 0):
+                                first_output_mono = now_mono
                             last_io_sig = io_sig
                             last_activity = now_mono
                         if now_mono - last_heavy_probe >= 5.0:
@@ -1616,6 +1621,28 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 finalized["model"] = str(eff_cli_params["model"])
         if gen_imgs and isinstance(finalized, dict) and "output" in finalized:
             finalized["_generated_images"] = gen_imgs
+        if isinstance(finalized, dict):
+            wall_ms = int((time.monotonic() - start) * 1000)
+            ttfo_ms = int((first_output_mono - start) * 1000) if first_output_mono else wall_ms
+            ctx_bd = {
+                "body": len(str(job.get("body") or "")),
+                "conversation": len(pack(job.get("conversation") or [])) if job.get("conversation") else 0,
+                "notes_kb": len(pack(job.get("notes") or [])) if job.get("notes") else 0,
+                "project": len(pack(job.get("project_context") or {})) if job.get("project_context") else 0,
+                "previous": len(pack(job.get("previous") or [])) if job.get("previous") else 0,
+                "todolist": len(pack(job.get("todolist") or {})) if job.get("todolist") else 0,
+            }
+            finalized["_perf"] = {
+                "prompt_chars": len(prompt),
+                "context_breakdown": ctx_bd,
+                "ttfo_ms": max(0, ttfo_ms),
+                "runner_wall_ms": max(0, wall_ms),
+                "model": str(eff_cli_params.get("model") or finalized.get("model") or ""),
+                "effort": str(eff_cli_params.get("effort") or ""),
+                "mcp_isolated": bool(isolate_cli_mcp and executor in ("codex", "claude")),
+                "exit_code": int(getattr(proc, "returncode", 0) or 0),
+                "output_chars": len(str(finalized.get("output") or "")),
+            }
         return finalized
     finally:
         clear_live_activity(tid)
@@ -1690,12 +1717,16 @@ def work_once(store, capabilities=None):
                     round_no=round_no,
                 )
 
+        _exec_t0 = time.monotonic()
         if job["flow"]=="build" and target and target["kind"]=="project":
             from .projects import execute_project
             result=execute_project(job,target,(lambda j, h: run_agent(j, h, on_live_lines=_on_live_lines)) if is_routing_auto else run_agent,heartbeat)
         else:
             result=run_agent(job,heartbeat,on_live_lines=_on_live_lines) if is_routing_auto else run_agent(job,heartbeat)
+        _exec_wall_ms = int((time.monotonic() - _exec_t0) * 1000)
+        _perf_info = result.pop("_perf", None) if isinstance(result, dict) else None
         stage_done = False
+        _fin_t0 = time.monotonic()
         with store.tx() as db:
             still = db.execute(
                 "SELECT 1 FROM tasks WHERE id=? AND status='running' AND lease=?",
@@ -1721,6 +1752,31 @@ def work_once(store, capabilities=None):
                 include_abs=False,
             )
             finish(db,job,result)
+            try:
+                from . import perf_trace
+                pinfo = _perf_info if isinstance(_perf_info, dict) else {}
+                perf_trace.record_stage_exec(
+                    db,
+                    job["id"],
+                    stage=int(job.get("stage") or 0),
+                    round_no=round_no,
+                    phase=str(job.get("phase") or ""),
+                    runner=str(job.get("runner") or ""),
+                    prompt_chars=int(pinfo.get("prompt_chars") or 0),
+                    context_breakdown=pinfo.get("context_breakdown"),
+                    ttfo_ms=int(pinfo.get("ttfo_ms") or 0),
+                    runner_wall_ms=int(pinfo.get("runner_wall_ms") or _exec_wall_ms),
+                    finish_ms=int((time.monotonic() - _fin_t0) * 1000),
+                    model=str(pinfo.get("model") or (result.get("model") if isinstance(result, dict) else "") or ""),
+                    effort=str(pinfo.get("effort") or ""),
+                    mcp_isolated=pinfo.get("mcp_isolated"),
+                    output_chars=int(pinfo.get("output_chars") or len(str((result or {}).get("output") or ""))),
+                    usage=(result.get("usage") if isinstance(result, dict) else None),
+                    exit_code=pinfo.get("exit_code"),
+                    status="done",
+                )
+            except Exception:
+                pass
             t_after = db.execute("SELECT status FROM tasks WHERE id=?", (job["id"],)).fetchone()
             stage_done = bool(t_after and t_after["status"] == "done")
         if is_routing_auto and not stage_done and isinstance(result, dict) and result.get("output"):
@@ -1753,6 +1809,21 @@ def work_once(store, capabilities=None):
                     include_abs=False,
                 )
                 finish(db,job,error=str(exc))
+                try:
+                    from . import perf_trace
+                    perf_trace.record_stage_exec(
+                        db,
+                        job["id"],
+                        stage=int(job.get("stage") or 0),
+                        round_no=round_no,
+                        phase=str(job.get("phase") or ""),
+                        runner=str(job.get("runner") or ""),
+                        runner_wall_ms=int((time.monotonic() - _exec_t0) * 1000) if "_exec_t0" in locals() else 0,
+                        status="error",
+                        error=str(exc),
+                    )
+                except Exception:
+                    pass
         except Problem as stale:
             if stale.status != 409:
                 raise

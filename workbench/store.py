@@ -428,7 +428,7 @@ def create_candidate(db, data, source="手动", external=None):
     db.execute("""INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,created)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
     from . import knowledge
-    knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=True)
+    knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=False)
     return cid
 
 
@@ -609,13 +609,14 @@ def delete_item(db, kind: str, item_id: str) -> dict:
     db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
     db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
     db.execute(
-        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             f"task_mode:{clean_id}",
             f"task_phases:{clean_id}",
             f"task_stage_specs:{clean_id}",
             f"task_params:{clean_id}",
             f"task_todolist:{clean_id}",
+            f"task_trace:{clean_id}",
             f"takeover:{clean_id}",
             f"ack:task:{clean_id}",
             f"archive:task:{clean_id}",
@@ -999,7 +1000,7 @@ def continue_task(db, tid, data):
     raw_prompt = data.get("prompt") if data.get("prompt") is not None else data.get("body")
     prompt = field({"prompt": raw_prompt}, "prompt", 40000)
     from . import knowledge
-    knowledge.record_mentions_from_text(db, prompt, line=c["line"], task_id=tid, share_to_line=True)
+    knowledge.record_mentions_from_text(db, prompt, line=c["line"], task_id=tid, share_to_line=False)
     mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
     cur_mode = mode_row[0] if mode_row else "full"
     raw_mode = data.get("exec_mode")
@@ -1343,6 +1344,10 @@ def claim(db, available, line=None, *, remote=False):
                    else "当前节点缺少执行入口：" + str(agent or "自动调度"))
             db.execute("UPDATE tasks SET reason=? WHERE id=? AND reason!=?",(msg,c["id"],msg))
             continue
+        _claim_t0 = time.monotonic()
+        _kb_trace = {"query_len": 0, "matched": [], "skipped": []}
+        _task_row_ts = db.execute("SELECT updated FROM tasks WHERE id=?", (c["id"],)).fetchone()
+        _queue_wait_ms = max(0, (stamp - int(_task_row_ts["updated"] or stamp)) * 1000) if _task_row_ts else 0
         lease = uid()
         if c["flow"] == "quick":
             notes = rows(db,"""SELECT n.id,n.body FROM notes n WHERE EXISTS
@@ -1360,9 +1365,16 @@ def claim(db, available, line=None, *, remote=False):
             auto_notes, memory_trace = select_task_memory(db, c, stage=stage, phase_name=phase_name)
             seen_ids = {r["id"] for r in explicit_refs}
             notes = list(explicit_refs) + [n for n in auto_notes if n["id"] not in seen_ids]
-            from .knowledge import context as knowledge_context
-            kb_query = f"{c['title']} {c['body'][:400]} {c['criteria'][:200]}"
-            documents = knowledge_context(db, c["line"], query=kb_query, flow=c["flow"], task_id=c["id"])
+            from .knowledge import context_with_trace as knowledge_context_with_trace
+            clean_kb_body = _SYSTEM_CONTEXT_FOOTER_RE.sub("", str(c["body"] or "")).strip()
+            raw_crit = str(c["criteria"] or "").strip()
+            non_bp_crit = "" if raw_crit in {
+                "完整回应交办内容，注明依据和待验证事项",
+                "附真实构建验证与改动说明",
+                "逐字保留原文并校验内容摘要",
+            } else raw_crit[:200]
+            kb_query = f"{clean_kb_body[:500]} {non_bp_crit}".strip() or str(c["title"] or "")
+            documents, _kb_trace = knowledge_context_with_trace(db, c["line"], query=kb_query, flow=c["flow"], task_id=c["id"])
             notes.extend(documents)
             if documents:
                 event(db,c["id"],"knowledge","本阶段知识版本："+pack([
@@ -1552,6 +1564,31 @@ def claim(db, available, line=None, *, remote=False):
                 browser_slot = browser_pool.slot_for_line(c["line"], lname, create=True)["slot"]
         except Exception:
             browser_slot = ""
+        try:
+            from . import perf_trace
+            _round_no_trace = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (c["id"],)).fetchone()[0])
+            perf_trace.record_stage_claim(
+                db,
+                c["id"],
+                stage=stage,
+                phase=phases[stage],
+                runner=agent,
+                flow=c["flow"],
+                agent_spec=c["agent"],
+                reviewer_spec=c["reviewer"],
+                exec_mode=task_mode,
+                phases=phases,
+                round_no=_round_no_trace,
+                claim_prep_ms=int((time.monotonic() - _claim_t0) * 1000),
+                kb_trace=_kb_trace,
+                memory_count=len(memory_trace),
+                peer_count=len(peer_contexts),
+                route_reason=("dispatch_rule" if route_agent else ("independent_reviewer" if indep_guard else "auto_policy")),
+                model_params=raw_task_params,
+                queue_wait_ms=_queue_wait_ms,
+            )
+        except Exception:
+            pass
         return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"lease":lease,"notes":notes,"attachments":atts,
                 "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],

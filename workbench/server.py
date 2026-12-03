@@ -1086,7 +1086,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self.reply(200, svg_file.read_bytes(), "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 raw=file.read_bytes()
                 if path=="/" and local_desktop and not secure and sys.platform=="darwin":
@@ -2418,6 +2418,18 @@ def handler(store, secure=False, *, local_desktop=False):
                         days = int((qs.get("days") or ["30"])[0] or 30)
                         q_line = str((qs.get("line") or [""])[0] or "") or None
                         result = usage.usage_summary(db, days=days, line=q_line)
+                    elif not post and path == "/api/debug/pipeline":
+                        from . import perf_trace
+                        qs = parse_qs(parsed_url.query)
+                        lim = int((qs.get("limit") or ["30"])[0] or 30)
+                        q_line = str((qs.get("line") or [""])[0] or "") or None
+                        q_flow = str((qs.get("flow") or [""])[0] or "") or None
+                        q_status = str((qs.get("status") or [""])[0] or "") or None
+                        result = perf_trace.get_pipeline_overview(db, limit=lim, line=q_line, flow=q_flow, status=q_status)
+                    elif not post and path.startswith("/api/debug/task/"):
+                        from . import perf_trace
+                        tid = path.removeprefix("/api/debug/task/").strip("/")
+                        result = perf_trace.get_task_debug_report(db, tid)
                     elif not post and path == "/api/tab-bridge/grants":
                         qs = parse_qs(parsed_url.query)
                         q_line = str((qs.get("line") or [""])[0] or "") or None
