@@ -149,6 +149,16 @@ def humanize_tool_item(tool: dict[str, Any]) -> dict[str, Any]:
             return {"category": "research", "verb": "检索", "target": "仓库代码引用", "status": status}
         if re.search(r"\bgit\s+(?:status|diff|log|show)\b", cmd_src):
             return {"category": "read", "verb": "核对", "target": "Git 变更状态", "status": status}
+        if not re.search(r"[|>;]|&&", cmd_src) and re.match(r"^\s*(?:cat|head|tail|sed\s+-n)\b", cmd_src):
+            tail_args = re.sub(r"^\s*(?:cat|head|tail|sed\s+-n)\b", "", cmd_src).strip()
+            tokens = [
+                tok.strip("'\"")
+                for tok in tail_args.split()
+                if not tok.startswith("-") and not re.fullmatch(r"['\"]?\d+(?:,\d+)?[pP]['\"]?", tok)
+            ]
+            read_tgt = _short_target_path(tokens[-1]) if tokens else ""
+            if read_tgt:
+                return {"category": "read", "verb": "查看", "target": read_tgt[:68], "status": status}
         short_cmd = " ".join(cmd_src.split())[:52]
         return {"category": "command", "verb": "执行", "target": short_cmd or "终端命令", "status": status}
 

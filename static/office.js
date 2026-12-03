@@ -6786,12 +6786,16 @@ function buildWorkSteps(t, detail, streamSnap) {
 function resolveLiveWorkTitle(profAlias, opts = {}) {
   const { isVerify, stepsInfo, streamSnap } = opts || {};
   if (isVerify) return '正在核验结果';
-  const hasStreamText = Boolean(String(streamSnap?.text || '').trim());
-  if (hasStreamText) return `${profAlias} 回复中`;
   const total = Number(stepsInfo?.totalSteps || 0);
   if (stepsInfo?.hasRunningTool) {
     return total > 1 ? `${profAlias} 执行中 · 第 ${total} 步` : `${profAlias} 执行中`;
   }
+  const blks = Array.isArray(streamSnap?.blocks) ? streamSnap.blocks : [];
+  const tailBlk = blks.length ? blks[blks.length - 1] : null;
+  const hasActiveFinalStream = blks.length
+    ? Boolean(tailBlk?.type === 'text' && tailBlk.role !== 'commentary' && !streamSnap?._textClosed && String(tailBlk.text || '').trim())
+    : Boolean(String(streamSnap?.text || '').trim());
+  if (hasActiveFinalStream) return `${profAlias} 回复中`;
   if (total > 0) {
     return `${profAlias} 思考中 · 已完成 ${Number(stepsInfo?.doneSteps || total)} 步`;
   }

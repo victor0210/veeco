@@ -430,7 +430,7 @@ class _CodexAppServerClient:
         self._req_id = 0
         args = [self.codex_bin, "app-server", "--stdio"]
         if not self.full_local:
-            args[2:2] = ["--ignore-user-config", "--ignore-rules", "--disable", "shell_tool"]
+            args[2:2] = ["--disable", "shell_tool"]
         t0 = time.monotonic()
         try:
             proc = subprocess.Popen(
@@ -599,7 +599,12 @@ def prepare_persistent_codex_home(
     iso_home = Path(base_dir) / ".veeco_codex_homes" / f"{scope_slug}-{exec_mode}-{mcp_tag}"
     iso_home.mkdir(mode=0o700, parents=True, exist_ok=True)
     src_home = Path(src_codex_home).expanduser() if src_codex_home else (Path.home() / ".codex")
-    for name in ("auth.json", "models_cache.json", "skills", "AGENTS.md", "instructions.md"):
+    shared_entries = (
+        ("auth.json", "models_cache.json", "skills", "AGENTS.md", "instructions.md")
+        if (full_local and include_mcp)
+        else ("auth.json", "models_cache.json")
+    )
+    for name in shared_entries:
         src_p = src_home / name
         dst_p = iso_home / name
         if src_p.exists() and not dst_p.exists():

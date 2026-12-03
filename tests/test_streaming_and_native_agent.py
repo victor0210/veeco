@@ -462,8 +462,11 @@ argv = sys.argv[1:]
 if "app-server" in argv and "--help" in argv:
     print("Run the app server --stdio")
     sys.exit(0)
+if "--ignore-user-config" in argv or "--ignore-rules" in argv:
+    sys.stderr.write("error: unexpected argument '--ignore-user-config' found\\n")
+    sys.exit(2)
 with open({str(spawn_log)!r}, "a", encoding="utf-8") as lf:
-    lf.write("spawn\\n")
+    lf.write("spawn:" + " ".join(argv) + "\\n")
 turn_seq = 0
 for raw in sys.stdin:
     ln = raw.strip()
@@ -532,6 +535,24 @@ for raw in sys.stdin:
                 self.assertEqual(r2["text"], "你好，极速流式！")
                 spawns = [x for x in spawn_log.read_text(encoding="utf-8").splitlines() if x.strip()]
                 self.assertEqual(len(spawns), 1)
+
+                # Read-only / pure-ping lane (`full_local=False`) must NOT pass `--ignore-user-config`
+                r3 = codex_client.run_codex_app_server_turn(
+                    codex_bin=str(fake_codex),
+                    tid="t-cdx-readonly",
+                    prompt="hello",
+                    work_dir=str(ws),
+                    full_local=False,
+                    env=dict(os.environ),
+                    model="gpt-6.2-sol",
+                    effort="low",
+                    prefer_quick=True,
+                )
+                self.assertEqual(r3["text"], "你好，极速流式！")
+                spawns2 = [x for x in spawn_log.read_text(encoding="utf-8").splitlines() if x.strip()]
+                self.assertEqual(len(spawns2), 2)
+                self.assertIn("--disable shell_tool", spawns2[-1])
+                self.assertNotIn("--ignore-user-config", spawns2[-1])
             finally:
                 codex_client.shutdown_all()
 
@@ -613,6 +634,27 @@ for raw in sys.stdin:
             self.assertNotIn("【项目上下文与工作目录】", built)
             self.assertNotIn("用户随任务附带了本地图片", built)
             self.assertIn("用 1–2 句简短确认就绪", built)
+
+            # Casual '哈哈，没有' matches pure ping & minor followup, and codex stderr reply section is stripped
+            from workbench.store import _QUICK_PING_RE, is_minor_followup_prompt
+            self.assertIsNotNone(_QUICK_PING_RE.match("哈哈，没有"))
+            self.assertTrue(is_minor_followup_prompt("哈哈，没有"))
+
+            with tempfile.TemporaryFile() as tf_cdx:
+                tf_cdx.write(
+                    (
+                        "thinking\n"
+                        "**Replying briefly in Chinese**\n"
+                        "codex\n"
+                        "你好，我在。有什么想让我帮忙的？\n"
+                        "tokens used\n"
+                        "273\n"
+                    ).encode("utf-8")
+                )
+                tf_cdx.flush()
+                cdx_lines = agents._peek_fd_lines(tf_cdx, drop_codex_reply=True)
+            self.assertIn("**Replying briefly in Chinese**", cdx_lines)
+            self.assertNotIn("你好，我在。有什么想让我帮忙的？", cdx_lines)
 
 
 if __name__ == "__main__":

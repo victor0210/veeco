@@ -164,6 +164,19 @@ class TestA2uiProtocolAndInterleavedTimeline(unittest.TestCase):
             mh.safe(False)
             self.assertEqual(mstatus[0], 200)
 
+        # Shell file-read commands humanize cleanly to semantic read step instead of raw `已执行 cat ...`
+        cat_grp = a2ui.summarize_tool_group([
+            {
+                "name": "run_shell",
+                "kind": "command",
+                "cmd": "cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "label": "运行命令: cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "status": "ok",
+            }
+        ])
+        self.assertEqual(cat_grp["summary"], "已查看 caveman/SKILL.md")
+        self.assertEqual(cat_grp["icon"], "search")
+
 
 if __name__ == "__main__":
     unittest.main()

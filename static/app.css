@@ -15513,8 +15513,20 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
 .a2ui-prose-seg p {
   margin: 0;
 }
-.a2ui-prose-seg.is-commentary {
-  color: var(--bubble-ink, var(--ink));
+.a2ui-prose-seg.has-caret > p:last-of-type {
+  display: inline;
+}
+.a2ui-prose-seg.is-commentary,
+.a2ui-prose-seg.reading.is-commentary,
+html[data-theme="dark"] .a2ui-prose-seg.reading.is-commentary,
+.skin-codex .a2ui-prose-seg.reading.is-commentary {
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--bubble-ink-3, var(--ink-3));
+}
+.a2ui-prose-seg.is-commentary + .a2ui-tool-row,
+.a2ui-tool-row + .a2ui-prose-seg.is-commentary {
+  margin-top: -4px;
 }
 .a2ui-prose-seg code {
   background: rgba(15, 23, 42, 0.055);

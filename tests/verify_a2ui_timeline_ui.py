@@ -49,7 +49,7 @@ def _make_preview_png(w: int = 440, h: int = 230) -> bytes:
 
 
 def main() -> None:
-    out_dir = Path("/tmp/veeco-a2ui-review")
+    out_dir = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-a2ui-review"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
@@ -300,11 +300,68 @@ def main() -> None:
               const rows = [...draft.querySelectorAll('.a2ui-tool-row')].map(r => r.innerText.trim());
               const workSecVisible = document.querySelector('.session-stream .cf-work-stream .cf-work-live-line');
               const secHidden = !workSecVisible || getComputedStyle(workSecVisible).display === 'none';
-              return { rows, secHidden };
+              const caretsWhileToolTail = draft.querySelectorAll('.live-stream-caret').length;
+              const titleWhileToolRunning = document.querySelector('.session-stream .cf-work-title')?.innerText.trim() || '';
+              return { rows, secHidden, caretsWhileToolTail, titleWhileToolRunning };
             }""")
             assert len(live_check["rows"]) == 2, live_check
             assert live_check["secHidden"] is True, live_check
+            assert live_check["caretsWhileToolTail"] == 0, f"Caret must NOT appear on closed commentary above tools: {live_check}"
+            assert "执行中" in live_check["titleWhileToolRunning"], live_check
             page.screenshot(path=str(out_dir / "05-live-interleaved-codex-redbox.png"))
+
+            # 5b) Tool ends (`status: ok`), model thinking before final reply -> still zero orphan caret above tool row,
+            #     `cat .../caveman/SKILL.md` humanizes to `已查看 caveman/SKILL.md`, then active final text has inline caret!
+            stream_bus.publish(live_tid, "tool_end", {
+                "call_id": "l2",
+                "name": "run_shell",
+                "kind": "command",
+                "cmd": "cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "label": "运行命令: cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "ok": True,
+            })
+            page.wait_for_timeout(160)
+            post_tool_check = page.evaluate("""() => {
+              const draft = document.getElementById('sessionLiveDraft');
+              return {
+                carets: draft.querySelectorAll('.live-stream-caret').length,
+                lastToolRow: [...draft.querySelectorAll('.a2ui-tool-text')].pop()?.innerText.trim() || '',
+                workTitle: document.querySelector('.session-stream .cf-work-title')?.innerText.trim() || '',
+              };
+            }""")
+            assert post_tool_check["carets"] == 0, f"Orphan caret leaked above finished tool row: {post_tool_check}"
+            assert post_tool_check["lastToolRow"] == "已查看 caveman/SKILL.md", post_tool_check
+            assert "思考中" in post_tool_check["workTitle"], post_tool_check
+
+            stream_bus.publish(live_tid, "text_delta", {"delta": "哈哈，打个招呼也挺好。"})
+            page.wait_for_timeout(200)
+            inline_caret_check = page.evaluate("""() => {
+              const draft = document.getElementById('sessionLiveDraft');
+              const segs = [...draft.querySelectorAll('.a2ui-prose-seg')];
+              const lastSeg = segs[segs.length - 1];
+              const p = lastSeg?.querySelector('p:last-of-type');
+              const caret = lastSeg?.querySelector('.live-stream-caret');
+              const commSeg = draft.querySelector('.a2ui-prose-seg.is-commentary');
+              const commCs = commSeg ? getComputedStyle(commSeg) : null;
+              const finCs = lastSeg ? getComputedStyle(lastSeg) : null;
+              const pr = p?.getBoundingClientRect();
+              const cr = caret?.getBoundingClientRect();
+              return {
+                caretCount: draft.querySelectorAll('.live-stream-caret').length,
+                sameLine: Boolean(pr && cr && Math.abs((cr.top + cr.height / 2) - (pr.bottom - 12)) <= 14),
+                commFont: commCs ? parseFloat(commCs.fontSize) : 0,
+                finFont: finCs ? parseFloat(finCs.fontSize) : 0,
+                commColor: commCs ? commCs.color : '',
+                finColor: finCs ? finCs.color : '',
+                workTitle: document.querySelector('.session-stream .cf-work-title')?.innerText.trim() || '',
+              };
+            }""")
+            assert inline_caret_check["caretCount"] == 1, inline_caret_check
+            assert inline_caret_check["sameLine"] is True, f"Caret wrapped onto new line: {inline_caret_check}"
+            assert inline_caret_check["commFont"] < inline_caret_check["finFont"], inline_caret_check
+            assert inline_caret_check["commColor"] != inline_caret_check["finColor"], inline_caret_check
+            assert "回复中" in inline_caret_check["workTitle"], inline_caret_check
+            page.screenshot(path=str(out_dir / "05b-live-final-inline-caret-dark.png"))
 
             # 6) Agent Chat View (borderless message + semantic MCP tool row + A2UI candidate card)
             page.evaluate("""async (thId) => {

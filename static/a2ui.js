@@ -156,6 +156,17 @@ function a2uiHumanizeTool(tool) {
     if (/\bgit\s+(?:status|diff|log|show)\b/.test(cmdSrc)) {
       return { category: 'read', verb: '核对', target: 'Git 变更状态', status };
     }
+    if (!/[|>;]|&&/.test(cmdSrc) && /^\s*(?:cat|head|tail|sed\s+-n)\b/.test(cmdSrc)) {
+      const tailArgs = cmdSrc.replace(/^\s*(?:cat|head|tail|sed\s+-n)\b/, '').trim();
+      const tokens = tailArgs
+        .split(/\s+/)
+        .map(tok => tok.replace(/^['"]|['"]$/g, ''))
+        .filter(tok => tok && !tok.startsWith('-') && !/^\d+(?:,\d+)?p$/i.test(tok));
+      const readTgt = tokens.length ? a2uiShortPath(tokens[tokens.length - 1]) : '';
+      if (readTgt) {
+        return { category: 'read', verb: '查看', target: readTgt.slice(0, 68), status };
+      }
+    }
     const shortCmd = cmdSrc.replace(/\s+/g, ' ').trim().slice(0, 52);
     return { category: 'command', verb: '执行', target: shortCmd || '终端命令', status };
   }
@@ -498,12 +509,10 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState) {
     }
   });
 
-  const isTailToolRunning = blocks.length > 0 && blocks[blocks.length - 1]?.type === 'tool_group' && blocks[blocks.length - 1]?.status === 'running';
-
   return parts.map((item, i) => {
     if (typeof item === 'string') return item;
-    const showCaret = (i === lastTextBlockRendered) && !isTailToolRunning;
-    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}${showCaret ? '<span class="live-stream-caret" aria-hidden="true"></span>' : ''}</div>`;
+    const showCaret = (i === parts.length - 1) && (i === lastTextBlockRendered) && !st._textClosed && item.role !== 'commentary';
+    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}${showCaret ? ' has-caret' : ''}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}${showCaret ? '<span class="live-stream-caret" aria-hidden="true"></span>' : ''}</div>`;
   }).join('');
 }
 

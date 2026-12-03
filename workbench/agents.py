@@ -755,6 +755,8 @@ def _peek_fd_lines(
     limit: int = 12,
     skip_lines: set[str] | None = None,
     prompt_text: str = "",
+    *,
+    drop_codex_reply: bool = False,
 ) -> list[str]:
     """Read trailing readable lines from an open temp fd via pread without mutating its offset."""
     if fp is None:
@@ -772,7 +774,18 @@ def _peek_fd_lines(
     text = _decode_pread_tail_utf8(raw_bytes, sliced_head=(offset > 0))
     prompt_norm = " ".join(prompt_text.split()) if prompt_text else ""
     cleaned: list[str] = []
+    in_codex_reply = False
     for ln in text.splitlines():
+        raw_trim = _ANSI_ESCAPE_RE.sub("", str(ln or "")).lstrip("\ufffd").strip()
+        if drop_codex_reply and raw_trim:
+            low_tok = raw_trim.lower()
+            if low_tok in ("codex", "assistant"):
+                in_codex_reply = True
+                continue
+            if low_tok in ("thinking", "exec", "user", "system", "mcp", "patch") or low_tok.startswith(("tokens used", "mcp startup:")):
+                in_codex_reply = False
+            elif in_codex_reply:
+                continue
         item = _clean_live_line(ln)
         if not item:
             continue
@@ -1594,18 +1607,19 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     ]
                     if codex_client.is_enabled() and subprocess.Popen is _REAL_POPEN:
                         pers_base = Path(job_store_root) if job_store_root else Path(tempfile.gettempdir()) / f"veeco-cdx-{os.getuid()}"
+                        eff_app_full = False if is_pure_ping else full_local
                         pers_home = ""
-                        if full_local and isolate_cli_mcp:
+                        if not eff_app_full or isolate_cli_mcp:
                             pers_home = codex_client.prepare_persistent_codex_home(
                                 pers_base,
                                 src_codex_home=src_codex_home,
-                                store_root=job_store_root,
+                                store_root=job_store_root if eff_app_full else "",
                                 line=str(job.get("line") or ""),
-                                exec_mode=effective_mode,
+                                exec_mode=effective_mode if eff_app_full else "sandbox",
                                 explicit_model=model,
-                                full_local=True,
-                                include_mcp=not is_pure_ping,
-                                cua_bin=cua.driver_bin() or "",
+                                full_local=eff_app_full,
+                                include_mcp=bool(eff_app_full and isolate_cli_mcp),
+                                cua_bin=(cua.driver_bin() or "") if eff_app_full else "",
                                 work_dir=ws_raw or str(work_dir),
                             )
                         elif src_codex_home:
@@ -2004,7 +2018,12 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         elapsed_now = time.monotonic() - start
                         time.sleep(0.12 if elapsed_now < 3.0 else 0.25)
                         now_mono = time.monotonic()
-                        live_lines = _peek_fd_lines(stderr, skip_lines=skip_echo, prompt_text=stdin or prompt)
+                        live_lines = _peek_fd_lines(
+                            stderr,
+                            skip_lines=skip_echo,
+                            prompt_text=stdin or prompt,
+                            drop_codex_reply=(executor == "codex"),
+                        )
                         if not live_lines and not last and executor != "codex":
                             live_lines = _peek_fd_lines(stdout, skip_lines=skip_echo, prompt_text=stdin or prompt)
                         if live_lines:

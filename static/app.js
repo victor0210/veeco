@@ -465,8 +465,13 @@ function patchLiveTaskStreamDom(tid){
         if(listEl)listEl.scrollTop=listEl.scrollHeight;
       }
     }
-    const rawStatus=String(st.statusLine||'').replace(/^\*+|\*+$/g,'').trim();
-    const safeStatus=(rawStatus&&(typeof _isWorkStepNoise!=='function'||!_isWorkStepNoise(rawStatus)))?rawStatus:'';
+    const rawStatus=String(st.statusLine||'').trim();
+    const parsedStatus=(rawStatus&&typeof parseWorkStepEntry==='function')?parseWorkStepEntry(rawStatus):null;
+    const safeStatus=parsedStatus
+      ?(!parsedStatus.isThinkingProse
+        ?(parsedStatus.verb?`${parsedStatus.verb} ${parsedStatus.target}`:parsedStatus.target)
+        :(parsedStatus.thinkingHeadline||''))
+      :'';
     const subLiveLine=info.activeHeadline||info.thinkingHeadline||safeStatus||'';
     if(!fullTxt.trim()){
       for(const btnEl of document.querySelectorAll('.session-stream .cf-work-live-line, #officeBriefingBubble .cf-work-live-line')){
