@@ -1713,7 +1713,16 @@ async function triggerWizardAgentScan(forceRescan = false) {
   }
   onboardingUi.scanning = false;
   onboardingUi.hasScanned = true;
-  if (typeof modal !== 'undefined' && modal.open && document.getElementById('launchWizardBody')) {
+  const activeModalEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const editingModelForm = Boolean(
+    onboardingUi.step1Tab === 'model'
+    && (
+      onboardingUi.modelFormOpen
+      || onboardingUi.newConnectionDraft
+      || (activeModalEl && activeModalEl.closest && activeModalEl.closest('#launchWizardBody') && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeModalEl.tagName))
+    )
+  );
+  if (scanGen === onboardingUi._scanGen && !editingModelForm && typeof modal !== 'undefined' && modal.open && document.getElementById('launchWizardBody')) {
     renderLaunchWizardBody();
   }
 }

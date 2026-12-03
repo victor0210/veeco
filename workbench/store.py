@@ -74,6 +74,12 @@ CREATE TABLE IF NOT EXISTS usage_records(id TEXT PRIMARY KEY,task TEXT,line TEXT
  cache_write_tokens INTEGER DEFAULT 0,cache_reported INTEGER DEFAULT 0,estimated_cost REAL DEFAULT 0.0,
  currency TEXT DEFAULT 'USD',created INTEGER);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
+CREATE INDEX IF NOT EXISTS idx_events_task_kind_id ON events(task,kind,id);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_wake ON tasks(status,wake,priority DESC,created);
+CREATE INDEX IF NOT EXISTS idx_observations_lookup ON observations(line,flow,stage,id);
+CREATE INDEX IF NOT EXISTS idx_notes_line_created ON notes(line,created DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_records(created);
+CREATE INDEX IF NOT EXISTS idx_candidates_status_created ON candidates(status,created DESC);
 """
 FLOWS = {"quick": ["直接回复"], "brief": ["交付草稿", "验收"], "research": ["调研", "撰写报告", "验收"],
          "build": ["调研", "设计", "研发", "测试与验收"], "archive": ["整理原文", "核对原文"]}
@@ -239,6 +245,20 @@ class Store:
         return db
 
     @contextmanager
+    def read(self):
+        """Read-only WAL snapshot transaction without acquiring SQLite's write lock."""
+        db = self.connect()
+        try:
+            db.execute("BEGIN DEFERRED")
+            yield db
+        finally:
+            try:
+                db.rollback()
+            except sqlite3.Error:
+                pass
+            db.close()
+
+    @contextmanager
     def tx(self):
         db = self.connect()
         try:
@@ -291,6 +311,7 @@ _READONLY_QUERY_RE = re.compile(
 )
 _CODE_HINT_RE = re.compile(r"\.(?:py|js|ts|tsx|jsx|css|html|swift|go|rs|java|json|sql|sh)\b|报错|异常|测试失败", re.I)
 _RESEARCH_FLOW_RE = re.compile(r"调研|竞品|对比|分析|研究|检索|搜集|查一下|查查|搜索一下|前两页|产品情况|市场|趋势|方案评估|报告|综述")
+_DEEP_RESEARCH_RE = re.compile(r"调研|竞品|对比|分析|研究|检索|搜集|前两页|产品情况|市场|趋势|方案评估|报告|综述")
 _QUICK_URL_OR_DOMAIN_RE = re.compile(
     r"https?://|\b[a-z0-9-]+\.(?:com|cn|io|ai|org|net|xin|dev|app|co|me|cc|tv|gov|edu)\b",
     re.I,
@@ -522,7 +543,7 @@ def is_quick_request(
         or _QUICK_FILE_RE.search(combined)
         or _ARCHIVE_FLOW_RE.search(combined)
         or _BUILD_FLOW_RE.search(combined)
-        or _RESEARCH_FLOW_RE.search(combined)
+        or _DEEP_RESEARCH_RE.search(combined)
         or _CODE_HINT_RE.search(combined)
         or _QUICK_HEAVY_RE.search(combined)
     ):
@@ -558,10 +579,10 @@ def infer_flow(
         return "build"
     if not readonly_query and line_ctx and line_ctx.get("root_path") and line_ctx.get("path_exists") and _CODE_HINT_RE.search(text):
         return "build"
-    if _RESEARCH_FLOW_RE.search(text):
-        return "research"
     if is_quick_request(title, clean_body, has_attachments=has_attachments, exec_mode=exec_mode, target=target):
         return "quick"
+    if _RESEARCH_FLOW_RE.search(text):
+        return "research"
     default_flow = str((line_ctx or {}).get("default_flow") or "").strip().lower()
     if default_flow in FLOWS:
         return default_flow
@@ -616,7 +637,7 @@ def create_candidate(db, data, source="手动", external=None):
     cid = uid()
     db.execute("""INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,created)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
-    if raw_flow in ("", "auto"):
+    if raw_flow in ("", "auto") or bool(data.get("_auto_flow_inferred")):
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + cid, "1"))
     from . import knowledge
     knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=False)
@@ -1036,6 +1057,11 @@ def task_action(db, tid, action, data):
                    revision=revision+1,updated=? WHERE id=?""",
                 (stamp, tid),
             )
+            try:
+                from . import perf_trace
+                perf_trace.mark_running_interrupted(db, tid, status="interrupted", reason="运行中补充指令重跑")
+            except Exception:
+                pass
             return {"interrupted": True, "cancel_ids": [tid]}
         db.execute("UPDATE tasks SET updated=? WHERE id=?", (stamp, tid))
     elif action in ("pause","stop","resume","wait"):
@@ -1067,7 +1093,8 @@ def task_action(db, tid, action, data):
         event(db,tid,action,reason)
         if action in ("pause", "stop", "wait"):
             try:
-                from . import stream_bus
+                from . import perf_trace, stream_bus
+                perf_trace.mark_running_interrupted(db, tid, status=state, reason=reason or action)
                 stream_bus.publish(tid, "done", {"tid": tid, "status": state})
             except Exception:
                 pass

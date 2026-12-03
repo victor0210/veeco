@@ -29,7 +29,7 @@ def owner_browser(local, peer):
         proc = subprocess.run(
             ["/usr/sbin/lsof", "-nP", "+c", "0", "-a", "-u", uid, "-iTCP:"+str(peer[1]),
              "-sTCP:ESTABLISHED", "-Fpcun"],
-            capture_output=True, text=True, timeout=4,
+            capture_output=True, text=True, timeout=8,
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

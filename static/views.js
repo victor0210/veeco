@@ -1205,6 +1205,33 @@ function resolveModelParamsContext(agentId){
       canSaveDefault:Boolean(p),
     };
   }
+  if(target.startsWith('cli:')){
+    const cList=Array.isArray(prov.custom_agents)?prov.custom_agents:[];
+    const ca=cList.find(x=>x&&x.id===target)||null;
+    const obEco=(typeof workflowHubState!=='undefined'&&Array.isArray(workflowHubState?.ob?.discovery?.ecosystem_agents))
+      ?workflowHubState.ob.discovery.ecosystem_agents.find(x=>x&&x.id===target)
+      :null;
+    const src=ca||obEco;
+    const mCaps=(src?.model_capabilities&&typeof src.model_capabilities==='object')
+      ?src.model_capabilities
+      :{model:false,efforts:[],speeds:[],context_windows:[]};
+    const cModels=Array.isArray(src?.models)?src.models:[];
+    return {
+      isAuto,
+      rawAgent,
+      targetAgent:target,
+      isProvider:false,
+      providerId:'',
+      targetLabel:src?.name||target,
+      localDefaultModel:String(src?.local_default_model||''),
+      supportsModelRefresh:Boolean(src?.supports_model_refresh),
+      installed:Boolean(src?.installed),
+      defaults:{model:'',effort:'',speed:'',context_window:''},
+      models:cModels,
+      capabilities:mCaps,
+      canSaveDefault:false,
+    };
+  }
   const c=clis.find(x=>x&&x.id===target)||null;
   const dc=obBuiltins.find(x=>x&&x.id===target)||null;
   const cliNameMap={codex:'Codex',claude:'Claude Code',antigravity:'Antigravity',gemini:'Gemini CLI'};
@@ -1596,8 +1623,15 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   }
   if(aid==='auto'){
     const defEng=data?.providers?.default_engine;
-    const defLbl=defEng?.agent&&defEng?.label?String(defEng.label).replace(/\s*CLI.*$/i,'').slice(0,18):'自动调度';
-    return {label:defLbl,icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
+    const rawDef=defEng?.agent&&defEng?.label?String(defEng.label).replace(/\s*CLI.*$/i,'').trim():'';
+    const parenM=rawDef.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+    if(parenM){
+      const baseLbl=parenM[1].trim();
+      const subModel=parenM[2].trim();
+      return {label:`${baseLbl} ${subModel}`,primaryLabel:baseLbl,metaLabel:subModel,fullLabel:`${baseLbl} · ${subModel}`,icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
+    }
+    const defLbl=rawDef||'自动调度';
+    return {label:defLbl,primaryLabel:defLbl,metaLabel:'',fullLabel:defLbl,icon:'spark',dot:'',logo:logoFor,isFast:false,hasCustom:false};
   }
   if(aid==='none'){
     return {label:'不启用备选',icon:'minus',dot:'',logo:logoFor,isFast:false,hasCustom:false};
@@ -1614,8 +1648,41 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     const obEco=(typeof workflowHubState!=='undefined'&&Array.isArray(workflowHubState?.ob?.discovery?.ecosystem_agents))
       ?workflowHubState.ob.discovery.ecosystem_agents.find(x=>x&&x.id===aid)
       :null;
-    const isOk=ca?Boolean(ca.enabled):Boolean(obEco?.installed);
-    return {label:ca?.name||obEco?.name||aid,icon:'',dot:isOk?'ok':'off',logo:logoFor,isFast:false,hasCustom:false};
+    const isOk=ca?Boolean(ca.enabled&&!['auth_required','config_error','error','missing'].includes(ca.health_status)):Boolean(obEco?.installed);
+    const alias=ca?.name||obEco?.name||aid;
+    const ctx=resolveModelParamsContext(aid);
+    const effModel=p.model||ctx.defaults.model||(useLogos?ctx.localDefaultModel:'');
+    const friendly=formatFriendlyModelLabel(ctx,effModel);
+    const effEffort=p.effort||(!friendly.variantEffort?ctx.defaults.effort:'');
+    const effSpeed=p.speed||ctx.defaults.speed;
+    const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
+    const hasCustom=Boolean(p.model||p.effort||p.speed||(supportsCtx&&p.context_window));
+    const metaParts=[];
+    let modelBase='';
+    if(hasCustom){
+      if(p.model||effModel){
+        modelBase=friendly.baseLabel||p.model||effModel;
+        if(friendly.variantEffort)metaParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
+      }
+      if(p.effort)metaParts.push(EFFORT_META[p.effort]?.short||p.effort);
+      if(supportsCtx&&p.context_window)metaParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+      if(effSpeed==='fast')metaParts.push('1.5×');
+    }
+    const omitAlias=Boolean(useLogos&&hasCustom&&modelBase);
+    const primaryLabel=omitAlias?modelBase:(modelBase?`${alias} ${modelBase}`:alias);
+    const metaLabel=metaParts.join(' ');
+    const fullParts=[alias,...(modelBase?[modelBase]:[]),...metaParts];
+    return {
+      label:metaLabel?`${primaryLabel} ${metaLabel}`:primaryLabel,
+      primaryLabel,
+      metaLabel,
+      fullLabel:fullParts.join(' · '),
+      icon:'',
+      dot:isOk?'ok':'off',
+      logo:logoFor,
+      isFast:effSpeed==='fast',
+      hasCustom,
+    };
   }
   const ctx=resolveModelParamsContext(aid);
   if(aid.startsWith('model:')){
@@ -1889,45 +1956,81 @@ function _cascadeLevel1Html(st){
 
   if(html)html+=`<div class="ap-popover-sep" role="separator"></div>`;
   html+=`<div class="ap-cascade-sec-label">Agent</div>`;
-  const cliHealthById=Object.fromEntries((Array.isArray(data?.providers?.cli_agents)?data.providers.cli_agents:[]).filter(Boolean).map(c=>[c.id,c.health_status||'untested']));
+  const cliObjById=Object.fromEntries((Array.isArray(data?.providers?.cli_agents)?data.providers.cli_agents:[]).filter(Boolean).map(c=>[c.id,c]));
+  const healthBadgeOf=(hs,installed=true)=>{
+    if(!installed||hs==='missing')return '未安装';
+    if(hs==='auth_required')return '未登录';
+    if(hs==='config_error')return '配置异常';
+    if(hs==='error')return '不可用';
+    return '';
+  };
+  const disabledTipOf=(name,hs,summary,fixCmd,installed=true)=>{
+    const reason=summary||(!installed||hs==='missing'?'本机未检测到该 CLI':(hs==='auth_required'?'尚未登录或凭证已过期':(hs==='config_error'?'配置文件异常':'暂不可用')));
+    const fixPart=fixCmd?`（${fixCmd}）`:'';
+    return `${name}：${reason}${fixPart} · 点击右侧图标前往设置配置或移除`;
+  };
   for(const aid of cliList){
     const ok=Boolean(avail[aid]);
-    const clickable=ok||st.allowOfflineCli;
+    const cliObj=cliObjById[aid]||null;
+    const hs=cliObj?.health_status||(ok?'untested':'missing');
+    const cliBad=ok&&['auth_required','config_error','error','missing'].includes(hs);
+    const usable=ok&&!cliBad;
+    const clickable=usable||st.allowOfflineCli;
     const isSel=st.agent===aid;
     const isExp=st.activeL1===aid;
-    const cliBad=ok&&['auth_required','config_error','error','missing'].includes(cliHealthById[aid]);
     const alias=layout.profiles?.[aid]?.alias||(aid==='codex'?'Codex':(aid==='claude'?'Claude Code':(aid==='antigravity'?'Antigravity':(aid==='deepseek'?'DeepSeek':'Grok Bot'))));
     const ctx=resolveModelParamsContext(aid);
     const hasSub=clickable&&(['antigravity','codex','claude','gemini'].includes(aid)||ctx.models.length>0);
     const curSub=isSel?formatExecCascadeTrigger(aid,st.params).label:'';
     const subTag=(isSel&&curSub&&curSub!==alias)?curSub.replace(alias+' · ',''):'';
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}>`
-      +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${ok?'':(st.allowOfflineCli?'':' is-disabled')}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
-        +`<span class="ap-opt-lead"><i class="ap-opt-dot ${cliBad?'dot-err':(ok?'dot-ok':'dot-off')}"></i></span>`
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${!ok?`<span class="ap-opt-badge">${st.allowOfflineCli?'未开启':'未配置'}</span>`:(cliBad?`<span class="ap-opt-badge">异常</span>`:'')}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
+    const badgeTxt=!ok?(st.allowOfflineCli?'未开启':'未配置'):(cliBad?(healthBadgeOf(hs,true)||'异常'):'');
+    const rowTip=!clickable?disabledTipOf(alias,hs,cliObj?.health_summary||'',cliObj?.fix_command||'',Boolean(cliObj?.installed!==false)):'';
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right"`:''}>`
+      +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
+        +apLeadHtml('','',aid)
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
-      +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(alias)} 模型与参数">${ICONS.chevronRight}</button>`:'')
+      +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(alias)} 模型与参数">${ICONS.chevronRight}</button>`
+        :(!clickable?`<button type="button" class="ap-cascade-manage-btn" data-cmd="opensettings" data-key="set-sec-ai" data-tip="前往设置配置或移除" data-tip-pos="right" aria-label="前往设置配置或移除 ${esc(alias)}">${ICONS.settings}</button>`:''))
     +`</div>`;
   }
-  const sortedCustomAgents=[...customAgents].sort((a,b)=>{
-    const badA=['auth_required','config_error','error','missing'].includes(a.health_status)?1:0;
-    const badB=['auth_required','config_error','error','missing'].includes(b.health_status)?1:0;
-    return badA-badB;
-  });
+  const rankCustom=ca=>{
+    const hs=ca?.health_status||'untested';
+    if(!ca?.installed||['auth_required','config_error','error','missing'].includes(hs))return 2;
+    return hs==='healthy'?0:1;
+  };
+  const sortedCustomAgents=[...customAgents].sort((a,b)=>rankCustom(a)-rankCustom(b));
   for(const ca of sortedCustomAgents){
     const aid=ca.id;
     const isSel=st.agent===aid;
+    const isExp=st.activeL1===aid;
     const hs=ca.health_status||'untested';
-    const isBad=['auth_required','config_error','error','missing'].includes(hs);
-    const dotCls=isBad?'dot-err':'dot-ok';
-    const hsBadge=isBad?'异常':'';
-    html+=`<div class="ap-cascade-row-wrap">`
-      +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-leaf="1">`
-        +`<span class="ap-opt-lead"><i class="ap-opt-dot ${dotCls}"></i></span>`
-        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge">${esc(hsBadge)}</span>`:''}</span></span>`
+    const isBad=!ca.installed||['auth_required','config_error','error','missing'].includes(hs);
+    const isUntested=!isBad&&hs==='untested';
+    const clickable=!isBad||st.allowOfflineCli;
+    const ctx=resolveModelParamsContext(aid);
+    const hasSub=clickable&&Boolean(
+      ctx.capabilities?.model
+      ||(Array.isArray(ctx.capabilities?.efforts)&&ctx.capabilities.efforts.length>0)
+      ||(Array.isArray(ctx.capabilities?.speeds)&&ctx.capabilities.speeds.length>0)
+      ||(Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0)
+      ||(Array.isArray(ctx.models)&&ctx.models.length>0)
+    );
+    const curSub=isSel?formatExecCascadeTrigger(aid,st.params).label:'';
+    const subTag=(isSel&&curSub&&curSub!==ca.name)?curSub.replace(ca.name+' · ',''):'';
+    const hsBadge=isBad?(healthBadgeOf(hs,Boolean(ca.installed))||'不可用'):(isUntested?'待检测':'');
+    const rowTip=isBad
+      ?disabledTipOf(ca.name,hs,ca.health_summary||'',ca.fix_command||'',Boolean(ca.installed))
+      :(isUntested?`${ca.name}：尚未完成连通检测，可直接试用或前往「设置 → 本机 Agent」一键检测`:'');
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right"`:''}>`
+      +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:'data-cascade-leaf="1"'}>`
+        +apLeadHtml('','',aid)
+        +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
         +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
       +`</button>`
+      +(hasSub?`<button type="button" class="ap-cascade-drill-btn" data-cascade-drill-l1="${esc(aid)}" aria-label="展开 ${esc(ca.name)} 模型与参数">${ICONS.chevronRight}</button>`
+        :(!clickable?`<button type="button" class="ap-cascade-manage-btn" data-cmd="opensettings" data-key="set-sec-ai" data-tip="前往设置配置或移除" data-tip-pos="right" aria-label="前往设置配置或移除 ${esc(ca.name)}">${ICONS.settings}</button>`:''))
     +`</div>`;
   }
 
@@ -1941,7 +2044,7 @@ function _cascadeLevel1Html(st){
       const isExp=st.activeL1===aid;
       html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}" data-cascade-hover-l1="${esc(aid)}">`
         +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}" role="menuitemradio" aria-checked="${isSel}" data-value="${esc(aid)}" data-cascade-l1="${esc(aid)}">`
-          +`<span class="ap-opt-lead"><i class="ap-opt-dot dot-${p.worker_enabled?'ok':'muted'}"></i></span>`
+          +apLeadHtml('','',aid)
           +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(p.label)}</span></span></span>`
           +`<span class="ap-opt-check" aria-hidden="true">${isSel?ICONS.check:''}</span>`
         +`</button>`
@@ -1956,7 +2059,7 @@ function _cascadeLevel1Html(st){
     html+=`<div class="ap-popover-sep" role="separator"></div>`;
     if(st.includeLocal){
       const isLoc=st.agent==='local';
-      html+=`<div class="ap-cascade-row-wrap"><button type="button" class="ap-popover-opt ap-cascade-l1-opt${isLoc?' is-selected':''}" role="menuitemradio" aria-checked="${isLoc}" data-value="local" data-cascade-leaf="1"><span class="ap-opt-lead"><i class="ap-opt-dot dot-muted"></i></span><span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(layout.profiles?.local?.alias||'Local 本机')}</span><span class="ap-opt-badge">归档</span></span></span><span class="ap-opt-check" aria-hidden="true">${isLoc?ICONS.check:''}</span></button></div>`;
+      html+=`<div class="ap-cascade-row-wrap"><button type="button" class="ap-popover-opt ap-cascade-l1-opt${isLoc?' is-selected':''}" role="menuitemradio" aria-checked="${isLoc}" data-value="local" data-cascade-leaf="1">${apLeadHtml('','','local')}<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(layout.profiles?.local?.alias||'Local 本机')}</span><span class="ap-opt-badge">归档</span></span></span><span class="ap-opt-check" aria-hidden="true">${isLoc?ICONS.check:''}</span></button></div>`;
     }
     if(st.includeChat){
       const isChat=st.agent==='chat';
@@ -5755,6 +5858,13 @@ function render(opts={}){
   const officeCompDraft=document.getElementById('officeComposerInput')?.value;
   const followupDraft=document.getElementById('sessionFollowupInput')?.value;
   const mcDraft=document.getElementById('mcComposeInput')?.value;
+  const todoDraft=document.getElementById('todoDispatchInput')?.value;
+  const stationDraft=document.getElementById('stationQuickInput')?.value;
+  const savedScrolls=[];
+  for(const sel of ['#root','.todo-scroll','.kb-main-scroll','.sched-list-scroll','.sched-main-body','.mc-feed-scroll','.office-drawer-body']){
+    const el=sel==='#root'?root:root?.querySelector?.(sel);
+    if(el&&el.scrollTop>0)savedScrolls.push([sel,el.scrollTop]);
+  }
   const oldSc=document.getElementById('chatScroll');
   const shouldPin=page==='agent'&&(!oldSc||pinChatBottom||(oldSc.scrollHeight-oldSc.scrollTop-oldSc.clientHeight)<80);
   const oldSes=document.getElementById('sessionScroll');
@@ -5792,7 +5902,7 @@ function render(opts={}){
   renderAppTitlebar();
   root.innerHTML=body;
   if(typeof renderMobileDrawer==='function')renderMobileDrawer();
-  if(typeof renderSettingsModal==='function')renderSettingsModal();
+  if(typeof renderSettingsModal==='function'&&!(opts?.quietPoll&&settingsOpen))renderSettingsModal();
   if(typeof renderRoutingFullscreenStudio==='function')renderRoutingFullscreenStudio();
   if(typeof renderWorkflowOnboardingOverlay==='function')renderWorkflowOnboardingOverlay();
   if(typeof document!=='undefined'&&document.getElementById('apPopover')&&(!_apOpenTrigger||!_apOpenTrigger.isConnected))closeApPicker();
@@ -5849,9 +5959,17 @@ function render(opts={}){
     compEl.closest('form')?.classList.add('has-draft');
   }
   const folEl=document.getElementById('sessionFollowupInput');
-  if(folEl&&followupDraft&&!sessionFollowupBusy)folEl.value=followupDraft;
+  if(folEl&&followupDraft)folEl.value=followupDraft;
   const mcEl=document.getElementById('mcComposeInput');
   if(mcEl&&mcDraft&&!(typeof mobileCodexState!=='undefined'&&mobileCodexState.compose.busy))mcEl.value=mcDraft;
+  const todoEl=document.getElementById('todoDispatchInput');
+  if(todoEl&&todoDraft)todoEl.value=todoDraft;
+  const stationEl=document.getElementById('stationQuickInput');
+  if(stationEl&&stationDraft)stationEl.value=stationDraft;
+  for(const [sel,topVal] of savedScrolls){
+    const el=sel==='#root'?root:root?.querySelector?.(sel);
+    if(el)el.scrollTop=topVal;
+  }
   if(typeof syncAllKbMentionBackdrops==='function')syncAllKbMentionBackdrops(root);
   if(shouldPin){pinChatBottom=false;scrollChatBottom();}
   if(focusKey&&!focused.isConnected&&!modal.open){
@@ -6129,6 +6247,8 @@ function _apTipDelayFor(hit){
 function initApTooltips(){
   if(typeof document==='undefined'||_apTipsReady)return;
   _apTipsReady=true;
+  let _suppressedTipSig='';
+  const tipSigOf=el=>el?`${el.dataset?.cmd||''}|${el.dataset?.key||''}|${el.dataset?.tip||''}`:'';
   const pickActionTarget=el=>{
     const hit=el?.closest?.('[data-tip]:not([data-tip-card="1"]),[title]:not([data-tip-card="1"])');
     if(!hit)return null;
@@ -6154,8 +6274,11 @@ function initApTooltips(){
     const hit=pickActionTarget(e.target);
     if(!hit){
       if(_apTipTarget&&!_apTipTarget.contains(e.target))hideApActionTooltip();
+      _suppressedTipSig='';
       return;
     }
+    if(_suppressedTipSig&&tipSigOf(hit)===_suppressedTipSig)return;
+    _suppressedTipSig='';
     if(hit===_apTipTarget&&document.getElementById('apTooltip')?.classList.contains('is-open'))return;
     hideApActionTooltip();
     const delay=_apTipDelayFor(hit);
@@ -6164,7 +6287,7 @@ function initApTooltips(){
     _apTipMoveY=e.clientY;
     _apTipTimer=setTimeout(()=>{
       _apTipTimer=0;
-      if(_apTipTarget===hit)showApTooltipFor(hit);
+      if(_apTipTarget===hit&&hit.isConnected)showApTooltipFor(hit);
     },delay);
   });
   document.addEventListener('pointermove',e=>{
@@ -6202,7 +6325,11 @@ function initApTooltips(){
     if(hit)showApTooltipFor(hit);
   });
   document.addEventListener('focusout',()=>hideApTooltip());
-  document.addEventListener('pointerdown',()=>hideApTooltip(),true);
+  document.addEventListener('pointerdown',e=>{
+    const hit=pickActionTarget(e.target);
+    _suppressedTipSig=hit?tipSigOf(hit):'';
+    hideApTooltip();
+  },true);
   document.addEventListener('scroll',e=>{
     hideApActionTooltip();
     hideApPreviewCard();

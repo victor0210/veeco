@@ -122,6 +122,19 @@ def main():
         server.socket=ctx.wrap_socket(server.socket,server_side=True)
     if not args.no_worker:
         providers.warmup_cli_models_async(store)
+        try:
+            from workbench import acp_client, agents as agents_mod
+            if "antigravity" in agents_mod.available() and acp_client.is_agy_acp_enabled():
+                agy_raw = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip() or "agy"
+                agy_bin = agents_mod._resolve_binary(agy_raw)
+                if agy_bin:
+                    acp_client.warmup_pool_async(
+                        agy_bin,
+                        full_local=(agents_mod.exec_mode() != "sandbox"),
+                        work_dir=str(store.root),
+                    )
+        except Exception:
+            pass
         workers = max(1, min(8, int(os.getenv("APLIOT_WORKERS", "4") or 4)))
         _start_daemon("knowledge_sync", "workbench.knowledge", "sync_loop")
         for worker_idx in range(workers):

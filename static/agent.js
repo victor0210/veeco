@@ -589,7 +589,7 @@ function agentView(){
                 ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
                 <div class="kb-mention-wrap">
                   <div class="kb-mention-backdrop" aria-hidden="true"></div>
-                  <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办" ${isChatSending?'disabled':''}></textarea>
+                  <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办"></textarea>
                 </div>
                 <div class="composer-bar">
                   <div class="composer-meta">
@@ -603,7 +603,7 @@ function agentView(){
                       :''}
                     ${isChatSending
                       ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-                      :`<button type="submit" id="agentSend" class="composer-send-btn" ${typeof chatComposerAtts!=='undefined'&&chatComposerAtts.agent?.uploading?'disabled':''} aria-label="发送" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+                      :`<button type="submit" id="agentSend" class="composer-send-btn" ${typeof chatComposerAtts!=='undefined'&&chatComposerAtts.agent?.uploading?'disabled':''} aria-label="${willDispatchTask?'派发执行任务':'发送对话'}" data-tip="${willDispatchTask?'派发任务 (Enter)':'发送对话 (Enter)'}" data-tip-pos="top">${ICONS.send}</button>`}
                   </div>
                 </div>
               </form>
@@ -1022,7 +1022,11 @@ function sessionView(){
   const isMob=(typeof isMobileViewport==='function'&&isMobileViewport());
   const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
   const followupPh=isMob?`在 ${termAddr} 上工作`:'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
-  const composePh=isMob?`在 ${termAddr} 上工作`:'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…';
+  const composePh=isMob
+    ?`在 ${termAddr} 上工作`
+    :(['running','remote'].includes(t.status)
+      ?'补充要求并重跑本轮（Enter 立即插话，或点「＋ 排队」待本轮完成后追加）…'
+      :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…');
 
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
@@ -1036,7 +1040,7 @@ function sessionView(){
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
-          <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>
+          <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}"></textarea>
         </div>
         <div class="session-composer-bar">
           <div class="composer-meta">

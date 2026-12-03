@@ -1,5 +1,7 @@
 import base64
 import binascii
+import gzip
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -8,6 +10,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import struct
 import sys
 import threading
@@ -22,7 +25,7 @@ from . import (agent_core, agy_core, artifacts, browser_pool, ceo_channels, coll
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
 from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
-                     validate_computer_use_assignment)
+                     validate_computer_use_assignment, wake_workers)
 from .grok import routines
 from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,infer_flow,ingest,
                     is_valid_agent_spec,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
@@ -121,7 +124,7 @@ def _detect_lan_ip():
     return ip
 
 
-def _terminal_info():
+def _terminal_info(*, agents=None, cu_enabled=None):
     host = socket.gethostname().removesuffix(".local")
     lan_ip = _detect_lan_ip()
     default_lan_url = f"https://{lan_ip}:8766" if lan_ip else ""
@@ -139,8 +142,8 @@ def _terminal_info():
         "lan_ip": lan_ip,
         "display_addr": lan_ip or host or "127.0.0.1",
         "platform": sys.platform,
-        "agents": sorted(available()),
-        "computer_use_enabled": bool(computer_use_capabilities().get("enabled")),
+        "agents": list(agents) if agents is not None else sorted(available()),
+        "computer_use_enabled": bool(cu_enabled) if cu_enabled is not None else bool(computer_use_capabilities().get("enabled")),
         "artifacts_ready": True,
         "lan_url": lan_url,
         "lan_listening": bool(_LAN_STATUS["listening"]),
@@ -172,7 +175,7 @@ def cookie_values(headers, name):
     return values
 
 
-def snapshot(db, store_root=None, *, local_desktop: bool = False):
+def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = False):
     att_map = uploads.attachments_map(db)
     arch = archive_map(db)
     pins = pin_map(db)
@@ -193,6 +196,8 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
     turn_counts = {r["task"]: int(r["cnt"] or 0) for r in rows(db, "SELECT task, count(*) AS cnt FROM events WHERE kind='turn_user' GROUP BY task")}
     plan_map = goals_plans.task_plans_map(db)
     todo_map = task_todolist.todolists_map(db)
+    queues_map = task_queue.list_queues_map(db)
+    questions_map = task_queue.pending_questions_map(db)
     cand_rows = rows(db,"SELECT c.*,COALESCE(s.name,w.name,sc.title,c.source) AS origin FROM candidates c LEFT JOIN sources s ON c.source=s.id LEFT JOIN workflows w ON c.source='workflow:'||w.id LEFT JOIN schedules sc ON c.source='schedule:'||sc.id WHERE c.status='pending' ORDER BY c.created DESC,c.rowid DESC")
     for c in cand_rows:
         c["attachments"] = att_map.get(c["id"], [])
@@ -238,8 +243,8 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         t["archived_at"] = arch.get(("task", t["id"]), 0)
         t["pinned_at"] = pins.get(("task", t["id"]), 0)
         t["acked_at"] = acks.get(t["id"], 0)
-        t["queued_messages"] = task_queue.list_queue(db, t["id"])
-        t["pending_question"] = task_queue.get_pending_question(db, t["id"])
+        t["queued_messages"] = queues_map.get(t["id"], [])
+        t["pending_question"] = questions_map.get(t["id"])
         if t["status"] == "running":
             summary, seq = live_activity_brief(t["id"])
             t["live_summary"] = summary
@@ -253,7 +258,10 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         for l in rows(db, "SELECT * FROM lines ORDER BY name")
     ]
     prov_state = providers.list_providers(db, store_root)
-    return {
+    avail_agents = sorted(available())
+    cu_caps = computer_use_capabilities()
+    bp_summary = cu_caps.get("browser_pool") or browser_pool.fast_slots_summary()
+    out = {
         "weekly_packets":rows(db,"SELECT p.candidate,p.week,p.included,p.skipped,p.start,p.cutoff,b.workflow FROM weekly_packets p JOIN weekly_bindings b ON b.source=p.source WHERE p.candidate IS NOT NULL"),
         "workflows":workflows.listing(db),
         "schedules":schedules.listing(db),
@@ -283,9 +291,9 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "notes":rows(db,"SELECT * FROM notes ORDER BY created DESC"),
         "shared":[CATALOG[k["key"].split(":")[-1]] for k in rows(db,"SELECT DISTINCT key FROM meta WHERE key LIKE 'shared:%'")],
         "grok_lines":list(routines()),
-        "targets":rows(db,"SELECT id,line,name,kind FROM targets"),"agents":sorted(available()),
-        "computer_use":computer_use_capabilities(),"flows":FLOWS,
-        "browser_pool":browser_pool.fast_slots_summary(),
+        "targets":rows(db,"SELECT id,line,name,kind FROM targets"),"agents":avail_agents,
+        "computer_use":cu_caps,"flows":FLOWS,
+        "browser_pool":bp_summary,
         "agent_core":agent_core.agent_status(db, store_root),
         "agent_threads":agent_core.list_threads(db),
         "agent_proposals":mcp_server.list_proposals(db),
@@ -295,22 +303,26 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False):
         "autopilot_digest":workflow_hub.get_autopilot_digest(db, store_root),
         "my_workflows":my_workflows.list_my_workflows(db),
         "pending_workflow_gates":my_workflows.list_pending_workflow_gates(db),
-        "my_workflow_registry":my_workflows.get_node_registry(),
-        "my_workflow_templates":my_workflows.list_templates(),
         "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop),
         "subsystem_health":get_subsystem_health(),
         "notch_pet":get_notch_config(db),
         "ui_prefs":get_ui_prefs(db),
         "office_layouts":office.listing(db),
-        "office_skins":office_skins.list_skins(db),
         "usage_summary":usage.usage_summary(db, days=30),
         "tab_grants":tab_bridge.list_grants(db),
         "ssh_nodes":ssh_nodes.list_nodes(db),
         "remote_relay":relay_push.get_relay_config(db),
         "remote_screen_sessions":remote_screen.MANAGER.list_sessions(),
         "platform_os":platform_os.platform_capabilities(),
-        "terminal":_terminal_info(),
+        "terminal":_terminal_info(agents=avail_agents, cu_enabled=bool(cu_caps.get("enabled"))),
     }
+    if lite:
+        out["_lite"] = True
+    else:
+        out["my_workflow_registry"] = my_workflows.get_node_registry()
+        out["my_workflow_templates"] = my_workflows.list_templates()
+        out["office_skins"] = office_skins.list_skins(db)
+    return out
 
 
 UI_PREFS_KEY = "ui:prefs"
@@ -882,7 +894,7 @@ def mutate(db,path,data,store_root=None):
             rev_val = data.get("reviewer")
             if rev_val is not None and str(rev_val).strip():
                 validate_computer_use_assignment(str(rev_val), flow_val)
-        cand_data = {**data, "flow": flow_val}
+        cand_data = {**data, "flow": flow_val, "_auto_flow_inferred": raw_flow in ("", "auto")}
         cid=old[0] if old else create_candidate(db,cand_data,external=key)
         if not old:
             if data.get("attachments"):
@@ -1074,16 +1086,35 @@ def handler(store, secure=False, *, local_desktop=False):
             pass
 
         def reply(self,status,payload,mime="application/json",headers=None):
+            hdrs = dict(headers or {})
+            if status == 304:
+                self.send_response(304)
+                self.send_header("Cache-Control","no-store")
+                for k,v in hdrs.items():
+                    self.send_header(k,v)
+                self.end_headers()
+                return
             raw = payload if isinstance(payload,bytes) else pack(payload).encode()
+            can_gzip = (
+                len(raw) >= 2048
+                and "Content-Encoding" not in hdrs
+                and "gzip" in str(self.headers.get("Accept-Encoding") or "").lower()
+                and (mime == "application/json" or mime.startswith("text/") or "javascript" in mime or "svg" in mime)
+            )
+            if can_gzip:
+                raw = gzip.compress(raw, compresslevel=5)
+                hdrs["Content-Encoding"] = "gzip"
+                prev_vary = hdrs.get("Vary", "")
+                hdrs["Vary"] = (prev_vary + ", Accept-Encoding") if prev_vary else "Accept-Encoding"
             self.send_response(status)
             self.send_header("Content-Type",mime+("; charset=utf-8" if mime.startswith("text/") or mime=="application/json" else ""))
             self.send_header("Content-Length",str(len(raw)))
             self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Referrer-Policy","no-referrer")
-            if "Content-Security-Policy" not in (headers or {}):
+            if "Content-Security-Policy" not in hdrs:
                 self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-            for k,v in (headers or {}).items():
+            for k,v in hdrs.items():
                 self.send_header(k,v)
             self.end_headers()
             self.wfile.write(raw)
@@ -1439,7 +1470,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             if not post and path.startswith("/api/task/") and path.endswith("/stream"):
                 tid = path.removeprefix("/api/task/").removesuffix("/stream").strip("/")
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                     t_row = one(db, "SELECT id,status,stage,revision FROM tasks WHERE id=?", (tid,))
                 from . import stream_bus
@@ -1473,8 +1504,13 @@ def handler(store, secure=False, *, local_desktop=False):
                             try:
                                 item = sub_q.get(timeout=8.0)
                             except _q_mod.Empty:
-                                with store.tx() as db:
-                                    cur_row = db.execute("SELECT status,revision FROM tasks WHERE id=?", (tid,)).fetchone()
+                                try:
+                                    if not store.path.exists():
+                                        return
+                                    with store.read() as db:
+                                        cur_row = db.execute("SELECT status,revision FROM tasks WHERE id=?", (tid,)).fetchone()
+                                except sqlite3.Error:
+                                    return
                                 if not cur_row or cur_row["status"] in ("done", "blocked", "paused"):
                                     _write_sse("done", {
                                         "tid": tid,
@@ -1490,7 +1526,7 @@ def handler(store, secure=False, *, local_desktop=False):
                             _write_sse(ev_name, {**ev_data, "seq": item.get("seq", 0)})
                             if ev_name in ("done", "error"):
                                 return
-                except (BrokenPipeError, ConnectionResetError, OSError):
+                except (BrokenPipeError, ConnectionResetError, OSError, sqlite3.Error):
                     pass
                 return
             headers = {}
@@ -1857,6 +1893,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     res = mcp_server.confirm_mcp_tool_proposal(store, pid, overrides)
                     with store.tx() as db:
                         res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                wake_workers()
                 self.reply(200, res, headers=headers)
                 return
             if post and path == "/api/mcp/probe":
@@ -2077,7 +2114,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, proposal, headers=headers)
                 return
             cancel_ids: list[str] = []
-            with store.tx() as db:
+            use_write_tx = bool(post or path == "/api/providers/agents/onboarding-kit")
+            with (store.tx() if use_write_tx else store.read()) as db:
                 if post and path == "/callback/grok":
                     from .grok import receive
                     receive(db,self.headers.get("Authorization","").removeprefix("Bearer "),data)
@@ -2142,8 +2180,15 @@ def handler(store, secure=False, *, local_desktop=False):
                 else:
                     session = self.session(db)
                     if not post and path == "/api/state":
-                        result = snapshot(db, store.root, local_desktop=local_desktop)
+                        qs = parse_qs(parsed_url.query)
+                        is_lite = str((qs.get("lite") or [""])[0]).lower() in ("1", "true", "yes")
+                        result = snapshot(db, store.root, local_desktop=local_desktop, lite=is_lite)
                         result["devices"]=devices(db,session)
+                        etag = '"' + hashlib.sha256(pack(result).encode("utf-8")).hexdigest()[:20] + '"'
+                        headers["ETag"] = etag
+                        if str(self.headers.get("If-None-Match") or "").strip() == etag:
+                            self.reply(304, b"", headers=headers)
+                            return
                     elif not post and path == "/api/line/discover":
                         result = {"items": line_context.discover_external_projects(db, store_root=store.root)}
                     elif post and path == "/api/line/import":
@@ -2576,6 +2621,16 @@ def handler(store, secure=False, *, local_desktop=False):
                     if isinstance(result, dict) and result.get("interrupted"):
                         from . import stream_bus
                         stream_bus.start_stage(tid, phase="重新执行")
+            if post and (
+                path in (
+                    "/api/candidate/run", "/api/confirm", "/api/task/followup",
+                    "/api/task/action", "/api/task/plan/confirm", "/api/task/question/answer",
+                    "/api/goal/launch", "/api/goal/action", "/api/my-workflows/run",
+                    "/api/my-workflows/run/decide", "/api/collab/synthesize",
+                )
+                or path.startswith("/in/")
+            ):
+                wake_workers()
             self.reply(200,result,headers=headers)
 
         def safe(self,post):

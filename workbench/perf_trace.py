@@ -194,6 +194,28 @@ def record_stage_exec(
     _save_raw_trace(db, tid, trace)
 
 
+def mark_running_interrupted(db, tid: str, *, status: str = "interrupted", reason: str = "") -> None:
+    """Close any open `running` stage traces when a task is interrupted, paused, or stopped."""
+    trace = get_raw_trace(db, tid)
+    stages = list(trace.get("stages") or [])
+    if not stages:
+        return
+    changed = False
+    now_ms = int(time.time() * 1000)
+    for st in stages:
+        if isinstance(st, dict) and st.get("status") == "running":
+            st["status"] = str(status or "interrupted")
+            st["finished_ms"] = now_ms
+            if st.get("started_ms") and not st.get("runner_wall_ms"):
+                st["runner_wall_ms"] = max(0, now_ms - int(st["started_ms"]))
+            if reason:
+                st["error"] = str(reason)[:240]
+            changed = True
+    if changed:
+        trace["stages"] = stages
+        _save_raw_trace(db, tid, trace)
+
+
 def _reconstruct_stages_from_events(
     task: dict,
     cand: dict,

@@ -20,6 +20,7 @@ async function sendContextualAgentTurn(pageCtx,rawText){
   const text=String(rawText||'').trim();
   if(!text||ctxAgentDockState.sending)return;
   const existing=ctxAgentDockState.threads[ctx];
+  const prevThreadSnapshot=existing?{...existing,messages:[...(existing.messages||[])]}:null;
   const curLine=line||'';
   const reuseThread=existing&&existing.id&&String(existing.line||'')===String(curLine||'');
   const optimisticMsg={role:'user',content:text,created:Math.floor(Date.now()/1000)};
@@ -32,7 +33,10 @@ async function sendContextualAgentTurn(pageCtx,rawText){
   ctxAgentDockState.open[ctx]=true;
   ctxAgentDockState.sending=ctx;
   render();
-  const scrollDock=()=>{const rootEl=document.getElementById('root');if(rootEl)rootEl.scrollTop=rootEl.scrollHeight;};
+  const scrollDock=()=>{
+    const sc=document.getElementById('ctxAgentScroll_'+ctx);
+    if(sc)sc.scrollTop=sc.scrollHeight;
+  };
   scrollDock();
   try{
     const payload={
@@ -45,6 +49,9 @@ async function sendContextualAgentTurn(pageCtx,rawText){
     if(res?.thread)ctxAgentDockState.threads[ctx]=res.thread;
     if(res?.state)data=res.state;
   }catch(err){
+    if(prevThreadSnapshot)ctxAgentDockState.threads[ctx]=prevThreadSnapshot;
+    else delete ctxAgentDockState.threads[ctx];
+    ctxAgentDockState.drafts[ctx]=text;
     fail(err);
   }finally{
     ctxAgentDockState.sending='';
@@ -86,7 +93,7 @@ function agentDisplayLabel(id){
 }
 const agentPairs=Object.entries(names).filter(([k])=>k!=='local'&&!k.startsWith('model:'));
 const root=$('#root'), modal=$('#modal');
-let data, page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent', tab='candidates', line='', selected=new Set(), openWorkStreams=new Set(), liveTaskStreams=new Map(), _taskStreamES=null, _taskStreamTid='', _taskStreamRaf=0, toastTimer, pollTimer, editingTask=null, canvasTask=null, activeThread=null, sessionTarget=null, sessionTaskDetail=null, sessionTaskLoading='', sessionTab='result', sessionFollowupBusy=false, isChatSending=false, agentChatAbort=null, pinChatBottom=true, draftKey='', pendingArtifactTaskId='', artLibItems=[], artLibRootDir='', artLibScope=null, artLibLoading=false, ctxArtKind='', ovArtKind='', selectedScheduleId='', isLoading=false;
+let data, page=(typeof isMobileViewport==='function'&&isMobileViewport())?'mhome':'agent', tab='candidates', line='', selected=new Set(), openWorkStreams=new Set(), openStepCmdKeys=new Set(), liveTaskStreams=new Map(), _taskStreamES=null, _taskStreamTid='', _taskStreamRaf=0, _taskStreamLastPaint=0, _streamUserScrolledUp=false, _stateEtag='', _lastStateFetchAt=0, _stateStaticCache={}, toastTimer, pollTimer, editingTask=null, canvasTask=null, activeThread=null, sessionTarget=null, sessionTaskDetail=null, sessionTaskLoading='', sessionTab='result', sessionFollowupBusy=false, isChatSending=false, agentChatAbort=null, pinChatBottom=true, draftKey='', pendingArtifactTaskId='', artLibItems=[], artLibRootDir='', artLibScope=null, artLibLoading=false, ctxArtKind='', ovArtKind='', selectedScheduleId='', isLoading=false;
 function clearWorkStreamOpen(tid){
   const clean=String(tid||'').trim();
   if(!clean||typeof openWorkStreams==='undefined')return;
@@ -277,6 +284,27 @@ function closeTaskEventStream(){
     _taskStreamES=null;
   }
   _taskStreamTid='';
+  _streamUserScrolledUp=false;
+}
+function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
+  if(!draftEl||draftEl.dataset.streamTid!==tid)return;
+  const visibleTxt=fullTxt.slice(0,st.shownLen);
+  if(visibleTxt){
+    if(st._lastRenderedLen!==st.shownLen||draftEl.dataset.renderedLen!==String(st.shownLen)){
+      draftEl.dataset.renderedLen=String(st.shownLen);
+      draftEl.classList.remove('is-empty');
+      const flow=draftEl.dataset.flow||'quick';
+      const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
+      draftEl.innerHTML=`${rendered}<span class="live-stream-caret" aria-hidden="true"></span>`;
+      if(scEl&&!_streamUserScrolledUp&&(scEl.scrollHeight-scEl.scrollTop-scEl.clientHeight)<140){
+        scEl.scrollTop=scEl.scrollHeight;
+      }
+    }
+  }else{
+    draftEl.dataset.renderedLen='0';
+    draftEl.classList.add('is-empty');
+    draftEl.innerHTML='';
+  }
 }
 function patchLiveTaskStreamDom(tid){
   const st=liveTaskStreams.get(tid);
@@ -285,68 +313,63 @@ function patchLiveTaskStreamDom(tid){
   if(typeof st.shownLen!=='number'||st.shownLen>fullTxt.length)st.shownLen=fullTxt.length;
   const gap=fullTxt.length-st.shownLen;
   if(gap>0){
-    const step=gap<=14?2:(gap<=80?Math.max(2,Math.ceil(gap*0.14)):Math.ceil(gap*0.24));
+    const step=gap<=18?gap:(gap<=120?Math.max(6,Math.ceil(gap*0.28)):Math.ceil(gap*0.42));
     st.shownLen=Math.min(fullTxt.length,st.shownLen+step);
   }
-  const draftEl=document.getElementById('sessionLiveDraft');
-  if(draftEl&&draftEl.dataset.streamTid===tid){
-    const visibleTxt=fullTxt.slice(0,st.shownLen);
-    if(visibleTxt){
-      if(st._lastRenderedLen!==st.shownLen){
-        st._lastRenderedLen=st.shownLen;
-        draftEl.classList.remove('is-empty');
-        const flow=draftEl.dataset.flow||'quick';
-        const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
-        draftEl.innerHTML=`${rendered}<span class="live-stream-caret" aria-hidden="true"></span>`;
-        const sc=document.getElementById('sessionScroll');
-        if(sc&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<140){
-          sc.scrollTop=sc.scrollHeight;
-        }
-      }
-    }else{
-      draftEl.classList.add('is-empty');
-      draftEl.innerHTML='';
-    }
-  }
-  const stepsHost=document.querySelector(`.session-stream .cf-work-steps-host[data-steps-tid="${CSS.escape(tid)}"]`);
+  _patchStreamDraftTarget(document.getElementById('sessionLiveDraft'),document.getElementById('sessionScroll'),tid,fullTxt,st);
+  _patchStreamDraftTarget(document.getElementById('officeBriefingLiveDraft'),document.querySelector('#officeBriefingBubble .briefing-body'),tid,fullTxt,st);
+  st._lastRenderedLen=st.shownLen;
+
   const tObj=data?.tasks?.find(x=>x.id===tid)||null;
-  const detObj=(sessionTaskDetail&&sessionTaskDetail.id===tid)?sessionTaskDetail:null;
+  const detObj=(sessionTaskDetail&&sessionTaskDetail.id===tid)?sessionTaskDetail:((typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)?officeState.taskDetail:null);
   let latestStepsInfo=null;
-  if(stepsHost&&typeof buildWorkSteps==='function'&&typeof renderWorkStepsHtml==='function'){
+  const stepsHosts=document.querySelectorAll(`.cf-work-steps-host[data-steps-tid="${CSS.escape(tid)}"]`);
+  if(stepsHosts.length&&typeof buildWorkSteps==='function'&&typeof renderWorkStepsHtml==='function'){
     const info=buildWorkSteps(tObj||{status:'running'},detObj,st);
     latestStepsInfo=info;
     const sig=JSON.stringify([info.steps.map(x=>[x.verb,x.target,x.status,x.range,x.count,x.added||0,x.removed||0,(x.output||'').length]),info.isThinking]);
-    if(stepsHost.dataset.stepsSig!==sig){
-      stepsHost.dataset.stepsSig=sig;
-      stepsHost.innerHTML=renderWorkStepsHtml(info,tObj||{status:'running'});
-      const listEl=stepsHost.querySelector('.cf-step-list');
-      if(listEl)listEl.scrollTop=listEl.scrollHeight;
+    for(const stepsHost of stepsHosts){
+      if(stepsHost.dataset.stepsSig!==sig){
+        stepsHost.dataset.stepsSig=sig;
+        stepsHost.innerHTML=renderWorkStepsHtml(info,tObj||{status:'running'});
+        const listEl=stepsHost.querySelector('.cf-step-list');
+        if(listEl)listEl.scrollTop=listEl.scrollHeight;
+      }
     }
     if(info.activeHeadline){
-      const liveEl=document.querySelector('.session-stream .cf-work-live-text');
-      if(liveEl&&liveEl.textContent!==info.activeHeadline)liveEl.textContent=info.activeHeadline;
+      for(const liveEl of document.querySelectorAll('.session-stream .cf-work-live-text, #officeBriefingBubble .cf-work-live-text')){
+        if(liveEl.textContent!==info.activeHeadline)liveEl.textContent=info.activeHeadline;
+      }
     }
   }else if(st.statusLine){
-    const liveEl=document.querySelector('.session-stream .cf-work-live-text');
-    if(liveEl&&liveEl.textContent!==st.statusLine)liveEl.textContent=st.statusLine;
+    for(const liveEl of document.querySelectorAll('.session-stream .cf-work-live-text, #officeBriefingBubble .cf-work-live-text')){
+      if(liveEl.textContent!==st.statusLine)liveEl.textContent=st.statusLine;
+    }
   }
-  const titleEl=document.querySelector(`.session-stream .cf-work-title[data-work-title-tid="${CSS.escape(tid)}"]`);
-  if(titleEl&&typeof resolveLiveWorkTitle==='function'&&(!tObj||tObj.status==='running')){
-    const nextTitle=resolveLiveWorkTitle(titleEl.dataset.workAlias||'Agent',{
-      isVerify:titleEl.dataset.workVerify==='1',
-      isQuickFlow:titleEl.dataset.workQuick==='1',
-      stepsInfo:latestStepsInfo,
-      streamSnap:st,
-      rawRealLive:st.statusLine||'',
-    });
-    if(nextTitle&&titleEl.textContent!==nextTitle)titleEl.textContent=nextTitle;
+  for(const titleEl of document.querySelectorAll(`.cf-work-title[data-work-title-tid="${CSS.escape(tid)}"]`)){
+    if(typeof resolveLiveWorkTitle==='function'&&(!tObj||tObj.status==='running')){
+      const nextTitle=resolveLiveWorkTitle(titleEl.dataset.workAlias||'Agent',{
+        isVerify:titleEl.dataset.workVerify==='1',
+        isQuickFlow:titleEl.dataset.workQuick==='1',
+        stepsInfo:latestStepsInfo,
+        streamSnap:st,
+        rawRealLive:st.statusLine||'',
+      });
+      if(nextTitle&&titleEl.textContent!==nextTitle)titleEl.textContent=nextTitle;
+    }
   }
   return st.shownLen<fullTxt.length;
 }
 function scheduleLiveStreamPatch(tid){
   if(_taskStreamRaf)return;
-  const tick=()=>{
+  const tick=(nowTs)=>{
     _taskStreamRaf=0;
+    // Throttle full markdown re-parse to ~15Hz (65ms) to keep typing/scrolling silky smooth.
+    if(_taskStreamLastPaint&&(nowTs-_taskStreamLastPaint)<65){
+      _taskStreamRaf=requestAnimationFrame(tick);
+      return;
+    }
+    _taskStreamLastPaint=nowTs;
     const more=patchLiveTaskStreamDom(tid);
     if(more)_taskStreamRaf=requestAnimationFrame(tick);
   };
@@ -358,6 +381,9 @@ function syncTaskEventStream(){
   if(page==='session'&&sessionTarget?.kind==='task'&&sessionTarget.id){
     const tObj=data?.tasks?.find(x=>x.id===sessionTarget.id);
     if(tObj&&['queued','running','publishing'].includes(tObj.status))targetTid=tObj.id;
+  }else if(page==='office'&&typeof officeState!=='undefined'&&officeState.briefingTaskId){
+    const tObj=data?.tasks?.find(x=>x.id===officeState.briefingTaskId);
+    if(tObj&&['queued','running','publishing'].includes(tObj.status))targetTid=tObj.id;
   }
   if(!targetTid){
     if(_taskStreamES)closeTaskEventStream();
@@ -366,6 +392,7 @@ function syncTaskEventStream(){
   if(_taskStreamTid===targetTid&&_taskStreamES&&_taskStreamES.readyState!==2)return;
   closeTaskEventStream();
   _taskStreamTid=targetTid;
+  _streamUserScrolledUp=false;
   if(!liveTaskStreams.has(targetTid)){
     liveTaskStreams.set(targetTid,{text:'',shownLen:0,_lastRenderedLen:-1,thinking:'',tools:[],statusLine:'',phase:'',runner:''});
   }
@@ -509,9 +536,14 @@ function syncTaskEventStream(){
     refresh(true,{forceRender:true});
   });
   es.addEventListener('done',()=>{
-    liveTaskStreams.delete(targetTid);
+    // Keep liveTaskStreams text until final delivery loads in refresh() to prevent live-to-done blank flicker.
+    const curSt=liveTaskStreams.get(targetTid);
+    if(curSt)curSt._finishing=true;
     closeTaskEventStream();
-    refresh(true,{forceRender:true});
+    refresh(true,{forceRender:true}).finally(()=>{
+      const stAfter=liveTaskStreams.get(targetTid);
+      if(stAfter&&stAfter._finishing)liveTaskStreams.delete(targetTid);
+    });
   });
   es.addEventListener('error',()=>{
     if(es.readyState===2&&_taskStreamES===es){
@@ -1036,12 +1068,64 @@ function openImageLightbox(url,caption='图片预览'){
 }
 $('#close').onclick=close;
 modal.addEventListener('click',e=>{if(e.target===modal)close();});
-modal.addEventListener('close',()=>{if(!modal.open){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof stopWizardScanTimer==='function')stopWizardScanTimer();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}});
+modal.addEventListener('close',()=>{if(!modal.open){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof stopWizardScanTimer==='function')stopWizardScanTimer();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;if(typeof onboardingUi!=='undefined'&&onboardingUi.gateMode){const cb=onboardingUi.onGateReady;onboardingUi.gateMode=false;onboardingUi.gateReason='';onboardingUi.onGateReady=null;if(typeof cb==='function'&&typeof hasEnabledCliAgent==='function'&&hasEnabledCliAgent()){Promise.resolve(cb()).catch(()=>{});}}}});
 async function api(path,payload,opts={}){
   const config=payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
-  if(opts&&opts.signal)config.signal=opts.signal;
-  const res=await fetch(path,config);const result=await res.json();
-  if(!res.ok){const e=new Error(result.error||'请求失败');e.status=res.status;throw e;}return result;
+  if(opts&&opts.headers)config.headers={...(config.headers||{}),...opts.headers};
+  if(opts&&opts.signal){
+    config.signal=opts.signal;
+  }else if(typeof AbortSignal!=='undefined'&&typeof AbortSignal.timeout==='function'){
+    const isLong=path.startsWith('/api/agent/chat')||path.startsWith('/api/providers/test')||path.startsWith('/api/mcp/probe')||path.startsWith('/api/workflow/hub/discover')||path.startsWith('/api/goal/propose')||path.startsWith('/api/providers/cli-models')||path.startsWith('/api/providers/agents/custom');
+    if(!isLong)config.signal=AbortSignal.timeout(45000);
+  }
+  const res=await fetch(path,config);
+  const txt=await res.text();
+  let result={};
+  if(txt){
+    try{result=JSON.parse(txt);}
+    catch{
+      if(!res.ok){const e=new Error(`请求失败 (HTTP ${res.status})`);e.status=res.status;throw e;}
+      throw new Error('服务返回了非 JSON 响应');
+    }
+  }
+  if(!res.ok){const e=new Error(result.error||`请求失败 (HTTP ${res.status})`);e.status=res.status;throw e;}
+  return result;
+}
+async function fetchAppState({lite=false,useEtag=false}={}){
+  const canLite=Boolean(lite&&_stateStaticCache.office_skins&&_stateStaticCache.my_workflow_registry&&_stateStaticCache.my_workflow_templates);
+  const url=canLite?'/api/state?lite=1':'/api/state';
+  const headers={};
+  if(useEtag&&_stateEtag)headers['If-None-Match']=_stateEtag;
+  const config={headers};
+  if(typeof AbortSignal!=='undefined'&&typeof AbortSignal.timeout==='function')config.signal=AbortSignal.timeout(25000);
+  const res=await fetch(url,config);
+  if(res.status===304){
+    _lastStateFetchAt=Date.now();
+    return null;
+  }
+  const txt=await res.text();
+  let result={};
+  if(txt){
+    try{result=JSON.parse(txt);}
+    catch{
+      const e=new Error(`状态加载失败 (HTTP ${res.status})`);e.status=res.status;throw e;
+    }
+  }
+  if(!res.ok){const e=new Error(result.error||`状态加载失败 (HTTP ${res.status})`);e.status=res.status;throw e;}
+  const etag=res.headers.get('ETag');
+  if(etag)_stateEtag=etag;
+  _lastStateFetchAt=Date.now();
+  if(result._lite){
+    result.office_skins=_stateStaticCache.office_skins||[];
+    result.my_workflow_registry=_stateStaticCache.my_workflow_registry||{};
+    result.my_workflow_templates=_stateStaticCache.my_workflow_templates||[];
+    delete result._lite;
+  }else{
+    if(Array.isArray(result.office_skins))_stateStaticCache.office_skins=result.office_skins;
+    if(result.my_workflow_registry)_stateStaticCache.my_workflow_registry=result.my_workflow_registry;
+    if(Array.isArray(result.my_workflow_templates))_stateStaticCache.my_workflow_templates=result.my_workflow_templates;
+  }
+  return result;
 }
 function defaultFallbackLine(){
   const lines=data?.lines||[];
@@ -1752,6 +1836,7 @@ function sanitizeCustomAgentState(st,includeDeleted=false){
 let _refreshPending=false, _refreshPendingForce=false;
 async function refresh(quiet=false,opts={}){
   const forceRender=Boolean(opts?.forceRender);
+  const preloadedState=opts?.preloadedState||null;
   if(isLoading){
     _refreshPending=true;
     if(forceRender)_refreshPendingForce=true;
@@ -1762,15 +1847,34 @@ async function refresh(quiet=false,opts={}){
     const prevUpdated=activeThread?.updated,prevCount=activeThread?.messages?.length||0;
     const prevSesTask=(page==='session'&&sessionTarget?.kind==='task')?data?.tasks?.find(x=>x.id===sessionTarget.id):null;
     const reqDeleteSeq=customAgentDeleteSeq;
-    const rawNext=await api('/api/state');
+    const rawNext=preloadedState||(await fetchAppState({lite:Boolean(quiet&&data),useEtag:Boolean(quiet&&data&&!forceRender)}));
+    if(rawNext===null){
+      setConnectionState('ok', '服务在线', '本机 Veeco 后台服务心跳正常，任务调度与状态实时同步中');
+      return;
+    }
     const next=sanitizeCustomAgentState(rawNext,reqDeleteSeq!==customAgentDeleteSeq);
     applyOptimisticAcks(next);
-    const stateChanged=JSON.stringify(next)!==JSON.stringify(data);
+    const stateChanged=!data||JSON.stringify(next)!==JSON.stringify(data);
     trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;
     await restorePersistedNavState();
     await ensureActiveThread(false,false);
     if(page==='agent'&&!activeThread)activeThread=makeDraftThread(line);
     let officeDetailRefreshed=false;
+    const sseOwnsCurrentTask=(tid)=>Boolean(
+      quiet&&!forceRender&&_taskStreamES&&_taskStreamES.readyState!==2&&_taskStreamTid===tid
+    );
+    const hasCoreTaskChange=(detail,live)=>Boolean(
+      !detail||detail.id!==live.id
+      ||detail.revision!==live.revision
+      ||detail.status!==live.status
+      ||detail.stage!==live.stage
+      ||Number(detail.tries||0)!==Number(live.tries||0)
+      ||Number(detail.todolist?.version||0)!==Number(live.todolist_version||live.todolist?.version||0)
+      ||Number(detail.artifacts?.length||0)!==Number(live.artifacts_count||0)
+      ||Number(detail.collab_links?.length||0)!==Number(live.collab_count||0)
+      ||Number(detail.turns_count||Math.max((detail.turns||[]).filter(x=>x.role==='user').length,1))!==Number(live.turns_count||1)
+    );
+    let sseHandledQuietly=false;
     if(detailId&&!modal.open){
       const current=data.tasks.find(t=>t.id===detailId);
       if(current&&editingTask?.revision!==current.revision){
@@ -1790,7 +1894,9 @@ async function refresh(quiet=false,opts={}){
       }
       if(sessionTarget.kind==='task'){
         const current=data.tasks.find(t=>t.id===sessionTarget.id);
-        if(current&&isTaskDetailStale(sessionTaskDetail,current)){
+        if(current&&sseOwnsCurrentTask(current.id)&&!hasCoreTaskChange(sessionTaskDetail,current)){
+          sseHandledQuietly=true;
+        }else if(current&&isTaskDetailStale(sessionTaskDetail,current)){
           const id=current.id,detail=await api('/api/task/'+id);
           if(sessionTarget?.id===id){sessionTaskDetail=detail;editingTask=detail;officeDetailRefreshed=true;}
         }
@@ -1798,7 +1904,9 @@ async function refresh(quiet=false,opts={}){
     }else if(page==='office'&&typeof officeState!=='undefined'&&(officeState.briefingTaskId||['task','done'].includes(officeState.selected?.kind))&&!modal.open){
       const watchId=officeState.briefingTaskId||officeState.selected?.id;
       const current=data.tasks.find(t=>t.id===watchId);
-      if(current&&isTaskDetailStale(officeState.taskDetail,current)){
+      if(current&&sseOwnsCurrentTask(current.id)&&!hasCoreTaskChange(officeState.taskDetail,current)){
+        sseHandledQuietly=true;
+      }else if(current&&isTaskDetailStale(officeState.taskDetail,current)){
         const id=current.id,detail=await api('/api/task/'+id);
         if((officeState.briefingTaskId||officeState.selected?.id)===id){officeState.taskDetail=detail;officeDetailRefreshed=true;}
       }
@@ -1817,6 +1925,7 @@ async function refresh(quiet=false,opts={}){
     const isSessionComposerEl=['officeComposerInput','sessionFollowupInput'].includes(activeId);
     const composerHasText=isSessionComposerEl&&Boolean(String(activeEl?.value||'').trim());
     const changed=stateChanged||officeDetailRefreshed||autoAckedNow||forceRender||activeThread?.updated!==prevUpdated||(activeThread?.messages?.length||0)!==prevCount;
+    const activeIsEditable=Boolean(activeEl&&(activeEl.matches?.('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),textarea,[contenteditable="true"]'))&&!isSessionComposerEl);
     const busyOfficeInput=(typeof officeState!=='undefined'&&officeState.diyMode&&['diyPetName','diyProfileAlias','diyStationLabel','diyBlueprintBox'].includes(activeId))
       ||Boolean(document.getElementById('apPopover'))
       ||Boolean(document.getElementById('apAtPopover'))
@@ -1824,19 +1933,22 @@ async function refresh(quiet=false,opts={}){
       ||Boolean(document.getElementById('apOverviewPopover'))
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
-      ||Boolean(activeEl?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
+      ||Boolean(activeEl?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card,#settingsModalRoot'))
       ||(isSessionComposerEl&&composerHasText&&!forceRender&&!sesStatusChanged)
-      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
+      ||(quiet&&activeIsEditable&&!forceRender)
+      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
       ||Boolean(activeEl?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
-    if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
+    if(sseHandledQuietly&&!officeDetailRefreshed&&!forceRender&&!sesStatusChanged){
+      if(typeof shell==='function')shell({syncSidebarOnly:true});
+    }else if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
       const patchedOffice=quiet&&page==='office'&&changed&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace();
       if(!patchedOffice&&(!busyOfficeInput||forceRender||sesStatusChanged)){
         const savedFocus=isSessionComposerEl
           ?{id:activeId,val:String(activeEl.value||''),start:activeEl.selectionStart,end:activeEl.selectionEnd}
           :null;
         if(!quiet||activeThread?.messages?.length!==prevCount)pinChatBottom=true;
-        render();
+        render({quietPoll:Boolean(quiet&&!forceRender)});
         if(savedFocus){
           const targetId=document.getElementById(savedFocus.id)
             ?savedFocus.id
@@ -3684,9 +3796,10 @@ async function command(cmd,key,triggerEl=null){
       if(key==='agent'){await ensureActiveThread(false,false);if(!activeThread)activeThread=makeDraftThread(line);}
       render();resetPageScroll();
       break;}
-    case 'tab':{settingsOpen=false;canvasTask=null;leaveDetail();page='today';tab=key;selected.clear();data=await api('/api/state');
+    case 'tab':{settingsOpen=false;canvasTask=null;leaveDetail();page='today';tab=key;selected.clear();
       const item=key==='active'&&groups().active[0];
-      if(item)await showTask(item.id);else render();break;}
+      if(item)await showTask(item.id);else render();
+      refresh(true);break;}
     case 'resumetask':{
       if(!key)break;
       const fresh=await api('/api/task/'+key);
@@ -6470,6 +6583,7 @@ document.addEventListener('submit',async e=>{
       if(!ensureAgentReadyForAction('继续追问并派发执行前，请先开启至少 1 个本机 Agent',()=>{$('#sessionFollowupForm')?.requestSubmit();}))return;
     }
     const attIds=followAtts.map(a=>a.id).filter(Boolean);
+    let followSucceeded=false;
     if(originTask?.status==='done'&&!originTask.acked_at&&!(run&&originTask.flow!=='archive')){
       autoAckDeliveredTask(originId);
     }
@@ -6483,12 +6597,13 @@ document.addEventListener('submit',async e=>{
           ...(attIds.length?{attachment_ids:attIds}:{}),
           revision:rev,
         });
+        followSucceeded=true;
         autoAckRecent.delete(originId);
         if(typeof _stateEtag!=='undefined')_stateEtag='';
         notifyNativeNotchRefresh();
         if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
         clearWorkStreamOpen(originId);
-        data=await api('/api/state');
+        data=await fetchAppState({lite:true});
         sessionTab='process';
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
@@ -6511,8 +6626,9 @@ document.addEventListener('submit',async e=>{
           ...(attIds.length?{attachments:attIds}:{}),
           target:'',request_id:crypto.randomUUID(),
         });
+        followSucceeded=true;
         if(typeof clearComposerAttachments==='function')clearComposerAttachments('followup',originId);
-        data=await api('/api/state');
+        data=await fetchAppState({lite:true});
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
         await openSession(run?'task':'candidate',submitted.id);
@@ -6520,7 +6636,17 @@ document.addEventListener('submit',async e=>{
         scheduleNextRefresh();
       }
     }catch(err){toast(err.message||'提交追问失败');}
-    finally{sessionFollowupBusy=false;render();}
+    finally{
+      sessionFollowupBusy=false;
+      render();
+      if(!followSucceeded&&rawText){
+        const box=document.getElementById('sessionFollowupInput');
+        if(box&&!box.value){
+          box.value=rawText;
+          if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(box);
+        }
+      }
+    }
     return;
   }
   if(f.id==='officeComposerForm'){
@@ -7053,17 +7179,17 @@ document.addEventListener('submit',async e=>{
   }catch(err){fail(err);}finally{delete f.dataset.busy;buttons.forEach(b=>b.disabled=false);}
 });
 const _refBtn=$('#refresh');if(_refBtn)_refBtn.onclick=()=>refresh();
-modal.addEventListener('close',()=>refresh(true));
 (async()=>{
   const params=new URLSearchParams(location.hash.slice(1));
   const desktop=params.get('desktop');
   const code=desktop||params.get('pair');
   if(!code){
+    let initialState=null;
     if(onMacLoopback){
-      try{await api('/api/state');}
+      try{initialState=await fetchAppState({lite:false,useEtag:false});}
       catch(e){if(e.status===401){try{await api('/api/desktop/session',{});}catch{login();return;}}}
     }
-    await refresh();
+    await refresh(false,initialState?{preloadedState:initialState}:{});
     try{
       const qsp=new URLSearchParams(location.search||'');
       const hsp=new URLSearchParams((location.hash||'').replace(/^#/,''));
@@ -7087,8 +7213,12 @@ modal.addEventListener('close',()=>refresh(true));
   history.replaceState({},'',location.pathname);
   try{
     if(desktop){
-      try{await api('/api/state');await refresh();setTimeout(()=>{if(typeof loadSkills==='function')loadSkills(false);},120);return;}
-      catch(e){if(e.status!==401)throw e;}
+      try{
+        const pre=await fetchAppState({lite:false,useEtag:false});
+        await refresh(false,pre?{preloadedState:pre}:{});
+        setTimeout(()=>{if(typeof loadSkills==='function')loadSkills(false);},120);
+        return;
+      }catch(e){if(e.status!==401)throw e;}
     }
     await pair(code);
     setTimeout(()=>{if(typeof loadSkills==='function')loadSkills(false);},120);
@@ -7292,6 +7422,14 @@ document.addEventListener('toggle',e=>{
     window._routingProfileModalState.advOpen=Boolean(det.open);
     return;
   }
+  if(det?.classList?.contains('cf-step-cmd')){
+    const ckey=det.dataset.stepCmdKey;
+    if(ckey&&typeof openStepCmdKeys!=='undefined'){
+      if(det.open)openStepCmdKeys.add(ckey);
+      else openStepCmdKeys.delete(ckey);
+    }
+    return;
+  }
   if(!det?.classList?.contains('cf-work-details'))return;
   const wid=det.dataset.workId;
   if(wid&&typeof openWorkStreams!=='undefined'){
@@ -7304,9 +7442,16 @@ document.addEventListener('wheel',e=>{
   const sc=e.target?.closest?.('#sessionScroll, #officeBriefingBubble .briefing-body');
   if(!sc)return;
   if(data&&!document.hidden)autoAckActiveViewTask(true);
+  if(e.deltaY<-2)_streamUserScrolledUp=true;
+  else if(e.deltaY>2&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<40)_streamUserScrolledUp=false;
 },{passive:true});
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&data)autoAckActiveViewTask();
+  if(!document.hidden&&data){
+    autoAckActiveViewTask();
+    if(!isChatSending&&(Date.now()-_lastStateFetchAt)>2000){
+      refresh(true);
+    }
+  }
 });
 window.addEventListener('focus',()=>{
   if(data)autoAckActiveViewTask();
@@ -7465,11 +7610,9 @@ document.addEventListener('keydown',e=>{
   }
   if(e.key==='Escape'&&!modal.open&&!window.isImeEnter(e)&&page==='session'){
     const tag=e.target?.tagName;
-    if(['INPUT','TEXTAREA','SELECT'].includes(tag)&&String(e.target.value||'').trim()){
+    if(['INPUT','TEXTAREA','SELECT'].includes(tag)){
       e.preventDefault();e.target.blur();return;
     }
-    e.preventDefault();
-    switchMainMode('office');
     return;
   }
   if(e.key==='Escape'&&!modal.open&&!window.isImeEnter(e)&&document.fullscreenElement){

@@ -5524,6 +5524,9 @@ function syncOfficeCanvasScale(canvas) {
     canvas.width = targetW;
     canvas.height = targetH;
   }
+  officeState._canvasCssW = cssW;
+  officeState._canvasCssH = cssH;
+  officeState._canvasDpr = dpr;
   const cam = computeOfficeCamera(cssW, cssH);
   officeState.camera = cam;
   return { dpr, cam };
@@ -5878,10 +5881,13 @@ function mountOfficeCanvas() {
     });
   }
 
-  const renderOnce = t => {
+  const renderOnce = (t, forceRescale = false) => {
     try {
       stepOfficeViewportSpring();
-      const { dpr, cam } = syncOfficeCanvasScale(canvas);
+      const { dpr, cam } = (forceRescale || !officeState._canvasDpr || !officeState.camera)
+        ? syncOfficeCanvasScale(canvas)
+        : { dpr: officeState._canvasDpr, cam: computeOfficeCamera(officeState._canvasCssW || OFFICE_W, officeState._canvasCssH || OFFICE_H) };
+      officeState.camera = cam;
       ctx.save();
       try {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -5898,21 +5904,31 @@ function mountOfficeCanvas() {
       if (typeof console !== 'undefined' && console.error) console.error('[office render]', err);
     }
   };
-  renderOnce(performance.now());
+  renderOnce(performance.now(), true);
   mountCeoQrIfPresent();
   if (typeof ResizeObserver === 'function') {
     const obsTarget = canvas.parentElement || canvas;
     officeState.observer = new ResizeObserver(() => {
-      if (canvas.isConnected && page === 'office') renderOnce(performance.now());
+      if (canvas.isConnected && page === 'office') renderOnce(performance.now(), true);
     });
     officeState.observer.observe(obsTarget);
   }
+  let _lastOfficePaint = 0;
   const loop = t => {
     if (!canvas.isConnected || page !== 'office') {
       officeState.rafId = 0;
       return;
     }
-    renderOnce(t);
+    const paused = document.hidden || (typeof settingsOpen !== 'undefined' && settingsOpen) || (typeof modal !== 'undefined' && modal?.open) || officeState.theaterOpen;
+    if (!paused) {
+      const vp = officeState.viewport;
+      const isAnimatingCam = Boolean(vp && (Math.abs((vp.zoom || 1) - (vp.targetZoom || 1)) > 0.002 || Math.hypot((vp.panX || 0) - (vp.targetPanX || 0), (vp.panY || 0) - (vp.targetPanY || 0)) > 0.5));
+      const minInterval = isAnimatingCam ? 16 : 33;
+      if (!(_lastOfficePaint && (t - _lastOfficePaint) < minInterval)) {
+        _lastOfficePaint = t;
+        renderOnce(t, false);
+      }
+    }
     officeState.rafId = requestAnimationFrame(loop);
   };
   officeState.rafId = requestAnimationFrame(loop);
@@ -6699,7 +6715,9 @@ function renderWorkStepsHtml(stepsInfo, t) {
       const cmdLine = s.detailCmd || s.fullText || s.target;
       const cwdPrefix = s.cwd ? `<span class="cf-term-cwd">${esc(s.cwd)}</span> ` : '';
       const outBlock = s.output ? `<pre class="cf-term-out">${esc(s.output)}</pre>` : '';
-      return `<details class="cf-step-cmd">
+      const cmdKey = `${t?.id || ''}:${s.callId || s.dedupeKey || cmdLine.slice(0, 60)}`;
+      const isCmdOpen = typeof openStepCmdKeys !== 'undefined' && openStepCmdKeys.has(cmdKey);
+      return `<details class="cf-step-cmd" data-step-cmd-key="${esc(cmdKey)}"${isCmdOpen ? ' open' : ''}>
         <summary class="${cls}">${verbHtml}<span class="${targetCls}" title="${esc(s.fullText)}">${esc(s.target)}</span><span class="cf-step-chev" aria-hidden="true">›</span></summary>
         <div class="cf-step-term">
           <div class="cf-term-head">${cwdPrefix}<span class="cf-term-dollar">$</span> <span class="cf-term-cmd">${esc(cmdLine)}</span></div>
@@ -7895,7 +7913,13 @@ function renderOfficeBriefingBubble(g, avail) {
   } else if (t.status === 'waiting' && t.reason === 'agent_question' && qaCardHtml) {
     bodyHtml = `<div class="cf-agent">${qaCardHtml}</div>`;
   } else {
-    bodyHtml = `<div class="cf-agent">${planCardHtml}${qaCardHtml}${todoCardHtml}${renderInlineWorkStream(t, detail, { engOk, verifyReceipt, profAlias, steps, showEvents: true })}</div>`;
+    const streamSnap = (typeof liveTaskStreams !== 'undefined') ? liveTaskStreams.get(t.id) : null;
+    const rawStreamTxt = String(streamSnap?.text || '');
+    const liveDraftText = (typeof streamSnap?.shownLen === 'number') ? rawStreamTxt.slice(0, streamSnap.shownLen) : rawStreamTxt;
+    const liveDraftHtml = ['queued', 'running', 'publishing'].includes(t.status)
+      ? `<div id="officeBriefingLiveDraft" class="session-live-draft reading${liveDraftText ? '' : ' is-empty'}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveDraftText ? `${renderOfficeRichText(t.flow, liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>` : ''}</div>`
+      : '';
+    bodyHtml = `<div class="cf-agent">${planCardHtml}${qaCardHtml}${todoCardHtml}${renderInlineWorkStream(t, detail, { engOk, verifyReceipt, profAlias, steps, showEvents: true })}${liveDraftHtml}</div>`;
   }
 
   let materialMsgs = [];
@@ -8154,7 +8178,8 @@ function officeView() {
     const s = String(html || '');
     return s ? s.replace(/(<aside\b[^>]*>)/i, `$1${officeResizeHandleHtml()}`) : '';
   };
-  const floatHtml = isFloat && (officeState.diyMode || officeState.floatDrawerOpen)
+  const hasFloatOpen = Boolean(isFloat && (officeState.diyMode || officeState.floatDrawerOpen));
+  const floatHtml = hasFloatOpen
     ? `<div class="office-float-drawer${drawerEntering ? ' is-entering' : ''}">${officeResizeHandleHtml()}${renderOfficeInspector(g, avail)}</div>`
     : '';
 
@@ -8178,7 +8203,7 @@ function officeView() {
   return (isFull ? '' : renderOfficeTopbarHtml()) +
     `<div class="office-page ${atc ? 'theme-atc' : ''} ${isFull ? 'is-fullscreen' : ''}">
       ${fsBar}
-      <div class="office-main ${isFloat ? 'is-wide' : ''}">
+      <div class="office-main ${isFloat ? 'is-wide' : ''} ${hasFloatOpen ? 'has-float-drawer' : ''}">
         <section class="office-stage-card">
           <div class="office-stage-viewport">
             <div class="office-canvas-frame">
@@ -8363,8 +8388,27 @@ function patchOfficeInPlace() {
     }
   }
 
+  const curDrawer = curMain.querySelector(':scope > .office-drawer');
+  const newDrawer = newPage.querySelector('.office-main > .office-drawer');
+  if (Boolean(curDrawer) !== Boolean(newDrawer)) return false;
+  if (curDrawer && newDrawer) {
+    const activeInDrawer = document.activeElement && curDrawer.contains(document.activeElement) && document.activeElement.matches?.('input, textarea, [contenteditable="true"]');
+    if (!activeInDrawer && curDrawer.innerHTML !== newDrawer.innerHTML) {
+      const curScrollEl = curDrawer.querySelector('.office-drawer-body');
+      const prevDrawerTop = curScrollEl ? curScrollEl.scrollTop : 0;
+      const openDrawerDetails = Array.from(curDrawer.querySelectorAll('details')).map(d => d.open);
+      curDrawer.innerHTML = newDrawer.innerHTML;
+      Array.from(curDrawer.querySelectorAll('details')).forEach((d, i) => {
+        if (openDrawerDetails[i]) d.open = true;
+      });
+      const nextScrollEl = curDrawer.querySelector('.office-drawer-body');
+      if (nextScrollEl) nextScrollEl.scrollTop = prevDrawerTop;
+    }
+  }
+
   if (typeof updateLiveClocks === 'function') updateLiveClocks();
   if (typeof syncAllApPickers === 'function') syncAllApPickers(curPage);
+  if (typeof syncTaskEventStream === 'function') syncTaskEventStream();
   return true;
 }
 

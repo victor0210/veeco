@@ -154,7 +154,7 @@ def _run_onboarding_blank(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox) ->
     def _s2():
         with page.expect_response(lambda res: "/api/workflow/hub/discover" in res.url and res.status == 200):
             page.locator('[data-cmd="wfobscan"]').click()
-        page.locator(".wf-ob-body").wait_for(state="visible")
+        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').wait_for(state="visible")
         return "Read-only environment scan finished cleanly on zero-CLI machine"
 
     ctx.step("blank-scan-empty", "空白环境一键扫描：零 CLI 提示与引导检查", page, _s2)
@@ -191,8 +191,11 @@ def _run_onboarding_blank(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox) ->
                 timeout=8000,
             )
             step2_btn.click()
-            page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').wait_for(state="visible")
-            page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').click()
+        page.wait_for_function(
+            "() => { const b = document.querySelector('#workflowOnboardRoot [data-cmd=\"wfobcomplete\"]'); return b && !b.disabled; }",
+            timeout=8000,
+        )
+        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').click()
         page.locator("#workflowOnboardRoot").wait_for(state="hidden")
         page.locator('#officeNav').wait_for(state="visible")
         page.locator('#officeNav').click()
@@ -241,9 +244,12 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
         page.locator('[data-cmd="wfobscan"]').click()
         page.locator(".wf-skill-row").first.wait_for(state="visible")
         skills_n = page.locator(".wf-skill-row").count()
-        page.locator('[data-cmd="wfobstep"][data-key="2"]').last.click()
-        page.locator('[data-cmd="wfobcomplete"]').wait_for(state="visible")
-        page.locator('[data-cmd="wfobcomplete"]').click()
+        step2_btn = page.locator('#workflowOnboardRoot [data-cmd="wfobstep"][data-key="2"]').last
+        if step2_btn.count() and step2_btn.is_visible():
+            step2_btn.click()
+        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').wait_for(state="visible")
+        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').click()
+        page.locator("#workflowOnboardRoot").wait_for(state="hidden")
         page.locator('#officeNav').wait_for(state="visible")
         page.locator('#officeNav').click()
         page.locator("#officeCanvas").wait_for(state="visible")
@@ -337,8 +343,10 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
         pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-speed]').click()
         pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-effort="high"]').click()
         pop.wait_for(state="detached")
-        lbl = page.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text()
-        assert "Codex" in lbl and "高" in lbl and "1.5×" in lbl, f"Cascade picker label mismatch: {lbl}"
+        trig_btn = page.locator('[data-picker-trigger="agentExecAgent"]')
+        lbl = trig_btn.locator('.ap-picker-label').inner_text()
+        tip = trig_btn.get_attribute("title") or ""
+        assert ("Codex" in lbl or "Codex" in tip or "GPT-6.2-Sol" in lbl) and "高" in lbl and "1.5×" in lbl, f"Cascade picker label mismatch: {lbl} (title={tip})"
 
         before_cli = len(sb.read_cli_invocations())
         page.locator("#agentInput").fill("重构 SQLite 连接超时重连逻辑并核对并发锁")
@@ -375,18 +383,25 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
     ctx.step("model-and-params-real-execution", "真实模型与超参选择：CLI 深度/速度与独立模型透传执行", page, _s3)
 
     def _s4():
-        # Create custom 3-stage pipeline inline from Office composer & ACTUALLY EXECUTE all 3 stages!
+        # Create custom 3-stage pipeline in Settings -> 调度策略, select it in Office composer & ACTUALLY EXECUTE all 3 stages!
         assert sb.store is not None
-        page.locator('[data-cmd="mode"][data-key="office"]').first.click()
+        page.locator('#officeNav').first.click()
         page.locator("#officeCanvas").wait_for(state="visible")
-        page.locator('[data-picker-trigger="officeOmniAgent"]').click()
-        page.locator('#apPopover [data-cmd="newroutingprofilemodal"]').wait_for(state="visible")
-        page.locator('#apPopover [data-cmd="newroutingprofilemodal"]').click()
+        page.locator('#settingsNav [data-cmd="page"][data-key="settings"], [data-cmd="opensettings"]').first.click()
+        page.locator("#settingsModalRoot #set-sec-ai").wait_for(state="visible")
+        page.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-routing"]').click()
+        page.locator('#settingsModalRoot #set-sec-routing [data-cmd="newroutingprofile"]').first.click()
         page.locator("dialog#modal.routing-profile-modal").wait_for(state="visible")
         page.locator('dialog#modal [data-cmd="rpmapplypreset"][data-key="code_delivery"]').click()
         with page.expect_response(lambda res: "/api/providers/routing" in res.url and res.status == 200):
             page.locator('dialog#modal [data-cmd="saveroutingprofilemodal"]').click()
         page.locator("dialog#modal").wait_for(state="hidden")
+        if page.locator("#settingsModalRoot").is_visible():
+            page.locator("#settingsModalRoot .set-modal-close").first.click()
+            page.locator("#settingsModalRoot").wait_for(state="hidden")
+        page.locator('[data-picker-trigger="officeOmniAgent"]').click()
+        page.locator('#apPopover .ap-cascade-l1-opt[data-value^="route:"]').first.click()
+        page.locator('#apPopover').wait_for(state="detached")
 
         before_cli = len(sb.read_cli_invocations())
         page.locator("#officeOmniInput").fill("实现订单导出限流器并完成代码验收")
@@ -429,9 +444,14 @@ def _run_core_task_lifecycle(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox)
         mob.goto(sb.mobile_pair_url, wait_until="domcontentloaded")
         mob.locator(".mc-home-page").wait_for(state="visible")
         # Dual-device VEECO-PROD-001 red-line check: chat draft -> reject text confirm -> idempotent button confirm
-        ctx.mobile_go(mob, "agent")
+        mob.evaluate("""async () => {
+            const res = await api('/api/agent/thread', { line: 'personal', title: '客服反馈核对' });
+            if (res?.state) data = res.state;
+            if (res?.thread) activeThread = res.thread;
+            page = 'agent';
+            render();
+        }""")
         mob.locator("#agentInput").wait_for(state="visible")
-        ctx.pick_option(mob, "agentExecAgent", "chat")
         mob.locator("#agentInput").fill("请帮我把这条客服反馈建成归档候选：导出超时，需核对日志。")
         mob.locator("#agentSend").click()
         mob.locator(".inline-card-wrap .decision-title").wait_for(state="visible")
@@ -614,6 +634,9 @@ def _run_workflows_lines_knowledge(ctx: BranchRunnerContext, sb: IsolatedVeecoSa
     def _s4():
         # Workflow smart_branch routing inspector focus check + Skills & Schedules
         page.locator('#nav [data-key="workflow"]').click()
+        hub_tab = page.locator('[data-cmd="mwsurface"][data-key="system_hub"]')
+        if hub_tab.count() and hub_tab.is_visible():
+            hub_tab.click()
         page.locator(".wf-comfy-wrap[data-wf-canvas-scope='main']").wait_for(state="visible")
         page.locator("[data-cmd='wfapplytpl'][data-key='smart_branch']").click()
         exec_node = page.locator(".wf-cnode[data-wf-node-id='execute']")

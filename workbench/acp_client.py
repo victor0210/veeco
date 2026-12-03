@@ -719,8 +719,17 @@ class _AcpWorker:
                     allow_tools=(self.full_local and not plan_readonly),
                     session_id=session_id,
                 )
-            except Problem:
-                recycle_worker = True
+            except Problem as exc:
+                # On graceful task pause/interrupt (409), settle the cancelled turn so we keep
+                # the warm ACP worker alive instead of paying a 6-7s cold session/new next turn.
+                if exc.status == 409 and self.is_alive():
+                    try:
+                        self._wait_response(rid_p, timeout=2.5, allow_abort=False, allow_tools=False)
+                        recycle_worker = False
+                    except Exception:
+                        recycle_worker = True
+                else:
+                    recycle_worker = True
                 raise
             except Exception as exc:
                 recycle_worker = True
@@ -831,6 +840,54 @@ def cancel_task(tid: str) -> bool:
     worker, session_id = pair
     worker.send_cancel(session_id)
     return True
+
+
+def _warmup_single_lane(agy_bin: str, *, full_local: bool, env: dict[str, str], work_dir: str, lane: str) -> None:
+    worker = _get_worker(agy_bin, full_local=full_local, env=env, lane=lane)
+    if not worker.lock.acquire(blocking=False):
+        return
+    try:
+        if worker.is_alive() and not worker.is_expired():
+            return
+        worker.ensure_started(init_timeout=25.0)
+        worker._drain_queue()
+        rid = worker._next_id()
+        worker._send({
+            "jsonrpc": "2.0",
+            "id": rid,
+            "method": "session/new",
+            "params": {"cwd": str(work_dir), "mcpServers": []},
+        })
+        resp = worker._wait_response(rid, timeout=30.0, allow_abort=False, allow_tools=False)
+        sid = str(((resp.get("result") or {}).get("sessionId")) or "")
+        if sid:
+            worker.close_session_best_effort(sid)
+        worker._last_used = time.monotonic()
+    except Exception:
+        pass
+    finally:
+        worker.lock.release()
+
+
+def warmup_pool_async(
+    agy_bin: str,
+    *,
+    full_local: bool = True,
+    env: dict[str, str] | None = None,
+    work_dir: str = "",
+    lanes: tuple[str, ...] = ("quick", "main"),
+) -> None:
+    """Pre-start ACP workers and run one warmup session/new so the first user turn hits ~8ms instead of ~7s."""
+    if not is_agy_acp_enabled() or not str(agy_bin or "").strip():
+        return
+    clean_env = dict(env) if env is not None else {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+    cwd = str(work_dir or Path.home())
+
+    def _run():
+        for ln in lanes:
+            _warmup_single_lane(str(agy_bin), full_local=full_local, env=clean_env, work_dir=cwd, lane=ln)
+
+    threading.Thread(target=_run, daemon=True, name="veeco-acp-warmup").start()
 
 
 def pool_status() -> list[dict[str, Any]]:

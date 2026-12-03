@@ -33,6 +33,25 @@ def list_queue(db, tid: str) -> list[dict]:
     return []
 
 
+def list_queues_map(db) -> dict[str, list[dict]]:
+    """Batch-load all non-empty task queues in a single query."""
+    out: dict[str, list[dict]] = {}
+    for row in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (QUEUE_META_PREFIX + "%",)).fetchall():
+        key = str(row["key"] or "")
+        tid = key[len(QUEUE_META_PREFIX):].strip()
+        if not tid or not row["value"]:
+            continue
+        try:
+            items = json.loads(row["value"])
+            if isinstance(items, list):
+                valid = [x for x in items if isinstance(x, dict) and str(x.get("text") or "").strip()]
+                if valid:
+                    out[tid] = valid
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
 def _save_queue(db, tid: str, items: list[dict]) -> list[dict]:
     clean = items[:MAX_QUEUE_ITEMS]
     if not clean:
@@ -172,6 +191,23 @@ def get_pending_question(db, tid: str) -> dict | None:
         return parsed if isinstance(parsed, dict) and parsed.get("question") else None
     except (ValueError, TypeError):
         return None
+
+
+def pending_questions_map(db) -> dict[str, dict]:
+    """Batch-load all pending interactive Q&A cards in a single query."""
+    out: dict[str, dict] = {}
+    for row in db.execute("SELECT key, value FROM meta WHERE key LIKE ?", (QUESTION_META_PREFIX + "%",)).fetchall():
+        key = str(row["key"] or "")
+        tid = key[len(QUESTION_META_PREFIX):].strip()
+        if not tid or not row["value"]:
+            continue
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict) and parsed.get("question"):
+                out[tid] = parsed
+        except (ValueError, TypeError):
+            continue
+    return out
 
 
 def answer_pending_question(

@@ -295,6 +295,94 @@ class MockOpenAIServer:
                 except Exception:
                     pass
 
+                tools_req = payload.get("tools") or []
+                last_msg = msgs[-1] if msgs and isinstance(msgs[-1], dict) else {}
+                last_role = str(last_msg.get("role") or "")
+                last_text = str(last_msg.get("content") or "")
+                if tools_req and last_role == "tool":
+                    self._send_json(
+                        200,
+                        {
+                            "id": f"chatcmpl-mock-{int(time.time() * 1000)}",
+                            "object": "chat.completion",
+                            "created": int(time.time()),
+                            "model": model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "已起草待确认候选决策卡，请核对后由本人点击下方决策卡的确认按钮派工。",
+                                    },
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                            "usage": {"prompt_tokens": 280, "completion_tokens": 60, "total_tokens": 340},
+                        },
+                    )
+                    return
+                if tools_req and last_role == "user" and ("归档候选" in last_text or "建成归档" in last_text):
+                    self._send_json(
+                        200,
+                        {
+                            "id": f"chatcmpl-mock-{int(time.time() * 1000)}",
+                            "object": "chat.completion",
+                            "created": int(time.time()),
+                            "model": model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "",
+                                        "tool_calls": [
+                                            {
+                                                "id": f"call_draft_{int(time.time() * 1000)}",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "draft_candidate",
+                                                    "arguments": json.dumps(
+                                                        {
+                                                            "title": "客服反馈归档：导出超时核对日志",
+                                                            "body": last_text,
+                                                            "flow": "archive",
+                                                        },
+                                                        ensure_ascii=False,
+                                                    ),
+                                                },
+                                            }
+                                        ],
+                                    },
+                                    "finish_reason": "tool_calls",
+                                }
+                            ],
+                            "usage": {"prompt_tokens": 260, "completion_tokens": 80, "total_tokens": 340},
+                        },
+                    )
+                    return
+                if tools_req and last_role == "user" and ("确认派工" in last_text or "直接确认" in last_text):
+                    self._send_json(
+                        200,
+                        {
+                            "id": f"chatcmpl-mock-{int(time.time() * 1000)}",
+                            "object": "chat.completion",
+                            "created": int(time.time()),
+                            "model": model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "为确保人工确认红线，口头同意不会直接派工，请由本人点击下方决策卡的确认按钮。",
+                                    },
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                            "usage": {"prompt_tokens": 240, "completion_tokens": 50, "total_tokens": 290},
+                        },
+                    )
+                    return
+
                 if is_review:
                     content = json.dumps(
                         {

@@ -396,6 +396,31 @@ function mobileFeedItems() {
     });
   }
 
+  for (const th of scoped(data.agent_threads || [])) {
+    if (!th || !th.id) continue;
+    const isArch = Boolean(th.archived_at);
+    if (wantArch ? !isArch : isArch) continue;
+    if (!th.message_count && (!th.title || th.title === '新会话')) continue;
+    out.push({
+      kind: 'thread',
+      id: th.id,
+      title: th.title || '新会话',
+      line: th.line || '',
+      lineLabel: th.line ? lineName(th.line) : '对话',
+      status: 'thread',
+      priority: 1,
+      ts: Number(th.updated || th.created || 0),
+      needsAttention: false,
+      isBlocked: false,
+      isReview: false,
+      isRunning: false,
+      collabCount: 0,
+      artifactsCount: 0,
+      archivedAt: Number(th.archived_at || 0),
+      tone: isArch ? 'muted' : 'ok',
+    });
+  }
+
   let filtered = out;
   if (mobileCodexState.filter === 'attention') {
     filtered = out.filter(x => x.needsAttention);
@@ -452,6 +477,7 @@ function renderMobileRowRight(it) {
   }
   const parts = [];
   if (it.kind === 'candidate') parts.push('<span class="mc-row-badge is-cand">待确认</span>');
+  else if (it.kind === 'thread') parts.push('<span class="mc-row-tag">对话</span>');
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需处理</span>');
   else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
   else if (it.isRunning) parts.push('<span class="mc-row-badge is-run">进行中</span>');

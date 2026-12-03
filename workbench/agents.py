@@ -236,7 +236,7 @@ def antigravity_slot(still_owned, *, lane: str = ""):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                time.sleep(1)
+                time.sleep(0.15)
         yield
 
 
@@ -1157,7 +1157,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             cwd_target = proj_root if (proj_root and (proj_ctx or {}).get("path_exists")) else (ws_dir_raw or os.getcwd())
             from . import custom_agents
             ca_timeout = _stage_max_wall_sec() or 14400
-            ca_out = custom_agents.run_custom_cli_agent(ca_cfg, prompt, cwd_target, timeout=ca_timeout)
+            ca_params = _resolve_runner_params(runner, job, ca_cfg)
+            ca_out = custom_agents.run_custom_cli_agent(ca_cfg, prompt, cwd_target, timeout=ca_timeout, model_params=ca_params)
             if not still_owned():
                 raise Problem("任务已暂停或领取失效", 409)
             return _finalize_stage_result(ca_out, last)
@@ -1597,14 +1598,27 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             elif executor == "antigravity":
                 agy_raw = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip() or "agy"
                 agy_bin = _resolve_binary(agy_raw) or agy_raw
-                task_model = str((job.get("model_params") or {}).get("model") or "").strip()
+                task_mp = job.get("model_params") if isinstance(job.get("model_params"), dict) else {}
+                task_model = str(task_mp.get("model") or "").strip()
+                task_effort = str(task_mp.get("effort") or "").strip()
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
                 if acp_client.is_agy_acp_enabled() and subprocess.Popen is _REAL_POPEN:
-                    acp_lane = "quick" if job.get("flow") == "quick" else "main"
-                    prefer_fast = bool(job.get("flow") == "quick" and not agy_model and not eff_cli_params["effort"])
+                    is_quick_turn = job.get("flow") == "quick"
+                    if not is_quick_turn and not last and not job.get("previous") and not job.get("artifacts"):
+                        from .store import is_quick_request
+                        is_quick_turn = is_quick_request(
+                            "",
+                            str(job.get("body") or ""),
+                            has_attachments=bool(prompt_atts),
+                            exec_mode=str(job.get("exec_mode") or "full"),
+                            target=str(job.get("target") or ""),
+                        )
+                    acp_lane = "quick" if is_quick_turn else "main"
+                    prefer_fast = bool(is_quick_turn and not task_model and not task_effort)
+                    acp_model_arg = task_model if prefer_fast else agy_model
                     try:
                         with antigravity_slot(still_owned, lane=acp_lane):
-                            stream_bus.start_stage(tid, phase=phase, runner=executor, model=agy_model, transport="acp")
+                            stream_bus.start_stage(tid, phase=phase, runner=executor, model=acp_model_arg, transport="acp")
                             set_live_activity(tid, phase=phase, runner=executor, current="正在通过 ACP 常驻通道调度执行…")
 
                             def _acp_live(cur_line: str, lines_buf: list[str]) -> None:
@@ -1615,7 +1629,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     except Exception:
                                         pass
 
-                            acp_effort = eff_cli_params["effort"] or ("low" if job.get("flow") == "quick" else "")
+                            acp_effort = task_effort if prefer_fast else (eff_cli_params["effort"] or ("low" if is_quick_turn else ""))
                             acp_res = acp_client.run_agy_acp_turn(
                                 agy_bin=agy_bin,
                                 tid=tid,
@@ -1623,7 +1637,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 work_dir=str(work_dir),
                                 full_local=full_local,
                                 env=env,
-                                model=agy_model,
+                                model=acp_model_arg,
                                 effort=acp_effort,
                                 lane=acp_lane,
                                 prefer_fast_model=prefer_fast,
@@ -1757,8 +1771,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 last_heavy_probe = start
                 skip_echo = {c for ln in (stdin or "").splitlines() if (c := _clean_live_line(ln))}
                 try:
+                    last_heartbeat_mono = start
                     while proc.poll() is None:
-                        time.sleep(1)
+                        elapsed_now = time.monotonic() - start
+                        time.sleep(0.12 if elapsed_now < 3.0 else 0.25)
                         now_mono = time.monotonic()
                         live_lines = _peek_fd_lines(stderr, skip_lines=skip_echo)
                         if not live_lines and not last:
@@ -1797,8 +1813,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         if max_wall > 0 and (now_mono - start) > max_wall:
                             wall_hrs = round(max_wall / 3600, 1)
                             raise Problem(f"{executor} 单阶段持续超过 {wall_hrs} 小时上限，已中止并释放工位（中间产物已保留）")
-                        if not still_owned():
-                            raise Problem("任务已暂停或领取失效",409)
+                        if (now_mono - last_heartbeat_mono) >= 1.0:
+                            last_heartbeat_mono = now_mono
+                            if not still_owned():
+                                raise Problem("任务已暂停或领取失效",409)
                     err_tail = _extract_cli_error_summary(stderr, 220)
                     if proc.returncode:
                         if executor == "antigravity" and ("print_timeout" in err_tail or "DEADLINE_EXCEEDED" in err_tail):
@@ -2014,6 +2032,9 @@ def work_once(store, capabilities=None):
                 pass
             t_after = db.execute("SELECT status FROM tasks WHERE id=?", (job["id"],)).fetchone()
             stage_done = bool(t_after and t_after["status"] == "done")
+            stage_requeued = bool(t_after and t_after["status"] == "queued")
+        if stage_requeued:
+            wake_workers()
         if is_routing_auto and not stage_done and isinstance(result, dict) and result.get("output"):
             task_todolist.monitor_progress_async(
                 store,
@@ -2143,6 +2164,31 @@ def poll_browser_takeover_resumes(store, *, debounce_sec: float = 2.0) -> list[s
     return resumed
 
 
+_WORK_WAKE_COND = threading.Condition()
+_WORK_WAKE_SEQ = 0
+
+
+def wake_workers() -> None:
+    """Immediately wake idle worker threads so newly queued tasks start in <5ms."""
+    global _WORK_WAKE_SEQ
+    with _WORK_WAKE_COND:
+        _WORK_WAKE_SEQ += 1
+        _WORK_WAKE_COND.notify_all()
+
+
+def _wait_for_work(stop: threading.Event, timeout: float = 1.0) -> None:
+    if stop.is_set():
+        return
+    with _WORK_WAKE_COND:
+        seen = _WORK_WAKE_SEQ
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        while not stop.is_set() and _WORK_WAKE_SEQ == seen:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            _WORK_WAKE_COND.wait(timeout=min(rem, 0.25))
+
+
 def loop(store, stop, *, handle_release=True):
     from .release import release_once
     last_takeover_poll = 0.0
@@ -2155,7 +2201,7 @@ def loop(store, stop, *, handle_release=True):
                     poll_browser_takeover_resumes(store)
             did_release = release_once(store) if handle_release else False
             if not did_release and not work_once(store):
-                stop.wait(1)
+                _wait_for_work(stop, 1.0)
         except Exception as exc:
             print("执行节点异常：",type(exc).__name__,flush=True)
             stop.wait(3)

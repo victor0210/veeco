@@ -1021,7 +1021,9 @@ def chat_turn(
         target_line = thread["line"]
         if target_line:
             one(db, "SELECT id FROM lines WHERE id=?", (target_line,))
-        if clean_pid and active_prov and active_prov.get("id") == clean_pid and not runtime_override:
+        if clean_pid == "chat" and not runtime_override:
+            preferred = "local-deterministic"
+        elif clean_pid and active_prov and active_prov.get("id") == clean_pid and not runtime_override:
             preferred = "provider-direct"
         else:
             preferred = runtime_override or status["preferred_runtime"]

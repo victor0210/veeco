@@ -999,16 +999,30 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
       const x1 = pos.x + WF_NODE_W;
       const y1 = pos.y + Math.min(WF_PORT_Y, (fromNodeEl.offsetHeight || 124) / 2);
 
+      let wireRaf = 0;
       const onMove = mv => {
         const curVp = ctx.getVp();
         const rect = viewport.getBoundingClientRect();
         const wx = (mv.clientX - rect.left - curVp.x) / curVp.zoom;
         const wy = (mv.clientY - rect.top - curVp.y) / curVp.zoom;
-        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), { x1, y1, x2: wx, y2: wy });
+        if (wireRaf) return;
+        wireRaf = requestAnimationFrame(() => {
+          wireRaf = 0;
+          _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges(), { x1, y1, x2: wx, y2: wy });
+        });
       };
-      const onUp = up => {
+      const cleanupWire = () => {
+        if (wireRaf) { cancelAnimationFrame(wireRaf); wireRaf = 0; }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+      };
+      const onCancel = () => {
+        cleanupWire();
+        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges());
+      };
+      const onUp = up => {
+        cleanupWire();
         const dropEl = document.elementFromPoint(up.clientX, up.clientY);
         const inPort = dropEl?.closest?.('[data-wf-port-in]') || dropEl?.closest?.('.wf-cnode[data-wf-node-id]');
         const toId = inPort?.dataset?.wfPortIn || inPort?.dataset?.wfNodeId || '';
@@ -1017,6 +1031,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
       return;
     }
 
@@ -1035,6 +1050,7 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
       const origX = Number(st.pos?.x || 40);
       const origY = Number(st.pos?.y || 80);
       let moved = false;
+      let dragRaf = 0;
 
       const onMove = mv => {
         const dx = (mv.clientX - startX) / curVp.zoom;
@@ -1043,16 +1059,25 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
         st.pos = { x: Math.round(origX + dx), y: Math.round(origY + dy) };
         nodeEl.style.left = `${st.pos.x}px`;
         nodeEl.style.top = `${st.pos.y}px`;
-        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges());
+        if (!dragRaf) {
+          dragRaf = requestAnimationFrame(() => {
+            dragRaf = 0;
+            _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges());
+          });
+        }
       };
       const onUp = () => {
+        if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = 0; }
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        _wfDrawComfyEdges(wrapEl, ctx.getStages(), ctx.getEdges());
         if (moved) ctx.onNodeMoved();
         else ctx.onSelectNode(nid);
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
       return;
     }
 
@@ -1075,11 +1100,13 @@ function _wfMountComfyCanvas(scopeEl, ctx) {
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
         viewport.classList.remove('is-panning');
         if (!moved && typeof ctx.onBlankClick === 'function') ctx.onBlankClick();
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     }
   });
 }
@@ -1993,11 +2020,13 @@ async function _wfObRunScan() {
     _wfSyncRadarPhaseDom(ob.scanPhase);
   }, 420);
   const startedAt = Date.now();
+  const isRescan = Boolean(ob.scanned);
   try {
     const res = await api('/api/workflow/hub/discover', {});
     const elapsed = Date.now() - startedAt;
-    if (elapsed < 950) {
-      await new Promise(resolve => setTimeout(resolve, 950 - elapsed));
+    const minWait = isRescan ? 0 : 280;
+    if (elapsed < minWait) {
+      await new Promise(resolve => setTimeout(resolve, minWait - elapsed));
     }
     ob.scanPhase = _WF_RADAR_PHASES.length;
     _wfSyncRadarPhaseDom(ob.scanPhase);
