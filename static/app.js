@@ -277,6 +277,7 @@ function fetchSessionTaskDetail(id){
     if(sessionTarget?.id===id){
       sessionTaskDetail=detail;
       if(page==='session')editingTask=detail;
+      if(page==='session'&&detail?.status==='done'&&!detail?.acked_at)autoAckDeliveredTask(id);
       if(page==='session')render();
     }
   }).catch(()=>{}).finally(()=>{if(sessionTaskLoading===id)sessionTaskLoading='';});
@@ -328,6 +329,7 @@ async function openSession(kind,id){
     }else if(sessionTaskDetail?.id===id){
       editingTask=sessionTaskDetail;
     }
+    if(live?.status==='done'&&!live?.acked_at)autoAckDeliveredTask(id);
     render({syncSidebarOnly:canSyncSb});
     scrollSessionPane(live?.status!=='done');
     return;
@@ -2898,7 +2900,7 @@ async function command(cmd,key,triggerEl=null){
           }
         }
       }
-      render();toast('✓ 已验收签收，工位已释放');
+      render();toast('✓ 已标为已读');
       break;}
     case 'ackall':{
       const ids=groups().done.filter(t=>!t.acked_at).map(t=>t.id);
@@ -2911,7 +2913,7 @@ async function command(cmd,key,triggerEl=null){
           officeState.selected=null;officeState.taskDetail=null;officeState.floatDrawerOpen=false;
         }
       }
-      render();toast('✓ 已全部验收签收，工位已释放');
+      render();toast('✓ 已全部标为已读');
       break;}
     case 'theateropen':if(typeof selectOfficeItem==='function')selectOfficeItem('task',key,true);break;
     case 'newthread':{

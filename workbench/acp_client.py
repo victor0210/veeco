@@ -353,6 +353,7 @@ class _AcpWorker:
         work_dir: str,
         model: str = "",
         effort: str = "",
+        prefer_fast_model: bool = False,
         plan_readonly: bool = False,
         mcp_servers: list[dict] | None = None,
         still_owned: Callable[[], bool] | None = None,
@@ -406,16 +407,37 @@ class _AcpWorker:
                     })
                     self._wait_response(rid_mode, timeout=10.0, allow_abort=False)
 
-                combined_id = f"{clean_model}-{clean_effort}" if (clean_model and clean_effort) else clean_model
-                if combined_id and combined_id in avail_models:
+                target_model_id = ""
+                if clean_model:
+                    cand_combined = f"{clean_model}-{clean_effort}" if clean_effort else clean_model
+                    if cand_combined in avail_models:
+                        target_model_id = cand_combined
+                    elif clean_model in avail_models:
+                        target_model_id = clean_model
+                elif prefer_fast_model and avail_models:
+                    for fast_cand in ("gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-neon-low"):
+                        if fast_cand in avail_models:
+                            target_model_id = fast_cand
+                            break
+                elif clean_effort in ("low", "medium", "high", "xhigh") and cur_model:
+                    base_m = cur_model
+                    for suf in ("-xhigh", "-high", "-medium", "-low"):
+                        if base_m.endswith(suf):
+                            base_m = base_m[:-len(suf)]
+                            break
+                    cand_same_base = f"{base_m}-{clean_effort}"
+                    if cand_same_base in avail_models:
+                        target_model_id = cand_same_base
+
+                if target_model_id and target_model_id != cur_model:
                     rid_m = self._next_id()
                     self._send({
                         "jsonrpc": "2.0", "id": rid_m, "method": "session/set_model",
-                        "params": {"sessionId": session_id, "modelId": combined_id},
+                        "params": {"sessionId": session_id, "modelId": target_model_id},
                     })
                     m_resp = self._wait_response(rid_m, timeout=10.0, allow_abort=False)
                     if "error" not in m_resp:
-                        effective_model = combined_id
+                        effective_model = target_model_id
                 else:
                     if clean_model:
                         rid_m = self._next_id()
@@ -567,18 +589,19 @@ class _AcpWorker:
 
 
 _POOL_LOCK = threading.Lock()
-_POOL: dict[tuple[str, str], _AcpWorker] = {}
+_POOL: dict[tuple[str, str, str], _AcpWorker] = {}
 _ACTIVE_SESSIONS_LOCK = threading.Lock()
 _ACTIVE_SESSIONS: dict[str, tuple[_AcpWorker, str]] = {}
 
 
-def _get_worker(agy_bin: str, *, full_local: bool, env: dict[str, str]) -> _AcpWorker:
+def _get_worker(agy_bin: str, *, full_local: bool, env: dict[str, str], lane: str = "main") -> _AcpWorker:
     mode_key = "full" if full_local else "sandbox"
-    key = (str(agy_bin), mode_key)
+    clean_lane = "quick" if str(lane or "").strip().lower() == "quick" else "main"
+    key = (str(agy_bin), mode_key, clean_lane)
     with _POOL_LOCK:
         worker = _POOL.get(key)
         if worker is None:
-            worker = _AcpWorker(str(agy_bin), mode_key, full_local=full_local, env=env)
+            worker = _AcpWorker(str(agy_bin), f"{mode_key}-{clean_lane}", full_local=full_local, env=env)
             _POOL[key] = worker
         return worker
 
@@ -593,6 +616,8 @@ def run_agy_acp_turn(
     env: dict[str, str],
     model: str = "",
     effort: str = "",
+    lane: str = "main",
+    prefer_fast_model: bool = False,
     plan_readonly: bool = False,
     mcp_servers: list[dict] | None = None,
     still_owned: Callable[[], bool] | None = None,
@@ -600,13 +625,14 @@ def run_agy_acp_turn(
     max_wall: float = 0.0,
     on_live_update: Callable[[str, list[str]], None] | None = None,
 ) -> dict[str, Any]:
-    worker = _get_worker(agy_bin, full_local=full_local, env=env)
+    worker = _get_worker(agy_bin, full_local=full_local, env=env, lane=lane)
     return worker.run_turn(
         tid=tid,
         prompt=prompt,
         work_dir=work_dir,
         model=model,
         effort=effort,
+        prefer_fast_model=prefer_fast_model,
         plan_readonly=plan_readonly,
         mcp_servers=mcp_servers,
         still_owned=still_owned,

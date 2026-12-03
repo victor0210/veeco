@@ -307,7 +307,7 @@ function renderInlineCard(card){
     const t=data.tasks.find(x=>x.id===card.id);
     if(t){
       const tone=t.status==='done'?'ok':t.status==='blocked'?'warn':'run';
-      const doneLbl=t.acked_at?'✓ 已验收交付':'待验收交付';
+      const doneLbl='已交付';
       return `<article class="card inline-settled"><div class="row">${org(t.line)}${pill(t.status==='done'?doneLbl:'✓ 已确认并派工',tone)}</div><div class="row"><h3>${esc(t.title)}</h3><div class="actions">${button(t.status==='done'?'查看详情':'查看进度','session','task:'+t.id,'btn-ghost')}${button('右栏查看','canvas',t.id,'desktop-only textlink')}</div></div></article>`;
     }
     return `<div class="inline-retired">${pill('该候选已忽略或已更新','muted')}</div>`;
@@ -316,7 +316,7 @@ function renderInlineCard(card){
     const t=data.tasks.find(x=>x.id===card.id);
     if(!t)return '';
     if(t.status==='done'||card.kind==='deliverable'){
-      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill(t.acked_at?'已验收交付':'待验收','ok')}</div><h3>${esc(t.title)}</h3><p class="hint">已归档至当前组织线工作台，附带完整过程记录与 SHA-256 凭证。</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('查看详情','session','task:'+t.id,'primary')}</div></article>`;
+      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill('已交付','ok')}</div><h3>${esc(t.title)}</h3><p class="hint">已归档至当前组织线工作台，附带完整过程记录与 SHA-256 凭证。</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('查看详情','session','task:'+t.id,'primary')}</div></article>`;
     }
     const exc=t.status==='blocked';
     const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
@@ -868,12 +868,11 @@ function sessionView(){
           </details>
           ${procDetails}
         </div>
-        <article class="theater-conclusion ${!t.acked_at?'is-pending-review':''}">
+        <article class="theater-conclusion">
           <div class="conc-head">
             <div class="conc-head-left">
               <span class="conc-badge-ico" aria-hidden="true">${ICONS.spark}</span>
               <strong class="conc-title">核心结论</strong>
-              ${!t.acked_at?`<span class="conc-status is-pending"><i class="conc-dot" aria-hidden="true"></i>待验收</span>`:''}
             </div>
             <div class="conc-head-meta">
               <span class="conc-meta-item" title="执行引擎">${engIcon}<span>${esc(profAlias)}</span></span>
@@ -1029,17 +1028,8 @@ function sessionView(){
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
   const isQueueCompose=['running','queued','publishing'].includes(t.status);
   const boundTaskKbHtml=renderBoundKbChips({lineId:t.line||'',taskId:t.id||''});
-  const pendingReviewBarHtml=(hasDelivery&&!t.acked_at)
-    ?`<div class="session-review-bar" data-session-review="1">
-        <div class="session-review-info">
-          <span class="conc-status is-pending"><i class="conc-dot" aria-hidden="true"></i>待验收</span>
-          <span class="conc-review-hint">核对无误可验收，或在下方继续追问</span>
-        </div>
-        <button type="button" class="primary btn-sm" data-cmd="acktask" data-key="${esc(t.id)}">${ICONS.check}<span>验收通过</span></button>
-      </div>`
-    :'';
   const composerHtml=t.status==='done'
-    ?`${pendingReviewBarHtml}${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
+    ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
           <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}" ${sessionFollowupBusy?'disabled':''}></textarea>

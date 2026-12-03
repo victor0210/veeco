@@ -280,68 +280,68 @@ def main():
                 page.goto(f"{base_url}/?debug=1&task={done_id}", wait_until="networkidle")
                 page.wait_for_selector(".dbg-diag-item.is-high", timeout=8000)
 
-                # Verify unified 待验收 flow: 2 clean buttons in 我的待办, no silent auto-ack on session open, explicit 验收通过 inside session, clean readerView
+                # Verify approval-gate vs unread-notice UX:
+                # 1) Normal delivered tasks do NOT inflate the Inbox badge or clutter 全部待办; they live under 消息提醒
                 page.evaluate("() => { command('page', 'today'); }")
+                page.wait_for_selector('.todo-filter-bar', timeout=8000)
+                todo_gate_check = page.evaluate("""() => {
+                    const navBadge = document.querySelector('#nav [data-cmd="page"][data-key="today"] .rail-badge')?.innerText?.trim() || '0';
+                    const allCards = document.querySelectorAll('.todo-card.is-review').length;
+                    const pills = Array.from(document.querySelectorAll('.todo-filter-pill')).map(p => p.innerText.replace(/\\s+/g, ' ').trim());
+                    return { navBadge, allCards, pills };
+                }""")
+                assert todo_gate_check["navBadge"] == "0", f"Normal done delivery must NOT inflate Inbox badge: {todo_gate_check}"
+                assert todo_gate_check["allCards"] == 0, f"Normal done delivery must NOT appear in 全部待办: {todo_gate_check}"
+                assert any("待审批" in p for p in todo_gate_check["pills"]) and any("消息提醒" in p for p in todo_gate_check["pills"]), todo_gate_check
+
+                # Switch to 消息提醒 tab -> lightweight [标为已读, 查看] notice card (no 待验收 / 验收通过)
+                page.locator('.todo-filter-pill[data-key="review"]').click()
                 page.wait_for_selector('.todo-card.is-review', timeout=8000)
                 todo_check = page.evaluate("""() => {
                     const card = document.querySelector('.todo-card.is-review');
                     const btns = Array.from(card.querySelectorAll('.todo-card-acts button')).map(b => b.innerText.trim());
-                    return { btns };
+                    return { btns, text: card.innerText };
                 }""")
-                assert todo_check["btns"] == ["查看详情", "✓ 验收通过"], f"Expected 2 clean review buttons: {todo_check}"
+                assert todo_check["btns"] == ["标为已读", "查看"], f"Expected lightweight notice buttons: {todo_check}"
+                assert "验收通过" not in todo_check["text"] and "待验收" not in todo_check["text"], todo_check
                 page.locator("#themeToggle").click()
                 page.wait_for_timeout(180)
-                page.screenshot(path=str(shot_dir / "06-todo-review-dark.png"))
+                page.screenshot(path=str(shot_dir / "06-todo-notice-dark.png"))
 
-                # Click 查看详情 -> opens sessionView WITHOUT auto-acking!
-                page.locator('.todo-card.is-review .todo-card-acts button', has_text="查看详情").click()
-                page.wait_for_selector('[data-session-review="1"] [data-cmd="acktask"]', timeout=8000)
-                page.wait_for_timeout(450)
-                no_auto_ack = page.evaluate("""(tid) => {
+                # Click 查看 -> opens sessionView WITHOUT forced 待验收 bar and auto-clears unread notice!
+                page.locator('.todo-card.is-review .todo-card-acts button', has_text="查看").click()
+                page.wait_for_selector('#sessionFollowupForm', timeout=8000)
+                page.wait_for_function("(tid) => Number((data?.tasks || []).find(x => x.id === tid)?.acked_at || 0) > 0", arg=done_id, timeout=8000)
+                session_clean = page.evaluate("""(tid) => {
                     const t = (data?.tasks || []).find(x => x.id === tid);
                     const stream = document.querySelector('.session-stream')?.getBoundingClientRect();
                     const comp = document.querySelector('.session-composer-box')?.getBoundingClientRect();
-                    const revBar = document.querySelector('[data-session-review="1"]')?.getBoundingClientRect();
-                    const ackBtn = document.querySelector('[data-session-review="1"] [data-cmd="acktask"]')?.getBoundingClientRect();
                     return {
                         ackedAt: Number(t?.acked_at || 0),
-                        hasReviewBar: Boolean(revBar),
+                        hasReviewBar: Boolean(document.querySelector('[data-session-review="1"]')),
+                        hasAckBtn: Boolean(document.querySelector('[data-cmd="acktask"]')),
                         leftDiff: stream && comp ? Math.abs(stream.left - comp.left) : 99,
                         rightDiff: stream && comp ? Math.abs(stream.right - comp.right) : 99,
-                        revAlignDiff: revBar && comp ? Math.max(Math.abs(revBar.left - comp.left), Math.abs(revBar.right - comp.right)) : 99,
-                        ackInBounds: Boolean(ackBtn && ackBtn.width > 0 && ackBtn.top >= 0 && ackBtn.bottom <= window.innerHeight && ackBtn.right <= window.innerWidth),
                     };
                 }""", done_id)
-                assert no_auto_ack["ackedAt"] == 0, f"Session open must NOT silently auto-ack: {no_auto_ack}"
-                assert no_auto_ack["hasReviewBar"] is True, no_auto_ack
-                assert no_auto_ack["leftDiff"] <= 1.5 and no_auto_ack["rightDiff"] <= 1.5, no_auto_ack
-                assert no_auto_ack["revAlignDiff"] <= 1.5, f"Review bar misaligned with composer: {no_auto_ack}"
-                assert no_auto_ack["ackInBounds"] is True, f"Ack button not visible in viewport: {no_auto_ack}"
-                page.screenshot(path=str(shot_dir / "07-session-pending-review-dark.png"))
+                assert session_clean["ackedAt"] > 0, f"Opening delivered session should auto-mark read: {session_clean}"
+                assert session_clean["hasReviewBar"] is False and session_clean["hasAckBtn"] is False, session_clean
+                assert session_clean["leftDiff"] <= 1.5 and session_clean["rightDiff"] <= 1.5, session_clean
+                page.screenshot(path=str(shot_dir / "07-session-delivered-clean-dark.png"))
 
-                # Light theme screenshot of pending review session
+                # Light theme & Mobile 390px screenshots of clean delivered session
                 page.locator("#themeToggle").click()
                 page.wait_for_timeout(180)
-                page.screenshot(path=str(shot_dir / "08-session-pending-review-light.png"))
-
-                # Mobile 390px screenshot of pending review session
+                page.screenshot(path=str(shot_dir / "08-session-delivered-clean-light.png"))
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(200)
-                mob_rev = page.evaluate("""() => {
-                    const ackBtn = document.querySelector('[data-session-review="1"] [data-cmd="acktask"]')?.getBoundingClientRect();
-                    return {
-                        sw: document.documentElement.scrollWidth,
-                        iw: window.innerWidth,
-                        ackInBounds: Boolean(ackBtn && ackBtn.width > 0 && ackBtn.right <= window.innerWidth),
-                    };
-                }""")
-                assert mob_rev["sw"] <= mob_rev["iw"], f"Mobile review overflow: {mob_rev}"
-                assert mob_rev["ackInBounds"] is True, f"Mobile ack button off-screen: {mob_rev}"
-                page.screenshot(path=str(shot_dir / "09-session-pending-review-mobile-390.png"))
+                mob_del = page.evaluate("() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })")
+                assert mob_del["sw"] <= mob_del["iw"], f"Mobile delivered overflow: {mob_del}"
+                page.screenshot(path=str(shot_dir / "09-session-delivered-mobile-390.png"))
                 page.set_viewport_size({"width": 1360, "height": 860})
                 page.wait_for_timeout(150)
 
-                # Switch back to dark and inspect polished 独立阅读视图
+                # Switch back to dark and inspect polished 独立阅读视图 (clean 已交付, no 验收通过 button)
                 page.locator("#themeToggle").click()
                 page.wait_for_timeout(180)
                 page.locator('#appTitlebar [data-cmd="sessionmenu"]').click()
@@ -356,16 +356,8 @@ def main():
                 assert reader_check["hasFocusStage"] is False, reader_check
                 assert reader_check["hasReceipt"] is False, reader_check
                 assert reader_check["hasLoopFooter"] is False, reader_check
-                assert reader_check["hasAckBtn"] is True, reader_check
+                assert reader_check["hasAckBtn"] is False, reader_check
                 page.screenshot(path=str(shot_dir / "10-reader-clean-dark.png"))
-
-                # Return to session and click explicit 验收通过 -> acked_at > 0 and review bar disappears
-                page.locator('#appTitlebar [data-cmd="session"]').click()
-                page.wait_for_selector('[data-session-review="1"] [data-cmd="acktask"]', timeout=8000)
-                page.locator('[data-session-review="1"] [data-cmd="acktask"]').click()
-                page.wait_for_function("() => !document.querySelector('[data-session-review=\"1\"]')", timeout=8000)
-                acked_after = page.evaluate("(tid) => Number((data?.tasks || []).find(x => x.id === tid)?.acked_at || 0)", done_id)
-                assert acked_after > 0, f"Expected explicit ack to persist: {acked_after}"
 
                 browser.close()
         finally:

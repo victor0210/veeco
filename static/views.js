@@ -3370,7 +3370,9 @@ function shell(opts={}){
     themeBtn.setAttribute('aria-pressed',String(isDark));
   }
   const g=groups();
-  const todoCount=g.candidates.length+g.blocked.length+g.done.filter(t=>!t.acked_at).length;
+  const pendingGates=(data?.pending_workflow_gates||[]).filter(x=>!line||!x.line||x.line===line);
+  const waitingApprovals=(data?.tasks||[]).filter(t=>!t.archived_at&&(!line||t.line===line)&&t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question'));
+  const todoCount=g.candidates.length+pendingGates.length+g.blocked.length+waitingApprovals.length;
   const links=['agent','workflow','today','schedules','projects','skills','knowledge','usage'];
   const badges={today:todoCount};
   const navLabels={
@@ -3928,6 +3930,19 @@ function todoCandidateCard(c,totalCandidates){
     `<div class="todo-card-acts">${button('查看全部材料','materials',c.id,'btn-ghost btn-sm')}${button('编辑','edit',c.id,'btn-ghost btn-sm')}${button('忽略','ignore',c.id,'btn-ghost btn-sm')}${button('确认并派工 →','dispatch',c.id+'@'+c.version,'primary btn-sm')}</div>`+
     `</article>`;
 }
+function todoApprovalTaskCard(t){
+  const isPlan=t.reason==='plan_confirm';
+  const ts=t.updated||t.created;
+  const metaParts=[org(t.line),isPlan?'执行方案待批准':'环节待确认',ts?time(ts):''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
+  const summary=isPlan?'只读方案已生成，批准后开始自动推进':'环节触发审批或需你确认关键条件后继续';
+  return `<article class="todo-card is-candidate is-task-gate" data-todo-kind="task_gate" data-todo-id="${esc(t.id)}">`+
+    `<div class="todo-row-main">`+
+      `<div class="todo-row-top">${todoSt('info',isPlan?'方案审批':'环节审批')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-sub"><p class="todo-card-summary">${esc(summary)}</p></div>`+
+    `</div>`+
+    `<div class="todo-card-acts">${button('去审批 →','session','task:'+t.id,'primary btn-sm')}</div>`+
+    `</article>`;
+}
 function todoReviewCard(t){
   const ts=t.delivered_at||t.updated||t.created;
   const engId=t.delivery_agent||t.agent||'';
@@ -3935,14 +3950,14 @@ function todoReviewCard(t){
   const rawExcerpt=t.delivery_excerpt||'';
   const digest=typeof extractResultDigest==='function'?extractResultDigest(rawExcerpt):null;
   const fallbackExcerpt=(typeof stripMdInline==='function'?stripMdInline(rawExcerpt):rawExcerpt).trim();
-  const summary=(digest&&digest.headlineShort)||fallbackExcerpt||'任务已交付，等待你验收签收';
+  const summary=(digest&&digest.headlineShort)||fallbackExcerpt||'结果已送达，点击查看或继续追问';
   const metaParts=[org(t.line),engLabel?esc(engLabel):'',ts?time(ts):'',t.turns_count>1?`${t.turns_count} 轮`:'',t.artifacts_count?`${t.artifacts_count} 产物`:''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
-  return `<article class="todo-card is-review" data-todo-kind="review" data-todo-id="${esc(t.id)}">`+
+  return `<article class="todo-card is-review" data-todo-kind="notice" data-todo-id="${esc(t.id)}">`+
     `<div class="todo-row-main">`+
-      `<div class="todo-row-top">${todoSt('ok','待验收')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-top">${todoSt('ok','新交付')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
       `<div class="todo-row-sub"><p class="todo-card-summary">${esc(summary)}</p></div>`+
     `</div>`+
-    `<div class="todo-card-acts">${button('查看详情','session','task:'+t.id,'btn-ghost btn-sm')}${button('✓ 验收通过','acktask',t.id,'primary btn-sm')}</div>`+
+    `<div class="todo-card-acts">${button('标为已读','acktask',t.id,'btn-ghost btn-sm')}${button('查看','session','task:'+t.id,'primary btn-sm')}</div>`+
     `</article>`;
 }
 function todoDoneRow(t){
@@ -3954,10 +3969,10 @@ function todoDoneRow(t){
   const metaParts=[org(t.line),esc(agentDisplayLabel(t.delivery_agent||t.agent||'auto')),ts?time(ts):''].filter(Boolean).join('<span class="todo-dot-sep">·</span>');
   return `<article class="todo-card is-done" data-todo-kind="done" data-todo-id="${esc(t.id)}">`+
     `<div class="todo-row-main">`+
-      `<div class="todo-row-top">${todoSt(t.acked_at?'muted':'ok',t.acked_at?'已签收':'待验收')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
+      `<div class="todo-row-top">${todoSt(t.acked_at?'muted':'ok',t.acked_at?'已交付':'新交付')}<button type="button" class="todo-card-title" data-cmd="session" data-key="task:${esc(t.id)}">${esc(t.title)}</button><span class="todo-row-meta">${metaParts}</span></div>`+
       (summary?`<div class="todo-row-sub"><p class="todo-card-summary">${esc(summary)}</p></div>`:'')+
     `</div>`+
-    `<div class="todo-card-acts">${button('查看详情','session','task:'+t.id,'btn-ghost btn-sm')}${t.acked_at?'':button('✓ 验收通过','acktask',t.id,'primary btn-sm')}</div>`+
+    `<div class="todo-card-acts">${t.acked_at?'':button('已读','acktask',t.id,'btn-ghost btn-sm')}${button('查看','session','task:'+t.id,'btn-ghost btn-sm')}</div>`+
     `</article>`;
 }
 function todoComposerHtml(){
@@ -4041,9 +4056,10 @@ function todayView(){
     return topbar('我的待办',topActions,dateMeta)+monitorView(g);
   }
   const blocked=g.blocked;
+  const waitingApprovals=(data?.tasks||[]).filter(t=>!t.archived_at&&(!line||t.line===line)&&t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question'));
   const review=g.done.filter(t=>!t.acked_at);
-  const candTotal=cs.length+pendingGates.length;
-  const totalTodo=blocked.length+candTotal+review.length;
+  const candTotal=cs.length+pendingGates.length+waitingApprovals.length;
+  const totalTodo=blocked.length+candTotal;
   const hasEngine=typeof hasEnabledCliAgent==='function'
     ?hasEnabledCliAgent()
     :((data?.agents||[]).some(a=>a&&a!=='local'&&a!=='grokbot')||(typeof enabledModelAgentEntries==='function'&&enabledModelAgentEntries().length>0));
@@ -4051,13 +4067,13 @@ function todayView(){
   const filterItems=[
     {k:'all',label:'全部待办',count:totalTodo,tone:''},
     {k:'blocked',label:'需接管',count:blocked.length,tone:blocked.length?'has-warn':''},
-    {k:'candidates',label:'待拍板',count:candTotal,tone:candTotal?'has-info':''},
-    {k:'review',label:'待验收',count:review.length,tone:review.length?'has-ok':''},
+    {k:'candidates',label:'待审批',count:candTotal,tone:candTotal?'has-info':''},
+    {k:'review',label:'消息提醒',count:review.length,tone:review.length?'has-ok':''},
     ...(activeTab==='done'?[{k:'done',label:'最近交付',count:g.done.length,tone:''}]:[]),
   ];
   const filterPillsHtml=filterItems.map(it=>`<button type="button" data-cmd="tab" data-key="${it.k}" class="todo-filter-pill ${activeTab===it.k?'is-active':''} ${it.tone}" aria-pressed="${activeTab===it.k}"><i class="todo-pill-dot" aria-hidden="true"></i><span>${it.label}</span><span class="todo-pill-count">${it.count}</span></button>`).join('');
   const filterRightHtml=(selected.size?button('确认所选 '+selected.size+' 项','batch','','btn-sm primary'):'')+
-    (review.length>=2&&['all','review'].includes(activeTab)?button('✓ 全部签收','ackall','','btn-ghost btn-sm'):'');
+    (review.length>=2&&activeTab==='review'?button('全部标为已读','ackall','','btn-ghost btn-sm'):'');
   const filterBarHtml=`<div class="todo-filter-bar"><div class="todo-filter-pills" role="tablist" aria-label="待办筛选">${filterPillsHtml}</div>${filterRightHtml?`<div class="todo-filter-acts">${filterRightHtml}</div>`:''}</div>`;
   let sections=[];
   if(activeTab==='done'){
@@ -4065,18 +4081,19 @@ function todayView(){
   }else{
     const showBlocked=activeTab==='all'||activeTab==='blocked';
     const showCand=activeTab==='all'||activeTab==='candidates';
-    const showReview=activeTab==='all'||activeTab==='review';
+    const showReview=activeTab==='review';
     const weeklyPackets=data.weekly_packets||[];
     const normalCands=showCand?cs.filter(c=>!weeklyPackets.some(p=>p.candidate===c.id)):[];
     const weeklyCands=showCand?cs.filter(c=>weeklyPackets.some(p=>p.candidate===c.id)):[];
     const candRows=[
       ...(showCand?pendingGates.map(todoWorkflowGateCard):[]),
+      ...(showCand?waitingApprovals.map(todoApprovalTaskCard):[]),
       ...normalCands.map(c=>todoCandidateCard(c,cs.length)),
     ];
     const activeGroups=[
       showBlocked&&blocked.length?{label:'需接管',count:blocked.length,rows:blocked.map(todoBlockedCard),extra:''}:null,
-      showCand&&candTotal?{label:'待拍板',count:candTotal,rows:candRows,extra:weeklyCands.map(c=>todoCandidateCard(c,cs.length)).join('')}:null,
-      showReview&&review.length?{label:'待验收',count:review.length,rows:review.map(todoReviewCard),extra:''}:null,
+      showCand&&candTotal?{label:'待审批',count:candTotal,rows:candRows,extra:weeklyCands.map(c=>todoCandidateCard(c,cs.length)).join('')}:null,
+      showReview&&review.length?{label:'新交付消息',count:review.length,rows:review.map(todoReviewCard),extra:''}:null,
     ].filter(Boolean);
     const showHeads=activeTab==='all'&&activeGroups.length>1;
     sections=activeGroups.map(grp=>{
@@ -4086,11 +4103,11 @@ function todayView(){
     });
   }
   const emptyMap={
-    all:['当下没有需要你拍板的事','常规任务与流程正在后台静默推进；可在下方直接派活，或去像素办公室查看实时进展。',button('前往像素办公室','page','office','btn-ghost btn-sm')],
+    all:['当下没有需要你审批的事','常规交付会直接消息提醒，阅后即消；只有环节审批、外部动作或异常阻塞才会汇总到这里。',review.length?button(`查看 ${review.length} 条新交付消息`,'tab','review','btn-ghost btn-sm'):button('前往像素办公室','page','office','btn-ghost btn-sm')],
     blocked:['暂无需要接管的事项','没有执行阻塞或人工验证停靠。',''],
-    candidates:['暂无待拍板事项','所有草稿、线索与流程审核点均已处理。',''],
-    review:['暂无待验收交付','Agent 完成任务后会出现在这里等你签收。',''],
-    done:['暂无交付结果','已验收的交付物会出现在这里。',''],
+    candidates:['暂无待审批事项','所有草稿、方案审批与流程审核节点均已处理。',''],
+    review:['暂无未读交付消息','任务完成后会在此提醒，点进会话查看即自动标为已读。',''],
+    done:['暂无交付结果','已完成的任务交付会出现在这里。',''],
   };
   const [empTitle,empDesc,empAct]=emptyMap[activeTab]||emptyMap.all;
   const feedHtml=sections.length
@@ -4342,17 +4359,16 @@ function markdown(text){
 }
 function readerView(t){
   const d=t.delivery,target=t.release?.destination||'本工作台',phases=taskPhases(t);
-  const isAcked=Boolean(t.acked_at);
+  if(t.status==='done'&&!t.acked_at&&typeof autoAckDeliveredTask==='function')autoAckDeliveredTask(t.id);
   const topActs=[
     button('返回对话','session','task:'+t.id,'btn-ghost btn-sm'),
     button('复制','copy','','btn-ghost btn-sm'),
     button('下载 .md','download','','btn-ghost btn-sm'),
     button('反馈','feedback','','btn-ghost btn-sm desktop-only'),
     button('设定时任务','schedfromsession','task:'+t.id,'btn-ghost btn-sm desktop-only'),
-    isAcked?'':button('✓ 验收通过','acktask',t.id,'primary btn-sm'),
   ].filter(Boolean).join('');
   return topbar('交付阅读',topActs,t.title)+
-    `<div class="mobile-only reader-switch"><button type="button" data-cmd="readerpanel" data-key="body" aria-pressed="${readerPanel==='body'}">报告正文</button><button type="button" data-cmd="readerpanel" data-key="audit" aria-pressed="${readerPanel==='audit'}">回执与轨迹</button></div><div class="reader-shell panel-${readerPanel}"><section class="reader-canvas"><article class="reader-paper"><div class="reader-meta-line">${org(t.line)}<span class="reader-meta-sep">·</span>${pill(isAcked?'已验收':'待验收',isAcked?'muted':'ok')}<span class="reader-meta-sep">·</span><span>${esc(target)}</span><span class="reader-meta-sep">·</span><span>${time(d.created)}</span></div><h2 class="reader-title">${esc(t.title)}</h2><div class="reading">${t.flow==='archive'?'<pre>'+esc(d.body)+'</pre>':markdown(d.body)}</div></article></section>
+    `<div class="mobile-only reader-switch"><button type="button" data-cmd="readerpanel" data-key="body" aria-pressed="${readerPanel==='body'}">报告正文</button><button type="button" data-cmd="readerpanel" data-key="audit" aria-pressed="${readerPanel==='audit'}">回执与轨迹</button></div><div class="reader-shell panel-${readerPanel}"><section class="reader-canvas"><article class="reader-paper"><div class="reader-meta-line">${org(t.line)}<span class="reader-meta-sep">·</span>${pill('已交付','ok')}<span class="reader-meta-sep">·</span><span>${esc(target)}</span><span class="reader-meta-sep">·</span><span>${time(d.created)}</span></div><h2 class="reader-title">${esc(t.title)}</h2><div class="reading">${t.flow==='archive'?'<pre>'+esc(d.body)+'</pre>':markdown(d.body)}</div></article></section>
     <aside class="audit"><h2>交付凭证</h2>${contract('交付时间',time(d.created))}${contract('交付目的地',target)}${t.release?contract('外部回执',t.release.receipt||'待核对'):''}<details data-disclosure="hash"><summary>内容校验 · SHA-256</summary><code class="hash">${esc(d.hash)}</code></details><h2>执行与验收轨迹</h2>${t.steps.map(s=>`<div class="tl-item"><span class="tl-dot">✓</span><div><strong>${esc(phases[s.stage]||('阶段 '+(s.stage+1)))}</strong>${hint((names[s.agent]||s.agent)+' · '+time(s.created))}</div></div>`).join('')}
     ${t.comparison.expected?hint('预判 · '+t.comparison.expected+'　实际 · '+t.comparison.actual):''}${auditDetails(t)}</aside></div>`;
 }

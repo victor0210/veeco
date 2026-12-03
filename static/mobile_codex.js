@@ -453,7 +453,7 @@ function renderMobileRowRight(it) {
   const parts = [];
   if (it.kind === 'candidate') parts.push('<span class="mc-row-badge is-cand">待确认</span>');
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需处理</span>');
-  else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">待验收</span>');
+  else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
   else if (it.isRunning) parts.push('<span class="mc-row-badge is-run">进行中</span>');
   if (it.collabCount > 0) parts.push(`<span class="mc-row-branch" title="存在协作关联">${ICONS.branch}</span>`);
   return parts.length ? `<span class="mc-row-meta">${parts.join('')}</span>` : '';
@@ -464,8 +464,10 @@ function mobileHomeView() {
   const items = mobileFeedItems();
   const grouped = groupMobileItems(items);
   const g = groups();
+  const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
   const attentionCount = (data?.candidates || []).filter(c => !c.archived_at && (!line || c.line === line)).length
-    + (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && (t.status === 'blocked' || (t.status === 'done' && !t.acked_at))).length;
+    + pendingGates.length
+    + (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && (t.status === 'blocked' || (t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')))).length;
   const activeRunCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
   const filterVal = mobileCodexState.filter;
 
@@ -702,7 +704,9 @@ function mobileComposeView() {
 function renderMobileDrawerHtml() {
   const g = groups();
   const activeCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
-  const todoCount = g.candidates.length + g.blocked.length + g.done.filter(t => !t.acked_at).length;
+  const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
+  const waitingAppr = (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question'));
+  const todoCount = g.candidates.length + pendingGates.length + g.blocked.length + waitingAppr.length;
   const isDark = currentTheme() === 'dark';
   const navItems = [
     { label: '任务列表', cmd: 'mhome', key: '', icon: ICONS.list, active: page === 'mhome' && !mobileCodexState.showArchived },

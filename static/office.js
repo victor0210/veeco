@@ -6490,12 +6490,11 @@ function renderOfficeTheater(g, avail) {
           ${reviewStep ? `<div class="reading">${renderOfficeRichText('brief', reviewStep.output)}</div>` : ''}
           <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
         </details>
-        ${digest.headline ? `<article class="theater-conclusion ${!t.acked_at ? 'is-pending-review' : ''}">
+        ${digest.headline ? `<article class="theater-conclusion">
           <div class="conc-head">
             <div class="conc-head-left">
               <span class="conc-badge-ico" aria-hidden="true">${ICONS.spark}</span>
               <strong class="conc-title">核心结论</strong>
-              ${!t.acked_at ? `<span class="conc-status is-pending"><i class="conc-dot" aria-hidden="true"></i>待验收</span>` : ''}
             </div>
             <div class="conc-head-meta">
               <span class="conc-meta-item" title="执行引擎">${typeof vendorIconHtml === 'function' ? vendorIconHtml(eng, profAlias) : ICONS.cpu}<span>${esc(profAlias)}</span></span>
@@ -7009,7 +7008,7 @@ function renderOfficeInspector(g, avail) {
 
     return `<aside class="office-drawer" aria-label="交付结果">
       <div class="office-drawer-head">
-        <div><div class="marks">${org(t.line)} ${pill(t.acked_at ? '已验收交付' : '待你验收', 'ok')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒</span>' : ''}</div><h3>${esc(t.title)}</h3><small class="hint">${esc(profAlias)} · ${esc(detail.release?.destination || '本工作台')} · ${time(detail.delivery.created)}</small></div>
+        <div><div class="marks">${org(t.line)} ${pill(t.acked_at ? '已交付' : '新交付', 'ok')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒</span>' : ''}</div><h3>${esc(t.title)}</h3><small class="hint">${esc(profAlias)} · ${esc(detail.release?.destination || '本工作台')} · ${time(detail.delivery.created)}</small></div>
         <div class="office-head-btns">
           <button type="button" class="btn-ghost btn-sm" data-cmd="session" data-key="task:${esc(t.id)}" title="全宽会话窗口打开">💬</button>
           <button type="button" class="btn-ghost btn-sm" data-office-theater="open" title="大屏阅读完整报告">⤢ 展开</button>
@@ -7017,7 +7016,7 @@ function renderOfficeInspector(g, avail) {
         </div>
       </div>
       <div class="office-drawer-body">
-        <div class="office-done-strip"><span>${t.acked_at ? '✓ 流程已完成 · 已签收' : '✓ 已完成 · 待你验收签收'}</span><span>${steps.map(s => esc(s) + ' ✓').join(' → ')}</span></div>
+        <div class="office-done-strip"><span>✓ 已交付 · 可在会话继续追问</span><span>${steps.map(s => esc(s) + ' ✓').join(' → ')}</span></div>
         ${renderOfficeAttachments(t.attachments)}
         <div class="office-rtabs">
           <button type="button" class="${rTab === 'summary' ? 'active' : ''}" data-office-rtab="summary">结果摘要</button>
@@ -7028,9 +7027,8 @@ function renderOfficeInspector(g, avail) {
       </div>
       <div class="office-drawer-foot">
         <div class="office-drawer-primary">
-          ${t.acked_at
-            ? `<button type="button" class="primary icon-label-btn" data-cmd="session" data-key="task:${esc(t.id)}">${ICONS.chat}<span>会话窗口</span></button>`
-            : `<button type="button" class="primary icon-label-btn" data-cmd="acktask" data-key="${esc(t.id)}" data-tip="验收通过并释放工位">${ICONS.check}<span>通过</span></button><button type="button" class="icon-label-btn" data-cmd="session" data-key="task:${esc(t.id)}">${ICONS.chat}<span>会话</span></button>`}
+          <button type="button" class="primary icon-label-btn" data-cmd="session" data-key="task:${esc(t.id)}">${ICONS.chat}<span>会话窗口</span></button>
+          ${t.acked_at ? '' : `<button type="button" class="icon-label-btn" data-cmd="acktask" data-key="${esc(t.id)}" data-tip="标为已读并消未读提醒">${ICONS.check}<span>已读</span></button>`}
           <button type="button" data-office-theater="open">⤢ 弹窗</button>
           ${button('复制', 'copy', t.id)}
           ${button('下载', 'officetaskaction', 'download:' + t.id)}
@@ -7524,11 +7522,10 @@ function renderOfficeBriefingBubble(g, avail) {
          options: priorityPickerOptions(t.priority),
        })}`;
 
-  const acceptAct = t.status === 'done'
-    ? (t.acked_at
-      ? `<span class="chip">✓ 已验收</span>`
-      : `<button type="button" class="btn-accept-pill" data-cmd="acktask" data-key="${esc(t.id)}">${ICONS.check}<span>验收通过</span></button>`)
-    : '';
+  if (t.status === 'done' && !t.acked_at && typeof autoAckDeliveredTask === 'function') {
+    autoAckDeliveredTask(t.id);
+  }
+  const acceptAct = '';
 
   const existingBubble = typeof document !== 'undefined' ? document.getElementById('officeBriefingBubble') : null;
   const isEntering = Boolean(officeState.briefingAnimateIn && (!existingBubble || existingBubble.dataset.taskId !== t.id));

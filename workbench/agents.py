@@ -214,10 +214,16 @@ def validate_computer_use_assignment(agent, flow="", *, allow_auto=True):
 
 
 @contextmanager
-def antigravity_slot(still_owned):
-    # Agy print sessions on one OS account share a conversation database.
+def antigravity_slot(still_owned, *, lane: str = ""):
+    # Serialize per-lane Antigravity sessions so quick lookups never block behind long tasks.
     override = os.getenv("APLIOT_AGY_LOCK_FILE", "").strip()
-    path = Path(override) if override else (Path(tempfile.gettempdir()) / f"apliot-agy-{os.getuid()}.lock")
+    clean_lane = re.sub(r"[^a-z0-9_-]", "", str(lane or "").strip().lower())
+    if override:
+        base_p = Path(override)
+        path = base_p.with_name(f"{base_p.stem}-{clean_lane}{base_p.suffix}") if clean_lane else base_p
+    else:
+        suffix = f"-{clean_lane}" if clean_lane else ""
+        path = Path(tempfile.gettempdir()) / f"apliot-agy-{os.getuid()}{suffix}.lock"
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+b") as lock:
         while True:
@@ -1467,8 +1473,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 task_model = str((job.get("model_params") or {}).get("model") or "").strip()
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
                 if acp_client.is_agy_acp_enabled() and subprocess.Popen is _REAL_POPEN:
+                    acp_lane = "quick" if job.get("flow") == "quick" else "main"
+                    prefer_fast = bool(job.get("flow") == "quick" and not agy_model and not eff_cli_params["effort"])
                     try:
-                        with antigravity_slot(still_owned):
+                        with antigravity_slot(still_owned, lane=acp_lane):
                             set_live_activity(tid, phase=phase, runner=executor, current="正在通过 ACP 常驻通道调度执行…")
 
                             def _acp_live(cur_line: str, lines_buf: list[str]) -> None:
@@ -1489,6 +1497,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 env=env,
                                 model=agy_model,
                                 effort=acp_effort,
+                                lane=acp_lane,
+                                prefer_fast_model=prefer_fast,
                                 plan_readonly=plan_readonly,
                                 still_owned=still_owned,
                                 idle_timeout=_stage_idle_timeout_sec(),

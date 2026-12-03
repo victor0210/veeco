@@ -53,6 +53,7 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
                         "availableModels": [
                             {{"modelId": "gemini-4-neon-high", "name": "Neon High"}},
                             {{"modelId": "gemini-4-neon-low", "name": "Neon Low"}},
+                            {{"modelId": "gemini-4-hydrogen-low", "name": "Hydrogen Low"}},
                         ],
                     }},
                 }},
@@ -146,6 +147,21 @@ class AcpClientTests(unittest.TestCase):
         pid2 = r2["text"].split()[0]
         self.assertEqual(pid1, pid2)
         self.assertIn("ECHO=hello 2", r2["text"])
+
+        # Quick lane uses an isolated ACP worker (different PID from main lane) and auto-picks fast model!
+        r_quick = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="t_quick",
+            prompt="hello quick",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            lane="quick",
+            prefer_fast_model=True,
+        )
+        self.assertFalse(r_quick["acp_warm"])
+        self.assertEqual(r_quick["model"], "gemini-4-hydrogen-low")
+        self.assertNotEqual(pid1, r_quick["text"].split()[0])
 
         # Sandbox mode uses a separate isolated ACP process (different PID!)
         r_sb = acp_client.run_agy_acp_turn(
