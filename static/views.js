@@ -1376,9 +1376,9 @@ function renderModelParamsPopoverHtml(scope,agentId){
     const f=formatFriendlyModelLabel(ctx,mid);
     return f.variantEffort?`${f.baseLabel} · ${EFFORT_META[f.variantEffort]?.short||f.variantEffort}`:f.baseLabel;
   };
-  let defaultModelLbl=ctx.isProvider?'未指定':'跟随 CLI 默认';
+  let defaultModelLbl=ctx.isProvider?'未指定':'CLI 默认';
   if(ctx.defaults.model)defaultModelLbl=formatRefLabel(ctx.defaults.model);
-  else if(!ctx.isProvider&&ctx.localDefaultModel)defaultModelLbl=`本地默认 · ${formatRefLabel(ctx.localDefaultModel)}`;
+  else if(!ctx.isProvider&&ctx.localDefaultModel)defaultModelLbl=formatRefLabel(ctx.localDefaultModel);
 
   const isRefreshing=!ctx.isProvider&&_apMparamsRefreshing.has(ctx.targetAgent);
   const effSpeed=p.speed||ctx.defaults.speed||'standard';
@@ -2163,9 +2163,9 @@ function _cascadeLevel2Html(st,agentId,{mobile=false}={}){
     const f=formatFriendlyModelLabel(ctx,mid);
     return f.variantEffort?`${f.baseLabel} · ${EFFORT_META[f.variantEffort]?.short||f.variantEffort}`:f.baseLabel;
   };
-  let defaultModelLbl=ctx.isProvider?'未指定':'跟随 CLI 默认';
+  let defaultModelLbl=ctx.isProvider?'未指定':'CLI 默认';
   if(ctx.defaults.model)defaultModelLbl=formatRefLabel(ctx.defaults.model);
-  else if(!ctx.isProvider&&ctx.localDefaultModel)defaultModelLbl=`本地默认 · ${formatRefLabel(ctx.localDefaultModel)}`;
+  else if(!ctx.isProvider&&ctx.localDefaultModel)defaultModelLbl=formatRefLabel(ctx.localDefaultModel);
   const isRefreshing=!ctx.isProvider&&_apMparamsRefreshing.has(ctx.targetAgent);
   const isDefActive=isSelAgent&&!curP.model;
   const defHasL3=Boolean(
@@ -2248,7 +2248,7 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
       +`<strong class="truncate">${esc(fam.label)} · 思考深度</strong>`
     +`</div>`;
   }else{
-    html+=`<div class="ap-cascade-head"><strong class="truncate">思考深度</strong><span class="ap-mp-cascade-target truncate">${esc(fam.label)}</span></div>`;
+    html+=`<div class="ap-cascade-head"><strong class="truncate">思考深度</strong></div>`;
   }
 
   html+=`<div class="ap-cascade-list" role="menu">`;
@@ -2318,7 +2318,7 @@ function _positionExecCascadePanels(){
   if(!p1)return;
   const tr=zoomedRect(st.trigger);
   const r1=zoomedRect(p1);
-  const w1=Math.min(r1.width||340,vw-margin*2);
+  const w1=Math.min(r1.width||236,vw-margin*2);
   let l1=(pop.dataset.align==='right')?(tr.right-w1):tr.left;
   l1=Math.max(margin,Math.min(l1,vw-w1-margin));
   const spaceAbove=tr.top-margin-8;

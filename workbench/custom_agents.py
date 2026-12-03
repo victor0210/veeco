@@ -347,6 +347,8 @@ def _hermes_local_models_and_default() -> tuple[list[dict], str]:
     for m_line in re.finditer(r"(?m)^[ \t]+(?:default_model|model):\s*([^\n#]+)", txt):
         cand = m_line.group(1).strip().strip("'\"")
         low = cand.lower()
+        if low in ("base", "tiny", "small", "medium", "large", "large-v2", "large-v3", "turbo"):
+            continue
         if any(skip in low for skip in ("whisper", "tts", "scribe", "neutts", "voxtral", "eleven_")):
             continue
         add_m(cand)

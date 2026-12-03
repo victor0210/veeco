@@ -6792,8 +6792,9 @@ html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker
   box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16), 0 4px 14px rgba(15, 23, 42, 0.08);
 }
 .ap-popover.is-exec-cascade .ap-cascade-panel.is-level-1 {
-  min-width: 336px;
-  max-width: min(412px, calc(100vw - 24px));
+  width: max-content;
+  min-width: 184px;
+  max-width: min(256px, calc(100vw - 24px));
 }
 .ap-popover.is-exec-cascade .ap-cascade-panel.is-level-1.open-up {
   transform-origin: bottom center;
@@ -6803,17 +6804,31 @@ html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker
   transform-origin: top center;
   animation: ap-pop-down 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.ap-popover.is-exec-cascade .ap-cascade-panel.is-level-2 {
-  min-width: 304px;
-  max-width: min(380px, calc(100vw - 24px));
+.ap-popover.is-exec-cascade .ap-cascade-panel.is-level-2:not(.is-pipeline-preview) {
+  width: max-content;
+  min-width: 176px;
+  max-width: min(244px, calc(100vw - 24px));
 }
 .ap-popover.is-exec-cascade .ap-cascade-panel.is-level-2.is-pipeline-preview {
-  min-width: 328px;
-  max-width: min(448px, calc(100vw - 24px));
+  min-width: 300px;
+  max-width: min(420px, calc(100vw - 24px));
 }
 .ap-popover.is-exec-cascade .ap-cascade-panel.is-level-3 {
-  min-width: 256px;
-  max-width: min(320px, calc(100vw - 24px));
+  width: max-content;
+  min-width: 152px;
+  max-width: min(220px, calc(100vw - 24px));
+}
+.ap-popover.is-exec-cascade .ap-cascade-panel .ap-opt-top {
+  flex-wrap: nowrap;
+}
+.ap-popover.is-exec-cascade .ap-cascade-panel .ap-opt-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ap-popover.is-exec-cascade .ap-cascade-row-wrap .ap-popover-opt {
+  gap: 8px;
+  padding: 4px 6px 4px 8px;
 }
 .ap-popover.is-exec-cascade.is-mobile-drill {
   pointer-events: auto;
