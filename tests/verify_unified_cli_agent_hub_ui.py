@@ -23,6 +23,19 @@ def run() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         fake_home = tmp_path / "home"
+        codex_dir = fake_home / ".codex"
+        codex_dir.mkdir(parents=True)
+        (codex_dir / "config.toml").write_text(
+            'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"\nservice_tier = "priority"\n',
+            encoding="utf-8",
+        )
+        (codex_dir / "models_cache.json").write_text(
+            '{"models":['
+            '{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":0,"default_reasoning_level":"low","supported_reasoning_levels":["low","medium","high","xhigh"]},'
+            '{"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":1,"default_reasoning_level":"medium","supported_reasoning_levels":["low","medium","high","xhigh"]}'
+            ']}',
+            encoding="utf-8",
+        )
         hermes_dir = fake_home / ".hermes"
         hermes_dir.mkdir(parents=True)
         (hermes_dir / "config.yaml").write_text(
@@ -46,7 +59,9 @@ def run() -> None:
         fake_cursor.chmod(0o755)
 
         store = Store(tmp_path / "store")
-        with patch("workbench.custom_agents.Path.home", return_value=fake_home), \
+        with patch.dict(os.environ, {"CODEX_HOME": str(codex_dir), "APLIOT_AGENT_MODE": "auto"}, clear=False), \
+             patch("workbench.custom_agents.Path.home", return_value=fake_home), \
+             patch("workbench.providers.Path.home", return_value=fake_home), \
              patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe in ("codex", "claude", "antigravity") else None), \
              patch("workbench.custom_agents._resolve_command", side_effect=lambda cmd: str(fake_bin) if "hermes" in cmd else (str(fake_cursor) if "cursor" in cmd else "")):
             with store.tx() as db:
@@ -168,18 +183,77 @@ def run() -> None:
                     p.wait_for_timeout(100)
                     p.screenshot(path=str(out_dir / "03-settings-agents-light-updated.png"))
 
-                    # Close Settings -> Open outside Composer Agent Cascade -> Hover Hermes -> verify deepseek-chat & 高 synced!
+                    # Close Settings -> verify default Codex composer trigger IMMEDIATELY shows GPT-6.2-Sol + 高 1.5× (never bare "Codex")!
                     p.evaluate("document.documentElement.dataset.theme = 'dark'")
                     p.keyboard.press("Escape")
                     p.locator("#settingsModalRoot").wait_for(state="hidden")
                     p.locator('.sb-newchat[data-cmd="newthread"]').click()
                     p.locator('[data-picker-trigger="agentExecAgent"]').wait_for(state="visible")
+                    cdx_main = p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip()
+                    cdx_meta = p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
+                    assert cdx_main == "GPT-6.2-Sol" and cdx_meta == "高 1.5×", (cdx_main, cdx_meta)
+                    p.screenshot(path=str(out_dir / "03b-composer-codex-default-dark.png"))
+
+                    p.evaluate("document.documentElement.dataset.theme = 'light'")
+                    p.wait_for_timeout(80)
+                    p.screenshot(path=str(out_dir / "03c-composer-codex-default-light.png"))
+                    p.evaluate("document.documentElement.dataset.theme = 'dark'")
+
+                    # Create a real Agent thread, switch Codex -> GPT-6.2-Astra (超高), reload page, and verify preserved!
+                    th_id = p.evaluate("""async () => {
+                      const r = await api('/api/agent/thread', { ensure: true, line: 'personal' });
+                      activeThread = r.thread;
+                      data = r.state;
+                      render();
+                      recordNavSnapshot();
+                      return r.thread.id;
+                    }""")
+                    assert th_id
                     p.locator('[data-picker-trigger="agentExecAgent"]').click()
                     pop = p.locator("#apPopover.is-exec-cascade")
                     pop.wait_for(state="visible")
-                    # Click Hermes in L1 to select it, then re-open cascade to verify L2 & L3 reflect defaults
+                    pop.locator('[data-cascade-hover-l1="codex"]').hover()
+                    pop.locator('[data-cascade-hover-l2="p:gpt-6.2-astra"]').hover()
+                    with p.expect_response(lambda r: r.url.endswith("/api/agent/thread/exec") and r.status == 200):
+                        pop.locator('.ap-mp-depth-opt[data-cascade-l3-effort="xhigh"]').click()
+                    pop.wait_for(state="detached")
+                    assert p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip() == "GPT-6.2-Astra"
+                    assert "超高" in p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
+
+                    # Reload page -> saved thread selection MUST survive refresh!
+                    p.reload()
+                    p.locator('[data-picker-trigger="agentExecAgent"]').wait_for(state="visible")
+                    p.evaluate("document.documentElement.dataset.theme = 'dark'")
+                    rel_main = p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip()
+                    rel_meta = p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
+                    assert rel_main == "GPT-6.2-Astra" and "超高" in rel_meta, (rel_main, rel_meta)
+
+                    # Check Content vs Composer horizontal alignment <= 1.5px
+                    align_diff = p.evaluate("""() => {
+                      const stream = document.querySelector('.chat-stream');
+                      const comp = document.querySelector('.composer-inner');
+                      if (!stream || !comp) return 0;
+                      const sr = stream.getBoundingClientRect();
+                      const cr = comp.getBoundingClientRect();
+                      return Math.max(Math.abs(sr.left - cr.left), Math.abs(sr.right - cr.right));
+                    }""")
+                    assert align_diff <= 1.5, f"Alignment diff {align_diff}px > 1.5px"
+                    p.screenshot(path=str(out_dir / "03d-composer-thread-reloaded-dark.png"))
+
+                    # Draft thread -> Click Hermes in L1 -> trigger immediately shows deepseek-chat 高 AND survives reload!
+                    p.locator('.sb-newchat[data-cmd="newthread"]').click()
+                    p.locator('[data-picker-trigger="agentExecAgent"]').click()
+                    pop.wait_for(state="visible")
                     pop.locator('.ap-cascade-l1-opt[data-value="cli:hermes"]').click()
                     p.wait_for_timeout(80)
+                    assert p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip() == "deepseek-chat"
+                    assert p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip() == "高"
+                    p.reload()
+                    p.locator('[data-picker-trigger="agentExecAgent"]').wait_for(state="visible")
+                    p.evaluate("document.documentElement.dataset.theme = 'dark'")
+                    assert p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip() == "deepseek-chat"
+                    assert p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip() == "高"
+
                     p.locator('[data-picker-trigger="agentExecAgent"]').click()
                     pop.wait_for(state="visible")
                     pop.locator('[data-cascade-hover-l1="cli:hermes"]').hover()
@@ -222,6 +296,13 @@ def run() -> None:
                     )
                     mp.goto(base)
                     mp.wait_for_load_state("networkidle")
+                    mp.evaluate("() => { page = 'agent'; activeThread = makeDraftThread('personal'); render(); }")
+                    mp.locator('[data-picker-trigger="agentExecAgent"]').wait_for(state="visible")
+                    assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                    mob_main = mp.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip()
+                    mob_meta = mp.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
+                    assert mob_main == "GPT-6.2-Sol" and mob_meta == "高 1.5×", (mob_main, mob_meta)
+                    mp.screenshot(path=str(out_dir / "06-mobile-composer-codex-default.png"))
                     mp.evaluate("() => { settingsSection = 'set-sec-ai'; page = 'settings'; render(); }")
                     mp.locator('[data-picker-trigger="cliModel_cli:hermes"]').wait_for(state="visible")
                     assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

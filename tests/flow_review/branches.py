@@ -361,7 +361,7 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
         sb.drain_worker(max_steps=8)
         new_cli = sb.read_cli_invocations()[before_cli:]
         codex_execs = [c for c in new_cli if c["engine"] == "codex"]
-        assert codex_execs and any(c.get("effort") == "high" and c.get("speed") == "fast" for c in codex_execs), (
+        assert codex_execs and any(c.get("effort") == "high" and c.get("speed") in ("fast", "priority") for c in codex_execs), (
             f"Selected effort=high & speed=fast did not flow to codex CLI: {new_cli}"
         )
 

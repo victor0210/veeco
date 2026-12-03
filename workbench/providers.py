@@ -1048,20 +1048,64 @@ def _codex_home() -> Path:
     return Path.home() / ".codex"
 
 
-def _codex_local_model() -> str:
+def _host_codex_scan_disabled() -> bool:
+    if (os.getenv("CODEX_HOME") or "").strip():
+        return False
+    return (os.getenv("APLIOT_DISABLE_HOST_AGENT_SCAN") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _codex_local_defaults() -> dict[str, str]:
+    out = {"model": "", "effort": "", "speed": ""}
+    if _host_codex_scan_disabled():
+        return out
     config = _codex_home() / "config.toml"
     if not config.is_file():
-        return ""
+        return out
+    allow_runtime_params = bool((os.getenv("CODEX_HOME") or "").strip()) or (
+        (os.getenv("APLIOT_AGENT_MODE") or "").strip().lower() != "local"
+    )
     try:
         if tomllib is not None:
             with config.open("rb") as fp:
-                val = str(tomllib.load(fp).get("model") or "").strip()
-                return val if (val and _MODEL_NAME_RE.fullmatch(val)) else ""
-        m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', config.read_text("utf-8", "replace"), re.M)
+                parsed = tomllib.load(fp)
+            if isinstance(parsed, dict):
+                val = str(parsed.get("model") or "").strip()
+                if val and _MODEL_NAME_RE.fullmatch(val):
+                    out["model"] = val
+                if allow_runtime_params:
+                    eff = str(parsed.get("model_reasoning_effort") or "").strip().lower()
+                    if eff in VALID_EFFORTS:
+                        out["effort"] = eff
+                    tier = str(parsed.get("service_tier") or "").strip().lower()
+                    feats = parsed.get("features") if isinstance(parsed.get("features"), dict) else {}
+                    if tier in ("priority", "fast") or bool(feats.get("fast_mode")):
+                        out["speed"] = "fast"
+                    elif tier == "standard":
+                        out["speed"] = "standard"
+            return out
+        raw_txt = config.read_text("utf-8", "replace")
+        m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', raw_txt, re.M)
         val = m_cfg.group(1).strip() if m_cfg else ""
-        return val if (val and _MODEL_NAME_RE.fullmatch(val)) else ""
+        if val and _MODEL_NAME_RE.fullmatch(val):
+            out["model"] = val
+        if allow_runtime_params:
+            m_eff = re.search(r'^model_reasoning_effort\s*=\s*["\']([^"\']+)["\']', raw_txt, re.M)
+            eff = m_eff.group(1).strip().lower() if m_eff else ""
+            if eff in VALID_EFFORTS:
+                out["effort"] = eff
+            m_tier = re.search(r'^service_tier\s*=\s*["\']([^"\']+)["\']', raw_txt, re.M)
+            tier = m_tier.group(1).strip().lower() if m_tier else ""
+            if tier in ("priority", "fast"):
+                out["speed"] = "fast"
+            elif tier == "standard":
+                out["speed"] = "standard"
+        return out
     except (OSError, ValueError):
-        return ""
+        return out
+
+
+def _codex_local_model() -> str:
+    return _codex_local_defaults()["model"]
 
 
 def _parse_codex_models_file(path: Path, *, force_refresh: bool = False) -> list[dict[str, str]]:
@@ -1120,6 +1164,8 @@ def _parse_codex_models_file(path: Path, *, force_refresh: bool = False) -> list
 
 
 def _discover_codex_models(*, force_refresh: bool = False) -> list[dict[str, str]]:
+    if _host_codex_scan_disabled():
+        return []
     home = _codex_home()
     items = _parse_codex_models_file(home / "models_cache.json", force_refresh=force_refresh)
     if not items:
@@ -1540,8 +1586,13 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
         cli_params = cli_agent_params(cid, db=db, cfg=cfg)
         supports_model = cid in ("codex", "claude", "antigravity")
         model_choices = discover_cli_models(cid, exe, force_refresh=False, db=db) if supports_model else []
+        local_default_effort = ""
+        local_default_speed = ""
         if cid == "codex":
-            local_default_model = _codex_local_model()
+            cdx_local = _codex_local_defaults()
+            local_default_model = cdx_local["model"]
+            local_default_effort = cdx_local["effort"]
+            local_default_speed = cdx_local["speed"]
         elif cid == "claude":
             local_default_model = _claude_local_models_and_default()[1]
         else:
@@ -1570,6 +1621,8 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
             "desc": desc,
             "model": selected_model,
             "local_default_model": local_default_model,
+            "local_default_effort": local_default_effort,
+            "local_default_speed": local_default_speed,
             "effort": cli_params["effort"],
             "speed": cli_params["speed"],
             "context_window": cli_params["context_window"],

@@ -1588,6 +1588,8 @@ def discover_local_ecosystem(
             "desc": c.get("desc") or "",
             "model": c.get("model") or "",
             "local_default_model": c.get("local_default_model") or "",
+            "local_default_effort": c.get("local_default_effort") or "",
+            "local_default_speed": c.get("local_default_speed") or "",
             "effort": c.get("effort") or "",
             "speed": c.get("speed") or "",
             "context_window": c.get("context_window") or "",

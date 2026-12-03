@@ -212,9 +212,12 @@ function resetPageScroll(){
 function navSnapshot(){
   const sk=page==='session'?(sessionTarget?.kind||''):'';
   const sid=page==='session'?(sessionTarget?.id||''):'';
-  const tid=page==='agent'?(activeThread?.id||(activeThread?.isDraft?'__draft__':'')):'';
+  const isDraft=Boolean(page==='agent'&&activeThread?.isDraft);
+  const tid=page==='agent'?(activeThread?.id||(isDraft?'__draft__':'')):'';
+  const draftAgent=isDraft?(activeThread?.execAgent||''):'';
+  const draftParams=(isDraft&&typeof compactClientModelParams==='function')?compactClientModelParams(activeThread?.execParams):{};
   const key=[page,line||'',page==='today'?(tab||''):'',sk,sid,tid].join('|');
-  return {key,page,line:line||'',tab:tab||'candidates',sessionKind:sk,sessionId:sid,threadId:tid};
+  return {key,page,line:line||'',tab:tab||'candidates',sessionKind:sk,sessionId:sid,threadId:tid,...(draftAgent?{draftAgent}:{}),...(Object.keys(draftParams).length?{draftParams}:{})};
 }
 function persistNavSnapshot(snap){
   if(!snap)return;
@@ -253,7 +256,7 @@ async function restorePersistedNavState(){
   if(nextPage==='agent'){
     page='agent';
     if(snap.threadId==='__draft__'){
-      activeThread=makeDraftThread(line);
+      activeThread=makeDraftThread(line,'',{execAgent:snap.draftAgent||'',execParams:snap.draftParams||null});
     }else if(snap.threadId){
       const exists=(data.agent_threads||[]).some(t=>t.id===snap.threadId);
       if(exists){
@@ -1481,6 +1484,10 @@ async function ensureActiveThread(forceLine=false,allowCreate=true){
   }
   const matching=liveThreads.find(t=>t.id===activeThread?.id&&(!forceLine||t.line===line));
   if(matching&&activeThread&&matching.updated===activeThread.updated&&matching.msg_count===(activeThread.messages?.length||0)){
+    if(matching.exec_agent!==undefined&&!activeThread.execAgent){
+      activeThread.exec_agent=matching.exec_agent;
+      activeThread.exec_params=matching.exec_params||{};
+    }
     return;
   }
   if(matching){
@@ -1522,7 +1529,23 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
     const nextModel=nextAgent.startsWith('model:')
       ?(nextParams.model||ctx?.defaults?.model||activeThread.model)
       :activeThread.model;
-    activeThread={...activeThread,execAgent:nextAgent,execParams:nextParams,model:nextModel};
+    activeThread={...activeThread,execAgent:nextAgent,execParams:nextParams,exec_agent:nextAgent,exec_params:compactParams,model:nextModel};
+    if(activeThread.id&&!activeThread.isDraft){
+      const thEntry=(data?.agent_threads||[]).find(t=>t&&t.id===activeThread.id);
+      if(thEntry){
+        thEntry.exec_agent=nextAgent;
+        thEntry.exec_params=compactParams;
+        if(nextAgent.startsWith('model:'))thEntry.model=nextModel;
+      }
+      api('/api/agent/thread/exec',{
+        thread_id:activeThread.id,
+        agent:nextAgent,
+        model_params:compactParams,
+        ...(nextAgent.startsWith('model:')?{model:nextModel}:{}),
+      }).catch(()=>{});
+    }else if(activeThread.isDraft){
+      persistNavSnapshot(navSnapshot());
+    }
     if(typeof syncExecCascadeTrigger==='function'){
       syncExecCascadeTrigger(triggerEl,nextAgent,nextParams);
     }else{
@@ -3781,7 +3804,8 @@ async function command(cmd,key,triggerEl=null){
       const aid=String(key||'').trim().toLowerCase();
       if(!aid)break;
       const curCli=(data?.providers?.cli_agents||[]).find(c=>c&&c.id===aid)||(data?.providers?.custom_agents||[]).find(c=>c&&c.id===aid);
-      const nextSpd=curCli?.speed==='fast'?'standard':'fast';
+      const effCurSpd=curCli?.speed||curCli?.local_default_speed||'';
+      const nextSpd=effCurSpd==='fast'?'standard':'fast';
       const r=await api('/api/providers/cli',{agent:aid,speed:nextSpd});
       data=r.state;
       if(modal.open&&document.getElementById('launchWizardBody')&&typeof renderLaunchWizardBody==='function')renderLaunchWizardBody();

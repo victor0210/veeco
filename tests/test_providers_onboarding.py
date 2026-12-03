@@ -1073,10 +1073,30 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
                     self.assertEqual([m["id"] for m in cdx_ent["models"]], ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"])
                 mock_run.assert_not_called()
 
-                # Local config model absent from models_cache.json is prepended cleanly.
-                (codex_dir / "config.toml").write_text('model = "custom-local-codex"\n', encoding="utf-8")
+                # Local config model + reasoning effort + priority tier are surfaced cleanly.
+                (codex_dir / "config.toml").write_text(
+                    'model = "custom-local-codex"\nmodel_reasoning_effort = "high"\nservice_tier = "priority"\n',
+                    encoding="utf-8",
+                )
                 cdx_custom = providers.discover_cli_models("codex")
                 self.assertEqual(cdx_custom[0], {"id": "custom-local-codex", "label": "custom-local-codex (本地配置)"})
+                with self.store.tx() as db:
+                    cdx_ent2 = next(c for c in providers.list_cli_agents(db) if c["id"] == "codex")
+                    self.assertEqual(cdx_ent2["local_default_model"], "custom-local-codex")
+                    self.assertEqual(cdx_ent2["local_default_effort"], "high")
+                    self.assertEqual(cdx_ent2["local_default_speed"], "fast")
+                    th = agent_core.create_thread(db, line="personal", title="测试会话保参", store_root=self.store.root)
+                    saved_th = agent_core.save_thread_exec(
+                        db,
+                        th["id"],
+                        "codex",
+                        {"model": "gpt-6.2-astra", "effort": "xhigh", "speed": "fast"},
+                    )
+                    self.assertEqual(saved_th["exec_agent"], "codex")
+                    self.assertEqual(saved_th["exec_params"], {"model": "gpt-6.2-astra", "effort": "xhigh", "speed": "fast"})
+                    reloaded_th = agent_core.get_thread(db, th["id"])
+                    self.assertEqual(reloaded_th["exec_agent"], "codex")
+                    self.assertEqual(reloaded_th["exec_params"], {"model": "gpt-6.2-astra", "effort": "xhigh", "speed": "fast"})
 
             # 3. Claude reads settings.json & claude --help aliases, persisting across memory cache clear.
             (claude_dir / "settings.json").write_text(json.dumps({"model": "sonnet"}), encoding="utf-8")

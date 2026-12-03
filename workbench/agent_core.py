@@ -251,6 +251,18 @@ def _save_thread_exec(db, thread_id: str, exec_agent: str, model_params: dict | 
     )
 
 
+def save_thread_exec(db, thread_id: str, exec_agent: str, model_params: dict | None, model: str | None = None) -> dict:
+    tid = str(thread_id or "").strip()
+    if not tid:
+        raise Problem("缺少会话 ID", 400)
+    one(db, "SELECT id FROM agent_threads WHERE id=?", (tid,))
+    _save_thread_exec(db, tid, exec_agent, model_params)
+    clean_model = str(model or "").strip()
+    if clean_model:
+        db.execute("UPDATE agent_threads SET model=? WHERE id=?", (clean_model[:80], tid))
+    return get_thread(db, tid)
+
+
 def list_threads(db, line: str | None = None) -> list[dict]:
     cols = (
         "agent_threads.*, "

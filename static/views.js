@@ -1193,10 +1193,12 @@ function findLocalCliAgentSpec(agentId,provOverride=null){
       supportsModelSelect:Boolean(src?.supports_model_select??caps.model),
       supportsModelRefresh:Boolean(src?.supports_model_refresh),
       localDefaultModel:String(src?.local_default_model||''),
+      localDefaultEffort:String(src?.local_default_effort||''),
+      localDefaultSpeed:String(src?.local_default_speed||''),
       defaults:{
         model:String(src?.model||''),
-        effort:String(src?.effort||''),
-        speed:String(src?.speed||''),
+        effort:String(src?.effort||src?.local_default_effort||''),
+        speed:String(src?.speed||src?.local_default_speed||''),
         context_window:String(src?.context_window||''),
       },
       models,
@@ -1219,10 +1221,12 @@ function findLocalCliAgentSpec(agentId,provOverride=null){
     supportsModelSelect:Boolean(src?.supports_model_select??cCaps.model),
     supportsModelRefresh:Boolean(src?.supports_model_refresh),
     localDefaultModel:String(c?.local_default_model||dc?.local_default_model||''),
+    localDefaultEffort:String(c?.local_default_effort||dc?.local_default_effort||''),
+    localDefaultSpeed:String(c?.local_default_speed||dc?.local_default_speed||''),
     defaults:{
       model:String(c?.model||dc?.model||''),
-      effort:String(c?.effort||dc?.effort||''),
-      speed:String(c?.speed||dc?.speed||''),
+      effort:String(c?.effort||dc?.effort||c?.local_default_effort||dc?.local_default_effort||''),
+      speed:String(c?.speed||dc?.speed||c?.local_default_speed||dc?.local_default_speed||''),
       context_window:String(c?.context_window||dc?.context_window||''),
     },
     models:cModels,
@@ -1304,6 +1308,8 @@ function resolveModelParamsContext(agentId){
     providerId:'',
     targetLabel:spec.label,
     localDefaultModel:spec.localDefaultModel,
+    localDefaultEffort:spec.localDefaultEffort,
+    localDefaultSpeed:spec.localDefaultSpeed,
     supportsModelSelect:spec.supportsModelSelect,
     supportsModelRefresh:spec.supportsModelRefresh,
     installed:spec.installed,
@@ -1677,33 +1683,42 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
   if(aid==='local'){
     return {label:layout.profiles?.local?.alias||'Local 本机',icon:'',dot:'muted',logo:logoFor,isFast:false,hasCustom:false};
   }
-  if(aid.startsWith('cli:')){
-    const cList=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents:[];
-    const ca=cList.find(x=>x&&x.id===aid);
-    const obEco=(typeof workflowHubState!=='undefined'&&Array.isArray(workflowHubState?.ob?.discovery?.ecosystem_agents))
-      ?workflowHubState.ob.discovery.ecosystem_agents.find(x=>x&&x.id===aid)
-      :null;
-    const isOk=ca?Boolean(ca.enabled&&!['auth_required','config_error','error','missing'].includes(ca.health_status)):Boolean(obEco?.installed);
-    const alias=ca?.name||obEco?.name||aid;
-    const ctx=resolveModelParamsContext(aid);
-    const effModel=p.model||ctx.defaults.model||(useLogos?ctx.localDefaultModel:'');
+  const formatCliCascadeResult=(alias,ctx,isOkDot)=>{
+    const families=groupModelFamilies(ctx.models);
+    const defaultRefModel=ctx.defaults.model||ctx.localDefaultModel||'';
+    const fallbackFirstModel=(!defaultRefModel&&families.length)
+      ?(families[0].mode==='variant'?families[0].defaultVariantId:families[0].id)
+      :'';
+    const effModel=p.model||(useLogos?(defaultRefModel||fallbackFirstModel):ctx.defaults.model);
     const friendly=formatFriendlyModelLabel(ctx,effModel);
-    const effEffort=p.effort||(!friendly.variantEffort?ctx.defaults.effort:'');
+    const hit=effModel?findFamilyForModelId(families,effModel):null;
+    const activeFam=hit?hit.family:null;
+    const baseEfforts=Array.isArray(ctx.capabilities?.efforts)?ctx.capabilities.efforts:[];
+    const activeEfforts=(activeFam?.efforts?.length?activeFam.efforts:baseEfforts).filter(e=>Boolean(EFFORT_META[e]));
+    const famDefEffort=(useLogos&&effModel&&activeEfforts.length)
+      ?(activeFam?.defaultEffort||(activeEfforts.includes('medium')?'medium':activeEfforts[0]))
+      :'';
+    const effEffort=p.effort||(!friendly.variantEffort?(ctx.defaults.effort||famDefEffort):'');
     const effSpeed=p.speed||ctx.defaults.speed;
     const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
+    const effCtx=supportsCtx?(p.context_window||ctx.defaults.context_window):'';
     const hasCustom=Boolean(p.model||p.effort||p.speed||(supportsCtx&&p.context_window));
-    const metaParts=[];
+    const showDetails=Boolean(useLogos||hasCustom);
     let modelBase='';
-    if(hasCustom){
-      if(p.model||effModel){
-        modelBase=friendly.baseLabel||p.model||effModel;
+    const metaParts=[];
+    if(showDetails){
+      if(effModel){
+        modelBase=friendly.baseLabel||effModel;
         if(friendly.variantEffort)metaParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
       }
       if(p.effort)metaParts.push(EFFORT_META[p.effort]?.short||p.effort);
-      if(supportsCtx&&p.context_window)metaParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
+      else if(!friendly.variantEffort&&effEffort)metaParts.push(EFFORT_META[effEffort]?.short||effEffort);
+      if(effCtx)metaParts.push(CTX_LABELS[effCtx]||effCtx.toUpperCase());
       if(effSpeed==='fast')metaParts.push('1.5×');
+    }else if(effSpeed==='fast'){
+      metaParts.push('1.5×');
     }
-    const omitAlias=Boolean(useLogos&&hasCustom&&modelBase);
+    const omitAlias=Boolean(useLogos&&modelBase);
     const primaryLabel=omitAlias?modelBase:(modelBase?`${alias} ${modelBase}`:alias);
     const metaLabel=metaParts.join(' ');
     const fullParts=[alias,...(modelBase?[modelBase]:[]),...metaParts];
@@ -1713,11 +1728,22 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
       metaLabel,
       fullLabel:fullParts.join(' · '),
       icon:'',
-      dot:isOk?'ok':'off',
+      dot:isOkDot?'ok':'off',
       logo:logoFor,
       isFast:effSpeed==='fast',
       hasCustom,
     };
+  };
+  if(aid.startsWith('cli:')){
+    const cList=Array.isArray(data?.providers?.custom_agents)?data.providers.custom_agents:[];
+    const ca=cList.find(x=>x&&x.id===aid);
+    const obEco=(typeof workflowHubState!=='undefined'&&Array.isArray(workflowHubState?.ob?.discovery?.ecosystem_agents))
+      ?workflowHubState.ob.discovery.ecosystem_agents.find(x=>x&&x.id===aid)
+      :null;
+    const isOk=ca?Boolean(ca.enabled&&!['auth_required','config_error','error','missing'].includes(ca.health_status)):Boolean(obEco?.installed);
+    const alias=ca?.name||obEco?.name||aid;
+    const ctx=resolveModelParamsContext(aid);
+    return formatCliCascadeResult(alias,ctx,isOk);
   }
   const ctx=resolveModelParamsContext(aid);
   if(aid.startsWith('model:')){
@@ -1747,41 +1773,7 @@ function formatExecCascadeTrigger(agentId,rawParams,opts={}){
     };
   }
   const alias=layout.profiles?.[aid]?.alias||ctx.targetLabel||aid;
-  const effModel=p.model||ctx.defaults.model||(useLogos?ctx.localDefaultModel:'');
-  const friendly=formatFriendlyModelLabel(ctx,effModel);
-  const effEffort=p.effort||(!friendly.variantEffort?ctx.defaults.effort:'');
-  const effSpeed=p.speed||ctx.defaults.speed;
-  const supportsCtx=Array.isArray(ctx.capabilities?.context_windows)&&ctx.capabilities.context_windows.length>0;
-  const hasCustom=Boolean(p.model||p.effort||p.speed||(supportsCtx&&p.context_window));
-  let modelBase='';
-  const metaParts=[];
-  if(hasCustom){
-    if(p.model||effModel){
-      modelBase=friendly.baseLabel||p.model||effModel;
-      if(friendly.variantEffort)metaParts.push(EFFORT_META[friendly.variantEffort]?.short||friendly.variantEffort);
-    }
-    if(p.effort)metaParts.push(EFFORT_META[p.effort]?.short||p.effort);
-    else if(!p.model&&effEffort)metaParts.push(EFFORT_META[effEffort]?.short||effEffort);
-    if(supportsCtx&&p.context_window)metaParts.push(CTX_LABELS[p.context_window]||p.context_window.toUpperCase());
-    if(effSpeed==='fast')metaParts.push('1.5×');
-  }else if(effSpeed==='fast'){
-    metaParts.push('1.5×');
-  }
-  const omitAlias=Boolean(useLogos&&hasCustom&&modelBase);
-  const primaryLabel=omitAlias?modelBase:(modelBase?`${alias} ${modelBase}`:alias);
-  const metaLabel=metaParts.join(' ');
-  const fullParts=[alias,...(modelBase?[modelBase]:[]),...metaParts];
-  return {
-    label:metaLabel?`${primaryLabel} ${metaLabel}`:primaryLabel,
-    primaryLabel,
-    metaLabel,
-    fullLabel:fullParts.join(' · '),
-    icon:'',
-    dot:avail[aid]?'ok':'off',
-    logo:logoFor,
-    isFast:effSpeed==='fast',
-    hasCustom,
-  };
+  return formatCliCascadeResult(alias,ctx,Boolean(avail[aid]));
 }
 
 function getAgentQuota(agentId){
@@ -4130,15 +4122,6 @@ function shell(opts={}){
     recentsSection=sbSectionHeader('recents',tr('sidebar.recents',{},'最近'),{collapsed:recentsCollapsed,count:recents.length,actsHtml:recentsActs})+recentsBody;
   }
 
-  const archLine=sbView.groupBy==='flat'?(sbView.projectFilter||''):(sbView.projectFilter||line||'');
-  const archLineMatch=x=>!archLine||x.line===archLine;
-  const archivedItems=[
-    ...(data.tasks||[]).filter(t=>t.archived_at&&archLineMatch(t)).map(t=>({kind:'task',orgId:t.line||'',cmd:'session',id:t.id,key:'task:'+t.id,title:t.title,tag:'任务',ts:t.archived_at})),
-    ...(data.candidates||[]).filter(c=>c.archived_at&&archLineMatch(c)).map(c=>({kind:'candidate',orgId:c.line||'',cmd:'session',id:c.id,key:'candidate:'+c.id,title:c.title,tag:'待审',ts:c.archived_at})),
-    ...(data.agent_threads||[]).filter(t=>t.archived_at&&(!archLine||!t.line||t.line===archLine)).map(t=>({kind:'thread',orgId:t.line||'',cmd:'thread',id:t.id,key:t.id,title:t.title,tag:'对话',ts:t.archived_at})),
-  ].sort((a,b)=>(b.ts||0)-(a.ts||0));
-  const archShowAll=expandedOrgLists.has('__archived__');
-  const visibleArchItems=archShowAll?archivedItems:archivedItems.slice(0,DEFAULT_ARCH_VISIBLE);
   const archMoreBtn=archivedItems.length>DEFAULT_ARCH_VISIBLE
     ?(archShowAll
       ?`<button type="button" class="sb-more-btn" data-cmd="moreorg" data-key="__archived__" data-more-state="expanded">收起</button>`

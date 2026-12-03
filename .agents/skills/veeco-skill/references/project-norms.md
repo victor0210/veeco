@@ -84,9 +84,9 @@
 
 ### `VEECO-UI-006` · 本机内置与生态 CLI Agent 模型/参数单一数据源与双向同步
 - **状态**：`active`
-- **适用范围**：`workbench/{providers.py,custom_agents.py,agents.py,store.py,handoff.py}`、`static/{views.js,onboarding.js,app.js}`
-- **规则**：内置 CLI（`codex`/`claude`/`antigravity`/`gemini`）与生态 CLI（`cli:*`）必须共享统一的模型与参数字段结构（`model`、`local_default_model`、`effort`、`speed`、`context_window`、`capabilities`、`models`、`supports_model_select`、`supports_model_refresh`）、统一的 `/api/providers/cli` 落库通道与统一的 `_resolve_runner_params()` 运行时继承；前端「接入与设置 -> 本机 Agent」行内选择器与会话外部级联选单（`#apPopover` / `#apModelParamsPopover`）必须统一经 `findLocalCliAgentSpec()` + `resolveModelParamsContext()` 读取并直接展示实际生效的模型与思考深度，严禁内外两套数据源各自维护导致设置页缺失或默认项不一致。
-- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_custom_agents_and_models.py`、`PYTHONPATH=. python3 tests/verify_unified_cli_agent_hub_ui.py`。
+- **适用范围**：`workbench/{providers.py,custom_agents.py,agent_core.py,server.py,agents.py,store.py,handoff.py}`、`static/{views.js,onboarding.js,app.js}`
+- **规则**：内置 CLI（`codex`/`claude`/`antigravity`/`gemini`）与生态 CLI（`cli:*`）必须共享统一的模型与参数字段结构（`model`、`local_default_model`、`local_default_effort`、`local_default_speed`、`effort`、`speed`、`context_window`、`capabilities`、`models`、`supports_model_select`、`supports_model_refresh`）、统一的 `/api/providers/cli` 落库通道与统一的 `_resolve_runner_params()` 运行时继承；前端「接入与设置 -> 本机 Agent」行内选择器、会话外层胶囊触发器（`formatExecCascadeTrigger(..., {useLogos: true})`）与级联选单（`#apPopover` / `#apModelParamsPopover`）必须统一经 `findLocalCliAgentSpec()` + `resolveModelParamsContext()` 读取并直接展示实际生效的模型、思考深度与加速档（严禁外层按钮仅显示裸 Agent 名而点开菜单已有勾选，严禁内外两套数据源各自维护）；在 Agent 对话线程切换引擎或模型参数时必须即时经 `POST /api/agent/thread/exec`（草稿新会话同步写入本地导航快照）持久化，刷新页面不丢失。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_providers_onboarding.py tests/test_custom_agents_and_models.py`、`PYTHONPATH=. python3 tests/verify_unified_cli_agent_hub_ui.py`。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
 
 ### `VEECO-UI-007` · 统一 AG-UI 穿插时间线与 A2UI 1.0 声明式组件目录

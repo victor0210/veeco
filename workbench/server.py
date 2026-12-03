@@ -2777,6 +2777,15 @@ def handler(store, secure=False, *, local_desktop=False):
                                 store_root=store.root,
                             )
                         result = {"thread": thread, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    elif post and path == "/api/agent/thread/exec":
+                        thread = agent_core.save_thread_exec(
+                            db,
+                            str(data.get("thread_id") or ""),
+                            str(data.get("agent") or ""),
+                            data.get("model_params") if isinstance(data.get("model_params"), dict) else {},
+                            model=str(data.get("model") or "").strip() or None,
+                        )
+                        result = {"thread": thread}
                     elif post and path == "/api/device/pair":
                         code=uid()
                         db.execute("INSERT INTO meta VALUES(?,?)",("pair:"+digest(code),now()+900))
