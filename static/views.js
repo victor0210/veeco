@@ -2932,9 +2932,11 @@ function sbTaskExcerpt(t){
     const ps=typeof parseWorkStepEntry==='function'?parseWorkStepEntry(t.live_summary):null;
     livePick=(ps&&!ps.isThinkingProse)?(ps.verb?`${ps.verb} ${ps.target}`:ps.target):(ps?.isThinkingProse?'思考中…':t.live_summary);
   }
+  const curTurnPick=(t.current_title&&t.current_title!==t.title)?t.current_title:'';
   const picks=[
     livePick,
     t.status==='blocked'?t.reason:'',
+    curTurnPick,
     t.delivery_excerpt,
     t.last_start,
     t.body_excerpt,
@@ -2976,14 +2978,14 @@ function orgTreeRows(orgId){
   const lTasks=data.tasks.filter(t=>t.line===orgId&&archMatch(t));
   const lCands=data.candidates.filter(c=>c.line===orgId&&archMatch(c));
   const lThreads=(data.agent_threads||[]).filter(t=>t.line===orgId&&archMatch(t));
-  const blocked=lTasks.filter(t=>t.status==='blocked').sort((a,b)=>(b.updated||b.created)-(a.updated||a.created)).map(t=>({kind:'task',id:t.id,orgId,title:t.title,excerpt:sbTaskExcerpt(t),tone:'warn',ts:t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:true,archived:wantArch,bucket:0}));
+  const blocked=lTasks.filter(t=>t.status==='blocked').sort((a,b)=>(b.updated||b.created)-(a.updated||a.created)).map(t=>({kind:'task',id:t.id,orgId,title:t.title,currentTitle:t.current_title||'',excerpt:sbTaskExcerpt(t),tone:'warn',ts:t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:true,archived:wantArch,bucket:0}));
   const active=lTasks.filter(t=>!['done','blocked'].includes(t.status)).sort((a,b)=>(b.updated||b.created)-(a.updated||a.created)).map(t=>{
     const tone=['running','publishing','remote'].includes(t.status)?'spin':(t.status==='paused'?'paused':(t.status==='waiting'?'waiting':'run'));
-    return {kind:'task',id:t.id,orgId,title:t.title,excerpt:sbTaskExcerpt(t),tone,ts:t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:['paused','waiting'].includes(t.status),archived:wantArch,bucket:1};
+    return {kind:'task',id:t.id,orgId,title:t.title,currentTitle:t.current_title||'',excerpt:sbTaskExcerpt(t),tone,ts:t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:['paused','waiting'].includes(t.status),archived:wantArch,bucket:1};
   });
   const cands=lCands.slice().sort((a,b)=>(b.created||0)-(a.created||0)).map(c=>({kind:'candidate',id:c.id,orgId,title:c.title,excerpt:sbCandidateExcerpt(c),tone:'cand',ts:c.created,pinned_at:Number(c.pinned_at||0),archivable:true,archived:wantArch,bucket:2}));
-  const doneReview=lTasks.filter(t=>t.status==='done'&&!t.acked_at).sort((a,b)=>(b.delivered_at||b.updated||0)-(a.delivered_at||a.updated||0)).map(t=>({kind:'task',id:t.id,orgId,title:t.title,excerpt:sbTaskExcerpt(t),tone:'review',ts:t.delivered_at||t.updated||t.created,pinned_at:Number(t.pinned_at||0),needsReview:true,archivable:true,archived:wantArch,bucket:3}));
-  const doneAcked=lTasks.filter(t=>t.status==='done'&&t.acked_at).sort((a,b)=>(b.delivered_at||b.updated||0)-(a.delivered_at||a.updated||0)).map(t=>({kind:'task',id:t.id,orgId,title:t.title,excerpt:sbTaskExcerpt(t),tone:'ok',ts:t.delivered_at||t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:true,archived:wantArch,bucket:4}));
+  const doneReview=lTasks.filter(t=>t.status==='done'&&!t.acked_at).sort((a,b)=>(b.delivered_at||b.updated||0)-(a.delivered_at||a.updated||0)).map(t=>({kind:'task',id:t.id,orgId,title:t.title,currentTitle:t.current_title||'',excerpt:sbTaskExcerpt(t),tone:'review',ts:t.delivered_at||t.updated||t.created,pinned_at:Number(t.pinned_at||0),needsReview:true,archivable:true,archived:wantArch,bucket:3}));
+  const doneAcked=lTasks.filter(t=>t.status==='done'&&t.acked_at).sort((a,b)=>(b.delivered_at||b.updated||0)-(a.delivered_at||a.updated||0)).map(t=>({kind:'task',id:t.id,orgId,title:t.title,currentTitle:t.current_title||'',excerpt:sbTaskExcerpt(t),tone:'ok',ts:t.delivered_at||t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:true,archived:wantArch,bucket:4}));
   const threads=lThreads.slice().sort((a,b)=>(b.updated||b.created||0)-(a.updated||a.created||0)).map(t=>({kind:'thread',id:t.id,orgId,title:t.title,excerpt:sbThreadExcerpt(t),tone:'chat',ts:t.updated||t.created,pinned_at:Number(t.pinned_at||0),archivable:true,archived:wantArch,bucket:5}));
   let rows=[...blocked,...active,...cands,...doneReview,...doneAcked,...threads];
   if(sbView?.statusFilter==='attention')rows=rows.filter(r=>['warn','cand','review'].includes(r.tone));
@@ -3004,7 +3006,7 @@ function flatOrgTreeRows(){
     const bucket=t.status==='blocked'?0:(!['done','blocked'].includes(t.status)?1:(t.status==='done'&&!t.acked_at?3:4));
     const ts=t.status==='done'?(t.delivered_at||t.updated||t.created):(t.updated||t.created);
     rows.push({
-      kind:'task',id:t.id,orgId:t.line||'',title:t.title,excerpt:sbTaskExcerpt(t),tone,
+      kind:'task',id:t.id,orgId:t.line||'',title:t.title,currentTitle:t.current_title||'',excerpt:sbTaskExcerpt(t),tone,
       ts:Number(ts||0),pinned_at:Number(t.pinned_at||0),needsReview:t.status==='done'&&!t.acked_at,
       archivable:t.status==='done'||t.status==='blocked'||['paused','waiting'].includes(t.status),archived:wantArch,bucket,
     });
@@ -3049,7 +3051,7 @@ function recentSidebarRows(){
     if(t.archived_at)continue;
     const tone=_taskRowTone(t);
     const ts=t.status==='done'?(t.delivered_at||t.updated||t.created):(t.updated||t.created);
-    rows.push({kind:'task',id:t.id,orgId:t.line||'',title:t.title,tone,ts:Number(ts||0),pinned_at:Number(t.pinned_at||0),needsReview:t.status==='done'&&!t.acked_at,archivable:t.status==='done'||t.status==='blocked'||['paused','waiting'].includes(t.status),archived:false});
+    rows.push({kind:'task',id:t.id,orgId:t.line||'',title:t.title,currentTitle:t.current_title||'',tone,ts:Number(ts||0),pinned_at:Number(t.pinned_at||0),needsReview:t.status==='done'&&!t.acked_at,archivable:t.status==='done'||t.status==='blocked'||['paused','waiting'].includes(t.status),archived:false});
   }
   for(const c of (data.candidates||[])){
     if(c.archived_at)continue;
@@ -3069,7 +3071,7 @@ function pinnedSidebarItems(){
     if(t.archived_at||!t.pinned_at)continue;
     const tone=_taskRowTone(t);
     const ts=t.status==='done'?(t.delivered_at||t.updated||t.created):(t.updated||t.created);
-    rows.push({kind:'task',id:t.id,orgId:t.line||'',title:t.title,tone,ts:Number(ts||0),pinned_at:Number(t.pinned_at||0),needsReview:t.status==='done'&&!t.acked_at,archivable:t.status==='done'||t.status==='blocked'||['paused','waiting'].includes(t.status),archived:false});
+    rows.push({kind:'task',id:t.id,orgId:t.line||'',title:t.title,currentTitle:t.current_title||'',tone,ts:Number(ts||0),pinned_at:Number(t.pinned_at||0),needsReview:t.status==='done'&&!t.acked_at,archivable:t.status==='done'||t.status==='blocked'||['paused','waiting'].includes(t.status),archived:false});
   }
   for(const c of (data.candidates||[])){
     if(c.archived_at||!c.pinned_at)continue;
@@ -3119,8 +3121,9 @@ function renderSbTreeRow(it,orgTitle,selItemId,opts={}){
   const leadIcon=`<span class="sb-tree-lead" aria-hidden="true">${isThread?'':sbStatusIcon(it.tone)}</span>`;
   const rowCmd=isThread?'thread':'session';
   const rowKey=isThread?esc(it.id):`${it.kind}:${esc(it.id)}`;
+  const tipMeta=(it.currentTitle&&it.currentTitle!==it.title)?`${orgTitle} · 当前：${it.currentTitle}`:orgTitle;
   return `<div class="sb-tree-row ${it.archived?'is-archived':''} ${isSel?'is-active':''}" data-pinned="${it.pinned_at?'1':'0'}">`+
-    `<button type="button" class="sb-tree-item ${isSel?'active':''}" data-cmd="${rowCmd}" data-key="${rowKey}" aria-label="${esc(it.title)} · ${esc(toneLabel)}" data-tip="${esc(it.title)}" data-tip-card="1" data-tip-meta="${esc(orgTitle)}" data-tip-ts="${esc(it.ts||'')}" data-tip-age="${esc(relativeTime(it.ts))}" data-tip-status="${esc(toneLabel)}" data-tip-tone="${esc(it.tone)}">`+
+    `<button type="button" class="sb-tree-item ${isSel?'active':''}" data-cmd="${rowCmd}" data-key="${rowKey}" aria-label="${esc(it.title)} · ${esc(toneLabel)}" data-tip="${esc(it.title)}" data-tip-card="1" data-tip-meta="${esc(tipMeta)}" data-tip-ts="${esc(it.ts||'')}" data-tip-age="${esc(relativeTime(it.ts))}" data-tip-status="${esc(toneLabel)}" data-tip-tone="${esc(it.tone)}">`+
       leadIcon+
       `<span class="sb-tree-title truncate">${esc(it.title)}</span>`+
       `<span class="sb-tree-age">${esc(relativeTime(it.ts))}</span>`+
@@ -3150,8 +3153,9 @@ function renderSbFeedRow(it,orgTitle,selItemId){
   const ageText=relativeTime(it.ts);
   const rightMeta=it.orgId?orgTitle:(ageText||tr('app.name',{},'Veeco'));
   const snippetText=it.excerpt||(isThread?(ageText?`最近对话 · ${ageText}`:'暂无回复摘要'):(ageText?`${toneLabel} · ${ageText}`:toneLabel));
+  const tipMeta=(it.currentTitle&&it.currentTitle!==it.title)?`${orgTitle} · 当前：${it.currentTitle}`:orgTitle;
   return `<div class="sb-tree-row sb-feed-row ${it.archived?'is-archived':''} ${isSel?'is-active':''}" data-pinned="${it.pinned_at?'1':'0'}">`+
-    `<button type="button" class="sb-tree-item sb-feed-item ${isSel?'active':''}" data-cmd="${rowCmd}" data-key="${rowKey}" aria-label="${esc(it.title)} · ${esc(toneLabel)}" data-tip="${esc(it.title)}" data-tip-card="1" data-tip-meta="${esc(orgTitle)}" data-tip-ts="${esc(it.ts||'')}" data-tip-age="${esc(ageText)}" data-tip-status="${esc(toneLabel)}" data-tip-tone="${esc(it.tone)}">`+
+    `<button type="button" class="sb-tree-item sb-feed-item ${isSel?'active':''}" data-cmd="${rowCmd}" data-key="${rowKey}" aria-label="${esc(it.title)} · ${esc(toneLabel)}" data-tip="${esc(it.title)}" data-tip-card="1" data-tip-meta="${esc(tipMeta)}" data-tip-ts="${esc(it.ts||'')}" data-tip-age="${esc(ageText)}" data-tip-status="${esc(toneLabel)}" data-tip-tone="${esc(it.tone)}">`+
       `<span class="sb-feed-top">`+
         leadHtml+
         `<span class="sb-tree-title sb-feed-title truncate">${esc(it.title)}</span>`+

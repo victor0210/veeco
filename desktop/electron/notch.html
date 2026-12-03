@@ -296,7 +296,8 @@
           const bLabel = isRun
             ? (t.status === 'queued' ? '排队中' : '执行中')
             : (isPending ? '待审批' : (t.bucket === 'review' ? '新交付' : '需接管'));
-          return `<button type="button" class="task" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}">
+          const sessTip = (t.session_title && t.session_title !== t.title) ? ` title="${esc(`${t.title}（会话：${t.session_title}）`)}"` : '';
+          return `<button type="button" class="task" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}"${sessTip}>
             <div class="task-main">
               <div class="task-title">${esc(t.title || '未命名任务')}</div>
               <div class="task-sub">${esc(t.agent_label || t.agent || 'Agent')}${t.activity ? ' · ' + esc(t.activity) : ''}</div>

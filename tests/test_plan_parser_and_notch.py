@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from workbench import goals_plans, server
-from workbench.store import Store, confirm, create_candidate, event, now
+from workbench.store import Store, confirm, continue_task, create_candidate, event, now, pack, rename_item, resolve_task_titles
 
 
 class PlanParserAndNotchTests(unittest.TestCase):
@@ -155,6 +155,107 @@ class PlanParserAndNotchTests(unittest.TestCase):
             self.assertIn("今天天气怎么样", healed["steps"][0]["title"])
             self.assertNotIn("hello", healed["steps"][0]["title"])
             self.assertEqual(healed["criteria"], [])
+
+    def test_multiturn_title_separation_upgrade_nudge_and_manual_rename(self) -> None:
+        with self.store.connect() as db:
+            # Round 1: trivial greeting "hello"
+            cid = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="hello",
+                    body="hello",
+                    flow="quick",
+                    agent="antigravity",
+                    reviewer="antigravity",
+                ),
+            )
+            confirm(db, [dict(id=cid, version=1)])
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+
+            # Round 2: first real topic -> upgrades trivial session title from "hello"
+            r2 = continue_task(db, cid, {"prompt": "介绍下这个项目的整体架构"})
+            self.assertEqual(r2["title"], "介绍下这个项目的整体架构")
+            self.assertEqual(r2["current_title"], "介绍下这个项目的整体架构")
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+
+            # Round 3: new task in same session -> session title stays stable, Notch & current_title show Round 3
+            r3 = continue_task(db, cid, {"prompt": "我想修在聊天框粘贴进来图片粘贴不进来呢"})
+            self.assertEqual(r3["title"], "介绍下这个项目的整体架构")
+            self.assertEqual(r3["current_title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+            db.execute("UPDATE tasks SET status='running' WHERE id=?", (cid,))
+
+            st = server.build_notch_status(db, self.store.root)
+            entry = next(x for x in st["tasks"] if x["id"] == cid)
+            self.assertEqual(entry["title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+            self.assertEqual(entry["session_title"], "介绍下这个项目的整体架构")
+
+            snap = server.snapshot(db, self.store.root)
+            snap_task = next(x for x in snap["tasks"] if x["id"] == cid)
+            self.assertEqual(snap_task["title"], "介绍下这个项目的整体架构")
+            self.assertEqual(snap_task["current_title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+
+            # Round 4: minor nudge "继续" must NOT overwrite current_title
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+            r4 = continue_task(db, cid, {"prompt": "继续"})
+            self.assertEqual(r4["title"], "介绍下这个项目的整体架构")
+            self.assertEqual(r4["current_title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+
+            # Manual rename locks session title even if user picks a short name
+            rename_item(db, "task", cid, "test")
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (cid,))
+            r5 = continue_task(db, cid, {"prompt": "顺便排查移动端键盘遮挡问题"})
+            self.assertEqual(r5["title"], "test")
+            self.assertEqual(r5["current_title"], "顺便排查移动端键盘遮挡问题")
+
+    def test_legacy_trivial_title_heals_on_read_and_preserves_custom_single_turn(self) -> None:
+        with self.store.connect() as db:
+            # Simulate an existing DB task whose title remained "hello" across multiple turns
+            cid_legacy = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="hello",
+                    body="我想修在聊天框粘贴进来图片粘贴不进来呢",
+                    flow="build",
+                    agent="antigravity",
+                    reviewer="antigravity",
+                ),
+            )
+            confirm(db, [dict(id=cid_legacy, version=1)])
+            event(db, cid_legacy, "turn_user", pack({"round": 1, "prompt": "hello", "agent": "antigravity", "at": now() - 60}))
+            event(db, cid_legacy, "turn_user", pack({"round": 2, "prompt": "我想修在聊天框粘贴进来图片粘贴不进来呢", "agent": "antigravity", "at": now()}))
+            db.execute("UPDATE tasks SET status='running' WHERE id=?", (cid_legacy,))
+
+            # Single-turn task with intentional custom title + long body must stay intact
+            cid_custom = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="研发线周报草稿 · 2026-12-03",
+                    body="根据本周飞书研发群聊天记录整理出重点进展与风险项",
+                    flow="brief",
+                    agent="codex",
+                    reviewer="codex",
+                ),
+            )
+            confirm(db, [dict(id=cid_custom, version=1)])
+            db.execute("UPDATE tasks SET status='running' WHERE id=?", (cid_custom,))
+
+            st = server.build_notch_status(db, self.store.root)
+            legacy_entry = next(x for x in st["tasks"] if x["id"] == cid_legacy)
+            custom_entry = next(x for x in st["tasks"] if x["id"] == cid_custom)
+            self.assertEqual(legacy_entry["title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+            self.assertEqual(legacy_entry["session_title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+            self.assertEqual(custom_entry["title"], "研发线周报草稿 · 2026-12-03")
+
+            snap = server.snapshot(db, self.store.root)
+            snap_legacy = next(x for x in snap["tasks"] if x["id"] == cid_legacy)
+            snap_custom = next(x for x in snap["tasks"] if x["id"] == cid_custom)
+            self.assertEqual(snap_legacy["title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+            self.assertEqual(snap_legacy["current_title"], "我想修在聊天框粘贴进来图片粘贴不进来呢")
+            self.assertEqual(snap_custom["title"], "研发线周报草稿 · 2026-12-03")
+            self.assertEqual(snap_custom["current_title"], "研发线周报草稿 · 2026-12-03")
 
 
 if __name__ == "__main__":

@@ -4295,9 +4295,10 @@ function drawStationUnit(ctx, slot, pal, lightMode, hitRegions, hoveredKey, roam
 
     ctx.textAlign = 'left';
     const flowTag = flows[task.flow] ? `[${flows[task.flow].slice(0, 2)}] ` : '';
+    const activeTaskTitle = task.current_title || task.title || '';
     ctx.fillStyle = pal.plinthText;
     ctx.font = '10px "PingFang SC", sans-serif';
-    pxText(ctx, flowTag + (task.title || ''), px + 8, py + 28.5, pw - 16);
+    pxText(ctx, flowTag + activeTaskTitle, px + 8, py + 28.5, pw - 16);
 
     const { total, doneCount, currentStep } = stageProgressParts(task);
     const barW = 68;
@@ -4344,6 +4345,7 @@ function drawStationUnit(ctx, slot, pal, lightMode, hitRegions, hoveredKey, roam
 
   const stProf = assigned ? profileForEngine(activeOfficeLayout(), assigned.engine) : null;
   const stSeat = assigned ? officeState.seatMap?.[task.id] : null;
+  const stTaskTitle = task ? (task.current_title || task.title || '') : '';
   hitRegions.push({
     key: 'station-' + station.id,
     x: dx + 4, y: dy + 2, w: 152, h: 118,
@@ -4351,8 +4353,8 @@ function drawStationUnit(ctx, slot, pal, lightMode, hitRegions, hoveredKey, roam
     itemId: task ? task.id : station.id,
     tip: task
       ? (isDoneReview
-        ? `${station.label} · ${assigned.instanceLabel} · ${task.title} (已完成，点击验收查收)`
-        : `${station.label} · ${assigned.instanceLabel} · ${task.title} (${statuses[task.status]})`)
+        ? `${station.label} · ${assigned.instanceLabel} · ${stTaskTitle} (已完成，点击验收查收)`
+        : `${station.label} · ${assigned.instanceLabel} · ${stTaskTitle} (${statuses[task.status]})`)
       : `${station.label} · 空工位（点击快速派工）`,
     card: task
       ? {
@@ -4366,7 +4368,7 @@ function drawStationUnit(ctx, slot, pal, lightMode, hitRegions, hoveredKey, roam
         badge: isDoneReview ? '待验收' : isBlocked ? '需处理' : isPaused ? '已暂停' : (statuses[task.status] || '推进中'),
         badgeTone: isDoneReview ? 'ok' : (isBlocked || isPaused || !configured) ? 'warn' : 'run',
         subtitle: OFFICE_AGENT_ROLES[assigned.engine] || '共享工位执勤中',
-        statusLine: `${flows[task.flow] ? `[${flows[task.flow]}] ` : ''}${task.title || ''}`,
+        statusLine: `${flows[task.flow] ? `[${flows[task.flow]}] ` : ''}${stTaskTitle}`,
         footer: isDoneReview ? '点击打开汇报气泡并核对交付' : isBlocked ? '点击查看例外原因并处理' : '点击查看实时推进详情',
       }
       : {
@@ -6975,7 +6977,7 @@ function renderOfficeTheater(g, avail) {
       <header class="theater-head">
         <div class="theater-head-main">
           <div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : 'run')} <span class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</span></div>
-          <h2>${esc(t.title)}</h2>
+          <h2>${esc(t.current_title || t.title)}</h2>
         </div>
         <div class="actions theater-head-actions">
           ${hasDelivery ? button('复制正文', 'copy', t.id, 'btn-sm') : ''}
@@ -7037,7 +7039,7 @@ function renderCeoDesk(g, avail) {
     ...g.blocked.map(t => ({
       kind: 'task',
       id: t.id,
-      title: t.title,
+      title: t.current_title || t.title,
       line: t.line,
       badge: '需处理',
       warn: true,
@@ -7460,7 +7462,7 @@ function renderOfficeInspector(g, avail) {
 
     return `<aside class="office-drawer" aria-label="交付结果">
       <div class="office-drawer-head">
-        <div><div class="marks">${org(t.line)} ${pill(t.acked_at ? '已交付' : '新交付', 'ok')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒</span>' : ''}</div><h3>${esc(t.title)}</h3><small class="hint">${esc(profAlias)} · ${esc(detail.release?.destination || '本工作台')} · ${time(detail.delivery.created)}</small></div>
+        <div><div class="marks">${org(t.line)} ${pill(t.acked_at ? '已交付' : '新交付', 'ok')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒</span>' : ''}</div><h3>${esc(t.current_title || t.title)}</h3><small class="hint">${esc(profAlias)} · ${esc(detail.release?.destination || '本工作台')} · ${time(detail.delivery.created)}</small></div>
         <div class="office-head-btns">
           <button type="button" class="btn-ghost btn-sm" data-cmd="session" data-key="task:${esc(t.id)}" title="全宽会话窗口打开">💬</button>
           <button type="button" class="btn-ghost btn-sm" data-office-theater="open" title="大屏阅读完整报告">⤢ 展开</button>
@@ -7520,7 +7522,7 @@ function renderOfficeInspector(g, avail) {
 
   return `<aside class="office-drawer" aria-label="任务执行细节">
     <div class="office-drawer-head">
-      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : 'run')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒只读</span>' : ''}</div><h3>${esc(t.title)}</h3><small class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</small></div>
+      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status] || t.status, t.status === 'done' ? 'ok' : exc || !engOk ? 'warn' : 'run')} ${t.exec_mode === 'sandbox' ? '<span class="chip">🔒 沙盒只读</span>' : ''}</div><h3>${esc(t.current_title || t.title)}</h3><small class="hint">承接引擎：${esc(profAlias)} · ${esc(flows[t.flow] || t.flow)}</small></div>
       <div class="office-head-btns">
         <button type="button" class="btn-ghost btn-sm" data-cmd="session" data-key="task:${esc(t.id)}" title="全宽会话窗口打开">💬</button>
         <button type="button" class="btn-ghost btn-sm" data-office-theater="open" title="大屏对话式查看与回复">⤢ 展开</button>
@@ -7997,7 +7999,7 @@ function renderOfficeBriefingBubble(g, avail) {
             ${typeof formatModelParamsChips === 'function' ? formatModelParamsChips(t.model_params) : ''}
             ${roundChip}
           </div>
-          <div class="briefing-task-sub truncate" title="${esc(t.title)}">关于：${esc(t.title)}</div>
+          <div class="briefing-task-sub truncate" title="${esc(t.current_title || t.title)}">关于：${esc(t.current_title || t.title)}</div>
         </div>
       </div>
       ${headActs}

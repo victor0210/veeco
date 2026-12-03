@@ -1374,11 +1374,11 @@ function notifyNativeTaskTransitions(prevState,nextState){
     const was=oldMap.get(t.id);
     if(!was||was===t.status)continue;
     if(t.status==='done'){
-      window.apliotNative.notify('任务已完成',t.title,t.id).catch(()=>{});
+      window.apliotNative.notify('任务已完成',t.current_title||t.title,t.id).catch(()=>{});
       break;
     }
     if(t.status==='blocked'){
-      window.apliotNative.notify('任务需要你拍板',t.title,t.id).catch(()=>{});
+      window.apliotNative.notify('任务需要你拍板',t.current_title||t.title,t.id).catch(()=>{});
       break;
     }
   }
