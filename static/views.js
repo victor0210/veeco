@@ -5531,8 +5531,16 @@ function render(opts={}){
   }
   if(page==='session'){
     const sc=document.getElementById('sessionScroll');
-    if(sc&&oldSes&&sc.dataset.taskId===oldSesTask&&sc.dataset.tab===oldSesTab){
-      sc.scrollTop=oldSesPin?sc.scrollHeight:oldSesTop;
+    if(sc){
+      if(oldSes&&sc.dataset.taskId===oldSesTask){
+        if(oldSesTab!==sc.dataset.tab){
+          sc.scrollTop=oldSesPin?sc.scrollHeight:oldSesTop;
+        }else{
+          sc.scrollTop=oldSesPin?sc.scrollHeight:oldSesTop;
+        }
+      }else if(typeof scrollSessionPane==='function'){
+        scrollSessionPane(sc.dataset.tab!=='result');
+      }
     }
   }
   if(typeof bindTurnDotRails==='function')bindTurnDotRails(root);

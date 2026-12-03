@@ -236,7 +236,19 @@ const time=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'short',day:'numeri
 function scrollSessionPane(toBottom=false){
   const sc=document.getElementById('sessionScroll');
   if(!sc)return;
-  sc.scrollTop=toBottom?sc.scrollHeight:0;
+  if(toBottom){
+    sc.scrollTop=sc.scrollHeight;
+    return;
+  }
+  const latest=sc.querySelector('[data-cf-latest="1"]');
+  const hasHistory=Boolean(sc.querySelector('.turn-history-thread'));
+  if(hasHistory&&latest){
+    const maxTop=Math.max(0,sc.scrollHeight-sc.clientHeight);
+    const latestTop=Math.max(0,latest.offsetTop-16);
+    sc.scrollTop=(sc.scrollHeight-latestTop<=sc.clientHeight)?sc.scrollHeight:Math.min(maxTop,latestTop);
+    return;
+  }
+  sc.scrollTop=sc.scrollHeight<=sc.clientHeight+120?sc.scrollHeight:0;
 }
 function isTaskDetailStale(detail,live){
   if(!live)return false;
@@ -395,12 +407,12 @@ function syncTaskEventStream(){
     }catch{}
   });
   es.addEventListener('stage_done',()=>{
-    refresh(true);
+    refresh(true,{forceRender:true});
   });
   es.addEventListener('done',()=>{
     liveTaskStreams.delete(targetTid);
     closeTaskEventStream();
-    refresh(true);
+    refresh(true,{forceRender:true});
   });
   es.addEventListener('error',()=>{
     if(es.readyState===2&&_taskStreamES===es){
@@ -566,7 +578,7 @@ function toast(t){
   },3500);
 }
 let _imgLbCleanup=null;
-function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','launch-wizard-modal','img-lightbox-modal','routing-profile-modal');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');delete modal.dataset.material;delete modal.dataset.artifactTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
+function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','dialog-line-modal','is-import','launch-wizard-modal','img-lightbox-modal','routing-profile-modal');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');if(opts?.lineModal)modal.classList.add('dialog-line-modal');if(opts?.importMode)modal.classList.add('is-import');delete modal.dataset.material;delete modal.dataset.artifactTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
 function _clearModalInert(){$('#workspace').inert=false;$('#mobileNav').inert=false;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=false;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=false;}
 function close(){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof closeApPicker==='function')closeApPicker();if(typeof closeItemMenu==='function')closeItemMenu();if(typeof closeAgentPlusMenu==='function')closeAgentPlusMenu();if(typeof closeOrgViewMenu==='function')closeOrgViewMenu();if(modal.open)modal.close();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}
 function renderZoomableImageStageHtml(url,label){
@@ -1538,10 +1550,18 @@ function sanitizeCustomAgentState(st,includeDeleted=false){
   }
   return st;
 }
-async function refresh(quiet=false){
-  if(isLoading)return;isLoading=true;
+let _refreshPending=false, _refreshPendingForce=false;
+async function refresh(quiet=false,opts={}){
+  const forceRender=Boolean(opts?.forceRender);
+  if(isLoading){
+    _refreshPending=true;
+    if(forceRender)_refreshPendingForce=true;
+    return;
+  }
+  isLoading=true;
   try{
     const prevUpdated=activeThread?.updated,prevCount=activeThread?.messages?.length||0;
+    const prevSesTask=(page==='session'&&sessionTarget?.kind==='task')?data?.tasks?.find(x=>x.id===sessionTarget.id):null;
     const reqDeleteSeq=customAgentDeleteSeq;
     const rawNext=await api('/api/state');
     const next=sanitizeCustomAgentState(rawNext,reqDeleteSeq!==customAgentDeleteSeq);
@@ -1583,23 +1603,57 @@ async function refresh(quiet=false){
         if((officeState.briefingTaskId||officeState.selected?.id)===id){officeState.taskDetail=detail;officeDetailRefreshed=true;}
       }
     }
-    const changed=stateChanged||officeDetailRefreshed||activeThread?.updated!==prevUpdated||(activeThread?.messages?.length||0)!==prevCount;
-    const busyOfficeInput=(typeof officeState!=='undefined'&&officeState.diyMode&&['diyPetName','diyProfileAlias','diyStationLabel','diyBlueprintBox'].includes(document.activeElement?.id))
+    const nextSesTask=(page==='session'&&sessionTarget?.kind==='task')?data?.tasks?.find(x=>x.id===sessionTarget.id):null;
+    const sesStatusChanged=Boolean(
+      prevSesTask&&nextSesTask&&(
+        prevSesTask.status!==nextSesTask.status
+        ||prevSesTask.stage!==nextSesTask.stage
+        ||Number(prevSesTask.revision||0)!==Number(nextSesTask.revision||0)
+      )
+    );
+    const activeEl=document.activeElement;
+    const activeId=activeEl?.id||'';
+    const isSessionComposerEl=['officeComposerInput','sessionFollowupInput'].includes(activeId);
+    const composerHasText=isSessionComposerEl&&Boolean(String(activeEl?.value||'').trim());
+    const changed=stateChanged||officeDetailRefreshed||forceRender||activeThread?.updated!==prevUpdated||(activeThread?.messages?.length||0)!==prevCount;
+    const busyOfficeInput=(typeof officeState!=='undefined'&&officeState.diyMode&&['diyPetName','diyProfileAlias','diyStationLabel','diyBlueprintBox'].includes(activeId))
       ||Boolean(document.getElementById('apPopover'))
       ||Boolean(document.getElementById('apAtPopover'))
       ||Boolean(document.getElementById('apModelParamsPopover'))
       ||Boolean(document.getElementById('apOverviewPopover'))
       ||Boolean(document.getElementById('apBrowserOverlay'))
       ||Boolean(document.getElementById('apLiveMenu'))
-      ||Boolean(document.activeElement?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
-      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','officeComposerInput','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupInput','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(document.activeElement?.id)
-      ||Boolean(document.activeElement?.closest?.('#mwInspectorBody'));
+      ||Boolean(activeEl?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card'))
+      ||(isSessionComposerEl&&composerHasText&&!forceRender&&!sesStatusChanged)
+      ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','sessionActiveAgent','briefingTaskAgent','ceoDispatchInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','sessionFollowupAgent','sessionFollowupMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
+      ||Boolean(activeEl?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
     if(!modal.open&&(!quiet||changed)&&!isChatSending&&!sessionFollowupBusy&&!closingAnim){
       const patchedOffice=quiet&&page==='office'&&changed&&typeof patchOfficeInPlace==='function'&&patchOfficeInPlace();
-      if(!patchedOffice&&!busyOfficeInput){
+      if(!patchedOffice&&(!busyOfficeInput||forceRender||sesStatusChanged)){
+        const savedFocus=isSessionComposerEl
+          ?{id:activeId,val:String(activeEl.value||''),start:activeEl.selectionStart,end:activeEl.selectionEnd}
+          :null;
         if(!quiet||activeThread?.messages?.length!==prevCount)pinChatBottom=true;
         render();
+        if(savedFocus){
+          const targetId=document.getElementById(savedFocus.id)
+            ?savedFocus.id
+            :(savedFocus.id==='officeComposerInput'?'sessionFollowupInput':'officeComposerInput');
+          const nextEl=document.getElementById(targetId);
+          if(nextEl&&!nextEl.disabled){
+            if(savedFocus.val&&!nextEl.value){
+              nextEl.value=savedFocus.val;
+              if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(nextEl);
+            }
+            try{
+              nextEl.focus({preventScroll:true});
+              if(typeof savedFocus.start==='number'&&typeof savedFocus.end==='number'){
+                nextEl.setSelectionRange(savedFocus.start,savedFocus.end);
+              }
+            }catch{}
+          }
+        }
       }
     }
     if(modal.open&&modal.dataset.material){
@@ -1614,7 +1668,15 @@ async function refresh(quiet=false){
     setConnectionState('ok', '服务在线', '本机 Veeco 后台服务心跳正常，任务调度与状态实时同步中');
   }
   catch(e){if(e.status===401){if(modal.open)close();login();}else{setConnectionState('err', '服务断开', '无法连接本机 Veeco 后台服务，请检查服务进程是否运行');if(!quiet)toast(e.message);}}
-  finally{isLoading=false;}
+  finally{
+    isLoading=false;
+    if(_refreshPending){
+      const nextForce=_refreshPendingForce;
+      _refreshPending=false;
+      _refreshPendingForce=false;
+      refresh(true,{forceRender:nextForce});
+    }
+  }
 }
 function setConnectionState(tone,label,title){
   const tip=title||label;
@@ -2207,7 +2269,18 @@ function openAgentPlusMenu(triggerEl){
   menu.style.top=top+'px';
 }
 
-let lineModalState={tab:'manual',loading:false,items:[],error:'',selected:new Set()};
+const LINE_IMP_SRC_LABELS={antigravity:'Antigravity',codex:'Codex',claude:'Claude Code'};
+let lineModalState={tab:'manual',loading:false,items:[],error:'',selected:new Set(),query:''};
+function filteredDiscoveredProjects(){
+  const items=lineModalState.items||[];
+  const tokens=String(lineModalState.query||'').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if(!tokens.length)return items;
+  return items.filter(it=>{
+    const srcs=(it.sources||[]).map(s=>`${s} ${LINE_IMP_SRC_LABELS[s]||s}`).join(' ');
+    const hay=`${it.name||''} ${it.root_path||''} ${it.git_branch||''} ${srcs}`.toLowerCase();
+    return tokens.every(tok=>hay.includes(tok));
+  });
+}
 async function loadDiscoveredProjects(){
   lineModalState.loading=true;
   lineModalState.error='';
@@ -2215,7 +2288,8 @@ async function loadDiscoveredProjects(){
   try{
     const res=await api('/api/line/discover');
     lineModalState.items=Array.isArray(res?.items)?res.items:[];
-    lineModalState.selected=new Set();
+    const validPaths=new Set(lineModalState.items.filter(it=>!it.already_imported).map(it=>it.root_path));
+    lineModalState.selected=new Set([...lineModalState.selected].filter(p=>validPaths.has(p)));
   }catch(err){
     lineModalState.error=err?.message||'扫描本地项目失败';
     lineModalState.items=[];
@@ -2224,7 +2298,7 @@ async function loadDiscoveredProjects(){
     renderLineImportPanel();
   }
 }
-function renderLineImportPanel(){
+function renderLineImportPanel(opts={}){
   const host=document.getElementById('lineImportPanel');
   if(!host)return;
   if(lineModalState.loading){
@@ -2232,39 +2306,90 @@ function renderLineImportPanel(){
     return;
   }
   if(lineModalState.error){
-    host.innerHTML=`<div class="line-imp-state is-err">${esc(lineModalState.error)}</div>`;
+    host.innerHTML=`<div class="line-imp-state is-err">${esc(lineModalState.error)}</div>`+
+      `<div class="modal-actions line-imp-foot"><button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">重新扫描</button><span></span></div>`;
     return;
   }
   const items=lineModalState.items||[];
   if(!items.length){
-    host.innerHTML='<div class="line-imp-state">暂未在本机 Claude Code、Codex 或 Antigravity 中发现可导入项目目录。<br><small>也可直接切回「新建项目」或在新会话中直接提及项目路径。</small></div>';
+    host.innerHTML='<div class="line-imp-state">暂未在本机 Claude Code、Codex 或 Antigravity 中发现可导入项目目录。<br><small>也可直接切回「新建项目」或在新会话中直接提及项目路径。</small></div>'+
+      '<div class="modal-actions line-imp-foot"><button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">重新扫描</button><span></span></div>';
     return;
   }
-  const srcLabels={antigravity:'Antigravity',codex:'Codex',claude:'Claude Code'};
-  const selCount=items.filter(it=>!it.already_imported&&lineModalState.selected.has(it.root_path)).length;
-  host.innerHTML=
-    `<div class="line-imp-list">${items.map((it,idx)=>{
-      const imported=Boolean(it.already_imported);
-      const checked=!imported&&lineModalState.selected.has(it.root_path);
-      const tags=(it.sources||[]).map(s=>`<span class="line-imp-src">${esc(srcLabels[s]||s)}</span>`).join('');
-      const br=it.git_branch?`<span class="line-imp-br">${esc(it.git_branch)}</span>`:'';
-      return `<label class="line-imp-row ${imported?'is-imported':''} ${checked?'is-checked':''}">
-        <input type="checkbox" class="check line-imp-check" data-imp-idx="${idx}" ${checked?'checked':''} ${imported?'disabled':''}>
-        <div class="line-imp-main">
-          <div class="line-imp-top">
-            <strong>${esc(it.name)}</strong>
-            ${br}
-            ${tags}
-            ${imported?'<span class="line-imp-done">已导入</span>':''}
-          </div>
-          <small class="truncate" title="${esc(it.root_path)}">${esc(it.root_path)}</small>
+  const prevList=host.querySelector('.line-imp-list');
+  const prevScroll=opts?.resetScroll?0:(prevList?prevList.scrollTop:0);
+  if(!host.querySelector('.line-imp-toolbar')){
+    host.innerHTML=
+      `<div class="line-imp-toolbar">
+        <div class="line-imp-search-wrap">
+          <span class="line-imp-search-ico" aria-hidden="true">${ICONS.search}</span>
+          <input id="lineImpSearch" type="text" autocomplete="off" spellcheck="false" placeholder="搜索项目名、路径、分支或来源（如 codex / claude）…" value="${esc(lineModalState.query||'')}">
+          <button type="button" class="line-imp-search-clear" data-cmd="clearimpsearch" aria-label="清空搜索" ${lineModalState.query?'':'hidden'}>×</button>
         </div>
-      </label>`;
-    }).join('')}</div>`+
-    `<div class="modal-actions line-imp-foot">
-      <button type="button" class="btn-ghost" data-cmd="refreshdiscover">重新扫描</button>
-      <button type="button" class="primary" data-cmd="importprojects" ${selCount?'':'disabled'}>${selCount?`导入所选项目 (${selCount})`:'请选择要导入的项目'}</button>
-    </div>`;
+        <div class="line-imp-meta" id="lineImpMeta"></div>
+      </div>
+      <div id="lineImpListHost"></div>
+      <div class="modal-actions line-imp-foot" id="lineImpFoot"></div>`;
+  }
+  const searchEl=host.querySelector('#lineImpSearch');
+  if(searchEl&&document.activeElement!==searchEl&&searchEl.value!==String(lineModalState.query||'')){
+    searchEl.value=String(lineModalState.query||'');
+  }
+  const clearBtn=host.querySelector('.line-imp-search-clear');
+  if(clearBtn)clearBtn.hidden=!String(lineModalState.query||'').trim();
+
+  const filtered=filteredDiscoveredProjects();
+  const selectableVis=filtered.filter(it=>!it.already_imported);
+  const allVisChecked=selectableVis.length>0&&selectableVis.every(it=>lineModalState.selected.has(it.root_path));
+  const selCount=items.filter(it=>!it.already_imported&&lineModalState.selected.has(it.root_path)).length;
+  const hasQuery=Boolean(String(lineModalState.query||'').trim());
+
+  const metaEl=host.querySelector('#lineImpMeta');
+  if(metaEl){
+    const countLabel=hasQuery?`匹配 ${filtered.length} / ${items.length}`:`共 ${items.length} 个项目`;
+    metaEl.innerHTML=
+      `<span class="line-imp-count">${countLabel}</span>`+
+      (selectableVis.length?`<button type="button" class="line-imp-meta-btn" data-cmd="toggleimpall">${allVisChecked?'取消当前':'全选当前'}</button>`:'')+
+      (selCount?`<button type="button" class="line-imp-meta-btn" data-cmd="clearimpsel">清空 (${selCount})</button>`:'');
+  }
+
+  const listHost=host.querySelector('#lineImpListHost');
+  if(listHost){
+    if(!filtered.length){
+      listHost.innerHTML=`<div class="line-imp-state is-compact">未找到匹配「${esc(lineModalState.query)}」的项目<button type="button" class="line-imp-inline-reset" data-cmd="clearimpsearch">清空筛选</button></div>`;
+    }else{
+      listHost.innerHTML=`<div class="line-imp-list">${filtered.map(it=>{
+        const imported=Boolean(it.already_imported);
+        const checked=!imported&&lineModalState.selected.has(it.root_path);
+        const tags=(it.sources||[]).map(s=>`<span class="line-imp-src">${esc(LINE_IMP_SRC_LABELS[s]||s)}</span>`).join('');
+        const br=it.git_branch?`<span class="line-imp-br" title="${esc(it.git_branch)}">${esc(it.git_branch)}</span>`:'';
+        return `<label class="line-imp-row ${imported?'is-imported':''} ${checked?'is-checked':''}">
+          <input type="checkbox" class="check line-imp-check" data-imp-path="${esc(it.root_path)}" ${checked?'checked':''} ${imported?'disabled':''}>
+          <div class="line-imp-main">
+            <div class="line-imp-top">
+              <strong class="truncate" title="${esc(it.name)}">${esc(it.name)}</strong>
+              ${br}
+              ${tags}
+              ${imported?'<span class="line-imp-done">已导入</span>':''}
+            </div>
+            <small class="line-imp-path truncate" title="${esc(it.root_path)}">${esc(it.root_path)}</small>
+          </div>
+        </label>`;
+      }).join('')}</div>`;
+      const nextList=listHost.querySelector('.line-imp-list');
+      if(nextList&&prevScroll>0)nextList.scrollTop=prevScroll;
+    }
+  }
+
+  const footEl=host.querySelector('#lineImpFoot');
+  if(footEl){
+    footEl.innerHTML=
+      `<div class="line-imp-foot-l">
+        <button type="button" class="btn-ghost btn-sm" data-cmd="refreshdiscover">重新扫描</button>
+        ${selCount?`<span class="line-imp-foot-hint">已选 ${selCount} 项</span>`:''}
+      </div>
+      <button type="button" class="primary" data-cmd="importprojects" ${selCount?'':'disabled'}>${selCount?`导入所选项目 (${selCount})`:'请选择要导入的项目'}</button>`;
+  }
 }
 function openLineModal(existingLine=null,initialTab='manual'){
   const isEdit=Boolean(existingLine&&existingLine.id);
@@ -2283,6 +2408,8 @@ function openLineModal(existingLine=null,initialTab='manual'){
     :'';
   const activeTab=(!isEdit&&initialTab==='import')?'import':'manual';
   lineModalState.tab=activeTab;
+  lineModalState.query='';
+  lineModalState.selected=new Set();
   const tabBar=!isEdit
     ?`<div class="lw-wizard-tabs line-modal-tabs" role="tablist" aria-label="项目创建方式">
         <button type="button" role="tab" aria-selected="${activeTab==='manual'?'true':'false'}" class="lw-wizard-tab ${activeTab==='manual'?'is-active':''}" data-cmd="linemodaltab" data-key="manual">新建项目</button>
@@ -2303,7 +2430,7 @@ function openLineModal(existingLine=null,initialTab='manual'){
   const manualPane=`<div id="lineManualPane" ${activeTab==='import'?'hidden':''}>${metaHeader}${formHtml}</div>`;
   const importPane=!isEdit?`<div id="lineImportPanel" class="line-imp-panel" ${activeTab==='import'?'':'hidden'}></div>`:'';
   const title=isEdit?`项目设置 · ${existingLine.name}`:'新建或导入项目';
-  show(title,tabBar+manualPane+importPane,{compact:true});
+  show(title,tabBar+manualPane+importPane,{lineModal:true,importMode:activeTab==='import'});
   const f=$('#lineform');
   if(f){
     if(isEdit)f.dataset.lineId=existingLine.id;
@@ -2316,7 +2443,7 @@ function openLineModal(existingLine=null,initialTab='manual'){
     setVal('git_mode',ctx.git_mode||'direct');
     setVal('default_agent',ctx.default_agent||'');
   }
-  if(activeTab==='import')loadDiscoveredProjects();
+  if(activeTab==='import')loadDiscoveredProjects().then(()=>setTimeout(()=>document.getElementById('lineImpSearch')?.focus(),20));
   else setTimeout(()=>modal.querySelector('[name=name]')?.focus(),30);
 }
 function setVal(name,value){const el=modal.querySelector('[name="'+name+'"]');if(el){el.value=value;if(el.tagName==='SELECT'&&typeof syncApPickerButton==='function')syncApPickerButton(el);}}
@@ -3498,6 +3625,7 @@ async function command(cmd,key,triggerEl=null){
     case 'linemodaltab':{
       const nextTab=key==='import'?'import':'manual';
       lineModalState.tab=nextTab;
+      modal.classList.toggle('is-import',nextTab==='import');
       const man=document.getElementById('lineManualPane');
       const imp=document.getElementById('lineImportPanel');
       if(man)man.hidden=nextTab==='import';
@@ -3507,8 +3635,31 @@ async function command(cmd,key,triggerEl=null){
         btn.classList.toggle('is-active',on);
         btn.setAttribute('aria-selected',on?'true':'false');
       });
-      if(nextTab==='import')await loadDiscoveredProjects();
-      else setTimeout(()=>modal.querySelector('#lineform [name=name]')?.focus(),20);
+      if(nextTab==='import'){
+        await loadDiscoveredProjects();
+        setTimeout(()=>document.getElementById('lineImpSearch')?.focus(),20);
+      }else{
+        setTimeout(()=>modal.querySelector('#lineform [name=name]')?.focus(),20);
+      }
+      break;}
+    case 'clearimpsearch':{
+      lineModalState.query='';
+      const inp=document.getElementById('lineImpSearch');
+      if(inp){inp.value='';inp.focus();}
+      renderLineImportPanel({resetScroll:true});
+      break;}
+    case 'toggleimpall':{
+      const vis=filteredDiscoveredProjects().filter(it=>!it.already_imported);
+      const allOn=vis.length>0&&vis.every(it=>lineModalState.selected.has(it.root_path));
+      for(const it of vis){
+        if(allOn)lineModalState.selected.delete(it.root_path);
+        else lineModalState.selected.add(it.root_path);
+      }
+      renderLineImportPanel();
+      break;}
+    case 'clearimpsel':{
+      lineModalState.selected.clear();
+      renderLineImportPanel();
       break;}
     case 'refreshdiscover':{await loadDiscoveredProjects();break;}
     case 'importprojects':{
@@ -5464,6 +5615,11 @@ async function command(cmd,key,triggerEl=null){
 }
 function fail(e){const box=modal.open?modal.querySelector('.feedback'):$('#pair .error');if(box)box.textContent=e.message;else toast(e.message);if(e.status===409&&editingTask){const id=editingTask.id;showTask(id).then(()=>toast('已刷新任务，请核对最新状态'));}}
 document.addEventListener('input',e=>{
+  if(e.target?.id==='lineImpSearch'){
+    lineModalState.query=e.target.value||'';
+    renderLineImportPanel({resetScroll:true});
+    return;
+  }
   if(e.target?.id==='ceoAgenticChannelInput'&&typeof officeState!=='undefined'){
     officeState.ceoChannelDraft=e.target.value;
   }
@@ -5611,8 +5767,8 @@ document.addEventListener('keydown',e=>{
 });
 document.addEventListener('change',async e=>{
   if(e.target.classList?.contains('line-imp-check')){
-    const idx=Number(e.target.dataset.impIdx);
-    const it=(lineModalState.items||[])[idx];
+    const rp=String(e.target.dataset.impPath||'');
+    const it=(lineModalState.items||[]).find(x=>x.root_path===rp);
     if(it&&!it.already_imported){
       if(e.target.checked)lineModalState.selected.add(it.root_path);
       else lineModalState.selected.delete(it.root_path);
