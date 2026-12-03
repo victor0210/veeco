@@ -7301,7 +7301,7 @@ function renderOfficeOmniDock(avail) {
               : richPicker({ id: 'officeOmniAgent', title: '执行 Agent', ariaLabel: '选择执行 Agent', layout: 'compact', extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', options: agentPickerOpts })}
           </div>
           <div class="composer-actions omni-right">
-            ${richPicker({ id: 'officeOmniMode', title: '执行与审批模式', ariaLabel: '审批与执行模式', layout: 'detailed', align: 'right', extraClass: `select-pill-inline select-pill-ghost select-pill-omni select-pill-mode mode-${esc(omniMode)}`, btnClass: `composer-picker-btn composer-ghost-picker omni-mode-select mode-${esc(omniMode)}`, options: officeModeOptions(cu.enabled, true, omniMode) })}
+            ${richPicker({ id: 'officeOmniMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', align: 'right', extraClass: `select-pill-inline select-pill-ghost select-pill-omni select-pill-mode mode-${esc(omniMode)}`, btnClass: `composer-picker-btn composer-ghost-picker omni-mode-select mode-${esc(omniMode)}`, options: officeModeOptions(cu.enabled, true, omniMode) })}
             ${stopTask ? `<button type="button" id="officeOmniStop" class="composer-stop-btn omni-stop-btn" data-cmd="stoptask" data-key="${esc(stopTask.id)}" data-tip="停止任务：${esc(stopTask.title)}" data-tip-pos="top" aria-label="停止任务 ${esc(stopTask.title)}">${ICONS.stop}</button>` : ''}
             <button type="submit" id="officeOmniSend" class="composer-send-btn omni-send-btn" data-tip="发送指令" data-tip-pos="top" ${busy ? 'disabled' : ''} aria-label="发送指令">${ICONS.send}</button>
           </div>
@@ -7507,7 +7507,7 @@ function renderOfficeBriefingBubble(g, avail) {
     ? `<input id="officeBriefingFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
        <button type="button" class="icon-btn" data-briefing-pick="1" title="添加图片或粘贴截图 (⌘V)" aria-label="添加图片">${ICONS.plus}</button>
        ${briefingExecHtml}
-       ${richPicker({ id: 'briefingReplyMode', title: '后续执行模式', ariaLabel: '后续执行模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
+       ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
     : `${(['blocked', 'paused', 'waiting'].includes(t.status) && !(t.status === 'waiting' && t.reason === 'plan_confirm'))
         ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>${verifyReceipt ? '重新核对回执' : '恢复执行'}</span></button>`
         : (canStop || (t.status === 'waiting' && t.reason === 'plan_confirm') ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}

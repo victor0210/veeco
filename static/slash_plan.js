@@ -3,7 +3,7 @@
   'use strict';
 
   const AP_SLASH_COMMANDS = [
-    { name: 'plan', label: '/plan', argHint: '<任务需求>', desc: '先只读规划并弹出确认表单，批准后再动手执行', badge: '确认表单', icon: 'list', keywords: '规划 方案 只读 计划' },
+    { name: 'plan', label: '/plan', argHint: '<任务需求>', desc: '只读梳理步骤并弹出方案确认卡片，批准后再动手', badge: '方案规划', icon: 'list', keywords: '规划 方案 只读 计划' },
     { name: 'goal', label: '/goal', argHint: '<一句话目标>', desc: '生成成功标准与里程碑，批准后全自动推进', badge: '目标模式', icon: 'target', keywords: '目标 里程碑 全自动' },
     { name: 'schedule', label: '/schedule', argHint: '<周期与事项>', desc: '创建一次或周期性定时任务', badge: '定时', icon: 'calendarCheck', keywords: '定时 周期 调度 cron' },
     { name: 'ask', label: '/ask', argHint: '<问题>', desc: '只读快速问答或调研分析，不改代码', badge: '只读', icon: 'chat', keywords: '问答 咨询 分析 只读' },
@@ -629,25 +629,14 @@
   }
 
   function _switchComposerModeToPlan(ctx) {
-    if (ctx?.source === 'officeOmni' && typeof officeState !== 'undefined') {
-      officeState.omniMode = 'plan';
-      if (typeof render === 'function') render();
-    } else if (ctx?.source === 'officeBriefing' && typeof officeState !== 'undefined') {
-      officeState.briefingReplyMode = 'plan';
-      if (typeof render === 'function') render();
-    } else if (ctx?.source === 'agent' && typeof activeThread !== 'undefined' && activeThread) {
-      activeThread = { ...activeThread, execMode: 'plan' };
-      if (typeof render === 'function') render();
-    } else if (ctx?.source === 'mobileCompose' && typeof mobileCodexState !== 'undefined' && mobileCodexState.compose) {
-      mobileCodexState.compose.execMode = 'plan';
-      if (typeof render === 'function') render();
-    } else if (ctx?.source === 'sessionFollowup') {
-      const sel = document.getElementById('sessionFollowupMode');
-      if (sel) {
-        sel.value = 'plan';
-        if (typeof syncApPickerButton === 'function') syncApPickerButton(sel);
-      }
+    const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
+    if (el) {
+      el.value = '/plan ';
+      el.focus();
+      el.setSelectionRange?.(el.value.length, el.value.length);
+      if (typeof autoGrowTextarea === 'function') autoGrowTextarea(el);
     }
+    if (typeof toast === 'function') toast('请输入任务需求，例如：/plan 重构审批流');
   }
 
   async function _dispatchTaskWithFeedback(payload, ctx, toastMsg) {
@@ -881,6 +870,8 @@
         steps: (plan.steps || []).map(s => ({ ...s })),
         autonomy: plan.autonomy || 'auto',
         user_note: plan.user_note || '',
+        reviseOpen: Boolean(String(plan.user_note || '').trim()),
+        critOpen: false,
       });
     }
     return _planDraftStore.get(key);
@@ -973,8 +964,8 @@
     if (!plan || !plan.status) return '';
     if (plan.status === 'planning' || plan.status === 'revising') {
       return `<div class="ap-plan-banner is-planning">
-        <span class="ap-plan-pill">${plan.status === 'revising' ? '按意见修订方案中' : 'Plan 只读调研中'}</span>
-        <span class="hint">正在只读分析上下文并生成可执行方案，确认前不会改动文件或对外执行。</span>
+        <span class="ap-plan-pill">${plan.status === 'revising' ? '按意见修订方案中' : '正在整理执行方案'}</span>
+        <span class="hint">正在梳理步骤与上下文，确认后再开始推进。</span>
       </div>`;
     }
     if (plan.status === 'cancelled') {
@@ -999,32 +990,94 @@
     const riskBadge = r => r === 'external'
       ? '<span class="ap-risk-chip is-ext">外部动作</span>'
       : (r === 'write' ? '<span class="ap-risk-chip is-write">写文件</span>' : '');
+    const enabledCount = draft.steps.filter(s => s.enabled !== false).length;
+    const planIcon = (typeof ICONS !== 'undefined' && ICONS.list) ? ICONS.list : '';
+    const permPickerHtml = typeof richPicker === 'function'
+      ? richPicker({
+          id: `apPlanAutonomy_${t.id}`,
+          title: '批准后的执行权限',
+          ariaLabel: '批准后的执行权限',
+          layout: 'detailed',
+          align: 'left',
+          extraClass: 'select-pill-inline select-pill-plan-perm',
+          btnClass: 'ap-plan-perm-btn',
+          dataAttrs: `data-plan-autonomy-sel="${_esc(t.id)}"`,
+          options: [
+            {
+              value: 'step_confirm',
+              label: '关键点审批',
+              shortLabel: '关键点审批',
+              icon: 'lock',
+              desc: '涉及高风险写入、外部动作或分歧时先向你请示。',
+              selected: draft.autonomy === 'step_confirm',
+            },
+            {
+              value: 'auto',
+              label: '自动执行',
+              shortLabel: '自动执行',
+              badge: '默认',
+              icon: 'shieldAlert',
+              desc: '批准后按方案自动推进直至完成，无需逐步确认。',
+              selected: draft.autonomy !== 'step_confirm',
+            },
+          ],
+        })
+      : `<div class="ap-seg-group">
+          <button type="button" class="ap-seg-btn ${draft.autonomy !== 'step_confirm' ? 'is-active' : ''}" data-plan-auto="auto">自动执行</button>
+          <button type="button" class="ap-seg-btn ${draft.autonomy === 'step_confirm' ? 'is-active' : ''}" data-plan-auto="step_confirm">关键点审批</button>
+        </div>`;
+
+    const criteriaBlock = (draft.criteria.length || draft.critOpen)
+      ? `<details class="ap-plan-crit-fold" data-plan-crit-fold="${_esc(t.id)}" ${draft.critOpen ? 'open' : ''}>
+          <summary class="ap-plan-crit-sum">
+            <span>验收标准 (${draft.criteria.length})</span>
+            <span class="ap-plan-crit-hint">可选调整 ›</span>
+          </summary>
+          <div class="ap-plan-crit-body">
+            <div class="ap-plan-check-list">
+              ${draft.criteria.map((c, idx) => `<label class="ap-plan-check-row">
+                <input type="checkbox" data-plan-crit-chk="${idx}" ${c.checked !== false ? 'checked' : ''}>
+                <input type="text" class="ap-plan-inline-inp" data-plan-crit-txt="${idx}" value="${_esc(c.text)}" maxlength="240">
+              </label>`).join('')}
+            </div>
+            <button type="button" class="ap-plan-link-btn" data-plan-add-crit="${_esc(t.id)}">＋ 加一条标准</button>
+          </div>
+        </details>`
+      : '';
+
+    const showRevise = Boolean(draft.reviseOpen || String(draft.user_note || '').trim());
 
     return `<section class="ap-plan-card" data-plan-task="${_esc(t.id)}" data-plan-rev="${_esc(plan.revision)}">
       <header class="ap-plan-head">
         <div class="ap-plan-head-l">
-          <span class="ap-plan-pill is-ready">待确认执行方案</span>
-          <span class="hint">v${_esc(plan.revision)}</span>
+          <span class="ap-plan-head-ico" aria-hidden="true">${planIcon}</span>
+          <strong class="ap-plan-title">执行方案</strong>
+          <span class="ap-plan-ver">v${_esc(plan.revision)}</span>
         </div>
-        <span class="hint">批准前只读未改文件</span>
+        <span class="ap-plan-readonly">待你确认</span>
       </header>
       <p class="ap-plan-summary">${_esc(plan.summary)}</p>
 
       <div class="ap-plan-sec">
         <div class="ap-plan-sec-head">
-          <strong>成功 / 验收标准</strong>
-          <button type="button" class="btn-ghost btn-sm" data-plan-add-crit="${_esc(t.id)}">＋ 加一条</button>
+          <span class="ap-plan-sec-lbl">执行步骤 <span class="ap-plan-count">${enabledCount}/${draft.steps.length}</span></span>
+          ${(!draft.criteria.length && !draft.critOpen) ? `<button type="button" class="ap-plan-link-btn" data-plan-add-crit="${_esc(t.id)}">＋ 验收标准</button>` : ''}
         </div>
-        <div class="ap-plan-check-list">
-          ${draft.criteria.map((c, idx) => `<label class="ap-plan-check-row">
-            <input type="checkbox" data-plan-crit-chk="${idx}" ${c.checked !== false ? 'checked' : ''}>
-            <input type="text" class="ap-plan-inline-inp" data-plan-crit-txt="${idx}" value="${_esc(c.text)}" maxlength="240">
-          </label>`).join('')}
+        <div class="ap-plan-step-list">
+          ${draft.steps.map((s, si) => `<div class="ap-plan-step-row ${s.enabled === false ? 'is-off' : ''}">
+            <label class="ap-plan-step-main">
+              <input type="checkbox" data-plan-step-chk="${si}" ${s.enabled !== false ? 'checked' : ''}>
+              <span class="ap-plan-step-num">${si + 1}.</span>
+              <span class="ap-plan-step-title">${_esc(s.title)}</span>
+              ${riskBadge(s.risk)}
+            </label>
+            ${s.detail && s.detail !== s.title ? `<div class="ap-plan-step-detail">${_esc(s.detail)}</div>` : ''}
+          </div>`).join('')}
         </div>
       </div>
 
       ${draft.questions.length ? `<div class="ap-plan-sec">
-        <div class="ap-plan-sec-head"><strong>待拍板分支（可直接用默认推荐）</strong></div>
+        <div class="ap-plan-sec-head"><span class="ap-plan-sec-lbl">待拍板分支</span><span class="ap-plan-readonly">已预选推荐项</span></div>
         <div class="ap-plan-q-list">
           ${draft.questions.map((q, qi) => `<div class="ap-plan-q-item">
             <div class="ap-plan-q-title">${qi + 1}. ${_esc(q.question)}</div>
@@ -1039,36 +1092,21 @@
         </div>
       </div>` : ''}
 
-      <div class="ap-plan-sec">
-        <div class="ap-plan-sec-head"><strong>执行步骤 (${draft.steps.filter(s => s.enabled !== false).length}/${draft.steps.length})</strong></div>
-        <div class="ap-plan-step-list">
-          ${draft.steps.map((s, si) => `<div class="ap-plan-step-row ${s.enabled === false ? 'is-off' : ''}">
-            <label class="ap-plan-step-main">
-              <input type="checkbox" data-plan-step-chk="${si}" ${s.enabled !== false ? 'checked' : ''}>
-              <span class="ap-plan-step-title">${si + 1}. ${_esc(s.title)}</span>
-              ${riskBadge(s.risk)}
-            </label>
-            ${s.detail && s.detail !== s.title ? `<div class="ap-plan-step-detail">${_esc(s.detail)}</div>` : ''}
-          </div>`).join('')}
-        </div>
-      </div>
+      ${criteriaBlock}
 
-      <div class="ap-plan-sec ap-plan-autonomy-row">
-        <span class="ap-plan-sec-lbl">推进策略</span>
-        <div class="ap-seg-group">
-          <button type="button" class="ap-seg-btn ${draft.autonomy !== 'step_confirm' ? 'is-active' : ''}" data-plan-auto="auto">批准后全自动跑完</button>
-          <button type="button" class="ap-seg-btn ${draft.autonomy === 'step_confirm' ? 'is-active' : ''}" data-plan-auto="step_confirm">关键节点留意提示</button>
-        </div>
-      </div>
+      ${showRevise ? `<div class="ap-plan-revise-box">
+        <input type="text" class="ap-plan-note-inp" data-plan-note="1" value="${_esc(draft.user_note || '')}" placeholder="写下需要调整的地方，回车或点「提交修改」重新规划…" maxlength="1000">
+        <button type="button" class="btn-sm ap-plan-revise-send" data-plan-action="revise">提交修改</button>
+      </div>` : ''}
 
-      <div class="ap-plan-foot">
-        <input type="text" class="ap-plan-note-inp" data-plan-note="1" value="${_esc(draft.user_note || '')}" placeholder="补充指示或退回修改意见（点「退回修改」时必填）…" maxlength="1000">
+      <footer class="ap-plan-foot">
+        <div class="ap-plan-foot-l">${permPickerHtml}</div>
         <div class="ap-plan-actions">
-          <button type="button" class="primary btn-sm" data-plan-action="approve">批准并执行</button>
-          <button type="button" class="btn-ghost btn-sm" data-plan-action="revise">退回修改</button>
           <button type="button" class="btn-ghost btn-sm" data-plan-action="cancel">取消</button>
+          <button type="button" class="btn-ghost btn-sm ${showRevise ? 'is-active' : ''}" data-plan-revise-toggle="1">${showRevise ? '收起修改' : '修改方案'}</button>
+          <button type="button" class="primary btn-sm" data-plan-action="approve">批准并执行</button>
         </div>
-      </div>
+      </footer>
     </section>`;
   }
 
@@ -1091,11 +1129,15 @@
       const idx = Number(e.target.dataset.planStepChk);
       if (draft.steps[idx]) draft.steps[idx].enabled = Boolean(e.target.checked);
       e.target.closest('.ap-plan-step-row')?.classList.toggle('is-off', !e.target.checked);
+      const cntEl = card.querySelector('.ap-plan-count');
+      if (cntEl) cntEl.textContent = `${draft.steps.filter(s => s.enabled !== false).length}/${draft.steps.length}`;
     } else if (e.target.dataset.planQCustom !== undefined) {
       const idx = Number(e.target.dataset.planQCustom);
       if (draft.questions[idx]) draft.questions[idx].custom = e.target.value;
     } else if (e.target.dataset.planNote !== undefined) {
       draft.user_note = e.target.value;
+    } else if (e.target.dataset.planAutonomySel !== undefined) {
+      draft.autonomy = e.target.value === 'step_confirm' ? 'step_confirm' : 'auto';
     }
     return { card, tid, rev, draft };
   }
@@ -1103,6 +1145,22 @@
   if (typeof document !== 'undefined') {
     document.addEventListener('input', _syncCardDraftFromEvent);
     document.addEventListener('change', _syncCardDraftFromEvent);
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      const noteInp = e.target.closest?.('.ap-plan-card [data-plan-note]');
+      if (!noteInp) return;
+      e.preventDefault();
+      noteInp.closest('.ap-plan-card')?.querySelector('[data-plan-action="revise"]')?.click();
+    });
+    document.addEventListener('toggle', e => {
+      const det = e.target;
+      const tid = det?.dataset?.planCritFold;
+      if (!tid) return;
+      const card = det.closest('.ap-plan-card');
+      if (!card) return;
+      const draft = _planDraftStore.get(`${tid}:${card.dataset.planRev}`);
+      if (draft) draft.critOpen = Boolean(det.open);
+    }, true);
 
     document.addEventListener('click', async e => {
       const addBtn = e.target.closest?.('[data-plan-add-crit]');
@@ -1112,8 +1170,28 @@
         const key = `${card.dataset.planTask}:${card.dataset.planRev}`;
         const draft = _planDraftStore.get(key);
         if (!draft) return;
+        draft.critOpen = true;
         draft.criteria.push({ id: `c${draft.criteria.length + 1}`, text: '补充验收条件', checked: true });
         if (typeof render === 'function') render();
+        return;
+      }
+
+      const revToggle = e.target.closest?.('[data-plan-revise-toggle]');
+      if (revToggle) {
+        const card = revToggle.closest('.ap-plan-card');
+        if (!card) return;
+        const tid = card.dataset.planTask;
+        const rev = card.dataset.planRev;
+        const draft = _planDraftStore.get(`${tid}:${rev}`);
+        if (!draft) return;
+        draft.reviseOpen = !draft.reviseOpen;
+        if (!draft.reviseOpen) draft.user_note = '';
+        if (typeof render === 'function') render();
+        if (draft.reviseOpen) {
+          requestAnimationFrame(() => {
+            document.querySelector(`.ap-plan-card[data-plan-task="${tid}"] [data-plan-note]`)?.focus();
+          });
+        }
         return;
       }
 

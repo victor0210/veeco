@@ -279,19 +279,23 @@
       const attn = Number(latest.attention_count || 0);
       const rev = Number(latest.review_count || 0);
       statusDot.className = 'dot ' + (attn > 0 ? 'is-warn' : (run > 0 ? 'is-run' : 'is-idle'));
-      if (attn > 0) statusText.textContent = `需处理 · ${attn}`;
+      if (attn > 0) statusText.textContent = `待审批 · ${attn}`;
       else if (run > 0) statusText.textContent = `执行中 · ${run}`;
-      else if (rev > 0) statusText.textContent = `待验收 · ${rev}`;
+      else if (rev > 0) statusText.textContent = `新交付 · ${rev}`;
       else statusText.textContent = '待命中';
 
       const items = Array.isArray(latest.tasks) ? latest.tasks.slice(0, 4) : [];
       if (!items.length) {
-        taskList.innerHTML = '<div class="empty">当前没有进行中或待处理任务</div>';
+        taskList.innerHTML = '<div class="empty">当前没有进行中或待审批任务</div>';
       } else {
         taskList.innerHTML = items.map(t => {
-          const isRun = t.bucket === 'running' || t.status === 'running';
-          const isWarn = t.bucket === 'pending' || t.bucket === 'blocked' || t.status === 'blocked';
-          const bLabel = isRun ? '执行中' : (t.bucket === 'pending' ? '待拍板' : (t.bucket === 'review' ? '待验收' : '阻塞'));
+          const isRun = t.bucket === 'running' || t.status === 'running' || t.status === 'queued';
+          const isPending = t.bucket === 'pending' || t.status === 'pending' || t.status === 'plan_confirm' || t.status === 'agent_question';
+          const isBlocked = t.bucket === 'blocked' || t.status === 'blocked' || (t.bucket === 'attention' && !isPending);
+          const isWarn = isPending || isBlocked;
+          const bLabel = isRun
+            ? (t.status === 'queued' ? '排队中' : '执行中')
+            : (isPending ? '待审批' : (t.bucket === 'review' ? '新交付' : '需接管'));
           return `<button type="button" class="task" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}">
             <div class="task-main">
               <div class="task-title">${esc(t.title || '未命名任务')}</div>
@@ -301,7 +305,7 @@
           </button>`;
         }).join('');
       }
-      footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 验收 ${rev}`;
+      footSummary.textContent = `运行 ${run} · 待审批 ${attn} · 提醒 ${rev}`;
       drawPet();
       if (expanded) syncExpandedHeight();
     }

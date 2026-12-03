@@ -649,13 +649,12 @@ function org(id){
 function pill(label,tone='muted'){return `<span class="pill-status pill-${tone}">${esc(label)}</span>`;}
 function selectPill(selectHtml,extraClass=''){return `<span class="select-pill ${extraClass}">${selectHtml}<span class="select-pill-caret" aria-hidden="true">${ICONS.chevronDown}</span></span>`;}
 function officeModeOptions(cuEnabled,allowCu=true,selected='turbo'){
-  const normSel=selected==='computer_use'?'turbo':selected;
-  const cuTip=cuEnabled?'；含 Cua 与专属浏览器授权':'';
+  const normSel=(selected==='computer_use'||selected==='plan'||!selected)?'turbo':selected;
+  const cuTip=cuEnabled?'（含已授权本机能力）':'';
   return [
-    {value:'turbo',label:'自动推进',badge:'默认',icon:'bolt',desc:`直接派工，确认后在任务内自动推进${cuTip}`,selected:normSel==='turbo'},
-    {value:'plan',label:'先规划确认',icon:'list',desc:'先只读调研并生成方案确认表单，经你批准后再动手执行',selected:normSel==='plan'},
-    {value:'review',label:'先存待审',icon:'eye',desc:'先收入 CEO 待确认清单，经拍板后再执行',selected:normSel==='review'},
-    {value:'sandbox',label:'沙盒只读',icon:'shield',desc:'仅只读分析与规划，不改动文件、桌面或外部系统',selected:normSel==='sandbox'},
+    {value:'review',label:'每次审批',icon:'hand',desc:'先进入待审批清单，拍板后再开始执行与改动。',selected:normSel==='review'},
+    {value:'sandbox',label:'仅只读',icon:'shield',desc:'仅只读分析与回答，不改动文件、桌面或外部系统。',selected:normSel==='sandbox'},
+    {value:'turbo',label:'自动推进',badge:'默认',icon:'shieldAlert',optTone:'warn',desc:`直接自动推进并可读写本机与联网${cuTip}。`,selected:normSel==='turbo'},
   ];
 }
 function officeFlowOptions(curFlow='brief',isCu=false){
@@ -710,6 +709,7 @@ function richPicker(cfg){
       o.shortLabel?`data-short="${esc(o.shortLabel)}"`:'',
       o.badge?`data-badge="${esc(o.badge)}"`:'',
       o.badgeTone?`data-badge-tone="${esc(o.badgeTone)}"`:'',
+      o.optTone?`data-opt-tone="${esc(o.optTone)}"`:'',
       o.desc?`data-desc="${esc(o.desc)}"`:'',
       o.icon?`data-icon="${esc(o.icon)}"`:'',
       o.dot?`data-dot="${esc(o.dot)}"`:'',
@@ -866,10 +866,11 @@ function openApPicker(trigger){
     const isDis=Boolean(opt.disabled);
     const badge=opt.dataset.badge||'';
     const badgeTone=opt.dataset.badgeTone||'neutral';
+    const optTone=opt.dataset.optTone||'';
     const desc=opt.dataset.desc||'';
     const lead=apLeadHtml(opt.dataset.icon||'',opt.dataset.dot||'',opt.dataset.logo||'');
     if(opt.dataset.sepBefore==='1')optsHtml+='<div class="ap-popover-sep" role="separator"></div>';
-    optsHtml+=`<button type="button" class="ap-popover-opt${isSel?' is-selected is-highlighted':''}${isDis?' is-disabled':''}" role="option" aria-selected="${isSel?'true':'false'}" ${isDis?'disabled aria-disabled="true"':''} data-value="${esc(opt.value)}">`
+    optsHtml+=`<button type="button" class="ap-popover-opt${optTone?' tone-'+esc(optTone):''}${isSel?' is-selected is-highlighted':''}${isDis?' is-disabled':''}" role="option" aria-selected="${isSel?'true':'false'}" ${isDis?'disabled aria-disabled="true"':''} data-value="${esc(opt.value)}">`
       +lead
       +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(opt.textContent||'')}</span>`
       +(badge?`<span class="ap-opt-badge tone-${esc(badgeTone)}">${esc(badge)}</span>`:'')

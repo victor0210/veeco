@@ -85,19 +85,73 @@ def _extract_json_block(text: str) -> dict | None:
     return None
 
 
-def _normalize_criteria_list(raw_items, fallback_text: str = "") -> list[dict]:
+_GENERIC_PLAN_CRITERIA = {
+    "完整回应交办内容，注明依据和待验证事项",
+    "附真实构建验证与改动说明",
+    "给出关键发现、可核验依据与明确结论",
+    "产出完整且可独立核验的交付结果与依据说明",
+}
+
+_MODEL_MARKUP_BLOCK_RE = re.compile(
+    r"<(?:\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_calls|calls|invoke|parameter)[^>]*"
+    r"|(?:antml:)?(?:function_calls|tool_call|invoke|thinking|thought)\b[^>]*)>"
+    r"[\s\S]*?(?:</(?:\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_calls|calls|invoke|parameter)[^>]*"
+    r"|(?:antml:)?(?:function_calls|tool_call|invoke|thinking|thought)\b[^>]*)>|$)",
+    re.IGNORECASE,
+)
+_MODEL_MARKUP_TAG_RE = re.compile(
+    r"</?(?:\s*[|｜]+\s*DSML\s*[|｜]+[^>]*|(?:antml:)?(?:function_calls|tool_call|invoke|parameter|thinking|thought)\b[^>]*)>",
+    re.IGNORECASE,
+)
+
+
+def _strip_model_markup(raw: str) -> str:
+    """Strip leaked tool-call / DSML / thinking XML markup from raw model outputs."""
+    text = str(raw or "")
+    if not text:
+        return ""
+    cleaned = _MODEL_MARKUP_BLOCK_RE.sub("\n", text)
+    cleaned = _MODEL_MARKUP_TAG_RE.sub("", cleaned)
+    # Remove orphan tag-only lines like `< | DSML | calls >`
+    out_lines = []
+    for ln in cleaned.splitlines():
+        s = ln.strip()
+        if not s:
+            out_lines.append("")
+            continue
+        if re.fullmatch(r"<\s*[/!]?[\s|｜A-Za-z0-9_:-]{1,64}\s*/?>", s) and re.search(r"dsml|call|tool|invoke|think", s, re.I):
+            continue
+        out_lines.append(ln)
+    return "\n".join(out_lines).strip()
+
+
+def _clean_prompt_headline(body: str, fallback_title: str = "") -> str:
+    """Extract a clean headline from the latest user prompt body, falling back to title."""
+    raw = str(body or "").strip()
+    if raw:
+        for ln in raw.splitlines():
+            s = ln.strip()
+            if not s or s.startswith("---") or s.startswith("【工作台") or s.startswith("[system"):
+                continue
+            s = re.sub(r"^#+\s*", "", s).strip()
+            if s:
+                return s[:60]
+    return str(fallback_title or "").strip()[:60]
+
+
+def _normalize_criteria_list(raw_items, fallback_text: str = "", *, allow_empty: bool = False) -> list[dict]:
     items = []
     if isinstance(raw_items, str):
         raw_items = [ln.strip(" -•*\t") for ln in raw_items.splitlines() if ln.strip()]
     if isinstance(raw_items, list):
         for idx, item in enumerate(raw_items):
             if isinstance(item, str):
-                txt = item.strip()
-                if txt:
+                txt = _strip_model_markup(item).strip()
+                if txt and (not allow_empty or txt not in _GENERIC_PLAN_CRITERIA):
                     items.append({"id": f"c{idx + 1}", "text": txt[:240], "checked": True, "evidence": ""})
             elif isinstance(item, dict):
-                txt = str(item.get("text") or item.get("title") or "").strip()
-                if txt:
+                txt = _strip_model_markup(str(item.get("text") or item.get("title") or "")).strip()
+                if txt and (not allow_empty or txt not in _GENERIC_PLAN_CRITERIA):
                     items.append({
                         "id": str(item.get("id") or f"c{idx + 1}")[:32],
                         "text": txt[:240],
@@ -107,9 +161,9 @@ def _normalize_criteria_list(raw_items, fallback_text: str = "") -> list[dict]:
     if not items and fallback_text.strip():
         for idx, ln in enumerate(fallback_text.splitlines()):
             s = ln.strip(" -•*\t")
-            if s:
+            if s and (not allow_empty or s not in _GENERIC_PLAN_CRITERIA):
                 items.append({"id": f"c{idx + 1}", "text": s[:240], "checked": True, "evidence": ""})
-    if not items:
+    if not items and not allow_empty:
         items.append({"id": "c1", "text": "产出完整且可独立核验的交付结果与依据说明", "checked": True, "evidence": ""})
     return items[:8]
 
@@ -1209,8 +1263,8 @@ def _normalize_plan_steps(raw_steps, fallback_title: str = "") -> list[dict]:
     if not steps:
         steps = [{
             "id": "s1",
-            "title": f"执行并完成：{fallback_title[:40] or '任务目标'}",
-            "detail": "按计划完成核心改动与本地核验",
+            "title": f"处理：{fallback_title[:44] or '当前任务'}",
+            "detail": "按需求推进并给出清晰结论",
             "risk": "low",
             "enabled": True,
             "done": False,
@@ -1220,15 +1274,16 @@ def _normalize_plan_steps(raw_steps, fallback_title: str = "") -> list[dict]:
 
 def parse_plan_output(output: str, fallback_title: str = "", fallback_criteria: str = "") -> dict:
     """Parse structured JSON plan output, falling back gracefully to Markdown bullets."""
-    raw = str(output or "").strip()
+    raw = _strip_model_markup(output)
+    clean_title = str(fallback_title or "").strip()[:60]
     parsed = _extract_json_block(raw)
     if parsed:
-        summary = str(parsed.get("summary") or "").strip()[:500]
-        criteria = _normalize_criteria_list(parsed.get("criteria"), fallback_text=fallback_criteria)
+        summary = _strip_model_markup(str(parsed.get("summary") or "")).strip()[:500]
+        criteria = _normalize_criteria_list(parsed.get("criteria"), fallback_text=fallback_criteria, allow_empty=True)
         questions = _normalize_questions_list(parsed.get("questions"))
-        steps = _normalize_plan_steps(parsed.get("steps"), fallback_title=fallback_title)
+        steps = _normalize_plan_steps(parsed.get("steps"), fallback_title=clean_title)
         if not summary:
-            summary = f"已制定 {len(steps)} 步执行方案，请确认后开始。"
+            summary = f"围绕「{clean_title}」整理了 {len(steps)} 步执行方案，确认后立即推进。" if clean_title else f"已制定 {len(steps)} 步执行方案，请确认后开始。"
         return {
             "summary": summary,
             "criteria": criteria,
@@ -1243,22 +1298,31 @@ def parse_plan_output(output: str, fallback_title: str = "", fallback_criteria: 
     for ln in lines:
         m = re.match(r"^(?:\d+[.)、]|[-*•])\s+(.+)$", ln)
         if m:
-            step_lines.append(m.group(1).strip())
-        elif not summary and not ln.startswith("#"):
-            summary = ln.lstrip("*").strip()[:400]
+            txt = _strip_model_markup(m.group(1)).strip()
+            if txt:
+                step_lines.append(txt)
+        elif not summary and not ln.startswith("#") and not ln.startswith("```"):
+            cand_sum = _strip_model_markup(ln.lstrip("*")).strip()[:400]
+            if cand_sum and not re.fullmatch(r"[\W_]+", cand_sum):
+                summary = cand_sum
     if not summary:
-        summary = f"已整理初步方案（{len(step_lines) or 1} 步），请核对并确认执行。"
+        summary = (
+            f"将围绕「{clean_title}」分 {len(step_lines) or 1} 步执行并给出结论，确认后开始。"
+            if clean_title
+            else f"已整理初步方案（{len(step_lines) or 1} 步），请核对并确认执行。"
+        )
     steps = _normalize_plan_steps(
         [{"title": s[:80], "detail": s, "risk": "write" if re.search(r"修改|写入|删除|编辑|patch|write", s, re.I) else "low"} for s in step_lines[:8]],
-        fallback_title=fallback_title,
+        fallback_title=clean_title,
     )
-    criteria = _normalize_criteria_list([], fallback_text=fallback_criteria)
+    criteria = _normalize_criteria_list([], fallback_text=fallback_criteria, allow_empty=True)
     return {"summary": summary, "criteria": criteria, "questions": [], "steps": steps}
 
 
 def on_plan_stage_finished(db, tid: str, output: str) -> None:
-    cand = one(db, "SELECT title,criteria FROM candidates WHERE id=?", (tid,))
-    parsed = parse_plan_output(output, fallback_title=cand["title"], fallback_criteria=cand["criteria"])
+    cand = one(db, "SELECT title,body,criteria FROM candidates WHERE id=?", (tid,))
+    effective_title = _clean_prompt_headline(cand.get("body") or "", cand.get("title") or "")
+    parsed = parse_plan_output(output, fallback_title=effective_title, fallback_criteria=cand["criteria"])
     stamp = now()
     existing = db.execute("SELECT revision,autonomy FROM task_plans WHERE task=?", (tid,)).fetchone()
     if existing:
@@ -1299,16 +1363,30 @@ def on_plan_stage_finished(db, tid: str, output: str) -> None:
     event(db, tid, "plan_ready", parsed["summary"])
 
 
-def _row_to_plan_dict(row) -> dict:
+def _row_to_plan_dict(row, fallback_title: str = "") -> dict:
     if not row:
         return {}
+    raw_summary = str(row["summary"] or "")
+    steps = _safe_json_loads(row["steps_json"], [])
+    criteria = _safe_json_loads(row["criteria_json"], [])
+    # Auto-heal legacy rows persisted before DSML/fallback-title cleanup
+    needs_heal = bool(
+        re.search(r"DSML|function_calls|tool_call", raw_summary, re.IGNORECASE)
+        or (steps and len(steps) == 1 and str(steps[0].get("detail") or "") == "按计划完成核心改动与本地核验")
+    )
+    if needs_heal:
+        re_parsed = parse_plan_output(row.get("raw_plan") or raw_summary, fallback_title=fallback_title)
+        raw_summary = re_parsed["summary"]
+        if not steps or (len(steps) == 1 and str(steps[0].get("detail") or "") == "按计划完成核心改动与本地核验"):
+            steps = re_parsed["steps"]
+        criteria = [c for c in criteria if str(c.get("text") or "").strip() not in _GENERIC_PLAN_CRITERIA]
     return {
         "task": row["task"],
         "status": row["status"],
-        "summary": row["summary"] or "",
-        "criteria": _safe_json_loads(row["criteria_json"], []),
+        "summary": raw_summary,
+        "criteria": criteria,
         "questions": _safe_json_loads(row["questions_json"], []),
-        "steps": _safe_json_loads(row["steps_json"], []),
+        "steps": steps,
         "autonomy": row["autonomy"] if row["autonomy"] in PLAN_AUTONOMIES else "auto",
         "user_note": row["user_note"] or "",
         "revision": int(row["revision"] or 1),
@@ -1317,14 +1395,25 @@ def _row_to_plan_dict(row) -> dict:
 
 
 def get_task_plan(db, tid: str) -> dict | None:
-    row = db.execute("SELECT * FROM task_plans WHERE task=?", (tid,)).fetchone()
-    return _row_to_plan_dict(dict(row)) if row else None
+    row = db.execute(
+        "SELECT p.*, c.title AS _cand_title, c.body AS _cand_body FROM task_plans p LEFT JOIN candidates c ON c.id=p.task WHERE p.task=?",
+        (tid,),
+    ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    fb = _clean_prompt_headline(d.get("_cand_body") or "", d.get("_cand_title") or "")
+    return _row_to_plan_dict(d, fallback_title=fb)
 
 
 def task_plans_map(db) -> dict[str, dict]:
     out = {}
-    for row in rows(db, "SELECT * FROM task_plans"):
-        out[row["task"]] = _row_to_plan_dict(row)
+    for row in rows(
+        db,
+        "SELECT p.*, c.title AS _cand_title, c.body AS _cand_body FROM task_plans p LEFT JOIN candidates c ON c.id=p.task",
+    ):
+        fb = _clean_prompt_headline(row.get("_cand_body") or "", row.get("_cand_title") or "")
+        out[row["task"]] = _row_to_plan_dict(row, fallback_title=fb)
     return out
 
 
@@ -1379,7 +1468,7 @@ def confirm_task_plan(db, data: dict) -> dict:
         if plan["status"] not in ("awaiting_confirm", "planning", "revising"):
             raise Problem("当前方案状态无需重复批准", 409)
         criteria = (
-            _normalize_criteria_list(data["criteria"], fallback_text=cand["criteria"])
+            _normalize_criteria_list(data["criteria"], fallback_text="", allow_empty=True)
             if "criteria" in data
             else _safe_json_loads(plan["criteria_json"], [])
         )

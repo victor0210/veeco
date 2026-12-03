@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import platform
+import re
 import shutil
 import socket
 import struct
@@ -392,6 +393,14 @@ def _humanize_notch_activity(raw: str, stage_label: str = "", status: str = "") 
         or ("/users/" in low)
         or ("--" in txt and any(ch in txt for ch in ("'", "\"", "|", "&&", ";")))
     )
+    # Strip leaked DSML / XML tool-call tags so Notch never renders raw markup.
+    txt = re.sub(r"</?(?:\s*[|｜]+\s*DSML\s*[|｜]+[^>]*|(?:antml:)?(?:function_calls|tool_call|invoke|parameter|thinking|thought)\b[^>]*)>", "", txt, flags=re.IGNORECASE).strip()
+    if not txt or re.fullmatch(r"[\W_]+", txt):
+        if status == "blocked":
+            return "等待你的确认或补充信息"
+        if status == "pending":
+            return "等待你审批确认"
+        return f"正在推进 · {stage_label}" if stage_label else "正在处理任务…"
     if looks_like_shell:
         return f"正在推进 · {stage_label}" if stage_label else "正在处理终端与文件步骤…"
     return txt
@@ -490,8 +499,16 @@ def build_notch_status(db, store_root) -> dict:
         t for t in task_rows
         if ("task", t["id"]) not in arch and t["status"] == "done" and acks.get(t["id"], 0) == 0
     ]
+    def _is_waiting_approval(t_row: dict) -> bool:
+        return t_row.get("status") == "waiting" and str(t_row.get("reason") or "").strip() in ("plan_confirm", "agent_question")
+
     blocked_tasks = [t for t in active_tasks if t["status"] == "blocked"]
-    running_tasks = [t for t in active_tasks if t["status"] in ("running", "queued", "waiting")]
+    waiting_approval_tasks = [t for t in active_tasks if _is_waiting_approval(t)]
+    running_tasks = [
+        t for t in active_tasks
+        if t["status"] in ("running", "queued") or (t["status"] == "waiting" and not _is_waiting_approval(t))
+    ]
+    pending_count = len(pending_cands) + len(waiting_approval_tasks)
     blocked_count = len(blocked_tasks)
     running_count = len(running_tasks)
     review_count = len(unacked_done_tasks)
@@ -505,9 +522,12 @@ def build_notch_status(db, store_root) -> dict:
             return sa
         return enabled_clis[0]["id"] if len(enabled_clis) == 1 else ""
 
-    def status_rank(st):
+    def status_rank(t_row):
+        st = t_row.get("status")
         if st == "blocked":
             return (4, "blocked")
+        if _is_waiting_approval(t_row):
+            return (4, "pending")
         if st in ("running", "queued", "waiting"):
             return (3, "running")
         if st == "done":
@@ -522,12 +542,12 @@ def build_notch_status(db, store_root) -> dict:
         best_rank = 0
         best_state = "idle"
         for t in matched:
-            rk, st_name = status_rank(t["status"])
+            rk, st_name = status_rank(t)
             if rk > best_rank:
                 best = t
                 best_rank = rk
                 best_state = st_name
-        active_for_agent = [t for t in matched if t["status"] in ("queued", "running", "blocked", "waiting")]
+        active_for_agent = [t for t in matched if t["status"] in ("queued", "running", "blocked") or (t["status"] == "waiting" and not _is_waiting_approval(t))]
         title = ""
         activity = ""
         task_id = ""
@@ -539,6 +559,8 @@ def build_notch_status(db, store_root) -> dict:
             if best_state == "blocked":
                 raw_act = best.get("reason") or best.get("last_event") or "等待你的确认或补充信息"
                 human_act = _humanize_notch_activity(raw_act, status="blocked")
+            elif best_state == "pending":
+                human_act = "执行方案待批准 · 点击审批" if str(best.get("reason") or "") == "plan_confirm" else "等待你的答复 · 点击回复"
             elif best_state == "running":
                 live_brief, _ = live_activity_brief(task_id)
                 stage_names = task_phases(db, task_id, best.get("flow") or "")
@@ -584,7 +606,19 @@ def build_notch_status(db, store_root) -> dict:
         }
 
     tasks_out: list[dict] = []
-    # 1) Running / Queued tasks first
+    # 1) Attention / Approval items first (plan confirmation, agent questions, blocked tasks, pending candidates)
+    for t in waiting_approval_tasks:
+        is_plan = str(t.get("reason") or "").strip() == "plan_confirm"
+        act = "执行方案待批准 · 点击审批" if is_plan else "等待你的答复 · 点击回复"
+        tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="pending", activity_txt=act, default_ag="codex"))
+    for t in blocked_tasks:
+        raw_act = t.get("reason") or t.get("last_event") or "等待你的确认或补充信息"
+        act = _humanize_notch_activity(raw_act, status="blocked")
+        tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="blocked", activity_txt=act, default_ag="codex"))
+    for c in pending_cands:
+        tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待审批 · 点击拍板派工", default_ag="ceo"))
+
+    # 2) Running / Queued tasks
     for t in running_tasks:
         tid = str(t["id"])
         live_brief, _ = live_activity_brief(tid)
@@ -599,17 +633,9 @@ def build_notch_status(db, store_root) -> dict:
             st_code = "running"
         tasks_out.append(_task_entry(t, kind="task", bucket="running", status=st_code, activity_txt=act, default_ag="codex"))
 
-    # 2) Attention items: blocked tasks + pending candidates
-    for t in blocked_tasks:
-        raw_act = t.get("reason") or t.get("last_event") or "等待你的确认或补充信息"
-        act = _humanize_notch_activity(raw_act, status="blocked")
-        tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="blocked", activity_txt=act, default_ag="codex"))
-    for c in pending_cands:
-        tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待确认 · 点击拍板派工", default_ag="ceo"))
-
-    # 3) Completed but un-acked tasks awaiting sign-off
+    # 3) Completed unread delivery notices
     for t in unacked_done_tasks:
-        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt="已完成 · 点击验收签收", default_ag="codex"))
+        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt="已交付 · 点击查看", default_ag="codex"))
 
     ceo_avatar = _resolve_notch_avatar("ceo", "all", layouts_map, default_agent="ceo")
 
