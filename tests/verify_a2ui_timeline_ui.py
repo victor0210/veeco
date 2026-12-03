@@ -237,6 +237,8 @@ def main() -> None:
               const metricGrid = metricGrids[0] || null;
               const protoLink = ws.querySelector('.a2ui-proto-link');
               const thumbImg = ws.querySelector('.cf-art-thumb-card img');
+              const delivBody = ws.querySelector('.theater-msg-body.reading');
+              const delivColor = delivBody ? getComputedStyle(delivBody).color : '';
               const streamText = ws.querySelector('.session-stream')?.innerText || '';
               const visibleSelects = [...document.querySelectorAll('select')].filter(el => {
                 const cs = getComputedStyle(el);
@@ -249,6 +251,7 @@ def main() -> None:
                 workedFoldExists: Boolean(workedFold),
                 workedFoldOpen: Boolean(workedFold?.open),
                 workedLabel,
+                delivColor,
                 preSkillHiddenInResult: !streamText.includes('我会用 market-research 技能做一轮对标'),
                 toolCount: toolRows.length,
                 toolSummary: toolRows[0]?.querySelector('.a2ui-tool-text')?.textContent?.trim() || '',
@@ -264,6 +267,7 @@ def main() -> None:
             assert metrics_dark["diffL"] <= 1.5 and metrics_dark["diffR"] <= 1.5, metrics_dark
             assert metrics_dark["workedFoldExists"] and not metrics_dark["workedFoldOpen"], metrics_dark
             assert metrics_dark["workedLabel"].startswith("已工作 "), metrics_dark
+            assert metrics_dark["delivColor"] == "rgb(250, 250, 250)", f"Reply body text should be bright #FAFAFA: {metrics_dark}"
             assert metrics_dark["preSkillHiddenInResult"] is True, f"Skill preamble must be folded out of final result: {metrics_dark}"
             assert metrics_dark["toolCount"] >= 1, metrics_dark
             assert "已调研 LecturePilot 付费设计与竞品" in metrics_dark["toolSummary"], metrics_dark
@@ -323,44 +327,32 @@ def main() -> None:
             page.screenshot(path=str(out_dir / "04-office-briefing-bubble-dark.png"))
 
             # 5) Live Interleaved Stream via real /api/task/<tid>/stream SSE!
-            #    5a) First verify text-only pre-tool streaming (zero tool_group blocks yet):
-            #        caret MUST sit inline inside `<p>` on the exact same line right after `。` (never wrapped below `<p>`),
-            #        redundant `Codex 回复中 Xs ›` header MUST be hidden, and `segment_break` MUST immediately clear caret.
+            #    5a) Pre-tool text-only streaming: bright #FAFAFA text, redundant `Codex 回复中 Xs ›` hidden, ZERO blinking caret!
             page.evaluate("""() => {
               if (Array.isArray(data?.agents) && !data.agents.includes('codex')) data.agents.push('codex');
             }""")
             page.evaluate("async (tid) => { await openSession('task', tid); }", pretool_tid)
-            page.locator("#sessionLiveDraft .a2ui-prose-seg p .live-stream-caret").wait_for()
+            page.locator("#sessionLiveDraft .a2ui-prose-seg p").wait_for()
             page.wait_for_timeout(160)
             pretool_check = page.evaluate("""() => {
               const draft = document.getElementById('sessionLiveDraft');
-              const p = draft?.querySelector('.a2ui-prose-seg p');
-              const caret = draft?.querySelector('.live-stream-caret');
+              const seg = draft?.querySelector('.a2ui-prose-seg');
               const workCard = document.querySelector('.session-stream .cf-work-stream');
               const dupHeaderHidden = !workCard || getComputedStyle(workCard).display === 'none';
-              const pr = p?.getBoundingClientRect();
-              const cr = caret?.getBoundingClientRect();
               return {
-                caretParentTag: caret?.parentElement?.tagName || '',
+                carets: draft?.querySelectorAll('.live-stream-caret').length || 0,
                 dupHeaderHidden,
-                caretRightOfTextStart: Boolean(pr && cr && cr.left > pr.left + 80),
-                sameLine: Boolean(pr && cr && Math.abs((cr.top + cr.height / 2) - (pr.top + pr.height / 2)) <= 6),
-                pr: pr ? { left: pr.left, top: pr.top, height: pr.height } : null,
-                cr: cr ? { left: cr.left, top: cr.top, height: cr.height } : null,
+                liveTextColor: seg ? getComputedStyle(seg).color : '',
+                text: draft?.innerText?.trim() || '',
               };
             }""")
-            assert pretool_check["caretParentTag"] == "P", pretool_check
+            assert pretool_check["carets"] == 0, pretool_check
             assert pretool_check["dupHeaderHidden"] is True, pretool_check
-            assert pretool_check["caretRightOfTextStart"] is True, f"Caret did not sit at end of line: {pretool_check}"
-            assert pretool_check["sameLine"] is True, f"Pre-tool caret wrapped onto new line below <p>: {pretool_check}"
-            page.screenshot(path=str(out_dir / "05a-live-pretool-inline-caret-dark.png"))
+            assert pretool_check["liveTextColor"] == "rgb(250, 250, 250)", pretool_check
+            assert "我用 caveman 技能，简短回。" in pretool_check["text"], pretool_check
+            page.screenshot(path=str(out_dir / "05a-live-pretool-no-caret-dark.png"))
 
-            stream_bus.publish(pretool_tid, "segment_break", {})
-            page.wait_for_timeout(150)
-            assert page.locator("#sessionLiveDraft .live-stream-caret").count() == 0, "Caret must disappear immediately on segment_break"
-            assert "我用 caveman 技能，简短回。" in page.locator("#sessionLiveDraft").inner_text()
-
-            #    5b) During interleaved tool execution, commentary ("我会用 market-research 技能...") IS visible live, with zero duplicate top header!
+            #    5b) During interleaved tool execution, commentary ("我会用 market-research 技能...") IS visible live, zero carets, zero duplicate top header!
             page.evaluate("async (tid) => { await openSession('task', tid); }", live_tid)
             page.locator("#sessionLiveDraft.is-interleaved .a2ui-tool-row").first.wait_for()
             page.wait_for_timeout(180)
@@ -369,18 +361,17 @@ def main() -> None:
               const rows = [...draft.querySelectorAll('.a2ui-tool-row')].map(r => r.innerText.trim());
               const workCard = document.querySelector('.session-stream .cf-work-stream');
               const dupHeaderHidden = !workCard || getComputedStyle(workCard).display === 'none';
-              const caretsWhileToolTail = draft.querySelectorAll('.live-stream-caret').length;
+              const carets = draft.querySelectorAll('.live-stream-caret').length;
               const hasLiveSkillAnnouncement = draft.innerText.includes('我会用 market-research 技能做一轮对标');
-              return { rows, dupHeaderHidden, caretsWhileToolTail, hasLiveSkillAnnouncement };
+              return { rows, dupHeaderHidden, carets, hasLiveSkillAnnouncement };
             }""")
             assert len(live_check["rows"]) == 2, live_check
             assert live_check["dupHeaderHidden"] is True, live_check
             assert live_check["hasLiveSkillAnnouncement"] is True, live_check
-            assert live_check["caretsWhileToolTail"] == 0, f"Caret must NOT appear on closed commentary above tools: {live_check}"
+            assert live_check["carets"] == 0, live_check
             page.screenshot(path=str(out_dir / "05-live-interleaved-codex-redbox.png"))
 
-            # 5b) Skill read (`cat .../caveman/SKILL.md`) renders as `正在阅读 Caveman 技能` -> `已阅读 Caveman 技能` (book icon),
-            #     still zero orphan caret above tool row, then active final text has inline caret!
+            #    5c) Skill read (`cat .../caveman/SKILL.md`) renders as `已阅读 Caveman 技能` (book icon), followed by bright final streaming prose without caret!
             stream_bus.publish(live_tid, "tool_end", {
                 "call_id": "l2",
                 "name": "run_shell",
@@ -389,35 +380,24 @@ def main() -> None:
                 "label": "运行命令: cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
                 "ok": True,
             })
-            page.wait_for_timeout(160)
-            post_tool_check = page.evaluate("""() => {
-              const draft = document.getElementById('sessionLiveDraft');
-              return {
-                carets: draft.querySelectorAll('.live-stream-caret').length,
-                lastToolRow: [...draft.querySelectorAll('.a2ui-tool-text')].pop()?.innerText.trim() || '',
-              };
-            }""")
-            assert post_tool_check["carets"] == 0, f"Orphan caret leaked above finished tool row: {post_tool_check}"
-            assert post_tool_check["lastToolRow"] == "已阅读 Caveman 技能", post_tool_check
-
             stream_bus.publish(live_tid, "text_delta", {"delta": "哈哈，打个招呼也挺好。"})
             page.wait_for_timeout(200)
-            inline_caret_check = page.evaluate("""() => {
+            final_stream_check = page.evaluate("""() => {
               const draft = document.getElementById('sessionLiveDraft');
               const segs = [...draft.querySelectorAll('.a2ui-prose-seg')];
               const lastSeg = segs[segs.length - 1];
-              const p = lastSeg?.querySelector('p:last-of-type');
-              const caret = lastSeg?.querySelector('.live-stream-caret');
-              const pr = p?.getBoundingClientRect();
-              const cr = caret?.getBoundingClientRect();
               return {
                 caretCount: draft.querySelectorAll('.live-stream-caret').length,
-                sameLine: Boolean(pr && cr && Math.abs((cr.top + cr.height / 2) - (pr.bottom - 12)) <= 14),
+                lastToolRow: [...draft.querySelectorAll('.a2ui-tool-text')].pop()?.innerText.trim() || '',
+                finalColor: lastSeg ? getComputedStyle(lastSeg).color : '',
+                finalText: lastSeg?.innerText?.trim() || '',
               };
             }""")
-            assert inline_caret_check["caretCount"] == 1, inline_caret_check
-            assert inline_caret_check["sameLine"] is True, f"Caret wrapped onto new line: {inline_caret_check}"
-            page.screenshot(path=str(out_dir / "05b-live-final-inline-caret-dark.png"))
+            assert final_stream_check["caretCount"] == 0, final_stream_check
+            assert final_stream_check["lastToolRow"] == "已阅读 Caveman 技能", final_stream_check
+            assert final_stream_check["finalColor"] == "rgb(250, 250, 250)", final_stream_check
+            assert "哈哈，打个招呼" in final_stream_check["finalText"], final_stream_check
+            page.screenshot(path=str(out_dir / "05b-live-final-no-caret-dark.png"))
 
             # 6) Agent Chat View (collapsed Worked-for fold + borderless message + A2UI candidate card)
             page.evaluate("""async (thId) => {

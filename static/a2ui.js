@@ -546,32 +546,7 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
 }
 
 /**
- * Inject `.live-stream-caret` inside the last inline text container (`<p>`, `<h1-6>`, `<li>`, `<pre>`, `<td>`)
- * so parent flex-column containers never push the caret onto a separate line below the block.
- */
-function a2uiAppendInlineCaret(html) {
-  const s = String(html || '');
-  if (!s) return '';
-  const caret = '<span class="live-stream-caret" aria-hidden="true"></span>';
-  const patterns = [
-    /<\/(p|h[1-6])>(?=(?:\s*<\/(?:blockquote|div|aside)>)*\s*$)/i,
-    /<\/(span)>(?=\s*<\/li>\s*<\/ul>\s*$)/i,
-    /<\/(li)>(?=(?:\s*<\/(?:ul|ol|li)>)*\s*$)/i,
-    /<\/(code)>(?=\s*<\/pre>(?:\s*<\/div>)*\s*$)/i,
-    /<\/(pre)>(?=(?:\s*<\/div>)*\s*$)/i,
-    /<\/(td|th)>(?=\s*<\/tr>\s*<\/(?:tbody|thead)>\s*<\/table>(?:\s*<\/div>)*\s*$)/i,
-  ];
-  for (const re of patterns) {
-    const m = s.match(re);
-    if (m && typeof m.index === 'number') {
-      return s.slice(0, m.index) + caret + s.slice(m.index);
-    }
-  }
-  return s + caret;
-}
-
-/**
- * Render live SSE streaming `st.blocks` (commentary + tool_groups + active streaming prose with caret).
+ * Render live SSE streaming `st.blocks` (commentary + tool_groups + active streaming prose, zero blinking caret).
  */
 function renderLiveInterleavedStreamHtml(tid, flow, streamState) {
   const st = streamState || {};
@@ -583,13 +558,10 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState) {
   if (!blocks.length) {
     const visibleTxt = fullTxt.slice(0, shownLen);
     if (!visibleTxt.trim()) return '';
-    const showCaret = !st._textClosed;
-    const proseHtml = renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true });
-    return `<div class="a2ui-prose-seg reading${showCaret ? ' has-caret' : ''}">${showCaret ? a2uiAppendInlineCaret(proseHtml) : proseHtml}</div>`;
+    return `<div class="a2ui-prose-seg reading">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>`;
   }
 
   let budget = shownLen;
-  let lastTextBlockRendered = -1;
   const parts = [];
 
   blocks.forEach((blk, idx) => {
@@ -605,7 +577,6 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState) {
       const take = budget >= raw.length ? raw : raw.slice(0, Math.max(0, budget));
       budget = Math.max(0, budget - raw.length - 2);
       if (!take.trim()) return;
-      lastTextBlockRendered = parts.length;
       parts.push({
         isText: true,
         role: blk.role || 'final',
@@ -619,11 +590,9 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState) {
     }
   });
 
-  return parts.map((item, i) => {
+  return parts.map(item => {
     if (typeof item === 'string') return item;
-    const showCaret = (i === parts.length - 1) && (i === lastTextBlockRendered) && !st._textClosed && item.role !== 'commentary';
-    const proseHtml = renderA2uiProseHtml(item.text, flow, { renderRichText: true });
-    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}${showCaret ? ' has-caret' : ''}">${showCaret ? a2uiAppendInlineCaret(proseHtml) : proseHtml}</div>`;
+    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}</div>`;
   }).join('');
 }
 
