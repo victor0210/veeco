@@ -209,6 +209,350 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     },
 )
 
+CUSTOM_CLI_MODEL_CAPABILITIES: dict[str, dict] = {
+    "cursor_agent": {
+        "model": True,
+        "efforts": ["low", "medium", "high"],
+        "speeds": ["standard", "fast"],
+        "context_windows": ["200k", "1m"],
+        "supports_refresh": True,
+    },
+    "pi": {
+        "model": True,
+        "efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+        "speeds": [],
+        "context_windows": [],
+        "supports_refresh": True,
+    },
+    "opencode": {
+        "model": True,
+        "efforts": [],
+        "speeds": [],
+        "context_windows": [],
+        "supports_refresh": True,
+    },
+    "hermes": {
+        "model": True,
+        "efforts": ["low", "medium", "high"],
+        "speeds": [],
+        "context_windows": [],
+        "supports_refresh": True,
+    },
+    "openclaw": {
+        "model": False,
+        "efforts": ["minimal", "low", "medium", "high", "xhigh"],
+        "speeds": [],
+        "context_windows": [],
+        "supports_refresh": True,
+    },
+    "aider": {"model": True, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False},
+    "qwen": {"model": True, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False},
+    "kimi": {"model": True, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False},
+    "copilot": {"model": True, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False},
+    "goose": {"model": True, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False},
+}
+
+_CUSTOM_HELP_CAP_CACHE: dict[str, dict] = {}
+_CUSTOM_CLI_MODELS_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_CUSTOM_CLI_MODELS_TTL = 1800.0
+
+
+def _infer_help_model_capabilities(exe: str) -> dict:
+    """Inspect `<exe> --help` once per resolved binary to auto-detect model/effort/speed flags."""
+    if not exe:
+        return {"model": False, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False}
+    cached = _CUSTOM_HELP_CAP_CACHE.get(exe)
+    if cached is not None:
+        return dict(cached)
+    caps = {"model": False, "efforts": [], "speeds": [], "context_windows": [], "supports_refresh": False}
+    try:
+        r = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=2.5, check=False)
+        txt = strip_ansi_text((r.stdout or "") + "\n" + (r.stderr or "")).lower()
+        if "--model" in txt or " -m " in txt or "-m," in txt:
+            caps["model"] = True
+        if any(k in txt for k in ("--thinking", "--reasoning-effort", "--effort")):
+            effs: list[str] = []
+            for lv in ("minimal", "low", "medium", "high", "xhigh", "max"):
+                if re.search(rf"\b{lv}\b", txt):
+                    effs.append(lv)
+            caps["efforts"] = effs or ["low", "medium", "high"]
+        if "--fast" in txt or "fast=true" in txt:
+            caps["speeds"] = ["standard", "fast"]
+        if "--list-models" in txt or " models " in txt:
+            caps["supports_refresh"] = True
+    except Exception:
+        pass
+    _CUSTOM_HELP_CAP_CACHE[exe] = dict(caps)
+    return caps
+
+
+def detect_custom_cli_model_capabilities(manifest: dict, *, resolved_bin: str = "") -> dict:
+    slug = str(manifest.get("slug") or "").strip().lower()
+    if not slug and str(manifest.get("id") or "").startswith(CUSTOM_AGENT_PREFIX):
+        slug = str(manifest["id"])[len(CUSTOM_AGENT_PREFIX):].strip().lower()
+    known = CUSTOM_CLI_MODEL_CAPABILITIES.get(slug)
+    if known:
+        return {
+            "model": bool(known.get("model")),
+            "efforts": list(known.get("efforts") or []),
+            "speeds": list(known.get("speeds") or []),
+            "context_windows": list(known.get("context_windows") or []),
+            "supports_refresh": bool(known.get("supports_refresh")),
+        }
+    exe = resolved_bin or _resolve_command(str(manifest.get("command") or ""))
+    return _infer_help_model_capabilities(exe)
+
+
+def _hermes_local_models_and_default() -> tuple[list[dict], str]:
+    cfg_path = Path.home() / ".hermes" / "config.yaml"
+    if not cfg_path.is_file():
+        return ([], "")
+    try:
+        txt = cfg_path.read_text("utf-8", errors="ignore")
+    except OSError:
+        return ([], "")
+    models: list[dict] = []
+    seen: set[str] = set()
+    default_model = ""
+
+    def add_m(raw_id: str, label: str = "") -> None:
+        mid = str(raw_id or "").strip().strip("'\"")
+        if not mid or mid in ("auto", "none", "null", "''", '""') or len(mid) > 100:
+            return
+        if " " in mid or mid.startswith("http"):
+            return
+        if mid in seen:
+            return
+        seen.add(mid)
+        models.append({"id": mid, "label": label or mid})
+
+    # Extract top-level `model:` block's `model:` / `default:` value
+    m_top = re.search(r"(?m)^model:\s*\n(?:[ \t]+[^\n]+\n){0,8}?[ \t]+(?:model|default):\s*([^\n#]+)", txt)
+    if m_top:
+        default_model = m_top.group(1).strip().strip("'\"")
+        add_m(default_model)
+
+    # Extract JSON-encoded models arrays (e.g. `models: '["a", "b"]'`)
+    for m_arr in re.finditer(r"models:\s*['\"]?(\[[^\]\n]{2,1500}\])['\"]?", txt):
+        try:
+            arr = json.loads(m_arr.group(1))
+            if isinstance(arr, list):
+                for item in arr[:30]:
+                    if isinstance(item, str):
+                        add_m(item)
+        except Exception:
+            pass
+
+    # Extract `default_model:` and custom_providers `model:` lines (skip whisper/tts audio models)
+    for m_line in re.finditer(r"(?m)^[ \t]+(?:default_model|model):\s*([^\n#]+)", txt):
+        cand = m_line.group(1).strip().strip("'\"")
+        low = cand.lower()
+        if any(skip in low for skip in ("whisper", "tts", "scribe", "neutts", "voxtral", "eleven_")):
+            continue
+        add_m(cand)
+        if len(models) >= 32:
+            break
+
+    return (models, default_model)
+
+
+def _opencode_local_default_model() -> str:
+    for p in (Path.home() / ".config" / "opencode" / "opencode.json", Path.home() / ".opencode" / "config.json"):
+        if not p.is_file():
+            continue
+        try:
+            obj = json.loads(p.read_text("utf-8", errors="ignore"))
+            if isinstance(obj, dict):
+                m = str(obj.get("model") or "").strip()
+                if m:
+                    return m
+        except Exception:
+            continue
+    return ""
+
+
+def _pi_local_default_model() -> str:
+    for p in (Path.home() / ".pi" / "agent" / "settings.json", Path.home() / ".pi" / "settings.json"):
+        if not p.is_file():
+            continue
+        try:
+            obj = json.loads(p.read_text("utf-8", errors="ignore"))
+            if isinstance(obj, dict):
+                prov = str(obj.get("defaultProvider") or "").strip()
+                mod = str(obj.get("defaultModel") or "").strip()
+                if prov and mod:
+                    return f"{prov}/{mod}"
+                if mod:
+                    return mod
+        except Exception:
+            continue
+    return ""
+
+
+def local_default_model_for_custom_cli(manifest: dict) -> str:
+    slug = str(manifest.get("slug") or "").strip().lower()
+    if slug == "hermes":
+        return _hermes_local_models_and_default()[1]
+    if slug == "opencode":
+        return _opencode_local_default_model()
+    if slug == "pi":
+        return _pi_local_default_model()
+    return ""
+
+
+def parse_pi_models_output(raw_text: str) -> list[dict]:
+    """Parse `pi --list-models` tabular output (`provider model context max-out thinking images`)."""
+    txt = strip_ansi_text(raw_text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    priority_provs = ("anthropic", "openai", "google", "deepseek", "amazon-bedrock", "github-copilot", "openrouter")
+    rows_parsed: list[tuple[int, dict]] = []
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if not s or s.lower().startswith("provider ") or s.startswith("-"):
+            continue
+        parts = re.split(r"\s{2,}", s)
+        if len(parts) < 2:
+            parts = s.split()
+        if len(parts) < 2:
+            continue
+        prov = parts[0].strip()
+        mod = parts[1].strip()
+        if not prov or not mod or "/" in prov:
+            continue
+        mid = f"{prov}/{mod}"
+        if mid in seen:
+            continue
+        seen.add(mid)
+        thinking_yes = len(parts) >= 5 and parts[4].strip().lower() == "yes"
+        entry: dict = {"id": mid, "label": f"{mod} ({prov})"}
+        if thinking_yes:
+            entry["efforts"] = ["minimal", "low", "medium", "high", "xhigh", "max"]
+        rank = priority_provs.index(prov.lower()) if prov.lower() in priority_provs else len(priority_provs)
+        rows_parsed.append((rank, entry))
+    rows_parsed.sort(key=lambda x: (x[0], x[1]["id"]))
+    for _, entry in rows_parsed[:60]:
+        out.append(entry)
+    return out
+
+
+def parse_opencode_models_output(raw_text: str) -> list[dict]:
+    """Parse `opencode models` line-per-model output (`provider/model`)."""
+    txt = strip_ansi_text(raw_text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if not s or " " in s or "/" not in s:
+            continue
+        if s.startswith("http") or s.lower().startswith("error"):
+            continue
+        if s in seen:
+            continue
+        seen.add(s)
+        prov, mod = s.split("/", 1)
+        out.append({"id": s, "label": f"{mod} ({prov})"})
+        if len(out) >= 60:
+            break
+    return out
+
+
+def parse_cursor_models_output(raw_text: str) -> list[dict]:
+    """Parse `cursor-agent --list-models` output."""
+    txt = strip_ansi_text(raw_text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if not s or s.lower().startswith(("available", "error:", "please ", "usage:")):
+            continue
+        # Format like `sonnet-4-thinking - Claude 4 Sonnet Thinking` or `gpt-5 (default)`
+        m = re.match(r"^([a-zA-Z0-9][a-zA-Z0-9._:/-]{1,80})(?:\s+[-–—]\s+(.+?))?(?:\s+\((?:current|default)\))?$", s)
+        if not m:
+            continue
+        mid = m.group(1).strip()
+        lbl = (m.group(2) or mid).strip()
+        if mid in seen:
+            continue
+        seen.add(mid)
+        out.append({"id": mid, "label": lbl})
+        if len(out) >= 40:
+            break
+    return out
+
+
+def parse_openclaw_models_output(raw_text: str) -> list[dict]:
+    """Parse `openclaw models list` output when healthy."""
+    txt = strip_ansi_text(raw_text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if not s or s.lower().startswith(("config ", "problem", "run:", "file:", "model", "---")):
+            continue
+        tok = s.split()[0].strip()
+        if "/" in tok and len(tok) <= 90 and tok not in seen:
+            seen.add(tok)
+            out.append({"id": tok, "label": tok})
+            if len(out) >= 40:
+                break
+    return out
+
+
+def discover_custom_cli_models(manifest: dict, *, force_refresh: bool = False, db=None) -> list[dict]:
+    """Auto-discover available models for a custom CLI agent (fast local config or CLI list command)."""
+    aid = str(manifest.get("id") or "").strip().lower()
+    slug = str(manifest.get("slug") or "").strip().lower()
+    if not slug and aid.startswith(CUSTOM_AGENT_PREFIX):
+        slug = aid[len(CUSTOM_AGENT_PREFIX):]
+    if not aid and slug:
+        aid = f"{CUSTOM_AGENT_PREFIX}{slug}"
+
+    now_mono = time.monotonic()
+    if not force_refresh and aid in _CUSTOM_CLI_MODELS_CACHE:
+        ts_c, cached = _CUSTOM_CLI_MODELS_CACHE[aid]
+        if (now_mono - ts_c) < _CUSTOM_CLI_MODELS_TTL:
+            return [dict(x) for x in cached]
+
+    if not force_refresh and db is not None:
+        from . import providers
+        persisted = providers._load_persisted_cli_models(db).get(aid)
+        if persisted and persisted.get("models"):
+            models_p = [dict(x) for x in persisted["models"]]
+            _CUSTOM_CLI_MODELS_CACHE[aid] = (now_mono, models_p)
+            return [dict(x) for x in models_p]
+
+    if slug == "hermes":
+        models, _ = _hermes_local_models_and_default()
+        _CUSTOM_CLI_MODELS_CACHE[aid] = (now_mono, [dict(x) for x in models])
+        return models
+
+    exe = str(manifest.get("resolved_bin") or "") or _resolve_command(str(manifest.get("command") or ""))
+    if not exe:
+        return []
+
+    cmd_map = {
+        "pi": ([exe, "--list-models"], parse_pi_models_output),
+        "opencode": ([exe, "models"], parse_opencode_models_output),
+        "cursor_agent": ([exe, "--list-models"], parse_cursor_models_output),
+        "openclaw": ([exe, "models", "list"], parse_openclaw_models_output),
+    }
+    spec = cmd_map.get(slug)
+    if not spec:
+        return []
+
+    argv, parser = spec
+    models: list[dict] = []
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=6, check=False)
+        if r.returncode == 0 and (r.stdout or "").strip():
+            models = parser(r.stdout)
+    except Exception:
+        models = []
+    if models:
+        _CUSTOM_CLI_MODELS_CACHE[aid] = (now_mono, [dict(x) for x in models])
+    return models
+
 
 def is_custom_agent_id(aid: str) -> bool:
     return bool(CUSTOM_AGENT_RE.match(str(aid or "").strip().lower()))
@@ -605,6 +949,7 @@ def list_custom_agents(db=None, cfg: dict | None = None, *, dropin_dir: Path | s
         if dm["id"] not in entries:
             entries[dm["id"]] = dm
 
+    persisted_models = providers._load_persisted_cli_models(db) if db is not None else {}
     out: list[dict] = []
     for aid in sorted(entries.keys()):
         item = dict(entries[aid])
@@ -616,6 +961,29 @@ def list_custom_agents(db=None, cfg: dict | None = None, *, dropin_dir: Path | s
             item["health_status"] = "missing"
             item["health_summary"] = item.get("health_summary") or f"未找到本机命令：{item['command']}"
         item["healthy_for_auto"] = bool(item["enabled"] and item.get("health_status") not in UNHEALTHY_STATUSES)
+        m_caps = detect_custom_cli_model_capabilities(item, resolved_bin=resolved)
+        item["model_capabilities"] = {
+            "model": bool(m_caps.get("model")),
+            "efforts": list(m_caps.get("efforts") or []),
+            "speeds": list(m_caps.get("speeds") or []),
+            "context_windows": list(m_caps.get("context_windows") or []),
+        }
+        item["supports_model_select"] = bool(m_caps.get("model"))
+        item["supports_model_refresh"] = bool(m_caps.get("supports_refresh") and resolved)
+        local_def = local_default_model_for_custom_cli(item) if resolved else ""
+        item["local_default_model"] = local_def
+        cached_entry = _CUSTOM_CLI_MODELS_CACHE.get(aid)
+        if cached_entry and cached_entry[1]:
+            item_models = [dict(x) for x in cached_entry[1]]
+        elif aid in persisted_models and persisted_models[aid].get("models"):
+            item_models = [dict(x) for x in persisted_models[aid]["models"]]
+        elif item.get("slug") == "hermes" and resolved:
+            item_models = _hermes_local_models_and_default()[0]
+        else:
+            item_models = []
+        if local_def and not any(m.get("id") == local_def for m in item_models):
+            item_models.insert(0, {"id": local_def, "label": local_def})
+        item["models"] = item_models
         out.append(item)
     return out
 
@@ -1204,12 +1572,78 @@ def infer_custom_cli(db, keyword: str) -> dict:
     return infer_custom_cli_unlocked(keyword, existing)
 
 
-def run_custom_cli_agent(manifest: dict, prompt: str, cwd: str | Path, timeout: int = 300) -> str:
+def _inject_custom_cli_model_args(manifest: dict, args: list[str], model_params: dict | None) -> list[str]:
+    if not isinstance(model_params, dict):
+        return list(args)
+    model = str(model_params.get("model") or "").strip()
+    effort = str(model_params.get("effort") or "").strip().lower()
+    speed = str(model_params.get("speed") or "").strip().lower()
+    ctx_win = str(model_params.get("context_window") or "").strip().lower()
+    if not (model or effort or speed or ctx_win):
+        return list(args)
+    if any(SHELL_META_RE.search(v) for v in (model, effort, speed, ctx_win) if v):
+        return list(args)
+
+    slug = str(manifest.get("slug") or "").strip().lower()
+    out = list(args)
+    has_model_flag = any(tok in ("-m", "--model") or tok.startswith("--model=") for tok in out)
+    has_think_flag = any(tok in ("--thinking", "--effort", "--reasoning-effort") for tok in out)
+
+    if slug == "cursor_agent":
+        if model and not has_model_flag:
+            opts: list[str] = []
+            if ctx_win:
+                opts.append(f"context={ctx_win}")
+            if effort:
+                opts.append(f"effort={effort}")
+            if speed == "fast":
+                opts.append("fast=true")
+            m_val = f"{model}[{','.join(opts)}]" if opts else model
+            out = ["--model", m_val, *out]
+        return out
+    if slug == "pi":
+        prefix: list[str] = []
+        if model and not has_model_flag:
+            prefix.extend(["--model", model])
+        if effort and not has_think_flag:
+            prefix.extend(["--thinking", effort])
+        return [*prefix, *out]
+    if slug == "opencode":
+        if model and not has_model_flag:
+            if out and out[0] == "run":
+                return [out[0], "-m", model, *out[1:]]
+            return ["-m", model, *out]
+        return out
+    if slug == "hermes":
+        if model and not has_model_flag:
+            return ["-m", model, *out]
+        return out
+    if slug == "openclaw":
+        if effort and not has_think_flag:
+            if out and out[0] == "agent":
+                return [out[0], "--thinking", effort, *out[1:]]
+            return ["--thinking", effort, *out]
+        return out
+
+    m_caps = detect_custom_cli_model_capabilities(manifest)
+    if model and m_caps.get("model") and not has_model_flag:
+        return ["--model", model, *out]
+    return out
+
+
+def run_custom_cli_agent(
+    manifest: dict,
+    prompt: str,
+    cwd: str | Path,
+    timeout: int = 300,
+    *,
+    model_params: dict | None = None,
+) -> str:
     cmd = _resolve_command(str(manifest.get("command") or ""))
     if not cmd:
         raise Problem(f"自定义 Agent「{manifest.get('name') or manifest.get('id')}」命令未就绪：{manifest.get('command')}", 409)
     mode = str(manifest.get("prompt_mode") or "stdin").strip().lower()
-    raw_args = list(manifest.get("args") or [])
+    raw_args = _inject_custom_cli_model_args(manifest, list(manifest.get("args") or []), model_params)
     cwd_str = str(cwd or os.getcwd())
 
     tmp_path = ""

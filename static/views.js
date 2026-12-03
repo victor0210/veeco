@@ -1798,7 +1798,7 @@ function renderExecCascadePicker(cfg={}){
       {value:'claude',label:layout.profiles?.claude?.alias||'Claude Code',disabled:!allowOfflineCli&&!avail.claude},
       ...(avail.deepseek?[{value:'deepseek',label:layout.profiles?.deepseek?.alias||'DeepSeek'}]:[]),
       ...((avail.grokbot||allowOfflineCli)?[{value:'grokbot',label:layout.profiles?.grokbot?.alias||'Grok Bot'}]:[]),
-      ...customAgents.map(ca=>({value:ca.id,label:ca.name})),
+      ...customAgents.map(ca=>({value:ca.id,label:ca.name,disabled:!allowOfflineCli&&(!ca.installed||['auth_required','config_error','error','missing'].includes(ca.health_status))})),
       ...readyProviders.map(p=>({value:p.agent_id,label:p.label})),
       ...(includeLocal?[{value:'local',label:layout.profiles?.local?.alias||'Local 本机'}]:[]),
       ...(includeChat?[{value:'chat',label:'工作台对话助手'}]:[]),
@@ -1985,7 +1985,7 @@ function _cascadeLevel1Html(st){
     const subTag=(isSel&&curSub&&curSub!==alias)?curSub.replace(alias+' · ',''):'';
     const badgeTxt=!ok?(st.allowOfflineCli?'未开启':'未配置'):(cliBad?(healthBadgeOf(hs,true)||'异常'):'');
     const rowTip=!clickable?disabledTipOf(alias,hs,cliObj?.health_summary||'',cliObj?.fix_command||'',Boolean(cliObj?.installed!==false)):'';
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right"`:''}>`
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:''}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${esc(alias)}</span>${badgeTxt?`<span class="ap-opt-badge is-muted">${esc(badgeTxt)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
@@ -2023,7 +2023,7 @@ function _cascadeLevel1Html(st){
     const rowTip=isBad
       ?disabledTipOf(ca.name,hs,ca.health_summary||'',ca.fix_command||'',Boolean(ca.installed))
       :(isUntested?`${ca.name}：尚未完成连通检测，可直接试用或前往「设置 → 本机 Agent」一键检测`:'');
-    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right"`:''}>`
+    html+=`<div class="ap-cascade-row-wrap${isExp?' is-expanded':''}${clickable?'':' is-disabled'}" ${hasSub?`data-cascade-hover-l1="${esc(aid)}"`:''}${rowTip?` data-tip="${esc(rowTip)}" data-tip-pos="right" data-tip-wrap="1"`:''}>`
       +`<button type="button" class="ap-popover-opt ap-cascade-l1-opt${isSel?' is-selected':''}${clickable?'':' is-disabled'}" role="menuitemradio" aria-checked="${isSel}" ${clickable?'':'disabled aria-disabled="true"'} data-value="${esc(aid)}" ${hasSub?`data-cascade-l1="${esc(aid)}"`:'data-cascade-leaf="1"'}>`
         +apLeadHtml('','',aid)
         +`<span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title truncate">${esc(ca.name)}</span>${hsBadge?`<span class="ap-opt-badge is-muted">${esc(hsBadge)}</span>`:''}${subTag?`<span class="ap-opt-badge">${esc(subTag)}</span>`:''}</span></span>`
@@ -5471,7 +5471,7 @@ function renderCollabStrip(task,detail){
 function renderCfAttachments(atts){
   const list=Array.isArray(atts)?atts:[];
   if(!list.length)return '';
-  return `<div class="cf-user-atts">${list.map(a=>`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||'图片')}" loading="lazy"></button>`).join('')}</div>`;
+  return `<div class="cf-user-atts">${list.map(a=>`<button type="button" class="cf-user-att" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename||'图片')}" title="点击查看大图"><img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename||'图片')}" decoding="async"></button>`).join('')}</div>`;
 }
 function stripSystemContextFooter(text){
   const raw=String(text||'');
@@ -5935,13 +5935,14 @@ function render(opts={}){
     const sc=document.getElementById('sessionScroll');
     if(sc){
       if(oldSes&&sc.dataset.taskId===oldSesTask){
-        if(oldSesTab!==sc.dataset.tab){
-          sc.scrollTop=oldSesPin?sc.scrollHeight:oldSesTop;
+        if(oldSesPin){
+          if(typeof scrollSessionPane==='function')scrollSessionPane(true);
+          else sc.scrollTop=sc.scrollHeight;
         }else{
-          sc.scrollTop=oldSesPin?sc.scrollHeight:oldSesTop;
+          sc.scrollTop=oldSesTop;
         }
       }else if(typeof scrollSessionPane==='function'){
-        scrollSessionPane(sc.dataset.tab!=='result');
+        scrollSessionPane(true);
       }
     }
   }
@@ -6180,7 +6181,8 @@ function showApPreviewCardFor(target){
 }
 function showApTooltipFor(target){
   if(typeof document==='undefined'||!target||!target.isConnected)return;
-  if(document.getElementById('apPopover')){hideApActionTooltip();return;}
+  const openPop=document.getElementById('apPopover');
+  if(openPop&&!openPop.contains(target)){hideApActionTooltip();return;}
   if(target.hasAttribute('title')){
     const tVal=target.getAttribute('title')||'';
     if(tVal&&!target.dataset.tip)target.dataset.tip=tVal;
@@ -6190,7 +6192,7 @@ function showApTooltipFor(target){
   if(!rawTip){hideApActionTooltip();return;}
   if(target.dataset.tipCard==='1'){showApPreviewCardFor(target);return;}
   const el=_ensureApTipEl();
-  el.className='ap-tooltip is-action';
+  el.className=`ap-tooltip is-action${target.dataset.tipWrap==='1'?' is-wrap':''}`;
   const parsed=_splitTooltipKbd(rawTip);
   el.innerHTML=`<span class="ap-tip-text">${esc(parsed.text)}</span>${parsed.kbd?`<kbd class="ap-tip-kbd">${esc(parsed.kbd)}</kbd>`:''}`;
 
@@ -6239,6 +6241,7 @@ function showApTooltipFor(target){
   _apTipTarget=target;
 }
 function _apTipDelayFor(hit){
+  if(hit.closest?.('#apPopover'))return 140;
   if(hit.classList?.contains('ap-resize-handle'))return 650;
   const grp=_apTipGroupOf(hit);
   if(grp&&grp===_apTipLastGroup&&(Date.now()-_apTipLastHide)<200)return 160;

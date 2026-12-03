@@ -1593,6 +1593,12 @@ def list_cli_agents(db=None, cfg: dict | None = None) -> list[dict]:
 
 def prepare_refresh_cli_models(db, agent_id: str = "antigravity") -> dict:
     aid = str(agent_id or "antigravity").strip().lower()
+    if aid.startswith("cli:"):
+        from . import custom_agents
+        ca = next((c for c in custom_agents.list_custom_agents(db) if c["id"] == aid), None)
+        if not ca:
+            raise Problem("未找到该生态 Agent", 404)
+        return {"agent": aid, "exe": ca.get("resolved_bin") or ca.get("command") or "", "custom_manifest": ca}
     if aid not in ("codex", "claude", "antigravity"):
         raise Problem("不支持刷新该 Agent 的模型列表", 400)
     cfg = _load_config(db)
@@ -1603,15 +1609,18 @@ def prepare_refresh_cli_models(db, agent_id: str = "antigravity") -> dict:
 
 
 def run_refresh_cli_models_unlocked(plan: dict) -> list[dict[str, str]]:
+    if plan.get("custom_manifest"):
+        from . import custom_agents
+        return custom_agents.discover_custom_cli_models(plan["custom_manifest"], force_refresh=True, db=None)
     return discover_cli_models(plan["agent"], plan["exe"], force_refresh=True, db=None)
 
 
 def commit_refresh_cli_models(db, store_root: Path | str | None, plan: dict, models: list[dict[str, str]]) -> dict:
     aid = plan["agent"]
     exe = plan["exe"]
-    if aid in ("antigravity", "claude"):
+    if aid in ("antigravity", "claude") or aid.startswith("cli:"):
         if models:
-            resolved = _find_cli_binary(exe or ("agy" if aid == "antigravity" else "claude")) or exe
+            resolved = exe if aid.startswith("cli:") else (_find_cli_binary(exe or ("agy" if aid == "antigravity" else "claude")) or exe)
             _save_persisted_cli_models(db, aid, models, exe=resolved)
         else:
             persisted = _load_persisted_cli_models(db).get(aid)
@@ -1627,12 +1636,14 @@ def refresh_cli_models(db, store_root: Path | str | None, agent_id: str = "antig
 
 
 def warmup_cli_models(store, *, force: bool = False) -> None:
-    """Warm up installed local CLI model caches without holding SQLite locks during subprocess calls."""
+    """Warm up installed local CLI model caches & untested custom-agent health without holding SQLite locks."""
     if store is None:
         return
+    from . import custom_agents
     with store.tx() as db:
         cfg = _load_config(db)
         persisted = _load_persisted_cli_models(db)
+        custom_list = custom_agents.list_custom_agents(db, cfg)
     overrides = cfg.get("cli_overrides") or {}
     codex_exe = (os.getenv("APLIOT_CODEX_BIN") or str(overrides.get("codex") or "") or "codex").strip()
     if _find_cli_binary(codex_exe):
@@ -1655,10 +1666,44 @@ def warmup_cli_models(store, *, force: bool = False) -> None:
         models = discover_cli_models(aid, resolved, force_refresh=True, db=None)
         if models:
             discovered.append((aid, models, resolved))
-    if discovered:
+
+    # Auto-discover models for enabled custom CLIs and probe untested ones so UI never shows fake-green badges.
+    enabled_custom = [c for c in custom_list if c.get("enabled") and c.get("installed")]
+    need_probe = [
+        c for c in enabled_custom
+        if force or str(c.get("health_status") or "untested") == "untested" or int(c.get("last_checked_at") or 0) == 0
+    ]
+    probe_results: dict[str, dict] = {}
+    probe_plan = {"builtin_targets": [], "custom_targets": need_probe}
+    if need_probe:
+        try:
+            probe_results = custom_agents.run_check_all_custom_agents_probes(probe_plan)
+        except Exception:
+            probe_results = {}
+
+    for ca in enabled_custom:
+        aid = ca["id"]
+        if not ca.get("supports_model_refresh"):
+            continue
+        prev = persisted.get(aid)
+        if not force and prev and prev.get("models") and (cur_unix - int(prev.get("updated") or 0)) < _CLI_MODEL_CACHE_TTL:
+            custom_agents._CUSTOM_CLI_MODELS_CACHE[aid] = (time.monotonic(), [dict(x) for x in prev["models"]])
+            continue
+        models = custom_agents.discover_custom_cli_models(ca, force_refresh=True, db=None)
+        if models:
+            discovered.append((aid, models, str(ca.get("resolved_bin") or ca.get("command") or "")))
+
+    if discovered or probe_results:
         with store.tx() as db:
             for aid, models, resolved in discovered:
                 _save_persisted_cli_models(db, aid, models, exe=resolved)
+            if probe_results:
+                try:
+                    custom_agents.commit_check_all_custom_agents_results(
+                        db, probe_plan, probe_results
+                    )
+                except Exception:
+                    pass
 
 
 def warmup_cli_models_async(store) -> None:

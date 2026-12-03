@@ -585,6 +585,74 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
                 req_json("/api/providers/agents/custom", {"action": "infer", "keyword": "aider; rm -rf /"})
             self.assertEqual(ctx.exception.code, 400)
 
+    def test_custom_cli_model_capabilities_parsers_and_arg_injection(self):
+        from workbench import custom_agents
+
+        pi_out = (
+            "provider        model                              context  max-out  thinking  images\n"
+            "anthropic       claude-sonnet-4-6                  1M       64K      yes       yes\n"
+            "amazon-bedrock  amazon.nova-micro-v1:0             128K     4K       no        no\n"
+        )
+        pi_models = custom_agents.parse_pi_models_output(pi_out)
+        self.assertEqual(len(pi_models), 2)
+        self.assertEqual(pi_models[0]["id"], "anthropic/claude-sonnet-4-6")
+        self.assertIn("high", pi_models[0].get("efforts", []))
+        self.assertNotIn("efforts", pi_models[1])
+
+        oc_models = custom_agents.parse_opencode_models_output("opencode/big-pickle\nanthropic/claude-sonnet-4-6\n")
+        self.assertEqual([m["id"] for m in oc_models], ["opencode/big-pickle", "anthropic/claude-sonnet-4-6"])
+
+        cur_models = custom_agents.parse_cursor_models_output("sonnet-4-thinking - Claude 4 Sonnet Thinking\ngpt-5 (default)\n")
+        self.assertEqual([m["id"] for m in cur_models], ["sonnet-4-thinking", "gpt-5"])
+
+        # Capability detection for known ecosystem CLIs
+        cur_caps = custom_agents.detect_custom_cli_model_capabilities({"slug": "cursor_agent", "command": "cursor-agent"})
+        self.assertTrue(cur_caps["model"])
+        self.assertIn("fast", cur_caps["speeds"])
+        self.assertIn("high", cur_caps["efforts"])
+        self.assertIn("1m", cur_caps["context_windows"])
+
+        pi_caps = custom_agents.detect_custom_cli_model_capabilities({"slug": "pi", "command": "pi"})
+        self.assertTrue(pi_caps["model"])
+        self.assertIn("xhigh", pi_caps["efforts"])
+
+        # Argument injection for model/effort/speed/context_window
+        self.assertEqual(
+            custom_agents._inject_custom_cli_model_args(
+                {"slug": "cursor_agent"}, ["-p", "{prompt}"],
+                {"model": "claude-opus-4-8", "effort": "high", "speed": "fast", "context_window": "1m"},
+            ),
+            ["--model", "claude-opus-4-8[context=1m,effort=high,fast=true]", "-p", "{prompt}"],
+        )
+        self.assertEqual(
+            custom_agents._inject_custom_cli_model_args(
+                {"slug": "pi"}, ["-p", "{prompt}"],
+                {"model": "anthropic/claude-sonnet-4-6", "effort": "high"},
+            ),
+            ["--model", "anthropic/claude-sonnet-4-6", "--thinking", "high", "-p", "{prompt}"],
+        )
+        self.assertEqual(
+            custom_agents._inject_custom_cli_model_args(
+                {"slug": "opencode"}, ["run", "{prompt}"],
+                {"model": "opencode/big-pickle"},
+            ),
+            ["run", "-m", "opencode/big-pickle", "{prompt}"],
+        )
+        self.assertEqual(
+            custom_agents._inject_custom_cli_model_args(
+                {"slug": "hermes"}, ["-z", "{prompt}"],
+                {"model": "deepseek-chat"},
+            ),
+            ["-m", "deepseek-chat", "-z", "{prompt}"],
+        )
+        self.assertEqual(
+            custom_agents._inject_custom_cli_model_args(
+                {"slug": "openclaw"}, ["agent", "--message", "{prompt}"],
+                {"effort": "medium"},
+            ),
+            ["agent", "--thinking", "medium", "--message", "{prompt}"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
