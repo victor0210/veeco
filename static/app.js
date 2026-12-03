@@ -265,18 +265,28 @@ function closeTaskEventStream(){
 }
 function patchLiveTaskStreamDom(tid){
   const st=liveTaskStreams.get(tid);
-  if(!st)return;
+  if(!st)return false;
+  const fullTxt=String(st.text||'');
+  if(typeof st.shownLen!=='number'||st.shownLen>fullTxt.length)st.shownLen=fullTxt.length;
+  const gap=fullTxt.length-st.shownLen;
+  if(gap>0){
+    const step=gap<=14?2:(gap<=80?Math.max(2,Math.ceil(gap*0.14)):Math.ceil(gap*0.24));
+    st.shownLen=Math.min(fullTxt.length,st.shownLen+step);
+  }
   const draftEl=document.getElementById('sessionLiveDraft');
   if(draftEl&&draftEl.dataset.streamTid===tid){
-    const txt=String(st.text||'');
-    if(txt){
-      draftEl.classList.remove('is-empty');
-      const flow=draftEl.dataset.flow||'quick';
-      const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,txt):`<p>${esc(txt)}</p>`;
-      draftEl.innerHTML=`${rendered}<span class="live-stream-caret" aria-hidden="true"></span>`;
-      const sc=document.getElementById('sessionScroll');
-      if(sc&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<140){
-        sc.scrollTop=sc.scrollHeight;
+    const visibleTxt=fullTxt.slice(0,st.shownLen);
+    if(visibleTxt){
+      if(st._lastRenderedLen!==st.shownLen){
+        st._lastRenderedLen=st.shownLen;
+        draftEl.classList.remove('is-empty');
+        const flow=draftEl.dataset.flow||'quick';
+        const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
+        draftEl.innerHTML=`${rendered}<span class="live-stream-caret" aria-hidden="true"></span>`;
+        const sc=document.getElementById('sessionScroll');
+        if(sc&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<140){
+          sc.scrollTop=sc.scrollHeight;
+        }
       }
     }else{
       draftEl.classList.add('is-empty');
@@ -287,13 +297,16 @@ function patchLiveTaskStreamDom(tid){
     const liveEl=document.querySelector('.session-stream .cf-work-live-text');
     if(liveEl&&liveEl.textContent!==st.statusLine)liveEl.textContent=st.statusLine;
   }
+  return st.shownLen<fullTxt.length;
 }
 function scheduleLiveStreamPatch(tid){
   if(_taskStreamRaf)return;
-  _taskStreamRaf=requestAnimationFrame(()=>{
+  const tick=()=>{
     _taskStreamRaf=0;
-    patchLiveTaskStreamDom(tid);
-  });
+    const more=patchLiveTaskStreamDom(tid);
+    if(more)_taskStreamRaf=requestAnimationFrame(tick);
+  };
+  _taskStreamRaf=requestAnimationFrame(tick);
 }
 function syncTaskEventStream(){
   if(typeof EventSource==='undefined'){closeTaskEventStream();return;}
@@ -310,13 +323,13 @@ function syncTaskEventStream(){
   closeTaskEventStream();
   _taskStreamTid=targetTid;
   if(!liveTaskStreams.has(targetTid)){
-    liveTaskStreams.set(targetTid,{text:'',thinking:'',tools:[],statusLine:'',phase:'',runner:''});
+    liveTaskStreams.set(targetTid,{text:'',shownLen:0,_lastRenderedLen:-1,thinking:'',tools:[],statusLine:'',phase:'',runner:''});
   }
   const es=new EventSource('/api/task/'+encodeURIComponent(targetTid)+'/stream');
   _taskStreamES=es;
   const ensureState=()=>{
     let st=liveTaskStreams.get(targetTid);
-    if(!st){st={text:'',thinking:'',tools:[],statusLine:'',phase:'',runner:''};liveTaskStreams.set(targetTid,st);}
+    if(!st){st={text:'',shownLen:0,_lastRenderedLen:-1,thinking:'',tools:[],statusLine:'',phase:'',runner:''};liveTaskStreams.set(targetTid,st);}
     return st;
   };
   es.addEventListener('snapshot',ev=>{
@@ -324,6 +337,8 @@ function syncTaskEventStream(){
       const d=JSON.parse(ev.data||'{}');
       const st=ensureState();
       st.text=String(d.text||'');
+      st.shownLen=st.text.length;
+      st._lastRenderedLen=-1;
       st.thinking=String(d.thinking||'');
       st.tools=Array.isArray(d.tools)?d.tools:[];
       st.statusLine=String(d.status_line||'');
@@ -335,7 +350,7 @@ function syncTaskEventStream(){
   es.addEventListener('stage_start',ev=>{
     try{
       const d=JSON.parse(ev.data||'{}');
-      liveTaskStreams.set(targetTid,{text:'',thinking:'',tools:[],statusLine:'',phase:String(d.phase||''),runner:String(d.runner||'')});
+      liveTaskStreams.set(targetTid,{text:'',shownLen:0,_lastRenderedLen:-1,thinking:'',tools:[],statusLine:'',phase:String(d.phase||''),runner:String(d.runner||'')});
       scheduleLiveStreamPatch(targetTid);
     }catch{}
   });

@@ -6246,6 +6246,61 @@ function detectBrowserTakeover(t, issueText = '', fallbackEng = '') {
   return { slot, label: slotLabels[slot] || slot };
 }
 
+function formatTraceEvent(e) {
+  const kind = String(e?.kind || '').trim().toLowerCase();
+  const raw = String(e?.body || '').trim();
+  const kindMap = {
+    start: '开始',
+    confirmed: '确认',
+    followup: '追问',
+    delivered: '交付',
+    memory: '记忆',
+    knowledge: '知识',
+    material: '补充',
+    config: '配置',
+    rejected: '打回',
+    pause: '暂停',
+    stop: '停止',
+    resume: '恢复',
+    release: '发布',
+    guard_blocked: '审批',
+    agent_question: '提问',
+    takeover: '接管',
+    collab: '协同',
+    reference: '引用',
+  };
+  const label = kindMap[kind] || kind || '事件';
+  if (kind === 'memory') {
+    try {
+      const parsed = JSON.parse(raw);
+      const items = Array.isArray(parsed?.items) ? parsed.items : [];
+      if (!items.length) return { label, text: '已检索历史经验（无强相关命中）' };
+      const names = items.map(it => String(it?.summary || '').replace(/\s+/g, ' ').trim().slice(0, 36)).filter(Boolean);
+      return { label, text: `参考 ${items.length} 条历史经验${names[0] ? `（${names[0]}…）` : ''}` };
+    } catch {}
+  }
+  if (kind === 'knowledge') {
+    const jsonStart = raw.indexOf('[');
+    if (jsonStart >= 0) {
+      try {
+        const arr = JSON.parse(raw.slice(jsonStart));
+        if (Array.isArray(arr) && arr.length) {
+          const names = arr.map(x => String(x?.name || '').trim()).filter(Boolean);
+          if (names.length) return { label, text: `引用知识库：${names.join('、')}` };
+        }
+      } catch {}
+    }
+  }
+  if (kind === 'guard_blocked' || kind === 'agent_question') {
+    try {
+      const parsed = JSON.parse(raw);
+      const txt = parsed?.question || (Array.isArray(parsed?.reasons) ? parsed.reasons.join('；') : '');
+      if (txt) return { label, text: String(txt).slice(0, 140) };
+    } catch {}
+  }
+  return { label, text: raw.slice(0, 140) };
+}
+
 function renderInlineWorkStream(t, detail, opts = {}) {
   const avail = engineAvailability();
   const eng = resolveTaskEngine(t, avail);
@@ -6353,9 +6408,10 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     ? `<div class="cf-work-log" aria-label="实时工作记录">${liveLines.slice(-10).map(ln => `<div class="cf-work-log-line">${esc(ln)}</div>`).join('')}</div>`
     : '';
   const eventsTraceHtml = showEvents
-    ? `<div class="cf-work-events"><p class="hint">交办原文：${esc(t.body || t.title)}</p>${(detail.events || []).slice(0, 6).map(e =>
-        `<div class="cf-work-ev-row"><span class="chip">${esc(e.kind)}</span><span>${esc((e.body || '').slice(0, 140))}</span><small class="hint">${time(e.created)}</small></div>`
-      ).join('')}</div>`
+    ? `<div class="cf-work-events"><p class="hint">交办原文：${esc(t.body || t.title)}</p>${(detail.events || []).slice(0, 6).map(e => {
+        const fe = formatTraceEvent(e);
+        return `<div class="cf-work-ev-row"><span class="chip">${esc(fe.label)}</span><span>${esc(fe.text)}</span><small class="hint">${time(e.created)}</small></div>`;
+      }).join('')}</div>`
     : '';
   const bodyParts = [
     logHtml,

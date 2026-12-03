@@ -203,11 +203,24 @@ def main():
                 from workbench import stream_bus
                 stream_bus.start_stage(run_id, phase="直接回复", runner="model:deepseek", model="deepseek-flash", transport="native_stream")
                 stream_bus.publish(run_id, "text_delta", {"delta": "SSE 实时吐字验证："})
-                stream_bus.publish(run_id, "text_delta", {"delta": "首字毫秒级直出。"})
+                stream_bus.publish(run_id, "text_delta", {"delta": "首字毫秒级直出。\n\n| 板块 | 核心要点 |\n| --- | --- |\n| 定位与主流程 | 面向英语授课场景的个人学生，主链路覆盖录课、双语讲义与复习导出。 |\n| 三端职责与协同（A–F） | 三端均可独立完成录课、保存、回看、复习与导出，跨端回放需显式上传授权。 |\n| 技术与异常恢复（G、J、M） | 媒体落盘优先于 AI，断网或字幕断流不中断本地录课，恢复后按分片补录补译。 |"})
                 page.wait_for_function(
-                    "() => (document.getElementById('sessionLiveDraft')?.innerText || '').includes('首字毫秒级直出')",
-                    timeout=5000,
+                    "() => (document.getElementById('sessionLiveDraft')?.innerText || '').includes('技术与异常恢复')",
+                    timeout=6000,
                 )
+                tbl_trace_check = page.evaluate("""() => {
+                    const firstTd = document.querySelector('#sessionLiveDraft .doc-table td:first-child')?.getBoundingClientRect();
+                    const memFmt = formatTraceEvent({ kind: 'memory', body: JSON.stringify({ stage: 0, items: [{ summary: '历史核对' }] }) });
+                    const kbFmt = formatTraceEvent({ kind: 'knowledge', body: '本阶段知识版本：[{"source":"1","name":"PixRipple Wiki"}]' });
+                    return {
+                        col0Width: firstTd ? Math.round(firstTd.width) : 0,
+                        memFmt,
+                        kbFmt,
+                    };
+                }""")
+                assert tbl_trace_check["col0Width"] >= 120, f"Table col 0 crushed: {tbl_trace_check}"
+                assert tbl_trace_check["memFmt"]["label"] == "记忆" and "{" not in tbl_trace_check["memFmt"]["text"], tbl_trace_check
+                assert tbl_trace_check["kbFmt"]["text"] == "引用知识库：PixRipple Wiki", tbl_trace_check
                 page.screenshot(path=str(shot_dir / "02c-sse-live-stream-dark.png"))
                 stream_bus.clear(run_id)
 

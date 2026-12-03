@@ -16,7 +16,7 @@ import urllib.request
 
 from workbench import claude_client, native_agent, stream_bus
 from workbench.server import handler
-from workbench.store import Store, confirm, create_candidate, digest, now, task_phases
+from workbench.store import Store, confirm, create_candidate, digest, now, recover_orphaned_leases, task_phases
 
 
 class StreamingAndNativeAgentTests(unittest.TestCase):
@@ -87,6 +87,17 @@ class StreamingAndNativeAgentTests(unittest.TestCase):
             self.assertEqual(phases_auto, ["直接回复"])
             self.assertEqual(phases_explicit, ["交付草稿", "验收"])
             self.assertEqual(phases_target, ["交付草稿", "验收"])
+
+            # Verify startup orphan lease recovery immediately requeues interrupted running tasks without wasting tries
+            with store.tx() as db:
+                db.execute("UPDATE tasks SET status='running', lease='dead-lease', expires=?, tries=1 WHERE id=?", (now() + 150, cid_auto))
+                cnt = recover_orphaned_leases(db)
+                row = db.execute("SELECT status, lease, expires, tries FROM tasks WHERE id=?", (cid_auto,)).fetchone()
+            self.assertEqual(cnt, 1)
+            self.assertEqual(row["status"], "queued")
+            self.assertEqual(row["lease"], "")
+            self.assertEqual(row["expires"], 0)
+            self.assertEqual(row["tries"], 0)
 
     def test_sse_http_endpoint_streams_live_events(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

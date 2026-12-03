@@ -1229,6 +1229,20 @@ def _resolve_auto_agent(db, c, pool, atts, peer_contexts, *, is_plan: bool, is_r
     return choose(db, c["line"], c["flow"], c["stage"], pool_set)
 
 
+def recover_orphaned_leases(db) -> int:
+    """Immediately requeue tasks left in `running` from a terminated previous daemon process."""
+    stamp = now()
+    cur = db.execute(
+        """UPDATE tasks
+           SET status='queued', lease='', expires=0, reason='',
+               tries=CASE WHEN tries>0 THEN tries-1 ELSE 0 END,
+               updated=?
+           WHERE status='running'""",
+        (stamp,),
+    )
+    return int(cur.rowcount or 0)
+
+
 def claim(db, available, line=None, *, remote=False):
     stamp = now()
     db.execute("DELETE FROM meta WHERE key IN (SELECT 'archive:task:' || id FROM tasks WHERE status='waiting' AND wake>0 AND wake<=?)", (stamp,))

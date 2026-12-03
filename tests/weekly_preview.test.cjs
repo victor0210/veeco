@@ -61,6 +61,15 @@ test('markdown table assigns col-compact, col-wide, and alignment classes',()=>{
   assert.match(out,/<td class="col-right col-compact">自然结果<\/td>/);
   assert.match(out,/<td class="col-wide">175\+ 语言与方言 AI 视频翻译与配音，无需配音演员<\/td>/);
   assert.match(out,/<a class="md-code-link" href="https:\/\/www\.happyscribe\.com"/);
+  const twoCol=box.markdown([
+    '| 板块 | 核心要点 |',
+    '| --- | --- |',
+    '| 定位与主流程 | 面向英语授课场景的个人学生，主链路覆盖录课、双语讲义与复习导出。 |',
+    '| 技术与异常恢复（G、J、M） | 媒体落盘优先于 AI，断网不中断本地录课，恢复后按分片补录补译。 |',
+  ].join('\n'));
+  assert.match(twoCol,/<table class="doc-table is-two-col">/);
+  assert.match(twoCol,/<th class="col-label">板块<\/th>/);
+  assert.match(twoCol,/<td class="col-label">技术与异常恢复（G、J、M）<\/td>/);
 });
 
 test('markdown wraps safe local inline images in imgpreview trigger',()=>{

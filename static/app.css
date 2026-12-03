@@ -14350,3 +14350,35 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
   0%, 49% { opacity: 0.85; }
   50%, 100% { opacity: 0.12; }
 }
+
+/* Readable markdown table label columns (never crush first column into vertical slivers) */
+.doc-table th.col-label,
+.doc-table td.col-label {
+  min-width: 132px;
+  max-width: 210px;
+  width: 22%;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.doc-table.is-two-col th:first-child,
+.doc-table.is-two-col td:first-child {
+  min-width: 128px;
+  max-width: 220px;
+  width: 22%;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.doc-table th:first-child,
+.doc-table td:first-child {
+  min-width: 84px;
+}
+@media (max-width: 760px) {
+  .doc-table th.col-label,
+  .doc-table td.col-label,
+  .doc-table.is-two-col th:first-child,
+  .doc-table.is-two-col td:first-child {
+    min-width: 96px;
+    width: 28%;
+  }
+}

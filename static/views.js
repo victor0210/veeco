@@ -4310,10 +4310,12 @@ function markdown(text){
         const cls=[];
         if(aligns[idx])cls.push(aligns[idx]);
         if(maxLen[idx]>0&&maxLen[idx]<=12)cls.push('col-compact');
+        else if(maxLen[idx]>12&&maxLen[idx]<=24)cls.push('col-label');
         else if(isBody&&maxLen[idx]>=26)cls.push('col-wide');
         return cls.length?` class="${cls.join(' ')}"`:'';
       };
-      html.push('<div class="table-scroll"><table class="doc-table"><thead><tr>'+headRaw.map((x,idx)=>`<th${cellCls(idx,false)}>${inline(x)}</th>`).join('')+'</tr></thead><tbody>'+bodyRaw.map(r=>'<tr>'+r.map((x,idx)=>`<td${cellCls(idx,true)}>${inline(x)}</td>`).join('')+'</tr>').join('')+'</tbody></table></div>');continue;
+      const tblCls=colCount===2?'doc-table is-two-col':'doc-table';
+      html.push(`<div class="table-scroll"><table class="${tblCls}"><thead><tr>`+headRaw.map((x,idx)=>`<th${cellCls(idx,false)}>${inline(x)}</th>`).join('')+'</tr></thead><tbody>'+bodyRaw.map(r=>'<tr>'+r.map((x,idx)=>`<td${cellCls(idx,true)}>${inline(x)}</td>`).join('')+'</tr>').join('')+'</tbody></table></div>');continue;
     }
     const hMatch=s.match(/^(#{1,6})\s+(.+)$/);
     if(hMatch){

@@ -105,8 +105,13 @@ def main():
     if not secure and not ipaddress.ip_address(args.host).is_loopback:
         p.error("非回环地址必须指定 --cert 和 --key")
     from workbench import mcp_hub, providers
+    from workbench.store import recover_orphaned_leases
     with store.tx() as db:
         providers.sync_runtime_overrides(db)
+        if not args.no_worker:
+            recovered = recover_orphaned_leases(db)
+            if recovered:
+                print(f"已立即恢复 {recovered} 个重启前中断的运行中任务", flush=True)
     server = ThreadingHTTPServer((args.host,args.port),handler(store,secure,local_desktop=(args.host=="127.0.0.1" and not secure)))
     if not secure and ipaddress.ip_address(args.host).is_loopback:
         hub_tok = mcp_hub.ensure_runtime_hub_token()

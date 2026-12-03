@@ -833,9 +833,10 @@ function sessionView(){
         :'';
       const regularEvents=(detail.events||[]).filter(e=>e.kind!=='memory');
       const procEvents=regularEvents.length
-        ?`<div class="theater-trace-list">${regularEvents.map(e=>
-            `<div class="theater-trace-row"><span class="chip">${esc(e.kind)}</span><span>${esc((e.body||'').slice(0,220))}</span><small class="hint">${time(e.created)}</small></div>`
-          ).join('')}</div>`
+        ?`<div class="theater-trace-list">${regularEvents.map(e=>{
+            const fe=typeof formatTraceEvent==='function'?formatTraceEvent(e):{label:e.kind,text:String(e.body||'').slice(0,180)};
+            return `<div class="theater-trace-row"><span class="chip">${esc(fe.label)}</span><span>${esc(fe.text)}</span><small class="hint">${time(e.created)}</small></div>`;
+          }).join('')}</div>`
         :'';
       const procDetails=(procSteps||procEvents||memTraceHtml)
         ?`<details class="session-process-box cf-trace" id="sessionProcessDetails"><summary>执行与验收过程 (${(detail.steps||[]).length} 阶段) ›</summary>
@@ -942,7 +943,8 @@ function sessionView(){
         </details>`
       :'';
     const streamSnap=(typeof liveTaskStreams!=='undefined')?liveTaskStreams.get(t.id):null;
-    const liveDraftText=String(streamSnap?.text||'');
+    const rawStreamTxt=String(streamSnap?.text||'');
+    const liveDraftText=(typeof streamSnap?.shownLen==='number')?rawStreamTxt.slice(0,streamSnap.shownLen):rawStreamTxt;
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
       ?`<div id="sessionLiveDraft" class="session-live-draft reading${liveDraftText?'':' is-empty'}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveDraftText?`${renderOfficeRichText(t.flow,liveDraftText)}<span class="live-stream-caret" aria-hidden="true"></span>`:''}</div>`
       :'';
@@ -975,9 +977,10 @@ function sessionView(){
     }
 
     const eventsHtml=hasDelivery&&detail?.events?.length
-      ?`<details class="theater-trace cf-trace"><summary>执行轨迹与系统事件 (${detail.events.length}) ›</summary><div class="theater-trace-list cf-trace-body">${detail.events.map(e=>
-          `<div class="theater-trace-row"><span class="chip">${esc(e.kind)}</span><span>${esc((e.body||'').slice(0,220))}</span><small class="hint">${time(e.created)}</small></div>`
-        ).join('')}</div></details>`
+      ?`<details class="theater-trace cf-trace"><summary>执行轨迹与系统事件 (${detail.events.length}) ›</summary><div class="theater-trace-list cf-trace-body">${detail.events.map(e=>{
+          const fe=typeof formatTraceEvent==='function'?formatTraceEvent(e):{label:e.kind,text:String(e.body||'').slice(0,180)};
+          return `<div class="theater-trace-row"><span class="chip">${esc(fe.label)}</span><span>${esc(fe.text)}</span><small class="hint">${time(e.created)}</small></div>`;
+        }).join('')}</div></details>`
       :'';
 
     streamBody=`<div class="session-stream">

@@ -468,7 +468,8 @@ class _AcpWorker:
             t_prompt0 = time.monotonic()
 
             def _push_live(line_text: str) -> None:
-                clean_ln = " ".join(str(line_text or "").split()).strip()[:130]
+                norm = " ".join(str(line_text or "").split()).strip()
+                clean_ln = (norm[:199].rstrip() + "…") if len(norm) > 200 else norm
                 if not clean_ln:
                     return
                 if not live_lines or live_lines[-1] != clean_ln:
