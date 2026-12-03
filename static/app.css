@@ -2497,10 +2497,10 @@ html[data-theme="dark"] .cf-paused-msg,.skin-codex .cf-paused-msg{color:#E2E4EA}
 .cf-work-details[open]+.cf-work-live-line{display:none}
 .cf-work-live-line:hover,.cf-work-live-line:active{background:transparent;color:var(--bubble-ink,var(--ink))}
 .cf-work-live-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root{--cf-shimmer-base:#52525B;--cf-shimmer-peak:#B8BCC6}
-html[data-theme="dark"],.skin-codex{--cf-shimmer-base:#7E8594;--cf-shimmer-peak:#EAECEF}
-@keyframes cf-shimmer{0%{background-position:130% 50%}100%{background-position:-70% 50%}}
-.cf-work-live-line.is-shimmer .cf-work-live-text,.cf-step-row.is-running .cf-step-verb,.cf-step-row.is-thinking .cf-step-verb{color:var(--cf-shimmer-base);background-image:linear-gradient(100deg,var(--cf-shimmer-base) 0%,var(--cf-shimmer-base) 38%,var(--cf-shimmer-peak) 50%,var(--cf-shimmer-base) 62%,var(--cf-shimmer-base) 100%);background-size:240% 100%;background-repeat:no-repeat;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:cf-shimmer 3.4s linear infinite}
+:root{--cf-shimmer-base:#52525B;--cf-shimmer-peak:#A1A1AA}
+html[data-theme="dark"],.skin-codex{--cf-shimmer-base:#8B92A2;--cf-shimmer-peak:#F3F4F6}
+@keyframes cf-shimmer{0%{background-position:100% 50%}100%{background-position:0% 50%}}
+.cf-work-live-line.is-shimmer .cf-work-live-text,.cf-step-row.is-running .cf-step-verb,.cf-step-row.is-thinking .cf-step-verb{display:inline-block;color:var(--cf-shimmer-base);background-color:var(--cf-shimmer-base);background-image:linear-gradient(100deg,var(--cf-shimmer-base) 0%,var(--cf-shimmer-base) 40%,var(--cf-shimmer-peak) 50%,var(--cf-shimmer-base) 60%,var(--cf-shimmer-base) 100%);background-size:260% 100%;background-position:100% 50%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:cf-shimmer 3s linear infinite}
 @media(prefers-reduced-motion:reduce){.live-pulse-dot,.cf-work-live-line.is-shimmer .cf-work-live-text,.cf-step-row.is-running .cf-step-verb,.cf-step-row.is-thinking .cf-step-verb{animation:none!important;background-image:none!important;-webkit-text-fill-color:currentColor!important;color:var(--bubble-ink-2,var(--ink-2))}}
 .cf-work-body{margin-top:4px;padding:2px 0 4px;border-left:0;display:grid;gap:6px}
 .cf-work-stages .office-stages{display:flex;flex-wrap:wrap;gap:5px}
