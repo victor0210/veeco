@@ -257,6 +257,44 @@ class PlanParserAndNotchTests(unittest.TestCase):
             self.assertEqual(snap_custom["title"], "研发线周报草稿 · 2026-12-03")
             self.assertEqual(snap_custom["current_title"], "研发线周报草稿 · 2026-12-03")
 
+    def test_notch_auto_expand_config_partial_update_and_updated_at(self) -> None:
+        with self.store.tx() as db:
+            cfg0 = server.get_notch_config(db)
+            self.assertEqual(cfg0, {"enabled": True, "auto_expand": True})
+
+            st0 = server.build_notch_status(db, self.store.root)
+            self.assertTrue(st0["enabled"])
+            self.assertTrue(st0["auto_expand"])
+
+            # Toggling auto_expand off preserves enabled=True
+            cfg1 = server.set_notch_config(db, auto_expand=False)
+            self.assertEqual(cfg1, {"enabled": True, "auto_expand": False})
+
+            # Toggling enabled off preserves auto_expand=False
+            cfg2 = server.set_notch_config(db, False)
+            self.assertEqual(cfg2, {"enabled": False, "auto_expand": False})
+
+            # Restoring both
+            cfg3 = server.set_notch_config(db, True, auto_expand=True)
+            self.assertEqual(cfg3, {"enabled": True, "auto_expand": True})
+
+            cid = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="需要我拍板的任务",
+                    body="请确认发布渠道",
+                    flow="brief",
+                    agent="codex",
+                    reviewer="codex",
+                ),
+            )
+            st1 = server.build_notch_status(db, self.store.root)
+            cand_entry = next(x for x in st1["tasks"] if x["id"] == cid)
+            self.assertEqual(cand_entry["kind"], "candidate")
+            self.assertEqual(cand_entry["bucket"], "attention")
+            self.assertGreater(cand_entry["updated_at"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

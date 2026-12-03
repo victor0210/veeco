@@ -34,6 +34,9 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     ipcRenderer.on('veeco:navigate-task', (_ev, payload) => {
       try { cb('navigate-task', payload); } catch {}
     });
+    ipcRenderer.on('veeco:notch-config', (_ev, payload) => {
+      try { cb('notch-config', payload); } catch {}
+    });
     ipcRenderer.on('veeco:zoom', (_ev, payload) => {
       try { cb('zoom', payload); } catch {}
     });

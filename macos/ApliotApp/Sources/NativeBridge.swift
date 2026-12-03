@@ -12,6 +12,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, NSDraggingSource {
     var onOpenArtifactsRoot: (() -> Void)?
     var onRetryBackend: (() -> Void)?
     var onToggleNotchPet: ((Bool) -> Void)?
+    var onToggleNotchAutoExpand: ((Bool) -> Void)?
     var onWindowZoom: (() -> Void)?
 
     init(supervisor: BackendSupervisor, embeddedBrowser: EmbeddedBrowserController? = nil) {
@@ -154,7 +155,22 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, NSDraggingSource {
         case "setNotchPet":
             let enabled = (params["enabled"] as? Bool) ?? true
             onToggleNotchPet?(enabled)
+            if let autoExpand = params["auto_expand"] as? Bool {
+                onToggleNotchAutoExpand?(autoExpand)
+            }
             reply(reqId, ok: true, payload: ["ok": true, "enabled": enabled])
+
+        case "setNotchConfig":
+            if let enabled = params["enabled"] as? Bool {
+                onToggleNotchPet?(enabled)
+            }
+            if let autoExpand = params["auto_expand"] as? Bool {
+                onToggleNotchAutoExpand?(autoExpand)
+            }
+            reply(reqId, ok: true, payload: ["ok": true])
+
+        case "notchRefresh":
+            reply(reqId, ok: true, payload: ["ok": true])
 
         case "openServiceLog":
             let logURL = supervisor.serviceLogURL

@@ -1589,21 +1589,55 @@ async function dispatchNewSessionTask(rawText,opts={}){
     toast(err?.message||'下发失败');
   }
 }
+function _buildAttentionDigest(state){
+  if(!state||typeof state!=='object')return '';
+  const parts=[];
+  for(const c of state.candidates||[]){
+    if(c&&!c.archived_at)parts.push(`c:${c.id}:${c.created||0}`);
+  }
+  for(const g of state.pending_workflow_gates||[]){
+    if(g)parts.push(`g:${g.run_id}:${g.revision||0}`);
+  }
+  for(const t of state.tasks||[]){
+    if(!t||t.archived_at)continue;
+    const isWaitApproval=t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question');
+    if(t.status==='blocked'||isWaitApproval){
+      parts.push(`t:${t.id}:${t.status}:${t.reason||''}:${t.updated||0}`);
+    }
+  }
+  return parts.sort().join('|');
+}
 function notifyNativeTaskTransitions(prevState,nextState){
-  if(typeof window==='undefined'||!window.apliotNative?.isNative||!document.hidden)return;
-  const oldMap=new Map((prevState?.tasks||[]).map(t=>[t.id,t.status]));
+  if(typeof window==='undefined'||!window.apliotNative?.isNative)return;
+  if(prevState&&nextState&&_buildAttentionDigest(prevState)!==_buildAttentionDigest(nextState)){
+    notifyNativeNotchRefresh();
+  }
+  if(!document.hidden)return;
+  const oldMap=new Map((prevState?.tasks||[]).map(t=>[t.id,`${t.status}:${t.reason||''}`]));
   for(const t of nextState?.tasks||[]){
+    const curKey=`${t.status}:${t.reason||''}`;
     const was=oldMap.get(t.id);
-    if(!was||was===t.status)continue;
+    if(!was||was===curKey)continue;
     if(t.status==='done'){
       window.apliotNative.notify('任务已完成',t.current_title||t.title,t.id).catch(()=>{});
       break;
     }
-    if(t.status==='blocked'){
+    if(t.status==='blocked'||(t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question'))){
       window.apliotNative.notify('任务需要你拍板',t.current_title||t.title,t.id).catch(()=>{});
       break;
     }
   }
+}
+if(typeof window!=='undefined'){
+  window.onVeecoNotchConfig=function onVeecoNotchConfig(cfg){
+    if(!cfg||typeof cfg!=='object'||!data)return;
+    const prev=data.notch_pet||{};
+    const nextEnabled=typeof cfg.enabled==='boolean'?cfg.enabled:(prev.enabled!==false);
+    const nextAuto=typeof cfg.auto_expand==='boolean'?cfg.auto_expand:(prev.auto_expand!==false);
+    if(prev.enabled===nextEnabled&&prev.auto_expand===nextAuto)return;
+    data.notch_pet={...prev,enabled:nextEnabled,auto_expand:nextAuto};
+    render();
+  };
 }
 function buildArtifactPreviewBodyHtml(res,opts={}){
   const m=res.meta||{};
@@ -3289,10 +3323,19 @@ async function command(cmd,key,triggerEl=null){
     case 'togglenotchpet':{
       const next=!(data?.notch_pet?.enabled!==false);
       const r=await api('/api/notch/config',{enabled:next});
-      if(data)data.notch_pet={enabled:Boolean(r.enabled)};
+      if(data)data.notch_pet={...(data.notch_pet||{}),enabled:Boolean(r.enabled),auto_expand:r.auto_expand!==false};
       if(window.apliotNative?.setNotchPet)window.apliotNative.setNotchPet(Boolean(r.enabled)).catch(()=>{});
       render();
       toast(r.enabled?'已开启刘海屏 Agent 桌宠':'已隐藏刘海屏 Agent 桌宠');
+      break;}
+    case 'togglenotchautoexpand':{
+      const next=!(data?.notch_pet?.auto_expand!==false);
+      const r=await api('/api/notch/config',{auto_expand:next});
+      if(data)data.notch_pet={...(data.notch_pet||{}),enabled:r.enabled!==false,auto_expand:Boolean(r.auto_expand)};
+      if(window.apliotNative?.setNotchConfig)window.apliotNative.setNotchConfig({auto_expand:Boolean(r.auto_expand)}).catch(()=>{});
+      else if(window.apliotNative?.refreshNotch)window.apliotNative.refreshNotch().catch(()=>{});
+      render();
+      toast(r.auto_expand?'已开启新待处理消息自动展开':'已关闭新待处理消息自动展开');
       break;}
     case 'toggletheme':{const next=currentTheme()==='dark'?'light':'dark';applyTheme(next);render();toast(next==='dark'?'已切换暗色皮肤':'已切回浅色模式');break;}
     case 'settheme':{const next=key==='dark'?'dark':'light';applyTheme(next);render();toast(next==='dark'?'已切换暗色模式':'已切换浅色模式');break;}

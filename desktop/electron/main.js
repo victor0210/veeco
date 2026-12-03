@@ -99,6 +99,7 @@ let notchWin = null;
 let tray = null;
 let isQuitting = false;
 let notchEnabled = true;
+let notchAutoExpand = true;
 let notchExpanded = false;
 let notchPollTimer = null;
 
@@ -178,6 +179,41 @@ function httpGetJson(url, timeoutMs = 1500) {
     });
     req.on('error', reject);
     req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+  });
+}
+
+function httpPostJson(url, payload, timeoutMs = 1800) {
+  return new Promise((resolve, reject) => {
+    const raw = JSON.stringify(payload || {});
+    const u = new URL(url);
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname + u.search,
+        method: 'POST',
+        timeout: timeoutMs,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(raw),
+        },
+      },
+      res => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { body += chunk; });
+        res.on('end', () => {
+          if (res.statusCode && res.statusCode >= 400) {
+            return reject(new Error(`HTTP ${res.statusCode}`));
+          }
+          try { resolve(body ? JSON.parse(body) : {}); } catch (e) { reject(e); }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+    req.write(raw);
+    req.end();
   });
 }
 
@@ -638,13 +674,13 @@ function computeNotchGeometry(forceRefresh = false) {
   }
 
   const b = targetDisp.bounds;
-  const wingWidth = hasPhysicalNotch ? 78 : 0;
+  const wingWidth = hasPhysicalNotch ? 88 : 0;
   const collapsedWidth = hasPhysicalNotch
-    ? Math.min(Math.max(296, hardwareNotchWidth + wingWidth * 2), b.width - 24)
+    ? Math.min(Math.max(316, hardwareNotchWidth + wingWidth * 2), b.width - 24)
     : 248;
   const expandedWidth = hasPhysicalNotch
-    ? Math.min(Math.max(388, collapsedWidth + 72), b.width - 48)
-    : 344;
+    ? Math.min(Math.max(396, collapsedWidth + 64), b.width - 48)
+    : 356;
   const barHeight = hasPhysicalNotch ? Math.max(30, Math.round(safeTop) + 2) : 32;
 
   cachedNotchGeo = {
@@ -756,6 +792,46 @@ function setNotchEnabled(enabled) {
   refreshTrayMenu();
 }
 
+function emitNotchConfigToMain() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  try {
+    mainWin.webContents.send('veeco:notch-config', {
+      enabled: notchEnabled,
+      auto_expand: notchAutoExpand,
+    });
+  } catch {}
+}
+
+async function updateNotchConfig(patch = {}, { syncBackend = true, notifyMain = true } = {}) {
+  const body = {};
+  if (typeof patch.enabled === 'boolean') {
+    body.enabled = patch.enabled;
+    setNotchEnabled(patch.enabled);
+  }
+  if (typeof patch.auto_expand === 'boolean') {
+    body.auto_expand = patch.auto_expand;
+    notchAutoExpand = patch.auto_expand;
+    refreshTrayMenu();
+  }
+  if (syncBackend && Object.keys(body).length > 0) {
+    try {
+      const res = await httpPostJson(`${VEECO_BASE}/api/notch/config`, body, 1800);
+      if (typeof res?.enabled === 'boolean' && res.enabled !== notchEnabled) {
+        setNotchEnabled(res.enabled);
+      }
+      if (typeof res?.auto_expand === 'boolean' && res.auto_expand !== notchAutoExpand) {
+        notchAutoExpand = res.auto_expand;
+        refreshTrayMenu();
+      }
+      if (res?.notch && notchWin && !notchWin.isDestroyed() && notchEnabled && !hasNativeSwiftNotchHost()) {
+        notchWin.webContents.send('veeco:notch-data', res.notch);
+      }
+    } catch {}
+  }
+  if (notifyMain) emitNotchConfigToMain();
+  return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
+}
+
 async function pollNotchStatusOnce() {
   try {
     const data = await httpGetJson(`${VEECO_BASE}/api/notch/status`, 1800);
@@ -766,6 +842,11 @@ async function pollNotchStatusOnce() {
     }
     if (data && typeof data.enabled === 'boolean' && data.enabled !== notchEnabled) {
       setNotchEnabled(data.enabled);
+    }
+    if (data && typeof data.auto_expand === 'boolean' && data.auto_expand !== notchAutoExpand) {
+      notchAutoExpand = data.auto_expand;
+      refreshTrayMenu();
+      emitNotchConfigToMain();
     }
     if (notchWin && !notchWin.isDestroyed() && notchEnabled) {
       if (!notchWin.isVisible()) notchWin.showInactive();
@@ -954,7 +1035,14 @@ function refreshTrayMenu() {
       label: '刘海屏 Agent 桌宠',
       type: 'checkbox',
       checked: notchEnabled,
-      click: () => setNotchEnabled(!notchEnabled),
+      click: () => { updateNotchConfig({ enabled: !notchEnabled }).catch(() => {}); },
+    },
+    {
+      label: '新待处理消息自动展开',
+      type: 'checkbox',
+      checked: notchAutoExpand,
+      enabled: notchEnabled,
+      click: () => { updateNotchConfig({ auto_expand: !notchAutoExpand }).catch(() => {}); },
     },
     { type: 'separator' },
     {
@@ -998,6 +1086,9 @@ function registerIpcHandlers() {
     positionNotchWindow(notchExpanded);
   });
   ipcMain.on('veeco:notch-open-main', () => showMainWindow());
+  ipcMain.on('veeco:notch-set-auto-expand', (_ev, autoExpand) => {
+    updateNotchConfig({ auto_expand: Boolean(autoExpand) }).catch(() => {});
+  });
   ipcMain.on('veeco:notch-open-task', (_ev, payload) => {
     showMainWindow();
     if (mainWin && !mainWin.isDestroyed() && payload?.taskId) {
@@ -1103,8 +1194,19 @@ function registerIpcHandlers() {
         });
       }
       case 'setNotchPet': {
-        setNotchEnabled(Boolean(params.enabled));
-        return { ok: true, enabled: notchEnabled };
+        const patch = { enabled: Boolean(params.enabled) };
+        if (typeof params.auto_expand === 'boolean') patch.auto_expand = params.auto_expand;
+        await updateNotchConfig(patch, { syncBackend: false, notifyMain: false });
+        pollNotchStatusOnce();
+        return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
+      }
+      case 'setNotchConfig': {
+        const patch = {};
+        if (typeof params.enabled === 'boolean') patch.enabled = params.enabled;
+        if (typeof params.auto_expand === 'boolean') patch.auto_expand = params.auto_expand;
+        await updateNotchConfig(patch, { syncBackend: Boolean(params.syncBackend), notifyMain: false });
+        pollNotchStatusOnce();
+        return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
       }
       case 'notchRefresh': {
         pollNotchStatusOnce();

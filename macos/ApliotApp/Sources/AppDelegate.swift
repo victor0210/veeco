@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem!
     private var notchMenuItem: NSMenuItem!
+    private var notchAutoExpandMenuItem: NSMenuItem!
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var preZoomFrame: NSRect?
 
@@ -52,11 +53,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         bridge.onToggleNotchPet = { [weak self] enabled in
             self?.notchPet.setEnabled(enabled, syncBackend: false)
         }
+        bridge.onToggleNotchAutoExpand = { [weak self] autoExpand in
+            self?.notchPet.setAutoExpand(autoExpand, syncBackend: false)
+        }
         bridge.onWindowZoom = { [weak self] in
             self?.toggleWindowFillScreen()
         }
         notchPet.onEnabledChanged = { [weak self] enabled in
             self?.notchMenuItem?.state = enabled ? .on : .off
+            self?.notchAutoExpandMenuItem?.isEnabled = enabled
+        }
+        notchPet.onAutoExpandChanged = { [weak self] autoExpand in
+            self?.notchAutoExpandMenuItem?.state = autoExpand ? .on : .off
         }
         notchPet.onSelectTask = { [weak self] taskId, kind in
             guard let self else { return }
@@ -219,6 +227,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         notchMenuItem = NSMenuItem(title: "显示刘海屏 Agent 桌宠", action: #selector(toggleNotchPetFromMenu), keyEquivalent: "")
         notchMenuItem.state = notchPet.isEnabled ? .on : .off
         menu.addItem(notchMenuItem)
+        notchAutoExpandMenuItem = NSMenuItem(title: "新待处理消息自动展开", action: #selector(toggleNotchAutoExpandFromMenu), keyEquivalent: "")
+        notchAutoExpandMenuItem.state = notchPet.isAutoExpandEnabled ? .on : .off
+        notchAutoExpandMenuItem.isEnabled = notchPet.isEnabled
+        menu.addItem(notchAutoExpandMenuItem)
         menu.addItem(withTitle: "在 Finder 打开任务产物目录", action: #selector(openArtifactsFolder), keyEquivalent: "")
         menu.addItem(withTitle: "重新加载界面", action: #selector(reloadWorkbench), keyEquivalent: "")
         menu.addItem(withTitle: "重试启动本地服务", action: #selector(retryBackendLaunch), keyEquivalent: "")
@@ -434,6 +446,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     @objc private func toggleNotchPetFromMenu() {
         notchPet.setEnabled(!notchPet.isEnabled, syncBackend: true)
+    }
+
+    @objc private func toggleNotchAutoExpandFromMenu() {
+        notchPet.setAutoExpand(!notchPet.isAutoExpandEnabled, syncBackend: true)
     }
 
     @objc private func reloadWorkbench() {

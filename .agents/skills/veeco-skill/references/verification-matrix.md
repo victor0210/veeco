@@ -37,6 +37,7 @@ PYTHONPATH=. python3 tests/verify_settings_routing_menu_ui.py
 PYTHONPATH=. python3 tests/verify_workflow_smart_routing_ui.py
 PYTHONPATH=. python3 tests/verify_workflow_skills_ui.py
 PYTHONPATH=. python3 tests/verify_waves_ui.py
+PYTHONPATH=. python3 tests/verify_notch_auto_expand_ui.py
 PYTHONPATH=. python3 tests/ui_model_params_smoke.py
 
 # 6 分支进程级隔离并行全流程走查（输出 report.md / ai_review_brief.md / summary.json + 分支截图）

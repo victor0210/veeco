@@ -48,6 +48,7 @@ struct NotchTaskItem: Codable, Equatable, Sendable {
     let styleIdx: Int
     let shirt: String
     let accessory: String
+    let updatedAt: Int
     let elapsedSec: Int
 
     enum CodingKeys: String, CodingKey {
@@ -55,6 +56,7 @@ struct NotchTaskItem: Codable, Equatable, Sendable {
         case lineLabel = "line_label"
         case agentLabel = "agent_label"
         case styleIdx = "style_idx"
+        case updatedAt = "updated_at"
         case elapsedSec = "elapsed_sec"
     }
 
@@ -72,6 +74,7 @@ struct NotchTaskItem: Codable, Equatable, Sendable {
         styleIdx: Int = 0,
         shirt: String = "#2563EB",
         accessory: String = "headset",
+        updatedAt: Int = 0,
         elapsedSec: Int = 0
     ) {
         self.id = id
@@ -87,6 +90,7 @@ struct NotchTaskItem: Codable, Equatable, Sendable {
         self.styleIdx = styleIdx
         self.shirt = shirt
         self.accessory = accessory
+        self.updatedAt = updatedAt
         self.elapsedSec = elapsedSec
     }
 
@@ -105,6 +109,7 @@ struct NotchTaskItem: Codable, Equatable, Sendable {
         styleIdx = try c.decodeIfPresent(Int.self, forKey: .styleIdx) ?? 0
         shirt = try c.decodeIfPresent(String.self, forKey: .shirt) ?? "#2563EB"
         accessory = try c.decodeIfPresent(String.self, forKey: .accessory) ?? "none"
+        updatedAt = try c.decodeIfPresent(Int.self, forKey: .updatedAt) ?? 0
         elapsedSec = try c.decodeIfPresent(Int.self, forKey: .elapsedSec) ?? 0
     }
 
@@ -133,6 +138,7 @@ struct NotchAgentState: Codable, Equatable, Sendable {
 struct NotchStatusPayload: Codable, Equatable, Sendable {
     let ok: Bool
     let enabled: Bool
+    let autoExpand: Bool
     let requiresAgentSetup: Bool
     let pendingCount: Int
     let blockedCount: Int
@@ -145,6 +151,7 @@ struct NotchStatusPayload: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case ok, enabled, agents, tasks
+        case autoExpand = "auto_expand"
         case requiresAgentSetup = "requires_agent_setup"
         case pendingCount = "pending_count"
         case blockedCount = "blocked_count"
@@ -157,6 +164,7 @@ struct NotchStatusPayload: Codable, Equatable, Sendable {
     init(
         ok: Bool,
         enabled: Bool,
+        autoExpand: Bool = true,
         requiresAgentSetup: Bool,
         pendingCount: Int,
         blockedCount: Int,
@@ -169,6 +177,7 @@ struct NotchStatusPayload: Codable, Equatable, Sendable {
     ) {
         self.ok = ok
         self.enabled = enabled
+        self.autoExpand = autoExpand
         self.requiresAgentSetup = requiresAgentSetup
         self.pendingCount = pendingCount
         self.blockedCount = blockedCount
@@ -184,6 +193,7 @@ struct NotchStatusPayload: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        autoExpand = try c.decodeIfPresent(Bool.self, forKey: .autoExpand) ?? true
         requiresAgentSetup = try c.decodeIfPresent(Bool.self, forKey: .requiresAgentSetup) ?? false
         pendingCount = try c.decodeIfPresent(Int.self, forKey: .pendingCount) ?? 0
         blockedCount = try c.decodeIfPresent(Int.self, forKey: .blockedCount) ?? 0
@@ -1523,7 +1533,8 @@ final class NotchPetController {
     private var localMoveMonitor: Any?
 
     private var baseURL = URL(string: "http://127.0.0.1:8765")!
-    private var lastTaskStates: [String: String] = [:]
+    private var hasInitialSnapshot = false
+    private var seenAttentionStates: [String: String] = [:]
     private var currentGeometry = NotchGeometry(
         hasPhysicalNotch: false,
         windowFrame: NSRect(x: 0, y: 0, width: 520, height: 320),
@@ -1542,8 +1553,10 @@ final class NotchPetController {
     private var targetProgress: CGFloat = 0
 
     private(set) var isEnabled: Bool = true
+    private(set) var isAutoExpandEnabled: Bool = true
     var onSelectTask: ((String, String) -> Void)?
     var onEnabledChanged: ((Bool) -> Void)?
+    var onAutoExpandChanged: ((Bool) -> Void)?
 
     init() {
         NotificationCenter.default.addObserver(
@@ -1699,6 +1712,25 @@ final class NotchPetController {
         }
     }
 
+    func setAutoExpand(_ autoExpand: Bool, syncBackend: Bool = false) {
+        isAutoExpandEnabled = autoExpand
+        onAutoExpandChanged?(autoExpand)
+        if !autoExpand && hasAutoBubble {
+            hasAutoBubble = false
+            autoBubbleTimer?.invalidate()
+            autoBubbleTimer = nil
+            updateExpansionTarget()
+        }
+        if syncBackend {
+            let url = baseURL.appendingPathComponent("api/notch/config")
+            var req = URLRequest(url: url, timeoutInterval: 2.0)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["auto_expand": autoExpand])
+            URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        }
+    }
+
     private func ensurePanel() {
         if panel != nil { return }
         let geo = computeCurrentGeometry()
@@ -1814,6 +1846,7 @@ final class NotchPetController {
                     Task { @MainActor [weak self] in
                         self?.collapseGraceTimer = nil
                         self?.isHoverExpanded = false
+                        self?.hasAutoBubble = false
                         self?.updateExpansionTarget()
                     }
                 }
@@ -1912,19 +1945,34 @@ final class NotchPetController {
         if payload.enabled != isEnabled {
             setEnabled(payload.enabled, syncBackend: false)
         }
+        if payload.autoExpand != isAutoExpandEnabled {
+            setAutoExpand(payload.autoExpand, syncBackend: false)
+        }
         guard let cv = contentView else { return }
 
         var shouldAutoExpand = false
-        var nextStates: [String: String] = [:]
-        for item in payload.tasks {
+        var nextAttention: [String: String] = [:]
+        var hasFreshInitialAttention = false
+        for item in payload.tasks where item.bucket == "attention" || item.status == "blocked" || item.status == "pending" {
             let key = "\(item.kind):\(item.id)"
-            nextStates[key] = item.status
-            if let prev = lastTaskStates[key], prev != item.status,
-               item.status == "blocked" || item.status == "review" || item.status == "pending" {
-                shouldAutoExpand = true
+            let sig = "\(item.status):\(item.updatedAt):\(item.activity)"
+            nextAttention[key] = sig
+            if item.elapsedSec <= 30 {
+                hasFreshInitialAttention = true
             }
         }
-        lastTaskStates = nextStates
+        if !hasInitialSnapshot {
+            hasInitialSnapshot = true
+            if hasFreshInitialAttention {
+                shouldAutoExpand = true
+            }
+        } else {
+            for (key, sig) in nextAttention where seenAttentionStates[key] != sig {
+                shouldAutoExpand = true
+                break
+            }
+        }
+        seenAttentionStates = nextAttention
 
         cv.payload = payload
         let nextGeo = computeCurrentGeometry()
@@ -1932,16 +1980,14 @@ final class NotchPetController {
             relayoutFrame()
         }
 
-        if shouldAutoExpand {
+        if shouldAutoExpand && isAutoExpandEnabled {
             hasAutoBubble = true
-            updateExpansionTarget()
             autoBubbleTimer?.invalidate()
-            autoBubbleTimer = Timer.scheduledTimer(withTimeInterval: 5.5, repeats: false) { [weak self] _ in
-                Task { @MainActor in
-                    self?.hasAutoBubble = false
-                    self?.updateExpansionTarget()
-                }
-            }
+            autoBubbleTimer = nil
+            updateExpansionTarget()
+        } else if hasAutoBubble && nextAttention.isEmpty && !isHoverExpanded {
+            hasAutoBubble = false
+            updateExpansionTarget()
         }
         if isEnabled {
             cv.needsDisplay = true

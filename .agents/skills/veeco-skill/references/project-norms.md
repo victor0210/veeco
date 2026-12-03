@@ -132,6 +132,13 @@
 - **验证方式**：`node --check desktop/electron/main.js`、`bash -n scripts/veeco-electron`、`npm run pack:mac` 及实机 Quartz 窗口坐标（`Y = 0`）与真图复核。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)
 
+### `VEECO-DESK-002` · 刘海桌宠新待处理消息默认自动展开与多入口开关同步
+- **状态**：`active`
+- **适用范围**：`workbench/server.py`、`desktop/electron/{notch.html,main.js,notch_preload.js,preload.js}`、`macos/ApliotApp/Sources/{NotchPetController.swift,AppDelegate.swift,NativeBridge.swift}`、`static/{views.js,app.js,native_bridge.js}`
+- **规则**：`desktop:notch_pet` 配置须维护 `auto_expand`（默认 `true`，部分更新不得覆盖 `enabled`）；当检测到新的 `attention` 待处理项（待审批方案 `plan_confirm`、待答复提问 `agent_question`、执行受阻 `blocked`、新待确认线索 `candidate`、工作流人工门禁 `workflow_gate`）或既有项产生新变更指纹（`status + updated_at + activity`）且 `auto_expand=true` 时，顶部灵动岛必须自动展开提醒，待处理项清零且指针不在岛内时自动收起；必须在灵动岛抽屉底部、设置页「外观与界面」（`#set-sec-appearance`）、系统托盘菜单与 `⌘K` 速跳提供双向同步开关。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_plan_parser_and_notch.py`、`PYTHONPATH=. python3 tests/verify_notch_auto_expand_ui.py`。
+- **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
+
 ---
 
 ## 5. 浏览器池与远程桥接规范（`VEECO-BROW`）

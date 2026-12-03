@@ -61,6 +61,17 @@
     try {
       if (typeof refresh === 'function') await refresh(true);
       const explicit = String(kind || '').trim().toLowerCase();
+      if (explicit === 'workflow_gate') {
+        const wfId = cleanId.split(':', 1)[0];
+        if (typeof page !== 'undefined') page = 'workflow';
+        if (typeof myWorkflowsState !== 'undefined') {
+          myWorkflowsState.surface = 'my';
+          myWorkflowsState.viewMode = 'runs';
+        }
+        if (wfId && typeof _mwSelectWorkflow === 'function') _mwSelectWorkflow(wfId);
+        else if (typeof render === 'function') render();
+        return;
+      }
       let resolvedKind = explicit === 'candidate' ? 'candidate' : (explicit === 'task' ? 'task' : '');
       if (!resolvedKind && typeof data !== 'undefined' && data) {
         if (Array.isArray(data.tasks) && data.tasks.some(t => t && t.id === cleanId)) resolvedKind = 'task';
@@ -96,11 +107,18 @@
     }
   };
 
+  window.__apliotOnNotchConfig = function __apliotOnNotchConfig(payload) {
+    if (typeof window !== 'undefined' && typeof window.onVeecoNotchConfig === 'function') {
+      window.onVeecoNotchConfig(payload);
+    }
+  };
+
   if (isNative && typeof host.onEvent === 'function') {
     host.onEvent((type, payload) => {
       if (type === 'browser-event') window.__apliotNativeBrowserEvent(payload);
       else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(Boolean(payload));
       else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
+      else if (type === 'notch-config') window.__apliotOnNotchConfig(payload);
       else if (type === 'zoom') window.__apliotOnPageZoom(payload);
     });
   }
@@ -121,6 +139,7 @@
     }),
     openExternal: url => invoke('openExternal', { url: String(url || '') }),
     setNotchPet: enabled => invoke('setNotchPet', { enabled: Boolean(enabled) }),
+    setNotchConfig: cfg => invoke('setNotchConfig', cfg && typeof cfg === 'object' ? cfg : {}),
     refreshNotch: () => invoke('notchRefresh', {}),
     getZoom: () => invoke('getZoom', {}),
     setZoom: (op = 'reset', factor) => invoke('setZoom', {

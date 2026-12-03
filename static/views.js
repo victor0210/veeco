@@ -4959,6 +4959,7 @@ function settingsView(opts={}){
   const isModal=Boolean(opts?.modal);
   const sources=scoped(data.sources),targets=scoped(data.targets);
   const notchOn=data?.notch_pet?.enabled!==false;
+  const notchAutoExpand=data?.notch_pet?.auto_expand!==false;
   const notchRow={
     icon:ICONS.pet,
     name:'刘海屏 Agent 桌宠',
@@ -4968,6 +4969,16 @@ function settingsView(opts={}){
     hideChip:true,
     label:notchOn?'已开启':'已隐藏',
     action:`<button type="button" role="switch" aria-checked="${notchOn}" aria-label="刘海屏 Agent 桌宠开关" class="ap-switch ${notchOn?'is-on':''}" data-cmd="togglenotchpet"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`,
+  };
+  const notchAutoExpandRow={
+    icon:ICONS.bell,
+    name:'刘海桌宠 · 新待处理消息自动展开',
+    tag:notchAutoExpand?'默认展开':'仅悬停展开',
+    desc:notchOn?'收到新的待审批方案、待答复提问、待确认线索或执行受阻消息时，灵动岛自动展开提醒':'请先开启「刘海屏 Agent 桌宠」，开启后收到新的待处理消息将自动展开提醒',
+    tone:(notchOn&&notchAutoExpand)?'ok':'off',
+    hideChip:true,
+    label:notchAutoExpand?'自动展开':'已关闭',
+    action:`<button type="button" role="switch" aria-checked="${notchAutoExpand}" aria-label="新待处理消息自动展开开关" class="ap-switch ${notchAutoExpand?'is-on':''}" data-cmd="togglenotchautoexpand" ${notchOn?'':'disabled'}><span class="ap-switch-thumb" aria-hidden="true"></span></button>`,
   };
   const subHealth=data.subsystem_health||{};
   const degradedSubs=Object.entries(subHealth).filter(([,v])=>v&&v.status==='degraded').map(([k,v])=>({
@@ -5171,7 +5182,7 @@ function settingsView(opts={}){
     {id:'set-sec-appearance',navLabel:'外观与界面',navIcon:ICONS.palette,navCount:'',
       title:'外观与界面',desc:'统一配置全局颜色主题、任务会话阅读皮肤、刘海屏桌宠与界面语言',
       customBody:appearanceBody,
-      sections:[['',[notchRow,localeRow]]],
+      sections:[['',[notchRow,notchAutoExpandRow,localeRow]]],
       foot:''},
     {id:'set-sec-sources',navLabel:'消息来源',navIcon:ICONS.inbox,navCount:sources.length?String(sources.length):'',
       title:'消息来源',desc:'飞书群、周报或邮箱线索进入待确认池，经你确认才变正式任务',
@@ -5948,6 +5959,7 @@ function jump(){
   const quickActs=[
     ['🚀 初始化向导（启用本机 Agent · 扩展连接）','launchwizard',''],
     [data?.notch_pet?.enabled!==false?'🐾 隐藏刘海屏 Agent 桌宠':'🐾 显示刘海屏 Agent 桌宠','togglenotchpet',''],
+    [data?.notch_pet?.auto_expand!==false?'🔔 关闭刘海桌宠新待处理自动展开':'🔔 开启刘海桌宠新待处理自动展开','togglenotchautoexpand',''],
     ['🎨 装修像素办公室与皮肤工坊','diyopen',''],
     ['📱 连接手机端（扫码配对）','connectmobile',''],
     ['📁 全站文件产物库','artifacts',''],

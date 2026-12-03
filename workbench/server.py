@@ -434,14 +434,21 @@ def get_notch_config(db) -> dict:
         try:
             parsed = json.loads(row["value"])
             if isinstance(parsed, dict):
-                return {"enabled": bool(parsed.get("enabled", True))}
+                return {
+                    "enabled": bool(parsed.get("enabled", True)),
+                    "auto_expand": bool(parsed.get("auto_expand", True)),
+                }
         except (ValueError, TypeError):
             pass
-    return {"enabled": True}
+    return {"enabled": True, "auto_expand": True}
 
 
-def set_notch_config(db, enabled: bool) -> dict:
-    payload = {"enabled": bool(enabled)}
+def set_notch_config(db, enabled: bool | None = None, *, auto_expand: bool | None = None) -> dict:
+    cur = get_notch_config(db)
+    payload = {
+        "enabled": cur["enabled"] if enabled is None else bool(enabled),
+        "auto_expand": cur["auto_expand"] if auto_expand is None else bool(auto_expand),
+    }
     db.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
         (NOTCH_CONFIG_KEY, json.dumps(payload, ensure_ascii=False)),
@@ -535,11 +542,12 @@ def build_notch_status(db, store_root) -> dict:
 
     blocked_tasks = [t for t in active_tasks if t["status"] == "blocked"]
     waiting_approval_tasks = [t for t in active_tasks if _is_waiting_approval(t)]
+    pending_gates = my_workflows.list_pending_workflow_gates(db, limit=12)
     running_tasks = [
         t for t in active_tasks
         if t["status"] in ("running", "queued") or (t["status"] == "waiting" and not _is_waiting_approval(t))
     ]
-    pending_count = len(pending_cands) + len(waiting_approval_tasks)
+    pending_count = len(pending_cands) + len(waiting_approval_tasks) + len(pending_gates)
     blocked_count = len(blocked_tasks)
     running_count = len(running_tasks)
     review_count = len(unacked_done_tasks)
@@ -636,11 +644,12 @@ def build_notch_status(db, store_root) -> dict:
             "style_idx": av["style_idx"],
             "shirt": av["shirt"],
             "accessory": av["accessory"],
+            "updated_at": stamp,
             "elapsed_sec": max(0, cur_ts - stamp),
         }
 
     tasks_out: list[dict] = []
-    # 1) Attention / Approval items first (plan confirmation, agent questions, blocked tasks, pending candidates)
+    # 1) Attention / Approval items first (plan confirmation, agent questions, blocked tasks, pending candidates, workflow gates)
     for t in waiting_approval_tasks:
         is_plan = str(t.get("reason") or "").strip() == "plan_confirm"
         act = "执行方案待批准 · 点击审批" if is_plan else "等待你的答复 · 点击回复"
@@ -651,6 +660,30 @@ def build_notch_status(db, store_root) -> dict:
         tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="blocked", activity_txt=act, default_ag="codex"))
     for c in pending_cands:
         tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待审批 · 点击拍板派工", default_ag="ceo"))
+    for g in pending_gates:
+        glid = str(g.get("line") or "")
+        av = _resolve_notch_avatar("ceo", glid, layouts_map, default_agent="ceo")
+        gstamp = int(g.get("started_at") or cur_ts)
+        wf_name = str(g.get("workflow_name") or "自定义流程")
+        node_title = str(g.get("node_title") or "人工审核")
+        tasks_out.append({
+            "id": f"{g.get('workflow_id') or ''}:{g.get('run_id') or ''}",
+            "kind": "workflow_gate",
+            "bucket": "attention",
+            "status": "pending",
+            "title": _clip_notch_text(f"{wf_name} · {node_title}", 28),
+            "session_title": _clip_notch_text(wf_name, 28),
+            "activity": _clip_notch_text(str(g.get("gate_prompt") or "等待人工审核放行"), 36),
+            "line": glid,
+            "line_label": _clip_notch_text(line_names.get(glid, glid or "个人工作"), 12),
+            "agent": av["agent"],
+            "agent_label": av["label"],
+            "style_idx": av["style_idx"],
+            "shirt": av["shirt"],
+            "accessory": av["accessory"],
+            "updated_at": gstamp,
+            "elapsed_sec": max(0, cur_ts - gstamp),
+        })
 
     # 2) Running / Queued tasks
     for t in running_tasks:
@@ -676,6 +709,7 @@ def build_notch_status(db, store_root) -> dict:
     return {
         "ok": True,
         "enabled": cfg["enabled"],
+        "auto_expand": cfg["auto_expand"],
         "requires_agent_setup": len(enabled_clis) == 0,
         "pending_count": pending_count,
         "blocked_count": blocked_count,
@@ -2174,9 +2208,19 @@ def handler(store, secure=False, *, local_desktop=False):
                     if not post:
                         result = build_notch_status(db, store.root)
                     else:
-                        enabled = bool(data.get("enabled", True))
-                        set_notch_config(db, enabled)
-                        result = {"ok": True, "enabled": enabled, "notch": build_notch_status(db, store.root)}
+                        has_en = isinstance(data, dict) and "enabled" in data
+                        has_ae = isinstance(data, dict) and "auto_expand" in data
+                        cfg = set_notch_config(
+                            db,
+                            bool(data.get("enabled", True)) if (has_en or not has_ae) else None,
+                            auto_expand=bool(data.get("auto_expand", True)) if has_ae else None,
+                        )
+                        result = {
+                            "ok": True,
+                            "enabled": cfg["enabled"],
+                            "auto_expand": cfg["auto_expand"],
+                            "notch": build_notch_status(db, store.root),
+                        }
                 elif post and path == "/api/tab-bridge/snapshot" and not secure:
                     result = tab_bridge.push_tab_snapshot(
                         db,

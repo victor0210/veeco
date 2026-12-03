@@ -1,0 +1,268 @@
+"""Playwright E2E + screenshot verification for Notch auto-expand on new pending items & toggle switches."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from workbench import providers
+from workbench.server import handler
+from workbench.store import Store
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+NOTCH_HTML = REPO_ROOT / "desktop" / "electron" / "notch.html"
+
+
+def run() -> None:
+    out_dir = Path(os.environ.get("VEECO_SHOTS_DIR", "/tmp/veeco-notch-auto-expand-shots"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp))
+        with patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe in ("codex", "antigravity") else None):
+            with store.tx() as db:
+                providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
+                providers.save_cli_settings(db, store.root, {"agent": "antigravity", "enabled": True})
+                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{httpd.server_port}"
+
+            try:
+                with patch("workbench.server.desktop.owner_browser", return_value=True), sync_playwright() as pw:
+                    browser = pw.chromium.launch(headless=True)
+
+                    # --- Part 1: Electron notch.html behavior & visual verification ---
+                    notch_ctx = browser.new_context(viewport={"width": 440, "height": 260}, device_scale_factor=2)
+                    np = notch_ctx.new_page()
+                    notch_errs: list[str] = []
+                    np.on("pageerror", lambda e: notch_errs.append(str(e)))
+                    np.add_init_script(
+                        """
+                        window.__ipcEvents = [];
+                        window.veecoNotch = {
+                          onStatus: () => {},
+                          onGeometry: () => {},
+                          setExpanded: (expanded, height) => window.__ipcEvents.push({ type: 'expand', expanded, height }),
+                          setAutoExpand: (val) => window.__ipcEvents.push({ type: 'auto_expand', val }),
+                          openMain: () => window.__ipcEvents.push({ type: 'open_main' }),
+                          openTask: (tid, kind) => window.__ipcEvents.push({ type: 'open_task', tid, kind }),
+                        };
+                        """
+                    )
+                    np.goto(NOTCH_HTML.as_uri())
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.applyGeometry({
+                          hasPhysicalNotch: true,
+                          hardwareNotchWidth: 180,
+                          collapsedWidth: 356,
+                          expandedWidth: 420,
+                          barHeight: 34,
+                        })"""
+                    )
+                    # 1) Initial idle state -> stays collapsed
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 0, attention_count: 0, review_count: 0,
+                          tasks: [],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert np.evaluate("() => window.__veecoNotchTest.isAutoExpand()") is True
+
+                    # 2) Running task arrives -> still stays collapsed
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 1, attention_count: 0, review_count: 0,
+                          tasks: [{
+                            id: 't-run-1', kind: 'task', bucket: 'running', status: 'running',
+                            title: '搭建 Agent 自动调度体系', agent: 'codex', agent_label: 'Codex',
+                            activity: '正在编写并校验回归断言…', updated_at: 1700000100, elapsed_sec: 5
+                          }],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    np.screenshot(path=str(out_dir / "01-notch-collapsed-running.png"))
+
+                    # 3) Task becomes blocked / needs user action -> MUST auto-expand!
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 0, attention_count: 1, blocked_count: 1, pending_count: 0, review_count: 0,
+                          tasks: [{
+                            id: 't-run-1', kind: 'task', bucket: 'attention', status: 'blocked',
+                            title: '搭建 Agent 自动调度体系', agent: 'codex', agent_label: 'Codex',
+                            activity: '等待你的确认或补充信息', updated_at: 1700000120, elapsed_sec: 1
+                          }],
+                        })"""
+                    )
+                    np.wait_for_timeout(180)
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
+                    assert np.locator("#autoExpandBtn").get_attribute("aria-checked") == "true"
+                    expand_evts = np.evaluate("() => window.__ipcEvents.filter(x => x.type === 'expand' && x.expanded)")
+                    assert len(expand_evts) >= 1 and expand_evts[-1]["height"] >= 110, expand_evts
+                    np.screenshot(path=str(out_dir / "02-notch-auto-expanded-attention.png"))
+
+                    # 4) Attention cleared externally -> MUST auto-collapse when pointer is outside!
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 1, attention_count: 0, review_count: 0,
+                          tasks: [{
+                            id: 't-run-1', kind: 'task', bucket: 'running', status: 'running',
+                            title: '搭建 Agent 自动调度体系', agent: 'codex', agent_label: 'Codex',
+                            activity: '继续推进执行中…', updated_at: 1700000150, elapsed_sec: 2
+                          }],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+
+                    # 5) Hover open -> click in-island auto-expand switch OFF -> verify IPC & non-expansion on new pending
+                    np.locator("#island").hover()
+                    np.wait_for_timeout(120)
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
+                    np.locator("#autoExpandBtn").click()
+                    assert np.locator("#autoExpandBtn").get_attribute("aria-checked") == "false"
+                    ae_evts = np.evaluate("() => window.__ipcEvents.filter(x => x.type === 'auto_expand')")
+                    assert ae_evts and ae_evts[-1]["val"] is False, ae_evts
+                    np.screenshot(path=str(out_dir / "03-notch-switch-off.png"))
+
+                    # Move mouse out so it collapses
+                    np.mouse.move(1, 250)
+                    np.wait_for_timeout(340)
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+
+                    # New pending item arrives while auto_expand=false -> must NOT auto-expand
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: false,
+                          running_count: 0, attention_count: 1, pending_count: 1, review_count: 0,
+                          tasks: [{
+                            id: 'c-new-1', kind: 'candidate', bucket: 'attention', status: 'pending',
+                            title: '飞书群新线索待拍板', agent: 'ceo', agent_label: 'CEO',
+                            activity: '待审批 · 点击拍板派工', updated_at: 1700000200, elapsed_sec: 1
+                          }],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert not notch_errs, notch_errs
+                    notch_ctx.close()
+
+                    # --- Part 2: Workbench Settings (Light, Dark, Quick Jump, Mobile 390x844) ---
+                    desk_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+                    p = desk_ctx.new_page()
+                    page_errs: list[str] = []
+                    p.on("pageerror", lambda e: page_errs.append(str(e)))
+                    p.on(
+                        "console",
+                        lambda m: page_errs.append(m.text)
+                        if m.type == "error" and "status of 401" not in m.text
+                        else None,
+                    )
+
+                    p.goto(base)
+                    p.locator("#sidebar").wait_for(state="visible")
+                    p.get_by_role("button", name="接入与设置").click()
+                    p.locator("#settingsModalRoot").wait_for(state="visible")
+                    p.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-appearance"]').click()
+                    p.locator("#settingsModalRoot #set-sec-appearance").wait_for(state="visible")
+
+                    auto_sw = p.locator('#settingsModalRoot #set-sec-appearance [data-cmd="togglenotchautoexpand"]')
+                    pet_sw = p.locator('#settingsModalRoot #set-sec-appearance [data-cmd="togglenotchpet"]')
+                    assert auto_sw.count() == 1
+                    assert pet_sw.count() == 1
+                    assert auto_sw.get_attribute("aria-checked") == "true"
+
+                    p.evaluate("document.documentElement.dataset.theme = 'light'")
+                    p.wait_for_timeout(100)
+                    p.screenshot(path=str(out_dir / "04-settings-appearance-light.png"))
+
+                    # Toggle auto_expand OFF via Settings switch -> check API persistence
+                    with p.expect_response(lambda r: r.url.endswith("/api/notch/config") and r.status == 200) as cfg_resp:
+                        auto_sw.click()
+                    res_json = cfg_resp.value.json()
+                    assert res_json["enabled"] is True and res_json["auto_expand"] is False, res_json
+                    assert auto_sw.get_attribute("aria-checked") == "false"
+
+                    # Toggle auto_expand back ON + inspect Dark mode
+                    with p.expect_response(lambda r: r.url.endswith("/api/notch/config") and r.status == 200) as cfg_resp2:
+                        auto_sw.click()
+                    res_json2 = cfg_resp2.value.json()
+                    assert res_json2["enabled"] is True and res_json2["auto_expand"] is True, res_json2
+                    assert auto_sw.get_attribute("aria-checked") == "true"
+
+                    p.evaluate("document.documentElement.dataset.theme = 'dark'")
+                    p.wait_for_timeout(100)
+                    p.screenshot(path=str(out_dir / "05-settings-appearance-dark.png"))
+
+                    # Check zero bare visible <select> outside richPicker
+                    bare_selects = p.evaluate(
+                        """() => Array.from(document.querySelectorAll('select')).filter(s => {
+                          if (s.closest('.select-pill.is-custom-picker')) return false;
+                          const st = getComputedStyle(s);
+                          if (st.display === 'none' || st.visibility === 'hidden') return false;
+                          const r = s.getBoundingClientRect();
+                          return r.width > 2 && r.height > 2;
+                        }).length"""
+                    )
+                    assert bare_selects == 0, f"Found {bare_selects} bare selects"
+
+                    # Quick Jump Cmd+K check
+                    p.keyboard.press("Escape")
+                    p.locator("#settingsModalRoot").wait_for(state="hidden")
+                    p.keyboard.press("Meta+k" if os.uname().sysname == "Darwin" else "Control+k")
+                    p.locator("dialog#modal.dialog-jump").wait_for(state="visible")
+                    p.get_by_label("搜索页面、流程或任务").fill("自动展开")
+                    p.wait_for_timeout(80)
+                    assert p.locator('#jumpResults [data-cmd="togglenotchautoexpand"]').count() == 1
+                    p.screenshot(path=str(out_dir / "06-quick-jump-auto-expand.png"))
+                    assert not page_errs, page_errs
+                    desk_ctx.close()
+
+                    # Mobile 390x844 Settings Appearance check
+                    mob_ctx = browser.new_context(
+                        viewport={"width": 390, "height": 844},
+                        device_scale_factor=2,
+                        is_mobile=True,
+                        has_touch=True,
+                    )
+                    mp = mob_ctx.new_page()
+                    mob_errs: list[str] = []
+                    mp.on("pageerror", lambda e: mob_errs.append(str(e)))
+                    mp.on(
+                        "console",
+                        lambda m: mob_errs.append(m.text)
+                        if m.type == "error" and "status of 401" not in m.text
+                        else None,
+                    )
+                    mp.goto(base)
+                    mp.wait_for_load_state("networkidle")
+                    mp.evaluate("() => { settingsSection = 'set-sec-appearance'; page = 'settings'; render(); }")
+                    mp.locator("#set-sec-appearance [data-cmd='togglenotchautoexpand']").wait_for(state="visible")
+                    assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                    mp.locator("#set-sec-appearance [data-cmd='togglenotchautoexpand']").scroll_into_view_if_needed()
+                    mp.wait_for_timeout(80)
+                    mp.screenshot(path=str(out_dir / "07-mobile-settings-appearance.png"))
+                    assert not mob_errs, mob_errs
+                    mob_ctx.close()
+
+                    browser.close()
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    print("ALL_NOTCH_AUTO_EXPAND_CHECKS_PASSED")
+
+
+if __name__ == "__main__":
+    run()
