@@ -6967,26 +6967,13 @@ function renderOfficeTheater(g, avail) {
       </div>`
       : `<div class="theater-stream-inner">
         <article class="theater-msg is-delivery">
-          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow, digest.cleanedBody)}</div>
+          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>
         </article>
         <details class="theater-audit-box"><summary>✓ 验收通过依据与 SHA-256 校验码</summary>
           ${reviewStep ? `<div class="reading">${renderOfficeRichText('brief', reviewStep.output)}</div>` : ''}
           <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
         </details>
-        ${digest.headline ? `<article class="theater-conclusion">
-          <div class="conc-head">
-            <div class="conc-head-left">
-              <span class="conc-badge-ico" aria-hidden="true">${ICONS.spark}</span>
-              <strong class="conc-title">核心结论</strong>
-            </div>
-            <div class="conc-head-meta">
-              <span class="conc-meta-item" title="执行引擎">${typeof vendorIconHtml === 'function' ? vendorIconHtml(eng, profAlias) : ICONS.cpu}<span>${esc(profAlias)}</span></span>
-              <span class="conc-meta-item" title="交付位置">${ICONS.laptop}<span>${esc(detail.release?.destination || '本工作台')}</span></span>
-              <span class="conc-meta-item conc-time" title="交付时间">${ICONS.clock}<span>${time(detail.delivery.created)}</span></span>
-            </div>
-          </div>
-          <p class="conc-body">${esc(digest.headline)}</p>
-        </article>` : ''}
+        <div class="cf-trace-line">${esc(profAlias)} · ${esc(detail.release?.destination || '本工作台')} · ${time(detail.delivery.created)}</div>
       </div>`)
     : `<div class="theater-stream-inner">
         <article class="theater-msg is-user">
@@ -7470,20 +7457,7 @@ function renderOfficeInspector(g, avail) {
     const digest = extractResultDigest(detail.delivery.body);
     const reviewStep = (!isQuick && steps.length > 1) ? (detail.steps || []).find(s => s.stage === steps.length - 1) : null;
     let bodyHtml = '';
-    if (rTab === 'summary') {
-      if (isQuick) {
-        bodyHtml = `<div class="office-drawer-doc reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>`;
-      } else {
-        const bodyMain = t.flow === 'archive' ? detail.delivery.body : digest.mainBody;
-        bodyHtml = `${digest.headline ? `<div class="office-conclusion-card">
-          <span class="office-conclusion-tag">${ICONS.spark}<span>核心结论</span></span>
-          <p class="office-conclusion-headline">${esc(digest.headline)}</p>
-          ${digest.highlights.length && !bodyMain ? `<ul class="office-conclusion-ul">${digest.highlights.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}
-        </div>` : ''}
-        ${bodyMain ? `<div class="office-drawer-doc reading">${renderOfficeRichText(t.flow, bodyMain)}</div>` : ''}
-        ${digest.metaBody ? `<details class="briefing-meta"><summary>查看数据来源与备注</summary><div class="reading">${renderOfficeRichText(t.flow, digest.metaBody)}</div></details>` : ''}`;
-      }
-    } else if (rTab === 'full') {
+    if (rTab === 'summary' || rTab === 'full') {
       bodyHtml = `<div class="office-drawer-doc reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>`;
     } else {
       bodyHtml = `${t.criteria ? `<div class="block-lite"><strong>验收条件</strong><p class="hint">${esc(t.criteria)}</p></div>` : ''}
@@ -7897,22 +7871,19 @@ function renderOfficeBriefingBubble(g, avail) {
           <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>
         </div>`;
       } else {
-        const digest = extractResultDigest(detail.delivery.body);
         const reviewStep = steps.length > 1 ? (detail.steps || []).find(s => s.stage === steps.length - 1) : null;
         bodyHtml = `<div class="cf-agent">
           ${planCardHtml}
           ${todoCardHtml}
+          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, detail.delivery.body)}</div>
           <details class="briefing-meta cf-trace">
-            <summary>${esc(profAlias)} 已核对 · 依据与校验 ›</summary>
+            <summary>${esc(profAlias)} · ${time(detail.delivery.created)} · 依据与校验 ›</summary>
             <div class="cf-trace-body">
-              ${digest.metaBody ? `<div class="reading">${renderOfficeRichText(t.flow, digest.metaBody)}</div>` : ''}
               ${reviewStep ? `<div class="reading">${renderOfficeRichText('brief', reviewStep.output)}</div>` : ''}
               ${t.criteria ? `<p class="hint">验收条件：${esc(t.criteria)}</p>` : ''}
               <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
             </div>
           </details>
-          ${digest.headline ? `<div class="cf-lead">${esc(digest.headline)}</div>` : ''}
-          ${digest.mainBody ? `<div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, digest.mainBody)}</div>` : ''}
         </div>`;
       }
     } else {

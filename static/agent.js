@@ -756,9 +756,8 @@ function sessionView(){
   let streamBody='';
   if(hasDelivery){
     const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
-    const digest=extractResultDigest(detail.delivery.body);
     const reviewStep=(!isQuick&&steps.length>1)?(detail.steps||[]).find(s=>s.stage===steps.length-1):null;
-    const bodyContent=isQuick?detail.delivery.body:(t.flow==='archive'?detail.delivery.body:digest.mainBody);
+    const bodyContent=detail.delivery.body;
     const curAsk=roundCount>1?(latestUser?.text||t.body||t.title):t.title;
     const rawPromptText=(latestUser?.text||t.body||t.title||'').trim();
     const needPromptDetails=rawPromptText!==String(curAsk||'').trim()||Boolean(customCriteria)||hasExtDest;
@@ -873,27 +872,13 @@ function sessionView(){
         <div class="session-trace-row">
           <details class="theater-audit-box cf-trace"><summary>依据与校验 ›</summary>
             <div class="cf-trace-body">
-              ${digest.metaBody?`<div class="reading">${renderOfficeRichText(t.flow,digest.metaBody)}</div>`:''}
               ${reviewStep?`<div class="reading">${renderOfficeRichText('brief',reviewStep.output)}</div>`:''}
               <div class="theater-hash"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div>
             </div>
           </details>
           ${procDetails}
         </div>
-        <article class="theater-conclusion">
-          <div class="conc-head">
-            <div class="conc-head-left">
-              <span class="conc-badge-ico" aria-hidden="true">${ICONS.spark}</span>
-              <strong class="conc-title">核心结论</strong>
-            </div>
-            <div class="conc-head-meta">
-              <span class="conc-meta-item" title="执行引擎">${engIcon}<span>${esc(profAlias)}</span></span>
-              ${hasExtDest?`<span class="conc-meta-item" title="交付位置">${ICONS.laptop}<span>${esc(destLabel)}</span></span>`:''}
-              <span class="conc-meta-item conc-time" title="交付时间">${ICONS.clock}<span>${time(detail.delivery.created)}</span></span>
-            </div>
-          </div>
-          ${digest.headline?`<p class="conc-body">${esc(digest.headline)}</p>`:''}
-        </article>
+        <div class="cf-trace-line">${engIcon}<span>${esc(profAlias)}</span>${hasExtDest?` · ${esc(destLabel)}`:''} · ${time(detail.delivery.created)}</div>
         ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}

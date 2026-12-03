@@ -813,7 +813,7 @@ class OfficeTests(unittest.TestCase):
             "shared": [],
         }
         worker_prompt = _build_prompt(job, full_local=True, last=False, prompt_atts=[])
-        self.assertIn("**核心结论**", worker_prompt)
+        self.assertNotIn("第 1 行直接写 `**核心结论**`", worker_prompt)
         self.assertIn("### 依据与备注", worker_prompt)
         self.assertIn("curl", worker_prompt)
         self.assertIn("**加粗**", worker_prompt)
