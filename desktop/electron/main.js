@@ -103,6 +103,7 @@ let notchAutoExpand = true;
 let notchExpanded = false;
 let notchPollTimer = null;
 let activeMainViewKeys = new Set();
+let hideAfterExitFullScreen = false;
 
 let sharedSession = null;
 let cleanChromeUA = '';
@@ -403,6 +404,9 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
   });
 
   attachContextMenu(wc);
+  wc.on('before-input-event', (event, input) => {
+    handleCloseWindowShortcut(event, input);
+  });
 
   const onUpdate = () => emitBrowserState();
   wc.on('did-start-loading', onUpdate);
@@ -1039,9 +1043,18 @@ function setupApplicationMenu() {
       submenu: [
         { label: '最小化', role: 'minimize' },
         { label: '缩放', role: 'zoom' },
+        {
+          label: '关闭窗口',
+          accelerator: 'CommandOrControl+W',
+          click: () => hideMainWindow(),
+        },
         ...(isMac
-          ? [{ type: 'separator' }, { label: '前置全部窗口', role: 'front' }]
-          : [{ label: '关闭窗口', role: 'close' }]),
+          ? [
+              { type: 'separator' },
+              { label: '打开工作台', click: () => showMainWindow() },
+              { label: '前置全部窗口', role: 'front' },
+            ]
+          : []),
       ],
     },
   ];
@@ -1071,7 +1084,36 @@ function applyAppBranding() {
   setupApplicationMenu();
 }
 
+function hideMainWindow() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  if (process.platform === 'darwin') {
+    if (mainWin.isFullScreen()) {
+      hideAfterExitFullScreen = true;
+      mainWin.setFullScreen(false);
+      return;
+    }
+    hideAfterExitFullScreen = false;
+    mainWin.hide();
+    return;
+  }
+  mainWin.close();
+}
+
+function handleCloseWindowShortcut(event, input) {
+  if (!input || input.type !== 'keyDown' || input.alt || input.shift) return false;
+  const mod = process.platform === 'darwin'
+    ? (input.meta && !input.control)
+    : (input.control && !input.meta);
+  if (mod && String(input.key || '').toLowerCase() === 'w') {
+    event.preventDefault();
+    hideMainWindow();
+    return true;
+  }
+  return false;
+}
+
 function showMainWindow() {
+  hideAfterExitFullScreen = false;
   if (!mainWin || mainWin.isDestroyed()) {
     createMainWindow().catch(() => {});
     return;
@@ -1122,7 +1164,7 @@ function setupTrayAndShortcuts() {
   try {
     globalShortcut.register('CommandOrControl+Shift+V', () => {
       if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && mainWin.isFocused()) {
-        mainWin.hide();
+        hideMainWindow();
       } else {
         showMainWindow();
       }
@@ -1401,9 +1443,18 @@ async function createMainWindow() {
   });
 
   mainWin.on('enter-full-screen', () => mainWin.webContents.send('veeco:fullscreen', true));
-  mainWin.on('leave-full-screen', () => mainWin.webContents.send('veeco:fullscreen', false));
+  mainWin.on('leave-full-screen', () => {
+    mainWin.webContents.send('veeco:fullscreen', false);
+    if (hideAfterExitFullScreen) {
+      hideAfterExitFullScreen = false;
+      if (mainWin && !mainWin.isDestroyed()) {
+        mainWin.hide();
+      }
+    }
+  });
   mainWin.on('resize', () => applyVisibleBounds());
   mainWin.webContents.on('before-input-event', (event, input) => {
+    if (handleCloseWindowShortcut(event, input)) return;
     if (input.type !== 'keyDown' || input.alt) return;
     const mod = process.platform === 'darwin' ? (input.meta && !input.control) : (input.control && !input.meta);
     if (!mod) return;
@@ -1429,7 +1480,7 @@ async function createMainWindow() {
   mainWin.on('close', ev => {
     if (process.platform === 'darwin' && !isQuitting) {
       ev.preventDefault();
-      mainWin.hide();
+      hideMainWindow();
     }
   });
   mainWin.on('closed', () => {

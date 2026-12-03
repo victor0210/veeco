@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -364,6 +365,32 @@ class PlanParserAndNotchTests(unittest.TestCase):
             self.assertEqual(server.build_notch_status(db, self.store.root)["pending_count"], 0)
             c_row = db.execute("SELECT status FROM candidates WHERE id=?", (cand_id,)).fetchone()
             self.assertEqual(c_row["status"], "pending")
+
+    def test_desktop_close_window_shortcut_hides_main_window(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        electron_main = repo_root / "desktop" / "electron" / "main.js"
+        swift_delegate = repo_root / "macos" / "ApliotApp" / "Sources" / "AppDelegate.swift"
+
+        chk = subprocess.run(
+            ["node", "--check", str(electron_main)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+
+        js_src = electron_main.read_text(encoding="utf-8")
+        self.assertIn("accelerator: 'CommandOrControl+W'", js_src)
+        self.assertIn("function hideMainWindow()", js_src)
+        self.assertIn("function handleCloseWindowShortcut(event, input)", js_src)
+        # Both main window webContents and embedded browser WebContentsView must wire Cmd/Ctrl+W to hideMainWindow
+        self.assertGreaterEqual(js_src.count("handleCloseWindowShortcut(event, input)"), 2)
+        self.assertIn("mainWin.setFullScreen(false)", js_src)
+
+        swift_src = swift_delegate.read_text(encoding="utf-8")
+        self.assertIn('action: #selector(hideMainWindow), keyEquivalent: "w"', swift_src)
+        self.assertIn("@objc private func hideMainWindow()", swift_src)
+        self.assertIn("hideAfterExitFullScreen = true", swift_src)
 
 
 if __name__ == "__main__":

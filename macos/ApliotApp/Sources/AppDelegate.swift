@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var notchAutoExpandMenuItem: NSMenuItem!
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var preZoomFrame: NSRect?
+    private var hideAfterExitFullScreen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -115,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil)
+        hideMainWindow()
         return false
     }
 
@@ -143,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         fileMenu.addItem(homeItem)
         fileMenu.addItem(withTitle: "重新加载工作台", action: #selector(reloadWorkbench), keyEquivalent: "r")
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(hideMainWindow), keyEquivalent: "w")
 
         // Critical for WKWebView: programmatic AppKit apps need an Edit menu for Cmd+C/V/X/A/Z.
         let editItem = NSMenuItem()
@@ -380,7 +381,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.loadHTMLString(html, baseURL: nil)
     }
 
+    @objc private func hideMainWindow() {
+        guard let win = window else { return }
+        if win.styleMask.contains(.fullScreen) {
+            hideAfterExitFullScreen = true
+            win.toggleFullScreen(nil)
+            return
+        }
+        hideAfterExitFullScreen = false
+        win.orderOut(nil)
+    }
+
     @objc private func showMainWindow() {
+        hideAfterExitFullScreen = false
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -438,6 +451,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func windowDidExitFullScreen(_ notification: Notification) {
         syncFullScreenStateToWebView(false)
+        if hideAfterExitFullScreen {
+            hideAfterExitFullScreen = false
+            window?.orderOut(nil)
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

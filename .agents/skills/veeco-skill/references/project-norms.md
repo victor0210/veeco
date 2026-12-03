@@ -153,6 +153,13 @@
 - **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_plan_parser_and_notch.py`、`PYTHONPATH=. python3 tests/verify_notch_auto_expand_ui.py`。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
 
+### `VEECO-DESK-003` · 桌面端 `⌘W` / `Ctrl+W` 统一直接隐藏主窗口并保活后台能力
+- **状态**：`active`
+- **适用范围**：`desktop/electron/main.js`、`macos/ApliotApp/Sources/AppDelegate.swift`
+- **规则**：macOS 下自定义菜单不得遗漏 `CommandOrControl+W` 关闭窗口入口；无论焦点位于工作台主视图还是内嵌 `WebContentsView` 浏览器标签页，按下 `⌘W`（macOS）均须直接隐藏主窗口（`hideMainWindow()` -> `mainWin.hide()` / `orderOut`），保活系统托盘、顶部灵动岛与共享 CDP（`9304`），严禁拦截 `Ctrl+W`（终端/输入框删词）或带 `Shift`/`Alt` 组合键；若主窗口正处于 macOS 原生全屏态，须先退出全屏并在回调中隐藏窗口，防止残留黑屏桌面空间；`⌘Q` 才执行彻底退出。
+- **验证方式**：`node --check desktop/electron/main.js`、`PYTHONPATH=. python3 -m unittest tests/test_plan_parser_and_notch.py`、`npm --prefix desktop/electron run pack:mac`。
+- **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
+
 ---
 
 ## 5. 浏览器池与远程桥接规范（`VEECO-BROW`）
