@@ -2918,6 +2918,8 @@ function sbCleanExcerpt(raw,title=''){
     .replace(/^#{1,6}\s+/gm,'')
     .replace(/^\s*[-*+•]\s+/gm,'')
     .replace(/^\s*>\s*/gm,'')
+    .replace(/\|(?:\s*:?-{3,}:?\s*\|)+/g,' ')
+    .replace(/\|/g,' ')
     .replace(/[`*_~]/g,'')
     .replace(/\s+/g,' ')
     .trim();
@@ -4352,14 +4354,17 @@ function markdown(text){
         if(!m)break;
         const indent=m[1].replace(/\t/g,'  ').length;
         const ordered=/^\d+\./.test(m[2]);
-        listLines.push({indent,ordered,text:m[3]});
+        const startNum=ordered?parseInt(m[2],10):1;
+        listLines.push({indent,ordered,startNum,text:m[3]});
         if(i>=lines.length||!/^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]))break;
         curRaw=lines[i++];
       }
       const renderList=(items,startIdx,baseIndent)=>{
         const firstOrdered=items[startIdx].ordered;
+        const firstNum=items[startIdx].startNum||1;
         const tag=firstOrdered?'ol':'ul';
-        let out=`<${tag}>`;
+        const openTag=(firstOrdered&&firstNum>1)?`<ol start="${firstNum}">`:`<${tag}>`;
+        let out=openTag;
         let k=startIdx;
         while(k<items.length){
           const it=items[k];

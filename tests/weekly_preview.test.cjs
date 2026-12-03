@@ -106,6 +106,17 @@ test('markdown preserves nested bullet and ordered list hierarchy',()=>{
     '  2. 本机服务已重启',
   ].join('\n'));
   assert.match(out,/<ul><li><strong>全站前端统一接入<\/strong>：<ul><li>在 <code class="md-inline-code">views\.js<\/code> 新增解析器<\/li><li>在 <code class="md-inline-code">agent\.js<\/code> 补齐预览条<\/li><\/ul><\/li><li><strong>验证与实机状态<\/strong>：<ol><li>离线回归全通<\/li><li>本机服务已重启<\/li><\/ol><\/li><\/ul>/);
+
+  const resumedOl=box.markdown([
+    '1. 第一步',
+    '2. 第二步：',
+    '```bash',
+    'python3 /very/long/path/reset_now.py',
+    '```',
+    '3. 第三步',
+    '4. 第四步',
+  ].join('\n'));
+  assert.match(resumedOl,/<ol start="3"><li>第三步<\/li><li>第四步<\/li><\/ol>/);
 });
 
 test('extractClipboardImageFiles deduplicates items/files and macOS PNG+TIFF screenshot pairs',()=>{
