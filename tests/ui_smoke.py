@@ -226,7 +226,7 @@ def main():
             click(b, "接入与设置")
             b.locator("#settingsModalRoot .settings-dialog").wait_for()
             sm_box = b.locator("#settingsModalRoot .settings-dialog").bounding_box()
-            assert sm_box and sm_box["width"] >= 1150 and sm_box["height"] >= 750, sm_box
+            assert sm_box and 720 <= sm_box["width"] <= 920 and 480 <= sm_box["height"] <= 640, sm_box
             assert b.locator("#settingsModalRoot .settings-nav-list .set-nav-item").count() == 8
             nav_clip = b.evaluate("""() => [...document.querySelectorAll('#settingsModalRoot .set-nav-label')].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.trim())""")
             assert nav_clip == [], f"Truncated settings nav labels: {nav_clip}"

@@ -1827,60 +1827,63 @@ function renderProviderHubSection(opts = {}) {
       { value: '__custom__', label: '自定义模型 ID…', shortLabel: '自定义', icon: 'compose', selected: false, sepBefore: true },
     ];
     let paramsHtml = '';
-    if (showModelRow && pickerFn) {
-      const caps = c.capabilities || {};
-      const effs = Array.isArray(caps.efforts) ? caps.efforts : [];
-      const ctxs = Array.isArray(caps.context_windows) ? caps.context_windows : [];
-      const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
-      if (effs.length || ctxs.length || hasFast) {
-        const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
-        const ctxLbl = typeof CTX_LABELS !== 'undefined' ? CTX_LABELS : { '128k': '128K', '200k': '200K', '400k': '400K', '1m': '1M' };
-        const isVarFam = Boolean(activeMatch && activeMatch.family && activeMatch.family.mode === 'variant');
-        const effList = isVarFam
-          ? activeMatch.family.efforts
-          : ((activeMatch?.family?.efforts?.length ? activeMatch.family.efforts : effs).filter(e => Boolean(effMeta[e])));
-        const effOpts = isVarFam
-          ? effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: activeMatch.variant?.effort === e }))
-          : [{ value: '', label: '默认思考深度', shortLabel: '默认深度', selected: !c.effort }, ...effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: c.effort === e }))];
-        const ctxOpts = [{ value: '', label: '自动上下文', shortLabel: '自动上下文', selected: !c.context_window }, ...ctxs.map(w => ({ value: w, label: ctxLbl[w] || w.toUpperCase(), shortLabel: ctxLbl[w] || w.toUpperCase(), selected: c.context_window === w }))];
-        const isFast = c.speed === 'fast';
-        paramsHtml = `<div class="lw-agent-params-row">
-          ${effs.length ? pickerFn({ id: 'cliEffort_' + c.id, title: `${title} 思考深度`, ariaLabel: `${title} 思考深度`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: effOpts }) : ''}
-          ${ctxs.length ? pickerFn({ id: 'cliCtx_' + c.id, title: `${title} 上下文长度`, ariaLabel: `${title} 上下文长度`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: ctxOpts }) : ''}
-          ${hasFast ? `<button type="button" class="lw-speed-chip ${isFast ? 'is-fast' : ''}" role="switch" aria-checked="${isFast}" data-cmd="toggleclispeed" data-key="${esc(c.id)}" title="1.5× 加速">${ICONS.bolt}<span>1.5×</span></button>` : ''}
-        </div>`;
-      }
+    const caps = c.capabilities || c.model_capabilities || {};
+    const effs = Array.isArray(caps.efforts) ? caps.efforts : [];
+    const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
+    if (effs.length || hasFast) {
+      const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
+      const isVarFam = Boolean(activeMatch && activeMatch.family && activeMatch.family.mode === 'variant');
+      const effList = isVarFam
+        ? activeMatch.family.efforts
+        : ((activeMatch?.family?.efforts?.length ? activeMatch.family.efforts : effs).filter(e => Boolean(effMeta[e])));
+      const effOpts = isVarFam
+        ? effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: activeMatch.variant?.effort === e }))
+        : [{ value: '', label: '默认思考深度', shortLabel: '默认深度', selected: !c.effort }, ...effList.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: c.effort === e }))];
+      const isFast = c.speed === 'fast';
+      paramsHtml = `<div class="lw-agent-params-row">
+        ${effs.length ? pickerFn({ id: 'cliEffort_' + c.id, title: `${title} 思考深度`, ariaLabel: `${title} 思考深度`, layout: 'compact', align: 'right', extraClass: 'select-pill-inline select-pill-ghost lw-cli-param-picker', btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn', options: effOpts }) : ''}
+        ${hasFast ? `<button type="button" class="lw-speed-chip ${isFast ? 'is-fast' : ''}" role="switch" aria-checked="${isFast}" data-cmd="toggleclispeed" data-key="${esc(c.id)}" title="1.5× 加速">${ICONS.bolt}<span>1.5×</span></button>` : ''}
+      </div>`;
     }
-    const builtinFixBtnHtml = (!compact && isBad && !isChecking && c.fix_command)
-      ? (c.fix_kind === 'terminal_login'
-          ? `<button type="button" class="btn-sm lw-diag-fix-btn" data-cmd="logincustomagent" data-key="${esc(c.id)}">${esc(c.fix_label || '终端登录')}</button>`
-          : `<button type="button" class="btn-sm lw-diag-fix-btn" data-cmd="copyagentfix" data-key="${esc(c.id)}">${esc(c.fix_label || '复制命令')}</button>`)
-      : '';
-    const refreshModelBtnHtml = showModelRow && c.supports_model_refresh
+    const refreshModelBtnHtml = c.supports_model_refresh
       ? `<button type="button" class="icon-btn-xs lw-model-refresh-btn" data-cmd="refreshclimodels" data-key="${esc(c.id)}" title="刷新可用模型列表" aria-label="刷新 ${esc(title)} 模型列表">${ICONS.refresh}</button>`
       : '';
-    const inlineCtrlsHtml = showModelRow && pickerFn
-      ? `<div class="lw-agent-inline-ctrls ${isOn && !isBad ? '' : 'is-muted'}">
-          ${pickerFn({
-            id: 'cliModel_' + c.id,
-            title: `${title} 运行模型`,
-            ariaLabel: `${title} 运行模型`,
-            layout: 'compact',
-            align: 'right',
-            extraClass: 'select-pill-inline select-pill-ghost lw-cli-model-picker',
-            btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn',
-            options: modelOpts,
-          })}
-          ${paramsHtml}
-          ${refreshModelBtnHtml}
-        </div><span class="lw-ctrl-sep" aria-hidden="true"></span>`
-      : '';
-    const customRowHtml = showModelRow && isCustom
+    const inlineCtrlsHtml = `<div class="lw-agent-inline-ctrls ${isOn && !isBad ? '' : 'is-muted'}">
+        ${pickerFn({
+          id: 'cliModel_' + c.id,
+          title: `${title} 运行模型`,
+          ariaLabel: `${title} 运行模型`,
+          layout: 'compact',
+          align: 'right',
+          extraClass: 'select-pill-inline select-pill-ghost lw-cli-model-picker',
+          btnClass: 'composer-picker-btn composer-ghost-picker lw-compact-picker-btn',
+          options: modelOpts,
+        })}
+        ${paramsHtml}
+        ${refreshModelBtnHtml}
+      </div><span class="lw-ctrl-sep" aria-hidden="true"></span>`;
+    const customRowHtml = isCustom
       ? `<div class="lw-cli-model-custom">
           <input id="cliModelCustomInput_${esc(c.id)}" type="text" value="${esc(c.model || '')}" placeholder="输入本地 CLI 支持的模型 ID" autocomplete="off">
           <button type="button" class="btn-sm primary" data-cmd="saveclimodelcustom" data-key="${esc(c.id)}">保存</button>
           <button type="button" class="btn-sm subtle" data-cmd="cancelclimodelcustom" data-key="${esc(c.id)}">取消</button>
         </div>`
+      : '';
+    return { inlineCtrlsHtml, customRowHtml };
+  };
+
+  const renderInstalledRow = c => {
+    const isOn = Boolean(c.enabled);
+    const title = cliDisplayName(c);
+    const hs = c.health_status || (c.verified_at ? 'healthy' : 'untested');
+    const isBad = isUnhealthyStatus(hs);
+    const isChecking = isAgentChecking(c.id);
+    const showModelRow = Boolean(c.supports_model_select && (!compact || isOn));
+    const { inlineCtrlsHtml, customRowHtml } = buildCliInlineModelControls(c, title, { showModelRow, isOn, isBad });
+    const builtinFixBtnHtml = (!compact && isBad && !isChecking && c.fix_command)
+      ? (c.fix_kind === 'terminal_login'
+          ? `<button type="button" class="btn-sm lw-diag-fix-btn" data-cmd="logincustomagent" data-key="${esc(c.id)}">${esc(c.fix_label || '终端登录')}</button>`
+          : `<button type="button" class="btn-sm lw-diag-fix-btn" data-cmd="copyagentfix" data-key="${esc(c.id)}">${esc(c.fix_label || '复制命令')}</button>`)
       : '';
     const diagHtml = (!compact && isBad && !isChecking && (c.health_summary || c.last_error))
       ? `<div class="lw-agent-diag" title="${esc(c.last_error || c.health_summary || '')}">
