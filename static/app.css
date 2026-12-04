@@ -2188,8 +2188,6 @@ html[data-theme="dark"] .conc-badge-ico,.session-shell.skin-codex .conc-badge-ic
 .conc-time{font-variant-numeric:tabular-nums}
 .theater-conclusion h3{font-size:13.5px;color:var(--ok-ink);margin:0}
 .theater-conclusion p,.conc-body{margin:0;font-size:15px;font-weight:480;line-height:1.68;color:var(--ink);letter-spacing:-0.005em}
-.session-trace-row{display:flex;align-items:baseline;gap:4px 14px;flex-wrap:wrap;margin-top:-3px}
-.session-trace-row>details[open]{flex:1 0 100%}
 dialog.session-trace-dialog{width:min(680px,calc(var(--ap-vw) * 0.94))}
 .session-trace-modal{display:grid;gap:16px;min-width:0}
 .session-trace-sec{display:grid;gap:8px;min-width:0}

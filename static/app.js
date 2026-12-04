@@ -1202,7 +1202,7 @@ function toast(t){
   },3500);
 }
 let _imgLbCleanup=null;
-function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','dialog-line-modal','is-import','launch-wizard-modal','img-lightbox-modal','routing-profile-modal','session-trace-dialog');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');if(opts?.lineModal)modal.classList.add('dialog-line-modal');if(opts?.importMode)modal.classList.add('is-import');if(opts?.traceModal)modal.classList.add('session-trace-dialog');delete modal.dataset.material;delete modal.dataset.artifactTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
+function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','dialog-line-modal','is-import','launch-wizard-modal','img-lightbox-modal','routing-profile-modal','session-trace-dialog');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');if(opts?.lineModal)modal.classList.add('dialog-line-modal');if(opts?.importMode)modal.classList.add('is-import');if(opts?.traceModal)modal.classList.add('session-trace-dialog');delete modal.dataset.material;delete modal.dataset.artifactTask;delete modal.dataset.traceTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
 function _clearModalInert(){$('#workspace').inert=false;$('#mobileNav').inert=false;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=false;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=false;}
 function close(){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof closeApPicker==='function')closeApPicker();if(typeof closeItemMenu==='function')closeItemMenu();if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();if(typeof closeAgentPlusMenu==='function')closeAgentPlusMenu();if(typeof closeOrgViewMenu==='function')closeOrgViewMenu();if(modal.open)modal.close();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}
 function renderZoomableImageStageHtml(url,label){
@@ -5878,6 +5878,7 @@ async function command(cmd,key,triggerEl=null){
         ?renderSessionTraceModalHtml(taskObj||detailObj,detailObj)
         :'<p class="hint">暂无执行与验收过程记录。</p>';
       show('执行过程与依据校验',bodyHtml,{traceModal:true});
+      modal.dataset.traceTask=String(taskObj?.id||detailObj?.id||tid||'');
       break;}
     case 'opendebug':{
       if(typeof openDebugPanel==='function')openDebugPanel(key||'');
@@ -6834,7 +6835,21 @@ async function command(cmd,key,triggerEl=null){
       show('使用反馈',form('feedbackform',select('结果','rating',[['useful','可直接使用'],['revise','需要修订']])+field('下次同类任务应注意什么','lesson',targetTask.feedback?.lesson||'',true,false),'保存反馈',{compact:true}),{compact:true});
       break;
     }
-    case 'disabletip':await api('/api/tip/disable',{id:key});await refresh();toast('已停用该条历史避坑规则');break;
+    case 'disabletip':{
+      await api('/api/tip/disable',{id:key});
+      await refresh();
+      if(modal.open&&modal.classList.contains('session-trace-dialog')&&typeof renderSessionTraceModalHtml==='function'){
+        const traceTid=String(modal.dataset.traceTask||sessionTarget?.id||'').trim();
+        let traceDetail=(sessionTaskDetail&&(!traceTid||sessionTaskDetail.id===traceTid))?sessionTaskDetail:null;
+        if(!traceDetail&&traceTid){try{traceDetail=await api('/api/task/'+traceTid);}catch{traceDetail=null;}}
+        const traceTask=(data?.tasks||[]).find(x=>x.id===(traceTid||traceDetail?.id))||traceDetail;
+        if(traceDetail){
+          $('#modalBody').innerHTML=renderSessionTraceModalHtml(traceTask||traceDetail,traceDetail)+'<div class="feedback error" role="alert"></div>';
+        }
+      }
+      toast('已停用该条历史避坑规则');
+      break;
+    }
     case 'queuecompose':{
       const qTid=String(key||'').trim();
       const box=document.getElementById('officeComposerInput')||document.getElementById('officeBriefingReplyInput');
@@ -10694,7 +10709,7 @@ document.addEventListener('keydown',e=>{
     if(e.key===']'){e.preventDefault();navigateHistory(1);return;}
   }
   if(data&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(!modal.open)jump();}
-  if(data&&(e.metaKey||e.ctrlKey)&&e.key===','&&!e.altKey){e.preventDefault();if(!modal.open){if(typeof isMobileViewport==='function'&&isMobileViewport()){command('page','settings');}else{settingsOpen=!settingsOpen;if(settingsOpen&&!settingsSection)settingsSection='set-sec-ai';render();}}}
+  if(data&&(e.metaKey||e.ctrlKey)&&e.key===','&&!e.altKey){e.preventDefault();if(!modal.open){if(typeof isMobileViewport==='function'&&isMobileViewport()){command('page','settings');}else{settingsOpen=!settingsOpen;if(settingsOpen&&!settingsSection)settingsSection='set-sec-ai';render();if(settingsOpen&&normalizeSettingsSection?.(settingsSection)==='set-sec-usage'&&typeof loadUsageSummary==='function')loadUsageSummary(usageViewState.days,usageViewState.line);}}}
 });
 document.addEventListener('keyup',e=>{
   if(e.code==='Space'&&typeof officeState!=='undefined'&&officeState.viewport)officeState.viewport.spaceDown=false;
