@@ -216,7 +216,7 @@
     const isTitlebarBlank = target => {
       const bar = target?.closest?.('#appTitlebar');
       if (!bar) return false;
-      return !target.closest('button, a, input, select, textarea, [data-cmd], [data-ctx-tab], [data-live-cmd], [data-live-act], [data-live-tab], .ap-live-tab, .ap-picker-btn');
+      return !target.closest('button, a, input, select, textarea, [data-cmd], [data-ctx-tab], [data-ctx-close-tab], [data-live-cmd], [data-live-act], [data-live-tab], .ap-live-tab, .ctx-pane-tab-wrap, .ap-picker-btn');
     };
     document.addEventListener('mousedown', ev => {
       if (ev.button !== 0 || !isTitlebarBlank(ev.target)) return;

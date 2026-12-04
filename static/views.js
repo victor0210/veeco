@@ -210,7 +210,10 @@ function setCtxMaximized(flag){
   if(!ws)return v;
   const changed=ws.classList.contains('ctx-maximized')!==v;
   ws.classList.toggle('ctx-maximized',v);
-  if(changed)_schedulePaneBrowserSync();
+  if(changed){
+    if(typeof refreshContextSideHead==='function')refreshContextSideHead();
+    _schedulePaneBrowserSync();
+  }
   return v;
 }
 function setOfficeStageCollapsed(flag){
@@ -497,6 +500,7 @@ function setCtxPanelOpen(flag){
     const show=v&&!mob&&Boolean(typeof data!=='undefined'&&data);
     const ws=document.getElementById('workspace');
     const panel=document.getElementById('contextSidePanel');
+    const prevOpen=Boolean(ws?.classList?.contains('has-ctx-panel'));
     const prevBrowser=Boolean(ws?.classList?.contains('has-ctx-browser'));
     const nextBrowser=show&&ctxPanelMode==='browser';
     if(ws){
@@ -512,7 +516,7 @@ function setCtxPanelOpen(flag){
     const resizeH=document.getElementById('ctxResizeHandle');
     if(resizeH)resizeH.dataset.resizePane=(ctxPanelMode==='browser')?'ctxBrowser':(ctxPanelMode==='file'?'ctxFile':'ctx');
     if(!show&&typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();
-    if(prevBrowser!==nextBrowser&&typeof data!=='undefined'&&data&&!$('#appTitlebar')?.hidden&&typeof renderAppTitlebar==='function'){
+    if((prevOpen!==show||prevBrowser!==nextBrowser)&&typeof data!=='undefined'&&data&&!$('#appTitlebar')?.hidden&&typeof renderAppTitlebar==='function'){
       renderAppTitlebar();
     }
   }
@@ -3742,8 +3746,10 @@ function renderAppTitlebar(){
   const sessionMenuOpen=Boolean(document.getElementById('apSessionMenu'));
   const omniOpen=page==='office'&&typeof officeState!=='undefined'&&!officeState.omniCollapsed&&!officeState.diyMode&&!officeState.briefingTaskId;
   const officeDrawerOpen=page==='office'&&typeof officeState!=='undefined'&&(!officeState.drawerCollapsed||officeState.floatDrawerOpen);
-  const ctxPanelOpen=isCtxPanelOpen();
+  const mob=typeof isMobileViewport==='function'&&isMobileViewport();
+  const ctxPanelOpen=!mob&&isCtxPanelOpen();
   const browserInTitlebar=ctxPanelOpen&&typeof ctxPanelMode!=='undefined'&&ctxPanelMode==='browser';
+  const ctxInTitlebar=ctxPanelOpen&&!browserInTitlebar;
   el.innerHTML=`<div class="tb-sidebar-slot">
     <span class="app-traffic-lights" aria-hidden="true"><i></i><i></i><i></i></span>
     <div class="tb-nav-group">
@@ -3767,11 +3773,13 @@ function renderAppTitlebar(){
         <button type="button" class="tb-btn ${overviewOpen?'is-active':''}" data-cmd="artifacts" data-tip="项目总览与文件产物" data-tip-pos="bottom" aria-label="项目总览与文件产物" aria-expanded="${overviewOpen}">${ICONS.overview}</button>
         ${(page==='office'||page==='skins')?`<button type="button" class="tb-btn ${omniOpen?'is-active':''}" data-cmd="tbofficeomni" data-tip="展开/收起底部指令栏" data-tip-pos="bottom" aria-label="展开或收起底部指令栏" aria-pressed="${omniOpen}">${ICONS.panelBottom}</button>`:''}
         ${(page==='office'||page==='skins')?`<button type="button" class="tb-btn ${officeDrawerOpen?'is-active':''}" data-cmd="tbofficedrawer" data-tip="切换办公室指挥抽屉" data-tip-pos="bottom" aria-label="切换办公室指挥抽屉" aria-pressed="${officeDrawerOpen}">${ICONS.officeDrawer}</button>`:''}
-        ${browserInTitlebar?'':`<button type="button" class="tb-btn ${ctxPanelOpen?'is-active':''}" data-cmd="tbrightpanel" data-tip="切换项目上下文面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="切换项目上下文面板" aria-pressed="${ctxPanelOpen}">${ICONS.sidebar}</button>`}
+        ${ctxPanelOpen?'':`<button type="button" class="tb-btn" data-cmd="tbrightpanel" data-tip="切换项目上下文面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="切换项目上下文面板" aria-pressed="false">${ICONS.sidebar}</button>`}
       </div>
     </div>
   </div>
+  <div id="tbCtxSlot" class="tb-ctx-slot" ${ctxInTitlebar?'':'hidden'}></div>
   <div id="tbBrowserSlot" class="tb-browser-slot" ${browserInTitlebar?'':'hidden'}></div>`;
+  if(typeof refreshContextSideHead==='function')refreshContextSideHead(true);
   if(typeof renderBrowserTitlebarTabs==='function')renderBrowserTitlebarTabs();
 }
 function syncSidebarActiveSelection(overrideCmd,overrideKey){
@@ -8154,10 +8162,12 @@ function syncContextSideTabsDom(){
   const filePane=document.getElementById('ctxPaneFile');
   const reviewPane=document.getElementById('ctxPaneReview');
   const open=Boolean(panel&&!panel.hidden);
+  const prevOpen=Boolean(ws?.classList?.contains('has-ctx-panel'));
   const prevBrowser=Boolean(ws?.classList?.contains('has-ctx-browser'));
   const nextBrowser=open&&ctxPanelMode==='browser';
   const nextFile=open&&ctxPanelMode==='file';
   if(ws){
+    ws.classList.toggle('has-ctx-panel',open);
     ws.classList.toggle('has-ctx-browser',nextBrowser);
     ws.classList.toggle('has-ctx-file',nextFile);
   }
@@ -8171,19 +8181,28 @@ function syncContextSideTabsDom(){
   if(browserPane)browserPane.hidden=(ctxPanelMode!=='browser');
   if(filePane)filePane.hidden=(ctxPanelMode!=='file');
   if(reviewPane)reviewPane.hidden=(ctxPanelMode!=='review');
-  if(prevBrowser!==nextBrowser&&typeof data!=='undefined'&&data&&!$('#appTitlebar')?.hidden&&typeof renderAppTitlebar==='function'){
+  if((prevOpen!==open||prevBrowser!==nextBrowser)&&typeof data!=='undefined'&&data&&!$('#appTitlebar')?.hidden&&typeof renderAppTitlebar==='function'){
     renderAppTitlebar();
   }
 }
-function refreshContextSideHead(){
+function refreshContextSideHead(force=false){
   if(typeof document==='undefined')return;
-  const headEl=document.getElementById('ctxSideHead');
-  if(!headEl)return;
+  const slotEl=document.getElementById('tbCtxSlot');
+  if(!slotEl)return;
+  const mob=typeof isMobileViewport==='function'&&isMobileViewport();
+  const show=Boolean(typeof data!=='undefined'&&data&&!mob&&isCtxPanelOpen()&&ctxPanelMode!=='browser');
+  if(!show){
+    slotEl.hidden=true;
+    if(slotEl.innerHTML)slotEl.innerHTML='';
+    _ctxHeadCache='';
+    return;
+  }
+  slotEl.hidden=false;
   const ctxLine=resolveActiveProjectLine();
   const nextHtml=renderContextSideHeadHtml(ctxLine);
-  if(_ctxHeadCache!==nextHtml){
+  if(force||_ctxHeadCache!==nextHtml||!slotEl.firstChild){
     _ctxHeadCache=nextHtml;
-    headEl.innerHTML=nextHtml;
+    slotEl.innerHTML=nextHtml;
   }
 }
 function setCtxPanelMode(mode){
@@ -8276,16 +8295,14 @@ function renderContextSideHeadHtml(ctxLine){
       </div>`
     :'';
   const maxed=typeof isCtxMaximized==='function'&&isCtxMaximized();
-  const maxBtn=(ctxPanelMode==='file'||ctxPanelMode==='review')
-    ?`<button type="button" class="tb-btn ${maxed?'is-active':''}" data-cmd="tbctxmax" data-tip="${maxed?'还原分栏':'最大化面板'}" data-tip-pos="bottom" aria-label="${maxed?'还原分栏':'最大化面板'}" aria-pressed="${maxed?'true':'false'}">${maxed?ICONS.minimize:ICONS.expand}</button>`
+  const restoreBtn=maxed
+    ?`<button type="button" class="tb-btn is-active" data-cmd="tbctxmax" data-tip="还原分栏" data-tip-pos="bottom" aria-label="还原分栏" aria-pressed="true">${ICONS.minimize}</button>`
     :'';
-  return `<div class="ctx-side-head-bar">
-    <div class="ctx-pane-tabs ${singleTab?'is-single':''}" role="tablist" aria-label="右侧面板视图">${homeTab}${browserTab}${reviewTab}${fileTab}</div>
-    <div class="ctx-side-head-acts">
-      ${maxBtn}
-      <button type="button" class="tb-btn" data-cmd="tbrightpanel" data-tip="收起面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="收起右侧面板">${ICONS.close}</button>
-    </div>
-  </div>`;
+  return `<div class="ctx-pane-tabs ${singleTab?'is-single':''}" role="tablist" aria-label="右侧面板视图">${homeTab}${browserTab}${reviewTab}${fileTab}</div>
+    <div class="tb-ctx-acts">
+      ${restoreBtn}
+      <button type="button" class="tb-btn is-active" data-cmd="tbrightpanel" data-tip="收起面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="收起项目上下文面板" aria-pressed="true">${ICONS.sidebar}</button>
+    </div>`;
 }
 function renderWorkspaceTreeNodes(ctxLine,relDir,depth){
   const lineMap=ctxTreeCache.get(ctxLine);
@@ -8617,8 +8634,7 @@ function renderContextSidePanel(){
   const ctxLine=resolveActiveProjectLine();
   if(panel.dataset.mounted!=='1'){
     panel.dataset.mounted='1';
-    panel.innerHTML=`<div id="ctxSideHead" class="ctx-side-head"></div>
-      <div id="ctxPaneHome" class="ctx-pane-view">
+    panel.innerHTML=`<div id="ctxPaneHome" class="ctx-pane-view">
         <div class="ctx-side-search-wrap">${ICONS.search}<input id="ctxPanelSearch" type="search" autocomplete="off" placeholder="搜索文件、任务，或输入网址打开…"><span id="ctxOmniUrlHint" class="ctx-omni-hint" hidden>↵ 打开网页</span></div>
         <div id="ctxSideDynamic" class="ctx-side-body"></div>
       </div>

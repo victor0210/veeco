@@ -1266,7 +1266,8 @@ def main():
             b.locator('.topbar [data-cmd="browserpool"]').click()
             b.locator("#ctxPaneBrowser #apLiveStreamImg").wait_for()
             assert b.locator("#apBrowserOverlay").count() == 0
-            assert not b.locator("#ctxSideHead").is_visible(), "Codex mode should hide #ctxSideHead"
+            assert b.locator("#ctxSideHead").count() == 0, "Context panel header should be promoted into #appTitlebar"
+            assert not b.locator("#tbCtxSlot").is_visible(), "Browser mode should hide #tbCtxSlot"
             assert b.locator("#ctxPaneBrowser .ap-live-tabs").count() == 0, "Inline browser tabs should move to #tbBrowserSlot"
             assert b.locator("#tbBrowserSlot").is_visible()
             assert b.locator("#appTitlebar [data-cmd='tbrightpanel']").count() == 1
@@ -1302,8 +1303,9 @@ def main():
             b.locator('#tbBrowserSlot .ap-live-tabs-acts [data-ctx-tab="home"]').click()
             b.locator('#ctxPaneBrowser').wait_for(state="hidden")
             assert not b.locator('#tbBrowserSlot').is_visible()
+            assert b.locator('#tbCtxSlot').is_visible()
             assert b.locator("#appTitlebar [data-cmd='tbrightpanel']").count() == 1
-            b.locator('#ctxSideHead [data-ctx-close-tab="browser"]').click()
+            b.locator('#tbCtxSlot [data-ctx-close-tab="browser"]').click()
             b.locator('#appTitlebar [data-cmd="tbrightpanel"]').click()
             b.locator('#contextSidePanel').wait_for(state="hidden")
             b.unroute("**/api/browser/slots", _bp_slots_route)
@@ -3492,10 +3494,18 @@ def main():
             b.locator('#contextSidePanel').wait_for()
             assert b.locator('#agentInput').is_visible()
             assert b.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            b.wait_for_function("() => document.getElementById('ctxSideHead')?.innerText.includes('SampleProj') && document.getElementById('ctxSideDynamic')?.innerText.includes('AGENTS.md')")
-            assert "feat-ctx" in b.locator('#ctxSideHead').inner_text()
-            assert b.locator('#ctxSideHead .ctx-pane-tabs.is-single').count() == 1
-            pill_box = b.locator('#ctxSideHead .ctx-pill').bounding_box()
+            b.wait_for_function("() => document.getElementById('tbCtxSlot')?.innerText.includes('SampleProj') && document.getElementById('ctxSideDynamic')?.innerText.includes('AGENTS.md')")
+            assert b.locator('#ctxSideHead').count() == 0
+            assert b.locator('#tbCtxSlot').is_visible()
+            assert b.locator("#appTitlebar [data-cmd='tbrightpanel']").count() == 1
+            assert b.locator("#tbCtxSlot [data-cmd='tbctxmax']").count() == 0
+            ctx_slot_box = b.locator('#tbCtxSlot').bounding_box()
+            ctx_box = b.locator('#contextSidePanel').bounding_box()
+            assert ctx_slot_box and ctx_box and abs(ctx_slot_box["x"] - ctx_box["x"]) <= 2.5, (ctx_slot_box, ctx_box)
+            assert ctx_slot_box["y"] + ctx_slot_box["height"] <= ctx_box["y"] + 1, (ctx_slot_box, ctx_box)
+            assert "feat-ctx" in b.locator('#tbCtxSlot').inner_text()
+            assert b.locator('#tbCtxSlot .ctx-pane-tabs.is-single').count() == 1
+            pill_box = b.locator('#tbCtxSlot .ctx-pill').bounding_box()
             assert pill_box and pill_box["height"] <= 24, pill_box
             b.locator('#themeToggle').click()
             b.wait_for_timeout(120)
@@ -3524,9 +3534,15 @@ def main():
             b.locator('#ctxSideDynamic .ctx-art-main', has_text="transcription_google_top5.csv").click()
             b.locator('#ctxPaneFile .art-csv-table').wait_for()
             assert not b.locator("dialog#modal").is_visible()
+            assert b.locator('#tbCtxSlot [data-ctx-tab="file"]').is_visible()
+            assert b.locator("#tbCtxSlot [data-cmd='tbctxmax']").count() == 0
+            assert b.locator("#appTitlebar [data-cmd='tbrightpanel']").count() == 1
+            file_slot_box = b.locator('#tbCtxSlot').bounding_box()
+            file_panel_box = b.locator('#contextSidePanel').bounding_box()
+            assert file_slot_box and file_panel_box and abs(file_slot_box["x"] - file_panel_box["x"]) <= 2.5, (file_slot_box, file_panel_box)
             assert b.evaluate("document.documentElement.scrollWidth <= innerWidth")
             capture(b, "110b-desktop-ctx-file-inline")
-            b.locator('#ctxSideHead [data-ctx-close-tab="file"]').click()
+            b.locator('#tbCtxSlot [data-ctx-close-tab="file"]').click()
             b.locator('#ctxPaneHome').wait_for()
             # Typing a URL in the Omnibox opens inline browser directly on Enter
             omni_actions = []
@@ -3556,7 +3572,7 @@ def main():
             assert any(a.get("action") == "navigate" and a.get("url") == "https://example.com" for a in omni_actions), omni_actions
             b.locator('#tbBrowserSlot .ap-live-tabs-acts [data-ctx-tab="home"]').click()
             b.locator('#ctxPaneHome').wait_for()
-            b.locator('#ctxSideHead [data-ctx-close-tab="browser"]').click()
+            b.locator('#tbCtxSlot [data-ctx-close-tab="browser"]').click()
             b.unroute("**/api/browser/slots")
             b.unroute("**/api/browser/action")
             b.unroute("**/api/browser/stream/**")
