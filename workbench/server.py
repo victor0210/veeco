@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import (agent_core, agent_quota, agy_core, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
-               goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
+               followup_hints, goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
@@ -2231,6 +2231,16 @@ def handler(store, secure=False, *, local_desktop=False):
                         quotas_res = agent_quota.get_agent_quotas(db, store.root, trigger_bg_refresh=False)
                 self.reply(200, quotas_res, headers=headers)
                 return
+            if not post and path.startswith("/api/task/") and path.endswith("/followup-hint"):
+                tid = path.removeprefix("/api/task/").removesuffix("/followup-hint").strip("/")
+                with store.tx() as db:
+                    self.session(db)
+                    one(db, "SELECT id FROM tasks WHERE id=?", (tid,))
+                qs = parse_qs(parsed_url.query)
+                wait = str((qs.get("wait") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+                res = followup_hints.resolve_task_followup_hint(store, tid, wait_llm=wait)
+                self.reply(200, res, headers=headers)
+                return
             if path == "/api/usage/quotas" and not post:
                 qs = parse_qs(parsed_url.query)
                 do_refresh = str((qs.get("refresh") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
@@ -2964,6 +2974,20 @@ def handler(store, secure=False, *, local_desktop=False):
                             turns=result.get("turns"),
                             agent=result.get("agent"),
                             model_params=result.get("model_params"),
+                        )
+                        result["followup_hint"] = (
+                            followup_hints.get_task_followup_hint(
+                                db,
+                                store.root,
+                                tid,
+                                task_row=result,
+                                turns=result.get("turns"),
+                                delivery=result.get("delivery"),
+                                turn_changes=result.get("turn_changes"),
+                                artifacts=result.get("artifacts"),
+                            )
+                            if result.get("status") == "done"
+                            else None
                         )
                     elif not post and path == "/api/usage/summary":
                         qs = parse_qs(parsed_url.query)

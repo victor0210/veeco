@@ -8308,7 +8308,15 @@ function renderOfficeBriefingBubble(g, avail) {
             ${officeState.briefingUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
           </div>`;
         })()}
-        <textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1" placeholder="${t.status === 'done' ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…' : '补充要求立即插话（/queue 排队接续，/steer 显式插话）…'}">${esc(officeState.briefingReplyDraft || '')}</textarea>
+        ${(() => {
+          const defaultBrPh = t.status === 'done'
+            ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…'
+            : '补充要求立即插话（/queue 排队接续，/steer 显式插话）…';
+          const brHint = (t.status === 'done' && typeof resolveFollowupPlaceholder === 'function')
+            ? resolveFollowupPlaceholder(t, detail, { isMobile: false, defaultPlaceholder: defaultBrPh })
+            : { placeholder: defaultBrPh, suggestion: '', fp: '' };
+          return `<textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1"${brHint.suggestion ? ` data-tab-suggestion="${esc(brHint.suggestion)}" data-tab-hint-fp="${esc(brHint.fp)}"` : ''} placeholder="${esc(brHint.placeholder || defaultBrPh)}">${esc(officeState.briefingReplyDraft || '')}</textarea>`;
+        })()}
         <div class="briefing-composer-bar">
           <div class="briefing-composer-left">${composerLeft}</div>
           <div class="briefing-composer-right">
@@ -8618,8 +8626,16 @@ function patchOfficeInPlace() {
         curAtt.remove();
       }
       const newTa = newForm.querySelector('#officeBriefingReplyInput');
-      if (curTa && newTa && curTa.placeholder !== newTa.placeholder) {
-        curTa.placeholder = newTa.placeholder;
+      if (curTa && newTa) {
+        if (curTa.placeholder !== newTa.placeholder) curTa.placeholder = newTa.placeholder;
+        if ((curTa.dataset.tabSuggestion || '') !== (newTa.dataset.tabSuggestion || '')) {
+          if (newTa.dataset.tabSuggestion) curTa.dataset.tabSuggestion = newTa.dataset.tabSuggestion;
+          else delete curTa.dataset.tabSuggestion;
+        }
+        if ((curTa.dataset.tabHintFp || '') !== (newTa.dataset.tabHintFp || '')) {
+          if (newTa.dataset.tabHintFp) curTa.dataset.tabHintFp = newTa.dataset.tabHintFp;
+          else delete curTa.dataset.tabHintFp;
+        }
       }
       const curLeft = curForm.querySelector('.briefing-composer-left');
       const newLeft = newForm.querySelector('.briefing-composer-left');

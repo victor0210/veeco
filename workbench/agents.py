@@ -2304,6 +2304,12 @@ def work_once(store, capabilities=None):
             _aq.notify_task_completed(store.root, job.get("runner"))
         except Exception:
             pass
+        if stage_done:
+            try:
+                from . import followup_hints as _fh
+                _fh.schedule_followup_hint_async(store, job["id"])
+            except Exception:
+                pass
         if is_routing_auto and not stage_done and isinstance(result, dict) and result.get("output"):
             task_todolist.monitor_progress_async(
                 store,

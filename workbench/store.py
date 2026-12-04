@@ -832,7 +832,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
     db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
     db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
     db.execute(
-        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             f"task_mode:{clean_id}",
             f"task_phases:{clean_id}",
@@ -840,6 +840,7 @@ def delete_item(db, kind: str, item_id: str) -> dict:
             f"task_params:{clean_id}",
             f"task_todolist:{clean_id}",
             f"task_trace:{clean_id}",
+            f"followup_hint:{clean_id}",
             f"takeover:{clean_id}",
             f"ack:task:{clean_id}",
             f"auto_flow_inferred:{clean_id}",
@@ -1552,7 +1553,7 @@ def continue_task(db, tid, data):
     db.execute("DELETE FROM steps WHERE task=?", (tid,))
     db.execute("DELETE FROM deliveries WHERE task=?", (tid,))
     db.execute("DELETE FROM releases WHERE task=?", (tid,))
-    db.execute("DELETE FROM meta WHERE key IN (?,?,?)", ("ack:task:" + tid, "archive:task:" + tid, "takeover:" + tid))
+    db.execute("DELETE FROM meta WHERE key IN (?,?,?,?)", ("ack:task:" + tid, "archive:task:" + tid, "takeover:" + tid, "followup_hint:" + tid))
     db.execute("DELETE FROM meta WHERE key LIKE ?", (f"stage_blocks:{tid}:%",))
     if data.get("plan_mode"):
         if next_flow in ("quick", "archive"):

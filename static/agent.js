@@ -1102,7 +1102,11 @@ function sessionView(){
 
   const isMob=(typeof isMobileViewport==='function'&&isMobileViewport());
   const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
-  const followupPh=isMob?`在 ${termAddr} 上工作`:'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
+  const defaultFollowupPh=isMob?`在 ${termAddr} 上工作`:'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
+  const followupHint=(typeof resolveFollowupPlaceholder==='function')
+    ?resolveFollowupPlaceholder(t,detail,{isMobile:isMob,defaultPlaceholder:defaultFollowupPh})
+    :{placeholder:defaultFollowupPh,suggestion:'',fp:'',source:''};
+  const followupPh=followupHint.placeholder||defaultFollowupPh;
   const composePh=isMob
     ?`在 ${termAddr} 上工作`
     :(['running','remote','queued','publishing'].includes(t.status)
@@ -1120,7 +1124,7 @@ function sessionView(){
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
-          <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(followupPh)}"></textarea>
+          <textarea id="sessionFollowupInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1"${followupHint.suggestion?` data-tab-suggestion="${esc(followupHint.suggestion)}" data-tab-hint-fp="${esc(followupHint.fp)}"`:''} placeholder="${esc(followupPh)}"></textarea>
         </div>
         <div class="session-composer-bar">
           <div class="composer-meta">

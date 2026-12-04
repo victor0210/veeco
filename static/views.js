@@ -7257,6 +7257,19 @@ function tryPatchSessionViewInPlace(root,bodyHtml,opts={}){
     }
   }else if(opts?.quietPoll&&footerHasFocus&&curFormId&&curFormId===nextFormId){
     composerPreserved=true;
+    const curFolTa=curFooter.querySelector('#sessionFollowupInput');
+    const nextFolTa=nextFooter.querySelector('#sessionFollowupInput');
+    if(curFolTa&&nextFolTa){
+      if(curFolTa.placeholder!==nextFolTa.placeholder)curFolTa.placeholder=nextFolTa.placeholder;
+      if((curFolTa.dataset.tabSuggestion||'')!==(nextFolTa.dataset.tabSuggestion||'')){
+        if(nextFolTa.dataset.tabSuggestion)curFolTa.dataset.tabSuggestion=nextFolTa.dataset.tabSuggestion;
+        else delete curFolTa.dataset.tabSuggestion;
+      }
+      if((curFolTa.dataset.tabHintFp||'')!==(nextFolTa.dataset.tabHintFp||'')){
+        if(nextFolTa.dataset.tabHintFp)curFolTa.dataset.tabHintFp=nextFolTa.dataset.tabHintFp;
+        else delete curFolTa.dataset.tabHintFp;
+      }
+    }
     const curQ=curFooter.querySelector('.session-queue-bar');
     const nextQ=nextFooter.querySelector('.session-queue-bar');
     if(curQ&&nextQ){
