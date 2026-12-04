@@ -125,9 +125,57 @@ def main() -> None:
             assert 3 <= m_dark["vertGapFooter"] <= 9, m_dark
             assert m_dark["bareSelects"] == 0, m_dark
 
+            # Verify <=3 primary actions outside + "..." overflow popover containing secondary actions
+            inline_cmds = page.evaluate("""() => {
+              return [...document.querySelectorAll('.session-workspace .session-msg-actions .icon-btn')].map(b => b.dataset.cmd);
+            }""")
+            assert inline_cmds == ["copy", "quoteturn", "feedback", "msgmoremenu"], inline_cmds
+
+            more_btn = page.locator('.session-workspace .session-msg-actions [data-cmd="msgmoremenu"]')
+            more_btn.click()
+            page.locator('#apMsgActionsMenu').wait_for(state="visible")
+            page.wait_for_timeout(120)
+            page.screenshot(path=str(out_dir / "02_dark_msg_more_menu.png"))
+            menu_info = page.evaluate("""() => {
+              const m = document.getElementById('apMsgActionsMenu');
+              const r = m.getBoundingClientRect();
+              const cmds = [...m.querySelectorAll('[data-cmd]')].map(b => b.dataset.cmd);
+              const trigger = document.querySelector('.session-workspace .session-msg-actions [data-cmd="msgmoremenu"]');
+              return {
+                cmds,
+                expanded: trigger?.getAttribute('aria-expanded'),
+                active: trigger?.classList.contains('is-active'),
+                inBounds: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+              };
+            }""")
+            assert menu_info["cmds"] == ["forkturn", "download", "uploadartifact", "schedfromsession"], menu_info
+            assert menu_info["expanded"] == "true" and menu_info["active"] is True, menu_info
+            assert menu_info["inBounds"] is True, menu_info
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(80)
+            assert page.locator('#apMsgActionsMenu').count() == 0
+
+            # Verify direct outside feedback action opens modal even after closing another modal
+            page.locator('.session-workspace .session-msg-actions [data-cmd="feedback"]').click()
+            page.locator('dialog[open] #feedbackform').wait_for(state="visible")
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(80)
+
+            # Verify clicking an item inside overflow menu executes and closes menu
+            more_btn.click()
+            page.locator('#apMsgActionsMenu [data-cmd="schedfromsession"]').click()
+            page.wait_for_timeout(180)
+            assert page.locator('#apMsgActionsMenu').count() == 0
+            if page.locator('dialog[open]').count() > 0:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(80)
+            # Re-open task session if schedfromsession navigated to schedules page
+            page.evaluate("async (tid) => { await openSession('task', tid); }", tid)
+            page.locator(".session-workspace .session-msg-actions").wait_for()
+
             page.locator('[data-picker-trigger="sessionFollowupAgent"]').click()
             page.locator('#apPopover').wait_for(state="visible")
-            page.screenshot(path=str(out_dir / "02_dark_popover.png"))
+            page.screenshot(path=str(out_dir / "02b_dark_popover.png"))
             page.keyboard.press("Escape")
 
             page.evaluate("""() => {
@@ -138,6 +186,12 @@ def main() -> None:
             }""")
             page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "03_light_session.png"))
+            page.locator('.session-workspace .session-msg-actions [data-cmd="msgmoremenu"]').click()
+            page.locator('#apMsgActionsMenu').wait_for(state="visible")
+            page.wait_for_timeout(120)
+            page.screenshot(path=str(out_dir / "03b_light_msg_more_menu.png"))
+            page.keyboard.press("Escape")
+            assert page.locator('#apMsgActionsMenu').count() == 0
 
             mob = browser.new_page(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
             mob.on("pageerror", lambda err: errors.append(f"mob-pageerror: {err}"))
@@ -150,6 +204,16 @@ def main() -> None:
             mob.locator(".session-workspace .session-msg-actions").wait_for()
             mob.wait_for_timeout(180)
             mob.screenshot(path=str(out_dir / "04_mobile_session.png"))
+            mob.locator('.session-workspace .session-msg-actions [data-cmd="msgmoremenu"]').click()
+            mob.locator('#apMsgActionsMenu').wait_for(state="visible")
+            mob.wait_for_timeout(120)
+            mob.screenshot(path=str(out_dir / "04b_mobile_msg_more_menu.png"))
+            m_mob_menu = mob.evaluate("""() => {
+              const r = document.getElementById('apMsgActionsMenu').getBoundingClientRect();
+              return { inBounds: r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight };
+            }""")
+            assert m_mob_menu["inBounds"] is True, m_mob_menu
+            mob.keyboard.press("Escape")
             m_mob = mob.evaluate("""() => {
               const f = document.querySelector('.session-answer-footer')?.getBoundingClientRect();
               return {

@@ -1193,7 +1193,7 @@ function toast(t){
 let _imgLbCleanup=null;
 function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','dialog-line-modal','is-import','launch-wizard-modal','img-lightbox-modal','routing-profile-modal');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');if(opts?.lineModal)modal.classList.add('dialog-line-modal');if(opts?.importMode)modal.classList.add('is-import');delete modal.dataset.material;delete modal.dataset.artifactTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
 function _clearModalInert(){$('#workspace').inert=false;$('#mobileNav').inert=false;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=false;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=false;}
-function close(){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof closeApPicker==='function')closeApPicker();if(typeof closeItemMenu==='function')closeItemMenu();if(typeof closeAgentPlusMenu==='function')closeAgentPlusMenu();if(typeof closeOrgViewMenu==='function')closeOrgViewMenu();if(modal.open)modal.close();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}
+function close(){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof closeApPicker==='function')closeApPicker();if(typeof closeItemMenu==='function')closeItemMenu();if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();if(typeof closeAgentPlusMenu==='function')closeAgentPlusMenu();if(typeof closeOrgViewMenu==='function')closeOrgViewMenu();if(modal.open)modal.close();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}
 function renderZoomableImageStageHtml(url,label){
   return '<div class="img-lb-stage is-loading" data-lb-stage="1"><img class="img-lb-img" src="'+esc(url)+'" alt="'+esc(label)+'" draggable="false"></div>';
 }
@@ -4014,6 +4014,7 @@ async function refresh(quiet=false,opts={}){
       ||document.getElementById('apAtPopover')
       ||document.getElementById('apModelParamsPopover')
       ||document.getElementById('apSessionMenu')
+      ||document.getElementById('apMsgActionsMenu')
       ||document.getElementById('apAgentPlusMenu')
     );
     const canPatchSessionInPlace=Boolean(
@@ -4253,7 +4254,7 @@ function tryAcceptFollowupTabSuggestion(el,e){
   return true;
 }
 
-function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStream();liveTaskStreams.clear();_followupHintCache.clear();_followupHintInflight.clear();_followupHintResolved.clear();data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxReviewState=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-file','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
+function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStream();liveTaskStreams.clear();_followupHintCache.clear();_followupHintInflight.clear();_followupHintResolved.clear();data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxReviewState=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();closeMsgActionsMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-file','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
   if(onMacLoopback){
     setConnectionState('warn', '本机工作台', '点击重新进入本机桌面工作台');
     root.innerHTML='<section class="login"><h1>在这台 Mac 上打开工作台</h1>'+hint('双击「打开电脑工作台.command」即可进入。')+button('重新进入','desktoplogin')+'</section>';return;
@@ -4372,6 +4373,7 @@ function openItemMenu(itemKey,triggerEl){
   closeSessionMenu();
   closeAutopilotMenu();
   if(typeof closeBriefingMenu==='function')closeBriefingMenu();
+  if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();
   closeAgentPlusMenu();
   closeOrgViewMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
@@ -4438,6 +4440,7 @@ function openOrgMenu(lineId,triggerEl){
   closeSessionMenu();
   closeAutopilotMenu();
   if(typeof closeBriefingMenu==='function')closeBriefingMenu();
+  if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();
   closeAgentPlusMenu();
   closeItemMenu();
   closeOrgViewMenu();
@@ -4531,6 +4534,7 @@ function openOrgViewMenu(triggerEl){
   closeOrgMenu();
   closeSessionMenu();
   closeAutopilotMenu();
+  closeMsgActionsMenu();
   closeAgentPlusMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
@@ -4592,6 +4596,7 @@ function openSessionMenu(triggerEl){
   closeItemMenu();
   closeOrgMenu();
   if(typeof closeBriefingMenu==='function')closeBriefingMenu();
+  if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();
   closeAgentPlusMenu();
   closeItemMenu();
   closeOrgViewMenu();
@@ -4689,6 +4694,7 @@ function openAutopilotMenu(triggerEl){
   closeItemMenu();
   closeOrgMenu();
   closeBriefingMenu();
+  if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();
   const mode=String(data?.workflow_hub?.autopilot_mode||data?.autopilot_digest?.autopilot_mode||'checkpoint')==='full_auto'?'full_auto':'checkpoint';
   const shieldOk='<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.8-4-1.5-7-5.3-7-9.8V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.6-3.8"/></svg>';
   const shieldWarn='<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.8-4-1.5-7-5.3-7-9.8V6l7-3z"/><path d="M12 8.5v4.2"/><circle cx="12" cy="15.8" r="0.8" fill="currentColor" stroke="none"/></svg>';
@@ -4738,6 +4744,7 @@ function openBriefingMenu(taskId,triggerEl){
   closeOrgMenu();
   closeSessionMenu();
   closeAutopilotMenu();
+  if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();
   closeAgentPlusMenu();
   closeOrgViewMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
@@ -4775,6 +4782,67 @@ function openBriefingMenu(taskId,triggerEl){
   const top=(rect.bottom+6+mh>vh)?Math.max(8,Math.round(rect.top-mh-6)):Math.round(rect.bottom+6);
   menu.style.left=left+'px';
   menu.style.top=top+'px';
+}
+
+let _msgMenuScrollCleanup=null;
+function closeMsgActionsMenu(){
+  if(_msgMenuScrollCleanup){_msgMenuScrollCleanup();_msgMenuScrollCleanup=null;}
+  const m=document.getElementById('apMsgActionsMenu');
+  if(m)m.remove();
+  document.querySelectorAll('[data-cmd="msgmoremenu"]').forEach(btn=>{
+    btn.classList.remove('is-active');
+    btn.setAttribute('aria-expanded','false');
+  });
+}
+function openMsgActionsMenu(rawKey,triggerEl){
+  const parts=String(rawKey||'').split(':');
+  const taskId=String(parts[0]||sessionTarget?.id||'').trim();
+  const roundNo=Math.max(1,Number(parts[1]||1)||1);
+  if(!taskId)return;
+  const menuKey=`${taskId}:${roundNo}`;
+  const existing=document.getElementById('apMsgActionsMenu');
+  if(existing&&existing.dataset.menuKey===menuKey){closeMsgActionsMenu();return;}
+  closeMsgActionsMenu();
+  closeItemMenu();
+  closeOrgMenu();
+  closeSessionMenu();
+  closeAutopilotMenu();
+  closeBriefingMenu();
+  closeAgentPlusMenu();
+  closeOrgViewMenu();
+  if(typeof closeOverviewPopover==='function')closeOverviewPopover();
+  if(typeof closeApPicker==='function')closeApPicker();
+  if(typeof hideApActionTooltip==='function')hideApActionTooltip();
+  if(typeof hideApTooltip==='function')hideApTooltip();
+  const items=[
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="forkturn" data-key="${esc(taskId)}:${roundNo}">${ICONS.branch}<span>从此节点开新分支</span></button>`,
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="download" data-key="${esc(taskId)}">${ICONS.download}<span>下载 .md</span></button>`,
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="uploadartifact" data-key="${esc(taskId)}">${ICONS.folder}<span>上传文件到任务目录</span></button>`,
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(taskId)}">${ICONS.calendarCheck}<span>关联定时任务</span></button>`,
+  ];
+  const isDarkMenu=document.documentElement.getAttribute('data-theme')==='dark'||Boolean(triggerEl?.closest?.('.skin-codex'));
+  const menu=document.createElement('div');
+  menu.id='apMsgActionsMenu';
+  menu.className='ap-org-menu ap-msg-actions-menu'+(isDarkMenu?' is-dark':'');
+  menu.setAttribute('role','menu');
+  menu.dataset.menuKey=menuKey;
+  menu.innerHTML=items.join('');
+  document.body.appendChild(menu);
+  const btn=triggerEl||document.querySelector(`.session-msg-actions [data-cmd="msgmoremenu"][data-key="${CSS.escape(menuKey)}"]`);
+  if(btn){btn.classList.add('is-active');btn.setAttribute('aria-expanded','true');}
+  const rect=btn?zoomedRect(btn):{left:220,right:242,top:520,bottom:542};
+  const {w:vw,h:vh}=zoomedViewport();
+  const mw=menu.offsetWidth||204,mh=menu.offsetHeight||168;
+  const left=Math.max(8,Math.min(vw-mw-8,Math.round(rect.left-6)));
+  const top=(rect.bottom+6+mh<=vh-8)?Math.round(rect.bottom+6):Math.max(8,Math.round(rect.top-mh-6));
+  menu.style.left=left+'px';
+  menu.style.top=top+'px';
+  const scrollEl=btn?.closest?.('.session-scroll');
+  if(scrollEl){
+    const onScroll=()=>closeMsgActionsMenu();
+    scrollEl.addEventListener('scroll',onScroll,{passive:true,once:true});
+    _msgMenuScrollCleanup=()=>scrollEl.removeEventListener('scroll',onScroll);
+  }
 }
 
 function closeAgentPlusMenu(){
@@ -5015,6 +5083,7 @@ function openAgentPlusMenu(triggerEl,scope='agent'){
   closeSessionMenu();
   closeAutopilotMenu();
   closeBriefingMenu();
+  if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();
   if(typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(typeof closeApPicker==='function')closeApPicker();
   if(typeof hideApTooltip==='function')hideApTooltip();
@@ -5567,6 +5636,7 @@ async function command(cmd,key,triggerEl=null){
   if(cmd!=='sessionmenu')closeSessionMenu();
   if(cmd!=='autopilotmenu')closeAutopilotMenu();
   if(cmd!=='briefingmenu')closeBriefingMenu();
+  if(cmd!=='msgmoremenu')closeMsgActionsMenu();
   if(cmd!=='agentplus'&&cmd!=='composerctx')closeAgentPlusMenu();
   if(cmd!=='orgviewmenu'&&cmd!=='sbviewsub')closeOrgViewMenu();
   const c=data?.candidates.find(x=>x.id===key);
@@ -5984,6 +6054,7 @@ async function command(cmd,key,triggerEl=null){
       break;
     }
     case 'briefingmenu':{openBriefingMenu(key,triggerEl);break;}
+    case 'msgmoremenu':{openMsgActionsMenu(key,triggerEl);break;}
     case 'toggleorg':{
       const wasOpen=triggerEl?.getAttribute('aria-expanded')==='true';
       manualOrgToggle.add(key);
@@ -6702,8 +6773,21 @@ async function command(cmd,key,triggerEl=null){
     case 'wait':show('等待条件',form('waitform',select('唤醒来源','source',[['','按时间复查'],...data.sources.filter(s=>s.line===editingTask.line&&s.enabled).map(s=>[s.id,s.name])])+'<label>复查时间<input name="date" type="datetime-local"></label>'+hint('来源更新需包含此任务标识 [task:'+editingTask.id+']。'),'保存并等待',{compact:true}),{compact:true});break;
     case 'material':show('补充任务资料',form('materialform',field('资料正文','body','',true),'保存资料',{compact:true}),{compact:true});break;
     case 'reference':show('授权本任务引用',form('referenceform',select('选择具体笔记','note',data.notes.map(n=>[n.id,lineName(n.line)+' · '+n.body.split('\n')[0]])),'引用此笔记',{compact:true}),{compact:true});break;
-    case 'download':{const blob=URL.createObjectURL(new Blob([editingTask.delivery.body],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=blob;a.download=editingTask.title+'.md';a.click();setTimeout(()=>URL.revokeObjectURL(blob),2000);break;}
-    case 'feedback':show('使用反馈',form('feedbackform',select('结果','rating',[['useful','可直接使用'],['revise','需要修订']])+field('下次同类任务应注意什么','lesson',editingTask.feedback?.lesson||'',true,false),'保存反馈',{compact:true}),{compact:true});break;
+    case 'download':{
+      const targetTask=(editingTask?.delivery?editingTask:null)||(sessionTaskDetail?.delivery?sessionTaskDetail:null)||(key?await api('/api/task/'+key):null);
+      if(!targetTask?.delivery?.body){toast('暂无可下载的交付正文');break;}
+      const blob=URL.createObjectURL(new Blob([targetTask.delivery.body],{type:'text/plain;charset=utf-8'}));
+      const a=document.createElement('a');a.href=blob;a.download=(targetTask.title||'delivery')+'.md';a.click();
+      setTimeout(()=>URL.revokeObjectURL(blob),2000);
+      break;
+    }
+    case 'feedback':{
+      const targetTask=(editingTask?.id?editingTask:null)||(sessionTaskDetail?.id?sessionTaskDetail:null)||(key?await api('/api/task/'+key):null);
+      if(!targetTask){toast('未找到对应任务');break;}
+      editingTask=targetTask;
+      show('使用反馈',form('feedbackform',select('结果','rating',[['useful','可直接使用'],['revise','需要修订']])+field('下次同类任务应注意什么','lesson',targetTask.feedback?.lesson||'',true,false),'保存反馈',{compact:true}),{compact:true});
+      break;
+    }
     case 'disabletip':await api('/api/tip/disable',{id:key});await refresh();toast('已停用该条历史避坑规则');break;
     case 'queuecompose':{
       const qTid=String(key||'').trim();
@@ -8832,6 +8916,8 @@ document.addEventListener('pointerdown',e=>{
   if(apMenu&&!apMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="autopilotmenu"]'))closeAutopilotMenu();
   const briefMenu=document.getElementById('apBriefingMenu');
   if(briefMenu&&!briefMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="briefingmenu"]'))closeBriefingMenu();
+  const msgMenu=document.getElementById('apMsgActionsMenu');
+  if(msgMenu&&!msgMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="msgmoremenu"]'))closeMsgActionsMenu();
   const plusMenu=document.getElementById('apAgentPlusMenu');
   if(plusMenu&&!plusMenu.contains(e.target)&&!e.target.closest?.('[data-cmd="agentplus"],[data-cmd="composerctx"]'))closeAgentPlusMenu();
   const viewMenu=document.getElementById('apOrgViewMenu');
@@ -8848,6 +8934,7 @@ window.addEventListener('resize',()=>{
   closeSessionMenu();
   closeAutopilotMenu();
   closeBriefingMenu();
+  closeMsgActionsMenu();
   closeAgentPlusMenu();
   closeOrgViewMenu();
   if(typeof closeModelParamsPopover==='function')closeModelParamsPopover();
@@ -8856,9 +8943,9 @@ window.addEventListener('resize',()=>{
 });
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!window.isImeEnter?.(e)){
-    const hadMenu=Boolean(document.getElementById('apModelParamsPopover')||document.getElementById('apItemMenu')||document.getElementById('apOrgMenu')||document.getElementById('apSessionMenu')||document.getElementById('apAutopilotMenu')||document.getElementById('apBriefingMenu')||document.getElementById('apAgentPlusMenu')||document.getElementById('apOrgViewMenu'));
+    const hadMenu=Boolean(document.getElementById('apModelParamsPopover')||document.getElementById('apItemMenu')||document.getElementById('apOrgMenu')||document.getElementById('apSessionMenu')||document.getElementById('apAutopilotMenu')||document.getElementById('apBriefingMenu')||document.getElementById('apMsgActionsMenu')||document.getElementById('apAgentPlusMenu')||document.getElementById('apOrgViewMenu'));
     if(typeof closeModelParamsPopover==='function')closeModelParamsPopover();
-    closeItemMenu();closeOrgMenu();closeSessionMenu();closeAutopilotMenu();closeBriefingMenu();closeAgentPlusMenu();closeOrgViewMenu();
+    closeItemMenu();closeOrgMenu();closeSessionMenu();closeAutopilotMenu();closeBriefingMenu();closeMsgActionsMenu();closeAgentPlusMenu();closeOrgViewMenu();
     if(hadMenu){e.preventDefault();e.stopImmediatePropagation();}
   }
 });

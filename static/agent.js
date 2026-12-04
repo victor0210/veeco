@@ -734,9 +734,9 @@ function sessionView(){
         ?partitionTurnBlocks(a.blocks,a.text||'',{keyPrefix:`ses-p-${t.id}-${rno}`,flow:t.flow,separateFinalText:true,renderRichText:true,workedSec:pDurSec})
         :{leadHtml:'',finalText:a?.text||'',tailCardsHtml:''};
       const priorActionsHtml=`<div class="cf-prior-actions" aria-label="本轮操作">
+            <button type="button" class="icon-btn" data-cmd="copyturn" data-key="${esc(t.id)}:${rno}" data-tip="复制本轮正文" data-tip-pos="top" aria-label="复制本轮正文">${ICONS.copy}</button>
             <button type="button" class="icon-btn" data-cmd="quoteturn" data-key="${esc(t.id)}:${rno}:assistant" data-tip="引用此轮继续追问" data-tip-pos="top" aria-label="引用此轮">${ICONS.quoteReply}</button>
             <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${rno}" data-tip="从此节点开新分支（隔离后续轮次）" data-tip-pos="top" aria-label="从此节点分支">${ICONS.branch}</button>
-            <button type="button" class="icon-btn" data-cmd="copyturn" data-key="${esc(t.id)}:${rno}" data-tip="复制本轮正文" data-tip-pos="top" aria-label="复制本轮正文">${ICONS.copy}</button>
           </div>`;
       return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''} data-turn-round="${rno}">
         ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:'',u.quotes||[]):''}
@@ -845,11 +845,8 @@ function sessionView(){
     const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
           <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
           <button type="button" class="icon-btn" data-cmd="quoteturn" data-key="${esc(t.id)}:${curRoundNo}:assistant" data-tip="引用此轮继续追问" data-tip-pos="top" aria-label="引用此轮">${ICONS.quoteReply}</button>
-          <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${curRoundNo}" data-tip="从此节点开新分支" data-tip-pos="top" aria-label="从此节点分支">${ICONS.branch}</button>
-          <button type="button" class="icon-btn" data-cmd="uploadartifact" data-key="${esc(t.id)}" data-tip="上传文件到本任务目录" data-tip-pos="top" aria-label="上传任务文件">${ICONS.folder}</button>
-          <button type="button" class="icon-btn" data-cmd="download" data-key="" data-tip="下载 .md" data-tip-pos="top" aria-label="下载 .md">${ICONS.download}</button>
-          <button type="button" class="icon-btn" data-cmd="feedback" data-key="" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
-          <button type="button" class="icon-btn" data-cmd="schedfromsession" data-key="task:${esc(t.id)}" data-tip="创建或关联定时任务" data-tip-pos="top" aria-label="关联定时任务">${ICONS.calendarCheck}</button>
+          <button type="button" class="icon-btn" data-cmd="feedback" data-key="${esc(t.id)}" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
+          <button type="button" class="icon-btn" data-cmd="msgmoremenu" data-key="${esc(t.id)}:${curRoundNo}" data-tip="更多操作" data-tip-pos="top" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${ICONS.moreDots}</button>
         </div>`;
     const answerFooterHtml=`<div class="session-answer-footer"><div class="session-footer-left">${actionsRow}${traceMetaInline}</div>${ctxMeterHtml}</div>`;
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';

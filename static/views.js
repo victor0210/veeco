@@ -7327,6 +7327,7 @@ function tryPatchSessionViewInPlace(root,bodyHtml,opts={}){
     ||document.getElementById('apModelParamsPopover')
     ||document.getElementById('apAtPopover')
     ||document.getElementById('apSessionMenu')
+    ||document.getElementById('apMsgActionsMenu')
     ||document.getElementById('apAgentPlusMenu')
   );
   const activeEl=document.activeElement;
@@ -7607,6 +7608,7 @@ function _apTipGroupOf(el){
     ['.sb-row-acts','sb-row'],
     ['.briefing-head-acts','brief-head'],
     ['.session-msg-actions','msg-acts'],
+    ['.cf-prior-actions','prior-acts'],
     ['#officeZoomHud','zoom-hud'],
     ['.composer-bar','composer'],
     ['.omni-bar','omni'],

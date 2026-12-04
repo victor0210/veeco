@@ -126,7 +126,7 @@ function _isNativeOverlayBlocked() {
   if (document.querySelector('dialog[open]')) return true;
   if (document.getElementById('apOverviewPopover')) return true;
   if (document.getElementById('apBrowserOverlay')) return true;
-  if (document.getElementById('apLiveMenu') || document.getElementById('apItemMenu') || document.getElementById('apOrgMenu') || document.getElementById('apSessionMenu')) return true;
+  if (document.getElementById('apLiveMenu') || document.getElementById('apItemMenu') || document.getElementById('apOrgMenu') || document.getElementById('apSessionMenu') || document.getElementById('apMsgActionsMenu')) return true;
   if (document.getElementById('apPopover')?.classList?.contains('is-open')) return true;
   if (document.getElementById('apPreviewCard')?.classList?.contains('is-open')) return true;
   return false;
