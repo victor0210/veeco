@@ -3330,8 +3330,8 @@ function renderInlineFilePreviewPane(res,keyId,opts={}){
         ${isCodeView?`<button type="button" class="icon-btn ${wrapOn?'is-active':''}" data-cmd="ctxfilewrap" data-tip="${wrapOn?'关闭自动换行':'开启自动换行'}" data-tip-pos="bottom" aria-label="切换自动换行" aria-pressed="${wrapOn?'true':'false'}">${ICONS.wrapLines}</button>`:''}
         ${!isWs?`<button type="button" class="icon-btn" data-cmd="previewartifact" data-key="${esc(m.id||keyId)}" data-tip="大窗预览" data-tip-pos="bottom" aria-label="大窗预览">${ICONS.expand}</button>`:''}
         ${m.download_url?`<a class="icon-btn" href="${esc(m.download_url)}" download="${esc(m.name||'file')}" data-tip="下载" data-tip-pos="bottom" aria-label="下载">${ICONS.download}</a>`:''}
-        ${isNative?`<button type="button" class="icon-btn" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}" data-tip="QuickLook" data-tip-pos="bottom" aria-label="QuickLook">${ICONS.eye}</button>`:''}
-        ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(m.abs_path)}" data-tip="Finder 显示" data-tip-pos="bottom" aria-label="Finder 显示">${ICONS.external}</button>`:''}
+        ${isNative&&res.kind==='binary'?`<button type="button" class="icon-btn" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}" data-tip="系统快速查看" data-tip-pos="bottom" aria-label="系统快速查看">${ICONS.eye}</button>`:''}
+        ${isNative?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(m.abs_path)}" data-tip="在 Finder 中显示" data-tip-pos="bottom" aria-label="在 Finder 中显示">${ICONS.external}</button>`:''}
         ${!isWs?`<button type="button" class="icon-btn" data-cmd="deleteartifact" data-key="${esc(m.id||keyId)}" data-tip="删除" data-tip-pos="bottom" aria-label="删除">${ICONS.trash}</button>`:''}
       </div>
     </div>
@@ -3407,7 +3407,7 @@ async function openWorkspaceFilePreviewModal(lineId,relPath,opts={}){
     :buildArtifactPreviewBodyHtml(res,{inModal:true,lineStart:ls,lineEnd:le});
   const acts=`<div class="art-preview-acts"><div class="art-preview-acts-right">
     ${m.download_url?`<a class="btn-sm primary art-dl-link" href="${esc(m.download_url)}" download="${esc(m.name||'file')}">${ICONS.download}<span>下载文件</span></a>`:''}
-    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">QuickLook</button>`:''}
+    ${isNative&&res.kind==='binary'?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">系统快速查看</button>`:''}
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">在 Finder 显示</button>`:''}
   </div></div>`;
   const locText=ls?(le>ls?`:${ls}-${le}`:`:${ls}`):'';
@@ -3648,7 +3648,7 @@ async function openArtifactPreviewModal(aid){
   const zoomBar=res.kind==='image'?renderImageZoomBarHtml():'';
   const acts=`<div class="art-preview-acts">${zoomBar}<div class="art-preview-acts-right">
     <a class="btn-sm primary art-dl-link" href="${esc(m.download_url)}" download="${esc(m.name||'artifact')}">${ICONS.download}<span>下载文件</span></a>
-    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">QuickLook</button>`:''}
+    ${isNative&&res.kind==='binary'?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">系统快速查看</button>`:''}
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">Finder 显示</button>`:''}
     ${isNative?`<button type="button" class="btn-sm" data-cmd="nativeopen" data-key="${esc(m.abs_path)}">系统打开</button>`:''}
     <button type="button" class="btn-ghost btn-sm" data-cmd="deleteartifact" data-key="${esc(m.id)}">删除</button>

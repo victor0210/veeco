@@ -502,7 +502,7 @@ function setCtxPanelOpen(flag){
       panel.classList.toggle('is-browser-mode',nextBrowser);
     }
     const resizeH=document.getElementById('ctxResizeHandle');
-    if(resizeH)resizeH.dataset.resizePane=(ctxPanelMode==='browser')?'ctxBrowser':'ctx';
+    if(resizeH)resizeH.dataset.resizePane=(ctxPanelMode==='browser')?'ctxBrowser':(ctxPanelMode==='file'?'ctxFile':'ctx');
     if(!show&&typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();
     if(prevBrowser!==nextBrowser&&typeof data!=='undefined'&&data&&!$('#appTitlebar')?.hidden&&typeof renderAppTitlebar==='function'){
       renderAppTitlebar();
@@ -4694,50 +4694,80 @@ function cleanMdUrlSpec(rawSpec){
 function isSafeLocalImageUrl(url){
   return /^\/api\/office\/upload\/[0-9a-f]{24}$/.test(url)||/^\/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i.test(url);
 }
-function highlightCode(raw,lang=''){
+function _tokenizeCodeParts(raw,lang=''){
   const src=String(raw||'');
   const normLang=String(lang||'').toLowerCase();
   const hashCommentLangs=new Set(['py','python','sh','bash','zsh','shell','yml','yaml','toml','rb','ruby','ini','conf']);
-  const comPart=hashCommentLangs.has(normLang)?'#[^\\n]*|\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/':'\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+  const isHashLang=hashCommentLangs.has(normLang);
+  const allowRegex=new Set(['js','javascript','mjs','cjs','ts','typescript','jsx','tsx','']).has(normLang);
+  const comPart=isHashLang?'#[^\\n]*|\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/':'\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+  const strPart=isHashLang
+    ?'"""[\\s\\S]*?"""|\'\'\'[\\s\\S]*?\'\'\'|"(?:\\\\.|[^"\\n])*"|\'(?:\\\\.|[^\'\\n])*\'|`(?:\\\\.|[^`])*`'
+    :'"(?:\\\\.|[^"\\n])*"|\'(?:\\\\.|[^\'\\n])*\'|`(?:\\\\.|[^`])*`';
+  const rxPart=allowRegex?'(\\/(?![/*\\s])(?:\\\\.|\\[(?:\\\\.|[^\\]\\n])*\\]|[^/\\\\\\n])+\\/[dgimsuvy]*)':'((?!))';
   const tokenRx=new RegExp(
     `(${comPart})`
-    +`|("(?:\\\\.|[^"\\n])*"|'(?:\\\\.|[^'\\n])*'|\`(?:\\\\.|[^\`])*\`)`
+    +`|(${strPart})`
+    +`|${rxPart}`
     +`|(@[A-Za-z_]\\w*)`
     +`|\\b(return|if|else|elif|for|while|await|import|from|export|default|try|except|catch|finally|raise|throw|with|as|pass|yield|match|case|switch|break|continue)\\b`
     +`|\\b(const|let|var|function|async|class|def|lambda|and|or|not|is|in|of|self|cls|this|super|True|False|None|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|INDEX|AND|OR|NOT|IN|ON|AS|new|typeof|instanceof|void|static|public|private|protected|readonly|interface|type|extends|implements|func|pub|fn|struct|enum|impl|mut)\\b`
     +`|\\b([a-z_$][A-Za-z0-9_$]*)(?=\\s*\\()`
     +`|\\b([a-z_$][A-Za-z0-9_$-]*)(?=:(?!:))`
     +`|\\b(0x[0-9a-fA-F]+|\\d+(?:_\\d+)*(?:\\.\\d+)?)\\b`
-    +`|\\b([A-Z][A-Za-z0-9_]{1,})\\b`,
+    +`|\\b(bool|int|str|float|dict|list|set|tuple|bytes|any|string|number|boolean|unknown|never|[A-Z][A-Za-z0-9_]{1,})\\b`,
     'g'
   );
-  let out='',lastIdx=0,m;
+  const parts=[];
+  let lastIdx=0,m;
   while((m=tokenRx.exec(src))!==null){
-    if(m.index>lastIdx)out+=esc(src.slice(lastIdx,m.index));
+    if(m[3]){
+      const before=src.slice(0,m.index).replace(/[ \t]+$/,'');
+      const prevCh=before?before[before.length-1]:'';
+      const okRx=!prevCh||'=(:,[!&|?{};\n'.includes(prevCh)||/\b(?:return|throw|case|yield|typeof|in|of)$/.test(before);
+      if(!okRx){
+        tokenRx.lastIndex=m.index+1;
+        continue;
+      }
+    }
+    if(m.index>lastIdx)parts.push(['',src.slice(lastIdx,m.index)]);
     const cls=m[1]?'tok-com'
       :m[2]?'tok-str'
-      :m[3]?'tok-meta'
-      :m[4]?'tok-ctrl'
-      :m[5]?'tok-kw'
-      :m[6]?'tok-fn'
-      :m[7]?'tok-prop'
-      :m[8]?'tok-num'
+      :m[3]?'tok-regex'
+      :m[4]?'tok-meta'
+      :m[5]?'tok-ctrl'
+      :m[6]?'tok-kw'
+      :m[7]?'tok-fn'
+      :m[8]?'tok-prop'
+      :m[9]?'tok-num'
       :'tok-type';
-    out+=`<span class="${cls}">${esc(m[0])}</span>`;
+    parts.push([cls,m[0]]);
     lastIdx=tokenRx.lastIndex;
   }
-  if(lastIdx<src.length)out+=esc(src.slice(lastIdx));
-  return out;
+  if(lastIdx<src.length)parts.push(['',src.slice(lastIdx)]);
+  return parts;
+}
+function highlightCode(raw,lang=''){
+  return _tokenizeCodeParts(raw,lang).map(([cls,txt])=>cls?`<span class="${cls}">${esc(txt)}</span>`:esc(txt)).join('');
 }
 function highlightCodeLines(raw,lang='',startLine=1,focusStart=0,focusEnd=0){
-  const lines=String(raw||'').replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n');
+  const norm=String(raw||'').replace(/\r\n/g,'\n').replace(/\r/g,'\n');
   const base=Math.max(1,Number(startLine||1));
   const fStart=Number(focusStart||0);
   const fEnd=Math.max(fStart,Number(focusEnd||fStart));
-  return lines.map((line,idx)=>{
+  const lineBufs=[''];
+  for(const [cls,txt] of _tokenizeCodeParts(norm,lang)){
+    const segs=txt.split('\n');
+    for(let i=0;i<segs.length;i++){
+      if(i>0)lineBufs.push('');
+      if(segs[i]){
+        lineBufs[lineBufs.length-1]+=cls?`<span class="${cls}">${esc(segs[i])}</span>`:esc(segs[i]);
+      }
+    }
+  }
+  return lineBufs.map((inner,idx)=>{
     const ln=base+idx;
     const isHl=fStart>0&&ln>=fStart&&ln<=fEnd;
-    const inner=line?highlightCode(line,lang):'';
     return `<span class="code-line${isHl?' is-hl':''}" data-ln="${ln}">${inner}</span>`;
   }).join('');
 }

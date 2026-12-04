@@ -67,6 +67,8 @@ def main() -> None:
                 "",
                 "def estimate_context_meter(title: str, body: str, turns: list[dict]) -> dict:",
                 "    # workbench/handoff.py",
+                '    sql = """SELECT id, title',
+                '    FROM tasks WHERE status = \'done\'"""',
                 '    total_chars = len(title) + len(body) + sum(len(tr["text"]) for tr in turns)',
                 "    used_tokens = max(1, math.ceil(total_chars / 2.2))",
                 "    max_tokens = _engine_context_limit('antigravity')",
@@ -85,7 +87,8 @@ def main() -> None:
                 "};",
                 "function renderContextMeter(m) {",
                 "  if (!m) return '0 / 0';",
-                "  return `${m.used_tokens} / ${m.max_tokens}`;",
+                "  const clean = String(m.label || '').replace(/[&<>'\"]/g, '');",
+                "  return `${clean} ${m.used_tokens} / ${m.max_tokens}`;",
                 "}",
             ]) + "\n",
             encoding="utf-8",
@@ -215,6 +218,13 @@ def main() -> None:
             assert page.locator('#ctxPaneFile .md-code-card').count() == 0, "Inline code preview must be full-bleed without nested card"
             assert page.locator('#ctxPaneFile .ctx-code-pre.is-wrap').count() == 1
             assert page.locator('#ctxPaneFile .ctx-file-meta[data-rel-path="workbench/server.py"] .ctx-crumb-name', has_text="server.py").count() == 1
+            assert page.locator('#ctxPaneFile [data-cmd="nativequicklook"]').count() == 0, "Code preview must not show QuickLook button"
+            resize_cs = page.evaluate("""() => {
+                const h = document.getElementById('ctxResizeHandle');
+                const cs = h ? getComputedStyle(h) : null;
+                return cs ? { cursor: cs.cursor, bg: cs.backgroundColor } : null;
+            }""")
+            assert resize_cs and resize_cs["cursor"] == "ew-resize", f"Unexpected resize cursor: {resize_cs}"
             page.screenshot(path=str(out_dir / "02_desktop_dark_preview_lines.png"))
 
             # Toggle word-wrap off and back on cleanly
@@ -223,19 +233,21 @@ def main() -> None:
             page.locator('#ctxPaneFile [data-cmd="ctxfilewrap"]').click()
             assert page.locator('#ctxPaneFile .ctx-code-pre.is-wrap').count() == 1
 
-            # Click slash_plan.js chip -> verify JS property/keyword/string/wrap rendering in dark IDE pane
+            # Click slash_plan.js chip -> verify JS property/keyword/regex/string/wrap rendering in dark IDE pane
             page.locator('.session-stream .md-file-ref', has_text="slash_plan.js").first.click()
             page.wait_for_selector('#ctxPaneFile .ctx-file-meta[data-rel-path="static/slash_plan.js"]', timeout=8000)
             page.wait_for_timeout(200)
             assert page.locator('#ctxPaneFile .tok-prop').count() >= 2
             assert page.locator('#ctxPaneFile .tok-ctrl').count() >= 1
+            assert page.locator('#ctxPaneFile .tok-regex').count() >= 1
             page.screenshot(path=str(out_dir / "02b_desktop_dark_js_wrap.png"))
 
-            # Click code-block header quick-link -> switches right pane to workbench/handoff.py
+            # Click code-block header quick-link -> switches right pane to workbench/handoff.py (verify multiline docstring/SQL string)
             page.locator('.session-stream .md-code-file-btn[data-src-path="workbench/handoff.py"]').first.click()
             page.wait_for_selector('#ctxPaneFile .ctx-file-meta[data-rel-path="workbench/handoff.py"]', timeout=8000)
             page.wait_for_timeout(250)
-            assert page.locator('#ctxPaneFile .code-line[data-ln="11"]').count() == 1
+            assert page.locator('#ctxPaneFile .code-line[data-ln="11"] .tok-str').count() >= 1
+            assert page.locator('#ctxPaneFile .code-line[data-ln="12"] .tok-str').count() >= 1
             page.screenshot(path=str(out_dir / "03_desktop_dark_code_jump.png"))
 
             # 2. Desktop Light theme
