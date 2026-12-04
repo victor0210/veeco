@@ -389,12 +389,17 @@ function applyVisibleBounds() {
   const y = Math.max(0, Math.round(lastBounds.y * zoom));
   const width = Math.max(40, Math.min(Math.max(40, contentW - x), Math.round(lastBounds.width * zoom)));
   const height = Math.max(40, Math.min(Math.max(40, contentH - y), Math.round(lastBounds.height * zoom)));
+  const bKey = `${x},${y},${width},${height}`;
   for (const [tid, entry] of tabs.entries()) {
     const isCurrent = show && tid === activeTabId;
     try {
-      entry.view.setVisible(isCurrent);
-      if (isCurrent) {
+      if (entry._lastVisible !== isCurrent) {
+        entry.view.setVisible(isCurrent);
+        entry._lastVisible = isCurrent;
+      }
+      if (isCurrent && entry._lastBoundsKey !== bKey) {
         entry.view.setBounds({ x, y, width, height });
+        entry._lastBoundsKey = bKey;
       }
     } catch {}
   }
@@ -1448,6 +1453,19 @@ function registerIpcHandlers() {
     if (mainWin && !mainWin.isDestroyed() && tid) {
       mainWin.webContents.send('veeco:navigate-task', payload);
     }
+  });
+
+  ipcMain.on('veeco:browser-sync', (_ev, params = {}) => {
+    lastBounds = {
+      visible: Boolean(params.visible),
+      x: Number(params.x || 0),
+      y: Number(params.y || 0),
+      width: Number(params.width || 0),
+      height: Number(params.height || 0),
+    };
+    if (lastBounds.visible) ensureAtLeastOneTab();
+    else if (browserAnnotateActive) setBrowserAnnotateMode(false).catch(() => {});
+    applyVisibleBounds();
   });
 
   ipcMain.handle('veeco:native-invoke', async (_ev, action, params = {}) => {

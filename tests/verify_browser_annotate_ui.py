@@ -364,16 +364,48 @@ def main() -> None:
             page.wait_for_timeout(100)
             assert not page.evaluate("() => document.getElementById('apLiveAnnLayer').classList.contains('is-passthrough')")
 
-            # 6. Click batch-attach -> verify upload to /api/office/upload + composer populated
+            # 5. Click batch-attach -> verify upload to /api/office/upload + sleek ctx chip + clean comment in composer
             page.click('[data-ann-cmd="batch-attach"]')
             page.wait_for_timeout(600)
             composer_val = page.locator("#agentInput").input_value()
-            assert "针对浏览器页面 UI 批注" in composer_val, composer_val
-            assert "#heroSignupBtn" in composer_val, composer_val
             assert "主按钮改为克制中性深墨色" in composer_val, composer_val
             assert "三列卡片间距再收紧 4px" in composer_val, composer_val
+            assert "[veeco-ui-annotations]" not in composer_val, "Raw JSON should live in ctx chip, not textarea"
             assert page.locator(".composer-att-item").count() >= 1
+            assert page.locator(".composer-ctx-chip.is-ui-ann").count() >= 1
             page.screenshot(path=str(out_dir / "03_composer_attached_light.png"))
+
+            # 6. Verify sent message bubble rendering (Codex-style pill + expandable clean basic info, plus legacy CSS-module cleanup)
+            page.evaluate(
+                r"""() => {
+                  const legacyRaw = `针对浏览器页面 UI 批注（GitHub · https://github.com/ · 944×780）：
+1. [元素 \`span.Primer_Brand__EyebrowBanner-module__EyebrowBanner__headings___uqjq6:nth-of-type(4) > span.Primer_Brand__Text-module__Text___XeGJJ:nth-of-type(1)\` · 372,111 206×24] 改成简洁高对比标签
+   - 文本: "GitHub Universe '26 Recap"
+   - 样式: display: block, fontSize: 16px, color: rgb(31, 35, 40)`;
+                  const parsed = parseUiAnnotationsFromText(legacyRaw);
+                  if (!parsed.payload || parsed.payload.items.length !== 1) throw new Error('legacy parse failed');
+                  if (parsed.cleanText !== '改成简洁高对比标签') throw new Error('unexpected cleanText: ' + parsed.cleanText);
+                  const sel = parsed.payload.items[0].selector;
+                  if (sel.includes('___uqjq6') || sel.includes('-module__')) throw new Error('CSS module hash not cleaned: ' + sel);
+                  const host = document.querySelector('.agent-workspace') || document.getElementById('root');
+                  const demo = document.createElement('div');
+                  demo.id = 'verifyUiAnnPreviewHost';
+                  demo.className = 'cf-stream';
+                  demo.innerHTML = renderCfUserTurn(legacyRaw, []);
+                  host.prepend(demo);
+                }"""
+            )
+            page.wait_for_selector("#verifyUiAnnPreviewHost .ui-ann-pill", timeout=4000)
+            # Expand the annotation card in dark mode and capture visual verification screenshot
+            page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+            page.click("#verifyUiAnnPreviewHost .ui-ann-pill")
+            page.wait_for_timeout(180)
+            assert page.locator("#verifyUiAnnPreviewHost .ui-ann-card[open]").count() == 1
+            assert "GitHub Universe '26 Recap" in page.locator("#verifyUiAnnPreviewHost .ui-ann-body").inner_text()
+            assert "___uqjq6" not in page.locator("#verifyUiAnnPreviewHost").inner_text()
+            page.screenshot(path=str(out_dir / "04_sent_bubble_expanded_dark.png"))
+            page.evaluate("() => { document.getElementById('verifyUiAnnPreviewHost')?.remove(); document.documentElement.setAttribute('data-theme', 'light'); }")
+            page.wait_for_timeout(120)
 
             # 7. Test native Electron IPC bridge handler directly
             page.fill("#agentInput", "")
@@ -389,7 +421,7 @@ def main() -> None:
                       kind: 'element',
                       comment: 'Electron 原生批注回传测试',
                       rect: { x: 10, y: 20, width: 120, height: 34 },
-                      element: { selector: 'button.sb-newchat', text: '新会话', ancestors: ['aside#sidebar'], styles: { fontSize: '13px' } }
+                      element: { selector: 'button.sb-newchat', tag: 'button', classes: ['sb-newchat'], text: '新会话', ancestors: ['aside#sidebar'], styles: { fontSize: '13px' } }
                     }]
                   });
                 }""",
@@ -397,9 +429,10 @@ def main() -> None:
             )
             page.wait_for_timeout(500)
             native_val = page.locator("#agentInput").input_value()
-            assert "button.sb-newchat" in native_val and "Electron 原生批注回传测试" in native_val, native_val
+            assert "Electron 原生批注回传测试" in native_val, native_val
+            assert page.locator(".composer-ctx-chip.is-ui-ann").count() >= 1
 
-            # 8. Verify strict-CSP compliance of Electron injected script directly on 127.0.0.1
+            # 8. Verify strict-CSP compliance & Electron fast resize IPC contract
             injector_src = subprocess.check_output(
                 ["node", "-e", "process.stdout.write(require('./desktop/electron/annotator_inject.js').buildAnnotatorScript('csp-test'))"],
                 text=True,
@@ -412,7 +445,9 @@ def main() -> None:
             page.evaluate("() => window.__veecoAnnDestroy && window.__veecoAnnDestroy()")
             assert page.locator("#veecoAnnRoot").count() == 0
             main_src = Path("desktop/electron/main.js").read_text(encoding="utf-8")
-            assert "Math.round(lastBounds.x * zoom)" in main_src and "Math.round(lastBounds.width * zoom)" in main_src
+            preload_src = Path("desktop/electron/preload.js").read_text(encoding="utf-8")
+            assert "Math.round(lastBounds.x * zoom)" in main_src and "veeco:browser-sync" in main_src
+            assert "browserSyncFast" in preload_src
 
             # 9. Zero visible bare <select>
             bare_selects = page.evaluate(

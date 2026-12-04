@@ -163,7 +163,15 @@
     }),
     windowDrag: () => invoke('windowDrag', {}),
     windowZoom: () => invoke('windowZoom', {}),
-    browserSync: opts => invoke('browserSync', opts || {}),
+    browserSync: opts => {
+      if (isNative && typeof host.browserSyncFast === 'function') {
+        try {
+          host.browserSyncFast(opts || {});
+          return Promise.resolve({ ok: true });
+        } catch {}
+      }
+      return invoke('browserSync', opts || {});
+    },
     browserNavigate: (url, tabId = '') => invoke('browserNavigate', { url: String(url || ''), ...(tabId ? { tabId: String(tabId) } : {}) }),
     browserNewTab: (url = '') => invoke('browserNewTab', url ? { url: String(url) } : {}),
     browserActivateTab: tabId => invoke('browserActivateTab', { tabId: String(tabId || '') }),

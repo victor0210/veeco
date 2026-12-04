@@ -10947,7 +10947,7 @@ document.addEventListener('keyup',e=>{
       :Math.round((Number(payload.factor)||1)*100);
     showHud(pct,{silent:Boolean(payload.silent),delayMs:payload.silent?0:(pct!==100?3200:2200)});
     if(typeof syncNativeEmbeddedBrowserFrame==='function'){
-      requestAnimationFrame(()=>syncNativeEmbeddedBrowserFrame());
+      requestAnimationFrame(()=>syncNativeEmbeddedBrowserFrame({immediate:true}));
     }
   };
 

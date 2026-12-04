@@ -303,7 +303,13 @@ function initPaneResizers(){
     if(commit&&lastW>0){
       try{localStorage.setItem(key,String(lastW));}catch{}
       document.documentElement.style.setProperty(cssVar,`${lastW}px`);
-      if(pane==='ctxBrowser'||pane==='ctx')_schedulePaneBrowserSync();
+    }
+    if(pane==='ctxBrowser'||pane==='ctx'||pane==='sidebar'){
+      if(typeof syncNativeEmbeddedBrowserFrame==='function'){
+        syncNativeEmbeddedBrowserFrame({immediate:true});
+        setTimeout(()=>syncNativeEmbeddedBrowserFrame({immediate:true}),60);
+      }
+      _schedulePaneBrowserSync();
     }
   };
   document.addEventListener('pointerdown',e=>{
@@ -404,8 +410,7 @@ function initPaneResizers(){
     drag.lastW=nextW;
     document.documentElement.style.setProperty(drag.cssVar,`${nextW}px`);
     if(typeof syncNativeEmbeddedBrowserFrame==='function'){
-      if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>syncNativeEmbeddedBrowserFrame());
-      else syncNativeEmbeddedBrowserFrame();
+      syncNativeEmbeddedBrowserFrame();
     }
   });
   window.addEventListener('pointerup',()=>endDrag(true));
@@ -6596,10 +6601,172 @@ function renderCfAttachments(atts){
     return `<a class="cf-user-file" href="${esc(a.url)}" download="${esc(a.filename||'file')}" title="${esc(a.filename||'附件')}${sz?` (${sz})`:''}">${ICONS.fileText}<span class="truncate">${esc(a.filename||'文件')}</span>${sz?`<small>${esc(sz)}</small>`:''}</a>`;
   }).join('')}</div>`;
 }
+function _cleanUiAnnClassName(cls){
+  let s=String(cls||'').trim();
+  if(!s)return '';
+  s=s.replace(/___[A-Za-z0-9_-]{4,}$/g,'').replace(/__[A-Za-z0-9]{5,}$/g,'');
+  const mi=s.indexOf('-module__');
+  if(mi>=0)s=s.slice(mi+9);
+  s=s.replace(/^[A-Za-z0-9]+_[A-Za-z0-9]+__/,'').replace(/^_+/,'').trim();
+  return s.length>=2?s.slice(0,36):'';
+}
+function _shortenUiAnnSelector(sel){
+  const raw=String(sel||'').trim();
+  if(!raw)return '';
+  if(raw.length<=56&&!raw.includes('-module__')&&!raw.includes('___'))return raw;
+  const parts=raw.split(/\s*>\s*/).slice(-2).map(part=>part
+    .replace(/:nth-of-type\(\d+\)/g,'')
+    .replace(/\.([A-Za-z0-9_-]+)/g,(_m,c)=>{
+      const cc=_cleanUiAnnClassName(c);
+      return cc?'.'+cc:'';
+    }));
+  return parts.join(' > ').slice(0,68);
+}
+function parseUiAnnotationsFromText(rawText){
+  const raw=String(rawText||'');
+  const m=raw.match(/(?:^|\n)(?:---\n)?\[veeco-ui-annotations\]\s*\n([\s\S]*?)\n\[\/veeco-ui-annotations\]/);
+  if(m){
+    let payload=null;
+    try{payload=JSON.parse(m[1]);}catch{}
+    const cleanText=(raw.slice(0,m.index)+raw.slice(m.index+m[0].length)).trim();
+    if(payload&&Array.isArray(payload.items)&&payload.items.length){
+      return {cleanText,payload};
+    }
+  }
+  const leg=raw.match(/^针对浏览器页面 UI 批注(?:（([^）]+)）)?：\n([\s\S]+)$/);
+  if(leg){
+    const metaParts=String(leg[1]||'').split(' · ').map(s=>s.trim()).filter(Boolean);
+    let url='',vp=null,title='';
+    for(const part of metaParts){
+      if(/^https?:\/\//i.test(part))url=part;
+      else if(/^\d+×\d+$/.test(part)){
+        const [w,h]=part.split('×').map(Number);
+        vp={w,h};
+      }else if(!title)title=part;
+    }
+    let host='';
+    try{host=url?new URL(url).host:'';}catch{}
+    const items=[];
+    const blockRe=/^(\d+)\.\s+\[(元素|框选区域)\s+([^\]]+)\]\s*(.*)$/gm;
+    const matches=Array.from(leg[2].matchAll(blockRe));
+    matches.forEach((bm,i)=>{
+      const start=bm.index+bm[0].length;
+      const end=i+1<matches.length?matches[i+1].index:leg[2].length;
+      const detail=leg[2].slice(start,end);
+      const isArea=bm[2]==='框选区域';
+      const inner=bm[3];
+      const selMatch=inner.match(/`([^`]+)`/);
+      const rectMatch=inner.match(/(\d+),(\d+)\s+(\d+)×(\d+)/);
+      const txtMatch=detail.match(/(?:文本|区域文本):\s*"([^"]*)"/);
+      const styMatch=detail.match(/样式:\s*(.+)/);
+      const rawSel=selMatch?selMatch[1]:'';
+      const tag=isArea?'area':((rawSel.match(/^([a-zA-Z][a-zA-Z0-9-]*)/)||[])[1]||'el').toLowerCase();
+      const shortSel=_shortenUiAnnSelector(rawSel)||tag;
+      const txt=txtMatch?txtMatch[1]:'';
+      const comment=String(bm[4]||'').trim();
+      const styles={};
+      if(styMatch){
+        styMatch[1].split(/,\s*(?=[a-zA-Z]+:)/).forEach(kv=>{
+          const sep=kv.indexOf(':');
+          if(sep<=0)return;
+          const k=kv.slice(0,sep).trim();
+          const v=kv.slice(sep+1).trim();
+          if(k&&v&&['fontSize','fontWeight','color','backgroundColor','padding','borderRadius'].includes(k))styles[k]=v;
+        });
+      }
+      items.push({
+        num:Number(bm[1]||i+1),
+        kind:isArea?'area':'element',
+        comment,
+        tag,
+        text:txt,
+        selector:shortSel,
+        label:txt?`${tag} · ${txt.slice(0,36)}`:shortSel,
+        rect:rectMatch?{x:Number(rectMatch[1]),y:Number(rectMatch[2]),w:Number(rectMatch[3]),h:Number(rectMatch[4])}:null,
+        ...(Object.keys(styles).length?{styles}:{}),
+      });
+    });
+    if(items.length){
+      const comments=items.map(it=>({num:it.num,text:it.comment})).filter(x=>x.text);
+      const cleanText=comments.length===1&&items.length===1
+        ?comments[0].text
+        :comments.map(c=>`${c.num}. ${c.text}`).join('\n');
+      return {cleanText,payload:{page:{title,url,host,...(vp?{viewport:vp}:{})},items}};
+    }
+  }
+  return {cleanText:raw,payload:null};
+}
+function renderUiAnnotationsCardHtml(payload){
+  const items=Array.isArray(payload?.items)?payload.items:[];
+  if(!items.length)return '';
+  const page=payload?.page||{};
+  const count=items.length;
+  const first=items[0]||{};
+  const leadTarget=count===1
+    ?(first.text?`<${first.tag||'el'}> ${first.text.slice(0,28)}`:(first.label||first.selector||'页面元素'))
+    :(page.host||page.title||'浏览器页面');
+  const vpStr=page.viewport?.w&&page.viewport?.h?`${page.viewport.w}×${page.viewport.h}`:'';
+  const pageLine=[page.host||page.title,vpStr].filter(Boolean).join(' · ');
+  const rows=items.map((it,idx)=>{
+    const num=Number(it.num||idx+1);
+    const tag=String(it.tag||(it.kind==='area'?'area':'el'));
+    const sel=_shortenUiAnnSelector(it.selector||'')||tag;
+    const dim=it.rect&&it.rect.w&&it.rect.h?`${it.rect.w}×${it.rect.h}`:'';
+    const pos=it.rect&&Number.isFinite(Number(it.rect.x))?`${it.rect.x},${it.rect.y}`:'';
+    const sty=it.styles&&typeof it.styles==='object'?it.styles:{};
+    const fmtColor=raw=>{
+      const m=String(raw||'').match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+      if(!m)return String(raw||'');
+      if(m[4]!==undefined&&Number(m[4])<1)return raw;
+      return '#'+[m[1],m[2],m[3]].map(n=>Math.max(0,Math.min(255,Number(n))).toString(16).padStart(2,'0')).join('').toUpperCase();
+    };
+    const stylePills=[];
+    if(sty.fontSize)stylePills.push(sty.fontSize);
+    if(sty.fontWeight&&sty.fontWeight!=='400')stylePills.push(`w${sty.fontWeight}`);
+    if(sty.color)stylePills.push(fmtColor(sty.color));
+    if(sty.backgroundColor)stylePills.push(`bg ${fmtColor(sty.backgroundColor)}`);
+    if(sty.padding)stylePills.push(`pad ${sty.padding}`);
+    if(sty.borderRadius)stylePills.push(`r ${sty.borderRadius}`);
+    return `<div class="ui-ann-item">
+      <div class="ui-ann-item-head">
+        <span class="ui-ann-num">${num}</span>
+        <code class="ui-ann-tag">&lt;${esc(tag)}&gt;</code>
+        ${it.text?`<span class="ui-ann-text truncate" title="${esc(it.text)}">${esc(it.text)}</span>`:''}
+        ${dim?`<span class="ui-ann-dim">${esc(dim)}</span>`:''}
+      </div>
+      ${count>1&&it.comment?`<div class="ui-ann-comment">${esc(it.comment)}</div>`:''}
+      <div class="ui-ann-meta">
+        ${sel?`<code class="ui-ann-sel truncate" title="${esc(it.raw_selector||it.selector||sel)}">${esc(sel)}</code>`:''}
+        ${pos?`<span class="ui-ann-kv">@ ${esc(pos)}</span>`:''}
+        ${stylePills.slice(0,3).map(s=>`<span class="ui-ann-kv">${esc(s)}</span>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+  return `<details class="ui-ann-card">
+    <summary class="ui-ann-pill" title="${esc(page.url||leadTarget)}">
+      <span class="ui-ann-pill-ico" aria-hidden="true">${ICONS.chat}</span>
+      <span class="ui-ann-pill-count">${count} 条页面批注</span>
+      <span class="ui-ann-pill-target truncate">${esc(leadTarget)}</span>
+      <span class="ui-ann-pill-chev" aria-hidden="true">${ICONS.chevronRight}</span>
+    </summary>
+    <div class="ui-ann-body">
+      ${pageLine?`<div class="ui-ann-page" title="${esc(page.url||'')}">${ICONS.globe}<span class="truncate">${esc(pageLine)}</span></div>`:''}
+      <div class="ui-ann-list">${rows}</div>
+    </div>
+  </details>`;
+}
 function stripSystemContextFooter(text){
   const raw=String(text||'');
   const idx=raw.search(/\n\n---\n(?:延续参考对话|延续参考任务)：/);
-  return idx>0?raw.slice(0,idx).trimEnd():raw;
+  const base=idx>0?raw.slice(0,idx).trimEnd():raw;
+  const parsed=parseUiAnnotationsFromText(base);
+  if(parsed.payload){
+    if(parsed.cleanText)return parsed.cleanText;
+    const cnt=parsed.payload.items?.length||1;
+    const first=parsed.payload.items?.[0];
+    return `${cnt} 条页面批注${first?.text?` · ${first.text.slice(0,28)}`:''}`;
+  }
+  return base;
 }
 function renderCfQuoteRefs(quotes){
   const list=Array.isArray(quotes)?quotes.filter(q=>q&&Number(q.round||0)>=1):[];
@@ -6617,9 +6784,15 @@ function renderCfQuoteRefs(quotes){
   }).join('')}</div>`;
 }
 function renderCfUserTurn(text,atts,extraHtml='',quotes=[]){
-  const cleanText=stripSystemContextFooter(text||'');
-  const bodyHtml=typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(cleanText,{mode:'pill'}):esc(cleanText);
-  return `<div class="cf-user">${renderCfQuoteRefs(quotes)}${renderCfAttachments(atts)}<div class="cf-user-pill">${bodyHtml}</div>${extraHtml}</div>`;
+  const raw=String(text||'');
+  const idx=raw.search(/\n\n---\n(?:延续参考对话|延续参考任务)：/);
+  const trimmed=idx>0?raw.slice(0,idx).trimEnd():raw;
+  const parsed=parseUiAnnotationsFromText(trimmed);
+  const annHtml=parsed.payload?renderUiAnnotationsCardHtml(parsed.payload):'';
+  const visibleText=parsed.payload?parsed.cleanText:trimmed;
+  const bodyHtml=visibleText?(typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(visibleText,{mode:'pill'}):esc(visibleText)):'';
+  const bubbleHtml=bodyHtml?`<div class="cf-user-pill">${bodyHtml}</div>`:'';
+  return `<div class="cf-user">${renderCfQuoteRefs(quotes)}${renderCfAttachments(atts)}${annHtml}${bubbleHtml}${extraHtml}</div>`;
 }
 
 const CHAT_IMAGE_EXT_RE=/\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|jfif)$/i;
@@ -6815,6 +6988,9 @@ function _composerCtxDedupKey(item){
     const ex=String(item.excerpt||'').replace(/\s+/g,' ').trim().slice(0,60);
     return r>=1?`quote:${r}:${role}:${ex}`:'';
   }
+  if(item.kind==='ui_annotations'){
+    return `ui_annotations:${item.id||Date.now()}`;
+  }
   return item.kind==='folder'?`folder:${item.path||''}`:`browser:${item.url||''}`;
 }
 
@@ -6892,7 +7068,12 @@ function splitComposerQuoteItems(scope,scopeKey=''){
 function formatComposerCtxBlock(items){
   const list=Array.isArray(items)?items.filter(Boolean):[];
   if(!list.length)return '';
+  const uiAnnBlocks=[];
   const lines=list.map(it=>{
+    if(it.kind==='ui_annotations'&&it.payload){
+      uiAnnBlocks.push(`---\n[veeco-ui-annotations]\n${JSON.stringify(it.payload)}\n[/veeco-ui-annotations]`);
+      return '';
+    }
     if(it.kind==='folder')return `- 本地目录：${it.path}`;
     if(it.kind==='browser')return `- 浏览器页面：${it.title?`${it.title} (`:''}${it.url}${it.title?')':''}`;
     if(it.kind==='quote'){
@@ -6901,7 +7082,10 @@ function formatComposerCtxBlock(items){
     }
     return `- ${it.label||''}`;
   }).filter(Boolean);
-  return lines.length?`[附带上下文]\n${lines.join('\n')}`:'';
+  const parts=[];
+  if(lines.length)parts.push(`[附带上下文]\n${lines.join('\n')}`);
+  if(uiAnnBlocks.length)parts.push(uiAnnBlocks.join('\n\n'));
+  return parts.join('\n\n');
 }
 
 function appendComposerCtxToText(rawText,scope,scopeKey='',opts={}){
@@ -6930,6 +7114,15 @@ function renderComposerCtxChipsHtml(scope,scopeKey=''){
         `</button>`+
         `<button type="button" class="composer-ctx-chip-rm" data-composer-ctx-rm="${esc(scope)}" data-ctx-id="${esc(it.id)}" aria-label="移除引用">×</button>`+
       `</span>`;
+    }
+    if(it.kind==='ui_annotations'){
+      const sub=it.host||'页面批注';
+      return `<span class="composer-ctx-chip is-ui-ann" title="${esc(it.label||'页面批注')}">
+        <span class="composer-ctx-chip-ico">${ICONS.annotate||ICONS.chat}</span>
+        <span class="composer-ctx-chip-label truncate">${esc(it.label||'页面批注')}</span>
+        <small class="composer-ctx-chip-sub">${esc(sub)}</small>
+        <button type="button" class="composer-ctx-chip-rm" data-composer-ctx-rm="${esc(scope)}" data-ctx-id="${esc(it.id)}" aria-label="移除批注">×</button>
+      </span>`;
     }
     const ico=it.kind==='folder'?ICONS.folder:ICONS.globe;
     const tip=it.kind==='folder'?(it.path||it.label):(it.url||it.label);

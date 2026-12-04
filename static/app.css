@@ -2858,6 +2858,35 @@ html[data-theme="dark"] .ap-live-ann-batch-count{color:#60a5fa}
 .ap-live-ann-send-btn{border:0;width:26px;height:26px;min-height:26px;border-radius:50%;background:var(--ink);color:var(--bg-card);font-size:13px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0}
 .ap-live-ann-send-btn:hover{background:#2563eb;color:#fff}
 .ap-live-ann-send-btn:disabled{opacity:.45;cursor:default}
+.ui-ann-card{display:inline-flex;flex-direction:column;align-items:flex-end;max-width:min(100%,460px);margin:2px 0}
+.ui-ann-pill{list-style:none;display:inline-flex;align-items:center;gap:6px;max-width:100%;height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg-card);color:var(--ink);font-size:12.5px;font-weight:500;cursor:pointer;user-select:none;transition:background .12s ease,border-color .12s ease}
+.ui-ann-pill::-webkit-details-marker{display:none}
+.ui-ann-pill:hover{background:var(--bg-hover);border-color:var(--border-strong)}
+.ui-ann-pill-ico{display:inline-flex;align-items:center;color:var(--ink-2);flex-shrink:0}
+.ui-ann-pill-ico .icon-sm{width:13px;height:13px}
+.ui-ann-pill-count{white-space:nowrap;font-weight:560}
+.ui-ann-pill-target{color:var(--ink-3);font-size:12px;max-width:220px}
+.ui-ann-pill-chev{display:inline-flex;align-items:center;color:var(--ink-3);flex-shrink:0;transition:transform .16s ease}
+.ui-ann-pill-chev .icon-sm{width:12px;height:12px}
+.ui-ann-card[open] .ui-ann-pill-chev{transform:rotate(90deg)}
+.ui-ann-body{width:min(100%,420px);margin-top:6px;padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--bg-card);color:var(--ink);text-align:left;box-shadow:0 4px 16px rgba(15,23,42,.08)}
+html[data-theme="dark"] .ui-ann-pill{background:#252525;border-color:rgba(255,255,255,.1);color:#f4f4f5}
+html[data-theme="dark"] .ui-ann-pill:hover{background:#2c2c2e;border-color:rgba(255,255,255,.16)}
+html[data-theme="dark"] .ui-ann-body{background:#222224;border-color:rgba(255,255,255,.09);box-shadow:0 8px 24px rgba(0,0,0,.32)}
+.ui-ann-page{display:flex;align-items:center;gap:6px;padding-bottom:7px;margin-bottom:7px;border-bottom:1px solid var(--border);color:var(--ink-3);font-size:11.5px}
+.ui-ann-page .icon-sm,.ui-ann-page .icon{width:12px;height:12px;flex-shrink:0}
+.ui-ann-list{display:flex;flex-direction:column;gap:8px}
+.ui-ann-item{display:flex;flex-direction:column;gap:4px}
+.ui-ann-item+.ui-ann-item{padding-top:8px;border-top:1px dashed var(--border)}
+.ui-ann-item-head{display:flex;align-items:center;gap:6px;min-width:0}
+.ui-ann-num{width:18px;height:18px;border-radius:50%;background:#2563eb;color:#fff;font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.ui-ann-tag{font-family:var(--font-mono);font-size:11px;padding:1px 5px;border-radius:5px;background:var(--bg-subtle);color:var(--ink-2);flex-shrink:0}
+.ui-ann-text{font-size:12.5px;font-weight:520;color:var(--ink);min-width:0;flex:1 1 auto}
+.ui-ann-dim{font-family:var(--font-mono);font-size:11px;color:var(--ink-3);flex-shrink:0}
+.ui-ann-comment{font-size:12.5px;color:var(--ink);padding-left:24px;line-height:1.45}
+.ui-ann-meta{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding-left:24px}
+.ui-ann-sel{font-family:var(--font-mono);font-size:11px;color:var(--ink-2);background:var(--bg-subtle);padding:1px 6px;border-radius:5px;max-width:100%}
+.ui-ann-kv{font-family:var(--font-mono);font-size:10.5px;color:var(--ink-3);padding:1px 5px;border-radius:5px;background:var(--bg-subtle)}
 @media (max-width:760px){
   .ap-live-ann-hint{white-space:normal;text-align:center;font-size:11px;padding:5px 10px}
   .ap-live-ann-composer{min-width:0;width:calc(100% - 16px)}

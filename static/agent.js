@@ -334,7 +334,10 @@ function renderInlineCard(card){
 function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
   if(msg.role==='user'){
     const attHtml=Array.isArray(msg.attachments)&&msg.attachments.length?renderCfAttachments(msg.attachments):'';
-    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}<div class="msg-bubble-user">${formatKbMentionsHtml(msg.content,{mode:'pill'})}</div></div>`;
+    const parsed=typeof parseUiAnnotationsFromText==='function'?parseUiAnnotationsFromText(msg.content||''):{cleanText:msg.content||'',payload:null};
+    const annHtml=parsed.payload&&typeof renderUiAnnotationsCardHtml==='function'?renderUiAnnotationsCardHtml(parsed.payload):'';
+    const bubbleHtml=parsed.cleanText?`<div class="msg-bubble-user">${formatKbMentionsHtml(parsed.cleanText,{mode:'pill'})}</div>`:'';
+    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}${annHtml}${bubbleHtml}</div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
   const rawCards=Array.isArray(msg.cards)?msg.cards:[];

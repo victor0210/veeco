@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     pageZoom: true,
   },
   invoke: (action, params) => ipcRenderer.invoke('veeco:native-invoke', String(action || ''), params || {}),
+  browserSyncFast: params => ipcRenderer.send('veeco:browser-sync', params || {}),
   onEvent: cb => {
     if (typeof cb !== 'function') return;
     ipcRenderer.on('veeco:browser-event', (_ev, state) => {

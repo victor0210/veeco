@@ -142,8 +142,23 @@ function _isNativeOverlayBlocked() {
   return false;
 }
 
-function syncNativeEmbeddedBrowserFrame() {
+let _apLiveLastNativeSyncKey = '';
+let _apLiveLastNativeSyncAt = 0;
+let _apLiveNativeSyncTimer = 0;
+
+function _flushNativeBrowserSync(payload) {
+  const key = payload.visible
+    ? `1:${Math.round(payload.x)},${Math.round(payload.y)},${Math.round(payload.width)},${Math.round(payload.height)}`
+    : '0';
+  if (key === _apLiveLastNativeSyncKey) return;
+  _apLiveLastNativeSyncKey = key;
+  _apLiveLastNativeSyncAt = Date.now();
+  window.apliotNative.browserSync(payload).catch(() => {});
+}
+
+function syncNativeEmbeddedBrowserFrame(opts = {}) {
   if (!isNativeBrowserCapable()) return;
+  const immediate = Boolean(opts && opts.immediate);
   const host = document.getElementById('apLiveNativeHost');
   const startCard = host?.querySelector?.('.ap-live-start-card');
   const shouldShow = Boolean(
@@ -160,24 +175,42 @@ function syncNativeEmbeddedBrowserFrame() {
     && (!startCard || startCard.hidden)
   );
   if (!shouldShow) {
-    window.apliotNative.browserSync({ visible: false }).catch(() => {});
+    if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
+    _flushNativeBrowserSync({ visible: false });
     return;
   }
   const r = host.getBoundingClientRect();
   if (!r || r.width < 40 || r.height < 40) {
-    window.apliotNative.browserSync({ visible: false }).catch(() => {});
+    if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
+    _flushNativeBrowserSync({ visible: false });
     return;
   }
   const maximized = typeof isCtxMaximized === 'function' && isCtxMaximized();
   const insetL = maximized ? 8 : 0;
-  window.apliotNative.browserSync({
+  const payload = {
     visible: true,
     x: r.left + insetL,
     y: r.top,
     width: Math.max(40, r.width - insetL),
     height: r.height,
     cornerRadius: 0,
-  }).catch(() => {});
+  };
+  const isResizing = Boolean(typeof document !== 'undefined' && document.body?.classList?.contains('is-resizing-pane'));
+  if (!immediate && isResizing) {
+    const elapsed = Date.now() - _apLiveLastNativeSyncAt;
+    if (elapsed >= 20) {
+      if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
+      _flushNativeBrowserSync(payload);
+    } else if (!_apLiveNativeSyncTimer) {
+      _apLiveNativeSyncTimer = setTimeout(() => {
+        _apLiveNativeSyncTimer = 0;
+        syncNativeEmbeddedBrowserFrame({ immediate: true });
+      }, Math.max(8, 20 - elapsed));
+    }
+    return;
+  }
+  if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
+  _flushNativeBrowserSync(payload);
 }
 
 function ensureNativeOverlayObserver() {
@@ -452,6 +485,8 @@ function detachBrowserLiveStream() {
   const img = document.getElementById('apLiveStreamImg');
   if (img) img.removeAttribute('src');
   if (isNativeBrowserCapable()) {
+    if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
+    _apLiveLastNativeSyncKey = '';
     window.apliotNative.browserSync({ visible: false }).catch(() => {});
   }
 }
@@ -1032,50 +1067,126 @@ async function syncLiveViewportNow(force = false) {
   } catch {}
 }
 
-function formatBrowserAnnotationsText(annotations, pageMeta = {}) {
+function _cleanReadableClass(cls) {
+  let s = String(cls || '').trim();
+  if (!s || s.startsWith('veeco-ann-')) return '';
+  // Strip CSS Modules hash suffix like ___uqjq6 or __XeGJJ
+  s = s.replace(/___[A-Za-z0-9_-]{4,}$/g, '').replace(/__[A-Za-z0-9]{5,}$/g, '');
+  // Collapse duplicated module prefixes like Primer_Brand__EyebrowBanner-module__EyebrowBanner__headings
+  const modIdx = s.indexOf('-module__');
+  if (modIdx >= 0) s = s.slice(modIdx + 9);
+  s = s.replace(/^[A-Za-z0-9]+_[A-Za-z0-9]+__/, '');
+  s = s.replace(/^_+/, '').trim();
+  if (s.length < 2 || /^[a-z0-9]{1,2}$/i.test(s)) return '';
+  return s.slice(0, 40);
+}
+
+function _cleanReadableSelector(rawSel, el = {}) {
+  const tag = String(el?.tag || '').toLowerCase() || 'el';
+  const id = String(el?.id || '').trim();
+  if (id && id.length <= 42 && !/^[:\d]/.test(id)) return `#${id}`;
+  const attrs = el?.attrs && typeof el.attrs === 'object' ? el.attrs : {};
+  for (const k of ['data-cmd', 'data-i18n', 'data-testid', 'data-live-cmd', 'data-ctx-tab', 'name']) {
+    if (attrs[k]) return `${tag}[${k}="${String(attrs[k]).slice(0, 36)}"]`;
+  }
+  const cleanClasses = (Array.isArray(el?.classes) ? el.classes : [])
+    .map(_cleanReadableClass)
+    .filter(Boolean);
+  const uniq = Array.from(new Set(cleanClasses)).slice(0, 2);
+  if (uniq.length) return `${tag}.${uniq.join('.')}`;
+  const raw = String(rawSel || '').trim();
+  if (!raw) return tag;
+  // Clean hash segments from fallback selector
+  const simplified = raw
+    .split(/\s*>\s*/)
+    .slice(-2)
+    .map(part => part.replace(/\.([A-Za-z0-9_-]+)/g, (_m, c) => {
+      const cc = _cleanReadableClass(c);
+      return cc ? '.' + cc : '';
+    }))
+    .join(' > ');
+  return (simplified || tag).slice(0, 88);
+}
+
+function buildBrowserAnnotationPayload(annotations, pageMeta = {}) {
   const list = Array.isArray(annotations) ? annotations : [];
-  if (!list.length) return '';
-  const title = String(pageMeta?.title || '').trim();
+  if (!list.length) return null;
   const url = String(pageMeta?.url || '').trim();
+  let host = '';
+  try { host = url ? new URL(url).host : ''; } catch {}
+  const title = String(pageMeta?.title || '').trim().slice(0, 80);
   const vp = pageMeta?.viewport || {};
-  const vpStr = vp.width && vp.height ? `${Math.round(vp.width)}×${Math.round(vp.height)}` : '';
-  const headMeta = [title, url, vpStr].filter(Boolean).join(' · ');
-  const lines = [headMeta ? `针对浏览器页面 UI 批注（${headMeta}）：` : '针对浏览器页面 UI 批注：'];
-  list.forEach((item, idx) => {
+  const page = {
+    title,
+    url,
+    host,
+    ...(vp.width && vp.height ? { viewport: { w: Math.round(vp.width), h: Math.round(vp.height) } } : {}),
+  };
+  const items = list.map((item, idx) => {
     const num = Number(item?.num || idx + 1);
     const kind = item?.kind === 'area' ? 'area' : 'element';
     const comment = String(item?.comment || '').trim();
-    const rect = item?.rect || {};
-    const rectStr = (rect.width || rect.height)
-      ? `${Math.round(rect.x || 0)},${Math.round(rect.y || 0)} ${Math.round(rect.width || 0)}×${Math.round(rect.height || 0)}`
-      : '';
+    const r = item?.rect || {};
+    const rect = (r.width || r.height)
+      ? { x: Math.round(r.x || 0), y: Math.round(r.y || 0), w: Math.round(r.width || 0), h: Math.round(r.height || 0) }
+      : null;
     if (kind === 'area') {
       const els = Array.isArray(item?.elements) ? item.elements : [];
-      const covered = els.map(e => e?.selector).filter(Boolean).slice(0, 4).join(', ');
-      const tag = `[框选区域${rectStr ? ` ${rectStr}` : ''}${covered ? ` · 覆盖 \`${covered}\`` : ''}]`;
-      lines.push(`${num}. ${tag}${comment ? ' ' + comment : ''}`);
-      const firstText = els.map(e => String(e?.text || '').trim()).find(Boolean);
-      if (firstText) lines.push(`   - 区域文本: "${firstText.slice(0, 80)}"`);
-    } else {
-      const el = item?.element || (Array.isArray(item?.elements) ? item.elements[0] : null) || {};
-      const sel = String(el.selector || el.tag || 'element').trim();
-      const tag = `[元素 \`${sel}\`${rectStr ? ` · ${rectStr}` : ''}]`;
-      lines.push(`${num}. ${tag}${comment ? ' ' + comment : ''}`);
-      const txt = String(el.text || '').trim();
-      if (txt) lines.push(`   - 文本: "${txt.slice(0, 80)}"`);
-      if (Array.isArray(el.ancestors) && el.ancestors.length) {
-        lines.push(`   - 层级: ${el.ancestors.join(' > ')}`);
-      }
-      if (el.styles && typeof el.styles === 'object') {
-        const sParts = Object.entries(el.styles)
-          .filter(([, v]) => v !== '' && v != null)
-          .slice(0, 7)
-          .map(([k, v]) => `${k}: ${v}`);
-        if (sParts.length) lines.push(`   - 样式: ${sParts.join(', ')}`);
+      const covered = els.map(e => _cleanReadableSelector(e?.selector, e)).filter(Boolean).slice(0, 4);
+      const firstText = els.map(e => String(e?.text || '').trim()).find(Boolean) || '';
+      const label = firstText ? `区域 · ${firstText.slice(0, 32)}` : (rect ? `框选区域 ${rect.w}×${rect.h}` : '框选区域');
+      return {
+        num,
+        kind: 'area',
+        comment,
+        tag: 'area',
+        label,
+        text: firstText.slice(0, 80),
+        selector: covered.join(', '),
+        rect,
+        covered,
+      };
+    }
+    const el = item?.element || (Array.isArray(item?.elements) ? item.elements[0] : null) || {};
+    const tag = String(el.tag || 'div').toLowerCase();
+    const text = String(el.text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const selector = _cleanReadableSelector(el.selector, el);
+    const rawSelector = String(el.selector || '').trim().slice(0, 160);
+    const label = text ? `${tag} · ${text.slice(0, 36)}` : selector;
+    const styles = {};
+    if (el.styles && typeof el.styles === 'object') {
+      for (const k of ['fontSize', 'fontWeight', 'color', 'backgroundColor', 'padding', 'borderRadius']) {
+        if (el.styles[k]) styles[k] = String(el.styles[k]);
       }
     }
+    return {
+      num,
+      kind: 'element',
+      comment,
+      tag,
+      label,
+      text,
+      selector,
+      ...(rawSelector && rawSelector !== selector ? { raw_selector: rawSelector } : {}),
+      rect,
+      ...(Object.keys(styles).length ? { styles } : {}),
+    };
   });
-  return lines.join('\n').trim();
+  return { page, items };
+}
+
+function formatBrowserAnnotationsText(annotations, pageMeta = {}) {
+  const payload = buildBrowserAnnotationPayload(annotations, pageMeta);
+  if (!payload || !payload.items.length) return '';
+  const comments = payload.items.map(it => ({ num: it.num, text: it.comment })).filter(x => x.text);
+  let lead = '';
+  if (comments.length === 1 && payload.items.length === 1) {
+    lead = comments[0].text;
+  } else if (comments.length) {
+    lead = comments.map(c => `${c.num}. ${c.text}`).join('\n');
+  }
+  const block = `---\n[veeco-ui-annotations]\n${JSON.stringify(payload)}\n[/veeco-ui-annotations]`;
+  return lead ? `${lead}\n\n${block}` : block;
 }
 
 function _syncAnnotateButtonUi() {
@@ -1335,7 +1446,8 @@ async function _dispatchBrowserAnnotationsToComposer({ annotations, page, screen
     const target = typeof _detectActiveComposerTarget === 'function'
       ? _detectActiveComposerTarget()
       : { scope: 'agent', inputId: 'agentInput', formId: 'agentForm', taskId: '', line: (typeof line !== 'undefined' ? line : '') || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : '') };
-    const textBlock = formatBrowserAnnotationsText(list, page || {});
+    const payload = buildBrowserAnnotationPayload(list, page || {});
+    const fullTextBlock = formatBrowserAnnotationsText(list, page || {});
     let uploaded = null;
     if (screenshotBase64) {
       const targetLine = target.line || (typeof line !== 'undefined' ? line : '') || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : '');
@@ -1358,12 +1470,36 @@ async function _dispatchBrowserAnnotationsToComposer({ annotations, page, screen
       }
     }
     if (_apLiveHostMode === 'modal') closeBrowserLiveModal();
+    const canChip = Boolean(payload && typeof addComposerCtxItem === 'function');
+    if (canChip) {
+      const first = payload.items[0] || {};
+      addComposerCtxItem(target.scope, {
+        kind: 'ui_annotations',
+        id: 'uiann-' + Date.now(),
+        label: payload.items.length === 1
+          ? `1 条页面批注 · ${first.label || first.tag || '元素'}`
+          : `${payload.items.length} 条页面批注 · ${payload.page?.host || payload.page?.title || '网页'}`,
+        host: payload.page?.host || '',
+        payload,
+      }, target.taskId || '');
+    }
     if (typeof render === 'function') render();
     const inputEl = document.getElementById(target.inputId);
-    if (inputEl && textBlock) {
+    if (inputEl) {
       const prev = String(inputEl.value || '').trim();
-      inputEl.value = prev ? `${prev}\n\n${textBlock}` : textBlock;
-      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      if (canChip) {
+        const comments = (payload?.items || []).map(it => ({ num: it.num, text: it.comment })).filter(x => x.text);
+        const cleanComment = comments.length === 1 && payload.items.length === 1
+          ? comments[0].text
+          : comments.map(c => `${c.num}. ${c.text}`).join('\n');
+        if (cleanComment) {
+          inputEl.value = prev ? `${prev}\n${cleanComment}` : cleanComment;
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } else if (fullTextBlock) {
+        inputEl.value = prev ? `${prev}\n\n${fullTextBlock}` : fullTextBlock;
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     }
     if (autoSend) {
       const formEl = document.getElementById(target.formId);
@@ -1795,6 +1931,8 @@ async function openBrowserLive(slotId = '', opts = {}) {
   }
 
   if (isNativeBrowserCapable()) {
+    if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
+    _apLiveLastNativeSyncKey = '';
     window.apliotNative.browserSync({ visible: false }).catch(() => {});
   }
   if (slotId === '') _apLiveSlot = resolveDefaultBrowserSlot();
