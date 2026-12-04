@@ -104,14 +104,26 @@ def run() -> None:
                     assert np.locator("#statusIndicator .dial-run-arc").count() == 1
                     forms = np.evaluate("() => window.__veecoNotchTest.getRunningForms()")
                     assert len(forms) == 8, forms
-                    np.wait_for_timeout(420)
+                    d_mochi = np.evaluate("() => window.__veecoNotchTest.getBodyPath()")
+                    np.evaluate("() => { window.__bodyNodeRef = document.getElementById('petBodyPath'); }")
                     np.screenshot(path=str(out_dir / "01-notch-collapsed-running.png"))
-                    # Verify periodic morph forms switch cleanly while running
-                    for idx, fname in [(1, "cat"), (3, "bot"), (5, "octo"), (7, "sprout")]:
-                        got = np.evaluate(f"() => window.__veecoNotchTest.setRunningForm({idx})")
+                    # Verify genuine continuous SVG path morph (mid-frame differs from both start and settled end, same DOM <path>)
+                    got_cat = np.evaluate("() => window.__veecoNotchTest.setRunningForm(1, false)")
+                    assert got_cat == "cat"
+                    np.wait_for_timeout(190)
+                    d_mid = np.evaluate("() => window.__veecoNotchTest.getBodyPath()")
+                    np.screenshot(path=str(out_dir / "01-morph-mid-mochi-to-cat.png"))
+                    np.wait_for_timeout(560)
+                    d_cat = np.evaluate("() => window.__veecoNotchTest.getBodyPath()")
+                    assert d_mid != d_mochi and d_mid != d_cat and d_cat != d_mochi, (d_mochi[:40], d_mid[:40], d_cat[:40])
+                    assert np.evaluate("() => document.getElementById('petBodyPath') === window.__bodyNodeRef") is True
+                    np.screenshot(path=str(out_dir / "01-morph-1-cat.png"))
+                    # Verify remaining morph forms settle cleanly
+                    for idx, fname in [(2, "ghost"), (3, "bot"), (4, "bunny"), (5, "octo"), (6, "star"), (7, "sprout")]:
+                        got = np.evaluate(f"() => window.__veecoNotchTest.setRunningForm({idx}, true)")
                         assert got == fname, (idx, got)
                         assert np.locator("#petThumb").get_attribute("data-form") == fname
-                        np.wait_for_timeout(420)
+                        np.wait_for_timeout(60)
                         np.screenshot(path=str(out_dir / f"01-morph-{idx}-{fname}.png"))
                     # Multi-task running shows compact count inside orbital ring
                     np.evaluate(
