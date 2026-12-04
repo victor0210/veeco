@@ -1,36 +1,41 @@
 import Foundation
 import Network
+import Observation
 import SwiftUI
 
 @MainActor
-final class ConnectionManager: ObservableObject {
-    @Published var profile: HostProfile?
-    @Published var activeURL: URL?
-    @Published var activeChannel: ActiveChannel = .offline
-    @Published var isProbing: Bool = false
-    @Published var statusMessage: String = ""
-    @Published var discoveredHosts: [DiscoveredBonjourHost] = []
-    @Published var pendingPairCode: String?
-    @Published var reloadNonce: Int = 0
-    @Published var showScanner: Bool = false
+@Observable
+final class ConnectionManager {
+    var profile: HostProfile?
+    var activeURL: URL?
+    var activeChannel: ActiveChannel = .offline
+    var isProbing: Bool = false
+    var statusMessage: String = ""
+    var discoveredHosts: [DiscoveredBonjourHost] = []
+    var pendingPairCode: String?
+    var sessionToken: String?
+    var requiresPairing: Bool = false
+    var showScanner: Bool = false
+    var showManualConfig: Bool = false
 
     private var bonjourBrowser: NWBrowser?
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.veeco.mobile.netmonitor")
     private var lastPathSummary: String = ""
 
+    var onReadyForSync: (@MainActor () async -> Void)?
+
     init() {
         self.profile = KeychainStore.loadProfile()
+        self.sessionToken = KeychainStore.loadSessionToken()
+        #if targetEnvironment(simulator)
+        applySimulatorLaunchOverridesIfPresent()
+        #endif
         startNetworkMonitor()
         startBonjourDiscovery()
         if profile != nil {
-            Task { await resolveEndpoint(forceReload: false) }
+            Task { await resolveEndpoint(forceReconnect: false) }
         }
-    }
-
-    deinit {
-        bonjourBrowser?.cancel()
-        pathMonitor.cancel()
     }
 
     var isCertPinned: Bool {
@@ -38,19 +43,72 @@ final class ConnectionManager: ObservableObject {
         return p.normalizedFingerprint.count == 64
     }
 
-    var connectionBridgePayload: [String: Any] {
-        [
-            "channel": activeChannel.rawValue,
-            "channelLabel": activeChannel.displayLabel,
-            "pinned": isCertPinned,
-            "hostname": profile?.hostname ?? "",
-            "lanURL": profile?.lanURL ?? "",
-            "tailscaleURL": profile?.tailscaleURL ?? "",
-            "preference": profile?.preference.rawValue ?? "auto",
-            "activeURL": activeURL?.absoluteString ?? "",
-        ]
+    var isConnectedAndPaired: Bool {
+        profile != nil && activeURL != nil && !(sessionToken ?? "").isEmpty && !requiresPairing
     }
 
+    func makeAPIClient() -> VeecoAPIClient {
+        VeecoAPIClient(
+            baseURLProvider: { [weak self] in
+                self?.activeURL
+            },
+            pinProvider: { [weak self] in
+                self?.profile?.normalizedFingerprint ?? ""
+            },
+            tokenProvider: { [weak self] in
+                self?.sessionToken
+            },
+            onTokenCaptured: { [weak self] token in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.sessionToken = token
+                    self.requiresPairing = false
+                    KeychainStore.saveSessionToken(token)
+                }
+            },
+            onUnauthorized: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.sessionToken = nil
+                    self.requiresPairing = true
+                    KeychainStore.clearSessionToken()
+                }
+            }
+        )
+    }
+
+    #if targetEnvironment(simulator)
+    private func applySimulatorLaunchOverridesIfPresent() {
+        let args = ProcessInfo.processInfo.arguments
+        func argValue(_ flag: String) -> String? {
+            guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+            return args[idx + 1]
+        }
+        if let simURL = argValue("--veeco-sim-url"), !simURL.isEmpty {
+            let clean = PairPayload.normalizeBaseURL(simURL)
+            if !clean.isEmpty {
+                let host = argValue("--veeco-sim-host") ?? "MacBook Pro"
+                let remote = argValue("--veeco-sim-remote") ?? ""
+                let next = HostProfile(
+                    hostname: host,
+                    lanURL: clean,
+                    tailscaleURL: remote,
+                    certSHA256: "",
+                    preference: .auto
+                )
+                profile = next
+                KeychainStore.saveProfile(next)
+            }
+        }
+        if let simCode = argValue("--veeco-sim-code"), !simCode.isEmpty {
+            pendingPairCode = simCode
+            sessionToken = nil
+            KeychainStore.clearSessionToken()
+        }
+    }
+    #endif
+
+    @discardableResult
     func applyPairInput(_ raw: String) -> Bool {
         guard let parsed = PairPayload.parse(raw) else {
             statusMessage = "无法识别配对二维码或链接"
@@ -73,24 +131,32 @@ final class ConnectionManager: ObservableObject {
         if !parsed.code.isEmpty {
             pendingPairCode = parsed.code
         }
-        statusMessage = "已绑定 \(next.hostname)，正在连接…"
-        Task { await resolveEndpoint(forceReload: true) }
+        requiresPairing = false
+        statusMessage = "已绑定 \(next.hostname)，正在建立连接…"
+        Task { await resolveEndpoint(forceReconnect: true) }
         return true
     }
 
-    func saveManualConfig(hostname: String, lanURL: String, tailscaleURL: String, certSHA256: String, pairCode: String) -> Bool {
+    @discardableResult
+    func saveManualConfig(
+        hostname: String,
+        lanURL: String,
+        remoteURL: String,
+        certSHA256: String,
+        pairCode: String
+    ) -> Bool {
         let cleanLan = PairPayload.normalizeBaseURL(lanURL)
-        let cleanTS = PairPayload.normalizeBaseURL(tailscaleURL)
-        guard !cleanLan.isEmpty || !cleanTS.isEmpty else {
-            statusMessage = "请至少填写有效的局域网或 Tailscale HTTPS 地址"
+        let cleanRemote = PairPayload.normalizeBaseURL(remoteURL)
+        guard !cleanLan.isEmpty || !cleanRemote.isEmpty else {
+            statusMessage = "请至少填写一个有效的局域网或远程地址"
             return false
         }
         let host = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanFP = certSHA256.lowercased().filter { $0.isHexDigit }
         let next = HostProfile(
-            hostname: host.isEmpty ? PairPayload.extractHostLabel(from: cleanLan.isEmpty ? cleanTS : cleanLan) : host,
+            hostname: host.isEmpty ? PairPayload.extractHostLabel(from: cleanLan.isEmpty ? cleanRemote : cleanLan) : host,
             lanURL: cleanLan,
-            tailscaleURL: cleanTS,
+            tailscaleURL: cleanRemote,
             certSHA256: cleanFP,
             preference: profile?.preference ?? .auto
         )
@@ -100,8 +166,34 @@ final class ConnectionManager: ObservableObject {
         if !code.isEmpty {
             pendingPairCode = code
         }
-        Task { await resolveEndpoint(forceReload: true) }
+        requiresPairing = false
+        Task { await resolveEndpoint(forceReconnect: true) }
         return true
+    }
+
+    func submitPairCode(_ code: String) async -> Bool {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            statusMessage = "请输入 15 分钟内有效的配对码"
+            return false
+        }
+        if activeURL == nil {
+            pendingPairCode = clean
+            await resolveEndpoint(forceReconnect: true)
+            return isConnectedAndPaired
+        }
+        let client = makeAPIClient()
+        do {
+            try await client.pair(code: clean)
+            pendingPairCode = nil
+            requiresPairing = false
+            statusMessage = ""
+            await onReadyForSync?()
+            return true
+        } catch {
+            statusMessage = error.localizedDescription
+            return false
+        }
     }
 
     func switchPreference(_ pref: EndpointPreference) {
@@ -109,7 +201,7 @@ final class ConnectionManager: ObservableObject {
         current.preference = pref
         profile = current
         KeychainStore.saveProfile(current)
-        Task { await resolveEndpoint(forceReload: true) }
+        Task { await resolveEndpoint(forceReconnect: true) }
     }
 
     func unbindProfile() {
@@ -118,13 +210,18 @@ final class ConnectionManager: ObservableObject {
         activeURL = nil
         activeChannel = .offline
         pendingPairCode = nil
+        sessionToken = nil
+        requiresPairing = false
         statusMessage = ""
     }
 
-    func resolveEndpoint(forceReload: Bool) async {
+    func resolveEndpoint(forceReconnect: Bool) async {
         guard let current = profile, current.hasAnyEndpoint else {
             activeChannel = .offline
             activeURL = nil
+            return
+        }
+        if isProbing && !forceReconnect {
             return
         }
         isProbing = true
@@ -132,33 +229,52 @@ final class ConnectionManager: ObservableObject {
 
         let candidates = buildCandidates(for: current)
         for (channel, baseStr) in candidates {
-            if await probeHealth(baseURLString: baseStr, pinnedSHA256: current.normalizedFingerprint) {
-                let target = buildEntryURL(baseURLString: baseStr, pairCode: pendingPairCode)
-                let changed = (activeURL?.host != target?.host) || (activeURL?.port != target?.port) || (pendingPairCode != nil)
+            if await probeHealth(baseURLString: baseStr, pinnedSHA256: current.normalizedFingerprint),
+               let url = URL(string: baseStr) {
                 activeChannel = channel
-                activeURL = target
+                activeURL = url
                 statusMessage = ""
-                if pendingPairCode != nil {
+
+                if let code = pendingPairCode, !code.isEmpty {
+                    // Atomically consume one-time pair code before network await to prevent duplicate POST /api/pair.
                     pendingPairCode = nil
+                    let client = makeAPIClient()
+                    do {
+                        try await client.pair(code: code)
+                        requiresPairing = false
+                    } catch {
+                        if (sessionToken ?? "").isEmpty {
+                            requiresPairing = true
+                            statusMessage = error.localizedDescription
+                            return
+                        }
+                    }
+                } else if (sessionToken ?? "").isEmpty {
+                    requiresPairing = true
+                    statusMessage = "已连通 \(current.hostname)，请输入桌面配对码完成授权"
+                    return
                 }
-                if forceReload || changed {
-                    reloadNonce += 1
-                }
+
+                await onReadyForSync?()
                 return
             }
         }
 
-        // Keep fallback URL visible if user wants manual retry, mark offline
+        if forceReconnect {
+            activeURL = candidates.first.flatMap { URL(string: $0.1) }
+        }
         activeChannel = .offline
-        statusMessage = "当前无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出时请确认已开启 Tailscale。"
+        statusMessage = "无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
     }
 
     private func buildCandidates(for profile: HostProfile) -> [(ActiveChannel, String)] {
         var list: [(ActiveChannel, String)] = []
         let lan = profile.lanURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ts = profile.tailscaleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remote = profile.tailscaleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteKind = profile.remoteChannelKind
 
-        // Include any Bonjour-discovered host matching our pinned cert prefix or hostname
+        let lanKind: ActiveChannel = (lan.contains("127.0.0.1") || lan.contains("localhost")) ? .local : .lan
+
         let bonjourMatch = discoveredHosts.first { item in
             guard !item.httpsURL.isEmpty else { return false }
             if !profile.normalizedFingerprint.isEmpty && !item.fingerprintPrefix.isEmpty {
@@ -169,29 +285,19 @@ final class ConnectionManager: ObservableObject {
 
         switch profile.preference {
         case .tailscale:
-            if !ts.isEmpty { list.append((.tailscale, ts)) }
-            if !lan.isEmpty { list.append((.lan, lan)) }
+            if !remote.isEmpty { list.append((remoteKind, remote)) }
+            if !lan.isEmpty { list.append((lanKind, lan)) }
             if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
         case .lan:
-            if !lan.isEmpty { list.append((.lan, lan)) }
+            if !lan.isEmpty { list.append((lanKind, lan)) }
             if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
-            if !ts.isEmpty { list.append((.tailscale, ts)) }
+            if !remote.isEmpty { list.append((remoteKind, remote)) }
         case .auto:
-            if !lan.isEmpty { list.append((.lan, lan)) }
+            if !lan.isEmpty { list.append((lanKind, lan)) }
             if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
-            if !ts.isEmpty { list.append((.tailscale, ts)) }
+            if !remote.isEmpty { list.append((remoteKind, remote)) }
         }
         return list
-    }
-
-    private func buildEntryURL(baseURLString: String, pairCode: String?) -> URL? {
-        var clean = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        while clean.hasSuffix("/") { clean.removeLast() }
-        if let code = pairCode, !code.isEmpty,
-           let encoded = code.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            return URL(string: "\(clean)/#pair=\(encoded)")
-        }
-        return URL(string: "\(clean)/")
     }
 
     private func probeHealth(baseURLString: String, pinnedSHA256: String) async -> Bool {
@@ -200,8 +306,8 @@ final class ConnectionManager: ObservableObject {
         guard let url = URL(string: "\(clean)/health") else { return false }
 
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 1.8
-        config.timeoutIntervalForResource = 2.5
+        config.timeoutIntervalForRequest = 2.0
+        config.timeoutIntervalForResource = 3.0
         let delegate = PinnedProbeDelegate(pinnedSHA256: pinnedSHA256)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -231,7 +337,7 @@ final class ConnectionManager: ObservableObject {
                 guard summary != self.lastPathSummary else { return }
                 self.lastPathSummary = summary
                 if path.status == .satisfied && self.profile != nil {
-                    await self.resolveEndpoint(forceReload: false)
+                    await self.resolveEndpoint(forceReconnect: false)
                 }
             }
         }

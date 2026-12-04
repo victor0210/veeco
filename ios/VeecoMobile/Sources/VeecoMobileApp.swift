@@ -2,13 +2,29 @@ import SwiftUI
 
 @main
 struct VeecoMobileApp: App {
-    @StateObject private var manager = ConnectionManager()
+    @State private var store: WorkbenchStore
+    @AppStorage("veeco.appearance") private var appearanceRaw: String = AppAppearance.system.rawValue
+
+    init() {
+        let connection = ConnectionManager()
+        _store = State(initialValue: WorkbenchStore(connection: connection))
+    }
+
+    private var preferredColorScheme: ColorScheme? {
+        switch AppAppearance(rawValue: appearanceRaw) ?? .system {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
-            ContentView(manager: manager)
+            ContentView()
+                .environment(store)
+                .preferredColorScheme(preferredColorScheme)
                 .onOpenURL { url in
-                    _ = manager.applyPairInput(url.absoluteString)
+                    _ = store.connection.applyPairInput(url.absoluteString)
                 }
         }
     }

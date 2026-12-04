@@ -1,177 +1,361 @@
 import SwiftUI
 
+enum MainTab: Hashable {
+    case inbox
+    case chat
+    case deliveries
+    case terminal
+}
+
 struct ContentView: View {
-    @ObservedObject var manager: ConnectionManager
-    @State private var showManualConfig = false
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab: MainTab = .inbox
+    @State private var quickPairCode: String = ""
+    @State private var isSubmittingCode = false
 
     var body: some View {
-        Group {
-            if let _ = manager.profile, manager.activeURL != nil {
-                ZStack(alignment: .top) {
-                    WorkbenchWebView(manager: manager)
-                        .ignoresSafeArea()
+        @Bindable var conn = store.connection
 
-                    if manager.activeChannel == .offline {
-                        offlineBanner
-                            .padding(.horizontal, 16)
-                            .padding(.top, 8)
+        ZStack(alignment: .bottom) {
+            Group {
+                if conn.profile == nil {
+                    onboardingView
+                } else if conn.requiresPairing || (conn.sessionToken ?? "").isEmpty {
+                    pairAuthorizationView
+                } else {
+                    mainTabView
+                }
+            }
+
+            if let notice = store.toast {
+                ToastOverlayView(notice: notice)
+                    .padding(.bottom, conn.isConnectedAndPaired ? 64 : 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(99)
+            }
+        }
+        .tint(.primary)
+        .sheet(isPresented: $conn.showScanner) {
+            QRScannerSheet { code in
+                _ = store.connection.applyPairInput(code)
+            }
+        }
+        .sheet(isPresented: $conn.showManualConfig) {
+            ManualConfigSheet()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                store.startPolling()
+                if store.connection.profile != nil {
+                    Task {
+                        await store.connection.resolveEndpoint(forceReconnect: false)
+                        await store.refresh(force: false)
                     }
                 }
-            } else {
-                onboardingView
+            } else if phase == .background {
+                store.stopPolling()
             }
         }
-        .sheet(isPresented: $manager.showScanner) {
-            QRScannerSheet { code in
-                _ = manager.applyPairInput(code)
+        .task {
+            #if targetEnvironment(simulator)
+            let args = ProcessInfo.processInfo.arguments
+            if let idx = args.firstIndex(of: "--veeco-sim-tab"), idx + 1 < args.count {
+                switch args[idx + 1] {
+                case "chat": selectedTab = .chat
+                case "deliveries": selectedTab = .deliveries
+                case "terminal": selectedTab = .terminal
+                default: selectedTab = .inbox
+                }
             }
-        }
-        .sheet(isPresented: $showManualConfig) {
-            ManualConfigSheet(manager: manager)
+            #endif
+            store.startPolling()
         }
     }
 
-    private var offlineBanner: some View {
+    // MARK: - 4-Tab Native Workbench (Zero WKWebView, Zero Pixel Office)
+
+    private var mainTabView: some View {
+        VStack(spacing: 0) {
+            if store.connection.activeChannel == .offline {
+                offlineStrip
+            }
+
+            TabView(selection: $selectedTab) {
+                InboxView()
+                    .tag(MainTab.inbox)
+                    .tabItem {
+                        Label("待拍板", systemImage: "tray.full")
+                    }
+                    .badge(store.decisionCount)
+
+                ChatTabView()
+                    .tag(MainTab.chat)
+                    .tabItem {
+                        Label("对话", systemImage: "bubble.left.and.bubble.right")
+                    }
+
+                DeliveriesView()
+                    .tag(MainTab.deliveries)
+                    .tabItem {
+                        Label("交付", systemImage: "checkmark.seal")
+                    }
+                    .badge(store.unackedDeliveryCount)
+
+                TerminalView()
+                    .tag(MainTab.terminal)
+                    .tabItem {
+                        Label("终端", systemImage: "laptopcomputer")
+                    }
+            }
+            .tint(.primary)
+            .onChange(of: selectedTab) { _, _ in
+                Haptics.selection()
+            }
+        }
+    }
+
+    private var offlineStrip: some View {
         HStack(spacing: 10) {
             Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(VeecoPalette.warn)
+            VStack(alignment: .leading, spacing: 1) {
                 Text("连接已中断")
-                    .font(.subheadline.weight(.semibold))
-                Text(manager.statusMessage.isEmpty ? "请确认 Mac 开机联网不休眠" : manager.statusMessage)
-                    .font(.caption)
+                    .font(.caption.weight(.semibold))
+                Text(store.connection.statusMessage.isEmpty ? "请确认 Mac 开机联网不休眠" : store.connection.statusMessage)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 4)
+            Spacer()
             Button("重连") {
-                Task { await manager.resolveEndpoint(forceReload: true) }
+                Task { await store.connection.resolveEndpoint(forceReconnect: true) }
             }
+            .font(.caption.weight(.semibold))
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(.mini)
             .tint(.primary)
-            Button {
-                showManualConfig = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var onboardingView: some View {
+    // MARK: - Re-Pair / Authorize Device View
+
+    private var pairAuthorizationView: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Veeco")
-                            .font(.system(size: 34, weight: .bold, design: .rounded))
-                        Text("连接你的个人 Mac 工作台")
-                            .font(.title3.weight(.semibold))
-                        Text("所有数据与 Agent 执行均留在你的 Mac 本地。一次扫码锁定局域网证书指纹并同步 Tailscale 外出通道，在家直连、出门自动切私网。")
+                        StatusPill(
+                            text: store.connection.activeChannel.displayLabel,
+                            tone: store.connection.activeChannel.isOnline ? .ok : .warn,
+                            showDot: true
+                        )
+                        Text("授权连接 \(store.connection.profile?.hostname ?? "Veeco Mac")")
+                            .font(.title2.weight(.bold))
+                        Text("请输入 Mac 工作台「连接手机端」生成的 15 分钟有效配对码，或直接重新扫码完成认证。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.top, 12)
 
-                    if !manager.statusMessage.isEmpty {
-                        Text(manager.statusMessage)
+                    if !store.connection.statusMessage.isEmpty {
+                        Text(store.connection.statusMessage)
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(VeecoPalette.warn)
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(VeecoPalette.warn.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     VStack(spacing: 12) {
-                        Button {
-                            manager.showScanner = true
-                        } label: {
-                            Label("扫码绑定 Mac 工作台", systemImage: "qrcode.viewfinder")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 52)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        TextField("输入一次性配对码", text: $quickPairCode)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.body.monospaced())
+                            .padding(.horizontal, 14)
+                            .frame(height: 48)
+                            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.8)
+                            )
 
                         Button {
-                            showManualConfig = true
+                            Task {
+                                isSubmittingCode = true
+                                defer { isSubmittingCode = false }
+                                let ok = await store.connection.submitPairCode(quickPairCode)
+                                if ok {
+                                    quickPairCode = ""
+                                    Haptics.success()
+                                } else {
+                                    Haptics.error()
+                                }
+                            }
                         } label: {
-                            Label("手动输入地址与配对码", systemImage: "link")
+                            HStack {
+                                if isSubmittingCode {
+                                    ProgressView().controlSize(.small).tint(Color(.systemBackground))
+                                }
+                                Text("验证并进入工作台")
+                                    .font(.headline)
+                            }
+                            .foregroundStyle(Color(.systemBackground))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isSubmittingCode || quickPairCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Button {
+                            store.connection.showScanner = true
+                        } label: {
+                            Label("重新扫码配对", systemImage: "qrcode.viewfinder")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 46)
                         }
                         .buttonStyle(.bordered)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
 
-                    if !manager.discoveredHosts.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("局域网已发现的 Veeco 终端")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            ForEach(manager.discoveredHosts) { host in
-                                HStack {
-                                    Image(systemName: "laptopcomputer")
-                                        .foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(host.name)
-                                            .font(.subheadline.weight(.semibold))
-                                        Text(host.httpsURL.isEmpty ? "正在解析地址…" : host.httpsURL)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if !host.httpsURL.isEmpty {
-                                        Button("选用") {
-                                            showManualConfig = true
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                    }
-                                }
-                                .padding(12)
-                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                        }
-                    }
-
-                    if manager.profile != nil {
-                        Button(role: .destructive) {
-                            manager.unbindProfile()
+                        Button {
+                            store.connection.showManualConfig = true
                         } label: {
-                            Text("清除当前绑定配置")
-                                .font(.footnote)
+                            Text("修改连接地址")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(.top, 8)
+                        .padding(.top, 4)
                     }
                 }
                 .padding(22)
             }
-            .background(Color(.systemBackground))
+            .background(VeecoPalette.canvas)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("解绑", role: .destructive) {
+                        store.connection.unbindProfile()
+                    }
+                    .font(.subheadline)
+                }
+            }
+        }
+    }
+
+    // MARK: - Onboarding View
+
+    private var onboardingView: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color.primary)
+                                .frame(width: 52, height: 52)
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 24, weight: .semibold))
+                                .foregroundStyle(Color(.systemBackground))
+                        }
+
+                        Text("Veeco")
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                        Text("原生连接你的 Mac 个人工作台")
+                            .font(.title3.weight(.semibold))
+                        Text("所有业务数据与 Agent 执行都保留在你的 Mac 本机。一次扫码自动配置局域网直连（锁定 TLS 指纹）与外出远程通道，手机端专注待拍板审批、对话协作与交付验收。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+                    .padding(.top, 16)
+
+                    if !store.connection.statusMessage.isEmpty {
+                        Text(store.connection.statusMessage)
+                            .font(.footnote)
+                            .foregroundStyle(VeecoPalette.warn)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(VeecoPalette.warn.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+
+                    VStack(spacing: 12) {
+                        Button {
+                            store.connection.showScanner = true
+                        } label: {
+                            Label("扫码绑定 Mac 工作台", systemImage: "qrcode.viewfinder")
+                                .font(.headline)
+                                .foregroundStyle(Color(.systemBackground))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 52)
+                                .background(Color.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            store.connection.showManualConfig = true
+                        } label: {
+                            Label("手动输入地址与配对码", systemImage: "link")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 48)
+                        }
+                        .buttonStyle(.bordered)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
+                    if !store.connection.discoveredHosts.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("局域网已发现的 Veeco 终端")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(store.connection.discoveredHosts) { host in
+                                VeecoCard {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "laptopcomputer")
+                                            .font(.title3)
+                                            .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(host.name)
+                                                .font(.subheadline.weight(.semibold))
+                                            Text(host.httpsURL.isEmpty ? "正在解析地址…" : host.httpsURL)
+                                                .font(.caption.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if !host.httpsURL.isEmpty {
+                                            SecondaryCapsuleButton(title: "选用") {
+                                                store.connection.showManualConfig = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(22)
+            }
+            .background(VeecoPalette.canvas)
         }
     }
 }
 
+// MARK: - Manual Config Sheet
+
 private struct ManualConfigSheet: View {
-    @ObservedObject var manager: ConnectionManager
+    @Environment(WorkbenchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     @State private var pairURI = ""
     @State private var hostname = ""
     @State private var lanURL = ""
-    @State private var tailscaleURL = ""
+    @State private var remoteURL = ""
     @State private var certSHA256 = ""
     @State private var pairCode = ""
 
@@ -183,25 +367,25 @@ private struct ManualConfigSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("解析并绑定") {
-                        if manager.applyPairInput(pairURI) {
+                        if store.connection.applyPairInput(pairURI) {
                             dismiss()
                         }
                     }
                     .disabled(pairURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
-                Section("方式二：手动填写双通道") {
+                Section("方式二：手动填写通道") {
                     TextField("主机名（可选）", text: $hostname)
                         .textInputAutocapitalization(.never)
-                    TextField("局域网地址（如 https://192.168.1.10:8766）", text: $lanURL)
+                    TextField("局域网地址（如 https://192.168.1.11:8766）", text: $lanURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("Tailscale 地址（如 https://mac.ts.net）", text: $tailscaleURL)
+                    TextField("远程地址（Cloudflare / Tailscale HTTPS）", text: $remoteURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("局域网证书 SHA-256（64 位十六进制）", text: $certSHA256)
+                    TextField("局域网证书 SHA-256（可选，64 位十六进制）", text: $certSHA256)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("一次性配对码（首次绑定必填）", text: $pairCode)
@@ -217,25 +401,26 @@ private struct ManualConfigSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        if manager.saveManualConfig(
+                        if store.connection.saveManualConfig(
                             hostname: hostname,
                             lanURL: lanURL,
-                            tailscaleURL: tailscaleURL,
+                            remoteURL: remoteURL,
                             certSHA256: certSHA256,
                             pairCode: pairCode
                         ) {
                             dismiss()
                         }
                     }
+                    .fontWeight(.semibold)
                 }
             }
             .onAppear {
-                if let p = manager.profile {
+                if let p = store.connection.profile {
                     hostname = p.hostname
                     lanURL = p.lanURL
-                    tailscaleURL = p.tailscaleURL
+                    remoteURL = p.remoteURL
                     certSHA256 = p.certSHA256
-                } else if let first = manager.discoveredHosts.first, !first.httpsURL.isEmpty {
+                } else if let first = store.connection.discoveredHosts.first, !first.httpsURL.isEmpty {
                     hostname = first.name
                     lanURL = first.httpsURL
                 }

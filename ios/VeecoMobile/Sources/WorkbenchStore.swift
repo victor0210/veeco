@@ -1,0 +1,325 @@
+import Foundation
+import Observation
+import SwiftUI
+
+struct ToastNotice: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let message: String
+    let isError: Bool
+}
+
+@MainActor
+@Observable
+final class WorkbenchStore {
+    let connection: ConnectionManager
+    let api: VeecoAPIClient
+
+    var state: WorkbenchState = .empty
+    var selectedLineID: String = "" // empty = all lines
+    var isRefreshing: Bool = false
+    var hasLoadedOnce: Bool = false
+    var lastError: String = ""
+    var toast: ToastNotice?
+
+    // Active thread state for Chat tab
+    var activeThreadID: String?
+    var activeThread: AgentThreadDetail?
+    var isLoadingThread: Bool = false
+    var isSendingChat: Bool = false
+
+    private var lastETag: String?
+    private var pollTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+
+    init(connection: ConnectionManager) {
+        self.connection = connection
+        self.api = connection.makeAPIClient()
+        self.connection.onReadyForSync = { [weak self] in
+            await self?.refresh(force: true)
+        }
+    }
+
+    // MARK: - Polling Lifecycle
+
+    func startPolling() {
+        stopPolling()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.connection.isConnectedAndPaired {
+                    await self.refresh(force: false)
+                }
+                let hasRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
+                let delay: UInt64 = hasRunning ? 4_000_000_000 : 12_000_000_000
+                try? await Task.sleep(nanoseconds: delay)
+            }
+        }
+    }
+
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    func refresh(force: Bool = false) async {
+        guard connection.isConnectedAndPaired else { return }
+        if force { lastETag = nil }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            let res = try await api.fetchState(etag: lastETag)
+            if let etag = res.etag { lastETag = etag }
+            if !res.notModified, let next = res.state {
+                state = next
+                hasLoadedOnce = true
+                lastError = ""
+            } else if res.notModified {
+                hasLoadedOnce = true
+                lastError = ""
+            }
+        } catch VeecoAPIError.unauthorized {
+            lastError = "会话已过期，请重新配对"
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Scoped Accessors
+
+    func lineName(for id: String) -> String {
+        if id.isEmpty { return "全部项目" }
+        return state.lines.first(where: { $0.id == id })?.name ?? (id == "personal" ? "个人工作" : id)
+    }
+
+    var defaultLineID: String {
+        if !selectedLineID.isEmpty, state.lines.contains(where: { $0.id == selectedLineID }) {
+            return selectedLineID
+        }
+        return state.lines.first?.id ?? "personal"
+    }
+
+    var scopedCandidates: [CandidateItem] {
+        state.candidates.filter { selectedLineID.isEmpty || $0.line == selectedLineID }
+    }
+
+    var scopedTasks: [TaskSummary] {
+        state.tasks.filter { selectedLineID.isEmpty || $0.line == selectedLineID }
+    }
+
+    var scopedWorkflowGates: [WorkflowGateItem] {
+        state.pendingWorkflowGates.filter { selectedLineID.isEmpty || $0.line.isEmpty || $0.line == selectedLineID }
+    }
+
+    var scopedThreads: [AgentThreadSummary] {
+        state.agentThreads.filter { $0.archivedAt == 0 && (selectedLineID.isEmpty || $0.line.isEmpty || $0.line == selectedLineID) }
+    }
+
+    var decisionCount: Int {
+        let cands = scopedCandidates.filter { $0.archivedAt == 0 }.count
+        let gates = scopedWorkflowGates.count
+        let tasks = scopedTasks.filter { $0.needsDecision }.count
+        return cands + gates + tasks
+    }
+
+    var unackedDeliveryCount: Int {
+        scopedTasks.filter { $0.isUnackedDelivery }.count
+    }
+
+    var runningTasksCount: Int {
+        scopedTasks.filter { !$0.isArchived && $0.isRunning }.count
+    }
+
+    var availableEngines: [String] {
+        var list = ["auto"]
+        let raw = state.terminal?.agents ?? state.agents
+        for a in raw where !list.contains(a) && a != "local" {
+            list.append(a)
+        }
+        for fallback in ["antigravity", "codex", "claude"] where !list.contains(fallback) && raw.isEmpty {
+            list.append(fallback)
+        }
+        list.append("local")
+        return list
+    }
+
+    // MARK: - Toast Helper
+
+    func showToast(_ message: String, isError: Bool = false) {
+        toastTask?.cancel()
+        withAnimation(.snappy(duration: 0.25)) {
+            toast = ToastNotice(message: message, isError: isError)
+        }
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.snappy(duration: 0.2)) {
+                    self?.toast = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    func confirmCandidate(_ cand: CandidateItem) async {
+        do {
+            try await api.confirmCandidate(id: cand.id, version: cand.version)
+            Haptics.success()
+            showToast("已确认并开始执行")
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func ignoreCandidate(_ cand: CandidateItem) async {
+        do {
+            try await api.ignoreCandidate(id: cand.id, version: cand.version)
+            Haptics.light()
+            showToast("已忽略该待确认项")
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func approveWorkflowGate(_ gate: WorkflowGateItem, comment: String = "") async {
+        do {
+            try await api.decideWorkflowGate(runId: gate.runId, revision: gate.revision, decision: "approve", comment: comment)
+            Haptics.success()
+            showToast("已放行流程继续执行")
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func rejectWorkflowGate(_ gate: WorkflowGateItem, comment: String = "手机端退回") async {
+        do {
+            try await api.decideWorkflowGate(runId: gate.runId, revision: gate.revision, decision: "reject", comment: comment)
+            Haptics.warning()
+            showToast("已驳回该审批节点")
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func ackTask(_ task: TaskSummary) async {
+        do {
+            try await api.ackTask(id: task.id, acked: true)
+            Haptics.success()
+            showToast("已标记验收通过")
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func togglePin(kind: String, id: String, currentlyPinned: Bool) async {
+        do {
+            try await api.togglePin(kind: kind, id: id, pinned: !currentlyPinned)
+            Haptics.selection()
+            showToast(currentlyPinned ? "已取消置顶" : "已置顶")
+            await refresh(force: true)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func toggleArchive(kind: String, id: String, currentlyArchived: Bool) async {
+        do {
+            try await api.toggleArchive(kind: kind, id: id, archived: !currentlyArchived)
+            Haptics.light()
+            showToast(currentlyArchived ? "已恢复到列表" : "已归档")
+            await refresh(force: true)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    // MARK: - Chat Thread Actions
+
+    func loadThread(id: String) async {
+        activeThreadID = id
+        isLoadingThread = true
+        defer { isLoadingThread = false }
+        do {
+            activeThread = try await api.fetchThread(id: id)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func startNewThreadDraft() {
+        activeThreadID = nil
+        activeThread = nil
+    }
+
+    func sendChatMessage(_ text: String, line: String, agent: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSendingChat else { return }
+        isSendingChat = true
+        defer { isSendingChat = false }
+
+        // Optimistically show user message if a thread is already open
+        if var current = activeThread {
+            current.messages.append(AgentMessage(role: "user", content: trimmed))
+            activeThread = current
+        }
+
+        do {
+            let tid = try await api.sendAgentChat(
+                threadId: activeThreadID,
+                line: line,
+                message: trimmed,
+                agent: agent,
+                createNew: activeThreadID == nil
+            )
+            if let tid, !tid.isEmpty {
+                activeThreadID = tid
+                activeThread = try await api.fetchThread(id: tid)
+            }
+            Haptics.light()
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func confirmProposal(id: String) async {
+        do {
+            try await api.confirmProposal(id: id)
+            Haptics.success()
+            showToast("已确认并派工")
+            if let tid = activeThreadID {
+                activeThread = try? await api.fetchThread(id: tid)
+            }
+            await refresh(force: true)
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func dismissProposal(id: String) async {
+        do {
+            try await api.dismissProposal(id: id)
+            Haptics.light()
+            showToast("已忽略提案")
+            if let tid = activeThreadID {
+                activeThread = try? await api.fetchThread(id: tid)
+            }
+            await refresh(force: true)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+}
