@@ -128,6 +128,13 @@ def main() -> None:
             # Screenshot 1: desktop dark before Tab fill
             page.screenshot(path=str(out_dir / "01_session_dark_placeholder.png"))
 
+            # Verify placeholder color is softly muted (not bright --ink-3)
+            dark_ph_color = page.evaluate("""() => {
+                const el = document.getElementById('sessionFollowupInput');
+                return getComputedStyle(el, '::placeholder').color;
+            }""")
+            assert "0.32" in dark_ph_color, f"expected soft dark placeholder rgba(..., 0.32), got {dark_ph_color!r}"
+
             # Verify alignment & zero naked select
             metrics = page.evaluate("""() => {
                 const stream = document.querySelector('#sessionScroll .session-stream');
@@ -176,6 +183,11 @@ def main() -> None:
             ta.fill("")
             page.evaluate("() => { localStorage.setItem('apliot_theme', 'light'); document.documentElement.dataset.theme = 'light'; }")
             page.wait_for_timeout(120)
+            light_ph_color = page.evaluate("""() => {
+                const el = document.getElementById('sessionFollowupInput');
+                return getComputedStyle(el, '::placeholder').color;
+            }""")
+            assert light_ph_color == "rgb(161, 161, 170)", f"expected soft light placeholder #A1A1AA, got {light_ph_color!r}"
             page.screenshot(path=str(out_dir / "03_session_light_placeholder.png"))
 
             # Test Pixel Office briefing reply box (#officeBriefingReplyInput)
@@ -189,6 +201,11 @@ def main() -> None:
                 timeout=8000,
             )
             br_ta = page.locator("#officeBriefingReplyInput")
+            br_ph_color = page.evaluate("""() => {
+                const el = document.getElementById('officeBriefingReplyInput');
+                return getComputedStyle(el, '::placeholder').color;
+            }""")
+            assert br_ph_color == "rgb(161, 161, 170)", f"expected soft office briefing placeholder #A1A1AA, got {br_ph_color!r}"
             page.screenshot(path=str(out_dir / "04_office_briefing_placeholder.png"))
             br_ta.click()
             page.keyboard.press("Tab")
