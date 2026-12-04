@@ -1292,7 +1292,7 @@ class CdpSlotSession:
         try:
             self.call("Page.enable", {}, timeout=2.5)
             self.call("Runtime.enable", {}, timeout=2.5)
-            if str(st.get("mode") or "headless") != "visible":
+            if str(st.get("mode") or "headless") not in ("visible", "embedded_electron"):
                 self._apply_headless_viewport(self._target_w, self._target_h, self._target_dpr)
             metrics = self.call("Page.getLayoutMetrics", {}, timeout=2.5)
             clv = metrics.get("cssLayoutViewport") or metrics.get("layoutViewport") or {}
@@ -1629,6 +1629,10 @@ class CdpSlotSession:
                 self._screencasting = False
 
     def _apply_headless_viewport(self, w: int, h: int, scale: float) -> None:
+        st = _read_state_file(self.state_file)
+        cur_mode = str(st.get("mode") or "headless")
+        if cur_mode in ("visible", "embedded_electron"):
+            return
         self.call(
             "Emulation.setDeviceMetricsOverride",
             {
@@ -1641,8 +1645,6 @@ class CdpSlotSession:
             },
             timeout=2.5,
         )
-        st = _read_state_file(self.state_file)
-        cur_mode = str(st.get("mode") or "headless")
         try:
             win = self.call("Browser.getWindowForTarget", {}, timeout=1.5)
             wid = int((win or {}).get("windowId") or 0)
@@ -1677,7 +1679,7 @@ class CdpSlotSession:
         if same:
             return
         st = _read_state_file(self.state_file)
-        if str(st.get("mode") or "headless") == "visible":
+        if str(st.get("mode") or "headless") in ("visible", "embedded_electron"):
             return
         self.set_viewport(w, h, scale)
 
@@ -1688,7 +1690,7 @@ class CdpSlotSession:
     def _auto_heal_viewport(self, w: int, h: int, dpr: float) -> None:
         try:
             st = _read_state_file(self.state_file)
-            if str(st.get("mode") or "headless") == "visible":
+            if str(st.get("mode") or "headless") in ("visible", "embedded_electron"):
                 return
             with self._lock:
                 if self._viewers <= 0 or self._ws is None:
@@ -1710,6 +1712,8 @@ class CdpSlotSession:
             self._target_h = h
             self._target_dpr = scale
         st = _read_state_file(self.state_file)
+        if str(st.get("mode") or "headless") in ("visible", "embedded_electron"):
+            return
         if isinstance(st, dict):
             st["viewport_w"] = w
             st["viewport_h"] = h
@@ -1717,8 +1721,6 @@ class CdpSlotSession:
                 _write_state_file(self.state_file, st)
             except OSError:
                 pass
-        if str(st.get("mode") or "headless") == "visible":
-            return
         self._connect_target()
         self._apply_headless_viewport(w, h, scale)
         with self._lock:

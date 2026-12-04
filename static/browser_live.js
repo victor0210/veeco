@@ -1049,8 +1049,9 @@ function bindLiveStreamSelfHeal() {
 }
 
 async function syncLiveViewportNow(force = false) {
+  if (_apLiveMode === 'native') return;
   const cur = currentLiveSlotMeta();
-  if (!cur?.running || cur.mode === 'visible') return;
+  if (!cur?.running || cur.mode === 'visible' || cur.mode === 'embedded_electron') return;
   if (_apLiveHostMode === 'inline' && (typeof ctxPanelMode === 'undefined' || ctxPanelMode !== 'browser')) return;
   const vp = measureLiveStageViewport();
   if (!force && Math.abs(vp.width - _apLiveLastViewport.w) < 8 && Math.abs(vp.height - _apLiveLastViewport.h) < 8) return;

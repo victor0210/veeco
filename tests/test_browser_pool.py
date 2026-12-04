@@ -1123,3 +1123,19 @@ class BrowserPoolTests(unittest.TestCase):
                 self.assertIn("crm-qa", reg_after)
                 self.assertIn(browser_pool.line_slot_name(lid), reg_after)
                 self.assertNotIn("line_deleted-line-id", reg_after)
+
+    def test_embedded_electron_skips_device_metrics_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st_file = Path(tmp) / "shared.json"
+            st_file.write_text(
+                json.dumps({"slot": "shared", "port": 9304, "mode": "embedded_electron"}),
+                encoding="utf-8",
+            )
+            sess = browser_pool.CdpSlotSession("shared", 9304, str(st_file))
+            calls = []
+            sess.call = lambda method, params=None, **kw: calls.append((method, params)) or {}
+            sess._connect_target = lambda *a, **kw: "t1"
+            sess.set_viewport(755, 652, 2.0)
+            sess.ensure_viewport(755, 652, 2.0)
+            sess._apply_headless_viewport(755, 652, 2.0)
+            self.assertEqual(calls, [])
