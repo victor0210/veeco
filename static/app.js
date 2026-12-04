@@ -1068,6 +1068,7 @@ function fetchSessionTaskDetail(id){
   }).catch(()=>{}).finally(()=>{if(sessionTaskLoading===id)sessionTaskLoading='';});
 }
 async function openSession(kind,id){
+  flushActiveNewChatDraft();
   if(typeof setCtxMaximized==='function')setCtxMaximized(false);
   const normKind=kind==='done'?'task':(kind==='candidates'?'candidate':kind);
   if(normKind==='thread'){await command('thread',id);return;}
@@ -2837,6 +2838,120 @@ function buildDraftBriefingText(targetLine=''){
   }
   return parts.join('\n\n');
 }
+const NEW_CHAT_DRAFTS_KEY='apliot.newChatDrafts.v1';
+const LAST_EXEC_KEY='apliot.lastExec.v1';
+function _draftLineKey(rawLine){
+  return String(rawLine||'').trim()||'__global__';
+}
+function _loadJsonStorage(key,fallback){
+  try{
+    const raw=localStorage.getItem(key);
+    const parsed=raw?JSON.parse(raw):null;
+    return (parsed&&typeof parsed==='object')?parsed:fallback;
+  }catch{return fallback;}
+}
+function _saveJsonStorage(key,obj){
+  try{localStorage.setItem(key,JSON.stringify(obj));}catch{}
+}
+function isExecAgentSelectable(agentId){
+  const a=String(agentId||'').trim().toLowerCase();
+  if(!a||a==='chat'||a==='local')return false;
+  const prov=data?.providers||{};
+  if(a==='auto'){
+    return Boolean(prov?.routing?.mode==='role'&&prov?.routing?.effective);
+  }
+  if(a.startsWith('model:')){
+    if(typeof isExecModelProviderReady==='function')return isExecModelProviderReady(a);
+    const pid=a.slice(6);
+    return (prov.items||[]).some(p=>p&&p.id===pid&&p.ready);
+  }
+  if(a.startsWith('cli:')){
+    const custom=Array.isArray(prov.enabled_custom_agents)?prov.enabled_custom_agents:[];
+    if(custom.length)return custom.some(x=>String(x||'').trim().toLowerCase()===a);
+    return true;
+  }
+  const enabledClis=Array.isArray(prov.enabled_cli_agents)?prov.enabled_cli_agents:[];
+  if(enabledClis.length)return enabledClis.some(x=>String(x||'').trim().toLowerCase()===a);
+  return true;
+}
+function readNewChatDraft(targetLine=''){
+  const all=_loadJsonStorage(NEW_CHAT_DRAFTS_KEY,{});
+  const rec=all[_draftLineKey(targetLine)];
+  if(!rec||typeof rec!=='object')return {text:'',execAgent:'',execParams:null,execMode:'',execEnv:'',updatedAt:0};
+  return {
+    text:String(rec.text||''),
+    execAgent:String(rec.execAgent||'').trim().toLowerCase(),
+    execParams:(rec.execParams&&typeof rec.execParams==='object')?rec.execParams:null,
+    execMode:String(rec.execMode||''),
+    execEnv:String(rec.execEnv||''),
+    updatedAt:Number(rec.updatedAt||0),
+  };
+}
+function saveNewChatDraft(targetLine='',patch={}){
+  const k=_draftLineKey(targetLine);
+  const all=_loadJsonStorage(NEW_CHAT_DRAFTS_KEY,{});
+  const prev=(all[k]&&typeof all[k]==='object')?all[k]:{};
+  const next={...prev,...patch,updatedAt:Date.now()};
+  if(next.execParams&&typeof compactClientModelParams==='function'){
+    const c=compactClientModelParams(next.execParams);
+    next.execParams=Object.keys(c).length?c:null;
+  }
+  const hasAnything=Boolean(String(next.text||'').trim()||next.execAgent||next.execMode||next.execEnv||(next.execParams&&Object.keys(next.execParams).length));
+  if(hasAnything)all[k]=next;
+  else delete all[k];
+  _saveJsonStorage(NEW_CHAT_DRAFTS_KEY,all);
+  return next;
+}
+function clearNewChatDraftText(targetLine=''){
+  saveNewChatDraft(targetLine,{text:''});
+}
+function flushActiveNewChatDraft(){
+  if(!activeThread?.isDraft)return;
+  const el=document.getElementById('agentInput');
+  if(el){
+    const val=String(el.value||'');
+    activeThread.draftText=val;
+    saveNewChatDraft(activeThread.line||'',{
+      text:val,
+      ...(activeThread.execAgent?{execAgent:activeThread.execAgent}:{}),
+      ...(activeThread.execParams?{execParams:activeThread.execParams}:{}),
+      ...(activeThread.execMode?{execMode:activeThread.execMode}:{}),
+      ...(activeThread.execEnv?{execEnv:activeThread.execEnv}:{}),
+    });
+  }
+}
+function readLastExecSelection(targetLine=''){
+  const store=_loadJsonStorage(LAST_EXEC_KEY,{global:null,byLine:{}});
+  const byLine=(store.byLine&&typeof store.byLine==='object')?store.byLine:{};
+  const norm=typeof normalizeClientModelParams==='function'?normalizeClientModelParams:(p=>({model:'',effort:'',speed:'',context_window:'',...(p||{})}));
+  const k=_draftLineKey(targetLine);
+  const candidates=[];
+  if(byLine[k]?.agent)candidates.push(byLine[k]);
+  if(k!=='__global__'&&store.global?.agent)candidates.push(store.global);
+  for(const cand of candidates){
+    const ag=String(cand.agent||'').trim().toLowerCase();
+    if(ag&&isExecAgentSelectable(ag)){
+      return {agent:ag,params:norm(cand.params)};
+    }
+  }
+  return null;
+}
+function recordLastExecSelection(targetLine='',agent='',params=null){
+  const ag=String(agent||'').trim().toLowerCase();
+  if(!ag||ag==='chat'||ag==='local')return;
+  const compact=typeof compactClientModelParams==='function'?compactClientModelParams(params):{};
+  const entry={agent:ag,params:compact,updatedAt:Date.now()};
+  const store=_loadJsonStorage(LAST_EXEC_KEY,{global:null,byLine:{}});
+  const byLine=(store.byLine&&typeof store.byLine==='object')?{...store.byLine}:{};
+  byLine[_draftLineKey(targetLine)]=entry;
+  _saveJsonStorage(LAST_EXEC_KEY,{global:entry,byLine});
+}
+if(typeof window!=='undefined'){
+  window.readNewChatDraft=readNewChatDraft;
+  window.saveNewChatDraft=saveNewChatDraft;
+  window.readLastExecSelection=readLastExecSelection;
+  window.recordLastExecSelection=recordLastExecSelection;
+}
 function makeDraftThread(targetLine=line,modelOverride='',opts={}){
   const cleanLine=String(targetLine||'').trim();
   const ac=data?.agent_core||{};
@@ -2844,6 +2959,19 @@ function makeDraftThread(targetLine=line,modelOverride='',opts={}){
   const chosen=(modelOverride&&models.includes(modelOverride))?modelOverride:(ac.default_model||models[0]||'deepseek-chat');
   const stamp=Math.floor(Date.now()/1000);
   const draftTitle=typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话';
+  const savedDraft=opts.ignoreSavedDraft?null:readNewChatDraft(cleanLine);
+  const lastExec=readLastExecSelection(cleanLine);
+  const norm=typeof normalizeClientModelParams==='function'?normalizeClientModelParams:(p=>({model:'',effort:'',speed:'',context_window:'',...(p||{})}));
+  let execAgent=String(opts.execAgent||'').trim().toLowerCase();
+  let execParams=opts.execParams?norm(opts.execParams):null;
+  if(!execAgent&&savedDraft?.execAgent&&isExecAgentSelectable(savedDraft.execAgent)){
+    execAgent=savedDraft.execAgent;
+    execParams=norm(savedDraft.execParams);
+  }else if(!execAgent&&lastExec?.agent){
+    execAgent=lastExec.agent;
+    execParams=norm(lastExec.params);
+  }
+  const draftText=opts.draftText!==undefined?String(opts.draftText):String(savedDraft?.text||'');
   return {
     id:'',
     isDraft:true,
@@ -2851,10 +2979,12 @@ function makeDraftThread(targetLine=line,modelOverride='',opts={}){
     title:draftTitle,
     model:chosen,
     runtime:ac.preferred_runtime||'',
-    execAgent:opts.execAgent||'',
-    execMode:opts.execMode||'turbo',
-    execEnv:opts.execEnv||'local',
-    execParams:opts.execParams?{...opts.execParams}:{model:'',effort:'',speed:'',context_window:''},
+    execAgent,
+    execMode:opts.execMode||savedDraft?.execMode||'turbo',
+    execEnv:opts.execEnv||savedDraft?.execEnv||'local',
+    execParams:execParams||{model:'',effort:'',speed:'',context_window:''},
+    draftText,
+    _modelTouched:Boolean(opts._modelTouched),
     created:stamp,
     updated:stamp,
     archived_at:0,
@@ -2926,7 +3056,8 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
     const nextModel=nextAgent.startsWith('model:')
       ?(nextParams.model||ctx?.defaults?.model||activeThread.model)
       :activeThread.model;
-    activeThread={...activeThread,execAgent:nextAgent,execParams:nextParams,exec_agent:nextAgent,exec_params:compactParams,model:nextModel};
+    activeThread={...activeThread,execAgent:nextAgent,execParams:nextParams,exec_agent:nextAgent,exec_params:compactParams,model:nextModel,_modelTouched:true};
+    recordLastExecSelection(activeThread.line||line||'',nextAgent,compactParams);
     if(activeThread.id&&!activeThread.isDraft){
       const thEntry=(data?.agent_threads||[]).find(t=>t&&t.id===activeThread.id);
       if(thEntry){
@@ -2941,6 +3072,7 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
         ...(nextAgent.startsWith('model:')?{model:nextModel}:{}),
       }).catch(()=>{});
     }else if(activeThread.isDraft){
+      saveNewChatDraft(activeThread.line||'',{execAgent:nextAgent,execParams:compactParams});
       persistNavSnapshot(navSnapshot());
     }
     if(typeof syncExecCascadeTrigger==='function'){
@@ -3006,6 +3138,7 @@ async function commitExecCascadeSelection({scope,agent,modelParams,taskId='',thr
       if(!cur||typeof cur.revision!=='number'){
         cur=await api('/api/task/'+taskId);
       }
+      recordLastExecSelection(cur?.line||line||'',nextAgent,compactParams);
       await api('/api/task/action',{
         id:taskId,
         action:'config',
@@ -3160,6 +3293,7 @@ async function sendAgentMessage(text,opts={}){
   const optimistic={id:'pending-'+Date.now(),role:'user',content:msg,attachments:atts,runtime:'',model:'',tools:[],cards:[],created:Math.floor(Date.now()/1000)};
   activeThread={
     ...activeThread,
+    ...(activeThread.isDraft?{draftText:''}:{}),
     title:(creatingNew&&snippet)?snippet:activeThread.title,
     messages:[...(activeThread.messages||[]),optimistic],
   };
@@ -3182,6 +3316,10 @@ async function sendAgentMessage(text,opts={}){
       ?{thread_id:'',create_new:true,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{})}
       :{thread_id:threadId,message:msg,model,line:targetLine,...(providerId?{provider_id:providerId}:{}),...(sendParams?{model_params:compactP}:{}),...(attIds.length?{attachment_ids:attIds}:{})};
     const res=await api('/api/agent/chat',payload,agentChatAbort?{signal:agentChatAbort.signal}:{});
+    if(creatingNew){
+      recordLastExecSelection(targetLine,curExecAgent,compactP);
+      clearNewChatDraftText(targetLine);
+    }
     activeThread=res.thread;
     sessionTarget={kind:'thread',id:res.thread.id};
     trackMaterials(data,res.state);
@@ -3241,6 +3379,8 @@ async function dispatchNewSessionTask(rawText,opts={}){
   const bodyPayload=refTitle
     ?`${msg}\n\n---\n延续参考对话：${refTitle}${refSummary?`\n前序上下文：${refSummary.slice(0,260)}`:''}`
     :msg;
+  const prevDraftText=activeThread?.isDraft?String(activeThread.draftText||''):'';
+  if(activeThread?.isDraft)activeThread={...activeThread,draftText:''};
   const input=document.getElementById('agentInput');
   if(input){input.value='';input.style.height='';}
   const prevAgentAtts=[...atts];
@@ -3255,6 +3395,11 @@ async function dispatchNewSessionTask(rawText,opts={}){
       attachments:atts.map(a=>a.id).filter(Boolean),
       target:'',request_id:crypto.randomUUID(),
     });
+    recordLastExecSelection(explicitLine||targetLine,chosenAgent,chosenParams);
+    clearNewChatDraftText(explicitLine);
+    if(activeThread?.isDraft)activeThread.draftText='';
+    const curInp=document.getElementById('agentInput');
+    if(curInp)curInp.value='';
     data=await api('/api/state');
     isChatSending=false;
     await openSession(run?'task':'candidate',submitted.id);
@@ -3262,6 +3407,7 @@ async function dispatchNewSessionTask(rawText,opts={}){
     scheduleNextRefresh();
   }catch(err){
     isChatSending=false;
+    if(activeThread?.isDraft)activeThread={...activeThread,draftText:prevDraftText||rawMsg};
     if(prevAgentAtts.length&&typeof chatComposerAtts!=='undefined')chatComposerAtts.agent.items=prevAgentAtts;
     if(prevCtxItems.length&&typeof chatComposerCtx!=='undefined')chatComposerCtx.agent.items=prevCtxItems;
     render();
@@ -6230,20 +6376,20 @@ async function command(cmd,key,triggerEl=null){
       break;}
     case 'theateropen':if(typeof selectOfficeItem==='function')selectOfficeItem('task',key,true);break;
     case 'newthread':{
+      flushActiveNewChatDraft();
       autoAckActiveViewTask(true);
       if(typeof setCtxMaximized==='function')setCtxMaximized(false);
       settingsOpen=false;
-      const switchingFromReal=Boolean(activeThread&&!activeThread.isDraft&&activeThread.id);
-      if(!activeThread?.isDraft||(activeThread.line||'')!==(line||'')){
+      const alreadySameDraft=Boolean(page==='agent'&&activeThread?.isDraft&&(activeThread.line||'')===(line||''));
+      if(!alreadySameDraft){
         activeThread=makeDraftThread(line);
       }
-      if(switchingFromReal){
-        const curInput=document.getElementById('agentInput');
-        if(curInput)curInput.value='';
-      }
-      sessionTarget=null;canvasTask=null;leaveDetail();page='agent';render();document.getElementById('agentInput')?.focus();break;
+      sessionTarget=null;canvasTask=null;leaveDetail();page='agent';
+      if(!alreadySameDraft)render();
+      document.getElementById('agentInput')?.focus();break;
     }
     case 'thread':{
+      flushActiveNewChatDraft();
       if(typeof setCtxMaximized==='function')setCtxMaximized(false);
       settingsOpen=false;
       const thMeta=(data?.agent_threads||[]).find(x=>String(x.id)===String(key||''));
@@ -6476,6 +6622,7 @@ async function command(cmd,key,triggerEl=null){
       toast(decision==='approve'?'已放行该流程并继续执行':'已打回该审核节点');
       break;}
     case 'page':{
+      flushActiveNewChatDraft();
       if(typeof setCtxMaximized==='function')setCtxMaximized(false);
       if(modal.open)close();
       if(key==='usage'){
@@ -6538,15 +6685,19 @@ async function command(cmd,key,triggerEl=null){
     case 'linecfg':{closeOrgMenu();const targetLine=data.lines.find(l=>l.id===key);if(!targetLine)throw Error('项目不存在，请刷新');openLineModal(targetLine);break;}
     case 'orgmenu':{openOrgMenu(key,triggerEl);break;}
     case 'orgnewthread':{
+      flushActiveNewChatDraft();
       closeOrgMenu();
       if(modal.open)close();
       if(!key)break;
+      const alreadySameDraft=Boolean(page==='agent'&&activeThread?.isDraft&&(activeThread.line||'')===key);
       line=key;
       collapsedOrgs.delete(key);
       if(typeof officeState!=='undefined')officeState.theaterOpen=false;
-      canvasTask=null;leaveDetail();page='agent';
-      activeThread=makeDraftThread(key);
-      render();resetPageScroll();
+      sessionTarget=null;canvasTask=null;leaveDetail();page='agent';
+      if(!alreadySameDraft){
+        activeThread=makeDraftThread(key);
+        render();resetPageScroll();
+      }
       setTimeout(()=>document.getElementById('agentInput')?.focus(),20);
       break;}
     case 'copyorgname':{
@@ -10217,6 +10368,7 @@ document.addEventListener('change',async e=>{
     if(!activeThread)activeThread=makeDraftThread(line);
     const nextMode=(val==='computer_use'&&activeThread.execMode==='sandbox')?'turbo':activeThread.execMode;
     activeThread={...activeThread,execEnv:val,execMode:nextMode};
+    if(activeThread.isDraft)saveNewChatDraft(activeThread.line||'',{execEnv:val,execMode:nextMode});
     render();
     return;
   }
@@ -10228,6 +10380,9 @@ document.addEventListener('change',async e=>{
       openLineModal(null);
       return;
     }
+    const prevLine=activeThread?.isDraft?(activeThread.line||''):(line||'');
+    const curInputText=activeThread?.isDraft?String(document.getElementById('agentInput')?.value??activeThread.draftText??''):'';
+    if(activeThread?.isDraft)flushActiveNewChatDraft();
     line=nextLine;
     const resolvedNextLine=nextLine||defaultFallbackLine();
     if(typeof chatComposerAtts!=='undefined'&&chatComposerAtts.agent?.items?.length&&chatComposerAtts.agent.line&&chatComposerAtts.agent.line!==resolvedNextLine){
@@ -10235,7 +10390,23 @@ document.addEventListener('change',async e=>{
       toast('已切换项目并清空原附带图片');
     }
     if(activeThread?.isDraft){
-      activeThread=makeDraftThread(nextLine,activeThread.model,{execAgent:activeThread.execAgent,execMode:activeThread.execMode,execEnv:activeThread.execEnv,execParams:activeThread.execParams});
+      const targetSaved=readNewChatDraft(nextLine);
+      const keepTyped=Boolean(curInputText.trim()&&!targetSaved.text.trim());
+      if(keepTyped){
+        clearNewChatDraftText(prevLine);
+        saveNewChatDraft(nextLine,{text:curInputText});
+      }
+      const preserveModel=Boolean(activeThread._modelTouched);
+      activeThread=makeDraftThread(nextLine,activeThread.model,{
+        ...(preserveModel?{execAgent:activeThread.execAgent,execParams:activeThread.execParams,_modelTouched:true}:{}),
+        execMode:activeThread.execMode,
+        execEnv:activeThread.execEnv,
+        ...(keepTyped?{draftText:curInputText}:{}),
+      });
+      if(preserveModel&&activeThread.execAgent){
+        saveNewChatDraft(nextLine,{execAgent:activeThread.execAgent,execParams:activeThread.execParams});
+        recordLastExecSelection(nextLine,activeThread.execAgent,activeThread.execParams);
+      }
       render();
     }else{
       await command('org',nextLine);
@@ -10270,8 +10441,11 @@ document.addEventListener('change',async e=>{
   }
   if(sel?.id==='agentExecAgent'){
     if(!activeThread)activeThread=makeDraftThread(line);
+    const nextAgent=String(sel.value||'auto');
     const nextParams=activeThread.execParams?{...activeThread.execParams,model:''}:emptyModelParams();
-    activeThread={...activeThread,execAgent:String(sel.value||'auto'),execParams:nextParams};
+    activeThread={...activeThread,execAgent:nextAgent,execParams:nextParams,_modelTouched:true};
+    recordLastExecSelection(activeThread.line||line||'',nextAgent,nextParams);
+    if(activeThread.isDraft)saveNewChatDraft(activeThread.line||'',{execAgent:nextAgent,execParams:nextParams});
     render();
     return;
   }
@@ -10280,6 +10454,7 @@ document.addEventListener('change',async e=>{
     const nextMode=String(sel.value||'turbo');
     const nextEnv=(nextMode==='sandbox'&&activeThread.execEnv==='computer_use')?'local':activeThread.execEnv;
     activeThread={...activeThread,execMode:nextMode,execEnv:nextEnv};
+    if(activeThread.isDraft)saveNewChatDraft(activeThread.line||'',{execMode:nextMode,execEnv:nextEnv});
     render();
     return;
   }
@@ -10322,6 +10497,11 @@ document.addEventListener('change',async e=>{
   }
 });
 document.addEventListener('input',e=>{
+  if(e.target?.id==='agentInput'&&activeThread?.isDraft){
+    const txt=String(e.target.value||'');
+    activeThread.draftText=txt;
+    saveNewChatDraft(activeThread.line||'',{text:txt});
+  }
   if(e.target?.id==='officeComposerInput'){
     const f=e.target.closest('form');
     const supAttLen=typeof chatComposerAtts!=='undefined'?(chatComposerAtts.supplement?.items?.length||0):0;

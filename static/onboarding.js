@@ -1451,20 +1451,11 @@ function renderRoutingPolicySection(opts = {}) {
 
   const provState = getProvidersState();
   const defEng = provState.default_engine || {};
-  const enabledClis = (Array.isArray(provState.cli_agents) ? provState.cli_agents : []).filter(c => c && c.enabled);
   const defaultOrderStripHtml = `<div class="rc-default-strip">
       <div class="rc-default-copy">
-        <strong>默认规则：优先首个已启用 Agent，无 Agent 时用首个模型</strong>
-        <small>当前默认：<b>${esc(defEng.label || '未配置')}</b>${defEng.reason ? ` · ${esc(defEng.reason)}` : ''}</small>
+        <strong>新会话自动沿用上次选择的模型，无需手动配置全局默认</strong>
+        <small>首次初始化默认选用：<b>${esc(defEng.label || '首个可用 Agent / 模型')}</b>${defEng.reason ? ` · ${esc(defEng.reason)}` : ''}</small>
       </div>
-      ${enabledClis.length > 1 ? `<div class="rc-order-pills" aria-label="Agent 默认优先级顺序">
-        ${enabledClis.map((c, idx) => `<span class="rc-order-pill">
-          <em>${idx + 1}</em>
-          <span>${esc(c.id === 'codex' ? 'Codex' : (c.id === 'claude' ? 'Claude' : (c.id === 'antigravity' ? 'Antigravity' : c.label)))}</span>
-          ${idx > 0 ? `<button type="button" class="icon-btn-xs" data-cmd="moveagentorder" data-key="${esc(c.id)}:-1" title="提高默认优先级">↑</button>` : ''}
-          ${idx < enabledClis.length - 1 ? `<button type="button" class="icon-btn-xs" data-cmd="moveagentorder" data-key="${esc(c.id)}:1" title="降低默认优先级">↓</button>` : ''}
-        </span>`).join('')}
-      </div>` : ''}
     </div>`;
 
   const headTitle = standalone ? '默认调度方式' : '调度策略';
@@ -2601,17 +2592,7 @@ function renderStandaloneModelsSection(opts = {}) {
       </details>
       <div class="lw-model-form-actions">
         <div class="lw-model-form-btns">
-          ${(() => {
-            const provSt = getProvidersState();
-            const isLocalCur = Boolean(cur.is_local || /ollama|omlx|lmstudio/.test(String(cur.id || '').toLowerCase()) || /^https?:\/\/(?:127\.0\.0\.1|localhost)/i.test(String(cur.base_url || '')));
-            const hasHigher = Boolean((provSt.enabled_cli_agents || []).length || (provSt.enabled_custom_agents || []).length || (provSt.items || []).some(p => p && p.ready && !p.is_local && p.id !== cur.id));
-            if (isLocalCur && hasHigher) {
-              return `<button type="button" class="btn-sm primary" data-cmd="saveprovideronly" data-key="${esc(cur.id)}">保存（仅手动调用）</button>
-                <button type="button" class="btn-sm" data-cmd="saveprovider" data-key="${esc(cur.id)}">设为默认对话模型</button>`;
-            }
-            return `<button type="button" class="btn-sm primary" data-cmd="saveprovider" data-key="${esc(cur.id)}">保存并设为默认</button>
-              <button type="button" class="btn-sm" data-cmd="saveprovideronly" data-key="${esc(cur.id)}">仅保存</button>`;
-          })()}
+          <button type="button" class="btn-sm primary" data-cmd="saveprovider" data-key="${esc(cur.id)}">保存配置</button>
           <button type="button" class="btn-sm" data-cmd="testprovider" data-key="${esc(cur.id)}">测试连通</button>
           ${cur.key_configured || cur.custom_connection ? `<button type="button" class="btn-sm subtle" data-cmd="deleteprovider" data-key="${esc(cur.id)}">${cur.custom_connection ? '删除连接' : '清除配置'}</button>` : ''}
         </div>

@@ -1640,6 +1640,13 @@ function resolveThreadExecState(thread,ac,isDraftNew=false){
   const routingRoleActive=Boolean(data?.providers?.routing?.mode==='role'&&data?.providers?.routing?.effective);
   if(isDraftNew){
     const rawDraft=String(t.execAgent||'').trim().toLowerCase();
+    if(!rawDraft&&typeof readLastExecSelection==='function'){
+      const last=readLastExecSelection(t.line||'');
+      if(last&&last.agent){
+        const mergedParams=t.execParams&&Object.values(norm(t.execParams)).some(Boolean)?norm(t.execParams):norm(last.params);
+        return {agent:last.agent,params:mergedParams,stale:false};
+      }
+    }
     const draftAgent=(!rawDraft||rawDraft==='chat'||(rawDraft==='auto'&&!routingRoleActive))?pickFirstEngine():rawDraft;
     return {agent:draftAgent,params:norm(t.execParams),stale:false};
   }
@@ -7553,7 +7560,9 @@ function render(opts={}){
   if(typeof ApliotI18n!=='undefined'&&data?.ui_prefs?.locale)ApliotI18n.syncFromServer(data.ui_prefs.locale);
   const disclosures=Array.from(root.querySelectorAll('details[open][data-disclosure]'),x=>x.dataset.disclosure);
   const focused=document.activeElement,focusKey=focused?.dataset.cmd,focusId=focused?.dataset.key;
-  const draftText=document.getElementById('agentInput')?.value;
+  const oldAgentInput=document.getElementById('agentInput');
+  const draftText=oldAgentInput?.value;
+  const draftScope=oldAgentInput?.dataset?.draftScope||'';
   const officeCompDraft=document.getElementById('officeComposerInput')?.value;
   const followupDraft=document.getElementById('sessionFollowupInput')?.value;
   const mcDraft=document.getElementById('mcComposeInput')?.value;
@@ -7657,7 +7666,7 @@ function render(opts={}){
   if(page==='office'&&typeof officeState!=='undefined'&&officeState.diyMode&&typeof mountElementPainter==='function')mountElementPainter();
   for(const el of root.querySelectorAll('[data-disclosure]'))el.open=disclosures.includes(el.dataset.disclosure);
   const input=document.getElementById('agentInput');
-  if(input&&draftText&&!isChatSending)input.value=draftText;
+  if(input&&draftText&&!isChatSending&&(!draftScope||input.dataset.draftScope===draftScope))input.value=draftText;
   if(!sessionComposerPreserved){
     const compEl=document.getElementById('officeComposerInput');
     if(compEl&&officeCompDraft){

@@ -611,8 +611,8 @@ function agentView(){
               <form id="agentForm" class="composer-box">
                 ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
                 <div class="kb-mention-wrap">
-                  <div class="kb-mention-backdrop" aria-hidden="true"></div>
-                  <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办"></textarea>
+                  <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(isDraftNew?String(thread.draftText||''):'',{mode:'backdrop'})}</div>
+                  <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||'')))}" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办">${esc(isDraftNew?String(thread.draftText||''):'')}</textarea>
                 </div>
                 <div class="composer-bar">
                   <div class="composer-meta">
