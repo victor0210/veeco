@@ -1,7 +1,5 @@
 'use strict';
 
-let mcRouteTimer = null;
-
 function encodeQrMatrix(text) {
   const bytes = new TextEncoder().encode(String(text || ''));
   // ISO 18004 EC Level L (Versions 1..8): [totalCodewords, ecPerBlock, numBlocks, alignmentCoords]
@@ -290,9 +288,6 @@ const mobileCodexState = {
     uploading: false,
     busy: false,
     draftKey: '',
-    route: null,
-    routeQuery: '',
-    collabChoice: '',
   },
 };
 
@@ -593,76 +588,6 @@ function mobileComposeAgentOptions(avail, selectedAgent) {
   ];
 }
 
-function renderMcCollabBarHtml() {
-  const r = mobileCodexState.compose.route;
-  if (!r || r.decision === 'independent' || !r.top_match) return '';
-  const m = r.top_match;
-  const rec = r.decision;
-  const choice = mobileCodexState.compose.collabChoice || rec;
-  const labels = {
-    merge_into: '建议并入进行中任务',
-    parallel_shared: '发现同线关联上下文',
-    sequence_conflict: '检测到同文件写冲突',
-    independent: '独立开工',
-  };
-  const choices = [
-    rec === 'merge_into' ? ['merge_into', '并入当前任务'] : ['parallel_shared', '共享上下文并行'],
-    rec === 'sequence_conflict' ? ['sequence_conflict', '完成后自动接力'] : null,
-    ['independent', '独立新建'],
-  ].filter(Boolean);
-  return `<div class="mc-collab-bar">`+
-    `<div class="mc-collab-top">`+
-      `<span class="omni-collab-tag">${esc(labels[rec] || '协作建议')}</span>`+
-      `<span class="mc-collab-title truncate">${esc(m.title || '')}</span>`+
-    `</div>`+
-    `<div class="omni-collab-pills">`+
-      choices.map(([val, text]) => `<button type="button" class="omni-collab-pill ${choice === val ? 'is-active' : ''}" data-mc-collab="${val}">${esc(text)}</button>`).join('')+
-    `</div>`+
-  `</div>`;
-}
-
-function updateMcCollabSlotDom() {
-  if (typeof document === 'undefined') return;
-  const slot = document.getElementById('mcCollabSlot');
-  if (slot) slot.innerHTML = renderMcCollabBarHtml();
-}
-
-function scheduleMobileRoutePreview() {
-  clearTimeout(mcRouteTimer);
-  const cmp = ensureComposeDefaults();
-  const draft = String(cmp.body || '').trim();
-  const isLocal = cmp.agent === 'local' || cmp.flow === 'archive';
-  if (draft.length < 4 || isLocal) {
-    if (cmp.route || cmp.collabChoice) {
-      cmp.route = null;
-      cmp.collabChoice = '';
-      cmp.routeQuery = '';
-      updateMcCollabSlotDom();
-    }
-    return;
-  }
-  const targetLine = cmp.line || 'personal';
-  const firstLine = draft.split(/\r?\n/)[0].replace(/^[#*\-\s]+/, '').trim();
-  const qKey = `${targetLine}|${cmp.agent}|${draft}`;
-  if (qKey === cmp.routeQuery && cmp.route) return;
-  mcRouteTimer = setTimeout(async () => {
-    try {
-      const res = await api('/api/collab/route-preview', {
-        line: targetLine,
-        title: firstLine.slice(0, 60),
-        body: draft,
-        flow: isLocal ? 'archive' : 'auto',
-        agent: cmp.agent || 'auto',
-      });
-      if (String(mobileCodexState.compose.body || '').trim() !== draft) return;
-      mobileCodexState.compose.routeQuery = qKey;
-      mobileCodexState.compose.route = res;
-      if (!res || res.decision === 'independent') mobileCodexState.compose.collabChoice = '';
-      updateMcCollabSlotDom();
-    } catch {}
-  }, 360);
-}
-
 function mobileComposeView() {
   const cmp = ensureComposeDefaults();
   const term = terminalInfo();
@@ -710,7 +635,6 @@ function mobileComposeView() {
           atts.map(a => `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`).join('')+
           (cmp.uploading ? '<span class="mc-att-loading">上传中…</span>' : '')+
         `</div>` : '')+
-        `<div id="mcCollabSlot">${renderMcCollabBarHtml()}</div>`+
         `<textarea id="mcComposeInput" name="body" rows="2" data-slash-input="1" placeholder="向 ${esc(term.display_addr)} 提问、输入 / 用快捷模式，或下达任务…" ${cmp.busy ? 'disabled' : ''}>${esc(cmp.body)}</textarea>`+
         `<div class="mc-compose-bar">`+
           `<div class="mc-compose-tools">`+
@@ -1066,13 +990,6 @@ async function submitMobileCompose() {
   }
   const criteria = flow === 'archive' ? '内容与原始输入完全一致' : '';
 
-  const collabStrategy = (cmp.route && cmp.route.decision !== 'independent')
-    ? (cmp.collabChoice || cmp.route.decision || '')
-    : '';
-  const collabTarget = (collabStrategy && collabStrategy !== 'independent' && cmp.route?.top_match?.id)
-    ? cmp.route.top_match.id
-    : '';
-
   cmp.busy = true;
   render();
   try {
@@ -1091,8 +1008,6 @@ async function submitMobileCompose() {
       attachments: atts.map(a => a.id),
       target: '',
       request_id: reqId,
-      collab_strategy: collabStrategy,
-      collab_target: collabTarget,
     });
     const prio = Number(cmp.priority ?? 1);
     if (run && prio !== 1 && submitted?.id && !submitted?.merged) {
@@ -1101,9 +1016,6 @@ async function submitMobileCompose() {
     cmp.body = '';
     cmp.attachments = [];
     cmp.draftKey = crypto.randomUUID();
-    cmp.route = null;
-    cmp.routeQuery = '';
-    cmp.collabChoice = '';
     data = await api('/api/state');
     if (submitted?.id) {
       await openSession(run ? 'task' : 'candidate', submitted.id);
@@ -1285,7 +1197,6 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
   document.addEventListener('input', e => {
     if (e.target?.id !== 'mcComposeInput') return;
     mobileCodexState.compose.body = e.target.value;
-    scheduleMobileRoutePreview();
   });
 
   document.addEventListener('paste', e => {
@@ -1330,9 +1241,6 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     }
     if (t.id === 'mcCtxLine') {
       mobileCodexState.compose.line = t.value || 'personal';
-      mobileCodexState.compose.route = null;
-      mobileCodexState.compose.routeQuery = '';
-      scheduleMobileRoutePreview();
       return;
     }
     if (t.id === 'mcCtxAgent') {
@@ -1346,15 +1254,6 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       mobileCodexState.compose.priority = Number(t.value ?? 1);
       return;
     }
-  });
-
-  document.addEventListener('click', e => {
-    const colBtn = e.target.closest?.('[data-mc-collab]');
-    if (!colBtn) return;
-    const val = colBtn.dataset.mcCollab || '';
-    if (!val) return;
-    mobileCodexState.compose.collabChoice = val;
-    updateMcCollabSlotDom();
   });
 
   document.addEventListener('submit', async e => {

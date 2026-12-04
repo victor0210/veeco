@@ -6561,36 +6561,10 @@ function buildTurnReviewBodyHtml(reviewData,opts={}){
   }).join('');
   return `<div class="ctx-rev-wrap">${barHtml}<div class="ctx-rev-scroll">${filesHtml}</div></div>`;
 }
-function renderCollabStrip(task,detail){
-  const links=Array.isArray(detail?.collab_links)?detail.collab_links:[];
+function renderCollabStrip(task){
   const waitingDep=task?.status==='waiting'&&String(task.reason||'').startsWith('dep:');
-  if(!links.length&&!waitingDep)return '';
-  const relLabels={context_ref:'上下文共享',depends_on:'前置依赖',merged_into:'已并入',synthesizes:'汇总来源'};
-  const peersHtml=links.map(l=>{
-    const rel=relLabels[l.kind]||l.kind;
-    const files=(Array.isArray(l.peer_files)?l.peer_files:[]).slice(0,3).map(f=>`<code>${esc(f)}</code>`).join(' ');
-    return `<div class="cf-collab-peer">
-      <div class="cf-collab-peer-head">
-        <span class="chip">${esc(rel)}</span>
-        <button type="button" class="cf-collab-link-btn" data-cmd="jumpcollabtask" data-key="${esc(l.peer_id)}">${esc(l.peer_title||l.peer_id)}</button>
-        <span class="hint">${esc(statuses[l.peer_status]||l.peer_status||'')}</span>
-      </div>
-      ${l.peer_findings?`<div class="cf-collab-finding">${esc(l.peer_findings)}</div>`:''}
-      ${files?`<div class="cf-collab-files">${files}</div>`:''}
-    </div>`;
-  }).join('');
-  const synIds=Array.from(new Set([task.id,...links.map(l=>l.peer_id).filter(Boolean)])).slice(0,6);
-  const waitHint=waitingDep?'<div class="cf-collab-wait hint">存在文件或目标冲突，前置任务完成后将自动唤醒并注入其工作摘要。</div>':'';
-  return `<div class="cf-collab-strip">
-    <details class="cf-collab-details cf-trace" data-disclosure="collab-${esc(task.id)}">
-      <summary>协作上下文 · ${links.length} 个关联任务 ›</summary>
-      <div class="cf-trace-body">
-        ${waitHint}
-        ${peersHtml||'<div class="hint">已建立同组织线上下文关联。</div>'}
-        ${synIds.length>=2?`<div class="cf-collab-actions"><button type="button" class="btn-ghost btn-sm" data-cmd="synthesizetasks" data-key="${esc(synIds.join(','))}">汇总合并结论与产物</button></div>`:''}
-      </div>
-    </details>
-  </div>`;
+  if(!waitingDep)return '';
+  return '<div class="cf-collab-wait hint">存在文件或目标冲突，前置任务完成后将自动唤醒并继续执行。</div>';
 }
 function isImageAttachment(att){
   if(!att)return false;

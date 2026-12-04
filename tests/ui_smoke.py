@@ -1647,23 +1647,20 @@ def main():
             b.get_by_role("button", name="刷新").click()
             b.locator('#orgs .sb-tree-item', has_text="调研 transcription 前 5 页 Google 推荐词").wait_for()
 
-            # Typing related follow-up in #officeOmniInput triggers real /api/collab/route-preview smart banner
-            with b.expect_response(lambda res: res.url.endswith("/api/collab/route-preview") and res.status == 200):
-                b.locator("#officeOmniInput").click()
-                b.locator("#officeOmniInput").fill("基于刚才的 transcription_google_top5.csv 补充竞品 rev.com 定价对比并写 pricing_compare.md")
-            b.locator("#officeOmniDock .omni-collab-bar").wait_for()
-            b.wait_for_timeout(150)
-            capture(b, "51-desktop-omni-collab-banner")
-            b.locator('#officeOmniDock [data-omni-collab="parallel_shared"]').click()
+            # Typing related follow-up in #officeOmniInput does NOT pop a foreground collab banner;
+            # submitting directly lets the backend silently link same-line peer context.
+            b.locator("#officeOmniInput").click()
+            b.locator("#officeOmniInput").fill("基于刚才的 transcription_google_top5.csv 补充竞品 rev.com 定价对比并写 pricing_compare.md")
+            b.wait_for_timeout(420)
+            assert b.locator("#officeOmniDock .omni-collab-bar").count() == 0
             with b.expect_response(lambda res: res.url.endswith("/api/candidate/run") and res.status == 200):
                 b.locator("#officeOmniSend").click()
-            b.locator("#officeOmniDock .omni-collab-bar").wait_for(state="detached")
             b.locator('#orgs .sb-tree-item', has_text="基于刚才的 transcription").wait_for()
             b.wait_for_timeout(260)
             assert b.evaluate("Array.isArray(data.collab_links) && data.collab_links.length >= 1")
             capture(b, "52-desktop-office-collab-links")
 
-            # Open Task A briefing bubble -> verify .cf-artifact-strip & .cf-collab-strip + horizontal alignment
+            # Open Task A briefing bubble -> verify .cf-artifact-strip aligned & zero foreground .cf-collab-strip
             task_a_pt = b.evaluate("""(title) => {
               const info = assignStations(activeOfficeLayout(), engineAvailability());
               const slot = info.slots.find(s => s.assigned?.task?.title === title);
@@ -1672,8 +1669,8 @@ def main():
             assert task_a_pt is not None
             click_office_world(b, task_a_pt["x"], task_a_pt["y"])
             b.locator("#officeBriefingBubble .cf-artifact-strip").wait_for()
-            b.locator("#officeBriefingBubble .cf-collab-strip").wait_for()
-            b.locator("#officeBriefingBubble .cf-collab-details summary").click()
+            assert b.locator("#officeBriefingBubble .cf-collab-strip").count() == 0
+            assert b.locator('#officeBriefingBubble [data-cmd="synthesizetasks"]').count() == 0
             art_geom = b.evaluate("""() => {
               const st = document.querySelector('#officeBriefingBubble .cf-stream')?.getBoundingClientRect();
               const comp = document.querySelector('#officeBriefingBubble .briefing-composer-card')?.getBoundingClientRect();

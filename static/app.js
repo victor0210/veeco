@@ -8687,18 +8687,6 @@ async function command(cmd,key,triggerEl=null){
       else await openSession('task',key);
       break;
     }
-    case 'synthesizetasks':{
-      const ids=String(key||'').split(',').filter(Boolean);
-      const firstTask=data?.tasks?.find(x=>ids.includes(x.id));
-      const targetLine=firstTask?.line||line||defaultFallbackLine();
-      const syn=await api('/api/collab/synthesize',{line:targetLine,task_ids:ids});
-      data=await api('/api/state');
-      if(page==='office'&&typeof selectOfficeItem==='function')selectOfficeItem('task',syn.id);
-      else await openSession('task',syn.id);
-      toast('已创建多工位汇总任务');
-      scheduleNextRefresh();
-      break;
-    }
     case 'ceotab':{
       if(typeof officeState!=='undefined'){
         officeState.ceoTab=['dispatch','channels','goals'].includes(key)?key:'dispatch';
@@ -9769,24 +9757,14 @@ document.addEventListener('submit',async e=>{
     officeState.omniBusy=true;render();
     try{
       const reqId=officeState.omniDraftKey||crypto.randomUUID();
-      const collabStrategy=(officeState.omniRoute&&officeState.omniRoute.decision!=='independent')
-        ?(officeState.omniCollabChoice||officeState.omniRoute.decision||'')
-        :'';
-      const collabTarget=(collabStrategy&&collabStrategy!=='independent'&&officeState.omniRoute?.top_match?.id)
-        ?officeState.omniRoute.top_match.id
-        :'';
       const submitted=await api(run?'/api/candidate/run':'/api/candidate',{
         line:targetLine,title,body,flow,criteria,agent,reviewer:agent,
         exec_mode:execMode,plan_mode:isPlan,model_params:typeof compactClientModelParams==='function'?compactClientModelParams(officeState.omniParams):{},
         attachments:atts.map(a=>a.id),target:'',request_id:reqId,
-        collab_strategy:collabStrategy,collab_target:collabTarget,
       });
       officeState.omniDraft='';
       officeState.omniAttachments=[];
       if(typeof clearComposerCtxItems==='function')clearComposerCtxItems('omni');
-      officeState.omniRoute=null;
-      officeState.omniCollabChoice='';
-      officeState.omniRouteQuery='';
       officeState.omniDraftKey=crypto.randomUUID();
       data=await api('/api/state');
       officeState.selected={kind:run?'task':'candidate',id:submitted.id};
@@ -9796,7 +9774,7 @@ document.addEventListener('submit',async e=>{
       }
       if(typeof isFloatInspector==='function'&&isFloatInspector())officeState.floatDrawerOpen=false;
       render();
-      toast(isPlan?'已进入 Plan 只读规划，方案就绪后将弹出确认表单':(submitted.merged?'已并入原任务继续推进':collabStrategy==='sequence_conflict'?'已建立前置依赖，待前置任务完成后自动开工':mode==='review'?'已收集到 CEO 待审批清单':execMode==='computer_use'?'已授权本机操作派工 · 仅分配支持电脑操控的员工':mode==='sandbox'?'已派工（沙盒只读）· 点击高亮工位查看进展':'已直接派工 · 员工正在前往工位'));
+      toast(isPlan?'已进入 Plan 只读规划，方案就绪后将弹出确认表单':(mode==='review'?'已收集到 CEO 待审批清单':execMode==='computer_use'?'已授权本机操作派工 · 仅分配支持电脑操控的员工':mode==='sandbox'?'已派工（沙盒只读）· 点击高亮工位查看进展':'已直接派工 · 员工正在前往工位'));
       scheduleNextRefresh();
     }catch(err){toast(err.message||'下发失败');}
     finally{officeState.omniBusy=false;render();}

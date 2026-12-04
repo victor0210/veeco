@@ -271,9 +271,6 @@ const officeState = {
   omniUploading: false,
   omniBusy: false,
   omniCollapsed: false,
-  omniRoute: null,
-  omniCollabChoice: '',
-  omniRouteQuery: '',
   omniDraftKey: globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : '',
   ceoDraftKey: globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : '',
   ceoTab: 'dispatch', // 'dispatch' | 'channels' | 'goals'
@@ -357,8 +354,6 @@ const officeState = {
     phase: i * 0.85,
   })),
 };
-
-let omniRouteTimer = 0;
 
 function isFloatInspector() {
   if (officeState.diyMode) return false;
@@ -7808,72 +7803,6 @@ function officeTaskSecondaryButtons(t) {
     + button('补充材料', 'officetaskaction', 'material:' + t.id, 'btn-sm');
 }
 
-function renderOmniCollabBarHtml() {
-  const route = officeState.omniRoute;
-  if (!route || route.decision === 'independent' || !route.top_match) return '';
-  if (officeState.omniAgent === 'local' || officeState.omniFlow === 'archive') return '';
-  const active = officeState.omniCollabChoice || route.decision || 'parallel_shared';
-  const hasConflict = Array.isArray(route.conflicts) && route.conflicts.length > 0;
-  const pills = [
-    ['parallel_shared', '共享上下文并行'],
-    ['merge_into', '并入原任务'],
-    ...(hasConflict || active === 'sequence_conflict' ? [['sequence_conflict', '串行等待']] : []),
-    ['independent', '独立新开'],
-  ];
-  return `<div class="omni-collab-bar" data-decision="${esc(active)}">
-    <div class="omni-collab-top">
-      <span class="omni-collab-tag">智能协同</span>
-      <span class="omni-collab-msg truncate" title="${esc(route.explanation)}">${esc(route.explanation)}</span>
-    </div>
-    <div class="omni-collab-pills" role="group" aria-label="多任务协作方式">
-      ${pills.map(([k, lbl]) => `<button type="button" class="omni-collab-pill ${active === k ? 'is-active' : ''}" data-omni-collab="${esc(k)}">${esc(lbl)}</button>`).join('')}
-    </div>
-  </div>`;
-}
-
-function updateOmniCollabSlotDom() {
-  if (typeof document === 'undefined') return;
-  const slot = document.getElementById('omniCollabSlot');
-  if (slot) slot.innerHTML = renderOmniCollabBarHtml();
-}
-
-function scheduleOmniRoutePreview() {
-  clearTimeout(omniRouteTimer);
-  const draft = String(officeState.omniDraft || '').trim();
-  const isLocal = officeState.omniAgent === 'local' || officeState.omniFlow === 'archive';
-  if (draft.length < 4 || isLocal) {
-    if (officeState.omniRoute || officeState.omniCollabChoice) {
-      officeState.omniRoute = null;
-      officeState.omniCollabChoice = '';
-      officeState.omniRouteQuery = '';
-      updateOmniCollabSlotDom();
-    }
-    return;
-  }
-  const targetLine = typeof activeOmniLine === 'function' ? activeOmniLine() : (line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal'));
-  const firstLine = draft.split(/\r?\n/)[0].replace(/^[#*\-\s]+/, '').trim();
-  const queryKey = `${targetLine}|${officeState.omniAgent}|${draft}`;
-  if (queryKey === officeState.omniRouteQuery && officeState.omniRoute) return;
-  omniRouteTimer = setTimeout(async () => {
-    try {
-      const res = await api('/api/collab/route-preview', {
-        line: targetLine,
-        title: firstLine.slice(0, 60),
-        body: draft,
-        flow: officeState.omniAgent === 'local' ? 'archive' : 'auto',
-        agent: officeState.omniAgent || 'auto',
-      });
-      if (String(officeState.omniDraft || '').trim() !== draft) return;
-      officeState.omniRouteQuery = queryKey;
-      officeState.omniRoute = res;
-      if (!res || res.decision === 'independent') {
-        officeState.omniCollabChoice = '';
-      }
-      updateOmniCollabSlotDom();
-    } catch {}
-  }, 320);
-}
-
 function activeStopTargetForOmni() {
   const isStoppable = t => t && !t.archived_at && ['running', 'queued', 'remote'].includes(t.status) && (!t.release || t.release.state === 'ready');
   if (officeState.selected?.kind === 'task' && officeState.selected?.id) {
@@ -7991,7 +7920,6 @@ function renderOfficeOmniDock(avail) {
               : ''}
           </div>`;
         })()}
-        <div id="omniCollabSlot">${renderOmniCollabBarHtml()}</div>
         <textarea id="officeOmniInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="描述你想交办的任务、输入 / 选用模式或 Skill，或粘贴截图 (⌘V)…">${esc(officeState.omniDraft)}</textarea>
         <div class="composer-bar omni-bar">
           <div class="composer-meta omni-left">
@@ -8754,13 +8682,6 @@ document.addEventListener('click', ev => {
     render();
     return;
   }
-  const collabBtn = ev.target.closest('[data-omni-collab]');
-  if (collabBtn) {
-    officeState.omniCollabChoice = collabBtn.dataset.omniCollab || '';
-    updateOmniCollabSlotDom();
-    document.getElementById('officeOmniInput')?.focus({ preventScroll: true });
-    return;
-  }
   if (ev.target.closest('[data-omni-toggle]')) {
     officeState.omniCollapsed = !officeState.omniCollapsed;
     render();
@@ -9146,7 +9067,6 @@ document.addEventListener('change', async ev => {
       officeState.omniMode = 'turbo';
     }
     render();
-    scheduleOmniRoutePreview();
     return;
   }
   if (ev.target.id === 'officeOmniMode') {
@@ -9183,11 +9103,7 @@ document.addEventListener('change', async ev => {
       const avail = engineAvailability();
       if (ctx.default_agent === 'auto' || avail[ctx.default_agent]) officeState.omniAgent = ctx.default_agent;
     }
-    officeState.omniRoute = null;
-    officeState.omniCollabChoice = '';
-    officeState.omniRouteQuery = '';
     render();
-    scheduleOmniRoutePreview();
     return;
   }
   if (ev.target.id === 'officeOmniGitMode') {
@@ -9255,7 +9171,6 @@ document.addEventListener('input', ev => {
     ev.target.rows = Math.min(4, Math.max(2, ev.target.value.split('\n').length));
     const form = ev.target.closest('#officeOmniForm');
     if (form) form.classList.toggle('has-draft', Boolean(ev.target.value.trim() || (officeState.omniAttachments || []).length));
-    scheduleOmniRoutePreview();
     return;
   }
   if (ev.target.id === 'officeBriefingReplyInput') {
