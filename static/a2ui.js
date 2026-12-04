@@ -593,8 +593,89 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
   };
 }
 
+function a2uiRenderToolItemsHtml(tools) {
+  const arr = Array.isArray(tools) ? tools : [];
+  return arr.map(t => {
+    const p = a2uiHumanizeTool(t);
+    const diffHtml = (Number(t.added) > 0 || Number(t.removed) > 0)
+      ? `<span class="a2ui-tool-diff"><span class="is-add">+${Number(t.added || 0)}</span><span class="is-del">-${Number(t.removed || 0)}</span></span>`
+      : '';
+    const cmdLine = String(t.cmd || '').trim();
+    const outTxt = String(t.output || '').trim();
+    return `<div class="a2ui-tool-item is-${esc(p.status)}">
+      <div class="a2ui-tool-item-main">
+        ${p.verb ? `<span class="a2ui-tool-verb">${esc(p.verb)}</span>` : ''}
+        <span class="a2ui-tool-target truncate">${esc(p.target)}</span>
+        ${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}
+        ${diffHtml}
+      </div>
+      ${cmdLine ? `<code class="a2ui-tool-cmd truncate">$ ${esc(cmdLine)}</code>` : ''}
+      ${outTxt ? `<pre class="a2ui-tool-out">${esc(outTxt.slice(0, 480))}</pre>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal) {
+  const trailingTools = [];
+  let explicitRunningSummary = '';
+  for (const tb of (Array.isArray(trailingToolBlocks) ? trailingToolBlocks : [])) {
+    if (Array.isArray(tb?.tools) && tb.tools.length) {
+      trailingTools.push(...tb.tools);
+    }
+    const isBlkRunning = tb?.status === 'running' || (Array.isArray(tb?.tools) && tb.tools.some(t => t?.status === 'running'));
+    if (isBlkRunning && tb?.summary) explicitRunningSummary = String(tb.summary).trim();
+  }
+  const hasRunningTool = trailingTools.some(t => t?.status === 'running')
+    || (Array.isArray(trailingToolBlocks) && trailingToolBlocks.some(tb => tb?.status === 'running'));
+  const holdWorking = Boolean(
+    !hasRunningTool
+    && !isStreamingFinal
+    && st?._toolEndHoldUntil
+    && Date.now() < Number(st._toolEndHoldUntil)
+    && st?._lastWorkingLabel
+  );
+  const mode = (hasRunningTool || holdWorking) ? 'working' : 'thinking';
+  let label = '';
+  if (hasRunningTool) {
+    const computed = trailingTools.length ? a2uiSummarizeToolGroup(trailingTools) : null;
+    const rawRun = explicitRunningSummary || computed?.summary || String(st?.statusLine || '').trim();
+    label = a2uiSanitizeLiveStatus(rawRun, '正在执行任务步骤') || '正在执行任务步骤';
+    if (st) st._lastWorkingLabel = label;
+  } else if (holdWorking) {
+    label = String(st._lastWorkingLabel || '正在执行任务步骤');
+  } else if (isStreamingFinal) {
+    label = '正在输出回复';
+  } else {
+    const rawStatus = String(st?.statusLine || '').trim();
+    label = a2uiSanitizeLiveStatus(rawStatus, '思考中') || '思考中';
+  }
+  const hasDrawer = trailingTools.length > 0;
+  const drawerSig = trailingTools.map(t => `${t.status || ''}:${t.label || t.name || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',');
+  return {
+    mode,
+    label,
+    hasDrawer,
+    tools: trailingTools,
+    drawerSig,
+    tgKey: `live-tail:${tid}`,
+  };
+}
+
+function a2uiRenderLiveTailHtml(spec) {
+  const isOpen = spec.hasDrawer && A2UI_OPEN_TOOL_GROUPS.has(spec.tgKey);
+  const cls = `a2ui-live-tail is-${spec.mode}${spec.hasDrawer ? '' : ' is-static'}`;
+  const drawerHtml = spec.hasDrawer ? `<div class="a2ui-tool-drawer">${a2uiRenderToolItemsHtml(spec.tools)}</div>` : '';
+  return `<details class="${cls}" data-live-key="tail" data-a2ui-tool-key="${esc(spec.tgKey)}" data-tail-drawer-sig="${esc(spec.drawerSig)}"${isOpen ? ' open' : ''}>
+    <summary class="a2ui-live-tail-sum" role="status" aria-live="polite">
+      <span class="a2ui-live-glyph-slot" aria-hidden="true">${A2UI_LIVE_CODE_GLYPH}</span>
+      <span class="a2ui-live-tail-text is-shimmer">${esc(spec.label)}</span>
+    </summary>
+    ${drawerHtml}
+  </details>`;
+}
+
 /**
- * Render live SSE streaming `st.blocks` (commentary + tool_groups + active streaming prose, zero blinking caret).
+ * Render live SSE streaming `st.blocks` (settled milestone prose/tools + one fixed bottom Thinking/Working status slot).
  */
 function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
   const st = streamState || {};
@@ -602,47 +683,36 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
   const fullTxt = String(st.text || '');
   const shownLen = typeof st.shownLen === 'number' ? st.shownLen : fullTxt.length;
   const isLive = opts?.isLive !== false;
-  const sinceTs = Number(opts?.startedAt || 0);
-  const elapsedSec = sinceTs > 0 ? Math.max(0, Math.floor(Date.now() / 1000) - sinceTs) : 0;
-  const elapsedStr = typeof fmtLiveDur === 'function' ? fmtLiveDur(elapsedSec) : `${elapsedSec}s`;
-  const liveClockHtml = sinceTs > 0
-    ? `<span class="cf-work-clock a2ui-live-clock" data-compact="1" data-live-elapsed="${esc(sinceTs)}">${esc(elapsedStr)}</span>`
-    : '';
-  const alias = String(opts?.alias || '').trim();
-  const buildTailHtml = (fallbackLabel, preferStatusLine = true) => {
-    const fallback = fallbackLabel || (alias ? `${alias} 思考与执行中…` : '正在思考下一步…');
-    const rawStatus = preferStatusLine ? String(st.statusLine || '').trim() : '';
-    const label = a2uiSanitizeLiveStatus(rawStatus, fallback) || fallback;
-    return `<div class="a2ui-live-tail" data-live-key="tail" role="status" aria-live="polite">
-      ${A2UI_LIVE_CODE_GLYPH}
-      <span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>
-      ${liveClockHtml}
-    </div>`;
-  };
 
   // Fallback when backend has no structured blocks yet
   if (!blocks.length) {
     const visibleTxt = fullTxt.slice(0, shownLen);
     if (!visibleTxt.trim()) return '';
-    return `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>${isLive ? buildTailHtml('正在组织回复…', false) : ''}`;
+    const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true);
+    return `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>${isLive ? a2uiRenderLiveTailHtml(tailSpec) : ''}`;
   }
 
-  const lastBlk = blocks[blocks.length - 1];
-  const lastBlkIsRunningTool = Boolean(
-    lastBlk
-    && lastBlk.type === 'tool_group'
-    && (lastBlk.status === 'running' || (Array.isArray(lastBlk.tools) && lastBlk.tools.some(t => t?.status === 'running')))
-  );
-  const holdTail = Boolean(st._toolEndHoldUntil && Date.now() < Number(st._toolEndHoldUntil));
-
+  let lastSettledIdx = -1;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (blocks[i] && blocks[i].type !== 'tool_group') {
+      lastSettledIdx = i;
+      break;
+    }
+  }
+  const trailingToolBlocks = [];
   let budget = shownLen;
   const parts = [];
 
   blocks.forEach((blk, idx) => {
     if (!blk) return;
     if (blk.type === 'tool_group') {
-      const isTailRunning = isLive && idx === blocks.length - 1 && lastBlkIsRunningTool;
-      const tgHtml = renderA2uiToolGroupRow(blk, `live:${tid}`, idx, isTailRunning ? { liveClockHtml } : {});
+      // Absorb trailing tool_group(s) (no prose/card after them) into the single fixed bottom status slot
+      // so live view never flip-flops between 1 line and 2 lines during tool calls.
+      if (isLive && idx > lastSettledIdx) {
+        trailingToolBlocks.push(blk);
+        return;
+      }
+      const tgHtml = renderA2uiToolGroupRow(blk, `live:${tid}`, idx, {});
       if (tgHtml) parts.push({ key: `b:${idx}`, html: tgHtml });
       return;
     }
@@ -671,20 +741,20 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(item.key)}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}</div>`;
   }).join('');
 
-  if (isLive && !lastBlkIsRunningTool && !holdTail && parts.length) {
-    const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed);
-    const tailFallback = isStreamingFinal
-      ? '正在继续输出…'
-      : (alias ? `${alias} 正在思考下一步…` : '正在思考下一步…');
-    return bodyHtml + buildTailHtml(tailFallback, !isStreamingFinal);
+  if (isLive && (parts.length || trailingToolBlocks.length)) {
+    const lastBlk = blocks[blocks.length - 1];
+    const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed && !trailingToolBlocks.length);
+    const tailSpec = a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal);
+    return bodyHtml + a2uiRenderLiveTailHtml(tailSpec);
   }
   return bodyHtml;
 }
 
 /**
- * In-place incremental live DOM patcher: updates only changed block slots and
- * preserves persistent `.a2ui-live-tail` / running `.a2ui-tool-row` SVG glyph &
- * shimmer nodes so animations never reset and layout never jitters.
+ * In-place incremental live DOM patcher: keeps settled prose/tool blocks immutable
+ * and mutates the single persistent `.a2ui-live-tail` slot in place between
+ * `Thinking` (pure shimmer) and `Working` (animated code glyph + action),
+ * achieving 0px vertical jitter and 0% animation reset.
  */
 function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {}) {
   if (!draftEl) return false;
@@ -693,13 +763,6 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
   const fullTxt = String(st.text || '');
   const shownLen = typeof st.shownLen === 'number' ? st.shownLen : fullTxt.length;
   const isLive = opts?.isLive !== false;
-  const sinceTs = Number(opts?.startedAt || 0);
-  const elapsedSec = sinceTs > 0 ? Math.max(0, Math.floor(Date.now() / 1000) - sinceTs) : 0;
-  const elapsedStr = typeof fmtLiveDur === 'function' ? fmtLiveDur(elapsedSec) : `${elapsedSec}s`;
-  const liveClockHtml = sinceTs > 0
-    ? `<span class="cf-work-clock a2ui-live-clock" data-compact="1" data-live-elapsed="${esc(sinceTs)}">${esc(elapsedStr)}</span>`
-    : '';
-  const alias = String(opts?.alias || '').trim();
 
   const desired = [];
   const makeEl = (html) => {
@@ -722,48 +785,46 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
         render: () => `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>`,
       });
       if (isLive) {
-        const label = '正在组织回复…';
+        const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true);
         desired.push({
           key: 'tail',
           kind: 'tail',
-          label,
-          sinceTs,
-          elapsedStr,
-          render: () => `<div class="a2ui-live-tail" data-live-key="tail" role="status" aria-live="polite">${A2UI_LIVE_CODE_GLYPH}<span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>${liveClockHtml}</div>`,
+          spec: tailSpec,
+          render: () => a2uiRenderLiveTailHtml(tailSpec),
         });
       }
     }
   } else {
-    const lastBlk = blocks[blocks.length - 1];
-    const lastBlkIsRunningTool = Boolean(
-      lastBlk
-      && lastBlk.type === 'tool_group'
-      && (lastBlk.status === 'running' || (Array.isArray(lastBlk.tools) && lastBlk.tools.some(t => t?.status === 'running')))
-    );
-    const holdTail = Boolean(st._toolEndHoldUntil && Date.now() < Number(st._toolEndHoldUntil));
+    let lastSettledIdx = -1;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i] && blocks[i].type !== 'tool_group') {
+        lastSettledIdx = i;
+        break;
+      }
+    }
+    const trailingToolBlocks = [];
     let budget = shownLen;
 
     blocks.forEach((blk, idx) => {
       if (!blk) return;
       const key = `b:${idx}`;
       if (blk.type === 'tool_group') {
+        if (isLive && idx > lastSettledIdx) {
+          trailingToolBlocks.push(blk);
+          return;
+        }
         const tools = Array.isArray(blk.tools) ? blk.tools : [];
         if (!tools.length && !blk.summary) return;
         const computed = a2uiSummarizeToolGroup(tools);
         const status = blk.status || computed.status || 'ok';
         const summary = String(blk.summary || computed.summary || '已完成工具操作').trim();
-        const isTailRunning = isLive && idx === blocks.length - 1 && lastBlkIsRunningTool;
-        const sig = `tg:${status}:${summary}:${tools.length}:${isTailRunning ? 1 : 0}:${tools.map(t => `${t.status || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',')}`;
+        const sig = `tg:${status}:${summary}:${tools.length}:${tools.map(t => `${t.status || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',')}`;
         desired.push({
           key,
           kind: 'tool_group',
-          status,
-          summary,
-          hasTools: tools.length > 0,
-          isTailRunning,
           sig,
           render: () => {
-            const html = renderA2uiToolGroupRow(blk, `live:${tid}`, idx, isTailRunning ? { liveClockHtml } : {});
+            const html = renderA2uiToolGroupRow(blk, `live:${tid}`, idx, {});
             return html ? html.replace(/^<([a-z0-9-]+)/i, `<$1 data-live-key="${esc(key)}"`) : '';
           },
         });
@@ -796,25 +857,20 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
       }
     });
 
-    if (isLive && !lastBlkIsRunningTool && !holdTail && desired.length) {
-      const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed);
-      const tailFallback = isStreamingFinal
-        ? '正在继续输出…'
-        : (alias ? `${alias} 正在思考下一步…` : '正在思考下一步…');
-      const rawStatus = !isStreamingFinal ? String(st.statusLine || '').trim() : '';
-      const label = a2uiSanitizeLiveStatus(rawStatus, tailFallback) || tailFallback;
+    if (isLive && (desired.length || trailingToolBlocks.length)) {
+      const lastBlk = blocks[blocks.length - 1];
+      const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed && !trailingToolBlocks.length);
+      const tailSpec = a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal);
       desired.push({
         key: 'tail',
         kind: 'tail',
-        label,
-        sinceTs,
-        elapsedStr,
-        render: () => `<div class="a2ui-live-tail" data-live-key="tail" role="status" aria-live="polite">${A2UI_LIVE_CODE_GLYPH}<span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>${liveClockHtml}</div>`,
+        spec: tailSpec,
+        render: () => a2uiRenderLiveTailHtml(tailSpec),
       });
     }
   }
 
-  // Index existing keyed children; drop any non-keyed legacy nodes only when replacing.
+  // Index existing keyed children; drop stale keys not in desired.
   const existingByKey = new Map();
   for (const ch of Array.from(draftEl.children)) {
     const k = ch.getAttribute('data-live-key');
@@ -835,31 +891,28 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
     let node = existingByKey.get(item.key) || null;
     if (node) {
       if (item.kind === 'tail') {
-        // Keep persistent tail DOM & SVG glyph/shimmer animation untouched!
-        setTextCalm(node.querySelector('.a2ui-live-tail-text'), item.label);
-        const clk = node.querySelector('.a2ui-live-clock');
-        if (clk && item.sinceTs > 0 && clk.dataset.liveElapsed !== String(item.sinceTs)) {
-          clk.dataset.liveElapsed = String(item.sinceTs);
-          clk.textContent = item.elapsedStr;
-        }
-      } else if (
-        item.kind === 'tool_group'
-        && item.status === 'running'
-        && node.classList.contains('is-running')
-        && ((item.hasTools && node.tagName === 'DETAILS') || (!item.hasTools && node.tagName !== 'DETAILS'))
-      ) {
-        // Running tool_group staying running: preserve `<summary>`, `.a2ui-code-glyph`, and shimmer!
-        if (node.dataset.liveSig !== item.sig) {
-          setTextCalm(node.querySelector('.a2ui-tool-text'), item.summary);
-          const fresh = makeEl(item.render());
-          const curDrawer = node.querySelector('.a2ui-tool-drawer');
-          const nextDrawer = fresh?.querySelector?.('.a2ui-tool-drawer');
-          if (curDrawer && nextDrawer) {
-            curDrawer.innerHTML = nextDrawer.innerHTML;
-          } else if (!curDrawer && nextDrawer) {
-            node.appendChild(nextDrawer);
+        const spec = item.spec;
+        // Mutate persistent tail node in place — SVG glyph & shimmer NEVER tear down or reset!
+        node.classList.toggle('is-working', spec.mode === 'working');
+        node.classList.toggle('is-thinking', spec.mode === 'thinking');
+        node.classList.toggle('is-static', !spec.hasDrawer);
+        setTextCalm(node.querySelector('.a2ui-live-tail-text'), spec.label);
+        if (spec.hasDrawer) {
+          if (node.dataset.tailDrawerSig !== spec.drawerSig) {
+            let drawer = node.querySelector('.a2ui-tool-drawer');
+            if (!drawer) {
+              drawer = document.createElement('div');
+              drawer.className = 'a2ui-tool-drawer';
+              node.appendChild(drawer);
+            }
+            drawer.innerHTML = a2uiRenderToolItemsHtml(spec.tools);
+            node.dataset.tailDrawerSig = spec.drawerSig;
           }
-          node.dataset.liveSig = item.sig;
+        } else {
+          const drawer = node.querySelector('.a2ui-tool-drawer');
+          if (drawer) drawer.remove();
+          if (node.open) node.open = false;
+          node.dataset.tailDrawerSig = '';
         }
       } else if (node.dataset.liveSig !== item.sig) {
         const html = item.render();
@@ -903,6 +956,7 @@ function a2uiResetClientStreamState(phase = '', runner = '') {
     _needsParaSep: false,
     _toolEndHoldUntil: 0,
     _toolEndTimer: 0,
+    _lastWorkingLabel: '',
     statusLine: '',
     phase: String(phase || ''),
     runner: String(runner || ''),

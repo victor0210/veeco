@@ -16169,9 +16169,16 @@ html[data-theme="dark"] .a2ui-code-glyph,
   to { opacity: 1; }
 }
 .a2ui-live-tail {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  animation: a2ui-live-enter 160ms ease-out;
+}
+.a2ui-live-tail-sum {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
   max-width: 100%;
   min-height: 22px;
   padding: 1px 0;
@@ -16179,8 +16186,33 @@ html[data-theme="dark"] .a2ui-code-glyph,
   line-height: 1.45;
   font-weight: 460;
   color: var(--bubble-ink-3, var(--ink-3));
+  list-style: none;
   user-select: none;
-  animation: a2ui-live-enter 160ms ease-out;
+  cursor: pointer;
+}
+.a2ui-live-tail-sum::-webkit-details-marker {
+  display: none;
+}
+.a2ui-live-tail.is-static .a2ui-live-tail-sum {
+  cursor: default;
+  pointer-events: none;
+}
+.a2ui-live-glyph-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 7px;
+  flex-shrink: 0;
+  overflow: hidden;
+  opacity: 1;
+  transition: width 180ms ease, margin-right 180ms ease, opacity 160ms ease;
+}
+.a2ui-live-tail.is-thinking .a2ui-live-glyph-slot {
+  width: 0;
+  margin-right: 0;
+  opacity: 0;
 }
 .a2ui-live-clock {
   font-size: 11.5px;

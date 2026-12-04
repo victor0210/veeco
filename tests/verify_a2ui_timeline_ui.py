@@ -431,6 +431,7 @@ def main() -> None:
             live_check = page.evaluate("""() => {
               const draft = document.getElementById('sessionLiveDraft');
               const rows = [...draft.querySelectorAll('.a2ui-tool-row')].map(r => r.innerText.trim());
+              const liveTail = draft.querySelector('.a2ui-live-tail.is-working .a2ui-live-tail-text')?.innerText?.trim() || '';
               const workCard = document.querySelector('.session-stream .cf-work-stream');
               const dupHeaderHidden = !workCard || getComputedStyle(workCard).display === 'none';
               const carets = draft.querySelectorAll('.live-stream-caret').length;
@@ -442,9 +443,10 @@ def main() -> None:
                 && (sup.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING)
                 && (draft.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING)
               );
-              return { rows, dupHeaderHidden, carets, hasLiveSkillAnnouncement, stripBelowDraft, stripText: strip?.innerText?.trim() || '' };
+              return { rows, liveTail, dupHeaderHidden, carets, hasLiveSkillAnnouncement, stripBelowDraft, stripText: strip?.innerText?.trim() || '' };
             }""")
-            assert len(live_check["rows"]) == 2, live_check
+            assert len(live_check["rows"]) == 1 and "已调研" in live_check["rows"][0], live_check
+            assert "正在检索" in live_check["liveTail"], live_check
             assert live_check["dupHeaderHidden"] is True, live_check
             assert live_check["hasLiveSkillAnnouncement"] is True, live_check
             assert live_check["carets"] == 0, live_check

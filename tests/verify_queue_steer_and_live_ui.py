@@ -124,9 +124,11 @@ def main() -> None:
                 }""",
                 tid,
             )
-            page.locator("#sessionLiveDraft .a2ui-live-tail").wait_for(state="visible")
+            page.locator("#sessionLiveDraft .a2ui-live-tail.is-thinking").wait_for(state="visible")
             live_tail_metrics = page.evaluate("""() => {
-              const tail = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+              const draft = document.getElementById('sessionLiveDraft');
+              const tail = draft?.querySelector('.a2ui-live-tail');
+              const slot = tail?.querySelector('.a2ui-live-glyph-slot');
               const glyph = tail?.querySelector('.a2ui-code-glyph');
               const s1 = glyph?.querySelector('.cg-s1');
               const s1c = glyph?.querySelector('.cg-s1-c');
@@ -138,14 +140,19 @@ def main() -> None:
               const s1Cs = s1 ? getComputedStyle(s1) : null;
               const cCs = s1c ? getComputedStyle(s1c) : null;
               const txtCs = txt ? getComputedStyle(txt) : null;
+              const slotCs = slot ? getComputedStyle(slot) : null;
               const editBtn = document.querySelector('.ap-queue-icon-btn');
               const editCs = editBtn ? getComputedStyle(editBtn) : null;
               return {
+                childCount: draft?.children?.length || 0,
+                toolRowCount: draft?.querySelectorAll('.a2ui-tool-row').length || 0,
+                isThinking: Boolean(tail?.classList.contains('is-thinking')),
+                slotHiddenInThinking: slotCs ? (parseFloat(slotCs.opacity) === 0 || parseFloat(slotCs.width) === 0) : false,
                 hasGlyph: Boolean(glyph && glyph.querySelector('.cg-s2') && glyph.querySelector('.cg-s3')),
                 stageAnim: s1Cs?.animationName || '',
                 cursorAnim: cCs?.animationName || '',
                 txtAnim: txtCs?.animationName || '',
-                hasClock: Boolean(clk && clk.dataset.liveElapsed),
+                hasClock: Boolean(clk),
                 tailText: txt?.textContent?.trim() || '',
                 qbLeftDiff: qb && comp ? Math.abs(qb.left - comp.left) : 999,
                 qbRightDiff: qb && comp ? Math.abs(qb.right - comp.right) : 999,
@@ -153,57 +160,75 @@ def main() -> None:
                 editBorder: editCs?.borderTopWidth || '',
               };
             }""")
+            assert live_tail_metrics["childCount"] == 1 and live_tail_metrics["toolRowCount"] == 0, live_tail_metrics
+            assert live_tail_metrics["isThinking"] and live_tail_metrics["slotHiddenInThinking"], live_tail_metrics
             assert live_tail_metrics["hasGlyph"], live_tail_metrics
             assert live_tail_metrics["stageAnim"] == "cg-s1-vis", live_tail_metrics
             assert live_tail_metrics["cursorAnim"] == "cg-s1-cursor", live_tail_metrics
             assert live_tail_metrics["txtAnim"] == "cf-shimmer", live_tail_metrics
-            assert live_tail_metrics["hasClock"], live_tail_metrics
+            assert not live_tail_metrics["hasClock"], live_tail_metrics
             assert live_tail_metrics["qbLeftDiff"] <= 1.5 and live_tail_metrics["qbRightDiff"] <= 1.5, live_tail_metrics
             assert live_tail_metrics["stLeftDiff"] <= 1.5, live_tail_metrics
             assert live_tail_metrics["editBorder"] == "0px", live_tail_metrics
-            # Verify in-place zero-jitter DOM stability + gap tightness + raw shell/completed sanitization
+            # Verify Thinking <-> Working in-place zero-jitter transition (always 1 row, same DOM node, 0px vertical drift)
             jitter_check = page.evaluate(
                 """(tid) => {
-                  const row = document.querySelector('#sessionLiveDraft .a2ui-tool-row');
-                  const tailBefore = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+                  const draft = document.getElementById('sessionLiveDraft');
+                  const tailBefore = draft.querySelector('.a2ui-live-tail');
                   const glyphBefore = tailBefore?.querySelector('.a2ui-code-glyph');
-                  const rowRect = row?.getBoundingClientRect();
                   const tailRectBefore = tailBefore?.getBoundingClientRect();
                   const st = liveTaskStreams.get(tid);
-                  // Inject raw completed shell command — must be filtered out, never echoed in active live tail
+                  // 1) Past-tense completed command must never echo in active live tail
                   st.statusLine = '已完成: rg -n "coding|live-feed" static/views.js | head -n 60';
                   patchLiveTaskStreamDom(tid);
-                  const textAfterCompleted = document.querySelector('#sessionLiveDraft .a2ui-live-tail-text')?.textContent?.trim() || '';
-                  // Inject raw running shell command — must be humanized cleanly without replacing DOM nodes
-                  st.statusLine = 'rg -n "coding|live-feed" static/views.js | head -n 60';
+                  const textAfterCompleted = tailBefore.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '';
+                  // 2) Switch Thinking -> Working via new running tool in trailing group (must stay 1 row, same DOM node!)
+                  st.blocks[0].tools.push({
+                    call_id: 'live-rg',
+                    name: 'run_command',
+                    kind: 'execute',
+                    cmd: 'rg -n "coding|live-feed" static/views.js | head -n 60',
+                    label: 'rg -n "coding|live-feed" static/views.js | head -n 60',
+                    status: 'running',
+                  });
+                  st.blocks[0].status = 'running';
+                  st.blocks[0].summary = '';
                   patchLiveTaskStreamDom(tid);
-                  const tailAfter = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
-                  const glyphAfter = tailAfter?.querySelector('.a2ui-code-glyph');
-                  const tailRectAfter = tailAfter?.getBoundingClientRect();
-                  const textAfterCmd = tailAfter?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '';
-                  // Restore calm thinking status for screenshot
+                  const tailWorking = draft.querySelector('.a2ui-live-tail');
+                  const glyphWorking = tailWorking?.querySelector('.a2ui-code-glyph');
+                  const workingRect = tailWorking?.getBoundingClientRect();
+                  const workingMode = tailWorking?.classList.contains('is-working');
+                  const workingText = tailWorking?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '';
+                  const workingChildren = draft.children.length;
+                  // 3) Switch Working -> Thinking (tool completes) — still 1 row, same DOM node, 0px vertical drift!
+                  st.blocks[0].tools[st.blocks[0].tools.length - 1].status = 'ok';
+                  st.blocks[0].status = 'ok';
                   st.statusLine = '正在整理验证结论并组织最终回复';
                   patchLiveTaskStreamDom(tid);
-                  const tailFinal = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+                  const tailFinal = draft.querySelector('.a2ui-live-tail');
+                  const finalRect = tailFinal?.getBoundingClientRect();
                   return {
-                    sameTailNode: tailBefore === tailAfter && tailBefore === tailFinal,
-                    sameGlyphNode: glyphBefore === glyphAfter,
-                    gapPx: (rowRect && tailRectBefore) ? Number((tailRectBefore.top - rowRect.bottom).toFixed(2)) : 999,
-                    deltaTop: (tailRectBefore && tailRectAfter) ? Math.abs(tailRectAfter.top - tailRectBefore.top) : 999,
-                    deltaHeight: (tailRectBefore && tailRectAfter) ? Math.abs(tailRectAfter.height - tailRectBefore.height) : 999,
+                    sameTailNode: tailBefore === tailWorking && tailBefore === tailFinal,
+                    sameGlyphNode: glyphBefore === glyphWorking,
+                    alwaysSingleRow: workingChildren === 1 && draft.children.length === 1,
+                    workingMode: Boolean(workingMode),
+                    thinkingFinal: Boolean(tailFinal?.classList.contains('is-thinking')),
+                    deltaTop: (tailRectBefore && workingRect && finalRect) ? Math.max(Math.abs(workingRect.top - tailRectBefore.top), Math.abs(finalRect.top - tailRectBefore.top)) : 999,
+                    deltaHeight: (tailRectBefore && workingRect && finalRect) ? Math.max(Math.abs(workingRect.height - tailRectBefore.height), Math.abs(finalRect.height - tailRectBefore.height)) : 999,
                     textAfterCompleted,
-                    textAfterCmd,
+                    workingText,
                   };
                 }""",
                 tid,
             )
             assert jitter_check["sameTailNode"], jitter_check
             assert jitter_check["sameGlyphNode"], jitter_check
-            assert jitter_check["gapPx"] <= 12.0, jitter_check
+            assert jitter_check["alwaysSingleRow"], jitter_check
+            assert jitter_check["workingMode"] and jitter_check["thinkingFinal"], jitter_check
             assert jitter_check["deltaTop"] <= 0.5 and jitter_check["deltaHeight"] <= 0.5, jitter_check
             assert "已完成" not in jitter_check["textAfterCompleted"] and "rg -n" not in jitter_check["textAfterCompleted"], jitter_check
-            assert "rg -n" not in jitter_check["textAfterCmd"] and "检索" in jitter_check["textAfterCmd"], jitter_check
-            page.wait_for_timeout(150)
+            assert "rg -n" not in jitter_check["workingText"] and "检索" in jitter_check["workingText"], jitter_check
+            page.wait_for_timeout(200)
             page.screenshot(path=str(out_dir / "01_dark_queue_and_live_tail.png"))
 
             # Light mode check of queue bar + live tail
@@ -218,7 +243,7 @@ def main() -> None:
             page.wait_for_timeout(140)
             page.screenshot(path=str(out_dir / "04_light_queue_and_live_tail.png"))
 
-            # Back to dark: test collapse -> pill -> expand + active running tool_group spinner
+            # Back to dark: test collapse -> pill -> expand + active Working state inside single fixed status slot
             page.evaluate("""(tid) => {
               document.documentElement.setAttribute('data-theme', 'dark');
               localStorage.setItem('apliot.theme.v1', 'dark');
@@ -234,8 +259,9 @@ def main() -> None:
               liveTaskStreams.set(tid, st);
               render();
             }""", tid)
-            page.locator("#sessionLiveDraft .a2ui-tool-row.is-running .a2ui-code-glyph").wait_for(state="visible")
-            assert page.locator("#sessionLiveDraft .a2ui-live-tail").count() == 0
+            page.locator("#sessionLiveDraft .a2ui-live-tail.is-working .a2ui-code-glyph").wait_for(state="visible")
+            assert page.locator("#sessionLiveDraft .a2ui-tool-row").count() == 0
+            assert "正在检索 renderMarkdown 与文件链接逻辑" in page.locator("#sessionLiveDraft .a2ui-live-tail-text").inner_text()
             # Collapse queue bar into compact pill
             page.locator('.ap-queue-bar [data-cmd="queuetoggle"]').click()
             page.locator(".ap-queue-collapsed .ap-queue-pill").wait_for(state="visible")
