@@ -2400,7 +2400,7 @@ html[data-theme="dark"] .md-mark,.skin-codex .md-mark{background:rgba(255,255,25
 .skin-codex .md-inline-code.is-cmd,html[data-theme="dark"] .md-inline-code.is-cmd{color:#ECE3D0}
 .skin-codex .md-inline-code.is-path,html[data-theme="dark"] .md-inline-code.is-path{color:#DDD8E8}
 .skin-codex .md-inline-code.is-ok,html[data-theme="dark"] .md-inline-code.is-ok{color:#B4E5CC}
-.md-file-ref{display:inline-flex;align-items:center;gap:4px;max-width:100%;margin:0;padding:1px 4px;border-radius:5px;border:0;background:transparent;color:#1E40AF;font-family:var(--font-mono);font-size:.86em;font-weight:500;line-height:1.48;vertical-align:baseline;cursor:pointer;text-decoration:none;transition:background-color .14s ease,color .14s ease}
+.md-file-ref{display:inline-flex;align-items:center;gap:4px;max-width:100%;margin:0;padding:1px 4px;border-radius:5px;border:0;background:transparent;color:#1E40AF;font-family:var(--font-mono);font-size:.86em;font-weight:500;line-height:1.32;vertical-align:middle;position:relative;top:-1px;cursor:pointer;text-decoration:none;transition:background-color .14s ease,color .14s ease}
 .md-file-ref:hover{background:rgba(30,64,175,0.08);color:#1D4ED8}
 .md-file-ref:focus-visible{outline:none;background:rgba(30,64,175,0.11)}
 .md-file-ref-ico{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
