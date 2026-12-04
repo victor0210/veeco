@@ -71,6 +71,7 @@ const ICONS = {
     moreDots: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>',
     moreVertical: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.5" fill="currentColor" stroke="none"/></svg>',
     branch: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.2"/><circle cx="18" cy="18" r="2.2"/><circle cx="18" cy="6" r="2.2"/><path d="M6 8.2v7.6a2 2 0 0 0 2 2h7.8M18 8.2v7.6M8.2 6h7.6"/></svg>',
+    fork: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 12h5.6q1.6 0 2.8-1.1L19 4.8"/><path d="M14.2 4.8H19v4.8"/><path d="M12.6 14.1L19 19.2"/><path d="M14.2 19.2H19v-4.8"/></svg>',
     chevronsUD: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M8 9l4-4 4 4M8 15l4 4 4-4"/></svg>',
     chevronsDown: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M7 7l5 5 5-5M7 13l5 5 5-5"/></svg>',
     hand: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8l-1.5-1.5a2 2 0 0 0-2.8 2.8l4.5 4.9A4 4 0 0 0 9.1 21H15a4 4 0 0 0 4-4v-6a2 2 0 0 0-1-1.7z"/></svg>',

@@ -736,7 +736,7 @@ function sessionView(){
       const priorActionsHtml=`<div class="cf-prior-actions" aria-label="本轮操作">
             <button type="button" class="icon-btn" data-cmd="copyturn" data-key="${esc(t.id)}:${rno}" data-tip="复制本轮正文" data-tip-pos="top" aria-label="复制本轮正文">${ICONS.copy}</button>
             <button type="button" class="icon-btn" data-cmd="quoteturn" data-key="${esc(t.id)}:${rno}:assistant" data-tip="引用此轮继续追问" data-tip-pos="top" aria-label="引用此轮">${ICONS.quoteReply}</button>
-            <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${rno}" data-tip="从此节点开新分支（隔离后续轮次）" data-tip-pos="top" aria-label="从此节点分支">${ICONS.branch}</button>
+            <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${rno}" data-tip="从此节点开新分支（隔离后续轮次）" data-tip-pos="top" aria-label="从此节点分支">${ICONS.fork}</button>
           </div>`;
       return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''} data-turn-round="${rno}">
         ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:'',u.quotes||[]):''}
@@ -758,7 +758,7 @@ function sessionView(){
   const forkOrigin=detail?.fork_origin&&detail.fork_origin.parent_task?detail.fork_origin:null;
   const forkOriginHtml=forkOrigin
     ?`<div class="cf-fork-origin">
-        ${ICONS.branch}
+        ${ICONS.fork}
         <span>分支自</span>
         <button type="button" class="cf-fork-origin-btn truncate" data-cmd="session" data-key="task:${esc(forkOrigin.parent_task)}" title="${esc('返回原会话：'+(forkOrigin.parent_title||'原任务'))}">${esc(forkOrigin.parent_title||'原会话')} · 第 ${Number(forkOrigin.round||1)} 轮 ↗</button>
       </div>`

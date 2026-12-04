@@ -4826,7 +4826,7 @@ function openMsgActionsMenu(rawKey,triggerEl){
   if(typeof hideApActionTooltip==='function')hideApActionTooltip();
   if(typeof hideApTooltip==='function')hideApTooltip();
   const items=[
-    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="forkturn" data-key="${esc(taskId)}:${roundNo}">${ICONS.branch}<span>从此节点开新分支</span></button>`,
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="forkturn" data-key="${esc(taskId)}:${roundNo}">${ICONS.fork}<span>从此节点开新分支</span></button>`,
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="download" data-key="${esc(taskId)}">${ICONS.download}<span>下载 .md</span></button>`,
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="uploadartifact" data-key="${esc(taskId)}">${ICONS.folder}<span>上传文件到任务目录</span></button>`,
     `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(taskId)}">${ICONS.calendarCheck}<span>关联定时任务</span></button>`,
