@@ -16229,19 +16229,28 @@ html[data-theme="dark"] .a2ui-think-glyph,
   color: #A6AAB4;
 }
 @keyframes tg-breathe {
-  0%, 100% { opacity: 0.58; transform: scale(0.9); }
-  50% { opacity: 1; transform: scale(1.06); }
+  0% { opacity: 0.62; transform: scale(0.92) rotate(0deg); }
+  28% { opacity: 0.96; transform: scale(1.03) rotate(0deg); }
+  54% { opacity: 0.68; transform: scale(0.93) rotate(0deg); }
+  60% { opacity: 0.78; transform: scale(0.91) rotate(-6deg); }
+  78% { opacity: 1; transform: scale(1.08) rotate(94deg); }
+  88% { opacity: 0.84; transform: scale(0.96) rotate(90deg); }
+  100% { opacity: 0.62; transform: scale(0.92) rotate(90deg); }
 }
 @keyframes tg-twinkle {
-  0%, 100% { opacity: 0.28; transform: scale(0.74); }
-  50% { opacity: 0.96; transform: scale(1.08); }
+  0% { opacity: 0.3; transform: scale(0.76) rotate(0deg); }
+  32% { opacity: 0.88; transform: scale(1.04) rotate(0deg); }
+  62% { opacity: 0.34; transform: scale(0.78) rotate(0deg); }
+  78% { opacity: 1; transform: scale(1.12) rotate(-90deg); }
+  90% { opacity: 0.48; transform: scale(0.84) rotate(-90deg); }
+  100% { opacity: 0.3; transform: scale(0.76) rotate(-90deg); }
 }
 .a2ui-think-glyph .tg-main {
   fill: currentColor;
   fill-opacity: 0.14;
   transform-box: fill-box;
   transform-origin: center;
-  animation: tg-breathe 2.1s ease-in-out infinite;
+  animation: tg-breathe 3.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 .a2ui-think-glyph .tg-sub {
   fill: currentColor;
@@ -16249,7 +16258,7 @@ html[data-theme="dark"] .a2ui-think-glyph,
   stroke-width: 1.5;
   transform-box: fill-box;
   transform-origin: center;
-  animation: tg-twinkle 2.1s ease-in-out 0.65s infinite;
+  animation: tg-twinkle 3.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 .a2ui-live-tail.is-thinking .a2ui-think-glyph {
   opacity: 1;
