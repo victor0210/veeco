@@ -1580,7 +1580,7 @@ async function createMainWindow() {
     height: 920,
     minWidth: 960,
     minHeight: 620,
-    backgroundColor: '#121213',
+    backgroundColor: '#181818',
     title: APP_NAME,
     ...(appIcon && !appIcon.isEmpty() ? { icon: appIcon } : {}),
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
