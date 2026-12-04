@@ -1849,9 +1849,9 @@ html[data-theme="dark"] .btn-accept-pill:hover,.skin-codex .btn-accept-pill:hove
 .btn-accept-pill.is-run{background:var(--bubble-send-bg,#18181B);border-color:var(--bubble-send-bg,#18181B);color:var(--bubble-send-fg,#FFFFFF);box-shadow:none}
 .btn-accept-pill.is-run:hover{background:var(--bubble-send-hover,#27272A);border-color:var(--bubble-send-hover,#27272A)}
 .composer-send-btn,.composer-stop-btn{position:relative;width:36px;height:36px;min-height:36px;padding:0;border-radius:999px;display:inline-grid;place-items:center;flex-shrink:0;cursor:pointer;background:linear-gradient(180deg,#2C2C32 0%,#18181B 100%);border:1px solid rgba(24,24,27,0.92);color:#FFFFFF;box-shadow:0 1px 2px rgba(15,23,42,0.18),0 4px 12px rgba(15,23,42,0.12),inset 0 1px 0 rgba(255,255,255,0.16);transition:background .16s ease,border-color .16s ease,color .16s ease,box-shadow .18s ease,transform .14s cubic-bezier(0.22,1,0.36,1),opacity .14s ease}
-.composer-send-btn .icon,.composer-send-btn .icon-sm{width:18px;height:18px;stroke-width:2.25;transition:transform .16s cubic-bezier(0.22,1,0.36,1)}
+.composer-send-btn .icon,.composer-send-btn .icon-sm{width:20px;height:20px;transition:transform .16s cubic-bezier(0.22,1,0.36,1)}
 .composer-send-btn:hover:not(:disabled){background:linear-gradient(180deg,#38383F 0%,#222227 100%);border-color:rgba(24,24,27,0.96);box-shadow:0 2px 4px rgba(15,23,42,0.22),0 8px 18px rgba(15,23,42,0.16),0 0 0 3px rgba(24,24,27,0.07),inset 0 1px 0 rgba(255,255,255,0.20);transform:translateY(-0.5px)}
-.composer-send-btn:hover:not(:disabled) .icon,.composer-send-btn:hover:not(:disabled) .icon-sm{transform:translateY(-1px)}
+.composer-send-btn:hover:not(:disabled) .icon,.composer-send-btn:hover:not(:disabled) .icon-sm{transform:scale(1.06)}
 .composer-send-btn:active:not(:disabled),.composer-stop-btn:active:not(:disabled){transform:scale(0.94)}
 .composer-send-btn:disabled{opacity:.36;box-shadow:none;cursor:not-allowed;transform:none}
 .composer-send-btn:focus-visible,.composer-stop-btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--bg-card,#FFFFFF),0 0 0 4px var(--ink-3,#71717A)}
@@ -3055,7 +3055,7 @@ html[data-theme="dark"] .mc-home-dock-wrap{background:linear-gradient(to bottom,
 html[data-theme="dark"] .mc-send-btn,.mc-shell.is-dark .mc-send-btn{background:linear-gradient(180deg,#FFFFFF 0%,#E6E7EC 100%);border-color:rgba(255,255,255,0.34);color:#111215;box-shadow:0 1px 2px rgba(0,0,0,0.38),0 4px 14px rgba(0,0,0,0.26),inset 0 1px 0 rgba(255,255,255,0.95)}
 .mc-send-btn:active:not(:disabled){transform:scale(0.94)}
 .mc-send-btn:disabled{opacity:.36;box-shadow:none}
-.mc-send-btn .icon{width:18px;height:18px;stroke-width:2.25}
+.mc-send-btn .icon{width:21px;height:21px}
 
 /* Slide-out Drawer & Floating Menus */
 .mc-drawer-root{position:fixed;inset:0;z-index:2200}
@@ -4570,9 +4570,9 @@ html[data-theme="dark"] .img-lb-prompt-bar:focus-within{border-color:rgba(255,25
 html[data-theme="dark"] .img-lb-prompt-attach{background:rgba(255,255,255,0.07);color:#D4D4D8}
 html[data-theme="dark"] .img-lb-prompt-attach:hover:not(:disabled){background:rgba(255,255,255,0.14);color:#FFFFFF}
 .img-lb-prompt-send{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;padding:0;border-radius:999px;border:1px solid rgba(24,24,27,0.92);background:linear-gradient(180deg,#2C2C32 0%,#18181B 100%);color:#FFFFFF;cursor:pointer;flex-shrink:0;box-shadow:0 1px 2px rgba(15,23,42,0.16),inset 0 1px 0 rgba(255,255,255,0.16);transition:background .14s ease,box-shadow .16s ease,transform .14s cubic-bezier(0.22,1,0.36,1),opacity .12s ease}
-.img-lb-prompt-send .icon{width:16px;height:16px;stroke-width:2.25;transition:transform .16s cubic-bezier(0.22,1,0.36,1)}
+.img-lb-prompt-send .icon{width:18px;height:18px;transition:transform .16s cubic-bezier(0.22,1,0.36,1)}
 .img-lb-prompt-send:hover:not(:disabled){background:linear-gradient(180deg,#38383F 0%,#222227 100%);transform:translateY(-0.5px)}
-.img-lb-prompt-send:hover:not(:disabled) .icon{transform:translateY(-1px)}
+.img-lb-prompt-send:hover:not(:disabled) .icon{transform:scale(1.06)}
 .img-lb-prompt-send:active:not(:disabled){transform:scale(0.94)}
 .img-lb-prompt-send:disabled,.img-lb-prompt-attach:disabled{opacity:.38;box-shadow:none;cursor:not-allowed;transform:none}
 html[data-theme="dark"] .img-lb-prompt-send{background:linear-gradient(180deg,#FFFFFF 0%,#E6E7EC 100%);border-color:rgba(255,255,255,0.34);color:#111215;box-shadow:0 1px 2px rgba(0,0,0,0.36),inset 0 1px 0 rgba(255,255,255,0.95)}

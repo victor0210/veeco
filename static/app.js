@@ -1416,7 +1416,7 @@ const _LB_ICONS={
   text:'<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 6h16M12 6v13M9 19h6"/></svg>',
   prev:'<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>',
   next:'<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
-  sendUp:'<svg class="icon icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6.25 11.25 12 5.5l5.75 5.75"/></svg>',
+  sendUp:'<svg class="icon icon-send" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.7" y="9.8" width="2.4" height="9.0" rx="1.2" fill="currentColor" stroke="none"/><rect x="8.8" y="7.1" width="2.4" height="14.2" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.9" y="11.4" width="2.4" height="5.8" rx="1.2" fill="currentColor" stroke="none"/><path d="M17.85 1.5C18.4 3.85 19.55 5.0 21.95 5.6C19.55 6.2 18.4 7.35 17.85 9.7C17.3 7.35 16.15 6.2 13.75 5.6C16.15 5.0 17.3 3.85 17.85 1.5Z" fill="currentColor" stroke="none"/></svg>',
 };
 const _LB_COLORS={red:'#EF4444',amber:'#F59E0B',blue:'#3B82F6',green:'#10B981',white:'#F4F4F5'};
 const _LB_WIDTHS={sm:2.5,md:4.5,lg:8};
