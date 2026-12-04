@@ -3098,7 +3098,7 @@ def main():
                     borderRadius: cs.borderTopLeftRadius,
                 } : null;
             }""")
-            assert pre_task_shell and abs(pre_task_shell["width"] - 780) <= 1.5, pre_task_shell
+            assert pre_task_shell and abs(pre_task_shell["width"] - 960) <= 1.5, pre_task_shell
             pick_option(b, "agentLine", "personal")
             assert b.locator("#agentInput").input_value() == "草稿保留测试文本"
             sample_proj_id = b.evaluate("data.lines.find(l => l.name === 'SampleProj').id")
@@ -3235,7 +3235,7 @@ def main():
             assert b.evaluate("data.agent_threads.length") == threads_before_new + 1
             assert proj_group.locator('.sb-org-items .sb-tree-item', has_text="核对 SampleProj 交付规范").count() >= 1
 
-            # Verify pre- vs post-task-creation width, position, height & style parity (780px across agentView & sessionView)
+            # Verify pre- vs post-task-creation width, position, height & style parity (960px across agentView & sessionView)
             b.locator('.sb-newchat[data-cmd="newthread"]').click()
             b.locator("#agentInput").wait_for()
             b.locator("#agentInput").fill("核对前后任务宽度对齐")
