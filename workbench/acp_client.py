@@ -38,22 +38,51 @@ def _idle_ttl_sec() -> float:
         return 900.0
 
 
-def _normalize_acp_usage(raw_usage: dict | None) -> dict | None:
+def _normalize_acp_usage(
+    raw_usage: dict | None,
+    *,
+    context_tokens: int = 0,
+    context_window: int = 0,
+) -> dict | None:
+    ctx_tok = max(0, int(context_tokens or 0))
+    ctx_win = max(0, int(context_window or 0))
     if not isinstance(raw_usage, dict) or not raw_usage:
+        if ctx_tok > 0:
+            return {
+                "input_tokens": ctx_tok,
+                "output_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "total_tokens": ctx_tok,
+                "cache_reported": False,
+                "context_tokens": ctx_tok,
+                "context_window": ctx_win,
+                "estimated": False,
+            }
         return None
-    in_tok = int(raw_usage.get("inputTokens") or raw_usage.get("input_tokens") or 0)
-    out_tok = int(raw_usage.get("outputTokens") or raw_usage.get("output_tokens") or 0)
-    cr_tok = int(raw_usage.get("cachedReadTokens") or raw_usage.get("cache_read_tokens") or 0)
-    cw_tok = int(raw_usage.get("cachedWriteTokens") or raw_usage.get("cache_write_tokens") or 0)
-    tot_tok = int(raw_usage.get("totalTokens") or raw_usage.get("total_tokens") or (in_tok + out_tok))
-    if not (in_tok or out_tok or tot_tok):
+    in_tok = max(0, int(raw_usage.get("inputTokens") or raw_usage.get("input_tokens") or 0))
+    out_tok = max(0, int(raw_usage.get("outputTokens") or raw_usage.get("output_tokens") or 0))
+    cr_tok = max(0, int(raw_usage.get("cachedReadTokens") or raw_usage.get("cache_read_tokens") or 0))
+    cw_tok = max(0, int(raw_usage.get("cachedWriteTokens") or raw_usage.get("cache_write_tokens") or 0))
+    tot_tok = max(0, int(raw_usage.get("totalTokens") or raw_usage.get("total_tokens") or (in_tok + out_tok + cr_tok + cw_tok)))
+    if not (in_tok or out_tok or cr_tok or cw_tok or tot_tok or ctx_tok):
         return None
+    cache_reported = any(
+        k in raw_usage
+        for k in ("cachedReadTokens", "cachedWriteTokens", "cache_read_tokens", "cache_write_tokens")
+    )
+    # Single-call fallback when usage_update wasn't emitted: safe only when no multi-step cache accumulation occurred
+    if ctx_tok <= 0 and cr_tok == 0 and cw_tok == 0:
+        ctx_tok = max(in_tok + out_tok, tot_tok)
     return {
-        "input_tokens": max(0, in_tok),
-        "output_tokens": max(0, out_tok),
-        "cache_read_tokens": max(0, cr_tok),
-        "cache_write_tokens": max(0, cw_tok),
-        "total_tokens": max(0, tot_tok),
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cache_read_tokens": cr_tok,
+        "cache_write_tokens": cw_tok,
+        "total_tokens": tot_tok,
+        "cache_reported": bool(cache_reported),
+        "context_tokens": ctx_tok,
+        "context_window": ctx_win,
         "estimated": False,
     }
 
@@ -586,6 +615,8 @@ class _AcpWorker:
             live_lines: list[str] = []
             thought_buf: list[str] = []
             first_output_mono = 0.0
+            last_ctx_used = 0
+            last_ctx_size = 0
             t_prompt0 = time.monotonic()
 
             def _push_live(line_text: str, *, replace_title: str = "") -> None:
@@ -612,7 +643,7 @@ class _AcpWorker:
                         pass
 
             def _on_notif(msg: dict) -> None:
-                nonlocal first_output_mono
+                nonlocal first_output_mono, last_ctx_used, last_ctx_size
                 if msg.get("method") != "session/update":
                     return
                 upd = (msg.get("params") or {}).get("update") or {}
@@ -659,6 +690,19 @@ class _AcpWorker:
                                         _push_live(s_ln.strip("*").strip())
                                     elif len(s_ln) <= 48 and any("\u4e00" <= ch <= "\u9fff" for ch in s_ln):
                                         _push_live(s_ln)
+                elif kind == "usage_update":
+                    try:
+                        used_v = int(upd.get("used") or 0)
+                    except (ValueError, TypeError):
+                        used_v = 0
+                    try:
+                        size_v = int(upd.get("size") or 0)
+                    except (ValueError, TypeError):
+                        size_v = 0
+                    if used_v > 0:
+                        last_ctx_used = used_v
+                    if size_v > 0:
+                        last_ctx_size = size_v
                 elif kind in ("tool_call", "tool_call_update"):
                     if not first_output_mono:
                         first_output_mono = time.monotonic()
@@ -758,12 +802,22 @@ class _AcpWorker:
                 stop_reason = str(p_res.get("stopReason") or "")
                 raise Problem(f"antigravity (ACP) 未返回文本输出（stopReason={stop_reason or 'empty'}）")
 
+            usage_norm = _normalize_acp_usage(
+                p_res.get("usage"),
+                context_tokens=last_ctx_used,
+                context_window=last_ctx_size,
+            )
+            if usage_norm and on_stream_event is not None:
+                try:
+                    on_stream_event("usage", {"usage": usage_norm, "model": effective_model})
+                except Exception:
+                    pass
             now_mono = time.monotonic()
             wall_ms = int((now_mono - t_turn0) * 1000)
             ttfo_ms = int((first_output_mono - t_prompt0) * 1000) if first_output_mono else int((now_mono - t_prompt0) * 1000)
             return {
                 "text": out_text,
-                "usage": _normalize_acp_usage(p_res.get("usage")),
+                "usage": usage_norm,
                 "model": effective_model,
                 "stop_reason": str(p_res.get("stopReason") or ""),
                 "acp_warm": was_warm,

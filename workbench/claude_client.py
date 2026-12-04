@@ -263,6 +263,8 @@ def run_claude_stream_turn(
     session_id = prev_sid
     effective_model = model
     usage_norm: dict[str, Any] = {}
+    last_step_ctx = 0
+    reported_ctx_window = 0
     is_error_result = False
     error_detail = ""
     last_activity = time.monotonic()
@@ -415,7 +417,14 @@ def run_claude_stream_turn(
                         effective_model = str(msg_obj["model"])
                     u = _extract_usage(msg_obj.get("usage"))
                     if u:
-                        usage_norm = u
+                        step_ctx = u["input_tokens"] + u["cache_read_tokens"] + u["cache_write_tokens"] + u["output_tokens"]
+                        if step_ctx > 0:
+                            last_step_ctx = step_ctx
+                        usage_norm = {
+                            **u,
+                            "context_tokens": last_step_ctx,
+                            "context_window": reported_ctx_window,
+                        }
                     for blk in msg_obj.get("content") or []:
                         if not isinstance(blk, dict):
                             continue
@@ -437,9 +446,26 @@ def run_claude_stream_turn(
                     error_detail = str(payload.get("result") or payload.get("error") or "Claude 返回错误")
                 elif payload.get("result") and not text_chunks:
                     fallback_text = str(payload["result"])
+                model_usage = payload.get("modelUsage")
+                if isinstance(model_usage, dict):
+                    for mu in model_usage.values():
+                        if isinstance(mu, dict):
+                            cw_v = int(mu.get("contextWindow") or mu.get("context_window") or 0)
+                            if cw_v > 0:
+                                reported_ctx_window = cw_v
+                                break
                 u = _extract_usage(payload.get("usage"))
                 if u:
-                    usage_norm = u
+                    ctx_v = last_step_ctx
+                    if ctx_v <= 0 and not u.get("cache_read_tokens"):
+                        ctx_v = u["input_tokens"] + u["cache_write_tokens"] + u["output_tokens"]
+                    usage_norm = {
+                        **u,
+                        "context_tokens": ctx_v,
+                        "context_window": reported_ctx_window,
+                    }
+                elif usage_norm and reported_ctx_window > 0:
+                    usage_norm["context_window"] = reported_ctx_window
 
         rc = proc.wait(timeout=5)
     finally:

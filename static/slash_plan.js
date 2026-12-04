@@ -1806,15 +1806,36 @@
     const meter = detail?.context_meter || t?.context_meter;
     if (!meter || !meter.max_tokens) return '';
     const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
+    const isActual = meter.source === 'actual';
+    const srcLabel = isActual ? '实测' : '估算';
     const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
+    const modelTip = meter.model ? ` · 模型 ${meter.model}` : '';
     const handoffTip = meter.engine_switched
       ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
       : '';
+    const usedNum = Number(meter.used_tokens || 0);
+    const maxNum = Number(meter.max_tokens || 0);
+    const tipLines = [
+      `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
+    ];
+    const taskTot = Number(meter.task_total_tokens || 0);
+    if (taskTot > 0) {
+      const cachePart = Number(meter.task_cache_read_tokens || 0) > 0
+        ? ` / 缓存读取 ${_formatTokCount(meter.task_cache_read_tokens)}`
+        : '';
+      const costPart = Number(meter.task_estimated_cost || 0) > 0
+        ? ` · 约 $${Number(meter.task_estimated_cost).toFixed(4)}`
+        : '';
+      tipLines.push(
+        `本任务累计消耗：${_formatTokCount(taskTot)} tokens（输入 ${_formatTokCount(meter.task_input_tokens)} / 输出 ${_formatTokCount(meter.task_output_tokens)}${cachePart}）${costPart}`
+      );
+    }
+    const usedDisp = `${isActual ? '' : '~'}${_formatTokCount(usedNum)}`;
     const compactBtn = Number(meter.pct || 0) >= 60
       ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
       : '';
-    return `<span class="ap-ctx-pill ${toneCls}" title="当前任务估算上下文占用（${_esc(meter.used_tokens)} / ${_esc(meter.max_tokens)} tokens）${_esc(handoffTip)}">
-      <span>${_esc(_formatTokCount(meter.used_tokens))} / ${_esc(_formatTokCount(meter.max_tokens))} · ${_esc(meter.pct)}%</span>
+    return `<span class="ap-ctx-pill ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
+      <span>${_esc(usedDisp)} / ${_esc(_formatTokCount(maxNum))} · ${_esc(meter.pct)}%</span>
       ${compactBtn}
     </span>`;
   }

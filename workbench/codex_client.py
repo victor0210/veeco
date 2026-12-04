@@ -90,7 +90,9 @@ def supports_app_server(codex_bin: str) -> bool:
 def _normalize_codex_usage(token_usage: dict | None) -> dict[str, Any]:
     if not isinstance(token_usage, dict):
         return {}
-    snap = token_usage.get("total") if isinstance(token_usage.get("total"), dict) else token_usage.get("last")
+    total_snap = token_usage.get("total") if isinstance(token_usage.get("total"), dict) else None
+    last_snap = token_usage.get("last") if isinstance(token_usage.get("last"), dict) else None
+    snap = total_snap or last_snap
     if not isinstance(snap, dict):
         return {}
     raw_in = max(0, int(snap.get("inputTokens") or 0))
@@ -100,12 +102,25 @@ def _normalize_codex_usage(token_usage: dict | None) -> dict[str, Any]:
     if not (raw_in or cached or out_tok or tot_tok):
         return {}
     non_cached_in = max(0, raw_in - cached) if cached <= raw_in else raw_in
+    ctx_tokens = 0
+    if isinstance(last_snap, dict):
+        l_in = max(0, int(last_snap.get("inputTokens") or 0))
+        l_out = max(0, int(last_snap.get("outputTokens") or 0))
+        l_tot = max(0, int(last_snap.get("totalTokens") or 0))
+        # In Codex TokenUsageBreakdown, inputTokens includes cachedInputTokens;
+        # inputTokens + outputTokens (or totalTokens) is the exact single-request context occupancy.
+        ctx_tokens = max(l_in + l_out, l_tot)
+    elif cached == 0:
+        ctx_tokens = max(raw_in + out_tok, tot_tok)
+    ctx_window = max(0, int(token_usage.get("modelContextWindow") or token_usage.get("contextWindow") or 0))
     return {
         "input_tokens": non_cached_in,
         "output_tokens": out_tok,
         "cache_read_tokens": cached,
         "cache_write_tokens": 0,
         "cache_reported": True,
+        "context_tokens": ctx_tokens,
+        "context_window": ctx_window,
     }
 
 
@@ -848,6 +863,12 @@ def run_codex_app_server_turn(
         elif method == "thread/tokenUsage/updated":
             u = _normalize_codex_usage(params.get("tokenUsage"))
             if u:
+                prev_win = int(usage_norm.get("context_window") or 0)
+                if not u.get("context_window") and prev_win > 0:
+                    u["context_window"] = prev_win
+                prev_ctx = int(usage_norm.get("context_tokens") or 0)
+                if not u.get("context_tokens") and prev_ctx > 0:
+                    u["context_tokens"] = prev_ctx
                 usage_norm = u
         elif method == "error":
             err_obj = params.get("error") if isinstance(params.get("error"), dict) else {}

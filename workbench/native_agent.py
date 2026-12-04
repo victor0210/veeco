@@ -739,26 +739,19 @@ def stream_provider_turn(
 def _merge_usage(acc: dict[str, int], u: dict[str, Any]) -> None:
     if not isinstance(u, dict) or not u:
         return
-    in_tok = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
-    out_tok = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
-    details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
-    cache_read = int(
-        u.get("cache_read_input_tokens")
-        or u.get("prompt_cache_hit_tokens")
-        or details.get("cached_tokens")
-        or 0
-    )
-    cache_write = int(u.get("cache_creation_input_tokens") or 0)
-    acc["input_tokens"] = acc.get("input_tokens", 0) + max(0, in_tok)
-    acc["output_tokens"] = acc.get("output_tokens", 0) + max(0, out_tok)
-    acc["cache_read_tokens"] = acc.get("cache_read_tokens", 0) + max(0, cache_read)
-    acc["cache_write_tokens"] = acc.get("cache_write_tokens", 0) + max(0, cache_write)
-    if (
-        "cache_read_input_tokens" in u
-        or "prompt_cache_hit_tokens" in u
-        or "cached_tokens" in details
-    ):
+    from . import usage as usage_mod
+    norm = usage_mod.extract_usage_from_response({"usage": u})
+    if not norm:
+        return
+    acc["input_tokens"] = acc.get("input_tokens", 0) + norm["input_tokens"]
+    acc["output_tokens"] = acc.get("output_tokens", 0) + norm["output_tokens"]
+    acc["cache_read_tokens"] = acc.get("cache_read_tokens", 0) + norm["cache_read_tokens"]
+    acc["cache_write_tokens"] = acc.get("cache_write_tokens", 0) + norm["cache_write_tokens"]
+    if norm.get("cache_reported"):
         acc["cache_reported"] = 1
+    step_ctx = int(norm.get("context_tokens") or 0)
+    if step_ctx > 0:
+        acc["context_tokens"] = step_ctx
 
 
 def run_native_agent_stage(
@@ -827,7 +820,14 @@ def run_native_agent_stage(
         system_prompt = "你是 Veeco 内置高速助手，直接、自然、简洁地回答用户问题。"
 
     messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
-    usage_acc: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cache_reported": 0}
+    usage_acc: dict[str, int] = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_reported": 0,
+        "context_tokens": 0,
+    }
     first_ttfo_ms = 0
     final_text = ""
 
@@ -952,13 +952,14 @@ def run_native_agent_stage(
 
     wall_ms = int((time.monotonic() - t_start) * 1000)
     norm_usage: dict[str, Any] = {}
-    if usage_acc["input_tokens"] or usage_acc["output_tokens"]:
+    if usage_acc["input_tokens"] or usage_acc["output_tokens"] or usage_acc["cache_read_tokens"]:
         norm_usage = {
             "input_tokens": usage_acc["input_tokens"],
             "output_tokens": usage_acc["output_tokens"],
             "cache_read_tokens": usage_acc["cache_read_tokens"],
             "cache_write_tokens": usage_acc["cache_write_tokens"],
             "cache_reported": bool(usage_acc["cache_reported"]),
+            "context_tokens": usage_acc["context_tokens"],
         }
         stream_bus.publish(tid, "usage", {"usage": norm_usage, "model": model_name})
 

@@ -12,15 +12,20 @@ PRICING_META_KEY = "usage:pricing:v1"
 
 # Default USD per 1M tokens: (input, output, cache_read, cache_write)
 DEFAULT_PRICING: dict[str, dict[str, float]] = {
+    "gpt-6": {"input": 2.50, "output": 10.00, "cache_read": 0.625, "cache_write": 2.50},
     "gpt-5": {"input": 2.50, "output": 10.00, "cache_read": 0.625, "cache_write": 2.50},
     "gpt-4o": {"input": 2.50, "output": 10.00, "cache_read": 1.25, "cache_write": 2.50},
     "gpt-4.1": {"input": 2.00, "output": 8.00, "cache_read": 0.50, "cache_write": 2.00},
+    "o4-mini": {"input": 1.10, "output": 4.40, "cache_read": 0.275, "cache_write": 1.10},
     "o3": {"input": 2.00, "output": 8.00, "cache_read": 0.50, "cache_write": 2.00},
     "claude-sonnet-4": {"input": 3.00, "output": 15.00, "cache_read": 0.30, "cache_write": 3.75},
     "claude-opus-4": {"input": 15.00, "output": 75.00, "cache_read": 1.50, "cache_write": 18.75},
+    "claude-haiku": {"input": 0.80, "output": 4.00, "cache_read": 0.08, "cache_write": 1.00},
     "claude-3.5": {"input": 3.00, "output": 15.00, "cache_read": 0.30, "cache_write": 3.75},
+    "gemini-4": {"input": 1.25, "output": 10.00, "cache_read": 0.31, "cache_write": 1.25},
     "gemini-2.5-pro": {"input": 1.25, "output": 10.00, "cache_read": 0.31, "cache_write": 1.25},
     "gemini-2.5-flash": {"input": 0.15, "output": 0.60, "cache_read": 0.0375, "cache_write": 0.15},
+    "gemini-2.0": {"input": 0.10, "output": 0.40, "cache_read": 0.025, "cache_write": 0.10},
     "gemini-3": {"input": 1.25, "output": 10.00, "cache_read": 0.31, "cache_write": 1.25},
     "deepseek-chat": {"input": 0.27, "output": 1.10, "cache_read": 0.07, "cache_write": 0.27},
     "deepseek-reasoner": {"input": 0.55, "output": 2.19, "cache_read": 0.14, "cache_write": 0.55},
@@ -130,12 +135,33 @@ def estimate_cost(
 
 
 def extract_usage_from_response(resp: dict | None) -> dict | None:
-    """Normalize OpenAI / Anthropic / DeepSeek response usage fields."""
+    """Normalize OpenAI / Anthropic / DeepSeek / Gemini response usage fields."""
     if not isinstance(resp, dict):
         return None
     u = resp.get("usage")
     if not isinstance(u, dict):
+        u = resp.get("usageMetadata")
+    if not isinstance(u, dict):
         return None
+    # Native Gemini usageMetadata format
+    if "promptTokenCount" in u or "candidatesTokenCount" in u:
+        raw_in = max(0, int(u.get("promptTokenCount") or 0))
+        out_val = max(0, int(u.get("candidatesTokenCount") or 0)) + max(0, int(u.get("thoughtsTokenCount") or 0))
+        cache_read = max(0, int(u.get("cachedContentTokenCount") or 0))
+        cache_reported = "cachedContentTokenCount" in u
+        if raw_in == 0 and out_val == 0 and cache_read == 0:
+            return None
+        non_cached_in = max(0, raw_in - cache_read) if cache_read <= raw_in else raw_in
+        ctx_tok = non_cached_in + cache_read + out_val
+        return {
+            "input_tokens": non_cached_in,
+            "output_tokens": out_val,
+            "cache_read_tokens": cache_read,
+            "cache_write_tokens": 0,
+            "cache_reported": bool(cache_reported),
+            "context_tokens": ctx_tok,
+        }
+    used_prompt_tokens = "prompt_tokens" in u and u.get("prompt_tokens") is not None
     in_tok = u.get("prompt_tokens")
     if in_tok is None:
         in_tok = u.get("input_tokens")
@@ -151,13 +177,16 @@ def extract_usage_from_response(resp: dict | None) -> dict | None:
 
     # OpenAI prompt_tokens_details.cached_tokens or DeepSeek prompt_cache_hit_tokens
     details = u.get("prompt_tokens_details") or u.get("input_tokens_details")
-    if isinstance(details, dict) and "cached_tokens" in details:
+    has_details_cached = isinstance(details, dict) and "cached_tokens" in details
+    if has_details_cached:
         cache_read = int(details.get("cached_tokens") or 0)
         cache_reported = True
-    if "prompt_cache_hit_tokens" in u:
+    has_ds_hit = "prompt_cache_hit_tokens" in u
+    if has_ds_hit:
         cache_read = int(u.get("prompt_cache_hit_tokens") or 0)
         cache_reported = True
-    if "prompt_cache_miss_tokens" in u:
+    has_ds_miss = "prompt_cache_miss_tokens" in u and u.get("prompt_cache_miss_tokens") is not None
+    if has_ds_miss:
         cache_reported = True
     # Anthropic cache_read_input_tokens / cache_creation_input_tokens
     if "cache_read_input_tokens" in u:
@@ -168,16 +197,25 @@ def extract_usage_from_response(resp: dict | None) -> dict | None:
         cache_reported = True
 
     in_val = max(0, int(in_tok or 0))
-    # For OpenAI format, prompt_tokens includes cached_tokens; normalize non-cached input if cached <= in_val
-    if isinstance(details, dict) and "cached_tokens" in details and cache_read <= in_val:
+    cache_read = max(0, cache_read)
+    cache_write = max(0, cache_write)
+    # Normalize non-cached input tokens so cached tokens are never double-counted:
+    # - DeepSeek reports prompt_tokens = prompt_cache_hit_tokens + prompt_cache_miss_tokens
+    # - OpenAI reports prompt_tokens inclusive of prompt_tokens_details.cached_tokens
+    if has_ds_miss:
+        in_val = max(0, int(u.get("prompt_cache_miss_tokens") or 0))
+    elif (has_details_cached or (used_prompt_tokens and has_ds_hit)) and cache_read <= in_val:
         in_val = max(0, in_val - cache_read)
 
+    out_val = max(0, int(out_tok or 0))
+    ctx_tok = in_val + cache_read + cache_write + out_val
     return {
         "input_tokens": in_val,
-        "output_tokens": max(0, int(out_tok or 0)),
-        "cache_read_tokens": max(0, cache_read),
-        "cache_write_tokens": max(0, cache_write),
+        "output_tokens": out_val,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
         "cache_reported": bool(cache_reported),
+        "context_tokens": ctx_tok,
     }
 
 
@@ -245,37 +283,68 @@ def record_usage(
     out_tok = max(0, int(usage_data.get("output_tokens") or 0))
     cr_tok = max(0, int(usage_data.get("cache_read_tokens") or 0))
     cw_tok = max(0, int(usage_data.get("cache_write_tokens") or 0))
-    if in_tok + out_tok + cr_tok + cw_tok == 0:
+    ctx_tok = max(0, int(usage_data.get("context_tokens") or 0))
+    ctx_win = max(0, int(usage_data.get("context_window") or 0))
+    if in_tok + out_tok + cr_tok + cw_tok == 0 and ctx_tok == 0:
         return None
-    cache_rep = 1 if usage_data.get("cache_reported") else 0
+    cache_rep = 1 if (usage_data.get("cache_reported") or cr_tok > 0 or cw_tok > 0) else 0
     pricing = get_pricing(db)
     eff_model = str(model or engine or "unknown")[:120]
     cost, _ = estimate_cost(eff_model, in_tok, out_tok, cr_tok, cw_tok, pricing, engine=engine)
     rec_id = uid()
     stamp = int(created or now())
-    db.execute(
-        """INSERT INTO usage_records(
-            id, task, line, stage, engine, model,
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-            cache_reported, estimated_cost, currency, created
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (
-            rec_id,
-            str(task_id or ""),
-            str(line_id or "personal"),
-            int(stage or 0),
-            str(engine or ""),
-            eff_model,
-            in_tok,
-            out_tok,
-            cr_tok,
-            cw_tok,
-            cache_rep,
-            cost,
-            "USD",
-            stamp,
-        ),
-    )
+    cols = {r[1] for r in db.execute("PRAGMA table_info(usage_records)").fetchall()}
+    if "context_tokens" in cols and "context_window" in cols:
+        db.execute(
+            """INSERT INTO usage_records(
+                id, task, line, stage, engine, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                cache_reported, estimated_cost, currency, created,
+                context_tokens, context_window
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                rec_id,
+                str(task_id or ""),
+                str(line_id or "personal"),
+                int(stage or 0),
+                str(engine or ""),
+                eff_model,
+                in_tok,
+                out_tok,
+                cr_tok,
+                cw_tok,
+                cache_rep,
+                cost,
+                "USD",
+                stamp,
+                ctx_tok,
+                ctx_win,
+            ),
+        )
+    else:
+        db.execute(
+            """INSERT INTO usage_records(
+                id, task, line, stage, engine, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                cache_reported, estimated_cost, currency, created
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                rec_id,
+                str(task_id or ""),
+                str(line_id or "personal"),
+                int(stage or 0),
+                str(engine or ""),
+                eff_model,
+                in_tok,
+                out_tok,
+                cr_tok,
+                cw_tok,
+                cache_rep,
+                cost,
+                "USD",
+                stamp,
+            ),
+        )
     return {
         "id": rec_id,
         "task": task_id,
@@ -287,6 +356,8 @@ def record_usage(
         "cache_read_tokens": cr_tok,
         "cache_write_tokens": cw_tok,
         "cache_reported": bool(cache_rep),
+        "context_tokens": ctx_tok,
+        "context_window": ctx_win,
         "estimated_cost": cost,
         "created": stamp,
     }
@@ -365,7 +436,8 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
         totals["cache_saved_cost"] += saved_val
 
         # Exclude upstreams that don't report cache telemetry from cache hit rate denominator
-        if int(r["cache_reported"] or 0) == 1:
+        # (legacy ACP rows that recorded non-zero cache tokens before cache_reported fix are still included)
+        if int(r["cache_reported"] or 0) == 1 or cr_t > 0 or cw_t > 0:
             totals["cache_reported_records"] += 1
             cache_num += cr_t
             cache_denom += in_t + cr_t + cw_t

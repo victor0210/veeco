@@ -282,6 +282,131 @@ class Wave1UsageQueueHandoffTests(unittest.TestCase):
             self.assertFalse(learning.is_shareable_generic_advice("检查 /Users/alice/secret.csv 与 https://internal.example.com"))
             self.assertTrue(learning.is_shareable_generic_advice("导出表格必须包含表头单位与统计口径说明"))
 
+    def test_accurate_context_meter_and_usage_normalization(self):
+        from workbench import acp_client, codex_client, native_agent
+        from workbench.store import event, now
+
+        # 1. DeepSeek cache hit/miss does not double-count cached tokens
+        u_ds = usage.extract_usage_from_response({
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 200,
+                "prompt_cache_hit_tokens": 800,
+                "prompt_cache_miss_tokens": 200,
+            }
+        })
+        self.assertEqual(u_ds["input_tokens"], 200)
+        self.assertEqual(u_ds["cache_read_tokens"], 800)
+        self.assertEqual(u_ds["output_tokens"], 200)
+        self.assertEqual(u_ds["context_tokens"], 1200)
+        self.assertTrue(u_ds["cache_reported"])
+
+        # 2. Gemini native usageMetadata normalization
+        u_gem = usage.extract_usage_from_response({
+            "usageMetadata": {
+                "promptTokenCount": 5000,
+                "candidatesTokenCount": 400,
+                "cachedContentTokenCount": 3000,
+                "thoughtsTokenCount": 100,
+            }
+        })
+        self.assertEqual(u_gem["input_tokens"], 2000)
+        self.assertEqual(u_gem["cache_read_tokens"], 3000)
+        self.assertEqual(u_gem["output_tokens"], 500)
+        self.assertEqual(u_gem["context_tokens"], 5500)
+        self.assertTrue(u_gem["cache_reported"])
+
+        # 3. Native agent multi-step accumulation keeps billing cumulative, context_tokens as last step
+        acc = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "cache_reported": 0, "context_tokens": 0}
+        native_agent._merge_usage(acc, {"prompt_tokens": 2000, "completion_tokens": 100, "prompt_tokens_details": {"cached_tokens": 0}})
+        native_agent._merge_usage(acc, {"prompt_tokens": 3500, "completion_tokens": 250, "prompt_tokens_details": {"cached_tokens": 2000}})
+        self.assertEqual(acc["input_tokens"], 3500)
+        self.assertEqual(acc["cache_read_tokens"], 2000)
+        self.assertEqual(acc["output_tokens"], 350)
+        self.assertEqual(acc["context_tokens"], 3750)
+        self.assertEqual(acc["cache_reported"], 1)
+
+        # 4. ACP usage sets cache_reported=True and preserves usage_update context_tokens & context_window
+        u_acp = acp_client._normalize_acp_usage(
+            {"inputTokens": 50000, "outputTokens": 4000, "cachedReadTokens": 900000, "cachedWriteTokens": 0, "totalTokens": 954000},
+            context_tokens=88500,
+            context_window=1048576,
+        )
+        self.assertTrue(u_acp["cache_reported"])
+        self.assertEqual(u_acp["context_tokens"], 88500)
+        self.assertEqual(u_acp["context_window"], 1048576)
+
+        # 5. Codex usage uses total for billing and last + modelContextWindow for context window meter
+        u_cdx = codex_client._normalize_codex_usage({
+            "total": {"inputTokens": 400000, "cachedInputTokens": 320000, "outputTokens": 6000, "totalTokens": 406000},
+            "last": {"inputTokens": 48000, "cachedInputTokens": 42000, "outputTokens": 800, "totalTokens": 48800},
+            "modelContextWindow": 272000,
+        })
+        self.assertEqual(u_cdx["input_tokens"], 80000)
+        self.assertEqual(u_cdx["cache_read_tokens"], 320000)
+        self.assertEqual(u_cdx["context_tokens"], 48800)
+        self.assertEqual(u_cdx["context_window"], 272000)
+
+        # 6. Context meter prefers exact runtime context_tokens & context_window over cumulative billing
+        tid = self._create_confirmed_task(flow="quick", agent="antigravity", body="你好啊")
+        with self.store.tx() as db:
+            # Before any usage record: deduped estimate, model-aware 1M default for antigravity
+            m0 = handoff.estimate_context_meter(
+                db, tid, agent="antigravity",
+                turns=[{"round": 1, "role": "user", "text": "你好啊", "at": now()}],
+            )
+            self.assertEqual(m0["source"], "estimated")
+            self.assertEqual(m0["max_tokens"], 1_000_000)
+            # Title ("测试任务") + "你好啊" should not triple-count body
+            self.assertLess(m0["used_tokens"], 15)
+
+            # Persist multi-tool ACP usage with huge cumulative cache_read_tokens (12M) but real 88.5k context
+            ts_run = now()
+            usage.record_usage(
+                db,
+                task_id=tid,
+                line_id="personal",
+                stage=0,
+                engine="antigravity",
+                model="gemini-4-neon-high",
+                usage_data=u_acp,
+                created=ts_run,
+            )
+            m1 = handoff.estimate_context_meter(db, tid, agent="antigravity")
+            self.assertEqual(m1["source"], "actual")
+            self.assertEqual(m1["used_tokens"], 88500)
+            self.assertEqual(m1["max_tokens"], 1048576)
+            self.assertEqual(m1["pct"], 8.4)
+            self.assertEqual(m1["task_total_tokens"], 954000)
+            self.assertEqual(m1["task_cache_read_tokens"], 900000)
+            self.assertEqual(m1["model"], "gemini-4-neon-high")
+
+            # After compact event newer than usage record, falls back to post-compact estimate
+            db.execute("INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)", (tid, "compact", "摘要", ts_run + 10))
+            m2 = handoff.estimate_context_meter(
+                db, tid, agent="antigravity",
+                turns=[{"round": 1, "role": "user", "text": "你好啊", "at": ts_run}],
+            )
+            self.assertEqual(m2["source"], "estimated")
+            self.assertLess(m2["used_tokens"], 1000)
+
+        # 7. Legacy single-call record (context_tokens=0, cache_read_tokens=0) still yields actual occupancy
+        tid_legacy = self._create_confirmed_task(flow="quick", agent="antigravity", body="单次对话")
+        with self.store.tx() as db:
+            usage.record_usage(
+                db,
+                task_id=tid_legacy,
+                line_id="personal",
+                stage=0,
+                engine="antigravity",
+                model="gemini-4-neon-high",
+                usage_data={"input_tokens": 26367, "output_tokens": 339, "cache_read_tokens": 0, "cache_reported": True},
+            )
+            ml = handoff.estimate_context_meter(db, tid_legacy, agent="antigravity")
+            self.assertEqual(ml["source"], "actual")
+            self.assertEqual(ml["used_tokens"], 26706)
+            self.assertEqual(ml["max_tokens"], 1_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

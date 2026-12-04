@@ -72,13 +72,14 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,until INTEGER,id TEXT
 CREATE TABLE IF NOT EXISTS usage_records(id TEXT PRIMARY KEY,task TEXT,line TEXT,stage INTEGER,engine TEXT,model TEXT,
  input_tokens INTEGER DEFAULT 0,output_tokens INTEGER DEFAULT 0,cache_read_tokens INTEGER DEFAULT 0,
  cache_write_tokens INTEGER DEFAULT 0,cache_reported INTEGER DEFAULT 0,estimated_cost REAL DEFAULT 0.0,
- currency TEXT DEFAULT 'USD',created INTEGER);
+ currency TEXT DEFAULT 'USD',created INTEGER,context_tokens INTEGER DEFAULT 0,context_window INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
 CREATE INDEX IF NOT EXISTS idx_events_task_kind_id ON events(task,kind,id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status_wake ON tasks(status,wake,priority DESC,created);
 CREATE INDEX IF NOT EXISTS idx_observations_lookup ON observations(line,flow,stage,id);
 CREATE INDEX IF NOT EXISTS idx_notes_line_created ON notes(line,created DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_records(created);
+CREATE INDEX IF NOT EXISTS idx_usage_task_created ON usage_records(task,created DESC);
 CREATE INDEX IF NOT EXISTS idx_candidates_status_created ON candidates(status,created DESC);
 """
 FLOWS = {"quick": ["直接回复"], "brief": ["交付草稿", "验收"], "research": ["调研", "撰写报告", "验收"],
@@ -236,6 +237,12 @@ class Store:
             from .line_context import SCHEMA as line_context_schema
             from .goals_plans import SCHEMA as goals_plans_schema
             db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+"\nPRAGMA user_version=5; COMMIT;")
+            # Backward-compatible additive columns on usage_records (stays v5-compatible)
+            usage_cols = {r[1] for r in db.execute("PRAGMA table_info(usage_records)").fetchall()}
+            if "context_tokens" not in usage_cols:
+                db.execute("ALTER TABLE usage_records ADD COLUMN context_tokens INTEGER DEFAULT 0")
+            if "context_window" not in usage_cols:
+                db.execute("ALTER TABLE usage_records ADD COLUMN context_window INTEGER DEFAULT 0")
             db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('personal','个人工作')")
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
