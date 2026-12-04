@@ -1277,7 +1277,7 @@ function refreshTrayMenu() {
       click: () => { updateNotchConfig({ enabled: !notchEnabled }).catch(() => {}); },
     },
     {
-      label: '新待处理消息自动展开',
+      label: '新消息与任务完成自动展开',
       type: 'checkbox',
       checked: notchAutoExpand,
       enabled: notchEnabled,

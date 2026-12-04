@@ -5839,7 +5839,7 @@ async function command(cmd,key,triggerEl=null){
       if(window.apliotNative?.setNotchConfig)window.apliotNative.setNotchConfig({auto_expand:Boolean(r.auto_expand)}).catch(()=>{});
       else if(window.apliotNative?.refreshNotch)window.apliotNative.refreshNotch().catch(()=>{});
       render();
-      toast(r.auto_expand?'已开启新待处理消息自动展开':'已关闭新待处理消息自动展开');
+      toast(r.auto_expand?'已开启新消息与任务完成自动展开':'已关闭灵动岛自动展开');
       break;}
     case 'toggletheme':{const next=currentTheme()==='dark'?'light':'dark';applyTheme(next);render();toast(next==='dark'?'已切换暗色皮肤':'已切回浅色模式');break;}
     case 'settheme':{const next=key==='dark'?'dark':'light';applyTheme(next);render();toast(next==='dark'?'已切换暗色模式':'已切换浅色模式');break;}

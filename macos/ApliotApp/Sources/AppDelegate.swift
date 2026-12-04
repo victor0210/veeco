@@ -228,7 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         notchMenuItem = NSMenuItem(title: "显示刘海屏 Agent 桌宠", action: #selector(toggleNotchPetFromMenu), keyEquivalent: "")
         notchMenuItem.state = notchPet.isEnabled ? .on : .off
         menu.addItem(notchMenuItem)
-        notchAutoExpandMenuItem = NSMenuItem(title: "新待处理消息自动展开", action: #selector(toggleNotchAutoExpandFromMenu), keyEquivalent: "")
+        notchAutoExpandMenuItem = NSMenuItem(title: "新消息与任务完成自动展开", action: #selector(toggleNotchAutoExpandFromMenu), keyEquivalent: "")
         notchAutoExpandMenuItem.state = notchPet.isAutoExpandEnabled ? .on : .off
         notchAutoExpandMenuItem.isEnabled = notchPet.isEnabled
         menu.addItem(notchAutoExpandMenuItem)

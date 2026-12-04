@@ -2021,9 +2021,9 @@ final class NotchPetController {
         var shouldAutoExpand = false
         var nextAttention: [String: String] = [:]
         var hasFreshInitialAttention = false
-        for item in payload.tasks where item.bucket == "attention" || item.status == "blocked" || item.status == "pending" {
+        for item in payload.tasks where item.bucket == "attention" || item.bucket == "review" || item.status == "blocked" || item.status == "pending" || item.status == "review" {
             let key = "\(item.kind):\(item.id)"
-            let sig = "\(item.status):\(item.updatedAt):\(item.activity)"
+            let sig = "\(item.bucket):\(item.status):\(item.updatedAt):\(item.activity)"
             nextAttention[key] = sig
             if item.elapsedSec <= 30 {
                 hasFreshInitialAttention = true

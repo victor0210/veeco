@@ -703,7 +703,7 @@
             <div class="foot">
               <span id="footSummary" class="foot-sum">⇧⌘V 唤起工作台</span>
               <div class="foot-acts">
-                <button id="autoExpandBtn" type="button" role="switch" aria-checked="true" class="foot-toggle is-on" title="有新待处理消息时自动展开（点击关闭）">
+                <button id="autoExpandBtn" type="button" role="switch" aria-checked="true" class="foot-toggle is-on" title="有新待处理或任务完成交付时自动展开（点击关闭）">
                   <i class="foot-toggle-dot" aria-hidden="true"></i>
                   <span>自动展开</span>
                 </button>
@@ -1136,11 +1136,20 @@
         || t.status === 'agent_question';
     }
 
+    function isReviewTask(t) {
+      if (!t || typeof t !== 'object') return false;
+      return t.bucket === 'review' || t.status === 'review';
+    }
+
+    function isAutoExpandTask(t) {
+      return isAttentionTask(t) || isReviewTask(t);
+    }
+
     function syncAutoExpandButton() {
       autoExpandBtn.classList.toggle('is-on', autoExpandEnabled);
       autoExpandBtn.setAttribute('aria-checked', String(autoExpandEnabled));
       autoExpandBtn.title = autoExpandEnabled
-        ? '有新待处理消息时自动展开（点击关闭）'
+        ? '有新待处理或任务完成交付时自动展开（点击关闭）'
         : '已关闭自动展开（点击开启）';
     }
 
@@ -1283,29 +1292,29 @@
       syncAutoExpandButton();
 
       const allTasks = Array.isArray(latest.tasks) ? latest.tasks : [];
-      const nextAttention = new Map();
-      let hasFreshInitialAttention = false;
+      const nextExpandable = new Map();
+      let hasFreshInitialNotice = false;
       for (const t of allTasks) {
-        if (!isAttentionTask(t)) continue;
+        if (!isAutoExpandTask(t)) continue;
         const key = `${t.kind || 'task'}:${t.id}`;
-        const sig = `${t.status || ''}:${Number(t.updated_at || 0)}:${t.activity || ''}`;
-        nextAttention.set(key, sig);
-        if (Number(t.elapsed_sec ?? 999) <= 30) hasFreshInitialAttention = true;
+        const sig = `${t.bucket || ''}:${t.status || ''}:${Number(t.updated_at || 0)}:${t.activity || ''}`;
+        nextExpandable.set(key, sig);
+        if (Number(t.elapsed_sec ?? 999) <= 30) hasFreshInitialNotice = true;
       }
 
-      let hasNewAttention = false;
+      let hasNewNotice = false;
       if (!hasInitialSnapshot) {
         hasInitialSnapshot = true;
-        if (hasFreshInitialAttention) hasNewAttention = true;
+        if (hasFreshInitialNotice) hasNewNotice = true;
       } else {
-        for (const [key, sig] of nextAttention.entries()) {
+        for (const [key, sig] of nextExpandable.entries()) {
           if (!seenAttention.has(key) || seenAttention.get(key) !== sig) {
-            hasNewAttention = true;
+            hasNewNotice = true;
             break;
           }
         }
       }
-      seenAttention = nextAttention;
+      seenAttention = nextExpandable;
 
       const run = Number(latest.running_count || 0);
       const pend = Number(latest.pending_count || 0);
@@ -1357,11 +1366,11 @@
       footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 提醒 ${rev}`;
       measureDrawerHeight();
 
-      if (hasNewAttention && autoExpandEnabled) {
+      if (hasNewNotice && autoExpandEnabled) {
         autoExpandedByAttention = true;
         lastAutoExpandAt = Date.now();
         setOpen(true);
-      } else if (autoExpandedByAttention && nextAttention.size === 0 && !isPointerInside) {
+      } else if (autoExpandedByAttention && nextExpandable.size === 0 && !isPointerInside) {
         autoExpandedByAttention = false;
         setOpen(false);
       } else if (expanded) {

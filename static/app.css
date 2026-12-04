@@ -3246,19 +3246,24 @@ html[data-theme="dark"] .mc-sheet-opt.is-caution .mc-sheet-ico,html[data-theme="
   box-shadow: none;
   margin-bottom: 0;
 }
-.sidebar .sb-rail-btn.is-work-featured .icon-color,
-.sidebar .sb-rail-btn#notchPetToggle .icon-color {
+.sidebar .sb-rail-btn.is-work-featured .icon-color {
   width: 21px;
   height: 21px;
   transition: filter .14s ease, opacity .14s ease;
 }
+.sidebar .sb-rail-btn#notchPetToggle .icon-color {
+  width: 19px;
+  height: 19px;
+  transition: opacity .14s ease, transform .14s ease;
+}
+.sidebar .sb-rail-btn#notchPetToggle:hover .icon-color {
+  transform: scale(1.06);
+}
 .sidebar .sb-rail-btn#notchPetToggle:not(.is-pet-on) .icon-color {
-  filter: grayscale(0.85);
-  opacity: 0.56;
+  opacity: 0.42;
 }
 .sidebar .sb-rail-btn#notchPetToggle:not(.is-pet-on):hover .icon-color {
-  filter: grayscale(0.45);
-  opacity: 0.85;
+  opacity: 0.78;
 }
 .sidebar .sb-rail-btn.is-work-featured:hover {
   background: var(--sb-hover-bg);

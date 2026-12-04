@@ -235,7 +235,31 @@ def run() -> None:
                     )
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
 
-                    # 5) Hover open -> click in-island auto-expand switch OFF -> verify IPC & non-expansion on new pending
+                    # 4b) Task finishes into completed 'review' delivery while auto_expand=true -> MUST auto-expand!
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 0, attention_count: 0, pending_count: 0, blocked_count: 0, review_count: 1,
+                          tasks: [{
+                            id: 't-done-9', kind: 'task', bucket: 'review', status: 'review',
+                            title: '这里不太合适', agent: 'antigravity', agent_label: 'Antigravity',
+                            activity: '已交付 · 点击查看', updated_at: 1700000180, elapsed_sec: 1
+                          }],
+                        })"""
+                    )
+                    np.wait_for_timeout(440)
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "review"
+                    assert np.locator("#statusIndicator").get_attribute("data-status-label") == "新交付 · 1"
+                    np.screenshot(path=str(out_dir / "02c-notch-auto-expanded-review.png"))
+                    # Clicking the completed delivery card dismisses it and collapses cleanly
+                    np.locator('[data-tid="t-done-9"]').click()
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "idle"
+                    np.locator("#island").dispatch_event("mouseleave")
+                    np.wait_for_timeout(300)
+
+                    # 5) Hover open -> click in-island auto-expand switch OFF -> verify IPC & non-expansion on new pending/review
                     np.locator("#island").hover()
                     np.wait_for_timeout(120)
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
@@ -267,6 +291,20 @@ def run() -> None:
                     assert np.locator("#bar").inner_text().strip() == "1"
                     np.screenshot(path=str(out_dir / "03b-notch-collapsed-attention.png"))
 
+                    # New completed review item while auto_expand=false -> must NOT auto-expand
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: false,
+                          running_count: 0, attention_count: 0, pending_count: 0, blocked_count: 0, review_count: 1,
+                          tasks: [{
+                            id: 't-done-off-1', kind: 'task', bucket: 'review', status: 'review',
+                            title: '关闭自动展开后的新交付', agent: 'codex', agent_label: 'Codex',
+                            activity: '已交付 · 点击查看', updated_at: 1700000210, elapsed_sec: 1
+                          }],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+
                     # 6) Non-notch display compact pill preview
                     np.evaluate(
                         """() => window.__veecoNotchTest.applyGeometry({
@@ -295,6 +333,7 @@ def run() -> None:
 
                     p.goto(base)
                     p.locator("#sidebar").wait_for(state="visible")
+                    assert p.locator("#notchPetToggle .icon-pet-mochi").count() == 1
                     p.get_by_role("button", name="接入与设置").click()
                     p.locator("#settingsModalRoot").wait_for(state="visible")
                     p.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-appearance"]').click()

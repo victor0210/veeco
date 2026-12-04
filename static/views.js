@@ -86,8 +86,8 @@ const ICONS = {
     gemini: '<svg class="icon" viewBox="0 0 24 24"><path d="M12 2.5c.9 5.1 4.4 8.6 9.5 9.5-5.1.9-8.6 4.4-9.5 9.5-.9-5.1-4.4-8.6-9.5-9.5 5.1-.9 8.6-4.4 9.5-9.5z"/></svg>',
     deepseek: '<svg class="icon" viewBox="0 0 24 24"><path d="M3 13c2.5-5 6-7 10.5-6.5 3.6.4 6.2 2.4 7.5 5.5-2.1-.6-4.1-.2-5.7 1.1-1.9 1.6-4.1 2.9-7.1 2.9-2.2 0-3.9-1-5.2-3z"/><circle cx="14.5" cy="10.5" r="1" fill="currentColor" stroke="none"/></svg>',
     server: '<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/></svg>',
-    pet: '<svg class="icon" viewBox="0 0 24 24"><path d="M5 10c0-2.8 3.1-5 7-5s7 2.2 7 5v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4v-5z"/><path d="M7.5 6.5L6 3.5l3.5 1.5M16.5 6.5L18 3.5l-3.5 1.5"/><circle cx="9.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="11.5" r="1" fill="currentColor" stroke="none"/><path d="M10.5 14.5c.9.7 2.1.7 3 0"/></svg>',
-    petColor: '<svg class="icon-color" viewBox="0 0 24 24" aria-hidden="true"><path d="M5.4 9.5L4.5 4.4c-.14-.76.64-1.34 1.32-.98l4.5 2.4z" fill="#F59E0B"/><path d="M18.6 9.5l.9-5.1c.14-.76-.64-1.34-1.32-.98l-4.5 2.4z" fill="#F59E0B"/><path d="M6.3 8.1l-.55-2.6 2.55 1.35z" fill="#FDA4AF"/><path d="M17.7 8.1l.55-2.6-2.55 1.35z" fill="#FDA4AF"/><path d="M4.2 11.4c0-3.3 3.4-5.9 7.8-5.9s7.8 2.6 7.8 5.9v3.6a4.8 4.8 0 0 1-4.8 4.8H9a4.8 4.8 0 0 1-4.8-4.8v-3.6z" fill="#FBBF24"/><path d="M6.4 13.8c0-1.9 2.5-3.3 5.6-3.3s5.6 1.4 5.6 3.3v1.3a3.6 3.6 0 0 1-3.6 3.6h-4a3.6 3.6 0 0 1-3.6-3.6v-1.3z" fill="#FEF3C7"/><circle cx="7.4" cy="14.1" r="1.35" fill="#FB7185" opacity="0.58"/><circle cx="16.6" cy="14.1" r="1.35" fill="#FB7185" opacity="0.58"/><circle cx="9.2" cy="11.8" r="1.3" fill="#1E293B"/><circle cx="14.8" cy="11.8" r="1.3" fill="#1E293B"/><circle cx="9.6" cy="11.35" r="0.42" fill="#FFFFFF"/><circle cx="15.2" cy="11.35" r="0.42" fill="#FFFFFF"/><path d="M11.15 13.75h1.7l-.85.85z" fill="#F43F5E"/><path d="M10.1 15.1c.95.85 2.85.85 3.8 0" fill="none" stroke="#92400E" stroke-width="1.35" stroke-linecap="round"/></svg>',
+    pet: '<svg class="icon" viewBox="0 0 24 24"><path d="M2.8 14.8C2.5 8.8 6.6 4.4 12.4 4.2C18.2 4.0 21.6 8.2 21.2 14.5C20.9 18.8 17.7 20.4 12.0 20.4C6.3 20.4 3.1 18.9 2.8 14.8Z"/><g transform="rotate(-16 13 11.8)"><rect x="8.8" y="9.8" width="2.5" height="4.1" rx="1.25" fill="currentColor" stroke="none"/><rect x="14.2" y="9.8" width="2.5" height="4.1" rx="1.25" fill="currentColor" stroke="none"/></g></svg>',
+    petColor: '<svg class="icon-color icon-pet-mochi" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M2.8 14.8C2.5 8.8 6.6 4.4 12.4 4.2C18.2 4.0 21.6 8.2 21.2 14.5C20.9 18.8 17.7 20.4 12.0 20.4C6.3 20.4 3.1 18.9 2.8 14.8ZM8.59 11.88A1.4 1.4 0 0 1 11.29 11.10L11.81 12.92A1.4 1.4 0 0 1 9.11 13.70ZM14.19 10.48A1.4 1.4 0 0 1 16.89 9.70L17.41 11.52A1.4 1.4 0 0 1 14.71 12.30Z"/></svg>',
     terminal: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M12.5 14.5h4"/></svg>',
     globe: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>',
     plug: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-5 5v5M7 11a5 5 0 0 0 5 5"/></svg>',
@@ -102,7 +102,7 @@ const ICONS = {
     slashBox: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9.5 16.5l5-9"/></svg>',
     wrapLines: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M16 15l-3 3 3 3M3 18h7"/></svg>',
     minimize: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>',
-    quoteReply: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>'
+    quoteReply: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M10 11H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v6c0 2.67-1.33 4.33-4 5"/><path d="M19 11h-4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v6c0 2.67-1.33 4.33-4 5"/></svg>'
   };
 function tr(key,params={},fallback=''){
   return typeof t==='function'?t(key,params,fallback):(fallback||key);
@@ -5841,7 +5841,7 @@ function settingsView(opts={}){
     icon:ICONS.pet,
     name:'刘海屏 Agent 桌宠',
     tag:notchOn?'桌面常驻':'已隐藏',
-    desc:'在 Mac 顶部刘海或状态栏以像素小人实时展示各 Agent 状态，悬停看动态、点击直达任务',
+    desc:'在 Mac 顶部刘海或状态栏以灵动岛桌宠实时展示各 Agent 状态，悬停看动态、点击直达任务',
     tone:notchOn?'ok':'off',
     hideChip:true,
     label:notchOn?'已开启':'已隐藏',
@@ -5849,9 +5849,9 @@ function settingsView(opts={}){
   };
   const notchAutoExpandRow={
     icon:ICONS.bell,
-    name:'刘海桌宠 · 新待处理消息自动展开',
+    name:'刘海桌宠 · 新待处理与完成自动展开',
     tag:notchAutoExpand?'默认展开':'仅悬停展开',
-    desc:notchOn?'收到新的待审批方案、待答复提问、待确认线索或执行受阻消息时，灵动岛自动展开提醒':'请先开启「刘海屏 Agent 桌宠」，开启后收到新的待处理消息将自动展开提醒',
+    desc:notchOn?'收到新的待审批方案、待答复提问、受阻提醒或任务完成新交付时，灵动岛自动展开提醒':'请先开启「刘海屏 Agent 桌宠」，开启后收到新待处理或完成交付将自动展开提醒',
     tone:(notchOn&&notchAutoExpand)?'ok':'off',
     hideChip:true,
     label:notchAutoExpand?'自动展开':'已关闭',
