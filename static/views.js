@@ -5027,6 +5027,91 @@ function classifyInlineCodeKind(rawCode){
   }
   return '';
 }
+function stabilizeStreamingMarkdown(rawText){
+  const raw=String(rawText||'').replace(/\r/g,'');
+  if(!raw)return '';
+  const lines=raw.split('\n');
+  let inFence=false;
+  let fenceLineIdx=-1;
+  for(let i=0;i<lines.length;i++){
+    if(lines[i].trim().startsWith('```')){
+      if(!inFence){inFence=true;fenceLineIdx=i;}
+      else{inFence=false;fenceLineIdx=-1;}
+    }
+  }
+  if(inFence){
+    // Inside an open fenced code/diff block: strip partial closing backtick line (` or ``) so it does not flash inside code.
+    if(lines.length-1>fenceLineIdx&&/^\s*`{1,2}\s*$/.test(lines[lines.length-1])){
+      lines.pop();
+    }
+    return lines.join('\n');
+  }
+  // Outside code fences: suppress unstable trailing block openers that would flash as plain <p> then jump into cards/headings/tables.
+  while(lines.length){
+    const tailTrim=lines[lines.length-1].trim();
+    if(!tailTrim)break;
+    if(/^`{1,2}$/.test(tailTrim)||/^#{1,6}$/.test(tailTrim)||/^[-*+]$/.test(tailTrim)||/^\d+\.$/.test(tailTrim)){
+      lines.pop();
+      continue;
+    }
+    // Partial table separator right after a pipe header row -> auto-complete separator so table mounts on first frame.
+    if(lines.length>=2&&lines[lines.length-2].includes('|')&&/^\|?[\s:-]+\|?[\s|:-]*$/.test(tailTrim)&&!lines[lines.length-2].trim().startsWith('>')){
+      if(!/^\|?\s*:?-{3,}:?\s*\|/.test(tailTrim)){
+        const cols=Math.max(2,lines[lines.length-2].trim().replace(/^\||\|$/g,'').split('|').length);
+        lines[lines.length-1]='| '+Array.from({length:cols},()=>'---').join(' | ')+' |';
+      }
+      break;
+    }
+    // Standalone unconfirmed pipe header row (no separator line yet, previous line not a table row) -> hold 1 line to avoid <p> -> <table> jump.
+    const prevLine=lines.length>=2?lines[lines.length-2].trim():'';
+    if(/^\s*\|?.+\|.+\|?\s*$/.test(lines[lines.length-1])&&!prevLine.includes('|')&&!/^[-*+]\s|^\d+\.\s/.test(tailTrim)){
+      lines.pop();
+      continue;
+    }
+    break;
+  }
+  if(!lines.length)return '';
+  let last=lines[lines.length-1];
+  // 1) Strip/stabilize unclosed markdown image or link at tail so 120-char raw `(file:///...)` URLs never explode and collapse.
+  last=last.replace(/!\[[^\]]*\]\([^)\n]*$/,'').replace(/!\[[^\]]*$/,'');
+  last=last.replace(/\[([^\]]+)\]\([^)\n]*$/,'$1');
+  // 2) Stabilize unclosed inline backtick spans on the active trailing line.
+  const tickRuns=[];
+  const tickRe=/`+/g;
+  let tm;
+  while((tm=tickRe.exec(last))!==null){
+    tickRuns.push({idx:tm.index,len:tm[0].length});
+  }
+  let openTick=null;
+  for(const r of tickRuns){
+    if(!openTick)openTick=r;
+    else if(r.len===openTick.len)openTick=null;
+  }
+  if(openTick){
+    const afterOpen=last.slice(openTick.idx+openTick.len);
+    if(!afterOpen.trim()){
+      last=last.slice(0,openTick.idx);
+    }else{
+      last=last+'`'.repeat(openTick.len);
+    }
+  }
+  // 3) Auto-close unclosed **bold**, ~~del~~, ==mark== outside backtick spans on the active trailing line.
+  const outsideCode=last.replace(/(`+)(?!`)(.+?)(?<!`)\1(?!`)/g,'');
+  for(const delim of ['**','~~','==']){
+    const escD=delim.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const count=(outsideCode.match(new RegExp(escD,'g'))||[]).length;
+    if(count%2===1){
+      const lastPos=last.lastIndexOf(delim);
+      if(lastPos>=0){
+        const afterD=last.slice(lastPos+delim.length);
+        if(!afterD.trim())last=last.slice(0,lastPos);
+        else last=last+delim;
+      }
+    }
+  }
+  lines[lines.length-1]=last;
+  return lines.join('\n');
+}
 function markdown(text){
   const lines=String(text).replace(/\r/g,'').split('\n'),html=[];
   const inline=rawText=>{
@@ -5108,7 +5193,7 @@ function markdown(text){
       while(i<lines.length&&!lines[i].trim().startsWith('```'))code.push(lines[i++]);
       if(i<lines.length&&lines[i].trim().startsWith('```'))i++;
       const codeStr=code.join('\n');
-      const isDiff=lang==='diff'||lang==='patch'||(!lang&&(/^(?:diff --git |---\s+\S)/m.test(codeStr)&&/^\+\+\+\s+\S/m.test(codeStr)&&/^@@\s+/m.test(codeStr)));
+      const isDiff=lang==='diff'||lang==='patch'||(!lang&&(/^(?:diff --git |---\s+a\/)/m.test(codeStr)||(/^(?:diff --git |---\s+\S)/m.test(codeStr)&&/^\+\+\+\s+\S/m.test(codeStr)&&/^@@\s+/m.test(codeStr))));
       if(isDiff){
         html.push(renderDiffBlock(codeStr));
       }else{

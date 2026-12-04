@@ -226,3 +226,37 @@ test('markdown parses CommonMark double-backtick inline code without breaking bo
   assert.match(out,/<code class="md-inline-code">\.md-file-ref<\/code>/);
   assert.doesNotMatch(out,/<code class="md-inline-code">\s*<\/code>/);
 });
+
+test('stabilizeStreamingMarkdown suppresses unclosed URL/backtick/bold/table/fence reflow flashes',()=>{
+  // 1) Unclosed markdown link URL must not dump raw `(file:///...)`
+  const unclosedLink='已追加至 [产品工程记录.md:2497-2500](file:///Users/humengtao/Documents/ChatGPT/apliot/docs/产品工程';
+  const linkHtml=box.markdown(box.stabilizeStreamingMarkdown(unclosedLink));
+  assert.doesNotMatch(linkHtml,/file:\/\/\//);
+  assert.match(linkHtml,/产品工程记录\.md:2497-2500/);
+
+  // 2) Unclosed inline backtick auto-closes into code pill immediately (no plain text -> chip jump)
+  const unclosedCode='执行命令 `node --check static/';
+  const codeHtml=box.markdown(box.stabilizeStreamingMarkdown(unclosedCode));
+  assert.match(codeHtml,/<code class="md-inline-code is-cmd">node --check static\/<\/code>/);
+
+  // 3) Lone trailing backtick stripped so stray ` does not flash
+  assert.equal(box.stabilizeStreamingMarkdown('已完成 `').trim(),'已完成');
+
+  // 4) Unclosed **bold** renders bold immediately from first char
+  const unclosedBold='结论：**验证与实机';
+  const boldHtml=box.markdown(box.stabilizeStreamingMarkdown(unclosedBold));
+  assert.match(boldHtml,/<strong>验证与实机<\/strong>/);
+
+  // 5) Partial block openers (` `` `, `###`, unconfirmed pipe table header) held cleanly
+  assert.equal(box.stabilizeStreamingMarkdown('第一段\n``'),'第一段');
+  assert.equal(box.stabilizeStreamingMarkdown('第一段\n###'),'第一段');
+  assert.equal(box.stabilizeStreamingMarkdown('第一段\n| 列1 | 列2 |'),'第一段');
+
+  // 6) Partial table separator auto-completes into real <table> immediately
+  const partialTbl=box.markdown(box.stabilizeStreamingMarkdown('| 列1 | 列2 |\n|---'));
+  assert.match(partialTbl,/<table class="doc-table is-two-col">/);
+
+  // 7) Untagged diff block renders as diff card from line 1 (never morphs code -> diff mid-stream)
+  const partialDiff=box.markdown(box.stabilizeStreamingMarkdown('```\n--- a/static/app.css\n+++ b/static/app.css\n-.old{color:red}'));
+  assert.match(partialDiff,/class="md-diff-card"/);
+});

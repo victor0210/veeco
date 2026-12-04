@@ -482,6 +482,60 @@ def main() -> None:
             assert "哈哈，打个招呼" in final_stream_check["finalText"], final_stream_check
             page.screenshot(path=str(out_dir / "05b-live-final-no-caret-dark.png"))
 
+            #    5c+) Streaming markdown stability: settled diff card & earlier <li> nodes stay untouched in DOM
+            #         while trailing bullet streams, and unclosed link/backtick/bold never flash raw markup!
+            stream_stability = page.evaluate("""(tid) => {
+              const st = liveTaskStreams.get(tid);
+              const baseMd = [
+                '```diff',
+                '--- a/static/app.css',
+                '+++ b/static/app.css',
+                '@@ -1,2 +1,2 @@',
+                '-.old { width: 16px; }',
+                '+.new { width: 20px; }',
+                '```',
+                '',
+                '### 验证与实机状态',
+                '- **离线回归**：`node --check static/*.js` 全通。',
+                '- **工程记录**：已追加至 [产品工程记录.md:2497-2500](file:///Users/humengtao/Documents/ChatGPT/apliot/docs/产品工程',
+              ].join('\\n');
+              st.blocks = [{ type: 'text', role: 'final', text: baseMd }];
+              st.text = baseMd;
+              st.shownLen = baseMd.length;
+              st._textClosed = false;
+              patchLiveTaskStreamDom(tid);
+              const draft = document.getElementById('sessionLiveDraft');
+              const diffBefore = draft.querySelector('.md-diff-card');
+              const li0Before = draft.querySelector('ul > li');
+              const partialText = draft.innerText || '';
+              // Advance trailing bullet with closed link + unclosed backtick
+              const nextMd = baseMd + '记录.md#L2497-L2500)，本地提交 `8b6aafb';
+              st.blocks[0].text = nextMd;
+              st.text = nextMd;
+              st.shownLen = nextMd.length;
+              patchLiveTaskStreamDom(tid);
+              const diffAfter = draft.querySelector('.md-diff-card');
+              const li0After = draft.querySelector('ul > li');
+              const codeInTail = [...draft.querySelectorAll('ul > li:last-child code.md-inline-code')].pop()?.textContent?.trim() || '';
+              // Verify _advanceStreamShownLen never slices inside an already-complete [label](url)
+              const sampleFull = '见 [产品工程记录.md](file:///Users/humengtao/docs/产品工程记录.md) 完毕';
+              const advanced = _advanceStreamShownLen(sampleFull, 0);
+              const sliced = sampleFull.slice(0, advanced);
+              return {
+                hasDiff: Boolean(diffBefore),
+                sameDiffCard: diffBefore === diffAfter,
+                sameFirstLi: li0Before === li0After,
+                rawUrlLeaked: partialText.includes('file:///'),
+                codeInTail,
+                snappedCompleteLink: sliced.includes(')') || !sliced.includes(']('),
+              };
+            }""", live_tid)
+            assert stream_stability["hasDiff"] and stream_stability["sameDiffCard"], stream_stability
+            assert stream_stability["sameFirstLi"], stream_stability
+            assert not stream_stability["rawUrlLeaked"], stream_stability
+            assert stream_stability["codeInTail"] == "8b6aafb", stream_stability
+            assert stream_stability["snappedCompleteLink"], stream_stability
+
             #    5d) Multi-round task: Round 1's screenshots MUST stay attached to Round 1 in `.turn-history-thread`
             #        ABOVE Round 2's user bubble ("你好你好"), NEVER leaked below Round 2's "Codex 思考中"!
             page.evaluate("async (tid) => { await openSession('task', tid); }", multi_tid)

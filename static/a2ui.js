@@ -602,8 +602,12 @@ function renderA2uiSurface(block, opts = {}) {
 }
 
 function renderA2uiProseHtml(text, flow = 'brief', opts = {}) {
-  const raw = String(text || '');
+  let raw = String(text || '');
   if (!raw.trim()) return '';
+  if (opts.isStreaming && typeof stabilizeStreamingMarkdown === 'function') {
+    raw = stabilizeStreamingMarkdown(raw);
+    if (!raw.trim()) return '';
+  }
   if (opts.renderRichText && typeof renderOfficeRichText === 'function') {
     return renderOfficeRichText(flow || 'brief', raw);
   }
@@ -611,6 +615,54 @@ function renderA2uiProseHtml(text, flow = 'brief', opts = {}) {
     return markdown(raw);
   }
   return `<p>${esc(raw)}</p>`;
+}
+
+/**
+ * In-place child differ for a streaming `.a2ui-prose-seg`: preserves already-settled
+ * paragraphs, headings, code cards, diff cards, and earlier `<li>` items untouched in DOM
+ * so horizontal scroll, text selection, and layout stay completely stable while trailing text streams.
+ */
+function a2uiPatchProseChildren(segEl, innerHtml) {
+  if (!segEl) return;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = String(innerHtml || '').trim();
+  const nextChildren = Array.from(tpl.content.children);
+  const patchListInPlace = (curList, nextList) => {
+    const nextItems = Array.from(nextList.children);
+    while (curList.children.length > nextItems.length) {
+      curList.lastElementChild.remove();
+    }
+    for (let j = 0; j < nextItems.length; j++) {
+      const curLi = curList.children[j];
+      const nextLi = nextItems[j];
+      if (!curLi) {
+        curList.appendChild(nextLi);
+      } else if (curLi.outerHTML !== nextLi.outerHTML) {
+        curLi.replaceWith(nextLi);
+      }
+    }
+  };
+  while (segEl.children.length > nextChildren.length) {
+    segEl.lastElementChild.remove();
+  }
+  for (let i = 0; i < nextChildren.length; i++) {
+    const curChild = segEl.children[i];
+    const nextChild = nextChildren[i];
+    if (!curChild) {
+      segEl.appendChild(nextChild);
+    } else if (curChild.outerHTML === nextChild.outerHTML) {
+      // Already settled block (diff card, code card, heading, paragraph, list): keep exact DOM node!
+      continue;
+    } else if (
+      (curChild.tagName === 'UL' || curChild.tagName === 'OL')
+      && curChild.tagName === nextChild.tagName
+      && curChild.className === nextChild.className
+    ) {
+      patchListInPlace(curChild, nextChild);
+    } else {
+      curChild.replaceWith(nextChild);
+    }
+  }
 }
 
 /**
@@ -843,7 +895,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     const visibleTxt = fullTxt.slice(0, shownLen);
     if (!visibleTxt.trim()) return '';
     const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true, opts);
-    return `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>${isLive ? a2uiRenderLiveTailHtml(tailSpec) : ''}`;
+    return `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true, isStreaming: isLive })}</div>${isLive ? a2uiRenderLiveTailHtml(tailSpec) : ''}`;
   }
 
   let lastSettledIdx = -1;
@@ -890,9 +942,10 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     }
   });
 
-  const bodyHtml = parts.map(item => {
+  const bodyHtml = parts.map((item, pIdx) => {
     if (!item.isText) return item.html.replace(/^<([a-z0-9-]+)/i, `<$1 data-live-key="${esc(item.key)}"`);
-    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(item.key)}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}</div>`;
+    const isActiveSeg = isLive && pIdx === parts.length - 1 && !trailingToolBlocks.length && !st._textClosed;
+    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(item.key)}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true, isStreaming: isActiveSeg })}</div>`;
   }).join('');
 
   if (isLive && (parts.length || trailingToolBlocks.length)) {
@@ -935,8 +988,10 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
       desired.push({
         key: 'b:0',
         kind: 'text',
-        sig: `t:final:${visibleTxt.length}:${visibleTxt.slice(0, 24)}:${visibleTxt.slice(-24)}`,
-        render: () => `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>`,
+        role: 'final',
+        sig: `t:final:${isLive ? 1 : 0}:${visibleTxt.length}:${visibleTxt.slice(0, 24)}:${visibleTxt.slice(-24)}`,
+        renderInner: () => renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true, isStreaming: isLive }),
+        render: () => `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true, isStreaming: isLive })}</div>`,
       });
       if (isLive) {
         const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true, opts);
@@ -991,11 +1046,14 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
         budget = Math.max(0, budget - raw.length - 2);
         if (!take.trim()) return;
         const role = blk.role || 'final';
+        const isActiveSeg = isLive && idx === blocks.length - 1 && !st._textClosed;
         desired.push({
           key,
           kind: 'text',
-          sig: `t:${role}:${take.length}:${take.slice(0, 24)}:${take.slice(-24)}`,
-          render: () => `<div class="a2ui-prose-seg reading${role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(key)}">${renderA2uiProseHtml(take, flow, { renderRichText: true })}</div>`,
+          role,
+          sig: `t:${role}:${isActiveSeg ? 1 : 0}:${take.length}:${take.slice(0, 24)}:${take.slice(-24)}`,
+          renderInner: () => renderA2uiProseHtml(take, flow, { renderRichText: true, isStreaming: isActiveSeg }),
+          render: () => `<div class="a2ui-prose-seg reading${role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(key)}">${renderA2uiProseHtml(take, flow, { renderRichText: true, isStreaming: isActiveSeg })}</div>`,
         });
         return;
       }
@@ -1084,6 +1142,12 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
           if (drawer) drawer.remove();
           if (node.open) node.open = false;
           node.dataset.tailDrawerSig = '';
+        }
+      } else if (item.kind === 'text' && node.classList.contains('a2ui-prose-seg')) {
+        if (node.dataset.liveSig !== item.sig) {
+          node.classList.toggle('is-commentary', item.role === 'commentary');
+          a2uiPatchProseChildren(node, item.renderInner());
+          node.dataset.liveSig = item.sig;
         }
       } else if (node.dataset.liveSig !== item.sig) {
         const html = item.render();

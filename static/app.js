@@ -475,6 +475,49 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
     draftEl.innerHTML='';
   }
 }
+function _advanceStreamShownLen(fullTxt,curLen){
+  const gap=fullTxt.length-curLen;
+  if(gap<=0)return curLen;
+  const step=gap<=18?gap:(gap<=120?Math.max(6,Math.ceil(gap*0.28)):Math.ceil(gap*0.42));
+  let nextLen=Math.min(fullTxt.length,curLen+step);
+  if(nextLen>=fullTxt.length)return fullTxt.length;
+  // Never slice inside an already-complete inline token ([label](url), `code`, **bold**) present in fullTxt.
+  const lineStart=fullTxt.lastIndexOf('\n',Math.max(0,nextLen-1))+1;
+  const lineEndIdx=fullTxt.indexOf('\n',nextLen);
+  const lineEnd=lineEndIdx>=0?lineEndIdx:fullTxt.length;
+  const curLinePrefix=fullTxt.slice(lineStart,nextLen);
+  // 1) Inside [label](url...) where closing ')' already exists on this line
+  const openLinkM=curLinePrefix.match(/!?\[[^\]\n]+\]\([^)\n]*$/);
+  if(openLinkM){
+    const closeParen=fullTxt.indexOf(')',nextLen);
+    if(closeParen>=0&&closeParen<=lineEnd&&(closeParen-nextLen)<=220){
+      return closeParen+1;
+    }
+  }
+  // 2) Inside unclosed `code` where matching closing backticks already exist on this line
+  const tickRe=/`+/g;
+  let openTick=null,tm;
+  while((tm=tickRe.exec(curLinePrefix))!==null){
+    if(!openTick)openTick={idx:tm.index,len:tm[0].length};
+    else if(tm[0].length===openTick.len)openTick=null;
+  }
+  if(openTick){
+    const closer='`'.repeat(openTick.len);
+    const closeTick=fullTxt.indexOf(closer,nextLen);
+    if(closeTick>=0&&closeTick<=lineEnd&&(closeTick-nextLen)<=120){
+      return closeTick+openTick.len;
+    }
+  }
+  // 3) Inside unclosed **bold** where closing '**' already exists on this line
+  const boldCount=(curLinePrefix.replace(/`+[^`]*`+/g,'').match(/\*\*/g)||[]).length;
+  if(boldCount%2===1){
+    const closeBold=fullTxt.indexOf('**',nextLen);
+    if(closeBold>=0&&closeBold<=lineEnd&&(closeBold-nextLen)<=64){
+      return closeBold+2;
+    }
+  }
+  return nextLen;
+}
 function patchLiveTaskStreamDom(tid){
   const st=liveTaskStreams.get(tid);
   if(!st)return false;
@@ -482,8 +525,7 @@ function patchLiveTaskStreamDom(tid){
   if(typeof st.shownLen!=='number'||st.shownLen>fullTxt.length)st.shownLen=fullTxt.length;
   const gap=fullTxt.length-st.shownLen;
   if(gap>0){
-    const step=gap<=18?gap:(gap<=120?Math.max(6,Math.ceil(gap*0.28)):Math.ceil(gap*0.42));
-    st.shownLen=Math.min(fullTxt.length,st.shownLen+step);
+    st.shownLen=_advanceStreamShownLen(fullTxt,st.shownLen);
   }
   _patchStreamDraftTarget(document.getElementById('sessionLiveDraft'),document.getElementById('sessionScroll'),tid,fullTxt,st);
   _patchStreamDraftTarget(document.getElementById('officeBriefingLiveDraft'),document.querySelector('#officeBriefingBubble .briefing-body'),tid,fullTxt,st);
