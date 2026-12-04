@@ -907,11 +907,8 @@ function _buildLiveBodyHtml(isInline) {
             </div>
           </div>
           <div id="apLiveAnnComposer" class="ap-live-ann-composer">
-            <input id="apLiveAnnInput" class="ap-live-ann-input" type="text" placeholder="添加修改意见…" autocomplete="off" aria-label="输入页面批注意见">
-            <button type="button" class="ap-live-ann-ico-btn" data-ann-cmd="pin" title="暂存批注点并继续标注 (⌘Enter)">+ 暂存</button>
-            <button type="button" class="ap-live-ann-ico-btn" data-ann-cmd="attach" title="将选区与意见带入 Veeco 输入框">带入</button>
-            <button type="button" class="ap-live-ann-ico-btn" data-ann-cmd="delete" title="删除此标注" aria-label="删除此标注">×</button>
-            <button type="button" class="ap-live-ann-send-btn" data-ann-cmd="send" title="直接发送到当前对话 (Enter)" aria-label="发送到当前对话">↑</button>
+            <input id="apLiveAnnInput" class="ap-live-ann-input" type="text" placeholder="添加批注…" autocomplete="off" aria-label="输入页面批注意见">
+            <button type="button" class="ap-live-ann-send-btn" data-ann-cmd="send" title="直接发送到当前对话 (Enter) · 点击他处可继续标下一处" aria-label="发送到当前对话">↑</button>
           </div>
         </div>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>

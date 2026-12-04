@@ -327,28 +327,24 @@ def main() -> None:
             assert ann_btn.get_attribute("aria-pressed") == "true"
             assert page.locator("#apLiveAnnLayer").is_visible()
 
-            # 2. Click element inside canvas -> verify #1 pin + floating composer
+            # 2. Click element inside canvas -> verify #1 pin + sleek single-button floating pill
             box = page.locator("#apLiveViewportWrap").bounding_box()
             assert box is not None
             page.mouse.click(box["x"] + box["width"] * 0.68, box["y"] + box["height"] * 0.33)
             page.wait_for_selector("#apLiveAnnComposer.is-show", timeout=4000)
+            assert page.locator("#apLiveAnnComposer button").count() == 1, "Floating pill should only have the send (↑) button"
             page.fill("#apLiveAnnInput", "主按钮改为克制中性深墨色，不要荧光绿")
             page.screenshot(path=str(out_dir / "01_annotate_light.png"))
 
-            # 3. Pin #1 and continue -> verify batch bar appears
-            page.click('[data-ann-cmd="pin"]')
-            page.wait_for_timeout(150)
-            assert page.locator("#apLiveAnnBatch").is_visible()
-            assert "已标 1 处" in page.locator("#apLiveAnnBatchCount").inner_text()
-
-            # 4. Drag marquee rectangle -> verify #2 area pin + composer opens
+            # 3. Drag marquee rectangle directly -> auto-pins #1 and creates #2 area pin
             page.mouse.move(box["x"] + box["width"] * 0.08, box["y"] + box["height"] * 0.48)
             page.mouse.down()
             page.mouse.move(box["x"] + box["width"] * 0.62, box["y"] + box["height"] * 0.72, steps=6)
             page.mouse.up()
             page.wait_for_selector("#apLiveAnnComposer.is-show", timeout=4000)
-            page.fill("#apLiveAnnInput", "三列卡片间距再收紧 4px，标题字重统一")
+            assert page.locator("#apLiveAnnBatch").is_visible()
             assert "已标 1 处" in page.locator("#apLiveAnnBatchCount").inner_text()
+            page.fill("#apLiveAnnInput", "三列卡片间距再收紧 4px，标题字重统一")
 
             # Switch to dark mode to verify dark skin contrast and visual polish
             page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
@@ -357,8 +353,8 @@ def main() -> None:
             page.evaluate("() => document.documentElement.setAttribute('data-theme', 'light')")
             page.wait_for_timeout(120)
 
-            # 5. Test Space passthrough toggle (when composer closed)
-            page.click('[data-ann-cmd="pin"]')
+            # 4. Commit #2 with Meta+Enter -> batch bar shows 2 pinned items, then test Space passthrough
+            page.locator("#apLiveAnnInput").press("Meta+Enter")
             page.wait_for_timeout(120)
             assert "已标 2 处" in page.locator("#apLiveAnnBatchCount").inner_text()
             page.keyboard.down("Space")
@@ -411,9 +407,12 @@ def main() -> None:
             page.evaluate(injector_src)
             page.wait_for_timeout(120)
             assert page.locator("#veecoAnnRoot").count() == 1
+            assert page.locator("#veecoAnnComposer button").count() == 1
             assert page.evaluate("() => document.querySelectorAll('#veecoAnnRoot [style]').length") == 0
             page.evaluate("() => window.__veecoAnnDestroy && window.__veecoAnnDestroy()")
             assert page.locator("#veecoAnnRoot").count() == 0
+            main_src = Path("desktop/electron/main.js").read_text(encoding="utf-8")
+            assert "Math.round(lastBounds.x * zoom)" in main_src and "Math.round(lastBounds.width * zoom)" in main_src
 
             # 9. Zero visible bare <select>
             bare_selects = page.evaluate(

@@ -209,14 +209,14 @@ const ANNOTATOR_CSS = `
   pointer-events: auto !important;
   display: none !important;
   align-items: center !important;
-  gap: 6px !important;
-  min-width: 310px !important;
-  max-width: 440px !important;
-  padding: 6px 8px 6px 12px !important;
+  gap: 8px !important;
+  min-width: 240px !important;
+  max-width: 360px !important;
+  padding: 5px 6px 5px 14px !important;
   border-radius: 999px !important;
   background: #ffffff !important;
   color: #18181b !important;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(15, 23, 42, 0.1) !important;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.09) !important;
   z-index: 2147483647 !important;
 }
 #veecoAnnComposer.is-show {
@@ -224,38 +224,18 @@ const ANNOTATOR_CSS = `
 }
 #veecoAnnInput {
   flex: 1 1 auto !important;
-  min-width: 140px !important;
+  min-width: 160px !important;
   border: 0 !important;
   outline: none !important;
   background: transparent !important;
   color: #18181b !important;
   font-size: 13px !important;
   line-height: 1.4 !important;
-  padding: 4px 2px !important;
+  padding: 4px 0 !important;
   margin: 0 !important;
 }
 #veecoAnnInput::placeholder {
   color: #a1a1aa !important;
-}
-.veeco-ann-ico-btn {
-  appearance: none !important;
-  border: 0 !important;
-  background: transparent !important;
-  color: #52525b !important;
-  height: 28px !important;
-  padding: 0 8px !important;
-  border-radius: 999px !important;
-  font-size: 12px !important;
-  font-weight: 500 !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  cursor: pointer !important;
-  white-space: nowrap !important;
-}
-.veeco-ann-ico-btn:hover {
-  background: #f4f4f5 !important;
-  color: #18181b !important;
 }
 .veeco-ann-send-btn {
   appearance: none !important;
@@ -344,29 +324,14 @@ function buildAnnotatorScript(token) {
   const input = document.createElement('input');
   input.id = 'veecoAnnInput';
   input.type = 'text';
-  input.placeholder = '添加修改意见…';
+  input.placeholder = '添加批注…';
   input.autocomplete = 'off';
-  const pinBtn = document.createElement('button');
-  pinBtn.type = 'button';
-  pinBtn.className = 'veeco-ann-ico-btn';
-  pinBtn.title = '暂存批注点并继续标注 (⌘Enter)';
-  pinBtn.textContent = '+ 暂存';
-  const attachBtn = document.createElement('button');
-  attachBtn.type = 'button';
-  attachBtn.className = 'veeco-ann-ico-btn';
-  attachBtn.title = '将选区与意见带入 Veeco 输入框';
-  attachBtn.textContent = '带入';
-  const delBtn = document.createElement('button');
-  delBtn.type = 'button';
-  delBtn.className = 'veeco-ann-ico-btn';
-  delBtn.title = '删除此标注';
-  delBtn.textContent = '×';
   const sendBtn = document.createElement('button');
   sendBtn.type = 'button';
   sendBtn.className = 'veeco-ann-send-btn';
-  sendBtn.title = '直接发送到当前对话 (Enter)';
+  sendBtn.title = '带入并发送到当前对话 (Enter) · 点击他处可继续标下一处';
   sendBtn.textContent = '↑';
-  composer.append(input, pinBtn, attachBtn, delBtn, sendBtn);
+  composer.append(input, sendBtn);
 
   root.append(backdrop, hoverBox, hoverTag, dragBox, pinsLayer, banner, composer);
   (document.documentElement || document.body).appendChild(root);
@@ -812,23 +777,9 @@ function buildAnnotatorScript(token) {
       submitAll(true);
     }
   });
-  pinBtn.addEventListener('click', ev => {
-    ev.stopPropagation();
-    commitActiveText(true);
-    closeComposer(false);
-  });
-  attachBtn.addEventListener('click', ev => {
-    ev.stopPropagation();
-    submitAll(false);
-  });
   sendBtn.addEventListener('click', ev => {
     ev.stopPropagation();
     submitAll(true);
-  });
-  delBtn.addEventListener('click', ev => {
-    ev.stopPropagation();
-    if (activePinId) pins = pins.filter(p => p.id !== activePinId);
-    closeComposer(false);
   });
   batchAttachBtn.addEventListener('click', ev => { ev.stopPropagation(); submitAll(false); });
   batchSendBtn.addEventListener('click', ev => { ev.stopPropagation(); submitAll(true); });

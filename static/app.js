@@ -10946,6 +10946,9 @@ document.addEventListener('keyup',e=>{
       ?Math.round(Number(payload.percent))
       :Math.round((Number(payload.factor)||1)*100);
     showHud(pct,{silent:Boolean(payload.silent),delayMs:payload.silent?0:(pct!==100?3200:2200)});
+    if(typeof syncNativeEmbeddedBrowserFrame==='function'){
+      requestAnimationFrame(()=>syncNativeEmbeddedBrowserFrame());
+    }
   };
 
   if(hasNativeZoom()&&typeof window.apliotNative?.getZoom==='function'){

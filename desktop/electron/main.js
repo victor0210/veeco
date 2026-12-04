@@ -383,17 +383,18 @@ function emitBrowserState() {
 function applyVisibleBounds() {
   if (!mainWin || mainWin.isDestroyed()) return;
   const show = Boolean(lastBounds.visible && lastBounds.width >= 40 && lastBounds.height >= 40);
+  const zoom = getMainZoomState().factor || 1;
+  const [contentW, contentH] = mainWin.getContentSize();
+  const x = Math.max(0, Math.round(lastBounds.x * zoom));
+  const y = Math.max(0, Math.round(lastBounds.y * zoom));
+  const width = Math.max(40, Math.min(Math.max(40, contentW - x), Math.round(lastBounds.width * zoom)));
+  const height = Math.max(40, Math.min(Math.max(40, contentH - y), Math.round(lastBounds.height * zoom)));
   for (const [tid, entry] of tabs.entries()) {
     const isCurrent = show && tid === activeTabId;
     try {
       entry.view.setVisible(isCurrent);
       if (isCurrent) {
-        entry.view.setBounds({
-          x: Math.round(lastBounds.x),
-          y: Math.round(lastBounds.y),
-          width: Math.round(lastBounds.width),
-          height: Math.round(lastBounds.height),
-        });
+        entry.view.setBounds({ x, y, width, height });
       }
     } catch {}
   }
@@ -1202,6 +1203,7 @@ function applyMainZoom(op = 'reset', rawFactor = 1, { notify = true } = {}) {
     if (Number.isFinite(num) && num > 0) next = Math.max(0.5, Math.min(2.0, num));
   }
   wc.setZoomFactor(next);
+  applyVisibleBounds();
   const st = { ok: true, factor: next, percent: Math.round(next * 100) };
   if (notify) {
     try {
@@ -1551,10 +1553,11 @@ function registerIpcHandlers() {
             };
           });
           const menu = Menu.buildFromTemplate(tpl);
+          const zoom = getMainZoomState().factor || 1;
           menu.popup({
             window: mainWin,
-            x: Math.round(Number(params.x || 0)),
-            y: Math.round(Number(params.y || 0)),
+            x: Math.round(Number(params.x || 0) * zoom),
+            y: Math.round(Number(params.y || 0) * zoom),
             callback: () => setTimeout(() => finish(''), 40),
           });
         });
