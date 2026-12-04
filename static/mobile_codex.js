@@ -745,7 +745,6 @@ function renderMobileDrawerHtml() {
     { label: '定时任务', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
     { label: 'Skills', cmd: 'page', key: 'skills', icon: ICONS.skills, active: page === 'skills' },
     { label: '知识库', cmd: 'page', key: 'knowledge', icon: ICONS.book, active: page === 'knowledge' },
-    { label: '用量', cmd: 'page', key: 'usage', icon: ICONS.barChart, active: page === 'usage' },
     { label: '接入与终端', cmd: 'page', key: 'settings', icon: ICONS.settings, active: page === 'settings' },
   ];
 
@@ -853,7 +852,7 @@ function renderMobilePopMenuHtml() {
       }
       items.push(`<button type="button" class="mc-pop-item" data-cmd="schedfromsession" data-key="task:${esc(t.id)}">${ICONS.calendarCheck}<span>创建定时任务</span></button>`);
       if (t.status === 'done') {
-        items.push(`<button type="button" class="mc-pop-item" data-cmd="sessiontrace" data-key="${esc(t.id)}">${ICONS.clock}<span>执行与验收过程</span></button>`);
+        items.push(`<button type="button" class="mc-pop-item" data-cmd="sessiontrace" data-key="${esc(t.id)}">${ICONS.clock}<span>执行过程与依据校验</span></button>`);
         items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="copy">${ICONS.copy}<span>复制交付正文</span></button>`);
         items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="download">${ICONS.download}<span>下载 .md</span></button>`);
         items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="feedback">${ICONS.feedback}<span>记录使用反馈</span></button>`);
@@ -1248,10 +1247,7 @@ async function handleMobileCommand(cmd, key) {
     case 'sessiontrace':
       if (closeMobileOverlays(false)) {
         requestAnimationFrame(() => {
-          const el = document.getElementById('sessionProcessDetails');
-          if (!el) { toast('暂无执行与验收过程记录'); return; }
-          el.open = true;
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (typeof command === 'function') command('sessiontrace', key || sessionTarget?.id || '');
         });
         return true;
       }

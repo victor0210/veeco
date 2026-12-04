@@ -140,30 +140,33 @@ def main():
                 b.locator("#themeToggle").click()
                 b.wait_for_timeout(150)
 
-            # 1. Standalone Usage Page (Dark + Light) + Simplified Knowledge Page
-            b.locator('#nav [data-key="usage"]').click()
-            b.locator("#usagePage").wait_for()
-            usage_txt = b.locator("#usagePage").inner_text()
+            # 1. Usage Section inside Settings (Dark + Light) + Simplified Knowledge Page
+            assert b.locator('#nav [data-key="usage"]').count() == 0, "Usage icon must be folded into Settings"
+            b.locator('#settingsNav [data-cmd="page"][data-key="settings"]').click()
+            b.locator('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-usage"]').click()
+            b.locator("#settingsModalRoot #set-sec-usage #usagePage").wait_for()
+            usage_txt = b.locator("#settingsModalRoot #usagePage").inner_text()
             assert "66.7%" in usage_txt, f"Expected 66.7% cache hit rate in: {usage_txt}"
             assert "$" in usage_txt
-            assert b.locator("#usagePage .usage-chart-svg").count() == 1
-            assert b.locator("#usagePage .usage-recent-row").count() >= 1
+            assert b.locator("#settingsModalRoot #usagePage .usage-chart-svg").count() == 1
+            assert b.locator("#settingsModalRoot #usagePage .usage-recent-row").count() >= 1
             _assert_no_bare_selects(b)
             assert b.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             b.screenshot(path=str(OUT_DIR / "01-usage-dark.png"))
 
             # Test range toggle + Custom Pricing Modal
-            b.locator('#usagePage [data-cmd="usagedays"][data-key="7"]').click()
+            b.locator('#settingsModalRoot #usagePage [data-cmd="usagedays"][data-key="7"]').click()
             b.wait_for_timeout(180)
-            b.locator('#appTitlebar [data-cmd="usagepricing"]').click()
+            b.locator('#settingsModalRoot .set-pane-head-acts [data-cmd="usagepricing"]').click()
             b.locator("#modal #usagepricingform").wait_for()
             b.locator('#modal #usagepricingform button[type="submit"]').click()
             b.wait_for_function("() => !document.getElementById('modal').open")
 
             # Switch to Light theme and capture
-            b.locator("#themeToggle").click()
+            b.evaluate("applyTheme('light'); render();")
             b.wait_for_timeout(180)
             b.screenshot(path=str(OUT_DIR / "02-usage-light.png"))
+            b.locator('#settingsModalRoot .set-modal-close').click()
             # Also check simplified Knowledge page + Unified Agentic Dock (KB integration + cross-domain task + traceability)
             b.locator('#nav [data-key="knowledge"]').click()
             b.locator("#knowledgePage").wait_for()
@@ -393,8 +396,8 @@ def main():
 
             # 6. Mobile 390x844 Check
             a = open_paired_page(390, 844, "waves-mobile")
-            a.evaluate("page = 'usage'; render();")
-            a.locator("#usagePage").wait_for()
+            a.evaluate("command('opensettings', 'set-sec-usage')")
+            a.locator("#set-sec-usage #usagePage").wait_for()
             assert a.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             a.screenshot(path=str(OUT_DIR / "07-mobile-usage-390.png"))
 

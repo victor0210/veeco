@@ -952,18 +952,18 @@ def main():
             assert b.locator(".session-stream .md-code-card .tok-kw").count() >= 1
             assert b.locator(".session-stream .md-diff-card .diff-line.is-add").count() >= 1
             assert b.locator(".session-stream a.md-code-link", has_text="api.open-meteo.com/v1/forecast").count() >= 1
-            assert b.locator(".theater-audit-box").get_attribute("open") is None
-            assert b.locator(".theater-audit-box .reading").first.is_visible() is False
-            assert "Open-Meteo" in b.locator(".theater-audit-box").text_content()
-            assert b.locator("#sessionProcessDetails").get_attribute("open") is None
-            assert "执行与验收过程" in b.locator("#sessionProcessDetails summary").inner_text()
+            assert b.locator(".session-stream .session-trace-row").count() == 0
+            assert b.locator(".session-stream .theater-audit-box").count() == 0
+            assert b.locator(".session-stream #sessionProcessDetails").count() == 0
             capture(b, "30-desktop-codex-session-done")
-            # Jump to inline process details via #appTitlebar session menu
+            # Open process & audit modal via #appTitlebar session menu
             b.locator('#appTitlebar [data-cmd="sessionmenu"]').click()
             b.locator('#apSessionMenu [data-cmd="sessiontrace"]').click()
-            assert b.locator("#sessionProcessDetails").get_attribute("open") is not None
-            assert b.locator("#sessionProcessDetails .theater-trace-row").count() >= 1
-            b.evaluate("document.getElementById('sessionProcessDetails').open = false")
+            b.locator("#modal.session-trace-dialog .session-trace-modal").wait_for()
+            assert "Open-Meteo" in b.locator("#modal .session-trace-modal").text_content()
+            assert b.locator("#modal #sessionProcessDetails .theater-trace-row").count() >= 1
+            b.locator("#modal #close").click()
+            b.wait_for_function("() => !document.getElementById('modal').open")
 
             # Switch reading skin via #appTitlebar session menu -> Settings Appearance modal (#set-sec-appearance) -> return via navback
             b.locator('#appTitlebar [data-cmd="sessionmenu"]').click()

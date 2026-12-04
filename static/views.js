@@ -446,7 +446,7 @@ if(typeof window!=='undefined'){
   window.setCtxMaximized=setCtxMaximized;
   window.isCtxMaximized=isCtxMaximized;
 }
-const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','skills','knowledge','usage']);
+const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','skills','knowledge']);
 let _railOnlyPaneOpenPage='';
 function pageDefaultsRailOnly(p){
   const cur=typeof p==='string'?p:(typeof page!=='undefined'?page:'');
@@ -2087,7 +2087,7 @@ function toggleStandaloneQuotaPopover(trigger){
     if(openBtn){
       e.preventDefault();e.stopPropagation();
       closeStandaloneQuotaPopover();
-      if(typeof command==='function')command('page','usage',openBtn);
+      if(typeof command==='function')command('opensettings','set-sec-usage',openBtn);
       return;
     }
     const refBtn=e.target.closest?.('[data-cmd="usagequotarefresh"]');
@@ -3119,7 +3119,7 @@ function handleExecCascadeClick(e){
   if(openUsageBtn){
     e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
     closeApPicker();
-    if(typeof command==='function')command('page','usage',openUsageBtn);
+    if(typeof command==='function')command('opensettings','set-sec-usage',openUsageBtn);
     return true;
   }
 
@@ -3867,7 +3867,7 @@ function shell(opts={}){
   const pendingGates=(data?.pending_workflow_gates||[]).filter(x=>!line||!x.line||x.line===line);
   const waitingApprovals=(data?.tasks||[]).filter(t=>!t.archived_at&&(!line||t.line===line)&&t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question'));
   const todoCount=g.candidates.length+pendingGates.length+g.blocked.length+waitingApprovals.length;
-  const links=['agent','workflow','today','schedules','projects','skills','knowledge','usage'];
+  const links=['agent','workflow','today','schedules','projects','skills','knowledge'];
   const badges={today:todoCount};
   const navLabels={
     office:tr('nav.office',{},menus.office),
@@ -5365,7 +5365,8 @@ function renderUsageTrendSvg(byDay){
     `<div class="usage-chart-labels"><span>${esc(firstLbl)}</span><span>${esc(midLbl)}</span><span>${esc(lastLbl)}</span></div>`+
   `</div>`;
 }
-function usageView(){
+function renderUsagePanelHtml(opts={}){
+  const embedded=Boolean(opts?.embedded);
   const curDays=Number(usageViewState?.days||30);
   const curLine=String(usageViewState?.line||'');
   const uSum=(usageViewState?.data && Number(usageViewState.data.days||30)===curDays && String(usageViewState.data.line||'')===curLine)
@@ -5536,8 +5537,7 @@ function renderUsageQuotasSection(){
   +`</section>`;
 }
 
-  return topbar('用量',button('自定义费率','usagepricing','','btn-sm'))+
-    `<div class="page-pad usage-page" id="usagePage">`+
+  return `<div class="${embedded?'usage-page is-embedded':'page-pad usage-page'}" id="usagePage">`+
       renderUsageQuotasSection()+
       `<div class="usage-toolbar">`+
         `<div class="usage-seg" role="group" aria-label="统计时间范围">${rangeBtns}</div>`+
@@ -5568,6 +5568,9 @@ function renderUsageQuotasSection(){
         `${recentHtml}`+
       `</section>`+
     `</div>`;
+}
+function usageView(){
+  return topbar('用量',button('自定义费率','usagepricing','','btn-sm'))+renderUsagePanelHtml({embedded:false});
 }
 const mcpHubUi={formOpen:false,editingId:'',draft:null,busyId:'',probingAll:false,discovering:false};
 function _mcpDefaultDraft(srv=null){
@@ -6067,6 +6070,12 @@ function settingsView(opts={}){
       title:'外观与界面',desc:'统一配置全局颜色主题、任务会话阅读皮肤、刘海屏桌宠与界面语言',
       customBody:appearanceBody,
       sections:[['',[notchRow,notchAutoExpandRow,localeRow]]],
+      foot:''},
+    {id:'set-sec-usage',navLabel:'用量与额度',navIcon:ICONS.barChart,navCount:'',
+      title:'用量与额度',desc:'查看各 Coding Agent 实时订阅额度、Token 消耗趋势、模型与组织线分布及预估费用',
+      actions:button('自定义费率','usagepricing','','btn-sm'),
+      customBody:renderUsagePanelHtml({embedded:true}),
+      sections:[],
       foot:''},
     {id:'set-sec-sources',navLabel:'消息来源',navIcon:ICONS.inbox,navCount:sources.length?String(sources.length):'',
       title:'消息来源',desc:'飞书群、周报或邮箱线索进入待确认池，经你确认才变正式任务',
