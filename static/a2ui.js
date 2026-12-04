@@ -48,8 +48,19 @@ if (typeof document !== 'undefined') {
     }
     const tgKey = det?.dataset?.a2uiToolKey;
     if (!tgKey) return;
-    if (det.open) A2UI_OPEN_TOOL_GROUPS.add(tgKey);
-    else A2UI_OPEN_TOOL_GROUPS.delete(tgKey);
+    if (det.open) {
+      A2UI_OPEN_TOOL_GROUPS.add(tgKey);
+      if (det.classList.contains('a2ui-live-tail')) {
+        const dr = det.querySelector('.a2ui-tool-drawer');
+        if (dr && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => { dr.scrollTop = dr.scrollHeight; });
+        } else if (dr) {
+          dr.scrollTop = dr.scrollHeight;
+        }
+      }
+    } else {
+      A2UI_OPEN_TOOL_GROUPS.delete(tgKey);
+    }
   }, true);
 
   document.addEventListener('click', e => {
@@ -122,8 +133,11 @@ function a2uiHumanizeTool(tool) {
     const [verb, defTarget] = A2UI_MCP_TOOL_MAP[lowName];
     const sumHint = String(t.summary || '').trim();
     const tgt = (sumHint && sumHint !== '完成') ? sumHint.slice(0, 64) : defTarget;
+    const mcpCat = verb === '阅读'
+      ? 'read'
+      : (verb === '检索' ? 'research' : (verb === '起草' ? 'organize' : 'action'));
     return {
-      category: ['检索', '阅读', '核对', '查看', '检查'].includes(verb) ? 'research' : 'action',
+      category: mcpCat,
       verb,
       target: tgt,
       status,
@@ -177,7 +191,7 @@ function a2uiHumanizeTool(tool) {
     || Boolean(rawCmd)
   ) {
     const cmdSrc = rawCmd || cleanLbl;
-    if (/\b(?:pytest|unittest|node\s+--test|npm\s+test|ui_smoke|flow_review)\b/.test(cmdSrc)) {
+    if (/\b(?:pytest|unittest|node\s+--test|npm\s+test|ui_smoke|flow_review|verify_[a-z0-9_]+\.py)\b/.test(cmdSrc)) {
       return { category: 'command', verb: '运行', target: '自动化测试验证', status };
     }
     if (/\b(?:py_compile|node\s+--check|tsc|eslint|ruff|flake8)\b/.test(cmdSrc)) {
@@ -329,12 +343,39 @@ function a2uiSanitizeLiveStatus(rawStatus, fallbackLabel = '') {
   return s.slice(0, 72);
 }
 
-const A2UI_LIVE_THINK_GLYPH = `<svg class="icon a2ui-think-glyph" viewBox="0 0 24 24" aria-hidden="true">
+const A2UI_LIVE_THINK_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-think-glyph" data-glyph="think" viewBox="0 0 24 24" aria-hidden="true">
   <path class="tg-main" d="M10.5 4.2 12.2 9.4 17.4 11.1 12.2 12.8 10.5 18 8.8 12.8 3.6 11.1 8.8 9.4Z"/>
   <path class="tg-sub" d="M17.8 4.4 18.6 6.7 20.9 7.5 18.6 8.3 17.8 10.6 17 8.3 14.7 7.5 17 6.7Z"/>
 </svg>`;
 
-const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-code-glyph" viewBox="0 0 24 24" aria-hidden="true">
+const A2UI_LIVE_BOOK_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-book-glyph" data-glyph="book" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="bk-left" d="M2.6 5.6h6.4a3 3 0 0 1 3 3v10.4a2.4 2.4 0 0 0-2.4-2.4h-7Z"/>
+  <path class="bk-right" d="M21.4 5.6H15a3 3 0 0 0-3 3v10.4a2.4 2.4 0 0 1 2.4-2.4h7Z"/>
+  <path class="bk-leaf" d="M12 8.6a2.8 2.8 0 0 1 2.8-2.6h4.2v8.8h-4.2A2.8 2.8 0 0 0 12 17.4Z"/>
+</svg>`;
+
+const A2UI_LIVE_TOOL_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-tool-glyph" data-glyph="tool" viewBox="0 0 24 24" aria-hidden="true">
+  <g class="tl-body">
+    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.4-3.4a5.5 5.5 0 0 1-7.3 7.3l-6.6 6.6a2 2 0 0 1-2.8-2.8l6.6-6.6a5.5 5.5 0 0 1 7.3-7.3l-3.6 3.2Z"/>
+  </g>
+</svg>`;
+
+const A2UI_LIVE_SEARCH_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-search-glyph" data-glyph="search" viewBox="0 0 24 24" aria-hidden="true">
+  <g class="sr-scope">
+    <circle cx="10.5" cy="10.5" r="5.8"/>
+    <path d="m14.8 14.8 4.4 4.4"/>
+    <path class="sr-glint" d="M8.1 8.5a3.1 3.1 0 0 1 3.5-.7"/>
+  </g>
+</svg>`;
+
+const A2UI_LIVE_EDIT_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-edit-glyph" data-glyph="edit" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="ed-line" d="M4.2 19.6h15.6"/>
+  <g class="ed-pen">
+    <path d="M15.8 4.3a2 2 0 0 1 2.8 2.8l-9.1 9.1-3.8.9.9-3.8Z"/>
+  </g>
+</svg>`;
+
+const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-code-glyph" data-glyph="code" viewBox="0 0 24 24" aria-hidden="true">
   <rect class="cg-frame" x="2.5" y="3.5" width="19" height="17" rx="3.6"/>
   <g class="cg-s1">
     <path class="cg-s1-p" d="M7.2 9.2 10.6 12.2 7.2 15.2"/>
@@ -352,6 +393,78 @@ const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-code-glyph" viewBox="0 0 24 
   </g>
 </svg>`;
 
+const A2UI_LIVE_BROWSER_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-browser-glyph" data-glyph="browser" viewBox="0 0 24 24" aria-hidden="true">
+  <rect x="2.8" y="4" width="18.4" height="16" rx="3"/>
+  <path d="M2.8 8.8h18.4"/>
+  <circle class="br-dot" cx="9" cy="14.2" r="1.5"/>
+</svg>`;
+
+const A2UI_LIVE_ORGANIZE_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-organize-glyph" data-glyph="organize" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="og-l1" d="M4.5 7h15"/>
+  <path class="og-l2" d="M4.5 12h12"/>
+  <path class="og-l3" d="M4.5 17h8.5"/>
+  <circle class="og-dot" cx="17.8" cy="17" r="1.4"/>
+</svg>`;
+
+const A2UI_LIVE_GLYPH_MAP = {
+  think: A2UI_LIVE_THINK_GLYPH,
+  book: A2UI_LIVE_BOOK_GLYPH,
+  tool: A2UI_LIVE_TOOL_GLYPH,
+  search: A2UI_LIVE_SEARCH_GLYPH,
+  edit: A2UI_LIVE_EDIT_GLYPH,
+  code: A2UI_LIVE_CODE_GLYPH,
+  browser: A2UI_LIVE_BROWSER_GLYPH,
+  organize: A2UI_LIVE_ORGANIZE_GLYPH,
+};
+
+const A2UI_ALL_LIVE_GLYPHS_HTML = [
+  A2UI_LIVE_THINK_GLYPH,
+  A2UI_LIVE_BOOK_GLYPH,
+  A2UI_LIVE_TOOL_GLYPH,
+  A2UI_LIVE_SEARCH_GLYPH,
+  A2UI_LIVE_EDIT_GLYPH,
+  A2UI_LIVE_CODE_GLYPH,
+  A2UI_LIVE_BROWSER_GLYPH,
+  A2UI_LIVE_ORGANIZE_GLYPH,
+].join('');
+
+function a2uiResolveLiveActivityKind(mode, label, trailingTools, isStreamingFinal) {
+  const arr = Array.isArray(trailingTools) ? trailingTools.filter(Boolean) : [];
+  const runningTool = [...arr].reverse().find(t => t?.status === 'running') || null;
+  const txt = String(label || '').trim();
+
+  if (mode === 'working' && runningTool) {
+    const p = a2uiHumanizeTool(runningTool);
+    if (p.category === 'skill' || p.category === 'read') return 'book';
+    if (p.category === 'research') return 'search';
+    if (p.category === 'edit') return 'edit';
+    if (p.category === 'browser') return 'browser';
+    if (p.category === 'organize') return 'organize';
+    if (p.category === 'action') return 'tool';
+    if (p.category === 'command') return 'code';
+  }
+
+  if (/(?:阅读|读取|翻阅|查阅).*(?:技能|skill|文档|规范|手册|说明|知识库|文件)|skill\.md/i.test(txt)) return 'book';
+  if (/(?:加载|调用|连接|初始化|挂载|装配).*(?:工具|tool|mcp|插件|服务|引擎)|^(?:正在)?(?:调用|加载)\b/i.test(txt)) return 'tool';
+  if (/(?:检索|搜索|调研|查找|查询|扫描|定位引用|grep|search)/i.test(txt)) return 'search';
+  if (/(?:修改|编辑|写入|更新|重构|修复|补齐|编写|创建文件|应用补丁)/u.test(txt)) return 'edit';
+  if (/(?:浏览器|网页|页面|截屏|截图|视口|点击页面|打开网页)/u.test(txt)) return 'browser';
+  if (isStreamingFinal || /(?:整理|梳理|汇总|总结|归纳|归类|排版|组织|起草|撰写|输出回复|复核|核对|对比|清单|结论)/u.test(txt)) return 'organize';
+  if (/(?:运行|执行|测试|验证|回归|编译|构建|语法|检查|终端|命令|单测|e2e)/i.test(txt)) return 'code';
+  if (mode === 'working') {
+    if (arr.length) {
+      const sum = a2uiSummarizeToolGroup(arr);
+      if (sum.icon === 'book') return 'book';
+      if (sum.icon === 'search') return 'search';
+      if (sum.icon === 'edit') return 'edit';
+      if (sum.icon === 'browser') return 'browser';
+      if (sum.icon === 'wrench') return 'tool';
+    }
+    return 'code';
+  }
+  return 'think';
+}
+
 function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0, opts = {}) {
   const tools = Array.isArray(block?.tools) ? block.tools : [];
   if (!tools.length && !block?.summary) return '';
@@ -362,8 +475,11 @@ function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0, opts = {}) {
   const iconKind = status === 'error'
     ? 'alert'
     : ((rawIcon && rawIcon !== 'tool') ? rawIcon : (status === 'running' ? 'terminal' : 'wrench'));
+  const liveKind = status === 'running'
+    ? a2uiResolveLiveActivityKind('working', summary, tools, false)
+    : '';
   const iconSvg = status === 'running'
-    ? A2UI_LIVE_CODE_GLYPH
+    ? (A2UI_LIVE_GLYPH_MAP[liveKind] || A2UI_LIVE_CODE_GLYPH)
     : (A2UI_ICONS[iconKind] || A2UI_ICONS.wrench);
   const clockHtml = (status === 'running' && opts?.liveClockHtml) ? opts.liveClockHtml : '';
   const tgKey = `${keyPrefix}:${idx}`;
@@ -620,7 +736,12 @@ function a2uiRenderToolItemsHtml(tools) {
   }).join('');
 }
 
-function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal) {
+function a2uiFormatCompactElapsed(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+
+function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, opts = {}) {
   const trailingTools = [];
   let explicitRunningSummary = '';
   for (const tb of (Array.isArray(trailingToolBlocks) ? trailingToolBlocks : [])) {
@@ -641,27 +762,49 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal) {
   );
   const mode = (hasRunningTool || holdWorking) ? 'working' : 'thinking';
   let label = '';
+  let liveKind = 'think';
   if (hasRunningTool) {
     const computed = trailingTools.length ? a2uiSummarizeToolGroup(trailingTools) : null;
     const rawRun = explicitRunningSummary || computed?.summary || String(st?.statusLine || '').trim();
     label = a2uiSanitizeLiveStatus(rawRun, '正在执行任务步骤') || '正在执行任务步骤';
-    if (st) st._lastWorkingLabel = label;
+    liveKind = a2uiResolveLiveActivityKind('working', label, trailingTools, false);
+    if (st) {
+      st._lastWorkingLabel = label;
+      st._lastWorkingKind = liveKind;
+    }
   } else if (holdWorking) {
     label = String(st._lastWorkingLabel || '正在执行任务步骤');
+    liveKind = String(st._lastWorkingKind || a2uiResolveLiveActivityKind('working', label, trailingTools, false));
   } else if (isStreamingFinal) {
     label = '正在输出回复';
+    liveKind = 'organize';
   } else {
     const rawStatus = String(st?.statusLine || '').trim();
     label = a2uiSanitizeLiveStatus(rawStatus, '思考中') || '思考中';
+    liveKind = a2uiResolveLiveActivityKind('thinking', label, [], false);
   }
   if (mode === 'thinking') {
     label = label.replace(/(?:\.\.\.|…)+$/g, '').trim() || '思考中';
   }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const rawStarted = Number(opts?.startedAt || 0);
+  if (st) {
+    if (!st._startedAt) {
+      st._startedAt = rawStarted > 0 ? rawStarted : nowSec;
+    } else if (rawStarted > 0 && rawStarted < st._startedAt) {
+      st._startedAt = rawStarted;
+    }
+  }
+  const startedAt = Number(st?._startedAt || rawStarted || nowSec);
+  const clockLabel = a2uiFormatCompactElapsed(Math.max(0, nowSec - startedAt));
   const hasDrawer = trailingTools.length > 0;
   const drawerSig = trailingTools.map(t => `${t.status || ''}:${t.label || t.name || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',');
   return {
     mode,
+    liveKind,
     label,
+    startedAt,
+    clockLabel,
     hasDrawer,
     tools: trailingTools,
     drawerSig,
@@ -673,11 +816,13 @@ function a2uiRenderLiveTailHtml(spec) {
   const isOpen = spec.hasDrawer && A2UI_OPEN_TOOL_GROUPS.has(spec.tgKey);
   const cls = `a2ui-live-tail is-${spec.mode}${spec.hasDrawer ? '' : ' is-static'}`;
   const drawerHtml = spec.hasDrawer ? `<div class="a2ui-tool-drawer">${a2uiRenderToolItemsHtml(spec.tools)}</div>` : '';
-  return `<details class="${cls}" data-live-key="tail" data-a2ui-tool-key="${esc(spec.tgKey)}" data-tail-drawer-sig="${esc(spec.drawerSig)}"${isOpen ? ' open' : ''}>
+  return `<details class="${cls}" data-live-key="tail" data-live-kind="${esc(spec.liveKind || 'think')}" data-a2ui-tool-key="${esc(spec.tgKey)}" data-tail-drawer-sig="${esc(spec.drawerSig)}"${isOpen ? ' open' : ''}>
     <summary class="a2ui-live-tail-sum" role="status" aria-live="polite">
-      <span class="a2ui-live-glyph-slot" aria-hidden="true">${A2UI_LIVE_THINK_GLYPH}${A2UI_LIVE_CODE_GLYPH}</span>
+      <span class="a2ui-live-glyph-slot" aria-hidden="true">${A2UI_ALL_LIVE_GLYPHS_HTML}</span>
       <span class="a2ui-live-tail-text is-shimmer">${esc(spec.label)}</span>
       <span class="a2ui-live-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>
+      <span class="a2ui-live-clock" data-compact="1" data-live-elapsed="${esc(spec.startedAt)}">${esc(spec.clockLabel)}</span>
+      <span class="a2ui-live-chev" aria-hidden="true">›</span>
     </summary>
     ${drawerHtml}
   </details>`;
@@ -697,7 +842,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
   if (!blocks.length) {
     const visibleTxt = fullTxt.slice(0, shownLen);
     if (!visibleTxt.trim()) return '';
-    const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true);
+    const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true, opts);
     return `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>${isLive ? a2uiRenderLiveTailHtml(tailSpec) : ''}`;
   }
 
@@ -753,7 +898,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
   if (isLive && (parts.length || trailingToolBlocks.length)) {
     const lastBlk = blocks[blocks.length - 1];
     const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed && !trailingToolBlocks.length);
-    const tailSpec = a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal);
+    const tailSpec = a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, opts);
     return bodyHtml + a2uiRenderLiveTailHtml(tailSpec);
   }
   return bodyHtml;
@@ -794,7 +939,7 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
         render: () => `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>`,
       });
       if (isLive) {
-        const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true);
+        const tailSpec = a2uiBuildLiveTailSpec(tid, st, [], true, opts);
         desired.push({
           key: 'tail',
           kind: 'tail',
@@ -869,7 +1014,7 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
     if (isLive && (desired.length || trailingToolBlocks.length)) {
       const lastBlk = blocks[blocks.length - 1];
       const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed && !trailingToolBlocks.length);
-      const tailSpec = a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal);
+      const tailSpec = a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, opts);
       desired.push({
         key: 'tail',
         kind: 'tail',
@@ -905,7 +1050,18 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
         node.classList.toggle('is-working', spec.mode === 'working');
         node.classList.toggle('is-thinking', spec.mode === 'thinking');
         node.classList.toggle('is-static', !spec.hasDrawer);
+        if (node.dataset.liveKind !== spec.liveKind) {
+          node.dataset.liveKind = spec.liveKind || 'think';
+        }
         setTextCalm(node.querySelector('.a2ui-live-tail-text'), spec.label);
+        const clockEl = node.querySelector('.a2ui-live-clock');
+        if (clockEl && spec.startedAt) {
+          const nextElapsed = String(spec.startedAt);
+          if (clockEl.dataset.liveElapsed !== nextElapsed) {
+            clockEl.dataset.liveElapsed = nextElapsed;
+            setTextCalm(clockEl, spec.clockLabel);
+          }
+        }
         if (spec.hasDrawer) {
           if (node.dataset.tailDrawerSig !== spec.drawerSig) {
             let drawer = node.querySelector('.a2ui-tool-drawer');
@@ -914,8 +1070,14 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
               drawer.className = 'a2ui-tool-drawer';
               node.appendChild(drawer);
             }
+            const wasOpen = Boolean(node.open);
+            const prevTop = drawer.scrollTop || 0;
+            const wasNearBottom = !wasOpen || prevTop <= 2 || (drawer.scrollHeight - prevTop - drawer.clientHeight) < 36;
             drawer.innerHTML = a2uiRenderToolItemsHtml(spec.tools);
             node.dataset.tailDrawerSig = spec.drawerSig;
+            if (wasOpen) {
+              drawer.scrollTop = wasNearBottom ? drawer.scrollHeight : prevTop;
+            }
           }
         } else {
           const drawer = node.querySelector('.a2ui-tool-drawer');

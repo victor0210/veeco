@@ -166,7 +166,9 @@ def main() -> None:
                 stageAnim: s1Cs?.animationName || '',
                 cursorAnim: cCs?.animationName || '',
                 txtAnim: txtCs?.animationName || '',
-                hasClock: Boolean(clk),
+                hasClock: Boolean(clk && clk.dataset.liveElapsed && /^\\d+s$|^\\d+m \\d{2}s$/.test(clk.textContent.trim())),
+                clockText: clk?.textContent?.trim() || '',
+                liveKind: tail?.dataset?.liveKind || '',
                 tailText: txt?.textContent?.trim() || '',
                 qbLeftDiff: qb && comp ? Math.abs(qb.left - comp.left) : 999,
                 qbRightDiff: qb && comp ? Math.abs(qb.right - comp.right) : 999,
@@ -176,6 +178,7 @@ def main() -> None:
             }""")
             assert live_tail_metrics["childCount"] == 1 and live_tail_metrics["toolRowCount"] == 0, live_tail_metrics
             assert live_tail_metrics["isThinking"] and live_tail_metrics["slotWidth"] >= 14, live_tail_metrics
+            assert live_tail_metrics["liveKind"] == "think", live_tail_metrics
             assert live_tail_metrics["thinkVisibleInThinking"] and live_tail_metrics["codeHiddenInThinking"], live_tail_metrics
             assert live_tail_metrics["thinkAnim"] == "tg-breathe", live_tail_metrics
             assert live_tail_metrics["dotsVisibleInThinking"] and live_tail_metrics["dotsAnim"] == "a2ui-dot-wave", live_tail_metrics
@@ -183,7 +186,7 @@ def main() -> None:
             assert live_tail_metrics["stageAnim"] == "cg-s1-vis", live_tail_metrics
             assert live_tail_metrics["cursorAnim"] == "cg-s1-cursor", live_tail_metrics
             assert live_tail_metrics["txtAnim"] == "cf-shimmer", live_tail_metrics
-            assert not live_tail_metrics["hasClock"], live_tail_metrics
+            assert live_tail_metrics["hasClock"], live_tail_metrics
             assert live_tail_metrics["qbLeftDiff"] <= 1.5 and live_tail_metrics["qbRightDiff"] <= 1.5, live_tail_metrics
             assert live_tail_metrics["stLeftDiff"] <= 1.5, live_tail_metrics
             assert live_tail_metrics["editBorder"] == "0px", live_tail_metrics
@@ -216,6 +219,7 @@ def main() -> None:
                   const workingRect = tailWorking?.getBoundingClientRect();
                   const workingMode = tailWorking?.classList.contains('is-working');
                   const workingText = tailWorking?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '';
+                  const workingKind = tailWorking?.dataset?.liveKind || '';
                   const workingChildren = draft.children.length;
                   // 3) Switch Working -> Thinking (tool completes) — still 1 row, same DOM node, 0px vertical drift!
                   st.blocks[0].tools[st.blocks[0].tools.length - 1].status = 'ok';
@@ -224,11 +228,38 @@ def main() -> None:
                   patchLiveTaskStreamDom(tid);
                   const tailFinal = draft.querySelector('.a2ui-live-tail');
                   const finalRect = tailFinal?.getBoundingClientRect();
+                  const finalKind = tailFinal?.dataset?.liveKind || '';
+                  // 4) Spot-check semantic live activity kinds across skill/book, tool, edit, code, browser
+                  const kindChecks = {};
+                  for (const [k, sample] of [
+                    ['book', { name: 'read_file', kind: 'read', path: '.agents/skills/veeco-skill/SKILL.md', label: '阅读 veeco-skill/SKILL.md', status: 'running' }],
+                    ['tool', { name: 'mcp__veeco__list_schedules', kind: 'action', label: '加载工具', status: 'running' }],
+                    ['edit', { name: 'edit_file', kind: 'edit', path: 'static/a2ui.js', label: '更新 static/a2ui.js', status: 'running' }],
+                    ['code', { name: 'run_command', kind: 'execute', cmd: 'PYTHONPATH=. python3 tests/verify_queue_steer_and_live_ui.py', label: 'PYTHONPATH=. python3 tests/verify_queue_steer_and_live_ui.py', status: 'running' }],
+                    ['browser', { name: 'browser_navigate', kind: 'browser', label: '打开页面核对视觉', status: 'running' }],
+                  ]) {
+                    st.blocks[0].tools = [sample];
+                    st.blocks[0].status = 'running';
+                    st.blocks[0].summary = '';
+                    patchLiveTaskStreamDom(tid);
+                    kindChecks[k] = {
+                      liveKind: tailFinal?.dataset?.liveKind || '',
+                      text: tailFinal?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '',
+                    };
+                  }
+                  // Restore organize thinking state for screenshot
+                  st.blocks[0].tools[0].status = 'ok';
+                  st.blocks[0].status = 'ok';
+                  st.statusLine = '正在整理验证结论并组织最终回复';
+                  patchLiveTaskStreamDom(tid);
                   return {
                     sameTailNode: tailBefore === tailWorking && tailBefore === tailFinal,
                     sameGlyphNode: glyphBefore === glyphWorking,
                     alwaysSingleRow: workingChildren === 1 && draft.children.length === 1,
                     workingMode: Boolean(workingMode),
+                    workingKind,
+                    finalKind,
+                    kindChecks,
                     thinkingFinal: Boolean(tailFinal?.classList.contains('is-thinking')),
                     deltaTop: (tailRectBefore && workingRect && finalRect) ? Math.max(Math.abs(workingRect.top - tailRectBefore.top), Math.abs(finalRect.top - tailRectBefore.top)) : 999,
                     deltaHeight: (tailRectBefore && workingRect && finalRect) ? Math.max(Math.abs(workingRect.height - tailRectBefore.height), Math.abs(finalRect.height - tailRectBefore.height)) : 999,
@@ -242,6 +273,11 @@ def main() -> None:
             assert jitter_check["sameGlyphNode"], jitter_check
             assert jitter_check["alwaysSingleRow"], jitter_check
             assert jitter_check["workingMode"] and jitter_check["thinkingFinal"], jitter_check
+            assert jitter_check["workingKind"] == "search", jitter_check
+            assert jitter_check["finalKind"] == "organize", jitter_check
+            for exp_k in ("book", "tool", "edit", "code", "browser"):
+                assert jitter_check["kindChecks"][exp_k]["liveKind"] == exp_k, jitter_check["kindChecks"]
+            assert "自动化测试验证" in jitter_check["kindChecks"]["code"]["text"], jitter_check["kindChecks"]["code"]
             assert jitter_check["deltaTop"] <= 0.5 and jitter_check["deltaHeight"] <= 0.5, jitter_check
             assert "已完成" not in jitter_check["textAfterCompleted"] and "rg -n" not in jitter_check["textAfterCompleted"], jitter_check
             assert "rg -n" not in jitter_check["workingText"] and "检索" in jitter_check["workingText"], jitter_check
@@ -276,7 +312,8 @@ def main() -> None:
               liveTaskStreams.set(tid, st);
               render();
             }""", tid)
-            page.locator("#sessionLiveDraft .a2ui-live-tail.is-working .a2ui-code-glyph").wait_for(state="visible")
+            page.locator('#sessionLiveDraft .a2ui-live-tail.is-working[data-live-kind="search"] .a2ui-search-glyph').wait_for(state="visible")
+            assert page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-clock").is_visible()
             assert page.locator("#sessionLiveDraft .a2ui-tool-row").count() == 0
             assert "正在检索 renderMarkdown 与文件链接逻辑" in page.locator("#sessionLiveDraft .a2ui-live-tail-text").inner_text()
             # Collapse queue bar into compact pill

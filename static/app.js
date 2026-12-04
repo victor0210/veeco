@@ -411,7 +411,13 @@ function closeTaskEventStream(){
 function _liveBlocksSig(st){
   const blks=Array.isArray(st?.blocks)?st.blocks:[];
   if(!blks.length)return '';
-  return blks.map(b=>b.type==='tool_group'?`tg:${b.status||''}:${b.summary||''}:${(b.tools||[]).length}`:`${b.type}:${(b.text||'').length}:${b.role||''}`).join('|');
+  return blks.map(b=>{
+    if(b.type!=='tool_group')return `${b.type}:${(b.text||'').length}:${b.role||''}`;
+    const tools=Array.isArray(b.tools)?b.tools:[];
+    const active=[...tools].reverse().find(t=>t?.status==='running')||tools[tools.length-1]||null;
+    const aSig=active?`${active.status||''}:${active.name||''}:${active.kind||''}:${(active.label||active.cmd||active.path||'').slice(0,48)}`:'';
+    return `tg:${b.status||''}:${b.summary||''}:${tools.length}:${aSig}`;
+  }).join('|');
 }
 function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
   if(!draftEl||draftEl.dataset.streamTid!==tid)return;
