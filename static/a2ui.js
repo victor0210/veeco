@@ -303,6 +303,32 @@ function a2uiSummarizeToolGroup(tools) {
   return { summary: `已完成 ${p0.target} 等 ${parsed.length} 步操作`.slice(0, 88), status, icon };
 }
 
+function a2uiSanitizeLiveStatus(rawStatus, fallbackLabel = '') {
+  const s = String(rawStatus || '').replace(/\s+/g, ' ').trim();
+  if (!s) return String(fallbackLabel || '').trim();
+  // Never echo past-tense completed tool summaries inside the active running tail.
+  if (/^(?:已完成|已执行|已查看|已检索|已更新|已读取|已调研|已核对|已运行|completed|done)\b/iu.test(s) || /^已完成[:：\s]/u.test(s)) {
+    return String(fallbackLabel || '').trim();
+  }
+  const stripped = s.replace(/^(?:正在执行|正在运行|运行命令|执行命令|调用工具)[:：\s]*/u, '').trim();
+  const looksLikeShellCmd = (
+    /(?:\s--?[a-zA-Z0-9]|&&|\|\||[|><]|\$\()/.test(stripped)
+    || /^(?:rg|grep|egrep|fgrep|find|fd|python3?|node|npm|npx|git|cat|head|tail|sed|awk|ls|pwd|date|sleep|echo|curl|bash|sh|zsh|pytest|unittest|make|cargo|go)\b/i.test(stripped)
+  );
+  if (looksLikeShellCmd) {
+    const p = a2uiHumanizeTool({ name: 'run_command', kind: 'execute', cmd: stripped, label: stripped, status: 'running' });
+    if (p.verb && p.target && !/(?:\s--?[a-zA-Z0-9]|[|><])/.test(p.target)) {
+      return `正在${p.verb} ${p.target}`.slice(0, 64);
+    }
+    return '正在执行终端命令';
+  }
+  if (stripped.startsWith('mcp__')) {
+    const p = a2uiHumanizeTool({ name: stripped, label: stripped, status: 'running' });
+    return p.verb ? `正在${p.verb} ${p.target}`.slice(0, 64) : '正在调用工作台工具';
+  }
+  return s.slice(0, 72);
+}
+
 const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-code-glyph" viewBox="0 0 24 24" aria-hidden="true">
   <rect class="cg-frame" x="2.5" y="3.5" width="19" height="17" rx="3.6"/>
   <g class="cg-s1">
@@ -584,9 +610,10 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     : '';
   const alias = String(opts?.alias || '').trim();
   const buildTailHtml = (fallbackLabel, preferStatusLine = true) => {
+    const fallback = fallbackLabel || (alias ? `${alias} 思考与执行中…` : '正在思考下一步…');
     const rawStatus = preferStatusLine ? String(st.statusLine || '').trim() : '';
-    const label = rawStatus || fallbackLabel || (alias ? `${alias} 思考与执行中…` : '正在思考下一步…');
-    return `<div class="a2ui-live-tail" role="status" aria-live="polite">
+    const label = a2uiSanitizeLiveStatus(rawStatus, fallback) || fallback;
+    return `<div class="a2ui-live-tail" data-live-key="tail" role="status" aria-live="polite">
       ${A2UI_LIVE_CODE_GLYPH}
       <span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>
       ${liveClockHtml}
@@ -597,7 +624,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
   if (!blocks.length) {
     const visibleTxt = fullTxt.slice(0, shownLen);
     if (!visibleTxt.trim()) return '';
-    return `<div class="a2ui-prose-seg reading">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>${isLive ? buildTailHtml('正在组织回复…', false) : ''}`;
+    return `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>${isLive ? buildTailHtml('正在组织回复…', false) : ''}`;
   }
 
   const lastBlk = blocks[blocks.length - 1];
@@ -606,6 +633,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     && lastBlk.type === 'tool_group'
     && (lastBlk.status === 'running' || (Array.isArray(lastBlk.tools) && lastBlk.tools.some(t => t?.status === 'running')))
   );
+  const holdTail = Boolean(st._toolEndHoldUntil && Date.now() < Number(st._toolEndHoldUntil));
 
   let budget = shownLen;
   const parts = [];
@@ -615,7 +643,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     if (blk.type === 'tool_group') {
       const isTailRunning = isLive && idx === blocks.length - 1 && lastBlkIsRunningTool;
       const tgHtml = renderA2uiToolGroupRow(blk, `live:${tid}`, idx, isTailRunning ? { liveClockHtml } : {});
-      if (tgHtml) parts.push(tgHtml);
+      if (tgHtml) parts.push({ key: `b:${idx}`, html: tgHtml });
       return;
     }
     if (blk.type === 'text') {
@@ -625,6 +653,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
       budget = Math.max(0, budget - raw.length - 2);
       if (!take.trim()) return;
       parts.push({
+        key: `b:${idx}`,
         isText: true,
         role: blk.role || 'final',
         text: take,
@@ -633,16 +662,16 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     }
     if (blk.type === 'a2ui') {
       const cHtml = renderA2uiSurface(blk, {});
-      if (cHtml) parts.push(cHtml);
+      if (cHtml) parts.push({ key: `b:${idx}`, html: cHtml });
     }
   });
 
   const bodyHtml = parts.map(item => {
-    if (typeof item === 'string') return item;
-    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}</div>`;
+    if (!item.isText) return item.html.replace(/^<([a-z0-9-]+)/i, `<$1 data-live-key="${esc(item.key)}"`);
+    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(item.key)}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true })}</div>`;
   }).join('');
 
-  if (isLive && !lastBlkIsRunningTool && parts.length) {
+  if (isLive && !lastBlkIsRunningTool && !holdTail && parts.length) {
     const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed);
     const tailFallback = isStreamingFinal
       ? '正在继续输出…'
@@ -650,6 +679,214 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     return bodyHtml + buildTailHtml(tailFallback, !isStreamingFinal);
   }
   return bodyHtml;
+}
+
+/**
+ * In-place incremental live DOM patcher: updates only changed block slots and
+ * preserves persistent `.a2ui-live-tail` / running `.a2ui-tool-row` SVG glyph &
+ * shimmer nodes so animations never reset and layout never jitters.
+ */
+function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {}) {
+  if (!draftEl) return false;
+  const st = streamState || {};
+  const blocks = Array.isArray(st.blocks) ? st.blocks : [];
+  const fullTxt = String(st.text || '');
+  const shownLen = typeof st.shownLen === 'number' ? st.shownLen : fullTxt.length;
+  const isLive = opts?.isLive !== false;
+  const sinceTs = Number(opts?.startedAt || 0);
+  const elapsedSec = sinceTs > 0 ? Math.max(0, Math.floor(Date.now() / 1000) - sinceTs) : 0;
+  const elapsedStr = typeof fmtLiveDur === 'function' ? fmtLiveDur(elapsedSec) : `${elapsedSec}s`;
+  const liveClockHtml = sinceTs > 0
+    ? `<span class="cf-work-clock a2ui-live-clock" data-compact="1" data-live-elapsed="${esc(sinceTs)}">${esc(elapsedStr)}</span>`
+    : '';
+  const alias = String(opts?.alias || '').trim();
+
+  const desired = [];
+  const makeEl = (html) => {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html.trim();
+    return tpl.content.firstElementChild;
+  };
+  const setTextCalm = (el, nextTxt) => {
+    if (!el || el.textContent === nextTxt) return;
+    el.textContent = nextTxt;
+  };
+
+  if (!blocks.length) {
+    const visibleTxt = fullTxt.slice(0, shownLen);
+    if (visibleTxt.trim()) {
+      desired.push({
+        key: 'b:0',
+        kind: 'text',
+        sig: `t:final:${visibleTxt.length}:${visibleTxt.slice(0, 24)}:${visibleTxt.slice(-24)}`,
+        render: () => `<div class="a2ui-prose-seg reading" data-live-key="b:0">${renderA2uiProseHtml(visibleTxt, flow, { renderRichText: true })}</div>`,
+      });
+      if (isLive) {
+        const label = '正在组织回复…';
+        desired.push({
+          key: 'tail',
+          kind: 'tail',
+          label,
+          sinceTs,
+          elapsedStr,
+          render: () => `<div class="a2ui-live-tail" data-live-key="tail" role="status" aria-live="polite">${A2UI_LIVE_CODE_GLYPH}<span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>${liveClockHtml}</div>`,
+        });
+      }
+    }
+  } else {
+    const lastBlk = blocks[blocks.length - 1];
+    const lastBlkIsRunningTool = Boolean(
+      lastBlk
+      && lastBlk.type === 'tool_group'
+      && (lastBlk.status === 'running' || (Array.isArray(lastBlk.tools) && lastBlk.tools.some(t => t?.status === 'running')))
+    );
+    const holdTail = Boolean(st._toolEndHoldUntil && Date.now() < Number(st._toolEndHoldUntil));
+    let budget = shownLen;
+
+    blocks.forEach((blk, idx) => {
+      if (!blk) return;
+      const key = `b:${idx}`;
+      if (blk.type === 'tool_group') {
+        const tools = Array.isArray(blk.tools) ? blk.tools : [];
+        if (!tools.length && !blk.summary) return;
+        const computed = a2uiSummarizeToolGroup(tools);
+        const status = blk.status || computed.status || 'ok';
+        const summary = String(blk.summary || computed.summary || '已完成工具操作').trim();
+        const isTailRunning = isLive && idx === blocks.length - 1 && lastBlkIsRunningTool;
+        const sig = `tg:${status}:${summary}:${tools.length}:${isTailRunning ? 1 : 0}:${tools.map(t => `${t.status || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',')}`;
+        desired.push({
+          key,
+          kind: 'tool_group',
+          status,
+          summary,
+          hasTools: tools.length > 0,
+          isTailRunning,
+          sig,
+          render: () => {
+            const html = renderA2uiToolGroupRow(blk, `live:${tid}`, idx, isTailRunning ? { liveClockHtml } : {});
+            return html ? html.replace(/^<([a-z0-9-]+)/i, `<$1 data-live-key="${esc(key)}"`) : '';
+          },
+        });
+        return;
+      }
+      if (blk.type === 'text') {
+        const raw = String(blk.text || '');
+        if (!raw) return;
+        const take = budget >= raw.length ? raw : raw.slice(0, Math.max(0, budget));
+        budget = Math.max(0, budget - raw.length - 2);
+        if (!take.trim()) return;
+        const role = blk.role || 'final';
+        desired.push({
+          key,
+          kind: 'text',
+          sig: `t:${role}:${take.length}:${take.slice(0, 24)}:${take.slice(-24)}`,
+          render: () => `<div class="a2ui-prose-seg reading${role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(key)}">${renderA2uiProseHtml(take, flow, { renderRichText: true })}</div>`,
+        });
+        return;
+      }
+      if (blk.type === 'a2ui') {
+        const cHtml = renderA2uiSurface(blk, {});
+        if (!cHtml) return;
+        desired.push({
+          key,
+          kind: 'a2ui',
+          sig: `a2ui:${cHtml.length}`,
+          render: () => cHtml.replace(/^<([a-z0-9-]+)/i, `<$1 data-live-key="${esc(key)}"`),
+        });
+      }
+    });
+
+    if (isLive && !lastBlkIsRunningTool && !holdTail && desired.length) {
+      const isStreamingFinal = Boolean(lastBlk?.type === 'text' && !st._textClosed);
+      const tailFallback = isStreamingFinal
+        ? '正在继续输出…'
+        : (alias ? `${alias} 正在思考下一步…` : '正在思考下一步…');
+      const rawStatus = !isStreamingFinal ? String(st.statusLine || '').trim() : '';
+      const label = a2uiSanitizeLiveStatus(rawStatus, tailFallback) || tailFallback;
+      desired.push({
+        key: 'tail',
+        kind: 'tail',
+        label,
+        sinceTs,
+        elapsedStr,
+        render: () => `<div class="a2ui-live-tail" data-live-key="tail" role="status" aria-live="polite">${A2UI_LIVE_CODE_GLYPH}<span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>${liveClockHtml}</div>`,
+      });
+    }
+  }
+
+  // Index existing keyed children; drop any non-keyed legacy nodes only when replacing.
+  const existingByKey = new Map();
+  for (const ch of Array.from(draftEl.children)) {
+    const k = ch.getAttribute('data-live-key');
+    if (k) existingByKey.set(k, ch);
+    else ch.remove();
+  }
+  const keepKeys = new Set(desired.map(d => d.key));
+  for (const [k, node] of existingByKey) {
+    if (!keepKeys.has(k)) {
+      node.remove();
+      existingByKey.delete(k);
+    }
+  }
+
+  for (let i = 0; i < desired.length; i++) {
+    const item = desired[i];
+    const refChild = draftEl.children[i] || null;
+    let node = existingByKey.get(item.key) || null;
+    if (node) {
+      if (item.kind === 'tail') {
+        // Keep persistent tail DOM & SVG glyph/shimmer animation untouched!
+        setTextCalm(node.querySelector('.a2ui-live-tail-text'), item.label);
+        const clk = node.querySelector('.a2ui-live-clock');
+        if (clk && item.sinceTs > 0 && clk.dataset.liveElapsed !== String(item.sinceTs)) {
+          clk.dataset.liveElapsed = String(item.sinceTs);
+          clk.textContent = item.elapsedStr;
+        }
+      } else if (
+        item.kind === 'tool_group'
+        && item.status === 'running'
+        && node.classList.contains('is-running')
+        && ((item.hasTools && node.tagName === 'DETAILS') || (!item.hasTools && node.tagName !== 'DETAILS'))
+      ) {
+        // Running tool_group staying running: preserve `<summary>`, `.a2ui-code-glyph`, and shimmer!
+        if (node.dataset.liveSig !== item.sig) {
+          setTextCalm(node.querySelector('.a2ui-tool-text'), item.summary);
+          const fresh = makeEl(item.render());
+          const curDrawer = node.querySelector('.a2ui-tool-drawer');
+          const nextDrawer = fresh?.querySelector?.('.a2ui-tool-drawer');
+          if (curDrawer && nextDrawer) {
+            curDrawer.innerHTML = nextDrawer.innerHTML;
+          } else if (!curDrawer && nextDrawer) {
+            node.appendChild(nextDrawer);
+          }
+          node.dataset.liveSig = item.sig;
+        }
+      } else if (node.dataset.liveSig !== item.sig) {
+        const html = item.render();
+        const fresh = html ? makeEl(html) : null;
+        if (fresh) {
+          fresh.dataset.liveSig = item.sig;
+          if (node.tagName === 'DETAILS' && fresh.tagName === 'DETAILS' && node.open) {
+            fresh.open = true;
+          }
+          node.replaceWith(fresh);
+          node = fresh;
+          existingByKey.set(item.key, node);
+        }
+      }
+      if (draftEl.children[i] !== node) {
+        draftEl.insertBefore(node, draftEl.children[i] || null);
+      }
+    } else {
+      const html = item.render();
+      node = html ? makeEl(html) : null;
+      if (!node) continue;
+      if (item.sig) node.dataset.liveSig = item.sig;
+      existingByKey.set(item.key, node);
+      draftEl.insertBefore(node, refChild);
+    }
+  }
+  return true;
 }
 
 /* Client-side incremental `st.blocks` maintenance for real-time SSE events */
@@ -664,6 +901,8 @@ function a2uiResetClientStreamState(phase = '', runner = '') {
     blocks: [],
     _textClosed: false,
     _needsParaSep: false,
+    _toolEndHoldUntil: 0,
+    _toolEndTimer: 0,
     statusLine: '',
     phase: String(phase || ''),
     runner: String(runner || ''),

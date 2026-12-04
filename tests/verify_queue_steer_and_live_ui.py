@@ -161,6 +161,48 @@ def main() -> None:
             assert live_tail_metrics["qbLeftDiff"] <= 1.5 and live_tail_metrics["qbRightDiff"] <= 1.5, live_tail_metrics
             assert live_tail_metrics["stLeftDiff"] <= 1.5, live_tail_metrics
             assert live_tail_metrics["editBorder"] == "0px", live_tail_metrics
+            # Verify in-place zero-jitter DOM stability + gap tightness + raw shell/completed sanitization
+            jitter_check = page.evaluate(
+                """(tid) => {
+                  const row = document.querySelector('#sessionLiveDraft .a2ui-tool-row');
+                  const tailBefore = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+                  const glyphBefore = tailBefore?.querySelector('.a2ui-code-glyph');
+                  const rowRect = row?.getBoundingClientRect();
+                  const tailRectBefore = tailBefore?.getBoundingClientRect();
+                  const st = liveTaskStreams.get(tid);
+                  // Inject raw completed shell command — must be filtered out, never echoed in active live tail
+                  st.statusLine = '已完成: rg -n "coding|live-feed" static/views.js | head -n 60';
+                  patchLiveTaskStreamDom(tid);
+                  const textAfterCompleted = document.querySelector('#sessionLiveDraft .a2ui-live-tail-text')?.textContent?.trim() || '';
+                  // Inject raw running shell command — must be humanized cleanly without replacing DOM nodes
+                  st.statusLine = 'rg -n "coding|live-feed" static/views.js | head -n 60';
+                  patchLiveTaskStreamDom(tid);
+                  const tailAfter = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+                  const glyphAfter = tailAfter?.querySelector('.a2ui-code-glyph');
+                  const tailRectAfter = tailAfter?.getBoundingClientRect();
+                  const textAfterCmd = tailAfter?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '';
+                  // Restore calm thinking status for screenshot
+                  st.statusLine = '正在整理验证结论并组织最终回复';
+                  patchLiveTaskStreamDom(tid);
+                  const tailFinal = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+                  return {
+                    sameTailNode: tailBefore === tailAfter && tailBefore === tailFinal,
+                    sameGlyphNode: glyphBefore === glyphAfter,
+                    gapPx: (rowRect && tailRectBefore) ? Number((tailRectBefore.top - rowRect.bottom).toFixed(2)) : 999,
+                    deltaTop: (tailRectBefore && tailRectAfter) ? Math.abs(tailRectAfter.top - tailRectBefore.top) : 999,
+                    deltaHeight: (tailRectBefore && tailRectAfter) ? Math.abs(tailRectAfter.height - tailRectBefore.height) : 999,
+                    textAfterCompleted,
+                    textAfterCmd,
+                  };
+                }""",
+                tid,
+            )
+            assert jitter_check["sameTailNode"], jitter_check
+            assert jitter_check["sameGlyphNode"], jitter_check
+            assert jitter_check["gapPx"] <= 12.0, jitter_check
+            assert jitter_check["deltaTop"] <= 0.5 and jitter_check["deltaHeight"] <= 0.5, jitter_check
+            assert "已完成" not in jitter_check["textAfterCompleted"] and "rg -n" not in jitter_check["textAfterCompleted"], jitter_check
+            assert "rg -n" not in jitter_check["textAfterCmd"] and "检索" in jitter_check["textAfterCmd"], jitter_check
             page.wait_for_timeout(150)
             page.screenshot(path=str(out_dir / "01_dark_queue_and_live_tail.png"))
 

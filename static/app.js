@@ -396,6 +396,11 @@ function isTaskDetailStale(detail,live){
 }
 function closeTaskEventStream(){
   if(_taskStreamRaf){cancelAnimationFrame(_taskStreamRaf);_taskStreamRaf=0;}
+  if(_taskStreamTid){
+    const prevSt=liveTaskStreams.get(_taskStreamTid);
+    if(prevSt?._toolEndTimer){clearTimeout(prevSt._toolEndTimer);prevSt._toolEndTimer=0;}
+    if(prevSt)prevSt._toolEndHoldUntil=0;
+  }
   if(_taskStreamES){
     try{_taskStreamES.close();}catch{}
     _taskStreamES=null;
@@ -415,7 +420,8 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
   const hasToolBlocks=Boolean(blks.some(b=>b.type==='tool_group'));
   const hasLiveStream=Boolean(visibleTxt.trim()||hasToolBlocks);
   const blkSig=_liveBlocksSig(st);
-  const renderKey=`${st.shownLen}#${st?._textClosed?1:0}#${st?.statusLine||''}#${blkSig}`;
+  const holdTailBit=(st?._toolEndHoldUntil&&Date.now()<Number(st._toolEndHoldUntil))?1:0;
+  const renderKey=`${st.shownLen}#${st?._textClosed?1:0}#${holdTailBit}#${st?.statusLine||''}#${blkSig}`;
   const siblingWork=draftEl.parentElement?.querySelector?.('.cf-work-stream');
   if(siblingWork)siblingWork.classList.toggle('has-interleaved-live',hasLiveStream);
   if(visibleTxt||hasToolBlocks){
@@ -431,7 +437,9 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
       const flow=draftEl.dataset.flow||'quick';
       const sinceTs=Number(draftEl.dataset.liveSince||0);
       const alias=String(draftEl.dataset.liveAlias||'');
-      if(typeof renderLiveInterleavedStreamHtml==='function'){
+      if(typeof patchLiveInterleavedStreamDom==='function'){
+        patchLiveInterleavedStreamDom(draftEl,tid,flow,st,{isLive:true,startedAt:sinceTs,alias});
+      }else if(typeof renderLiveInterleavedStreamHtml==='function'){
         draftEl.innerHTML=renderLiveInterleavedStreamHtml(tid,flow,st,{isLive:true,startedAt:sinceTs,alias});
       }else{
         const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
@@ -584,7 +592,10 @@ function syncTaskEventStream(){
       st.blocks=Array.isArray(d.blocks)?d.blocks:[];
       const lastBlk=st.blocks.length?st.blocks[st.blocks.length-1]:null;
       st._textClosed=Boolean(d.text_closed||(lastBlk&&(lastBlk.type!=='text'||lastBlk.role==='commentary')));
-      st.statusLine=String(d.status_line||'');
+      const rawSnapStatus=String(d.status_line||'');
+      st.statusLine=typeof a2uiSanitizeLiveStatus==='function'?a2uiSanitizeLiveStatus(rawSnapStatus,''):rawSnapStatus;
+      st._toolEndHoldUntil=0;
+      if(st._toolEndTimer){clearTimeout(st._toolEndTimer);st._toolEndTimer=0;}
       st.phase=String(d.phase||'');
       st.runner=String(d.runner||'');
       if(!_streamUserScrolledUp)st._forcePinOnce=true;
@@ -594,6 +605,8 @@ function syncTaskEventStream(){
   es.addEventListener('stage_start',ev=>{
     try{
       const d=JSON.parse(ev.data||'{}');
+      const prevSt=liveTaskStreams.get(targetTid);
+      if(prevSt?._toolEndTimer){clearTimeout(prevSt._toolEndTimer);prevSt._toolEndTimer=0;}
       liveTaskStreams.set(targetTid,typeof a2uiResetClientStreamState==='function'?a2uiResetClientStreamState(d.phase,d.runner):{text:'',shownLen:0,_lastRenderedLen:-1,thinking:'',tools:[],blocks:[],statusLine:'',phase:String(d.phase||''),runner:String(d.runner||'')});
       scheduleLiveStreamPatch(targetTid);
     }catch{}
@@ -603,6 +616,8 @@ function syncTaskEventStream(){
       const d=JSON.parse(ev.data||'{}');
       if(d.delta){
         const st=ensureState();
+        st._toolEndHoldUntil=0;
+        if(st._toolEndTimer){clearTimeout(st._toolEndTimer);st._toolEndTimer=0;}
         if(typeof a2uiApplyTextDelta==='function')a2uiApplyTextDelta(st,d.delta);
         else st.text+=String(d.delta);
         if(!st.statusLine)st.statusLine='正在实时生成回复…';
@@ -628,6 +643,8 @@ function syncTaskEventStream(){
       const d=JSON.parse(ev.data||'{}');
       if(d.delta){
         const st=ensureState();
+        st._toolEndHoldUntil=0;
+        if(st._toolEndTimer){clearTimeout(st._toolEndTimer);st._toolEndTimer=0;}
         st.thinking+=String(d.delta);
         const lines=st.thinking.split('\n').map(x=>x.trim()).filter(Boolean);
         const lastLn=lines.length?lines[lines.length-1]:'';
@@ -649,6 +666,8 @@ function syncTaskEventStream(){
     try{
       const d=JSON.parse(ev.data||'{}');
       const st=ensureState();
+      st._toolEndHoldUntil=0;
+      if(st._toolEndTimer){clearTimeout(st._toolEndTimer);st._toolEndTimer=0;}
       const cid=String(d.call_id||'');
       const name=String(d.name||'');
       const label=String(d.label||name||'');
@@ -658,8 +677,9 @@ function syncTaskEventStream(){
         if(cid)hit=st.tools.find(x=>x.call_id&&x.call_id===cid);
         if(hit){hit.label=label;hit.status='running';if(kind)hit.kind=kind;_mergeToolMeta(hit,d);}
         else{const item={call_id:cid,name,kind,label,status:'running'};_mergeToolMeta(item,d);st.tools.push(item);if(st.tools.length>40)st.tools.splice(0,st.tools.length-40);}
-        const parsed=typeof parseWorkStepEntry==='function'?parseWorkStepEntry({...d,label,name,kind,status:'running'}):null;
-        st.statusLine=(parsed&&!parsed.isThinkingProse)?(parsed.verb?`正在${parsed.verb} ${parsed.target}`:parsed.target):label.slice(0,110);
+        const humanized=typeof a2uiHumanizeTool==='function'?a2uiHumanizeTool({...d,label,name,kind,status:'running'}):null;
+        const nextLine=humanized?(humanized.verb?`正在${humanized.verb} ${humanized.target}`:humanized.target):label;
+        st.statusLine=typeof a2uiSanitizeLiveStatus==='function'?a2uiSanitizeLiveStatus(nextLine,'正在处理任务步骤'):nextLine.slice(0,80);
       }
       if(typeof a2uiApplyToolEvent==='function')a2uiApplyToolEvent(st,d,false);
       scheduleLiveStreamPatch(targetTid);
@@ -702,6 +722,19 @@ function syncTaskEventStream(){
         if(st.tools.length>40)st.tools.splice(0,st.tools.length-40);
       }
       if(typeof a2uiApplyToolEvent==='function')a2uiApplyToolEvent(st,d,true);
+      const anyRunning=st.tools.some(x=>x.status==='running');
+      if(!anyRunning){
+        // Clear finished tool status so stale "已完成: ..." never echoes in the active live tail,
+        // and briefly hold mounting the tail row so back-to-back tool calls do not bounce vertically.
+        st.statusLine='';
+        st._toolEndHoldUntil=Date.now()+420;
+        if(st._toolEndTimer)clearTimeout(st._toolEndTimer);
+        st._toolEndTimer=setTimeout(()=>{
+          st._toolEndTimer=0;
+          st._toolEndHoldUntil=0;
+          scheduleLiveStreamPatch(targetTid);
+        },430);
+      }
       scheduleLiveStreamPatch(targetTid);
     }catch{}
   });
@@ -720,7 +753,12 @@ function syncTaskEventStream(){
       const d=JSON.parse(ev.data||'{}');
       const st=ensureState();
       const ln=String(d.line||d.current||'').trim();
-      if(ln)st.statusLine=ln.slice(0,110);
+      const clean=typeof a2uiSanitizeLiveStatus==='function'?a2uiSanitizeLiveStatus(ln,''):ln.slice(0,80);
+      if(clean){
+        st.statusLine=clean;
+        st._toolEndHoldUntil=0;
+        if(st._toolEndTimer){clearTimeout(st._toolEndTimer);st._toolEndTimer=0;}
+      }
       scheduleLiveStreamPatch(targetTid);
     }catch{}
   });

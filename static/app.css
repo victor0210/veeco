@@ -2552,7 +2552,7 @@ html[data-theme="dark"] .cf-paused-msg,.skin-codex .cf-paused-msg{color:#FAFAFA}
 .cf-work-live-line:hover,.cf-work-live-line:active{background:transparent;color:var(--bubble-ink,var(--ink))}
 .cf-work-live-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :root{--cf-shimmer-base:#64748B;--cf-shimmer-peak:#0F172A}
-html[data-theme="dark"],.skin-codex{--cf-shimmer-base:#7E8594;--cf-shimmer-peak:#FFFFFF}
+html[data-theme="dark"],.skin-codex{--cf-shimmer-base:#989DA8;--cf-shimmer-peak:#FFFFFF}
 @keyframes cf-shimmer{0%{background-position:100% 50%}100%{background-position:0% 50%}}
 .cf-work-live-line.is-shimmer .cf-work-live-text,.cf-step-row.is-running .cf-step-verb,.cf-step-row.is-thinking .cf-step-verb{display:inline-block;color:var(--cf-shimmer-base);background-color:var(--cf-shimmer-base);background-image:linear-gradient(100deg,var(--cf-shimmer-base) 0%,var(--cf-shimmer-base) 36%,var(--cf-shimmer-peak) 50%,var(--cf-shimmer-base) 64%,var(--cf-shimmer-base) 100%);background-size:240% 100%;background-position:100% 50%;-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;animation:cf-shimmer 1.9s linear infinite}
 @media(prefers-reduced-motion:reduce){.live-pulse-dot,.cf-work-live-line.is-shimmer .cf-work-live-text,.cf-step-row.is-running .cf-step-verb,.cf-step-row.is-thinking .cf-step-verb{animation:none!important;background-image:none!important;-webkit-text-fill-color:currentColor!important;color:var(--bubble-ink-2,var(--ink-2))}}
@@ -15865,6 +15865,9 @@ html[data-theme="dark"] .session-review-bar .primary.btn-sm:hover,
 .a2ui-turn-flow > .session-live-draft {
   margin-top: 0;
 }
+.session-live-draft.a2ui-turn-flow {
+  gap: 6px;
+}
 .session-live-draft.is-empty {
   display: none;
 }
@@ -16028,7 +16031,8 @@ html[data-theme="dark"] .a2ui-prose-seg code,
   align-items: center;
   gap: 7px;
   max-width: 100%;
-  padding: 2px 0;
+  min-height: 22px;
+  padding: 1px 0;
   font-size: 13px;
   line-height: 1.45;
   font-weight: 460;
@@ -16159,17 +16163,23 @@ html[data-theme="dark"] .a2ui-code-glyph,
 .a2ui-code-glyph .cg-s3-1 { stroke-dasharray: 12; animation: cg-s3-1 4.2s ease-out infinite; }
 .a2ui-code-glyph .cg-s3-2 { stroke-dasharray: 14; animation: cg-s3-2 4.2s ease-out infinite; }
 .a2ui-code-glyph .cg-s3-3 { stroke-dasharray: 10; animation: cg-s3-3 4.2s ease-out infinite; }
+@keyframes a2ui-live-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .a2ui-live-tail {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   max-width: 100%;
-  padding: 4px 0 1px;
+  min-height: 22px;
+  padding: 1px 0;
   font-size: 13px;
   line-height: 1.45;
   font-weight: 460;
   color: var(--bubble-ink-3, var(--ink-3));
   user-select: none;
+  animation: a2ui-live-enter 160ms ease-out;
 }
 .a2ui-live-clock {
   font-size: 11.5px;

@@ -1008,7 +1008,7 @@ function sessionView(){
         :`<div class="a2ui-prose-seg reading">${renderOfficeRichText(t.flow,liveDraftText)}</div>`)
       :'';
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
-      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText||hasLiveToolBlocks)?'':' is-empty'}${hasLiveToolBlocks?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}" data-live-since="${esc(liveSinceTs)}" data-live-alias="${esc(profAlias)}">${liveInnerHtml}</div>`
+      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow${(liveDraftText||hasLiveToolBlocks)?'':' is-empty'}${hasLiveToolBlocks?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}" data-live-since="${esc(liveSinceTs)}" data-live-alias="${esc(profAlias)}">${liveInnerHtml}</div>`
       :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
       ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveStream})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
