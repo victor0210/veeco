@@ -49,8 +49,15 @@ class FollowupHintsTests(unittest.TestCase):
         h_adjust = followup_hints.build_heuristic_hint({
             "last_assistant": "刚才看下来流式状态、折叠过程或收尾排版有哪块需要调整，直接说就行。",
         })
-        self.assertIn("流式状态", h_adjust)
-        self.assertTrue(4 <= len(h_adjust) <= 44)
+        self.assertEqual(h_adjust, "继续优化一下流式状态、折叠过程和收尾排版")
+        self.assertNotIn("看下来", h_adjust)
+        self.assertNotIn("或", h_adjust)
+
+        h_adjust_single = followup_hints.build_heuristic_hint({
+            "last_assistant": "整体测下来按钮配色哪里要调，告诉我直接改。",
+        })
+        self.assertEqual(h_adjust_single, "继续优化一下按钮配色的细节")
+        self.assertNotIn("测下来", h_adjust_single)
 
         h_err = followup_hints.build_heuristic_hint({
             "last_assistant": "执行单测时出现 AssertionError 报错，test_api_auth 失败。",

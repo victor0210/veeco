@@ -329,6 +329,11 @@ function a2uiSanitizeLiveStatus(rawStatus, fallbackLabel = '') {
   return s.slice(0, 72);
 }
 
+const A2UI_LIVE_THINK_GLYPH = `<svg class="icon a2ui-think-glyph" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="tg-main" d="M10.5 4.2 12.2 9.4 17.4 11.1 12.2 12.8 10.5 18 8.8 12.8 3.6 11.1 8.8 9.4Z"/>
+  <path class="tg-sub" d="M17.8 4.4 18.6 6.7 20.9 7.5 18.6 8.3 17.8 10.6 17 8.3 14.7 7.5 17 6.7Z"/>
+</svg>`;
+
 const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-code-glyph" viewBox="0 0 24 24" aria-hidden="true">
   <rect class="cg-frame" x="2.5" y="3.5" width="19" height="17" rx="3.6"/>
   <g class="cg-s1">
@@ -649,6 +654,9 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal) {
     const rawStatus = String(st?.statusLine || '').trim();
     label = a2uiSanitizeLiveStatus(rawStatus, '思考中') || '思考中';
   }
+  if (mode === 'thinking') {
+    label = label.replace(/(?:\.\.\.|…)+$/g, '').trim() || '思考中';
+  }
   const hasDrawer = trailingTools.length > 0;
   const drawerSig = trailingTools.map(t => `${t.status || ''}:${t.label || t.name || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',');
   return {
@@ -667,8 +675,9 @@ function a2uiRenderLiveTailHtml(spec) {
   const drawerHtml = spec.hasDrawer ? `<div class="a2ui-tool-drawer">${a2uiRenderToolItemsHtml(spec.tools)}</div>` : '';
   return `<details class="${cls}" data-live-key="tail" data-a2ui-tool-key="${esc(spec.tgKey)}" data-tail-drawer-sig="${esc(spec.drawerSig)}"${isOpen ? ' open' : ''}>
     <summary class="a2ui-live-tail-sum" role="status" aria-live="polite">
-      <span class="a2ui-live-glyph-slot" aria-hidden="true">${A2UI_LIVE_CODE_GLYPH}</span>
+      <span class="a2ui-live-glyph-slot" aria-hidden="true">${A2UI_LIVE_THINK_GLYPH}${A2UI_LIVE_CODE_GLYPH}</span>
       <span class="a2ui-live-tail-text is-shimmer">${esc(spec.label)}</span>
+      <span class="a2ui-live-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>
     </summary>
     ${drawerHtml}
   </details>`;

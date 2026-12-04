@@ -34,8 +34,9 @@ _SYSTEM_PROMPT = (
     "严格规则：\n"
     "1. 直接输出可填入输入框的一句话，禁止引号、编号、项目符号、标签前缀或解释。\n"
     "2. 语言与上一轮回复一致（中文回复输出中文，英文回复输出英文）。\n"
-    "3. 长度控制在 10 到 34 个汉字（英文 5 到 12 词），紧扣上文具体结论、改动或待办，可直接执行。\n"
-    "4. 只输出这一句话，不要换行。"
+    "3. 长度控制在 8 到 32 个汉字（英文 5 到 12 词），紧扣上文具体结论、改动或待办，可直接执行。\n"
+    "4. 语气自然顺口，像真人在对话框里随手打的话；禁止机械模板（如「帮我把……的细节再优化一下」）或残留「看下来」「刚才」「如果觉得」等口头语片段。\n"
+    "5. 只输出这一句话，不要换行。"
 )
 
 
@@ -156,6 +157,30 @@ def _normalize_offer_to_user_prompt(clause: str) -> str:
     return sanitize_hint_text(s)
 
 
+_TOPIC_LEADIN_RE = re.compile(
+    r"^(?:刚才|刚刚|现在|上面|上述|以上|这里|这边|目前来看|从结果看|目前|当前|整体|总体|"
+    r"如果你觉得|如果觉得|如果|要是|若|觉得|感觉|你看|看下来|测下来|跑下来|试下来|用下来|"
+    r"检查下来|排查下来|对比下来|综合来看|对于|关于|针对|把|将|对|这几处|这些|这个|这块)\s*"
+)
+
+
+def _clean_topic_phrase(raw: str) -> str:
+    s = str(raw or "").strip()
+    s = re.sub(r"(?:\*\*|__|~~|`+)", "", s).strip("，,。；;：:、 ")
+    prev = None
+    while s and s != prev:
+        prev = s
+        s = _TOPIC_LEADIN_RE.sub("", s).strip("的、，, ")
+    s = re.sub(r"(?:方面|部分|这块|这边|这几个|这些|这处|的)+$", "", s).strip("、，, ")
+    s = re.sub(r"或者|或", "和", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not (2 <= len(s) <= 20):
+        return ""
+    if re.search(r"(?:看下来|跑下来|测下来|有没有|是否|直接说|需要调整|哪[块个些处里])", s):
+        return ""
+    return s
+
+
 def build_heuristic_hint(ctx: dict) -> str:
     """Derive a fast, zero-token follow-up prompt directly from the latest assistant output."""
     assistant = str((ctx or {}).get("last_assistant") or "").strip()
@@ -198,16 +223,21 @@ def build_heuristic_hint(ctx: dict) -> str:
 
         # 3. Closing review/adjustment invitation ("刚才看下来...有哪块需要调整...").
         adj_m = re.search(
-            r"(?:看下来|目前|当前)?([^，,。\n]{2,22}?)(?:有哪[块个些处]?需要调整|哪里需要调整|哪里要调|哪块看着别扭)",
+            r"([^，,。\n]{2,28}?)(?:有哪[块个些处]?需要调整|哪里需要调整|哪里要调|哪块看着别扭)",
             tail_prose,
         )
         if adj_m:
-            topic = re.sub(r"^(?:刚才|刚刚|现在|上面|这里|目前|当前)", "", adj_m.group(1)).strip("的、 ")
-            if 2 <= len(topic) <= 18:
-                cand = sanitize_hint_text(f"帮我把{topic}的细节再优化一下")
+            topic = _clean_topic_phrase(adj_m.group(1))
+            if topic:
+                has_multi_or_detail = bool(
+                    re.search(r"[、和与]", topic)
+                    or re.search(r"(?:细节|排版|样式|体验|逻辑|结构|布局|交互)$", topic)
+                )
+                tpl = f"继续优化一下{topic}" if has_multi_or_detail else f"继续优化一下{topic}的细节"
+                cand = sanitize_hint_text(tpl)
                 if cand:
                     return cand
-            return "帮我复核上述细节，列出最值得优化的点"
+            return "帮我再过一遍上面的细节，顺手优化不顺眼的地方"
 
         # 4. Semantic cues from reply content.
         has_real_error = bool(

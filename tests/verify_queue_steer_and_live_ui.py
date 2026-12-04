@@ -129,10 +129,14 @@ def main() -> None:
               const draft = document.getElementById('sessionLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
               const slot = tail?.querySelector('.a2ui-live-glyph-slot');
+              const thinkGlyph = tail?.querySelector('.a2ui-think-glyph');
+              const thinkMain = thinkGlyph?.querySelector('.tg-main');
               const glyph = tail?.querySelector('.a2ui-code-glyph');
               const s1 = glyph?.querySelector('.cg-s1');
               const s1c = glyph?.querySelector('.cg-s1-c');
               const txt = tail?.querySelector('.a2ui-live-tail-text.is-shimmer');
+              const dots = tail?.querySelector('.a2ui-live-dots');
+              const dot1 = dots?.querySelector('span');
               const clk = tail?.querySelector('.a2ui-live-clock');
               const st = document.querySelector('.session-stream')?.getBoundingClientRect();
               const qb = document.querySelector('.ap-queue-bar')?.getBoundingClientRect();
@@ -141,13 +145,23 @@ def main() -> None:
               const cCs = s1c ? getComputedStyle(s1c) : null;
               const txtCs = txt ? getComputedStyle(txt) : null;
               const slotCs = slot ? getComputedStyle(slot) : null;
+              const thinkCs = thinkGlyph ? getComputedStyle(thinkGlyph) : null;
+              const thinkMainCs = thinkMain ? getComputedStyle(thinkMain) : null;
+              const codeCs = glyph ? getComputedStyle(glyph) : null;
+              const dotsCs = dots ? getComputedStyle(dots) : null;
+              const dot1Cs = dot1 ? getComputedStyle(dot1) : null;
               const editBtn = document.querySelector('.ap-queue-icon-btn');
               const editCs = editBtn ? getComputedStyle(editBtn) : null;
               return {
                 childCount: draft?.children?.length || 0,
                 toolRowCount: draft?.querySelectorAll('.a2ui-tool-row').length || 0,
                 isThinking: Boolean(tail?.classList.contains('is-thinking')),
-                slotHiddenInThinking: slotCs ? (parseFloat(slotCs.opacity) === 0 || parseFloat(slotCs.width) === 0) : false,
+                slotWidth: slotCs ? parseFloat(slotCs.width) : 0,
+                thinkVisibleInThinking: Boolean(thinkCs && parseFloat(thinkCs.opacity) > 0.9),
+                codeHiddenInThinking: Boolean(codeCs && parseFloat(codeCs.opacity) === 0),
+                thinkAnim: thinkMainCs?.animationName || '',
+                dotsVisibleInThinking: Boolean(dotsCs && dotsCs.display !== 'none' && dots.querySelectorAll('span').length === 3),
+                dotsAnim: dot1Cs?.animationName || '',
                 hasGlyph: Boolean(glyph && glyph.querySelector('.cg-s2') && glyph.querySelector('.cg-s3')),
                 stageAnim: s1Cs?.animationName || '',
                 cursorAnim: cCs?.animationName || '',
@@ -161,7 +175,10 @@ def main() -> None:
               };
             }""")
             assert live_tail_metrics["childCount"] == 1 and live_tail_metrics["toolRowCount"] == 0, live_tail_metrics
-            assert live_tail_metrics["isThinking"] and live_tail_metrics["slotHiddenInThinking"], live_tail_metrics
+            assert live_tail_metrics["isThinking"] and live_tail_metrics["slotWidth"] >= 14, live_tail_metrics
+            assert live_tail_metrics["thinkVisibleInThinking"] and live_tail_metrics["codeHiddenInThinking"], live_tail_metrics
+            assert live_tail_metrics["thinkAnim"] == "tg-breathe", live_tail_metrics
+            assert live_tail_metrics["dotsVisibleInThinking"] and live_tail_metrics["dotsAnim"] == "a2ui-dot-wave", live_tail_metrics
             assert live_tail_metrics["hasGlyph"], live_tail_metrics
             assert live_tail_metrics["stageAnim"] == "cg-s1-vis", live_tail_metrics
             assert live_tail_metrics["cursorAnim"] == "cg-s1-cursor", live_tail_metrics
