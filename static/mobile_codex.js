@@ -318,6 +318,8 @@ function mobileActiveChannelMeta(term) {
   }
   const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname.toLowerCase() : '';
   if (host.endsWith('.ts.net')) return { kind: 'tailscale', label: 'Tailscale 远程', tone: 'remote' };
+  const isPrivateIp = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.0\.0\.1$|localhost$)/.test(host);
+  if (host && !isPrivateIp) return { kind: 'remote', label: 'Cloudflare 远程直连', tone: 'remote' };
   if (host && host !== '127.0.0.1' && host !== 'localhost') return { kind: 'lan', label: '局域网 HTTPS', tone: 'ok' };
   if (term?.tailscale_url) return { kind: 'dual', label: '局域网 + 远程就绪', tone: 'ok' };
   if (term?.lan_listening) return { kind: 'lan', label: '局域网就绪', tone: 'ok' };
@@ -859,8 +861,8 @@ function mobileTerminalView() {
             `<span class="mc-term-ch-v mono truncate">${esc(term.lan_url || '未检测到 Wi-Fi IP')}</span>`+
           `</div>`+
           `<div class="mc-term-ch-row">`+
-            `<span class="mc-term-ch-k">外出远程 (Tailscale)</span>`+
-            `<span class="mc-term-ch-v ${term.tailscale_url ? 'mono' : ''} truncate">${esc(term.tailscale_url || '未登录 Tailscale 私网')}</span>`+
+            `<span class="mc-term-ch-k">外出远程直连</span>`+
+            `<span class="mc-term-ch-v ${term.tailscale_url ? 'mono' : ''} truncate">${esc(term.tailscale_url || '未配置远程入口')}</span>`+
           `</div>`+
           (term.lan_cert_sha256 ? `<div class="mc-term-ch-row">`+
             `<span class="mc-term-ch-k">TLS 证书指纹</span>`+

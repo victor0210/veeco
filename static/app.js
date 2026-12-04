@@ -4498,18 +4498,20 @@ function form(id,body,submit,opts={}){const acts=opts.compact?'<div class="modal
 async function openConnectMobileModal(){
   const r=await api('/api/device/pair',{});
   const term=r.terminal||{};
-  const baseUrl=term.lan_url||term.tailscale_url||(term.lan_ip?'https://'+term.lan_ip+':8766':'');
-  const cleanUrl=baseUrl?baseUrl.replace(/\/$/,''):'';
-  const pairUrl=cleanUrl?(cleanUrl+'/#pair='+encodeURIComponent(r.code)):'';
+  const remoteUrl=String(term.remote_url||term.tailscale_url||'').trim().replace(/\/$/,'');
+  const lanUrl=String(term.lan_url||(term.lan_ip?'https://'+term.lan_ip+':8766':'')).trim().replace(/\/$/,'');
+  const primaryWebUrl=remoteUrl||lanUrl;
+  const pairUrl=primaryWebUrl?(primaryWebUrl+'/#pair='+encodeURIComponent(r.code)):'';
   const appUri=String(r.app_pair_uri||'').trim();
-  const isLive=Boolean(term.lan_listening&&cleanUrl);
-  const hasTs=Boolean(term.tailscale_url);
+  const isLive=Boolean(term.lan_listening&&lanUrl);
+  const hasRemote=Boolean(remoteUrl);
+  const isTsRemote=remoteUrl.includes('.ts.net');
   const statusBadge=isLive
     ?'<span class="pill-status pill-ok"><i class="pill-dot"></i>局域网 HTTPS :8766 已就绪</span>'
-    :(cleanUrl?'<span class="pill-status pill-warn"><i class="pill-dot"></i>待确认局域网入口</span>':'<span class="pill-status pill-muted">未检测到局域网 Wi-Fi IP</span>');
-  const tsBadge=hasTs
-    ?'<span class="pill-status pill-ok"><i class="pill-dot"></i>Tailscale 外出私网已就绪</span>'
-    :'<span class="pill-status pill-muted">外出私网未登录</span>';
+    :(lanUrl?'<span class="pill-status pill-warn"><i class="pill-dot"></i>待确认局域网入口</span>':'<span class="pill-status pill-muted">未检测到局域网 Wi-Fi IP</span>');
+  const tsBadge=hasRemote
+    ?`<span class="pill-status pill-ok"><i class="pill-dot"></i>${isTsRemote?'Tailscale 远程已就绪':'远程 HTTPS 已就绪（免 VPN）'}</span>`
+    :'<span class="pill-status pill-muted">外出远程未配置</span>';
   const defaultQrVal=pairUrl||appUri;
   const qrTabs=(pairUrl&&appUri)
     ?'<div class="connect-qr-tabs" role="tablist" aria-label="配对二维码类型">'
@@ -4518,21 +4520,23 @@ async function openConnectMobileModal(){
     +'</div>'
     :'';
   const qrHtml=defaultQrVal
-    ?'<div class="qr-card">'+qrTabs+'<canvas id="mobilePairQrCanvas" class="qr-canvas" width="184" height="184" aria-label="手机扫码连接二维码"></canvas><span id="mobilePairQrCaption" class="qr-caption">用手机相机扫码直连并自动配对（15 分钟内一次有效）</span></div>'
-    :'<div class="qr-empty">'+hint(term.lan_error||'请将 Mac 连接到 Wi-Fi 局域网，或通过 Tailscale HTTPS 访问本机服务。')+'</div>';
-  const urlRow=cleanUrl
-    ?'<div class="connect-row"><div class="connect-kv"><small>局域网访问地址</small><code id="mobileLanUrlVal" class="mono">'+esc(cleanUrl)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(cleanUrl)+'">复制链接</button></div>'
+    ?'<div class="qr-card">'+qrTabs+'<canvas id="mobilePairQrCanvas" class="qr-canvas" width="184" height="184" aria-label="手机扫码连接二维码"></canvas><span id="mobilePairQrCaption" class="qr-caption">'+(hasRemote&&!isTsRemote?'手机相机直接扫码（4G/5G 免装 VPN，15 分钟内一次有效）':'用手机相机扫码直连并自动配对（15 分钟内一次有效）')+'</span></div>'
+    :'<div class="qr-empty">'+hint(term.lan_error||'请将 Mac 连接到 Wi-Fi 局域网，或配置远程 HTTPS 隧道。')+'</div>';
+  const tsRow=hasRemote
+    ?'<div class="connect-row"><div class="connect-kv"><small>'+(isTsRemote?'Tailscale 外出远程入口':'远程直连地址（4G/5G 免装 VPN）')+'</small><code class="mono">'+esc(remoteUrl)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(remoteUrl)+'">复制链接</button></div>'
     :'';
-  const tsRow=hasTs
-    ?'<div class="connect-row"><div class="connect-kv"><small>Tailscale 外出远程入口（4G/5G 可连）</small><code class="mono">'+esc(term.tailscale_url)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(term.tailscale_url)+'">复制</button></div>'
+  const urlRow=lanUrl
+    ?'<div class="connect-row"><div class="connect-kv"><small>局域网访问地址</small><code id="mobileLanUrlVal" class="mono">'+esc(lanUrl)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(lanUrl)+'">复制链接</button></div>'
     :'';
   const appRow=appUri
-    ?'<div class="connect-row"><div class="connect-kv"><small>Veeco App 一次绑定配置（含局域网 / Tailscale / 证书指纹）</small><code class="mono truncate">'+esc(appUri)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(appUri)+'">复制</button></div>'
+    ?'<div class="connect-row"><div class="connect-kv"><small>Veeco App 一次绑定配置（含局域网 / 远程 / 证书指纹）</small><code class="mono truncate">'+esc(appUri)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(appUri)+'">复制</button></div>'
     :'';
   const codeRow='<div class="connect-row"><div class="connect-kv"><small>一次性配对码（15 分钟有效）</small><code id="mobilePairCodeVal" class="mono connect-code">'+esc(r.code)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(r.code)+'">复制配对码</button></div>';
-  const tipsHtml='<ol class="connect-steps"><li><strong>Veeco iOS App</strong>：切换上方「Veeco iOS App 扫码」一次绑定，自动锁定自签证书指纹，在家走局域网、出门自动切 Tailscale。</li><li><strong>Safari 网页免装版</strong>：同一 Wi-Fi 下扫码打开；首次自签证书点「显示详细信息 → 访问此网站」，添加到主屏幕即可。</li></ol>';
+  const tipsHtml=hasRemote&&!isTsRemote
+    ?'<ol class="connect-steps"><li><strong>免装 App 推荐</strong>：用 iPhone 相机扫上方二维码直连 <code>'+esc(remoteUrl)+'</code>，点 Safari 分享「添加到主屏幕」，在家与 4G/5G 共用此入口且无红屏。</li><li><strong>Veeco iOS App</strong>：切换「Veeco iOS App 扫码」可一次锁定双通道与证书指纹。</li></ol>'
+    :'<ol class="connect-steps"><li><strong>Veeco iOS App</strong>：切换上方「Veeco iOS App 扫码」一次绑定，自动锁定自签证书指纹，在家走局域网、出门自动切远程通道。</li><li><strong>Safari 网页免装版</strong>：同一 Wi-Fi 下扫码打开；首次自签证书点「显示详细信息 → 访问此网站」，添加到主屏幕即可。</li></ol>';
   const footer='<div class="modal-actions"><button type="button" class="btn-ghost" data-cmd="connectmobile">刷新配对码</button><button type="button" class="primary" data-close-modal="1">完成</button></div>';
-  show('连接手机端','<div class="connect-head">'+statusBadge+tsBadge+'<span class="hint">本机：'+esc(term.display_addr||term.hostname||'Mac')+'</span></div>'+qrHtml+urlRow+tsRow+appRow+codeRow+tipsHtml+footer,{qr:true});
+  show('连接手机端','<div class="connect-head">'+statusBadge+tsBadge+'<span class="hint">本机：'+esc(term.display_addr||term.hostname||'Mac')+'</span></div>'+qrHtml+tsRow+urlRow+appRow+codeRow+tipsHtml+footer,{qr:true});
   const cv=document.getElementById('mobilePairQrCanvas');
   const cap=document.getElementById('mobilePairQrCaption');
   if(cv&&defaultQrVal&&typeof window.renderQrCanvas==='function'){

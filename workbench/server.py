@@ -137,14 +137,20 @@ def _terminal_info(*, agents=None, cu_enabled=None):
     lan_ip = _detect_lan_ip()
     default_lan_url = f"https://{lan_ip}:8766" if lan_ip else ""
     lan_url = _LAN_STATUS["url"] or default_lan_url
+    remote_url = str(os.getenv("APLIOT_REMOTE_URL") or "").strip()
     tailscale_url = str(os.getenv("APLIOT_TAILSCALE_URL") or "").strip()
-    if not tailscale_url:
-        ts_file = Path(__file__).resolve().parent.parent / ".runtime" / "tailscale-url"
-        if ts_file.is_file():
-            try:
-                tailscale_url = ts_file.read_text(encoding="utf-8").strip()
-            except OSError:
-                tailscale_url = ""
+    effective_remote = remote_url or tailscale_url
+    if not effective_remote:
+        for fname in ("remote-url", "tailscale-url"):
+            fpath = Path(__file__).resolve().parent.parent / ".runtime" / fname
+            if fpath.is_file():
+                try:
+                    val = fpath.read_text(encoding="utf-8").strip()
+                    if val:
+                        effective_remote = val
+                        break
+                except OSError:
+                    continue
     cert_sha256 = str(_LAN_STATUS.get("cert_sha256") or "").strip().lower()
     if not cert_sha256:
         try:
@@ -165,7 +171,8 @@ def _terminal_info(*, agents=None, cu_enabled=None):
         "lan_error": _LAN_STATUS["error"],
         "lan_cert_sha256": cert_sha256,
         "bonjour_service": "_veeco._tcp" if _LAN_STATUS["listening"] else "",
-        "tailscale_url": tailscale_url,
+        "remote_url": effective_remote,
+        "tailscale_url": effective_remote,
         "local_url": "http://127.0.0.1:8765",
     }
 
