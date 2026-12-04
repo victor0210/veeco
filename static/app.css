@@ -2824,10 +2824,10 @@ html[data-theme="dark"] .cf-term-out,.skin-codex .cf-term-out{color:#C8CDD8}
 .ap-live-tabs-acts{display:flex;align-items:center;gap:2px;flex-shrink:0;margin-left:4px}
 .ap-live-tabs-acts .icon-btn{width:26px;height:26px;min-height:26px;border:0;color:var(--ink-3)}
 .ap-live-tabs-acts .icon-btn:hover{background:var(--bg-hover);color:var(--ink)}
-.ap-live-tab{display:inline-flex;align-items:center;gap:2px;max-width:190px;border-radius:6px;border:1px solid transparent;background:transparent;padding:2px 4px 2px 7px;flex-shrink:0}
+.ap-live-tab{display:inline-flex;align-items:center;gap:2px;max-width:190px;border-radius:6px;border:1px solid transparent;background:transparent;padding:2px 4px 2px 7px;flex-shrink:0;box-sizing:border-box;overflow:hidden}
 .ap-live-tab:hover{background:var(--bg-hover)}
 .ap-live-tab.is-active{background:var(--bg-card);border-color:var(--border)}
-.ap-live-tab-btn{border:0;background:transparent;color:var(--ink-2);font-size:12px;max-width:150px;min-height:22px;padding:0;text-align:left;cursor:pointer}
+.ap-live-tab-btn{border:0;background:transparent;color:var(--ink-2);font-size:12px;flex:1 1 auto;min-width:0;max-width:none;overflow:hidden;min-height:22px;padding:0;text-align:left;cursor:pointer}
 .ap-live-tab.is-active .ap-live-tab-btn{color:var(--ink);font-weight:550}
 .ap-live-tab-x,.ap-live-newtab{border:0;background:transparent;color:var(--ink-3);width:22px;height:22px;min-height:22px;padding:0;border-radius:5px;display:grid;place-items:center;cursor:pointer;flex-shrink:0}
 .ap-live-tab-x:hover,.ap-live-newtab:hover{background:var(--bg-hover);color:var(--ink)}
@@ -2923,7 +2923,7 @@ html[data-theme="dark"] .ui-ann-body{background:#222224;border-color:rgba(255,25
 .ap-live-fps-pill.is-live{color:var(--ok-ink,#047857);border-color:rgba(16,185,129,.28)}
 html[data-theme="dark"] .ap-live-fps-pill.is-live{color:#6EE7B7;border-color:rgba(110,231,183,.28)}
 html.is-native-app #appTitlebar{-webkit-app-region:drag}
-html.is-native-app #appTitlebar button,html.is-native-app #appTitlebar input,html.is-native-app #appTitlebar a,html.is-native-app #appTitlebar .ap-live-tab,html.is-native-app #appTitlebar .ap-picker-btn{-webkit-app-region:no-drag}
+html.is-native-app #appTitlebar button,html.is-native-app #appTitlebar input,html.is-native-app #appTitlebar a,html.is-native-app #appTitlebar .ap-live-tab,html.is-native-app #appTitlebar .ctx-pane-tab-wrap,html.is-native-app #appTitlebar .ap-picker-btn{-webkit-app-region:no-drag}
 .ap-live-engine-seg{display:inline-flex;align-items:center;padding:2px;border-radius:99px;border:1px solid var(--border);background:var(--bg-subtle);gap:2px;flex-shrink:0}
 .ap-live-eng-btn{display:inline-flex;align-items:center;gap:4px;height:22px;min-height:22px;padding:0 8px;border:0;border-radius:99px;background:transparent;color:var(--ink-3);font-size:11px;font-weight:540;cursor:pointer;white-space:nowrap}
 .ap-live-eng-btn:hover{color:var(--ink)}
@@ -5942,14 +5942,17 @@ html[data-theme="dark"] .ctx-side-panel.is-file-mode,
 .ctx-pane-tab-wrap {
   display: inline-flex;
   align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 260px;
   height: 26px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
-  padding-right: 3px;
+  padding-right: 4px;
   box-sizing: border-box;
+  overflow: hidden;
   transition: background-color .12s ease, border-color .12s ease;
 }
 .ctx-pane-tab-wrap:hover {
@@ -5993,11 +5996,14 @@ html[data-theme="dark"] .ctx-side-panel.is-file-mode,
 .ctx-pane-tab-wrap .ctx-pane-tab,
 .ctx-pane-tab-wrap .ctx-pane-tab:hover,
 .ctx-pane-tab-wrap.is-active .ctx-pane-tab.is-active {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   height: 24px;
   min-height: 24px;
   border: 0;
   background: transparent;
-  padding: 0 4px 0 8px;
+  padding: 0 2px 0 8px;
 }
 .ctx-pane-tabs.is-single .ctx-pane-tab.is-active,
 .ctx-pane-tabs.is-single .ctx-pane-tab.is-active:hover {
@@ -6027,6 +6033,10 @@ html[data-theme="dark"] .ctx-side-panel.is-file-mode,
 .ctx-pane-tab-lbl {
   min-width: 0;
   max-width: 210px;
+}
+.ctx-pane-tab-wrap .ctx-pane-tab-lbl {
+  flex: 0 1 auto;
+  max-width: none;
 }
 .ctx-pane-tab-x {
   border: 0;
