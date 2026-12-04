@@ -90,7 +90,8 @@ def main() -> None:
             f"`handoff.estimate_context_meter()`，计算逻辑在 [handoff.py](file://{proj_resolved}/workbench/handoff.py#L9-L15) "
             f"与前端 [slash_plan.js](file://{proj_resolved}/static/slash_plan.js#L1-L3)，界面规范见 `docs/设计规范.md`。\n\n"
             "1. **分子（`used_tokens`）：按字符数硬除以 `2.2` 向上取整**\n"
-            "   - 把任务表的 `title`、`body` 以及每轮可见对话 `turns[].text` 的字符数直接相加：\n"
+            "   - 把任务表的 `title`、`body` 以及每轮可见对话 `turns[].text` 的字符数直接相加。\n"
+            "   - 验证命令：`python3 -m py_compile`、`node --check static/*.js`；接口 `/api/state`、`file://`；运行库 `.runtime/workbench.sqlite3` 只读 `PRAGMA integrity_check = ok`。\n"
             "```python\n"
             "# workbench/handoff.py\n"
             'total_chars = len(title) + len(body) + sum(len(tr["text"]) for tr in turns)\n'
@@ -161,6 +162,26 @@ def main() -> None:
             assert deliv.locator('.md-code-card .md-code-file-btn[data-src-path="workbench/handoff.py"]').count() == 1
             assert deliv.locator(".md-code-card .tok-fn").count() >= 3
             assert deliv.locator('.md-diff-card .md-diff-file-btn[data-src-path="workbench/handoff.py"]').count() == 1
+
+            sem_colors = page.evaluate("""() => {
+                const pick = sel => {
+                    const el = document.querySelector('.session-stream .theater-msg.is-delivery ' + sel);
+                    return el ? getComputedStyle(el).color : '';
+                };
+                return {
+                    cmd: pick('.md-inline-code.is-cmd'),
+                    route: pick('.md-inline-code.is-route'),
+                    path: pick('.md-inline-code.is-path'),
+                    ok: pick('.md-inline-code.is-ok'),
+                    plain: pick('.md-inline-code:not(.is-cmd):not(.is-route):not(.is-path):not(.is-ok)'),
+                    fileRefBg: (() => {
+                        const el = document.querySelector('.session-stream .theater-msg.is-delivery .md-file-ref');
+                        return el ? getComputedStyle(el).borderColor : '';
+                    })(),
+                };
+            }""")
+            assert all(sem_colors.values()), f"Missing semantic inline code tokens: {sem_colors}"
+            assert len({sem_colors["cmd"], sem_colors["route"], sem_colors["path"], sem_colors["ok"], sem_colors["plain"]}) == 5, sem_colors
 
             # Verify content vs composer alignment <= 1.5px
             align = page.evaluate("""() => {

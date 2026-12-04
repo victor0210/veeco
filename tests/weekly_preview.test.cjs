@@ -201,3 +201,17 @@ test('extractClipboardImageFiles deduplicates items/files and macOS PNG+TIFF scr
   });
   assert.equal(multi.length,2);
 });
+
+test('markdown assigns restrained semantic classes to commands, routes, runtime paths, and pass checks',()=>{
+  const out=box.markdown(
+    '运行 `python3 -m py_compile`、`node --check static/*.js`，检查 `/api/state` 与 `file://`，核对 `.runtime/workbench.sqlite3` 满足 `PRAGMA integrity_check = ok`，普通标识 `used_tokens` 与 `8551fd9` 保持中性。'
+  );
+  assert.match(out,/<code class="md-inline-code is-cmd">python3 -m py_compile<\/code>/);
+  assert.match(out,/<code class="md-inline-code is-cmd">node --check static\/\*\.js<\/code>/);
+  assert.match(out,/<code class="md-inline-code is-route">\/api\/state<\/code>/);
+  assert.match(out,/<code class="md-inline-code is-route">file:\/\/<\/code>/);
+  assert.match(out,/<code class="md-inline-code is-path">\.runtime\/workbench\.sqlite3<\/code>/);
+  assert.match(out,/<code class="md-inline-code is-ok">PRAGMA integrity_check = ok<\/code>/);
+  assert.match(out,/<code class="md-inline-code">used_tokens<\/code>/);
+  assert.match(out,/<code class="md-inline-code">8551fd9<\/code>/);
+});

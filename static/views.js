@@ -4955,6 +4955,23 @@ function splitUrlTrailing(raw){
   }
   return [url,tail];
 }
+function classifyInlineCodeKind(rawCode){
+  const s=String(rawCode||'').trim();
+  if(!s)return '';
+  if(/^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/\S+|\/(?:api|health|ws|static|v\d)\b\S*|(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/\S*)?|(?:file|https?|wss?):\/\/)$/i.test(s)){
+    return 'is-route';
+  }
+  if(/(?:=\s*(?:ok|pass(?:ed)?|true)\s*$)|^(?:200\s*OK|OK|PASS(?:ED)?|\d+\/\d+\s+(?:OK|Pass))$/i.test(s)){
+    return 'is-ok';
+  }
+  if(/^(?:(?:python3?|node|npm|npx|pnpm|yarn|uv|pip3?|git|curl|bash|zsh|sh|chmod|mkdir|rm|cp|mv|ls|cat|grep|rg|sed|awk|lsof|ps|kill|sqlite3|pytest|playwright)\s+\S|(?:PRAGMA|SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\s+\S)/i.test(s)){
+    return 'is-cmd';
+  }
+  if(/^(?:\.[a-z0-9_-]+\/\S+|~\/\S+|(?:\S+\/)?[a-z0-9._-]+\.(?:sqlite3?|db|pid|sock|lock|env))$/i.test(s)){
+    return 'is-path';
+  }
+  return '';
+}
 function markdown(text){
   const lines=String(text).replace(/\r/g,'').split('\n'),html=[];
   const inline=rawText=>{
@@ -4968,7 +4985,8 @@ function markdown(text){
       if(link)return stash(`<a class="md-code-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer"><code>${esc(link.label)}</code><span class="md-link-arrow" aria-hidden="true">↗</span></a>`,code);
       const srcRef=parseLocalSourceRef(code,{allowRelative:true,requireDir:true});
       if(srcRef)return stash(renderSourceFileChip(srcRef),code);
-      return stash(`<code class="md-inline-code">${esc(code)}</code>`,code);
+      const semCls=classifyInlineCodeKind(code);
+      return stash(`<code class="md-inline-code${semCls?' '+semCls:''}">${esc(code)}</code>`,code);
     });
     s=s.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g,(full,alt,rawSpec)=>{
       const url=cleanMdUrlSpec(rawSpec);
