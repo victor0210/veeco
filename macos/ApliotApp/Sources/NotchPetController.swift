@@ -823,6 +823,41 @@ final class NotchPetPanel: NSPanel {
     }
 }
 
+private enum NotchStatus: String {
+    case blocked = "需接管", pending = "待审批", review = "✓ 新交付", running = "执行中"
+    case active = "进行中", queued = "排队中", seen = "已查看", idle = "待命中", attention = "待处理", other = "任务"
+
+    var colors: (ink: NSColor, fill: NSColor) {
+        let hex: (String, String)
+        switch self {
+        case .blocked: hex = ("#EEA29F", "#382327")
+        case .pending, .attention: hex = ("#EDC57E", "#352A1B")
+        case .review: hex = ("#80DDB0", "#173329")
+        case .running, .active: hex = ("#9DB3CA", "#202831")
+        default: hex = ("#B8BAC2", "#27282D")
+        }
+        return (NotchPixelArt.colorFromHex(hex.0), NotchPixelArt.colorFromHex(hex.1))
+    }
+
+    init(_ item: NotchTaskItem) {
+        switch item.status {
+        case "blocked": self = .blocked
+        case "review", "done": self = .review
+        case "running": self = .running
+        case "pending", "plan_confirm", "agent_question": self = .pending
+        case "queued": self = .queued
+        case "seen": self = .seen
+        default:
+            switch item.bucket {
+            case "attention": self = .pending
+            case "review": self = .review
+            case "running": self = .running
+            default: self = .other
+            }
+        }
+    }
+}
+
 @MainActor
 final class NotchPetView: NSView {
     var payload = NotchStatusPayload(
@@ -963,34 +998,26 @@ final class NotchPetView: NSView {
     }
 
     private func leadCollapsedTasks() -> [NotchTaskItem] {
-        let running = payload.tasks.filter { $0.bucket == "running" }
-        if !running.isEmpty { return running }
-        let attention = payload.tasks.filter { $0.bucket == "attention" }
-        if !attention.isEmpty { return attention }
-        return payload.tasks.filter { $0.bucket == "review" }
+        let (kind, _) = collapsedSummaryMode()
+        if kind == .active { return payload.tasks.filter { $0.bucket == "running" } }
+        return payload.tasks.filter { NotchStatus($0) == kind }
     }
 
-    private func collapsedSummaryMode() -> (kind: String, count: Int, secondaryKind: String, secondaryCount: Int) {
-        let runTasks = payload.tasks.filter { $0.bucket == "running" }.count
-        let attTasks = payload.tasks.filter { $0.bucket == "attention" }.count
-        let revTasks = payload.tasks.filter { $0.bucket == "review" }.count
-        let runC = max(payload.runningCount, runTasks)
-        let attC = max(payload.attentionCount, payload.blockedCount + payload.pendingCount, attTasks)
-        let revC = max(payload.reviewCount, revTasks)
-
-        if runC > 0 {
-            if attC > 0 { return ("running", runC, "attention", attC) }
-            if revC > 0 { return ("running", runC, "review", revC) }
-            return ("running", runC, "", 0)
-        }
-        if attC > 0 {
-            if revC > 0 { return ("attention", attC, "review", revC) }
-            return ("attention", attC, "", 0)
-        }
-        if revC > 0 {
-            return ("review", revC, "", 0)
-        }
-        return ("idle", 0, "", 0)
+    private func collapsedSummaryMode() -> (kind: NotchStatus, count: Int) {
+        let counts = Dictionary(grouping: payload.tasks, by: NotchStatus.init).mapValues(\.count)
+        let blocked = max(payload.blockedCount, counts[.blocked] ?? 0)
+        let pending = max(payload.pendingCount, counts[.pending] ?? 0)
+        let review = max(payload.reviewCount, counts[.review] ?? 0)
+        let queued = counts[.queued] ?? 0
+        let running = max(payload.runningCount - queued, counts[.running] ?? 0)
+        if blocked > 0 { return (.blocked, blocked) }
+        if pending > 0 { return (.pending, pending) }
+        if payload.attentionCount > 0 { return (.attention, payload.attentionCount) }
+        if review > 0 { return (.review, review) }
+        if queued > 0 && payload.runningCount > queued + (counts[.running] ?? 0) { return (.active, payload.runningCount) }
+        if running > 0 { return (.running, running) }
+        if queued > 0 { return (.queued, queued) }
+        return (.idle, 0)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1103,109 +1130,35 @@ final class NotchPetView: NSView {
 
     private func drawCollapsedStatusWing(
         in rect: NSRect,
-        mode: (kind: String, count: Int, secondaryKind: String, secondaryCount: Int),
+        mode: (kind: NotchStatus, count: Int),
         alpha: CGFloat
     ) {
-        if mode.kind == "idle" {
-            // Option A: Idle state renders a calm soft emerald status dot with NO misleading number
+        if mode.kind == .idle {
+            // Keep idle quiet in the menu bar.
             let pulseAlpha: CGFloat = (frameTick % 4 < 2) ? 0.85 : 0.62
             let glowR: CGFloat = 6.0
             let dotR: CGFloat = 3.4
             let cx = rect.midX
             let cy = rect.midY
-            NSColor(calibratedRed: 0.20, green: 0.84, blue: 0.56, alpha: 0.22 * pulseAlpha * alpha).setFill()
+            NotchStatus.idle.colors.ink.withAlphaComponent(0.22 * pulseAlpha * alpha).setFill()
             NSBezierPath(ovalIn: NSRect(x: cx - glowR, y: cy - glowR, width: glowR * 2, height: glowR * 2)).fill()
-            NSColor(calibratedRed: 0.20, green: 0.86, blue: 0.58, alpha: pulseAlpha * alpha).setFill()
+            NotchStatus.idle.colors.ink.withAlphaComponent(pulseAlpha * alpha).setFill()
             NSBezierPath(ovalIn: NSRect(x: cx - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2)).fill()
             return
         }
 
-        let primaryCol: NSColor
-        switch mode.kind {
-        case "running": primaryCol = NSColor(calibratedRed: 0.24, green: 0.84, blue: 0.98, alpha: alpha)
-        case "attention": primaryCol = NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.20, alpha: alpha)
-        default: primaryCol = NSColor(calibratedRed: 0.20, green: 0.86, blue: 0.60, alpha: alpha)
-        }
-
-        let countText = "\(mode.count)"
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor(calibratedWhite: 0.95, alpha: alpha)]
-        let txtSz = NSString(string: countText).size(withAttributes: attrs)
-
-        let secCol: NSColor = mode.secondaryKind == "attention"
-            ? NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.20, alpha: alpha)
-            : NSColor(calibratedRed: 0.20, green: 0.86, blue: 0.60, alpha: alpha)
-        let secText = mode.secondaryCount > 0 ? "\(mode.secondaryCount)" : ""
-        let secFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .bold)
-        let secAttrs: [NSAttributedString.Key: Any] = [.font: secFont, .foregroundColor: secCol]
-        let secTxtSz = secText.isEmpty ? .zero : NSString(string: secText).size(withAttributes: secAttrs)
-
-        let badgeSz: CGFloat = 13.0
-        let gap: CGFloat = 4.0
-        var totalW = badgeSz + gap + txtSz.width
-        let secBlockW: CGFloat = secText.isEmpty ? 0 : (5.0 + 5.0 + 2.0 + secTxtSz.width)
-        let includeSec = !secText.isEmpty && (totalW + secBlockW + 4.0 <= rect.width)
-        if includeSec { totalW += secBlockW }
-
-        let startX = rect.minX + max(2.0, (rect.width - totalW) / 2.0)
-        let cy = rect.midY
-        let center = NSPoint(x: startX + badgeSz / 2.0, y: cy)
-        let ringR: CGFloat = 5.4
-
-        if mode.kind == "running" {
-            let track = NSBezierPath(ovalIn: NSRect(x: center.x - ringR, y: center.y - ringR, width: ringR * 2, height: ringR * 2))
-            NSColor(calibratedWhite: 1.0, alpha: 0.16 * alpha).setStroke()
-            track.lineWidth = 1.9
-            track.stroke()
-
-            let startDeg = CGFloat(90) - ringPhase * 360.0
-            let arc = NSBezierPath()
-            arc.appendArc(withCenter: center, radius: ringR, startAngle: startDeg, endAngle: startDeg - 140, clockwise: true)
-            primaryCol.setStroke()
-            arc.lineWidth = 2.0
-            arc.lineCapStyle = .round
-            arc.stroke()
-        } else if mode.kind == "attention" {
-            primaryCol.withAlphaComponent(0.22 * alpha).setFill()
-            NSBezierPath(ovalIn: NSRect(x: center.x - 6.0, y: center.y - 6.0, width: 12.0, height: 12.0)).fill()
-            primaryCol.setStroke()
-            let ring = NSBezierPath(ovalIn: NSRect(x: center.x - 5.5, y: center.y - 5.5, width: 11.0, height: 11.0))
-            ring.lineWidth = 1.3
-            ring.stroke()
-
-            let bangFont = NSFont.systemFont(ofSize: 8.5, weight: .heavy)
-            let bangStr = NSString(string: "!")
-            let bSz = bangStr.size(withAttributes: [.font: bangFont])
-            bangStr.draw(
-                at: NSPoint(x: center.x - bSz.width / 2.0, y: center.y - bSz.height / 2.0 - 0.3),
-                withAttributes: [.font: bangFont, .foregroundColor: primaryCol]
-            )
-        } else {
-            primaryCol.withAlphaComponent(0.20 * alpha).setFill()
-            NSBezierPath(ovalIn: NSRect(x: center.x - 6.0, y: center.y - 6.0, width: 12.0, height: 12.0)).fill()
-            let check = NSBezierPath()
-            check.move(to: NSPoint(x: center.x - 3.0, y: center.y - 0.2))
-            check.line(to: NSPoint(x: center.x - 0.6, y: center.y - 2.6))
-            check.line(to: NSPoint(x: center.x + 3.4, y: center.y + 2.6))
-            primaryCol.setStroke()
-            check.lineWidth = 1.7
-            check.lineCapStyle = .round
-            check.lineJoinStyle = .round
-            check.stroke()
-        }
-
-        let txtX = startX + badgeSz + gap
-        NSString(string: countText).draw(at: NSPoint(x: txtX, y: cy - txtSz.height / 2.0), withAttributes: attrs)
-
-        if includeSec {
-            let dotX = txtX + txtSz.width + 5.0
-            secCol.setFill()
-            NSBezierPath(ovalIn: NSRect(x: dotX, y: cy - 2.4, width: 4.8, height: 4.8)).fill()
-            NSString(string: secText).draw(
-                at: NSPoint(x: dotX + 6.8, y: cy - secTxtSz.height / 2.0),
-                withAttributes: secAttrs
-            )
-        }
+        let count = mode.count > 99 ? "99+" : String(mode.count)
+        let text = NSString(string: "\(mode.kind.rawValue) \(count)")
+        let colors = mode.kind.colors
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: colors.ink.withAlphaComponent(alpha),
+        ]
+        let size = text.size(withAttributes: attrs)
+        let pill = NSRect(x: rect.midX - size.width / 2 - 5, y: rect.midY - 9, width: size.width + 10, height: 18)
+        colors.fill.withAlphaComponent(alpha).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 9, yRadius: 9).fill()
+        text.draw(at: NSPoint(x: pill.minX + 5, y: rect.midY - size.height / 2), withAttributes: attrs)
     }
 
     private func drawExpandedContent(in rect: NSRect, alpha: CGFloat) {
@@ -1229,26 +1182,11 @@ final class NotchPetView: NSView {
         let attC = max(payload.attentionCount, payload.tasks.filter { $0.bucket == "attention" }.count)
         let revC = max(payload.reviewCount, payload.tasks.filter { $0.bucket == "review" }.count)
 
-        let sumAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10.0, weight: .medium),
-            .foregroundColor: NSColor(calibratedWhite: 0.72, alpha: alpha),
-        ]
-        var curSumX = leftHeader.minX + brandSz.width + 7.0
-        var segments: [(NSColor, String)] = []
-        if runC > 0 { segments.append((NSColor(calibratedRed: 0.24, green: 0.84, blue: 0.98, alpha: alpha), "\(runC)进行")) }
-        if attC > 0 { segments.append((NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.20, alpha: alpha), "\(attC)确认")) }
-        if revC > 0 { segments.append((NSColor(calibratedRed: 0.20, green: 0.86, blue: 0.60, alpha: alpha), "\(revC)验收")) }
-        if segments.isEmpty {
-            segments.append((NSColor(calibratedRed: 0.20, green: 0.84, blue: 0.56, alpha: alpha), "空闲"))
-        }
-        for (dotCol, label) in segments {
-            let sStr = NSString(string: label)
-            let sSz = sStr.size(withAttributes: sumAttrs)
-            if curSumX + 7.0 + sSz.width > leftHeader.maxX { break }
-            dotCol.setFill()
-            NSBezierPath(ovalIn: NSRect(x: curSumX, y: leftHeader.midY - 2.5, width: 5.0, height: 5.0)).fill()
-            sStr.draw(at: NSPoint(x: curSumX + 7.0, y: leftHeader.midY - sSz.height / 2.0), withAttributes: sumAttrs)
-            curSumX += 7.0 + sSz.width + 6.0
+        let summary = collapsedSummaryMode()
+        if summary.count > 0 {
+            let wingX = leftHeader.minX + brandSz.width + 5
+            let wing = NSRect(x: wingX, y: headerY, width: leftHeader.maxX - wingX, height: headerH)
+            drawCollapsedStatusWing(in: wing, mode: summary, alpha: alpha)
         }
 
         // Top-right header wing: [工作台] button + Pin/Lock button
@@ -1330,7 +1268,7 @@ final class NotchPetView: NSView {
         } else if payload.tasks.isEmpty {
             leftFoot = payload.requiresAgentSetup ? "请先在工作台开启本机 Agent" : "点击卡片进入工作台或直接派活"
         } else {
-            leftFoot = "点击任意任务直接跳转处理"
+            leftFoot = "运行 \(runC) · 待处理 \(attC) · 新交付 \(revC)"
         }
         let rightFoot = isPinned ? "已固定展开" : "移开自动收起"
         let footAttrs: [NSAttributedString.Key: Any] = [
@@ -1344,18 +1282,14 @@ final class NotchPetView: NSView {
     }
 
     private func drawSectionHeader(bucket: String, in rect: NSRect, alpha: CGFloat) {
-        let (title, dotCol): (String, NSColor)
+        let title: String
+        let status: NotchStatus
         switch bucket {
-        case "running":
-            title = "进行中"
-            dotCol = NSColor(calibratedRed: 0.24, green: 0.84, blue: 0.98, alpha: alpha)
-        case "attention":
-            title = "待确认"
-            dotCol = NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.20, alpha: alpha)
-        default:
-            title = "已完成 · 待验收"
-            dotCol = NSColor(calibratedRed: 0.20, green: 0.86, blue: 0.60, alpha: alpha)
+        case "running": (title, status) = ("进行中", .running)
+        case "attention": (title, status) = ("待处理", .idle)
+        default: (title, status) = ("新交付", .review)
         }
+        let dotCol = status.colors.ink.withAlphaComponent(alpha)
         dotCol.setFill()
         NSBezierPath(ovalIn: NSRect(x: rect.minX + 3, y: rect.midY - 2.5, width: 5.0, height: 5.0)).fill()
 
@@ -1376,26 +1310,11 @@ final class NotchPetView: NSView {
         cardPath.lineWidth = 0.8
         cardPath.stroke()
 
-        let accentCol: NSColor
-        let pillLabel: String
-        switch item.status {
-        case "blocked":
-            accentCol = NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.22, alpha: alpha)
-            pillLabel = "需确认"
-        case "pending":
-            accentCol = NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.22, alpha: alpha)
-            pillLabel = "待拍板"
-        case "review", "done":
-            accentCol = NSColor(calibratedRed: 0.20, green: 0.86, blue: 0.60, alpha: alpha)
-            pillLabel = "待验收"
-        case "queued":
-            accentCol = NSColor(calibratedRed: 0.24, green: 0.84, blue: 0.98, alpha: alpha)
-            pillLabel = "排队中"
-        default:
-            accentCol = NSColor(calibratedRed: 0.24, green: 0.84, blue: 0.98, alpha: alpha)
-            let dur = formatElapsed(item.elapsedSec)
-            pillLabel = dur.isEmpty ? "执行中" : "执行中 \(dur)"
-        }
+        let status = NotchStatus(item)
+        let colors = status.colors
+        let accentCol = colors.ink.withAlphaComponent(alpha)
+        let duration = status == .running ? formatElapsed(item.elapsedSec) : ""
+        let pillLabel = duration.isEmpty ? status.rawValue : "\(status.rawValue) \(duration)"
 
         // Left 3px accent strip inside card
         accentCol.setFill()
@@ -1415,7 +1334,7 @@ final class NotchPetView: NSView {
         let pillH: CGFloat = 18.0
         let chevW: CGFloat = 10.0
         let pillRect = NSRect(x: rect.maxX - 8 - chevW - 4 - pillW, y: rect.midY - pillH / 2.0, width: pillW, height: pillH)
-        accentCol.withAlphaComponent(0.16 * alpha).setFill()
+        colors.fill.withAlphaComponent(alpha).setFill()
         NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6).fill()
         NSString(string: pillLabel).draw(
             at: NSPoint(x: pillRect.midX - pillTxtSz.width / 2.0, y: pillRect.midY - pillTxtSz.height / 2.0),
@@ -1598,7 +1517,7 @@ final class NotchPetController {
         let windowFrame = NSRect(x: winX, y: winY, width: stageW, height: stageH)
         let localCenterX = centerScreenX - winX
 
-        let wingW: CGFloat = 60
+        let wingW: CGFloat = 84
         let colW: CGFloat = hasNotch ? min(stageW - 32, hwW + wingW * 2.0) : min(stageW - 32, 224)
         let colH: CGFloat = hasNotch ? (max(32, safeTopInset) + 1.0) : 30.0
         let collapsedRect = NSRect(
@@ -2136,7 +2055,7 @@ final class NotchPetController {
             let auxL = NSRect(x: 0, y: CGFloat(h) - 32, width: CGFloat(w) / 2.0 - 92, height: 32)
             let auxR = NSRect(x: CGFloat(w) / 2.0 + 92, y: CGFloat(h) - 32, width: CGFloat(w) / 2.0 - 92, height: 32)
 
-            // 1. Collapsed Idle (Option A: CEO avatar + calm emerald dot, zero numbers)
+            // 1. Collapsed idle state with the CEO avatar.
             let idleGeo = Self.computeGeometry(screenFrame: screenFrame, safeTopInset: 32, auxLeft: auxL, auxRight: auxR, agentCount: 0, expanded: false)
             let idleView = NotchPetView(frame: NSRect(origin: .zero, size: idleGeo.windowFrame.size))
             idleView.geometry = idleGeo
@@ -2147,7 +2066,7 @@ final class NotchPetController {
             idleView.cacheDisplay(in: idleView.bounds, to: idleRep)
             idleRep.draw(in: NSRect(x: idleGeo.windowFrame.minX, y: CGFloat(h) - idleGeo.windowFrame.height, width: idleGeo.windowFrame.width, height: idleGeo.windowFrame.height))
 
-            // 2. Collapsed Active (2 running office sprites + cyan ring "2" + amber "1")
+            // 2. Collapsed active state with a blocked task taking priority.
             let actGeo = Self.computeGeometry(screenFrame: screenFrame, safeTopInset: 32, auxLeft: auxL, auxRight: auxR, agentCount: 3, expanded: false, taskRowCount: demoTasks.count, bucketCount: 3)
             let actView = NotchPetView(frame: NSRect(origin: .zero, size: actGeo.windowFrame.size))
             actView.geometry = actGeo

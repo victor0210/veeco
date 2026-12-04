@@ -781,10 +781,10 @@ function computeNotchGeometry(forceRefresh = false) {
   }
 
   const b = targetDisp.bounds;
-  const wingWidth = hasPhysicalNotch ? 46 : 0;
+  const wingWidth = hasPhysicalNotch ? 98 : 0;
   const collapsedWidth = hasPhysicalNotch
     ? Math.min(Math.max(248, hardwareNotchWidth + wingWidth * 2), b.width - 24)
-    : 96;
+    : 136;
   const expandedWidth = hasPhysicalNotch
     ? Math.min(Math.max(384, hardwareNotchWidth + 204), b.width - 48)
     : 356;
