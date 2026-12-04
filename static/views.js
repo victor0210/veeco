@@ -7155,7 +7155,7 @@ function render(opts={}){
   const shouldPin=page==='agent'&&(!oldSc||pinChatBottom||(oldSc.scrollHeight-oldSc.scrollTop-oldSc.clientHeight)<80);
   const oldSes=document.getElementById('sessionScroll');
   const oldSesTask=oldSes?.dataset.taskId||'',oldSesTab=oldSes?.dataset.tab||'',oldSesTop=oldSes?.scrollTop||0;
-  const oldSesPin=Boolean(oldSes&&(oldSes.scrollHeight-oldSes.scrollTop-oldSes.clientHeight)<80);
+  const oldSesPin=Boolean(oldSes&&!_streamUserScrolledUp&&(oldSes.scrollHeight-oldSes.scrollTop-oldSes.clientHeight)<140);
   const oldBr=document.querySelector('#officeBriefingBubble .briefing-body');
   const oldBrTask=oldBr?.dataset.scrollKey?.split(':')[0]||'',oldBrTop=oldBr?.scrollTop||0;
   const oldBrPin=Boolean(oldBr&&(oldBr.scrollHeight-oldBr.scrollTop-oldBr.clientHeight)<80);

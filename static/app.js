@@ -335,12 +335,17 @@ const lineName=id=>data.lines.find(x=>x.id===id)?.name||id;
 const scoped=items=>items.filter(x=>!line||x.line===line);
 const linePairs=()=>data.lines.map(x=>[x.id,x.name]);
 const time=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+let _streamProgrammaticScrollUntil=0;
+function _markProgrammaticScroll(ms=140){
+  _streamProgrammaticScrollUntil=Math.max(_streamProgrammaticScrollUntil,Date.now()+ms);
+}
 function scrollSessionPane(toBottom=true){
   const sc=document.getElementById('sessionScroll');
   if(!sc)return;
   const pinBottom=()=>{
     const cur=document.getElementById('sessionScroll');
     if(!cur||cur!==sc)return;
+    _markProgrammaticScroll(120);
     cur.scrollTop=cur.scrollHeight;
   };
   if(toBottom){
@@ -365,9 +370,11 @@ function scrollSessionPane(toBottom=true){
   if(hasHistory&&latest){
     const maxTop=Math.max(0,sc.scrollHeight-sc.clientHeight);
     const latestTop=Math.max(0,latest.offsetTop-16);
+    _markProgrammaticScroll(120);
     sc.scrollTop=(sc.scrollHeight-latestTop<=sc.clientHeight)?sc.scrollHeight:Math.min(maxTop,latestTop);
     return;
   }
+  _markProgrammaticScroll(120);
   sc.scrollTop=sc.scrollHeight;
 }
 function isTaskDetailStale(detail,live){
@@ -413,6 +420,10 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
   if(siblingWork)siblingWork.classList.toggle('has-interleaved-live',hasLiveStream);
   if(visibleTxt||hasToolBlocks){
     if(draftEl.dataset.renderedKey!==renderKey){
+      // Measure whether viewport is pinned near bottom BEFORE injecting new stream DOM
+      // (otherwise a large SSE snapshot/block immediately expands scrollHeight > 140px and breaks auto-follow).
+      const wasNearBottom=Boolean(scEl&&(scEl.scrollHeight-scEl.scrollTop-scEl.clientHeight)<140);
+      const shouldPin=Boolean(scEl&&!_streamUserScrolledUp&&(wasNearBottom||st._forcePinOnce));
       draftEl.dataset.renderedKey=renderKey;
       draftEl.dataset.renderedLen=String(st.shownLen);
       draftEl.classList.remove('is-empty');
@@ -426,8 +437,20 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
         const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
         draftEl.innerHTML=`<div class="a2ui-prose-seg reading">${rendered}</div>`;
       }
-      if(scEl&&!_streamUserScrolledUp&&(scEl.scrollHeight-scEl.scrollTop-scEl.clientHeight)<140){
-        scEl.scrollTop=scEl.scrollHeight;
+      if(shouldPin){
+        st._forcePinOnce=false;
+        const pinNow=()=>{
+          if(!scEl||!scEl.isConnected||_streamUserScrolledUp)return;
+          _markProgrammaticScroll(120);
+          scEl.scrollTop=scEl.scrollHeight;
+        };
+        pinNow();
+        if(typeof requestAnimationFrame==='function'){
+          requestAnimationFrame(pinNow);
+        }
+        for(const img of draftEl.querySelectorAll('img')){
+          if(!img.complete)img.addEventListener('load',pinNow,{once:true});
+        }
       }
     }
   }else{
@@ -564,6 +587,7 @@ function syncTaskEventStream(){
       st.statusLine=String(d.status_line||'');
       st.phase=String(d.phase||'');
       st.runner=String(d.runner||'');
+      if(!_streamUserScrolledUp)st._forcePinOnce=true;
       scheduleLiveStreamPatch(targetTid);
     }catch{}
   });
@@ -9888,6 +9912,14 @@ document.addEventListener('wheel',e=>{
   if(e.deltaY<-2)_streamUserScrolledUp=true;
   else if(e.deltaY>2&&(sc.scrollHeight-sc.scrollTop-sc.clientHeight)<40)_streamUserScrolledUp=false;
 },{passive:true});
+document.addEventListener('scroll',e=>{
+  const sc=e.target;
+  if(!sc||typeof sc.matches!=='function'||!sc.matches('#sessionScroll, #officeBriefingBubble .briefing-body'))return;
+  if(Date.now()<_streamProgrammaticScrollUntil)return;
+  const distFromBottom=sc.scrollHeight-sc.scrollTop-sc.clientHeight;
+  if(distFromBottom<=32)_streamUserScrolledUp=false;
+  else if(distFromBottom>80)_streamUserScrolledUp=true;
+},true);
 const _pendingCliLoginIds=new Map();
 const _autoAuthRecheckAt=new Map();
 const _autoAuthInFlight=new Set();
