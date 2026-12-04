@@ -1073,6 +1073,89 @@ def list_line_tree(
     }
 
 
+def _normalize_preview_rel_path(root: Path, raw_path: str) -> str:
+    """Normalize a workspace-relative, absolute, or file:// path into a root-relative path."""
+    from urllib.parse import unquote as _unquote, urlparse as _urlparse
+
+    s = str(raw_path or "").strip()
+    if not s:
+        return ""
+    if s.lower().startswith("file://"):
+        parsed = _urlparse(s)
+        s = _unquote(parsed.path or "")
+        if len(s) >= 3 and s[0] == "/" and s[2] == ":" and s[1].isalpha():
+            s = s[1:]
+    s = s.replace("\\", "/")
+    if s.startswith("/"):
+        try:
+            cand = Path(s).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise Problem(f"无法解析路径：{exc}", 400) from exc
+        if not _is_under(cand, root):
+            raise Problem("路径超出当前工作区目录范围", 403)
+        return cand.relative_to(root).as_posix() if cand != root else ""
+    return s
+
+
+def _read_line_window(
+    target: Path,
+    focus_start: int,
+    focus_end: int,
+    max_bytes: int,
+) -> tuple[str, int, int, int, bool]:
+    """Read a UTF-8 text window around [focus_start, focus_end] (1-based) bounded by max_bytes."""
+    win_start = max(1, focus_start - 80)
+    win_end_goal = max(focus_end + 120, win_start + 220)
+    chunks: list[str] = []
+    acc_bytes = 0
+    actual_start = 0
+    actual_end = 0
+    total_lines = 0
+    size = int(target.stat().st_size)
+    count_rest = size <= 4 * 1024 * 1024
+    with target.open("rb") as fh:
+        for idx, raw_line in enumerate(fh, 1):
+            total_lines = idx
+            if idx < win_start:
+                continue
+            if idx > win_end_goal:
+                if not count_rest:
+                    break
+                continue
+            line_txt = raw_line.decode("utf-8", errors="replace")
+            line_bytes = len(line_txt.encode("utf-8"))
+            if acc_bytes + line_bytes > max_bytes and idx > focus_end:
+                if not count_rest:
+                    break
+                continue
+            if acc_bytes + line_bytes > max_bytes and chunks:
+                # Never exceed max_bytes; stop accumulating once budget reached.
+                if not count_rest:
+                    break
+                continue
+            if actual_start == 0:
+                actual_start = idx
+            actual_end = idx
+            chunks.append(line_txt)
+            acc_bytes += line_bytes
+    if not chunks:
+        # Target line beyond EOF: fall back to tail window of file.
+        raw = target.read_bytes()
+        tail = raw[-max_bytes:]
+        text = tail.decode("utf-8", errors="replace")
+        tail_lines = text.splitlines()
+        actual_end = total_lines or len(tail_lines)
+        actual_start = max(1, actual_end - len(tail_lines) + 1)
+        return (text, actual_start, actual_end, total_lines, actual_start > 1)
+    text = "".join(chunks)
+    if text.endswith("\r\n"):
+        text = text[:-2]
+    elif text.endswith("\n"):
+        text = text[:-1]
+    windowed = actual_start > 1 or (total_lines > actual_end)
+    return (text, actual_start, actual_end, total_lines, windowed)
+
+
 def preview_line_file(
     db,
     lid: str,
@@ -1080,6 +1163,8 @@ def preview_line_file(
     *,
     store_root: Path | None = None,
     include_abs: bool = True,
+    line_start: int = 0,
+    line_end: int = 0,
 ) -> dict:
     """Read-only safe preview payload for a file inside a project line's bound root_path."""
     import csv
@@ -1090,7 +1175,8 @@ def preview_line_file(
     clean_id, root, _ = _resolve_line_root(db, lid)
     if not root:
         raise Problem("当前项目尚未绑定本地工作目录", 404)
-    target, norm_rel = _resolve_workspace_entry(root, rel_path)
+    normalized_input = _normalize_preview_rel_path(root, rel_path)
+    target, norm_rel = _resolve_workspace_entry(root, normalized_input)
     if not norm_rel or not target.exists() or not target.is_file():
         raise Problem("文件不存在", 404)
     if _is_secret_workspace_file(target):
@@ -1120,7 +1206,27 @@ def preview_line_file(
     if kind == "image":
         return {"meta": meta, "kind": "image", "url": raw_url}
 
+    focus_start = max(0, int(line_start or 0))
+    focus_end = max(focus_start, int(line_end or 0)) if focus_start > 0 else 0
+
     if kind in ("table", "markdown", "code", "text"):
+        if kind != "table" and focus_start > 0 and size > _artifacts.MAX_PREVIEW_TEXT_BYTES:
+            text, actual_start, actual_end, total_lines, windowed = _read_line_window(
+                target, focus_start, focus_end, _artifacts.MAX_PREVIEW_TEXT_BYTES
+            )
+            return {
+                "meta": meta,
+                "kind": kind,
+                "ext": target.suffix.lower().lstrip("."),
+                "content": text,
+                "truncated": windowed,
+                "windowed": windowed,
+                "start_line": actual_start,
+                "end_line": actual_end,
+                "total_lines": total_lines,
+                "focus_start": focus_start,
+                "focus_end": focus_end,
+            }
         raw = target.read_bytes()[: _artifacts.MAX_PREVIEW_TEXT_BYTES + 1]
         truncated = len(raw) > _artifacts.MAX_PREVIEW_TEXT_BYTES
         if truncated:
@@ -1144,13 +1250,22 @@ def preview_line_file(
                 "rows": body_rows,
                 "truncated": truncated,
             }
-        return {
+        line_count = len(text.splitlines()) if text else 0
+        payload = {
             "meta": meta,
             "kind": kind,
             "ext": target.suffix.lower().lstrip("."),
             "content": text,
             "truncated": truncated,
+            "windowed": False,
+            "start_line": 1,
+            "end_line": line_count,
+            "total_lines": line_count if not truncated else 0,
         }
+        if focus_start > 0:
+            payload["focus_start"] = focus_start
+            payload["focus_end"] = focus_end
+        return payload
 
     return {"meta": meta, "kind": "binary", "download_url": dl_url}
 

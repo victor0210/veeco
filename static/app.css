@@ -2881,7 +2881,11 @@ dialog#modal.art-modal{width:min(860px,calc(100vw - 32px));max-width:min(860px,c
 .art-csv-table td{min-width:64px;max-width:280px;overflow-wrap:break-word;word-break:normal}
 .art-csv-table th:last-child,.art-csv-table td:last-child{border-right:0}
 .art-csv-table thead th{position:sticky;top:0;background:var(--bg-subtle);color:var(--ink);font-weight:600;z-index:1}
-.art-md-wrap,.art-code-box{max-height:54vh;overflow:auto}
+.art-md-wrap{max-height:54vh;overflow:auto}
+.art-code-box{display:flex;flex-direction:column;max-height:54vh;overflow:hidden}
+.art-code-box>.md-code-pre{flex:1;min-height:0;overflow:auto}
+.art-preview-shell{min-width:0;max-width:100%}
+dialog#modal.art-modal #modalBody{min-width:0;max-width:100%;overflow-x:hidden}
 .art-img-wrap{display:flex;justify-content:center;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle)}
 .art-preview-img{max-width:100%;max-height:52vh;border-radius:8px;display:block}
 .art-bin-card{padding:18px;border:1px dashed var(--border-strong);border-radius:10px;text-align:center}
@@ -6013,7 +6017,7 @@ html[data-theme="dark"] .ctx-quick-tile:hover {
   color: var(--ink-3);
 }
 #ctxPaneFile .art-code-box {
-  max-height: none;
+  max-height: calc(100vh - 150px);
   margin-top: 0;
 }
 .ctx-file-acts {

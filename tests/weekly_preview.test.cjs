@@ -48,22 +48,57 @@ test('markdown auto-links backtick URLs, domains, and bare URLs without linking 
   assert.doesNotMatch(out,/href="javascript:/i);
 });
 
-test('markdown displays local file references as text and preserves web and artifact links',()=>{
+test('markdown renders local file references as semantic quick-link chips and preserves web and artifact links',()=>{
   const out=box.markdown([
     '[发送逻辑](/Users/example/apliot/static/app.js:8258)',
     '[配置](</Volumes/Work Drive/app.toml>)',
     '[日志](file:///tmp/run.log)',
     '[源码](/workspace/app.py:12:4)',
+    '[server.py](file:///Users/humengtao/Documents/ChatGPT/apliot/workbench/server.py#L2922-L2929)',
+    '相对路径 `workbench/handoff.py#L10-L40` 与 [设计规范](docs/设计规范.md)',
     '[报告](/api/artifact/demo/preview)',
     '[说明](https://example.com/docs)',
   ].join('\n'));
-  assert.match(out,/发送逻辑 <code class="md-inline-code">\/Users\/example\/apliot\/static\/app\.js:8258<\/code>/);
-  assert.match(out,/<code class="md-inline-code">\/Volumes\/Work Drive\/app\.toml<\/code>/);
-  assert.match(out,/<code class="md-inline-code">file:\/\/\/tmp\/run\.log<\/code>/);
-  assert.match(out,/<code class="md-inline-code">\/workspace\/app\.py:12:4<\/code>/);
+  // Custom Chinese label kept before semantic chip; no raw file:///Users/... dump
+  assert.match(out,/发送逻辑 <button type="button" class="md-file-ref" data-cmd="ctxpreviewsrc" data-src-path="\/Users\/example\/apliot\/static\/app\.js" data-line-start="8258" data-line-end="8258"/);
+  assert.match(out,/<span class="ft-ico is-js"[^>]*>JS<\/span>.*<span class="md-file-ref-name">app\.js<\/span><span class="md-file-ref-loc">:8258<\/span>/);
+  assert.match(out,/data-src-path="\/Volumes\/Work Drive\/app\.toml"/);
+  assert.match(out,/data-src-path="\/tmp\/run\.log"/);
+  assert.match(out,/data-src-path="\/workspace\/app\.py" data-line-start="12" data-line-end="12"/);
+  // Deduplicated filename chip with line range
+  assert.match(out,/data-src-path="\/Users\/humengtao\/Documents\/ChatGPT\/apliot\/workbench\/server\.py" data-line-start="2922" data-line-end="2929"/);
+  assert.match(out,/<span class="ft-ico is-py"[^>]*>PY<\/span>.*<span class="md-file-ref-name">server\.py<\/span><span class="md-file-ref-loc">:2922-2929<\/span>/);
+  assert.doesNotMatch(out,/server\.py <code class="md-inline-code">file:\/\//);
+  // Backtick relative path with dir & relative markdown link become quick-link chips
+  assert.match(out,/data-src-path="workbench\/handoff\.py" data-line-start="10" data-line-end="40"/);
+  assert.match(out,/设计规范 <button type="button" class="md-file-ref" data-cmd="ctxpreviewsrc" data-src-path="docs\/设计规范\.md"/);
+  // No dead <a href="file://..."> or <a href="/Users/..."> links; web & artifact links preserved
   assert.deepEqual([...out.matchAll(/href="([^"]+)"/g)].map(([,href])=>href),[
     '/api/artifact/demo/preview', 'https://example.com/docs',
   ]);
+});
+
+test('markdown code and diff blocks show semantic language badges, file quick links, and function highlighting',()=>{
+  const out=box.markdown([
+    '```python',
+    '# workbench/handoff.py',
+    'total_chars = len(title) + sum(len(tr["text"]) for tr in turns)',
+    'used_tokens = max(1, math.ceil(total_chars / 2.2))',
+    '```',
+    '',
+    '```diff',
+    '--- a/workbench/handoff.py',
+    '+++ b/workbench/handoff.py',
+    '@@ -10,2 +12,2 @@',
+    '-old_val = 1',
+    '+new_val = 2',
+    '```',
+  ].join('\n'));
+  assert.match(out,/<div class="md-code-head"><span class="md-code-head-left"><span class="ft-ico is-py"[^>]*>PY<\/span><span class="md-code-lang">python<\/span><button type="button" class="md-code-file-btn" data-cmd="ctxpreviewsrc" data-src-path="workbench\/handoff\.py"/);
+  assert.match(out,/<span class="tok-fn">len<\/span>/);
+  assert.match(out,/<span class="tok-fn">ceil<\/span>/);
+  assert.match(out,/<span class="tok-kw">for<\/span>/);
+  assert.match(out,/<button type="button" class="md-diff-file-btn" data-cmd="ctxpreviewsrc" data-src-path="workbench\/handoff\.py" data-line-start="12"/);
 });
 
 test('markdown table assigns col-compact, col-wide, and alignment classes',()=>{

@@ -4691,22 +4691,214 @@ function isSafeLocalImageUrl(url){
 }
 function highlightCode(raw,lang=''){
   const src=String(raw||'');
+  const normLang=String(lang||'').toLowerCase();
   const hashCommentLangs=new Set(['py','python','sh','bash','zsh','shell','yml','yaml','toml','rb','ruby','ini','conf']);
-  const comPart=hashCommentLangs.has(lang)?'#[^\\n]*|\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/':'\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
-  const tokenRx=new RegExp(`(${comPart})|("(?:\\\\.|[^"\\n])*"|'(?:\\\\.|[^'\\n])*'|\`(?:\\\\.|[^\`])*\`)|(@[A-Za-z_]\\w*)|\\b(const|let|var|function|return|if|else|elif|for|while|async|await|class|import|from|export|default|def|try|except|finally|raise|with|as|True|False|None|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|CREATE|AND|OR|NOT|IN|ON|AS|match|case|switch|break|continue|new|throw|typeof|interface|type|func|pub|fn|struct|enum|impl)\\b|\\b(\\d+(?:\\.\\d+)?)\\b|\\b([A-Z][A-Za-z0-9_]{1,})\\b`,'g');
+  const comPart=hashCommentLangs.has(normLang)?'#[^\\n]*|\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/':'\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
+  const tokenRx=new RegExp(`(${comPart})|("(?:\\\\.|[^"\\n])*"|'(?:\\\\.|[^'\\n])*'|\`(?:\\\\.|[^\`])*\`)|(@[A-Za-z_]\\w*)|\\b(const|let|var|function|return|if|else|elif|for|while|async|await|class|import|from|export|default|def|try|except|catch|finally|raise|with|as|pass|yield|lambda|and|or|not|is|in|of|self|cls|this|super|True|False|None|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|INDEX|AND|OR|NOT|IN|ON|AS|match|case|switch|break|continue|new|throw|typeof|instanceof|void|static|public|private|protected|readonly|interface|type|extends|implements|func|pub|fn|struct|enum|impl|mut)\\b|\\b([a-z_$][A-Za-z0-9_$]*)(?=\\s*\\()|\\b(\\d+(?:\\.\\d+)?)\\b|\\b([A-Z][A-Za-z0-9_]{1,})\\b`,'g');
   let out='',lastIdx=0,m;
   while((m=tokenRx.exec(src))!==null){
     if(m.index>lastIdx)out+=esc(src.slice(lastIdx,m.index));
-    const cls=m[1]?'tok-com':m[2]?'tok-str':m[3]?'tok-meta':m[4]?'tok-kw':m[5]?'tok-num':'tok-type';
+    const cls=m[1]?'tok-com':m[2]?'tok-str':m[3]?'tok-meta':m[4]?'tok-kw':m[5]?'tok-fn':m[6]?'tok-num':'tok-type';
     out+=`<span class="${cls}">${esc(m[0])}</span>`;
     lastIdx=tokenRx.lastIndex;
   }
   if(lastIdx<src.length)out+=esc(src.slice(lastIdx));
   return out;
 }
+function highlightCodeLines(raw,lang='',startLine=1,focusStart=0,focusEnd=0){
+  const lines=String(raw||'').replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n');
+  const base=Math.max(1,Number(startLine||1));
+  const fStart=Number(focusStart||0);
+  const fEnd=Math.max(fStart,Number(focusEnd||fStart));
+  return lines.map((line,idx)=>{
+    const ln=base+idx;
+    const isHl=fStart>0&&ln>=fStart&&ln<=fEnd;
+    const inner=line?highlightCode(line,lang):'';
+    return `<span class="code-line${isHl?' is-hl':''}" data-ln="${ln}">${inner}</span>`;
+  }).join('');
+}
+function codeLangDisplayName(lang=''){
+  const l=String(lang||'').trim().toLowerCase();
+  const names={
+    py:'python',js:'javascript',mjs:'javascript',cjs:'javascript',
+    ts:'typescript',tsx:'tsx',jsx:'jsx',md:'markdown',
+    sh:'shell',zsh:'zsh',bash:'bash',yml:'yaml',yaml:'yaml',
+    json:'json',jsonl:'jsonl',sql:'sql',css:'css',scss:'scss',
+    html:'html',htm:'html',xml:'xml',toml:'toml',csv:'csv',tsv:'tsv',
+    txt:'text',log:'log',rs:'rust',go:'go',rb:'ruby',kt:'kotlin',
+  };
+  return names[l]||l||'code';
+}
+function codeLangIconHtml(lang=''){
+  const l=String(lang||'').trim().toLowerCase();
+  const map={
+    py:'a.py',python:'a.py',
+    js:'a.js',javascript:'a.js',mjs:'a.js',cjs:'a.js',
+    ts:'a.ts',typescript:'a.ts',tsx:'a.ts',
+    jsx:'a.jsx',
+    html:'a.html',htm:'a.html',xml:'a.html',
+    css:'a.css',scss:'a.css',less:'a.css',
+    json:'a.json',jsonl:'a.json',
+    yml:'a.yml',yaml:'a.yml',toml:'a.yml',ini:'a.yml',conf:'a.yml',
+    sh:'a.sh',bash:'a.sh',zsh:'a.sh',shell:'a.sh',
+    sql:'a.sql',sqlite:'a.sql',postgres:'a.sql',mysql:'a.sql',
+    md:'a.md',markdown:'a.md',
+    csv:'a.csv',tsv:'a.csv',
+    svg:'a.svg',log:'a.log',txt:'a.txt',text:'a.txt',plaintext:'a.txt',
+  };
+  if(map[l])return fileTypeIconHtml(map[l]);
+  return fileTypeIconHtml(l&&l.includes('.')?l:'','code');
+}
+const LOCAL_SRC_EXTS=new Set([
+  'py','js','mjs','cjs','ts','tsx','jsx','css','scss','less','html','htm',
+  'md','markdown','json','jsonl','yml','yaml','toml','ini','conf','cfg',
+  'sh','zsh','bash','sql','csv','tsv','txt','log','svg','png','jpg','jpeg',
+  'webp','gif','pdf','go','rs','java','kt','swift','c','cc','cpp','h','hpp',
+  'rb','php','xml','vue','svelte','lock','env'
+]);
+const LOCAL_SRC_BASENAMES=new Set(['dockerfile','makefile','rakefile','gemfile','procfile','license','readme']);
+function shortenLocalSourcePath(cleanPath){
+  const norm=String(cleanPath||'').replace(/\\/g,'/');
+  if(!norm)return '';
+  try{
+    const linesList=(typeof data!=='undefined'&&data&&Array.isArray(data.lines))?data.lines:[];
+    let bestRel='';
+    for(const l of linesList){
+      const root=String(l?.context?.root_path||'').replace(/\\/g,'/').replace(/\/+$/,'');
+      if(!root)continue;
+      if(norm===root)continue;
+      if(norm.startsWith(root+'/')){
+        const rel=norm.slice(root.length+1);
+        if(!bestRel||rel.length<bestRel.length)bestRel=rel;
+      }
+    }
+    if(bestRel)return bestRel;
+  }catch{}
+  if(!norm.startsWith('/')&&!/^[a-z]:\//i.test(norm))return norm.replace(/^\.\//,'');
+  const parts=norm.split('/').filter(Boolean);
+  if(parts.length<=2)return norm;
+  return parts.slice(-2).join('/');
+}
+function parseLocalSourceRef(rawSpec,opts={}){
+  let s=String(rawSpec||'').trim();
+  if(!s||/^(?:https?:|javascript:|data:|vbscript:|mailto:|#)/i.test(s))return null;
+  if(/^\/(?:api|static)\//i.test(s))return null;
+  let lineStart=0,lineEnd=0;
+  let explicitHost=false;
+  if(/^file:\/\//i.test(s)){
+    explicitHost=true;
+    const hashIdx=s.indexOf('#');
+    let frag='';
+    if(hashIdx>=0){frag=s.slice(hashIdx+1);s=s.slice(0,hashIdx);}
+    s=s.replace(/^file:\/\/(?:localhost)?/i,'');
+    try{s=decodeURIComponent(s);}catch{}
+    if(/^\/[a-z]:\//i.test(s))s=s.slice(1);
+    if(frag){
+      const fm=frag.match(/^L?(\d+)(?:\s*-\s*L?(\d+))?$/i);
+      if(fm){
+        lineStart=parseInt(fm[1],10)||0;
+        lineEnd=fm[2]?(parseInt(fm[2],10)||lineStart):lineStart;
+      }
+    }
+  }
+  if(!lineStart){
+    const hm=s.match(/#L?(\d+)(?:-L?(\d+))?$/i);
+    if(hm){
+      lineStart=parseInt(hm[1],10)||0;
+      lineEnd=hm[2]?(parseInt(hm[2],10)||lineStart):lineStart;
+      s=s.slice(0,hm.index);
+    }
+  }
+  if(!lineStart){
+    const cm=s.match(/:(\d+)(?:-(\d+)|:(\d+))?$/);
+    if(cm&&!/^[a-z]:$/i.test(s.slice(0,cm.index+1))){
+      lineStart=parseInt(cm[1],10)||0;
+      lineEnd=cm[2]?(parseInt(cm[2],10)||lineStart):lineStart;
+      s=s.slice(0,cm.index);
+    }
+  }
+  const cleanPath=s.trim();
+  if(!cleanPath)return null;
+  if(!explicitHost){
+    if(/^(?:[a-z]:[\\/]|\/(?:Users|Volumes|home|private|tmp|mnt|var|etc|opt|workspace)\/)/i.test(cleanPath)||(/^\/(?!\/).+/.test(cleanPath)&&lineStart>0)){
+      explicitHost=true;
+    }
+  }
+  const normSlash=cleanPath.replace(/\\/g,'/');
+  const fileName=normSlash.split('/').filter(Boolean).pop()||'';
+  if(!fileName)return null;
+  if(!explicitHost){
+    if(!opts.allowRelative)return null;
+    if(/[<>'"`()[\]{}*?]|^\.\.|\/\.\.\//.test(normSlash))return null;
+    if(!opts.allowSpaces&&/\s/.test(normSlash))return null;
+    const hasDir=normSlash.includes('/');
+    if(opts.requireDir&&!hasDir)return null;
+    const dot=fileName.lastIndexOf('.');
+    const ext=dot>0?fileName.slice(dot+1).toLowerCase():'';
+    const okExt=ext?LOCAL_SRC_EXTS.has(ext):LOCAL_SRC_BASENAMES.has(fileName.toLowerCase());
+    if(!okExt)return null;
+    // Avoid mistaking hostnames like api.x.ai/v1/models for local files.
+    if(WEB_TLDS.has(ext)&&!hasDir)return null;
+  }
+  const shortPath=shortenLocalSourcePath(cleanPath)||fileName;
+  const lineLabel=lineStart?(lineEnd>lineStart?`:${lineStart}-${lineEnd}`:`:${lineStart}`):'';
+  return {rawPath:cleanPath,fileName,shortPath,lineStart,lineEnd,lineLabel,isHost:explicitHost};
+}
+function renderSourceFileChip(ref,customLabel=''){
+  if(!ref)return '';
+  const rawLbl=String(customLabel||'').trim();
+  const normLbl=rawLbl.replace(/\\/g,'/').replace(/^\.\//,'');
+  const normShort=String(ref.shortPath||'').replace(/\\/g,'/');
+  const normFile=String(ref.fileName||'');
+  const normLblNoLoc=normLbl.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)?)$/i,'');
+  let prefixHtml='';
+  let displayName=normFile;
+  if(!normLbl){
+    displayName=normShort||normFile;
+  }else if(normLblNoLoc===normShort||normLblNoLoc===ref.rawPath){
+    displayName=normShort||normFile;
+  }else if(normLblNoLoc===normFile){
+    displayName=normFile;
+  }else{
+    prefixHtml=`${esc(rawLbl)} `;
+    displayName=normFile;
+  }
+  const tipPath=ref.shortPath!==ref.rawPath?`${ref.shortPath}${ref.lineLabel} (${ref.rawPath})`:`${ref.rawPath}${ref.lineLabel}`;
+  const locHtml=ref.lineLabel?`<span class="md-file-ref-loc">${esc(ref.lineLabel)}</span>`:'';
+  const lsAttr=ref.lineStart?` data-line-start="${ref.lineStart}"`:'';
+  const leAttr=ref.lineEnd?` data-line-end="${ref.lineEnd}"`:'';
+  return `${prefixHtml}<button type="button" class="md-file-ref" data-cmd="ctxpreviewsrc" data-src-path="${esc(ref.rawPath)}"${lsAttr}${leAttr} title="${esc(tipPath+' · 点击预览源码')}"><span class="md-file-ref-ico" aria-hidden="true">${fileTypeIconHtml(ref.fileName)}</span><span class="md-file-ref-name">${esc(displayName)}</span>${locHtml}</button>`;
+}
+function renderCodeHeadFileLink(ref){
+  if(!ref)return '';
+  const label=ref.shortPath||ref.fileName;
+  const lsAttr=ref.lineStart?` data-line-start="${ref.lineStart}"`:'';
+  const leAttr=ref.lineEnd?` data-line-end="${ref.lineEnd}"`:'';
+  const locHtml=ref.lineLabel?`<span class="md-code-file-loc">${esc(ref.lineLabel)}</span>`:'';
+  return `<button type="button" class="md-code-file-btn" data-cmd="ctxpreviewsrc" data-src-path="${esc(ref.rawPath)}"${lsAttr}${leAttr} title="${esc('点击在右侧预览 '+label+ref.lineLabel)}"><span class="md-code-file-name">${esc(label)}</span>${locHtml}<span class="md-link-arrow" aria-hidden="true">↗</span></button>`;
+}
+function extractCodeBlockFileRef(fenceMeta,codeStr){
+  const meta=String(fenceMeta||'').trim();
+  if(meta){
+    const tok=meta.split(/\s+/)[0].replace(/^(?:file|path)=/i,'').replace(/^["']|["']$/g,'');
+    const ref=parseLocalSourceRef(tok,{allowRelative:true,requireDir:false});
+    if(ref)return ref;
+  }
+  const firstLine=String(codeStr||'').split('\n').find(l=>l.trim().length>0)||'';
+  const trimmed=firstLine.trim();
+  let commentBody='';
+  if(/^#\s+/.test(trimmed))commentBody=trimmed.replace(/^#+\s+/,'').trim();
+  else if(/^\/\/\s*/.test(trimmed))commentBody=trimmed.replace(/^\/\/\s*/,'').trim();
+  else if(/^\/\*\s*([\s\S]*?)\s*\*\/$/.test(trimmed))commentBody=trimmed.replace(/^\/\*\s*|\s*\*\/$/g,'').trim();
+  else if(/^<!--\s*([\s\S]*?)\s*-->$/.test(trimmed))commentBody=trimmed.replace(/^<!--\s*|\s*-->$/g,'').trim();
+  else if(/^--\s+/.test(trimmed))commentBody=trimmed.replace(/^--\s+/,'').trim();
+  if(!commentBody)return null;
+  const cand=commentBody.replace(/^(?:file|path)\s*:\s*/i,'').split(/\s+/)[0].replace(/[,;)]+$/,'');
+  return parseLocalSourceRef(cand,{allowRelative:true,requireDir:true});
+}
 function renderDiffBlock(codeStr){
   const lines=String(codeStr||'').split('\n');
-  let fileName='',adds=0,dels=0;
+  let fileName='',adds=0,dels=0,hunkStart=0;
   for(const l of lines){
     if(!fileName&&l.startsWith('+++ ')){
       const cand=l.slice(4).trim().replace(/^[ab]\//,'');
@@ -4715,6 +4907,10 @@ function renderDiffBlock(codeStr){
       const parts=l.split(/\s+/);
       const cand=(parts[3]||parts[2]||'').replace(/^[ab]\//,'');
       if(cand)fileName=cand;
+    }
+    if(!hunkStart&&l.startsWith('@@')){
+      const hm=l.match(/\+(\d+)/);
+      if(hm)hunkStart=parseInt(hm[1],10)||0;
     }
     if(l.startsWith('+')&&!l.startsWith('+++'))adds++;
     else if(l.startsWith('-')&&!l.startsWith('---'))dels++;
@@ -4727,7 +4923,10 @@ function renderDiffBlock(codeStr){
       :'is-ctx';
     return `<div class="diff-line ${cls}">${esc(l||' ')}</div>`;
   }).join('');
-  return `<div class="md-diff-card"><div class="md-diff-head"><span class="md-diff-title">${ICONS.diff}<code class="md-diff-file">${esc(fileName||'代码改动')}</code><span class="diff-stat-add">+${adds}</span><span class="diff-stat-del">-${dels}</span></span><button type="button" class="icon-btn-xs" data-copy-code="1" title="复制补丁" aria-label="复制补丁">${ICONS.copy}</button></div><div class="md-diff-body">${rowsHtml}</div></div>`;
+  const fileEl=fileName
+    ?`<button type="button" class="md-diff-file-btn" data-cmd="ctxpreviewsrc" data-src-path="${esc(fileName)}"${hunkStart?` data-line-start="${hunkStart}"`:''} title="${esc('点击在右侧预览 '+fileName)}">${fileTypeIconHtml(fileName)}<code class="md-diff-file">${esc(fileName)}</code><span class="md-link-arrow" aria-hidden="true">↗</span></button>`
+    :`${ICONS.diff}<code class="md-diff-file">代码改动</code>`;
+  return `<div class="md-diff-card"><div class="md-diff-head"><span class="md-diff-title">${fileEl}<span class="diff-stat-add">+${adds}</span><span class="diff-stat-del">-${dels}</span></span><button type="button" class="icon-btn-xs" data-copy-code="1" title="复制补丁" aria-label="复制补丁">${ICONS.copy}</button></div><div class="md-diff-body">${rowsHtml}</div></div>`;
 }
 const WEB_TLDS=new Set(['com','org','net','io','ai','dev','app','co','cn','gov','edu','me','tv','gg','xyz','cloud','tech','site','info','biz','uk','jp','de','fr','kr','hk','tw','sg','au','ca','eu','in','us','pro','chat','page','wiki','live','online','news','blog','docs','store','shop','work','team','studio','design']);
 function resolveInlineLink(raw){
@@ -4760,39 +4959,50 @@ function markdown(text){
   const lines=String(text).replace(/\r/g,'').split('\n'),html=[];
   const inline=rawText=>{
     const tokens=[];
-    const stash=markup=>{const idx=tokens.length;tokens.push(markup);return `\uE000${idx}\uE001`;};
+    const plainTokens=[];
+    const stash=(markup,plain='')=>{const idx=tokens.length;tokens.push(markup);plainTokens.push(plain);return `\uE000${idx}\uE001`;};
+    const unwrapLabel=rawLbl=>String(rawLbl||'').replace(/\uE000(\d+)\uE001/g,(_,i)=>plainTokens[Number(i)]||'').trim();
     let s=String(rawText||'');
     s=s.replace(/`([^`\n]+)`/g,(_,code)=>{
       const link=resolveInlineLink(code);
-      if(link)return stash(`<a class="md-code-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer"><code>${esc(link.label)}</code><span class="md-link-arrow" aria-hidden="true">↗</span></a>`);
-      return stash(`<code class="md-inline-code">${esc(code)}</code>`);
+      if(link)return stash(`<a class="md-code-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer"><code>${esc(link.label)}</code><span class="md-link-arrow" aria-hidden="true">↗</span></a>`,code);
+      const srcRef=parseLocalSourceRef(code,{allowRelative:true,requireDir:true});
+      if(srcRef)return stash(renderSourceFileChip(srcRef),code);
+      return stash(`<code class="md-inline-code">${esc(code)}</code>`,code);
     });
     s=s.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g,(full,alt,rawSpec)=>{
       const url=cleanMdUrlSpec(rawSpec);
-      if(isSafeLocalImageUrl(url))return stash(`<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="${esc(url)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img-inline" src="${esc(url)}" alt="${esc(alt)}" loading="lazy"></button>`);
-      if(/^https?:\/\//i.test(url))return stash(`<a class="md-ext-img" href="${esc(url)}" target="_blank" rel="noopener noreferrer">🖼 ${esc(alt||'查看图片')} ↗</a>`);
-      return stash(esc(full));
+      if(isSafeLocalImageUrl(url))return stash(`<button type="button" class="md-img-trigger is-inline" data-cmd="imgpreview" data-key="${esc(url)}" data-caption="${esc(alt||'图片预览')}" title="点击查看大图"><img class="md-img-inline" src="${esc(url)}" alt="${esc(alt)}" loading="lazy"></button>`,alt);
+      if(/^https?:\/\//i.test(url))return stash(`<a class="md-ext-img" href="${esc(url)}" target="_blank" rel="noopener noreferrer">🖼 ${esc(alt||'查看图片')} ↗</a>`,alt);
+      return stash(esc(full),alt);
     });
     s=s.replace(/\[([^\]]+)\]\(([^)\n]+)\)/g,(_,label,rawSpec)=>{
       const url=cleanMdUrlSpec(rawSpec);
-      // A host filesystem path is a source reference, not a workbench route.
-      if(/^(?:file:|[a-z]:[\\/]|\/(?:Users|Volumes|home|private|tmp|mnt)\/)/i.test(url)||/^\/(?!\/).+:\d+(?::\d+)?$/.test(url)){
-        return stash(`${esc(label)} <code class="md-inline-code">${esc(url)}</code>`);
+      const cleanLbl=unwrapLabel(label);
+      const srcRef=parseLocalSourceRef(url,{allowRelative:true,requireDir:false,allowSpaces:true});
+      if(srcRef){
+        return stash(renderSourceFileChip(srcRef,cleanLbl),cleanLbl);
       }
-      if(/^(?:https?:\/\/|\/)/i.test(url))return stash(`<a class="md-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`);
-      return stash(esc(label));
+      if(/^(?:https?:\/\/|\/)/i.test(url))return stash(`<a class="md-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(cleanLbl||label)}</a>`,cleanLbl);
+      return stash(esc(cleanLbl||label),cleanLbl);
+    });
+    s=s.replace(/\bfile:\/\/[^\s<>'"\uE000\uE001]+/gi,raw=>{
+      const [url,tail]=splitUrlTrailing(raw);
+      const srcRef=parseLocalSourceRef(url,{allowRelative:false});
+      if(!srcRef)return raw;
+      return stash(renderSourceFileChip(srcRef),url)+tail;
     });
     s=s.replace(/\bhttps?:\/\/[^\s<>'"\uE000\uE001]+/gi,raw=>{
       const [url,tail]=splitUrlTrailing(raw);
       const link=resolveInlineLink(url);
       if(!link)return raw;
-      return stash(`<a class="md-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.label)}<span class="md-link-arrow" aria-hidden="true">↗</span></a>`)+tail;
+      return stash(`<a class="md-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.label)}<span class="md-link-arrow" aria-hidden="true">↗</span></a>`,link.label)+tail;
     });
     s=s.replace(/(?<![@\w/.-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,12}(?::\d{2,5})?(?:\/[^\s<>'"\uE000\uE001]*)?)/gi,raw=>{
       const [url,tail]=splitUrlTrailing(raw);
       const link=resolveInlineLink(url);
       if(!link)return raw;
-      return stash(`<a class="md-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.label)}<span class="md-link-arrow" aria-hidden="true">↗</span></a>`)+tail;
+      return stash(`<a class="md-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.label)}<span class="md-link-arrow" aria-hidden="true">↗</span></a>`,link.label)+tail;
     });
     s=esc(s)
       .replace(/==([^=\n]+)==/g,'<mark class="md-mark">$1</mark>')
@@ -4807,13 +5017,29 @@ function markdown(text){
     const rawLine=lines[i++],s=rawLine.trim();
     if(!s)continue;
     if(s.startsWith('```')){
-      const lang=s.slice(3).trim().split(/\s+/)[0].toLowerCase();
+      const fenceRest=s.slice(3).trim();
+      const firstSp=fenceRest.search(/\s/);
+      let langTok=firstSp>=0?fenceRest.slice(0,firstSp):fenceRest;
+      let fenceMeta=firstSp>=0?fenceRest.slice(firstSp+1).trim():'';
+      if(langTok.includes(':')&&!fenceMeta){
+        const colonIdx=langTok.indexOf(':');
+        fenceMeta=langTok.slice(colonIdx+1).trim();
+        langTok=langTok.slice(0,colonIdx);
+      }
+      const lang=langTok.toLowerCase();
       const code=[];
       while(i<lines.length&&!lines[i].trim().startsWith('```'))code.push(lines[i++]);
       if(i<lines.length&&lines[i].trim().startsWith('```'))i++;
       const codeStr=code.join('\n');
       const isDiff=lang==='diff'||lang==='patch'||(!lang&&(/^(?:diff --git |---\s+\S)/m.test(codeStr)&&/^\+\+\+\s+\S/m.test(codeStr)&&/^@@\s+/m.test(codeStr)));
-      html.push(isDiff?renderDiffBlock(codeStr):`<div class="md-code-card"><div class="md-code-head"><span class="md-code-lang">${esc(lang||'code')}</span><button type="button" class="icon-btn-xs" data-copy-code="1" title="复制代码" aria-label="复制代码">${ICONS.copy}</button></div><pre class="md-code-pre"><code>${highlightCode(codeStr,lang)}</code></pre></div>`);
+      if(isDiff){
+        html.push(renderDiffBlock(codeStr));
+      }else{
+        const codeRef=extractCodeBlockFileRef(fenceMeta,codeStr);
+        const headIcon=codeRef?fileTypeIconHtml(codeRef.fileName):codeLangIconHtml(lang);
+        const fileLinkHtml=codeRef?renderCodeHeadFileLink(codeRef):'';
+        html.push(`<div class="md-code-card"><div class="md-code-head"><span class="md-code-head-left">${headIcon}<span class="md-code-lang">${esc(lang||'code')}</span>${fileLinkHtml}</span><button type="button" class="icon-btn-xs" data-copy-code="1" title="复制代码" aria-label="复制代码">${ICONS.copy}</button></div><pre class="md-code-pre"><code>${highlightCode(codeStr,lang)}</code></pre></div>`);
+      }
       continue;
     }
     const imgMatch=s.match(/^!\[([^\]]*)\]\(([^)\n]+)\)$/);

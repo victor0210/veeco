@@ -514,6 +514,32 @@ class LineContextTests(unittest.TestCase):
                 self.assertEqual(md_prev["kind"], "markdown")
                 self.assertIn("# 标题", md_prev["content"])
                 self.assertTrue(md_prev["meta"]["is_workspace_file"])
+                self.assertEqual(md_prev["start_line"], 1)
+
+                # Absolute path and file:// URL inside root resolve safely; outside root blocked
+                abs_prev = line_context.preview_line_file(
+                    db, "personal", f"file://{(root / 'static' / 'app.js').resolve()}"
+                )
+                self.assertEqual(abs_prev["meta"]["rel_path"], "static/app.js")
+                self.assertIn("console.log", abs_prev["content"])
+                with self.assertRaises(Problem):
+                    line_context.preview_line_file(db, "personal", "file:///etc/hosts")
+
+                # Large file (> 128 KB) line-range windowing lands directly on target lines
+                big_lines = [f"line_{i:04d} = {i}  # {'x' * 50}\n" for i in range(1, 3201)]
+                (root / "static" / "big_server.py").write_text("".join(big_lines), encoding="utf-8")
+                win = line_context.preview_line_file(
+                    db, "personal", "static/big_server.py", line_start=2922, line_end=2929
+                )
+                self.assertTrue(win["windowed"])
+                self.assertTrue(win["truncated"])
+                self.assertLessEqual(win["start_line"], 2922)
+                self.assertGreaterEqual(win["end_line"], 2929)
+                self.assertEqual(win["focus_start"], 2922)
+                self.assertEqual(win["focus_end"], 2929)
+                self.assertEqual(win["total_lines"], 3200)
+                self.assertIn("line_2922 = 2922", win["content"])
+                self.assertIn("line_2929 = 2929", win["content"])
 
 
 if __name__ == "__main__":

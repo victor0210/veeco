@@ -3216,8 +3216,21 @@ function buildArtifactPreviewBodyHtml(res,opts={}){
       +(res.truncated?'<p class="hint">文件较大，仅展示前 128 KB 内容。</p>':'');
   }
   if(res.kind==='code'||res.kind==='text'){
-    return `<div class="md-code-card art-code-box"><div class="md-code-head"><span class="md-code-lang">${esc(res.ext||res.kind)}</span><button type="button" class="md-copy-btn" data-copy-code="1">复制</button></div><pre><code>${esc(res.content||'')}</code></pre></div>`
-      +(res.truncated?'<p class="hint">文件较大，仅展示前 128 KB 内容。</p>':'');
+    const lang=String(res.ext||'').toLowerCase();
+    const langLabel=typeof codeLangDisplayName==='function'?codeLangDisplayName(lang||res.kind):(res.ext||res.kind);
+    const startLine=Math.max(1,Number(res.start_line||1));
+    const focusStart=Math.max(0,Number(opts?.lineStart||res.focus_start||0));
+    const focusEnd=focusStart?Math.max(focusStart,Number(opts?.lineEnd||res.focus_end||focusStart)):0;
+    const focusBadge=focusStart?`<span class="art-code-focus-pill">L${focusStart}${focusEnd>focusStart?'-'+focusEnd:''}</span>`:'';
+    const langIco=typeof codeLangIconHtml==='function'?codeLangIconHtml(lang):'';
+    const codeHtml=typeof highlightCodeLines==='function'
+      ?highlightCodeLines(res.content||'',lang,startLine,focusStart,focusEnd)
+      :esc(res.content||'');
+    const truncHint=res.windowed
+      ?`<p class="hint">大文件已定位至第 ${Number(res.start_line||1)}–${Number(res.end_line||1)} 行${res.total_lines?'（共 '+Number(res.total_lines)+' 行）':''}。</p>`
+      :(res.truncated?'<p class="hint">文件较大，仅展示前 128 KB 内容。</p>':'');
+    return `<div class="md-code-card art-code-box"><div class="md-code-head"><span class="md-code-head-left">${langIco}<span class="md-code-lang">${esc(langLabel)}</span>${focusBadge}</span><button type="button" class="md-copy-btn" data-copy-code="1">复制</button></div><pre class="md-code-pre art-code-pre"><code>${codeHtml}</code></pre></div>`
+      +truncHint;
   }
   if(res.kind==='image'){
     if(opts?.inModal)return renderZoomableImageStageHtml(res.url,m.name||'图片预览');
@@ -3226,26 +3239,38 @@ function buildArtifactPreviewBodyHtml(res,opts={}){
   return `<div class="art-bin-card"><strong>${esc(m.name||'二进制文件')}</strong><p class="hint">${esc(m.mime||'application/octet-stream')} · ${esc(formatBytes(m.size))}</p></div>`;
 }
 let _ctxWsSearchTimer=0;
-function renderInlineFilePreviewPane(res,keyId){
+function scrollPreviewFocusLine(rootEl){
+  if(!rootEl)return;
+  requestAnimationFrame(()=>{
+    const hl=rootEl.querySelector?.('.code-line.is-hl');
+    if(hl&&typeof hl.scrollIntoView==='function'){
+      hl.scrollIntoView({block:'center',behavior:'auto'});
+    }
+  });
+}
+function renderInlineFilePreviewPane(res,keyId,opts={}){
   const curPane=document.getElementById('ctxPaneFile');
   if(!curPane||!res)return;
   const m=res.meta||{};
   const isWs=Boolean(m.is_workspace_file);
   const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
   const isMd=res.kind==='markdown';
+  const focusStart=Math.max(0,Number(opts?.lineStart||res.focus_start||0));
+  const focusEnd=focusStart?Math.max(focusStart,Number(opts?.lineEnd||res.focus_end||focusStart)):0;
   const mode=(isMd&&ctxFileViewMode==='raw')?'raw':'preview';
   const viewerHtml=(isMd&&mode==='raw')
-    ?`<div class="md-code-card art-code-box"><div class="md-code-head"><span class="md-code-lang">markdown</span><button type="button" class="md-copy-btn" data-copy-code="1">复制</button></div><pre><code>${esc(res.content||'')}</code></pre></div>`
-      +(res.truncated?'<p class="hint">文件较大，仅展示前 128 KB 内容。</p>':'')
-    :buildArtifactPreviewBodyHtml(res);
+    ?buildArtifactPreviewBodyHtml({...res,kind:'code',ext:'md'},{lineStart:focusStart,lineEnd:focusEnd})
+    :buildArtifactPreviewBodyHtml(res,{lineStart:focusStart,lineEnd:focusEnd});
   const mdSwitch=isMd
     ?`<div class="ctx-file-mode-seg" role="tablist" aria-label="Markdown 视图模式">
         <button type="button" class="ctx-file-mode-btn ${mode==='preview'?'is-active':''}" data-ctx-file-mode="preview" role="tab" aria-selected="${mode==='preview'?'true':'false'}">Preview</button>
         <button type="button" class="ctx-file-mode-btn ${mode==='raw'?'is-active':''}" data-ctx-file-mode="raw" role="tab" aria-selected="${mode==='raw'?'true':'false'}">Raw</button>
       </div>`
     :'';
+  const fileIco=typeof fileTypeIconHtml==='function'?fileTypeIconHtml(m.name||m.rel_path||'',res.kind||''):'';
   curPane.innerHTML=`<div class="ctx-file-head">
       <div class="ctx-file-meta truncate" title="${esc(m.rel_path||m.name||'')}">
+        ${fileIco}
         ${m.task_title?`<button type="button" class="art-task-jump" data-cmd="jumpcollabtask" data-key="${esc(m.task)}">${esc(m.task_title)}</button> · `:''}
         <span>${esc(m.rel_path||m.name||'')}</span>${m.size?` · <span>${esc(formatBytes(m.size))}</span>`:''}
       </div>
@@ -3259,6 +3284,7 @@ function renderInlineFilePreviewPane(res,keyId){
       </div>
     </div>
     <div class="ctx-file-body">${viewerHtml}</div>`;
+  scrollPreviewFocusLine(curPane);
 }
 async function ensureWorkspaceTreeDir(lineId,relDir='',force=false){
   const lid=String(lineId||'').trim();
@@ -3312,14 +3338,44 @@ function ensureWorkspaceFileSearch(lineId,q){
     }catch{}
   },140);
 }
-async function openWorkspaceFilePreviewInline(lineId,relPath){
+async function openWorkspaceFilePreviewModal(lineId,relPath,opts={}){
   const lid=String(lineId||'').trim();
   const cleanRel=String(relPath||'').replace(/^\/+/,'');
   if(!lid||!cleanRel)return;
+  const ls=Math.max(0,Number(opts?.lineStart||0));
+  const le=ls?Math.max(ls,Number(opts?.lineEnd||ls)):0;
+  const q=new URLSearchParams({line:lid,path:cleanRel});
+  if(ls)q.set('line_start',String(ls));
+  if(le)q.set('line_end',String(le));
+  const res=await api(`/api/line/file-preview?${q.toString()}`);
+  const m=res.meta||{};
+  const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative&&m.abs_path);
+  const viewerHtml=(res.kind==='markdown'&&ls>0)
+    ?buildArtifactPreviewBodyHtml({...res,kind:'code',ext:'md'},{inModal:true,lineStart:ls,lineEnd:le})
+    :buildArtifactPreviewBodyHtml(res,{inModal:true,lineStart:ls,lineEnd:le});
+  const acts=`<div class="art-preview-acts"><div class="art-preview-acts-right">
+    ${m.download_url?`<a class="btn-sm primary art-dl-link" href="${esc(m.download_url)}" download="${esc(m.name||'file')}">${ICONS.download}<span>下载文件</span></a>`:''}
+    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativequicklook" data-key="${esc(m.abs_path)}">QuickLook</button>`:''}
+    ${isNative?`<button type="button" class="btn-sm" data-cmd="nativereveal" data-key="${esc(m.abs_path)}">在 Finder 显示</button>`:''}
+  </div></div>`;
+  const locText=ls?(le>ls?`:${ls}-${le}`:`:${ls}`):'';
+  show((m.name||cleanRel)+locText,`<div class="art-preview-shell"><div class="art-modal-sub"><span>${esc(m.rel_path||cleanRel)}</span>${m.size?' · <span>'+esc(formatBytes(m.size))+'</span>':''}</div>${viewerHtml}${acts}</div>`);
+  modal.classList.add('art-modal');
+  scrollPreviewFocusLine(modal);
+}
+async function openWorkspaceFilePreviewInline(lineId,relPath,opts={}){
+  const lid=String(lineId||'').trim();
+  const cleanRel=String(relPath||'').replace(/^\/+/,'');
+  if(!lid||!cleanRel)return;
+  if(typeof isMobileViewport==='function'&&isMobileViewport()){
+    return openWorkspaceFilePreviewModal(lid,cleanRel,opts);
+  }
+  const ls=Math.max(0,Number(opts?.lineStart||0));
+  const le=ls?Math.max(ls,Number(opts?.lineEnd||ls)):0;
   const wsId=`ws:${lid}:${cleanRel}`;
   const baseName=cleanRel.split('/').pop()||cleanRel;
-  ctxFileViewMode='preview';
-  ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,loading:true};
+  ctxFileViewMode=(ls>0&&/\.(?:md|markdown)$/i.test(baseName))?'raw':'preview';
+  ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,lineStart:ls,lineEnd:le,loading:true};
   if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
   if(page==='office'&&typeof officeState!=='undefined'){
     officeState.drawerCollapsed=true;officeState.floatDrawerOpen=false;
@@ -3329,12 +3385,15 @@ async function openWorkspaceFilePreviewInline(lineId,relPath){
   const pane=document.getElementById('ctxPaneFile');
   if(pane)pane.innerHTML='<div class="ctx-file-loading hint">正在读取工作区文件…</div>';
   try{
-    const res=await api(`/api/line/file-preview?line=${encodeURIComponent(lid)}&path=${encodeURIComponent(cleanRel)}`);
+    const q=new URLSearchParams({line:lid,path:cleanRel});
+    if(ls)q.set('line_start',String(ls));
+    if(le)q.set('line_end',String(le));
+    const res=await api(`/api/line/file-preview?${q.toString()}`);
     if(!ctxFilePreview||ctxFilePreview.id!==wsId)return;
     const m=res.meta||{};
-    ctxFilePreview={id:wsId,name:m.name||baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,meta:m,res,loading:false};
+    ctxFilePreview={id:wsId,name:m.name||baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,lineStart:ls,lineEnd:le,meta:m,res,loading:false};
     if(typeof refreshContextSideHead==='function')refreshContextSideHead();
-    renderInlineFilePreviewPane(res,wsId);
+    renderInlineFilePreviewPane(res,wsId,{lineStart:ls,lineEnd:le});
   }catch(err){
     if(ctxFilePreview?.id===wsId){
       ctxFilePreview={id:wsId,name:baseName,line:lid,relPath:cleanRel,isWorkspaceFile:true,loading:false,error:err?.message||'无法读取文件'};
@@ -3342,6 +3401,59 @@ async function openWorkspaceFilePreviewInline(lineId,relPath){
       const curPane=document.getElementById('ctxPaneFile');
       if(curPane)curPane.innerHTML=`<div class="ctx-file-loading error">${esc(ctxFilePreview.error)}</div>`;
     }
+  }
+}
+async function openSourceFilePreview(rawPath,lineStart=0,lineEnd=0,preferredLine=''){
+  let clean=String(rawPath||'').trim();
+  if(!clean)return;
+  if(/^file:\/\//i.test(clean)){
+    clean=clean.replace(/^file:\/\/(?:localhost)?/i,'');
+    try{clean=decodeURIComponent(clean);}catch{}
+    if(/^\/[a-z]:\//i.test(clean))clean=clean.slice(1);
+  }
+  const norm=clean.replace(/\\/g,'/');
+  const ls=Math.max(0,Number(lineStart||0));
+  const le=ls?Math.max(ls,Number(lineEnd||ls)):0;
+  const activeLine=String(preferredLine||resolveActiveProjectLine()||'').trim();
+  const linesList=(data&&Array.isArray(data.lines))?data.lines:[];
+  let targetLine='';
+  let relPath='';
+  const isAbs=norm.startsWith('/')||/^[a-z]:\//i.test(norm);
+  if(isAbs){
+    let bestLen=-1;
+    const candidates=[];
+    const activeObj=linesList.find(x=>x.id===activeLine);
+    if(activeObj)candidates.push(activeObj);
+    for(const l of linesList){
+      if(l.id!==activeLine)candidates.push(l);
+    }
+    for(const l of candidates){
+      const root=String(l?.context?.root_path||'').replace(/\\/g,'/').replace(/\/+$/,'');
+      if(!root)continue;
+      if(norm.startsWith(root+'/')&&root.length>bestLen){
+        bestLen=root.length;
+        targetLine=l.id;
+        relPath=norm.slice(root.length+1);
+      }
+    }
+  }else if(activeLine){
+    targetLine=activeLine;
+    relPath=norm.replace(/^\.\//,'');
+  }
+  if(targetLine&&relPath){
+    try{
+      await openWorkspaceFilePreviewInline(targetLine,relPath,{lineStart:ls,lineEnd:le});
+      return;
+    }catch(err){
+      toast(err?.message||'无法打开文件预览');
+      return;
+    }
+  }
+  const fullDisplay=norm+(ls?(le>ls?`:${ls}-${le}`:`:${ls}`):'');
+  if(navigator.clipboard?.writeText){
+    navigator.clipboard.writeText(fullDisplay).then(()=>toast('已复制路径（非当前工作区文件）')).catch(()=>toast(fullDisplay));
+  }else{
+    toast(fullDisplay);
   }
 }
 function renderCtxReviewPane(){
@@ -7929,6 +8041,7 @@ async function command(cmd,key,triggerEl=null){
     case 'previewartifact':await openArtifactPreviewModal(key);break;
     case 'ctxpreviewartifact':await openArtifactPreviewInline(key);break;
     case 'ctxpreviewwsfile':await openWorkspaceFilePreviewInline(triggerEl?.dataset?.line||resolveActiveProjectLine(),key||'');break;
+    case 'ctxpreviewsrc':await openSourceFilePreview(triggerEl?.dataset?.srcPath||key||'',Number(triggerEl?.dataset?.lineStart||0),Number(triggerEl?.dataset?.lineEnd||0),triggerEl?.dataset?.line||'');break;
     case 'togglewstree':await toggleWorkspaceTreeDir(triggerEl?.dataset?.line||resolveActiveProjectLine(),key||'');break;
     case 'refreshwstree':{
       const lid=String(key||triggerEl?.dataset?.line||resolveActiveProjectLine()||'').trim();
@@ -8265,8 +8378,11 @@ document.addEventListener('click',async e=>{
   const copyCodeBtn=e.target.closest?.('[data-copy-code]');
   if(copyCodeBtn){
     const box=copyCodeBtn.closest('.md-code-card, .md-diff-card');
+    const codeLines=box?.querySelectorAll?.('.code-line');
     const body=box?.querySelector('pre, .md-diff-body');
-    const txt=body?.innerText??body?.textContent??'';
+    const txt=(codeLines&&codeLines.length)
+      ?[...codeLines].map(el=>el.textContent||'').join('\n')
+      :(body?.innerText??body?.textContent??'');
     if(txt&&navigator.clipboard?.writeText){
       navigator.clipboard.writeText(txt).then(()=>toast('已复制代码')).catch(()=>toast('复制失败'));
     }
@@ -8298,7 +8414,7 @@ document.addEventListener('click',async e=>{
   if(ctxFileModeBtn){
     const nextMode=ctxFileModeBtn.dataset.ctxFileMode==='raw'?'raw':'preview';
     if(typeof ctxFileViewMode!=='undefined')ctxFileViewMode=nextMode;
-    if(ctxFilePreview?.res)renderInlineFilePreviewPane(ctxFilePreview.res,ctxFilePreview.id);
+    if(ctxFilePreview?.res)renderInlineFilePreviewPane(ctxFilePreview.res,ctxFilePreview.id,{lineStart:ctxFilePreview.lineStart||0,lineEnd:ctxFilePreview.lineEnd||0});
     return;
   }
   const ctxPill=e.target.closest?.('[data-ctx-art-kind]');
