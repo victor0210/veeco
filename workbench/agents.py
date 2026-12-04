@@ -404,6 +404,12 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             quick_ctx["title"] = t_str
         if len(job.get("conversation") or []) > 1:
             quick_ctx["conversation"] = job["conversation"]
+        if job.get("quoted_turns"):
+            quick_ctx["quoted_turns"] = job["quoted_turns"]
+        quote_hint = (
+            "注意：用户本轮显式引用了历史节点 quick_ctx.quoted_turns，请直接围绕被引用节点的问题/结论回答，不要被中间无关插话带偏。"
+            if job.get("quoted_turns") else ""
+        )
         if isinstance(proj_ctx, dict) and (
             proj_ctx.get("instructions")
             or proj_ctx.get("name")
@@ -421,17 +427,21 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         if is_pure_ping or not full_local:
             return (
                 "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
-                "无需套用固定报告分段或列举系统能力与工具说明，也不要执行无关的本地命令、文件写入或浏览器操作。\n"
+                "无需套用固定报告分段或列举系统能力与工具说明，也不要执行无关的本地命令、文件写入或浏览器操作。"
+                + quote_hint + "\n"
                 + pack(quick_ctx)
             )
         return (
             "请直接、自然、简洁地回答用户问题。若涉及天气、时间、汇率或本机配置/工具等实时信息，可直接用轻量命令或工具快速查实后用几句话直给结论（简要注明地点、时间或来源即可）；"
-            "无需套用长报告分段、不要拆解多步计划或列举无关能力说明，也不要修改文件或执行外部发送。\n"
+            "无需套用长报告分段、不要拆解多步计划或列举无关能力说明，也不要修改文件或执行外部发送。"
+            + quote_hint + "\n"
             + pack(quick_ctx)
         )
     context = {k: job[k] for k in ("title", "body", "criteria", "phase", "previous", "materials", "notes", "shared")}
     if job.get("conversation"):
         context["conversation"] = job["conversation"]
+    if job.get("quoted_turns"):
+        context["quoted_turns"] = job["quoted_turns"]
     if job.get("peer_contexts"):
         context["peer_contexts"] = job["peer_contexts"]
     if job.get("handoff_context"):
@@ -468,6 +478,8 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         "注意：context.conversation 包含本任务从首轮至今的完整多轮对话记录，请延续同一任务上下文、已确认事实与历史交付物回应当前轮次（job.body），切勿将其视作孤立新任务从头猜测。"
         if len(job.get("conversation") or []) > 1 else ""
     )
+    if job.get("quoted_turns"):
+        conv_note += "【显式引用历史节点】用户在本轮通过引用卡片指明了焦点历史轮次（context.quoted_turns，含原文与引用片段），请优先围绕被引用节点的问题与结论作答，避免被中间插播的无关轮次带偏。"
     peer_note = (
         "【同组织线协作上下文】context.peer_contexts 包含关联进行中或刚完成任务的工作摘要与产物文件；请复用其已确认发现、避免重复抓取或覆盖同工位正在处理的文件，并保持输出结构便于最终汇总。"
         if job.get("peer_contexts") else ""

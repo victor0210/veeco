@@ -5850,6 +5850,65 @@ async function command(cmd,key,triggerEl=null){
         render();toast('已恢复显示');
       }
       break;}
+    case 'quoteturn':{
+      const [qTid,qRoundRaw,qRoleRaw]=String(key||'').split(':');
+      const rno=Number(qRoundRaw||0);
+      if(!qTid||!rno)break;
+      const role=qRoleRaw==='user'?'user':'assistant';
+      const detail=(sessionTaskDetail&&sessionTaskDetail.id===qTid)?sessionTaskDetail:null;
+      const turns=Array.isArray(detail?.turns)?detail.turns:[];
+      const uTurn=turns.find(tr=>tr.role==='user'&&Number(tr.round)===rno)||null;
+      const aTurn=turns.find(tr=>tr.role==='assistant'&&Number(tr.round)===rno)||null;
+      const uClean=String(typeof stripSystemContextFooter==='function'?stripSystemContextFooter(uTurn?.text||''):(uTurn?.text||'')).replace(/\s+/g,' ').trim();
+      const aClean=String(aTurn?.text||'').replace(/[#*`>\n\r]+/g,' ').replace(/\s+/g,' ').trim();
+      const excerpt=(role==='user'?(uClean||aClean):(aClean||uClean)).slice(0,260);
+      const title=uClean?uClean.slice(0,60):`第 ${rno} 轮`;
+      const hasFollowup=Boolean(document.getElementById('sessionFollowupForm'));
+      const scope=hasFollowup?'followup':'supplement';
+      if(typeof addComposerCtxItem==='function'){
+        const added=addComposerCtxItem(scope,{
+          kind:'quote',
+          round:rno,
+          role,
+          title,
+          label:`第 ${rno} 轮 · ${title}`,
+          excerpt,
+          anchor:`ses-r-${rno}`,
+        },qTid);
+        if(typeof syncComposerAttStripDom==='function')syncComposerAttStripDom(scope,qTid);
+        toast(added?`已引用第 ${rno} 轮`:`第 ${rno} 轮已在引用列表`);
+      }
+      const inp=document.getElementById(hasFollowup?'sessionFollowupInput':'officeComposerInput');
+      if(inp)inp.focus();
+      break;
+    }
+    case 'copyturn':{
+      const [cTid,cRoundRaw]=String(key||'').split(':');
+      const rno=Number(cRoundRaw||0);
+      const detail=(sessionTaskDetail&&sessionTaskDetail.id===cTid)?sessionTaskDetail:null;
+      const aTurn=(detail?.turns||[]).find(tr=>tr.role==='assistant'&&Number(tr.round)===rno);
+      const txt=String(aTurn?.text||'').trim();
+      if(txt&&navigator.clipboard?.writeText){
+        navigator.clipboard.writeText(txt).then(()=>toast(`已复制第 ${rno} 轮正文`)).catch(()=>toast('复制失败'));
+      }
+      break;
+    }
+    case 'forkturn':{
+      const [fTid,fRoundRaw]=String(key||'').split(':');
+      const rno=Number(fRoundRaw||0);
+      if(!fTid||!rno)break;
+      try{
+        const res=await api('/api/task/fork',{id:fTid,round:rno});
+        if(typeof _stateEtag!=='undefined')_stateEtag='';
+        data=await fetchAppState({lite:true});
+        await openSession('task',res.id);
+        toast(`已从第 ${rno} 轮开新分支（仅保留至此节点上下文）`);
+        requestAnimationFrame(()=>{document.getElementById('sessionFollowupInput')?.focus();});
+      }catch(err){
+        toast(err?.message||'创建分支失败');
+      }
+      break;
+    }
     case 'acktask':{
       if(!key)break;
       const ackTask=data?.tasks?.find(x=>x.id===key);
@@ -9095,11 +9154,12 @@ document.addEventListener('submit',async e=>{
     const followBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',originId):{items:[],uploading:false};
     if(sessionFollowupBusy||followBucket.uploading)return;
     const followAtts=[...(followBucket.items||[])];
-    const followCtx=typeof getComposerCtxItems==='function'?[...getComposerCtxItems('followup',originId)]:[];
+    const splitCtx=typeof splitComposerQuoteItems==='function'?splitComposerQuoteItems('followup',originId):{quotes:[],others:[]};
+    const followQuotes=splitCtx.quotes||[];
     const rawText=String(f.elements.body?.value||'').trim();
-    const mergedText=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawText,'followup',originId):rawText;
-    if(!mergedText&&!followAtts.length){toast('请输入追问、后续任务要求或添加上下文');document.getElementById('sessionFollowupInput')?.focus();return;}
-    const raw=mergedText||'结合附带文件与图片继续处理';
+    const mergedText=typeof appendComposerCtxToText==='function'?appendComposerCtxToText(rawText,'followup',originId,{excludeQuotes:true}):rawText;
+    if(!mergedText&&!followAtts.length&&!followQuotes.length){toast('请输入追问、后续任务要求或添加上下文');document.getElementById('sessionFollowupInput')?.focus();return;}
+    const raw=mergedText||(followQuotes.length?`继续围绕第 ${followQuotes[0].round} 轮内容展开`:'结合附带文件与图片继续处理');
     const originLine=f.dataset.originLine||line||defaultFallbackLine();
     const originTask=data.tasks.find(x=>x.id===originId);
     const taskForFollow=(sessionTaskDetail?.id===originId?sessionTaskDetail:originTask)||originTask;
@@ -9141,6 +9201,7 @@ document.addEventListener('submit',async e=>{
           id:originId,prompt:raw,exec_mode:execMode,plan_mode:isPlan,agent:chosenAgent,
           model_params:chosenFollowParams,
           ...(attIds.length?{attachment_ids:attIds}:{}),
+          ...(followQuotes.length?{quotes:followQuotes}:{}),
           revision:rev,
         });
         followSucceeded=true;
@@ -10707,8 +10768,103 @@ document.addEventListener('keyup',e=>{
       const scope=rmCtx.dataset.composerCtxRm;
       const cid=rmCtx.dataset.ctxId;
       if(scope&&cid&&typeof removeComposerCtxItem==='function')removeComposerCtxItem(scope,cid);
+      return;
+    }
+    const turnJump=e.target?.closest?.('[data-turn-jump]');
+    if(turnJump){
+      e.preventDefault();
+      const anchor=String(turnJump.dataset.turnJump||'').trim();
+      if(anchor&&typeof jumpToTurnAnchor==='function')jumpToTurnAnchor(anchor,'sessionScroll');
     }
   });
+
+  (function initSelectionQuoteBar(){
+    if(typeof document==='undefined')return;
+    let barEl=null;
+    let pending=null;
+    function hideBar(){
+      pending=null;
+      if(barEl)barEl.classList.remove('is-open');
+    }
+    function ensureBar(){
+      if(barEl&&barEl.isConnected)return barEl;
+      barEl=document.createElement('div');
+      barEl.id='apQuoteSelectionBar';
+      barEl.className='ap-quote-sel-bar';
+      barEl.setAttribute('role','toolbar');
+      barEl.setAttribute('aria-label','选中文本引用');
+      barEl.innerHTML=`<button type="button" class="ap-quote-sel-btn" data-quote-sel-act="1">${ICONS.quoteReply}<span>引用追问</span></button>`;
+      barEl.addEventListener('mousedown',e=>{
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      barEl.addEventListener('click',e=>{
+        const btn=e.target?.closest?.('[data-quote-sel-act]');
+        if(!btn||!pending)return;
+        const info=pending;
+        hideBar();
+        try{window.getSelection()?.removeAllRanges();}catch{}
+        const hasFollowup=Boolean(document.getElementById('sessionFollowupForm'));
+        const scope=hasFollowup?'followup':'supplement';
+        if(typeof addComposerCtxItem==='function'){
+          addComposerCtxItem(scope,{
+            kind:'quote',
+            round:info.round,
+            role:info.role,
+            title:info.title,
+            label:`第 ${info.round} 轮 · ${info.excerpt.slice(0,48)}`,
+            excerpt:info.excerpt,
+            anchor:`ses-r-${info.round}`,
+          },info.taskId);
+          if(typeof syncComposerAttStripDom==='function')syncComposerAttStripDom(scope,info.taskId);
+          toast(`已引用第 ${info.round} 轮选段`);
+        }
+        const inp=document.getElementById(hasFollowup?'sessionFollowupInput':'officeComposerInput');
+        if(inp)inp.focus();
+      });
+      document.body.appendChild(barEl);
+      return barEl;
+    }
+    function evaluateSelection(){
+      const scrollEl=document.getElementById('sessionScroll');
+      const tid=scrollEl?.dataset?.taskId||'';
+      if(!scrollEl||!tid){hideBar();return;}
+      const sel=window.getSelection?.();
+      if(!sel||sel.isCollapsed||sel.rangeCount<1){hideBar();return;}
+      const rawTxt=String(sel.toString()||'').replace(/\s+/g,' ').trim();
+      if(rawTxt.length<2){hideBar();return;}
+      const range=sel.getRangeAt(0);
+      const common=range.commonAncestorContainer;
+      const hostEl=(common&&common.nodeType===1?common:common?.parentElement)||null;
+      if(!hostEl||!scrollEl.contains(hostEl)){hideBar();return;}
+      const msgZone=hostEl.closest('.cf-prose, .theater-msg-body, .cf-user-pill');
+      if(!msgZone){hideBar();return;}
+      const roundHost=msgZone.closest('[data-turn-round], [data-turn-anchor^="ses-r-"]');
+      let rno=Number(roundHost?.dataset?.turnRound||0);
+      if(!rno&&roundHost?.dataset?.turnAnchor){
+        const m=String(roundHost.dataset.turnAnchor).match(/^ses-r-(\d+)$/);
+        if(m)rno=Number(m[1]);
+      }
+      if(!rno)rno=1;
+      const role=msgZone.classList.contains('cf-user-pill')?'user':'assistant';
+      const rect=range.getBoundingClientRect();
+      if(!rect||(!rect.width&&!rect.height)){hideBar();return;}
+      const el=ensureBar();
+      pending={taskId:tid,round:rno,role,excerpt:rawTxt.slice(0,600),title:`第 ${rno} 轮选段`};
+      el.classList.add('is-open');
+      const bw=el.offsetWidth||104;
+      const bh=el.offsetHeight||32;
+      const vw=window.innerWidth||1200;
+      const left=Math.max(10,Math.min(vw-bw-10,Math.round(rect.left+rect.width/2-bw/2)));
+      const top=rect.top>bh+14?Math.round(rect.top-bh-8):Math.round(rect.bottom+8);
+      el.style.left=left+'px';
+      el.style.top=top+'px';
+    }
+    document.addEventListener('mouseup',()=>{setTimeout(evaluateSelection,10);});
+    document.addEventListener('keyup',e=>{if(e.key==='Escape'){hideBar();return;}if(e.shiftKey)setTimeout(evaluateSelection,10);});
+    document.addEventListener('scroll',hideBar,true);
+    document.addEventListener('mousedown',e=>{if(barEl&&!barEl.contains(e.target))hideBar();});
+  })();
 
   document.addEventListener('change',e=>{
     const t=e.target;

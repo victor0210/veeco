@@ -733,22 +733,36 @@ function sessionView(){
       const priorPart=(a&&typeof partitionTurnBlocks==='function')
         ?partitionTurnBlocks(a.blocks,a.text||'',{keyPrefix:`ses-p-${t.id}-${rno}`,flow:t.flow,separateFinalText:true,renderRichText:true,workedSec:pDurSec})
         :{leadHtml:'',finalText:a?.text||'',tailCardsHtml:''};
-      return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''}>
-        ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:''):''}
-        ${a?`<div class="cf-agent is-prior a2ui-turn-flow">
+      const priorActionsHtml=`<div class="cf-prior-actions" aria-label="本轮操作">
+            <button type="button" class="icon-btn" data-cmd="quoteturn" data-key="${esc(t.id)}:${rno}:assistant" data-tip="引用此轮继续追问" data-tip-pos="top" aria-label="引用此轮">${ICONS.quoteReply}</button>
+            <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${rno}" data-tip="从此节点开新分支（隔离后续轮次）" data-tip-pos="top" aria-label="从此节点分支">${ICONS.branch}</button>
+            <button type="button" class="icon-btn" data-cmd="copyturn" data-key="${esc(t.id)}:${rno}" data-tip="复制本轮正文" data-tip-pos="top" aria-label="复制本轮正文">${ICONS.copy}</button>
+          </div>`;
+      return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''} data-turn-round="${rno}">
+        ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:'',u.quotes||[]):''}
+        ${a?`<div class="cf-agent is-prior a2ui-turn-flow" data-turn-round="${rno}">
           ${priorPart.leadHtml}
           <div class="cf-prose reading">${renderOfficeRichText(t.flow,priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
           ${renderArtifactStrip(t,detail,{round:Number(rno),userTurns})}
           ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,{round:Number(rno)}):''}
-          <div class="cf-trace-line">${aIcon}<span>${esc(aAlias)}</span>${a.at?` · ${time(a.at)}`:''}</div>
+          <div class="cf-prior-footer">${priorActionsHtml}<div class="cf-trace-line is-inline-meta">${aIcon}<span>${esc(aAlias)}</span>${a.at?` · ${time(a.at)}`:''}</div></div>
         </div>`:''}
       </div>`;
     }).join('');
     if(pairs)priorThreadHtml=`<div class="turn-history-thread">${pairs}</div>`;
   }
 
-  const curAnchorId=`ses-r-${latestUser?.round||roundCount}`;
+  const curRoundNo=Number(latestUser?.round||roundCount||1);
+  const curAnchorId=`ses-r-${curRoundNo}`;
+  const forkOrigin=detail?.fork_origin&&detail.fork_origin.parent_task?detail.fork_origin:null;
+  const forkOriginHtml=forkOrigin
+    ?`<div class="cf-fork-origin">
+        ${ICONS.branch}
+        <span>分支自</span>
+        <button type="button" class="cf-fork-origin-btn truncate" data-cmd="session" data-key="task:${esc(forkOrigin.parent_task)}" title="${esc('返回原会话：'+(forkOrigin.parent_title||'原任务'))}">${esc(forkOrigin.parent_title||'原会话')} · 第 ${Number(forkOrigin.round||1)} 轮 ↗</button>
+      </div>`
+    :'';
   const cleanLatestText=typeof stripSystemContextFooter==='function'
     ?stripSystemContextFooter(latestUser?.text||t.body||t.title||'')
     :String(latestUser?.text||t.body||t.title||'');
@@ -774,8 +788,8 @@ function sessionView(){
     customCriteria?`<span class="chip">验收：${esc(customCriteria)}</span>`:'',
     hasExtDest?`<span class="chip">交付：${esc(destLabel)}</span>`:'',
   ].filter(Boolean).join('');
-  const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUser?.text||t.body||t.title,latestAtts,
-    runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:''
+  const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(latestUser?.text||t.body||t.title,latestAtts,
+    runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:'',latestUser?.quotes||[]
   )}</div>`;
 
   const engineWarn=!engOk&&!['done','running','publishing'].includes(t.status)
@@ -789,7 +803,7 @@ function sessionView(){
     const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
     const reviewStep=(!isQuick&&steps.length>1)?(detail.steps||[]).find(s=>s.stage===steps.length-1):null;
     const bodyContent=detail.delivery.body;
-    const curAsk=roundCount>1?(latestUser?.text||t.body||t.title):t.title;
+    const curAsk=(roundCount>1||forkOrigin)?(latestUser?.text||t.body||t.title):t.title;
     const rawPromptText=(latestUser?.text||t.body||t.title||'').trim();
     const needPromptDetails=rawPromptText!==String(curAsk||'').trim()||Boolean(customCriteria)||hasExtDest;
     const promptMetaChips=[
@@ -805,7 +819,7 @@ function sessionView(){
         </div>
       </details>`
       :'';
-    const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(curAsk,latestAtts,promptMeta)}</div>`;
+    const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(curAsk,latestAtts,promptMeta,latestUser?.quotes||[])}</div>`;
     const latestRoundAt=Number(latestUser?.at||0);
     let supIdx=0;
     const curRoundSupplementsHtml=(detail?.events||[]).filter(ev=>{
@@ -830,6 +844,8 @@ function sessionView(){
     const traceMetaInline=`<div class="cf-trace-line is-inline-meta">${engIcon}<span>${esc(profAlias)}</span>${(!isQuick&&hasExtDest)?` · ${esc(destLabel)}`:''} · ${time(detail.delivery.created)}</div>`;
     const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
           <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
+          <button type="button" class="icon-btn" data-cmd="quoteturn" data-key="${esc(t.id)}:${curRoundNo}:assistant" data-tip="引用此轮继续追问" data-tip-pos="top" aria-label="引用此轮">${ICONS.quoteReply}</button>
+          <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${curRoundNo}" data-tip="从此节点开新分支" data-tip-pos="top" aria-label="从此节点分支">${ICONS.branch}</button>
           <button type="button" class="icon-btn" data-cmd="uploadartifact" data-key="${esc(t.id)}" data-tip="上传文件到本任务目录" data-tip-pos="top" aria-label="上传任务文件">${ICONS.folder}</button>
           <button type="button" class="icon-btn" data-cmd="download" data-key="" data-tip="下载 .md" data-tip-pos="top" aria-label="下载 .md">${ICONS.download}</button>
           <button type="button" class="icon-btn" data-cmd="feedback" data-key="" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
@@ -839,10 +855,11 @@ function sessionView(){
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
     if(isQuick){
       streamBody=`<div class="session-stream">
+      ${forkOriginHtml}
       ${priorThreadHtml}
       ${promptStrip}
       ${curRoundSupplementsHtml}
-      <div class="cf-agent a2ui-turn-flow">
+      <div class="cf-agent a2ui-turn-flow" data-turn-round="${curRoundNo}">
         ${todoCardHtml}
         ${curTurnPart.leadHtml}
         <article class="theater-msg is-delivery">
@@ -914,10 +931,11 @@ function sessionView(){
         :'';
       const planCardHtml=typeof renderPlanConfirmCard==='function'?renderPlanConfirmCard(t,detail):'';
       streamBody=`<div class="session-stream">
+      ${forkOriginHtml}
       ${priorThreadHtml}
       ${promptStrip}
       ${curRoundSupplementsHtml}
-      <div class="cf-agent a2ui-turn-flow">
+      <div class="cf-agent a2ui-turn-flow" data-turn-round="${curRoundNo}">
         ${planCardHtml}
         ${todoCardHtml}
         ${curTurnPart.leadHtml}
@@ -1035,6 +1053,7 @@ function sessionView(){
       :'';
 
     streamBody=`<div class="session-stream">
+      ${forkOriginHtml}
       ${priorThreadHtml}
       ${userPromptCard}
       ${engineWarn}
@@ -1294,10 +1313,70 @@ function sessionView(){
       }catch{}
     },q?90:0);
   }
+  function filterSessionTurns(query,el){
+    const curTid=resolveCurrentTaskId(el);
+    if(!curTid||typeof sessionTaskDetail==='undefined'||!sessionTaskDetail||sessionTaskDetail.id!==curTid)return [];
+    const rawTurns=Array.isArray(sessionTaskDetail.turns)?sessionTaskDetail.turns:[];
+    if(!rawTurns.length)return [];
+    const byRound=new Map();
+    for(const tr of rawTurns){
+      const rno=Number(tr?.round||0);
+      if(rno<1)continue;
+      if(!byRound.has(rno))byRound.set(rno,{round:rno,user:null,assistant:null});
+      byRound.get(rno)[tr.role==='user'?'user':'assistant']=tr;
+    }
+    const rounds=[...byRound.values()].sort((a,b)=>a.round-b.round);
+    const q=String(query||'').trim().toLowerCase();
+    const out=[];
+    for(const pair of rounds){
+      const uTxt=String(typeof stripSystemContextFooter==='function'?stripSystemContextFooter(pair.user?.text||''):(pair.user?.text||'')).replace(/\s+/g,' ').trim();
+      const aTxt=String(pair.assistant?.text||'').replace(/[#*`>\n\r]+/g,' ').replace(/\s+/g,' ').trim();
+      const title=uTxt?uTxt.slice(0,56):`第 ${pair.round} 轮`;
+      const sub=aTxt?aTxt.slice(0,72):(uTxt.slice(0,72)||'等待回复');
+      const hay=`#${pair.round} 第${pair.round}轮 r${pair.round} ${uTxt} ${aTxt}`.toLowerCase();
+      if(q&&!hay.includes(q))continue;
+      out.push({
+        kind:'turn',
+        taskId:curTid,
+        round:pair.round,
+        role:pair.assistant?'assistant':'user',
+        title:`第 ${pair.round} 轮 · ${title}`,
+        sub,
+        excerpt:(aTxt||uTxt).slice(0,220),
+        anchor:`ses-r-${pair.round}`,
+        badge:`#${pair.round}`,
+        icon:ICONS.quoteReply,
+      });
+    }
+    return out.slice(0,8);
+  }
   function commitSelection(item){
     if(!activeEl||!activeToken||!item)return;
     const el=activeEl;
     const val=String(el.value||'');
+    if(item.kind==='turn'){
+      const nextVal=(val.slice(0,activeToken.start)+val.slice(activeToken.end)).replace(/^\s+/,'');
+      const nextPos=Math.min(activeToken.start,nextVal.length);
+      el.value=nextVal;
+      const scope=el.id==='sessionFollowupInput'?'followup':(el.id==='officeComposerInput'?'supplement':(el.id==='briefingFollowupInput'?'briefing':'followup'));
+      if(typeof addComposerCtxItem==='function'){
+        addComposerCtxItem(scope,{
+          kind:'quote',
+          round:item.round,
+          role:item.role||'assistant',
+          title:item.title,
+          label:item.title,
+          excerpt:item.excerpt||item.sub||item.title,
+          anchor:item.anchor||`ses-r-${item.round}`,
+        },item.taskId||'');
+        if(typeof syncComposerAttStripDom==='function')syncComposerAttStripDom(scope,item.taskId||'');
+      }
+      el.focus();
+      try{el.setSelectionRange(nextPos,nextPos);}catch{}
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      closeAtPopover();
+      return;
+    }
     const insert=item.insert||`@${item.title} `;
     const nextVal=val.slice(0,activeToken.start)+insert+val.slice(activeToken.end);
     const nextPos=activeToken.start+insert.length;
@@ -1321,10 +1400,11 @@ function sessionView(){
     const curLine=resolveContextLine(el);
     const excludeTid=resolveCurrentTaskId(el);
     if(!skipFetch)maybeFetchLineFiles(el,token,curLine);
+    const turnItems=filterSessionTurns(token.query,el);
     const kbItems=filterKbSources(token.query,curLine);
     const fileItems=filterCachedFiles(token.query,curLine);
     const taskItems=filterRecentTasks(token.query,curLine,excludeTid);
-    matches=[...kbItems,...fileItems,...taskItems];
+    matches=[...turnItems,...kbItems,...fileItems,...taskItems];
     if(!matches.length&&!forceShow&&!lineHasRootPath(curLine)){closeAtPopover();return;}
     activeEl=el;
     activeToken=token;
@@ -1354,6 +1434,7 @@ function sessionView(){
         );
       }
     };
+    pushGroup('本会话轮次',turnItems);
     pushGroup('知识库',kbItems);
     pushGroup('项目文件',fileItems);
     pushGroup('近期任务',taskItems);

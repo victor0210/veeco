@@ -101,7 +101,8 @@ const ICONS = {
     atSign: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>',
     slashBox: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9.5 16.5l5-9"/></svg>',
     wrapLines: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M16 15l-3 3 3 3M3 18h7"/></svg>',
-    minimize: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>'
+    minimize: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>',
+    quoteReply: '<svg class="icon icon-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>'
   };
 function tr(key,params={},fallback=''){
   return typeof t==='function'?t(key,params,fallback):(fallback||key);
@@ -6553,10 +6554,25 @@ function stripSystemContextFooter(text){
   const idx=raw.search(/\n\n---\n(?:延续参考对话|延续参考任务)：/);
   return idx>0?raw.slice(0,idx).trimEnd():raw;
 }
-function renderCfUserTurn(text,atts,extraHtml=''){
+function renderCfQuoteRefs(quotes){
+  const list=Array.isArray(quotes)?quotes.filter(q=>q&&Number(q.round||0)>=1):[];
+  if(!list.length)return '';
+  return `<div class="cf-user-quotes">${list.map(q=>{
+    const rno=Number(q.round||1);
+    const anchor=String(q.anchor||`ses-r-${rno}`);
+    const preview=String(q.excerpt||q.title||'').replace(/\s+/g,' ').trim();
+    const tip=preview?`点击跳转回第 ${rno} 轮：${preview.slice(0,220)}`:`点击跳转回第 ${rno} 轮`;
+    return `<button type="button" class="cf-quote-ref" data-turn-jump="${esc(anchor)}" title="${esc(tip)}">`+
+      `<span class="cf-quote-ref-ico" aria-hidden="true">${ICONS.quoteReply}</span>`+
+      `<span class="cf-quote-ref-tag">第 ${rno} 轮</span>`+
+      (preview?`<span class="cf-quote-ref-txt truncate">${esc(preview.slice(0,90))}</span>`:'')+
+    `</button>`;
+  }).join('')}</div>`;
+}
+function renderCfUserTurn(text,atts,extraHtml='',quotes=[]){
   const cleanText=stripSystemContextFooter(text||'');
   const bodyHtml=typeof formatKbMentionsHtml==='function'?formatKbMentionsHtml(cleanText,{mode:'pill'}):esc(cleanText);
-  return `<div class="cf-user">${renderCfAttachments(atts)}<div class="cf-user-pill">${bodyHtml}</div>${extraHtml}</div>`;
+  return `<div class="cf-user">${renderCfQuoteRefs(quotes)}${renderCfAttachments(atts)}<div class="cf-user-pill">${bodyHtml}</div>${extraHtml}</div>`;
 }
 
 const CHAT_IMAGE_EXT_RE=/\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|jfif)$/i;
@@ -6744,23 +6760,59 @@ function getComposerCtxItems(scope,scopeKey=''){
   return getComposerCtxBucket(scope,scopeKey).items||[];
 }
 
+function _composerCtxDedupKey(item){
+  if(!item)return '';
+  if(item.kind==='quote'){
+    const r=Number(item.round||0);
+    const role=String(item.role||'assistant');
+    const ex=String(item.excerpt||'').replace(/\s+/g,' ').trim().slice(0,60);
+    return r>=1?`quote:${r}:${role}:${ex}`:'';
+  }
+  return item.kind==='folder'?`folder:${item.path||''}`:`browser:${item.url||''}`;
+}
+
 function addComposerCtxItem(scope,item,scopeKey=''){
   const b=getComposerCtxBucket(scope,scopeKey);
   if(!b||!item)return false;
-  const key=item.kind==='folder'?`folder:${item.path||''}`:`browser:${item.url||''}`;
+  const key=_composerCtxDedupKey(item);
   if(!key||key.endsWith(':'))return false;
-  if(b.items.some(x=>(x.kind==='folder'?`folder:${x.path||''}`:`browser:${x.url||''}`)===key)){
+  if(b.items.some(x=>_composerCtxDedupKey(x)===key)){
     return false;
   }
+  if(item.kind==='quote'){
+    const qCount=b.items.filter(x=>x.kind==='quote').length;
+    if(qCount>=4)return false;
+  }
   b.items.push({id:item.id||('ctx-'+Date.now()+'-'+Math.random().toString(36).slice(2,6)),...item});
+  return true;
+}
+
+function syncComposerAttStripDom(scope,scopeKey=''){
+  if(typeof document==='undefined')return false;
+  const formSel=scope==='followup'?'#sessionFollowupForm':(scope==='supplement'?'#officeComposerForm':(scope==='briefing'?'#briefingFollowupForm':''));
+  const form=formSel?document.querySelector(formSel):null;
+  if(!form)return false;
+  const html=typeof renderComposerAttStrip==='function'?renderComposerAttStrip(scope,{taskId:scopeKey}):'';
+  const existing=form.querySelector(`[data-composer-att-strip="${scope}"]`);
+  if(!html){
+    if(existing)existing.remove();
+    return true;
+  }
+  const tpl=document.createElement('template');
+  tpl.innerHTML=html.trim();
+  const nextEl=tpl.content.firstElementChild;
+  if(!nextEl)return false;
+  if(existing)existing.replaceWith(nextEl);
+  else form.insertBefore(nextEl,form.firstChild);
   return true;
 }
 
 function removeComposerCtxItem(scope,cid){
   const b=chatComposerCtx[scope];
   if(!b)return;
+  const sk=b.scopeKey||'';
   b.items=(b.items||[]).filter(x=>x.id!==cid);
-  render();
+  if(!syncComposerAttStripDom(scope,sk))render();
 }
 
 function clearComposerCtxItems(scope,scopeKey=''){
@@ -6770,19 +6822,44 @@ function clearComposerCtxItems(scope,scopeKey=''){
   if(scope==='followup'||scope==='supplement'||scope==='briefing')b.scopeKey=scopeKey||'';
 }
 
+function splitComposerQuoteItems(scope,scopeKey=''){
+  const items=getComposerCtxItems(scope,scopeKey);
+  const quotes=[];
+  const others=[];
+  for(const it of items){
+    if(it&&it.kind==='quote'){
+      quotes.push({
+        round:Number(it.round||1),
+        role:String(it.role||'assistant'),
+        title:String(it.title||it.label||'').slice(0,120),
+        excerpt:String(it.excerpt||'').slice(0,800),
+        anchor:String(it.anchor||`ses-r-${Number(it.round||1)}`),
+      });
+    }else if(it){
+      others.push(it);
+    }
+  }
+  return {quotes,others};
+}
+
 function formatComposerCtxBlock(items){
   const list=Array.isArray(items)?items.filter(Boolean):[];
   if(!list.length)return '';
   const lines=list.map(it=>{
     if(it.kind==='folder')return `- 本地目录：${it.path}`;
     if(it.kind==='browser')return `- 浏览器页面：${it.title?`${it.title} (`:''}${it.url}${it.title?')':''}`;
+    if(it.kind==='quote'){
+      const ex=String(it.excerpt||it.title||it.label||'').replace(/\s+/g,' ').trim();
+      return `- 引用第 ${Number(it.round||1)} 轮：${ex}`;
+    }
     return `- ${it.label||''}`;
   }).filter(Boolean);
   return lines.length?`[附带上下文]\n${lines.join('\n')}`:'';
 }
 
-function appendComposerCtxToText(rawText,scope,scopeKey=''){
-  const items=getComposerCtxItems(scope,scopeKey);
+function appendComposerCtxToText(rawText,scope,scopeKey='',opts={}){
+  const allItems=getComposerCtxItems(scope,scopeKey);
+  const items=opts?.excludeQuotes?allItems.filter(x=>x&&x.kind!=='quote'):allItems;
   const block=formatComposerCtxBlock(items);
   const base=String(rawText||'').trim();
   if(!block)return base;
@@ -6793,6 +6870,20 @@ function renderComposerCtxChipsHtml(scope,scopeKey=''){
   const items=getComposerCtxItems(scope,scopeKey);
   if(!items.length)return '';
   return items.map(it=>{
+    if(it.kind==='quote'){
+      const rno=Number(it.round||1);
+      const anchor=String(it.anchor||`ses-r-${rno}`);
+      const preview=String(it.excerpt||it.title||it.label||'').replace(/\s+/g,' ').trim();
+      const tip=`引用第 ${rno} 轮${preview?'：'+preview.slice(0,220):''}（点击跳转定位）`;
+      return `<span class="composer-ctx-chip is-quote" title="${esc(tip)}">`+
+        `<button type="button" class="composer-ctx-chip-jump" data-turn-jump="${esc(anchor)}">`+
+          `<span class="composer-ctx-chip-ico">${ICONS.quoteReply}</span>`+
+          `<span class="composer-ctx-chip-tag">第 ${rno} 轮</span>`+
+          `<span class="composer-ctx-chip-label truncate">${esc(preview||`第 ${rno} 轮内容`)}</span>`+
+        `</button>`+
+        `<button type="button" class="composer-ctx-chip-rm" data-composer-ctx-rm="${esc(scope)}" data-ctx-id="${esc(it.id)}" aria-label="移除引用">×</button>`+
+      `</span>`;
+    }
     const ico=it.kind==='folder'?ICONS.folder:ICONS.globe;
     const tip=it.kind==='folder'?(it.path||it.label):(it.url||it.label);
     const sub=it.kind==='folder'?'目录':(it.host||'网页');
@@ -8383,18 +8474,17 @@ function syncTurnRailActive(scrollEl,rail){
   const id=anchors[activeIdx]?.dataset.turnAnchor;
   if(id)setTurnRailActive(rail,id);
 }
-function jumpToTurnDot(dot){
-  const rail=dot?.closest('.ap-turn-rail');
-  const targetId=String(dot?.dataset.turnTarget||'');
-  if(!rail||!targetId)return;
-  const scrollEl=resolveTurnRailScroll(rail);
-  if(!scrollEl)return;
-  const safeId=typeof CSS!=='undefined'&&CSS.escape?CSS.escape(targetId):targetId.replace(/"/g,'\\"');
+function jumpToTurnAnchor(targetId,scrollId='sessionScroll'){
+  if(typeof document==='undefined'||!targetId)return false;
+  const scrollEl=document.getElementById(scrollId)||document.getElementById('sessionScroll')||document.getElementById('chatScroll');
+  if(!scrollEl)return false;
+  const safeId=typeof CSS!=='undefined'&&CSS.escape?CSS.escape(targetId):String(targetId).replace(/"/g,'\\"');
   const targetEl=scrollEl.querySelector(`[data-turn-anchor="${safeId}"]`);
-  if(!targetEl)return;
+  if(!targetEl)return false;
   const nextTop=Math.max(0,scrollEl.scrollTop+(targetEl.getBoundingClientRect().top-scrollEl.getBoundingClientRect().top)-18);
   _apTurnSpyLock.set(scrollEl,Date.now()+480);
-  setTurnRailActive(rail,targetId);
+  const rail=document.querySelector(`.ap-turn-rail[data-turn-rail="${scrollEl.id}"]`);
+  if(rail)setTurnRailActive(rail,targetId);
   const reduced=typeof window!=='undefined'&&window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
   scrollEl.scrollTo({top:nextTop,behavior:reduced?'auto':'smooth'});
   for(const prev of document.querySelectorAll('.is-turn-flash'))prev.classList.remove('is-turn-flash');
@@ -8406,6 +8496,15 @@ function jumpToTurnDot(dot){
     _apTurnFlashTimer=0;
     flashEl.classList.remove('is-turn-flash');
   },900);
+  return true;
+}
+function jumpToTurnDot(dot){
+  const rail=dot?.closest('.ap-turn-rail');
+  const targetId=String(dot?.dataset.turnTarget||'');
+  if(!rail||!targetId)return;
+  const scrollEl=resolveTurnRailScroll(rail);
+  if(!scrollEl)return;
+  jumpToTurnAnchor(targetId,scrollEl.id);
   hideTurnDotCard();
 }
 let _apTurnResizeObs=null;

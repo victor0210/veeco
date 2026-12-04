@@ -27,7 +27,7 @@ from .application.im import weekly
 from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
-from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,infer_flow,ingest,
+from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,infer_flow,ingest,
                     is_valid_agent_spec,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
 STATIC = Path(__file__).resolve().parent.parent/"static"
@@ -1226,6 +1226,9 @@ def mutate(db,path,data,store_root=None):
     if path == "/api/task/followup":
         tid = field(data, "id", 120)
         return continue_task(db, tid, data)
+    if path == "/api/task/fork":
+        tid = field(data, "id", 120)
+        return fork_task(db, tid, int(data.get("round") or 0), title=str(data.get("title") or ""))
     if path == "/api/task/ack":
         ids = data.get("ids") if isinstance(data.get("ids"), list) else ([data.get("id")] if data.get("id") else [])
         return ack_tasks(db, ids, bool(data.get("acked", True)))
@@ -2925,6 +2928,15 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["model_params"] = task_params_map(db).get(tid, {})
                         result["phases"] = task_phases(db, tid, result["flow"])
                         result["turns"] = task_turns(db, tid, task_row=result, candidate_row=result)
+                        fork_row = db.execute("SELECT value FROM meta WHERE key=?", ("fork_origin:" + tid,)).fetchone()
+                        if fork_row and fork_row["value"]:
+                            try:
+                                fo = json.loads(fork_row["value"])
+                                result["fork_origin"] = fo if isinstance(fo, dict) else None
+                            except (ValueError, TypeError):
+                                result["fork_origin"] = None
+                        else:
+                            result["fork_origin"] = None
                         tinfo = resolve_task_titles(db, [result]).get(tid)
                         if tinfo:
                             result["title"] = tinfo["session_title"]

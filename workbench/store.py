@@ -1274,6 +1274,42 @@ def _collect_round_blocks(db, tid: str, body: str, *, draft_stage: int | None = 
     return merged
 
 
+def _normalize_turn_quotes(raw_quotes) -> list[dict]:
+    if not isinstance(raw_quotes, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for item in raw_quotes[:8]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            rno = int(item.get("round") or 0)
+        except (TypeError, ValueError):
+            rno = 0
+        if rno < 1:
+            continue
+        role = str(item.get("role") or "assistant").strip().lower()
+        if role not in ("user", "assistant"):
+            role = "assistant"
+        excerpt = str(item.get("excerpt") or "").strip()[:800]
+        title = str(item.get("title") or item.get("label") or "").strip()[:120]
+        anchor = str(item.get("anchor") or f"ses-r-{rno}").strip()[:64] or f"ses-r-{rno}"
+        dedup_key = (rno, role, excerpt[:60])
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        out.append({
+            "round": rno,
+            "role": role,
+            "excerpt": excerpt,
+            "title": title,
+            "anchor": anchor,
+        })
+        if len(out) >= 4:
+            break
+    return out
+
+
 def _record_assistant_turn(db, tid, body, verdict="", agent="", stamp=None, *, blocks: list[dict] | None = None):
     round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()[0])
     resolved_blocks = blocks if blocks is not None else _collect_round_blocks(db, tid, body)
@@ -1322,6 +1358,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
             "agent": str(data.get("agent") or ""),
             "exec_mode": str(data.get("exec_mode") or "") if role == "user" else "",
             "attachments": data.get("attachments") if (role == "user" and isinstance(data.get("attachments"), list)) else [],
+            "quotes": _normalize_turn_quotes(data.get("quotes")) if role == "user" else [],
             "at": int(data.get("at") or ev["created"] or 0),
             "_eid": ev["id"],
         })
@@ -1502,12 +1539,14 @@ def continue_task(db, tid, data):
         save_task_params(db, tid, data.get("model_params"), strict=True)
     elif agent != c["agent"]:
         save_task_params(db, tid, {}, strict=True)
+    clean_quotes = _normalize_turn_quotes(data.get("quotes"))
     event(db, tid, "turn_user", pack({
         "round": next_round,
         "prompt": prompt,
         "agent": agent,
         "exec_mode": mode,
         "attachments": new_atts,
+        **({"quotes": clean_quotes} if clean_quotes else {}),
         "at": stamp,
     }))
     db.execute("DELETE FROM steps WHERE task=?", (tid,))
@@ -1559,6 +1598,125 @@ def continue_task(db, tid, data):
         "title": resolved_titles.get("session_title") or next_title,
         "current_title": resolved_titles.get("current_title") or next_title,
         "turns": task_turns(db, tid),
+    }
+
+
+def fork_task(db, tid: str, up_to_round: int, *, title: str = "") -> dict:
+    """Fork a new done task session preserving only turns up to `up_to_round` in the same org line."""
+    t = one(db, "SELECT * FROM tasks WHERE id=?", (tid,))
+    c = one(db, "SELECT * FROM candidates WHERE id=?", (tid,))
+    turns = task_turns(db, tid, task_row=t, candidate_row=c)
+    if not turns:
+        raise Problem("当前会话暂无可分支的历史轮次", 400)
+    try:
+        target_round = int(up_to_round or 0)
+    except (TypeError, ValueError):
+        target_round = 0
+    max_round = max(int(tr.get("round") or 1) for tr in turns)
+    if target_round < 1 or target_round > max_round:
+        raise Problem(f"无效的分支轮次（需在 1–{max_round} 之间）", 400)
+    kept = [tr for tr in turns if int(tr.get("round") or 1) <= target_round]
+    kept_users = [tr for tr in kept if tr.get("role") == "user"]
+    kept_assts = [tr for tr in kept if tr.get("role") == "assistant"]
+    if not kept_users:
+        raise Problem("目标轮次缺少提问记录，无法创建分支", 400)
+
+    resolved_parent = resolve_task_titles(db, [c]).get(tid, {})
+    parent_title = str(resolved_parent.get("session_title") or c["title"] or "未命名任务").strip()
+    clean_custom = str(title or "").strip()[:120]
+    if clean_custom:
+        fork_title = clean_custom
+    else:
+        suffix = f" · 分支#{target_round}"
+        base_clean = parent_title.split(" · 分支#")[0].strip() or parent_title
+        fork_title = (base_clean[: max(8, 36 - len(suffix))] + suffix)
+
+    last_u = kept_users[-1]
+    last_a = next((a for a in reversed(kept_assts) if int(a.get("round") or 0) == target_round), None) or (kept_assts[-1] if kept_assts else None)
+    deliv_body = str((last_a or {}).get("text") or "").strip()
+    if not deliv_body:
+        deliv_body = f"已从「{parent_title}」第 {target_round} 轮创建分支，请继续追问。"
+
+    mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+    cur_mode = str(mode_row["value"] or "full") if mode_row else "full"
+    params_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_params:" + tid,)).fetchone()
+
+    stamp = now()
+    new_tid = uid()
+    db.execute(
+        """INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,status,version,created)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            new_tid,
+            c["line"],
+            c["goal"] or "",
+            fork_title,
+            str(last_u.get("text") or c["body"] or ""),
+            c["criteria"] or "",
+            c["flow"] or "brief",
+            c["agent"] or "auto",
+            c["reviewer"] or "auto",
+            None,
+            "fork",
+            f"fork:{tid}:{target_round}:{new_tid}",
+            "confirmed",
+            1,
+            stamp,
+        ),
+    )
+    db.execute(
+        """INSERT INTO tasks(id,line,status,revision,stage,priority,wake,reason,lease,expires,tries,created,updated)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (new_tid, c["line"], "done", 1, 0, int(t["priority"] or 1), 0, "", "", 0, 0, stamp, stamp),
+    )
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("task_mode:" + new_tid, cur_mode))
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_manual_title_key("task", new_tid), str(stamp)))
+    if params_row and params_row["value"]:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("task_params:" + new_tid, params_row["value"]))
+    fork_origin = {
+        "parent_task": tid,
+        "parent_title": parent_title,
+        "round": target_round,
+        "at": stamp,
+    }
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("fork_origin:" + new_tid, pack(fork_origin)))
+
+    for tr in kept:
+        if tr.get("role") == "user":
+            payload = {
+                "round": int(tr.get("round") or 1),
+                "prompt": str(tr.get("text") or ""),
+                "agent": str(tr.get("agent") or c["agent"] or "auto"),
+                "exec_mode": str(tr.get("exec_mode") or cur_mode),
+                "attachments": tr.get("attachments") if isinstance(tr.get("attachments"), list) else [],
+                "at": int(tr.get("at") or stamp),
+            }
+            if tr.get("quotes"):
+                payload["quotes"] = _normalize_turn_quotes(tr.get("quotes"))
+            event(db, new_tid, "turn_user", pack(payload))
+        else:
+            payload = {
+                "round": int(tr.get("round") or 1),
+                "text": str(tr.get("text") or ""),
+                "verdict": str(tr.get("verdict") or "")[:1200],
+                "agent": str(tr.get("agent") or c["agent"] or ""),
+                "at": int(tr.get("at") or stamp),
+                "blocks": tr.get("blocks") if isinstance(tr.get("blocks"), list) else [],
+            }
+            event(db, new_tid, "turn_assistant", pack(payload))
+
+    db.execute(
+        "INSERT OR REPLACE INTO deliveries(task,body,hash,created) VALUES(?,?,?,?)",
+        (new_tid, deliv_body, digest(deliv_body), int((last_a or {}).get("at") or stamp)),
+    )
+    event(db, new_tid, "fork", f"从「{parent_title}」第 {target_round} 轮创建分支会话")
+    return {
+        "id": new_tid,
+        "line": c["line"],
+        "title": fork_title,
+        "round": target_round,
+        "fork_origin": fork_origin,
+        "turns": task_turns(db, new_tid),
     }
 
 
@@ -1973,9 +2131,37 @@ def claim(db, available, line=None, *, remote=False):
                 txt = tr["text"]
                 if len(txt) > limit:
                     txt = txt[:limit] + "\n…（历史轮次过长，已截断）"
-                conv.append({
+                entry = {
                     "round": tr["round"], "role": tr["role"], "agent": tr["agent"],
                     "exec_mode": tr["exec_mode"], "at": tr["at"], "text": txt,
+                }
+                if tr.get("quotes"):
+                    entry["quotes"] = tr["quotes"]
+                conv.append(entry)
+        quoted_turns = []
+        latest_user_turn = next((tr for tr in reversed(raw_turns) if tr.get("role") == "user"), None)
+        if latest_user_turn and latest_user_turn.get("quotes"):
+            by_round: dict[int, dict[str, dict]] = {}
+            for tr in raw_turns:
+                rno = int(tr.get("round") or 0)
+                if rno >= 1:
+                    by_round.setdefault(rno, {})[str(tr.get("role") or "")] = tr
+            for q in latest_user_turn["quotes"]:
+                qr = int(q.get("round") or 0)
+                pair = by_round.get(qr) or {}
+                u_txt = str((pair.get("user") or {}).get("text") or "")
+                a_txt = str((pair.get("assistant") or {}).get("text") or "")
+                if len(u_txt) > older_limit:
+                    u_txt = u_txt[:older_limit] + "\n…（已截断）"
+                if len(a_txt) > recent_limit:
+                    a_txt = a_txt[:recent_limit] + "\n…（已截断）"
+                quoted_turns.append({
+                    "round": qr,
+                    "role": q.get("role") or "assistant",
+                    "title": q.get("title") or "",
+                    "excerpt": q.get("excerpt") or "",
+                    "user_prompt": u_txt,
+                    "assistant_reply": a_txt,
                 })
         try:
             from . import stream_bus
@@ -2024,7 +2210,7 @@ def claim(db, available, line=None, *, remote=False):
         except Exception:
             pass
         return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
-                "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
+                "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"quoted_turns":quoted_turns,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
     return None
