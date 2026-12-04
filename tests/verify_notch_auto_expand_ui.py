@@ -65,12 +65,12 @@ def run() -> None:
                         """() => window.__veecoNotchTest.applyGeometry({
                           hasPhysicalNotch: true,
                           hardwareNotchWidth: 180,
-                          collapsedWidth: 356,
-                          expandedWidth: 420,
+                          collapsedWidth: 272,
+                          expandedWidth: 384,
                           barHeight: 34,
                         })"""
                     )
-                    # 1) Initial idle state -> stays collapsed
+                    # 1) Initial idle state -> stays collapsed, zero "Veeco" or status prose in bar
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -80,8 +80,12 @@ def run() -> None:
                     )
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
                     assert np.evaluate("() => window.__veecoNotchTest.isAutoExpand()") is True
+                    assert np.locator("#bar").inner_text().strip() == ""
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "idle"
+                    assert np.locator("#statusIndicator").get_attribute("data-status-label") == "待命中"
+                    np.screenshot(path=str(out_dir / "00-notch-collapsed-idle.png"))
 
-                    # 2) Running task arrives -> still stays collapsed
+                    # 2) Running task arrives -> still stays collapsed, shows live waveform (no prose text)
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -94,11 +98,40 @@ def run() -> None:
                         })"""
                     )
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert np.locator("#bar").inner_text().strip() == ""
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "running"
+                    assert np.locator("#statusIndicator .eq-bar").count() == 4
                     np.screenshot(path=str(out_dir / "01-notch-collapsed-running.png"))
+
+                    # 2b) Review deliverable state -> stays collapsed, luminous check pill (no prose text)
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 0, attention_count: 0, review_count: 2,
+                          tasks: [],
+                        })"""
+                    )
+                    assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "review"
+                    assert np.locator("#bar").inner_text().strip() == "2"
+                    np.screenshot(path=str(out_dir / "01b-notch-collapsed-review.png"))
+
+                    # Back to running before attention transition
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 1, attention_count: 0, review_count: 0,
+                          tasks: [{
+                            id: 't-run-1', kind: 'task', bucket: 'running', status: 'running',
+                            title: '搭建 Agent 自动调度体系', agent: 'codex', agent_label: 'Codex',
+                            activity: '正在编写并校验回归断言…', updated_at: 1700000100, elapsed_sec: 5
+                          }],
+                        })"""
+                    )
 
                     # 3) Task becomes blocked / needs user action -> MUST auto-expand smoothly (interpolated height/width, no snap)!
                     collapsed_rect = np.evaluate("() => document.getElementById('island').getBoundingClientRect()")
-                    assert abs(collapsed_rect["width"] - 356.0) <= 1.0, collapsed_rect
+                    assert abs(collapsed_rect["width"] - 272.0) <= 1.0, collapsed_rect
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -117,7 +150,9 @@ def run() -> None:
                     assert collapsed_rect["height"] + 8 < mid_rect["height"] < full_rect["height"] - 4, (collapsed_rect, mid_rect, full_rect)
                     assert abs((collapsed_rect["left"] + collapsed_rect["width"] / 2) - (full_rect["left"] + full_rect["width"] / 2)) <= 1.0
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
-                    assert np.locator("#statusText").inner_text() == "需接管 · 1"
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "attention"
+                    assert np.locator("#statusIndicator").get_attribute("data-status-label") == "需接管 · 1"
+                    assert np.locator("#bar").inner_text().strip() == "1"
                     assert np.locator("#autoExpandBtn").get_attribute("aria-checked") == "true"
                     expand_evts = np.evaluate("() => window.__ipcEvents.filter(x => x.type === 'expand' && x.expanded)")
                     assert len(expand_evts) >= 1 and expand_evts[-1]["height"] >= 110, expand_evts
@@ -126,7 +161,9 @@ def run() -> None:
                     # 3b) Clicking the attention card immediately dismisses it, collapses, and suppresses hover bounce-back!
                     np.locator('[data-tid="t-run-1"]').click()
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
-                    assert np.locator("#statusText").inner_text() == "待命中"
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "idle"
+                    assert np.locator("#statusIndicator").get_attribute("data-status-label") == "待命中"
+                    assert np.locator("#bar").inner_text().strip() == ""
                     open_evts = np.evaluate("() => window.__ipcEvents.filter(x => x.type === 'open_task')")
                     assert open_evts and open_evts[-1]["tid"] == "t-run-1", open_evts
                     # Immediate synthetic mouseenter during post-click cooldown must NOT re-expand
@@ -150,7 +187,7 @@ def run() -> None:
                         })"""
                     )
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
-                    assert np.locator("#statusText").inner_text() == "待审批 · 1"
+                    assert np.locator("#statusIndicator").get_attribute("data-status-label") == "待审批 · 1"
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -179,7 +216,7 @@ def run() -> None:
                     np.wait_for_timeout(340)
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
 
-                    # New pending item arrives while auto_expand=false -> must NOT auto-expand
+                    # New pending item arrives while auto_expand=false -> must NOT auto-expand, shows compact amber sonar + count
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: false,
@@ -192,6 +229,21 @@ def run() -> None:
                         })"""
                     )
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
+                    assert np.locator("#statusIndicator").get_attribute("data-state") == "attention"
+                    assert np.locator("#bar").inner_text().strip() == "1"
+                    np.screenshot(path=str(out_dir / "03b-notch-collapsed-attention.png"))
+
+                    # 6) Non-notch display compact pill preview
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.applyGeometry({
+                          hasPhysicalNotch: false,
+                          hardwareNotchWidth: 0,
+                          collapsedWidth: 96,
+                          expandedWidth: 356,
+                          barHeight: 32,
+                        })"""
+                    )
+                    np.screenshot(path=str(out_dir / "03c-notch-non-notch-pill.png"))
                     assert not notch_errs, notch_errs
                     notch_ctx.close()
 

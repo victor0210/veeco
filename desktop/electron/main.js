@@ -688,12 +688,12 @@ function computeNotchGeometry(forceRefresh = false) {
   }
 
   const b = targetDisp.bounds;
-  const wingWidth = hasPhysicalNotch ? 88 : 0;
+  const wingWidth = hasPhysicalNotch ? 46 : 0;
   const collapsedWidth = hasPhysicalNotch
-    ? Math.min(Math.max(316, hardwareNotchWidth + wingWidth * 2), b.width - 24)
-    : 248;
+    ? Math.min(Math.max(248, hardwareNotchWidth + wingWidth * 2), b.width - 24)
+    : 96;
   const expandedWidth = hasPhysicalNotch
-    ? Math.min(Math.max(396, collapsedWidth + 64), b.width - 48)
+    ? Math.min(Math.max(384, hardwareNotchWidth + 204), b.width - 48)
     : 356;
   const barHeight = hasPhysicalNotch ? Math.max(30, Math.round(safeTop) + 2) : 32;
   const stageWidth = Math.min(b.width, expandedWidth + NOTCH_STAGE_PAD_X * 2);
