@@ -4980,7 +4980,11 @@ function markdown(text){
     const stash=(markup,plain='')=>{const idx=tokens.length;tokens.push(markup);plainTokens.push(plain);return `\uE000${idx}\uE001`;};
     const unwrapLabel=rawLbl=>String(rawLbl||'').replace(/\uE000(\d+)\uE001/g,(_,i)=>plainTokens[Number(i)]||'').trim();
     let s=String(rawText||'');
-    s=s.replace(/`([^`\n]+)`/g,(_,code)=>{
+    s=s.replace(/(`+)(?!`)(.+?)(?<!`)\1(?!`)/g,(_,ticks,rawCode)=>{
+      let code=rawCode;
+      if(ticks.length>=2&&code.length>=2&&code.startsWith(' ')&&code.endsWith(' ')&&code.trim().length>0){
+        code=code.slice(1,-1);
+      }
       const link=resolveInlineLink(code);
       if(link)return stash(`<a class="md-code-link" href="${esc(link.href)}" target="_blank" rel="noopener noreferrer"><code>${esc(link.label)}</code><span class="md-link-arrow" aria-hidden="true">↗</span></a>`,code);
       const srcRef=parseLocalSourceRef(code,{allowRelative:true,requireDir:true});

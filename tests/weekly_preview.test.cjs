@@ -215,3 +215,13 @@ test('markdown assigns restrained semantic classes to commands, routes, runtime 
   assert.match(out,/<code class="md-inline-code">used_tokens<\/code>/);
   assert.match(out,/<code class="md-inline-code">8551fd9<\/code>/);
 });
+
+test('markdown parses CommonMark double-backtick inline code without breaking bold or trailing code spans',()=>{
+  const raw='解析路径（如 `` `docs/设计规范.md` ``、`` `workbench/handoff.py#L10-L40` ``），渲染为**语义文件胶囊**（`.md-file-ref`）：';
+  const out=box.markdown(raw);
+  assert.match(out,/<code class="md-inline-code">`docs\/设计规范\.md`<\/code>/);
+  assert.match(out,/<code class="md-inline-code">`workbench\/handoff\.py#L10-L40`<\/code>/);
+  assert.match(out,/<strong>语义文件胶囊<\/strong>/);
+  assert.match(out,/<code class="md-inline-code">\.md-file-ref<\/code>/);
+  assert.doesNotMatch(out,/<code class="md-inline-code">\s*<\/code>/);
+});
