@@ -85,7 +85,7 @@ def run() -> None:
                     assert np.locator("#statusIndicator").get_attribute("data-status-label") == "待命中"
                     np.screenshot(path=str(out_dir / "00-notch-collapsed-idle.png"))
 
-                    # 2) Running task arrives -> still stays collapsed, shows live waveform (no prose text)
+                    # 2) Running task arrives -> still stays collapsed, shows comet orbital spinner (no waveform, no prose text)
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -100,8 +100,29 @@ def run() -> None:
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
                     assert np.locator("#bar").inner_text().strip() == ""
                     assert np.locator("#statusIndicator").get_attribute("data-state") == "running"
-                    assert np.locator("#statusIndicator .eq-bar").count() == 4
+                    assert np.locator("#statusIndicator .eq-bar").count() == 0
+                    assert np.locator("#statusIndicator .dial-run-arc").count() == 1
+                    forms = np.evaluate("() => window.__veecoNotchTest.getRunningForms()")
+                    assert len(forms) == 8, forms
+                    np.wait_for_timeout(420)
                     np.screenshot(path=str(out_dir / "01-notch-collapsed-running.png"))
+                    # Verify periodic morph forms switch cleanly while running
+                    for idx, fname in [(1, "cat"), (3, "bot"), (5, "octo"), (7, "sprout")]:
+                        got = np.evaluate(f"() => window.__veecoNotchTest.setRunningForm({idx})")
+                        assert got == fname, (idx, got)
+                        assert np.locator("#petThumb").get_attribute("data-form") == fname
+                        np.wait_for_timeout(420)
+                        np.screenshot(path=str(out_dir / f"01-morph-{idx}-{fname}.png"))
+                    # Multi-task running shows compact count inside orbital ring
+                    np.evaluate(
+                        """() => window.__veecoNotchTest.render({
+                          ok: true, enabled: true, auto_expand: true,
+                          running_count: 3, attention_count: 0, review_count: 0,
+                          tasks: [],
+                        })"""
+                    )
+                    assert np.locator("#statusIndicator .dial-run-num").inner_text().strip() == "3"
+                    np.screenshot(path=str(out_dir / "01-notch-running-multi.png"))
 
                     # 2b) Review deliverable state -> stays collapsed, luminous check pill (no prose text)
                     np.evaluate(
@@ -114,6 +135,7 @@ def run() -> None:
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
                     assert np.locator("#statusIndicator").get_attribute("data-state") == "review"
                     assert np.locator("#bar").inner_text().strip() == "2"
+                    np.wait_for_timeout(420)
                     np.screenshot(path=str(out_dir / "01b-notch-collapsed-review.png"))
 
                     # Back to running before attention transition
