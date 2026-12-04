@@ -334,7 +334,7 @@ def main() -> None:
             assert metrics_dark["diffL"] <= 1.5 and metrics_dark["diffR"] <= 1.5, metrics_dark
             assert metrics_dark["workedFoldExists"] and not metrics_dark["workedFoldOpen"], metrics_dark
             assert metrics_dark["workedLabel"].startswith("已工作 "), metrics_dark
-            assert metrics_dark["delivColor"] == "rgb(250, 250, 250)", f"Reply body text should be bright #FAFAFA: {metrics_dark}"
+            assert metrics_dark["delivColor"] == "rgb(230, 230, 234)", f"Reply body text should be calm editorial #E6E6EA: {metrics_dark}"
             assert metrics_dark["preSkillHiddenInResult"] is True, f"Skill preamble must be folded out of final result: {metrics_dark}"
             assert metrics_dark["toolCount"] >= 1, metrics_dark
             assert "已调研 LecturePilot 付费设计与竞品" in metrics_dark["toolSummary"], metrics_dark
@@ -417,7 +417,7 @@ def main() -> None:
             }""")
             assert pretool_check["carets"] == 0, pretool_check
             assert pretool_check["dupHeaderHidden"] is True, pretool_check
-            assert pretool_check["liveTextColor"] == "rgb(250, 250, 250)", pretool_check
+            assert pretool_check["liveTextColor"] == "rgb(230, 230, 234)", pretool_check
             assert "我用 caveman 技能，简短回。" in pretool_check["text"], pretool_check
             assert pretool_check["supCount"] == 1, pretool_check
             assert pretool_check["artifactStrips"] == 0, f"Scratch .log / 0B files must NOT appear in chat stream: {pretool_check}"
@@ -478,7 +478,7 @@ def main() -> None:
             }""")
             assert final_stream_check["caretCount"] == 0, final_stream_check
             assert final_stream_check["lastToolRow"] == "已阅读 Caveman 技能", final_stream_check
-            assert final_stream_check["finalColor"] == "rgb(250, 250, 250)", final_stream_check
+            assert final_stream_check["finalColor"] == "rgb(230, 230, 234)", final_stream_check
             assert "哈哈，打个招呼" in final_stream_check["finalText"], final_stream_check
             page.screenshot(path=str(out_dir / "05b-live-final-no-caret-dark.png"))
 

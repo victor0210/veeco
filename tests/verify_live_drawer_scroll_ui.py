@@ -204,7 +204,7 @@ def main() -> None:
             page.wait_for_timeout(120)
             assert page.locator("#sessionLiveDraft .a2ui-tool-drawer details.a2ui-tool-item[open]").count() == 1
 
-            # 3) Dark/Codex mode regression check (dark code/diff cards preserved!)
+            # 3) Dark/Codex mode regression check (dark code/diff cards + typography + neutral charcoal popovers!)
             page.evaluate("""async (tid) => {
                 document.documentElement.setAttribute('data-theme', 'dark');
                 localStorage.setItem('apliot_theme', 'dark');
@@ -213,9 +213,43 @@ def main() -> None:
             }""", done_tid)
             page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(140)
-            dark_diff_bg = page.evaluate("() => getComputedStyle(document.querySelector('.md-diff-card')).backgroundColor")
-            assert dark_diff_bg == "rgb(21, 21, 21)", dark_diff_bg
+            typo_and_dark = page.evaluate("""() => {
+                const diffCard = document.querySelector('.md-diff-card');
+                const prose = document.querySelector('.theater-msg-body.reading');
+                const h3 = document.querySelector('.theater-msg-body.reading .md-h3');
+                const ic = document.querySelector('.theater-msg-body.reading .md-inline-code');
+                const stream = document.querySelector('#sessionScroll .session-stream');
+                const comp = document.getElementById('sessionFollowupForm');
+                const sr = stream ? stream.getBoundingClientRect() : null;
+                const cr = comp ? comp.getBoundingClientRect() : null;
+                return {
+                    darkDiffBg: diffCard ? getComputedStyle(diffCard).backgroundColor : '',
+                    proseColor: prose ? getComputedStyle(prose).color : '',
+                    proseLh: prose ? parseFloat(getComputedStyle(prose).lineHeight) : 0,
+                    h3Size: h3 ? parseFloat(getComputedStyle(h3).fontSize) : 0,
+                    h3MarginTop: h3 ? parseFloat(getComputedStyle(h3).marginTop) : 0,
+                    icBorder: ic ? getComputedStyle(ic).borderTopWidth : '',
+                    streamW: sr ? sr.width : 0,
+                    alignDiff: sr && cr ? Math.max(Math.abs(sr.left - cr.left), Math.abs(sr.right - cr.right)) : 99,
+                };
+            }""")
+            assert typo_and_dark["darkDiffBg"] == "rgb(21, 21, 21)", typo_and_dark
+            assert typo_and_dark["proseColor"] == "rgb(230, 230, 234)", typo_and_dark
+            assert 22.0 <= typo_and_dark["proseLh"] <= 25.0, typo_and_dark
+            assert typo_and_dark["h3Size"] >= 15.5 and typo_and_dark["h3MarginTop"] >= 20, typo_and_dark
+            assert typo_and_dark["icBorder"] == "0px", typo_and_dark
+            assert typo_and_dark["streamW"] <= 804, typo_and_dark
+            assert typo_and_dark["alignDiff"] <= 1.5, typo_and_dark
             page.screenshot(path=str(out_dir / "03_dark_session_preserved.png"))
+
+            # Verify dark exec cascade popover uses pure neutral charcoal (zero blue cast!)
+            page.locator('#sessionFollowupForm .select-pill-exec .ap-picker-btn').first.click()
+            page.locator('#apPopover .ap-cascade-panel').first.wait_for(state="visible", timeout=5000)
+            page.wait_for_timeout(120)
+            pop_bg = page.evaluate("() => getComputedStyle(document.querySelector('#apPopover .ap-cascade-panel')).backgroundColor")
+            assert pop_bg == "rgb(37, 37, 37)", f"expected neutral #252525 popover, got {pop_bg}"
+            page.screenshot(path=str(out_dir / "03b_dark_popover_neutral.png"))
+            page.keyboard.press("Escape")
 
             # 4) Mobile 390x844 Light theme check
             mob_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
