@@ -3,6 +3,8 @@
   'use strict';
 
   const AP_SLASH_COMMANDS = [
+    { name: 'queue', label: '/queue', argHint: '<后续指令>', desc: '加入运行队列，待当前回合完成后自动接续执行', badge: '排队', icon: 'clock', keywords: '排队 队列 等待 接续 queue' },
+    { name: 'steer', label: '/steer', argHint: '<插话要求>', desc: '立即插话并调整当前任务方向（不排队等待）', badge: '立即插话', icon: 'bolt', keywords: '插话 转向 立即 打断 steer' },
     { name: 'plan', label: '/plan', argHint: '<任务需求>', desc: '只读梳理步骤并弹出方案确认卡片，批准后再动手', badge: '方案规划', icon: 'list', keywords: '规划 方案 只读 计划' },
     { name: 'goal', label: '/goal', argHint: '<一句话目标>', desc: '生成成功标准与里程碑，批准后全自动推进', badge: '目标模式', icon: 'target', keywords: '目标 里程碑 全自动' },
     { name: 'schedule', label: '/schedule', argHint: '<周期与事项>', desc: '创建一次或周期性定时任务', badge: '定时', icon: 'calendarCheck', keywords: '定时 周期 调度 cron' },
@@ -725,6 +727,63 @@
       } catch (err) {
         toast(err?.message || '压缩上下文失败');
       }
+      return true;
+    }
+
+    if (cmd === 'queue') {
+      if (!arg) {
+        toast('请在 /queue 后输入要排队接续的指令');
+        const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
+        if (el) el.focus();
+        return true;
+      }
+      const qTid = ctx.taskId
+        || (typeof activeStopTargetForOmni === 'function' ? activeStopTargetForOmni()?.id : '')
+        || (data?.tasks || []).find(t => t.line === targetLine && ['running', 'queued', 'publishing', 'remote'].includes(t.status))?.id
+        || '';
+      const qTask = qTid ? (data?.tasks || []).find(t => t.id === qTid) : null;
+      if (qTid && qTask && ['running', 'queued', 'publishing', 'remote'].includes(qTask.status)) {
+        try {
+          await api('/api/task/queue/add', { id: qTid, text: arg });
+          _apQueueCollapsedTasks.delete(qTid);
+          _clearComposerInput(ctx);
+          data = await api('/api/state');
+          const fresh = await api('/api/task/' + qTid);
+          if (typeof sessionTaskDetail !== 'undefined' && sessionTarget?.id === qTid) sessionTaskDetail = fresh;
+          if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === qTid) officeState.taskDetail = fresh;
+          if (typeof editingTask !== 'undefined' && editingTask?.id === qTid) editingTask = fresh;
+          if (typeof render === 'function') render();
+          toast('已加入排队，当前回合结束后自动接续');
+        } catch (err) {
+          toast(err?.message || '加入排队失败');
+        }
+        return true;
+      }
+      toast('当前任务未在运行中，请直接发送或切换至运行中会话使用 /queue');
+      return true;
+    }
+
+    if (cmd === 'steer') {
+      if (!arg) {
+        toast('请在 /steer 后输入要立即插话的内容');
+        const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
+        if (el) el.focus();
+        return true;
+      }
+      const sTid = ctx.taskId
+        || (typeof activeStopTargetForOmni === 'function' ? activeStopTargetForOmni()?.id : '')
+        || (data?.tasks || []).find(t => t.line === targetLine && ['running', 'queued', 'remote', 'paused', 'blocked', 'waiting'].includes(t.status))?.id
+        || '';
+      if (sTid && typeof submitOfficeSupplement === 'function') {
+        _clearComposerInput(ctx);
+        try {
+          await submitOfficeSupplement(sTid, arg, { attachments: Array.isArray(ctx.attachments) ? ctx.attachments : [] });
+        } catch (err) {
+          toast(err?.message || '立即插话失败');
+        }
+        return true;
+      }
+      toast('当前没有可插话的进行中任务，请直接发送');
       return true;
     }
 
@@ -1662,21 +1721,51 @@
     return String(num);
   }
 
+  const _apQueueCollapsedTasks = new Set();
+
+  function toggleTaskQueueCollapsed(tid) {
+    const id = String(tid || '').trim();
+    if (!id) return false;
+    if (_apQueueCollapsedTasks.has(id)) {
+      _apQueueCollapsedTasks.delete(id);
+      return false;
+    }
+    _apQueueCollapsedTasks.add(id);
+    return true;
+  }
+
   function renderTaskQueueBar(t, detail) {
     const items = detail?.queued_messages || t?.queued_messages || [];
-    if (!Array.isArray(items) || !items.length) return '';
+    if (!Array.isArray(items) || !items.length) {
+      if (t?.id) _apQueueCollapsedTasks.delete(t.id);
+      return '';
+    }
+    const collapsed = _apQueueCollapsedTasks.has(t.id);
+    const editIco = _ico('compose') || '✎';
+    const delIco = _ico('trash') || '×';
+    const minIco = _ico('minus') || '−';
+    if (collapsed) {
+      return `<div class="ap-queue-collapsed" data-queue-task="${_esc(t.id)}" aria-label="排队中的指令（已收起）">
+        <button type="button" class="ap-queue-pill" data-cmd="queuetoggle" data-key="${_esc(t.id)}" title="展开排队中的指令">
+          <span class="ap-queue-pill-lbl">排队中</span>
+          <span class="ap-queue-pill-cnt">${items.length}</span>
+        </button>
+      </div>`;
+    }
     return `<section class="ap-queue-bar" data-queue-task="${_esc(t.id)}" aria-label="运行中排队指令">
       <div class="ap-queue-head">
-        <strong>排队指令 (${items.length})</strong>
-        <small class="hint">将在本阶段或当前回合结束后自动注入并接续执行</small>
+        <span class="ap-queue-title"><strong>${items.length} 条排队中</strong></span>
+        <div class="ap-queue-head-acts">
+          <button type="button" class="ap-queue-icon-btn" data-cmd="queuetoggle" data-key="${_esc(t.id)}" title="收起排队列表" aria-label="收起排队列表">${minIco}</button>
+        </div>
       </div>
       <div class="ap-queue-list">
-        ${items.map((it, idx) => `<div class="ap-queue-item" data-queue-id="${_esc(it.id)}">
-          <span class="ap-queue-idx">#${idx + 1}</span>
-          <span class="ap-queue-txt">${_esc(it.text)}</span>
+        ${items.map((it) => `<div class="ap-queue-item" data-queue-id="${_esc(it.id)}">
+          <span class="ap-queue-txt" title="${_esc(it.text)}">${_esc(it.text)}</span>
           <div class="ap-queue-acts">
-            <button type="button" class="btn-ghost btn-sm" data-cmd="queueedit" data-key="${_esc(t.id)}:${_esc(it.id)}">编辑</button>
-            <button type="button" class="btn-ghost btn-sm" data-cmd="queuedel" data-key="${_esc(t.id)}:${_esc(it.id)}">撤回</button>
+            <button type="button" class="ap-queue-steer-btn" data-cmd="queuesteer" data-key="${_esc(t.id)}:${_esc(it.id)}" title="立即插话执行，不再排队等待">立即插话</button>
+            <button type="button" class="ap-queue-icon-btn" data-cmd="queueedit" data-key="${_esc(t.id)}:${_esc(it.id)}" title="编辑排队指令" aria-label="编辑排队指令">${editIco}</button>
+            <button type="button" class="ap-queue-icon-btn is-danger" data-cmd="queuedel" data-key="${_esc(t.id)}:${_esc(it.id)}" title="删除排队指令" aria-label="删除排队指令">${delIco}</button>
           </div>
         </div>`).join('')}
       </div>
@@ -1923,6 +2012,7 @@
   window.renderPlanConfirmCard = renderPlanConfirmCard;
   window.renderTaskTodolistCard = renderTaskTodolistCard;
   window.renderTaskQueueBar = renderTaskQueueBar;
+  window.toggleTaskQueueCollapsed = toggleTaskQueueCollapsed;
   window.renderAgentQuestionCard = renderAgentQuestionCard;
   window.renderContextMeterPill = renderContextMeterPill;
   window.goalsView = goalsView;

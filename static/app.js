@@ -408,7 +408,7 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
   const hasToolBlocks=Boolean(blks.some(b=>b.type==='tool_group'));
   const hasLiveStream=Boolean(visibleTxt.trim()||hasToolBlocks);
   const blkSig=_liveBlocksSig(st);
-  const renderKey=`${st.shownLen}#${st?._textClosed?1:0}#${blkSig}`;
+  const renderKey=`${st.shownLen}#${st?._textClosed?1:0}#${st?.statusLine||''}#${blkSig}`;
   const siblingWork=draftEl.parentElement?.querySelector?.('.cf-work-stream');
   if(siblingWork)siblingWork.classList.toggle('has-interleaved-live',hasLiveStream);
   if(visibleTxt||hasToolBlocks){
@@ -418,8 +418,10 @@ function _patchStreamDraftTarget(draftEl,scEl,tid,fullTxt,st){
       draftEl.classList.remove('is-empty');
       draftEl.classList.toggle('is-interleaved',hasToolBlocks);
       const flow=draftEl.dataset.flow||'quick';
+      const sinceTs=Number(draftEl.dataset.liveSince||0);
+      const alias=String(draftEl.dataset.liveAlias||'');
       if(typeof renderLiveInterleavedStreamHtml==='function'){
-        draftEl.innerHTML=renderLiveInterleavedStreamHtml(tid,flow,st);
+        draftEl.innerHTML=renderLiveInterleavedStreamHtml(tid,flow,st,{isLive:true,startedAt:sinceTs,alias});
       }else{
         const rendered=typeof renderOfficeRichText==='function'?renderOfficeRichText(flow,visibleTxt):`<p>${esc(visibleTxt)}</p>`;
         draftEl.innerHTML=`<div class="a2ui-prose-seg reading">${rendered}</div>`;
@@ -6245,6 +6247,32 @@ async function command(cmd,key,triggerEl=null){
       render();toast('已加入排队指令，可随时编辑或撤回');
       break;
     }
+    case 'queuetoggle':{
+      const qTid=String(key||'').trim();
+      if(typeof toggleTaskQueueCollapsed==='function')toggleTaskQueueCollapsed(qTid);
+      render();
+      break;
+    }
+    case 'queuesteer':{
+      const [qTid,qMsgId]=String(key||'').split(':',2);
+      const tObj=(sessionTaskDetail?.id===qTid&&sessionTaskDetail)||(officeState?.taskDetail?.id===qTid&&officeState.taskDetail)||data?.tasks?.find(x=>x.id===qTid);
+      const item=(tObj?.queued_messages||[]).find(x=>x.id===qMsgId);
+      if(!qTid||!item)break;
+      await api('/api/task/queue/delete',{id:qTid,msg_id:qMsgId});
+      try{
+        await submitOfficeSupplement(qTid,item.text,{attachments:[]});
+      }catch(err){
+        data=await api('/api/state');
+        const fresh=await api('/api/task/'+qTid).catch(()=>null);
+        if(fresh){
+          if(sessionTarget?.id===qTid)sessionTaskDetail=fresh;
+          if(typeof officeState!=='undefined'&&officeState.taskDetail?.id===qTid)officeState.taskDetail=fresh;
+        }
+        render();
+        toast(err?.message||'立即插话失败');
+      }
+      break;
+    }
     case 'queueedit':{
       const [qTid,qMsgId]=String(key||'').split(':',2);
       const tObj=(sessionTaskDetail?.id===qTid&&sessionTaskDetail)||(officeState?.taskDetail?.id===qTid&&officeState.taskDetail)||data?.tasks?.find(x=>x.id===qTid);
@@ -8945,10 +8973,12 @@ document.addEventListener('submit',async e=>{
     const supAtts=[...(supBucket.items||[])];
     const rawSup=String(f.elements.body?.value||'').trim();
     const curTask=data?.tasks?.find(x=>x.id===curTid);
-    if(rawSup&&!supAtts.length&&typeof dispatchSlashCommand==='function'){
+    const isQueueOrSteer=/^\/(?:queue|steer)(?:\s|$)/i.test(rawSup);
+    if(rawSup&&(!supAtts.length||isQueueOrSteer)&&typeof dispatchSlashCommand==='function'){
       if(await dispatchSlashCommand(rawSup,{
         source:'sessionSupplement',inputId:'officeComposerInput',
         line:curTask?.line||line||defaultFallbackLine(),taskId:curTid,sessionTitle:curTask?.title||'',
+        attachments:supAtts,
       }))return;
     }
     const btns=f.querySelectorAll('button:not([disabled])');
@@ -8969,12 +8999,14 @@ document.addEventListener('submit',async e=>{
     const originTask=data.tasks.find(x=>x.id===tid);
     const detailTask=(typeof officeState!=='undefined'&&officeState.taskDetail?.id===tid)?officeState.taskDetail:originTask;
     const revNow=detailTask?.revision??originTask?.revision;
-    if(rawText&&!bAtts.length&&typeof dispatchSlashCommand==='function'){
+    const isBriefQueueOrSteer=/^\/(?:queue|steer)(?:\s|$)/i.test(rawText);
+    if(rawText&&(!bAtts.length||isBriefQueueOrSteer)&&typeof dispatchSlashCommand==='function'){
       if(await dispatchSlashCommand(rawText,{
         source:'officeBriefing',inputId:'officeBriefingReplyInput',line:originLine,
         taskId:tid,followupTaskId:(status==='done'&&originTask&&originTask.flow!=='archive')?tid:'',
         agent:detailTask?.agent||originTask?.agent||'',
         revision:revNow,sessionTitle:originTask?.title||'',
+        attachments:bAtts,
       }))return;
     }else if(rawText&&typeof recordRecentSkillsFromText==='function'){
       recordRecentSkillsFromText(rawText,originLine);

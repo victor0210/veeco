@@ -1,0 +1,245 @@
+"""Playwright E2E & visual verification for /queue & /steer commands, redesigned queue bar, and animated live indicator."""
+from __future__ import annotations
+
+from http.server import ThreadingHTTPServer
+import os
+from pathlib import Path
+import tempfile
+import threading
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from workbench.server import handler
+from workbench.store import Store, claim, confirm, create_candidate, digest, now
+
+
+def main() -> None:
+    out_dir = Path(os.environ.get("APLIOT_QUEUE_LIVE_SHOTS", "/tmp/veeco-queue-live-shots"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(
+        os.environ,
+        {
+            "APLIOT_AGENT_MODE": "local",
+            "DEEPSEEK_API_KEY": "sk-smoke-dummy",
+            "APLIOT_DISABLE_LARK_PROBE": "1",
+            "APLIOT_BROWSER_POOL_DIR": os.path.join(tmp, "browser-pool"),
+            "APLIOT_SKILLS_HOME": os.path.join(tmp, "skills-home"),
+        },
+    ), sync_playwright() as p:
+        st = Store(tmp)
+        with st.tx() as db:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('onboarding:done','1')")
+            tid = create_candidate(db, {
+                "line": "personal",
+                "title": "核对输出关键字高亮与快捷链接",
+                "body": "这些输出内容中的关键字可以优化一下吗？区分展示然后加一下快捷链接。",
+                "flow": "quick",
+                "agent": "antigravity",
+            })
+            confirm(db, [{"id": tid, "version": 1}])
+            claim(db, {"antigravity"})
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-code"), now() + 900))
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("mob-code"), now() + 900))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler(st))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        errors: list[str] = []
+        browser = p.chromium.launch(channel="chrome", headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console-err: {msg.text}")
+                if msg.type == "error" or "Content Security Policy" in msg.text
+                else None,
+            )
+            page.goto(base_url + "/#pair=desk-code")
+            page.locator("#officeCanvas, .agent-workspace").first.wait_for()
+
+            page.evaluate(
+                """async (tid) => {
+                  document.documentElement.setAttribute('data-theme', 'dark');
+                  localStorage.setItem('apliot.theme.v1', 'dark');
+                  localStorage.setItem('apliot.bubbleSkin.v1', 'codex');
+                  await refresh();
+                  await openSession('task', tid);
+                }""",
+                tid,
+            )
+            page.locator("#officeComposerForm").wait_for()
+
+            # 1) Verify "+ 排队" button is completely gone
+            assert page.locator('[data-cmd="queuecompose"]').count() == 0
+            assert "＋ 排队" not in page.locator("#officeComposerForm").inner_text()
+
+            # 2) Verify /queue and /steer appear in built-in slash command popover
+            page.locator("#officeComposerInput").click()
+            page.locator("#officeComposerInput").fill("/q")
+            page.locator("#apSlashPopover").wait_for(state="visible")
+            pop_q = page.locator("#apSlashPopover").inner_text()
+            assert "/queue" in pop_q and "排队" in pop_q, pop_q
+            page.locator("#officeComposerInput").fill("/s")
+            page.wait_for_timeout(80)
+            pop_s = page.locator("#apSlashPopover").inner_text()
+            assert "/steer" in pop_s and "立即插话" in pop_s, pop_s
+            page.screenshot(path=str(out_dir / "02_dark_slash_queue_steer.png"))
+
+            # 3) Submit /queue command -> creates sleek queued bar (aligned <= 1.5px)
+            page.locator("#officeComposerInput").fill("/queue 排队测试一：顺便核对亮色主题下按钮对比度")
+            page.locator("#officeComposerInput").press("Enter")
+            page.locator(".ap-queue-bar .ap-queue-item").wait_for(state="visible")
+            qbar_txt = page.locator(".ap-queue-bar").inner_text()
+            assert "1 条排队中" in qbar_txt and "立即插话" in qbar_txt and "排队测试一" in qbar_txt, qbar_txt
+
+            # Add second queued item so multi-row layout is verified
+            page.locator("#officeComposerInput").fill("/queue 排队测试二：补充移动端 390px 回归检查")
+            page.locator("#officeComposerInput").press("Enter")
+            page.wait_for_function("() => document.querySelectorAll('.ap-queue-bar .ap-queue-item').length === 2")
+
+            # 4) Simulate Image 4 scenario: 26 completed tool calls (status=ok) while task is STILL running
+            page.evaluate(
+                """(tid) => {
+                  const st = a2uiResetClientStreamState('execute', 'antigravity');
+                  const tools = Array.from({ length: 26 }, (_, i) => ({
+                    call_id: 'c-' + i,
+                    name: 'view_file',
+                    kind: 'read',
+                    label: i === 0 ? 'uploads/57b0efffaad868cc236a4490.png' : ('static/file_' + i + '.js'),
+                    status: 'ok',
+                  }));
+                  st.blocks = [{
+                    type: 'tool_group',
+                    tools,
+                    summary: '已查看 uploads/57b0efffaad868cc236a4490.png 等 26 步操作',
+                    status: 'ok',
+                    icon: 'wrench',
+                  }];
+                  liveTaskStreams.set(tid, st);
+                  patchLiveTaskStreamDom(tid);
+                }""",
+                tid,
+            )
+            page.locator("#sessionLiveDraft .a2ui-live-tail").wait_for(state="visible")
+            live_tail_metrics = page.evaluate("""() => {
+              const tail = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+              const spin = tail?.querySelector('.a2ui-live-spinner');
+              const txt = tail?.querySelector('.a2ui-live-tail-text.is-shimmer');
+              const clk = tail?.querySelector('.a2ui-live-clock');
+              const st = document.querySelector('.session-stream')?.getBoundingClientRect();
+              const qb = document.querySelector('.ap-queue-bar')?.getBoundingClientRect();
+              const comp = document.querySelector('#officeComposerForm')?.getBoundingClientRect();
+              const spinCs = spin ? getComputedStyle(spin) : null;
+              const txtCs = txt ? getComputedStyle(txt) : null;
+              const editBtn = document.querySelector('.ap-queue-icon-btn');
+              const editCs = editBtn ? getComputedStyle(editBtn) : null;
+              return {
+                spinAnim: spinCs?.animationName || '',
+                txtAnim: txtCs?.animationName || '',
+                hasClock: Boolean(clk && clk.dataset.liveElapsed),
+                tailText: txt?.textContent?.trim() || '',
+                qbLeftDiff: qb && comp ? Math.abs(qb.left - comp.left) : 999,
+                qbRightDiff: qb && comp ? Math.abs(qb.right - comp.right) : 999,
+                stLeftDiff: st && comp ? Math.abs(st.left - comp.left) : 999,
+                editBorder: editCs?.borderTopWidth || '',
+              };
+            }""")
+            assert live_tail_metrics["spinAnim"] == "a2ui-spin", live_tail_metrics
+            assert live_tail_metrics["txtAnim"] == "cf-shimmer", live_tail_metrics
+            assert live_tail_metrics["hasClock"], live_tail_metrics
+            assert live_tail_metrics["qbLeftDiff"] <= 1.5 and live_tail_metrics["qbRightDiff"] <= 1.5, live_tail_metrics
+            assert live_tail_metrics["stLeftDiff"] <= 1.5, live_tail_metrics
+            assert live_tail_metrics["editBorder"] == "0px", live_tail_metrics
+            page.wait_for_timeout(150)
+            page.screenshot(path=str(out_dir / "01_dark_queue_and_live_tail.png"))
+
+            # Light mode check of queue bar + live tail
+            page.evaluate("""() => {
+              document.documentElement.setAttribute('data-theme', 'light');
+              localStorage.setItem('apliot.theme.v1', 'light');
+              localStorage.setItem('apliot.bubbleSkin.v1', 'light');
+              render();
+            }""")
+            page.locator(".ap-queue-bar .ap-queue-item").first.wait_for(state="visible")
+            page.locator("#sessionLiveDraft .a2ui-live-tail").wait_for(state="visible")
+            page.wait_for_timeout(140)
+            page.screenshot(path=str(out_dir / "04_light_queue_and_live_tail.png"))
+
+            # Back to dark: test collapse -> pill -> expand + active running tool_group spinner
+            page.evaluate("""(tid) => {
+              document.documentElement.setAttribute('data-theme', 'dark');
+              localStorage.setItem('apliot.theme.v1', 'dark');
+              localStorage.setItem('apliot.bubbleSkin.v1', 'codex');
+              const st = a2uiResetClientStreamState('execute', 'antigravity');
+              st.blocks = [{
+                type: 'tool_group',
+                tools: [{ call_id: 'r-1', name: 'grep_search', kind: 'search', label: '检索 renderMarkdown 与文件链接逻辑', status: 'running' }],
+                summary: '正在检索 renderMarkdown 与文件链接逻辑',
+                status: 'running',
+                icon: 'search',
+              }];
+              liveTaskStreams.set(tid, st);
+              render();
+            }""", tid)
+            page.locator("#sessionLiveDraft .a2ui-tool-row.is-running .a2ui-live-spinner").wait_for(state="visible")
+            assert page.locator("#sessionLiveDraft .a2ui-live-tail").count() == 0
+            # Collapse queue bar into compact pill
+            page.locator('.ap-queue-bar [data-cmd="queuetoggle"]').click()
+            page.locator(".ap-queue-collapsed .ap-queue-pill").wait_for(state="visible")
+            assert "排队中" in page.locator(".ap-queue-pill").inner_text() and "2" in page.locator(".ap-queue-pill").inner_text()
+            page.wait_for_timeout(120)
+            page.screenshot(path=str(out_dir / "03_dark_queue_collapsed_and_running_tool.png"))
+
+            # Expand back, edit #1, steer #2 immediately, delete #1, then test /steer command
+            page.locator('.ap-queue-collapsed [data-cmd="queuetoggle"]').click()
+            page.locator(".ap-queue-bar .ap-queue-item").first.wait_for(state="visible")
+            page.locator('.ap-queue-bar [data-cmd="queueedit"]').first.click()
+            page.locator("#modal #queueeditform textarea").fill("排队测试一（已修改）")
+            page.locator('#modal #queueeditform button[type="submit"]').click()
+            page.wait_for_function("() => !document.getElementById('modal').open")
+            page.locator(".ap-queue-bar", has_text="排队测试一（已修改）").wait_for()
+
+            # Promote second queued item via 立即插话 (queuesteer)
+            page.locator('.ap-queue-bar [data-cmd="queuesteer"]').nth(1).click()
+            page.locator('[data-cf-supplement="1"]', has_text="排队测试二：补充移动端 390px 回归检查").wait_for()
+            page.wait_for_function("() => document.querySelectorAll('.ap-queue-bar .ap-queue-item').length === 1")
+
+            # Test explicit /steer command
+            page.locator("#officeComposerInput").fill("/steer 显式插话指令：优先修复暗色图标动效")
+            page.locator("#officeComposerInput").press("Enter")
+            page.locator('[data-cf-supplement="1"]', has_text="显式插话指令：优先修复暗色图标动效").wait_for()
+            assert page.locator(".ap-queue-bar .ap-queue-item").count() == 1
+
+            # Mobile 390x844 check (queue bar + live tail + zero overflow)
+            mob = browser.new_page(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+            mob.on("pageerror", lambda err: errors.append(f"mob-pageerror: {err}"))
+            mob.goto(base_url + "/#pair=mob-code")
+            mob.locator(".mc-home-page").wait_for()
+            mob.evaluate(
+                """async (tid) => {
+                  document.documentElement.setAttribute('data-theme', 'dark');
+                  localStorage.setItem('apliot.theme.v1', 'dark');
+                  await refresh();
+                  await openSession('task', tid);
+                }""",
+                tid,
+            )
+            mob.locator(".ap-queue-bar .ap-queue-item").wait_for(state="visible")
+            mob_overflow = mob.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            assert not mob_overflow, "mobile horizontal overflow"
+            mob.wait_for_timeout(140)
+            mob.screenshot(path=str(out_dir / "05_mobile_390_queue_live.png"))
+
+            assert not errors, errors
+            print("OK verify_queue_steer_and_live_ui passed; 5 screenshots saved to", out_dir)
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

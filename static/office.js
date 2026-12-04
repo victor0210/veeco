@@ -8172,13 +8172,14 @@ function renderOfficeBriefingBubble(g, avail) {
     const liveDraftText = (typeof streamSnap?.shownLen === 'number') ? rawStreamTxt.slice(0, streamSnap.shownLen) : rawStreamTxt;
     const hasLiveToolBlocks = Boolean(Array.isArray(streamSnap?.blocks) && streamSnap.blocks.some(b => b.type === 'tool_group'));
     const hasLiveStream = Boolean(liveDraftText.trim() || hasLiveToolBlocks);
+    const liveSinceTs = Number(t.updated || t.created || 0);
     const liveInnerHtml = (liveDraftText || hasLiveToolBlocks)
       ? (typeof renderLiveInterleavedStreamHtml === 'function'
-        ? renderLiveInterleavedStreamHtml(t.id, t.flow, streamSnap)
+        ? renderLiveInterleavedStreamHtml(t.id, t.flow, streamSnap, { isLive: true, startedAt: liveSinceTs, alias: profAlias })
         : `<div class="a2ui-prose-seg reading">${renderOfficeRichText(t.flow, liveDraftText)}</div>`)
       : '';
     const liveDraftHtml = ['queued', 'running', 'publishing'].includes(t.status)
-      ? `<div id="officeBriefingLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText || hasLiveToolBlocks) ? '' : ' is-empty'}${hasLiveToolBlocks ? ' is-interleaved' : ''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
+      ? `<div id="officeBriefingLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText || hasLiveToolBlocks) ? '' : ' is-empty'}${hasLiveToolBlocks ? ' is-interleaved' : ''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}" data-live-since="${esc(liveSinceTs)}" data-live-alias="${esc(profAlias)}">${liveInnerHtml}</div>`
       : '';
     bodyHtml = `<div class="cf-agent a2ui-turn-flow">${planCardHtml}${qaCardHtml}${todoCardHtml}${renderInlineWorkStream(t, detail, { engOk, verifyReceipt, profAlias, steps, showEvents: true, hasInterleavedLive: hasLiveStream })}${liveDraftHtml}</div>`;
   }
@@ -8307,7 +8308,7 @@ function renderOfficeBriefingBubble(g, avail) {
             ${officeState.briefingUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
           </div>`;
         })()}
-        <textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1" placeholder="${t.status === 'done' ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…' : '补充参数、说明或输入 / 指令，按 Enter 发送给员工…'}">${esc(officeState.briefingReplyDraft || '')}</textarea>
+        <textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1" placeholder="${t.status === 'done' ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…' : '补充要求立即插话（/queue 排队接续，/steer 显式插话）…'}">${esc(officeState.briefingReplyDraft || '')}</textarea>
         <div class="briefing-composer-bar">
           <div class="briefing-composer-left">${composerLeft}</div>
           <div class="briefing-composer-right">

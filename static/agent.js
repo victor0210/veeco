@@ -577,7 +577,7 @@ function agentView(){
               :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx,msgs)).join('')}
                 ${(!isDraftNew&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
                 ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
-                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum"><svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5"/><path d="M12.5 14.5h4"/></svg><span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
+                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum"><span class="a2ui-live-spinner" aria-hidden="true"></span><span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
           </div>
         </div>
         ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
@@ -1001,13 +1001,14 @@ function sessionView(){
     const liveDraftText=(typeof streamSnap?.shownLen==='number')?rawStreamTxt.slice(0,streamSnap.shownLen):rawStreamTxt;
     const hasLiveToolBlocks=Boolean(Array.isArray(streamSnap?.blocks)&&streamSnap.blocks.some(b=>b.type==='tool_group'));
     const hasLiveStream=Boolean(liveDraftText.trim()||hasLiveToolBlocks);
+    const liveSinceTs=Number(t.updated||t.created||0);
     const liveInnerHtml=(liveDraftText||hasLiveToolBlocks)
       ?(typeof renderLiveInterleavedStreamHtml==='function'
-        ?renderLiveInterleavedStreamHtml(t.id,t.flow,streamSnap)
+        ?renderLiveInterleavedStreamHtml(t.id,t.flow,streamSnap,{isLive:true,startedAt:liveSinceTs,alias:profAlias})
         :`<div class="a2ui-prose-seg reading">${renderOfficeRichText(t.flow,liveDraftText)}</div>`)
       :'';
     const liveDraftHtml=(!hasDelivery&&!hideWorkForPlanConfirm&&['queued','running','publishing'].includes(t.status))
-      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText||hasLiveToolBlocks)?'':' is-empty'}${hasLiveToolBlocks?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}">${liveInnerHtml}</div>`
+      ?`<div id="sessionLiveDraft" class="session-live-draft a2ui-turn-flow reading${(liveDraftText||hasLiveToolBlocks)?'':' is-empty'}${hasLiveToolBlocks?' is-interleaved':''}" data-stream-tid="${esc(t.id)}" data-flow="${esc(t.flow)}" data-live-since="${esc(liveSinceTs)}" data-live-alias="${esc(profAlias)}">${liveInnerHtml}</div>`
       :'';
     const inlineWorkHtml=(!hasDelivery&&!hideWorkForPlanConfirm)
       ?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${renderInlineWorkStream(t,detail,{engOk,verifyReceipt,profAlias,steps,showEvents:true,hasInterleavedLive:hasLiveStream})}${liveDraftHtml}${stageDraftFoldHtml}</div>`
@@ -1085,13 +1086,12 @@ function sessionView(){
   const followupPh=isMob?`在 ${termAddr} 上工作`:'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
   const composePh=isMob
     ?`在 ${termAddr} 上工作`
-    :(['running','remote'].includes(t.status)
-      ?'补充要求并重跑本轮（Enter 立即插话，或点「＋ 排队」待本轮完成后追加）…'
+    :(['running','remote','queued','publishing'].includes(t.status)
+      ?'补充要求立即插话（Enter 立即转向，/queue 排队接续，/steer 显式插话）…'
       :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…');
 
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
-  const isQueueCompose=['running','queued','publishing'].includes(t.status);
   const boundTaskKbHtml=renderBoundKbChips({lineId:t.line||'',taskId:t.id||''});
   const followAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',t.id):{items:[],uploading:false};
   const supAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('supplement',t.id):{items:[],uploading:false};
@@ -1134,7 +1134,6 @@ function sessionView(){
             ${data.notes.length?`<button type="button" class="icon-btn desktop-only" data-cmd="reference" data-key="" title="引用知识" aria-label="引用知识">${ICONS.book}</button>`:''}
           </div>
           <div class="composer-actions">
-            ${isQueueCompose?`<button type="button" class="btn-ghost btn-sm" data-cmd="queuecompose" data-key="${esc(t.id)}" title="加入运行排队（可随时编辑或撤回，回合结束后自动执行）">＋ 排队</button>`:''}
             ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
             <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} title="${canResume?'补充并恢复执行 (Enter)':'追加材料给员工 (Enter)'}" aria-label="${canResume?'补充并恢复执行':'追加材料'}">${ICONS.send}</button>
           </div>

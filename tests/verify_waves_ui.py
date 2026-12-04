@@ -310,8 +310,9 @@ def main():
               return { borderTop: cs.borderTopWidth, height: r.height };
             }""")
             assert picker_box and picker_box["borderTop"] == "0px" and picker_box["height"] <= 28, picker_box
-            b.locator("#officeComposerInput").fill("排队测试指令一")
-            b.locator('[data-cmd="queuecompose"]').click()
+            assert b.locator('[data-cmd="queuecompose"]').count() == 0
+            b.locator("#officeComposerInput").fill("/queue 排队测试指令一")
+            b.locator("#officeComposerInput").press("Enter")
             b.locator(".ap-queue-bar .ap-queue-item").wait_for()
             assert "排队测试指令一" in b.locator(".ap-queue-bar").inner_text()
             # Edit queued message
