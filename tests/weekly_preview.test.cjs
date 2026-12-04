@@ -97,7 +97,8 @@ test('markdown code and diff blocks show semantic language badges, file quick li
   assert.match(out,/<div class="md-code-head"><span class="md-code-head-left"><span class="ft-ico is-py"[^>]*>PY<\/span><span class="md-code-lang">python<\/span><button type="button" class="md-code-file-btn" data-cmd="ctxpreviewsrc" data-src-path="workbench\/handoff\.py"/);
   assert.match(out,/<span class="tok-fn">len<\/span>/);
   assert.match(out,/<span class="tok-fn">ceil<\/span>/);
-  assert.match(out,/<span class="tok-kw">for<\/span>/);
+  assert.match(out,/<span class="tok-ctrl">for<\/span>/);
+  assert.match(out,/<span class="tok-kw">in<\/span>/);
   assert.match(out,/<button type="button" class="md-diff-file-btn" data-cmd="ctxpreviewsrc" data-src-path="workbench\/handoff\.py" data-line-start="12"/);
 });
 

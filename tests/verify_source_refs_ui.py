@@ -77,7 +77,17 @@ def main() -> None:
         )
         slash_path = proj / "static" / "slash_plan.js"
         slash_path.write_text(
-            "function renderContextMeter(m) {\n  return `${m.used_tokens} / ${m.max_tokens}`;\n}\n",
+            "\n".join([
+                "'use strict';",
+                "const ICONS = {",
+                "  logo: '<svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M3.8 6.2H7.9L12.4 13.7L15.4 9.2V4.5L21.3 6.1L16.0 19.8H9.7Z\"/></svg>',",
+                "  spark: '<svg class=\"icon\" viewBox=\"0 0 24 24\"><path d=\"M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z\"/></svg>',",
+                "};",
+                "function renderContextMeter(m) {",
+                "  if (!m) return '0 / 0';",
+                "  return `${m.used_tokens} / ${m.max_tokens}`;",
+                "}",
+            ]) + "\n",
             encoding="utf-8",
         )
         (proj / "docs" / "设计规范.md").write_text("# Veeco 设计规范\n\n- 克制中性配色与语义图标。\n", encoding="utf-8")
@@ -201,11 +211,29 @@ def main() -> None:
             assert page.locator('#ctxPaneFile .code-line.is-hl').count() == 8
             assert page.locator('#ctxPaneFile .art-code-focus-pill', has_text="L2922-2929").count() == 1
             assert page.locator('#ctxPaneFile .tok-kw').count() >= 1
+            assert page.locator('#ctxPaneFile .ctx-code-viewer').count() == 1
+            assert page.locator('#ctxPaneFile .md-code-card').count() == 0, "Inline code preview must be full-bleed without nested card"
+            assert page.locator('#ctxPaneFile .ctx-code-pre.is-wrap').count() == 1
+            assert page.locator('#ctxPaneFile .ctx-file-meta[data-rel-path="workbench/server.py"] .ctx-crumb-name', has_text="server.py").count() == 1
             page.screenshot(path=str(out_dir / "02_desktop_dark_preview_lines.png"))
+
+            # Toggle word-wrap off and back on cleanly
+            page.locator('#ctxPaneFile [data-cmd="ctxfilewrap"]').click()
+            assert page.locator('#ctxPaneFile .ctx-code-pre.is-wrap').count() == 0
+            page.locator('#ctxPaneFile [data-cmd="ctxfilewrap"]').click()
+            assert page.locator('#ctxPaneFile .ctx-code-pre.is-wrap').count() == 1
+
+            # Click slash_plan.js chip -> verify JS property/keyword/string/wrap rendering in dark IDE pane
+            page.locator('.session-stream .md-file-ref', has_text="slash_plan.js").first.click()
+            page.wait_for_selector('#ctxPaneFile .ctx-file-meta[data-rel-path="static/slash_plan.js"]', timeout=8000)
+            page.wait_for_timeout(200)
+            assert page.locator('#ctxPaneFile .tok-prop').count() >= 2
+            assert page.locator('#ctxPaneFile .tok-ctrl').count() >= 1
+            page.screenshot(path=str(out_dir / "02b_desktop_dark_js_wrap.png"))
 
             # Click code-block header quick-link -> switches right pane to workbench/handoff.py
             page.locator('.session-stream .md-code-file-btn[data-src-path="workbench/handoff.py"]').first.click()
-            page.wait_for_selector('#ctxPaneFile .ctx-file-meta:has-text("workbench/handoff.py")', timeout=8000)
+            page.wait_for_selector('#ctxPaneFile .ctx-file-meta[data-rel-path="workbench/handoff.py"]', timeout=8000)
             page.wait_for_timeout(250)
             assert page.locator('#ctxPaneFile .code-line[data-ln="11"]').count() == 1
             page.screenshot(path=str(out_dir / "03_desktop_dark_code_jump.png"))

@@ -99,7 +99,9 @@ const ICONS = {
     pin: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
     pinOff: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="M2 2l20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></svg>',
     atSign: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>',
-    slashBox: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9.5 16.5l5-9"/></svg>'
+    slashBox: '<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9.5 16.5l5-9"/></svg>',
+    wrapLines: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 1 1 0 6h-4"/><path d="M16 15l-3 3 3 3M3 18h7"/></svg>',
+    minimize: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>'
   };
 function tr(key,params={},fallback=''){
   return typeof t==='function'?t(key,params,fallback):(fallback||key);
@@ -164,6 +166,7 @@ const PANE_COLLAPSE_RATIO=0.10;
 const PANE_RESIZE_CONFIG={
   sidebar:{key:'apliot.sidebarWidth.v1',cssVar:'--ap-sidebar-w',def:300,minRestore:180,dir:1},
   ctx:{key:'apliot.ctxPanelWidth.v1',cssVar:'--ap-ctx-w',def:360,minRestore:200,dir:-1},
+  ctxFile:{key:'apliot.ctxFileWidth.v1',cssVar:'--ap-ctx-file-w',def:480,minRestore:240,dir:-1},
   ctxBrowser:{key:'apliot.ctxBrowserWidth.v1',cssVar:'--ap-ctx-browser-w',def:520,minRestore:240,dir:-1},
   office:{key:'apliot.officeDrawerWidth.v1',cssVar:'--ap-office-drawer-w',def:400,minRestore:220,dir:-1},
 };
@@ -222,10 +225,10 @@ function _otherOpenPaneWidth(pane){
   const sbOpen=Boolean(ws&&sbEl&&!sbEl.hidden&&!ws.classList.contains('sidebar-collapsed'));
   const ctxOpen=Boolean(ws&&ctxEl&&!ctxEl.hidden&&ws.classList.contains('has-ctx-panel'));
   if(pane==='sidebar'&&ctxOpen){
-    const ctxPane=(typeof ctxPanelMode!=='undefined'&&ctxPanelMode==='browser')?'ctxBrowser':'ctx';
+    const ctxPane=(typeof ctxPanelMode!=='undefined'&&ctxPanelMode==='browser')?'ctxBrowser':((typeof ctxPanelMode!=='undefined'&&ctxPanelMode==='file')?'ctxFile':'ctx');
     return Math.round(ctxEl.getBoundingClientRect().width||_readSavedPaneWidth(ctxPane)||PANE_RESIZE_CONFIG[ctxPane].def);
   }
-  if(pane==='ctx'||pane==='ctxBrowser'){
+  if(pane==='ctx'||pane==='ctxFile'||pane==='ctxBrowser'){
     if(sbOpen)return Math.round(sbEl.getBoundingClientRect().width||_readSavedPaneWidth('sidebar')||PANE_RESIZE_CONFIG.sidebar.def);
     if(ws&&sbEl&&!sbEl.hidden)return 54;
   }
@@ -262,7 +265,7 @@ function resetPaneWidth(pane){
   if(!cfg||typeof document==='undefined')return;
   try{localStorage.removeItem(cfg.key);}catch{}
   document.documentElement.style.removeProperty(cfg.cssVar);
-  if(pane==='ctx'||pane==='ctxBrowser')setCtxMaximized(false);
+  if(pane==='ctx'||pane==='ctxFile'||pane==='ctxBrowser')setCtxMaximized(false);
   if(pane==='office')setOfficeStageCollapsed(false);
   applySavedPaneWidths();
   if(pane==='ctx'||pane==='ctxBrowser')_schedulePaneBrowserSync();
@@ -272,7 +275,7 @@ function _measurePaneWidth(pane){
   if(!cfg||typeof document==='undefined')return 0;
   let target=null;
   if(pane==='sidebar')target=document.getElementById('sidebar');
-  else if(pane==='ctx'||pane==='ctxBrowser')target=document.getElementById('contextSidePanel');
+  else if(pane==='ctx'||pane==='ctxFile'||pane==='ctxBrowser')target=document.getElementById('contextSidePanel');
   else if(pane==='office')target=document.querySelector('.office-float-drawer')||document.querySelector('.office-main .office-drawer');
   let measured=target?target.getBoundingClientRect().width:0;
   if(target&&measured>0&&typeof getComputedStyle==='function'){
@@ -336,7 +339,7 @@ function initPaneResizers(){
         setSidebarCollapsed(true);
         if(typeof render==='function')render();
         toast('已自动收起左侧栏');
-      }else if(collapsedPane==='ctx'||collapsedPane==='ctxBrowser'){
+      }else if(collapsedPane==='ctx'||collapsedPane==='ctxFile'||collapsedPane==='ctxBrowser'){
         setCtxMaximized(false);
         setCtxPanelOpen(false);
         if(typeof render==='function')render();
@@ -350,7 +353,7 @@ function initPaneResizers(){
       return;
     }
 
-    if(drag.pane==='ctx'||drag.pane==='ctxBrowser'){
+    if(drag.pane==='ctx'||drag.pane==='ctxFile'||drag.pane==='ctxBrowser'){
       if(drag.wasMaximized){
         if(containerW-otherW-raw<thresh)return;
         setCtxMaximized(false);
@@ -473,6 +476,7 @@ function toggleSidebarPane(){
   return setSidebarCollapsed(!isSidebarCollapsed());
 }
 let ctxPanelMode='home',ctxBrowserOpen=false,ctxFilePreview=null,ctxReviewState=null,ctxTasksExpanded=false,ctxFilesExpanded=false,ctxFilesTab='workspace',ctxFileViewMode='preview',_ctxHeadCache='';
+let ctxFileWrap=(()=>{try{return localStorage.getItem('apliot.filePreviewWrap.v1')!=='0';}catch{return true;}})();
 const ctxTreeCache=new Map(),ctxTreeExpanded=new Map(),ctxWsSearchCache=new Map(),expandedTurnChanges=new Set();
 function isCtxPanelOpen(){
   try{return localStorage.getItem(CTX_PANEL_OPEN_KEY)==='1';}catch{return false;}
@@ -490,6 +494,7 @@ function setCtxPanelOpen(flag){
     if(ws){
       ws.classList.toggle('has-ctx-panel',show);
       ws.classList.toggle('has-ctx-browser',nextBrowser);
+      ws.classList.toggle('has-ctx-file',show&&ctxPanelMode==='file');
       if(!show)ws.classList.remove('ctx-maximized');
     }
     if(panel){
@@ -4694,11 +4699,30 @@ function highlightCode(raw,lang=''){
   const normLang=String(lang||'').toLowerCase();
   const hashCommentLangs=new Set(['py','python','sh','bash','zsh','shell','yml','yaml','toml','rb','ruby','ini','conf']);
   const comPart=hashCommentLangs.has(normLang)?'#[^\\n]*|\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/':'\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/';
-  const tokenRx=new RegExp(`(${comPart})|("(?:\\\\.|[^"\\n])*"|'(?:\\\\.|[^'\\n])*'|\`(?:\\\\.|[^\`])*\`)|(@[A-Za-z_]\\w*)|\\b(const|let|var|function|return|if|else|elif|for|while|async|await|class|import|from|export|default|def|try|except|catch|finally|raise|with|as|pass|yield|lambda|and|or|not|is|in|of|self|cls|this|super|True|False|None|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|INDEX|AND|OR|NOT|IN|ON|AS|match|case|switch|break|continue|new|throw|typeof|instanceof|void|static|public|private|protected|readonly|interface|type|extends|implements|func|pub|fn|struct|enum|impl|mut)\\b|\\b([a-z_$][A-Za-z0-9_$]*)(?=\\s*\\()|\\b(\\d+(?:\\.\\d+)?)\\b|\\b([A-Z][A-Za-z0-9_]{1,})\\b`,'g');
+  const tokenRx=new RegExp(
+    `(${comPart})`
+    +`|("(?:\\\\.|[^"\\n])*"|'(?:\\\\.|[^'\\n])*'|\`(?:\\\\.|[^\`])*\`)`
+    +`|(@[A-Za-z_]\\w*)`
+    +`|\\b(return|if|else|elif|for|while|await|import|from|export|default|try|except|catch|finally|raise|throw|with|as|pass|yield|match|case|switch|break|continue)\\b`
+    +`|\\b(const|let|var|function|async|class|def|lambda|and|or|not|is|in|of|self|cls|this|super|True|False|None|true|false|null|undefined|SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|GROUP|ORDER|BY|LIMIT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|INDEX|AND|OR|NOT|IN|ON|AS|new|typeof|instanceof|void|static|public|private|protected|readonly|interface|type|extends|implements|func|pub|fn|struct|enum|impl|mut)\\b`
+    +`|\\b([a-z_$][A-Za-z0-9_$]*)(?=\\s*\\()`
+    +`|\\b([a-z_$][A-Za-z0-9_$-]*)(?=:(?!:))`
+    +`|\\b(0x[0-9a-fA-F]+|\\d+(?:_\\d+)*(?:\\.\\d+)?)\\b`
+    +`|\\b([A-Z][A-Za-z0-9_]{1,})\\b`,
+    'g'
+  );
   let out='',lastIdx=0,m;
   while((m=tokenRx.exec(src))!==null){
     if(m.index>lastIdx)out+=esc(src.slice(lastIdx,m.index));
-    const cls=m[1]?'tok-com':m[2]?'tok-str':m[3]?'tok-meta':m[4]?'tok-kw':m[5]?'tok-fn':m[6]?'tok-num':'tok-type';
+    const cls=m[1]?'tok-com'
+      :m[2]?'tok-str'
+      :m[3]?'tok-meta'
+      :m[4]?'tok-ctrl'
+      :m[5]?'tok-kw'
+      :m[6]?'tok-fn'
+      :m[7]?'tok-prop'
+      :m[8]?'tok-num'
+      :'tok-type';
     out+=`<span class="${cls}">${esc(m[0])}</span>`;
     lastIdx=tokenRx.lastIndex;
   }
@@ -7679,10 +7703,17 @@ function syncContextSideTabsDom(){
   const open=Boolean(panel&&!panel.hidden);
   const prevBrowser=Boolean(ws?.classList?.contains('has-ctx-browser'));
   const nextBrowser=open&&ctxPanelMode==='browser';
-  if(ws)ws.classList.toggle('has-ctx-browser',nextBrowser);
-  if(panel)panel.classList.toggle('is-browser-mode',nextBrowser);
+  const nextFile=open&&ctxPanelMode==='file';
+  if(ws){
+    ws.classList.toggle('has-ctx-browser',nextBrowser);
+    ws.classList.toggle('has-ctx-file',nextFile);
+  }
+  if(panel){
+    panel.classList.toggle('is-browser-mode',nextBrowser);
+    panel.classList.toggle('is-file-mode',nextFile);
+  }
   const handle=document.getElementById('ctxResizeHandle');
-  if(handle)handle.dataset.resizePane=(ctxPanelMode==='browser')?'ctxBrowser':'ctx';
+  if(handle)handle.dataset.resizePane=(ctxPanelMode==='browser')?'ctxBrowser':(ctxPanelMode==='file'?'ctxFile':'ctx');
   if(homePane)homePane.hidden=(ctxPanelMode!=='home');
   if(browserPane)browserPane.hidden=(ctxPanelMode!=='browser');
   if(filePane)filePane.hidden=(ctxPanelMode!=='file');
@@ -7762,8 +7793,9 @@ function renderContextSideHeadHtml(ctxLine){
       if(rawT&&rawT!=='about:blank'&&rawT!=='新标签页')browserTitle=rawT;
     }
   }
+  const singleTab=!ctxBrowserOpen&&!ctxFilePreview&&!ctxReviewState;
   const homeTab=`<button type="button" class="ctx-pane-tab ${ctxPanelMode==='home'?'is-active':''}" data-ctx-tab="home" title="${esc(title)}">
-    <span class="ctx-pane-tab-lbl truncate">${esc(title)}</span>${branchBadge}
+    <span class="ctx-pane-tab-lbl truncate">${esc(title)}</span>${singleTab?branchBadge:''}
   </button>`;
   const browserTab=ctxBrowserOpen
     ?`<div class="ctx-pane-tab-wrap ${ctxPanelMode==='browser'?'is-active':''}">
@@ -7790,10 +7822,14 @@ function renderContextSideHeadHtml(ctxLine){
         <button type="button" class="ctx-pane-tab-x" data-ctx-close-tab="file" aria-label="关闭文件预览" title="关闭文件预览">×</button>
       </div>`
     :'';
-  const singleTab=!ctxBrowserOpen&&!ctxFilePreview&&!ctxReviewState;
+  const maxed=typeof isCtxMaximized==='function'&&isCtxMaximized();
+  const maxBtn=(ctxPanelMode==='file'||ctxPanelMode==='review')
+    ?`<button type="button" class="tb-btn ${maxed?'is-active':''}" data-cmd="tbctxmax" data-tip="${maxed?'还原分栏':'最大化面板'}" data-tip-pos="bottom" aria-label="${maxed?'还原分栏':'最大化面板'}" aria-pressed="${maxed?'true':'false'}">${maxed?ICONS.minimize:ICONS.expand}</button>`
+    :'';
   return `<div class="ctx-side-head-bar">
     <div class="ctx-pane-tabs ${singleTab?'is-single':''}" role="tablist" aria-label="右侧面板视图">${homeTab}${browserTab}${reviewTab}${fileTab}</div>
     <div class="ctx-side-head-acts">
+      ${maxBtn}
       <button type="button" class="tb-btn" data-cmd="tbrightpanel" data-tip="收起面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="收起右侧面板">${ICONS.close}</button>
     </div>
   </div>`;
@@ -8115,6 +8151,7 @@ function renderContextSidePanel(){
   if(ws){
     ws.classList.toggle('has-ctx-panel',open);
     ws.classList.toggle('has-ctx-browser',open&&ctxPanelMode==='browser');
+    ws.classList.toggle('has-ctx-file',open&&ctxPanelMode==='file');
     if(!open)ws.classList.remove('ctx-maximized');
   }
   if(!panel)return;
