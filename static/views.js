@@ -7663,6 +7663,8 @@ function render(opts={}){
   let body;
   if(page==='mhome'&&typeof mobileHomeView==='function')body=mobileHomeView();
   else if(page==='mcompose'&&typeof mobileComposeView==='function')body=mobileComposeView();
+  else if(page==='mdeliveries'&&typeof mobileDeliveriesView==='function')body=mobileDeliveriesView();
+  else if(page==='mterminal'&&typeof mobileTerminalView==='function')body=mobileTerminalView();
   else if(page==='agent')body=agentView();
   else if(page==='session')body=sessionView();
   else if(page==='office')body=officeView();
@@ -7686,12 +7688,14 @@ function render(opts={}){
     if(page==='session')_stampSessionHistoryHtml(root);
   }
   if(typeof renderMobileDrawer==='function')renderMobileDrawer();
+  if(typeof renderMobileTabbar==='function')renderMobileTabbar();
   if(typeof renderSettingsModal==='function'&&!(opts?.quietPoll&&settingsOpen))renderSettingsModal();
   if(typeof renderRoutingFullscreenStudio==='function')renderRoutingFullscreenStudio();
   if(typeof renderWorkflowOnboardingOverlay==='function')renderWorkflowOnboardingOverlay();
   if(typeof document!=='undefined'&&document.getElementById('apPopover')&&(!_apOpenTrigger||!_apOpenTrigger.isConnected))closeApPicker();
   if(typeof syncAllApPickers==='function'&&!sessionComposerPreserved)syncAllApPickers(root);
   if(page==='settings'&&typeof wireProviderFormEvents==='function')wireProviderFormEvents(root);
+  if((page==='skills'||page==='settings')&&typeof wireSkillsView==='function')wireSkillsView(root);
   if(page==='workflow'&&typeof wireMyWorkflowsEvents==='function')wireMyWorkflowsEvents(root);
   else if(page==='workflow'&&typeof wireWorkflowHubEvents==='function')wireWorkflowHubEvents(root);
   if(typeof updateLiveClocks==='function')updateLiveClocks();

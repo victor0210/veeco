@@ -141,6 +141,15 @@ def serve():
             pass
         time.sleep(3)
     owner,url=identity(info)
+    try:
+        DEFAULT_DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ts_url_file = DEFAULT_DATA / "tailscale-url"
+        tmp_file = DEFAULT_DATA / ".tailscale-url.tmp"
+        tmp_file.write_text(url + "\n", encoding="utf-8")
+        tmp_file.chmod(0o600)
+        tmp_file.replace(ts_url_file)
+    except OSError:
+        pass
     with ThreadingHTTPServer(("127.0.0.1",PORT),mobile_handler(Store(DEFAULT_DATA),owner)) as http:
         active=ts("serve","status","--json")
         if active.returncode:

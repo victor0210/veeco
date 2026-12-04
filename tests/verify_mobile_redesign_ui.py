@@ -1,0 +1,267 @@
+"""End-to-end verification for Wave 4 mobile redesign, dual-channel pairing, and 390px light/dark visual check."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+from workbench import my_workflows
+from workbench.lan_tls import ensure_lan_cert, read_lan_cert_fingerprint
+from workbench.server import handler, set_lan_listener_status
+from workbench.store import Store, confirm, create_candidate, digest, now
+
+
+def _seed_store(store: Store) -> dict:
+    with store.tx() as db:
+        cand_id = create_candidate(
+            db,
+            {
+                "line": "personal",
+                "title": "审核并发布本周公众号草稿",
+                "body": "核对排版与配图链接后确认执行",
+                "flow": "brief",
+                "criteria": "链接可用且无错别字",
+                "agent": "auto",
+                "reviewer": "auto",
+            },
+        )
+        t_q = create_candidate(
+            db,
+            {
+                "line": "personal",
+                "title": "确认海外落地页首屏主标",
+                "body": "两版主标待拍板",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "codex",
+            },
+        )
+        confirm(db, [{"id": t_q, "version": 1}])
+        db.execute("UPDATE tasks SET status='waiting', reason='agent_question', updated=? WHERE id=?", (now() - 30, t_q))
+
+        t_blk = create_candidate(
+            db,
+            {
+                "line": "personal",
+                "title": "登录后台核对寄样审批",
+                "body": "遇到二次验证需人工接管",
+                "flow": "brief",
+                "agent": "antigravity",
+                "reviewer": "antigravity",
+            },
+        )
+        confirm(db, [{"id": t_blk, "version": 1}])
+        db.execute("UPDATE tasks SET status='blocked', reason='需要登录验证接管', updated=? WHERE id=?", (now() - 20, t_blk))
+
+        t_done = create_candidate(
+            db,
+            {
+                "line": "personal",
+                "title": "Q4 竞品调研与功能矩阵报告",
+                "body": "已完成竞品功能对比与行动建议，附交互原型。",
+                "flow": "brief",
+                "agent": "codex",
+                "reviewer": "codex",
+            },
+        )
+        confirm(db, [{"id": t_done, "version": 1}])
+        body_md = "# Q4 竞品调研报告\n\n已完成核心对比，推荐优先落地双通道移动端 App。"
+        db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (now() - 10, t_done))
+        db.execute(
+            "INSERT INTO deliveries(task,body,hash,created) VALUES(?,?,?,?)",
+            (t_done, body_md, digest(body_md), now() - 10),
+        )
+
+        # Create a custom workflow and pause a run on a human gate
+        wf = my_workflows.save_my_workflow(
+            db,
+            {
+                "name": "外发日报审批流",
+                "line": "personal",
+                "definition": {
+                    "nodes": [
+                        {"id": "n_trig", "type": "trigger.manual", "title": "手动触发", "config": {}},
+                        {"id": "n_gate", "type": "gate.approval", "title": "人工审核放行", "config": {"prompt": "请确认日报数据无脱敏遗漏后放行。"}},
+                    ],
+                    "edges": [{"from": "n_trig", "to": "n_gate"}],
+                },
+            },
+        )
+        run_res = my_workflows.start_workflow_run(db, store.root, wf["id"], {"trigger_input": "今日数据已汇总", "dry_run": True})
+        run_id = run_res["id"]
+
+    return {"cand_id": cand_id, "t_q": t_q, "t_blk": t_blk, "t_done": t_done, "wf_id": wf["id"], "run_id": run_id}
+
+
+def main():
+    shot_dir = Path(os.getenv("VEECO_MOBILE_SHOTS", "/tmp/veeco-mobile-redesign-shots"))
+    shot_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["APLIOT_DISABLE_BONJOUR"] = "1"
+    os.environ["APLIOT_TAILSCALE_URL"] = "https://veeco-demo.tail1234.ts.net"
+
+    with tempfile.TemporaryDirectory(prefix="veeco-mob-ui-") as td:
+        root = Path(td)
+        store = Store(root)
+        seeded = _seed_store(store)
+
+        # Test LAN cert fingerprint helper & dual-channel status
+        _, fp, _, _ = ensure_lan_cert(root, "192.168.1.88")
+        assert len(fp) == 64
+        assert read_lan_cert_fingerprint(root) == fp
+        set_lan_listener_status(True, "https://192.168.1.88:8766", 8766, "", cert_sha256=fp)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, False, local_desktop=True))
+        port = srv.server_port
+        base = f"http://127.0.0.1:{port}"
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+
+                def open_paired_page(width: int, height: int, code: str):
+                    with store.tx() as db:
+                        db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest(code), now() + 900))
+                    c = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=2)
+                    pg = c.new_page()
+                    pg.goto(f"{base}/#pair={code}", wait_until="networkidle")
+                    return c, pg
+
+                # 1. Mobile 390x844 verification
+                ctx, page = open_paired_page(390, 844, "mob-redesign-test")
+                console_errs = []
+                page_errs = []
+                page.on("console", lambda m: console_errs.append(m.text) if m.type == "error" else None)
+                page.on("pageerror", lambda e: page_errs.append(str(e)))
+                page.locator(".mc-home-page").wait_for(state="visible", timeout=10000)
+
+                # Verify /api/device/pair returns dual-channel app_pair_uri + cert_sha256
+                pair_data = page.evaluate("() => api('/api/device/pair', {})")
+                assert pair_data.get("code"), "missing pair code"
+                app_uri = pair_data.get("app_pair_uri", "")
+                assert app_uri.startswith("veeco://pair?"), f"unexpected app_pair_uri: {app_uri}"
+                assert "ts=https%3A%2F%2Fveeco-demo.tail1234.ts.net" in app_uri
+                assert f"fp={fp}" in app_uri
+                assert pair_data["terminal"]["lan_cert_sha256"] == fp
+                assert pair_data["terminal"]["bonjour_service"] == "_veeco._tcp"
+
+                def assert_mobile_invariants(label: str):
+                    metrics = page.evaluate(
+                        """() => {
+                            const visibleBareSelects = Array.from(document.querySelectorAll('select')).filter(el => {
+                                const cs = getComputedStyle(el);
+                                const r = el.getBoundingClientRect();
+                                return cs.display !== 'none' && cs.visibility !== 'hidden' && !el.classList.contains('sr-only') && r.width > 4 && r.height > 4;
+                            }).length;
+                            return {
+                                scrollWidth: document.documentElement.scrollWidth,
+                                innerWidth: window.innerWidth,
+                                visibleBareSelects,
+                            };
+                        }"""
+                    )
+                    assert metrics["scrollWidth"] <= metrics["innerWidth"] + 1, f"{label} overflow: {metrics}"
+                    assert metrics["visibleBareSelects"] == 0, f"{label} bare select: {metrics}"
+
+                # Verify 4-tab bar + legacy #mobileNav hidden
+                assert not page.locator("#mobileNav").is_visible()
+                assert page.locator("#mobileTabbarHost.mc-tabbar").is_visible()
+                assert page.locator("#mobileTabbarHost .mc-tab-btn").count() == 4
+                assert page.locator("#mobileTabbarHost .mc-tab-badge").inner_text().strip() == "4"
+
+                # Verify Action Deck includes workflow gate, agent_question, blocked, candidate
+                assert page.locator(".mc-action-deck").is_visible()
+                assert page.locator(".mc-action-card", has_text="外发日报审批流").is_visible()
+                assert page.locator(".mc-action-card", has_text="确认海外落地页首屏主标").is_visible()
+                assert page.locator(".mc-action-card", has_text="登录后台核对寄样审批").is_visible()
+                assert_mobile_invariants("mhome-light")
+                page.screenshot(path=str(shot_dir / "mobile_home_light.png"))
+
+                # Test attention filter includes workflow gate in feed rows
+                page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="attention"]').click()
+                assert page.locator('.mc-feed-row', has_text="外发日报审批流").is_visible()
+
+                # Switch back to all, approve workflow gate right from Action Deck
+                page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="all"]').click()
+                page.locator('.mc-action-card', has_text="外发日报审批流").locator('[data-cmd="todowfgateapprove"]').click()
+                page.locator('.mc-action-card', has_text="外发日报审批流").wait_for(state="detached", timeout=6000)
+
+                # Tab 3: Deliveries
+                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="mdeliveries"]').click()
+                page.locator(".mc-deliveries-page").wait_for(state="visible")
+                assert page.locator(".mc-deliv-card", has_text="Q4 竞品调研与功能矩阵报告").is_visible()
+                assert_mobile_invariants("mdeliveries-light")
+                page.screenshot(path=str(shot_dir / "mobile_deliveries_light.png"))
+
+                # Quick ack delivery
+                page.locator('.mc-deliv-card [data-cmd="mackdelivery"]').first.click()
+                page.locator('.mc-deliv-card', has_text="已验收").first.wait_for(state="visible", timeout=6000)
+
+                # Tab 4: Terminal & Tools (Light)
+                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="mterminal"]').click()
+                page.locator(".mc-terminal-page").wait_for(state="visible")
+                assert page.locator(".mc-term-hero", has_text="veeco-demo.tail1234.ts.net").is_visible()
+                assert page.locator(".mc-term-hero", has_text=fp[:16]).is_visible()
+                assert page.locator(".mc-tool-grid .mc-tool-tile").count() == 10
+                assert_mobile_invariants("mterminal-light")
+                page.screenshot(path=str(shot_dir / "mobile_terminal_light.png"))
+
+                # Toggle Dark theme on Terminal tab & check Home dark
+                page.locator('.mc-terminal-page [data-cmd="toggletheme"]').click()
+                assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+                assert_mobile_invariants("mterminal-dark")
+                page.screenshot(path=str(shot_dir / "mobile_terminal_dark.png"))
+
+                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="mhome"]').click()
+                page.locator(".mc-home-page").wait_for(state="visible")
+                assert_mobile_invariants("mhome-dark")
+                page.screenshot(path=str(shot_dir / "mobile_home_dark.png"))
+
+                # Tab 2: Agent Chat
+                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="page"][data-key="agent"]').click()
+                page.locator(".agent-workspace").wait_for(state="visible")
+                assert page.locator("#mobileTabbarHost.mc-tabbar").is_visible()
+                assert_mobile_invariants("agent-dark")
+                page.screenshot(path=str(shot_dir / "mobile_agent_dark.png"))
+
+                # Test QR encoder for long dual-channel URI (Version 9-12)
+                qr_ok = page.evaluate(
+                    "(uri) => Boolean(window.__encodeQrMatrix && window.__encodeQrMatrix(uri))",
+                    app_uri,
+                )
+                assert qr_ok, f"QR encoder failed for dual-channel URI len={len(app_uri)}"
+
+                assert not console_errs, f"Mobile console errors: {console_errs}"
+                assert not page_errs, f"Mobile page errors: {page_errs}"
+                ctx.close()
+
+                # 2. Desktop Connect Mobile dual-QR modal verification
+                dctx, dpage = open_paired_page(1440, 900, "desk-connect-test")
+                d_errs = []
+                dpage.on("pageerror", lambda e: d_errs.append(str(e)))
+                dpage.locator('[data-cmd="connectmobile"]:visible').first.wait_for(state="visible", timeout=10000)
+                dpage.locator('[data-cmd="connectmobile"]:visible').first.click()
+                dpage.locator('#mobilePairQrCanvas').wait_for(state="visible", timeout=8000)
+                assert dpage.locator('.connect-qr-tab[data-qr-mode="app"]').is_visible()
+                dpage.locator('.connect-qr-tab[data-qr-mode="app"]').click()
+                assert dpage.locator('#mobilePairQrCaption', has_text="Veeco iOS App").is_visible()
+                dpage.screenshot(path=str(shot_dir / "desktop_connect_mobile.png"))
+                assert not d_errs, f"Desktop page errors: {d_errs}"
+                dctx.close()
+                browser.close()
+
+            print(f"MOBILE_REDESIGN_UI_OK shots={shot_dir}")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

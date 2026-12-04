@@ -3,8 +3,10 @@
 import hashlib
 import ipaddress
 import os
+import re
 import ssl
 import subprocess
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -90,3 +92,40 @@ def start_lan_https_thread(
     thread = threading.Thread(target=server.serve_forever, name="apliot-lan-https", daemon=True)
     thread.start()
     return server, url, ""
+
+
+def read_lan_cert_fingerprint(root: Path) -> str:
+    """Return SHA-256 hex digest of root/lan.crt DER bytes, or empty string if unavailable."""
+    cert = Path(root) / "lan.crt"
+    if not cert.is_file():
+        return ""
+    try:
+        pem = cert.read_text(encoding="utf-8")
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    except (OSError, ValueError):
+        return ""
+
+
+def start_bonjour_advertiser(hostname: str, port: int, *, fp: str = "") -> subprocess.Popen | None:
+    """Advertise _veeco._tcp over mDNS via macOS dns-sd (best-effort, shell=False)."""
+    if os.getenv("APLIOT_DISABLE_BONJOUR", "").strip() == "1":
+        return None
+    if sys.platform != "darwin":
+        return None
+    dns_sd = Path("/usr/bin/dns-sd")
+    if not dns_sd.is_file():
+        return None
+    safe_host = re.sub(r"[^A-Za-z0-9._-]+", "-", str(hostname or "mac").strip()).strip("-.")[:36] or "mac"
+    service_name = f"Veeco-{safe_host}"
+    clean_fp = re.sub(r"[^0-9a-fA-F]", "", str(fp or "")).lower()[:32]
+    txt = ["proto=https", f"port={int(port)}"]
+    if clean_fp:
+        txt.append(f"fp={clean_fp}")
+    try:
+        return subprocess.Popen(
+            [str(dns_sd), "-R", service_name, "_veeco._tcp", "local", str(int(port)), *txt],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None

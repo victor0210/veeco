@@ -2,7 +2,7 @@
 
 function encodeQrMatrix(text) {
   const bytes = new TextEncoder().encode(String(text || ''));
-  // ISO 18004 EC Level L (Versions 1..8): [totalCodewords, ecPerBlock, numBlocks, alignmentCoords]
+  // ISO 18004 EC Level L (Versions 1..12): [totalCodewords, ecPerBlock, numBlocks, alignmentCoords]
   const SPECS = [
     null,
     [26, 7, 1, []],
@@ -13,12 +13,17 @@ function encodeQrMatrix(text) {
     [172, 18, 2, [6, 34]],
     [196, 20, 2, [6, 22, 38]],
     [242, 24, 2, [6, 24, 42]],
+    [292, 30, 2, [6, 26, 46]],
+    [346, 18, 4, [6, 28, 50]],
+    [404, 20, 4, [6, 30, 54]],
+    [466, 24, 4, [6, 32, 58]],
   ];
   let ver = 0;
   for (let v = 1; v < SPECS.length; v++) {
     const [tot, ec, nb] = SPECS[v];
     const dataBytes = tot - ec * nb;
-    if (bytes.length <= dataBytes - 2) { ver = v; break; }
+    const overhead = v >= 10 ? 3 : 2;
+    if (bytes.length <= dataBytes - overhead) { ver = v; break; }
   }
   if (!ver) return null;
   const [totCw, ecPerBlock, numBlocks, align] = SPECS[ver];
@@ -53,7 +58,7 @@ function encodeQrMatrix(text) {
   const bits = [];
   const pushBits = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >> i) & 1); };
   pushBits(0b0100, 4); // Byte mode
-  pushBits(bytes.length, 8);
+  pushBits(bytes.length, ver >= 10 ? 16 : 8);
   for (const b of bytes) pushBits(b, 8);
   const maxBits = dataCw * 8;
   for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
@@ -268,6 +273,8 @@ window.__encodeQrMatrix = encodeQrMatrix;
 const mobileCodexState = {
   drawerOpen: false,
   filter: 'all', // 'all' | 'terminal' | 'attention'
+  deliveryFilter: 'unacked', // 'unacked' | 'all' | 'artifacts'
+  actionDeckExpanded: false,
   sortMode: 'time', // 'time' | 'priority' | 'org'
   showArchived: false,
   collapsedGroups: new Set(),
@@ -296,12 +303,33 @@ function isMobileViewport() {
   return window.matchMedia('(max-width: 760px)').matches;
 }
 
+function mobileNativeConn() {
+  return (typeof window !== 'undefined' && window.__apliotMobileConnState && typeof window.__apliotMobileConnState === 'object')
+    ? window.__apliotMobileConnState
+    : null;
+}
+
+function mobileActiveChannelMeta(term) {
+  const nc = mobileNativeConn();
+  if (nc && nc.channel) {
+    const ch = String(nc.channel).toLowerCase();
+    if (ch === 'tailscale') return { kind: 'tailscale', label: 'Tailscale 远程', tone: 'remote' };
+    if (ch === 'lan' || ch === 'bonjour') return { kind: 'lan', label: ch === 'bonjour' ? '局域网自动发现' : '局域网直连', tone: 'ok' };
+  }
+  const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname.toLowerCase() : '';
+  if (host.endsWith('.ts.net')) return { kind: 'tailscale', label: 'Tailscale 远程', tone: 'remote' };
+  if (host && host !== '127.0.0.1' && host !== 'localhost') return { kind: 'lan', label: '局域网 HTTPS', tone: 'ok' };
+  if (term?.tailscale_url) return { kind: 'dual', label: '局域网 + 远程就绪', tone: 'ok' };
+  if (term?.lan_listening) return { kind: 'lan', label: '局域网就绪', tone: 'ok' };
+  return { kind: 'local', label: '本机终端', tone: 'muted' };
+}
+
 function terminalInfo() {
   const t = (typeof data !== 'undefined' && data?.terminal) || null;
   const host = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '127.0.0.1';
   const agents = Array.isArray(t?.agents) ? t.agents : (Array.isArray(data?.agents) ? data.agents : []);
   const cu = t?.computer_use_enabled ?? Boolean(data?.computer_use?.enabled);
-  return {
+  const base = {
     hostname: t?.hostname || host,
     lan_ip: t?.lan_ip || '',
     display_addr: t?.display_addr || host || '本机终端',
@@ -310,8 +338,14 @@ function terminalInfo() {
     computer_use_enabled: Boolean(cu),
     artifacts_ready: t?.artifacts_ready !== false,
     lan_url: t?.lan_url || '',
+    lan_listening: Boolean(t?.lan_listening),
+    lan_cert_sha256: t?.lan_cert_sha256 || '',
+    bonjour_service: t?.bonjour_service || '',
+    tailscale_url: t?.tailscale_url || '',
     local_url: t?.local_url || '',
   };
+  base.channel = mobileActiveChannelMeta(base);
+  return base;
 }
 
 function terminalDisplayAddr() {
@@ -346,6 +380,8 @@ function mobileFeedItems() {
     const isBlocked = t.status === 'blocked';
     const isReview = t.status === 'done' && !t.acked_at;
     const isWait = t.status === 'waiting' || t.status === 'paused';
+    const isQuestion = t.status === 'waiting' && t.reason === 'agent_question';
+    const isPlanConfirm = t.status === 'waiting' && t.reason === 'plan_confirm';
     const isRunning = ['queued', 'running', 'publishing'].includes(t.status);
     const needsAttention = !isArch && (isBlocked || isReview || isWait);
     out.push({
@@ -355,11 +391,14 @@ function mobileFeedItems() {
       line: t.line,
       lineLabel: lineName(t.line),
       status: t.status,
+      reason: String(t.reason || ''),
       priority: Number(t.priority ?? 1),
       ts: Number(t.delivered_at || t.updated || t.created || 0),
       needsAttention,
       isBlocked,
       isReview,
+      isQuestion,
+      isPlanConfirm,
       isRunning,
       collabCount: Number(t.collab_count || 0),
       artifactsCount: Number(t.artifacts_count || 0),
@@ -378,17 +417,50 @@ function mobileFeedItems() {
       line: c.line,
       lineLabel: lineName(c.line),
       status: 'candidate',
+      reason: '',
       priority: 2,
       ts: Number(c.created || 0),
       needsAttention: !isArch,
       isBlocked: false,
       isReview: false,
+      isQuestion: false,
+      isPlanConfirm: false,
       isRunning: false,
       collabCount: 0,
       artifactsCount: 0,
       archivedAt: Number(c.archived_at || 0),
       tone: isArch ? 'muted' : 'cand',
     });
+  }
+
+  if (!wantArch) {
+    for (const g of (data.pending_workflow_gates || [])) {
+      if (!g || !g.run_id) continue;
+      if (line && g.line && g.line !== line) continue;
+      out.push({
+        kind: 'workflow_gate',
+        id: g.workflow_id || g.run_id,
+        runId: g.run_id,
+        revision: Number(g.revision || 1),
+        title: g.workflow_name || g.title || '工作流审核门禁',
+        line: g.line || '',
+        lineLabel: g.line ? lineName(g.line) : '工作流',
+        status: 'waiting_gate',
+        reason: String(g.gate_prompt || g.node_title || '待人工审核放行'),
+        priority: 3,
+        ts: Number(g.updated || g.created || 0),
+        needsAttention: true,
+        isBlocked: false,
+        isReview: false,
+        isQuestion: false,
+        isPlanConfirm: false,
+        isRunning: false,
+        collabCount: 0,
+        artifactsCount: 0,
+        archivedAt: 0,
+        tone: 'warn',
+      });
+    }
   }
 
   for (const th of scoped(data.agent_threads || [])) {
@@ -471,20 +543,145 @@ function renderMobileRowRight(it) {
     return `<span class="mc-row-meta"><span class="mc-row-tag">恢复</span></span>`;
   }
   const parts = [];
-  if (it.kind === 'candidate') parts.push('<span class="mc-row-badge is-cand">待确认</span>');
+  if (it.kind === 'workflow_gate') parts.push('<span class="mc-row-badge is-warn">待审核</span>');
+  else if (it.kind === 'candidate') parts.push('<span class="mc-row-badge is-cand">待确认</span>');
   else if (it.kind === 'thread') parts.push('<span class="mc-row-tag">对话</span>');
-  else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需处理</span>');
+  else if (it.isQuestion) parts.push('<span class="mc-row-badge is-warn">待回答</span>');
+  else if (it.isPlanConfirm) parts.push('<span class="mc-row-badge is-cand">待批计划</span>');
+  else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需接管</span>');
   else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
   else if (it.isRunning) parts.push('<span class="mc-row-badge is-run">进行中</span>');
   if (it.collabCount > 0) parts.push(`<span class="mc-row-branch" title="存在协作关联">${ICONS.branch}</span>`);
   return parts.length ? `<span class="mc-row-meta">${parts.join('')}</span>` : '';
 }
 
+function collectMobileActionDeck() {
+  if (!data) return [];
+  const cards = [];
+  const gates = (data.pending_workflow_gates || []).filter(g => g && g.run_id && (!line || !g.line || g.line === line));
+  for (const g of gates) {
+    cards.push({
+      kind: 'workflow_gate',
+      id: `${g.run_id}:${Number(g.revision || 1)}`,
+      openCmd: 'mwopengate',
+      openKey: String(g.workflow_id || ''),
+      tag: '流程门禁',
+      tone: 'warn',
+      title: g.workflow_name || g.title || '工作流审核点',
+      sub: g.gate_prompt || g.node_title || '上游节点已完成，等待人工放行',
+      lineLabel: g.line ? lineName(g.line) : '工作流',
+      primaryLabel: '放行继续',
+      primaryCmd: 'todowfgateapprove',
+      primaryKey: `${g.run_id}:${Number(g.revision || 1)}`,
+      secondaryLabel: '查看',
+      secondaryCmd: 'mwopengate',
+      secondaryKey: String(g.workflow_id || ''),
+    });
+  }
+  const tasks = scoped(data.tasks || []).filter(t => !t.archived_at);
+  for (const t of tasks) {
+    if (t.status === 'waiting' && t.reason === 'agent_question') {
+      cards.push({
+        kind: 'agent_question',
+        id: t.id,
+        openCmd: 'session',
+        openKey: `task:${t.id}`,
+        tag: '子代理提问',
+        tone: 'warn',
+        title: t.title,
+        sub: t.reason_text || '执行中遇到需要你拍板的问题',
+        lineLabel: lineName(t.line),
+        primaryLabel: '立即回复',
+        primaryCmd: 'session',
+        primaryKey: `task:${t.id}`,
+      });
+    } else if (t.status === 'waiting' && t.reason === 'plan_confirm') {
+      cards.push({
+        kind: 'plan_confirm',
+        id: t.id,
+        openCmd: 'session',
+        openKey: `task:${t.id}`,
+        tag: '待批计划',
+        tone: 'cand',
+        title: t.title,
+        sub: '只读调研已完成，请审阅执行方案后放行',
+        lineLabel: lineName(t.line),
+        primaryLabel: '审阅计划',
+        primaryCmd: 'session',
+        primaryKey: `task:${t.id}`,
+      });
+    } else if (t.status === 'blocked') {
+      cards.push({
+        kind: 'blocked',
+        id: t.id,
+        openCmd: 'session',
+        openKey: `task:${t.id}`,
+        tag: '需人工接管',
+        tone: 'danger',
+        title: t.title,
+        sub: t.error || t.reason || '任务已停靠，需要检查或接管',
+        lineLabel: lineName(t.line),
+        primaryLabel: '去处理',
+        primaryCmd: 'session',
+        primaryKey: `task:${t.id}`,
+      });
+    }
+  }
+  const cands = scoped(data.candidates || []).filter(c => !c.archived_at);
+  for (const c of cands) {
+    cards.push({
+      kind: 'candidate',
+      id: c.id,
+      openCmd: 'session',
+      openKey: `candidate:${c.id}`,
+      tag: '待确认任务',
+      tone: 'cand',
+      title: c.title,
+      sub: String(c.body || '').replace(/\s+/g, ' ').slice(0, 72) || '请确认是否启动执行',
+      lineLabel: lineName(c.line),
+      primaryLabel: '确认执行',
+      primaryCmd: 'confirm',
+      primaryKey: c.id,
+      secondaryLabel: '详情',
+      secondaryCmd: 'session',
+      secondaryKey: `candidate:${c.id}`,
+    });
+  }
+  return cards;
+}
+
+function renderMobileActionDeckHtml() {
+  if (mobileCodexState.showArchived || mobileCodexState.filter === 'terminal') return '';
+  const deck = collectMobileActionDeck();
+  if (!deck.length) return '';
+  const limit = mobileCodexState.actionDeckExpanded ? deck.length : 3;
+  const visible = deck.slice(0, limit);
+  const moreCount = deck.length - visible.length;
+  return `<section class="mc-action-deck" aria-label="待你拍板">`+
+    `<div class="mc-deck-head">`+
+      `<span class="mc-deck-title"><i class="mc-att-dot" aria-hidden="true"></i>待你拍板 (${deck.length})</span>`+
+      (deck.length > 3 ? `<button type="button" class="mc-deck-toggle" data-cmd="mdecktoggle">${mobileCodexState.actionDeckExpanded ? '收起' : `展开全部 +${moreCount}`}</button>` : '')+
+    `</div>`+
+    `<div class="mc-deck-list">`+
+      visible.map(card => `<article class="mc-action-card is-${card.tone}">`+
+        `<button type="button" class="mc-action-main" data-cmd="${card.openCmd}" data-key="${esc(card.openKey)}">`+
+          `<div class="mc-action-meta"><span class="mc-action-tag is-${card.tone}">${esc(card.tag)}</span><span class="mc-action-org truncate">${esc(card.lineLabel)}</span></div>`+
+          `<strong class="mc-action-title">${esc(card.title)}</strong>`+
+          (card.sub ? `<p class="mc-action-sub">${esc(card.sub)}</p>` : '')+
+        `</button>`+
+        `<div class="mc-action-foot">`+
+          (card.secondaryLabel ? `<button type="button" class="mc-action-btn is-secondary" data-cmd="${card.secondaryCmd}" data-key="${esc(card.secondaryKey)}">${esc(card.secondaryLabel)}</button>` : '')+
+          `<button type="button" class="mc-action-btn is-primary" data-cmd="${card.primaryCmd}" data-key="${esc(card.primaryKey)}">${esc(card.primaryLabel)}</button>`+
+        `</div>`+
+      `</article>`).join('')+
+    `</div>`+
+  `</section>`;
+}
+
 function mobileHomeView() {
   const term = terminalInfo();
   const items = mobileFeedItems();
   const grouped = groupMobileItems(items);
-  const g = groups();
   const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
   const attentionCount = (data?.candidates || []).filter(c => !c.archived_at && (!line || c.line === line)).length
     + pendingGates.length
@@ -496,8 +693,8 @@ function mobileHomeView() {
     ? grouped.map(grp => {
         const collapsed = mobileCodexState.collapsedGroups.has(grp.id);
         const rowsHtml = collapsed ? '' : grp.items.map(it => {
-          const actCmd = it.archivedAt ? 'unarchive' : 'session';
-          const actKey = `${it.kind}:${it.id}`;
+          const actCmd = it.archivedAt ? 'unarchive' : (it.kind === 'workflow_gate' ? 'mwopengate' : 'session');
+          const actKey = it.kind === 'workflow_gate' ? String(it.id || '') : `${it.kind}:${it.id}`;
           return `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
             `<span class="mc-row-left"><span class="mc-row-title truncate">${esc(it.title)}</span></span>`+
             `${renderMobileRowRight(it)}`+
@@ -520,16 +717,19 @@ function mobileHomeView() {
     ? `<div class="mc-term-card">`+
         `<div class="mc-term-card-main">`+
           `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.display_addr)}</span><i class="mc-term-pulse ${activeRunCount ? 'is-live' : ''}" aria-hidden="true"></i></span>`+
-          `<small>${esc(term.hostname)} · 在线引擎 ${esc((term.agents || []).map(a => names[a] || a).join(' / ') || '本机')}${term.computer_use_enabled ? ' · Cua 就绪' : ''}</small>`+
+          `<small>${esc(term.hostname)} · ${esc(term.channel?.label || '本机')} · 引擎 ${esc((term.agents || []).map(a => names[a] || a).join(' / ') || '本机')}${term.computer_use_enabled ? ' · Cua 就绪' : ''}</small>`+
         `</div>`+
         `<button type="button" class="mc-ghost-pill" data-cmd="mpairsheet">连接与配对</button>`+
       `</div>`
     : '';
 
+  const deckHtml = renderMobileActionDeckHtml();
+
   return `<div class="mc-page mc-home-page">`+
     `<header class="mc-topbar">`+
       `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
       `<button type="button" class="mc-title-btn ${mobileCodexState.activePopover === 'homemenu' ? 'is-open' : ''}" data-cmd="mhomemenu" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">`+
+        `<i class="mc-ch-dot is-${term.channel?.tone || 'muted'}" aria-hidden="true"></i>`+
         `<span>${mobileCodexState.showArchived ? '已归档' : (line ? esc(lineName(line)) : 'Veeco')}</span>`+
         `${ICONS.chevronDown}`+
       `</button>`+
@@ -544,7 +744,7 @@ function mobileHomeView() {
       (attentionCount ? `<button type="button" class="mc-filter-pill ${filterVal === 'attention' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="attention"><i class="mc-att-dot" aria-hidden="true"></i><span>待拍板 (${attentionCount})</span></button>` : '')+
       `<button type="button" class="mc-filter-pill" data-cmd="mode" data-key="office">${ICONS.office}<span>办公室${activeRunCount ? ` (${activeRunCount})` : ''}</span></button>`+
     `</div>`+
-    `<div class="mc-feed-scroll">${termBarHtml}${listHtml}</div>`+
+    `<div class="mc-feed-scroll">${termBarHtml}${deckHtml}${listHtml}</div>`+
     `<div class="mc-home-dock-wrap">`+
       `<div class="mc-home-dock">`+
         `<button type="button" class="mc-dock-plus" data-cmd="mattachmenu" data-key="home" aria-label="添加或快捷交办">${ICONS.plus}</button>`+
@@ -553,6 +753,188 @@ function mobileHomeView() {
       `</div>`+
     `</div>`+
   `</div>`;
+}
+
+function mobileDeliveriesView() {
+  const allDone = scoped(data?.tasks || [])
+    .filter(t => !t.archived_at && t.status === 'done')
+    .sort((a, b) => Number(b.delivered_at || b.updated || 0) - Number(a.delivered_at || a.updated || 0));
+  const unacked = allDone.filter(t => !t.acked_at);
+  const withArts = allDone.filter(t => Number(t.artifacts_count || 0) > 0);
+  let curFilter = mobileCodexState.deliveryFilter || 'unacked';
+  if (curFilter === 'unacked' && !unacked.length && allDone.length) curFilter = 'all';
+  const items = curFilter === 'unacked' ? unacked : (curFilter === 'artifacts' ? withArts : allDone);
+
+  const cardsHtml = items.length
+    ? items.map(t => {
+        const isNew = !t.acked_at;
+        const snippet = String(t.delivery_summary || t.summary || t.body || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+        const tsTxt = typeof relativeTime === 'function' ? relativeTime(t.delivered_at || t.updated) : '';
+        const artCount = Number(t.artifacts_count || 0);
+        return `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
+          `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
+            `<div class="mc-deliv-meta">`+
+              `<span class="mc-deliv-org truncate">${esc(lineName(t.line))}</span>`+
+              `<span class="mc-deliv-right">`+
+                (artCount > 0 ? `<span class="mc-row-badge">${artCount} 个产物</span>` : '')+
+                (isNew ? '<span class="mc-row-badge is-ok">新交付</span>' : '<span class="mc-row-tag">已验收</span>')+
+              `</span>`+
+            `</div>`+
+            `<strong class="mc-deliv-title">${esc(t.title)}</strong>`+
+            (snippet ? `<p class="mc-deliv-excerpt">${esc(snippet)}</p>` : '')+
+            (tsTxt ? `<span class="mc-deliv-time">${esc(tsTxt)}</span>` : '')+
+          `</button>`+
+          (isNew ? `<div class="mc-deliv-foot">`+
+            `<button type="button" class="mc-action-btn is-secondary" data-cmd="session" data-key="task:${esc(t.id)}">阅读交付</button>`+
+            `<button type="button" class="mc-action-btn is-primary" data-cmd="mackdelivery" data-key="${esc(t.id)}">${ICONS.check} 验收通过</button>`+
+          `</div>` : '')+
+        `</article>`;
+      }).join('')
+    : `<div class="mc-empty">`+
+        `<strong>${curFilter === 'unacked' ? '所有交付均已验收' : (curFilter === 'artifacts' ? '暂无带产物的交付' : '还没有完成的交付')}</strong>`+
+        `<p>桌面端完成任务后，交付报告与可点开的 HTML 原型会自动汇总在这里。</p>`+
+        `<button type="button" class="mc-empty-btn" data-cmd="artifacts">打开产物文件库</button>`+
+      `</div>`;
+
+  return `<div class="mc-page mc-deliveries-page">`+
+    `<header class="mc-topbar">`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
+      `<span class="mc-topbar-label">交付与产物</span>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="artifacts" aria-label="产物文件库">${ICONS.folder}</button>`+
+    `</header>`+
+    `<div class="mc-filter-bar" role="tablist" aria-label="交付筛选">`+
+      `<button type="button" class="mc-filter-pill ${curFilter === 'unacked' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="unacked">待验收${unacked.length ? ` (${unacked.length})` : ''}</button>`+
+      `<button type="button" class="mc-filter-pill ${curFilter === 'all' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="all">全部交付 (${allDone.length})</button>`+
+      `<button type="button" class="mc-filter-pill ${curFilter === 'artifacts' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="artifacts">含产物 (${withArts.length})</button>`+
+    `</div>`+
+    `<div class="mc-sub-scroll">${cardsHtml}</div>`+
+  `</div>`;
+}
+
+function mobileTerminalView() {
+  const term = terminalInfo();
+  const nc = mobileNativeConn();
+  const isIosApp = Boolean(typeof window !== 'undefined' && window.apliotNative?.isNative && window.apliotNative?.platform === 'ios');
+  const activeRunCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
+  const enginesTxt = (term.agents || []).length ? term.agents.map(a => names[a] || a).join(' · ') : '本机默认';
+  const isDark = currentTheme() === 'dark';
+  const tools = [
+    { label: '像素办公室', desc: activeRunCount ? `${activeRunCount} 项进行中` : '查看工位实时状态', cmd: 'page', key: 'office', icon: ICONS.office },
+    { label: '我的工作流', desc: '审核门禁与自动流程', cmd: 'page', key: 'workflow', icon: ICONS.branch },
+    { label: '我的待办', desc: '全局待办与决策清单', cmd: 'page', key: 'today', icon: ICONS.inbox },
+    { label: '定时任务', desc: '周期巡检与提醒', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
+    { label: '长期目标', desc: '里程碑与任务拆解', cmd: 'page', key: 'projects', icon: ICONS.target },
+    { label: 'Skills 技能', desc: '已装技能与模板', cmd: 'page', key: 'skills', icon: ICONS.skills },
+    { label: '知识库', desc: '组织线资料与同步', cmd: 'page', key: 'knowledge', icon: ICONS.book },
+    { label: '产物文件库', desc: '浏览交付与原型', cmd: 'artifacts', key: '', icon: ICONS.folder },
+    { label: '皮肤市场', desc: '工位外观与主题', cmd: 'page', key: 'skins', icon: ICONS.palette },
+    { label: '接入与设置', desc: '模型、渠道与用量', cmd: 'page', key: 'settings', icon: ICONS.settings },
+  ];
+
+  const nativeControlsHtml = isIosApp
+    ? `<div class="mc-term-native-bar">`+
+        `<button type="button" class="mc-action-btn is-primary" data-cmd="mnativescan">${ICONS.camera} 扫码绑定终端</button>`+
+        `<button type="button" class="mc-action-btn is-secondary" data-cmd="mnativeswitch" data-key="auto">自动切通道</button>`+
+      `</div>`
+    : '';
+
+  return `<div class="mc-page mc-terminal-page">`+
+    `<header class="mc-topbar">`+
+      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
+      `<span class="mc-topbar-label">终端与工具</span>`+
+      `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${isDark ? '切换浅色模式' : '切换暗色模式'}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
+    `</header>`+
+    `<div class="mc-sub-scroll">`+
+      `<section class="mc-term-hero" aria-label="桌面终端连接状态">`+
+        `<div class="mc-term-hero-top">`+
+          `<div class="mc-term-hero-id">`+
+            `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.hostname || term.display_addr)}</span></span>`+
+            `<span class="mc-ch-pill is-${term.channel?.tone || 'muted'}"><i class="mc-ch-dot is-${term.channel?.tone || 'muted'}" aria-hidden="true"></i>${esc(term.channel?.label || '本机')}</span>`+
+          `</div>`+
+          `<small class="mc-term-engines">在线引擎：${esc(enginesTxt)}${term.computer_use_enabled ? ' · Cua 就绪' : ''}${activeRunCount ? ` · ${activeRunCount} 个任务执行中` : ''}</small>`+
+        `</div>`+
+        `<div class="mc-term-channels">`+
+          `<div class="mc-term-ch-row">`+
+            `<span class="mc-term-ch-k">局域网直连</span>`+
+            `<span class="mc-term-ch-v mono truncate">${esc(term.lan_url || '未检测到 Wi-Fi IP')}</span>`+
+          `</div>`+
+          `<div class="mc-term-ch-row">`+
+            `<span class="mc-term-ch-k">外出远程 (Tailscale)</span>`+
+            `<span class="mc-term-ch-v ${term.tailscale_url ? 'mono' : ''} truncate">${esc(term.tailscale_url || '未登录 Tailscale 私网')}</span>`+
+          `</div>`+
+          (term.lan_cert_sha256 ? `<div class="mc-term-ch-row">`+
+            `<span class="mc-term-ch-k">TLS 证书指纹</span>`+
+            `<span class="mc-term-ch-v mono truncate">${esc(term.lan_cert_sha256.slice(0, 20))}…${nc?.pinned ? ' · 已 Pin' : ''}</span>`+
+          `</div>` : '')+
+        `</div>`+
+        `<div class="mc-term-actions">`+
+          `<button type="button" class="mc-action-btn is-secondary" data-cmd="mpairsheet">${ICONS.link} 配对与切换</button>`+
+          `<button type="button" class="mc-action-btn is-secondary" data-cmd="mremotetakeover">${ICONS.eye} 远程接管</button>`+
+          `<button type="button" class="mc-action-btn is-secondary" data-cmd="menurefresh">${ICONS.refresh} 刷新</button>`+
+        `</div>`+
+        nativeControlsHtml+
+        `<p class="mc-term-note">数据与执行均保留在你的 Mac 本机；外出 4G/5G 回连需保持 Mac 开机联网不休眠。</p>`+
+      `</section>`+
+      `<div class="mc-sec-heading">更多工作台模块</div>`+
+      `<div class="mc-tool-grid">`+
+        tools.map(tl => `<button type="button" class="mc-tool-tile" data-cmd="${tl.cmd}" data-key="${esc(tl.key)}">`+
+          `<span class="mc-tool-tile-ico">${tl.icon}</span>`+
+          `<span class="mc-tool-tile-txt"><strong>${esc(tl.label)}</strong><small>${esc(tl.desc)}</small></span>`+
+        `</button>`).join('')+
+      `</div>`+
+    `</div>`+
+  `</div>`;
+}
+
+function renderMobileTabbar() {
+  if (typeof document === 'undefined') return;
+  let host = document.getElementById('mobileTabbarHost');
+  const isMob = isMobileViewport();
+  const hideOnPage = page === 'session' || page === 'mcompose' || Boolean(typeof detailId !== 'undefined' && detailId);
+  const showBar = Boolean(data && isMob && !hideOnPage);
+  document.body.classList.toggle('mc-has-tabbar', showBar);
+  if (!showBar) {
+    if (host) {
+      host.hidden = true;
+      host.innerHTML = '';
+    }
+    return;
+  }
+  if (!host) {
+    host = document.createElement('nav');
+    host.id = 'mobileTabbarHost';
+    host.className = 'mc-tabbar';
+    host.setAttribute('aria-label', '移动主导航');
+    document.body.appendChild(host);
+  }
+  const term = terminalInfo();
+  const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
+  const attentionCount = (data?.candidates || []).filter(c => !c.archived_at && (!line || c.line === line)).length
+    + pendingGates.length
+    + (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && (t.status === 'blocked' || (t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')))).length;
+  const unackedCount = (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && t.status === 'done' && !t.acked_at).length;
+  const activeTab = page === 'mhome' ? 'mhome'
+    : (page === 'agent' ? 'agent'
+    : (page === 'mdeliveries' ? 'mdeliveries'
+    : (page === 'mterminal' ? 'mterminal' : 'mterminal')));
+  const tabs = [
+    { id: 'mhome', label: '待拍板', cmd: 'mhome', key: '', icon: ICONS.inbox, badge: attentionCount },
+    { id: 'agent', label: '对话', cmd: 'page', key: 'agent', icon: ICONS.chat, badge: 0 },
+    { id: 'mdeliveries', label: '交付', cmd: 'mdeliveries', key: '', icon: ICONS.fileText, badge: unackedCount, dotOnly: true },
+    { id: 'mterminal', label: '终端', cmd: 'mterminal', key: '', icon: ICONS.laptop, channelTone: term.channel?.tone || 'muted' },
+  ];
+  host.hidden = false;
+  host.innerHTML = tabs.map(tb => {
+    const isAct = activeTab === tb.id;
+    let ind = '';
+    if (tb.badge > 0 && !tb.dotOnly) ind = `<span class="mc-tab-badge">${tb.badge > 99 ? '99+' : tb.badge}</span>`;
+    else if (tb.badge > 0 && tb.dotOnly) ind = `<i class="mc-tab-dot is-ok" aria-hidden="true"></i>`;
+    else if (tb.channelTone) ind = `<i class="mc-tab-dot is-${tb.channelTone}" aria-hidden="true"></i>`;
+    return `<button type="button" class="mc-tab-btn ${isAct ? 'is-active' : ''}" data-cmd="${tb.cmd}" data-key="${esc(tb.key)}" aria-current="${isAct ? 'page' : 'false'}">`+
+      `<span class="mc-tab-ico">${tb.icon}${ind}</span>`+
+      `<span class="mc-tab-lbl">${esc(tb.label)}</span>`+
+    `</button>`;
+  }).join('');
 }
 
 function ensureComposeDefaults() {
@@ -763,7 +1145,8 @@ function renderMobilePopMenuHtml() {
       }
       items.push(`<button type="button" class="mc-pop-item" data-cmd="mviewoffice" data-key="${esc(kindItem + ':' + tid)}">${ICONS.office}<span>在像素办公室查看</span></button>`);
     }
-    items.push(`<button type="button" class="mc-pop-item" data-cmd="artifacts">${ICONS.folder}<span>产物文件库</span></button>`);
+    items.push(`<button type="button" class="mc-pop-item" data-cmd="artifacts">${ICONS.folder}<span>产物文件与原型</span></button>`);
+    items.push(`<button type="button" class="mc-pop-item" data-cmd="mremotetakeover">${ICONS.eye}<span>浏览器与远程接管</span></button>`);
     if (t) {
       if (['paused', 'waiting', 'blocked'].includes(t.status)) {
         items.push(`<button type="button" class="mc-pop-item" data-cmd="msesact" data-key="resume">${ICONS.play}<span>恢复执行</span></button>`);
@@ -878,8 +1261,10 @@ function openMobilePairSheet() {
     `</div>`+
     `<div class="mc-pair-hero">`+
       `<div class="mc-pair-badge">${ICONS.laptop}<span>${esc(term.display_addr)}</span></div>`+
-      `<p class="mc-sheet-sub">主机 ${esc(term.hostname)} · 引擎 ${esc(enginesTxt)}${term.computer_use_enabled ? ' · Cua 就绪' : ''}</p>`+
-      (term.lan_url ? `<p class="mc-pair-url mono">${esc(term.lan_url)}</p>` : '')+
+      `<p class="mc-sheet-sub">主机 ${esc(term.hostname)} · ${esc(term.channel?.label || '本机')} · 引擎 ${esc(enginesTxt)}${term.computer_use_enabled ? ' · Cua 就绪' : ''}</p>`+
+      (term.lan_url ? `<p class="mc-pair-url mono">局域网：${esc(term.lan_url)}</p>` : '')+
+      (term.tailscale_url ? `<p class="mc-pair-url mono">远程私网：${esc(term.tailscale_url)}</p>` : '')+
+      (term.lan_cert_sha256 ? `<p class="mc-sheet-sub mono">TLS SHA-256 ${esc(term.lan_cert_sha256.slice(0, 16))}…</p>` : '')+
     `</div>`+
     `<div class="mc-pair-gen">`+
       `<button type="button" class="mc-pill-secondary" data-cmd="mpairgen">生成新配对码（绑定手机）</button>`+
@@ -1037,8 +1422,61 @@ async function handleMobileCommand(cmd, key) {
     case 'mhome':
       closeMobileOverlays(true);
       page = 'mhome';
+      window.apliotNative?.haptic?.('selection')?.catch?.(() => {});
       render();
       if (typeof resetPageScroll === 'function') resetPageScroll();
+      return true;
+    case 'mdeliveries':
+      closeMobileOverlays(true);
+      page = 'mdeliveries';
+      window.apliotNative?.haptic?.('selection')?.catch?.(() => {});
+      render();
+      if (typeof resetPageScroll === 'function') resetPageScroll();
+      return true;
+    case 'mterminal':
+      closeMobileOverlays(true);
+      page = 'mterminal';
+      window.apliotNative?.haptic?.('selection')?.catch?.(() => {});
+      render();
+      if (typeof resetPageScroll === 'function') resetPageScroll();
+      return true;
+    case 'mdelivfilter':
+      mobileCodexState.deliveryFilter = ['unacked', 'all', 'artifacts'].includes(key) ? key : 'unacked';
+      render();
+      return true;
+    case 'mackdelivery': {
+      if (!key) return true;
+      await api('/api/task/ack', { id: key, acked: true });
+      window.apliotNative?.haptic?.('success')?.catch?.(() => {});
+      if (typeof refresh === 'function') await refresh(true);
+      else render();
+      toast('已标记交付验收通过');
+      return true;
+    }
+    case 'mdecktoggle':
+      mobileCodexState.actionDeckExpanded = !mobileCodexState.actionDeckExpanded;
+      render();
+      return true;
+    case 'mremotetakeover':
+      closeMobileOverlays(true);
+      if (typeof settingsSection !== 'undefined') settingsSection = 'set-sec-devices';
+      page = 'settings';
+      render();
+      if (typeof resetPageScroll === 'function') resetPageScroll();
+      return true;
+    case 'mnativescan':
+      closeMobileOverlays(true);
+      if (window.apliotNative?.scanPairQr) {
+        await window.apliotNative.scanPairQr().catch(err => toast(err?.message || '无法打开原生扫码'));
+      } else {
+        openMobilePairSheet();
+      }
+      return true;
+    case 'mnativeswitch':
+      if (window.apliotNative?.switchEndpoint) {
+        await window.apliotNative.switchEndpoint(key || 'auto').catch(err => toast(err?.message || '切换通道失败'));
+        toast('正在重新探测最优连接通道');
+      }
       return true;
     case 'mopendrawer':
       mobileCodexState.activePopover = '';
@@ -1290,11 +1728,18 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     }
   });
 
+  window.onVeecoMobileConnection = function onVeecoMobileConnection() {
+    if (typeof render === 'function' && typeof data !== 'undefined' && data && isMobileViewport()) {
+      render();
+    }
+  };
+
   window.addEventListener('resize', () => {
-    if (!isMobileViewport() && (page === 'mhome' || page === 'mcompose' || mobileCodexState.drawerOpen || mobileCodexState.activePopover)) {
+    const isMobPage = page === 'mhome' || page === 'mcompose' || page === 'mdeliveries' || page === 'mterminal';
+    if (!isMobileViewport() && (isMobPage || mobileCodexState.drawerOpen || mobileCodexState.activePopover)) {
       mobileCodexState.drawerOpen = false;
       mobileCodexState.activePopover = '';
-      if (page === 'mhome' || page === 'mcompose') {
+      if (isMobPage) {
         page = 'agent';
         if (typeof ensureActiveThread === 'function') {
           ensureActiveThread(false, false).then(() => {
@@ -1303,7 +1748,10 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
           });
         }
       }
+      if (typeof renderMobileTabbar === 'function') renderMobileTabbar();
       if (typeof render === 'function' && data) render();
+    } else if (typeof renderMobileTabbar === 'function' && typeof data !== 'undefined' && data) {
+      renderMobileTabbar();
     }
   });
 }

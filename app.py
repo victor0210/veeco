@@ -145,10 +145,10 @@ def main():
         _start_daemon("grok", "workbench.grok", "grok_loop")
         _start_daemon("triage", "workbench.triage", "triage_loop")
         _start_daemon("source_poll", "workbench.sources", "poll_loop")
-    lan_state = {"server": None}
+    lan_state = {"server": None, "bonjour": None}
     def _start_lan_listener():
         try:
-            from workbench.lan_tls import ensure_lan_cert, start_lan_https_thread
+            from workbench.lan_tls import ensure_lan_cert, start_bonjour_advertiser, start_lan_https_thread
             lan_ip = _detect_lan_ip()
             if not lan_ip:
                 set_lan_listener_status(False, "", 8766, "未检测到局域网 IP")
@@ -159,8 +159,12 @@ def main():
                 lan_ip, 8766, lan_ctx, handler(store, True, local_desktop=False)
             )
             lan_state["server"] = lan_srv
-            set_lan_listener_status(bool(lan_srv), lan_url, 8766, lan_err)
+            set_lan_listener_status(bool(lan_srv), lan_url, 8766, lan_err, cert_sha256=_fp if lan_srv else "")
             if lan_srv:
+                import socket as _sock
+                lan_state["bonjour"] = start_bonjour_advertiser(
+                    _sock.gethostname().removesuffix(".local"), 8766, fp=_fp
+                )
                 set_subsystem_health("lan_https", "ok", lan_url)
                 print(f"Veeco LAN HTTPS listening on {lan_url}", flush=True)
             elif lan_err:
@@ -187,6 +191,13 @@ def main():
             mcp_hub.HUB_POOL.close_all()
         except Exception:
             pass
+        bonjour_proc = lan_state.get("bonjour")
+        if bonjour_proc is not None and bonjour_proc.poll() is None:
+            try:
+                bonjour_proc.terminate()
+                bonjour_proc.wait(timeout=3)
+            except Exception:
+                pass
         lan_server = lan_state.get("server")
         if lan_server is not None:
             set_lan_listener_status(False, "", 8766, "")

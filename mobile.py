@@ -66,7 +66,7 @@ def main():
     for func in (loop,poll_loop,triage_loop,grok_loop,notify_loop,sync_loop,weekly_loop):
         threading.Thread(target=func,args=(store,stop),daemon=True).start()
     threading.Thread(target=lan.serve_forever,daemon=True).start()
-    set_lan_listener_status(True, mobile, 8766, "")
+    set_lan_listener_status(True, mobile, 8766, "", cert_sha256=fp)
     make_pair(store,mobile)
     print("电脑 "+local+" · 手机 "+mobile+" · 证书 SHA-256 "+fp,flush=True)
     try:

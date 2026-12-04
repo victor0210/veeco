@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 .code-review-graph/
 macos/build/
+ios/build/
 .taste-skill/
 outputs/
 desktop/electron/node_modules/

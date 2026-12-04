@@ -17,7 +17,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from . import (agent_core, agent_quota, agy_core, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
                followup_hints, goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
@@ -28,13 +28,13 @@ from .agents import (available, cancel_task_process, computer_use_capabilities, 
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
 from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,infer_flow,ingest,
-                    is_valid_agent_spec,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
+                    is_valid_agent_spec,line_last_exec_map,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_line_last_exec,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
 STATIC = Path(__file__).resolve().parent.parent/"static"
 
 
 _LAN_IP_CACHE = {"ts": 0.0, "ip": ""}
-_LAN_STATUS = {"listening": False, "url": "", "port": 8766, "error": ""}
+_LAN_STATUS = {"listening": False, "url": "", "port": 8766, "error": "", "cert_sha256": ""}
 _SUBSYSTEM_LOCK = threading.Lock()
 _SUBSYSTEM_HEALTH: dict[str, dict] = {}
 
@@ -63,11 +63,19 @@ def get_subsystem_health() -> dict[str, dict]:
         return {k: dict(v) for k, v in _SUBSYSTEM_HEALTH.items()}
 
 
-def set_lan_listener_status(listening: bool, url: str = "", port: int = 8766, error: str = ""):
+def set_lan_listener_status(
+    listening: bool,
+    url: str = "",
+    port: int = 8766,
+    error: str = "",
+    cert_sha256: str = "",
+):
     _LAN_STATUS["listening"] = bool(listening)
     _LAN_STATUS["url"] = str(url or "")
     _LAN_STATUS["port"] = int(port or 8766)
     _LAN_STATUS["error"] = str(error or "")
+    if cert_sha256 or not listening:
+        _LAN_STATUS["cert_sha256"] = str(cert_sha256 or "").strip().lower()
 
 
 def _detect_lan_ip():
@@ -137,6 +145,13 @@ def _terminal_info(*, agents=None, cu_enabled=None):
                 tailscale_url = ts_file.read_text(encoding="utf-8").strip()
             except OSError:
                 tailscale_url = ""
+    cert_sha256 = str(_LAN_STATUS.get("cert_sha256") or "").strip().lower()
+    if not cert_sha256:
+        try:
+            from .lan_tls import read_lan_cert_fingerprint
+            cert_sha256 = read_lan_cert_fingerprint(Path(__file__).resolve().parent.parent / ".runtime")
+        except Exception:
+            cert_sha256 = ""
     return {
         "hostname": host,
         "lan_ip": lan_ip,
@@ -148,9 +163,28 @@ def _terminal_info(*, agents=None, cu_enabled=None):
         "lan_url": lan_url,
         "lan_listening": bool(_LAN_STATUS["listening"]),
         "lan_error": _LAN_STATUS["error"],
+        "lan_cert_sha256": cert_sha256,
+        "bonjour_service": "_veeco._tcp" if _LAN_STATUS["listening"] else "",
         "tailscale_url": tailscale_url,
         "local_url": "http://127.0.0.1:8765",
     }
+
+
+def _build_app_pair_uri(code: str, terminal: dict) -> str:
+    params: list[tuple[str, str]] = [("code", str(code or "").strip())]
+    host = str(terminal.get("hostname") or "").strip()
+    lan_url = str(terminal.get("lan_url") or "").strip().rstrip("/")
+    ts_url = str(terminal.get("tailscale_url") or "").strip().rstrip("/")
+    fp = str(terminal.get("lan_cert_sha256") or "").strip().lower()
+    if host:
+        params.append(("host", host[:64]))
+    if lan_url:
+        params.append(("lan", lan_url))
+    if ts_url:
+        params.append(("ts", ts_url))
+    if fp:
+        params.append(("fp", fp))
+    return "veeco://pair?" + urlencode(params)
 
 
 def cookie_values(headers, name):
@@ -2872,7 +2906,8 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif post and path == "/api/device/pair":
                         code=uid()
                         db.execute("INSERT INTO meta VALUES(?,?)",("pair:"+digest(code),now()+900))
-                        result={"code":code,"terminal":_terminal_info()}
+                        term = _terminal_info()
+                        result={"code":code,"terminal":term,"app_pair_uri":_build_app_pair_uri(code, term)}
                     elif post and path == "/api/device/revoke":
                         db.execute("DELETE FROM sessions WHERE id=? AND token!=?",(data["id"],session))
                         result={}

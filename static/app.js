@@ -221,23 +221,25 @@ function navSnapshot(){
   const draftAgent=isDraft?(activeThread?.execAgent||''):'';
   const draftParams=(isDraft&&typeof compactClientModelParams==='function')?compactClientModelParams(activeThread?.execParams):{};
   const key=[page,line||'',page==='today'?(tab||''):'',sk,sid,tid].join('|');
-  return {key,page,line:line||'',tab:tab||'candidates',sessionKind:sk,sessionId:sid,threadId:tid,...(draftAgent?{draftAgent}:{}),...(Object.keys(draftParams).length?{draftParams}:{})};
+  return {key,page,line:line||'',...(page==='agent'&&activeThread?{threadLine:activeThread.line||''}:{}),tab:tab||'candidates',sessionKind:sk,sessionId:sid,threadId:tid,...(draftAgent?{draftAgent}:{}),...(Object.keys(draftParams).length?{draftParams}:{})};
 }
 function persistNavSnapshot(snap){
   if(!snap)return;
   try{localStorage.setItem(NAV_STATE_KEY,JSON.stringify(snap));}catch{}
+  persistLastChatView(snap);
 }
 async function restorePersistedNavState(){
   if(navStateRestored||!data)return;
   navStateRestored=true;
+  lastChatView=loadPersistedLastChatView();
   let snap=null;
   try{snap=JSON.parse(localStorage.getItem(NAV_STATE_KEY)||'null');}catch{snap=null;}
   if(!snap||typeof snap!=='object')return;
   const isMob=typeof isMobileViewport==='function'&&isMobileViewport();
-  const validPages=new Set(['agent','session','office','workflow','skins','today','schedules','projects','skills','knowledge','usage','settings','mhome']);
+  const validPages=new Set(['agent','session','office','workflow','skins','today','schedules','projects','skills','knowledge','usage','settings','mhome','mdeliveries','mterminal']);
   let nextPage=String(snap.page||'').trim();
   if(!validPages.has(nextPage))return;
-  if(!isMob&&nextPage==='mhome')nextPage='agent';
+  if(!isMob&&(nextPage==='mhome'||nextPage==='mdeliveries'||nextPage==='mterminal'))nextPage='agent';
   if(snap.line&&(data.lines||[]).some(l=>l.id===snap.line))line=snap.line;
   else if(snap.line==='')line='';
   if(snap.tab)tab=String(snap.tab);
@@ -1213,8 +1215,8 @@ function toast(t){
   },3500);
 }
 let _imgLbCleanup=null;
-function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','dialog-line-modal','is-import','launch-wizard-modal','img-lightbox-modal','routing-profile-modal','session-trace-dialog');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');if(opts?.lineModal)modal.classList.add('dialog-line-modal');if(opts?.importMode)modal.classList.add('is-import');if(opts?.traceModal)modal.classList.add('session-trace-dialog');delete modal.dataset.material;delete modal.dataset.artifactTask;delete modal.dataset.traceTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
-function _clearModalInert(){$('#workspace').inert=false;$('#mobileNav').inert=false;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=false;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=false;}
+function show(title,body,opts={}){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}modal.classList.remove('sheet','assign-mode','review-step','art-modal','mc-bottom-sheet','dialog-compact','dialog-qr','dialog-jump','dialog-line-modal','is-import','launch-wizard-modal','img-lightbox-modal','routing-profile-modal','session-trace-dialog');if(opts?.compact)modal.classList.add('dialog-compact');if(opts?.qr)modal.classList.add('dialog-qr');if(opts?.jump)modal.classList.add('dialog-jump');if(opts?.lineModal)modal.classList.add('dialog-line-modal');if(opts?.importMode)modal.classList.add('is-import');if(opts?.traceModal)modal.classList.add('session-trace-dialog');delete modal.dataset.material;delete modal.dataset.artifactTask;delete modal.dataset.traceTask;$('#modalTitle').textContent=title;$('#modalBody').innerHTML=body+'<div class="feedback error" role="alert"></div>';if(!modal.open)modal.showModal();const autoEl=modal.querySelector('#modalBody [autofocus]');if(autoEl&&typeof autoEl.focus==='function'){autoEl.focus({preventScroll:true});}else if(document.activeElement===modal.querySelector('#close')){modal.focus({preventScroll:true});}$('#workspace').inert=true;$('#mobileNav').inert=true;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=true;const mt=document.getElementById('mobileTabbarHost');if(mt)mt.inert=true;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=true;}
+function _clearModalInert(){$('#workspace').inert=false;$('#mobileNav').inert=false;const dr=document.getElementById('mobileDrawerRoot');if(dr)dr.inert=false;const mt=document.getElementById('mobileTabbarHost');if(mt)mt.inert=false;const sm=document.getElementById('settingsModalRoot');if(sm)sm.inert=false;}
 function close(){if(_imgLbCleanup){_imgLbCleanup();_imgLbCleanup=null;}if(typeof closeApPicker==='function')closeApPicker();if(typeof closeItemMenu==='function')closeItemMenu();if(typeof closeMsgActionsMenu==='function')closeMsgActionsMenu();if(typeof closeAgentPlusMenu==='function')closeAgentPlusMenu();if(typeof closeOrgViewMenu==='function')closeOrgViewMenu();if(modal.open)modal.close();_clearModalInert();if(!detailId&&!canvasTask)editingTask=null;}
 function renderZoomableImageStageHtml(url,label){
   return '<div class="img-lb-stage is-loading" data-lb-stage="1"><img class="img-lb-img" src="'+esc(url)+'" alt="'+esc(label)+'" draggable="false"></div>';
@@ -4421,7 +4423,7 @@ function tryAcceptFollowupTabSuggestion(el,e){
   return true;
 }
 
-function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStream();liveTaskStreams.clear();_followupHintCache.clear();_followupHintInflight.clear();_followupHintResolved.clear();data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxReviewState=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();closeMsgActionsMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-file','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
+function login(){if(typeof closeTaskEventStream==='function')closeTaskEventStream();liveTaskStreams.clear();_followupHintCache.clear();_followupHintInflight.clear();_followupHintResolved.clear();data=null;settingsOpen=false;activeThread=null;canvasTask=null;detailId='';editingTask=null;sessionTarget=null;sessionTaskDetail=null;lastChatView=null;navHistory=[];navIdx=-1;if(typeof ctxPanelMode!=='undefined'){ctxPanelMode='home';ctxBrowserOpen=false;ctxFilePreview=null;ctxReviewState=null;ctxTasksExpanded=false;ctxFilesExpanded=false;}if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();closeOverviewPopover();closeItemMenu();closeOrgMenu();closeSessionMenu();closeMsgActionsMenu();if(typeof closeMobileOverlays==='function')closeMobileOverlays(true);document.body.classList.remove('mc-drawer-open');const dr=document.getElementById('mobileDrawerRoot');if(dr){dr.hidden=true;dr.innerHTML='';}if(typeof renderMobileTabbar==='function')renderMobileTabbar();const sm=document.getElementById('settingsModalRoot');if(sm){sm.hidden=true;sm.innerHTML='';}const tb=$('#appTitlebar');if(tb)tb.hidden=true;const sbMob=$('#sbMobileConnect');if(sbMob)sbMob.hidden=true;const cp=$('#contextSidePanel');if(cp)cp.hidden=true;$('#workspace')?.classList.remove('sidebar-collapsed','has-ctx-panel','has-ctx-file','has-ctx-browser','ctx-maximized');$('#sidebar').hidden=true;$('#mobileNav').hidden=true;$('#nav').hidden=true;const refEl=$('#refresh');if(refEl)refEl.hidden=true;setConnectionState('warn', '待配对', '请使用配对码或局域网链接完成设备授权');
   if(onMacLoopback){
     setConnectionState('warn', '本机工作台', '点击重新进入本机桌面工作台');
     root.innerHTML='<section class="login"><h1>在这台 Mac 上打开工作台</h1>'+hint('双击「打开电脑工作台.command」即可进入。')+button('重新进入','desktoplogin')+'</section>';return;
@@ -4480,27 +4482,60 @@ async function openConnectMobileModal(){
   const baseUrl=term.lan_url||term.tailscale_url||(term.lan_ip?'https://'+term.lan_ip+':8766':'');
   const cleanUrl=baseUrl?baseUrl.replace(/\/$/,''):'';
   const pairUrl=cleanUrl?(cleanUrl+'/#pair='+encodeURIComponent(r.code)):'';
+  const appUri=String(r.app_pair_uri||'').trim();
   const isLive=Boolean(term.lan_listening&&cleanUrl);
+  const hasTs=Boolean(term.tailscale_url);
   const statusBadge=isLive
     ?'<span class="pill-status pill-ok"><i class="pill-dot"></i>局域网 HTTPS :8766 已就绪</span>'
     :(cleanUrl?'<span class="pill-status pill-warn"><i class="pill-dot"></i>待确认局域网入口</span>':'<span class="pill-status pill-muted">未检测到局域网 Wi-Fi IP</span>');
-  const qrHtml=pairUrl
-    ?'<div class="qr-card"><canvas id="mobilePairQrCanvas" class="qr-canvas" width="184" height="184" aria-label="手机扫码连接二维码"></canvas><span class="qr-caption">用手机相机扫码直连并自动配对（15 分钟内一次有效）</span></div>'
+  const tsBadge=hasTs
+    ?'<span class="pill-status pill-ok"><i class="pill-dot"></i>Tailscale 外出私网已就绪</span>'
+    :'<span class="pill-status pill-muted">外出私网未登录</span>';
+  const defaultQrVal=pairUrl||appUri;
+  const qrTabs=(pairUrl&&appUri)
+    ?'<div class="connect-qr-tabs" role="tablist" aria-label="配对二维码类型">'
+      +'<button type="button" class="connect-qr-tab is-active" data-qr-mode="web" role="tab" aria-selected="true">Safari 网页扫码</button>'
+      +'<button type="button" class="connect-qr-tab" data-qr-mode="app" role="tab" aria-selected="false">Veeco iOS App 扫码</button>'
+    +'</div>'
+    :'';
+  const qrHtml=defaultQrVal
+    ?'<div class="qr-card">'+qrTabs+'<canvas id="mobilePairQrCanvas" class="qr-canvas" width="184" height="184" aria-label="手机扫码连接二维码"></canvas><span id="mobilePairQrCaption" class="qr-caption">用手机相机扫码直连并自动配对（15 分钟内一次有效）</span></div>'
     :'<div class="qr-empty">'+hint(term.lan_error||'请将 Mac 连接到 Wi-Fi 局域网，或通过 Tailscale HTTPS 访问本机服务。')+'</div>';
   const urlRow=cleanUrl
-    ?'<div class="connect-row"><div class="connect-kv"><small>手机访问地址</small><code id="mobileLanUrlVal" class="mono">'+esc(cleanUrl)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(cleanUrl)+'">复制链接</button></div>'
+    ?'<div class="connect-row"><div class="connect-kv"><small>局域网访问地址</small><code id="mobileLanUrlVal" class="mono">'+esc(cleanUrl)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(cleanUrl)+'">复制链接</button></div>'
+    :'';
+  const tsRow=hasTs
+    ?'<div class="connect-row"><div class="connect-kv"><small>Tailscale 外出远程入口（4G/5G 可连）</small><code class="mono">'+esc(term.tailscale_url)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(term.tailscale_url)+'">复制</button></div>'
+    :'';
+  const appRow=appUri
+    ?'<div class="connect-row"><div class="connect-kv"><small>Veeco App 一次绑定配置（含局域网 / Tailscale / 证书指纹）</small><code class="mono truncate">'+esc(appUri)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(appUri)+'">复制</button></div>'
     :'';
   const codeRow='<div class="connect-row"><div class="connect-kv"><small>一次性配对码（15 分钟有效）</small><code id="mobilePairCodeVal" class="mono connect-code">'+esc(r.code)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(r.code)+'">复制配对码</button></div>';
-  const tsRow=term.tailscale_url&&term.tailscale_url!==cleanUrl
-    ?'<div class="connect-row"><div class="connect-kv"><small>Tailscale 远程入口</small><code class="mono">'+esc(term.tailscale_url)+'</code></div><button type="button" class="btn-sm" data-copy-val="'+esc(term.tailscale_url)+'">复制</button></div>'
-    :'';
-  const tipsHtml='<ol class="connect-steps"><li>手机与 Mac 连接同一 Wi-Fi，扫码或 Safari 打开上方链接。</li><li>首次访问本机自签 HTTPS 证书时，点「显示详细信息 → 访问此网站」。</li><li>点 Safari 底部分享 →「添加到主屏幕」，即可全屏使用移动端工作台。</li></ol>';
+  const tipsHtml='<ol class="connect-steps"><li><strong>Veeco iOS App</strong>：切换上方「Veeco iOS App 扫码」一次绑定，自动锁定自签证书指纹，在家走局域网、出门自动切 Tailscale。</li><li><strong>Safari 网页免装版</strong>：同一 Wi-Fi 下扫码打开；首次自签证书点「显示详细信息 → 访问此网站」，添加到主屏幕即可。</li></ol>';
   const footer='<div class="modal-actions"><button type="button" class="btn-ghost" data-cmd="connectmobile">刷新配对码</button><button type="button" class="primary" data-close-modal="1">完成</button></div>';
-  show('连接手机端','<div class="connect-head">'+statusBadge+'<span class="hint">本机：'+esc(term.display_addr||term.hostname||'Mac')+'</span></div>'+qrHtml+urlRow+codeRow+tsRow+tipsHtml+footer,{qr:true});
+  show('连接手机端','<div class="connect-head">'+statusBadge+tsBadge+'<span class="hint">本机：'+esc(term.display_addr||term.hostname||'Mac')+'</span></div>'+qrHtml+urlRow+tsRow+appRow+codeRow+tipsHtml+footer,{qr:true});
   const cv=document.getElementById('mobilePairQrCanvas');
-  if(cv&&pairUrl&&typeof window.renderQrCanvas==='function'){
-    window.renderQrCanvas(cv,pairUrl);
+  const cap=document.getElementById('mobilePairQrCaption');
+  if(cv&&defaultQrVal&&typeof window.renderQrCanvas==='function'){
+    window.renderQrCanvas(cv,defaultQrVal);
   }
+  document.querySelectorAll('.connect-qr-tab').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const mode=btn.dataset.qrMode||'web';
+      document.querySelectorAll('.connect-qr-tab').forEach(x=>{
+        const act=x===btn;
+        x.classList.toggle('is-active',act);
+        x.setAttribute('aria-selected',act?'true':'false');
+      });
+      const val=mode==='app'?(appUri||pairUrl):(pairUrl||appUri);
+      if(cv&&val&&typeof window.renderQrCanvas==='function')window.renderQrCanvas(cv,val);
+      if(cap){
+        cap.textContent=mode==='app'
+          ?'用 Veeco iOS App 扫码：自动锁定证书指纹并同步局域网 + Tailscale 双通道'
+          :'用手机相机扫码直连并自动配对（15 分钟内一次有效）';
+      }
+    });
+  });
 }
 function openRenameModal(kind,id,currentTitle,modalTitle,placeholder,maxLen=180){
   show(modalTitle,form('renameform',field('名称','title',currentTitle||'',false,false,placeholder||'输入新名称…'),'保存',{compact:true}),{compact:true});

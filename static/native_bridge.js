@@ -125,6 +125,19 @@
     }
   };
 
+  window.__apliotMobileConnState = (host && host.connection && typeof host.connection === 'object')
+    ? { ...host.connection }
+    : null;
+
+  window.__apliotOnMobileConnection = function __apliotOnMobileConnection(payload) {
+    if (payload && typeof payload === 'object') {
+      window.__apliotMobileConnState = { ...payload };
+    }
+    if (typeof window !== 'undefined' && typeof window.onVeecoMobileConnection === 'function') {
+      window.onVeecoMobileConnection(window.__apliotMobileConnState);
+    }
+  };
+
   if (isNative && typeof host.onEvent === 'function') {
     host.onEvent((type, payload) => {
       if (type === 'browser-event') window.__apliotNativeBrowserEvent(payload);
@@ -182,6 +195,17 @@
     browserAnnotateSet: active => invoke('browserAnnotateSet', { active: Boolean(active) }),
     browserAnnotateState: () => invoke('browserAnnotateState', {}),
     browserPopupMenu: (items, x, y) => invoke('browserPopupMenu', { items: Array.isArray(items) ? items : [], x: Number(x || 0), y: Number(y || 0) }),
+    haptic: (style = 'light') => invoke('haptic', { style: String(style || 'light') }),
+    scanPairQr: () => invoke('scanPairQr', {}),
+    share: (title, text = '', url = '') => invoke('share', {
+      title: String(title || 'Veeco'),
+      text: String(text || ''),
+      url: String(url || ''),
+    }),
+    connectionInfo: () => invoke('connectionInfo', {}),
+    switchEndpoint: (mode = 'auto') => invoke('switchEndpoint', { mode: String(mode || 'auto') }),
+    requestPushPermission: () => invoke('requestPushPermission', {}),
+    voiceInput: () => invoke('voiceInput', {}),
   };
 
   if (typeof document !== 'undefined' && isNative) {
