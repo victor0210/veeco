@@ -368,7 +368,7 @@ function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
       if(!shouldRenderCard(key))return '';
       return renderInlineCard(c);
     }).filter(Boolean).join('');
-    bodyFlowHtml=`${traceHtml}<div class="msg-body">${markdown(msg.content)}</div>${cards?`<div class="inline-cards a2ui-cards-stack">${cards}</div>`:''}`;
+    bodyFlowHtml=`${traceHtml}<div class="msg-body">${markdown(msg.content,{suppressDiff:true})}</div>${cards?`<div class="inline-cards a2ui-cards-stack">${cards}</div>`:''}`;
   }
   const showModel=msg.model&&!['local-deterministic','briefing'].includes(msg.runtime);
   const rawCopyText=String(msg.content||'').trim();

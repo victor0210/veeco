@@ -100,6 +100,20 @@ test('markdown code and diff blocks show semantic language badges, file quick li
   assert.match(out,/<span class="tok-ctrl">for<\/span>/);
   assert.match(out,/<span class="tok-kw">in<\/span>/);
   assert.match(out,/<button type="button" class="md-diff-file-btn" data-cmd="ctxpreviewsrc" data-src-path="workbench\/handoff\.py" data-line-start="12"/);
+
+  const suppressed=box.markdown([
+    '改动说明：已更新 `workbench/handoff.py`。',
+    '',
+    '```diff',
+    '--- a/workbench/handoff.py',
+    '+++ b/workbench/handoff.py',
+    '@@ -10,2 +12,2 @@',
+    '-old_val = 1',
+    '+new_val = 2',
+    '```',
+  ].join('\n'),{suppressDiff:true});
+  assert.doesNotMatch(suppressed,/md-diff-card/);
+  assert.match(suppressed,/改动说明/);
 });
 
 test('markdown table assigns col-compact, col-wide, and alignment classes',()=>{

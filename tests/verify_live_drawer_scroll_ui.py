@@ -132,7 +132,7 @@ def main() -> None:
                 await refresh();
                 await openSession('task', tid);
             }""", done_tid)
-            page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
+            page.locator(".md-code-card").wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(160)
 
             light_checks = page.evaluate("""() => {
@@ -140,7 +140,7 @@ def main() -> None:
                 const sb = document.querySelector('.sidebar');
                 const rail = document.querySelector('.sb-rail');
                 const bubble = document.querySelector('.cf-user-pill');
-                const diffCard = document.querySelector('.md-diff-card');
+                const diffCount = document.querySelectorAll('.session-stream .md-diff-card').length;
                 const codeCard = document.querySelector('.md-code-card');
                 return {
                     rootBg: root ? getComputedStyle(root).backgroundColor : '',
@@ -148,7 +148,7 @@ def main() -> None:
                     railBg: rail ? getComputedStyle(rail).backgroundColor : '',
                     bubbleBg: bubble ? getComputedStyle(bubble).backgroundColor : '',
                     bubbleInk: bubble ? getComputedStyle(bubble).color : '',
-                    diffBg: diffCard ? getComputedStyle(diffCard).backgroundColor : '',
+                    diffCount,
                     codeBg: codeCard ? getComputedStyle(codeCard).backgroundColor : '',
                 };
             }""")
@@ -157,7 +157,7 @@ def main() -> None:
             assert light_checks["railBg"] == "rgb(247, 247, 248)", light_checks
             assert light_checks["bubbleBg"] == "rgb(13, 13, 13)", light_checks
             assert light_checks["bubbleInk"] == "rgb(255, 255, 255)", light_checks
-            assert light_checks["diffBg"] == "rgb(247, 247, 248)", light_checks
+            assert light_checks["diffCount"] == 0, light_checks
             assert light_checks["codeBg"] == "rgb(247, 247, 248)", light_checks
 
             page.screenshot(path=str(out_dir / "01_light_session_done.png"))
@@ -211,10 +211,11 @@ def main() -> None:
                 localStorage.setItem('apliot_bubble_skin', 'codex');
                 await openSession('task', tid);
             }""", done_tid)
-            page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
+            page.locator(".md-code-card").wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(140)
             typo_and_dark = page.evaluate("""() => {
-                const diffCard = document.querySelector('.md-diff-card');
+                const codeCard = document.querySelector('.md-code-card');
+                const diffCount = document.querySelectorAll('.session-stream .md-diff-card').length;
                 const prose = document.querySelector('.theater-msg-body.reading');
                 const h3 = document.querySelector('.theater-msg-body.reading .md-h3');
                 const ic = document.querySelector('.theater-msg-body.reading .md-inline-code');
@@ -223,7 +224,8 @@ def main() -> None:
                 const sr = stream ? stream.getBoundingClientRect() : null;
                 const cr = comp ? comp.getBoundingClientRect() : null;
                 return {
-                    darkDiffBg: diffCard ? getComputedStyle(diffCard).backgroundColor : '',
+                    darkCodeBg: codeCard ? getComputedStyle(codeCard).backgroundColor : '',
+                    diffCount,
                     proseColor: prose ? getComputedStyle(prose).color : '',
                     proseLh: prose ? parseFloat(getComputedStyle(prose).lineHeight) : 0,
                     h3Size: h3 ? parseFloat(getComputedStyle(h3).fontSize) : 0,
@@ -233,7 +235,8 @@ def main() -> None:
                     alignDiff: sr && cr ? Math.max(Math.abs(sr.left - cr.left), Math.abs(sr.right - cr.right)) : 99,
                 };
             }""")
-            assert typo_and_dark["darkDiffBg"] == "rgb(21, 21, 21)", typo_and_dark
+            assert typo_and_dark["darkCodeBg"] == "rgb(21, 21, 21)", typo_and_dark
+            assert typo_and_dark["diffCount"] == 0, typo_and_dark
             assert typo_and_dark["proseColor"] == "rgb(230, 230, 234)", typo_and_dark
             assert 22.0 <= typo_and_dark["proseLh"] <= 25.0, typo_and_dark
             assert typo_and_dark["h3Size"] >= 15.5 and typo_and_dark["h3MarginTop"] >= 20, typo_and_dark
@@ -263,7 +266,7 @@ def main() -> None:
                 await refresh();
                 await openSession('task', tid);
             }""", done_tid)
-            mob_page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
+            mob_page.locator(".md-code-card").wait_for(state="visible", timeout=10000)
             mob_overflow = mob_page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
             assert not mob_overflow, "mobile horizontal overflow detected"
             mob_page.screenshot(path=str(out_dir / "04_mobile_light_session.png"))

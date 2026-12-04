@@ -174,7 +174,7 @@ def main() -> None:
             assert deliv.locator('a[href^="file:"]').count() == 0
             assert deliv.locator('.md-code-card .md-code-file-btn[data-src-path="workbench/handoff.py"]').count() == 1
             assert deliv.locator(".md-code-card .tok-fn").count() >= 3
-            assert deliv.locator('.md-diff-card .md-diff-file-btn[data-src-path="workbench/handoff.py"]').count() == 1
+            assert deliv.locator('.md-diff-card').count() == 0
 
             sem_colors = page.evaluate("""() => {
                 const pick = sel => {

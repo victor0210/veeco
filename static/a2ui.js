@@ -591,11 +591,12 @@ function renderA2uiProseHtml(text, flow = 'brief', opts = {}) {
     raw = stabilizeStreamingMarkdown(raw);
     if (!raw.trim()) return '';
   }
+  const suppressDiff = opts?.suppressDiff !== false;
   if (opts.renderRichText && typeof renderOfficeRichText === 'function') {
-    return renderOfficeRichText(flow || 'brief', raw);
+    return renderOfficeRichText(flow || 'brief', raw, 0, { suppressDiff });
   }
   if (typeof markdown === 'function') {
-    return markdown(raw);
+    return markdown(raw, { suppressDiff });
   }
   return `<p>${esc(raw)}</p>`;
 }

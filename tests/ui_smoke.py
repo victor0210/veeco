@@ -828,8 +828,7 @@ def main():
             assert "Open-Meteo" in b.locator("#officeBriefingBubble .briefing-meta").text_content()
             assert b.locator("#officeBriefingBubble mark.md-mark", has_text="随身携带折叠伞").count() == 1
             assert b.locator("#officeBriefingBubble .md-code-card .tok-kw").count() >= 1
-            assert b.locator("#officeBriefingBubble .md-diff-card .diff-stat-add", has_text="+1").count() == 1
-            assert b.locator("#officeBriefingBubble .md-diff-card .diff-stat-del", has_text="-1").count() == 1
+            assert b.locator("#officeBriefingBubble .md-diff-card").count() == 0
             assert b.locator("#officeBriefingBubble .md-figure img.md-img").count() == 1
             assert b.evaluate("document.querySelector('#officeBriefingBubble .md-figure img.md-img').naturalWidth === 1")
             code_link = b.locator("#officeBriefingBubble a.md-code-link", has_text="api.open-meteo.com/v1/forecast")
@@ -950,7 +949,7 @@ def main():
             assert crumb_align["compDiffL"] <= 1.5 and crumb_align["compDiffR"] <= 1.5, crumb_align
             assert b.locator(".session-stream").inner_text().count("随身携带折叠伞") == 1
             assert b.locator(".session-stream .md-code-card .tok-kw").count() >= 1
-            assert b.locator(".session-stream .md-diff-card .diff-line.is-add").count() >= 1
+            assert b.locator(".session-stream .md-diff-card").count() == 0
             assert b.locator(".session-stream a.md-code-link", has_text="api.open-meteo.com/v1/forecast").count() >= 1
             assert b.locator(".session-stream .session-trace-row").count() == 0
             assert b.locator(".session-stream .theater-audit-box").count() == 0

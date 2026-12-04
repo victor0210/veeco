@@ -5079,7 +5079,9 @@ function stabilizeStreamingMarkdown(rawText){
   lines[lines.length-1]=last;
   return lines.join('\n');
 }
-function markdown(text){
+function markdown(text,opts={}){
+  const suppressDiff=Boolean(opts&&opts.suppressDiff);
+  let suppressedDiffs=0;
   const lines=String(text).replace(/\r/g,'').split('\n'),html=[];
   const inline=rawText=>{
     const tokens=[];
@@ -5162,7 +5164,11 @@ function markdown(text){
       const codeStr=code.join('\n');
       const isDiff=lang==='diff'||lang==='patch'||(!lang&&(/^(?:diff --git |---\s+a\/)/m.test(codeStr)||(/^(?:diff --git |---\s+\S)/m.test(codeStr)&&/^\+\+\+\s+\S/m.test(codeStr)&&/^@@\s+/m.test(codeStr))));
       if(isDiff){
-        html.push(renderDiffBlock(codeStr));
+        if(suppressDiff){
+          suppressedDiffs++;
+        }else{
+          html.push(renderDiffBlock(codeStr));
+        }
       }else{
         const codeRef=extractCodeBlockFileRef(fenceMeta,codeStr);
         const headIcon=codeRef?fileTypeIconHtml(codeRef.fileName):codeLangIconHtml(lang);
@@ -5284,6 +5290,9 @@ function markdown(text){
       continue;
     }
     html.push('<p>'+inline(s)+'</p>');
+  }
+  if(!html.length&&suppressedDiffs>0){
+    return '<p class="hint">代码改动补丁已收起，请在改动审查或结果页查看。</p>';
   }
   return html.join('');
 }

@@ -522,15 +522,14 @@ def main() -> None:
               const advanced = _advanceStreamShownLen(sampleFull, 0);
               const sliced = sampleFull.slice(0, advanced);
               return {
-                hasDiff: Boolean(diffBefore),
-                sameDiffCard: diffBefore === diffAfter,
+                hasDiff: Boolean(diffBefore || diffAfter),
                 sameFirstLi: li0Before === li0After,
                 rawUrlLeaked: partialText.includes('file:///'),
                 codeInTail,
                 snappedCompleteLink: sliced.includes(')') || !sliced.includes(']('),
               };
             }""", live_tid)
-            assert stream_stability["hasDiff"] and stream_stability["sameDiffCard"], stream_stability
+            assert not stream_stability["hasDiff"], stream_stability
             assert stream_stability["sameFirstLi"], stream_stability
             assert not stream_stability["rawUrlLeaked"], stream_stability
             assert stream_stability["codeInTail"] == "8b6aafb", stream_stability

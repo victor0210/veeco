@@ -6159,10 +6159,11 @@ function officeStagesHtml(steps, t) {
   }).join('')}</div>`;
 }
 
-function renderOfficeRichText(flow, text, limit = 0) {
+function renderOfficeRichText(flow, text, limit = 0, opts = {}) {
   const raw = String(text || '');
   const trimmed = limit > 0 && raw.length > limit ? raw.slice(0, limit).trimEnd() + '…' : raw;
-  return flow === 'archive' ? `<pre class="office-pre">${esc(trimmed)}</pre>` : markdown(trimmed);
+  const suppressDiff = opts?.suppressDiff !== false;
+  return flow === 'archive' ? `<pre class="office-pre">${esc(trimmed)}</pre>` : markdown(trimmed, { suppressDiff });
 }
 
 function latestIssueText(t, detail) {
