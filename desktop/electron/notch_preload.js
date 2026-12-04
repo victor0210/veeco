@@ -15,9 +15,28 @@ contextBridge.exposeInMainWorld('veecoNotch', {
       try { cb(geo); } catch {}
     });
   },
+  onPointerLeave: cb => {
+    if (typeof cb !== 'function') return;
+    ipcRenderer.on('veeco:notch-pointer-leave', () => {
+      try { cb(); } catch {}
+    });
+  },
   setExpanded: (expanded, height) => {
     const h = Number(height || 0);
     ipcRenderer.send('veeco:notch-expand', h > 0 ? { expanded: Boolean(expanded), height: h } : Boolean(expanded));
+  },
+  setInteractive: (interactive, rect) => {
+    ipcRenderer.send('veeco:notch-interactive', {
+      interactive: Boolean(interactive),
+      rect: rect && typeof rect === 'object'
+        ? {
+            left: Number(rect.left || 0),
+            top: Number(rect.top || 0),
+            right: Number(rect.right || 0),
+            bottom: Number(rect.bottom || 0),
+          }
+        : null,
+    });
   },
   setAutoExpand: autoExpand => ipcRenderer.send('veeco:notch-set-auto-expand', Boolean(autoExpand)),
   openMain: () => ipcRenderer.send('veeco:notch-open-main'),

@@ -19,38 +19,106 @@
       --expanded-w: 356px;
       --bar-h: 32px;
       --notch-gap: 0px;
+      --drawer-h: 0px;
+      /* Damped harmonic spring (response ~0.34s, damping ~0.78, ~1.9% organic settle) */
+      --ease-spring: linear(
+        0.0000, 0.0333, 0.1149, 0.2228, 0.3411, 0.4587, 0.5686,
+        0.6667, 0.7510, 0.8211, 0.8777, 0.9220, 0.9555, 0.9800,
+        0.9970, 1.0082, 1.0149, 1.0183, 1.0192, 1.0186, 1.0169,
+        1.0146, 1.0121, 1.0096, 1.0072, 1.0050, 1.0031, 1.0014, 1.0000
+      );
+      --ease-collapse: cubic-bezier(0.32, 0.72, 0, 1);
+      --ease-content-in: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-content-out: cubic-bezier(0.4, 0, 1, 1);
+      --dur-expand: 420ms;
+      --dur-collapse: 240ms;
     }
     .wrap {
       width: 100%;
       display: flex;
       justify-content: center;
       align-items: flex-start;
+      pointer-events: none;
     }
     .island {
+      position: relative;
       width: var(--collapsed-w);
+      cursor: pointer;
+      pointer-events: auto;
+      transition: width var(--dur-collapse) var(--ease-collapse);
+      will-change: width;
+    }
+    .island.is-expanded {
+      width: var(--expanded-w);
+      transition: width var(--dur-expand) var(--ease-spring);
+    }
+    .island.no-transition,
+    .island.no-transition *,
+    .island.no-transition *::after {
+      transition: none !important;
+    }
+    .ear {
+      position: absolute;
+      top: 0;
+      width: 9px;
+      height: 8px;
+      display: block;
+      pointer-events: none;
+    }
+    .ear-left { left: -8px; }
+    .ear-right { right: -8px; }
+    .island-surface {
+      position: relative;
+      width: 100%;
       min-height: var(--bar-h);
       background: #000000;
       color: #F4F4F5;
       border-radius: 0 0 14px 14px;
+      box-shadow: 0 0 0 rgba(0, 0, 0, 0);
+      overflow: hidden;
+      transition:
+        border-radius var(--dur-collapse) var(--ease-collapse),
+        box-shadow 170ms ease-out;
+    }
+    .island.is-expanded .island-surface {
+      border-radius: 0 0 22px 22px;
+      box-shadow:
+        0 14px 32px rgba(0, 0, 0, 0.44),
+        0 4px 10px rgba(0, 0, 0, 0.24);
+      transition:
+        border-radius 380ms var(--ease-spring),
+        box-shadow 300ms var(--ease-content-in);
+    }
+    .island-surface::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
       border: 1px solid rgba(255, 255, 255, 0.08);
       border-top: 0;
-      box-shadow: none;
-      transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 160ms ease;
-      overflow: hidden;
-      cursor: pointer;
+      pointer-events: none;
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 10px);
+      mask-image: linear-gradient(to bottom, transparent 0px, #000 10px);
+      transition: border-color 220ms ease;
     }
-    .island.is-expanded {
-      width: var(--expanded-w);
-      border-radius: 0 0 18px 18px;
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.46);
+    .island.is-expanded .island-surface::after {
+      border-color: rgba(255, 255, 255, 0.11);
     }
     .bar {
       height: var(--bar-h);
-      padding: 0 11px;
+      padding: 0 13px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
+      transition:
+        padding var(--dur-collapse) var(--ease-collapse),
+        gap var(--dur-collapse) var(--ease-collapse);
+    }
+    .island.is-expanded .bar {
+      transition:
+        padding 360ms var(--ease-spring),
+        gap 360ms var(--ease-spring);
     }
     .island.has-notch:not(.is-expanded) .bar {
       padding: 0 9px;
@@ -119,11 +187,59 @@
       50% { opacity: 0.45; transform: scale(0.84); }
     }
     .drawer {
-      display: none;
-      padding: 6px 10px 10px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      height: 0px;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      transition: height var(--dur-collapse) var(--ease-collapse);
+      will-change: height;
     }
     .island.is-expanded .drawer {
+      height: var(--drawer-h);
+      transition: height var(--dur-expand) var(--ease-spring);
+    }
+    .drawer-inner {
+      width: var(--expanded-w);
+      flex: 0 0 var(--expanded-w);
+      padding: 0 11px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      opacity: 0;
+      transform: translateY(-12px) scale(0.96);
+      transform-origin: top center;
+      filter: blur(4px);
+      pointer-events: none;
+      transition:
+        opacity 100ms var(--ease-content-out) 0ms,
+        transform 155ms var(--ease-content-out) 0ms,
+        filter 110ms ease-out 0ms;
+      will-change: opacity, transform, filter;
+    }
+    .island.is-expanded .drawer-inner {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      filter: blur(0px);
+      pointer-events: auto;
+      transition:
+        opacity 210ms var(--ease-content-in) 80ms,
+        transform 320ms var(--ease-content-in) 55ms,
+        filter 210ms var(--ease-content-in) 65ms;
+    }
+    .drawer-sep {
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        rgba(255, 255, 255, 0.09) 12%,
+        rgba(255, 255, 255, 0.09) 88%,
+        transparent
+      );
+      margin-bottom: 1px;
+      flex-shrink: 0;
+    }
+    .task-list {
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -141,9 +257,17 @@
       color: inherit;
       cursor: pointer;
       width: 100%;
+      transition:
+        background 140ms ease,
+        border-color 140ms ease,
+        transform 120ms var(--ease-content-in);
     }
     .task:hover {
       background: rgba(255, 255, 255, 0.11);
+      border-color: rgba(255, 255, 255, 0.11);
+    }
+    .task:active {
+      transform: scale(0.985);
     }
     .task-main {
       min-width: 0;
@@ -176,7 +300,7 @@
     .badge.is-run { color: #6EE7B7; background: rgba(16, 185, 129, 0.16); }
     .badge.is-warn { color: #FCD34D; background: rgba(245, 158, 11, 0.16); }
     .empty {
-      padding: 8px 4px;
+      padding: 9px 4px;
       font-size: 11.5px;
       color: #A1A1AA;
       text-align: center;
@@ -213,11 +337,18 @@
       padding: 3.5px 8px;
       border-radius: 99px;
       cursor: pointer;
-      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+      transition:
+        background 140ms ease,
+        color 140ms ease,
+        border-color 140ms ease,
+        transform 120ms var(--ease-content-in);
     }
     .foot-toggle:hover {
       background: rgba(255, 255, 255, 0.10);
       color: #D4D4D8;
+    }
+    .foot-toggle:active {
+      transform: scale(0.96);
     }
     .foot-toggle.is-on {
       background: rgba(255, 255, 255, 0.11);
@@ -230,6 +361,7 @@
       border-radius: 50%;
       background: #52525B;
       flex-shrink: 0;
+      transition: background 140ms ease;
     }
     .foot-toggle.is-on .foot-toggle-dot {
       background: #34D399;
@@ -242,34 +374,73 @@
       padding: 4px 10px;
       border-radius: 99px;
       cursor: pointer;
+      transition:
+        background 140ms ease,
+        transform 120ms var(--ease-content-in);
     }
     .foot-btn:hover { background: rgba(255, 255, 255, 0.18); }
+    .foot-btn:active { transform: scale(0.96); }
+
+    @media (prefers-reduced-motion: reduce) {
+      .island,
+      .island.is-expanded,
+      .island-surface,
+      .island.is-expanded .island-surface,
+      .bar,
+      .island.is-expanded .bar,
+      .drawer,
+      .island.is-expanded .drawer {
+        transition-duration: 140ms;
+        transition-timing-function: ease-out;
+      }
+      .drawer-inner,
+      .island.is-expanded .drawer-inner {
+        transform: none;
+        filter: none;
+        transition: opacity 120ms ease-out;
+      }
+      .dot.is-run,
+      .dot.is-warn {
+        animation: none;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div id="island" class="island">
-      <div id="bar" class="bar">
-        <div class="left">
-          <canvas id="petCanvas" class="pet-canvas" width="16" height="16"></canvas>
-          <span class="brand">Veeco</span>
+      <svg class="ear ear-left" viewBox="0 0 9 8" aria-hidden="true">
+        <path d="M9 0 L9 8 L8 8 A8 8 0 0 0 0 0 Z" fill="#000000" />
+      </svg>
+      <svg class="ear ear-right" viewBox="0 0 9 8" aria-hidden="true">
+        <path d="M0 0 L9 0 A8 8 0 0 0 1 8 L0 8 Z" fill="#000000" />
+      </svg>
+      <div class="island-surface">
+        <div id="bar" class="bar">
+          <div class="left">
+            <canvas id="petCanvas" class="pet-canvas" width="16" height="16"></canvas>
+            <span class="brand">Veeco</span>
+          </div>
+          <div class="notch-gap" aria-hidden="true"></div>
+          <div class="right">
+            <i id="statusDot" class="dot is-idle"></i>
+            <span id="statusText" class="status-txt">待命中</span>
+          </div>
         </div>
-        <div class="notch-gap" aria-hidden="true"></div>
-        <div class="right">
-          <i id="statusDot" class="dot is-idle"></i>
-          <span id="statusText" class="status-txt">待命中</span>
-        </div>
-      </div>
-      <div id="drawer" class="drawer">
-        <div id="taskList"></div>
-        <div class="foot">
-          <span id="footSummary" class="foot-sum">⇧⌘V 唤起工作台</span>
-          <div class="foot-acts">
-            <button id="autoExpandBtn" type="button" role="switch" aria-checked="true" class="foot-toggle is-on" title="有新待处理消息时自动展开（点击关闭）">
-              <i class="foot-toggle-dot" aria-hidden="true"></i>
-              <span>自动展开</span>
-            </button>
-            <button id="openMainBtn" type="button" class="foot-btn">打开工作台</button>
+        <div id="drawer" class="drawer" aria-hidden="true">
+          <div id="drawerInner" class="drawer-inner">
+            <div class="drawer-sep" aria-hidden="true"></div>
+            <div id="taskList" class="task-list"></div>
+            <div class="foot">
+              <span id="footSummary" class="foot-sum">⇧⌘V 唤起工作台</span>
+              <div class="foot-acts">
+                <button id="autoExpandBtn" type="button" role="switch" aria-checked="true" class="foot-toggle is-on" title="有新待处理消息时自动展开（点击关闭）">
+                  <i class="foot-toggle-dot" aria-hidden="true"></i>
+                  <span>自动展开</span>
+                </button>
+                <button id="openMainBtn" type="button" class="foot-btn">打开工作台</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -278,6 +449,9 @@
   <script>
     'use strict';
     const island = document.getElementById('island');
+    const bar = document.getElementById('bar');
+    const drawer = document.getElementById('drawer');
+    const drawerInner = document.getElementById('drawerInner');
     const statusDot = document.getElementById('statusDot');
     const statusText = document.getElementById('statusText');
     const taskList = document.getElementById('taskList');
@@ -286,15 +460,26 @@
     const petCanvas = document.getElementById('petCanvas');
     const pctx = petCanvas.getContext('2d');
 
+    const HOVER_DWELL_MS = 55;
+    const COLLAPSE_GRACE_MS = 220;
+    const COLLAPSE_ANIM_MS = 250;
+
     let latest = { auto_expand: true, running_count: 0, attention_count: 0, pending_count: 0, blocked_count: 0, review_count: 0, tasks: [], ceo_avatar: { shirt: '#2563EB' } };
+    let barHeightPx = 32;
+    let collapsedWidthPx = 248;
+    let expandedWidthPx = 356;
+    let drawerHeightPx = 76;
     let expanded = false;
     let autoExpandEnabled = true;
     let hasInitialSnapshot = false;
     let seenAttention = new Map();
     let isPointerInside = false;
+    let interactiveState = false;
     let autoExpandedByAttention = false;
     let lastAutoExpandAt = 0;
     let suppressHoverExpandUntil = 0;
+    let collapseAnimUntil = 0;
+    let hoverTimer = null;
     let collapseTimer = null;
     let tick = 0;
 
@@ -359,6 +544,137 @@
       autoExpandBtn.title = autoExpandEnabled
         ? '有新待处理消息时自动展开（点击关闭）'
         : '已关闭自动展开（点击开启）';
+    }
+
+    function measureDrawerHeight() {
+      const h = Math.ceil(drawerInner.scrollHeight || 0);
+      drawerHeightPx = Math.max(76, h);
+      document.documentElement.style.setProperty('--drawer-h', `${drawerHeightPx}px`);
+      return drawerHeightPx;
+    }
+
+    function getTargetIslandRect() {
+      const wrapW = Math.max(document.documentElement.clientWidth || 0, expandedWidthPx);
+      const targetW = expanded ? expandedWidthPx : collapsedWidthPx;
+      const targetH = expanded ? (barHeightPx + drawerHeightPx) : barHeightPx;
+      const left = Math.max(0, (wrapW - targetW) / 2);
+      return { left, top: 0, right: left + targetW, bottom: targetH };
+    }
+
+    function getLiveIslandHitRect() {
+      const r = island.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return getTargetIslandRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    }
+
+    function reportInteractive(next, forceRect = false) {
+      const flag = Boolean(next);
+      if (flag === interactiveState && !forceRect) return;
+      interactiveState = flag;
+      const rect = flag ? getTargetIslandRect() : null;
+      window.veecoNotch?.setInteractive?.(flag, rect);
+    }
+
+    function isPointInIsland(clientX, clientY) {
+      const r = getLiveIslandHitRect();
+      const padX = expanded ? 6 : 4;
+      const padBottom = expanded ? 6 : 4;
+      return (
+        clientX >= r.left - padX
+        && clientX <= r.right + padX
+        && clientY >= Math.max(0, r.top - 2)
+        && clientY <= r.bottom + padBottom
+      );
+    }
+
+    function clearTimers() {
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+    }
+
+    function syncExpandedHeight() {
+      const dh = measureDrawerHeight();
+      const totalH = Math.ceil(barHeightPx + dh);
+      if (expanded) {
+        window.veecoNotch?.setExpanded(true, totalH);
+        if (interactiveState) reportInteractive(true, true);
+      }
+      return totalH;
+    }
+
+    function setOpen(next) {
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+      const flag = Boolean(next);
+      if (expanded === flag) {
+        if (expanded) syncExpandedHeight();
+        return;
+      }
+      expanded = flag;
+      if (expanded) {
+        const dh = measureDrawerHeight();
+        const totalH = Math.ceil(barHeightPx + dh);
+        drawer.setAttribute('aria-hidden', 'false');
+        island.classList.add('is-expanded');
+        window.veecoNotch?.setExpanded(true, totalH);
+        if (interactiveState) reportInteractive(true, true);
+        requestAnimationFrame(() => {
+          if (expanded) syncExpandedHeight();
+        });
+      } else {
+        collapseAnimUntil = Date.now() + COLLAPSE_ANIM_MS;
+        drawer.setAttribute('aria-hidden', 'true');
+        island.classList.remove('is-expanded');
+        window.veecoNotch?.setExpanded(false);
+        if (interactiveState) reportInteractive(true, true);
+      }
+    }
+
+    function collapseFromAction(cooldownMs = 750) {
+      clearTimers();
+      autoExpandedByAttention = false;
+      isPointerInside = false;
+      suppressHoverExpandUntil = Date.now() + cooldownMs;
+      reportInteractive(false);
+      setOpen(false);
+    }
+
+    function handlePointerInside(immediate = false) {
+      reportInteractive(true);
+      if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150) return;
+      if (Date.now() < suppressHoverExpandUntil) return;
+      isPointerInside = true;
+      if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+      if (expanded) return;
+      if (immediate || Date.now() < collapseAnimUntil) {
+        setOpen(true);
+        return;
+      }
+      if (!hoverTimer) {
+        hoverTimer = setTimeout(() => {
+          hoverTimer = null;
+          if (isPointerInside && Date.now() >= suppressHoverExpandUntil) {
+            setOpen(true);
+          }
+        }, HOVER_DWELL_MS);
+      }
+    }
+
+    function handlePointerOutside(graceMs = COLLAPSE_GRACE_MS, fromLeaveEvent = false) {
+      const wasInside = isPointerInside;
+      isPointerInside = false;
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      reportInteractive(false);
+      if (wasInside || fromLeaveEvent) {
+        autoExpandedByAttention = false;
+        suppressHoverExpandUntil = Math.min(suppressHoverExpandUntil, Date.now() + 140);
+      }
+      if (expanded && !autoExpandedByAttention && !collapseTimer) {
+        collapseTimer = setTimeout(() => {
+          collapseTimer = null;
+          if (!isPointerInside) setOpen(false);
+        }, graceMs);
+      }
     }
 
     function render(data) {
@@ -431,6 +747,7 @@
       }
       footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 提醒 ${rev}`;
       drawPet();
+      measureDrawerHeight();
 
       if (hasNewAttention && autoExpandEnabled) {
         autoExpandedByAttention = true;
@@ -439,48 +756,34 @@
       } else if (autoExpandedByAttention && nextAttention.size === 0 && !isPointerInside) {
         autoExpandedByAttention = false;
         setOpen(false);
+      } else if (expanded) {
+        syncExpandedHeight();
       }
-      if (expanded) syncExpandedHeight();
     }
 
     function applyGeometry(geo) {
       if (!geo || typeof geo !== 'object') return;
+      island.classList.add('no-transition');
       const root = document.documentElement.style;
-      if (Number(geo.collapsedWidth) > 0) root.setProperty('--collapsed-w', `${Math.round(geo.collapsedWidth)}px`);
-      if (Number(geo.expandedWidth) > 0) root.setProperty('--expanded-w', `${Math.round(geo.expandedWidth)}px`);
-      if (Number(geo.barHeight) > 0) root.setProperty('--bar-h', `${Math.round(geo.barHeight)}px`);
+      if (Number(geo.collapsedWidth) > 0) {
+        collapsedWidthPx = Math.round(geo.collapsedWidth);
+        root.setProperty('--collapsed-w', `${collapsedWidthPx}px`);
+      }
+      if (Number(geo.expandedWidth) > 0) {
+        expandedWidthPx = Math.round(geo.expandedWidth);
+        root.setProperty('--expanded-w', `${expandedWidthPx}px`);
+      }
+      if (Number(geo.barHeight) > 0) {
+        barHeightPx = Math.round(geo.barHeight);
+        root.setProperty('--bar-h', `${barHeightPx}px`);
+      }
       const gap = geo.hasPhysicalNotch && Number(geo.hardwareNotchWidth) > 0 ? Math.round(geo.hardwareNotchWidth) : 0;
       root.setProperty('--notch-gap', `${gap}px`);
       island.classList.toggle('has-notch', Boolean(geo.hasPhysicalNotch));
-    }
-
-    function syncExpandedHeight() {
-      requestAnimationFrame(() => {
-        if (!expanded) return;
-        const h = Math.ceil(island.getBoundingClientRect().height);
-        if (h > 0) window.veecoNotch?.setExpanded(true, h);
-      });
-    }
-
-    function setOpen(next) {
-      if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
-      if (expanded === next) return;
-      expanded = next;
-      island.classList.toggle('is-expanded', expanded);
-      if (expanded) {
-        const h = Math.ceil(island.getBoundingClientRect().height);
-        window.veecoNotch?.setExpanded(true, h);
-        syncExpandedHeight();
-      } else {
-        window.veecoNotch?.setExpanded(false);
-      }
-    }
-
-    function collapseFromAction(cooldownMs = 750) {
-      autoExpandedByAttention = false;
-      isPointerInside = false;
-      suppressHoverExpandUntil = Date.now() + cooldownMs;
-      setOpen(false);
+      measureDrawerHeight();
+      void island.offsetWidth;
+      island.classList.remove('no-transition');
+      if (expanded) syncExpandedHeight();
     }
 
     function dismissClickedItemOptimistically(tid, kind) {
@@ -508,32 +811,33 @@
       });
     }
 
-    island.addEventListener('mouseenter', () => {
-      if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150) return;
-      if (Date.now() < suppressHoverExpandUntil) return;
-      isPointerInside = true;
-      if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
-      setOpen(true);
-    });
-    island.addEventListener('mousemove', () => {
-      if (Date.now() < suppressHoverExpandUntil) return;
-      if (!isPointerInside) {
-        isPointerInside = true;
-        if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
-        setOpen(true);
+    document.addEventListener('mousemove', e => {
+      if (isPointInIsland(e.clientX, e.clientY)) {
+        handlePointerInside(false);
+      } else if (isPointerInside || interactiveState) {
+        handlePointerOutside();
       }
     });
-    island.addEventListener('mouseleave', () => {
-      isPointerInside = false;
-      autoExpandedByAttention = false;
-      suppressHoverExpandUntil = Math.min(suppressHoverExpandUntil, Date.now() + 140);
-      collapseTimer = setTimeout(() => setOpen(false), 260);
+    document.addEventListener('mouseleave', () => {
+      handlePointerOutside(COLLAPSE_GRACE_MS, true);
     });
-    document.getElementById('bar').addEventListener('click', () => {
-      if (expanded) collapseFromAction(650);
-      else {
+    island.addEventListener('mouseenter', () => {
+      handlePointerInside(false);
+    });
+    island.addEventListener('mouseleave', e => {
+      if (e && e.isTrusted && (e.clientX !== 0 || e.clientY !== 0) && isPointInIsland(e.clientX, e.clientY)) {
+        return;
+      }
+      handlePointerOutside(COLLAPSE_GRACE_MS, true);
+    });
+    bar.addEventListener('click', () => {
+      if (expanded) {
+        collapseFromAction(650);
+      } else {
         autoExpandedByAttention = false;
         suppressHoverExpandUntil = 0;
+        isPointerInside = true;
+        reportInteractive(true);
         setOpen(true);
       }
     });
@@ -566,10 +870,14 @@
       setOpen,
       isExpanded: () => expanded,
       isAutoExpand: () => autoExpandEnabled,
+      getDrawerHeight: () => drawerHeightPx,
+      isInteractive: () => interactiveState,
     };
     syncAutoExpandButton();
+    measureDrawerHeight();
     window.veecoNotch?.onGeometry(applyGeometry);
     window.veecoNotch?.onStatus(render);
+    window.veecoNotch?.onPointerLeave?.(() => handlePointerOutside(140));
   </script>
 </body>
 </html>

@@ -392,6 +392,23 @@ class PlanParserAndNotchTests(unittest.TestCase):
         self.assertIn("@objc private func hideMainWindow()", swift_src)
         self.assertIn("hideAfterExitFullScreen = true", swift_src)
 
+    def test_electron_notch_uses_fixed_stage_and_fluid_spring_transitions(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        electron_main = (repo_root / "desktop" / "electron" / "main.js").read_text(encoding="utf-8")
+        notch_preload = (repo_root / "desktop" / "electron" / "notch_preload.js").read_text(encoding="utf-8")
+        notch_html = (repo_root / "desktop" / "electron" / "notch.html").read_text(encoding="utf-8")
+
+        self.assertIn("USE_FIXED_NOTCH_STAGE", electron_main)
+        self.assertIn("setIgnoreMouseEvents(true, { forward: true })", electron_main)
+        self.assertIn("ipcMain.on('veeco:notch-interactive'", electron_main)
+        self.assertIn("veeco:notch-pointer-leave", electron_main)
+        self.assertIn("setInteractive:", notch_preload)
+        self.assertIn("onPointerLeave:", notch_preload)
+        self.assertIn("--ease-spring:", notch_html)
+        self.assertIn("--ease-collapse:", notch_html)
+        self.assertIn("--drawer-h", notch_html)
+        self.assertNotIn("display: none", notch_html)
+
 
 if __name__ == "__main__":
     unittest.main()

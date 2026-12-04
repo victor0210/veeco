@@ -51,7 +51,9 @@ def run() -> None:
                         window.veecoNotch = {
                           onStatus: () => {},
                           onGeometry: () => {},
+                          onPointerLeave: () => {},
                           setExpanded: (expanded, height) => window.__ipcEvents.push({ type: 'expand', expanded, height }),
+                          setInteractive: (interactive, rect) => window.__ipcEvents.push({ type: 'interactive', interactive, rect }),
                           setAutoExpand: (val) => window.__ipcEvents.push({ type: 'auto_expand', val }),
                           openMain: () => window.__ipcEvents.push({ type: 'open_main' }),
                           openTask: (tid, kind) => window.__ipcEvents.push({ type: 'open_task', tid, kind }),
@@ -94,7 +96,9 @@ def run() -> None:
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is False
                     np.screenshot(path=str(out_dir / "01-notch-collapsed-running.png"))
 
-                    # 3) Task becomes blocked / needs user action -> MUST auto-expand!
+                    # 3) Task becomes blocked / needs user action -> MUST auto-expand smoothly (interpolated height/width, no snap)!
+                    collapsed_rect = np.evaluate("() => document.getElementById('island').getBoundingClientRect()")
+                    assert abs(collapsed_rect["width"] - 356.0) <= 1.0, collapsed_rect
                     np.evaluate(
                         """() => window.__veecoNotchTest.render({
                           ok: true, enabled: true, auto_expand: true,
@@ -106,7 +110,12 @@ def run() -> None:
                           }],
                         })"""
                     )
-                    np.wait_for_timeout(180)
+                    np.wait_for_timeout(90)
+                    mid_rect = np.evaluate("() => document.getElementById('island').getBoundingClientRect()")
+                    np.wait_for_timeout(370)
+                    full_rect = np.evaluate("() => document.getElementById('island').getBoundingClientRect()")
+                    assert collapsed_rect["height"] + 8 < mid_rect["height"] < full_rect["height"] - 4, (collapsed_rect, mid_rect, full_rect)
+                    assert abs((collapsed_rect["left"] + collapsed_rect["width"] / 2) - (full_rect["left"] + full_rect["width"] / 2)) <= 1.0
                     assert np.evaluate("() => window.__veecoNotchTest.isExpanded()") is True
                     assert np.locator("#statusText").inner_text() == "需接管 · 1"
                     assert np.locator("#autoExpandBtn").get_attribute("aria-checked") == "true"
