@@ -196,6 +196,11 @@ def main() -> None:
             (proj_dir / "docs" / "产品工程记录.md").write_text("# 产品工程记录\n\n- 工作区文件树预览就绪\n", encoding="utf-8")
             (proj_dir / "static").mkdir(parents=True, exist_ok=True)
             (proj_dir / "static" / "views.js").write_text("function hello() { return 1; }\n", encoding="utf-8")
+            (proj_dir / "static" / "app.css").write_text("body { margin: 0; }\n", encoding="utf-8")
+            (proj_dir / "static" / "index.html").write_text("<!doctype html><html></html>\n", encoding="utf-8")
+            (proj_dir / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            (proj_dir / "package.json").write_text('{"name":"veeco"}\n', encoding="utf-8")
+            (proj_dir / "logo.png").write_bytes(png_bytes)
             (proj_dir / "README.md").write_text("# Veeco Sample Workspace\n", encoding="utf-8")
             from workbench import line_context as _lc
             _lc.save_line_context(db, {"line": "personal", "root_path": str(proj_dir)})
@@ -504,24 +509,62 @@ def main() -> None:
             assert multi_check["priorStripAboveCurUser"] is True, f"Round 2 message ended up above Round 1 artifacts: {multi_check}"
             page.screenshot(path=str(out_dir / "05c-multiround-artifact-scoped-dark.png"))
 
-            #    5e) Click quiet "其余 2 个产物文件 · 右侧查看 ›" -> opens right drawer to Artifacts tab,
-            #        then switch to "工作区" (Workspace file tree) -> expand `docs/` -> open `产品工程记录.md` -> toggle Preview / Raw!
+            #    5e) Click quiet "其余 2 个产物文件 · 右侧查看 ›" -> opens right drawer to type-grouped Artifacts tab:
+            #        2-column image gallery, clean borderless doc/CSV rows, prototype card, and collapsed logs fold!
             page.locator(".session-stream .cf-art-drawer-link").click()
-            page.locator("#contextSidePanel:not([hidden]) #ctxSecFiles .ctx-art-row").first.wait_for()
-            page.wait_for_timeout(160)
+            page.locator("#contextSidePanel:not([hidden]) #ctxSecFiles .ctx-art-img-grid .is-img-card").first.wait_for()
+            page.wait_for_timeout(180)
+            art_drawer_check = page.evaluate("""() => {
+              const sec = document.getElementById('ctxSecFiles');
+              const imgCards = sec?.querySelectorAll('.ctx-art-img-grid .is-img-card').length || 0;
+              const protoCards = sec?.querySelectorAll('.ctx-art-row.is-proto').length || 0;
+              const cleanRows = sec?.querySelectorAll('.ctx-art-row.is-clean').length || 0;
+              const logsFold = sec?.querySelector('.ctx-art-logs-fold');
+              return {
+                imgCards,
+                protoCards,
+                cleanRows,
+                logsFoldExists: Boolean(logsFold),
+                logsFoldCollapsed: Boolean(logsFold && !logsFold.open),
+              };
+            }""")
+            assert art_drawer_check["imgCards"] >= 4, art_drawer_check
+            assert art_drawer_check["protoCards"] >= 1, art_drawer_check
+            assert art_drawer_check["cleanRows"] >= 1, art_drawer_check
+            assert art_drawer_check["logsFoldExists"] and art_drawer_check["logsFoldCollapsed"], art_drawer_check
+            page.screenshot(path=str(out_dir / "05d-artifacts-drawer-typed-dark.png"))
+
+            #    5f) Switch to "工作区" (Workspace file tree) -> verify semantic colored file icons + expand `docs/` & `static/` -> preview Markdown + Preview/Raw!
             page.locator('#contextSidePanel [data-ctx-files-tab="workspace"]').click()
             page.locator('#contextSidePanel .ctx-tree-row.is-dir', has_text="docs").wait_for()
             page.locator('#contextSidePanel .ctx-tree-row.is-dir', has_text="docs").click()
             page.locator('#contextSidePanel .ctx-tree-row.is-file', has_text="产品工程记录.md").wait_for()
+            page.locator('#contextSidePanel .ctx-tree-row.is-dir', has_text="static").click()
+            page.locator('#contextSidePanel .ctx-tree-row.is-file', has_text="views.js").wait_for()
             page.wait_for_timeout(140)
-            page.screenshot(path=str(out_dir / "05d-workspace-file-tree-dark.png"))
+            ico_colors = page.evaluate("""() => {
+              const pick = cls => {
+                const el = document.querySelector('#contextSidePanel .ft-ico.' + cls);
+                return el ? getComputedStyle(el).color : '';
+              };
+              return {
+                md: pick('is-md'),
+                js: pick('is-js'),
+                py: pick('is-py'),
+                html: pick('is-html'),
+                css: pick('is-css'),
+                img: pick('is-img'),
+              };
+            }""")
+            assert len(set(v for v in ico_colors.values() if v)) >= 5, f"File icons must have distinct semantic colors: {ico_colors}"
+            page.screenshot(path=str(out_dir / "05e-workspace-file-tree-colors-dark.png"))
 
             page.locator('#contextSidePanel .ctx-tree-row.is-file', has_text="产品工程记录.md").click()
             page.locator('#ctxPaneFile .ctx-file-body').wait_for()
             page.wait_for_timeout(150)
             assert "工作区文件树预览就绪" in page.locator('#ctxPaneFile .ctx-file-body').inner_text()
             assert page.locator('#ctxPaneFile [data-ctx-file-mode="raw"]').count() == 1
-            page.screenshot(path=str(out_dir / "05e-workspace-file-preview-dark.png"))
+            page.screenshot(path=str(out_dir / "05f-workspace-file-preview-dark.png"))
             page.locator('#ctxPaneFile [data-ctx-file-mode="raw"]').click()
             page.wait_for_timeout(100)
             assert "# 产品工程记录" in page.locator('#ctxPaneFile pre code').inner_text()

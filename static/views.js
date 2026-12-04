@@ -5912,6 +5912,37 @@ function artifactKindIcon(kind){
   if(kind==='table'||kind==='markdown'||kind==='text')return ICONS.fileText;
   return ICONS.folder;
 }
+function fileTypeIconHtml(name,kind=''){
+  const n=String(name||'').trim().toLowerCase();
+  const dot=n.lastIndexOf('.');
+  const ext=dot>0?n.slice(dot+1):'';
+  if(ext==='md'||ext==='markdown')return '<span class="ft-ico is-md" aria-hidden="true">M↓</span>';
+  if(ext==='js'||ext==='mjs'||ext==='cjs')return '<span class="ft-ico is-js" aria-hidden="true">JS</span>';
+  if(ext==='ts'||ext==='tsx')return '<span class="ft-ico is-ts" aria-hidden="true">TS</span>';
+  if(ext==='jsx')return '<span class="ft-ico is-ts" aria-hidden="true">JX</span>';
+  if(ext==='py')return '<span class="ft-ico is-py" aria-hidden="true">PY</span>';
+  if(ext==='html'||ext==='htm')return '<span class="ft-ico is-html" aria-hidden="true">&lt;/&gt;</span>';
+  if(ext==='css'||ext==='scss'||ext==='less')return '<span class="ft-ico is-css" aria-hidden="true">#</span>';
+  if(ext==='json'||ext==='jsonl')return '<span class="ft-ico is-json" aria-hidden="true">{}</span>';
+  if(ext==='yml'||ext==='yaml'||ext==='toml'||ext==='ini'||ext==='conf')return '<span class="ft-ico is-yml" aria-hidden="true">⚙</span>';
+  if(ext==='sh'||ext==='zsh'||ext==='bash')return '<span class="ft-ico is-sh" aria-hidden="true">$_</span>';
+  if(ext==='csv'||ext==='tsv'||kind==='table')return '<span class="ft-ico is-csv" aria-hidden="true">⊞</span>';
+  if(ext==='sql')return '<span class="ft-ico is-sql" aria-hidden="true">DB</span>';
+  if(ext==='pdf')return '<span class="ft-ico is-pdf" aria-hidden="true">PDF</span>';
+  if(ext==='svg')return '<span class="ft-ico is-svg" aria-hidden="true">◇</span>';
+  if(['png','jpg','jpeg','webp','gif','icns','ico','bmp'].includes(ext)||kind==='image')return `<span class="ft-ico is-img" aria-hidden="true">${ICONS.image}</span>`;
+  if(ext==='log')return `<span class="ft-ico is-log" aria-hidden="true">${ICONS.fileText}</span>`;
+  if(ext==='txt')return `<span class="ft-ico is-txt" aria-hidden="true">${ICONS.fileText}</span>`;
+  if(kind==='code')return `<span class="ft-ico is-code" aria-hidden="true">${ICONS.code}</span>`;
+  return `<span class="ft-ico is-generic" aria-hidden="true">${ICONS.fileText}</span>`;
+}
+function isScratchLogArtifact(a){
+  if(!a)return false;
+  if(Number(a.size||0)<=0)return true;
+  const n=String(a.name||'').trim().toLowerCase();
+  const rel=String(a.rel_path||'').trim().toLowerCase();
+  return /\.(?:log|tmp|temp|bak|swp|swo|lock|pid|pyc|pyo)$/i.test(n)||/(?:^|\/)(?:tmp|temp|logs|__pycache__|\.cache)\//i.test(rel);
+}
 function artifactKindTag(kind){
   return {table:'CSV/表格',markdown:'Markdown',code:'代码',image:'图片',text:'文本',file:'文件'}[kind]||'文件';
 }
@@ -5990,7 +6021,7 @@ function renderArtifactStrip(task,detail,opts={}){
 
   const isMob=Boolean(typeof isMobileViewport==='function'&&isMobileViewport());
   const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="previewartifact" data-key="${esc(a.id)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
-    `<span class="mc-art-row-main">${artifactKindIcon(a.kind)}<span class="cf-art-name">${esc(a.name)}</span></span>`+
+    `<span class="mc-art-row-main">${fileTypeIconHtml(a.name,a.kind)}<span class="cf-art-name">${esc(a.name)}</span></span>`+
     `<span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(a.kind))}</span><small class="cf-art-size">${esc(formatBytes(a.size))}</small></span>`+
   `</button>`).join('');
   const moreHtml=restItems.length>limit
@@ -6006,7 +6037,7 @@ function renderArtifactStrip(task,detail,opts={}){
       const single=restItems[0];
       listWrapHtml=`<div class="cf-art-compact-row">
         <button type="button" class="cf-art-chip mc-art-row is-compact" data-cmd="previewartifact" data-key="${esc(single.id)}" ${single.abs_path?`data-abs-path="${esc(single.abs_path)}"`:''} title="${esc(single.rel_path+' · '+formatBytes(single.size))}">
-          <span class="mc-art-row-main">${artifactKindIcon(single.kind)}<span class="cf-art-name">${esc(single.name)}</span></span>
+          <span class="mc-art-row-main">${fileTypeIconHtml(single.name,single.kind)}<span class="cf-art-name">${esc(single.name)}</span></span>
           <span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(single.kind))}</span><small class="cf-art-size">${esc(formatBytes(single.size))}</small></span>
         </button>
       </div>`;
@@ -7294,7 +7325,7 @@ function renderContextSideHeadHtml(ctxLine){
   const fileTab=ctxFilePreview
     ?`<div class="ctx-pane-tab-wrap ${ctxPanelMode==='file'?'is-active':''}">
         <button type="button" class="ctx-pane-tab ${ctxPanelMode==='file'?'is-active':''}" data-ctx-tab="file" title="${esc(ctxFilePreview.name||'文件预览')}">
-          ${ICONS.fileText}<span class="ctx-pane-tab-lbl truncate">${esc(ctxFilePreview.name||'文件预览')}</span>
+          ${fileTypeIconHtml(ctxFilePreview.name||'',ctxFilePreview.meta?.kind||'')}<span class="ctx-pane-tab-lbl truncate">${esc(ctxFilePreview.name||'文件预览')}</span>
         </button>
         <button type="button" class="ctx-pane-tab-x" data-ctx-close-tab="file" aria-label="关闭文件预览" title="关闭文件预览">×</button>
       </div>`
@@ -7329,7 +7360,7 @@ function renderWorkspaceTreeNodes(ctxLine,relDir,depth){
       const isOpen=expSet.has(ent.path);
       out+=`<button type="button" class="ctx-tree-row is-dir${isOpen?' is-open':''}" data-depth="${dClamped}" data-cmd="togglewstree" data-line="${esc(ctxLine)}" data-key="${esc(ent.path)}" title="${esc(ent.path)}" aria-expanded="${isOpen?'true':'false'}">`+
         `<span class="ctx-tree-chev" aria-hidden="true">${isOpen?ICONS.chevronDown:ICONS.chevronRight}</span>`+
-        `<span class="ctx-tree-ico" aria-hidden="true">${ICONS.folder}</span>`+
+        `<span class="ctx-tree-ico is-dir${isOpen?' is-open':''}" aria-hidden="true">${ICONS.folder}</span>`+
         `<span class="ctx-tree-name truncate">${esc(ent.name)}</span>`+
       `</button>`;
       if(isOpen){
@@ -7340,7 +7371,7 @@ function renderWorkspaceTreeNodes(ctxLine,relDir,depth){
       const isActive=activeWsId===wsId;
       out+=`<button type="button" class="ctx-tree-row is-file${isActive?' is-active':''}" data-depth="${dClamped}" data-cmd="ctxpreviewwsfile" data-line="${esc(ctxLine)}" data-key="${esc(ent.path)}" title="${esc(ent.path+' · '+formatBytes(ent.size))}">`+
         `<span class="ctx-tree-chev is-spacer" aria-hidden="true"></span>`+
-        `<span class="ctx-tree-ico" aria-hidden="true">${artifactKindIcon(ent.kind||'file')}</span>`+
+        `<span class="ctx-tree-ico" aria-hidden="true">${fileTypeIconHtml(ent.name,ent.kind||'file')}</span>`+
         `<span class="ctx-tree-name truncate">${esc(ent.name)}</span>`+
       `</button>`;
     }
@@ -7374,7 +7405,7 @@ function renderWorkspaceTreeSectionHtml(ctxLine,ctx,q,isNative){
       const slash=it.path.lastIndexOf('/');
       const parentDir=slash>0?it.path.slice(0,slash):'';
       return `<button type="button" class="ctx-tree-row is-file is-search-hit${isActive?' is-active':''}" data-depth="0" data-cmd="ctxpreviewwsfile" data-line="${esc(ctxLine)}" data-key="${esc(it.path)}" title="${esc(it.path)}">`+
-        `<span class="ctx-tree-ico" aria-hidden="true">${ICONS.fileText}</span>`+
+        `<span class="ctx-tree-ico" aria-hidden="true">${fileTypeIconHtml(it.name,'')}</span>`+
         `<span class="ctx-tree-hit-text"><strong class="truncate">${esc(it.name)}</strong>${parentDir?`<small class="truncate">${esc(parentDir)}</small>`:''}</span>`+
       `</button>`;
     }).join('')}</div>`;
@@ -7413,7 +7444,7 @@ function renderContextSideDynamicHtml(ctxLine){
   const matchQ=txt=>!q||String(txt||'').toLowerCase().includes(q);
   const activeTasks=rawTasks.filter(t=>matchQ(t.title)||matchQ(statuses[t.status]||t.status));
   const pendingCands=rawCands.filter(c=>matchQ(c.title));
-  const kindPills=[['','全部'],['table','表格'],['markdown','文档'],['code','代码'],['image','图片']];
+  const kindPills=[['','全部'],['image','图片'],['markdown','文档'],['table','表格'],['code','代码']];
   const defFlow=ctx.default_flow?(flows[ctx.default_flow]||ctx.default_flow):'';
   const defAgent=ctx.default_agent?(typeof agentDisplayLabel==='function'?agentDisplayLabel(ctx.default_agent):(names[ctx.default_agent]||ctx.default_agent)):'';
   const bpSlots=Array.isArray(data?.browser_pool?.slots)?data.browser_pool.slots:[];
@@ -7466,26 +7497,95 @@ function renderContextSideDynamicHtml(ctxLine){
     ?visibleTasks.map(item=>`<button type="button" class="ctx-task-row" data-cmd="session" data-key="${item.kind}:${esc(item.id)}"><span class="ctx-task-dot is-${item.dot}"></span><span class="ctx-task-title truncate">${esc(item.title)}</span><small>${esc(item.statusLabel)}</small></button>`).join('')
       +(combinedTasks.length>5&&!q?`<button type="button" class="ctx-expand-btn" data-ctx-expand="tasks">${ctxTasksExpanded?'收起':'查看全部 '+combinedTasks.length+' 条'}</button>`:'')
     :`<p class="hint ctx-empty-hint">${q?'没有匹配的进行中任务':'当前项目暂无进行中或待确认任务'}</p>`;
-  const fileLimit=(q||kind||ctxFilesExpanded)?40:10;
-  const visibleArts=filteredArts.slice(0,fileLimit);
-  const artsListHtml=typeof artLibLoading!=='undefined'&&artLibLoading&&!scopedArts.length
-    ?'<p class="hint ctx-empty-hint">正在加载文件产物…</p>'
-    :(visibleArts.length
-      ?visibleArts.map(it=>`<div class="ctx-art-row ${it.task===curTaskId?'is-current':''}">
-          <button type="button" class="ctx-art-main" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}">
-            ${artifactKindIcon(it.kind)}
+  const renderArtActions=it=>`<div class="ctx-art-acts">`+
+    `<a class="icon-btn" href="${esc(it.download_url)}" download="${esc(it.name)}" title="下载" aria-label="下载">${ICONS.download}</a>`+
+    (isNative&&it.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(it.abs_path)}" title="Finder 显示" aria-label="Finder 显示">${ICONS.external}</button>`:'')+
+  `</div>`;
+  const renderTypedArtifactsHtml=()=>{
+    if(typeof artLibLoading!=='undefined'&&artLibLoading&&!scopedArts.length){
+      return '<p class="hint ctx-empty-hint">正在加载文件产物…</p>';
+    }
+    if(!filteredArts.length){
+      return `<p class="hint ctx-empty-hint">${q||kind?'没有匹配的文件产物':'当前项目暂无文件产物'}</p>`;
+    }
+    const isActiveId=id=>Boolean(ctxFilePreview&&!ctxFilePreview.isWorkspaceFile&&ctxFilePreview.id===id);
+    const logs=[];
+    const protos=[];
+    const images=[];
+    const docs=[];
+    for(const it of filteredArts){
+      if(isScratchLogArtifact(it)){logs.push(it);continue;}
+      if(/\.(?:html?|htm|svg)$/i.test(String(it.name||''))){protos.push(it);continue;}
+      if(it.kind==='image'&&it.download_url){images.push(it);continue;}
+      docs.push(it);
+    }
+    const sections=[];
+    if(protos.length){
+      sections.push(`<div class="ctx-art-group">
+        <div class="ctx-art-group-label">交互原型 <em>${protos.length}</em></div>
+        <div class="ctx-art-proto-list">${protos.map(it=>`<div class="ctx-art-row is-proto${isActiveId(it.id)?' is-selected':''}">
+          <button type="button" class="ctx-art-main" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}" title="${esc(it.rel_path||it.name)}">
+            ${fileTypeIconHtml(it.name,it.kind)}
             <span class="ctx-art-info">
               <strong class="truncate">${esc(it.name)}</strong>
-              <small class="truncate">${it.task===curTaskId?'当前任务 · ':''}${esc(it.task_title||'任务')} · ${esc(formatBytes(it.size))}</small>
+              <small class="truncate">${it.task!==curTaskId&&it.task_title?`${esc(it.task_title)} · `:''}${esc(formatBytes(it.size))}</small>
             </span>
           </button>
-          <div class="ctx-art-acts">
-            <a class="icon-btn" href="${esc(it.download_url)}" download="${esc(it.name)}" title="下载">${ICONS.download}</a>
-            ${isNative&&it.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(it.abs_path)}" title="Finder 显示">${ICONS.external}</button>`:''}
-          </div>
-        </div>`).join('')
-        +(filteredArts.length>10&&!q&&!kind?`<button type="button" class="ctx-expand-btn" data-ctx-expand="files">${ctxFilesExpanded?'收起':'查看全部 '+filteredArts.length+' 个文件'}</button>`:'')
-      :`<p class="hint ctx-empty-hint">${q||kind?'没有匹配的文件产物':'当前项目暂无文件产物'}</p>`);
+          ${renderArtActions(it)}
+        </div>`).join('')}</div>
+      </div>`);
+    }
+    if(images.length){
+      const imgCap=(q||kind||ctxFilesExpanded)?images.length:6;
+      const visImgs=images.slice(0,imgCap);
+      sections.push(`<div class="ctx-art-group">
+        <div class="ctx-art-group-label">图片截图 <em>${images.length}</em></div>
+        <div class="ctx-art-img-grid">${visImgs.map(it=>`<div class="ctx-art-row is-img-card${isActiveId(it.id)?' is-selected':''}">
+          <button type="button" class="ctx-art-img-btn" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}" title="${esc(it.rel_path||it.name)}">
+            <span class="ctx-art-img-frame"><img src="${esc(it.raw_url||it.download_url)}" alt="${esc(it.name)}" loading="lazy"></span>
+            <span class="ctx-art-img-meta"><strong class="truncate">${esc(it.name)}</strong><small>${esc(formatBytes(it.size))}</small></span>
+          </button>
+          ${renderArtActions(it)}
+        </div>`).join('')}</div>
+        ${images.length>imgCap?`<button type="button" class="ctx-expand-btn" data-ctx-expand="files">查看全部 ${images.length} 张图片</button>`:''}
+      </div>`);
+    }
+    if(docs.length){
+      const docCap=(q||kind||ctxFilesExpanded)?docs.length:10;
+      const visDocs=docs.slice(0,docCap);
+      sections.push(`<div class="ctx-art-group">
+        ${(protos.length||images.length)?`<div class="ctx-art-group-label">文档与数据 <em>${docs.length}</em></div>`:''}
+        <div class="ctx-art-clean-list">${visDocs.map(it=>`<div class="ctx-art-row is-clean${isActiveId(it.id)?' is-selected':''}">
+          <button type="button" class="ctx-art-main" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}" title="${esc(it.rel_path||it.name)}">
+            ${fileTypeIconHtml(it.name,it.kind)}
+            <span class="ctx-art-info">
+              <strong class="truncate">${esc(it.name)}</strong>
+              ${it.task!==curTaskId&&it.task_title?`<small class="truncate">${esc(it.task_title)}</small>`:''}
+            </span>
+            <span class="ctx-art-size-pill">${esc(formatBytes(it.size))}</span>
+          </button>
+          ${renderArtActions(it)}
+        </div>`).join('')}</div>
+        ${docs.length>docCap?`<button type="button" class="ctx-expand-btn" data-ctx-expand="files">查看全部 ${docs.length} 个文件</button>`:''}
+      </div>`);
+    }
+    if(logs.length){
+      const autoOpen=Boolean(q||(!protos.length&&!images.length&&!docs.length));
+      sections.push(`<details class="ctx-art-logs-fold" ${autoOpen?'open':''}>
+        <summary><span>日志与调试文件 <em>${logs.length}</em></span><span class="ctx-art-fold-chev" aria-hidden="true">›</span></summary>
+        <div class="ctx-art-log-list">${logs.map(it=>`<div class="ctx-art-row is-log-item${isActiveId(it.id)?' is-selected':''}">
+          <button type="button" class="ctx-art-main" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}" title="${esc(it.rel_path||it.name)}">
+            ${fileTypeIconHtml(it.name,it.kind)}
+            <span class="ctx-art-log-name truncate">${esc(it.name)}</span>
+            <span class="ctx-art-size-pill">${esc(formatBytes(it.size))}</span>
+          </button>
+          ${renderArtActions(it)}
+        </div>`).join('')}</div>
+      </details>`);
+    }
+    return `<div class="ctx-art-sections">${sections.join('')}</div>`;
+  };
+  const artsListHtml=renderTypedArtifactsHtml();
   const filesSectionHtml=`<section id="ctxSecFiles" class="ctx-section">
       <div class="ctx-sec-head is-files-head">
         <div class="ctx-files-seg" role="tablist" aria-label="右侧文件来源">
