@@ -1,0 +1,832 @@
+"""Per-turn Git code change capture, safe unified diff parsing, and read-only Review storage."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from typing import Any
+
+from .store import now, one, rows, uid
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_turn_changes(
+  id TEXT PRIMARY KEY,
+  task TEXT NOT NULL REFERENCES tasks ON DELETE CASCADE,
+  line TEXT NOT NULL REFERENCES lines,
+  round INTEGER NOT NULL DEFAULT 1,
+  repo_root TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL DEFAULT '',
+  base_head TEXT NOT NULL DEFAULT '',
+  after_head TEXT NOT NULL DEFAULT '',
+  files_count INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0,
+  removed INTEGER NOT NULL DEFAULT 0,
+  summary_json TEXT NOT NULL DEFAULT '[]',
+  diff_json TEXT NOT NULL DEFAULT '{}',
+  truncated INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL,
+  UNIQUE(task, round)
+);
+CREATE INDEX IF NOT EXISTS idx_task_turn_changes_task ON task_turn_changes(task, round DESC);
+"""
+
+MAX_FILES_PER_TURN = 80
+MAX_FILE_PATCH_CHARS = 70_000
+MAX_TOTAL_PATCH_CHARS = 380_000
+MAX_UNTRACKED_BYTES = 256 * 1024
+MAX_FINGERPRINT_BYTES = 512 * 1024
+GIT_TIMEOUT_SEC = 6.0
+
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+_SENSITIVE_NAMES = frozenset({
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    "credentials.json",
+    "auth.json",
+    "mcp_secrets.json",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+})
+_SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
+_IGNORED_PREFIXES = (".runtime/", ".git/", "node_modules/", "__pycache__/", ".venv/", "venv/")
+
+
+def _norm_rel_path(raw: str) -> str:
+    s = str(raw or "").replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
+def _is_sensitive_or_ignored(rel_path: str) -> bool:
+    norm = _norm_rel_path(rel_path)
+    if not norm:
+        return True
+    low = norm.lower()
+    for pref in _IGNORED_PREFIXES:
+        if low.startswith(pref) or f"/{pref}" in low:
+            return True
+    name = norm.rsplit("/", 1)[-1]
+    name_low = name.lower()
+    if name_low == ".env.example":
+        return False
+    if name_low in _SENSITIVE_NAMES or (name_low.startswith(".env.") and name_low != ".env.example"):
+        return True
+    if any(name_low.endswith(suf) for suf in _SENSITIVE_SUFFIXES):
+        return True
+    return False
+
+
+def _run_git(cwd: Path, args: list[str], *, timeout: float = GIT_TIMEOUT_SEC) -> tuple[int, bytes]:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"},
+        )
+        return proc.returncode, proc.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 1, b""
+
+
+def _file_fingerprint(full_path: Path) -> str:
+    try:
+        st = full_path.lstat()
+    except OSError:
+        return "missing"
+    if full_path.is_symlink():
+        try:
+            return f"link:{os.readlink(full_path)}"
+        except OSError:
+            return "link:err"
+    if not full_path.is_file():
+        return f"dir:{st.st_mtime_ns}"
+    h = hashlib.sha256()
+    try:
+        with full_path.open("rb") as fp:
+            chunk = fp.read(MAX_FINGERPRINT_BYTES)
+            h.update(chunk)
+    except OSError:
+        return f"err:{st.st_size}:{st.st_mtime_ns}"
+    return f"f:{st.st_size}:{h.hexdigest()[:20]}"
+
+
+def _parse_porcelain_z(raw: bytes) -> dict[str, str]:
+    """Return {rel_path: xy_status} from `git status --porcelain=v1 -z -uall`."""
+    if not raw:
+        return {}
+    entries = raw.split(b"\x00")
+    out: dict[str, str] = {}
+    i = 0
+    while i < len(entries):
+        item = entries[i]
+        i += 1
+        if len(item) < 4:
+            continue
+        xy = item[:2].decode("utf-8", errors="replace")
+        path = item[3:].decode("utf-8", errors="replace")
+        # For renames/copies in porcelain -z, next NUL-delimited token is orig_path.
+        if xy[0] in ("R", "C") or xy[1] in ("R", "C"):
+            if i < len(entries):
+                i += 1
+        norm = _norm_rel_path(path)
+        if norm and not _is_sensitive_or_ignored(norm):
+            out[norm] = xy
+    return out
+
+
+def resolve_git_toplevel(directory: str | Path) -> Path | None:
+    raw = str(directory or "").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    if not p.exists() or not p.is_dir():
+        return None
+    rc, out = _run_git(p, ["rev-parse", "--show-toplevel"])
+    if rc != 0:
+        return None
+    top = out.decode("utf-8", errors="replace").strip()
+    if not top:
+        return None
+    try:
+        resolved = Path(top).resolve()
+        return resolved if resolved.is_dir() else None
+    except OSError:
+        return None
+
+
+def capture_before_snapshot(directory: str | Path) -> dict[str, Any] | None:
+    """Capture a lightweight Git baseline right before a turn executes (outside SQLite tx)."""
+    repo_root = resolve_git_toplevel(directory)
+    if not repo_root:
+        return None
+    rc_head, out_head = _run_git(repo_root, ["rev-parse", "HEAD"])
+    head = out_head.decode("utf-8", errors="replace").strip() if rc_head == 0 else ""
+    rc_br, out_br = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = out_br.decode("utf-8", errors="replace").strip() if rc_br == 0 else ""
+    if branch == "HEAD" and head:
+        branch = head[:7]
+    rc_st, out_st = _run_git(repo_root, ["status", "--porcelain=v1", "-z", "-uall"])
+    status_map = _parse_porcelain_z(out_st) if rc_st == 0 else {}
+    fingerprints: dict[str, str] = {}
+    for rel in list(status_map.keys())[:400]:
+        fingerprints[rel] = _file_fingerprint(repo_root / rel)
+    return {
+        "repo_root": str(repo_root),
+        "branch": branch,
+        "head": head,
+        "status_map": status_map,
+        "fingerprints": fingerprints,
+        "captured_at": now(),
+    }
+
+
+def _split_git_diff_by_file(raw_diff: str) -> dict[str, str]:
+    """Split a multi-file `git diff` output into {rel_path: single_file_patch}."""
+    if not raw_diff:
+        return {}
+    out: dict[str, str] = {}
+    cur_path = ""
+    cur_lines: list[str] = []
+
+    def _flush() -> None:
+        if cur_path and cur_lines:
+            out[cur_path] = "\n".join(cur_lines)
+
+    for line in raw_diff.splitlines():
+        if line.startswith("diff --git "):
+            _flush()
+            cur_lines = [line]
+            # Parse `diff --git a/<old> b/<new>` (may be quoted)
+            cur_path = ""
+            parts = line.split(" b/", 1)
+            if len(parts) == 2:
+                cand = parts[1].strip()
+                if cand.startswith('"') and cand.endswith('"'):
+                    cand = cand[1:-1]
+                cur_path = _norm_rel_path(cand)
+        else:
+            if cur_lines:
+                if line.startswith("+++ b/"):
+                    cand = line[6:].strip()
+                    if cand.startswith('"') and cand.endswith('"'):
+                        cand = cand[1:-1]
+                    if cand and cand != "/dev/null":
+                        cur_path = _norm_rel_path(cand)
+                elif line.startswith("--- a/") and not cur_path:
+                    cand = line[6:].strip()
+                    if cand.startswith('"') and cand.endswith('"'):
+                        cand = cand[1:-1]
+                    if cand and cand != "/dev/null":
+                        cur_path = _norm_rel_path(cand)
+                cur_lines.append(line)
+    _flush()
+    return out
+
+
+def _parse_numstat_z(raw: bytes) -> dict[str, dict[str, Any]]:
+    """Parse `git diff --numstat -z` output into {path: {added, removed, binary, old_path}}."""
+    if not raw:
+        return {}
+    tokens = raw.split(b"\x00")
+    out: dict[str, dict[str, Any]] = {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if not tok:
+            continue
+        text = tok.decode("utf-8", errors="replace")
+        parts = text.split("\t")
+        if len(parts) < 3:
+            continue
+        a_str, r_str, path_part = parts[0], parts[1], parts[2]
+        old_path = ""
+        if path_part == "":
+            # Rename entry in -z mode: next two tokens are old_path and new_path
+            if i + 1 < len(tokens):
+                old_path = _norm_rel_path(tokens[i].decode("utf-8", errors="replace"))
+                path_part = _norm_rel_path(tokens[i + 1].decode("utf-8", errors="replace"))
+                i += 2
+            else:
+                continue
+        norm = _norm_rel_path(path_part)
+        if not norm or _is_sensitive_or_ignored(norm):
+            continue
+        is_bin = (a_str == "-" or r_str == "-")
+        added = 0 if is_bin else int(a_str or 0)
+        removed = 0 if is_bin else int(r_str or 0)
+        out[norm] = {"added": added, "removed": removed, "binary": is_bin, "old_path": old_path}
+    return out
+
+
+def _parse_name_status_z(raw: bytes) -> dict[str, str]:
+    """Parse `git diff --name-status -z` output into {path: status_char}."""
+    if not raw:
+        return {}
+    tokens = raw.split(b"\x00")
+    out: dict[str, str] = {}
+    i = 0
+    while i < len(tokens):
+        code_b = tokens[i]
+        i += 1
+        if not code_b:
+            continue
+        code = code_b.decode("utf-8", errors="replace").strip()
+        if not code:
+            continue
+        st = code[0].upper()
+        if st in ("R", "C"):
+            if i + 1 < len(tokens):
+                new_p = _norm_rel_path(tokens[i + 1].decode("utf-8", errors="replace"))
+                i += 2
+                if new_p and not _is_sensitive_or_ignored(new_p):
+                    out[new_p] = st
+        else:
+            if i < len(tokens):
+                p = _norm_rel_path(tokens[i].decode("utf-8", errors="replace"))
+                i += 1
+                if p and not _is_sensitive_or_ignored(p):
+                    out[p] = st
+    return out
+
+
+def _build_untracked_patch(repo_root: Path, rel_path: str) -> tuple[int, bool, str]:
+    """Build a synthetic unified diff for a newly created untracked file."""
+    full = repo_root / rel_path
+    try:
+        if not full.is_file() or full.is_symlink():
+            return 0, True, ""
+        size = full.stat().st_size
+        if size > MAX_UNTRACKED_BYTES:
+            return 0, True, ""
+        raw = full.read_bytes()
+    except OSError:
+        return 0, True, ""
+    if b"\x00" in raw[:4096]:
+        return 0, True, ""
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if not lines:
+        return 0, False, f"diff --git a/{rel_path} b/{rel_path}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel_path}"
+    header = [
+        f"diff --git a/{rel_path} b/{rel_path}",
+        "new file mode 100644",
+        "--- /dev/null",
+        f"+++ b/{rel_path}",
+        f"@@ -0,0 +1,{len(lines)} @@",
+    ]
+    body = [f"+{ln}" for ln in lines]
+    patch = "\n".join(header + body)
+    return len(lines), False, patch
+
+
+def _file_meta(rel_path: str, status: str, added: int, removed: int, *, binary: bool = False, old_path: str = "") -> dict[str, Any]:
+    norm = _norm_rel_path(rel_path)
+    if "/" in norm:
+        parent, name = norm.rsplit("/", 1)
+    else:
+        parent, name = "", norm
+    return {
+        "path": norm,
+        "name": name,
+        "dir": parent,
+        "status": status or "M",
+        "added": max(0, int(added)),
+        "removed": max(0, int(removed)),
+        "binary": bool(binary),
+        "old_path": str(old_path or ""),
+    }
+
+
+def compute_turn_changes(before_snap: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Compute per-turn code changes (committed + newly dirty/untracked) against before_snap."""
+    if not before_snap or not before_snap.get("repo_root"):
+        return None
+    repo_root = Path(before_snap["repo_root"])
+    if not repo_root.is_dir():
+        return None
+
+    before_head = str(before_snap.get("head") or "")
+    before_status = before_snap.get("status_map") or {}
+    before_fps = before_snap.get("fingerprints") or {}
+
+    rc_head, out_head = _run_git(repo_root, ["rev-parse", "HEAD"])
+    after_head = out_head.decode("utf-8", errors="replace").strip() if rc_head == 0 else ""
+    rc_br, out_br = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = out_br.decode("utf-8", errors="replace").strip() if rc_br == 0 else str(before_snap.get("branch") or "")
+    if branch == "HEAD" and after_head:
+        branch = after_head[:7]
+
+    files_map: dict[str, dict[str, Any]] = {}
+    patches_map: dict[str, str] = {}
+
+    # 1) Committed changes produced during this turn (when HEAD moved forward)
+    head_moved = False
+    if before_head and after_head and before_head != after_head:
+        rc_anc, _ = _run_git(repo_root, ["merge-base", "--is-ancestor", before_head, after_head])
+        if rc_anc == 0:
+            head_moved = True
+            rc_ns, out_ns = _run_git(repo_root, ["diff", "--numstat", "-z", "-M", before_head, after_head])
+            rc_st, out_st = _run_git(repo_root, ["diff", "--name-status", "-z", "-M", before_head, after_head])
+            rc_p, out_p = _run_git(repo_root, ["diff", "-U3", "-M", "--no-color", before_head, after_head])
+            ns_map = _parse_numstat_z(out_ns) if rc_ns == 0 else {}
+            st_map = _parse_name_status_z(out_st) if rc_st == 0 else {}
+            patch_by_file = _split_git_diff_by_file(out_p.decode("utf-8", errors="replace")) if rc_p == 0 else {}
+            for rel, info in ns_map.items():
+                files_map[rel] = _file_meta(
+                    rel,
+                    st_map.get(rel, "M"),
+                    info["added"],
+                    info["removed"],
+                    binary=info["binary"],
+                    old_path=info.get("old_path", ""),
+                )
+                if rel in patch_by_file:
+                    patches_map[rel] = patch_by_file[rel]
+
+    # 2) Uncommitted working-tree + untracked changes created or modified during this turn
+    rc_cur, out_cur = _run_git(repo_root, ["status", "--porcelain=v1", "-z", "-uall"])
+    after_status = _parse_porcelain_z(out_cur) if rc_cur == 0 else {}
+    changed_wt_tracked: list[str] = []
+    changed_wt_untracked: list[str] = []
+    for rel, xy in after_status.items():
+        if _is_sensitive_or_ignored(rel):
+            continue
+        cur_fp = _file_fingerprint(repo_root / rel)
+        existed_before = rel in before_status
+        fp_changed = (not existed_before) or (before_fps.get(rel) != cur_fp)
+        if not fp_changed and rel not in files_map:
+            continue
+        if xy == "??":
+            changed_wt_untracked.append(rel)
+        else:
+            changed_wt_tracked.append(rel)
+
+    if changed_wt_tracked:
+        # Diff tracked working-tree changes against base ref (before_head if moved, else HEAD)
+        diff_base = before_head if (head_moved and before_head) else (after_head or "")
+        limited_paths = changed_wt_tracked[:MAX_FILES_PER_TURN]
+        if diff_base:
+            rc_ns, out_ns = _run_git(repo_root, ["diff", "--numstat", "-z", diff_base, "--", *limited_paths])
+            rc_st, out_st = _run_git(repo_root, ["diff", "--name-status", "-z", diff_base, "--", *limited_paths])
+            rc_p, out_p = _run_git(repo_root, ["diff", "-U3", "--no-color", diff_base, "--", *limited_paths])
+        else:
+            rc_ns, out_ns = _run_git(repo_root, ["diff", "--cached", "--numstat", "-z", "--", *limited_paths])
+            rc_st, out_st = _run_git(repo_root, ["diff", "--cached", "--name-status", "-z", "--", *limited_paths])
+            rc_p, out_p = _run_git(repo_root, ["diff", "--cached", "-U3", "--no-color", "--", *limited_paths])
+        ns_map = _parse_numstat_z(out_ns) if rc_ns == 0 else {}
+        st_map = _parse_name_status_z(out_st) if rc_st == 0 else {}
+        patch_by_file = _split_git_diff_by_file(out_p.decode("utf-8", errors="replace")) if rc_p == 0 else {}
+        for rel, info in ns_map.items():
+            files_map[rel] = _file_meta(
+                rel,
+                st_map.get(rel, "M"),
+                info["added"],
+                info["removed"],
+                binary=info["binary"],
+                old_path=info.get("old_path", ""),
+            )
+            if rel in patch_by_file:
+                patches_map[rel] = patch_by_file[rel]
+
+    for rel in changed_wt_untracked[:MAX_FILES_PER_TURN]:
+        added, is_bin, patch = _build_untracked_patch(repo_root, rel)
+        files_map[rel] = _file_meta(rel, "A", added, 0, binary=is_bin)
+        if patch:
+            patches_map[rel] = patch
+
+    if not files_map:
+        return None
+
+    sorted_files = sorted(files_map.values(), key=lambda x: x["path"])
+    truncated = len(sorted_files) > MAX_FILES_PER_TURN
+    if truncated:
+        sorted_files = sorted_files[:MAX_FILES_PER_TURN]
+
+    kept_patches: dict[str, str] = {}
+    total_chars = 0
+    for f in sorted_files:
+        p = patches_map.get(f["path"], "")
+        if not p:
+            continue
+        if len(p) > MAX_FILE_PATCH_CHARS:
+            p = p[:MAX_FILE_PATCH_CHARS] + "\n... [diff truncated]"
+            truncated = True
+        if total_chars + len(p) > MAX_TOTAL_PATCH_CHARS:
+            truncated = True
+            break
+        kept_patches[f["path"]] = p
+        total_chars += len(p)
+
+    return {
+        "repo_root": str(repo_root),
+        "branch": branch,
+        "base_head": before_head,
+        "after_head": after_head,
+        "files_count": len(sorted_files),
+        "added": sum(int(f["added"]) for f in sorted_files),
+        "removed": sum(int(f["removed"]) for f in sorted_files),
+        "files": sorted_files,
+        "patches": kept_patches,
+        "truncated": truncated,
+    }
+
+
+def save_turn_changes(db, task_id: str, line_id: str, round_no: int, change_data: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Persist or merge per-round code changes into task_turn_changes."""
+    if not change_data or not change_data.get("files"):
+        return None
+    rno = max(1, int(round_no or 1))
+    ts = now()
+    existing_row = db.execute(
+        "SELECT * FROM task_turn_changes WHERE task=? AND round=?",
+        (task_id, rno),
+    ).fetchone()
+    existing = dict(existing_row) if existing_row else None
+    merged_files: dict[str, dict[str, Any]] = {}
+    merged_patches: dict[str, str] = {}
+    base_head = str(change_data.get("base_head") or "")
+    truncated = bool(change_data.get("truncated"))
+    if existing:
+        try:
+            old_files = json.loads(existing["summary_json"] or "[]")
+            if isinstance(old_files, list):
+                for f in old_files:
+                    if isinstance(f, dict) and f.get("path"):
+                        merged_files[str(f["path"])] = f
+        except (ValueError, TypeError):
+            pass
+        try:
+            old_patches = json.loads(existing["diff_json"] or "{}")
+            if isinstance(old_patches, dict):
+                for k, v in old_patches.items():
+                    if isinstance(v, str):
+                        merged_patches[str(k)] = v
+        except (ValueError, TypeError):
+            pass
+        if existing.get("base_head"):
+            base_head = str(existing["base_head"])
+        truncated = truncated or bool(existing.get("truncated"))
+
+    for f in change_data.get("files") or []:
+        if isinstance(f, dict) and f.get("path"):
+            merged_files[str(f["path"])] = f
+    for k, v in (change_data.get("patches") or {}).items():
+        if isinstance(v, str):
+            merged_patches[str(k)] = v
+
+    final_files = sorted(merged_files.values(), key=lambda x: str(x.get("path") or ""))[:MAX_FILES_PER_TURN]
+    final_patches: dict[str, str] = {}
+    total_chars = 0
+    for f in final_files:
+        pth = str(f["path"])
+        p = merged_patches.get(pth, "")
+        if not p:
+            continue
+        if len(p) > MAX_FILE_PATCH_CHARS:
+            p = p[:MAX_FILE_PATCH_CHARS] + "\n... [diff truncated]"
+            truncated = True
+        if total_chars + len(p) > MAX_TOTAL_PATCH_CHARS:
+            truncated = True
+            break
+        final_patches[pth] = p
+        total_chars += len(p)
+
+    files_count = len(final_files)
+    added = sum(int(f.get("added") or 0) for f in final_files)
+    removed = sum(int(f.get("removed") or 0) for f in final_files)
+    row_id = existing["id"] if existing else uid()
+    created_ts = int(existing["created"]) if existing else ts
+
+    db.execute(
+        """INSERT OR REPLACE INTO task_turn_changes(
+             id, task, line, round, repo_root, branch, base_head, after_head,
+             files_count, added, removed, summary_json, diff_json, truncated, created, updated
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            row_id,
+            task_id,
+            line_id,
+            rno,
+            str(change_data.get("repo_root") or ""),
+            str(change_data.get("branch") or ""),
+            base_head,
+            str(change_data.get("after_head") or ""),
+            files_count,
+            added,
+            removed,
+            json.dumps(final_files, ensure_ascii=False),
+            json.dumps(final_patches, ensure_ascii=False),
+            1 if truncated else 0,
+            created_ts,
+            ts,
+        ),
+    )
+    return {
+        "id": row_id,
+        "task": task_id,
+        "line": line_id,
+        "round": rno,
+        "branch": str(change_data.get("branch") or ""),
+        "files_count": files_count,
+        "added": added,
+        "removed": removed,
+        "files": final_files,
+        "truncated": truncated,
+        "updated": ts,
+    }
+
+
+def list_task_turn_changes(db, task_id: str) -> list[dict[str, Any]]:
+    """Return lightweight per-round change summaries (no diff patch payload) for task detail."""
+    recs = rows(
+        db,
+        """SELECT id, task, line, round, repo_root, branch, base_head, after_head,
+                  files_count, added, removed, summary_json, truncated, created, updated
+           FROM task_turn_changes WHERE task=? ORDER BY round ASC""",
+        (task_id,),
+    )
+    out: list[dict[str, Any]] = []
+    for r in recs:
+        try:
+            files = json.loads(r["summary_json"] or "[]")
+            if not isinstance(files, list):
+                files = []
+        except (ValueError, TypeError):
+            files = []
+        out.append({
+            "id": r["id"],
+            "round": int(r["round"] or 1),
+            "branch": str(r["branch"] or ""),
+            "base_head": str(r["base_head"] or "")[:12],
+            "after_head": str(r["after_head"] or "")[:12],
+            "files_count": int(r["files_count"] or len(files)),
+            "added": int(r["added"] or 0),
+            "removed": int(r["removed"] or 0),
+            "files": files,
+            "truncated": bool(r["truncated"]),
+            "updated": int(r["updated"] or 0),
+        })
+    return out
+
+
+def parse_unified_diff_hunks(patch_text: str) -> tuple[list[dict[str, Any]], bool]:
+    """Parse a single-file unified diff string into structured hunks for safe read-only rendering."""
+    if not patch_text:
+        return [], False
+    hunks: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    old_no = 0
+    new_no = 0
+    truncated = False
+    for line in patch_text.splitlines():
+        if line == "... [diff truncated]":
+            truncated = True
+            continue
+        m = _HUNK_RE.match(line)
+        if m:
+            old_start = int(m.group(1))
+            old_count = int(m.group(2)) if m.group(2) is not None else 1
+            new_start = int(m.group(3))
+            new_count = int(m.group(4)) if m.group(4) is not None else 1
+            ctx_heading = (m.group(5) or "").strip()
+            gap_lines = 0
+            if cur is not None:
+                prev_end = int(cur.get("_new_end", 0))
+                if new_start > prev_end:
+                    gap_lines = new_start - prev_end
+            elif new_start > 1:
+                gap_lines = new_start - 1
+            cur = {
+                "header": line,
+                "heading": ctx_heading,
+                "old_start": old_start,
+                "old_count": old_count,
+                "new_start": new_start,
+                "new_count": new_count,
+                "gap_lines": gap_lines,
+                "lines": [],
+                "_new_end": new_start + max(0, new_count),
+            }
+            hunks.append(cur)
+            old_no = old_start
+            new_no = new_start
+            continue
+        if cur is None:
+            continue
+        if line.startswith("+"):
+            cur["lines"].append({"type": "add", "old_no": None, "new_no": new_no, "text": line[1:]})
+            new_no += 1
+        elif line.startswith("-"):
+            cur["lines"].append({"type": "del", "old_no": old_no, "new_no": None, "text": line[1:]})
+            old_no += 1
+        elif line.startswith("\\"):
+            # "\ No newline at end of file"
+            continue
+        else:
+            txt = line[1:] if line.startswith(" ") else line
+            cur["lines"].append({"type": "ctx", "old_no": old_no, "new_no": new_no, "text": txt})
+            old_no += 1
+            new_no += 1
+    for h in hunks:
+        h.pop("_new_end", None)
+    return hunks, truncated
+
+
+def get_task_change_review(
+    db,
+    task_id: str,
+    *,
+    round_param: str = "",
+    local_desktop: bool = False,
+) -> dict[str, Any]:
+    """Return structured diff review payload for a task's selected round (or latest / all)."""
+    recs = rows(
+        db,
+        """SELECT * FROM task_turn_changes WHERE task=? ORDER BY round ASC""",
+        (task_id,),
+    )
+    summaries = []
+    by_round: dict[int, dict[str, Any]] = {}
+    for r in recs:
+        rno = int(r["round"] or 1)
+        try:
+            f_list = json.loads(r["summary_json"] or "[]")
+            if not isinstance(f_list, list):
+                f_list = []
+        except (ValueError, TypeError):
+            f_list = []
+        try:
+            d_map = json.loads(r["diff_json"] or "{}")
+            if not isinstance(d_map, dict):
+                d_map = {}
+        except (ValueError, TypeError):
+            d_map = {}
+        entry = {
+            "id": r["id"],
+            "round": rno,
+            "line": str(r["line"] or ""),
+            "repo_root": str(r["repo_root"] or ""),
+            "branch": str(r["branch"] or ""),
+            "base_head": str(r["base_head"] or "")[:12],
+            "after_head": str(r["after_head"] or "")[:12],
+            "files_count": int(r["files_count"] or len(f_list)),
+            "added": int(r["added"] or 0),
+            "removed": int(r["removed"] or 0),
+            "truncated": bool(r["truncated"]),
+            "updated": int(r["updated"] or 0),
+        }
+        summaries.append(entry)
+        by_round[rno] = {**entry, "_files": f_list, "_diffs": d_map}
+
+    if not summaries:
+        return {
+            "ok": True,
+            "task_id": task_id,
+            "selected_round": None,
+            "rounds": [],
+            "files_count": 0,
+            "added": 0,
+            "removed": 0,
+            "branch": "",
+            "files": [],
+        }
+
+    rp = str(round_param or "").strip().lower()
+    if rp == "all":
+        selected_round: int | str = "all"
+        # Combine across rounds (latest round wins per file path)
+        merged_f: dict[str, dict[str, Any]] = {}
+        merged_d: dict[str, str] = {}
+        latest_entry = summaries[-1]
+        for s in summaries:
+            rec = by_round[s["round"]]
+            for f in rec["_files"]:
+                if isinstance(f, dict) and f.get("path"):
+                    merged_f[str(f["path"])] = f
+            for k, v in rec["_diffs"].items():
+                if isinstance(v, str):
+                    merged_d[str(k)] = v
+        target_files = sorted(merged_f.values(), key=lambda x: str(x.get("path") or ""))
+        target_diffs = merged_d
+        repo_root = latest_entry["repo_root"]
+        branch = latest_entry["branch"]
+        line_id = latest_entry["line"]
+        truncated_any = any(s["truncated"] for s in summaries)
+    else:
+        req_r = int(rp) if rp.isdigit() else summaries[-1]["round"]
+        chosen = by_round.get(req_r) or by_round[summaries[-1]["round"]]
+        selected_round = chosen["round"]
+        target_files = chosen["_files"]
+        target_diffs = chosen["_diffs"]
+        repo_root = chosen["repo_root"]
+        branch = chosen["branch"]
+        line_id = chosen["line"]
+        truncated_any = chosen["truncated"]
+
+    root_path_obj = Path(repo_root).resolve() if repo_root else None
+    rendered_files: list[dict[str, Any]] = []
+    for f in target_files:
+        rel = str(f.get("path") or "")
+        if not rel or _is_sensitive_or_ignored(rel):
+            continue
+        patch = str(target_diffs.get(rel) or "")
+        hunks, patch_trunc = parse_unified_diff_hunks(patch)
+        abs_path = ""
+        if local_desktop and root_path_obj:
+            try:
+                cand = (root_path_obj / rel).resolve()
+                if cand == root_path_obj or cand.is_relative_to(root_path_obj):
+                    abs_path = str(cand)
+            except OSError:
+                abs_path = ""
+        rendered_files.append({
+            "path": rel,
+            "name": str(f.get("name") or rel.rsplit("/", 1)[-1]),
+            "dir": str(f.get("dir") or (rel.rsplit("/", 1)[0] if "/" in rel else "")),
+            "status": str(f.get("status") or "M"),
+            "added": int(f.get("added") or 0),
+            "removed": int(f.get("removed") or 0),
+            "binary": bool(f.get("binary")),
+            "old_path": str(f.get("old_path") or ""),
+            "truncated": bool(patch_trunc),
+            "hunks": hunks,
+            "abs_path": abs_path,
+        })
+
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "line": line_id,
+        "branch": branch,
+        "selected_round": selected_round,
+        "rounds": [
+            {
+                "round": s["round"],
+                "files_count": s["files_count"],
+                "added": s["added"],
+                "removed": s["removed"],
+                "branch": s["branch"],
+                "base_head": s["base_head"],
+                "after_head": s["after_head"],
+                "updated": s["updated"],
+            }
+            for s in summaries
+        ],
+        "files_count": len(rendered_files),
+        "added": sum(int(f["added"]) for f in rendered_files),
+        "removed": sum(int(f["removed"]) for f in rendered_files),
+        "truncated": truncated_any,
+        "files": rendered_files,
+    }

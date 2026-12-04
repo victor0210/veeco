@@ -17,7 +17,7 @@ except ImportError:  # Python < 3.11 fallback
 import tempfile
 import time
 
-from . import acp_client, agy_core, artifacts, browser_pool, claude_client, codex_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, uploads
+from . import acp_client, agy_core, artifacts, browser_pool, claude_client, code_changes, codex_client, cua, deepseek_bridge, mcp_hub, native_agent, providers, skills, stream_bus, uploads
 
 _REAL_AGY_RUN_STAGE = agy_core.run_model_task_stage
 _REAL_CUA_RUN_STAGE = cua.run_provider_computer_use
@@ -2215,6 +2215,8 @@ def work_once(store, capabilities=None):
                     round_no=round_no,
                 )
 
+        _git_root_hint = str(((job.get("project_context") or {}).get("root_path") if isinstance(job.get("project_context"), dict) else "") or "").strip()
+        _git_before_snap = code_changes.capture_before_snapshot(_git_root_hint) if _git_root_hint else None
         _exec_t0 = time.monotonic()
         if job["flow"]=="build" and target and target["kind"]=="project":
             from .projects import execute_project
@@ -2223,6 +2225,7 @@ def work_once(store, capabilities=None):
             result=run_agent(job,heartbeat,on_live_lines=_on_live_lines) if is_routing_auto else run_agent(job,heartbeat)
         _exec_wall_ms = int((time.monotonic() - _exec_t0) * 1000)
         _perf_info = result.pop("_perf", None) if isinstance(result, dict) else None
+        _turn_code_changes = code_changes.compute_turn_changes(_git_before_snap) if _git_before_snap else None
         stage_done = False
         _fin_t0 = time.monotonic()
         with store.tx() as db:
@@ -2249,6 +2252,8 @@ def work_once(store, capabilities=None):
                 round_no=round_no,
                 include_abs=False,
             )
+            if _turn_code_changes:
+                code_changes.save_turn_changes(db, job["id"], job["line"], round_no, _turn_code_changes)
             finish(db,job,result)
             try:
                 from . import perf_trace
@@ -2300,6 +2305,7 @@ def work_once(store, capabilities=None):
             )
     except Exception as exc:
         try:
+            _err_code_changes = code_changes.compute_turn_changes(locals().get("_git_before_snap")) if locals().get("_git_before_snap") else None
             with store.tx() as db:
                 still = db.execute(
                     "SELECT 1 FROM tasks WHERE id=? AND status='running' AND lease=?",
@@ -2316,6 +2322,8 @@ def work_once(store, capabilities=None):
                     round_no=round_no,
                     include_abs=False,
                 )
+                if _err_code_changes:
+                    code_changes.save_turn_changes(db, job["id"], job["line"], round_no, _err_code_changes)
                 finish(db,job,error=str(exc))
                 try:
                     from . import perf_trace

@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import (agent_core, agent_quota, agy_core, artifacts, browser_pool, ceo_channels, collab, custom_agents, desktop, ext_bridge,
+from . import (agent_core, agent_quota, agy_core, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
                goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
@@ -2542,8 +2542,22 @@ def handler(store, secure=False, *, local_desktop=False):
                         qsp = parse_qs(parsed_url.query)
                         lid = (qsp.get("line") or [""])[0]
                         rel_path = (qsp.get("path") or [""])[0]
+                        try:
+                            ls_val = max(0, int((qsp.get("line_start") or ["0"])[0] or 0))
+                        except ValueError:
+                            ls_val = 0
+                        try:
+                            le_val = max(0, int((qsp.get("line_end") or ["0"])[0] or 0))
+                        except ValueError:
+                            le_val = 0
                         result = line_context.preview_line_file(
-                            db, lid, rel_path=rel_path, store_root=store.root, include_abs=local_desktop
+                            db,
+                            lid,
+                            rel_path=rel_path,
+                            store_root=store.root,
+                            include_abs=local_desktop,
+                            line_start=ls_val,
+                            line_end=le_val,
                         )
                     elif not post and path == "/api/line/file-raw":
                         qsp = parse_qs(parsed_url.query)
@@ -2873,6 +2887,17 @@ def handler(store, secure=False, *, local_desktop=False):
                             "workspace_dir": str(artifacts.task_workspace(store.root, t_row["line"], tid, create=False)) if local_desktop else "",
                             "items": artifacts.list_task_artifacts(db, store.root, tid, include_abs=local_desktop),
                         }
+                    elif not post and path.startswith("/api/task/") and path.endswith("/changes"):
+                        tid = path.removeprefix("/api/task/").removesuffix("/changes").strip("/")
+                        one(db, "SELECT id FROM tasks WHERE id=?", (tid,))
+                        qs = parse_qs(parsed_url.query)
+                        round_q = str((qs.get("round") or [""])[0] or "").strip()
+                        result = code_changes.get_task_change_review(
+                            db,
+                            tid,
+                            round_param=round_q,
+                            local_desktop=local_desktop,
+                        )
                     elif not post and path.startswith("/api/task/"):
                         tid = path.split("/")[-1]
                         result = one(db,"SELECT t.*,c.title,c.body,c.criteria,c.flow,c.agent,c.reviewer FROM tasks t JOIN candidates c ON t.id=c.id WHERE t.id=?",(tid,))
@@ -2891,6 +2916,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["delivery"] = next(iter(rows(db,"SELECT * FROM deliveries WHERE task=?",(tid,))),None)
                         result["attachments"] = uploads.attachments_map(db).get(tid, [])
                         result["artifacts"] = artifacts.list_task_artifacts(db, store.root, tid, include_abs=local_desktop)
+                        result["turn_changes"] = code_changes.list_task_turn_changes(db, tid)
                         result["workspace_dir"] = str(artifacts.task_workspace(store.root, result["line"], tid, create=False)) if local_desktop else ""
                         result["context_card"] = collab.get_context_card(db, tid)
                         result["collab_links"] = collab.task_links_for(db, tid)

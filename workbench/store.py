@@ -231,10 +231,11 @@ class Store:
             from .application.im.weekly import SCHEMA as weekly_schema
             from .agent_core import SCHEMA as agent_schema
             from .artifacts import SCHEMA as artifacts_schema
+            from .code_changes import SCHEMA as code_changes_schema
             from .collab import SCHEMA as collab_schema
             from .line_context import SCHEMA as line_context_schema
             from .goals_plans import SCHEMA as goals_plans_schema
-            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+collab_schema+line_context_schema+goals_plans_schema+"\nPRAGMA user_version=5; COMMIT;")
+            db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+"\nPRAGMA user_version=5; COMMIT;")
             db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('personal','个人工作')")
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")

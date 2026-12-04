@@ -740,6 +740,7 @@ function sessionView(){
           <div class="cf-prose reading">${renderOfficeRichText(t.flow,priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
           ${renderArtifactStrip(t,detail,{round:Number(rno),userTurns})}
+          ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,{round:Number(rno)}):''}
           <div class="cf-trace-line">${aIcon}<span>${esc(aAlias)}</span>${a.at?` · ${time(a.at)}`:''}</div>
         </div>`:''}
       </div>`;
@@ -849,6 +850,7 @@ function sessionView(){
         </article>
         ${curTurnPart.tailCardsHtml}
         ${renderArtifactStrip(t,detail,curArtOpts)}
+        ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,curArtOpts):''}
         ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
@@ -924,6 +926,7 @@ function sessionView(){
         </article>`:''}
         ${curTurnPart.tailCardsHtml}
         ${renderArtifactStrip(t,detail,curArtOpts)}
+        ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,curArtOpts):''}
         ${renderCollabStrip(t,detail)}
         ${answerFooterHtml}
         <div class="session-trace-row">
@@ -1011,6 +1014,7 @@ function sessionView(){
       :(todoCardHtml&&!hideWorkForPlanConfirm?`<div class="cf-agent a2ui-turn-flow">${todoCardHtml}${stageDraftFoldHtml}</div>`:(stageDraftFoldHtml?`<div class="cf-agent a2ui-turn-flow">${stageDraftFoldHtml}</div>`:''));
 
     const artifactStripHtml=renderArtifactStrip(t,detail,curArtOpts);
+    const turnChangesHtml=typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,curArtOpts):'';
     const collabStripHtml=renderCollabStrip(t,detail);
     let tailInlineWorkHtml='';
     if(inlineWorkHtml){
@@ -1038,6 +1042,7 @@ function sessionView(){
       ${qaCardHtml?`<div class="cf-agent">${qaCardHtml}</div>`:''}
       ${tailInlineWorkHtml}
       ${artifactStripHtml}
+      ${turnChangesHtml}
       ${collabStripHtml}
       ${renderSessionSchedulesStrip('task',t.id)}
       ${eventsHtml}

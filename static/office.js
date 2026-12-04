@@ -8091,6 +8091,7 @@ function renderOfficeBriefingBubble(g, avail) {
           <div class="cf-prose reading">${renderOfficeRichText(t.flow, priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
           ${typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail, { round: Number(rno), userTurns }) : ''}
+          ${typeof renderTurnChangesCard === 'function' ? renderTurnChangesCard(t, detail, { round: Number(rno) }) : ''}
           <div class="cf-trace-line">${esc(aAlias)} · 第 ${rno} 轮${a.at ? ` · ${time(a.at)}` : ''}</div>
         </div>` : ''}
       </div>`;
@@ -8104,6 +8105,7 @@ function renderOfficeBriefingBubble(g, avail) {
   const todoCardHtml = typeof renderTaskTodolistCard === 'function' ? renderTaskTodolistCard(t, detail) : '';
   const queueBarHtml = typeof renderTaskQueueBar === 'function' ? renderTaskQueueBar(t, detail) : '';
   const artStripInline = typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail, curArtOpts) : '';
+  const turnChgInline = typeof renderTurnChangesCard === 'function' ? renderTurnChangesCard(t, detail, curArtOpts) : '';
   const collabStripInline = typeof renderCollabStrip === 'function' ? renderCollabStrip(t, detail) : '';
   let bodyHtml = '';
   if (t.status === 'done') {
@@ -8120,6 +8122,7 @@ function renderOfficeBriefingBubble(g, avail) {
         bodyHtml = `<div class="cf-agent a2ui-turn-flow">
           <pre class="office-pre">${esc(detail.delivery.body)}</pre>
           ${artStripInline}
+          ${turnChgInline}
           ${collabStripInline}
           <details class="briefing-meta cf-trace"><summary>${esc(profAlias)} · 原文逐字归档校验通过 ›</summary><div class="cf-trace-body"><code class="hash">SHA-256: ${esc(detail.delivery.hash)}</code></div></details>
         </div>`;
@@ -8130,6 +8133,7 @@ function renderOfficeBriefingBubble(g, avail) {
           <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, finalBodyTxt)}</div>
           ${curTurnPart.tailCardsHtml}
           ${artStripInline}
+          ${turnChgInline}
           ${collabStripInline}
           <div class="cf-trace-line">${esc(profAlias)} · ${time(detail.delivery.created)}</div>
         </div>`;
@@ -8142,6 +8146,7 @@ function renderOfficeBriefingBubble(g, avail) {
           <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, finalBodyTxt)}</div>
           ${curTurnPart.tailCardsHtml}
           ${artStripInline}
+          ${turnChgInline}
           ${collabStripInline}
           <details class="briefing-meta cf-trace">
             <summary>${esc(profAlias)} · ${time(detail.delivery.created)} · 依据与校验 ›</summary>
@@ -8205,6 +8210,7 @@ function renderOfficeBriefingBubble(g, avail) {
   const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts)}</div>`;
   const hasInlineDoneArt = t.status === 'done' && Boolean(detail?.delivery);
   const artStripHtml = (!hasInlineDoneArt && typeof renderArtifactStrip === 'function') ? renderArtifactStrip(t, detail, curArtOpts) : '';
+  const turnChgHtml = (!hasInlineDoneArt && typeof renderTurnChangesCard === 'function') ? renderTurnChangesCard(t, detail, curArtOpts) : '';
   const collabStripHtml = (!hasInlineDoneArt && typeof renderCollabStrip === 'function') ? renderCollabStrip(t, detail) : '';
   const streamHtml = `<div class="cf-stream">
     ${firstTurnAt ? `<div class="cf-date-sep">${esc(time(firstTurnAt))}</div>` : ''}
@@ -8213,6 +8219,7 @@ function renderOfficeBriefingBubble(g, avail) {
     ${supplementBeforeHtml}
     ${bodyHtml}
     ${artStripHtml}
+    ${turnChgHtml}
     ${collabStripHtml}
     ${supplementAfterHtml}
   </div>`;

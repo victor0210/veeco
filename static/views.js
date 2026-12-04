@@ -472,8 +472,8 @@ function toggleSidebarPane(){
   }
   return setSidebarCollapsed(!isSidebarCollapsed());
 }
-let ctxPanelMode='home',ctxBrowserOpen=false,ctxFilePreview=null,ctxTasksExpanded=false,ctxFilesExpanded=false,ctxFilesTab='workspace',ctxFileViewMode='preview',_ctxHeadCache='';
-const ctxTreeCache=new Map(),ctxTreeExpanded=new Map(),ctxWsSearchCache=new Map();
+let ctxPanelMode='home',ctxBrowserOpen=false,ctxFilePreview=null,ctxReviewState=null,ctxTasksExpanded=false,ctxFilesExpanded=false,ctxFilesTab='workspace',ctxFileViewMode='preview',_ctxHeadCache='';
+const ctxTreeCache=new Map(),ctxTreeExpanded=new Map(),ctxWsSearchCache=new Map(),expandedTurnChanges=new Set();
 function isCtxPanelOpen(){
   try{return localStorage.getItem(CTX_PANEL_OPEN_KEY)==='1';}catch{return false;}
 }
@@ -6056,6 +6056,138 @@ function renderArtifactStrip(task,detail,opts={}){
     ${listWrapHtml}
   </div>`;
 }
+function renderTurnChangesCard(task,detail,opts={}){
+  const list=Array.isArray(detail?.turn_changes)?detail.turn_changes:[];
+  if(!list.length)return '';
+  const targetRound=(typeof opts.round==='number'&&opts.round>0)?opts.round:null;
+  const entry=targetRound!==null
+    ?list.find(x=>Number(x?.round||0)===targetRound)
+    :list[list.length-1];
+  const files=Array.isArray(entry?.files)?entry.files:[];
+  if(!entry||!files.length)return '';
+  const tid=String(task?.id||detail?.id||'');
+  const rno=Number(entry.round||1);
+  const cardKey=`${tid}:r${rno}`;
+  const isOpen=expandedTurnChanges.has(cardKey);
+  const filesCount=Number(entry.files_count||files.length);
+  const added=Number(entry.added||0);
+  const removed=Number(entry.removed||0);
+  const statusMap={A:'新增',D:'删除',R:'重命名'};
+  const listHtml=isOpen
+    ?`<div class="cf-chg-list">${files.map(f=>{
+        const st=String(f.status||'M').toUpperCase();
+        const stBadge=(st&&st!=='M')?`<span class="cf-chg-badge is-${esc(st.toLowerCase())}" title="${esc(statusMap[st]||st)}">${esc(st)}</span>`:'';
+        const statsHtml=f.binary
+          ?'<span class="cf-chg-bin">Binary</span>'
+          :`<span class="cf-chg-add">+${Number(f.added||0)}</span><span class="cf-chg-del">-${Number(f.removed||0)}</span>`;
+        return `<button type="button" class="cf-chg-file" data-cmd="openctxreviewfile" data-key="${esc(tid)}" data-round="${esc(String(rno))}" data-path="${esc(f.path||'')}" title="${esc(f.path||f.name||'')}">
+          <span class="cf-chg-file-main">
+            ${fileTypeIconHtml(f.name||f.path||'','code')}
+            <span class="cf-chg-file-name">${esc(f.name||f.path||'')}</span>
+            ${f.dir?`<span class="cf-chg-file-dir truncate">${esc(f.dir)}</span>`:''}
+            ${stBadge}
+          </span>
+          <span class="cf-chg-file-stats">${statsHtml}</span>
+        </button>`;
+      }).join('')}</div>`
+    :'';
+  return `<div class="cf-chg-card${isOpen?' is-open':''}" data-chg-card="${esc(cardKey)}" data-chg-task="${esc(tid)}" data-chg-round="${esc(String(rno))}">
+    <div class="cf-chg-head">
+      <button type="button" class="cf-chg-summary" data-cmd="toggleturnchanges" data-key="${esc(cardKey)}" aria-expanded="${isOpen?'true':'false'}">
+        <span class="cf-chg-count">${filesCount} 个文件变更</span>
+        <span class="cf-chg-stats"><span class="cf-chg-add">+${added}</span><span class="cf-chg-del">-${removed}</span></span>
+        <span class="cf-chg-chev" aria-hidden="true">${isOpen?ICONS.chevronDown:ICONS.chevronRight}</span>
+      </button>
+      <button type="button" class="cf-chg-review-btn" data-cmd="openctxreview" data-key="${esc(tid)}" data-round="${esc(String(rno))}" title="在右侧 Review 面板查看本轮逐行代码差异">
+        <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="12" y1="12" x2="12" y2="18"/></svg>
+        <span>Review</span>
+      </button>
+    </div>
+    ${listHtml}
+  </div>`;
+}
+function buildTurnReviewBodyHtml(reviewData,opts={}){
+  if(!reviewData||!Array.isArray(reviewData.files)||!reviewData.files.length){
+    return '<div class="ctx-rev-empty-state"><p class="hint">本任务暂无可 Review 的代码变更记录。</p></div>';
+  }
+  const tid=String(reviewData.task_id||opts.taskId||'');
+  const lineId=String(reviewData.line||opts.line||'');
+  const rounds=Array.isArray(reviewData.rounds)?reviewData.rounds:[];
+  const selRound=reviewData.selected_round;
+  const collapsedSet=opts.collapsedFiles instanceof Set?opts.collapsedFiles:new Set();
+  const focusPath=String(opts.focusPath||'');
+  const isNative=Boolean(typeof window!=='undefined'&&window.apliotNative?.isNative);
+  const allCollapsed=reviewData.files.length>0&&reviewData.files.every(f=>collapsedSet.has(f.path));
+  const roundPillsHtml=rounds.length>1
+    ?`<div class="ctx-rev-rounds" role="tablist" aria-label="选择变更轮次">
+        ${rounds.map(r=>`<button type="button" class="ctx-rev-round-pill${String(selRound)===String(r.round)?' is-active':''}" data-cmd="switchreviewround" data-key="${esc(tid)}" data-round="${esc(String(r.round))}" role="tab" aria-selected="${String(selRound)===String(r.round)?'true':'false'}">第 ${Number(r.round)} 轮</button>`).join('')}
+        <button type="button" class="ctx-rev-round-pill${selRound==='all'?' is-active':''}" data-cmd="switchreviewround" data-key="${esc(tid)}" data-round="all" role="tab" aria-selected="${selRound==='all'?'true':'false'}">全部</button>
+      </div>`
+    :`<span class="ctx-rev-round-tag">${selRound==='all'?'全部变更':`第 ${Number(selRound||1)} 轮`}</span>`;
+  const barHtml=`<div class="ctx-rev-bar">
+    <div class="ctx-rev-bar-left">
+      ${roundPillsHtml}
+      ${reviewData.branch?`<span class="ctx-rev-branch">${ICONS.branch}<span class="truncate">${esc(reviewData.branch)}</span></span>`:''}
+    </div>
+    <div class="ctx-rev-bar-right">
+      <span class="ctx-rev-total"><strong>${Number(reviewData.files_count||reviewData.files.length)}</strong> 文件 <span class="cf-chg-add">+${Number(reviewData.added||0)}</span> <span class="cf-chg-del">-${Number(reviewData.removed||0)}</span></span>
+      <button type="button" class="btn-ghost btn-xs ctx-rev-foldall" data-cmd="togglereviewall" data-key="${allCollapsed?'expand':'collapse'}">${allCollapsed?'全部展开':'全部折叠'}</button>
+    </div>
+  </div>`;
+  const filesHtml=reviewData.files.map(f=>{
+    const fPath=String(f.path||'');
+    const isFold=collapsedSet.has(fPath);
+    const isFocus=Boolean(focusPath&&focusPath===fPath);
+    const st=String(f.status||'M').toUpperCase();
+    const stBadge=(st&&st!=='M')?`<span class="cf-chg-badge is-${esc(st.toLowerCase())}">${esc(st)}</span>`:'';
+    const statsHtml=f.binary
+      ?'<span class="cf-chg-bin">Binary</span>'
+      :`<span class="cf-chg-add">+${Number(f.added||0)}</span><span class="cf-chg-del">-${Number(f.removed||0)}</span>`;
+    let bodyHtml='';
+    if(!isFold){
+      if(f.binary){
+        bodyHtml='<div class="ctx-rev-msg hint">二进制文件，不展示文本逐行差异</div>';
+      }else if(!Array.isArray(f.hunks)||!f.hunks.length){
+        bodyHtml='<div class="ctx-rev-msg hint">无文本行差异</div>';
+      }else{
+        const hunksHtml=f.hunks.map(h=>{
+          const gapHtml=Number(h.gap_lines||0)>0
+            ?`<div class="ctx-rev-gap"><span>+${Number(h.gap_lines)} 行未变更</span>${h.heading?`<code class="truncate">${esc(h.heading)}</code>`:''}</div>`
+            :'';
+          const linesHtml=(h.lines||[]).map(ln=>{
+            const t=ln.type==='add'?'add':(ln.type==='del'?'del':'ctx');
+            const sign=t==='add'?'+':(t==='del'?'-':' ');
+            const oNo=(ln.old_no!==null&&ln.old_no!==undefined)?String(ln.old_no):'';
+            const nNo=(ln.new_no!==null&&ln.new_no!==undefined)?String(ln.new_no):'';
+            return `<div class="ctx-rev-ln is-${t}"><span class="ctx-rev-no">${oNo}</span><span class="ctx-rev-no">${nNo}</span><span class="ctx-rev-sign">${sign}</span><span class="ctx-rev-code">${esc(ln.text||'')}</span></div>`;
+          }).join('');
+          return `${gapHtml}<div class="ctx-rev-hunk">${linesHtml}</div>`;
+        }).join('');
+        const truncHtml=f.truncated?'<div class="ctx-rev-gap"><span>差异较长已截断，可点右上角查看完整文件</span></div>':'';
+        bodyHtml=`<div class="ctx-rev-diff">${hunksHtml}${truncHtml}</div>`;
+      }
+    }
+    const canPreviewWs=Boolean(lineId&&fPath&&st!=='D');
+    return `<section class="ctx-rev-file${isFold?' is-folded':''}${isFocus?' is-focused':''}" data-rev-file-path="${esc(fPath)}">
+      <div class="ctx-rev-file-head">
+        <button type="button" class="ctx-rev-file-toggle" data-cmd="togglereviewfile" data-key="${esc(fPath)}" aria-expanded="${isFold?'false':'true'}" title="${esc(fPath)}">
+          <span class="ctx-rev-file-chev" aria-hidden="true">${isFold?ICONS.chevronRight:ICONS.chevronDown}</span>
+          ${fileTypeIconHtml(f.name||fPath,'code')}
+          <span class="ctx-rev-file-name">${esc(f.name||fPath)}</span>
+          ${f.dir?`<span class="ctx-rev-file-dir truncate">${esc(f.dir)}</span>`:''}
+          ${stBadge}
+        </button>
+        <div class="ctx-rev-file-right">
+          <span class="ctx-rev-file-stats">${statsHtml}</span>
+          ${canPreviewWs?`<button type="button" class="icon-btn" data-cmd="ctxpreviewwsfile" data-line="${esc(lineId)}" data-key="${esc(fPath)}" title="查看完整文件" aria-label="查看完整文件"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg></button>`:''}
+          ${isNative&&f.abs_path?`<button type="button" class="icon-btn" data-cmd="nativereveal" data-key="${esc(f.abs_path)}" title="在 Finder 中显示" aria-label="在 Finder 中显示">${ICONS.external}</button>`:''}
+        </div>
+      </div>
+      ${bodyHtml}
+    </section>`;
+  }).join('');
+  return `<div class="ctx-rev-wrap">${barHtml}<div class="ctx-rev-scroll">${filesHtml}</div></div>`;
+}
 function renderCollabStrip(task,detail){
   const links=Array.isArray(detail?.collab_links)?detail.collab_links:[];
   const waitingDep=task?.status==='waiting'&&String(task.reason||'').startsWith('dep:');
@@ -7295,6 +7427,7 @@ function syncContextSideTabsDom(){
   const homePane=document.getElementById('ctxPaneHome');
   const browserPane=document.getElementById('ctxPaneBrowser');
   const filePane=document.getElementById('ctxPaneFile');
+  const reviewPane=document.getElementById('ctxPaneReview');
   const open=Boolean(panel&&!panel.hidden);
   const prevBrowser=Boolean(ws?.classList?.contains('has-ctx-browser'));
   const nextBrowser=open&&ctxPanelMode==='browser';
@@ -7305,6 +7438,7 @@ function syncContextSideTabsDom(){
   if(homePane)homePane.hidden=(ctxPanelMode!=='home');
   if(browserPane)browserPane.hidden=(ctxPanelMode!=='browser');
   if(filePane)filePane.hidden=(ctxPanelMode!=='file');
+  if(reviewPane)reviewPane.hidden=(ctxPanelMode!=='review');
   if(prevBrowser!==nextBrowser&&typeof data!=='undefined'&&data&&!$('#appTitlebar')?.hidden&&typeof renderAppTitlebar==='function'){
     renderAppTitlebar();
   }
@@ -7321,7 +7455,10 @@ function refreshContextSideHead(){
   }
 }
 function setCtxPanelMode(mode){
-  const next=(mode==='browser'&&ctxBrowserOpen)?'browser':(mode==='file'&&ctxFilePreview)?'file':'home';
+  const next=(mode==='browser'&&ctxBrowserOpen)?'browser'
+    :(mode==='review'&&ctxReviewState)?'review'
+    :(mode==='file'&&ctxFilePreview)?'file'
+    :'home';
   const prev=ctxPanelMode;
   ctxPanelMode=next;
   if(prev==='browser'&&next!=='browser'&&typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();
@@ -7332,6 +7469,8 @@ function setCtxPanelMode(mode){
     refreshContextSideDynamic();
   }else if(next==='browser'&&prev!=='browser'&&typeof resumeInlineBrowserView==='function'){
     resumeInlineBrowserView();
+  }else if(next==='review'&&typeof renderCtxReviewPane==='function'){
+    renderCtxReviewPane();
   }
 }
 function closeCtxPaneTab(tabKind){
@@ -7339,13 +7478,19 @@ function closeCtxPaneTab(tabKind){
   if(tabKind==='browser'){
     ctxBrowserOpen=false;
     if(typeof detachBrowserLiveStream==='function')detachBrowserLiveStream();
-    if(ctxPanelMode==='browser')setCtxPanelMode(ctxFilePreview?'file':'home');
+    if(ctxPanelMode==='browser')setCtxPanelMode(ctxReviewState?'review':(ctxFilePreview?'file':'home'));
+    else refreshContextSideHead();
+  }else if(tabKind==='review'){
+    ctxReviewState=null;
+    const revPane=document.getElementById('ctxPaneReview');
+    if(revPane)revPane.innerHTML='';
+    if(ctxPanelMode==='review')setCtxPanelMode(ctxFilePreview?'file':(ctxBrowserOpen?'browser':'home'));
     else refreshContextSideHead();
   }else if(tabKind==='file'){
     ctxFilePreview=null;
     const filePane=document.getElementById('ctxPaneFile');
     if(filePane)filePane.innerHTML='';
-    if(ctxPanelMode==='file')setCtxPanelMode(ctxBrowserOpen?'browser':'home');
+    if(ctxPanelMode==='file')setCtxPanelMode(ctxReviewState?'review':(ctxBrowserOpen?'browser':'home'));
     else refreshContextSideHead();
   }
 }
@@ -7380,6 +7525,15 @@ function renderContextSideHeadHtml(ctxLine){
         <button type="button" class="ctx-pane-tab-x" data-ctx-close-tab="browser" aria-label="关闭浏览器视图" title="关闭浏览器标签">×</button>
       </div>`
     :'';
+  const reviewTab=ctxReviewState
+    ?`<div class="ctx-pane-tab-wrap ${ctxPanelMode==='review'?'is-active':''}">
+        <button type="button" class="ctx-pane-tab ${ctxPanelMode==='review'?'is-active':''}" data-ctx-tab="review" title="代码变更 Review">
+          <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="12" y1="12" x2="12" y2="18"/></svg>
+          <span class="ctx-pane-tab-lbl truncate">Review</span>
+        </button>
+        <button type="button" class="ctx-pane-tab-x" data-ctx-close-tab="review" aria-label="关闭代码变更 Review" title="关闭代码变更 Review">×</button>
+      </div>`
+    :'';
   const fileTab=ctxFilePreview
     ?`<div class="ctx-pane-tab-wrap ${ctxPanelMode==='file'?'is-active':''}">
         <button type="button" class="ctx-pane-tab ${ctxPanelMode==='file'?'is-active':''}" data-ctx-tab="file" title="${esc(ctxFilePreview.name||'文件预览')}">
@@ -7388,9 +7542,9 @@ function renderContextSideHeadHtml(ctxLine){
         <button type="button" class="ctx-pane-tab-x" data-ctx-close-tab="file" aria-label="关闭文件预览" title="关闭文件预览">×</button>
       </div>`
     :'';
-  const singleTab=!ctxBrowserOpen&&!ctxFilePreview;
+  const singleTab=!ctxBrowserOpen&&!ctxFilePreview&&!ctxReviewState;
   return `<div class="ctx-side-head-bar">
-    <div class="ctx-pane-tabs ${singleTab?'is-single':''}" role="tablist" aria-label="右侧面板视图">${homeTab}${browserTab}${fileTab}</div>
+    <div class="ctx-pane-tabs ${singleTab?'is-single':''}" role="tablist" aria-label="右侧面板视图">${homeTab}${browserTab}${reviewTab}${fileTab}</div>
     <div class="ctx-side-head-acts">
       <button type="button" class="tb-btn" data-cmd="tbrightpanel" data-tip="收起面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="收起右侧面板">${ICONS.close}</button>
     </div>
@@ -7731,6 +7885,7 @@ function renderContextSidePanel(){
         <div id="ctxSideDynamic" class="ctx-side-body"></div>
       </div>
       <div id="ctxPaneBrowser" class="ctx-pane-view is-browser" hidden></div>
+      <div id="ctxPaneReview" class="ctx-pane-view is-review" hidden></div>
       <div id="ctxPaneFile" class="ctx-pane-view is-file" hidden></div>`;
     const searchEl=document.getElementById('ctxPanelSearch');
     if(searchEl){
