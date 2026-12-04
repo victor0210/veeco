@@ -8249,17 +8249,10 @@ function renderOfficeBriefingBubble(g, avail) {
       btnClass: 'composer-picker-btn composer-ghost-picker briefing-mode-select',
     })
     : '';
-  const composerLeft = t.status === 'done'
-    ? `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
-       <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-       ${briefingExecHtml}
-       ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`
-    : `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
-       <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-       ${verifyReceipt && ['blocked', 'paused', 'waiting'].includes(t.status)
-        ? `<button type="button" class="btn-accept-pill is-run" data-cmd="officetaskaction" data-key="resume:${esc(t.id)}">${ICONS.play}<span>重新核对回执</span></button>`
-        : (canStop || ['blocked', 'paused', 'waiting'].includes(t.status) ? '' : `<button type="button" class="icon-btn" data-cmd="officetaskaction" data-key="pause:${esc(t.id)}" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`)}
-       ${briefingExecHtml}`;
+  const composerLeft = `<input id="officeBriefingFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
+     <button type="button" class="composer-plus-btn" data-cmd="composerctx" data-key="briefing" title="添加上下文（文件 / 目录 / @ / / / 浏览器）" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+     ${briefingExecHtml}
+     ${richPicker({ id: 'briefingReplyMode', title: '审批模式', ariaLabel: '审批模式', layout: 'detailed', extraClass: `select-pill-briefing select-pill-ghost select-pill-mode mode-${esc(replyMode)}`, btnClass: `composer-picker-btn composer-ghost-picker briefing-mode-select mode-${esc(replyMode)}`, disabled: t.status === 'publishing', options: officeModeOptions(cu.enabled, t.flow !== 'archive', replyMode) })}`;
 
   if (t.status === 'done' && !t.acked_at && typeof autoAckDeliveredTask === 'function') {
     autoAckDeliveredTask(t.id);

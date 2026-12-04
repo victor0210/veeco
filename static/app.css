@@ -7558,60 +7558,6 @@ html[data-theme="dark"] .select-pill.is-exec-cascade > .ap-picker-btn .ap-picker
   padding: 0;
   transition: opacity .1s ease, background-color .1s ease;
 }
-.ap-cascade-custom-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-top: 1px solid rgba(15, 23, 42, 0.08);
-}
-.ap-cascade-custom-row.is-ctx {
-  padding: 6px 0 0;
-  border-top: 0;
-}
-.ap-popover.is-dark .ap-cascade-custom-row,
-.ap-mparams-pop.is-dark .ap-cascade-custom-row {
-  border-top-color: rgba(255, 255, 255, 0.09);
-}
-.ap-cascade-custom-input {
-  flex: 1;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(15, 23, 42, 0.16);
-  background: rgba(255, 255, 255, 0.85);
-  color: #18181B;
-  font-size: 12px;
-  font-family: var(--font-mono);
-}
-.ap-cascade-custom-input:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
-}
-.ap-popover.is-dark .ap-cascade-custom-input,
-.ap-mparams-pop.is-dark .ap-cascade-custom-input {
-  border-color: rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.06);
-  color: #F4F4F5;
-}
-.ap-cascade-custom-btn {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid rgba(15, 23, 42, 0.14);
-  background: rgba(15, 23, 42, 0.06);
-  color: inherit;
-  font-size: 11.5px;
-  font-weight: 550;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.ap-popover.is-dark .ap-cascade-custom-btn,
-.ap-mparams-pop.is-dark .ap-cascade-custom-btn {
-  border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.10);
-}
 .ap-cascade-drill-btn .icon,
 .ap-cascade-drill-btn .icon-sm {
   width: 13px;

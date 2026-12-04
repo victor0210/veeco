@@ -1019,6 +1019,12 @@ let sessionFollowupParams={model:'',effort:'',speed:'',context_window:''};
 let sessionFollowupAgentVal='';
 let sessionFollowupTaskId='';
 let sessionFollowupParamsTouched=false;
+const sessionModeByTask={};
+function resolveSessionModeForTask(task){
+  const tid=String(task?.id||'');
+  if(tid&&sessionModeByTask[tid])return sessionModeByTask[tid];
+  return task?.exec_mode==='sandbox'?'sandbox':'turbo';
+}
 function resetSessionFollowupExecState(){
   sessionFollowupParams=emptyModelParams();
   sessionFollowupAgentVal='';
@@ -1515,7 +1521,7 @@ function renderModelParamsPopoverHtml(scope,agentId){
         `<button type="button" class="ap-mp-pill ${!p.context_window?'is-active':''}" data-cmd="mparamset" data-key="context_window:">自动</button>`+
         ctxWins.map(w=>`<button type="button" class="ap-mp-pill ${p.context_window===w?'is-active':''}" data-cmd="mparamset" data-key="context_window:${esc(w)}">${esc(formatCtxLabel(w))}</button>`).join('')+
         (p.context_window&&!ctxWins.includes(p.context_window)?`<button type="button" class="ap-mp-pill is-active" data-cmd="mparamset" data-key="context_window:${esc(p.context_window)}">${esc(formatCtxLabel(p.context_window))}</button>`:'')+
-      `</div><div class="ap-cascade-custom-row is-ctx"><input id="apMpCustomCtx" class="ap-cascade-custom-input" type="text" placeholder="自定义如 64k / 2m" value="${esc(p.context_window||'')}" autocomplete="off"><button type="button" class="ap-cascade-custom-btn" data-cmd="mparamcustomctx">应用</button></div></div>`:'')+
+      `</div></div>`:'')+
       (hasFast?`<div class="ap-mp-sec ${(!ctxWins.length&&cascadeSectionHtml)?'ap-mp-sec-runtime':''}"><div class="ap-mp-sec-title"><span>生成速度</span></div>`+
         `<button type="button" role="switch" aria-checked="${isFast}" class="ap-mp-speed-btn ${isFast?'is-fast':''}" data-cmd="mparamset" data-key="speed:${isFast?'standard':'fast'}">`+
           `<span class="ap-mp-speed-lead">${ICONS.bolt}<span><strong>1.5× 加速模式</strong><small>更快响应 · 消耗更多额度</small></span></span>`+
@@ -2621,7 +2627,7 @@ function _cascadeLevel3Html(st,agentId,famKey,{mobile=false}={}){
         +`<button type="button" class="ap-mp-pill${!curCtx?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(targetMid)}" data-cascade-l3-ctx="">自动</button>`
         +ctxWins.map(w=>`<button type="button" class="ap-mp-pill${curCtx===w?' is-active':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(targetMid)}" data-cascade-l3-ctx="${esc(w)}">${esc(formatCtxLabel(w))}</button>`).join('')
         +(curCtx&&!ctxWins.includes(curCtx)?`<button type="button" class="ap-mp-pill is-active" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(targetMid)}" data-cascade-l3-ctx="${esc(curCtx)}">${esc(formatCtxLabel(curCtx))}</button>`:'')
-      +`</div><div class="ap-cascade-custom-row is-ctx"><input class="ap-cascade-custom-input" data-cascade-l3-ctx-input="${esc(agentId)}" data-cascade-l3-ctx-model="${esc(targetMid)}" type="text" placeholder="自定义如 64k / 2m" value="${esc(curCtx)}" autocomplete="off"><button type="button" class="ap-cascade-custom-btn" data-cascade-l3-ctx-apply="${esc(agentId)}" data-cascade-l3-ctx-model="${esc(targetMid)}">应用</button></div></div>`;
+      +`</div></div>`;
     }
     if(hasFast){
       html+=`<div class="ap-cascade-runtime-blk"><button type="button" role="switch" aria-checked="${isFast}" class="ap-mp-speed-btn${isFast?' is-fast':''}" data-cascade-l3-agent="${esc(agentId)}" data-cascade-l3-model="${esc(isVariant?(matchedModel?curP.model:fam.defaultVariantId):fam.id)}" data-cascade-l3-speed="${isFast?'standard':'fast'}">`
@@ -3243,37 +3249,6 @@ function handleExecCascadeClick(e){
     return true;
   }
 
-  if(e.target.closest?.('[data-cascade-l3-ctx-input]')){
-    e.stopPropagation();
-    return true;
-  }
-
-  const l3CtxCustomBtn=e.target.closest?.('[data-cascade-l3-ctx-apply]');
-  if(l3CtxCustomBtn){
-    e.preventDefault();e.stopPropagation();
-    const aid=l3CtxCustomBtn.dataset.cascadeL3CtxApply||'auto';
-    const mid=l3CtxCustomBtn.dataset.cascadeL3CtxModel||'';
-    const inp=l3CtxCustomBtn.closest('.ap-cascade-custom-row')?.querySelector('[data-cascade-l3-ctx-input]');
-    const raw=String(inp?.value||'').trim().toLowerCase().replace(/\s+/g,'');
-    if(!raw){
-      const base=(st.agent===aid)?{...st.params}:emptyModelParams();
-      if(mid&&!base.model)base.model=mid;
-      base.context_window='';
-      _commitExecCascadeAndClose(aid,base,{keepOpen:true});
-      return true;
-    }
-    if(!/^(?:\d+(?:\.\d+)?[km]|\d{4,8})$/.test(raw)){
-      if(typeof toast==='function')toast('上下文格式无效（支持如 64k / 256k / 2m / 131072）');
-      inp?.focus();
-      return true;
-    }
-    const base=(st.agent===aid)?{...st.params}:emptyModelParams();
-    if(mid&&!base.model)base.model=mid;
-    base.context_window=raw;
-    _commitExecCascadeAndClose(aid,base,{keepOpen:true});
-    return true;
-  }
-
   return true;
 }
 
@@ -3281,21 +3256,6 @@ function handleExecCascadeKeydown(e){
   const st=_apCascadeState;
   const pop=document.getElementById('apPopover');
   if(!st||!pop)return false;
-  if(e.target&&e.target.closest?.('input,textarea')){
-    if(e.key==='Escape'){
-      e.preventDefault();e.stopImmediatePropagation();
-      const trig=st.trigger;
-      closeApPicker();
-      trig?.focus({preventScroll:true});
-      return true;
-    }
-    if(e.key==='Enter'&&!window.isImeEnter?.(e)){
-      e.preventDefault();e.stopImmediatePropagation();
-      e.target.closest('.ap-cascade-custom-row')?.querySelector('button')?.click();
-      return true;
-    }
-    return e.key!=='Tab';
-  }
   if(e.key==='Escape'){
     e.preventDefault();e.stopImmediatePropagation();
     const trig=st.trigger;

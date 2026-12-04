@@ -1116,6 +1116,7 @@ function sessionView(){
   const followAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',t.id):{items:[],uploading:false};
   const supAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('supplement',t.id):{items:[],uploading:false};
   const hasSupAtts=Boolean(supAttBucket.items?.length);
+  const curSessionMode=(typeof resolveSessionModeForTask==='function')?resolveSessionModeForTask(t):(t.exec_mode==='sandbox'?'sandbox':'turbo');
   const composerHtml=t.status==='done'
     ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
@@ -1131,7 +1132,7 @@ function sessionView(){
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
-            ${richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:'select-pill-inline select-pill-ghost select-pill-mode mode-turbo',btnClass:'composer-picker-btn composer-ghost-picker mode-turbo',disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive','turbo')})}
+            ${richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)})}
             <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>
@@ -1143,17 +1144,14 @@ function sessionView(){
           <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${esc(composePh)}"></textarea>
         </div>
         <div class="session-composer-bar">
-          <div class="actions">
+          <div class="composer-meta">
             <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
             <button type="button" class="icon-btn mobile-only mc-ses-plus" data-cmd="mattachmenu" data-key="session" title="添加附件或上传文件" aria-label="添加附件">${ICONS.plus}</button>
             <button type="button" class="composer-plus-btn desktop-only" data-cmd="composerctx" data-key="supplement" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-            ${canResume&&verifyReceipt?`<button type="button" class="icon-btn" data-cmd="resume" data-key="" title="重新核对回执" aria-label="重新核对回执">${ICONS.play}</button>`:''}
-            ${canPause&&!canStop?`<button type="button" class="icon-btn" data-cmd="pause" data-key="" title="暂停后续动作" aria-label="暂停后续动作">${ICONS.pause}</button>`:''}
             ${activeExecHtml}
-            ${t.release?'':`<button type="button" class="icon-btn desktop-only" data-cmd="wait" data-key="" title="等待或复查" aria-label="等待或复查">${ICONS.clock}</button>`}
-            ${data.notes.length?`<button type="button" class="icon-btn desktop-only" data-cmd="reference" data-key="" title="引用知识" aria-label="引用知识">${ICONS.book}</button>`:''}
           </div>
           <div class="composer-actions">
+            ${richPicker({id:'sessionActiveMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)})}
             ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
             <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} title="${canResume?'补充并恢复执行 (Enter)':'追加材料给员工 (Enter)'}" aria-label="${canResume?'补充并恢复执行':'追加材料'}">${ICONS.send}</button>
           </div>

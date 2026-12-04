@@ -4034,7 +4034,7 @@ async function refresh(quiet=false,opts={}){
       ||Boolean(activeEl?.closest?.('#ctxPaneBrowser,#routingCanvasFsRoot,.rc-stage-inspector,#agentOnboardBody,.lw-model-form,.mcp-form-card,.rc-profiles-bar,.rc-compose-editor,.ctx-agent-dock,.proposal-card,#settingsModalRoot'))
       ||(!canPatchSessionInPlace&&isSessionComposerEl&&composerHasText&&!forceRender&&!sesStatusChanged)
       ||(quiet&&activeIsEditable&&!forceRender)
-      ||(!canPatchSessionInPlace&&['sessionActiveAgent','sessionFollowupAgent','sessionFollowupMode'].includes(activeId))
+      ||(!canPatchSessionInPlace&&['sessionActiveAgent','sessionActiveMode','sessionFollowupAgent','sessionFollowupMode'].includes(activeId))
       ||['agentInput','agentModel','agentLine','agentEnv','agentGitMode','agentExecAgent','agentExecMode','briefingTaskAgent','ceoDispatchInput','todoDispatchInput','stationQuickInput','ceoAgenticChannelInput','ceoFeishuAppId','ceoFeishuAppSecret','ceoGoalTitle','ceoGoalMetric','officeOmniInput','officeOmniEnv','officeOmniAgent','officeOmniMode','officeOmniLine','officeOmniGitMode','officeBriefingReplyInput','briefingReplyMode','provModelPicker','provCustomModel','provBaseUrl','provApiKey','wizardLineInput','routingProfileName','rpmNlPref','routingPlanner','routingExecutor','routingFallback','routingReviewer','routingNlPref','routingSimInput','routingFsNlPref','routingFsSimInput','routingFsFallback','rcStageNameInput','rcStageRoleLabelInput','rcStageDutyInput','rcFsStageNameInput','rcFsStageRoleLabelInput','rcFsStageDutyInput','routingLaneComputerUse','routingLaneCode','routingLaneAnalysis','routingLaneQuick','standaloneConnLabel','standaloneModelInput','standaloneBaseUrl','standaloneApiKey','uiLocalePicker','ctxPanelSearch','ovArtSearch','lineImpSearch','apLiveUrlInput','apLiveTextInput','apLiveImeProxy','skillsSearchInput','mwWorkflowNameInput','mwNodeTitleInput','mwPromptInput','mwRunInput','mwGateComment'].includes(activeId)
       ||Boolean(activeEl?.closest?.('#mwInspectorBody'));
     const closingAnim=typeof officeState!=='undefined'&&officeState.briefingClosing;
@@ -4619,6 +4619,17 @@ function openSessionMenu(triggerEl){
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="schedfromsession" data-key="task:${esc(task.id)}">${ICONS.calendarCheck}<span>创建定时任务</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="tasksaveworkflow" data-key="${esc(task.id)}">${ICONS.branch}<span>存为自定义流程</span></button>`);
       items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="opendebug" data-key="${esc(task.id)}">${ICONS.clock}<span>耗时诊断 (Debug)</span></button>`);
+      if(task.status!=='done'){
+        if(!task.release){
+          items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="wait" data-key="">${ICONS.clock}<span>等待或复查</span></button>`);
+        }
+        if(data?.notes?.length){
+          items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="reference" data-key="">${ICONS.book}<span>引用知识</span></button>`);
+        }
+        if(detailObj?.release?.state==='checking'&&['blocked','paused','waiting'].includes(task.status)){
+          items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="resume" data-key="">${ICONS.play}<span>重新核对回执</span></button>`);
+        }
+      }
       if(hasDel){
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="sessiontrace" data-key="${esc(task.id)}">${ICONS.clock}<span>查看执行与验收过程</span></button>`);
         items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="copy" data-key="${esc(task.id)}">${ICONS.copy}<span>复制正文</span></button>`);
@@ -5627,10 +5638,10 @@ async function refreshCliModelsForPopover(aid,{silent=false}={}){
 }
 async function command(cmd,key,triggerEl=null){
   if(typeof handleMobileCommand==='function'&&await handleMobileCommand(cmd,key))return;
-  if(!['toggletheme','settheme','bubbleskin','togglesidebar','togglesbsec','toggleorg','moreorg','togglearchived','martexpand','openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh','mparamcustomctx'].includes(cmd)&&typeof closeMobileOverlays==='function'){
+  if(!['toggletheme','settheme','bubbleskin','togglesidebar','togglesbsec','toggleorg','moreorg','togglearchived','martexpand','openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh'].includes(cmd)&&typeof closeMobileOverlays==='function'){
     closeMobileOverlays(true);
   }
-  if(!['openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh','mparamcustomctx'].includes(cmd)&&typeof closeModelParamsPopover==='function')closeModelParamsPopover();
+  if(!['openmparams','mparamset','mparamreset','mparamsavedefault','mparamrefresh'].includes(cmd)&&typeof closeModelParamsPopover==='function')closeModelParamsPopover();
   if(cmd!=='artifacts'&&typeof closeOverviewPopover==='function')closeOverviewPopover();
   if(cmd!=='itemmenu')closeItemMenu();
   if(cmd!=='sessionmenu')closeSessionMenu();
@@ -5691,24 +5702,6 @@ async function command(cmd,key,triggerEl=null){
         if(typeof refreshModelParamsPopoverInPlace==='function')refreshModelParamsPopoverInPlace();
       }
       toast('已恢复当前参数为默认');
-      break;}
-    case 'mparamcustomctx':{
-      const pop=document.getElementById('apModelParamsPopover');
-      const scope=pop?.dataset.scope||_apMparamsScope||'agent';
-      const inp=document.getElementById('apMpCustomCtx');
-      const raw=String(inp?.value||'').trim().toLowerCase().replace(/\s+/g,'');
-      if(raw&&!/^(?:\d+(?:\.\d+)?[km]|\d{4,8})$/.test(raw)){
-        toast('上下文格式无效（支持如 64k / 256k / 2m / 131072）');
-        inp?.focus();
-        break;
-      }
-      if(typeof getModelParamsForScope==='function'){
-        const cur=getModelParamsForScope(scope);
-        cur.context_window=raw;
-        setModelParamsForScope(scope,cur);
-        if(typeof refreshModelParamsPopoverInPlace==='function')refreshModelParamsPopoverInPlace();
-      }
-      toast(raw?`已设置上下文窗口：${raw.toUpperCase()}`:'已恢复自动上下文窗口');
       break;}
     case 'mparamsavedefault':{
       const pop=document.getElementById('apModelParamsPopover');
@@ -6770,9 +6763,19 @@ async function command(cmd,key,triggerEl=null){
       break;
     }
     case 'priority':show('调整优先级',form('priorityform',select('优先级','priority',[[2,'高'],[1,'普通'],[0,'低']]),'保存',{compact:true}),{compact:true});setVal('priority',editingTask.priority);break;
-    case 'wait':show('等待条件',form('waitform',select('唤醒来源','source',[['','按时间复查'],...data.sources.filter(s=>s.line===editingTask.line&&s.enabled).map(s=>[s.id,s.name])])+'<label>复查时间<input name="date" type="datetime-local"></label>'+hint('来源更新需包含此任务标识 [task:'+editingTask.id+']。'),'保存并等待',{compact:true}),{compact:true});break;
+    case 'wait':{
+      const wt=editingTask||sessionTaskDetail;
+      if(!wt)break;
+      editingTask=wt;
+      show('等待条件',form('waitform',select('唤醒来源','source',[['','按时间复查'],...data.sources.filter(s=>s.line===wt.line&&s.enabled).map(s=>[s.id,s.name])])+'<label>复查时间<input name="date" type="datetime-local"></label>'+hint('来源更新需包含此任务标识 [task:'+wt.id+']。'),'保存并等待',{compact:true}),{compact:true});
+      break;}
     case 'material':show('补充任务资料',form('materialform',field('资料正文','body','',true),'保存资料',{compact:true}),{compact:true});break;
-    case 'reference':show('授权本任务引用',form('referenceform',select('选择具体笔记','note',data.notes.map(n=>[n.id,lineName(n.line)+' · '+n.body.split('\n')[0]])),'引用此笔记',{compact:true}),{compact:true});break;
+    case 'reference':{
+      const rt=editingTask||sessionTaskDetail;
+      if(!rt)break;
+      editingTask=rt;
+      show('授权本任务引用',form('referenceform',select('选择具体笔记','note',data.notes.map(n=>[n.id,lineName(n.line)+' · '+n.body.split('\n')[0]])),'引用此笔记',{compact:true}),{compact:true});
+      break;}
     case 'download':{
       const targetTask=(editingTask?.delivery?editingTask:null)||(sessionTaskDetail?.delivery?sessionTaskDetail:null)||(key?await api('/api/task/'+key):null);
       if(!targetTask?.delivery?.body){toast('暂无可下载的交付正文');break;}
@@ -8980,11 +8983,16 @@ document.addEventListener('change',async e=>{
     e.target.value='';
     return;
   }
-  if(e.target.id==='sessionFollowupMode'){
+  if(e.target.id==='sessionFollowupMode'||e.target.id==='sessionActiveMode'){
     const mode=e.target.value||'turbo';
+    const formEl=e.target.closest('form');
+    const tid=formEl?.dataset?.originTask||formEl?.dataset?.taskId||sessionTarget?.id||'';
+    if(tid&&typeof sessionModeByTask==='object'&&sessionModeByTask)sessionModeByTask[tid]=mode;
     const modeWrap=e.target.closest('.select-pill');
     if(modeWrap){modeWrap.classList.remove('mode-turbo','mode-plan','mode-computer_use','mode-review','mode-sandbox');modeWrap.classList.add('mode-'+mode);}
-    const agentSel=document.getElementById('sessionFollowupAgent');
+    const modeBtn=modeWrap?.querySelector('.ap-picker-btn');
+    if(modeBtn){modeBtn.classList.remove('mode-turbo','mode-plan','mode-computer_use','mode-review','mode-sandbox');modeBtn.classList.add('mode-'+mode);}
+    const agentSel=document.getElementById(e.target.id==='sessionActiveMode'?'sessionActiveAgent':'sessionFollowupAgent');
     if(agentSel){
       const isCu=mode==='computer_use';
       for(const opt of agentSel.options){
@@ -10503,9 +10511,6 @@ document.addEventListener('keydown',e=>{
   }
   if(e.target?.id==='standalonePinInput'&&e.key==='Enter'&&!window.isImeEnter(e)){
     e.preventDefault();document.querySelector('[data-cmd="addpinnedmodel"]')?.click();return;
-  }
-  if(e.target?.id==='apMpCustomCtx'&&e.key==='Enter'&&!window.isImeEnter(e)){
-    e.preventDefault();command('mparamcustomctx','');return;
   }
   if(e.target?.id==='onboardCliKeyword'&&e.key==='Enter'&&!window.isImeEnter(e)){
     e.preventDefault();command('infercustomcli','');return;
