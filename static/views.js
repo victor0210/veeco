@@ -6015,7 +6015,7 @@ function renderArtifactStrip(task,detail,opts={}){
 
   const thumbsHtml=previewImages.length
     ?`<div class="cf-art-thumbs">${previewImages.map(img=>`<button type="button" class="cf-art-thumb-card" data-cmd="previewartifact" data-key="${esc(img.id)}" title="${esc(img.name)}">
-        <img src="${esc(img.download_url)}" alt="${esc(img.name)}" loading="lazy">
+        <img src="${esc(img.raw_url||img.download_url)}" alt="${esc(img.name)}" loading="lazy">
       </button>`).join('')}</div>`
     :'';
 
@@ -6620,7 +6620,64 @@ function schedulesView(){
       <section class="sched-main-pane has-ctx-dock"><div class="sched-main-body">${mainHtml}</div>${typeof renderContextualAgentDock==='function'?renderContextualAgentDock('schedules'):''}</section>
     </div>`;
 }
-function tryPatchSessionViewInPlace(root,bodyHtml){
+function _stampSessionHistoryHtml(rootEl){
+  const hist=rootEl?.querySelector?.('#sessionScroll .session-stream > .turn-history-thread');
+  if(!hist)return;
+  for(const p of Array.from(hist.children)){
+    p._renderedHtml=p.outerHTML;
+  }
+}
+function _patchSessionStreamInPlace(curSc,nextSc){
+  const curStream=curSc.querySelector('.session-stream');
+  const nextStream=nextSc.querySelector('.session-stream');
+  if(!curStream||!nextStream){
+    if(curSc.innerHTML!==nextSc.innerHTML)curSc.innerHTML=nextSc.innerHTML;
+    return;
+  }
+  const curHist=curStream.querySelector(':scope > .turn-history-thread');
+  const nextHist=nextStream.querySelector(':scope > .turn-history-thread');
+  if(curHist&&nextHist){
+    const curPairs=Array.from(curHist.children);
+    const nextPairs=Array.from(nextHist.children);
+    const shared=Math.min(curPairs.length,nextPairs.length);
+    for(let i=0;i<shared;i++){
+      const nextHtml=nextPairs[i].outerHTML;
+      const curHtml=typeof curPairs[i]._renderedHtml==='string'?curPairs[i]._renderedHtml:curPairs[i].outerHTML;
+      if(curHtml!==nextHtml){
+        const cloned=nextPairs[i].cloneNode(true);
+        cloned._renderedHtml=nextHtml;
+        curPairs[i].replaceWith(cloned);
+      }
+    }
+    for(let i=curPairs.length-1;i>=nextPairs.length;i--){
+      curPairs[i].remove();
+    }
+    for(let i=shared;i<nextPairs.length;i++){
+      const nextHtml=nextPairs[i].outerHTML;
+      const cloned=nextPairs[i].cloneNode(true);
+      cloned._renderedHtml=nextHtml;
+      curHist.appendChild(cloned);
+    }
+    // Remove all trailing siblings after curHist, then append nextStream's trailing siblings
+    let sib=curHist.nextSibling;
+    while(sib){
+      const rm=sib;
+      sib=sib.nextSibling;
+      rm.remove();
+    }
+    let nextSib=nextHist.nextSibling;
+    while(nextSib){
+      curStream.appendChild(nextSib.cloneNode(true));
+      nextSib=nextSib.nextSibling;
+    }
+    return;
+  }
+  if(curSc.innerHTML!==nextSc.innerHTML){
+    curSc.innerHTML=nextSc.innerHTML;
+    _stampSessionHistoryHtml(curSc.closest('.session-shell')||document);
+  }
+}
+function tryPatchSessionViewInPlace(root,bodyHtml,opts={}){
   if(typeof document==='undefined'||!root||!bodyHtml)return null;
   const curShell=root.querySelector('.session-shell');
   const curWs=curShell?.querySelector('.session-workspace');
@@ -6643,7 +6700,7 @@ function tryPatchSessionViewInPlace(root,bodyHtml){
     curTopbar.innerHTML=nextTopbar.innerHTML;
   }
   curSc.dataset.tab=nextSc.dataset.tab||'';
-  if(curSc.innerHTML!==nextSc.innerHTML)curSc.innerHTML=nextSc.innerHTML;
+  _patchSessionStreamInPlace(curSc,nextSc);
 
   const curRail=curWs.querySelector('.ap-turn-rail');
   const nextRail=nextWs.querySelector('.ap-turn-rail');
@@ -6673,7 +6730,7 @@ function tryPatchSessionViewInPlace(root,bodyHtml){
     if(curFormId!==nextFormId||curFooter.innerHTML!==nextFooter.innerHTML){
       _apDeferredRenderAfterPopover=true;
     }
-  }else if(footerHasFocus&&curFormId&&curFormId===nextFormId){
+  }else if(opts?.quietPoll&&footerHasFocus&&curFormId&&curFormId===nextFormId){
     composerPreserved=true;
     const curQ=curFooter.querySelector('.session-queue-bar');
     const nextQ=nextFooter.querySelector('.session-queue-bar');
@@ -6771,10 +6828,11 @@ function render(opts={}){
   else if(page==='settings')body=settingsView({modal:false});
   else body=typeof goalsView==='function'?goalsView():(topbar('目标',button('新增目标','goal','','primary'))+'<section class="page-pad"><div class="grid">'+empty('尚无长期目标','设置成功标准后可以逐项确认任务。')+'</div></section>');
   renderAppTitlebar();
-  const inPlaceSes=(page==='session'&&opts?.quietPoll)?tryPatchSessionViewInPlace(root,body):null;
+  const inPlaceSes=(page==='session')?tryPatchSessionViewInPlace(root,body,{quietPoll:Boolean(opts?.quietPoll)}):null;
   const sessionComposerPreserved=Boolean(inPlaceSes?.composerPreserved);
   if(!inPlaceSes){
     root.innerHTML=body;
+    if(page==='session')_stampSessionHistoryHtml(root);
   }
   if(typeof renderMobileDrawer==='function')renderMobileDrawer();
   if(typeof renderSettingsModal==='function'&&!(opts?.quietPoll&&settingsOpen))renderSettingsModal();
@@ -7617,9 +7675,33 @@ function refreshContextSideDynamic(){
   const panel=document.getElementById('contextSidePanel');
   const dyn=document.getElementById('ctxSideDynamic');
   if(!panel||!dyn||panel.hidden||!data||ctxPanelMode!=='home')return;
-  const prevTop=dyn.scrollTop;
   const ctxLine=resolveActiveProjectLine();
-  dyn.innerHTML=renderContextSideDynamicHtml(ctxLine);
+  const nextHtml=renderContextSideDynamicHtml(ctxLine);
+  if(dyn._lastCtxHtml===nextHtml)return;
+  const prevTop=dyn.scrollTop;
+  const tpl=document.createElement('template');
+  tpl.innerHTML=nextHtml;
+  const nextSecs=Array.from(tpl.content.children);
+  const curSecs=Array.from(dyn.children);
+  const canDiffSections=curSecs.length===nextSecs.length&&curSecs.length>0&&curSecs.every((el,i)=>el.id&&el.id===nextSecs[i].id);
+  if(canDiffSections){
+    for(let i=0;i<curSecs.length;i++){
+      const curSec=curSecs[i],nextSec=nextSecs[i];
+      const nextSecHtml=nextSec.outerHTML;
+      const curSecHtml=typeof curSec._renderedHtml==='string'?curSec._renderedHtml:curSec.outerHTML;
+      if(curSecHtml!==nextSecHtml){
+        const cloned=nextSec.cloneNode(true);
+        cloned._renderedHtml=nextSecHtml;
+        curSec.replaceWith(cloned);
+      }
+    }
+  }else{
+    dyn.innerHTML=nextHtml;
+    for(const sec of Array.from(dyn.children)){
+      sec._renderedHtml=sec.outerHTML;
+    }
+  }
+  dyn._lastCtxHtml=nextHtml;
   dyn.scrollTop=prevTop;
 }
 function renderContextSidePanel(){
@@ -7864,7 +7946,7 @@ function syncTurnRailFit(rail,scrollEl){
   const hr=host.getBoundingClientRect();
   if(!hr.width){rail.classList.add('is-narrow-hidden');return;}
   const isBubble=host.classList.contains('office-briefing-bubble');
-  const contentEl=scrollEl?.querySelector('.session-stream, .agent-thread, .briefing-main');
+  const contentEl=scrollEl?.querySelector('.session-stream, .chat-stream, .agent-thread, .briefing-main');
   let hide=false;
   if(typeof window!=='undefined'&&window.innerWidth<=760){
     hide=true;

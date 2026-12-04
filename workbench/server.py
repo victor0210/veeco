@@ -1346,7 +1346,8 @@ def handler(store, secure=False, *, local_desktop=False):
             self.send_response(status)
             self.send_header("Content-Type",mime+("; charset=utf-8" if mime.startswith("text/") or mime=="application/json" else ""))
             self.send_header("Content-Length",str(len(raw)))
-            self.send_header("Cache-Control","no-store")
+            if "Cache-Control" not in hdrs:
+                self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
             self.send_header("Referrer-Policy","no-referrer")
             if "Content-Security-Policy" not in hdrs:
@@ -2556,6 +2557,8 @@ def handler(store, secure=False, *, local_desktop=False):
                         if dl:
                             raw_hdrs["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(fname)}"
                             raw_hdrs["Content-Security-Policy"] = "sandbox"
+                        elif mime.startswith("image/"):
+                            raw_hdrs["Cache-Control"] = "private, max-age=300"
                         self.reply(200, raw_bytes, mime, headers=raw_hdrs)
                         return
                     elif not post and path.startswith("/api/line/context/"):
@@ -2768,6 +2771,8 @@ def handler(store, secure=False, *, local_desktop=False):
                         if dl:
                             raw_hdrs["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(fname)}"
                             raw_hdrs["Content-Security-Policy"] = "sandbox"
+                        elif mime.startswith("image/"):
+                            raw_hdrs["Cache-Control"] = "private, max-age=300"
                         self.reply(200, raw_bytes, mime, headers=raw_hdrs)
                         return
                     elif not post and path == "/api/im/feishu/status":
@@ -2854,6 +2859,8 @@ def handler(store, secure=False, *, local_desktop=False):
                             fname_safe = quote(str(meta.get("filename") or "file"))
                             out_headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname_safe}"
                             out_headers["Content-Security-Policy"] = "sandbox"
+                        elif mime.startswith("image/"):
+                            out_headers["Cache-Control"] = "private, max-age=300"
                         self.reply(200, raw_bytes, mime, headers=out_headers)
                         return
                     elif not post and path.startswith("/api/goal/"):

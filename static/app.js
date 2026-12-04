@@ -7431,7 +7431,10 @@ document.addEventListener('submit',async e=>{
     if(originTask?.status==='done'&&!originTask.acked_at&&!(run&&originTask.flow!=='archive')){
       autoAckDeliveredTask(originId);
     }
-    sessionFollowupBusy=true;render();
+    sessionFollowupBusy=true;
+    const submitBtn=f.querySelector('button[type="submit"]');
+    if(submitBtn)submitBtn.disabled=true;
+    f.classList.add('is-sending');
     try{
       if(run&&originTask&&originTask.flow!=='archive'){
         const rev=sessionTaskDetail?.id===originId?sessionTaskDetail.revision:originTask.revision;
@@ -7454,6 +7457,7 @@ document.addEventListener('submit',async e=>{
         sessionTab='process';
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
+        sessionFollowupBusy=false;
         await openSession('task',originId);
         scheduleNextRefresh();
       }else{
@@ -7479,6 +7483,7 @@ document.addEventListener('submit',async e=>{
         data=await fetchAppState({lite:true});
         const box=document.getElementById('sessionFollowupInput');
         if(box)box.value='';
+        sessionFollowupBusy=false;
         await openSession(run?'task':'candidate',submitted.id);
         toast(isPlan?'已进入 Plan 只读调研':(run?'已下发后续任务':'已加入待确认'));
         scheduleNextRefresh();
@@ -7486,12 +7491,16 @@ document.addEventListener('submit',async e=>{
     }catch(err){toast(err.message||'提交追问失败');}
     finally{
       sessionFollowupBusy=false;
-      render();
-      if(!followSucceeded&&rawText){
-        const box=document.getElementById('sessionFollowupInput');
-        if(box&&!box.value){
-          box.value=rawText;
-          if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(box);
+      f.classList.remove('is-sending');
+      if(submitBtn&&submitBtn.isConnected)submitBtn.disabled=false;
+      if(!followSucceeded){
+        render();
+        if(rawText){
+          const box=document.getElementById('sessionFollowupInput');
+          if(box&&!box.value){
+            box.value=rawText;
+            if(typeof syncKbMentionBackdrop==='function')syncKbMentionBackdrop(box);
+          }
         }
       }
     }

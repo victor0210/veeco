@@ -534,6 +534,29 @@ def main() -> None:
             assert art_drawer_check["logsFoldExists"] and art_drawer_check["logsFoldCollapsed"], art_drawer_check
             page.screenshot(path=str(out_dir / "05d-artifacts-drawer-typed-dark.png"))
 
+            # Verify zero-flicker DOM stability: same-task render() MUST keep .session-shell,
+            # prior-turn chat <img>, and right-drawer #ctxSecFiles <img> as the exact same DOM nodes,
+            # and /api/artifact/<id>/raw image responses MUST send Cache-Control: private, max-age=300!
+            stability = page.evaluate("""async () => {
+              const shell = document.querySelector('.session-shell');
+              const priorImg = document.querySelector('.session-stream .turn-history-thread img');
+              const drawerImg = document.querySelector('#ctxSecFiles .ctx-art-img-grid img');
+              const imgUrl = drawerImg?.getAttribute('src') || '';
+              const resp = imgUrl ? await fetch(imgUrl) : null;
+              const cacheCtrl = resp ? (resp.headers.get('cache-control') || '') : '';
+              render();
+              return {
+                sameShell: Boolean(shell && document.querySelector('.session-shell') === shell),
+                samePriorImg: Boolean(priorImg && document.querySelector('.session-stream .turn-history-thread img') === priorImg),
+                sameDrawerImg: Boolean(drawerImg && document.querySelector('#ctxSecFiles .ctx-art-img-grid img') === drawerImg),
+                cacheCtrl,
+              };
+            }""")
+            assert stability["sameShell"] is True, stability
+            assert stability["samePriorImg"] is True, f"Prior chat <img> was torn down on render: {stability}"
+            assert stability["sameDrawerImg"] is True, f"Right-drawer <img> was torn down on render: {stability}"
+            assert "private" in stability["cacheCtrl"] and "max-age=" in stability["cacheCtrl"], stability
+
             #    5f) Switch to "工作区" (Workspace file tree) -> verify semantic colored file icons + expand `docs/` & `static/` -> preview Markdown + Preview/Raw!
             page.locator('#contextSidePanel [data-ctx-files-tab="workspace"]').click()
             page.locator('#contextSidePanel .ctx-tree-row.is-dir', has_text="docs").wait_for()
