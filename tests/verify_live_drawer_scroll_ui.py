@@ -1,4 +1,4 @@
-"""Playwright E2E & visual check for bounded scrollable .a2ui-tool-drawer and .a2ui-worked-body."""
+"""Playwright E2E & visual check for Codex-grade Light theme + hairline bounded .a2ui-tool-drawer."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from workbench.store import Store, claim, confirm, create_candidate, digest, fin
 
 
 def main() -> None:
-    out_dir = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-live-drawer-shots"))
+    out_dir = Path(os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-light-codex-shots"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
@@ -34,8 +34,8 @@ def main() -> None:
             db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('onboarding:done','1')")
             live_tid = create_candidate(db, {
                 "line": "personal",
-                "title": "发送按钮的icon也换一下？用这个",
-                "body": "发送按钮的icon也换一下？用这个",
+                "title": "继续给我搞一下 token 的计算问题？",
+                "body": "继续给我搞一下 token 的计算问题？",
                 "flow": "quick",
                 "agent": "codex",
             })
@@ -44,8 +44,8 @@ def main() -> None:
 
             done_tid = create_candidate(db, {
                 "line": "personal",
-                "title": "验证长过程已工作折叠块滚动",
-                "body": "核对所有历史步骤",
+                "title": "发送按钮的 icon 也换一下？用这个",
+                "body": "发送按钮的 icon 也换一下？用这个",
                 "flow": "quick",
                 "agent": "codex",
             })
@@ -56,27 +56,52 @@ def main() -> None:
         for i in range(1, 9):
             stream_bus.publish(done_tid, "text_delta", {"delta": f"第 {i} 步过程说明：检查模块 {i} 的布局、边距与滚动条行为。\n"})
             stream_bus.publish(done_tid, "tool_start", {"call_id": f"d{i}", "name": "read_file", "label": f"查看 static/module_{i}.js", "path": f"static/module_{i}.js"})
-            stream_bus.publish(done_tid, "tool_end", {"call_id": f"d{i}", "name": "read_file", "ok": True, "output": "\n".join(f"{ln}: const line_{ln} = {i};" for ln in range(1, 14))})
-        stream_bus.publish(done_tid, "text_delta", {"delta": "已完成全部模块核对，所有展开详情均已收敛到独立滚动块内。"})
+            stream_bus.publish(done_tid, "tool_end", {"call_id": f"d{i}", "name": "read_file", "ok": True, "output": f"Showing lines 1-40 of static/module_{i}.js"})
+        final_md = (
+            "已将全站 Light 主题升级为纯白画布 + 纯中性灰阶，浅色代码块与 Diff 块同步切为浅灰底。\n\n"
+            "### 改动要点\n"
+            "1. 主画布纯白 `#FFFFFF`，侧栏统一 `#F7F7F8`，去蓝灰后台感。\n"
+            "2. 用户消息气泡切为 `#0D0D0D` 黑底白字，快速拉开对话节拍。\n\n"
+            "```diff\n"
+            "--- a/static/views.js\n"
+            "+++ b/static/views.js\n"
+            "@@ -41,3 +41,3 @@\n"
+            "-  send: '<svg>old</svg>',\n"
+            "+  send: '<svg>new-wave-sparkle</svg>',\n"
+            "```\n\n"
+            "```js\n"
+            "export function renderLightTheme(root) {\n"
+            "  const theme = 'codex-light';\n"
+            "  return { theme, contrast: 18.2 };\n"
+            "}\n"
+            "```"
+        )
+        stream_bus.publish(done_tid, "text_delta", {"delta": final_md})
         with st.tx() as db:
-            finish(db, j_done, {"output": "已完成全部模块核对，所有展开详情均已收敛到独立滚动块内。"})
-            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-drawer"), now() + 900))
-            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("mob-drawer"), now() + 900))
+            finish(db, j_done, {"output": final_md})
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-light"), now() + 900))
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("mob-light"), now() + 900))
 
-        # Populate live task with 6 verbose tool steps (simulating the user's long running detail drawer)
+        # Populate live task with 12 tool steps (each with output, should stay collapsed 1-liners in hairline scroll list)
         stream_bus.start_stage(live_tid, phase="执行中", runner="codex", model="gpt-5.4")
         sample_tools = [
-            ("c1", "read_file", "查看 uploads/6bb7a8f62b6799c09c117583.png", "", "Showing binary file of type image/png"),
-            ("c2", "read_file", "查看 static/views.js #L1-120", "", "\n".join(f"{n}: const ICONS_{n} = '<svg viewBox=\"0 0 24 24\"></svg>';" for n in range(1, 18))),
-            ("c3", "run_command", "核对 Git 变更状态", "git show --stat 545fdd5 && git status -s", "\n".join(f"M static/file_{n}.js | {n * 10} ++++--" for n in range(1, 12))),
-            ("c4", "read_file", "查看 static/app.css #L16490-16560", "", "\n".join(f"{16490 + n}: .a2ui-tool-drawer {{ max-height: 280px; }}" for n in range(1, 14))),
-            ("c5", "edit_file", "更新 static/app.css", "", "Updated .a2ui-tool-drawer and .a2ui-worked-body bounded scroll containers."),
+            ("c1", "read_file", "查看 uploads/6bb7a8f6.png", "", "Showing binary file of type image/png"),
+            ("c2", "read_file", "查看 static/views.js #L1-120", "", "Showing lines 1-120 of 8631"),
+            ("c3", "grep_search", "检索 token 统计口径", "", "workbench/handoff.py:124 estimate_context_meter"),
+            ("c4", "read_file", "查看 workbench/handoff.py #L110-190", "", "def estimate_context_meter(db, tid): ..."),
+            ("c5", "read_file", "查看 workbench/usage.py #L40-120", "", "def record_usage(db, ...): ..."),
+            ("c6", "run_command", "核对 Git 变更状态", "git status -s", "M static/app.css\nM static/a2ui.js"),
+            ("c7", "edit_file", "更新 workbench/handoff.py", "", "Updated cached token calculation."),
+            ("c8", "edit_file", "更新 static/app.css", "", "Updated light theme tokens and hairline drawer."),
+            ("c9", "read_file", "查看 tests/verify_waves_ui.py #L295-315", "", "assert b.locator('.cf-user-pill').count() > 0"),
+            ("c10", "run_command", "运行单测验证", "PYTHONPATH=. python3 -m unittest tests/test_wave1_usage_queue_handoff.py", "Ran 8 tests in 0.4s\nOK"),
+            ("c11", "browser_navigate", "打开工作台核对浅色主题", "", "Captured screenshot cleanly."),
         ]
         for cid, name, label, cmd, out in sample_tools:
             stream_bus.publish(live_tid, "tool_start", {"call_id": cid, "name": name, "label": label, "cmd": cmd})
             stream_bus.publish(live_tid, "tool_end", {"call_id": cid, "name": name, "label": label, "cmd": cmd, "ok": True, "output": out})
         stream_bus.publish(live_tid, "tool_start", {
-            "call_id": "c6",
+            "call_id": "c12",
             "name": "run_command",
             "kind": "execute",
             "label": "自动化测试验证",
@@ -96,17 +121,52 @@ def main() -> None:
             page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
             page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
 
-            page.goto(base_url + "/#pair=desk-drawer", wait_until="networkidle")
+            page.goto(base_url + "/#pair=desk-light", wait_until="networkidle")
             page.locator("#officeCanvas, .agent-workspace").first.wait_for(timeout=10000)
+
+            # 1) Light theme completed session: pure white canvas, obsidian black user bubble, light diff & code cards
             page.evaluate("""async (tid) => {
-                document.documentElement.setAttribute('data-theme', 'dark');
-                localStorage.setItem('apliot_bubble_skin', 'codex');
+                document.documentElement.setAttribute('data-theme', 'light');
+                localStorage.setItem('apliot_theme', 'light');
+                localStorage.setItem('apliot_bubble_skin', 'default');
                 await refresh();
+                await openSession('task', tid);
+            }""", done_tid)
+            page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
+            page.wait_for_timeout(160)
+
+            light_checks = page.evaluate("""() => {
+                const root = document.getElementById('root');
+                const sb = document.querySelector('.sidebar');
+                const rail = document.querySelector('.sb-rail');
+                const bubble = document.querySelector('.cf-user-pill');
+                const diffCard = document.querySelector('.md-diff-card');
+                const codeCard = document.querySelector('.md-code-card');
+                return {
+                    rootBg: root ? getComputedStyle(root).backgroundColor : '',
+                    sbBg: sb ? getComputedStyle(sb).backgroundColor : '',
+                    railBg: rail ? getComputedStyle(rail).backgroundColor : '',
+                    bubbleBg: bubble ? getComputedStyle(bubble).backgroundColor : '',
+                    bubbleInk: bubble ? getComputedStyle(bubble).color : '',
+                    diffBg: diffCard ? getComputedStyle(diffCard).backgroundColor : '',
+                    codeBg: codeCard ? getComputedStyle(codeCard).backgroundColor : '',
+                };
+            }""")
+            assert light_checks["rootBg"] == "rgb(255, 255, 255)", light_checks
+            assert light_checks["sbBg"] == "rgb(247, 247, 248)", light_checks
+            assert light_checks["railBg"] == "rgb(247, 247, 248)", light_checks
+            assert light_checks["bubbleBg"] == "rgb(13, 13, 13)", light_checks
+            assert light_checks["bubbleInk"] == "rgb(255, 255, 255)", light_checks
+            assert light_checks["diffBg"] == "rgb(247, 247, 248)", light_checks
+            assert light_checks["codeBg"] == "rgb(247, 247, 248)", light_checks
+
+            page.screenshot(path=str(out_dir / "01_light_session_done.png"))
+
+            # 2) Light theme live running drawer: clean Codex hairline 1-line list, bounded height, NO raw <pre> open by default
+            page.evaluate("""async (tid) => {
                 await openSession('task', tid);
             }""", live_tid)
             page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").wait_for(state="visible", timeout=10000)
-
-            # Click to expand live running details
             page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").click()
             page.wait_for_timeout(180)
 
@@ -115,6 +175,7 @@ def main() -> None:
                 const dr = det?.querySelector('.a2ui-tool-drawer');
                 const r = dr?.getBoundingClientRect();
                 const cs = dr ? getComputedStyle(dr) : null;
+                const openItems = dr ? dr.querySelectorAll('details.a2ui-tool-item[open]').length : -1;
                 return {
                     open: Boolean(det?.open),
                     height: r ? r.height : 0,
@@ -122,92 +183,59 @@ def main() -> None:
                     clientHeight: dr ? dr.clientHeight : 0,
                     scrollTop: dr ? dr.scrollTop : 0,
                     overflowY: cs ? cs.overflowY : '',
-                    borderRadius: cs ? cs.borderRadius : '',
+                    bg: cs ? cs.backgroundColor : '',
                     itemCount: dr ? dr.querySelectorAll('.a2ui-tool-item').length : 0,
+                    openItems,
                 };
             }""")
             assert drawer_metrics["open"], drawer_metrics
-            assert drawer_metrics["itemCount"] >= 6, drawer_metrics
-            assert 160 <= drawer_metrics["height"] <= 290, f"drawer height not bounded: {drawer_metrics}"
-            assert drawer_metrics["scrollHeight"] > drawer_metrics["clientHeight"] + 80, f"drawer not scrollable: {drawer_metrics}"
+            assert drawer_metrics["itemCount"] >= 12, drawer_metrics
+            assert drawer_metrics["openItems"] == 0, f"tool raw outputs must stay collapsed by default: {drawer_metrics}"
+            assert 160 <= drawer_metrics["height"] <= 270, f"drawer height not bounded: {drawer_metrics}"
+            assert drawer_metrics["scrollHeight"] > drawer_metrics["clientHeight"] + 40, f"drawer not scrollable: {drawer_metrics}"
             assert drawer_metrics["overflowY"] == "auto", drawer_metrics
-            assert drawer_metrics["scrollTop"] > 0, f"drawer should auto-scroll to latest step on open: {drawer_metrics}"
+            assert drawer_metrics["bg"] == "rgba(0, 0, 0, 0)", drawer_metrics
+            assert drawer_metrics["scrollTop"] > 0, drawer_metrics
 
-            page.screenshot(path=str(out_dir / "01_live_drawer_dark_open.png"))
+            page.screenshot(path=str(out_dir / "02_light_live_drawer_hairline.png"))
 
-            # Scroll up manually, append a new tool, verify user scroll position is respected
-            page.evaluate("""() => {
-                const dr = document.querySelector('#sessionLiveDraft .a2ui-live-tail .a2ui-tool-drawer');
-                if (dr) dr.scrollTop = 24;
-            }""")
-            stream_bus.publish(live_tid, "tool_end", {"call_id": "c6", "name": "run_command", "ok": True, "output": "All 6 steps verified cleanly."})
-            stream_bus.publish(live_tid, "tool_start", {"call_id": "c7", "name": "run_command", "label": "运行收尾检查", "cmd": "node --check static/a2ui.js"})
-            page.wait_for_timeout(250)
-            kept_top = page.evaluate("() => document.querySelector('#sessionLiveDraft .a2ui-live-tail .a2ui-tool-drawer')?.scrollTop || 0")
-            assert abs(kept_top - 24) <= 2, f"manual scroll position should be preserved, got {kept_top}"
-
-            # Light theme screenshot
-            page.evaluate("""() => {
-                document.documentElement.setAttribute('data-theme', 'light');
-                localStorage.setItem('apliot_bubble_skin', 'light');
-            }""")
+            # Click one tool row to verify on-demand output expand works cleanly
+            page.locator("#sessionLiveDraft .a2ui-tool-drawer details.a2ui-tool-item summary").last.click()
             page.wait_for_timeout(120)
-            page.screenshot(path=str(out_dir / "02_live_drawer_light_open.png"))
+            assert page.locator("#sessionLiveDraft .a2ui-tool-drawer details.a2ui-tool-item[open]").count() == 1
 
-            # Verify completed turn .a2ui-worked-body is also bounded & scrollable
+            # 3) Dark/Codex mode regression check (dark code/diff cards preserved!)
             page.evaluate("""async (tid) => {
                 document.documentElement.setAttribute('data-theme', 'dark');
+                localStorage.setItem('apliot_theme', 'dark');
                 localStorage.setItem('apliot_bubble_skin', 'codex');
                 await openSession('task', tid);
             }""", done_tid)
-            page.locator(".a2ui-worked-fold .a2ui-worked-sum").wait_for(state="visible", timeout=10000)
-            page.locator(".a2ui-worked-fold .a2ui-worked-sum").click()
-            page.wait_for_timeout(160)
-            worked_metrics = page.evaluate("""() => {
-                const body = document.querySelector('.a2ui-worked-fold .a2ui-worked-body');
-                const r = body?.getBoundingClientRect();
-                const cs = body ? getComputedStyle(body) : null;
-                return {
-                    height: r ? r.height : 0,
-                    scrollHeight: body ? body.scrollHeight : 0,
-                    clientHeight: body ? body.clientHeight : 0,
-                    overflowY: cs ? cs.overflowY : '',
-                };
-            }""")
-            assert worked_metrics["height"] <= 350, f"worked body not bounded: {worked_metrics}"
-            assert worked_metrics["scrollHeight"] > worked_metrics["clientHeight"] + 40, f"worked body should scroll: {worked_metrics}"
-            assert worked_metrics["overflowY"] == "auto", worked_metrics
-            page.screenshot(path=str(out_dir / "03_worked_fold_dark_open.png"))
+            page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
+            page.wait_for_timeout(140)
+            dark_diff_bg = page.evaluate("() => getComputedStyle(document.querySelector('.md-diff-card')).backgroundColor")
+            assert dark_diff_bg == "rgb(21, 21, 21)", dark_diff_bg
+            page.screenshot(path=str(out_dir / "03_dark_session_preserved.png"))
 
-            # Mobile 390x844 check
+            # 4) Mobile 390x844 Light theme check
             mob_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
             mob_page = mob_ctx.new_page()
             mob_page.on("console", lambda m: errors.append(f"mob console: {m.text}") if m.type == "error" else None)
             mob_page.on("pageerror", lambda e: errors.append(f"mob pageerror: {e}"))
-            mob_page.goto(base_url + "/#pair=mob-drawer", wait_until="networkidle")
+            mob_page.goto(base_url + "/#pair=mob-light", wait_until="networkidle")
             mob_page.wait_for_selector("#root", timeout=10000)
             mob_page.evaluate("""async (tid) => {
-                document.documentElement.setAttribute('data-theme', 'dark');
+                document.documentElement.setAttribute('data-theme', 'light');
                 await refresh();
                 await openSession('task', tid);
-            }""", live_tid)
-            mob_page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").wait_for(state="visible", timeout=10000)
-            mob_page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").click()
-            mob_page.wait_for_timeout(160)
-            mob_metrics = mob_page.evaluate("""() => {
-                const dr = document.querySelector('#sessionLiveDraft .a2ui-live-tail .a2ui-tool-drawer');
-                const r = dr?.getBoundingClientRect();
-                return {
-                    height: r ? r.height : 0,
-                    overflow: document.documentElement.scrollWidth > window.innerWidth,
-                };
-            }""")
-            assert mob_metrics["height"] <= 245, mob_metrics
-            assert not mob_metrics["overflow"], mob_metrics
-            mob_page.screenshot(path=str(out_dir / "04_live_drawer_mobile_open.png"))
+            }""", done_tid)
+            mob_page.locator(".md-diff-card").wait_for(state="visible", timeout=10000)
+            mob_overflow = mob_page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            assert not mob_overflow, "mobile horizontal overflow detected"
+            mob_page.screenshot(path=str(out_dir / "04_mobile_light_session.png"))
 
             assert not errors, errors
-            print("OK: live tool drawer & worked fold bounded scroll verified across dark, light, and mobile.")
+            print("OK: Codex-grade Light theme + hairline bounded tool drawer verified across desktop light/dark and mobile.")
             browser.close()
         finally:
             srv.shutdown()

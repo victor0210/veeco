@@ -491,24 +491,7 @@ function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0, opts = {}) {
     </div>`;
   }
 
-  const detailItemsHtml = tools.map(t => {
-    const p = a2uiHumanizeTool(t);
-    const diffHtml = (Number(t.added) > 0 || Number(t.removed) > 0)
-      ? `<span class="a2ui-tool-diff"><span class="is-add">+${Number(t.added || 0)}</span><span class="is-del">-${Number(t.removed || 0)}</span></span>`
-      : '';
-    const cmdLine = String(t.cmd || '').trim();
-    const outTxt = String(t.output || '').trim();
-    return `<div class="a2ui-tool-item is-${esc(p.status)}">
-      <div class="a2ui-tool-item-main">
-        ${p.verb ? `<span class="a2ui-tool-verb">${esc(p.verb)}</span>` : ''}
-        <span class="a2ui-tool-target truncate">${esc(p.target)}</span>
-        ${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}
-        ${diffHtml}
-      </div>
-      ${cmdLine ? `<code class="a2ui-tool-cmd truncate">$ ${esc(cmdLine)}</code>` : ''}
-      ${outTxt ? `<pre class="a2ui-tool-out">${esc(outTxt.slice(0, 480))}</pre>` : ''}
-    </div>`;
-  }).join('');
+  const detailItemsHtml = a2uiRenderToolItemsHtml(tools);
 
   return `<details class="a2ui-tool-row is-${esc(status)}" data-a2ui-tool-key="${esc(tgKey)}"${isOpen ? ' open' : ''}>
     <summary class="a2ui-tool-sum">
@@ -768,23 +751,36 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
 
 function a2uiRenderToolItemsHtml(tools) {
   const arr = Array.isArray(tools) ? tools : [];
+  const catIconMap = {
+    skill: 'book',
+    research: 'search',
+    read: 'doc',
+    edit: 'edit',
+    execute: 'terminal',
+    browser: 'browser',
+    organize: 'doc',
+    action: 'wrench',
+  };
   return arr.map(t => {
     const p = a2uiHumanizeTool(t);
+    const icoKey = p.status === 'error' ? 'alert' : (catIconMap[p.category] || 'wrench');
+    const icoHtml = A2UI_ICONS[icoKey] || A2UI_ICONS.wrench;
     const diffHtml = (Number(t.added) > 0 || Number(t.removed) > 0)
       ? `<span class="a2ui-tool-diff"><span class="is-add">+${Number(t.added || 0)}</span><span class="is-del">-${Number(t.removed || 0)}</span></span>`
       : '';
     const cmdLine = String(t.cmd || '').trim();
     const outTxt = String(t.output || '').trim();
-    return `<div class="a2ui-tool-item is-${esc(p.status)}">
-      <div class="a2ui-tool-item-main">
-        ${p.verb ? `<span class="a2ui-tool-verb">${esc(p.verb)}</span>` : ''}
-        <span class="a2ui-tool-target truncate">${esc(p.target)}</span>
-        ${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}
-        ${diffHtml}
-      </div>
-      ${cmdLine ? `<code class="a2ui-tool-cmd truncate">$ ${esc(cmdLine)}</code>` : ''}
-      ${outTxt ? `<pre class="a2ui-tool-out">${esc(outTxt.slice(0, 480))}</pre>` : ''}
-    </div>`;
+    const rowInner = `<span class="a2ui-tool-item-ico" aria-hidden="true">${icoHtml}</span>${p.verb ? `<span class="a2ui-tool-verb">${esc(p.verb)}</span>` : ''}<span class="a2ui-tool-target truncate">${esc(p.target)}</span>${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}${diffHtml}`;
+    if (cmdLine || outTxt) {
+      return `<details class="a2ui-tool-item is-expandable is-${esc(p.status)}">
+        <summary class="a2ui-tool-item-main">${rowInner}<span class="a2ui-tool-item-chev" aria-hidden="true">›</span></summary>
+        <div class="a2ui-tool-item-body">
+          ${cmdLine ? `<code class="a2ui-tool-cmd truncate">$ ${esc(cmdLine)}</code>` : ''}
+          ${outTxt ? `<pre class="a2ui-tool-out">${esc(outTxt.slice(0, 480))}</pre>` : ''}
+        </div>
+      </details>`;
+    }
+    return `<div class="a2ui-tool-item is-${esc(p.status)}"><div class="a2ui-tool-item-main">${rowInner}</div></div>`;
   }).join('');
 }
 
