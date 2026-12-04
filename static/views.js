@@ -5587,7 +5587,7 @@ function renderUsageQuotasSection(){
 function usageView(){
   return topbar('用量',button('自定义费率','usagepricing','','btn-sm'))+renderUsagePanelHtml({embedded:false});
 }
-const mcpHubUi={formOpen:false,editingId:'',draft:null,busyId:'',probingAll:false,discovering:false};
+const mcpHubUi={formOpen:false,editingId:'',draft:null,busyId:'',probingAll:false,discovering:false,filter:'all',query:''};
 function _mcpDefaultDraft(srv=null){
   if(srv){
     const envLines=Object.entries(srv.env||{}).map(([k,v])=>`${k}=${v}`).join('\n');
@@ -5617,6 +5617,123 @@ function _mcpDefaultDraft(srv=null){
     access_mode:'confirm_write',load_policy:'always',enabled:true,has_secrets:false,secret_header_hints:{},
   };
 }
+function renderMcpServerListHtml(servers){
+  const list=Array.isArray(servers)?servers:[];
+  if(!list.length){
+    return `<div class="lw-model-empty mcp-empty-card">
+      <strong>尚未纳管外部 MCP 服务</strong>
+      <p class="hint">点击「扫描发现」可一键盘点本机 Codex / Claude / Gemini 已配置的 MCP（默认关闭，需逐一确认授权与组织线），或手动接入新服务。</p>
+      <div class="lw-model-empty-acts">
+        <button type="button" class="btn-sm primary" data-cmd="mcpdiscover">${ICONS.refresh}<span>扫描本机 MCP</span></button>
+        <button type="button" class="btn-sm" data-cmd="mcpopenform">+ 手动接入 MCP</button>
+      </div>
+    </div>`;
+  }
+  const srcLabels={codex:'Codex',claude:'Claude',gemini:'Gemini',manual:'手动',builtin:'内置'};
+  const accessLabels={read_only:'仅只读',confirm_write:'写入需确认',full:'完全授权'};
+  const stageMeta=s=>{
+    if(s.private_host_only)return ['off','宿主私有'];
+    if(s.health_status==='auth_required')return ['warn','需认证'];
+    if(s.health_status==='error')return ['err','连接异常'];
+    if(s.stage==='verified')return ['ok',`已验通 · ${s.tool_count||0} 工具`];
+    if(s.health_status==='ok'||s.stage==='healthy')return ['ok',`健康 · ${s.tool_count||0} 工具`];
+    if(s.stage==='authorized')return ['info','已授权 · 待检测'];
+    return ['off','已发现'];
+  };
+  const rankOf=s=>{
+    if(s.private_host_only)return 4;
+    if(s.enabled)return 0;
+    if(s.health_status==='ok'||s.stage==='healthy'||s.stage==='verified')return 1;
+    if(s.health_status==='auth_required'||s.health_status==='error')return 2;
+    return 3;
+  };
+  const flt=mcpHubUi.filter||'all';
+  const q=String(mcpHubUi.query||'').trim().toLowerCase();
+  const filtered=[...list]
+    .filter(s=>{
+      if(flt==='enabled')return Boolean(s.enabled)&&!s.private_host_only;
+      if(flt==='attention')return !s.private_host_only&&(s.health_status==='auth_required'||s.health_status==='error');
+      return true;
+    })
+    .filter(s=>{
+      if(!q)return true;
+      const endpoint=s.transport==='http'?(s.url||''):[s.command,...(Array.isArray(s.args)?s.args:[])].filter(Boolean).join(' ');
+      return `${s.name||''} ${s.id||''} ${s.source||''} ${s.transport||''} ${endpoint}`.toLowerCase().includes(q);
+    })
+    .sort((a,b)=>(rankOf(a)-rankOf(b))||String(a.name||a.id||'').localeCompare(String(b.name||b.id||'')));
+
+  if(!filtered.length){
+    return `<div class="mcp-filter-empty">没有匹配当前筛选条件的 MCP 服务</div>`;
+  }
+  return `<div class="set-rows-card mcp-list-card">${filtered.map(s=>{
+    const [stTone,stLbl]=stageMeta(s);
+    const on=Boolean(s.enabled)&&!s.private_host_only;
+    const probing=mcpHubUi.busyId===s.id||mcpHubUi.probingAll;
+    const isEditing=Boolean(mcpHubUi.formOpen&&mcpHubUi.editingId===s.id);
+    const srcLbl=srcLabels[s.source]||s.source||'手动';
+    const protoLbl=s.transport==='http'?'HTTP':'Stdio';
+    const endpointTxt=s.transport==='http'
+      ?(s.url||'未填 URL')
+      :[s.command,...(Array.isArray(s.args)?s.args:[])].filter(Boolean).join(' ');
+    const extraTags=[];
+    if(s.scope==='lines'&&Array.isArray(s.lines)&&s.lines.length){
+      extraTags.push(s.lines.map(lid=>lineName(lid)).join('、'));
+    }
+    if(s.access_mode==='read_only'||s.access_mode==='full'){
+      extraTags.push(accessLabels[s.access_mode]);
+    }
+    if(s.load_policy==='on_demand'){
+      extraTags.push('按需');
+    }
+    const secHints=Object.entries(s.secret_header_hints||{}).map(([k,v])=>`${k}: ${v}`).join(' · ');
+    const statusTip=[stLbl,s.last_error||'',secHints?`凭证 ${secHints}`:''].filter(Boolean).join(' — ');
+    const subTip=[`${srcLbl} · ${protoLbl}`,endpointTxt,s.last_error||''].filter(Boolean).join(' · ');
+    return `<div class="mcp-server-card ${on?'is-on':''} ${s.private_host_only?'is-private':''} ${isEditing?'is-editing':''}">
+      <div class="mcp-srv-main">
+        <span class="mcp-srv-ico ${on?'is-on':''}" aria-hidden="true">${ICONS.plug}</span>
+        <div class="mcp-srv-body">
+          <div class="mcp-srv-top">
+            <strong class="mcp-srv-name">${esc(s.name||s.id)}</strong>
+            <span class="mcp-srv-status is-${stTone}" title="${esc(statusTip)}"><i class="mcp-status-dot" aria-hidden="true"></i><span>${esc(stLbl)}</span></span>
+            ${extraTags.map(t=>`<span class="mcp-meta-tag">${esc(t)}</span>`).join('')}
+          </div>
+          <div class="mcp-srv-sub" title="${esc(subTip)}">
+            <span class="mcp-origin-tag">${esc(srcLbl)} · ${esc(protoLbl)}</span>
+            <span class="mcp-meta-dot" aria-hidden="true">·</span>
+            <span class="mcp-endpoint">${esc(endpointTxt)}</span>
+          </div>
+        </div>
+      </div>
+      <div class="mcp-row-ctrl">
+        ${s.private_host_only?'':`<button type="button" class="icon-btn mcp-act-btn" data-cmd="mcpprobe" data-key="${esc(s.id)}" data-tip="健康检测" aria-label="检测 ${esc(s.name||s.id)}" ${probing?'disabled':''}>${probing?'<span class="lw-health-spin" aria-hidden="true"></span>':ICONS.refresh}</button>`}
+        <button type="button" class="icon-btn mcp-act-btn" data-cmd="mcpedit" data-key="${esc(s.id)}" data-tip="配置" aria-label="配置 ${esc(s.name||s.id)}">${ICONS.sliders}</button>
+        <button type="button" class="icon-btn mcp-act-btn is-danger" data-cmd="mcpdelete" data-key="${esc(s.id)}" data-tip="删除" aria-label="删除 ${esc(s.name||s.id)}">${ICONS.trash}</button>
+        <span class="mcp-ctrl-sep" aria-hidden="true"></span>
+        <button type="button" role="switch" aria-checked="${on?'true':'false'}" aria-label="启用 MCP ${esc(s.name||s.id)}" class="ap-switch ${on?'is-on':''}" data-cmd="mcptoggle" data-key="${esc(s.id)}:${on?'0':'1'}" ${s.private_host_only?'disabled':''}><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+}
+function _renderMcpListBlock(servers){
+  const list=Array.isArray(servers)?servers:[];
+  if(!list.length)return renderMcpServerListHtml(list);
+  const enabledN=list.filter(s=>Boolean(s.enabled)&&!s.private_host_only).length;
+  const attnN=list.filter(s=>!s.private_host_only&&(s.health_status==='auth_required'||s.health_status==='error')).length;
+  const curFlt=mcpHubUi.filter||'all';
+  const showSearch=list.length>=4||Boolean(mcpHubUi.query);
+  const tabs=[
+    ['all',`全部 ${list.length}`],
+    ['enabled',`已启用 ${enabledN}`],
+    ...(attnN>0?[['attention',`需处理 ${attnN}`]]:[]),
+  ];
+  return `<div class="mcp-list-bar">
+    <div class="mcp-filter-tabs" role="tablist" aria-label="MCP 状态筛选">
+      ${tabs.map(([k,lbl])=>`<button type="button" role="tab" aria-selected="${curFlt===k?'true':'false'}" class="mcp-filter-tab ${curFlt===k?'is-active':''}" data-cmd="mcpfilter" data-key="${k}">${esc(lbl)}</button>`).join('')}
+    </div>
+    ${showSearch?`<label class="mcp-search-box">${ICONS.search}<input id="mcpSearchInput" type="search" autocomplete="off" placeholder="筛选名称或地址…" value="${esc(mcpHubUi.query||'')}" aria-label="筛选 MCP 服务"></label>`:''}
+  </div>
+  <div id="mcpListMount">${renderMcpServerListHtml(list)}</div>`;
+}
 function renderMcpHubSection(){
   const hub=data?.mcp_hub||{};
   const servers=Array.isArray(hub.servers)?hub.servers:[];
@@ -5635,7 +5752,7 @@ function renderMcpHubSection(){
     tone:isolateOn?'ok':'warn',
     hideChip:true,
     label:isolateOn?'已开启':'未开启',
-    action:`<button type="button" role="switch" aria-checked="${isolateOn?'true':'false'}" aria-label="统一收敛模式开关" class="ap-switch ${isolateOn?'is-on':''}" data-cmd="mcptoggleisolate"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`,
+    action:`<span class="mcp-policy-badge is-${isolateOn?'ok':'warn'}"><i class="mcp-status-dot" aria-hidden="true"></i>${isolateOn?'已隔离 CLI 杂项':'透传原生 CLI'}</span><button type="button" role="switch" aria-checked="${isolateOn?'true':'false'}" aria-label="统一收敛模式开关" class="ap-switch ${isolateOn?'is-on':''}" data-cmd="mcptoggleisolate"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`,
   })+`</div>`;
 
   let formHtml='';
@@ -5687,6 +5804,10 @@ function renderMcpHubSection(){
             }).join('')}
           </div>
         </div>`
+    const editingSrv=d.id?servers.find(x=>x.id===d.id):null;
+    const editErrHtml=editingSrv&&editingSrv.last_error
+      ?`<div class="mcp-form-alert is-${editingSrv.health_status==='auth_required'?'warn':'err'}">${esc(editingSrv.last_error)}</div>`
+      :'';
       :'';
     formHtml=`<form id="mcpServerForm" class="mcp-form-card">
       <div class="mcp-form-head">
@@ -5734,17 +5855,19 @@ function renderMcpHubSection(){
             <textarea id="mcpEnvInput" name="env_text" rows="2" placeholder="API_KEY=xxx">${esc(d.env_text||'')}</textarea>
           </div>
         `}
-        <div class="mcp-field">
-          <label class="mcp-lbl">组织线作用域</label>
-          ${scopePicker}
-        </div>
-        <div class="mcp-field">
-          <label class="mcp-lbl">写操作风控</label>
-          ${accessPicker}
-        </div>
-        <div class="mcp-field">
-          <label class="mcp-lbl">挂载时机</label>
-          ${loadPicker}
+        <div class="mcp-policy-row mcp-field-full">
+          <div class="mcp-field">
+            <label class="mcp-lbl">组织线作用域</label>
+            ${scopePicker}
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl">写操作风控</label>
+            ${accessPicker}
+          </div>
+          <div class="mcp-field">
+            <label class="mcp-lbl">挂载时机</label>
+            ${loadPicker}
+          </div>
         </div>
         ${linesPickerHtml}
       </div>
@@ -5755,65 +5878,7 @@ function renderMcpHubSection(){
     </form>`;
   }
 
-  const srcLabels={codex:'Codex',claude:'Claude',gemini:'Gemini',manual:'手动',builtin:'内置'};
-  const accessLabels={read_only:'仅只读',confirm_write:'写入需确认',full:'完全授权'};
-  const stageMeta=s=>{
-    if(s.private_host_only)return ['off','宿主私有'];
-    if(s.health_status==='auth_required')return ['warn','需认证'];
-    if(s.health_status==='error')return ['err','连接异常'];
-    if(s.stage==='verified')return ['ok',`已验通 · ${s.tool_count||0} 工具`];
-    if(s.health_status==='ok'||s.stage==='healthy')return ['ok',`健康 · ${s.tool_count||0} 工具`];
-    if(s.stage==='authorized')return ['info','已授权 · 待检测'];
-    return ['off','已发现'];
-  };
-
-  const listHtml=servers.length
-    ?`<div class="set-rows-card mcp-list-card">${servers.map(s=>{
-        const [stTone,stLbl]=stageMeta(s);
-        const on=Boolean(s.enabled)&&!s.private_host_only;
-        const probing=mcpHubUi.busyId===s.id||mcpHubUi.probingAll;
-        const scopeTxt=s.scope==='lines'&&Array.isArray(s.lines)&&s.lines.length
-          ?s.lines.map(lid=>lineName(lid)).join('、')
-          :'全部组织线';
-        const endpointTxt=s.transport==='http'
-          ?(s.url||'未填 URL')
-          :[s.command,...(Array.isArray(s.args)?s.args:[])].filter(Boolean).join(' ');
-        const secHints=Object.entries(s.secret_header_hints||{}).map(([k,v])=>`${k}:${v}`).join(' ');
-        const subParts=[endpointTxt,secHints?`凭证 ${secHints}`:'',s.last_error||''].filter(Boolean);
-        return `<div class="lw-agent-card mcp-server-card ${on?'is-on':''} ${s.private_host_only?'is-private':''}">
-          <div class="lw-agent-main-row">
-            <div class="lw-agent-lead">
-              <span class="lw-agent-ico" aria-hidden="true">${ICONS.plug}</span>
-              <div class="lw-agent-meta">
-                <div class="lw-agent-title-row">
-                  <strong>${esc(s.name||s.id)}</strong>
-                  <span class="chip">${esc(srcLabels[s.source]||s.source||'手动')}</span>
-                  <span class="chip">${s.transport==='http'?'HTTP':'Stdio'}</span>
-                  <span class="chip">${esc(scopeTxt)}</span>
-                  <span class="chip">${esc(accessLabels[s.access_mode]||'写入需确认')}</span>
-                  ${s.load_policy==='on_demand'?'<span class="chip">按需</span>':''}
-                  <span class="mcp-status-pill is-${stTone}"><i class="mcp-status-dot" aria-hidden="true"></i>${esc(stLbl)}</span>
-                </div>
-                <small class="mcp-sub-line" title="${esc(subParts.join(' · '))}">${esc(subParts.join(' · '))}</small>
-              </div>
-            </div>
-            <div class="lw-agent-ctrl mcp-row-ctrl">
-              ${s.private_host_only?'':`<button type="button" class="btn-sm subtle" data-cmd="mcpprobe" data-key="${esc(s.id)}" ${probing?'disabled':''}>${probing?'检测中…':'检测'}</button>`}
-              <button type="button" class="btn-sm subtle" data-cmd="mcpedit" data-key="${esc(s.id)}">配置</button>
-              <button type="button" class="btn-sm subtle" data-cmd="mcpdelete" data-key="${esc(s.id)}">删除</button>
-              <button type="button" role="switch" aria-checked="${on?'true':'false'}" aria-label="启用 MCP ${esc(s.name||s.id)}" class="ap-switch ${on?'is-on':''}" data-cmd="mcptoggle" data-key="${esc(s.id)}:${on?'0':'1'}" ${s.private_host_only?'disabled':''}><span class="ap-switch-thumb" aria-hidden="true"></span></button>
-            </div>
-          </div>
-        </div>`;
-      }).join('')}</div>`
-    :`<div class="lw-model-empty mcp-empty-card">
-        <strong>尚未纳管外部 MCP 服务</strong>
-        <p class="hint">点击「扫描发现」可一键盘点本机 Codex / Claude / Gemini 已配置的 MCP（默认关闭，需逐一确认授权与组织线），或手动接入新服务。</p>
-        <div class="lw-model-empty-acts">
-          <button type="button" class="btn-sm primary" data-cmd="mcpdiscover">${ICONS.refresh}<span>扫描本机 MCP</span></button>
-          <button type="button" class="btn-sm" data-cmd="mcpopenform">+ 手动接入 MCP</button>
-        </div>
-      </div>`;
+  const listHtml=_renderMcpListBlock(servers);
 
   const enabledWithTools=servers.filter(s=>s.enabled&&Array.isArray(s.tools_cache)&&s.tools_cache.length);
   const toolsBlock=enabledWithTools.length
@@ -6071,7 +6136,7 @@ function settingsView(opts={}){
       sections:[],
       foot:''},
     {id:'set-sec-mcp',navLabel:'MCP 工具',navIcon:ICONS.plug,navCount:mcpEnabledCount?String(mcpEnabledCount):'',
-      title:'MCP 工具',desc:'将各 CLI 与独立模型的外部 MCP 统一收敛至 Veeco MCP Hub，按组织线隔离授权、故障不污染对话',
+      title:'MCP 工具',desc:'统一纳管外部 MCP，按组织线隔离授权、故障不污染对话',
       actions:mcpHeadActions,
       customBody:mcpHubSection,
       sections:[],

@@ -7691,6 +7691,12 @@ async function command(cmd,key,triggerEl=null){
       render();
       toast(nextIso?'已开启 Veeco MCP Hub 统一收敛与 CLI 隔离':'已切换为透传本机 CLI 原生 MCP 配置');
       break;}
+    case 'mcpfilter':{
+      if(typeof mcpHubUi!=='undefined'){
+        mcpHubUi.filter=['all','enabled','attention'].includes(key)?key:'all';
+      }
+      render();
+      break;}
     case 'mcpdiscover':{
       if(typeof mcpHubUi!=='undefined')mcpHubUi.discovering=true;
       render();
@@ -9521,6 +9527,14 @@ document.addEventListener('change',async e=>{
   if(e.target.dataset.check){if(e.target.checked)selected.add(e.target.dataset.check);else selected.delete(e.target.dataset.check);render();}
 });
 document.addEventListener('input',e=>{
+  if(e.target?.id==='mcpSearchInput'){
+    if(typeof mcpHubUi!=='undefined')mcpHubUi.query=String(e.target.value||'');
+    const mount=document.getElementById('mcpListMount');
+    if(mount&&typeof renderMcpServerListHtml==='function'){
+      mount.innerHTML=renderMcpServerListHtml(Array.isArray(data?.mcp_hub?.servers)?data.mcp_hub.servers:[]);
+    }
+    return;
+  }
   if(e.target?.classList?.contains('ctx-agent-input')){
     const ctx=e.target.closest('.ctx-agent-form')?.dataset?.ctxPage||'';
     if(ctx)ctxAgentDockState.drafts[ctx]=e.target.value;
