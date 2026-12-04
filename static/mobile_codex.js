@@ -667,7 +667,6 @@ function renderMobileDrawerHtml() {
     { label: '长期目标', cmd: 'page', key: 'projects', icon: ICONS.target, active: page === 'projects', count: (data?.goals || []).filter(gl => gl.status === 'blocked' || gl.status === 'review').length },
     { label: '产物文件库', cmd: 'artifacts', key: '', icon: ICONS.folder, active: false },
     { label: '定时任务', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
-    { label: 'Skills', cmd: 'page', key: 'skills', icon: ICONS.skills, active: page === 'skills' },
     { label: '知识库', cmd: 'page', key: 'knowledge', icon: ICONS.book, active: page === 'knowledge' },
     { label: '接入与终端', cmd: 'page', key: 'settings', icon: ICONS.settings, active: page === 'settings' },
   ];

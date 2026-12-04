@@ -87,12 +87,17 @@ function recordRecentSkillSelection(input) {
 }
 if (typeof window !== 'undefined') window.recordRecentSkillSelection = recordRecentSkillSelection;
 
+function isSkillsViewActive() {
+  const sec = typeof normalizeSettingsSection === 'function' ? normalizeSettingsSection(settingsSection) : settingsSection;
+  return page === 'skills' || ((settingsOpen || page === 'settings') && sec === 'set-sec-skills');
+}
+
 async function loadSkills(force = false) {
   if (skillsState.loading) return;
   if (skillsState.loaded && !force) return;
   skillsState.loading = true;
   skillsState.error = '';
-  if (page === 'skills' && !skillsState.loaded) {
+  if (isSkillsViewActive() && !skillsState.loaded) {
     const reg = document.getElementById('skillsListRegion');
     if (reg) reg.innerHTML = renderSkillsListHtml();
   }
@@ -123,7 +128,7 @@ async function loadSkills(force = false) {
     skillsState.error = err?.message || '加载 Skills 失败';
   } finally {
     skillsState.loading = false;
-    if (page === 'skills') {
+    if (isSkillsViewActive()) {
       const searchFocused = document.activeElement?.id === 'skillsSearchInput';
       const reg = document.getElementById('skillsListRegion');
       if (searchFocused && reg) {
@@ -236,7 +241,14 @@ function renderSkillsListHtml() {
   return groupsHtml + moreHtml;
 }
 
-function skillsView() {
+function renderSkillsActionsHtml() {
+  return button('刷新', 'skillrefresh', '', 'btn-sm') +
+    button('一键软链同步', 'skillsyncall', '', 'btn-sm') +
+    button('＋ 新建 Skill', 'skillnew', '', 'primary btn-sm');
+}
+
+function renderSkillsPanelHtml(opts = {}) {
+  const embedded = Boolean(opts?.embedded);
   if (!skillsState.loaded && !skillsState.loading) {
     setTimeout(() => { loadSkills(false); }, 0);
   }
@@ -261,41 +273,39 @@ function skillsView() {
     ...(counts.project ? [['project', '项目内', counts.project]] : []),
   ];
 
-  const topActions =
-    button('刷新', 'skillrefresh', '', 'btn-sm') +
-    button('一键软链同步', 'skillsyncall', '', 'btn-sm') +
-    button('＋ 新建 Skill', 'skillnew', '', 'primary btn-sm');
+  return `<div class="${embedded ? 'sk-page is-embedded' : 'page-pad sk-page has-ctx-dock'}">` +
+    `<section class="sk-toolbar">` +
+      `<div class="sk-toolbar-top">` +
+        `<div class="sk-search-wrap">` +
+          `${ICONS.search}` +
+          `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="搜索 Skill 名称、标识或说明…" autocomplete="off">` +
+        `</div>` +
+        `<div class="sk-scope-wrap">` +
+          richPicker({
+            id: 'apSel_skillScope',
+            name: 'skill_scope',
+            title: '作用域筛选',
+            ariaLabel: '作用域筛选',
+            layout: 'compact',
+            extraClass: 'sk-scope-picker',
+            btnClass: 'ap-form-picker-btn',
+            options: scopeOptions,
+          }) +
+        `</div>` +
+      `</div>` +
+      `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent 筛选">` +
+        agentTabs.map(([k, lbl, cnt]) =>
+          `<button type="button" role="tab" aria-selected="${skillsState.agent === k}" class="sk-agent-pill ${skillsState.agent === k ? 'is-active' : ''}" data-cmd="skillfilteragent" data-key="${esc(k)}"><span>${esc(lbl)}</span><small>${cnt}</small></button>`
+        ).join('') +
+      `</div>` +
+    `</section>` +
+    `<div id="skillsListRegion" class="sk-list-region">${renderSkillsListHtml()}</div>` +
+    `${(!embedded && typeof renderContextualAgentDock === 'function') ? renderContextualAgentDock('skills') : ''}` +
+  `</div>`;
+}
 
-  return topbar('Skills', topActions) +
-    `<div class="page-pad sk-page has-ctx-dock">` +
-      `<section class="sk-toolbar">` +
-        `<div class="sk-toolbar-top">` +
-          `<div class="sk-search-wrap">` +
-            `${ICONS.search}` +
-            `<input id="skillsSearchInput" type="search" value="${esc(skillsState.query)}" placeholder="搜索 Skill 名称、标识或说明…" autocomplete="off">` +
-          `</div>` +
-          `<div class="sk-scope-wrap">` +
-            richPicker({
-              id: 'apSel_skillScope',
-              name: 'skill_scope',
-              title: '作用域筛选',
-              ariaLabel: '作用域筛选',
-              layout: 'compact',
-              extraClass: 'sk-scope-picker',
-              btnClass: 'ap-form-picker-btn',
-              options: scopeOptions,
-            }) +
-          `</div>` +
-        `</div>` +
-        `<div class="sk-agent-tabs" role="tablist" aria-label="按 Agent 筛选">` +
-          agentTabs.map(([k, lbl, cnt]) =>
-            `<button type="button" role="tab" aria-selected="${skillsState.agent === k}" class="sk-agent-pill ${skillsState.agent === k ? 'is-active' : ''}" data-cmd="skillfilteragent" data-key="${esc(k)}"><span>${esc(lbl)}</span><small>${cnt}</small></button>`
-          ).join('') +
-        `</div>` +
-      `</section>` +
-      `<div id="skillsListRegion" class="sk-list-region">${renderSkillsListHtml()}</div>` +
-      `${typeof renderContextualAgentDock === 'function' ? renderContextualAgentDock('skills') : ''}` +
-    `</div>`;
+function skillsView() {
+  return topbar('Skills', renderSkillsActionsHtml()) + renderSkillsPanelHtml({ embedded: false });
 }
 
 function wireSkillsView(container) {
@@ -305,7 +315,7 @@ function wireSkillsView(container) {
     searchEl.oninput = () => {
       skillsState.query = searchEl.value || '';
       skillsState.limit = 80;
-      const reg = document.getElementById('skillsListRegion');
+      const reg = container.querySelector('#skillsListRegion') || document.getElementById('skillsListRegion');
       if (reg) reg.innerHTML = renderSkillsListHtml();
     };
   }
@@ -314,7 +324,7 @@ function wireSkillsView(container) {
     scopeSel.onchange = () => {
       skillsState.scope = scopeSel.value || 'all';
       skillsState.limit = 80;
-      const reg = document.getElementById('skillsListRegion');
+      const reg = container.querySelector('#skillsListRegion') || document.getElementById('skillsListRegion');
       if (reg) reg.innerHTML = renderSkillsListHtml();
     };
   }
@@ -456,7 +466,7 @@ async function toggleSkillEnabled(skillId) {
   if (!item) return;
   const next = !item.enabled;
   item.enabled = next;
-  if (page === 'skills') {
+  if (isSkillsViewActive()) {
     const row = document.querySelector(`.sk-row[data-skill-id="${CSS.escape(skillId)}"]`);
     const sw = row?.querySelector('.ap-switch');
     if (row) row.classList.toggle('is-disabled', !next);
@@ -477,7 +487,7 @@ async function toggleSkillEnabled(skillId) {
     }
   } catch (err) {
     item.enabled = !next;
-    if (page === 'skills') {
+    if (isSkillsViewActive()) {
       const reg = document.getElementById('skillsListRegion');
       if (reg) reg.innerHTML = renderSkillsListHtml();
     }

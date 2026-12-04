@@ -446,7 +446,7 @@ if(typeof window!=='undefined'){
   window.setCtxMaximized=setCtxMaximized;
   window.isCtxMaximized=isCtxMaximized;
 }
-const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','skills','knowledge']);
+const RAIL_ONLY_PAGES=new Set(['schedules','workflow','today','projects','knowledge']);
 let _railOnlyPaneOpenPage='';
 function pageDefaultsRailOnly(p){
   const cur=typeof p==='string'?p:(typeof page!=='undefined'?page:'');
@@ -3873,7 +3873,7 @@ function shell(opts={}){
   const pendingGates=(data?.pending_workflow_gates||[]).filter(x=>!line||!x.line||x.line===line);
   const waitingApprovals=(data?.tasks||[]).filter(t=>!t.archived_at&&(!line||t.line===line)&&t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question'));
   const todoCount=g.candidates.length+pendingGates.length+g.blocked.length+waitingApprovals.length;
-  const links=['agent','workflow','today','schedules','projects','skills','knowledge'];
+  const links=['agent','workflow','today','schedules','projects','knowledge'];
   const badges={today:todoCount};
   const navLabels={
     office:tr('nav.office',{},menus.office),
@@ -6142,6 +6142,12 @@ function settingsView(opts={}){
   const warnStripHtml=first
     ?`<div class="set-warn-strip">
         <div class="set-warn-strip-lead">
+    {id:'set-sec-skills',navLabel:'Skills',navIcon:ICONS.skills,navCount:skillsTotalCount?String(skillsTotalCount):'',
+      title:'Skills',desc:'统一管理全局与项目 Skill，支持启停切换、编辑 SKILL.md 与跨 Agent 软链同步',
+      actions:typeof renderSkillsActionsHtml==='function'?renderSkillsActionsHtml():'',
+      customBody:typeof renderSkillsPanelHtml==='function'?renderSkillsPanelHtml({embedded:true}):'',
+      sections:[],
+      foot:''},
           <span class="set-warn-dot" aria-hidden="true"></span>
           <strong>${esc(first.name)}</strong>
           <span class="set-warn-desc">${esc(first.desc)}</span>
@@ -6313,6 +6319,7 @@ function fileTypeIconHtml(name,kind=''){
   if(ext==='log')return `<span class="ft-ico is-log" aria-hidden="true">${ICONS.fileText}</span>`;
   if(ext==='txt')return `<span class="ft-ico is-txt" aria-hidden="true">${ICONS.fileText}</span>`;
   if(kind==='code')return `<span class="ft-ico is-code" aria-hidden="true">${ICONS.code}</span>`;
+  if(typeof wireSkillsView==='function')wireSkillsView(sm);
   return `<span class="ft-ico is-generic" aria-hidden="true">${ICONS.fileText}</span>`;
 }
 function isScratchLogArtifact(a){
@@ -7622,7 +7629,6 @@ function render(opts={}){
   if(page==='settings'&&typeof wireProviderFormEvents==='function')wireProviderFormEvents(root);
   if(page==='workflow'&&typeof wireMyWorkflowsEvents==='function')wireMyWorkflowsEvents(root);
   else if(page==='workflow'&&typeof wireWorkflowHubEvents==='function')wireWorkflowHubEvents(root);
-  if(page==='skills'&&typeof wireSkillsView==='function')wireSkillsView(root);
   if(typeof updateLiveClocks==='function')updateLiveClocks();
   if(typeof syncTaskEventStream==='function')syncTaskEventStream();
   if(page==='office'&&typeof officeState!=='undefined'&&officeState.briefingTaskId){
@@ -7689,6 +7695,7 @@ function render(opts={}){
   if(shouldPin){pinChatBottom=false;scrollChatBottom();}
   if(focusKey&&!focused.isConnected&&!modal.open){
     const el=Array.from(document.querySelectorAll('[data-cmd]')).find(x=>x.dataset.cmd===focusKey&&x.dataset.key===focusId&&x.offsetWidth);
+  if((page==='skills'||page==='settings')&&typeof wireSkillsView==='function')wireSkillsView(root);
     el?.focus({preventScroll:true});
   }
 }

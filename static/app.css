@@ -9098,6 +9098,24 @@ html[data-theme="dark"] .todo-composer-card:focus-within {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
+.sk-page.is-embedded {
+  max-width: none;
+  margin: 0;
+  padding: 2px 0 18px;
+  gap: 14px;
+}
+.sk-page.is-embedded .sk-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(272px, 100%), 1fr));
+}
+.sk-page.is-embedded .sk-row {
+  padding: 12px 14px;
+  gap: 8px;
+}
+.sk-page.is-embedded .sk-search-wrap,
+.sk-page.is-embedded .sk-scope-picker .ap-picker-btn {
+  height: 36px;
+  min-height: 36px;
+}
   padding: 20px;
   display: flex;
   align-items: center;

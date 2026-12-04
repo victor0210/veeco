@@ -260,41 +260,35 @@ def main():
             b.screenshot(path=str(OUT_DIR / "02e4-clean-engine-picker-dark.png"))
             b.keyboard.press("Escape")
 
-            # Check Skills page with tall overflowing list: bottom composer stays pinned inside viewport at scrollTop = 0
-            b.locator('#nav [data-key="skills"]').click()
-            b.locator("#ctxAgentInput_skills").wait_for()
+            # Check Skills section inside Settings with tall overflowing list: scrolls cleanly inside .set-pane-scroll
+            assert b.locator('#nav [data-key="skills"]').count() == 0, "Skills icon should be folded into Settings"
+            b.evaluate("command('opensettings', 'set-sec-skills')")
+            b.locator("#settingsModalRoot #set-sec-skills #skillsSearchInput").wait_for()
             b.wait_for_timeout(350)
             b.evaluate("""() => {
               const items = Array.from({length: 36}, (_, i) => ({
                 id: 'demo-' + i, name: 'demo-skill-' + i, slug: 'demo-skill-' + i,
-                description: 'Long list overflow check for pinned bottom composer #' + i,
-                scope: 'global', enabled: true, agents: ['codex', 'claude'],
-                targets: { codex: { state: 'linked' }, claude: { state: 'linked' } }
+                description: 'Long list overflow check inside Settings Skills #' + i,
+                scope: 'global', enabled: true, present_agents: ['codex', 'claude'],
+                agents: { codex: { present: true, is_symlink: true, same_target: true }, claude: { present: true, is_symlink: true, same_target: true } }
               }));
               skillsState.loaded = true;
               skillsState.items = items;
-              skillsState.summary = { total: items.length, by_agent: { codex: items.length, claude: items.length, antigravity: 0, agents: 0 } };
+              skillsState.summary = { total: items.length, global_count: items.length, agent_counts: { codex: items.length, claude: items.length, antigravity: 0, agents: 0 } };
               render();
-              const root = document.getElementById('root');
-              if (root) root.scrollTop = 0;
             }""")
             b.wait_for_timeout(150)
             sk_pin = b.evaluate("""() => {
-              const root = document.getElementById('root');
-              const inp = document.getElementById('ctxAgentInput_skills');
-              const r = inp ? inp.getBoundingClientRect() : null;
+              const sc = document.querySelector('#settingsModalRoot .set-pane-scroll');
               return {
-                scrollTop: root ? root.scrollTop : -1,
-                scrollH: root ? root.scrollHeight : 0,
-                clientH: root ? root.clientHeight : 0,
-                top: r ? r.top : -1,
-                bottom: r ? r.bottom : -1,
-                vh: window.innerHeight,
+                scrollH: sc ? sc.scrollHeight : 0,
+                clientH: sc ? sc.clientHeight : 0,
+                rows: document.querySelectorAll('#settingsModalRoot #set-sec-skills .sk-row').length,
               };
             }""")
-            assert sk_pin["scrollH"] > sk_pin["clientH"] + 300, sk_pin
-            assert sk_pin["scrollTop"] == 0 and 0 < sk_pin["bottom"] <= sk_pin["vh"] + 2, sk_pin
-            b.screenshot(path=str(OUT_DIR / "02f-skills-pinned-composer-dark.png"))
+            assert sk_pin["rows"] >= 36 and sk_pin["scrollH"] > sk_pin["clientH"] + 200, sk_pin
+            b.screenshot(path=str(OUT_DIR / "02f-skills-in-settings-dark.png"))
+            b.evaluate("command('closesettings', '')")
 
             # 2. Running Task Queue Bar + Context Meter Pill (below answer, borderless compact model picker)
             b.evaluate(f"openSession('task', '{run_tid}')")
