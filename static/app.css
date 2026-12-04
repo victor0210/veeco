@@ -2444,6 +2444,7 @@ html[data-theme="dark"] .md-mark,.skin-codex .md-mark{background:rgba(255,255,25
 .md-code-lang{text-transform:uppercase;letter-spacing:.04em;font-weight:620;color:#BDBDC4;font-size:10.5px;flex-shrink:0}
 .md-code-file-btn,.md-diff-file-btn{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;padding:2px 7px;border-radius:5px;border:1px solid rgba(96,165,250,0.24);background:rgba(59,130,246,0.11);color:#79B8FF;font-family:var(--font-mono);font-size:11.5px;font-weight:500;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
 .md-code-file-btn:hover,.md-diff-file-btn:hover{background:rgba(59,130,246,0.20);border-color:rgba(121,184,255,0.44);color:#A5D2FF}
+.md-diff-file-btn .md-diff-file{color:inherit}
 .md-code-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .md-code-file-loc{color:#93C5FD;opacity:.82;font-size:11px;flex-shrink:0}
 .art-code-focus-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(108,182,255,0.16);color:#93C5FD;font-family:var(--font-mono);font-size:10.5px;font-weight:580;flex-shrink:0}
