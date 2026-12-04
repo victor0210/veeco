@@ -2352,6 +2352,267 @@ def is_challenge_url(url: str) -> bool:
     )
 
 
+_DOM_INSPECT_HELPERS_JS = r"""
+  const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+  const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+  const cleanCls = el => Array.from(el.classList || []).filter(c => c && !c.startsWith('veeco-ann-')).slice(0, 6);
+  const cssEsc = v => (window.CSS && typeof CSS.escape === 'function') ? CSS.escape(String(v)) : String(v).replace(/[^a-zA-Z0-9_-]/g, s => '\\' + s);
+  const partFor = el => {
+    const tag = (el.tagName || 'div').toLowerCase();
+    if (el.id && !el.id.startsWith('veecoAnn')) {
+      try {
+        if (document.querySelectorAll('#' + cssEsc(el.id)).length === 1) return '#' + cssEsc(el.id);
+      } catch {}
+    }
+    const cls = cleanCls(el).slice(0, 2);
+    let sel = tag + (cls.length ? '.' + cls.map(cssEsc).join('.') : '');
+    const keyAttrs = ['data-cmd', 'data-i18n', 'data-live-cmd', 'data-ctx-tab', 'data-key', 'name', 'aria-label'];
+    for (const k of keyAttrs) {
+      const val = el.getAttribute && el.getAttribute(k);
+      if (val && val.length <= 48) {
+        sel += '[' + k + '="' + String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]';
+        break;
+      }
+    }
+    return sel;
+  };
+  const buildSelector = el => {
+    if (!el || el.nodeType !== 1) return '';
+    const p0 = partFor(el);
+    if (p0.startsWith('#')) return p0;
+    try { if (document.querySelectorAll(p0).length === 1) return p0; } catch {}
+    const parts = [];
+    let cur = el;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 5; depth++) {
+      let part = partFor(cur);
+      if (part.startsWith('#')) { parts.unshift(part); break; }
+      const parent = cur.parentElement;
+      if (parent) {
+        const same = Array.from(parent.children).filter(ch => ch.tagName === cur.tagName);
+        if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+      }
+      parts.unshift(part);
+      const joined = parts.join(' > ');
+      try { if (document.querySelectorAll(joined).length === 1) return joined; } catch {}
+      cur = parent;
+    }
+    return parts.join(' > ');
+  };
+  const buildAncestors = el => {
+    const out = [];
+    let cur = el ? el.parentElement : null;
+    for (let i = 0; cur && cur.nodeType === 1 && i < 3; i++) {
+      const tag = (cur.tagName || '').toLowerCase();
+      if (tag === 'html' || tag === 'body') break;
+      const id = cur.id ? '#' + cur.id : '';
+      const cls = cleanCls(cur).slice(0, 2).map(c => '.' + c).join('');
+      out.unshift(tag + id + cls);
+      cur = cur.parentElement;
+    }
+    return out;
+  };
+  const pickAttrs = el => {
+    const out = {};
+    const names = ['data-cmd', 'data-i18n', 'data-key', 'data-live-cmd', 'data-ctx-tab', 'role', 'aria-label', 'name', 'type', 'placeholder'];
+    for (const k of names) {
+      const v = el.getAttribute && el.getAttribute(k);
+      if (v) out[k] = String(v).trim().slice(0, 80);
+    }
+    return out;
+  };
+  const pickStyles = el => {
+    const cs = window.getComputedStyle(el);
+    if (!cs) return {};
+    const raw = {
+      display: cs.display,
+      position: cs.position !== 'static' ? cs.position : '',
+      fontSize: cs.fontSize,
+      fontWeight: cs.fontWeight !== '400' ? cs.fontWeight : '',
+      color: cs.color,
+      backgroundColor: (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') ? cs.backgroundColor : '',
+      padding: (cs.padding && cs.padding !== '0px') ? cs.padding : '',
+      margin: (cs.margin && cs.margin !== '0px') ? cs.margin : '',
+      gap: (cs.gap && cs.gap !== 'normal' && cs.gap !== '0px') ? cs.gap : '',
+      borderRadius: (cs.borderRadius && cs.borderRadius !== '0px') ? cs.borderRadius : '',
+      zIndex: (cs.zIndex && cs.zIndex !== 'auto') ? cs.zIndex : '',
+    };
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (v) out[k] = String(v);
+    }
+    return out;
+  };
+  const serializeEl = (el, withStyles) => {
+    const r = el.getBoundingClientRect();
+    const x = Math.round(r.left);
+    const y = Math.round(r.top);
+    const w = Math.round(r.width);
+    const h = Math.round(r.height);
+    const txt = String(el.innerText || el.textContent || el.value || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const base = {
+      tag: (el.tagName || 'div').toLowerCase(),
+      id: el.id || '',
+      classes: cleanCls(el),
+      selector: buildSelector(el),
+      ancestors: buildAncestors(el),
+      attrs: pickAttrs(el),
+      text: txt,
+      rect: { x, y, width: w, height: h },
+      norm: {
+        rx: Math.max(0, Math.min(1, r.left / vw)),
+        ry: Math.max(0, Math.min(1, r.top / vh)),
+        rw: Math.max(0, Math.min(1, r.width / vw)),
+        rh: Math.max(0, Math.min(1, r.height / vh)),
+      },
+    };
+    if (withStyles) base.styles = pickStyles(el);
+    return base;
+  };
+  const pageMeta = {
+    url: String(location.href || ''),
+    title: String(document.title || ''),
+    viewport: { width: vw, height: vh, dpr: Number(window.devicePixelRatio || 1) },
+  };
+"""
+
+
+def inspect_point(
+    slot_name: str,
+    *,
+    rx: float | None = None,
+    ry: float | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    with_styles: bool = True,
+    target_id: str | None = None,
+) -> dict:
+    """Inspect the DOM element at a normalized (rx, ry) or viewport (x, y) point in a CDP slot."""
+    relay = _get_existing_relay(slot_name)
+    if relay is None:
+        relay = _get_relay(slot_name, target_id=target_id, auto_start=False)
+    fw = float(relay._frame_w or VIEWPORT_W)
+    fh = float(relay._frame_h or VIEWPORT_H)
+    if rx is not None and ry is not None:
+        px = round(max(0.0, min(1.0, float(rx))) * fw, 2)
+        py = round(max(0.0, min(1.0, float(ry))) * fh, 2)
+    else:
+        px = max(0.0, min(fw, float(x or 0)))
+        py = max(0.0, min(fh, float(y or 0)))
+    expr = f"""(() => {{
+{_DOM_INSPECT_HELPERS_JS}
+  const px = {px};
+  const py = {py};
+  const deepElementAt = (cx, cy) => {{
+    let list = document.elementsFromPoint(cx, cy) || [];
+    let el = list.find(n => n && n.nodeType === 1 && n.tagName !== 'HTML' && n.tagName !== 'BODY') || list[0] || document.body;
+    let guard = 0;
+    while (el && el.shadowRoot && guard++ < 6) {{
+      const inner = el.shadowRoot.elementsFromPoint ? el.shadowRoot.elementsFromPoint(cx, cy) : [];
+      const next = inner.find(n => n && n !== el && n.nodeType === 1);
+      if (!next) break;
+      el = next;
+    }}
+    return el;
+  }};
+  const target = deepElementAt(px, py);
+  if (!target || target.nodeType !== 1) return {{ ok: false, page: pageMeta }};
+  return {{
+    ok: true,
+    kind: 'element',
+    element: serializeEl(target, {'true' if with_styles else 'false'}),
+    page: pageMeta,
+  }};
+}})()"""
+    res = relay.call(
+        "Runtime.evaluate",
+        {"expression": expr, "returnByValue": True, "awaitPromise": False},
+        timeout=3.0,
+        target_id=target_id,
+    )
+    val = (res.get("result") or {}).get("value")
+    if isinstance(val, dict):
+        return val
+    return {"ok": False, "error": "无法读取页面元素"}
+
+
+def inspect_rect(
+    slot_name: str,
+    *,
+    rx: float = 0.0,
+    ry: float = 0.0,
+    rw: float = 0.0,
+    rh: float = 0.0,
+    target_id: str | None = None,
+) -> dict:
+    """Inspect DOM elements intersecting a normalized viewport rectangle in a CDP slot."""
+    relay = _get_existing_relay(slot_name)
+    if relay is None:
+        relay = _get_relay(slot_name, target_id=target_id, auto_start=False)
+    nrx = max(0.0, min(1.0, float(rx)))
+    nry = max(0.0, min(1.0, float(ry)))
+    nrw = max(0.0, min(1.0 - nrx, float(rw)))
+    nrh = max(0.0, min(1.0 - nry, float(rh)))
+    expr = f"""(() => {{
+{_DOM_INSPECT_HELPERS_JS}
+  const bx = {nrx} * vw;
+  const by = {nry} * vh;
+  const bw = {nrw} * vw;
+  const bh = {nrh} * vh;
+  const bRight = bx + bw;
+  const bBottom = by + bh;
+  const bArea = Math.max(1, bw * bh);
+  const candidates = [];
+  const all = document.querySelectorAll('body *');
+  const maxScan = Math.min(all.length, 2400);
+  for (let i = 0; i < maxScan; i++) {{
+    const el = all[i];
+    if (!el || el.nodeType !== 1) continue;
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'meta' || tag === 'link') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) continue;
+    const ix = Math.max(0, Math.min(bRight, r.right) - Math.max(bx, r.left));
+    const iy = Math.max(0, Math.min(bBottom, r.bottom) - Math.max(by, r.top));
+    if (ix <= 2 || iy <= 2) continue;
+    const iArea = ix * iy;
+    const elArea = Math.max(1, r.width * r.height);
+    if (elArea > vw * vh * 0.72) continue;
+    const coverage = iArea / Math.min(elArea, bArea);
+    const leafBoost = el.children.length === 0 ? 1.35 : (el.children.length <= 3 ? 1.1 : 0.8);
+    const score = coverage * leafBoost * (iArea / bArea + 0.25);
+    candidates.push({{ el, score, elArea }});
+  }}
+  candidates.sort((a, b) => b.score - a.score || a.elArea - b.elArea);
+  const picked = [];
+  const seenSel = new Set();
+  for (const item of candidates) {{
+    if (picked.length >= 5) break;
+    const info = serializeEl(item.el, picked.length === 0);
+    if (!info.selector || seenSel.has(info.selector)) continue;
+    seenSel.add(info.selector);
+    picked.push(info);
+  }}
+  return {{
+    ok: true,
+    kind: 'area',
+    rect: {{ x: Math.round(bx), y: Math.round(by), width: Math.round(bw), height: Math.round(bh) }},
+    norm: {{ rx: {nrx}, ry: {nry}, rw: {nrw}, rh: {nrh} }},
+    elements: picked,
+    page: pageMeta,
+  }};
+}})()"""
+    res = relay.call(
+        "Runtime.evaluate",
+        {"expression": expr, "returnByValue": True, "awaitPromise": False},
+        timeout=3.5,
+        target_id=target_id,
+    )
+    val = (res.get("result") or {}).get("value")
+    if isinstance(val, dict):
+        return val
+    return {"ok": False, "error": "无法读取框选区域元素"}
+
+
 def get_slot_active_url(slot_name: str, *, timeout: float = 0.5) -> str:
     """Best-effort lightweight read of a slot's active tab URL without auto-starting Chrome."""
     try:

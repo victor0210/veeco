@@ -35,6 +35,7 @@ const ICONS = {
     restore: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 0 3-6.7L3 6"/><path d="M3 2v4h4"/></svg>',
     trash: '<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
     refresh: '<svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    annotate: '<svg class="icon" viewBox="0 0 24 24"><path d="M5 3H4a1 1 0 0 0-1 1v2M3 10v4M3 18v2a1 1 0 0 0 1 1h2M10 3h4M18 3h2a1 1 0 0 1 1 1v2M21 10v2M10 21h2"/><path d="M14.5 14.5l6.5 2.5-2.8 1.2-1.2 2.8-2.5-6.5z"/></svg>',
     sun: '<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
     moon: '<svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
     palette: '<svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/></svg>',

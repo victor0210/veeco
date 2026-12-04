@@ -1954,6 +1954,29 @@ def handler(store, secure=False, *, local_desktop=False):
                         relay = browser_pool._get_relay(slot, target_id=tid, auto_start=False)
                         relay.capture_png_frame(target_id=tid)
                         res = browser_pool.get_slot_status(slot)
+                    elif act == "inspect_point":
+                        insp = browser_pool.inspect_point(
+                            slot,
+                            rx=float(data["rx"]) if data.get("rx") is not None else None,
+                            ry=float(data["ry"]) if data.get("ry") is not None else None,
+                            x=float(data["x"]) if data.get("x") is not None else None,
+                            y=float(data["y"]) if data.get("y") is not None else None,
+                            with_styles=bool(data.get("with_styles", True)),
+                            target_id=tid,
+                        )
+                        self.reply(200, {"ok": bool(insp.get("ok")), "inspect": insp}, headers=headers)
+                        return
+                    elif act == "inspect_rect":
+                        insp = browser_pool.inspect_rect(
+                            slot,
+                            rx=float(data.get("rx") or 0.0),
+                            ry=float(data.get("ry") or 0.0),
+                            rw=float(data.get("rw") or 0.0),
+                            rh=float(data.get("rh") or 0.0),
+                            target_id=tid,
+                        )
+                        self.reply(200, {"ok": bool(insp.get("ok")), "inspect": insp}, headers=headers)
+                        return
                     elif act == "activate_tab":
                         res = browser_pool.activate_tab(slot, str(data.get("target_id") or ""))
                     elif act == "close_tab":

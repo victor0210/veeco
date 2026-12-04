@@ -22,6 +22,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const { ANNOTATOR_CSS, buildAnnotatorScript, buildDestroyScript } = require('./annotator_inject');
 
 function resolveRepoRoot() {
   const candidates = [
@@ -110,8 +111,56 @@ let cleanChromeUA = '';
 let tabSeq = 0;
 let activeTabId = '';
 let lastBounds = { visible: false, x: 0, y: 0, width: 0, height: 0 };
-/** @type {Map<string, { id: string, view: WebContentsView, target_id: string, pendingUrl: string, group_id: string, group_name: string, group_color: string }>} */
+/** @type {Map<string, { id: string, view: WebContentsView, target_id: string, pendingUrl: string, group_id: string, group_name: string, group_color: string, annCssKey?: string }>} */
 const tabs = new Map();
+const ANN_TOKEN = crypto.randomBytes(12).toString('hex');
+const ANN_PREFIX = `__VEECO_ANN_${ANN_TOKEN}__:`;
+let browserAnnotateActive = false;
+
+async function disableTabAnnotator(entry) {
+  if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return;
+  const wc = entry.view.webContents;
+  try { await wc.executeJavaScript(buildDestroyScript(), true); } catch {}
+  if (entry.annCssKey) {
+    const k = entry.annCssKey;
+    entry.annCssKey = '';
+    try { await wc.removeInsertedCSS(k); } catch {}
+  }
+}
+
+async function enableTabAnnotator(entry) {
+  if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return false;
+  const wc = entry.view.webContents;
+  const url = String(wc.getURL() || '').trim();
+  if (!url || url === 'about:blank') return false;
+  await disableTabAnnotator(entry);
+  try {
+    entry.annCssKey = await wc.insertCSS(ANNOTATOR_CSS);
+    await wc.executeJavaScript(buildAnnotatorScript(ANN_TOKEN), true);
+    wc.focus();
+    return true;
+  } catch {
+    await disableTabAnnotator(entry);
+    return false;
+  }
+}
+
+async function setBrowserAnnotateMode(active) {
+  const want = Boolean(active);
+  for (const entry of tabs.values()) {
+    await disableTabAnnotator(entry);
+  }
+  let effective = false;
+  if (want) {
+    const entry = tabs.get(activeTabId);
+    if (entry) effective = await enableTabAnnotator(entry);
+  }
+  browserAnnotateActive = effective;
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.webContents.send('veeco:browser-annotate', { type: 'state', active: browserAnnotateActive });
+  }
+  return browserAnnotateActive;
+}
 
 function writeSharedState(running) {
   try {
@@ -426,13 +475,51 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
     group_id: String(opts.group_id || (gName ? slugGroupId(gName) : '')),
     group_name: gName,
     group_color: String(opts.group_color || (gName ? 'blue' : '')),
+    annCssKey: '',
   };
   tabs.set(id, entry);
+
+  wc.on('console-message', async (ev, level, message) => {
+    const raw = typeof message === 'string'
+      ? message
+      : (typeof level === 'string' ? level : String(ev?.message || ''));
+    if (!raw.startsWith(ANN_PREFIX)) return;
+    let payload = null;
+    try { payload = JSON.parse(raw.slice(ANN_PREFIX.length)); } catch { return; }
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.type === 'exit') {
+      await setBrowserAnnotateMode(false);
+      return;
+    }
+    if (payload.type === 'submit') {
+      let screenshotBase64 = '';
+      try {
+        await new Promise(r => setTimeout(r, 70));
+        if (!wc.isDestroyed()) {
+          const img = await wc.capturePage();
+          if (img && !img.isEmpty()) screenshotBase64 = img.toPNG().toString('base64');
+        }
+      } catch {}
+      await setBrowserAnnotateMode(false);
+      if (mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('veeco:browser-annotate', {
+          type: 'submit',
+          autoSend: Boolean(payload.autoSend),
+          annotations: Array.isArray(payload.annotations) ? payload.annotations : [],
+          page: payload.page || {},
+          screenshotBase64,
+        });
+      }
+    }
+  });
 
   const onNavDone = () => {
     const u = wc.getURL();
     if (u && u !== 'about:blank') entry.pendingUrl = '';
     emitBrowserState();
+    if (browserAnnotateActive && entry.id === activeTabId && u && u !== 'about:blank') {
+      enableTabAnnotator(entry).catch(() => {});
+    }
   };
   wc.on('did-navigate', onNavDone);
   wc.on('did-navigate-in-page', onNavDone);
@@ -1372,6 +1459,7 @@ function registerIpcHandlers() {
           height: Number(params.height || 0),
         };
         if (lastBounds.visible) ensureAtLeastOneTab();
+        else if (browserAnnotateActive) setBrowserAnnotateMode(false).catch(() => {});
         applyVisibleBounds();
         return { ok: true };
       }
@@ -1402,12 +1490,25 @@ function registerIpcHandlers() {
         return buildBrowserState();
       }
       case 'browserActivateTab': {
+        const prev = tabs.get(activeTabId);
         const entry = findTabByAnyId(params.tabId);
         if (entry) {
           activeTabId = entry.id;
           applyVisibleBounds();
+          if (browserAnnotateActive) {
+            if (prev && prev.id !== entry.id) await disableTabAnnotator(prev);
+            const ok = await enableTabAnnotator(entry);
+            if (!ok) await setBrowserAnnotateMode(false);
+          }
         }
         return buildBrowserState();
+      }
+      case 'browserAnnotateSet': {
+        const active = await setBrowserAnnotateMode(Boolean(params.active));
+        return { ok: true, active };
+      }
+      case 'browserAnnotateState': {
+        return { ok: true, active: browserAnnotateActive };
       }
       case 'browserCloseTab': {
         destroyTab(String(params.tabId || ''));

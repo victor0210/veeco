@@ -107,6 +107,12 @@
     }
   };
 
+  window.__apliotNativeBrowserAnnotate = function __apliotNativeBrowserAnnotate(payload) {
+    if (typeof window !== 'undefined' && typeof window.onNativeBrowserAnnotateEvent === 'function') {
+      window.onNativeBrowserAnnotateEvent(payload);
+    }
+  };
+
   window.__apliotOnPageZoom = function __apliotOnPageZoom(payload) {
     if (typeof window !== 'undefined' && typeof window.onVeecoPageZoom === 'function') {
       window.onVeecoPageZoom(payload);
@@ -122,6 +128,7 @@
   if (isNative && typeof host.onEvent === 'function') {
     host.onEvent((type, payload) => {
       if (type === 'browser-event') window.__apliotNativeBrowserEvent(payload);
+      else if (type === 'browser-annotate') window.__apliotNativeBrowserAnnotate(payload);
       else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(Boolean(payload));
       else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
       else if (type === 'notch-config') window.__apliotOnNotchConfig(payload);
@@ -164,6 +171,8 @@
     browserNav: op => invoke('browserNav', { op: String(op || '') }),
     browserReset: () => invoke('browserReset', {}),
     browserState: () => invoke('browserState', {}),
+    browserAnnotateSet: active => invoke('browserAnnotateSet', { active: Boolean(active) }),
+    browserAnnotateState: () => invoke('browserAnnotateState', {}),
     browserPopupMenu: (items, x, y) => invoke('browserPopupMenu', { items: Array.isArray(items) ? items : [], x: Number(x || 0), y: Number(y || 0) }),
   };
 

@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
   capabilities: {
     embeddedBrowser: true,
     embeddedChromiumCdp: true,
+    browserAnnotate: true,
     cdpPort,
     cdpUrl: `http://127.0.0.1:${cdpPort}`,
     revealInFolder: true,
@@ -27,6 +28,9 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     if (typeof cb !== 'function') return;
     ipcRenderer.on('veeco:browser-event', (_ev, state) => {
       try { cb('browser-event', state); } catch {}
+    });
+    ipcRenderer.on('veeco:browser-annotate', (_ev, payload) => {
+      try { cb('browser-annotate', payload); } catch {}
     });
     ipcRenderer.on('veeco:fullscreen', (_ev, active) => {
       try { cb('fullscreen', Boolean(active)); } catch {}

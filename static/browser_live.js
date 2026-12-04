@@ -43,6 +43,16 @@ let _apLiveCanvasH = 820;
 let _apLiveFpsCount = 0;
 let _apLiveFpsLastAt = 0;
 let _apLiveFps = 0;
+let _apLiveAnnActive = false;
+let _apLiveAnnPins = [];
+let _apLiveAnnActivePinId = '';
+let _apLiveAnnPinSeq = 0;
+let _apLiveAnnHover = null;
+let _apLiveAnnHoverInFlight = false;
+let _apLiveAnnLastInspectAt = 0;
+let _apLiveAnnDrag = null;
+let _apLiveAnnPassthrough = false;
+let _apLiveAnnBusy = false;
 
 const _AP_LIVE_SLOT_NAMES = {
   antigravity: 'Antigravity',
@@ -218,6 +228,7 @@ function _applyNativeBrowserState(state) {
     const isBlank = !activeTab?.url || activeTab.url === 'about:blank';
     startCard.hidden = !isBlank;
   }
+  _syncAnnotateButtonUi();
   if (_apLiveHostMode === 'inline' && typeof refreshContextSideHead === 'function') {
     refreshContextSideHead();
   }
@@ -429,6 +440,7 @@ function connectBrowserWs(slot, vp) {
 }
 
 function detachBrowserLiveStream() {
+  resetBrowserAnnotateState({ notifyNative: true });
   stopBrowserWs();
   stopBrowserLiveSync();
   stopBrowserResizeObserver();
@@ -615,6 +627,7 @@ function syncBrowserLiveChrome(updatedSlot) {
     const isBlank = !activeTab?.url || activeTab.url === 'about:blank';
     startCard.hidden = !isBlank;
   }
+  _syncAnnotateButtonUi();
   if (_apLiveHostMode === 'inline' && typeof refreshContextSideHead === 'function') {
     refreshContextSideHead();
   }
@@ -808,6 +821,7 @@ function _buildLiveBodyHtml(isInline) {
   const canBack = !isExtEngine && (isNativeMode ? Boolean(_apLiveNativeState.canGoBack) : Boolean(cur.running));
   const canForward = !isExtEngine && (isNativeMode ? Boolean(_apLiveNativeState.canGoForward) : Boolean(cur.running));
   const canReload = isExtEngine ? Boolean(_apExtState?.connected) : (isNativeMode ? true : Boolean(cur.running));
+  const canAnnotate = !isExtEngine && !isBlank && (isNativeMode || Boolean(cur.running));
 
   const taskbarHtml = _apLiveTaskCtx?.taskId ? `<div class="ap-live-taskbar">
       <div class="ap-live-taskbar-lead">
@@ -827,6 +841,7 @@ function _buildLiveBodyHtml(isInline) {
         <button type="button" class="icon-btn" data-live-act="back" title="后退" aria-label="后退" ${canBack ? '' : 'disabled'}>${ICONS.arrowLeft}</button>
         <button type="button" class="icon-btn" data-live-act="forward" title="前进" aria-label="前进" ${canForward ? '' : 'disabled'}>${ICONS.arrowRight}</button>
         <button type="button" class="icon-btn" data-live-act="reload" title="刷新" aria-label="刷新" ${canReload ? '' : 'disabled'}>${ICONS.refresh}</button>
+        <button type="button" class="icon-btn ap-live-ann-toggle ${_apLiveAnnActive ? 'is-active' : ''}" data-live-cmd="annotate" title="批注页面元素与区域（单击选元素，拖拽框选，按住 Space 临时操作网页）" aria-label="批注页面元素与区域" aria-pressed="${_apLiveAnnActive ? 'true' : 'false'}" ${canAnnotate ? '' : 'disabled'}>${ICONS.annotate}</button>
       </div>` : ''}
       <form id="apLiveUrlForm" class="ap-live-url-form">
         <input id="apLiveUrlInput" type="text" value="${isExtEngine ? '' : esc(curUrl)}" placeholder="${isExtEngine ? `输入网址后台静默打开至「Veeco · ${_apExtActiveGroup}」…` : '输入网址后按 Enter 打开…'}" aria-label="网页地址">
@@ -872,6 +887,33 @@ function _buildLiveBodyHtml(isInline) {
         <canvas id="apLiveCanvas" class="ap-live-canvas"></canvas>
         <img id="apLiveStreamImg" hidden alt="实时浏览器画面" draggable="false">
         <textarea id="apLiveImeProxy" class="ap-live-ime-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="浏览器键盘输入代理"></textarea>
+        <div id="apLiveAnnLayer" class="ap-live-ann-layer ${_apLiveAnnPassthrough ? 'is-passthrough' : ''}" ${_apLiveAnnActive ? '' : 'hidden'}>
+          <div id="apLiveAnnBackdrop" class="ap-live-ann-backdrop"></div>
+          <div id="apLiveAnnHover" class="ap-live-ann-hover"></div>
+          <div id="apLiveAnnHoverTag" class="ap-live-ann-hover-tag"></div>
+          <div id="apLiveAnnDrag" class="ap-live-ann-drag"></div>
+          <div id="apLiveAnnPins" class="ap-live-ann-pins"></div>
+          <div id="apLiveAnnBanner" class="ap-live-ann-banner">
+            <div id="apLiveAnnHint" class="ap-live-ann-hint ${_apLiveAnnPassthrough ? 'is-passthrough' : ''}">
+              <span>${_apLiveAnnPassthrough ? '已临时穿透 · 可正常点击或滚动网页（松开' : '单击元素或拖拽框选区域 · 按住'}</span>
+              <span class="ap-live-ann-kbd">Space</span>
+              <span>${_apLiveAnnPassthrough ? '恢复批注）' : '临时操作网页'}</span>
+            </div>
+            <div id="apLiveAnnBatch" class="ap-live-ann-batch" ${_apLiveAnnPins.length ? '' : 'hidden'}>
+              <span id="apLiveAnnBatchCount" class="ap-live-ann-batch-count">已标 ${_apLiveAnnPins.length} 处</span>
+              <button type="button" class="btn-sm" data-ann-cmd="batch-attach">带入对话</button>
+              <button type="button" class="btn-sm primary" data-ann-cmd="batch-send">发送</button>
+              <button type="button" class="btn-sm btn-ghost" data-ann-cmd="batch-clear">清空</button>
+            </div>
+          </div>
+          <div id="apLiveAnnComposer" class="ap-live-ann-composer">
+            <input id="apLiveAnnInput" class="ap-live-ann-input" type="text" placeholder="添加修改意见…" autocomplete="off" aria-label="输入页面批注意见">
+            <button type="button" class="ap-live-ann-ico-btn" data-ann-cmd="pin" title="暂存批注点并继续标注 (⌘Enter)">+ 暂存</button>
+            <button type="button" class="ap-live-ann-ico-btn" data-ann-cmd="attach" title="将选区与意见带入 Veeco 输入框">带入</button>
+            <button type="button" class="ap-live-ann-ico-btn" data-ann-cmd="delete" title="删除此标注" aria-label="删除此标注">×</button>
+            <button type="button" class="ap-live-ann-send-btn" data-ann-cmd="send" title="直接发送到当前对话 (Enter)" aria-label="发送到当前对话">↑</button>
+          </div>
+        </div>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
           <strong>在上方输入网址开始浏览</strong>
           <p class="hint">在此登录的网页状态可直接供 Agent 协助处理任务。</p>
@@ -924,6 +966,8 @@ function renderBrowserLiveView() {
   bindLiveImeProxyHandlers();
   bindLiveStreamSelfHeal();
   attachBrowserResizeObserver();
+  _syncAnnotateButtonUi();
+  if (_apLiveAnnActive && _apLiveMode !== 'native') _renderCdpAnnotateLayer();
   if (_apLiveEngine === 'ext') {
     stopBrowserWs();
     _drawExtSnapshotToCanvas();
@@ -989,6 +1033,438 @@ async function syncLiveViewportNow(force = false) {
     const res = await api('/api/browser/action', { slot: _apLiveSlot, action: 'resize', ...vp });
     if (Array.isArray(res?.slots)) _apLiveMeta = { ..._apLiveMeta, available: true, slots: res.slots };
   } catch {}
+}
+
+function formatBrowserAnnotationsText(annotations, pageMeta = {}) {
+  const list = Array.isArray(annotations) ? annotations : [];
+  if (!list.length) return '';
+  const title = String(pageMeta?.title || '').trim();
+  const url = String(pageMeta?.url || '').trim();
+  const vp = pageMeta?.viewport || {};
+  const vpStr = vp.width && vp.height ? `${Math.round(vp.width)}×${Math.round(vp.height)}` : '';
+  const headMeta = [title, url, vpStr].filter(Boolean).join(' · ');
+  const lines = [headMeta ? `针对浏览器页面 UI 批注（${headMeta}）：` : '针对浏览器页面 UI 批注：'];
+  list.forEach((item, idx) => {
+    const num = Number(item?.num || idx + 1);
+    const kind = item?.kind === 'area' ? 'area' : 'element';
+    const comment = String(item?.comment || '').trim();
+    const rect = item?.rect || {};
+    const rectStr = (rect.width || rect.height)
+      ? `${Math.round(rect.x || 0)},${Math.round(rect.y || 0)} ${Math.round(rect.width || 0)}×${Math.round(rect.height || 0)}`
+      : '';
+    if (kind === 'area') {
+      const els = Array.isArray(item?.elements) ? item.elements : [];
+      const covered = els.map(e => e?.selector).filter(Boolean).slice(0, 4).join(', ');
+      const tag = `[框选区域${rectStr ? ` ${rectStr}` : ''}${covered ? ` · 覆盖 \`${covered}\`` : ''}]`;
+      lines.push(`${num}. ${tag}${comment ? ' ' + comment : ''}`);
+      const firstText = els.map(e => String(e?.text || '').trim()).find(Boolean);
+      if (firstText) lines.push(`   - 区域文本: "${firstText.slice(0, 80)}"`);
+    } else {
+      const el = item?.element || (Array.isArray(item?.elements) ? item.elements[0] : null) || {};
+      const sel = String(el.selector || el.tag || 'element').trim();
+      const tag = `[元素 \`${sel}\`${rectStr ? ` · ${rectStr}` : ''}]`;
+      lines.push(`${num}. ${tag}${comment ? ' ' + comment : ''}`);
+      const txt = String(el.text || '').trim();
+      if (txt) lines.push(`   - 文本: "${txt.slice(0, 80)}"`);
+      if (Array.isArray(el.ancestors) && el.ancestors.length) {
+        lines.push(`   - 层级: ${el.ancestors.join(' > ')}`);
+      }
+      if (el.styles && typeof el.styles === 'object') {
+        const sParts = Object.entries(el.styles)
+          .filter(([, v]) => v !== '' && v != null)
+          .slice(0, 7)
+          .map(([k, v]) => `${k}: ${v}`);
+        if (sParts.length) lines.push(`   - 样式: ${sParts.join(', ')}`);
+      }
+    }
+  });
+  return lines.join('\n').trim();
+}
+
+function _syncAnnotateButtonUi() {
+  const root = liveHostRoot();
+  if (!root) return;
+  const isInline = _apLiveHostMode === 'inline';
+  const isExtEngine = _apLiveEngine === 'ext';
+  const { isNativeMode, cur, activeTab } = _resolveLiveTabsState(isInline);
+  const curUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
+  const canAnnotate = !isExtEngine && Boolean(curUrl) && (isNativeMode || Boolean(cur?.running));
+  const btn = root.querySelector('[data-live-cmd="annotate"]');
+  if (btn) {
+    btn.disabled = !canAnnotate;
+    btn.classList.toggle('is-active', Boolean(_apLiveAnnActive && canAnnotate));
+    btn.setAttribute('aria-pressed', _apLiveAnnActive && canAnnotate ? 'true' : 'false');
+  }
+  const layer = root.querySelector('#apLiveAnnLayer');
+  if (layer) {
+    layer.hidden = !(_apLiveAnnActive && !isNativeMode && canAnnotate);
+    layer.classList.toggle('is-passthrough', Boolean(_apLiveAnnPassthrough));
+  }
+}
+
+function resetBrowserAnnotateState({ notifyNative = false } = {}) {
+  const wasActive = _apLiveAnnActive;
+  _apLiveAnnActive = false;
+  _apLiveAnnPins = [];
+  _apLiveAnnActivePinId = '';
+  _apLiveAnnHover = null;
+  _apLiveAnnDrag = null;
+  _apLiveAnnPassthrough = false;
+  _apLiveAnnHoverInFlight = false;
+  if (notifyNative && wasActive && isNativeBrowserCapable() && typeof window.apliotNative?.browserAnnotateSet === 'function') {
+    window.apliotNative.browserAnnotateSet(false).catch(() => {});
+  }
+  _syncAnnotateButtonUi();
+  _renderCdpAnnotateLayer();
+}
+
+function _liveNormToWrapBox(norm) {
+  const wrap = document.getElementById('apLiveViewportWrap');
+  const canvas = document.getElementById('apLiveCanvas');
+  const img = document.getElementById('apLiveStreamImg');
+  const surface = (_apLiveWsActive && canvas && !canvas.hidden) ? canvas : (img && !img.hidden ? img : (canvas || img));
+  if (!wrap || !surface || !norm) return null;
+  const rr = browserLiveRenderedRect(surface);
+  const wr = wrap.getBoundingClientRect();
+  if (!rr || !rr.width || !rr.height || !wr.width || !wr.height) return null;
+  return {
+    x: (rr.left - wr.left) + Number(norm.rx || 0) * rr.width,
+    y: (rr.top - wr.top) + Number(norm.ry || 0) * rr.height,
+    width: Math.max(4, Number(norm.rw || 0) * rr.width),
+    height: Math.max(4, Number(norm.rh || 0) * rr.height),
+    wrapW: wr.width,
+    wrapH: wr.height,
+  };
+}
+
+function _setBoxElRect(el, box) {
+  if (!el || !box) return;
+  el.style.left = Math.round(box.x) + 'px';
+  el.style.top = Math.round(box.y) + 'px';
+  el.style.width = Math.max(4, Math.round(box.width)) + 'px';
+  el.style.height = Math.max(4, Math.round(box.height)) + 'px';
+}
+
+function _renderCdpAnnotateHover() {
+  const root = liveHostRoot();
+  const hoverBox = root?.querySelector('#apLiveAnnHover');
+  const hoverTag = root?.querySelector('#apLiveAnnHoverTag');
+  if (!hoverBox || !hoverTag) return;
+  if (!_apLiveAnnActive || _apLiveAnnPassthrough || _apLiveAnnActivePinId || _apLiveAnnDrag?.dragging || !_apLiveAnnHover?.norm) {
+    hoverBox.classList.remove('is-show');
+    hoverTag.classList.remove('is-show');
+    return;
+  }
+  const box = _liveNormToWrapBox(_apLiveAnnHover.norm);
+  if (!box) {
+    hoverBox.classList.remove('is-show');
+    hoverTag.classList.remove('is-show');
+    return;
+  }
+  _setBoxElRect(hoverBox, box);
+  hoverBox.classList.add('is-show');
+  const el = _apLiveAnnHover;
+  const idStr = el.id ? '#' + el.id : '';
+  const clsStr = Array.isArray(el.classes) && el.classes.length ? '.' + el.classes.slice(0, 2).join('.') : '';
+  const dim = el.rect ? ` · ${Math.round(el.rect.width || 0)}×${Math.round(el.rect.height || 0)}` : '';
+  hoverTag.textContent = `${el.tag || 'el'}${idStr}${clsStr}${dim}`;
+  hoverTag.style.left = Math.max(6, Math.min(box.wrapW - 200, Math.round(box.x))) + 'px';
+  hoverTag.style.top = Math.max(6, Math.round(box.y >= 26 ? box.y - 24 : box.y + box.height + 6)) + 'px';
+  hoverTag.classList.add('is-show');
+}
+
+function _renderCdpAnnotateLayer() {
+  const root = liveHostRoot();
+  const layer = root?.querySelector('#apLiveAnnLayer');
+  if (!layer) return;
+  layer.classList.toggle('is-passthrough', Boolean(_apLiveAnnPassthrough));
+  const hint = root.querySelector('#apLiveAnnHint');
+  if (hint) {
+    hint.classList.toggle('is-passthrough', Boolean(_apLiveAnnPassthrough));
+    const spans = hint.querySelectorAll('span');
+    if (spans.length >= 3) {
+      spans[0].textContent = _apLiveAnnPassthrough ? '已临时穿透 · 可正常点击或滚动网页（松开' : '单击元素或拖拽框选区域 · 按住';
+      spans[2].textContent = _apLiveAnnPassthrough ? '恢复批注）' : '临时操作网页';
+    }
+  }
+  const pinsEl = root.querySelector('#apLiveAnnPins');
+  if (pinsEl) {
+    pinsEl.textContent = '';
+    _apLiveAnnPins.forEach((pin, idx) => {
+      pin.num = idx + 1;
+      const box = _liveNormToWrapBox(pin.norm);
+      if (!box) return;
+      const rectDiv = document.createElement('div');
+      rectDiv.className = 'ap-live-ann-pin-box' + (pin.id === _apLiveAnnActivePinId ? ' is-active' : '');
+      _setBoxElRect(rectDiv, box);
+      const badge = document.createElement('button');
+      badge.type = 'button';
+      badge.className = 'ap-live-ann-pin-badge';
+      badge.dataset.annPin = pin.id;
+      badge.textContent = String(pin.num);
+      badge.title = pin.comment || `点击编辑批注 #${pin.num}`;
+      badge.style.left = Math.max(4, Math.min(box.wrapW - 26, Math.round(box.x + box.width - 10))) + 'px';
+      badge.style.top = Math.max(4, Math.min(box.wrapH - 26, Math.round(box.y - 11))) + 'px';
+      pinsEl.append(rectDiv, badge);
+    });
+  }
+  const savedCount = _apLiveAnnPins.filter(p => p.saved).length;
+  const batchBar = root.querySelector('#apLiveAnnBatch');
+  const batchCount = root.querySelector('#apLiveAnnBatchCount');
+  if (batchBar) batchBar.hidden = savedCount === 0;
+  if (batchCount) batchCount.textContent = `已标 ${savedCount} 处`;
+
+  const composer = root.querySelector('#apLiveAnnComposer');
+  const active = _apLiveAnnPins.find(p => p.id === _apLiveAnnActivePinId);
+  if (composer) {
+    if (!active || !_apLiveAnnActive) {
+      composer.classList.remove('is-show');
+    } else {
+      const box = _liveNormToWrapBox(active.norm);
+      composer.classList.add('is-show');
+      if (box) {
+        const rectC = composer.getBoundingClientRect();
+        const cw = Math.min(box.wrapW - 20, Math.max(260, Math.round(rectC.width || composer.offsetWidth || 330)));
+        const ch = Math.round(rectC.height || composer.offsetHeight || 38);
+        let left = box.x + box.width + 12;
+        let top = box.y - 4;
+        if (left + cw > box.wrapW - 10) {
+          left = box.x;
+          top = (box.y + box.height + 10 + ch <= box.wrapH - 10)
+            ? (box.y + box.height + 10)
+            : Math.max(54, box.y - ch - 10);
+        }
+        left = Math.max(10, Math.min(box.wrapW - cw - 10, left));
+        top = Math.max(54, Math.min(box.wrapH - ch - 10, top));
+        composer.style.left = Math.round(left) + 'px';
+        composer.style.top = Math.round(top) + 'px';
+      }
+    }
+  }
+  _renderCdpAnnotateHover();
+}
+
+function _openCdpAnnComposer(pinId) {
+  _apLiveAnnActivePinId = pinId;
+  _apLiveAnnHover = null;
+  _renderCdpAnnotateLayer();
+  const pin = _apLiveAnnPins.find(p => p.id === pinId);
+  const inp = liveHostRoot()?.querySelector('#apLiveAnnInput');
+  if (inp && pin) {
+    inp.value = pin.comment || '';
+    setTimeout(() => { inp.focus({ preventScroll: true }); inp.select(); }, 10);
+  }
+}
+
+function _commitCdpActiveText(markSaved = true) {
+  const pin = _apLiveAnnPins.find(p => p.id === _apLiveAnnActivePinId);
+  const inp = liveHostRoot()?.querySelector('#apLiveAnnInput');
+  if (!pin) return null;
+  if (inp) pin.comment = String(inp.value || '').trim();
+  if (markSaved) pin.saved = true;
+  return pin;
+}
+
+function _closeCdpAnnComposer(dropEmptyDraft = false) {
+  if (dropEmptyDraft && _apLiveAnnActivePinId) {
+    const inp = liveHostRoot()?.querySelector('#apLiveAnnInput');
+    const idx = _apLiveAnnPins.findIndex(p => p.id === _apLiveAnnActivePinId);
+    if (idx >= 0 && !_apLiveAnnPins[idx].saved && !String(inp?.value || '').trim()) {
+      _apLiveAnnPins.splice(idx, 1);
+    }
+  }
+  _apLiveAnnActivePinId = '';
+  _renderCdpAnnotateLayer();
+}
+
+function _captureCdpAnnotatedBase64(pins) {
+  const canvas = document.getElementById('apLiveCanvas');
+  const img = document.getElementById('apLiveStreamImg');
+  const src = (_apLiveWsActive && canvas && !canvas.hidden && canvas.width > 0) ? canvas : (img && !img.hidden && img.naturalWidth > 0 ? img : canvas);
+  if (!src) return '';
+  const w = src.tagName === 'CANVAS' ? src.width : src.naturalWidth;
+  const h = src.tagName === 'CANVAS' ? src.height : src.naturalHeight;
+  if (!w || !h) return '';
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const ctx = off.getContext('2d');
+  if (!ctx) return '';
+  try {
+    ctx.drawImage(src, 0, 0, w, h);
+    (pins || []).forEach((pin, idx) => {
+      const n = pin?.norm;
+      if (!n) return;
+      const x = Math.round(n.rx * w);
+      const y = Math.round(n.ry * h);
+      const bw = Math.max(6, Math.round(n.rw * w));
+      const bh = Math.max(6, Math.round(n.rh * h));
+      ctx.save();
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+      ctx.fillRect(x, y, bw, bh);
+      ctx.strokeStyle = '#2563eb';
+      ctx.lineWidth = Math.max(2, Math.round(w / 480));
+      ctx.strokeRect(x, y, bw, bh);
+      const r = Math.max(11, Math.round(w / 90));
+      const cx = Math.min(w - r - 2, Math.max(r + 2, x + bw));
+      const cy = Math.min(h - r - 2, Math.max(r + 2, y));
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#2563eb';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${Math.round(r * 1.05)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(pin.num || idx + 1), cx, cy + 1);
+      ctx.restore();
+    });
+    const url = off.toDataURL('image/png');
+    const comma = url.indexOf(',');
+    return comma >= 0 ? url.slice(comma + 1) : '';
+  } catch {
+    return '';
+  }
+}
+
+async function _dispatchBrowserAnnotationsToComposer({ annotations, page, screenshotBase64, autoSend = false }) {
+  const list = Array.isArray(annotations) ? annotations : [];
+  if (!list.length || _apLiveAnnBusy) return;
+  _apLiveAnnBusy = true;
+  try {
+    const target = typeof _detectActiveComposerTarget === 'function'
+      ? _detectActiveComposerTarget()
+      : { scope: 'agent', inputId: 'agentInput', formId: 'agentForm', taskId: '', line: (typeof line !== 'undefined' ? line : '') || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : '') };
+    const textBlock = formatBrowserAnnotationsText(list, page || {});
+    let uploaded = null;
+    if (screenshotBase64) {
+      const targetLine = target.line || (typeof line !== 'undefined' ? line : '') || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : '');
+      uploaded = await api('/api/office/upload', {
+        line: targetLine,
+        filename: `browser_annotate_${Date.now()}.png`,
+        data_base64: screenshotBase64,
+      });
+    }
+    if (target.switchToAgent && typeof switchMainMode === 'function') {
+      await switchMainMode('agent');
+    }
+    if (uploaded && typeof getComposerAttBucket === 'function') {
+      const bucket = getComposerAttBucket(target.scope, target.taskId);
+      if (bucket) {
+        bucket.items = bucket.items || [];
+        if (target.scope === 'agent') bucket.line = target.line;
+        if (target.scope === 'followup' || target.scope === 'supplement') bucket.taskId = target.taskId || bucket.taskId || '';
+        bucket.items.push(uploaded);
+      }
+    }
+    if (_apLiveHostMode === 'modal') closeBrowserLiveModal();
+    if (typeof render === 'function') render();
+    const inputEl = document.getElementById(target.inputId);
+    if (inputEl && textBlock) {
+      const prev = String(inputEl.value || '').trim();
+      inputEl.value = prev ? `${prev}\n\n${textBlock}` : textBlock;
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (autoSend) {
+      const formEl = document.getElementById(target.formId);
+      if (formEl && typeof formEl.requestSubmit === 'function') {
+        formEl.requestSubmit();
+        return;
+      }
+    }
+    inputEl?.focus?.({ preventScroll: true });
+    toast(`已将 ${list.length} 处页面批注${uploaded ? '与截图' : ''}带入输入框`);
+  } catch (err) {
+    toast(err?.message || '带入页面批注失败');
+  } finally {
+    _apLiveAnnBusy = false;
+  }
+}
+
+async function _submitCdpAnnotations(autoSend) {
+  if (_apLiveAnnActivePinId) _commitCdpActiveText(true);
+  if (!_apLiveAnnPins.length) return;
+  const pinsSnap = _apLiveAnnPins.map((p, idx) => ({
+    num: idx + 1,
+    kind: p.kind,
+    comment: p.comment || '',
+    rect: p.rect || {},
+    norm: p.norm || null,
+    element: p.element || null,
+    elements: p.elements || [],
+  }));
+  const pageMeta = _apLiveAnnPins.find(p => p.page)?.page || {};
+  const screenshotBase64 = _captureCdpAnnotatedBase64(pinsSnap);
+  resetBrowserAnnotateState({ notifyNative: false });
+  await _dispatchBrowserAnnotationsToComposer({
+    annotations: pinsSnap,
+    page: pageMeta,
+    screenshotBase64,
+    autoSend: Boolean(autoSend),
+  });
+}
+
+async function toggleBrowserAnnotate(forceVal) {
+  const isInline = _apLiveHostMode === 'inline';
+  const { isNativeMode, cur, activeTab } = _resolveLiveTabsState(isInline);
+  const curUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
+  const next = typeof forceVal === 'boolean' ? forceVal : !_apLiveAnnActive;
+  if (next && !curUrl) {
+    toast('请先打开一个网页再开启批注');
+    return false;
+  }
+  if (isNativeMode) {
+    if (typeof window.apliotNative?.browserAnnotateSet !== 'function') {
+      toast('当前桌面壳暂不支持原生批注，请弹出窗口使用');
+      return false;
+    }
+    try {
+      const res = await window.apliotNative.browserAnnotateSet(next);
+      _apLiveAnnActive = Boolean(res?.active);
+      _syncAnnotateButtonUi();
+      return _apLiveAnnActive;
+    } catch (err) {
+      toast(err?.message || '切换批注模式失败');
+      return false;
+    }
+  }
+  if (next && !cur?.running) {
+    toast('请先启动浏览器并打开网页');
+    return false;
+  }
+  _apLiveAnnActive = next;
+  if (!next) {
+    _apLiveAnnPins = [];
+    _apLiveAnnActivePinId = '';
+    _apLiveAnnHover = null;
+    _apLiveAnnDrag = null;
+    _apLiveAnnPassthrough = false;
+  }
+  _syncAnnotateButtonUi();
+  _renderCdpAnnotateLayer();
+  return _apLiveAnnActive;
+}
+
+function onNativeBrowserAnnotateEvent(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.type === 'state') {
+    _apLiveAnnActive = Boolean(payload.active);
+    _syncAnnotateButtonUi();
+    return;
+  }
+  if (payload.type === 'submit') {
+    _apLiveAnnActive = false;
+    _syncAnnotateButtonUi();
+    _dispatchBrowserAnnotationsToComposer({
+      annotations: Array.isArray(payload.annotations) ? payload.annotations : [],
+      page: payload.page || {},
+      screenshotBase64: String(payload.screenshotBase64 || ''),
+      autoSend: Boolean(payload.autoSend),
+    });
+  }
 }
 
 function renderBrowserLiveModalBody() {
@@ -1546,10 +2022,40 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       if (_apLiveHostMode === 'inline') renderBrowserLiveView();
       return;
     }
+    const annPinBtn = e.target.closest?.('[data-ann-pin]');
+    if (annPinBtn) {
+      e.stopPropagation();
+      _openCdpAnnComposer(annPinBtn.dataset.annPin || '');
+      return;
+    }
+    const annCmdBtn = e.target.closest?.('[data-ann-cmd]');
+    if (annCmdBtn) {
+      e.stopPropagation();
+      const ac = annCmdBtn.dataset.annCmd;
+      if (ac === 'pin') {
+        _commitCdpActiveText(true);
+        _closeCdpAnnComposer(false);
+      } else if (ac === 'attach' || ac === 'batch-attach') {
+        await _submitCdpAnnotations(false);
+      } else if (ac === 'send' || ac === 'batch-send') {
+        await _submitCdpAnnotations(true);
+      } else if (ac === 'delete') {
+        if (_apLiveAnnActivePinId) _apLiveAnnPins = _apLiveAnnPins.filter(p => p.id !== _apLiveAnnActivePinId);
+        _closeCdpAnnComposer(false);
+      } else if (ac === 'batch-clear') {
+        _apLiveAnnPins = [];
+        _closeCdpAnnComposer(false);
+      }
+      return;
+    }
     const cmdBtn = e.target.closest?.('[data-live-cmd]');
     if (cmdBtn) {
       const cmd = cmdBtn.dataset.liveCmd;
       closeBrowserLiveMenu();
+      if (cmd === 'annotate') {
+        await toggleBrowserAnnotate();
+        return;
+      }
       if (cmd === 'copycdp') {
         const cdp = cmdBtn.dataset.cdp || '';
         try { await navigator.clipboard.writeText(cdp); toast('已复制 CDP 地址 ' + cdp); } catch { toast(cdp); }
@@ -1695,6 +2201,27 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
   document.addEventListener('mousedown', e => {
     const wrap = e.target.closest?.('#apLiveViewportWrap');
     if (!wrap || e.target.closest?.('.ap-live-start-card')) return;
+    if (_apLiveAnnActive && !_apLiveAnnPassthrough && _apLiveMode !== 'native') {
+      if (e.target.closest?.('#apLiveAnnBanner, #apLiveAnnComposer, .ap-live-ann-pin-badge')) return;
+      if (e.button !== 0) return;
+      e.preventDefault();
+      if (_apLiveAnnActivePinId) {
+        const curPin = _apLiveAnnPins.find(p => p.id === _apLiveAnnActivePinId);
+        const inp = liveHostRoot()?.querySelector('#apLiveAnnInput');
+        if (curPin && String(inp?.value || '').trim()) {
+          curPin.comment = String(inp.value || '').trim();
+          curPin.saved = true;
+        } else if (curPin && !curPin.saved) {
+          _apLiveAnnPins = _apLiveAnnPins.filter(p => p.id !== curPin.id);
+        }
+        _apLiveAnnActivePinId = '';
+        _renderCdpAnnotateLayer();
+      }
+      const pt = browserLivePoint(e);
+      if (pt.outside) return;
+      _apLiveAnnDrag = { startPt: pt, startX: e.clientX, startY: e.clientY, curX: e.clientX, curY: e.clientY, dragging: false };
+      return;
+    }
     e.preventDefault();
     const proxy = wrap.querySelector('#apLiveImeProxy');
     if (proxy) proxy.focus({ preventScroll: true });
@@ -1712,6 +2239,49 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
   });
 
   document.addEventListener('mousemove', e => {
+    if (_apLiveAnnActive && !_apLiveAnnPassthrough && _apLiveMode !== 'native') {
+      if (_apLiveAnnDrag) {
+        _apLiveAnnDrag.curX = e.clientX;
+        _apLiveAnnDrag.curY = e.clientY;
+        const dx = Math.abs(_apLiveAnnDrag.curX - _apLiveAnnDrag.startX);
+        const dy = Math.abs(_apLiveAnnDrag.curY - _apLiveAnnDrag.startY);
+        if (dx > 8 || dy > 8) {
+          _apLiveAnnDrag.dragging = true;
+          _apLiveAnnHover = null;
+          _renderCdpAnnotateHover();
+          const wrap = document.getElementById('apLiveViewportWrap');
+          const dragEl = liveHostRoot()?.querySelector('#apLiveAnnDrag');
+          if (wrap && dragEl) {
+            const wr = wrap.getBoundingClientRect();
+            const x = Math.min(_apLiveAnnDrag.startX, _apLiveAnnDrag.curX) - wr.left;
+            const y = Math.min(_apLiveAnnDrag.startY, _apLiveAnnDrag.curY) - wr.top;
+            _setBoxElRect(dragEl, { x, y, width: dx, height: dy });
+            dragEl.classList.add('is-show');
+          }
+        }
+        return;
+      }
+      if (!_apLiveAnnActivePinId && e.target.closest?.('#apLiveAnnBackdrop')) {
+        const nowI = Date.now();
+        if (!_apLiveAnnHoverInFlight && nowI - _apLiveAnnLastInspectAt >= 90) {
+          const pt = browserLivePoint(e);
+          if (!pt.outside) {
+            _apLiveAnnLastInspectAt = nowI;
+            _apLiveAnnHoverInFlight = true;
+            api('/api/browser/action', { slot: _apLiveSlot, action: 'inspect_point', rx: pt.rx, ry: pt.ry, with_styles: false })
+              .then(res => {
+                if (_apLiveAnnActive && !_apLiveAnnDrag?.dragging && !_apLiveAnnActivePinId && res?.inspect?.ok && res.inspect.element) {
+                  _apLiveAnnHover = res.inspect.element;
+                  _renderCdpAnnotateHover();
+                }
+              })
+              .catch(() => {})
+              .finally(() => { _apLiveAnnHoverInFlight = false; });
+          }
+        }
+      }
+      return;
+    }
     if (!_apLivePointer) {
       if (_apLiveWs && _apLiveWs.readyState === WebSocket.OPEN && e.target.closest?.('#apLiveViewportWrap') && !e.target.closest?.('.ap-live-start-card')) {
         const nowH = Date.now();
@@ -1745,7 +2315,62 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     sendLiveInputFast({ slot: _apLiveSlot, type: 'mousemove', rx: pt.rx, ry: pt.ry, x: pt.x, y: pt.y, buttons: 1 });
   });
 
-  document.addEventListener('mouseup', e => {
+  document.addEventListener('mouseup', async e => {
+    if (_apLiveAnnDrag) {
+      const ds = _apLiveAnnDrag;
+      _apLiveAnnDrag = null;
+      const dragEl = liveHostRoot()?.querySelector('#apLiveAnnDrag');
+      if (dragEl) dragEl.classList.remove('is-show');
+      const endPt = browserLivePoint(e);
+      if (ds.dragging) {
+        const rx = Math.min(ds.startPt.rx, endPt.rx);
+        const ry = Math.min(ds.startPt.ry, endPt.ry);
+        const rw = Math.max(0.01, Math.abs(endPt.rx - ds.startPt.rx));
+        const rh = Math.max(0.01, Math.abs(endPt.ry - ds.startPt.ry));
+        try {
+          const res = await api('/api/browser/action', { slot: _apLiveSlot, action: 'inspect_rect', rx, ry, rw, rh });
+          const insp = res?.inspect || {};
+          const pin = {
+            id: 'pin-' + (++_apLiveAnnPinSeq),
+            kind: 'area',
+            rect: insp.rect || { x: Math.round(rx * 1280), y: Math.round(ry * 820), width: Math.round(rw * 1280), height: Math.round(rh * 820) },
+            norm: insp.norm || { rx, ry, rw, rh },
+            element: (insp.elements || [])[0] || null,
+            elements: Array.isArray(insp.elements) ? insp.elements : [],
+            page: insp.page || {},
+            comment: '',
+            saved: false,
+          };
+          _apLiveAnnPins.push(pin);
+          _openCdpAnnComposer(pin.id);
+        } catch (err) {
+          toast(err?.message || '读取框选区域失败');
+        }
+        return;
+      }
+      try {
+        const res = await api('/api/browser/action', { slot: _apLiveSlot, action: 'inspect_point', rx: ds.startPt.rx, ry: ds.startPt.ry, with_styles: true });
+        const insp = res?.inspect || {};
+        if (!insp.ok || !insp.element) return;
+        const elInfo = insp.element;
+        const pin = {
+          id: 'pin-' + (++_apLiveAnnPinSeq),
+          kind: 'element',
+          rect: elInfo.rect || {},
+          norm: elInfo.norm || { rx: ds.startPt.rx, ry: ds.startPt.ry, rw: 0.08, rh: 0.05 },
+          element: elInfo,
+          elements: [elInfo],
+          page: insp.page || {},
+          comment: '',
+          saved: false,
+        };
+        _apLiveAnnPins.push(pin);
+        _openCdpAnnComposer(pin.id);
+      } catch (err) {
+        toast(err?.message || '读取页面元素失败');
+      }
+      return;
+    }
     if (!_apLivePointer) return;
     const p = _apLivePointer;
     _apLivePointer = null;
@@ -1850,6 +2475,10 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
 
   document.addEventListener('wheel', e => {
     if (!e.target.closest?.('#apLiveViewportWrap')) return;
+    if (_apLiveAnnActive && !_apLiveAnnPassthrough && _apLiveMode !== 'native') {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     const pt = browserLivePoint(e);
     if (_apLiveWheelPending) {
@@ -1872,6 +2501,50 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
   }, { passive: false });
 
   document.addEventListener('keydown', e => {
+    const activeEl = document.activeElement;
+    const activeId = activeEl?.id;
+    if (activeId === 'apLiveAnnInput') {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        _closeCdpAnnComposer(true);
+        return;
+      }
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        _commitCdpActiveText(true);
+        _closeCdpAnnComposer(false);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        _submitCdpAnnotations(true);
+        return;
+      }
+      return;
+    }
+    if (_apLiveAnnActive && _apLiveMode !== 'native') {
+      const inEditable = Boolean(activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable));
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (_apLiveAnnActivePinId) _closeCdpAnnComposer(true);
+        else toggleBrowserAnnotate(false);
+        return;
+      }
+      if (e.code === 'Space' && !inEditable) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!_apLiveAnnPassthrough) {
+          _apLiveAnnPassthrough = true;
+          _apLiveAnnHover = null;
+          _renderCdpAnnotateLayer();
+        }
+        return;
+      }
+    }
     const ov = document.getElementById('apBrowserOverlay');
     if (ov && e.key === 'Escape') {
       e.preventDefault();
@@ -1879,7 +2552,6 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       closeBrowserLiveModal();
       return;
     }
-    const activeId = document.activeElement?.id;
     if (activeId !== 'apLiveImeProxy' && activeId !== 'apLiveViewportWrap') return;
     if (_apLiveComposing || e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process') return;
     if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
@@ -1895,6 +2567,14 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     e.preventDefault();
     sendLiveInputFast({ slot: _apLiveSlot, type: 'key', key: e.key, modifiers: mods });
   }, true);
+
+  document.addEventListener('keyup', e => {
+    if (e.code === 'Space' && _apLiveAnnPassthrough) {
+      e.preventDefault();
+      _apLiveAnnPassthrough = false;
+      _renderCdpAnnotateLayer();
+    }
+  }, true);
 }
 
 if (typeof window !== 'undefined') {
@@ -1907,6 +2587,9 @@ if (typeof window !== 'undefined') {
   window.syncNativeEmbeddedBrowserFrame = syncNativeEmbeddedBrowserFrame;
   window.renderBrowserTitlebarTabs = renderBrowserTitlebarTabs;
   window.onNativeEmbeddedBrowserEvent = _applyNativeBrowserState;
+  window.onNativeBrowserAnnotateEvent = onNativeBrowserAnnotateEvent;
+  window.toggleBrowserAnnotate = toggleBrowserAnnotate;
+  window.formatBrowserAnnotationsText = formatBrowserAnnotationsText;
   window.closeBrowserLiveMenu = closeBrowserLiveMenu;
   window.currentLiveSlotMeta = currentLiveSlotMeta;
   window.resolveDefaultBrowserSlot = resolveDefaultBrowserSlot;
