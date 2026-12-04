@@ -6455,7 +6455,7 @@ function renderArtifactStrip(task,detail,opts={}){
 
   const protoLeadHtml=protoItem
     ?`<div class="cf-art-proto-row">
-        <button type="button" class="a2ui-proto-link" data-cmd="previewartifact" data-key="${esc(protoItem.id)}" ${protoItem.abs_path?`data-abs-path="${esc(protoItem.abs_path)}"`:''}>
+        <button type="button" class="a2ui-proto-link" data-cmd="ctxpreviewartifact" data-key="${esc(protoItem.id)}" ${protoItem.abs_path?`data-abs-path="${esc(protoItem.abs_path)}"`:''}>
           <svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>
           <span class="a2ui-proto-link-title">打开可点击原型</span>
         </button>
@@ -6465,13 +6465,13 @@ function renderArtifactStrip(task,detail,opts={}){
     :'';
 
   const thumbsHtml=previewImages.length
-    ?`<div class="cf-art-thumbs">${previewImages.map(img=>`<button type="button" class="cf-art-thumb-card" data-cmd="previewartifact" data-key="${esc(img.id)}" title="${esc(img.name)}">
+    ?`<div class="cf-art-thumbs">${previewImages.map(img=>`<button type="button" class="cf-art-thumb-card" data-cmd="ctxpreviewartifact" data-key="${esc(img.id)}" title="${esc(img.name)}">
         <img src="${esc(img.raw_url||img.download_url)}" alt="${esc(img.name)}" loading="lazy">
       </button>`).join('')}</div>`
     :'';
 
   const isMob=Boolean(typeof isMobileViewport==='function'&&isMobileViewport());
-  const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="previewartifact" data-key="${esc(a.id)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
+  const rowsHtml=visible.map(a=>`<button type="button" class="cf-art-chip mc-art-row" data-cmd="ctxpreviewartifact" data-key="${esc(a.id)}" ${a.abs_path?`data-abs-path="${esc(a.abs_path)}"`:''} title="${esc(a.rel_path+' · '+formatBytes(a.size))}">`+
     `<span class="mc-art-row-main">${fileTypeIconHtml(a.name,a.kind)}<span class="cf-art-name">${esc(a.name)}</span></span>`+
     `<span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(a.kind))}</span><small class="cf-art-size">${esc(formatBytes(a.size))}</small></span>`+
   `</button>`).join('');
@@ -6487,7 +6487,7 @@ function renderArtifactStrip(task,detail,opts={}){
     }else if(restItems.length===1&&!thumbsHtml){
       const single=restItems[0];
       listWrapHtml=`<div class="cf-art-compact-row">
-        <button type="button" class="cf-art-chip mc-art-row is-compact" data-cmd="previewartifact" data-key="${esc(single.id)}" ${single.abs_path?`data-abs-path="${esc(single.abs_path)}"`:''} title="${esc(single.rel_path+' · '+formatBytes(single.size))}">
+        <button type="button" class="cf-art-chip mc-art-row is-compact" data-cmd="ctxpreviewartifact" data-key="${esc(single.id)}" ${single.abs_path?`data-abs-path="${esc(single.abs_path)}"`:''} title="${esc(single.rel_path+' · '+formatBytes(single.size))}">
           <span class="mc-art-row-main">${fileTypeIconHtml(single.name,single.kind)}<span class="cf-art-name">${esc(single.name)}</span></span>
           <span class="mc-art-row-meta"><span class="cf-art-kind">${esc(artifactKindTag(single.kind))}</span><small class="cf-art-size">${esc(formatBytes(single.size))}</small></span>
         </button>

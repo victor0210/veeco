@@ -1685,14 +1685,19 @@ def main():
             b.wait_for_timeout(200)
             capture(b, "53-desktop-briefing-artifacts-collab")
 
-            # Click CSV chip -> CSV table preview modal
+            # Click CSV chip -> inline CSV table preview in right context panel (+ expand to modal)
             b.locator('#officeBriefingBubble .cf-art-chip', has_text="transcription_google_top5.csv").click()
-            b.locator("dialog#modal.art-modal .art-csv-table").wait_for()
-            assert "rev.com" in b.locator("dialog#modal .art-csv-table").inner_text()
-            assert "genome.gov" in b.locator("dialog#modal .art-csv-table").inner_text()
+            b.locator("#contextSidePanel #ctxPaneFile .art-csv-table").wait_for()
+            assert not b.locator("dialog#modal").is_visible()
+            assert "rev.com" in b.locator("#contextSidePanel #ctxPaneFile .art-csv-table").inner_text()
+            assert "genome.gov" in b.locator("#contextSidePanel #ctxPaneFile .art-csv-table").inner_text()
             capture(b, "54-desktop-artifact-csv-preview")
+            b.locator('#contextSidePanel #ctxPaneFile [data-cmd="previewartifact"]').click()
+            b.locator("dialog#modal.art-modal .art-csv-table").wait_for()
             b.locator("#close").click()
             b.locator("dialog#modal").wait_for(state="hidden")
+            b.locator('#appTitlebar [data-cmd="tbrightpanel"]').click()
+            b.locator("#contextSidePanel").wait_for(state="hidden")
 
             # Close briefing bubble -> open Antigravity-style Overview & Artifacts popover from #appTitlebar
             b.locator('#officeBriefingBubble [data-office-briefing="close"]').click()
@@ -1707,10 +1712,11 @@ def main():
             b.wait_for_timeout(120)
             capture(b, "55-desktop-artifacts-library")
             b.locator('#apOverviewPopover .art-ov-main', has_text="transcription_google_top5.csv").click()
-            b.locator("dialog#modal.art-modal .art-csv-table").wait_for()
+            b.locator("#contextSidePanel #ctxPaneFile .art-csv-table").wait_for()
             assert not b.locator("#apOverviewPopover").count()
-            b.locator("#close").click()
-            b.locator("dialog#modal").wait_for(state="hidden")
+            assert not b.locator("dialog#modal").is_visible()
+            b.locator('#appTitlebar [data-cmd="tbrightpanel"]').click()
+            b.locator("#contextSidePanel").wait_for(state="hidden")
             # Reopen Overview popover in dark theme and verify Esc dismisses it
             b.locator('#themeToggle').click()
             b.locator('#appTitlebar [data-cmd="artifacts"]').click()

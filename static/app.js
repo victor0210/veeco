@@ -3727,6 +3727,23 @@ async function openSourceFilePreview(rawPath,lineStart=0,lineEnd=0,preferredLine
   let relPath='';
   const isAbs=norm.startsWith('/')||/^[a-z]:\//i.test(norm);
   if(isAbs){
+    const artPools=[
+      ...(Array.isArray(sessionTaskDetail?.artifacts)?sessionTaskDetail.artifacts:[]),
+      ...(typeof officeState!=='undefined'&&Array.isArray(officeState?.taskDetail?.artifacts)?officeState.taskDetail.artifacts:[]),
+      ...(typeof artLibItems!=='undefined'&&Array.isArray(artLibItems)?artLibItems:[]),
+    ];
+    const matchedArt=artPools.find(a=>{
+      if(!a||!a.id)return false;
+      const ap=String(a.abs_path||'').replace(/\\/g,'/');
+      if(ap&&ap===norm)return true;
+      const rp=String(a.rel_path||a.name||'').replace(/\\/g,'/').replace(/^\/+/,'');
+      if(rp&&a.task&&norm.endsWith(`/${a.task}/${rp}`))return true;
+      return false;
+    });
+    if(matchedArt){
+      await openArtifactPreviewInline(matchedArt.id);
+      return;
+    }
     let bestLen=-1;
     const candidates=[];
     const activeObj=linesList.find(x=>x.id===activeLine);
@@ -3868,7 +3885,9 @@ async function openTurnChangeReview(taskId,roundParam='',focusPath=''){
 }
 async function openArtifactPreviewInline(aid){
   if(typeof isMobileViewport==='function'&&isMobileViewport())return openArtifactPreviewModal(aid);
-  const existing=(typeof artLibItems!=='undefined'&&Array.isArray(artLibItems))?artLibItems.find(x=>x.id===aid):null;
+  const existing=(Array.isArray(sessionTaskDetail?.artifacts)?sessionTaskDetail.artifacts.find(x=>x.id===aid):null)
+    ||(typeof officeState!=='undefined'&&Array.isArray(officeState?.taskDetail?.artifacts)?officeState.taskDetail.artifacts.find(x=>x.id===aid):null)
+    ||((typeof artLibItems!=='undefined'&&Array.isArray(artLibItems))?artLibItems.find(x=>x.id===aid):null);
   ctxFileViewMode='preview';
   ctxFilePreview={id:aid,name:existing?.name||'文件预览',loading:true};
   if(typeof setCtxPanelOpen==='function'&&!isCtxPanelOpen())setCtxPanelOpen(true);
@@ -3973,7 +3992,7 @@ function renderOverviewArtifactListHtml(scopeLine){
   if(artLibLoading&&!scopedItems.length)return '<p class="hint ov-empty-hint">正在加载文件产物…</p>';
   if(!filtered.length)return `<p class="hint ov-empty-hint">${q||k?'无匹配文件产物':'暂无文件产物'}</p>`;
   return filtered.slice(0,6).map(it=>`<div class="art-ov-row">
-    <button type="button" class="art-ov-main" data-cmd="previewartifact" data-key="${esc(it.id)}">
+    <button type="button" class="art-ov-main" data-cmd="ctxpreviewartifact" data-key="${esc(it.id)}">
       ${artifactKindIcon(it.kind)}
       <span class="art-ov-info"><strong class="truncate">${esc(it.name)}</strong><small class="truncate">${esc(it.task_title||'任务')} · ${esc(formatBytes(it.size))}</small></span>
     </button>

@@ -573,7 +573,7 @@ function renderA2uiSurface(block, opts = {}) {
     const title = String(p.title || p.name || '打开产物预览').trim();
     const subtitle = String(p.subtitle || p.summary || '').trim();
     return `<div class="a2ui-proto-inline">
-      <button type="button" class="a2ui-proto-link" ${aid ? `data-cmd="previewartifact" data-key="${esc(aid)}"` : ''}>
+      <button type="button" class="a2ui-proto-link" ${aid ? `data-cmd="ctxpreviewartifact" data-key="${esc(aid)}"` : ''}>
         ${A2UI_ICONS.codeProto}
         <span class="a2ui-proto-link-title">${esc(title)}</span>
       </button>
