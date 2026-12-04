@@ -303,6 +303,24 @@ function a2uiSummarizeToolGroup(tools) {
   return { summary: `已完成 ${p0.target} 等 ${parsed.length} 步操作`.slice(0, 88), status, icon };
 }
 
+const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-code-glyph" viewBox="0 0 24 24" aria-hidden="true">
+  <rect class="cg-frame" x="2.5" y="3.5" width="19" height="17" rx="3.6"/>
+  <g class="cg-s1">
+    <path class="cg-s1-p" d="M7.2 9.2 10.6 12.2 7.2 15.2"/>
+    <path class="cg-s1-c" d="M12.6 15.2h4.4"/>
+  </g>
+  <g class="cg-s2">
+    <path class="cg-s2-l" d="M8.6 9.3 6.1 12l2.5 2.7"/>
+    <path class="cg-s2-m" d="M13.1 8.8 10.9 15.2"/>
+    <path class="cg-s2-r" d="M15.4 9.3 17.9 12l-2.5 2.7"/>
+  </g>
+  <g class="cg-s3">
+    <path class="cg-s3-1" d="M6.8 9.2h7.6"/>
+    <path class="cg-s3-2" d="M6.8 12.2h10.4"/>
+    <path class="cg-s3-3" d="M6.8 15.2h5.4"/>
+  </g>
+</svg>`;
+
 function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0, opts = {}) {
   const tools = Array.isArray(block?.tools) ? block.tools : [];
   if (!tools.length && !block?.summary) return '';
@@ -314,7 +332,7 @@ function renderA2uiToolGroupRow(block, keyPrefix = 'tg', idx = 0, opts = {}) {
     ? 'alert'
     : ((rawIcon && rawIcon !== 'tool') ? rawIcon : (status === 'running' ? 'terminal' : 'wrench'));
   const iconSvg = status === 'running'
-    ? '<span class="a2ui-live-spinner" aria-hidden="true"></span>'
+    ? A2UI_LIVE_CODE_GLYPH
     : (A2UI_ICONS[iconKind] || A2UI_ICONS.wrench);
   const clockHtml = (status === 'running' && opts?.liveClockHtml) ? opts.liveClockHtml : '';
   const tgKey = `${keyPrefix}:${idx}`;
@@ -569,7 +587,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
     const rawStatus = preferStatusLine ? String(st.statusLine || '').trim() : '';
     const label = rawStatus || fallbackLabel || (alias ? `${alias} 思考与执行中…` : '正在思考下一步…');
     return `<div class="a2ui-live-tail" role="status" aria-live="polite">
-      <span class="a2ui-live-spinner" aria-hidden="true"></span>
+      ${A2UI_LIVE_CODE_GLYPH}
       <span class="a2ui-live-tail-text is-shimmer">${esc(label)}</span>
       ${liveClockHtml}
     </div>`;

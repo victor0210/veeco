@@ -127,18 +127,23 @@ def main() -> None:
             page.locator("#sessionLiveDraft .a2ui-live-tail").wait_for(state="visible")
             live_tail_metrics = page.evaluate("""() => {
               const tail = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
-              const spin = tail?.querySelector('.a2ui-live-spinner');
+              const glyph = tail?.querySelector('.a2ui-code-glyph');
+              const s1 = glyph?.querySelector('.cg-s1');
+              const s1c = glyph?.querySelector('.cg-s1-c');
               const txt = tail?.querySelector('.a2ui-live-tail-text.is-shimmer');
               const clk = tail?.querySelector('.a2ui-live-clock');
               const st = document.querySelector('.session-stream')?.getBoundingClientRect();
               const qb = document.querySelector('.ap-queue-bar')?.getBoundingClientRect();
               const comp = document.querySelector('#officeComposerForm')?.getBoundingClientRect();
-              const spinCs = spin ? getComputedStyle(spin) : null;
+              const s1Cs = s1 ? getComputedStyle(s1) : null;
+              const cCs = s1c ? getComputedStyle(s1c) : null;
               const txtCs = txt ? getComputedStyle(txt) : null;
               const editBtn = document.querySelector('.ap-queue-icon-btn');
               const editCs = editBtn ? getComputedStyle(editBtn) : null;
               return {
-                spinAnim: spinCs?.animationName || '',
+                hasGlyph: Boolean(glyph && glyph.querySelector('.cg-s2') && glyph.querySelector('.cg-s3')),
+                stageAnim: s1Cs?.animationName || '',
+                cursorAnim: cCs?.animationName || '',
                 txtAnim: txtCs?.animationName || '',
                 hasClock: Boolean(clk && clk.dataset.liveElapsed),
                 tailText: txt?.textContent?.trim() || '',
@@ -148,7 +153,9 @@ def main() -> None:
                 editBorder: editCs?.borderTopWidth || '',
               };
             }""")
-            assert live_tail_metrics["spinAnim"] == "a2ui-spin", live_tail_metrics
+            assert live_tail_metrics["hasGlyph"], live_tail_metrics
+            assert live_tail_metrics["stageAnim"] == "cg-s1-vis", live_tail_metrics
+            assert live_tail_metrics["cursorAnim"] == "cg-s1-cursor", live_tail_metrics
             assert live_tail_metrics["txtAnim"] == "cf-shimmer", live_tail_metrics
             assert live_tail_metrics["hasClock"], live_tail_metrics
             assert live_tail_metrics["qbLeftDiff"] <= 1.5 and live_tail_metrics["qbRightDiff"] <= 1.5, live_tail_metrics
@@ -185,7 +192,7 @@ def main() -> None:
               liveTaskStreams.set(tid, st);
               render();
             }""", tid)
-            page.locator("#sessionLiveDraft .a2ui-tool-row.is-running .a2ui-live-spinner").wait_for(state="visible")
+            page.locator("#sessionLiveDraft .a2ui-tool-row.is-running .a2ui-code-glyph").wait_for(state="visible")
             assert page.locator("#sessionLiveDraft .a2ui-live-tail").count() == 0
             # Collapse queue bar into compact pill
             page.locator('.ap-queue-bar [data-cmd="queuetoggle"]').click()

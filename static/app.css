@@ -15816,25 +15816,91 @@ html[data-theme="dark"] .a2ui-prose-seg code,
   -webkit-text-fill-color: transparent;
   animation: cf-shimmer 1.9s linear infinite;
 }
-@keyframes a2ui-spin {
-  to { transform: rotate(360deg); }
-}
-.a2ui-live-spinner {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  border: 1.75px solid rgba(148, 163, 184, 0.28);
-  border-top-color: var(--ink-2);
-  box-sizing: border-box;
+/* Codex-inspired animated coding-terminal typing glyph (cycles >_ prompt, </> brackets, and typed code lines) */
+.a2ui-code-glyph {
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
-  display: inline-block;
-  animation: a2ui-spin 0.85s linear infinite;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--bubble-ink-3, var(--ink-3));
 }
-html[data-theme="dark"] .a2ui-live-spinner,
-.skin-codex .a2ui-live-spinner {
-  border-color: rgba(255, 255, 255, 0.16);
-  border-top-color: #E4E4E7;
+.a2ui-code-glyph .cg-frame {
+  opacity: 0.72;
+  stroke-width: 1.65;
 }
+html[data-theme="dark"] .a2ui-code-glyph,
+.skin-codex .a2ui-code-glyph {
+  color: #A1A1AA;
+}
+/* Stage 1 (0%-34%): Terminal prompt >_ with live blinking typing cursor */
+@keyframes cg-s1-vis {
+  0%, 31% { opacity: 1; }
+  34%, 97% { opacity: 0; }
+  100% { opacity: 1; }
+}
+@keyframes cg-s1-cursor {
+  0%, 7% { stroke-dashoffset: 6; opacity: 0.3; }
+  11%, 17% { stroke-dashoffset: 0; opacity: 1; }
+  20%, 23% { stroke-dashoffset: 0; opacity: 0.15; }
+  26%, 32% { stroke-dashoffset: 0; opacity: 1; }
+  35%, 100% { stroke-dashoffset: 6; opacity: 0; }
+}
+/* Stage 2 (34%-67%): Code brackets </> typed left-to-right */
+@keyframes cg-s2-vis {
+  0%, 32% { opacity: 0; }
+  35%, 64% { opacity: 1; }
+  67%, 100% { opacity: 0; }
+}
+@keyframes cg-s2-l {
+  0%, 33% { stroke-dashoffset: 10; }
+  41%, 66% { stroke-dashoffset: 0; }
+  68%, 100% { stroke-dashoffset: 10; }
+}
+@keyframes cg-s2-m {
+  0%, 40% { stroke-dashoffset: 10; }
+  48%, 66% { stroke-dashoffset: 0; }
+  68%, 100% { stroke-dashoffset: 10; }
+}
+@keyframes cg-s2-r {
+  0%, 47% { stroke-dashoffset: 10; }
+  55%, 66% { stroke-dashoffset: 0; }
+  68%, 100% { stroke-dashoffset: 10; }
+}
+/* Stage 3 (67%-100%): Code lines typed out sequentially */
+@keyframes cg-s3-vis {
+  0%, 65% { opacity: 0; }
+  68%, 96% { opacity: 1; }
+  99%, 100% { opacity: 0; }
+}
+@keyframes cg-s3-1 {
+  0%, 67% { stroke-dashoffset: 12; }
+  75%, 97% { stroke-dashoffset: 0; }
+  99%, 100% { stroke-dashoffset: 12; }
+}
+@keyframes cg-s3-2 {
+  0%, 74% { stroke-dashoffset: 14; }
+  84%, 97% { stroke-dashoffset: 0; }
+  99%, 100% { stroke-dashoffset: 14; }
+}
+@keyframes cg-s3-3 {
+  0%, 83% { stroke-dashoffset: 10; }
+  91%, 97% { stroke-dashoffset: 0; }
+  99%, 100% { stroke-dashoffset: 10; }
+}
+.a2ui-code-glyph .cg-s1 { animation: cg-s1-vis 4.2s linear infinite; }
+.a2ui-code-glyph .cg-s1-c { stroke-dasharray: 6; animation: cg-s1-cursor 4.2s ease-in-out infinite; }
+.a2ui-code-glyph .cg-s2 { opacity: 0; animation: cg-s2-vis 4.2s linear infinite; }
+.a2ui-code-glyph .cg-s2-l { stroke-dasharray: 10; animation: cg-s2-l 4.2s ease-out infinite; }
+.a2ui-code-glyph .cg-s2-m { stroke-dasharray: 10; animation: cg-s2-m 4.2s ease-out infinite; }
+.a2ui-code-glyph .cg-s2-r { stroke-dasharray: 10; animation: cg-s2-r 4.2s ease-out infinite; }
+.a2ui-code-glyph .cg-s3 { opacity: 0; animation: cg-s3-vis 4.2s linear infinite; }
+.a2ui-code-glyph .cg-s3-1 { stroke-dasharray: 12; animation: cg-s3-1 4.2s ease-out infinite; }
+.a2ui-code-glyph .cg-s3-2 { stroke-dasharray: 14; animation: cg-s3-2 4.2s ease-out infinite; }
+.a2ui-code-glyph .cg-s3-3 { stroke-dasharray: 10; animation: cg-s3-3 4.2s ease-out infinite; }
 .a2ui-live-tail {
   display: inline-flex;
   align-items: center;
@@ -15862,9 +15928,22 @@ html[data-theme="dark"] .a2ui-live-spinner,
     -webkit-text-fill-color: currentColor !important;
     color: var(--bubble-ink-2, var(--ink-2));
   }
-  .a2ui-live-spinner {
+  .a2ui-code-glyph .cg-s1,
+  .a2ui-code-glyph .cg-s1-c,
+  .a2ui-code-glyph .cg-s2,
+  .a2ui-code-glyph .cg-s2-l,
+  .a2ui-code-glyph .cg-s2-m,
+  .a2ui-code-glyph .cg-s2-r,
+  .a2ui-code-glyph .cg-s3,
+  .a2ui-code-glyph .cg-s3-1,
+  .a2ui-code-glyph .cg-s3-2,
+  .a2ui-code-glyph .cg-s3-3 {
     animation: none !important;
+    stroke-dashoffset: 0 !important;
   }
+  .a2ui-code-glyph .cg-s1 { opacity: 1 !important; }
+  .a2ui-code-glyph .cg-s2,
+  .a2ui-code-glyph .cg-s3 { opacity: 0 !important; }
 }
 .a2ui-tool-row.is-error .a2ui-tool-sum {
   color: var(--warn);

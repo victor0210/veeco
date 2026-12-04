@@ -577,7 +577,7 @@ function agentView(){
               :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx,msgs)).join('')}
                 ${(!isDraftNew&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
                 ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
-                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum"><span class="a2ui-live-spinner" aria-hidden="true"></span><span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
+                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum">${typeof A2UI_LIVE_CODE_GLYPH==='string'?A2UI_LIVE_CODE_GLYPH:'<span class="a2ui-live-spinner" aria-hidden="true"></span>'}<span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
           </div>
         </div>
         ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
