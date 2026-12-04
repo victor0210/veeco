@@ -3524,12 +3524,11 @@ function pinnedSidebarItems(){
   return filtered;
 }
 function sbStatusIcon(tone){
-  if(tone==='ok')return '';
+  if(tone==='ok'||tone==='paused')return '';
   if(tone==='review')return '<span class="sb-st sb-st-review"></span>';
   if(tone==='spin')return '<span class="sb-st sb-st-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
   if(tone==='run')return '<span class="sb-st sb-st-run" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
   const glyphs={
-    paused:'<rect x="4.5" y="4" width="2.4" height="8" rx="0.9" fill="currentColor" stroke="none"/><rect x="9.1" y="4" width="2.4" height="8" rx="0.9" fill="currentColor" stroke="none"/>',
     waiting:'<circle cx="8" cy="8" r="5.5" stroke-width="1.5"/><path d="M8 5.2V8l2 1.2" stroke-width="1.5"/>',
     cand:'<circle cx="8" cy="8" r="5.5" stroke-width="1.6"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>',
     warn:'<circle cx="8" cy="8" r="6" fill="currentColor" fill-opacity="0.18" stroke-width="1.5"/><path d="M8 4.8v3.6M8 11h.01" stroke-width="1.75"/>',
@@ -7856,6 +7855,7 @@ function formatPreviewUpdatedTime(ts,fallbackAge=''){
 }
 function _previewCardStatusIcon(tone){
   if(tone==='ok')return ICONS.check;
+  if(tone==='paused')return ICONS.pause;
   if(tone==='chat')return ICONS.chat;
   if(tone==='archived')return ICONS.archive;
   return sbStatusIcon(tone)||ICONS.clock;

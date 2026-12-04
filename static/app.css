@@ -640,7 +640,6 @@ html[data-theme="dark"] dialog .primary:hover{background:#FFFFFF;border-color:#F
     .sb-st-spin i, .sb-st-run i { animation: none; opacity: 0.55; }
     .sb-st-spin i:nth-child(1), .sb-st-spin i:nth-child(4) { opacity: 0.92; }
   }
-  .sb-st-paused { color: var(--sb-ink-3); opacity: 0.85; }
   .sb-st-waiting { color: var(--sb-ink-3); opacity: 0.85; }
   .sb-st-cand { color: var(--info); }
   .sb-st-warn { color: var(--warn); box-shadow: 0 0 0 2px rgba(245,158,11,0.16); }

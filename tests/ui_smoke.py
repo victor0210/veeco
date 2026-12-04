@@ -3832,7 +3832,7 @@ def main():
             capture(a, "133-mobile-session-stop")
             a.evaluate("page = 'mhome'; render();")
 
-            # Verify Stop button in Office OmniDock & Briefing Bubble, plus clicking Stop -> paused (.sb-st-paused)
+            # Verify Stop button in Office OmniDock & Briefing Bubble, plus clicking Stop -> paused (no sidebar icon)
             b.locator('#nav [data-key="office"]').click()
             b.locator('#officeOmniForm.is-running-task #officeOmniStop').wait_for()
             assert not b.locator('#officeOmniSend').is_visible()
@@ -3854,7 +3854,8 @@ def main():
             with b.expect_response(lambda res: res.url.endswith('/api/task/action') and res.status == 200):
                 b.locator('#officeBriefingReplyForm .composer-stop-btn').click()
             b.wait_for_function("(tid) => data.tasks.find(t => t.id === tid)?.status === 'paused'", arg=omni_task_id)
-            b.locator(f'#orgs .sb-tree-item[data-key="task:{omni_task_id}"] .sb-st-paused').wait_for()
+            assert b.locator(f'#orgs .sb-tree-item[data-key="task:{omni_task_id}"][data-tip-tone="paused"][data-tip-status="已停止"]').count() == 1
+            assert b.locator(f'#orgs .sb-tree-item[data-key="task:{omni_task_id}"] .sb-st').count() == 0
             b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-msg').wait_for()
             assert "已手动取消执行" in b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-paused-msg').inner_text()
             assert b.locator('#officeBriefingBubble .cf-work-stream.is-paused .cf-callout-err').count() == 0
@@ -3908,7 +3909,8 @@ def main():
             with b.expect_response(lambda res: res.url.endswith('/api/line/stop') and res.status == 200):
                 b.locator('#apOrgMenu [data-cmd="stopline"]').click()
             b.wait_for_function("(tid) => data.tasks.find(t => t.id === tid)?.status === 'paused'", arg=aaa_cid)
-            b.locator(f'#orgs .sb-tree-item[data-key="task:{aaa_cid}"] .sb-st-paused').wait_for()
+            assert b.locator(f'#orgs .sb-tree-item[data-key="task:{aaa_cid}"][data-tip-tone="paused"][data-tip-status="已停止"]').count() == 1
+            assert b.locator(f'#orgs .sb-tree-item[data-key="task:{aaa_cid}"] .sb-st').count() == 0
 
             # Clean up test tasks and aaa-proj
             b.evaluate("""async ([t1, t2, lid]) => {
