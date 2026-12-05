@@ -15,6 +15,7 @@ struct ComposeTaskSheet: View {
     @State private var isUploading = false
     @State private var isSubmitting = false
     @State private var requestID = UUID().uuidString
+    @State private var imageGallery: ImageGalleryPresentation?
     @FocusState private var isBodyFocused: Bool
 
     enum ApprovalMode: String, CaseIterable, Identifiable {
@@ -110,9 +111,20 @@ struct ComposeTaskSheet: View {
                             HStack(spacing: 8) {
                                 ForEach(uploadedAttachments) { att in
                                     ZStack(alignment: .topTrailing) {
-                                        AuthenticatedRemoteImage(path: att.resolvedPath, contentMode: .fill)
-                                            .frame(width: 56, height: 56)
-                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        Button {
+                                            Haptics.light()
+                                            let items = uploadedAttachments.filter(\.isImage).map {
+                                                GalleryImageItem(id: $0.id, title: $0.filename, path: $0.resolvedPath)
+                                            }
+                                            if !items.isEmpty {
+                                                imageGallery = ImageGalleryPresentation(items: items, initialID: att.id)
+                                            }
+                                        } label: {
+                                            AuthenticatedRemoteImage(path: att.resolvedPath, contentMode: .fill)
+                                                .frame(width: 56, height: 56)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
                                         Button {
                                             uploadedAttachments.removeAll { $0.id == att.id }
                                         } label: {
@@ -212,6 +224,9 @@ struct ComposeTaskSheet: View {
                 if selectedLineID.isEmpty {
                     selectedLineID = store.defaultLineID
                 }
+            }
+            .fullScreenCover(item: $imageGallery) { presentation in
+                ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
             }
         }
     }

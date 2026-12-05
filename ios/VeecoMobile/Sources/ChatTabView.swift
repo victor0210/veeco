@@ -299,11 +299,22 @@ struct ChatTabView: View {
     // MARK: - Conversation Stream (Agent Thread)
 
     private func conversationStream(_ thread: AgentThreadDetail) -> some View {
-        ScrollViewReader { proxy in
+        let threadGalleryImages: [GalleryImageItem] = {
+            var seen = Set<String>()
+            var result: [GalleryImageItem] = []
+            for msg in thread.messages {
+                for att in msg.attachments where att.isImage && seen.insert(att.id).inserted {
+                    result.append(GalleryImageItem(id: att.id, title: att.filename, path: att.resolvedPath))
+                }
+            }
+            return result
+        }()
+
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(thread.messages) { msg in
-                        messageRow(msg)
+                        messageRow(msg, galleryImages: threadGalleryImages)
                             .id(msg.id)
                     }
 
@@ -339,14 +350,18 @@ struct ChatTabView: View {
     }
 
     @ViewBuilder
-    private func messageRow(_ msg: AgentMessage) -> some View {
+    private func messageRow(_ msg: AgentMessage, galleryImages: [GalleryImageItem]) -> some View {
         if msg.role == "user" {
             let visibleText = TextClean.cleanUserDisplayText(msg.content, hasAttachments: !msg.attachments.isEmpty)
             VStack(alignment: .trailing, spacing: 6) {
                 if !msg.attachments.isEmpty {
                     HStack {
                         Spacer(minLength: 48)
-                        MessageAttachmentsView(attachments: msg.attachments, alignRight: true)
+                        MessageAttachmentsView(
+                            attachments: msg.attachments,
+                            alignRight: true,
+                            galleryImages: galleryImages
+                        )
                     }
                 }
                 if !visibleText.isEmpty {

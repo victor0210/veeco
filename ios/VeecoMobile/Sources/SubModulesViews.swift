@@ -277,6 +277,7 @@ struct ArtifactsBrowserView: View {
     @State private var query: String = ""
     @State private var isLoading = true
     @State private var selectedArtifact: ArtifactItem?
+    @State private var imageGallery: ImageGalleryPresentation?
 
     var body: some View {
         Group {
@@ -293,7 +294,19 @@ struct ArtifactsBrowserView: View {
                 List(items) { art in
                     Button {
                         Haptics.light()
-                        selectedArtifact = art
+                        if art.isImage {
+                            let gallery = items.filter(\.isImage).map {
+                                GalleryImageItem(
+                                    id: $0.id,
+                                    title: $0.name,
+                                    path: $0.rawUrl,
+                                    subtitle: $0.formattedSize
+                                )
+                            }
+                            imageGallery = ImageGalleryPresentation(items: gallery, initialID: art.id)
+                        } else {
+                            selectedArtifact = art
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: art.isHTML ? "safari" : (art.isImage ? "photo" : "doc.text"))
@@ -339,6 +352,9 @@ struct ArtifactsBrowserView: View {
         .sheet(item: $selectedArtifact) { art in
             ArtifactPreviewSheet(artifact: art)
         }
+        .fullScreenCover(item: $imageGallery) { presentation in
+            ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
+        }
     }
 
     private func loadArtifacts() async {
@@ -373,11 +389,9 @@ struct ArtifactPreviewSheet: View {
                         Text(errorMsg)
                     }
                 } else if let data = imageData, let uiImg = UIImage(data: data) {
-                    ScrollView([.horizontal, .vertical]) {
-                        Image(uiImage: uiImg)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(16)
+                    ZStack {
+                        Color.black.ignoresSafeArea()
+                        ZoomableImageView(image: uiImg)
                     }
                 } else if let html = htmlContent {
                     SandboxedHTMLPreview(html: html)
@@ -398,6 +412,16 @@ struct ArtifactPreviewSheet: View {
                 if !previewText.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         ShareLink(item: previewText, subject: Text(artifact.name)) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    }
+                } else if let data = imageData, let uiImg = UIImage(data: data) {
+                    let previewImage = Image(uiImage: uiImg)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ShareLink(
+                            item: previewImage,
+                            preview: SharePreview(artifact.name, image: previewImage)
+                        ) {
                             Image(systemName: "square.and.arrow.up")
                         }
                     }

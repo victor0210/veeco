@@ -278,50 +278,719 @@ struct AuthenticatedRemoteImage: View {
     }
 }
 
-struct ImageLightboxSheet: View {
+struct GalleryImageItem: Identifiable, Hashable, Sendable {
+    let id: String
     let title: String
     let path: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var scale: CGFloat = 1.0
+    var subtitle: String = ""
+}
+
+struct ImageGalleryPresentation: Identifiable, Equatable {
+    let id = UUID()
+    let items: [GalleryImageItem]
+    let initialID: String
+}
+
+/// Native UIScrollView-backed zoomable image canvas (Apple Photos pattern):
+/// - Auto aspect-fit centered at 1.0x (never overflows screen)
+/// - Pinch zoom (1.0x...up to 8.0x) with native momentum & centering
+/// - Double-tap focal zoom in/out
+/// - Single-tap chrome toggle
+/// - Downward swipe-to-dismiss at 1.0x without fighting horizontal paging
+@MainActor
+final class CenteringZoomScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    let imageView = UIImageView()
+    var onSingleTap: (() -> Void)?
+    var onZoomScaleChange: ((CGFloat) -> Void)?
+    var onDismissDragChanged: ((CGSize) -> Void)?
+    var onDismissDragEnded: ((Bool) -> Void)?
+
+    private var lastLayoutSize: CGSize = .zero
+    private lazy var doubleTapGesture: UITapGestureRecognizer = {
+        let g = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        g.numberOfTapsRequired = 2
+        return g
+    }()
+
+    private lazy var singleTapGesture: UITapGestureRecognizer = {
+        let g = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
+        g.numberOfTapsRequired = 1
+        return g
+    }()
+
+    private lazy var dismissPanGesture: UIPanGestureRecognizer = {
+        let g = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        g.maximumNumberOfTouches = 1
+        g.delegate = self
+        return g
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        bounces = true
+        bouncesZoom = true
+        alwaysBounceVertical = false
+        alwaysBounceHorizontal = false
+        contentInsetAdjustmentBehavior = .never
+        backgroundColor = .clear
+        decelerationRate = .fast
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.clipsToBounds = true
+        imageView.isUserInteractionEnabled = false
+        addSubview(imageView)
+
+        singleTapGesture.require(toFail: doubleTapGesture)
+        addGestureRecognizer(doubleTapGesture)
+        addGestureRecognizer(singleTapGesture)
+        addGestureRecognizer(dismissPanGesture)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setImage(_ image: UIImage?) {
+        if imageView.image === image { return }
+        imageView.image = image
+        fitImageToBounds()
+    }
+
+    func resetZoom(animated: Bool) {
+        if zoomScale > minimumZoomScale + 0.01 {
+            setZoomScale(minimumZoomScale, animated: animated)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size.width > 1, bounds.size.height > 1 else { return }
+        if bounds.size != lastLayoutSize {
+            lastLayoutSize = bounds.size
+            fitImageToBounds()
+        } else {
+            centerImageView()
+        }
+    }
+
+    private func fitImageToBounds() {
+        let boundsSize = bounds.size
+        guard boundsSize.width > 1, boundsSize.height > 1 else { return }
+        guard let image = imageView.image, image.size.width > 0, image.size.height > 0 else {
+            imageView.frame = .zero
+            contentSize = .zero
+            return
+        }
+
+        if zoomScale != 1.0 {
+            setZoomScale(1.0, animated: false)
+        }
+
+        let widthRatio = boundsSize.width / image.size.width
+        let heightRatio = boundsSize.height / image.size.height
+        // Cap upscaling for tiny icons while fitting normal photos/screenshots cleanly
+        let fitScale = min(widthRatio, heightRatio, 2.0)
+        let fittedWidth = max(1, image.size.width * fitScale)
+        let fittedHeight = max(1, image.size.height * fitScale)
+        let fittedSize = CGSize(width: fittedWidth, height: fittedHeight)
+
+        imageView.transform = .identity
+        imageView.frame = CGRect(origin: .zero, size: fittedSize)
+        contentSize = fittedSize
+        contentOffset = .zero
+
+        let nativeScale = max(image.size.width / fittedSize.width, image.size.height / fittedSize.height)
+        minimumZoomScale = 1.0
+        maximumZoomScale = min(max(4.5, nativeScale * 1.5), 8.0)
+
+        centerImageView()
+        onZoomScaleChange?(1.0)
+    }
+
+    private func centerImageView() {
+        let boundsSize = bounds.size
+        guard boundsSize.width > 0, boundsSize.height > 0 else { return }
+        let offsetX = max((boundsSize.width - contentSize.width) * 0.5, 0)
+        let offsetY = max((boundsSize.height - contentSize.height) * 0.5, 0)
+        imageView.center = CGPoint(
+            x: contentSize.width * 0.5 + offsetX,
+            y: contentSize.height * 0.5 + offsetY
+        )
+    }
+
+    @objc private func handleSingleTap() {
+        onSingleTap?()
+    }
+
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard imageView.image != nil else { return }
+        if zoomScale > minimumZoomScale + 0.05 {
+            setZoomScale(minimumZoomScale, animated: true)
+            return
+        }
+        let targetScale = min(2.6, maximumZoomScale)
+        let rawPoint = gesture.location(in: imageView)
+        let clampedX = min(max(rawPoint.x, 0), imageView.bounds.width)
+        let clampedY = min(max(rawPoint.y, 0), imageView.bounds.height)
+        let width = bounds.width / targetScale
+        let height = bounds.height / targetScale
+        let zoomRect = CGRect(
+            x: clampedX - width * 0.5,
+            y: clampedY - height * 0.5,
+            width: width,
+            height: height
+        )
+        zoom(to: zoomRect, animated: true)
+    }
+
+    @objc private func handleDismissPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .changed:
+            let t = gesture.translation(in: self)
+            let dy = t.y < 0 ? t.y * 0.22 : t.y
+            onDismissDragChanged?(CGSize(width: t.x * 0.5, height: dy))
+        case .ended:
+            let t = gesture.translation(in: self)
+            let v = gesture.velocity(in: self)
+            let shouldDismiss = t.y > 105 || v.y > 680
+            onDismissDragEnded?(shouldDismiss)
+        case .cancelled, .failed:
+            onDismissDragEnded?(false)
+        default:
+            break
+        }
+    }
+
+    // MARK: - UIScrollViewDelegate
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        imageView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerImageView()
+        onZoomScaleChange?(scrollView.zoomScale)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        centerImageView()
+        onZoomScaleChange?(scale)
+    }
+
+    // MARK: - UIGestureRecognizerDelegate
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === dismissPanGesture {
+            guard zoomScale <= minimumZoomScale + 0.015 else { return false }
+            let v = dismissPanGesture.velocity(in: self)
+            return v.y > 20 && abs(v.y) > abs(v.x) * 1.35
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+}
+
+struct ZoomableImageView: UIViewRepresentable {
+    let image: UIImage
+    var resetToken: Int = 0
+    var onSingleTap: () -> Void = {}
+    var onZoomScaleChange: (CGFloat) -> Void = { _ in }
+    var onDismissDragChanged: (CGSize) -> Void = { _ in }
+    var onDismissDragEnded: (Bool) -> Void = { _ in }
+
+    final class Coordinator {
+        var lastResetToken: Int = 0
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> CenteringZoomScrollView {
+        let view = CenteringZoomScrollView()
+        context.coordinator.lastResetToken = resetToken
+        view.onSingleTap = onSingleTap
+        view.onZoomScaleChange = onZoomScaleChange
+        view.onDismissDragChanged = onDismissDragChanged
+        view.onDismissDragEnded = onDismissDragEnded
+        view.setImage(image)
+        return view
+    }
+
+    func updateUIView(_ uiView: CenteringZoomScrollView, context: Context) {
+        uiView.onSingleTap = onSingleTap
+        uiView.onZoomScaleChange = onZoomScaleChange
+        uiView.onDismissDragChanged = onDismissDragChanged
+        uiView.onDismissDragEnded = onDismissDragEnded
+        uiView.setImage(image)
+        if resetToken != context.coordinator.lastResetToken {
+            context.coordinator.lastResetToken = resetToken
+            uiView.resetZoom(animated: true)
+        }
+    }
+}
+
+private struct GalleryPageContentView: View {
+    let item: GalleryImageItem
+    let resetToken: Int
+    let onSingleTap: () -> Void
+    let onZoomScaleChange: (CGFloat) -> Void
+    let onDismissDragChanged: (CGSize) -> Void
+    let onDismissDragEnded: (Bool) -> Void
+    let onImageLoaded: (UIImage) -> Void
+
+    @Environment(WorkbenchStore.self) private var store
+    @State private var uiImage: UIImage?
+    @State private var failed = false
+    @State private var reloadNonce = 0
+
+    init(
+        item: GalleryImageItem,
+        resetToken: Int,
+        onSingleTap: @escaping () -> Void,
+        onZoomScaleChange: @escaping (CGFloat) -> Void,
+        onDismissDragChanged: @escaping (CGSize) -> Void,
+        onDismissDragEnded: @escaping (Bool) -> Void,
+        onImageLoaded: @escaping (UIImage) -> Void
+    ) {
+        self.item = item
+        self.resetToken = resetToken
+        self.onSingleTap = onSingleTap
+        self.onZoomScaleChange = onZoomScaleChange
+        self.onDismissDragChanged = onDismissDragChanged
+        self.onDismissDragEnded = onDismissDragEnded
+        self.onImageLoaded = onImageLoaded
+        _uiImage = State(initialValue: RemoteImageCache.shared.image(for: item.path))
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                ScrollView([.horizontal, .vertical]) {
-                    AuthenticatedRemoteImage(path: path, contentMode: .fit)
-                        .scaleEffect(scale)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .gesture(
-                            MagnificationGesture()
-                                .onChanged { val in
-                                    scale = min(max(1.0, val), 4.0)
-                                }
-                        )
-                        .onTapGesture(count: 2) {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                scale = scale > 1.2 ? 1.0 : 2.2
+        ZStack {
+            if let uiImage {
+                ZoomableImageView(
+                    image: uiImage,
+                    resetToken: resetToken,
+                    onSingleTap: onSingleTap,
+                    onZoomScaleChange: onZoomScaleChange,
+                    onDismissDragChanged: onDismissDragChanged,
+                    onDismissDragEnded: onDismissDragEnded
+                )
+            } else if failed {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Text("图片加载失败")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.78))
+                    Button {
+                        Haptics.light()
+                        reloadNonce += 1
+                    } label: {
+                        Text("重试")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { onSingleTap() }
+            } else {
+                ProgressView()
+                    .tint(.white)
+                    .controlSize(.regular)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onSingleTap() }
+            }
+        }
+        .task(id: "\(item.path)#\(reloadNonce)") {
+            if let cached = RemoteImageCache.shared.image(for: item.path) {
+                uiImage = cached
+                failed = false
+                onImageLoaded(cached)
+                return
+            }
+            failed = false
+            do {
+                let data = try await store.api.fetchAuthenticatedData(path: item.path)
+                if let img = UIImage(data: data) {
+                    RemoteImageCache.shared.set(img, for: item.path)
+                    uiImage = img
+                    onImageLoaded(img)
+                } else {
+                    failed = true
+                }
+            } catch {
+                failed = true
+            }
+        }
+    }
+}
+
+struct ImageGalleryLightbox: View {
+    let items: [GalleryImageItem]
+    let initialID: String
+
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedID: String
+    @State private var showChrome = true
+    @State private var zoomScaleByID: [String: CGFloat] = [:]
+    @State private var resetTokenByID: [String: Int] = [:]
+    @State private var loadedImages: [String: UIImage] = [:]
+    @State private var dismissOffset: CGSize = .zero
+
+    init(items: [GalleryImageItem], initialID: String) {
+        self.items = items
+        self.initialID = initialID
+        if items.contains(where: { $0.id == initialID }) {
+            _selectedID = State(initialValue: initialID)
+        } else {
+            _selectedID = State(initialValue: items.first?.id ?? "")
+        }
+    }
+
+    private var currentIndex: Int {
+        items.firstIndex(where: { $0.id == selectedID }) ?? 0
+    }
+
+    private var currentItem: GalleryImageItem? {
+        guard !items.isEmpty else { return nil }
+        return items[min(max(0, currentIndex), items.count - 1)]
+    }
+
+    private var currentZoomScale: CGFloat {
+        zoomScaleByID[selectedID] ?? 1.0
+    }
+
+    private var dismissProgress: CGFloat {
+        min(max(dismissOffset.height / 240.0, 0), 1)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .opacity(Double(max(0.12, 1.0 - dismissProgress * 0.88)))
+                .ignoresSafeArea()
+
+            TabView(selection: $selectedID) {
+                ForEach(items) { item in
+                    GalleryPageContentView(
+                        item: item,
+                        resetToken: resetTokenByID[item.id] ?? 0,
+                        onSingleTap: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showChrome.toggle()
                             }
+                        },
+                        onZoomScaleChange: { scale in
+                            zoomScaleByID[item.id] = scale
+                        },
+                        onDismissDragChanged: { offset in
+                            dismissOffset = offset
+                        },
+                        onDismissDragEnded: { shouldDismiss in
+                            if shouldDismiss {
+                                Haptics.light()
+                                dismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    dismissOffset = .zero
+                                }
+                            }
+                        },
+                        onImageLoaded: { img in
+                            loadedImages[item.id] = img
                         }
+                    )
+                    .tag(item.id)
                 }
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .offset(dismissOffset)
+            .scaleEffect(max(0.84, 1.0 - dismissProgress * 0.14))
+
+            if showChrome && dismissProgress < 0.04 {
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer()
+                    bottomControls
+                }
+                .transition(.opacity)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .statusBarHidden(!showChrome)
+        .onChange(of: selectedID) { oldID, newID in
+            if oldID != newID {
+                resetTokenByID[oldID, default: 0] += 1
+                zoomScaleByID[oldID] = 1.0
+                if let cached = RemoteImageCache.shared.image(for: currentItem?.path ?? "") {
+                    loadedImages[newID] = cached
+                }
+                prefetchNeighbors(around: currentIndex)
+            }
+        }
+        .task {
+            if let item = currentItem, let cached = RemoteImageCache.shared.image(for: item.path) {
+                loadedImages[item.id] = cached
+            }
+            prefetchNeighbors(around: currentIndex)
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                Haptics.light()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.black.opacity(0.62), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭预览")
+
+            Spacer(minLength: 4)
+
+            VStack(spacing: 1) {
+                if items.count > 1 {
+                    Text("\(currentIndex + 1) / \(items.count)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white)
+                }
+                if let item = currentItem {
+                    Text(item.title)
+                        .font(items.count > 1 ? .caption2 : .footnote.weight(.semibold))
+                        .foregroundStyle(items.count > 1 ? .white.opacity(0.84) : .white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if items.count == 1 && !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.62), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+            .layoutPriority(1)
+
+            Spacer(minLength: 4)
+
+            if let item = currentItem, let img = loadedImages[item.id] {
+                let previewImage = Image(uiImage: img)
+                ShareLink(
+                    item: previewImage,
+                    preview: SharePreview(item.title, image: previewImage)
+                ) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.62), in: Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("分享或保存图片")
+            } else {
+                Color.clear
+                    .frame(width: 36, height: 36)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 16)
+        .background(
+            LinearGradient(
+                colors: [Color.black.opacity(0.65), Color.black.opacity(0.22), Color.clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+        )
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: 10) {
+            if currentZoomScale > 1.05 {
+                Button {
+                    Haptics.light()
+                    resetTokenByID[selectedID, default: 0] += 1
+                    zoomScaleByID[selectedID] = 1.0
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(String(format: "%.1f× · 还原", currentZoomScale))
+                            .font(.caption.weight(.medium).monospacedDigit())
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.65), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if items.count > 1 {
+                HStack(spacing: 8) {
+                    Button {
+                        step(by: -1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(currentIndex > 0 ? .white : .white.opacity(0.35))
+                            .frame(width: 32, height: 32)
+                            .background(Color.black.opacity(0.62), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentIndex == 0)
+                    .accessibilityLabel("上一张")
+
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 8) {
+                                ForEach(items) { item in
+                                    let isSelected = item.id == selectedID
+                                    Button {
+                                        guard item.id != selectedID else { return }
+                                        Haptics.selection()
+                                        withAnimation(.snappy(duration: 0.22)) {
+                                            selectedID = item.id
+                                        }
+                                    } label: {
+                                        AuthenticatedRemoteImage(path: item.path, contentMode: .fill)
+                                            .frame(width: isSelected ? 48 : 42, height: isSelected ? 48 : 42)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? Color.white : Color.white.opacity(0.28),
+                                                        lineWidth: isSelected ? 2.2 : 0.6
+                                                    )
+                                            )
+                                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                                            .opacity(isSelected ? 1.0 : 0.68)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(item.id)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                        }
+                        .frame(height: 56)
+                        .onChange(of: selectedID) { _, newID in
+                            withAnimation(.snappy(duration: 0.22)) {
+                                proxy.scrollTo(newID, anchor: .center)
+                            }
+                        }
+                        .onAppear {
+                            proxy.scrollTo(selectedID, anchor: .center)
+                        }
+                    }
+
+                    Button {
+                        step(by: 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(currentIndex < items.count - 1 ? .white : .white.opacity(0.35))
+                            .frame(width: 32, height: 32)
+                            .background(Color.black.opacity(0.62), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentIndex >= items.count - 1)
+                    .accessibilityLabel("下一张")
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+                .background(
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.62), Color.black.opacity(0.88)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .bottom)
+                )
+            }
+        }
+    }
+
+    private func step(by delta: Int) {
+        let next = currentIndex + delta
+        guard next >= 0, next < items.count else { return }
+        Haptics.selection()
+        withAnimation(.snappy(duration: 0.22)) {
+            selectedID = items[next].id
+        }
+    }
+
+    private func prefetchNeighbors(around index: Int) {
+        let neighborIndices = [index - 1, index + 1, index + 2].filter { $0 >= 0 && $0 < items.count }
+        let pathsToLoad = neighborIndices.compactMap { idx -> String? in
+            let path = items[idx].path
+            return RemoteImageCache.shared.image(for: path) == nil ? path : nil
+        }
+        guard !pathsToLoad.isEmpty else { return }
+        let api = store.api
+        Task {
+            for path in pathsToLoad {
+                guard !Task.isCancelled else { break }
+                if RemoteImageCache.shared.image(for: path) != nil { continue }
+                if let data = try? await api.fetchAuthenticatedData(path: path),
+                   let img = UIImage(data: data) {
+                    RemoteImageCache.shared.set(img, for: path)
                 }
             }
         }
     }
 }
 
+struct ImageLightboxSheet: View {
+    let title: String
+    let path: String
+
+    var body: some View {
+        ImageGalleryLightbox(
+            items: [GalleryImageItem(id: path, title: title, path: path)],
+            initialID: path
+        )
+    }
+}
+
 struct MessageAttachmentsView: View {
     let attachments: [UploadedAttachment]
     var alignRight: Bool = true
-    @State private var previewAttachment: UploadedAttachment?
+    var galleryImages: [GalleryImageItem]? = nil
+    @State private var imageGallery: ImageGalleryPresentation?
 
     private var imageAttachments: [UploadedAttachment] {
         attachments.filter(\.isImage)
@@ -331,13 +1000,25 @@ struct MessageAttachmentsView: View {
         attachments.filter { !$0.isImage }
     }
 
+    private func openPreview(for att: UploadedAttachment) {
+        Haptics.light()
+        let items: [GalleryImageItem]
+        if let provided = galleryImages, provided.contains(where: { $0.id == att.id }) {
+            items = provided
+        } else {
+            items = imageAttachments.map {
+                GalleryImageItem(id: $0.id, title: $0.filename, path: $0.resolvedPath)
+            }
+        }
+        imageGallery = ImageGalleryPresentation(items: items, initialID: att.id)
+    }
+
     var body: some View {
         VStack(alignment: alignRight ? .trailing : .leading, spacing: 6) {
             if !imageAttachments.isEmpty {
                 if imageAttachments.count == 1, let only = imageAttachments.first {
                     Button {
-                        Haptics.light()
-                        previewAttachment = only
+                        openPreview(for: only)
                     } label: {
                         AuthenticatedRemoteImage(path: only.resolvedPath, contentMode: .fill)
                             .frame(width: 190, height: 145)
@@ -353,8 +1034,7 @@ struct MessageAttachmentsView: View {
                     LazyVGrid(columns: cols, alignment: alignRight ? .trailing : .leading, spacing: 6) {
                         ForEach(imageAttachments) { att in
                             Button {
-                                Haptics.light()
-                                previewAttachment = att
+                                openPreview(for: att)
                             } label: {
                                 AuthenticatedRemoteImage(path: att.resolvedPath, contentMode: .fill)
                                     .frame(width: 82, height: 82)
@@ -393,8 +1073,8 @@ struct MessageAttachmentsView: View {
                 }
             }
         }
-        .sheet(item: $previewAttachment) { att in
-            ImageLightboxSheet(title: att.filename, path: att.resolvedPath)
+        .fullScreenCover(item: $imageGallery) { presentation in
+            ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
         }
     }
 }
@@ -404,6 +1084,11 @@ struct ComposerAttachmentsStrip: View {
     let isUploading: Bool
     var horizontalPadding: CGFloat = 12
     let onRemove: (String) -> Void
+    @State private var imageGallery: ImageGalleryPresentation?
+
+    private var imageAttachments: [UploadedAttachment] {
+        attachments.filter(\.isImage)
+    }
 
     var body: some View {
         if !attachments.isEmpty || isUploading {
@@ -412,13 +1097,22 @@ struct ComposerAttachmentsStrip: View {
                     ForEach(attachments) { att in
                         ZStack(alignment: .topTrailing) {
                             if att.isImage {
-                                AuthenticatedRemoteImage(path: att.resolvedPath, contentMode: .fill)
-                                    .frame(width: 50, height: 50)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(VeecoPalette.separator, lineWidth: 0.6)
-                                    )
+                                Button {
+                                    Haptics.light()
+                                    let items = imageAttachments.map {
+                                        GalleryImageItem(id: $0.id, title: $0.filename, path: $0.resolvedPath)
+                                    }
+                                    imageGallery = ImageGalleryPresentation(items: items, initialID: att.id)
+                                } label: {
+                                    AuthenticatedRemoteImage(path: att.resolvedPath, contentMode: .fill)
+                                        .frame(width: 50, height: 50)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(VeecoPalette.separator, lineWidth: 0.6)
+                                        )
+                                }
+                                .buttonStyle(.plain)
                             } else {
                                 VStack(spacing: 2) {
                                     Image(systemName: "doc.text")
@@ -470,6 +1164,9 @@ struct ComposerAttachmentsStrip: View {
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
+            }
+            .fullScreenCover(item: $imageGallery) { presentation in
+                ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
             }
         }
     }

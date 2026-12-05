@@ -398,6 +398,16 @@ struct TaskDetailView: View {
 
     private func contentView(_ detail: TaskDetail) -> some View {
         let timeline = buildTimeline(detail)
+        let timelineGalleryImages: [GalleryImageItem] = {
+            var seen = Set<String>()
+            var result: [GalleryImageItem] = []
+            for entry in timeline {
+                for att in entry.attachments where att.isImage && seen.insert(att.id).inserted {
+                    result.append(GalleryImageItem(id: att.id, title: att.filename, path: att.resolvedPath))
+                }
+            }
+            return result
+        }()
 
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
@@ -407,7 +417,7 @@ struct TaskDetailView: View {
 
                         // 1. Conversation Turns + Material Supplements
                         ForEach(timeline) { entry in
-                            timelineRow(entry)
+                            timelineRow(entry, galleryImages: timelineGalleryImages)
                                 .id(entry.id)
                         }
 
@@ -550,14 +560,18 @@ struct TaskDetailView: View {
     }
 
     @ViewBuilder
-    private func timelineRow(_ entry: TimelineEntry) -> some View {
+    private func timelineRow(_ entry: TimelineEntry, galleryImages: [GalleryImageItem]) -> some View {
         if entry.role == "user" || entry.role == "supplement" {
             let visibleText = TextClean.cleanUserDisplayText(entry.text, hasAttachments: !entry.attachments.isEmpty)
             VStack(alignment: .trailing, spacing: 6) {
                 if !entry.attachments.isEmpty {
                     HStack {
                         Spacer(minLength: 36)
-                        MessageAttachmentsView(attachments: entry.attachments, alignRight: true)
+                        MessageAttachmentsView(
+                            attachments: entry.attachments,
+                            alignRight: true,
+                            galleryImages: galleryImages
+                        )
                     }
                 }
                 if !visibleText.isEmpty {
@@ -1363,6 +1377,7 @@ private struct TaskArtifactsSheet: View {
     let artifacts: [ArtifactItem]
     @Environment(\.dismiss) private var dismiss
     @State private var previewArtifact: ArtifactItem?
+    @State private var imageGallery: ImageGalleryPresentation?
 
     private var protoItems: [ArtifactItem] {
         artifacts.filter(\.isHTML)
@@ -1411,7 +1426,15 @@ private struct TaskArtifactsSheet: View {
                                 ForEach(imageItems) { art in
                                     Button {
                                         Haptics.light()
-                                        previewArtifact = art
+                                        let gallery = imageItems.map {
+                                            GalleryImageItem(
+                                                id: $0.id,
+                                                title: $0.name,
+                                                path: $0.rawUrl,
+                                                subtitle: $0.formattedSize
+                                            )
+                                        }
+                                        imageGallery = ImageGalleryPresentation(items: gallery, initialID: art.id)
                                     } label: {
                                         VStack(alignment: .leading, spacing: 5) {
                                             AuthenticatedRemoteImage(path: art.rawUrl, contentMode: .fill)
@@ -1469,6 +1492,9 @@ private struct TaskArtifactsSheet: View {
             }
             .sheet(item: $previewArtifact) { art in
                 ArtifactPreviewSheet(artifact: art)
+            }
+            .fullScreenCover(item: $imageGallery) { presentation in
+                ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
             }
         }
     }
