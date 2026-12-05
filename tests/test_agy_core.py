@@ -22,20 +22,28 @@ class AgyCoreTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_core_status_and_env_toggle(self) -> None:
-        with patch.dict(os.environ, {"APLIOT_AGY_CORE": ""}, clear=False):
-            st = agy_core.core_status()
-            self.assertEqual(st["engine"], "google-antigravity")
-            self.assertEqual(st["label"], "Antigravity Agent Core")
-            self.assertTrue(st["available"])
-            self.assertTrue(st["enabled"])
-            self.assertTrue(bool(st["version"]))
-            self.assertTrue(agy_core.is_enabled())
-
-        for off_val in ("0", "false", "off", "disabled", "direct"):
-            with patch.dict(os.environ, {"APLIOT_AGY_CORE": off_val}, clear=False):
+        with patch("workbench.agy_core.sdk_available", return_value=True), \
+             patch("workbench.agy_core.sdk_version", return_value="0.1.24"):
+            with patch.dict(os.environ, {"APLIOT_AGY_CORE": ""}, clear=False):
                 st = agy_core.core_status()
-                self.assertFalse(st["enabled"])
-                self.assertFalse(agy_core.is_enabled())
+                self.assertEqual(st["engine"], "google-antigravity")
+                self.assertEqual(st["label"], "Antigravity Agent Core")
+                self.assertTrue(st["available"])
+                self.assertTrue(st["enabled"])
+                self.assertEqual(st["version"], "0.1.24")
+                self.assertTrue(agy_core.is_enabled())
+
+            for off_val in ("0", "false", "off", "disabled", "direct"):
+                with patch.dict(os.environ, {"APLIOT_AGY_CORE": off_val}, clear=False):
+                    st = agy_core.core_status()
+                    self.assertFalse(st["enabled"])
+                    self.assertFalse(agy_core.is_enabled())
+
+        with patch("workbench.agy_core.sdk_available", return_value=False):
+            st_off = agy_core.core_status()
+            self.assertFalse(st_off["available"])
+            self.assertFalse(st_off["enabled"])
+            self.assertEqual(st_off["version"], "")
 
     def test_provider_openai_bridge_sync_stream_and_redaction(self) -> None:
         seen: list[tuple[dict, dict]] = []
@@ -100,6 +108,7 @@ class AgyCoreTests(unittest.TestCase):
             self.assertNotIn("sk-ant-secret-999", err_body)
             self.assertIn("[REDACTED]", err_body)
 
+    @unittest.skipUnless(agy_core.sdk_available(), "optional google-antigravity SDK not installed")
     def test_build_agy_agent_config_selection_policies_and_cua(self) -> None:
         from google.antigravity import LocalAgentConfig, LocalOpenAIAgentConfig
 
@@ -133,6 +142,7 @@ class AgyCoreTests(unittest.TestCase):
         self.assertTrue(any(getattr(srv, "name", "") == "cua_driver" for srv in (oai_cfg.mcp_servers or [])))
         self.assertIn(str(skill_dir.resolve()), list(oai_cfg.skills_paths or []))
 
+    @unittest.skipUnless(agy_core.sdk_available(), "optional google-antigravity SDK not installed")
     def test_run_model_task_stage_executes_real_agy_agent_via_bridge(self) -> None:
         ws = self.root / "stage_ws"
         ws.mkdir(parents=True, exist_ok=True)
@@ -170,53 +180,55 @@ class AgyCoreTests(unittest.TestCase):
         self.assertIn("AGY Core 交付结果已生成", res["output"])
 
     def test_agents_work_once_routes_model_stages_through_agy_core_by_default(self) -> None:
-        with self.store.tx() as db:
-            providers.save_provider(
-                db,
-                self.store.root,
-                {
-                    "id": "openai",
-                    "api_key": "sk-live-test-456",
-                    "model": "gpt-4.1",
-                    "base_url": "https://api.openai.com/v1",
-                    "enabled": True,
-                    "worker_enabled": True,
-                },
-            )
-            prov_summary = providers.list_providers(db, self.store.root)
-            self.assertEqual(prov_summary["agent_core"]["engine"], "google-antigravity")
-            self.assertTrue(prov_summary["agent_core"]["enabled"])
-            st = agent_core.agent_status(db, self.store.root)
-            self.assertEqual(st["agent_core"]["engine"], "google-antigravity")
+        with patch("workbench.agy_core.sdk_available", return_value=True), \
+             patch("workbench.agy_core.sdk_version", return_value="0.1.24"):
+            with self.store.tx() as db:
+                providers.save_provider(
+                    db,
+                    self.store.root,
+                    {
+                        "id": "openai",
+                        "api_key": "sk-live-test-456",
+                        "model": "gpt-4.1",
+                        "base_url": "https://api.openai.com/v1",
+                        "enabled": True,
+                        "worker_enabled": True,
+                    },
+                )
+                prov_summary = providers.list_providers(db, self.store.root)
+                self.assertEqual(prov_summary["agent_core"]["engine"], "google-antigravity")
+                self.assertTrue(prov_summary["agent_core"]["enabled"])
+                st = agent_core.agent_status(db, self.store.root)
+                self.assertEqual(st["agent_core"]["engine"], "google-antigravity")
 
-            cid = create_candidate(
-                db,
-                {
-                    "line": "personal",
-                    "title": "AGY Core 默认派工",
-                    "flow": "brief",
-                    "agent": "model:openai",
-                    "reviewer": "model:openai",
-                },
-            )
-            confirm(db, [{"id": cid, "version": 1}])
+                cid = create_candidate(
+                    db,
+                    {
+                        "line": "personal",
+                        "title": "AGY Core 默认派工",
+                        "flow": "brief",
+                        "agent": "model:openai",
+                        "reviewer": "model:openai",
+                    },
+                )
+                confirm(db, [{"id": cid, "version": 1}])
 
-        recorded: list[tuple[bool, dict]] = []
+            recorded: list[tuple[bool, dict]] = []
 
-        def fake_agy_stage(job, prompt, last, still_owned, *, provider_cfg, **kwargs):
-            recorded.append((bool(last), {"provider_cfg": provider_cfg, "kwargs": kwargs, "prompt": prompt}))
-            return {"pass": True, "output": "验收通过"} if last else {"output": "执行完成"}
+            def fake_agy_stage(job, prompt, last, still_owned, *, provider_cfg, **kwargs):
+                recorded.append((bool(last), {"provider_cfg": provider_cfg, "kwargs": kwargs, "prompt": prompt}))
+                return {"pass": True, "output": "验收通过"} if last else {"output": "执行完成"}
 
-        with patch("workbench.agy_core.run_model_task_stage", side_effect=fake_agy_stage) as mock_agy:
-            self.assertTrue(agents.work_once(self.store))
-            self.assertTrue(agents.work_once(self.store))
+            with patch("workbench.agy_core.run_model_task_stage", side_effect=fake_agy_stage) as mock_agy:
+                self.assertTrue(agents.work_once(self.store))
+                self.assertTrue(agents.work_once(self.store))
 
-        self.assertEqual(mock_agy.call_count, 2)
-        self.assertEqual([r[0] for r in recorded], [False, True])
-        self.assertEqual(recorded[0][1]["provider_cfg"]["id"], "openai")
-        with self.store.tx() as db:
-            row = db.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
-            self.assertEqual(row["status"], "done")
+            self.assertEqual(mock_agy.call_count, 2)
+            self.assertEqual([r[0] for r in recorded], [False, True])
+            self.assertEqual(recorded[0][1]["provider_cfg"]["id"], "openai")
+            with self.store.tx() as db:
+                row = db.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
+                self.assertEqual(row["status"], "done")
 
     def test_agy_cli_uses_generous_print_timeout_and_friendly_timeout_error(self) -> None:
         from workbench.store import Problem

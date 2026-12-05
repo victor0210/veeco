@@ -1131,7 +1131,8 @@ class BrowserPoolTests(unittest.TestCase):
                 json.dumps({"slot": "shared", "port": 9304, "mode": "embedded_electron"}),
                 encoding="utf-8",
             )
-            sess = browser_pool.CdpSlotSession("shared", 9304, str(st_file))
+            with patch.object(browser_pool, "_ws_mod", object()):
+                sess = browser_pool.CdpSlotSession("shared", 9304, str(st_file))
             calls = []
             sess.call = lambda method, params=None, **kw: calls.append((method, params)) or {}
             sess._connect_target = lambda *a, **kw: "t1"

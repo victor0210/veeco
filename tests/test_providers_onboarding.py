@@ -284,8 +284,9 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         base = f"http://127.0.0.1:{server.server_port}"
 
-        with self.assertRaises(urllib.error.HTTPError) as unauth:
-            urllib.request.urlopen(base + "/api/notch/status", timeout=3)
+        with patch("workbench.server.desktop.owner_browser", return_value=False):
+            with self.assertRaises(urllib.error.HTTPError) as unauth:
+                urllib.request.urlopen(base + "/api/notch/status", timeout=3)
         self.assertEqual(unauth.exception.code, 401)
 
         with patch("workbench.server.desktop.owner_browser", return_value=True), \
