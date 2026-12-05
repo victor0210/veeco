@@ -688,6 +688,7 @@ const NOTCH_STAGE_MAX_CONTENT_H = 380;
 
 let cachedNotchGeo = null;
 let notchContentHeight = 0;
+let notchCollapsedWidthOverride = 0;
 let notchInteractive = false;
 let notchLastIslandRect = null;
 let notchPointerWatchdog = null;
@@ -781,10 +782,14 @@ function computeNotchGeometry(forceRefresh = false) {
   }
 
   const b = targetDisp.bounds;
-  const wingWidth = hasPhysicalNotch ? 98 : 0;
+  const compactWingWidth = hasPhysicalNotch ? 46 : 0;
+  const badgeWingWidth = hasPhysicalNotch ? 78 : 0;
   const collapsedWidth = hasPhysicalNotch
-    ? Math.min(Math.max(248, hardwareNotchWidth + wingWidth * 2), b.width - 24)
-    : 136;
+    ? Math.min(Math.max(248, hardwareNotchWidth + compactWingWidth * 2), b.width - 24)
+    : 96;
+  const collapsedBadgeWidth = hasPhysicalNotch
+    ? Math.min(Math.max(308, hardwareNotchWidth + badgeWingWidth * 2), b.width - 24)
+    : 126;
   const expandedWidth = hasPhysicalNotch
     ? Math.min(Math.max(384, hardwareNotchWidth + 204), b.width - 48)
     : 356;
@@ -801,6 +806,7 @@ function computeNotchGeometry(forceRefresh = false) {
     hardwareNotchWidth,
     centerScreenX,
     collapsedWidth,
+    collapsedBadgeWidth,
     expandedWidth,
     barHeight,
     stageWidth,
@@ -811,6 +817,14 @@ function computeNotchGeometry(forceRefresh = false) {
   return cachedNotchGeo;
 }
 
+function getActiveCollapsedNotchWidth(geo) {
+  if (!geo) return 126;
+  if (notchCollapsedWidthOverride > 0) {
+    return Math.max(geo.collapsedWidth, Math.min(geo.expandedWidth, Math.round(notchCollapsedWidthOverride)));
+  }
+  return geo.collapsedWidth;
+}
+
 function sendNotchGeometry() {
   if (!notchWin || notchWin.isDestroyed()) return;
   const geo = computeNotchGeometry(false);
@@ -819,6 +833,7 @@ function sendNotchGeometry() {
       hasPhysicalNotch: geo.hasPhysicalNotch,
       hardwareNotchWidth: geo.hardwareNotchWidth,
       collapsedWidth: geo.collapsedWidth,
+      collapsedBadgeWidth: geo.collapsedBadgeWidth,
       expandedWidth: geo.expandedWidth,
       barHeight: geo.barHeight,
       fixedStage: USE_FIXED_NOTCH_STAGE,
@@ -854,7 +869,7 @@ function isCursorInsideNotchIsland() {
       );
     }
     const geo = computeNotchGeometry(false);
-    const iw = notchExpanded ? geo.expandedWidth : geo.collapsedWidth;
+    const iw = notchExpanded ? geo.expandedWidth : getActiveCollapsedNotchWidth(geo);
     const ih = notchExpanded ? Math.max(geo.barHeight + 92, notchContentHeight || 160) : geo.barHeight;
     const left = (wb.width - iw) / 2;
     return lx >= left - cushion && lx <= left + iw + cushion && ly >= 0 && ly <= ih + cushion;
@@ -917,7 +932,7 @@ function applyNotchBoundsNow(expanded, forceRefresh = false) {
     return;
   }
   const b = geo.bounds;
-  const islandW = expanded ? geo.expandedWidth : geo.collapsedWidth;
+  const islandW = expanded ? geo.expandedWidth : getActiveCollapsedNotchWidth(geo);
   const padX = expanded ? NOTCH_STAGE_PAD_X : 0;
   const padBottom = expanded ? NOTCH_STAGE_PAD_BOTTOM : 0;
   const w = islandW + padX * 2;
@@ -1010,6 +1025,7 @@ function createNotchWindow() {
     }
     notchInteractive = false;
     notchLastIslandRect = null;
+    notchCollapsedWidthOverride = 0;
     notchWin = null;
   });
 }
@@ -1418,6 +1434,16 @@ function registerIpcHandlers() {
     }
     if (!USE_FIXED_NOTCH_STAGE) {
       positionNotchWindow(notchExpanded);
+    }
+  });
+  ipcMain.on('veeco:notch-collapsed-width', (_ev, width) => {
+    const w = Number(width || 0);
+    if (!Number.isFinite(w) || w <= 0) return;
+    const next = Math.round(w);
+    if (next === notchCollapsedWidthOverride) return;
+    notchCollapsedWidthOverride = next;
+    if (!USE_FIXED_NOTCH_STAGE && !notchExpanded) {
+      positionNotchWindow(false);
     }
   });
   ipcMain.on('veeco:notch-interactive', (_ev, payload) => {

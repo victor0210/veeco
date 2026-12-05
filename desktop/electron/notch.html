@@ -15,7 +15,8 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
     }
     :root {
-      --collapsed-w: 136px;
+      --collapsed-w: 96px;
+      --collapsed-badge-w: 126px;
       --expanded-w: 356px;
       --bar-h: 32px;
       --run-ink: #9DB3CA;
@@ -48,6 +49,10 @@
       pointer-events: auto;
       transition: width var(--dur-collapse) var(--ease-collapse);
       will-change: width;
+    }
+    .island.has-badge:not(.is-expanded) {
+      width: var(--collapsed-badge-w);
+      transition: width var(--dur-expand) var(--ease-spring);
     }
     .island.is-expanded {
       width: var(--expanded-w);
@@ -123,8 +128,8 @@
         gap 360ms var(--ease-spring);
     }
     .island.has-notch:not(.is-expanded) .bar {
-      padding: 0 10px;
-      gap: 4px;
+      padding: 0 9px;
+      gap: 3px;
     }
     .left {
       flex: 1 1 0;
@@ -461,7 +466,12 @@
     .badge.review { color: #80DDB0; background: #173329; }
     .badge.pending { color: #EDC57E; background: #352A1B; }
     .badge.blocked { color: #EEA29F; background: #382327; }
-    .status-ind .badge { font-size: 11px; font-weight: 600; }
+    .status-ind .badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 5.5px;
+      line-height: 1.25;
+    }
     .empty {
       padding: 9px 4px;
       font-size: 11.5px;
@@ -825,10 +835,12 @@
 
     let latest = { auto_expand: true, running_count: 0, attention_count: 0, pending_count: 0, blocked_count: 0, review_count: 0, tasks: [] };
     let barHeightPx = 32;
-    let collapsedWidthPx = 136;
+    let collapsedWidthPx = 96;
+    let collapsedBadgeWidthPx = 126;
     let expandedWidthPx = 356;
     let drawerHeightPx = 76;
     let expanded = false;
+    let hasStatusBadge = false;
     let autoExpandEnabled = true;
     let hasInitialSnapshot = false;
     let seenAttention = new Map();
@@ -1001,9 +1013,13 @@
     }
 
     const statusLabels = {
-      blocked: '需接管', pending: '待审批', attention: '待处理', review: '✓ 新交付',
+      blocked: '需接管', pending: '待审批', attention: '待处理', review: '新交付',
       running: '执行中', active: '进行中', queued: '排队中', seen: '已查看', other: '任务', idle: '待命中',
     };
+
+    function activeCollapsedWidthPx() {
+      return hasStatusBadge ? collapsedBadgeWidthPx : collapsedWidthPx;
+    }
 
     function taskStatus(t) {
       if (t.bucket === 'blocked' || t.status === 'blocked') return 'blocked';
@@ -1018,11 +1034,20 @@
       let state = kind;
       if (kind === 'blocked' || kind === 'pending') state = 'attention';
       if (kind === 'active') state = 'running';
-      const label = statusLabels[kind].replace('✓ ', '') + (count ? ` · ${count}` : '');
+      const label = statusLabels[kind] + (count ? ` · ${count}` : '');
       const prevState = currentState;
       currentState = state;
       if (state === 'running' && prevState !== 'running') {
         runningFormIdx = 0;
+      }
+      const nextHasBadge = state === 'attention' || state === 'review' || state === 'queued';
+      if (nextHasBadge !== hasStatusBadge) {
+        hasStatusBadge = nextHasBadge;
+        island.classList.toggle('has-badge', hasStatusBadge);
+        window.veecoNotch?.setCollapsedWidth?.(activeCollapsedWidthPx());
+        if (!expanded && interactiveState) {
+          reportInteractive(true, true);
+        }
       }
       island.setAttribute('data-state', state);
       statusIndicator.setAttribute('data-state', state);
@@ -1109,7 +1134,7 @@
 
     function getTargetIslandRect() {
       const wrapW = Math.max(document.documentElement.clientWidth || 0, expandedWidthPx);
-      const targetW = expanded ? expandedWidthPx : collapsedWidthPx;
+      const targetW = expanded ? expandedWidthPx : activeCollapsedWidthPx();
       const targetH = expanded ? (barHeightPx + drawerHeightPx) : barHeightPx;
       const left = Math.max(0, (wrapW - targetW) / 2);
       return { left, top: 0, right: left + targetW, bottom: targetH };
@@ -1322,6 +1347,15 @@
         expandedWidthPx = Math.round(geo.expandedWidth);
         root.setProperty('--expanded-w', `${expandedWidthPx}px`);
       }
+      if (Number(geo.collapsedBadgeWidth) > 0) {
+        collapsedBadgeWidthPx = Math.round(geo.collapsedBadgeWidth);
+      } else if (Number(geo.collapsedWidth) > 0) {
+        const hw = Number(geo.hardwareNotchWidth) || 180;
+        collapsedBadgeWidthPx = geo.hasPhysicalNotch
+          ? Math.min(expandedWidthPx, Math.max(collapsedWidthPx, Math.round(hw + 78 * 2)))
+          : Math.min(expandedWidthPx, Math.max(collapsedWidthPx, 126));
+      }
+      root.setProperty('--collapsed-badge-w', `${collapsedBadgeWidthPx}px`);
       if (Number(geo.barHeight) > 0) {
         barHeightPx = Math.round(geo.barHeight);
         root.setProperty('--bar-h', `${barHeightPx}px`);
@@ -1332,6 +1366,7 @@
       measureDrawerHeight();
       void island.offsetWidth;
       island.classList.remove('no-transition');
+      window.veecoNotch?.setCollapsedWidth?.(activeCollapsedWidthPx());
       if (expanded) syncExpandedHeight();
     }
 
@@ -1418,6 +1453,8 @@
       applyGeometry,
       setOpen,
       isExpanded: () => expanded,
+      hasBadge: () => hasStatusBadge,
+      getCollapsedWidth: () => activeCollapsedWidthPx(),
       isAutoExpand: () => autoExpandEnabled,
       getDrawerHeight: () => drawerHeightPx,
       isInteractive: () => interactiveState,

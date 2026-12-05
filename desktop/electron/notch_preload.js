@@ -25,6 +25,10 @@ contextBridge.exposeInMainWorld('veecoNotch', {
     const h = Number(height || 0);
     ipcRenderer.send('veeco:notch-expand', h > 0 ? { expanded: Boolean(expanded), height: h } : Boolean(expanded));
   },
+  setCollapsedWidth: width => {
+    const w = Number(width || 0);
+    if (w > 0) ipcRenderer.send('veeco:notch-collapsed-width', Math.round(w));
+  },
   setInteractive: (interactive, rect) => {
     ipcRenderer.send('veeco:notch-interactive', {
       interactive: Boolean(interactive),
