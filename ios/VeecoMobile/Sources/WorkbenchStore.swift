@@ -50,7 +50,7 @@ final class WorkbenchStore {
                     await self.refresh(force: false)
                 }
                 let hasRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
-                let delay: UInt64 = hasRunning ? 4_000_000_000 : 12_000_000_000
+                let delay: UInt64 = hasRunning ? 3_000_000_000 : 12_000_000_000
                 try? await Task.sleep(nanoseconds: delay)
             }
         }
@@ -268,27 +268,48 @@ final class WorkbenchStore {
         isSendingChat = true
         defer { isSendingChat = false }
 
-        // Optimistically show user message if a thread is already open
+        // Optimistically display user message immediately (both existing thread and brand-new chat)
+        let optimisticMsg = AgentMessage(role: "user", content: trimmed)
+        let previousThread = activeThread
         if var current = activeThread {
-            current.messages.append(AgentMessage(role: "user", content: trimmed))
+            current.messages.append(optimisticMsg)
             activeThread = current
+        } else {
+            let previewTitle = String(trimmed.prefix(24))
+            activeThread = AgentThreadDetail(
+                id: activeThreadID ?? "",
+                line: line,
+                title: previewTitle.isEmpty ? "新会话" : previewTitle,
+                messages: [optimisticMsg]
+            )
         }
 
         do {
-            let tid = try await api.sendAgentChat(
+            let resp = try await api.sendAgentChat(
                 threadId: activeThreadID,
                 line: line,
                 message: trimmed,
                 agent: agent,
                 createNew: activeThreadID == nil
             )
-            if let tid, !tid.isEmpty {
+            if let nextThread = resp.thread {
+                activeThreadID = nextThread.id
+                activeThread = nextThread
+            } else if let tid = resp.threadID, !tid.isEmpty {
                 activeThreadID = tid
                 activeThread = try await api.fetchThread(id: tid)
             }
+            if let inlineState = resp.state {
+                state = inlineState
+                hasLoadedOnce = true
+                lastError = ""
+                lastETag = nil
+            } else {
+                await refresh(force: true)
+            }
             Haptics.light()
-            await refresh(force: true)
         } catch {
+            activeThread = previousThread
             Haptics.error()
             showToast(error.localizedDescription, isError: true)
         }
@@ -296,13 +317,24 @@ final class WorkbenchStore {
 
     func confirmProposal(id: String) async {
         do {
-            try await api.confirmProposal(id: id)
+            let inlineState = try await api.confirmProposal(id: id)
             Haptics.success()
             showToast("已确认并派工")
-            if let tid = activeThreadID {
-                activeThread = try? await api.fetchThread(id: tid)
+            if let inlineState {
+                state = inlineState
+                hasLoadedOnce = true
+                lastETag = nil
+                if let tid = activeThreadID {
+                    activeThread = try? await api.fetchThread(id: tid)
+                }
+            } else if let tid = activeThreadID {
+                async let th = try? api.fetchThread(id: tid)
+                async let ref: Void = refresh(force: true)
+                let (loadedTh, _) = await (th, ref)
+                if let loadedTh { activeThread = loadedTh }
+            } else {
+                await refresh(force: true)
             }
-            await refresh(force: true)
         } catch {
             Haptics.error()
             showToast(error.localizedDescription, isError: true)
@@ -311,13 +343,24 @@ final class WorkbenchStore {
 
     func dismissProposal(id: String) async {
         do {
-            try await api.dismissProposal(id: id)
+            let inlineState = try await api.dismissProposal(id: id)
             Haptics.light()
             showToast("已忽略提案")
-            if let tid = activeThreadID {
-                activeThread = try? await api.fetchThread(id: tid)
+            if let inlineState {
+                state = inlineState
+                hasLoadedOnce = true
+                lastETag = nil
+                if let tid = activeThreadID {
+                    activeThread = try? await api.fetchThread(id: tid)
+                }
+            } else if let tid = activeThreadID {
+                async let th = try? api.fetchThread(id: tid)
+                async let ref: Void = refresh(force: true)
+                let (loadedTh, _) = await (th, ref)
+                if let loadedTh { activeThread = loadedTh }
+            } else {
+                await refresh(force: true)
             }
-            await refresh(force: true)
         } catch {
             showToast(error.localizedDescription, isError: true)
         }

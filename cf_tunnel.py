@@ -21,10 +21,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app import DEFAULT_DATA, make_pair
+from workbench import gateway_proxy
 from workbench.server import handler
 from workbench.store import Store
 
 PORT = 8768
+CORE_UPSTREAM_URL = "http://127.0.0.1:8765"
 CF_DIR = Path.home() / "Library/Application Support/Apliot/Cloudflare"
 TOKEN_FILE = CF_DIR / "tunnel.token"
 CONFIG_FILE = CF_DIR / "config.json"
@@ -142,7 +144,13 @@ def _write_runtime_remote_url(url: str) -> None:
         pass
 
 
-def cloudflare_handler(store: Store, allowed_host: str, *, rate_limiter: _PairRateLimiter | None = None):
+def cloudflare_handler(
+    store: Store,
+    allowed_host: str,
+    *,
+    rate_limiter: _PairRateLimiter | None = None,
+    upstream_url: str | None = None,
+):
     clean_host = str(allowed_host or "").strip().lower()
     if not clean_host:
         raise ValueError("需要指定允许访问的公网域名")
@@ -150,13 +158,36 @@ def cloudflare_handler(store: Store, allowed_host: str, *, rate_limiter: _PairRa
     base = handler(store, secure=True, local_desktop=False)
 
     class CloudflarePortalHandler(base):
-        timeout = 15
+        timeout = 30
 
         def _client_ip(self) -> str:
             cf_ip = str(self.headers.get("CF-Connecting-IP") or "").strip()
             if cf_ip:
                 return cf_ip[:64]
             return str(self.client_address[0] if self.client_address else "unknown")
+
+        def _forward_or_local(self, post: bool) -> int | None:
+            if upstream_url:
+                proxied = gateway_proxy.proxy_request(
+                    self,
+                    upstream_url,
+                    method="POST" if post else "GET",
+                )
+                if proxied is not None:
+                    return proxied
+            status_box = {"code": 200}
+            orig_reply = self.reply
+
+            def _tracked_reply(code, *args, **kwargs):
+                status_box["code"] = int(code)
+                return orig_reply(code, *args, **kwargs)
+
+            self.reply = _tracked_reply
+            try:
+                super().dispatch(post)
+            finally:
+                self.reply = orig_reply
+            return status_box["code"]
 
         def dispatch(self, post: bool):
             req_host = str(self.headers.get("Host") or "").strip().lower().split(":")[0]
@@ -168,6 +199,10 @@ def cloudflare_handler(store: Store, allowed_host: str, *, rate_limiter: _PairRa
             if path == "/health":
                 # Minimal health check without leaking subsystem or local host details
                 self.reply(200, {"ok": True})
+                return
+
+            if gateway_proxy.is_blocked_remote_path(path):
+                self.reply(404, {"error": "手机入口无此资源"})
                 return
 
             is_vendor_svg = (
@@ -188,25 +223,14 @@ def cloudflare_handler(store: Store, allowed_host: str, *, rate_limiter: _PairRa
                 if limiter.is_blocked(ip):
                     self.reply(429, {"error": "配对失败次数过多，请 15 分钟后重试"})
                     return
-                status_box = {"code": 200}
-                orig_reply = self.reply
-
-                def _tracked_reply(code, payload=None, extra_headers=None):
-                    status_box["code"] = int(code)
-                    return orig_reply(code, payload, extra_headers)
-
-                self.reply = _tracked_reply
-                try:
-                    super().dispatch(post)
-                finally:
-                    self.reply = orig_reply
-                if 200 <= status_box["code"] < 300:
+                code = self._forward_or_local(post)
+                if code is not None and 200 <= code < 300:
                     limiter.reset(ip)
-                elif status_box["code"] in (400, 401, 403):
+                elif code in (400, 401, 403):
                     limiter.record_failure(ip)
                 return
 
-            super().dispatch(post)
+            self._forward_or_local(post)
 
         def end_headers(self):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -306,7 +330,10 @@ def serve() -> None:
     _write_runtime_remote_url(f"https://{host}")
     stop = threading.Event()
     threading.Thread(target=_core_watch, args=(stop,), daemon=True).start()
-    with ThreadingHTTPServer(("127.0.0.1", PORT), cloudflare_handler(Store(DEFAULT_DATA), host)) as http:
+    with ThreadingHTTPServer(
+        ("127.0.0.1", PORT),
+        cloudflare_handler(Store(DEFAULT_DATA), host, upstream_url=CORE_UPSTREAM_URL),
+    ) as http:
         print(f"Veeco Cloudflare 手机入口 https://{host} -> 127.0.0.1:{PORT}", flush=True)
         try:
             http.serve_forever()

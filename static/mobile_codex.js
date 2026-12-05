@@ -1380,6 +1380,7 @@ async function submitMobileCompose() {
   render();
   try {
     const reqId = cmp.draftKey || crypto.randomUUID();
+    const prio = Number(cmp.priority ?? 1);
     const submitted = await api(run ? '/api/candidate/run' : '/api/candidate', {
       line: targetLine,
       title,
@@ -1390,22 +1391,26 @@ async function submitMobileCompose() {
       reviewer: agent,
       exec_mode: execMode,
       plan_mode: isPlan,
+      priority: prio,
       model_params: typeof compactClientModelParams === 'function' ? compactClientModelParams(cmp.modelParams) : {},
       attachments: atts.map(a => a.id),
       target: '',
       request_id: reqId,
     });
-    const prio = Number(cmp.priority ?? 1);
-    if (run && prio !== 1 && submitted?.id && !submitted?.merged) {
-      await api('/api/task/action', { id: submitted.id, action: 'priority', priority: prio, revision: 1 }).catch(() => {});
-    }
     cmp.body = '';
     cmp.attachments = [];
     cmp.draftKey = crypto.randomUUID();
-    data = await api('/api/state');
+    const statePromise = (typeof fetchAppState === 'function'
+      ? fetchAppState({ lite: true, useEtag: false })
+      : api('/api/state?lite=1')
+    ).then(st => { if (st) data = st; }).catch(() => {});
     if (submitted?.id) {
-      await openSession(run ? 'task' : 'candidate', submitted.id);
+      await Promise.all([
+        statePromise,
+        openSession(run ? 'task' : 'candidate', submitted.id),
+      ]);
     } else {
+      await statePromise;
       page = 'mhome';
       render();
     }

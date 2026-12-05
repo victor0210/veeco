@@ -13,10 +13,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from app import DEFAULT_DATA, make_pair
+from workbench import gateway_proxy
 from workbench.server import handler
 from workbench.store import Store
 
 PORT = 8767
+CORE_UPSTREAM_URL = "http://127.0.0.1:8765"
 VPN_DIR = Path.home()/"Library/Application Support/Apliot/Tailscale"
 SOCKET = VPN_DIR/"daemon.sock"
 CLIENT = Path("/opt/homebrew/opt/tailscale/bin/tailscale")
@@ -49,17 +51,20 @@ def identity(info):
     return owner,"https://"+name
 
 
-def mobile_handler(store, owner):
+def mobile_handler(store, owner, *, upstream_url=None):
     if not owner:
         raise ValueError("需要私网节点所有者")
     base=handler(store,secure=True)
     class MobileHandler(base):
-        timeout=15
+        timeout=30
         def dispatch(self, post):
             if self.headers.get_all("Tailscale-User-Login",[]) != [owner]:
                 self.reply(403,{"error":"仅限节点所有者已登录的私网设备"})
                 return
             path=urlsplit(self.path).path
+            if gateway_proxy.is_blocked_remote_path(path):
+                self.reply(404,{"error":"手机入口无此资源"})
+                return
             is_vendor_svg = path.startswith("/icons/vendors/") and path.endswith(".svg") and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in path[len("/icons/vendors/"):-4])
             if not (path in ("/","/health","/i18n.js","/app.js","/views.js","/a2ui.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/slash_plan.js","/skills.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png") or is_vendor_svg or path.startswith("/api/")):
                 self.reply(404,{"error":"手机入口无此资源"})
@@ -67,6 +72,14 @@ def mobile_handler(store, owner):
             if post and self.headers.get("Sec-Fetch-Site")=="cross-site":
                 self.reply(403,{"error":"需要同源操作"})
                 return
+            if upstream_url and path != "/health":
+                proxied = gateway_proxy.proxy_request(
+                    self,
+                    upstream_url,
+                    method="POST" if post else "GET",
+                )
+                if proxied is not None:
+                    return
             super().dispatch(post)
         def end_headers(self):
             self.send_header("Strict-Transport-Security","max-age=31536000")
@@ -150,7 +163,7 @@ def serve():
         tmp_file.replace(ts_url_file)
     except OSError:
         pass
-    with ThreadingHTTPServer(("127.0.0.1",PORT),mobile_handler(Store(DEFAULT_DATA),owner)) as http:
+    with ThreadingHTTPServer(("127.0.0.1",PORT),mobile_handler(Store(DEFAULT_DATA),owner,upstream_url=CORE_UPSTREAM_URL)) as http:
         active=ts("serve","status","--json")
         if active.returncode:
             raise RuntimeError("无法读取私网 Serve 配置")

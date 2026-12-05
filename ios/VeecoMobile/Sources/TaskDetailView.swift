@@ -8,6 +8,11 @@ struct CandidateDetailView: View {
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var isBusy = false
+    @State private var fullBody: String?
+
+    private var displayedBody: String {
+        fullBody ?? candidate.body
+    }
 
     var body: some View {
         ScrollView {
@@ -34,13 +39,13 @@ struct CandidateDetailView: View {
                     }
                 }
 
-                if !candidate.body.isEmpty {
+                if !displayedBody.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("任务说明")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
                         VeecoCard {
-                            MarkdownContentView(markdown: candidate.body)
+                            MarkdownContentView(markdown: displayedBody)
                         }
                     }
                 }
@@ -63,6 +68,12 @@ struct CandidateDetailView: View {
         .background(VeecoPalette.canvas)
         .navigationTitle("任务确认")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: candidate.id) {
+            guard candidate.bodyTruncated else { return }
+            if let detailed = try? await store.api.fetchCandidateDetail(id: candidate.id), !detailed.body.isEmpty {
+                fullBody = detailed.body
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 12) {
                 SecondaryCapsuleButton(title: "忽略") {
@@ -110,7 +121,12 @@ struct TaskDetailView: View {
     @State private var showDeleteAlert = false
     @State private var previewArtifact: ArtifactItem?
     @State private var liveStreamLine: String = ""
+    @State private var liveStreamText: String = ""
     @State private var elapsedSeconds: Int = 0
+
+    private var liveStreamKey: String {
+        "\(taskID)-\(detail?.isRunning == true)-\(detail?.revision ?? 0)"
+    }
 
     var body: some View {
         Group {
@@ -143,7 +159,22 @@ struct TaskDetailView: View {
         }
         .task(id: taskID) {
             await loadDetail()
+        }
+        .task(id: liveStreamKey) {
+            guard detail?.isRunning == true else {
+                liveStreamText = ""
+                liveStreamLine = ""
+                return
+            }
             await observeLiveUpdatesIfNeeded()
+        }
+        .task(id: liveStreamKey) {
+            guard detail?.isRunning == true else { return }
+            while !Task.isCancelled && detail?.isRunning == true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { break }
+                elapsedSeconds += 1
+            }
         }
         .sheet(item: $previewArtifact) { art in
             ArtifactPreviewSheet(artifact: art)
@@ -186,6 +217,20 @@ struct TaskDetailView: View {
 
                     // 5. Conversation Turns (or original prompt + delivery)
                     turnsSection(detail)
+
+                    // 5b. Live streaming token output while task is executing
+                    if detail.isRunning && !liveStreamText.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            MarkdownContentView(markdown: liveStreamText)
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("实时输出中…")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
 
                     // 6. Artifacts list
                     if !detail.artifacts.isEmpty {
@@ -383,8 +428,7 @@ struct TaskDetailView: View {
                             try await store.api.ackTask(id: detail.id, acked: true)
                             Haptics.success()
                             store.showToast("已标记验收通过")
-                            await loadDetail()
-                            await store.refresh(force: true)
+                            await refreshDetailAndStore()
                         } catch {
                             store.showToast(error.localizedDescription, isError: true)
                         }
@@ -665,12 +709,25 @@ struct TaskDetailView: View {
 
     // MARK: - Data & Mutations
 
+    private func refreshDetailAndStore() async {
+        async let d: Void = loadDetail()
+        async let s: Void = store.refresh(force: true)
+        _ = await (d, s)
+    }
+
     private func loadDetail() async {
         do {
             let loaded = try await store.api.fetchTaskDetail(id: taskID)
             detail = loaded
             errorMessage = ""
-            elapsedSeconds = loaded.liveActivity?.elapsedSeconds ?? 0
+            if let liveSec = loaded.liveActivity?.elapsedSeconds, liveSec > 0 {
+                elapsedSeconds = max(elapsedSeconds, liveSec)
+            } else if !loaded.isRunning {
+                elapsedSeconds = 0
+            }
+            if let liveSummary = loaded.liveActivity?.summary, !liveSummary.isEmpty, liveStreamLine.isEmpty {
+                liveStreamLine = liveSummary
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -682,17 +739,54 @@ struct TaskDetailView: View {
         let stream = store.api.streamTask(id: taskID)
         do {
             for try await ev in stream {
-                if let text = ev.data["summary"] ?? ev.data["text"] ?? ev.data["detail"], !text.isEmpty {
-                    liveStreamLine = text
-                }
-                if ev.event == "done" || ev.event == "error" {
-                    await loadDetail()
-                    await store.refresh(force: true)
-                    break
+                switch ev.event {
+                case "snapshot":
+                    if let full = ev.data["text"], !full.isEmpty {
+                        liveStreamText = full
+                    }
+                    if let line = ev.data["status_line"], !line.isEmpty {
+                        liveStreamLine = line
+                    }
+                case "stage_start":
+                    liveStreamText = ""
+                    if let phase = ev.data["phase"], !phase.isEmpty {
+                        liveStreamLine = "阶段：\(phase)"
+                    }
+                case "text_delta":
+                    if let delta = ev.data["delta"], !delta.isEmpty {
+                        liveStreamText.append(delta)
+                    }
+                case "segment_break":
+                    if !liveStreamText.isEmpty && !liveStreamText.hasSuffix("\n\n") {
+                        liveStreamText.append(liveStreamText.hasSuffix("\n") ? "\n" : "\n\n")
+                    }
+                case "text_reset":
+                    liveStreamText = ""
+                case "tool_start":
+                    if let lbl = ev.data["label"] ?? ev.data["name"], !lbl.isEmpty {
+                        liveStreamLine = "执行中：\(lbl)"
+                    }
+                case "tool_end":
+                    if let lbl = ev.data["label"] ?? ev.data["name"], !lbl.isEmpty {
+                        liveStreamLine = lbl
+                    }
+                case "status":
+                    if let text = ev.data["line"] ?? ev.data["current"] ?? ev.data["summary"] ?? ev.data["detail"], !text.isEmpty {
+                        liveStreamLine = text
+                    }
+                case "done", "error":
+                    liveStreamText = ""
+                    liveStreamLine = ""
+                    await refreshDetailAndStore()
+                    return
+                default:
+                    if let text = ev.data["summary"] ?? ev.data["line"] ?? ev.data["detail"], !text.isEmpty {
+                        liveStreamLine = text
+                    }
                 }
             }
         } catch {
-            // Fall back silently to pull/store polling
+            // Fall back silently to store polling
         }
     }
 
@@ -710,9 +804,11 @@ struct TaskDetailView: View {
                 store.showToast("已发送追问并继续推进")
             }
             followupText = ""
+            elapsedSeconds = 0
+            liveStreamText = ""
+            liveStreamLine = ""
             Haptics.success()
-            await loadDetail()
-            await store.refresh(force: true)
+            await refreshDetailAndStore()
         } catch {
             Haptics.error()
             store.showToast(error.localizedDescription, isError: true)
@@ -725,8 +821,7 @@ struct TaskDetailView: View {
             customQuestionAnswer = ""
             Haptics.success()
             store.showToast("已回复并恢复任务执行")
-            await loadDetail()
-            await store.refresh(force: true)
+            await refreshDetailAndStore()
         } catch {
             Haptics.error()
             store.showToast(error.localizedDescription, isError: true)
@@ -740,8 +835,7 @@ struct TaskDetailView: View {
             showPlanRevise = false
             Haptics.success()
             store.showToast(decision == "approve" ? "已批准计划，开始执行" : "已退回修改计划")
-            await loadDetail()
-            await store.refresh(force: true)
+            await refreshDetailAndStore()
         } catch {
             Haptics.error()
             store.showToast(error.localizedDescription, isError: true)
@@ -753,8 +847,7 @@ struct TaskDetailView: View {
             try await store.api.taskAction(id: detail.id, action: action, revision: detail.revision)
             Haptics.light()
             store.showToast(action == "pause" ? "已暂停任务" : "已恢复执行")
-            await loadDetail()
-            await store.refresh(force: true)
+            await refreshDetailAndStore()
         } catch {
             store.showToast(error.localizedDescription, isError: true)
         }

@@ -64,10 +64,14 @@ enum CertificatePinning {
 }
 
 final class PinnedProbeDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
-    private let pinnedSHA256: String
+    private let pinProvider: @Sendable () -> String
 
     init(pinnedSHA256: String) {
-        self.pinnedSHA256 = pinnedSHA256
+        self.pinProvider = { pinnedSHA256 }
+    }
+
+    init(pinProvider: @escaping @Sendable () -> String) {
+        self.pinProvider = pinProvider
     }
 
     func urlSession(
@@ -81,7 +85,8 @@ final class PinnedProbeDelegate: NSObject, URLSessionDelegate, @unchecked Sendab
             return
         }
         let host = challenge.protectionSpace.host
-        if CertificatePinning.evaluate(serverTrust: trust, host: host, pinnedSHA256: pinnedSHA256) {
+        let currentPin = pinProvider()
+        if CertificatePinning.evaluate(serverTrust: trust, host: host, pinnedSHA256: currentPin) {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.cancelAuthenticationChallenge, nil)

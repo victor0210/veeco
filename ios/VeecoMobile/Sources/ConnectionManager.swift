@@ -22,6 +22,7 @@ final class ConnectionManager {
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.veeco.mobile.netmonitor")
     private var lastPathSummary: String = ""
+    private var isOnCellularOnly: Bool = false
 
     var onReadyForSync: (@MainActor () async -> Void)?
 
@@ -228,36 +229,40 @@ final class ConnectionManager {
         defer { isProbing = false }
 
         let candidates = buildCandidates(for: current)
-        for (channel, baseStr) in candidates {
-            if await probeHealth(baseURLString: baseStr, pinnedSHA256: current.normalizedFingerprint),
-               let url = URL(string: baseStr) {
-                activeChannel = channel
-                activeURL = url
-                statusMessage = ""
+        let winner: (ActiveChannel, URL)?
+        if current.preference == .auto, candidates.count > 1 {
+            winner = await raceCandidates(candidates, pinnedSHA256: current.normalizedFingerprint)
+        } else {
+            winner = await probeSequentially(candidates, pinnedSHA256: current.normalizedFingerprint)
+        }
 
-                if let code = pendingPairCode, !code.isEmpty {
-                    // Atomically consume one-time pair code before network await to prevent duplicate POST /api/pair.
-                    pendingPairCode = nil
-                    let client = makeAPIClient()
-                    do {
-                        try await client.pair(code: code)
-                        requiresPairing = false
-                    } catch {
-                        if (sessionToken ?? "").isEmpty {
-                            requiresPairing = true
-                            statusMessage = error.localizedDescription
-                            return
-                        }
+        if let (channel, url) = winner {
+            activeChannel = channel
+            activeURL = url
+            statusMessage = ""
+
+            if let code = pendingPairCode, !code.isEmpty {
+                // Atomically consume one-time pair code before network await to prevent duplicate POST /api/pair.
+                pendingPairCode = nil
+                let client = makeAPIClient()
+                do {
+                    try await client.pair(code: code)
+                    requiresPairing = false
+                } catch {
+                    if (sessionToken ?? "").isEmpty {
+                        requiresPairing = true
+                        statusMessage = error.localizedDescription
+                        return
                     }
-                } else if (sessionToken ?? "").isEmpty {
-                    requiresPairing = true
-                    statusMessage = "已连通 \(current.hostname)，请输入桌面配对码完成授权"
-                    return
                 }
-
-                await onReadyForSync?()
+            } else if (sessionToken ?? "").isEmpty {
+                requiresPairing = true
+                statusMessage = "已连通 \(current.hostname)，请输入桌面配对码完成授权"
                 return
             }
+
+            await onReadyForSync?()
+            return
         }
 
         if forceReconnect {
@@ -265,6 +270,50 @@ final class ConnectionManager {
         }
         activeChannel = .offline
         statusMessage = "无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+    }
+
+    private func probeSequentially(
+        _ candidates: [(ActiveChannel, String)],
+        pinnedSHA256: String
+    ) async -> (ActiveChannel, URL)? {
+        for (channel, baseStr) in candidates {
+            if await probeHealth(baseURLString: baseStr, pinnedSHA256: pinnedSHA256),
+               let url = URL(string: baseStr) {
+                return (channel, url)
+            }
+        }
+        return nil
+    }
+
+    /// Happy-Eyeballs race: gives the primary candidate a 220ms head-start, then races fallbacks in parallel
+    /// so cellular/away users connect via Cloudflare/Tailscale in ~300ms instead of waiting for a 2s LAN timeout.
+    private func raceCandidates(
+        _ candidates: [(ActiveChannel, String)],
+        pinnedSHA256: String
+    ) async -> (ActiveChannel, URL)? {
+        await withTaskGroup(of: (ActiveChannel, URL)?.self) { group in
+            for (index, item) in candidates.enumerated() {
+                let (channel, baseStr) = item
+                group.addTask {
+                    if index > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(index) * 220_000_000)
+                        if Task.isCancelled { return nil }
+                    }
+                    let ok = await Self.probeHealthStatic(baseURLString: baseStr, pinnedSHA256: pinnedSHA256)
+                    if ok, let url = URL(string: baseStr) {
+                        return (channel, url)
+                    }
+                    return nil
+                }
+            }
+            for await result in group {
+                if let winner = result {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return nil
+        }
     }
 
     private func buildCandidates(for profile: HostProfile) -> [(ActiveChannel, String)] {
@@ -293,21 +342,31 @@ final class ConnectionManager {
             if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
             if !remote.isEmpty { list.append((remoteKind, remote)) }
         case .auto:
-            if !lan.isEmpty { list.append((lanKind, lan)) }
-            if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
-            if !remote.isEmpty { list.append((remoteKind, remote)) }
+            if isOnCellularOnly {
+                if !remote.isEmpty { list.append((remoteKind, remote)) }
+                if !lan.isEmpty { list.append((lanKind, lan)) }
+                if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
+            } else {
+                if !lan.isEmpty { list.append((lanKind, lan)) }
+                if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
+                if !remote.isEmpty { list.append((remoteKind, remote)) }
+            }
         }
         return list
     }
 
     private func probeHealth(baseURLString: String, pinnedSHA256: String) async -> Bool {
+        await Self.probeHealthStatic(baseURLString: baseURLString, pinnedSHA256: pinnedSHA256)
+    }
+
+    private nonisolated static func probeHealthStatic(baseURLString: String, pinnedSHA256: String) async -> Bool {
         var clean = baseURLString
         while clean.hasSuffix("/") { clean.removeLast() }
         guard let url = URL(string: "\(clean)/health") else { return false }
 
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 2.0
-        config.timeoutIntervalForResource = 3.0
+        config.timeoutIntervalForRequest = 1.8
+        config.timeoutIntervalForResource = 2.5
         let delegate = PinnedProbeDelegate(pinnedSHA256: pinnedSHA256)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -331,9 +390,11 @@ final class ConnectionManager {
 
     private func startNetworkMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
+            let cellularOnly = !path.usesInterfaceType(.wifi) && path.usesInterfaceType(.cellular)
             let summary = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))"
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.isOnCellularOnly = cellularOnly
                 guard summary != self.lastPathSummary else { return }
                 self.lastPathSummary = summary
                 if path.status == .satisfied && self.profile != nil {

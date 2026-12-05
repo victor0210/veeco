@@ -1008,6 +1008,7 @@ def chat_turn(
     model_params: dict | None = None,
     page_context: str = "agent",
     attachment_ids: list | None = None,
+    include_state: bool = True,
 ) -> dict:
     """Execute one Agent conversation turn without holding any SQLite write lock during LLM/CLI calls."""
     raw_clean = str(user_text or "").strip()
@@ -1184,12 +1185,15 @@ def chat_turn(
             (new_title, actual_runtime, done_stamp, thread_id),
         )
         updated_thread = get_thread(db, thread_id)
-        from .server import snapshot
-
-        state = snapshot(db, store.root)
-    return {
+        state = None
+        if include_state:
+            from .server import snapshot
+            state = snapshot(db, store.root)
+    out = {
         "thread": updated_thread,
         "user_message": next(m for m in updated_thread["messages"] if m["id"] == user_msg_id),
         "assistant_message": next(m for m in updated_thread["messages"] if m["id"] == asst_id),
-        "state": state,
     }
+    if include_state:
+        out["state"] = state
+    return out

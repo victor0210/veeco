@@ -297,6 +297,224 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                 self.assertEqual(r3["tries"], 3)
                 self.assertEqual(r3["wake"], 0)
 
+    def test_http11_keepalive_static_etag_mobile_scope_and_priority(self):
+        import http.client
+
+        with tempfile.TemporaryDirectory() as folder:
+            s = Store(folder)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(s, local_desktop=True))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                with s.tx() as db:
+                    db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("p1"), now() + 900))
+                    long_body = "A" * 4200
+                    long_cid = create_candidate(
+                        db,
+                        {"line": "personal", "title": "长正文候选", "body": long_body, "flow": "brief", "agent": "local"},
+                    )
+
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=10)
+                try:
+                    # 1) Static asset returns HTTP/1.1 + ETag + Cache-Control: no-cache + gzip
+                    conn.request("GET", "/mobile_codex.js", headers={"Accept-Encoding": "gzip"})
+                    r_js = conn.getresponse()
+                    self.assertEqual(r_js.version, 11)
+                    self.assertEqual(r_js.status, 200)
+                    self.assertEqual(r_js.getheader("Cache-Control"), "no-cache")
+                    self.assertEqual(r_js.getheader("Content-Encoding"), "gzip")
+                    js_etag = r_js.getheader("ETag")
+                    self.assertTrue(js_etag)
+                    js_bytes = gzip.decompress(r_js.read())
+                    self.assertGreater(len(js_bytes), 1000)
+
+                    # 2) Same TCP socket reused for 304 Not Modified on static asset
+                    sock_fd_before = conn.sock.fileno()
+                    conn.request("GET", "/mobile_codex.js", headers={"If-None-Match": js_etag})
+                    r_js_304 = conn.getresponse()
+                    self.assertEqual(r_js_304.status, 304)
+                    self.assertEqual(r_js_304.read(), b"")
+                    self.assertEqual(conn.sock.fileno(), sock_fd_before)
+
+                    # 3) Pair on the same keep-alive socket
+                    pair_body = json.dumps({"code": "p1"}).encode()
+                    conn.request("POST", "/api/pair", body=pair_body, headers={"Content-Type": "application/json"})
+                    r_pair = conn.getresponse()
+                    self.assertEqual(r_pair.status, 200)
+                    cookie = r_pair.getheader("Set-Cookie").split(";", 1)[0]
+                    r_pair.read()
+
+                    # 4) Compact mobile state omits desktop catalogs & truncates huge candidate body
+                    conn.request("GET", "/api/state?scope=mobile", headers={"Cookie": cookie, "Accept-Encoding": "gzip"})
+                    r_mob = conn.getresponse()
+                    self.assertEqual(r_mob.status, 200)
+                    mob_etag = r_mob.getheader("ETag")
+                    raw_mob = r_mob.read()
+                    if r_mob.getheader("Content-Encoding") == "gzip":
+                        raw_mob = gzip.decompress(raw_mob)
+                    mob = json.loads(raw_mob.decode("utf-8"))
+                    self.assertEqual(mob.get("_scope"), "mobile")
+                    self.assertNotIn("notes", mob)
+                    self.assertNotIn("providers", mob)
+                    self.assertNotIn("office_layouts", mob)
+                    self.assertEqual(len(mob["candidates"]), 1)
+                    self.assertTrue(mob["candidates"][0]["body_truncated"])
+                    self.assertLess(len(mob["candidates"][0]["body"]), 3000)
+
+                    # 5) On-demand full candidate fetch returns full 4200-char body
+                    conn.request("GET", f"/api/candidate/{long_cid}", headers={"Cookie": cookie})
+                    r_cd = conn.getresponse()
+                    self.assertEqual(r_cd.status, 200)
+                    cd = json.loads(r_cd.read().decode("utf-8"))
+                    self.assertEqual(len(cd["body"]), 4200)
+
+                    # 6) Mobile state ETag 304 on same socket
+                    conn.request("GET", "/api/state?scope=mobile", headers={"Cookie": cookie, "If-None-Match": mob_etag})
+                    r_mob_304 = conn.getresponse()
+                    self.assertEqual(r_mob_304.status, 304)
+                    r_mob_304.read()
+                    self.assertEqual(conn.sock.fileno(), sock_fd_before)
+
+                    # 7) /api/candidate/run accepts priority directly (no second RTT)
+                    run_payload = json.dumps({
+                        "line": "personal",
+                        "title": "高优直发测试",
+                        "body": "测试直接携带 priority=2",
+                        "flow": "archive",
+                        "agent": "local",
+                        "priority": 2,
+                        "request_id": "req-prio-direct",
+                    }).encode()
+                    conn.request("POST", "/api/candidate/run", body=run_payload, headers={"Cookie": cookie, "Content-Type": "application/json"})
+                    r_run = conn.getresponse()
+                    self.assertEqual(r_run.status, 200)
+                    run_res = json.loads(r_run.read().decode("utf-8"))
+                    with s.read() as db:
+                        prio_row = db.execute("SELECT priority FROM tasks WHERE id=?", (run_res["id"],)).fetchone()
+                        self.assertEqual(prio_row["priority"], 2)
+
+                    # 8) /api/agent/chat with state_scope=mobile returns thread + compact mobile state
+                    chat_payload = json.dumps({
+                        "line": "personal",
+                        "message": "汇总当前待确认事项",
+                        "provider_id": "chat",
+                        "create_new": True,
+                        "state_scope": "mobile",
+                    }).encode()
+                    conn.request("POST", "/api/agent/chat", body=chat_payload, headers={"Cookie": cookie, "Content-Type": "application/json"})
+                    r_chat = conn.getresponse()
+                    self.assertEqual(r_chat.status, 200)
+                    chat_res = json.loads(r_chat.read().decode("utf-8"))
+                    self.assertIn("thread", chat_res)
+                    self.assertEqual(chat_res["state"].get("_scope"), "mobile")
+                    self.assertNotIn("notes", chat_res["state"])
+                finally:
+                    conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_remote_gateway_proxy_streams_live_sse_and_downgrades_privileges(self):
+        import http.client
+        from cf_tunnel import cloudflare_handler
+        from workbench import stream_bus
+
+        with tempfile.TemporaryDirectory() as folder:
+            s = Store(folder)
+            core_srv = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(s, local_desktop=True))
+            core_t = threading.Thread(target=core_srv.serve_forever, daemon=True)
+            core_t.start()
+            upstream_url = f"http://127.0.0.1:{core_srv.server_port}"
+
+            cf_srv = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                cloudflare_handler(s, "m.veeco.test", upstream_url=upstream_url),
+            )
+            cf_t = threading.Thread(target=cf_srv.serve_forever, daemon=True)
+            cf_t.start()
+            try:
+                with s.tx() as db:
+                    db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("mobcode"), now() + 900))
+                    # Create a local desktop session (MUST be rejected through remote gateway!)
+                    desk_tok = "desktop-only-tok"
+                    db.execute("INSERT INTO sessions VALUES(?,?,?,?)", (digest(desk_tok), now() + 3600, "desk1", "本机桌面"))
+                    tid = create_candidate(
+                        db,
+                        {"line": "personal", "title": "流式透传测试", "body": "测试隧道实时 SSE", "flow": "quick", "agent": "local"},
+                    )
+                    confirm(db, [{"id": tid, "version": 1}])
+                    db.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+
+                host_hdr = {"Host": "m.veeco.test"}
+
+                # 1) Local-only endpoints blocked at edge
+                conn = http.client.HTTPConnection("127.0.0.1", cf_srv.server_port, timeout=10)
+                try:
+                    conn.request("POST", "/api/desktop/session", body=b"{}", headers={**host_hdr, "Content-Type": "application/json"})
+                    r_desk = conn.getresponse()
+                    self.assertEqual(r_desk.status, 404)
+                    r_desk.read()
+
+                    # 2) Desktop session cookie rejected (401) because X-Veeco-Remote-Gateway downgrades local_desktop
+                    conn.request("GET", "/api/state?scope=mobile", headers={**host_hdr, "Cookie": f"apliot={desk_tok}"})
+                    r_unauth = conn.getresponse()
+                    self.assertEqual(r_unauth.status, 401)
+                    r_unauth.read()
+
+                    # 3) Pair via CF gateway sets Secure cookie + HSTS
+                    conn.request(
+                        "POST",
+                        "/api/pair",
+                        body=json.dumps({"code": "mobcode"}).encode(),
+                        headers={**host_hdr, "Content-Type": "application/json", "User-Agent": "Veeco-iOS/1.0 (iPhone)"},
+                    )
+                    r_pair = conn.getresponse()
+                    self.assertEqual(r_pair.status, 200)
+                    sc = r_pair.getheader("Set-Cookie") or ""
+                    self.assertIn("Secure", sc)
+                    self.assertTrue(r_pair.getheader("Strict-Transport-Security"))
+                    mob_cookie = sc.split(";", 1)[0]
+                    r_pair.read()
+                finally:
+                    conn.close()
+
+                # 4) Live SSE through CF gateway receives core server's stream_bus tokens immediately (< 1s)
+                stream_bus.clear(tid)
+                sse_conn = http.client.HTTPConnection("127.0.0.1", cf_srv.server_port, timeout=5)
+                try:
+                    sse_conn.request(
+                        "GET",
+                        f"/api/task/{tid}/stream",
+                        headers={**host_hdr, "Cookie": mob_cookie, "Accept": "text/event-stream"},
+                    )
+
+                    def _emit():
+                        time.sleep(0.1)
+                        stream_bus.start_stage(tid, phase="直接回复", runner="antigravity")
+                        stream_bus.publish(tid, "text_delta", {"delta": "你好，实时流已打通！"})
+                        stream_bus.publish(tid, "done", {"tid": tid, "status": "done"})
+
+                    emitter = threading.Thread(target=_emit, daemon=True)
+                    emitter.start()
+
+                    t0 = time.monotonic()
+                    r_sse = sse_conn.getresponse()
+                    self.assertEqual(r_sse.status, 200)
+                    self.assertIn("text/event-stream", r_sse.getheader("Content-Type") or "")
+                    self.assertEqual(r_sse.getheader("X-Accel-Buffering"), "no")
+                    raw_sse = r_sse.read().decode("utf-8", "replace")
+                    elapsed = time.monotonic() - t0
+                    self.assertIn("你好，实时流已打通！", raw_sse)
+                    self.assertLess(elapsed, 2.0)
+                finally:
+                    sse_conn.close()
+                    stream_bus.clear(tid)
+            finally:
+                cf_srv.shutdown()
+                cf_srv.server_close()
+                core_srv.shutdown()
+                core_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

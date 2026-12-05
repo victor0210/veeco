@@ -1,0 +1,299 @@
+"""Stdlib HTTP/1.1, SSE, MJPEG, and WebSocket reverse proxy for remote portals.
+
+Forwards validated remote-gateway requests (Cloudflare Tunnel / Tailscale Serve)
+to the local primary ``app.py`` listener (127.0.0.1:8765) so remote phones share
+the live in-process SSE bus, live activity feed, worker wakeups, task cancel
+controls, warm ACP pool, and browser relays instead of running blind in a
+separate process.
+
+Security invariants:
+- Always overwrites ``X-Veeco-Remote-Gateway: 1`` on upstream requests so the
+  primary server strictly downgrades privileges (``local_desktop=False``,
+  ``secure=True``), rejecting ``本机桌面`` cookies and hiding local paths.
+- Strips hop-by-hop headers and preserves multiple ``Set-Cookie`` headers.
+- Uses ``TCP_NODELAY`` and unbuffered ``read1`` loops for SSE/MJPEG so tokens
+  and frames flush immediately without buffering.
+"""
+from __future__ import annotations
+
+import http.client
+import select
+import socket
+from urllib.parse import urlsplit
+
+_HOP_BY_HOP = frozenset(
+    (
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+    )
+)
+
+_BLOCKED_REMOTE_PREFIXES = (
+    "/api/internal/",
+    "/api/browser/ext/",
+    "/api/desktop/",
+    "/api/notch/",
+)
+
+_BLOCKED_REMOTE_EXACT = frozenset(
+    (
+        "/api/tab-bridge/snapshot",
+        "/api/providers/agents/register",
+    )
+)
+
+
+def is_blocked_remote_path(path: str) -> bool:
+    clean = str(path or "")
+    if clean in _BLOCKED_REMOTE_EXACT:
+        return True
+    return any(clean.startswith(prefix) for prefix in _BLOCKED_REMOTE_PREFIXES)
+
+
+def _parse_upstream(upstream_url: str) -> tuple[str, int]:
+    parsed = urlsplit(str(upstream_url or "").strip())
+    host = parsed.hostname or "127.0.0.1"
+    port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+    return host, port
+
+
+def _set_nodelay(sock: socket.socket | None) -> None:
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
+def _is_ws_upgrade(headers) -> bool:
+    upg = str(headers.get("Upgrade") or "").strip().lower()
+    conn = str(headers.get("Connection") or "").strip().lower()
+    return upg == "websocket" and "upgrade" in conn
+
+
+def _proxy_websocket(handler, host: str, port: int) -> int | None:
+    try:
+        upstream = socket.create_connection((host, port), timeout=5.0)
+    except OSError:
+        return None
+    _set_nodelay(upstream)
+    _set_nodelay(getattr(handler, "connection", None))
+    try:
+        req_lines = [f"{handler.command} {handler.path} HTTP/1.1"]
+        for k, v in handler.headers.items():
+            kl = k.lower()
+            if kl in ("x-veeco-remote-gateway",):
+                continue
+            req_lines.append(f"{k}: {v}")
+        req_lines.append("X-Veeco-Remote-Gateway: 1")
+        req_lines.append("")
+        req_lines.append("")
+        upstream.sendall("\r\n".join(req_lines).encode("latin-1", "replace"))
+
+        # Read upstream response headers up to \r\n\r\n
+        buf = b""
+        upstream.settimeout(10.0)
+        while b"\r\n\r\n" not in buf and len(buf) < 16384:
+            chunk = upstream.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        if not buf:
+            return 502
+        client_sock = handler.connection
+        client_sock.sendall(buf)
+        status_line = buf.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+        parts = status_line.split()
+        status_code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 502
+        handler.close_connection = True
+        if status_code != 101:
+            return status_code
+
+        upstream.settimeout(None)
+        client_sock.settimeout(None)
+        sockets = [client_sock, upstream]
+        while True:
+            readable, _, errored = select.select(sockets, [], sockets, 60.0)
+            if errored:
+                break
+            if not readable:
+                continue
+            for src in readable:
+                dst = upstream if src is client_sock else client_sock
+                try:
+                    data = src.recv(16384)
+                except OSError:
+                    return status_code
+                if not data:
+                    return status_code
+                try:
+                    dst.sendall(data)
+                except OSError:
+                    return status_code
+    except OSError:
+        return 502
+    finally:
+        try:
+            upstream.close()
+        except OSError:
+            pass
+
+
+def _read_request_body(handler, path: str) -> bytes | None:
+    raw_len = handler.headers.get("Content-Length")
+    if raw_len is None or str(raw_len).strip() == "":
+        return b""
+    try:
+        n = int(raw_len)
+    except ValueError:
+        handler.reply(400, {"error": "无效的 Content-Length"})
+        return None
+    if n < 0:
+        handler.reply(400, {"error": "无效的 Content-Length"})
+        return None
+    limit = 14_500_000 if path in ("/api/artifact/upload", "/api/office/upload") else 350_000
+    if n > limit:
+        handler.reply(413, {"error": "请求体超过大小限制"})
+        return None
+    if n == 0:
+        handler._body_consumed = True
+        return b""
+    data = handler.rfile.read(n)
+    handler._body_consumed = True
+    return data
+
+
+def proxy_request(
+    handler,
+    upstream_url: str,
+    *,
+    method: str,
+    extra_response_headers: dict[str, str] | None = None,
+) -> int | None:
+    """Proxy a validated request to ``upstream_url``.
+
+    Returns the upstream HTTP status code if proxied, or ``None`` if the
+    upstream could not be reached before writing any bytes to the client
+    (allowing the caller to fall back cleanly).
+    """
+    host, port = _parse_upstream(upstream_url)
+    path = urlsplit(handler.path).path
+
+    if method == "GET" and _is_ws_upgrade(handler.headers):
+        return _proxy_websocket(handler, host, port)
+
+    body = b""
+    if method == "POST":
+        body_or_none = _read_request_body(handler, path)
+        if body_or_none is None:
+            return 400
+        body = body_or_none
+
+    is_stream_path = (
+        (path.startswith("/api/task/") and path.endswith("/stream"))
+        or path.startswith("/api/browser/stream/")
+    )
+    req_timeout = 150.0 if path.startswith("/api/agent/chat") or path.startswith("/api/providers/") or path.startswith("/api/mcp/probe") or path.startswith("/api/goal/propose") or path.startswith("/api/workflow/hub/discover") else 45.0
+
+    fwd_headers: dict[str, str] = {}
+    cookies: list[str] = []
+    for k, v in handler.headers.items():
+        kl = k.lower()
+        if kl in _HOP_BY_HOP or kl in ("x-veeco-remote-gateway", "content-length"):
+            continue
+        if kl == "cookie":
+            if str(v or "").strip():
+                cookies.append(str(v).strip())
+            continue
+        fwd_headers[k] = v
+    if cookies:
+        fwd_headers["Cookie"] = "; ".join(cookies)
+    fwd_headers["X-Veeco-Remote-Gateway"] = "1"
+    fwd_headers["Connection"] = "close"
+    if method == "POST":
+        fwd_headers["Content-Length"] = str(len(body))
+
+    conn = http.client.HTTPConnection(host, port, timeout=5.0)
+    try:
+        try:
+            conn.connect()
+        except OSError:
+            return None
+        _set_nodelay(conn.sock)
+        _set_nodelay(getattr(handler, "connection", None))
+        if conn.sock is not None:
+            conn.sock.settimeout(None if is_stream_path else req_timeout)
+        try:
+            conn.request(method, handler.path, body=body if method == "POST" else None, headers=fwd_headers)
+            resp = conn.getresponse()
+        except OSError:
+            return None
+
+        status = int(resp.status)
+        ctype = str(resp.getheader("Content-Type") or "").lower()
+        content_length_hdr = resp.getheader("Content-Length")
+        is_streaming_resp = (
+            is_stream_path
+            or "text/event-stream" in ctype
+            or "multipart/x-mixed-replace" in ctype
+            or (content_length_hdr is None and status not in (204, 304))
+        )
+
+        # Collect response headers (preserving multi-value Set-Cookie)
+        raw_hdrs: list[tuple[str, str]] = []
+        seen_lower: set[str] = set()
+        for k, v in resp.getheaders():
+            kl = k.lower()
+            if kl in _HOP_BY_HOP or kl in ("server", "date", "content-length"):
+                continue
+            raw_hdrs.append((k, v))
+            seen_lower.add(kl)
+        for k, v in (extra_response_headers or {}).items():
+            if k.lower() not in seen_lower:
+                raw_hdrs.append((k, v))
+
+        if is_streaming_resp:
+            handler.send_response(status)
+            for k, v in raw_hdrs:
+                handler.send_header(k, v)
+            if "text/event-stream" in ctype and "x-accel-buffering" not in seen_lower:
+                handler.send_header("X-Accel-Buffering", "no")
+            handler.send_header("Connection", "close")
+            handler.close_connection = True
+            handler.end_headers()
+            try:
+                while True:
+                    chunk = resp.read1(4096)
+                    if not chunk:
+                        break
+                    handler.wfile.write(chunk)
+                    handler.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return status
+
+        payload = b"" if status in (204, 304) else resp.read()
+        handler.send_response(status)
+        for k, v in raw_hdrs:
+            handler.send_header(k, v)
+        if status not in (204, 304):
+            handler.send_header("Content-Length", str(len(payload)))
+        handler.end_headers()
+        if payload:
+            try:
+                handler.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        return status
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass

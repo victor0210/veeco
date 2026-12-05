@@ -370,6 +370,163 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     return out
 
 
+_MOBILE_CAND_BODY_LIMIT = 2400
+
+
+def mobile_snapshot(db, store_root=None) -> dict:
+    """Compact state payload tailored for native mobile clients (10x smaller & faster)."""
+    arch = archive_map(db)
+    pins = pin_map(db)
+    acks = ack_map(db)
+    art_counts = artifacts.artifacts_count_map(db)
+    mode_map = {
+        r["key"].split(":", 1)[1]: r["value"]
+        for r in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_mode:%'")
+    }
+    turn_counts = {
+        r["task"]: int(r["cnt"] or 0)
+        for r in rows(db, "SELECT task, count(*) AS cnt FROM events WHERE kind='turn_user' GROUP BY task")
+    }
+    plan_map = goals_plans.task_plans_map(db)
+    queues_map = task_queue.list_queues_map(db)
+    questions_map = task_queue.pending_questions_map(db)
+
+    cand_rows = rows(
+        db,
+        """SELECT c.id, c.line, c.title, c.body, c.criteria, c.flow, c.agent, c.reviewer,
+                  c.version, c.created,
+                  COALESCE(s.name,w.name,sc.title,c.source) AS origin
+           FROM candidates c
+           LEFT JOIN sources s ON c.source=s.id
+           LEFT JOIN workflows w ON c.source='workflow:'||w.id
+           LEFT JOIN schedules sc ON c.source='schedule:'||sc.id
+           WHERE c.status='pending'
+           ORDER BY c.created DESC, c.rowid DESC""",
+    )
+    compact_cands: list[dict] = []
+    for c in cand_rows:
+        raw_body = str(c.get("body") or "")
+        body_truncated = len(raw_body) > _MOBILE_CAND_BODY_LIMIT
+        compact_cands.append({
+            "id": c["id"],
+            "line": c["line"],
+            "title": c["title"],
+            "body": raw_body[:_MOBILE_CAND_BODY_LIMIT] if body_truncated else raw_body,
+            "body_truncated": body_truncated,
+            "criteria": str(c.get("criteria") or "")[:600],
+            "flow": c["flow"],
+            "agent": c["agent"],
+            "reviewer": c["reviewer"],
+            "origin": c["origin"],
+            "version": c["version"],
+            "created": c["created"],
+            "exec_mode": mode_map.get(c["id"], "full"),
+            "archived_at": arch.get(("candidate", c["id"]), 0),
+            "pinned_at": pins.get(("candidate", c["id"]), 0),
+        })
+
+    task_rows = rows(
+        db,
+        """SELECT t.id, t.status, t.revision, t.priority, t.created, t.updated, t.line, t.reason,
+                  COALESCE((SELECT s.agent FROM steps s WHERE s.task=t.id
+                            ORDER BY CASE WHEN s.stage = (SELECT MAX(s2.stage) FROM steps s2 WHERE s2.task=s.task)
+                                               AND (SELECT count(*) FROM steps s3 WHERE s3.task=s.task) > 1
+                                          THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
+                  (SELECT substr(d.body, 1, 280) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
+                  (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
+                  substr(c.body, 1, 200) AS body_excerpt,
+                  c.title, c.flow, c.agent
+           FROM tasks t JOIN candidates c ON c.id=t.id
+           ORDER BY t.priority DESC, t.created DESC, t.rowid DESC""",
+    )
+    title_map = resolve_task_titles(db, task_rows)
+    compact_tasks: list[dict] = []
+    for t in task_rows:
+        tid = t["id"]
+        tinfo = title_map.get(tid)
+        title = tinfo["session_title"] if tinfo else t["title"]
+        current_title = tinfo["current_title"] if tinfo else t["title"]
+        plan_info = plan_map.get(tid)
+        if t["status"] == "running":
+            summary, seq = live_activity_brief(tid)
+        else:
+            summary, seq = "", 0
+        entry: dict = {
+            "id": tid,
+            "title": title,
+            "current_title": current_title,
+            "line": t["line"],
+            "status": t["status"],
+            "reason": t["reason"],
+            "priority": t["priority"],
+            "revision": t["revision"],
+            "created": t["created"],
+            "updated": t["updated"],
+            "delivered_at": t["delivered_at"] or 0,
+            "acked_at": acks.get(tid, 0),
+            "archived_at": arch.get(("task", tid), 0),
+            "pinned_at": pins.get(("task", tid), 0),
+            "flow": t["flow"],
+            "agent": t["agent"],
+            "delivery_agent": t["delivery_agent"] or "",
+            "delivery_excerpt": t["delivery_excerpt"] or "",
+            "body_excerpt": t["body_excerpt"] or "",
+            "exec_mode": mode_map.get(tid, "full"),
+            "artifacts_count": art_counts.get(tid, 0),
+            "turns_count": max(1, turn_counts.get(tid, 1)),
+            "live_summary": summary,
+            "live_seq": seq,
+            "plan_status": plan_info["status"] if plan_info else "",
+            "plan_revision": plan_info["revision"] if plan_info else 0,
+            "queued_messages": queues_map.get(tid, []),
+        }
+        if plan_info and t["status"] == "waiting" and t["reason"] == "plan_confirm":
+            entry["plan"] = plan_info
+        q_item = questions_map.get(tid)
+        if q_item:
+            entry["pending_question"] = q_item
+        compact_tasks.append(entry)
+
+    line_rows = [
+        {"id": l["id"], "name": l["name"], "pinned_at": pins.get(("line", l["id"]), 0)}
+        for l in rows(db, "SELECT id, name FROM lines ORDER BY name")
+    ]
+    compact_wfs = [
+        {
+            "id": w.get("id", ""),
+            "line": w.get("line", "personal"),
+            "name": w.get("name", ""),
+            "description": w.get("description", ""),
+            "enabled": bool(w.get("enabled", True)),
+            "trigger_type": w.get("trigger_type", "manual"),
+            "node_count": int(w.get("node_count") or len(w.get("nodes") or [])),
+            "updated": int(w.get("updated") or 0),
+            "last_run": w.get("last_run"),
+        }
+        for w in my_workflows.list_my_workflows(db)
+    ]
+    avail_agents = sorted(available())
+    return {
+        "_scope": "mobile",
+        "lines": line_rows,
+        "candidates": compact_cands,
+        "tasks": compact_tasks,
+        "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db),
+        "my_workflows": compact_wfs,
+        "agent_threads": agent_core.list_threads(db),
+        "agent_proposals": mcp_server.list_proposals(db),
+        "goals": goals_plans.list_enriched_goals(db),
+        "schedules": schedules.listing(db),
+        "knowledge_sources": knowledge.listing(db),
+        "tips": rows(
+            db,
+            "SELECT id, line, advice AS body, advice, state, CASE WHEN state IN ('active', 'trial') THEN 1 ELSE 0 END AS enabled, created FROM tips ORDER BY created DESC LIMIT 120",
+        ),
+        "agents": avail_agents,
+        "terminal": _terminal_info(agents=avail_agents, cu_enabled=False),
+    }
+
+
 UI_PREFS_KEY = "ui:prefs"
 SUPPORTED_LOCALES = ("zh-CN", "en", "auto")
 
@@ -1352,6 +1509,8 @@ def mutate(db,path,data,store_root=None):
 
 
 def handler(store, secure=False, *, local_desktop=False):
+    _base_secure = bool(secure)
+    _base_local_desktop = bool(local_desktop)
     bp_root = browser_pool.pool_root_for_store(store.root)
     try:
         with store.tx() as db:
@@ -1362,7 +1521,21 @@ def handler(store, secure=False, *, local_desktop=False):
         pass
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
         server_version = "Veeco"
+        timeout = 30
+
+        def setup(self):
+            super().setup()
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
+        def _req_flags(self) -> tuple[bool, bool]:
+            is_gw = str(self.headers.get("X-Veeco-Remote-Gateway") or "").strip() == "1"
+            return (bool(_base_secure or is_gw), bool(_base_local_desktop and not is_gw))
+
         def log_message(self,*args):
             pass
 
@@ -1370,7 +1543,8 @@ def handler(store, secure=False, *, local_desktop=False):
             hdrs = dict(headers or {})
             if status == 304:
                 self.send_response(304)
-                self.send_header("Cache-Control","no-store")
+                if "Cache-Control" not in hdrs:
+                    self.send_header("Cache-Control","no-store")
                 for k,v in hdrs.items():
                     self.send_header(k,v)
                 self.end_headers()
@@ -1390,6 +1564,13 @@ def handler(store, secure=False, *, local_desktop=False):
             self.send_response(status)
             self.send_header("Content-Type",mime+("; charset=utf-8" if mime.startswith("text/") or mime=="application/json" else ""))
             self.send_header("Content-Length",str(len(raw)))
+            try:
+                req_clen = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                req_clen = 0
+            if req_clen > 0 and not getattr(self, "_body_consumed", False):
+                hdrs["Connection"] = "close"
+                self.close_connection = True
             if "Cache-Control" not in hdrs:
                 self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
@@ -1402,35 +1583,58 @@ def handler(store, secure=False, *, local_desktop=False):
             self.wfile.write(raw)
 
         def session(self, db):
+            _, eff_local_desktop = self._req_flags()
             for raw_token in cookie_values(self.headers, "apliot"):
                 token_hash = digest(raw_token)
                 row = db.execute(
                     "SELECT name FROM sessions WHERE token=? AND until>?",
                     (token_hash, now()),
                 ).fetchone()
-                if row and (row["name"] != "本机桌面" or local_desktop):
+                if row and (row["name"] != "本机桌面" or eff_local_desktop):
                     return token_hash
             raise Problem("请用配对码登录", 401)
 
         def start_session(self, db, name):
+            eff_secure, _ = self._req_flags()
             session = uid()+uid()
             db.execute("DELETE FROM sessions WHERE until<=?", (now(),))
             if name == "本机桌面":
                 # Keep at most one local desktop session so concurrent/restarted webviews never pile up.
                 db.execute("DELETE FROM sessions WHERE name='本机桌面'")
             db.execute("INSERT INTO sessions VALUES(?,?,?,?)",(digest(session),now()+30*86400,uid(),name))
-            return "apliot="+session+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"+("; Secure" if secure else "")
+            return "apliot="+session+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"+("; Secure" if eff_secure else "")
 
         def request_data(self, limit=300000):
             n = int(self.headers.get("Content-Length",0))
             if not 0 < n <= limit or self.headers.get_content_type() != "application/json":
                 raise Problem("需要 JSON 请求",415)
             data = json.loads(self.rfile.read(n))
+            self._body_consumed = True
             if not isinstance(data,dict):
                 raise Problem("需要 JSON 对象")
             return data
 
+        def _reply_static(self, file: Path, mime: str, *, inject_local_desktop: bool = False) -> None:
+            etag, raw, gz = _load_static_cached(file, inject_local_desktop=inject_local_desktop)
+            inm = str(self.headers.get("If-None-Match") or "").strip()
+            static_hdrs = {"ETag": etag, "Cache-Control": "no-cache"}
+            if inm and (inm == etag or etag in [p.strip() for p in inm.split(",")]):
+                self.reply(304, b"", headers=static_hdrs)
+                return
+            accept_enc = str(self.headers.get("Accept-Encoding") or "").lower()
+            compressible = mime.startswith("text/") or "javascript" in mime or "json" in mime or "svg" in mime
+            if gz is not None and compressible and "gzip" in accept_enc:
+                static_hdrs["Content-Encoding"] = "gzip"
+                static_hdrs["Vary"] = "Accept-Encoding"
+                self.reply(200, gz, mime, static_hdrs)
+                return
+            self.reply(200, raw, mime, static_hdrs)
+
         def dispatch(self, post):
+            self._body_consumed = False
+            eff_secure, eff_local_desktop = self._req_flags()
+            secure = eff_secure
+            local_desktop = eff_local_desktop
             parsed_url = urlsplit(self.path)
             path = parsed_url.path
             if not post and path.startswith("/icons/vendors/") and path.endswith(".svg"):
@@ -1442,15 +1646,13 @@ def handler(store, secure=False, *, local_desktop=False):
                 if not svg_file.is_file():
                     self.reply(404, {"error": "未找到图标"})
                     return
-                self.reply(200, svg_file.read_bytes(), "image/svg+xml; charset=utf-8")
+                self._reply_static(svg_file, "image/svg+xml; charset=utf-8")
                 return
             if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
-                raw=file.read_bytes()
-                if path=="/" and local_desktop and not secure and sys.platform=="darwin":
-                    raw=raw.replace(b'data-local-desktop="off"',b'data-local-desktop="on"',1)
+                inject_desktop = bool(path == "/" and eff_local_desktop and not eff_secure and sys.platform == "darwin")
                 mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
-                self.reply(200,raw,mime)
+                self._reply_static(file, mime, inject_local_desktop=inject_desktop)
                 return
             if not post and path=="/health":
                 self.reply(200,{"ok":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
@@ -1459,7 +1661,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 peer_host = str((self.client_address or ("", 0))[0] or "")
                 _, expected_tok = mcp_hub.get_runtime_hub_endpoint()
                 got_tok = str(self.headers.get("X-Veeco-Hub-Token") or "")
-                if peer_host not in ("127.0.0.1", "::1", "localhost") or not expected_tok or not hmac.compare_digest(got_tok, expected_tok):
+                if not eff_local_desktop or peer_host not in ("127.0.0.1", "::1", "localhost") or not expected_tok or not hmac.compare_digest(got_tok, expected_tok):
                     self.reply(403, {"error": "禁止访问内部 MCP Hub 接口"})
                     return
                 body_obj = self.request_data()
@@ -1489,7 +1691,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 raise Problem("不支持的 MCP Hub 内部动作")
             if not post and path == "/api/browser/ext/ws":
-                if not local_desktop or secure:
+                if not eff_local_desktop or eff_secure:
                     self.reply(403, {"error": "扩展桥接仅支持本机桌面回环访问"})
                     return
                 if not ws_proto.is_ws_upgrade(self.headers):
@@ -1707,6 +1909,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Connection", "close")
+                self.close_connection = True
                 self.end_headers()
 
                 def _write_part(frame_bytes: bytes) -> None:
@@ -1760,6 +1964,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("X-Accel-Buffering", "no")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Connection", "close")
@@ -1825,7 +2030,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 body_limit = 14_500_000 if path in ("/api/artifact/upload", "/api/office/upload") else 300000
                 data = self.request_data(limit=body_limit)
             if post and path == "/api/browser/ext/pair":
-                if not local_desktop or secure:
+                if not eff_local_desktop or eff_secure:
                     raise Problem("扩展配对仅支持本机桌面回环访问", 403)
                 peer_host = str((self.client_address or ("", 0))[0] or "")
                 if peer_host not in ("127.0.0.1", "::1", "localhost"):
@@ -2072,7 +2277,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, jpg, "image/jpeg", headers={"X-Viewport-Width": str(w), "X-Viewport-Height": str(h)})
                 return
             if post and path == "/api/desktop/session":
-                if not local_desktop or secure:
+                if not eff_local_desktop or eff_secure:
                     raise Problem("此入口仅供本机桌面使用",403)
                 local, peer = self.connection.getsockname(), self.client_address
                 if not desktop.same_desktop_origin(self.headers,local,peer) or not desktop.owner_browser(local,peer):
@@ -2189,12 +2394,20 @@ def handler(store, secure=False, *, local_desktop=False):
                     model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
                     page_context=str(data.get("page_context") or "agent"),
                     attachment_ids=raw_att_ids or None,
+                    include_state=False,
                 )
-                with store.tx() as db:
-                    result["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                state_scope = str(data.get("state_scope") or "").strip().lower()
+                with store.read() as db:
+                    st_obj = (
+                        mobile_snapshot(db, store.root)
+                        if state_scope == "mobile"
+                        else snapshot(db, store.root, local_desktop=eff_local_desktop)
+                    )
+                    result["state"] = {**st_obj, "devices": devices(db, session)}
                 self.reply(200, result, headers=headers)
                 return
             if post and path == "/api/agent/proposal/confirm":
+                state_scope = str(data.get("state_scope") or "").strip().lower()
                 with store.tx() as db:
                     session = self.session(db)
                     pid = str(data.get("id") or "").strip()
@@ -2203,11 +2416,21 @@ def handler(store, secure=False, *, local_desktop=False):
                     is_mcp_prop = prop_rec.get("kind") == "mcp_tool_proposal"
                     if not is_mcp_prop:
                         res = mcp_server.confirm_proposal(db, pid, overrides)
-                        res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                        st_obj = (
+                            mobile_snapshot(db, store.root)
+                            if state_scope == "mobile"
+                            else snapshot(db, store.root, local_desktop=eff_local_desktop)
+                        )
+                        res["state"] = {**st_obj, "devices": devices(db, session)}
                 if is_mcp_prop:
                     res = mcp_server.confirm_mcp_tool_proposal(store, pid, overrides)
-                    with store.tx() as db:
-                        res["state"] = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                    with store.read() as db:
+                        st_obj = (
+                            mobile_snapshot(db, store.root)
+                            if state_scope == "mobile"
+                            else snapshot(db, store.root, local_desktop=eff_local_desktop)
+                        )
+                        res["state"] = {**st_obj, "devices": devices(db, session)}
                 wake_workers()
                 self.reply(200, res, headers=headers)
                 return
@@ -2240,11 +2463,17 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {"result": out, "state": state}, headers=headers)
                 return
             if post and path == "/api/agent/proposal/dismiss":
+                state_scope = str(data.get("state_scope") or "").strip().lower()
                 with store.tx() as db:
                     session = self.session(db)
                     pid = str(data.get("id") or "").strip()
                     prop = mcp_server.dismiss_proposal(db, pid)
-                    res = {"proposal": prop, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                    st_obj = (
+                        mobile_snapshot(db, store.root)
+                        if state_scope == "mobile"
+                        else snapshot(db, store.root, local_desktop=eff_local_desktop)
+                    )
+                    res = {"proposal": prop, "state": {**st_obj, "devices": devices(db, session)}}
                 self.reply(200, res, headers=headers)
                 return
             if post and path == "/api/agent/verify":
@@ -2513,7 +2742,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         self.session(db)
                         authorized = True
                     except Problem:
-                        if local_desktop and not secure:
+                        if eff_local_desktop and not eff_secure:
                             local_addr, peer_addr = self.connection.getsockname(), self.client_address
                             if local_addr[0] == "127.0.0.1" and peer_addr[0] == "127.0.0.1" and desktop.owner_browser(local_addr, peer_addr):
                                 authorized = True
@@ -2542,7 +2771,7 @@ def handler(store, secure=False, *, local_desktop=False):
                             "auto_expand": cfg["auto_expand"],
                             "notch": build_notch_status(db, store.root),
                         }
-                elif post and path == "/api/tab-bridge/snapshot" and not secure:
+                elif post and path == "/api/tab-bridge/snapshot" and not eff_secure:
                     result = tab_bridge.push_tab_snapshot(
                         db,
                         field(data, "grant_id", 120),
@@ -2553,14 +2782,37 @@ def handler(store, secure=False, *, local_desktop=False):
                     session = self.session(db)
                     if not post and path == "/api/state":
                         qs = parse_qs(parsed_url.query)
+                        scope = str((qs.get("scope") or [""])[0]).strip().lower()
                         is_lite = str((qs.get("lite") or [""])[0]).lower() in ("1", "true", "yes")
-                        result = snapshot(db, store.root, local_desktop=local_desktop, lite=is_lite)
+                        if scope == "mobile":
+                            result = mobile_snapshot(db, store.root)
+                        else:
+                            result = snapshot(db, store.root, local_desktop=eff_local_desktop, lite=is_lite)
                         result["devices"]=devices(db,session)
                         etag = '"' + hashlib.sha256(pack(result).encode("utf-8")).hexdigest()[:20] + '"'
                         headers["ETag"] = etag
                         if str(self.headers.get("If-None-Match") or "").strip() == etag:
                             self.reply(304, b"", headers=headers)
                             return
+                    elif not post and path.startswith("/api/candidate/"):
+                        cid = path.removeprefix("/api/candidate/").strip("/")
+                        row_c = one(
+                            db,
+                            """SELECT c.*, COALESCE(s.name,w.name,sc.title,c.source) AS origin
+                               FROM candidates c
+                               LEFT JOIN sources s ON c.source=s.id
+                               LEFT JOIN workflows w ON c.source='workflow:'||w.id
+                               LEFT JOIN schedules sc ON c.source='schedule:'||sc.id
+                               WHERE c.id=?""",
+                            (cid,),
+                        )
+                        mode_r = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + cid,)).fetchone()
+                        arch_r = db.execute("SELECT value FROM meta WHERE key=?", ("archive:candidate:" + cid,)).fetchone()
+                        pin_r = db.execute("SELECT value FROM meta WHERE key=?", ("pin:candidate:" + cid,)).fetchone()
+                        row_c["exec_mode"] = mode_r["value"] if mode_r else "full"
+                        row_c["archived_at"] = int(arch_r["value"]) if arch_r and str(arch_r["value"]).isdigit() else 0
+                        row_c["pinned_at"] = int(pin_r["value"]) if pin_r and str(pin_r["value"]).isdigit() else 0
+                        result = row_c
                     elif not post and path == "/api/line/discover":
                         result = {"items": line_context.discover_external_projects(db, store_root=store.root)}
                     elif post and path == "/api/line/import":
@@ -3129,18 +3381,21 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.reply(500,{"error":"服务暂时无法完成请求"})
 
         def do_OPTIONS(self):
+            eff_secure, eff_local_desktop = self._req_flags()
             origin = str(self.headers.get("Origin") or "").strip()
             path = urlsplit(self.path).path
             peer_host = str((self.client_address or ("", 0))[0] or "")
-            if local_desktop and not secure and peer_host in ("127.0.0.1", "::1", "localhost") and path == "/api/browser/ext/pair" and origin.startswith("chrome-extension://"):
+            if eff_local_desktop and not eff_secure and peer_host in ("127.0.0.1", "::1", "localhost") and path == "/api/browser/ext/pair" and origin.startswith("chrome-extension://"):
                 self.send_response(204)
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
                 self.send_header("Vary", "Origin")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             self.send_response(405)
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self):

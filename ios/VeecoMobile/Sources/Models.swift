@@ -306,6 +306,7 @@ struct CandidateItem: Codable, Identifiable, Equatable, Hashable, Sendable {
     var line: String
     var title: String
     var body: String
+    var bodyTruncated: Bool
     var criteria: String
     var flow: String
     var agent: String
@@ -319,6 +320,7 @@ struct CandidateItem: Codable, Identifiable, Equatable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, line, title, body, criteria, flow, agent, reviewer, origin, version, created
+        case bodyTruncated = "body_truncated"
         case execMode = "exec_mode"
         case archivedAt = "archived_at"
         case pinnedAt = "pinned_at"
@@ -330,6 +332,7 @@ struct CandidateItem: Codable, Identifiable, Equatable, Hashable, Sendable {
         line = (try? c.decode(String.self, forKey: .line)) ?? "personal"
         title = (try? c.decode(String.self, forKey: .title)) ?? "未命名待确认项"
         body = (try? c.decode(String.self, forKey: .body)) ?? ""
+        bodyTruncated = (try? c.decode(Bool.self, forKey: .bodyTruncated)) ?? false
         criteria = (try? c.decode(String.self, forKey: .criteria)) ?? ""
         flow = (try? c.decode(String.self, forKey: .flow)) ?? "brief"
         agent = (try? c.decode(String.self, forKey: .agent)) ?? "auto"
@@ -839,6 +842,15 @@ struct AgentThreadDetail: Codable, Identifiable, Sendable {
         model = (try? c.decode(String.self, forKey: .model)) ?? ""
         execAgent = (try? c.decode(String.self, forKey: .execAgent)) ?? ""
         messages = (try? c.decode([AgentMessage].self, forKey: .messages)) ?? []
+    }
+
+    init(id: String = "", line: String = "", title: String = "新会话", model: String = "", execAgent: String = "", messages: [AgentMessage] = []) {
+        self.id = id
+        self.line = line
+        self.title = title
+        self.model = model
+        self.execAgent = execAgent
+        self.messages = messages
     }
 }
 

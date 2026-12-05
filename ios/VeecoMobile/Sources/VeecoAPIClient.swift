@@ -34,12 +34,38 @@ struct TaskSSEEvent: Sendable {
     var data: [String: String]
 }
 
+struct AgentChatResponse: Sendable {
+    var threadID: String?
+    var thread: AgentThreadDetail?
+    var state: WorkbenchState?
+}
+
+private final class PinBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String = ""
+
+    func update(_ newValue: String) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 final class VeecoAPIClient: @unchecked Sendable {
     private let baseURLProvider: @MainActor @Sendable () -> URL?
     private let pinProvider: @MainActor @Sendable () -> String
     private let tokenProvider: @MainActor @Sendable () -> String?
     private let onTokenCaptured: @Sendable (String) -> Void
     private let onUnauthorized: @Sendable () -> Void
+    private let pinBox = PinBox()
+    private let apiSession: URLSession
+    private let streamSession: URLSession
 
     init(
         baseURLProvider: @escaping @MainActor @Sendable () -> URL?,
@@ -53,32 +79,54 @@ final class VeecoAPIClient: @unchecked Sendable {
         self.tokenProvider = tokenProvider
         self.onTokenCaptured = onTokenCaptured
         self.onUnauthorized = onUnauthorized
+
+        let box = self.pinBox
+        let apiConfig = URLSessionConfiguration.ephemeral
+        apiConfig.timeoutIntervalForRequest = 30
+        apiConfig.timeoutIntervalForResource = 150
+        apiConfig.httpMaximumConnectionsPerHost = 6
+        apiConfig.httpShouldSetCookies = false
+        apiConfig.httpCookieAcceptPolicy = .never
+        apiConfig.waitsForConnectivity = false
+        let apiDelegate = PinnedProbeDelegate(pinProvider: { box.get() })
+        self.apiSession = URLSession(configuration: apiConfig, delegate: apiDelegate, delegateQueue: nil)
+
+        let streamConfig = URLSessionConfiguration.ephemeral
+        streamConfig.timeoutIntervalForRequest = 300
+        streamConfig.timeoutIntervalForResource = 3600
+        streamConfig.httpMaximumConnectionsPerHost = 4
+        streamConfig.httpShouldSetCookies = false
+        streamConfig.httpCookieAcceptPolicy = .never
+        streamConfig.waitsForConnectivity = false
+        let streamDelegate = PinnedProbeDelegate(pinProvider: { box.get() })
+        self.streamSession = URLSession(configuration: streamConfig, delegate: streamDelegate, delegateQueue: nil)
     }
 
-    private func makeSession(timeout: TimeInterval = 30) async -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = max(timeout, 90)
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        let pin = await pinProvider()
-        let delegate = PinnedProbeDelegate(pinnedSHA256: pin)
-        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    deinit {
+        apiSession.finishTasksAndInvalidate()
+        streamSession.finishTasksAndInvalidate()
     }
 
-    private func buildRequest(path: String, method: String = "GET", body: [String: Any]? = nil, extraHeaders: [String: String] = [:]) async throws -> URLRequest {
+    private func buildRequest(
+        path: String,
+        method: String = "GET",
+        body: [String: Any]? = nil,
+        extraHeaders: [String: String] = [:],
+        timeout: TimeInterval = 30
+    ) async throws -> URLRequest {
         guard let base = await baseURLProvider() else {
             throw VeecoAPIError.notConnected
         }
+        let pin = await pinProvider()
+        pinBox.update(pin)
         var baseStr = base.absoluteString
         while baseStr.hasSuffix("/") { baseStr.removeLast() }
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         guard let url = URL(string: baseStr + normalizedPath) else {
             throw VeecoAPIError.invalidURL
         }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = method
-        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("Veeco-iOS/1.0 (iPhone; Native SwiftUI)", forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token = await tokenProvider(), !token.isEmpty {
@@ -118,10 +166,8 @@ final class VeecoAPIClient: @unchecked Sendable {
     }
 
     private func performRaw(path: String, method: String = "GET", body: [String: Any]? = nil, extraHeaders: [String: String] = [:], timeout: TimeInterval = 30) async throws -> (Data, HTTPURLResponse) {
-        let req = try await buildRequest(path: path, method: method, body: body, extraHeaders: extraHeaders)
-        let session = await makeSession(timeout: timeout)
-        defer { session.invalidateAndCancel() }
-        let (data, response) = try await session.data(for: req)
+        let req = try await buildRequest(path: path, method: method, body: body, extraHeaders: extraHeaders, timeout: timeout)
+        let (data, response) = try await apiSession.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw VeecoAPIError.serverError(status: 0, message: "无效响应")
         }
@@ -158,7 +204,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         if let etag, !etag.isEmpty {
             headers["If-None-Match"] = etag
         }
-        let (data, http) = try await performRaw(path: "/api/state?lite=1", method: "GET", extraHeaders: headers, timeout: 18)
+        let (data, http) = try await performRaw(path: "/api/state?scope=mobile", method: "GET", extraHeaders: headers, timeout: 18)
         let newEtag = http.value(forHTTPHeaderField: "ETag")
         if http.statusCode == 304 {
             return StateFetchResult(notModified: true, etag: newEtag ?? etag, state: nil)
@@ -168,6 +214,10 @@ final class VeecoAPIClient: @unchecked Sendable {
     }
 
     // MARK: - Tasks & Candidates
+
+    func fetchCandidateDetail(id: String) async throws -> CandidateItem {
+        try await performJSON(CandidateItem.self, path: "/api/candidate/\(id)")
+    }
 
     func fetchTaskDetail(id: String) async throws -> TaskDetail {
         try await performJSON(TaskDetail.self, path: "/api/task/\(id)")
@@ -215,6 +265,7 @@ final class VeecoAPIClient: @unchecked Sendable {
             "reviewer": actualAgent,
             "exec_mode": execMode,
             "plan_mode": planMode && !isLocal,
+            "priority": priority,
             "attachments": attachmentIDs,
             "target": "",
             "request_id": requestID,
@@ -222,15 +273,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         let endpoint = runImmediately ? "/api/candidate/run" : "/api/candidate"
         let (data, _) = try await performRaw(path: endpoint, method: "POST", body: payload)
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        let newId = obj["id"] as? String
-        if runImmediately, priority != 1, let tid = newId {
-            _ = try? await performRaw(
-                path: "/api/task/action",
-                method: "POST",
-                body: ["id": tid, "action": "priority", "priority": priority, "revision": 1]
-            )
-        }
-        return newId
+        return obj["id"] as? String
     }
 
     func ackTask(id: String, acked: Bool = true) async throws {
@@ -353,30 +396,56 @@ final class VeecoAPIClient: @unchecked Sendable {
         message: String,
         agent: String,
         createNew: Bool
-    ) async throws -> String? {
+    ) async throws -> AgentChatResponse {
         var payload: [String: Any] = [
             "message": message,
             "line": line,
             "page_context": "agent",
             "create_new": createNew,
+            "state_scope": "mobile",
         ]
         if let threadId, !threadId.isEmpty {
             payload["thread_id"] = threadId
         }
-        if !agent.isEmpty && agent != "auto" {
-            payload["runtime"] = agent
+        if agent == "local" {
+            payload["provider_id"] = "chat"
         }
         let (data, _) = try await performRaw(path: "/api/agent/chat", method: "POST", body: payload, timeout: 120)
+        struct WireResp: Codable {
+            var thread_id: String?
+            var thread: AgentThreadDetail?
+            var state: WorkbenchState?
+        }
+        if let decoded = try? JSONDecoder().decode(WireResp.self, from: data) {
+            return AgentChatResponse(
+                threadID: decoded.thread_id ?? decoded.thread?.id,
+                thread: decoded.thread,
+                state: decoded.state
+            )
+        }
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        return (obj["thread_id"] as? String) ?? ((obj["thread"] as? [String: Any])?["id"] as? String)
+        let tid = (obj["thread_id"] as? String) ?? ((obj["thread"] as? [String: Any])?["id"] as? String)
+        return AgentChatResponse(threadID: tid, thread: nil, state: nil)
     }
 
-    func confirmProposal(id: String) async throws {
-        _ = try await performRaw(path: "/api/agent/proposal/confirm", method: "POST", body: ["id": id])
+    func confirmProposal(id: String) async throws -> WorkbenchState? {
+        let (data, _) = try await performRaw(
+            path: "/api/agent/proposal/confirm",
+            method: "POST",
+            body: ["id": id, "state_scope": "mobile"]
+        )
+        struct Resp: Codable { var state: WorkbenchState? }
+        return (try? JSONDecoder().decode(Resp.self, from: data))?.state
     }
 
-    func dismissProposal(id: String) async throws {
-        _ = try await performRaw(path: "/api/agent/proposal/dismiss", method: "POST", body: ["id": id])
+    func dismissProposal(id: String) async throws -> WorkbenchState? {
+        let (data, _) = try await performRaw(
+            path: "/api/agent/proposal/dismiss",
+            method: "POST",
+            body: ["id": id, "state_scope": "mobile"]
+        )
+        struct Resp: Codable { var state: WorkbenchState? }
+        return (try? JSONDecoder().decode(Resp.self, from: data))?.state
     }
 
     // MARK: - Artifacts
@@ -418,10 +487,12 @@ final class VeecoAPIClient: @unchecked Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let req = try await buildRequest(path: "/api/task/\(id)/stream", extraHeaders: ["Accept": "text/event-stream"])
-                    let session = await makeSession(timeout: 300)
-                    defer { session.invalidateAndCancel() }
-                    let (bytes, response) = try await session.bytes(for: req)
+                    let req = try await buildRequest(
+                        path: "/api/task/\(id)/stream",
+                        extraHeaders: ["Accept": "text/event-stream"],
+                        timeout: 300
+                    )
+                    let (bytes, response) = try await streamSession.bytes(for: req)
                     guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                         continuation.finish()
                         return
@@ -437,7 +508,13 @@ final class VeecoAPIClient: @unchecked Sendable {
                             if let d = raw.data(using: .utf8),
                                let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
                                 for (k, v) in obj {
-                                    parsed[k] = "\(v)"
+                                    if let s = v as? String {
+                                        parsed[k] = s
+                                    } else if let b = v as? Bool {
+                                        parsed[k] = b ? "true" : "false"
+                                    } else if let n = v as? NSNumber {
+                                        parsed[k] = n.stringValue
+                                    }
                                 }
                             }
                             continuation.yield(TaskSSEEvent(event: currentEvent, data: parsed))
