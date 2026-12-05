@@ -797,7 +797,7 @@ struct ChatTabView: View {
                     if runImmediately, let newID, !newID.isEmpty {
                         store.openTaskInChat(id: newID)
                     } else {
-                        store.showToast("已加入待拍板清单")
+                        store.showToast("已加入任务待处理清单")
                     }
                     await store.refresh(force: true)
                 } catch {

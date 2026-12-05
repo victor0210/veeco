@@ -7,19 +7,32 @@ enum InboxDestination: Hashable {
 
 struct InboxView: View {
     @Environment(WorkbenchStore.self) private var store
-    @State private var segment: InboxSegment = .pending
+    @State private var segment: TasksSegment = .pending
+    @State private var deliveryFilter: DeliveredSubfilter = .all
     @State private var searchText: String = ""
     @State private var showCompose = false
+    @State private var showArtifacts = false
+    @State private var showArchived = false
     @State private var busyGateIDs: Set<String> = []
     @State private var busyCandidateIDs: Set<String> = []
+    @State private var busyAckIDs: Set<String> = []
 
-    enum InboxSegment: String, CaseIterable, Identifiable {
-        case pending = "待拍板"
+    enum TasksSegment: String, CaseIterable, Identifiable {
+        case pending = "待处理"
         case active = "进行中"
+        case delivered = "已交付"
         case all = "全部"
-        case archived = "已归档"
         var id: String { rawValue }
     }
+
+    enum DeliveredSubfilter: String, CaseIterable, Identifiable {
+        case all = "全部交付"
+        case unacked = "待验收"
+        case artifacts = "含产物"
+        var id: String { rawValue }
+    }
+
+    // MARK: - Filtered Collections
 
     private var activeCandidates: [CandidateItem] {
         store.scopedCandidates
@@ -39,6 +52,28 @@ struct InboxView: View {
             .sorted { $0.sortTimestamp > $1.sortTimestamp }
     }
 
+    private var doneTasks: [TaskSummary] {
+        store.scopedTasks
+            .filter { !$0.isArchived && $0.status == "done" && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt) }
+            .sorted { $0.sortTimestamp > $1.sortTimestamp }
+    }
+
+    private var unackedDeliveries: [TaskSummary] {
+        doneTasks.filter { $0.ackedAt == 0 }
+    }
+
+    private var artifactDeliveries: [TaskSummary] {
+        doneTasks.filter { $0.artifactsCount > 0 }
+    }
+
+    private var filteredDeliveredTasks: [TaskSummary] {
+        switch deliveryFilter {
+        case .all: return doneTasks
+        case .unacked: return unackedDeliveries
+        case .artifacts: return artifactDeliveries
+        }
+    }
+
     private var runningTasks: [TaskSummary] {
         store.scopedTasks
             .filter { !$0.isArchived && $0.isRunning && matchesSearch($0.title, $0.liveSummary) }
@@ -49,7 +84,7 @@ struct InboxView: View {
     private var recentTasks: [TaskSummary] {
         let decisionIDs = Set(decisionTasks.map(\.id))
         return store.scopedTasks
-            .filter { !$0.isArchived && matchesSearch($0.title, $0.deliveryExcerpt) }
+            .filter { !$0.isArchived && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt) }
             .filter { segment == .all ? !decisionIDs.contains($0.id) : true }
             .sorted { lhs, rhs in
                 if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
@@ -57,10 +92,8 @@ struct InboxView: View {
             }
     }
 
-    private var archivedTasks: [TaskSummary] {
-        store.scopedTasks
-            .filter { $0.isArchived && matchesSearch($0.title, $0.bodyExcerpt) }
-            .sorted { $0.archivedAt > $1.archivedAt }
+    private var archivedTasksCount: Int {
+        store.scopedTasks.filter { $0.isArchived }.count
     }
 
     private func matchesSearch(_ fields: String...) -> Bool {
@@ -72,6 +105,12 @@ struct InboxView: View {
     private var hasAnyDecision: Bool {
         !pendingGates.isEmpty || !decisionTasks.isEmpty || !activeCandidates.isEmpty
     }
+
+    private var hasAnyPendingAction: Bool {
+        hasAnyDecision || !unackedDeliveries.isEmpty
+    }
+
+    // MARK: - Body
 
     var body: some View {
         NavigationStack {
@@ -86,19 +125,16 @@ struct InboxView: View {
                         pendingContent
                     case .active:
                         runningContent
+                    case .delivered:
+                        deliveredContent
                     case .all:
-                        if hasAnyDecision {
-                            decisionDeckSection
-                        }
-                        activitySection(title: "近期记录", tasks: recentTasks)
-                    case .archived:
-                        archivedContent
+                        allContent
                     }
                 }
                 .padding(.bottom, 28)
             }
             .background(VeecoPalette.canvas)
-            .navigationTitle("待拍板")
+            .navigationTitle("任务")
             .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索任务、审批或交付")
             .refreshable {
                 await store.refresh(force: true)
@@ -107,7 +143,7 @@ struct InboxView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     lineFilterMenu
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         Haptics.light()
                         showCompose = true
@@ -116,6 +152,8 @@ struct InboxView: View {
                             .font(.body.weight(.medium))
                     }
                     .accessibilityLabel("新建任务")
+
+                    overflowMenu
                 }
             }
             .navigationDestination(for: InboxDestination.self) { dest in
@@ -129,10 +167,37 @@ struct InboxView: View {
             .sheet(isPresented: $showCompose) {
                 ComposeTaskSheet()
             }
+            .sheet(isPresented: $showArtifacts) {
+                NavigationStack {
+                    ArtifactsBrowserView()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showArtifacts = false }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showArchived) {
+                ArchivedTasksSheet()
+            }
+            .task {
+                #if targetEnvironment(simulator)
+                let args = ProcessInfo.processInfo.arguments
+                if let idx = args.firstIndex(of: "--veeco-sim-tasks-segment"), idx + 1 < args.count {
+                    switch args[idx + 1] {
+                    case "pending": segment = .pending
+                    case "active": segment = .active
+                    case "delivered": segment = .delivered
+                    case "all": segment = .all
+                    default: break
+                    }
+                }
+                #endif
+            }
         }
     }
 
-    // MARK: - Controls
+    // MARK: - Top Controls
 
     private var lineFilterMenu: some View {
         Menu {
@@ -173,9 +238,34 @@ struct InboxView: View {
         }
     }
 
+    private var overflowMenu: some View {
+        Menu {
+            Button {
+                Haptics.light()
+                showArtifacts = true
+            } label: {
+                Label("产物文件库", systemImage: "folder")
+            }
+
+            Button {
+                Haptics.light()
+                showArchived = true
+            } label: {
+                Label(
+                    archivedTasksCount > 0 ? "已归档任务 (\(archivedTasksCount))" : "已归档任务",
+                    systemImage: "archivebox"
+                )
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.body.weight(.medium))
+        }
+        .accessibilityLabel("更多操作")
+    }
+
     private var segmentControl: some View {
         Picker("视图筛选", selection: $segment) {
-            ForEach(InboxSegment.allCases) { item in
+            ForEach(TasksSegment.allCases) { item in
                 Text(segmentLabel(item)).tag(item)
             }
         }
@@ -185,38 +275,44 @@ struct InboxView: View {
         }
     }
 
-    private func segmentLabel(_ item: InboxSegment) -> String {
+    private func segmentLabel(_ item: TasksSegment) -> String {
         switch item {
         case .pending:
-            let n = store.decisionCount
-            return n > 0 ? "待拍板 \(n)" : "待拍板"
+            let n = store.actionableTasksCount
+            return n > 0 ? "待处理 \(n)" : "待处理"
         case .active:
             let n = store.runningTasksCount
             return n > 0 ? "进行中 \(n)" : "进行中"
+        case .delivered:
+            return "已交付"
         case .all:
             return "全部"
-        case .archived:
-            return "已归档"
         }
     }
 
-    // MARK: - Pending Section
+    // MARK: - 1. Pending (待处理: 待拍板 + 待验收交付 + 正在推进)
 
     @ViewBuilder
     private var pendingContent: some View {
         if hasAnyDecision {
             decisionDeckSection
-        } else {
+        }
+
+        if !unackedDeliveries.isEmpty {
+            unackedDeliveriesSection
+        }
+
+        if !hasAnyPendingAction {
             ContentUnavailableView {
-                Label("暂无待拍板事项", systemImage: "checkmark.circle")
+                Label("暂无待处理事项", systemImage: "checkmark.circle")
             } description: {
-                Text("需要人工确认的任务、计划审批与流程门禁都会汇总在这里。")
+                Text("需要人工拍板的任务、审批门禁与待验收交付都会汇总在这里。")
             } actions: {
                 PrimaryCapsuleButton(title: "新建任务", systemImage: "plus") {
                     showCompose = true
                 }
             }
-            .padding(.top, 48)
+            .padding(.top, runningTasks.isEmpty ? 48 : 20)
         }
 
         if !runningTasks.isEmpty {
@@ -245,6 +341,121 @@ struct InboxView: View {
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    private var unackedDeliveriesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader(
+                title: "待验收交付",
+                count: unackedDeliveries.count,
+                dotColor: VeecoPalette.ok
+            )
+
+            ForEach(unackedDeliveries) { task in
+                DeliveryTaskCardView(
+                    task: task,
+                    isBusyAck: busyAckIDs.contains(task.id)
+                ) {
+                    ackDelivery(task)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    // MARK: - 2. Running (进行中)
+
+    @ViewBuilder
+    private var runningContent: some View {
+        if runningTasks.isEmpty {
+            ContentUnavailableView {
+                Label("当前无执行中任务", systemImage: "bolt.horizontal.circle")
+            } description: {
+                Text("确认待办或新建任务后，Mac 上的执行进度会实时同步在这里。")
+            }
+            .padding(.top, 48)
+        } else {
+            activitySection(title: "进行中", tasks: runningTasks)
+        }
+    }
+
+    // MARK: - 3. Delivered (已交付)
+
+    @ViewBuilder
+    private var deliveredContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !doneTasks.isEmpty {
+                deliveredFilterPills
+            }
+
+            if filteredDeliveredTasks.isEmpty {
+                ContentUnavailableView {
+                    Label(
+                        deliveryFilter == .unacked
+                            ? "所有交付均已验收"
+                            : (deliveryFilter == .artifacts ? "暂无含产物的交付" : "还没有已交付成果"),
+                        systemImage: "doc.text.magnifyingglass"
+                    )
+                } description: {
+                    Text("桌面端完成任务后，报告正文与产物文件会自动汇总在这里。")
+                } actions: {
+                    SecondaryCapsuleButton(title: "浏览产物库", systemImage: "folder") {
+                        showArtifacts = true
+                    }
+                }
+                .padding(.top, 36)
+            } else {
+                ForEach(filteredDeliveredTasks) { task in
+                    DeliveryTaskCardView(
+                        task: task,
+                        isBusyAck: busyAckIDs.contains(task.id)
+                    ) {
+                        ackDelivery(task)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var deliveredFilterPills: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                deliveryFilterChip(.all, label: "全部 \(doneTasks.count)")
+                deliveryFilterChip(.unacked, label: unackedDeliveries.isEmpty ? "待验收" : "待验收 \(unackedDeliveries.count)")
+                deliveryFilterChip(.artifacts, label: "仅看含产物 \(artifactDeliveries.count)")
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private func deliveryFilterChip(_ target: DeliveredSubfilter, label: String) -> some View {
+        let isSelected = deliveryFilter == target
+        return Button {
+            Haptics.selection()
+            deliveryFilter = target
+        } label: {
+            Text(label)
+                .font(.footnote.weight(isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color(.systemBackground) : .primary)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(
+                    isSelected ? Color.primary : Color.primary.opacity(0.06),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 4. All (全部)
+
+    @ViewBuilder
+    private var allContent: some View {
+        if hasAnyDecision {
+            decisionDeckSection
+        }
+        activitySection(title: "近期任务", tasks: recentTasks)
     }
 
     // MARK: - Decision Cards
@@ -417,35 +628,7 @@ struct InboxView: View {
         }
     }
 
-    // MARK: - Running / Activity / Archived Sections
-
-    @ViewBuilder
-    private var runningContent: some View {
-        if runningTasks.isEmpty {
-            ContentUnavailableView {
-                Label("当前无执行中任务", systemImage: "bolt.horizontal.circle")
-            } description: {
-                Text("确认待办或新建任务后，Mac 上的执行进度会实时同步在这里。")
-            }
-            .padding(.top, 48)
-        } else {
-            activitySection(title: "进行中", tasks: runningTasks)
-        }
-    }
-
-    @ViewBuilder
-    private var archivedContent: some View {
-        if archivedTasks.isEmpty {
-            ContentUnavailableView {
-                Label("没有已归档任务", systemImage: "archivebox")
-            } description: {
-                Text("归档的历史任务会收拢在这里，随时可以恢复。")
-            }
-            .padding(.top, 48)
-        } else {
-            activitySection(title: "已归档 (\(archivedTasks.count))", tasks: archivedTasks)
-        }
-    }
+    // MARK: - Grouped Activity List
 
     private func activitySection(title: String, tasks: [TaskSummary]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -458,6 +641,13 @@ struct InboxView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
+                            if task.isUnackedDelivery {
+                                Button {
+                                    ackDelivery(task)
+                                } label: {
+                                    Label("验收通过", systemImage: "checkmark.circle")
+                                }
+                            }
                             Button {
                                 Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
                             } label: {
@@ -550,5 +740,13 @@ struct InboxView: View {
             Spacer()
         }
         .padding(.horizontal, 2)
+    }
+
+    private func ackDelivery(_ task: TaskSummary) {
+        Task {
+            busyAckIDs.insert(task.id)
+            await store.ackTask(task)
+            busyAckIDs.remove(task.id)
+        }
     }
 }

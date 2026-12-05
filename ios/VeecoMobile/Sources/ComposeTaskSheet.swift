@@ -38,7 +38,7 @@ struct ComposeTaskSheet: View {
             switch self {
             case .turbo: return "下发后在已授权范围内直接执行"
             case .plan: return "先输出执行方案，等你批准后再动手"
-            case .review: return "仅加入「待拍板」清单，确认后才执行"
+            case .review: return "仅加入「任务 → 待处理」，确认后才执行"
             case .sandbox: return "只读分析与起草，不改动本机文件"
             }
         }
@@ -265,7 +265,7 @@ struct ComposeTaskSheet: View {
                 requestID: requestID
             )
             Haptics.success()
-            store.showToast(approvalMode == .review ? "已加入待拍板清单" : "已下发到 Mac 工作台执行")
+            store.showToast(approvalMode == .review ? "已加入任务待处理清单" : "已下发到 Mac 工作台执行")
             await store.refresh(force: true)
             dismiss()
         } catch {

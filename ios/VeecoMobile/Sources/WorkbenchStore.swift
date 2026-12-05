@@ -126,6 +126,10 @@ final class WorkbenchStore {
         scopedTasks.filter { $0.isUnackedDelivery }.count
     }
 
+    var actionableTasksCount: Int {
+        decisionCount + unackedDeliveryCount
+    }
+
     var runningTasksCount: Int {
         scopedTasks.filter { !$0.isArchived && $0.isRunning }.count
     }

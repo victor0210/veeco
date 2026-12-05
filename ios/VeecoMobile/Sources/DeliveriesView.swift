@@ -1,117 +1,24 @@
 import SwiftUI
 
-struct DeliveriesView: View {
+// MARK: - Delivery Task Card (Shared by "待处理" & "已交付" in Unified Tasks Hub)
+
+struct DeliveryTaskCardView: View {
     @Environment(WorkbenchStore.self) private var store
-    @State private var filter: DeliveryFilter = .unacked
-    @State private var busyAckIDs: Set<String> = []
-    @State private var showArtifacts = false
-
-    enum DeliveryFilter: String, CaseIterable, Identifiable {
-        case unacked = "待验收"
-        case all = "全部交付"
-        case artifacts = "含产物"
-        var id: String { rawValue }
-    }
-
-    private var doneTasks: [TaskSummary] {
-        store.scopedTasks
-            .filter { !$0.isArchived && $0.status == "done" }
-            .sorted { $0.sortTimestamp > $1.sortTimestamp }
-    }
-
-    private var unackedTasks: [TaskSummary] {
-        doneTasks.filter { $0.ackedAt == 0 }
-    }
-
-    private var artifactTasks: [TaskSummary] {
-        doneTasks.filter { $0.artifactsCount > 0 }
-    }
-
-    private var effectiveFilter: DeliveryFilter {
-        if filter == .unacked && unackedTasks.isEmpty && !doneTasks.isEmpty {
-            return .all
-        }
-        return filter
-    }
-
-    private var displayedTasks: [TaskSummary] {
-        switch effectiveFilter {
-        case .unacked: return unackedTasks
-        case .all: return doneTasks
-        case .artifacts: return artifactTasks
-        }
-    }
+    let task: TaskSummary
+    let isBusyAck: Bool
+    let onAck: () -> Void
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    Picker("交付筛选", selection: $filter) {
-                        Text(unackedTasks.isEmpty ? "待验收" : "待验收 \(unackedTasks.count)")
-                            .tag(DeliveryFilter.unacked)
-                        Text("全部 \(doneTasks.count)")
-                            .tag(DeliveryFilter.all)
-                        Text("含产物 \(artifactTasks.count)")
-                            .tag(DeliveryFilter.artifacts)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.top, 4)
-                    .onChange(of: filter) { _, _ in Haptics.selection() }
-
-                    if displayedTasks.isEmpty {
-                        emptyView
-                    } else {
-                        ForEach(displayedTasks) { task in
-                            deliveryCard(task)
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 28)
-            }
-            .background(VeecoPalette.canvas)
-            .navigationTitle("交付")
-            .refreshable {
-                await store.refresh(force: true)
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        showArtifacts = true
-                    } label: {
-                        Label("产物库", systemImage: "folder")
-                            .labelStyle(.titleAndIcon)
-                            .font(.subheadline.weight(.medium))
-                    }
-                }
-            }
-            .navigationDestination(for: String.self) { taskID in
-                TaskDetailView(taskID: taskID)
-            }
-            .sheet(isPresented: $showArtifacts) {
-                NavigationStack {
-                    ArtifactsBrowserView()
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") { showArtifacts = false }
-                            }
-                        }
-                }
-            }
-        }
-    }
-
-    private func deliveryCard(_ task: TaskSummary) -> some View {
         let isNew = task.ackedAt == 0
         let excerpt = task.cleanDeliveryPreview
 
-        return VeecoCard(borderColor: isNew ? VeecoPalette.ok.opacity(0.32) : VeecoPalette.separator) {
+        VeecoCard(borderColor: isNew ? VeecoPalette.ok.opacity(0.32) : VeecoPalette.separator) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(store.lineName(for: task.line))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     if task.sortTimestamp > 0 {
                         Text("·")
                             .font(.caption)
@@ -119,15 +26,16 @@ struct DeliveriesView: View {
                         Text(TextClean.relativeTime(from: task.sortTimestamp))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 6)
                     if task.artifactsCount > 0 {
                         StatusPill(text: "\(task.artifactsCount) 个产物", tone: .neutral)
                     }
                     StatusPill(text: isNew ? "新交付" : "已验收", tone: isNew ? .ok : .neutral, showDot: isNew)
                 }
 
-                NavigationLink(value: task.id) {
+                NavigationLink(value: InboxDestination.task(task.id)) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(task.title)
                             .font(.headline)
@@ -155,7 +63,7 @@ struct DeliveriesView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         Spacer()
-                        NavigationLink(value: task.id) {
+                        NavigationLink(value: InboxDestination.task(task.id)) {
                             Text("阅读全文")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
@@ -168,33 +76,126 @@ struct DeliveriesView: View {
                         PrimaryCapsuleButton(
                             title: "验收通过",
                             systemImage: "checkmark",
-                            isBusy: busyAckIDs.contains(task.id)
-                        ) {
-                            Task {
-                                busyAckIDs.insert(task.id)
-                                await store.ackTask(task)
-                                busyAckIDs.remove(task.id)
-                            }
-                        }
+                            isBusy: isBusyAck,
+                            action: onAck
+                        )
                     }
                 }
             }
         }
-    }
-
-    private var emptyView: some View {
-        ContentUnavailableView {
-            Label(
-                effectiveFilter == .unacked ? "所有交付均已验收" : (effectiveFilter == .artifacts ? "暂无带产物的交付" : "还没有完成的交付"),
-                systemImage: "doc.text.magnifyingglass"
-            )
-        } description: {
-            Text("桌面端完成任务后，报告正文与产物文件会自动汇总在这里。")
-        } actions: {
-            SecondaryCapsuleButton(title: "浏览产物库", systemImage: "folder") {
-                showArtifacts = true
+        .contextMenu {
+            if isNew {
+                Button {
+                    onAck()
+                } label: {
+                    Label("验收通过", systemImage: "checkmark.circle")
+                }
+            }
+            Button {
+                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
+            } label: {
+                Label(task.isPinned ? "取消置顶" : "置顶", systemImage: task.isPinned ? "pin.slash" : "pin")
+            }
+            Button {
+                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: task.isArchived) }
+            } label: {
+                Label(task.isArchived ? "恢复显示" : "归档", systemImage: task.isArchived ? "arrow.uturn.backward" : "archivebox")
             }
         }
-        .padding(.top, 48)
+    }
+}
+
+// MARK: - Archived Tasks Sheet (Accessed via Tasks "···" Overflow Menu)
+
+struct ArchivedTasksSheet: View {
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText: String = ""
+
+    private var archivedTasks: [TaskSummary] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.scopedTasks
+            .filter { task in
+                guard task.isArchived else { return false }
+                guard !q.isEmpty else { return true }
+                return task.title.localizedCaseInsensitiveContains(q)
+                    || task.bodyExcerpt.localizedCaseInsensitiveContains(q)
+                    || task.deliveryExcerpt.localizedCaseInsensitiveContains(q)
+            }
+            .sorted { $0.archivedAt > $1.archivedAt }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if archivedTasks.isEmpty {
+                    ContentUnavailableView {
+                        Label("没有已归档任务", systemImage: "archivebox")
+                    } description: {
+                        Text("归档的历史任务会收拢在这里，随时可以查看或恢复。")
+                    }
+                } else {
+                    List {
+                        ForEach(archivedTasks) { task in
+                            NavigationLink {
+                                TaskDetailView(taskID: task.id)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: task.statusSymbol)
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(task.statusTone.color)
+                                        .frame(width: 22)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(task.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+
+                                        HStack(spacing: 6) {
+                                            Text(store.lineName(for: task.line))
+                                            if task.archivedAt > 0 {
+                                                Text("·")
+                                                Text("归档于 \(TextClean.relativeTime(from: task.archivedAt))")
+                                            }
+                                        }
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+
+                                    Spacer(minLength: 6)
+                                    StatusPill(text: task.statusDisplayText, tone: task.statusTone)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button {
+                                    Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: true) }
+                                } label: {
+                                    Label("恢复", systemImage: "arrow.uturn.backward")
+                                }
+                                .tint(VeecoPalette.info)
+                            }
+                            .contextMenu {
+                                Button {
+                                    Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: true) }
+                                } label: {
+                                    Label("恢复显示", systemImage: "arrow.uturn.backward")
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle("已归档任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "搜索已归档任务")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
     }
 }

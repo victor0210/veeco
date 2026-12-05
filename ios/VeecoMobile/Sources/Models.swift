@@ -1450,12 +1450,39 @@ enum TextClean {
     }
 
     static func markdownPreview(_ raw: String, maxLength: Int = 120) -> String {
-        let lines = raw.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
-        let joined = lines.joined(separator: " ")
-            .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"[*_`~>\[\]]+"#, with: "", options: .regularExpression)
+        var cleanedLines: [String] = []
+        var inCodeFence = false
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inCodeFence.toggle()
+                continue
+            }
+            if inCodeFence || trimmed.isEmpty { continue }
+            if trimmed.range(of: #"^[-*_]{3,}$"#, options: .regularExpression) != nil { continue }
+            if trimmed.contains("-"),
+               trimmed.range(of: #"^\|?[\s:|-]+\|?$"#, options: .regularExpression) != nil {
+                continue
+            }
+
+            var line = trimmed
+            line = line.replacingOccurrences(of: #"!\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*$"#, with: "$1", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"^>+\s*"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"^[-*+]\s+"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"\|"#, with: " ", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"[*_`~\[\]]+"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !line.isEmpty {
+                cleanedLines.append(line)
+            }
+        }
+        let joined = cleanedLines.joined(separator: " ")
+            .replacingOccurrences(of: #"(?:^|\s)[-*_]{3,}(?:\s|$)"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?:^|\s)#{1,6}\s+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if joined.count <= maxLength { return joined }

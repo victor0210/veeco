@@ -1,9 +1,8 @@
 import SwiftUI
 
 enum MainTab: Hashable {
-    case inbox
     case chat
-    case deliveries
+    case tasks
     case terminal
 }
 
@@ -65,8 +64,7 @@ struct ContentView: View {
             if let idx = args.firstIndex(of: "--veeco-sim-tab"), idx + 1 < args.count {
                 switch args[idx + 1] {
                 case "chat": selectedTab = .chat
-                case "inbox": selectedTab = .inbox
-                case "deliveries": selectedTab = .deliveries
+                case "tasks", "inbox", "deliveries": selectedTab = .tasks
                 case "terminal": selectedTab = .terminal
                 default: selectedTab = .chat
                 }
@@ -83,7 +81,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 4-Tab Native Workbench (Zero WKWebView, Zero Pixel Office)
+    // MARK: - 3-Tab Native Workbench (Zero WKWebView, Zero Pixel Office)
 
     private var mainTabView: some View {
         VStack(spacing: 0) {
@@ -99,18 +97,11 @@ struct ContentView: View {
                     }
 
                 InboxView()
-                    .tag(MainTab.inbox)
+                    .tag(MainTab.tasks)
                     .tabItem {
-                        Label("待拍板", systemImage: "tray.full")
+                        Label("任务", systemImage: "checklist")
                     }
-                    .badge(store.decisionCount)
-
-                DeliveriesView()
-                    .tag(MainTab.deliveries)
-                    .tabItem {
-                        Label("交付", systemImage: "checkmark.seal")
-                    }
-                    .badge(store.unackedDeliveryCount)
+                    .badge(store.actionableTasksCount)
 
                 TerminalView()
                     .tag(MainTab.terminal)
