@@ -813,7 +813,7 @@ struct TaskDetailView: View {
         }
     }
 
-    // MARK: - Unified Native Composer Card
+    // MARK: - Unified Elevated Native Composer Card
 
     private func followupComposer(_ detail: TaskDetail) -> some View {
         let placeholder: String = {
@@ -828,206 +828,169 @@ struct TaskDetailView: View {
         let activeAgent = followupAgent.isEmpty ? detail.agent : followupAgent
         let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments
 
-        return VStack(alignment: .leading, spacing: 0) {
-            ComposerAttachmentsStrip(
-                attachments: pendingAttachments,
-                isUploading: isUploadingAttachments,
-                horizontalPadding: 12
-            ) { removeID in
-                pendingAttachments.removeAll { $0.id == removeID }
-            }
-
-            TextField(placeholder, text: $followupText, axis: .vertical)
-                .font(.body)
-                .lineLimit(1...5)
-                .focused($isFollowupFocused)
-                .padding(.horizontal, 14)
-                .padding(.top, hasAttachments ? 6 : 11)
-                .padding(.bottom, 6)
-
-            // Integrated Bottom Action Row
-            HStack(spacing: 6) {
-                PhotosPicker(
-                    selection: $selectedPhotos,
-                    maxSelectionCount: max(1, slotsLeft),
-                    matching: .images
-                ) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(slotsLeft > 0 ? .primary : .tertiary)
-                        .frame(width: 30, height: 30)
-                        .background(VeecoPalette.composerChipFill, in: Circle())
+        return VeecoComposerShell(isFocused: isFollowupFocused, bottomPadding: isFollowupFocused ? 6 : 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                ComposerAttachmentsStrip(
+                    attachments: pendingAttachments,
+                    isUploading: isUploadingAttachments,
+                    horizontalPadding: 14
+                ) { removeID in
+                    pendingAttachments.removeAll { $0.id == removeID }
                 }
-                .disabled(slotsLeft == 0 || isUploadingAttachments)
-                .onChange(of: selectedPhotos) { _, items in
-                    guard !items.isEmpty else { return }
-                    Task {
-                        await uploadPickedPhotos(items, line: detail.line)
-                        selectedPhotos = []
+
+                TextField(placeholder, text: $followupText, axis: .vertical)
+                    .font(.system(size: 16))
+                    .lineLimit(1...5)
+                    .focused($isFollowupFocused)
+                    .padding(.horizontal, 16)
+                    .padding(.top, hasAttachments ? 8 : 14)
+                    .padding(.bottom, 8)
+
+                // Borderless, low-noise bottom action row
+                HStack(spacing: 4) {
+                    PhotosPicker(
+                        selection: $selectedPhotos,
+                        maxSelectionCount: max(1, slotsLeft),
+                        matching: .images
+                    ) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(slotsLeft > 0 ? Color.secondary : Color.secondary.opacity(0.35))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
                     }
-                }
+                    .disabled(slotsLeft == 0 || isUploadingAttachments)
+                    .onChange(of: selectedPhotos) { _, items in
+                        guard !items.isEmpty else { return }
+                        Task {
+                            await uploadPickedPhotos(items, line: detail.line)
+                            selectedPhotos = []
+                        }
+                    }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        if detail.isRunning {
-                            ForEach(RunningSendMode.allCases) { m in
-                                Button {
-                                    runningSendMode = m
-                                    Haptics.selection()
-                                } label: {
-                                    HStack(spacing: 3.5) {
-                                        Image(systemName: m.icon)
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                        Text(m.label)
-                                            .font(.caption.weight(.medium))
-                                            .lineLimit(1)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 1) {
+                            if detail.isRunning {
+                                // Calm single-track segmented capsule (no loud solid-black pill competing with Stop)
+                                HStack(spacing: 2) {
+                                    ForEach(RunningSendMode.allCases) { m in
+                                        let selected = runningSendMode == m
+                                        Button {
+                                            withAnimation(.snappy(duration: 0.18)) {
+                                                runningSendMode = m
+                                            }
+                                            Haptics.selection()
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: m.icon)
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                Text(m.label)
+                                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                                    .lineLimit(1)
+                                            }
+                                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 26)
+                                            .background(
+                                                Group {
+                                                    if selected {
+                                                        Capsule()
+                                                            .fill(VeecoPalette.composerThumb)
+                                                            .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .foregroundStyle(runningSendMode == m ? Color(.systemBackground) : .primary)
-                                    .padding(.horizontal, 8.5)
-                                    .frame(height: 28)
-                                    .background(
-                                        runningSendMode == m ? Color.primary : VeecoPalette.composerChipFill,
-                                        in: Capsule()
+                                }
+                                .padding(2)
+                                .background(Color.primary.opacity(0.055), in: Capsule())
+                            } else {
+                                Menu {
+                                    ForEach(store.availableEngines.filter { $0 != "chat" && $0 != "local" }, id: \.self) { eng in
+                                        Button {
+                                            followupAgent = eng
+                                            Haptics.selection()
+                                        } label: {
+                                            Label(
+                                                TextClean.agentDisplayName(eng),
+                                                systemImage: activeAgent == eng ? "checkmark" : "sparkles"
+                                            )
+                                        }
+                                    }
+                                } label: {
+                                    ComposerInlineSelector(
+                                        icon: "sparkles",
+                                        label: TextClean.agentDisplayName(activeAgent)
                                     )
                                 }
-                                .buttonStyle(.plain)
-                            }
-                        } else {
-                            Menu {
-                                ForEach(store.availableEngines.filter { $0 != "chat" && $0 != "local" }, id: \.self) { eng in
-                                    Button {
-                                        followupAgent = eng
-                                        Haptics.selection()
-                                    } label: {
-                                        Label(
-                                            TextClean.agentDisplayName(eng),
-                                            systemImage: activeAgent == eng ? "checkmark" : "sparkles"
-                                        )
+
+                                ComposerInlineDivider()
+
+                                Menu {
+                                    ForEach(FollowupExecMode.allCases) { m in
+                                        Button {
+                                            followupExecMode = m
+                                            Haptics.selection()
+                                        } label: {
+                                            Label(m.label, systemImage: followupExecMode == m ? "checkmark" : m.icon)
+                                        }
                                     }
+                                } label: {
+                                    ComposerInlineSelector(
+                                        icon: followupExecMode.icon,
+                                        label: followupExecMode.label,
+                                        highlighted: followupExecMode != .turbo
+                                    )
                                 }
-                            } label: {
-                                HStack(spacing: 3.5) {
-                                    Image(systemName: "sparkles")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                    Text(TextClean.agentDisplayName(activeAgent))
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 8)
-                                .frame(height: 28)
-                                .background(VeecoPalette.composerChipFill, in: Capsule())
-                            }
-
-                            Menu {
-                                ForEach(FollowupExecMode.allCases) { m in
-                                    Button {
-                                        followupExecMode = m
-                                        Haptics.selection()
-                                    } label: {
-                                        Label(m.label, systemImage: followupExecMode == m ? "checkmark" : m.icon)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 3.5) {
-                                    Image(systemName: followupExecMode.icon)
-                                        .font(.system(size: 10.5, weight: .medium))
-                                    Text(followupExecMode.label)
-                                        .font(.caption.weight(.medium))
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 8)
-                                .frame(height: 28)
-                                .background(VeecoPalette.composerChipFill, in: Capsule())
                             }
                         }
                     }
-                }
 
-                if isFollowupFocused {
-                    Button {
-                        Haptics.light()
-                        isFollowupFocused = false
-                        KeyboardHelper.dismiss()
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 30, height: 30)
-                            .background(VeecoPalette.composerChipFill, in: Circle())
+                    if isFollowupFocused {
+                        Button {
+                            Haptics.light()
+                            isFollowupFocused = false
+                            KeyboardHelper.dismiss()
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 34)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("收起键盘")
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("收起键盘")
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
 
-                if detail.isRunning && !canSendFollowup {
-                    Button {
-                        Task { await stopRunningTask(detail) }
-                    } label: {
-                        Group {
-                            if isStopping {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Color(.systemBackground))
-                            } else {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(Color(.systemBackground))
-                            }
+                    if detail.isRunning && !canSendFollowup {
+                        Button {
+                            Task { await stopRunningTask(detail) }
+                        } label: {
+                            ComposerActionCircle(mode: isStopping ? .loading : .stop)
                         }
-                        .frame(width: 32, height: 32)
-                        .background(Color.primary, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isStopping)
-                    .accessibilityLabel("停止执行")
-                } else {
-                    Button {
-                        Task { await submitFollowup(detail) }
-                    } label: {
-                        Group {
-                            if isSendingFollowup {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(Color(.systemBackground))
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(canSendFollowup ? Color(.systemBackground) : .secondary)
-                            }
+                        .buttonStyle(.plain)
+                        .disabled(isStopping)
+                        .accessibilityLabel("停止执行")
+                    } else {
+                        Button {
+                            Task { await submitFollowup(detail) }
+                        } label: {
+                            ComposerActionCircle(
+                                mode: isSendingFollowup ? .loading : .send(enabled: canSendFollowup)
+                            )
                         }
-                        .frame(width: 32, height: 32)
-                        .background(canSendFollowup ? Color.primary : Color.primary.opacity(0.08), in: Circle())
+                        .buttonStyle(.plain)
+                        .disabled(!canSendFollowup || isSendingFollowup || isUploadingAttachments)
+                        .accessibilityLabel("发送")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canSendFollowup || isSendingFollowup || isUploadingAttachments)
-                    .accessibilityLabel("发送")
                 }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 9)
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 7)
         }
-        .background(VeecoPalette.composerFill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(
-                    isFollowupFocused ? VeecoPalette.composerFocusedBorder : VeecoPalette.composerBorder,
-                    lineWidth: 0.8
-                )
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, isFollowupFocused ? 6 : 8)
-        .background(Color(.systemBackground))
-        .animation(.snappy(duration: 0.18), value: isFollowupFocused)
     }
 
     // MARK: - Toolbar Menu

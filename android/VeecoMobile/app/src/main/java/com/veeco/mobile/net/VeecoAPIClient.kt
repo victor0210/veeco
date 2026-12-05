@@ -1,0 +1,613 @@
+package com.veeco.mobile.net
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import com.veeco.mobile.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStreamReader
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+sealed class VeecoAPIException(message: String) : Exception(message) {
+    class NotConnected : VeecoAPIException("尚未连接到 Mac 工作台")
+    class Unauthorized : VeecoAPIException("设备会话已失效，请重新输入配对码或扫码绑定")
+    class InvalidURL : VeecoAPIException("无效的终端地址")
+    class ServerError(val status: Int, msg: String) : VeecoAPIException(msg.ifBlank { "请求失败（HTTP $status）" })
+}
+
+data class StateFetchResult(
+    val notModified: Boolean,
+    val etag: String?,
+    val state: WorkbenchState?
+)
+
+data class TaskSSEEvent(
+    val event: String,
+    val data: Map<String, String>
+)
+
+data class AgentChatResponse(
+    val threadID: String?,
+    val thread: AgentThreadDetail?,
+    val state: WorkbenchState?
+)
+
+class VeecoAPIClient(
+    private val baseURLProvider: () -> String?,
+    private val pinProvider: () -> String,
+    private val tokenProvider: () -> String?,
+    private val onTokenCaptured: (String) -> Unit,
+    private val onUnauthorized: () -> Unit
+) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private val apiClient: OkHttpClient = CertificatePinning.configurePinning(
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true),
+        pinProvider
+    ).build()
+
+    private val streamClient: OkHttpClient = CertificatePinning.configurePinning(
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.MINUTES)
+            .writeTimeout(30, TimeUnit.SECONDS),
+        pinProvider
+    ).build()
+
+    private fun buildRequest(
+        path: String,
+        method: String = "GET",
+        jsonBody: String? = null,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Request {
+        val base = baseURLProvider()?.trim()?.trimEnd('/') ?: throw VeecoAPIException.NotConnected()
+        if (base.isEmpty()) throw VeecoAPIException.NotConnected()
+        val normalizedPath = if (path.startsWith("/")) path else "/$path"
+        val url = base + normalizedPath
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Veeco-Android/1.0 (Android; Native Jetpack Compose)")
+            .header("Accept", extraHeaders["Accept"] ?: "application/json")
+            .header("Cache-Control", "no-cache")
+
+        val token = tokenProvider()
+        if (!token.isNullOrBlank()) {
+            builder.header("Cookie", "apliot=$token")
+        }
+        for ((k, v) in extraHeaders) {
+            builder.header(k, v)
+        }
+        when (method.uppercase()) {
+            "POST" -> builder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+            "PUT" -> builder.put((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+            "DELETE" -> builder.delete(jsonBody?.toRequestBody(jsonMediaType))
+            else -> builder.get()
+        }
+        return builder.build()
+    }
+
+    private fun extractSessionCookie(headers: okhttp3.Headers): String? {
+        for (raw in headers.values("Set-Cookie")) {
+            for (seg in raw.split(";")) {
+                val t = seg.trim()
+                if (t.startsWith("apliot=")) {
+                    val v = t.removePrefix("apliot=")
+                    if (v.isNotEmpty()) return v
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun performRaw(
+        path: String,
+        method: String = "GET",
+        jsonBody: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        readTimeoutSeconds: Long? = null
+    ): Pair<ByteArray, okhttp3.Response> = withContext(Dispatchers.IO) {
+        val req = buildRequest(path, method, jsonBody, extraHeaders)
+        val client = if (readTimeoutSeconds != null) {
+            apiClient.newBuilder().readTimeout(readTimeoutSeconds, TimeUnit.SECONDS).build()
+        } else apiClient
+        val resp = client.newCall(req).execute()
+        val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
+        extractSessionCookie(resp.headers)?.let { onTokenCaptured(it) }
+        if (resp.code == 401) {
+            resp.close()
+            onUnauthorized()
+            throw VeecoAPIException.Unauthorized()
+        }
+        if (resp.code !in 200..399) {
+            val msg = runCatching {
+                VeecoJson.parseToJsonElement(bodyBytes.decodeToString())
+                    .jsonObject["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }.getOrDefault("")
+            val code = resp.code
+            resp.close()
+            throw VeecoAPIException.ServerError(code, msg)
+        }
+        bodyBytes to resp
+    }
+
+    // MARK: - Auth & State
+
+    suspend fun pair(code: String) {
+        val body = JsonObject(mapOf("code" to JsonPrimitive(code))).toString()
+        val (_, resp) = performRaw("/api/pair", "POST", body, readTimeoutSeconds = 15)
+        resp.close()
+    }
+
+    suspend fun fetchState(etag: String? = null): StateFetchResult {
+        val headers = if (!etag.isNullOrBlank()) mapOf("If-None-Match" to etag) else emptyMap()
+        val (bytes, resp) = performRaw("/api/state?scope=mobile", "GET", extraHeaders = headers, readTimeoutSeconds = 20)
+        val newEtag = resp.header("ETag")
+        val code = resp.code
+        resp.close()
+        if (code == 304) {
+            return StateFetchResult(notModified = true, etag = newEtag ?: etag, state = null)
+        }
+        val state = VeecoJson.decodeFromString(WorkbenchState.serializer(), bytes.decodeToString())
+        return StateFetchResult(notModified = false, etag = newEtag, state = state)
+    }
+
+    // MARK: - Tasks & Candidates
+
+    suspend fun fetchCandidateDetail(id: String): CandidateItem {
+        val (bytes, resp) = performRaw("/api/candidate/$id")
+        resp.close()
+        return VeecoJson.decodeFromString(CandidateItem.serializer(), bytes.decodeToString())
+    }
+
+    suspend fun fetchTaskDetail(id: String): TaskDetail {
+        val (bytes, resp) = performRaw("/api/task/$id")
+        resp.close()
+        return VeecoJson.decodeFromString(TaskDetail.serializer(), bytes.decodeToString())
+    }
+
+    suspend fun confirmCandidate(id: String, version: Int) {
+        val body = JsonObject(
+            mapOf(
+                "items" to JsonArray(
+                    listOf(JsonObject(mapOf("id" to JsonPrimitive(id), "version" to JsonPrimitive(version))))
+                )
+            )
+        ).toString()
+        performRaw("/api/confirm", "POST", body).second.close()
+    }
+
+    suspend fun ignoreCandidate(id: String, version: Int) {
+        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "version" to JsonPrimitive(version))).toString()
+        performRaw("/api/candidate/ignore", "POST", body).second.close()
+    }
+
+    suspend fun submitTask(
+        line: String,
+        title: String,
+        bodyText: String,
+        agent: String,
+        execMode: String,
+        planMode: Boolean,
+        priority: Int,
+        runImmediately: Boolean,
+        attachmentIDs: List<String>,
+        requestID: String = UUID.randomUUID().toString()
+    ): String? {
+        val isLocal = agent == "local"
+        val flow = if (isLocal) "archive" else if (planMode) "brief" else "auto"
+        val actualAgent = if (isLocal) "auto" else agent
+        val criteria = if (flow == "archive") "内容与原始输入完全一致" else ""
+        val payload = JsonObject(
+            mapOf(
+                "line" to JsonPrimitive(line),
+                "title" to JsonPrimitive(title),
+                "body" to JsonPrimitive(bodyText),
+                "flow" to JsonPrimitive(flow),
+                "criteria" to JsonPrimitive(criteria),
+                "agent" to JsonPrimitive(actualAgent),
+                "reviewer" to JsonPrimitive(actualAgent),
+                "exec_mode" to JsonPrimitive(execMode),
+                "plan_mode" to JsonPrimitive(planMode && !isLocal),
+                "priority" to JsonPrimitive(priority),
+                "attachments" to JsonArray(attachmentIDs.map { JsonPrimitive(it) }),
+                "target" to JsonPrimitive(""),
+                "request_id" to JsonPrimitive(requestID)
+            )
+        ).toString()
+        val endpoint = if (runImmediately) "/api/candidate/run" else "/api/candidate"
+        val (bytes, resp) = performRaw(endpoint, "POST", payload)
+        resp.close()
+        return runCatching {
+            VeecoJson.parseToJsonElement(bytes.decodeToString()).jsonObject["id"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+    }
+
+    suspend fun ackTask(id: String, acked: Boolean = true) {
+        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "acked" to JsonPrimitive(acked))).toString()
+        performRaw("/api/task/ack", "POST", body).second.close()
+    }
+
+    suspend fun taskAction(id: String, action: String, revision: Int) {
+        val body = JsonObject(
+            mapOf("id" to JsonPrimitive(id), "action" to JsonPrimitive(action), "revision" to JsonPrimitive(revision))
+        ).toString()
+        performRaw("/api/task/action", "POST", body).second.close()
+    }
+
+    suspend fun followupTask(
+        id: String,
+        prompt: String,
+        revision: Int,
+        agent: String? = null,
+        execMode: String? = null,
+        planMode: Boolean = false,
+        attachmentIDs: List<String> = emptyList()
+    ) {
+        val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "id" to JsonPrimitive(id),
+            "prompt" to JsonPrimitive(prompt),
+            "revision" to JsonPrimitive(revision),
+            "plan_mode" to JsonPrimitive(planMode)
+        )
+        if (!agent.isNullOrBlank()) map["agent"] = JsonPrimitive(agent)
+        if (!execMode.isNullOrBlank()) map["exec_mode"] = JsonPrimitive(execMode)
+        if (attachmentIDs.isNotEmpty()) map["attachment_ids"] = JsonArray(attachmentIDs.map { JsonPrimitive(it) })
+        performRaw("/api/task/followup", "POST", JsonObject(map).toString()).second.close()
+    }
+
+    suspend fun supplementTask(
+        id: String,
+        revision: Int,
+        bodyText: String,
+        attachmentIDs: List<String> = emptyList(),
+        interrupt: Boolean = true
+    ): Boolean {
+        val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "id" to JsonPrimitive(id),
+            "revision" to JsonPrimitive(revision),
+            "action" to JsonPrimitive("material"),
+            "body" to JsonPrimitive(bodyText),
+            "interrupt" to JsonPrimitive(interrupt)
+        )
+        if (attachmentIDs.isNotEmpty()) map["attachment_ids"] = JsonArray(attachmentIDs.map { JsonPrimitive(it) })
+        val (bytes, resp) = performRaw("/api/task/action", "POST", JsonObject(map).toString())
+        resp.close()
+        return runCatching {
+            VeecoJson.parseToJsonElement(bytes.decodeToString()).jsonObject["interrupted"]?.jsonPrimitive?.booleanOrNull
+        }.getOrNull() ?: false
+    }
+
+    suspend fun stopTask(id: String, revision: Int) {
+        taskAction(id, "stop", revision)
+    }
+
+    suspend fun enqueueMessage(taskId: String, text: String) {
+        val body = JsonObject(mapOf("id" to JsonPrimitive(taskId), "text" to JsonPrimitive(text))).toString()
+        performRaw("/api/task/queue/add", "POST", body).second.close()
+    }
+
+    suspend fun answerQuestion(taskId: String, answer: String, optionIndex: Int?, revision: Int) {
+        val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "id" to JsonPrimitive(taskId),
+            "answer" to JsonPrimitive(answer),
+            "revision" to JsonPrimitive(revision)
+        )
+        if (optionIndex != null) map["option_index"] = JsonPrimitive(optionIndex)
+        performRaw("/api/task/question/answer", "POST", JsonObject(map).toString()).second.close()
+    }
+
+    suspend fun confirmPlan(taskId: String, decision: String, revision: Int, feedback: String = "") {
+        val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "id" to JsonPrimitive(taskId),
+            "decision" to JsonPrimitive(decision),
+            "revision" to JsonPrimitive(revision),
+            "request_id" to JsonPrimitive(UUID.randomUUID().toString())
+        )
+        if (feedback.isNotBlank()) map["feedback"] = JsonPrimitive(feedback)
+        performRaw("/api/task/plan/confirm", "POST", JsonObject(map).toString()).second.close()
+    }
+
+    suspend fun togglePin(kind: String, id: String, pinned: Boolean) {
+        val body = JsonObject(
+            mapOf("kind" to JsonPrimitive(kind), "id" to JsonPrimitive(id), "pinned" to JsonPrimitive(pinned))
+        ).toString()
+        performRaw("/api/pin", "POST", body).second.close()
+    }
+
+    suspend fun toggleArchive(kind: String, id: String, archived: Boolean) {
+        val body = JsonObject(
+            mapOf("kind" to JsonPrimitive(kind), "id" to JsonPrimitive(id), "archived" to JsonPrimitive(archived))
+        ).toString()
+        performRaw("/api/archive", "POST", body).second.close()
+    }
+
+    suspend fun deleteItem(kind: String, id: String) {
+        val body = JsonObject(mapOf("kind" to JsonPrimitive(kind), "id" to JsonPrimitive(id))).toString()
+        performRaw("/api/item/delete", "POST", body).second.close()
+    }
+
+    suspend fun uploadImage(line: String, filename: String, rawBytes: ByteArray): UploadedAttachment =
+        withContext(Dispatchers.IO) {
+            val (preparedBytes, mime, cleanName) = prepareImageForUpload(rawBytes, filename)
+            val b64 = "data:$mime;base64," + Base64.encodeToString(preparedBytes, Base64.NO_WRAP)
+            val payload = JsonObject(
+                mapOf(
+                    "line" to JsonPrimitive(line),
+                    "filename" to JsonPrimitive(cleanName),
+                    "data_base64" to JsonPrimitive(b64)
+                )
+            ).toString()
+            val (bytes, resp) = performRaw("/api/office/upload", "POST", payload, readTimeoutSeconds = 45)
+            resp.close()
+            val str = bytes.decodeToString()
+            runCatching { VeecoJson.decodeFromString(UploadedAttachment.serializer(), str) }
+                .getOrNull()?.takeIf { it.id.isNotBlank() }
+                ?: run {
+                    val obj = VeecoJson.parseToJsonElement(str).jsonObject
+                    val aid = obj["id"]?.jsonPrimitive?.contentOrNull
+                        ?: throw VeecoAPIException.ServerError(500, "上传未返回附件 ID")
+                    UploadedAttachment(
+                        id = aid,
+                        filename = obj["filename"]?.jsonPrimitive?.contentOrNull ?: cleanName,
+                        mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: mime,
+                        kind = "image",
+                        size = preparedBytes.size,
+                        url = obj["url"]?.jsonPrimitive?.contentOrNull ?: "/api/office/upload/$aid"
+                    )
+                }
+        }
+
+    private fun prepareImageForUpload(raw: ByteArray, originalName: String): Triple<ByteArray, String, String> {
+        val maxBytes = 4_800_000
+        val detected = detectImageFormat(raw)
+        if (detected != null && raw.size <= maxBytes) {
+            val name = originalName.ifBlank { "photo${detected.second}" }
+            return Triple(raw, detected.first, name)
+        }
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        if (bmp != null) {
+            val scaled = downscaleBitmap(bmp, 2560)
+            for (q in listOf(86, 72, 56)) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+                val arr = out.toByteArray()
+                if (arr.size <= maxBytes) {
+                    val stem = originalName.substringBeforeLast('.', "photo").ifBlank { "photo" }
+                    return Triple(arr, "image/jpeg", "$stem.jpg")
+                }
+            }
+            val smaller = downscaleBitmap(bmp, 1600)
+            val out = ByteArrayOutputStream()
+            smaller.compress(Bitmap.CompressFormat.JPEG, 65, out)
+            return Triple(out.toByteArray(), "image/jpeg", "photo.jpg")
+        }
+        return Triple(raw, detected?.first ?: "image/jpeg", originalName.ifBlank { "photo.jpg" })
+    }
+
+    private fun detectImageFormat(b: ByteArray): Pair<String, String>? {
+        if (b.size < 12) return null
+        val u0 = b[0].toInt() and 0xFF
+        val u1 = b[1].toInt() and 0xFF
+        val u2 = b[2].toInt() and 0xFF
+        val u3 = b[3].toInt() and 0xFF
+        if (u0 == 0x89 && u1 == 0x50 && u2 == 0x4E && u3 == 0x47) return "image/png" to ".png"
+        if (u0 == 0xFF && u1 == 0xD8 && u2 == 0xFF) return "image/jpeg" to ".jpg"
+        if (u0 == 0x47 && u1 == 0x49 && u2 == 0x46) return "image/gif" to ".gif"
+        if (u0 == 0x52 && u1 == 0x49 && u2 == 0x46 && u3 == 0x46 &&
+            (b[8].toInt() and 0xFF) == 0x57 && (b[9].toInt() and 0xFF) == 0x45 &&
+            (b[10].toInt() and 0xFF) == 0x42 && (b[11].toInt() and 0xFF) == 0x50
+        ) return "image/webp" to ".webp"
+        return null
+    }
+
+    private fun downscaleBitmap(bmp: Bitmap, maxDim: Int): Bitmap {
+        val longest = max(bmp.width, bmp.height)
+        if (longest <= maxDim || longest <= 0) return bmp
+        val scale = maxDim.toFloat() / longest.toFloat()
+        return Bitmap.createScaledBitmap(
+            bmp,
+            (bmp.width * scale).roundToInt().coerceAtLeast(1),
+            (bmp.height * scale).roundToInt().coerceAtLeast(1),
+            true
+        )
+    }
+
+    suspend fun fetchAuthenticatedData(path: String): ByteArray {
+        val (bytes, resp) = performRaw(path, readTimeoutSeconds = 45)
+        resp.close()
+        return bytes
+    }
+
+    // MARK: - Workflows
+
+    suspend fun decideWorkflowGate(runId: String, revision: Int, decision: String, comment: String = "") {
+        val body = JsonObject(
+            mapOf(
+                "run_id" to JsonPrimitive(runId),
+                "revision" to JsonPrimitive(revision),
+                "decision" to JsonPrimitive(decision),
+                "comment" to JsonPrimitive(comment)
+            )
+        ).toString()
+        performRaw("/api/my-workflows/run/decide", "POST", body).second.close()
+    }
+
+    suspend fun runWorkflow(workflowId: String, input: String) {
+        val body = JsonObject(
+            mapOf("id" to JsonPrimitive(workflowId), "trigger_input" to JsonPrimitive(input))
+        ).toString()
+        performRaw("/api/my-workflows/run", "POST", body).second.close()
+    }
+
+    // MARK: - Agent Chat
+
+    suspend fun fetchThread(id: String): AgentThreadDetail {
+        val (bytes, resp) = performRaw("/api/agent/thread/$id")
+        resp.close()
+        return VeecoJson.decodeFromString(AgentThreadDetail.serializer(), bytes.decodeToString())
+    }
+
+    @Serializable
+    private data class WireChatResp(
+        @SerialName("thread_id") val threadId: String? = null,
+        val thread: AgentThreadDetail? = null,
+        val state: WorkbenchState? = null
+    )
+
+    @Serializable
+    private data class WireStateResp(val state: WorkbenchState? = null)
+
+    @Serializable
+    private data class WireArtifactsResp(val items: List<ArtifactItem> = emptyList())
+
+    suspend fun sendAgentChat(
+        threadId: String?,
+        line: String,
+        message: String,
+        agent: String,
+        createNew: Boolean,
+        attachmentIDs: List<String> = emptyList()
+    ): AgentChatResponse {
+        val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "message" to JsonPrimitive(message),
+            "line" to JsonPrimitive(line),
+            "page_context" to JsonPrimitive("agent"),
+            "create_new" to JsonPrimitive(createNew),
+            "state_scope" to JsonPrimitive("mobile")
+        )
+        if (!threadId.isNullOrBlank()) map["thread_id"] = JsonPrimitive(threadId)
+        if (agent == "local" || agent == "chat") map["provider_id"] = JsonPrimitive("chat")
+        if (attachmentIDs.isNotEmpty()) map["attachment_ids"] = JsonArray(attachmentIDs.map { JsonPrimitive(it) })
+        val (bytes, resp) = performRaw("/api/agent/chat", "POST", JsonObject(map).toString(), readTimeoutSeconds = 120)
+        resp.close()
+        val str = bytes.decodeToString()
+        val decoded = runCatching { VeecoJson.decodeFromString(WireChatResp.serializer(), str) }.getOrNull()
+        return AgentChatResponse(
+            threadID = decoded?.threadId ?: decoded?.thread?.id,
+            thread = decoded?.thread,
+            state = decoded?.state
+        )
+    }
+
+    suspend fun confirmProposal(id: String): WorkbenchState? {
+        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "state_scope" to JsonPrimitive("mobile"))).toString()
+        val (bytes, resp) = performRaw("/api/agent/proposal/confirm", "POST", body)
+        resp.close()
+        return runCatching { VeecoJson.decodeFromString(WireStateResp.serializer(), bytes.decodeToString()).state }.getOrNull()
+    }
+
+    suspend fun dismissProposal(id: String): WorkbenchState? {
+        val body = JsonObject(mapOf("id" to JsonPrimitive(id), "state_scope" to JsonPrimitive("mobile"))).toString()
+        val (bytes, resp) = performRaw("/api/agent/proposal/dismiss", "POST", body)
+        resp.close()
+        return runCatching { VeecoJson.decodeFromString(WireStateResp.serializer(), bytes.decodeToString()).state }.getOrNull()
+    }
+
+    // MARK: - Artifacts & Devices
+
+    suspend fun fetchArtifacts(line: String = "", query: String = ""): List<ArtifactItem> {
+        val params = mutableListOf<String>()
+        if (line.isNotBlank()) params += "line=${android.net.Uri.encode(line)}"
+        if (query.isNotBlank()) params += "q=${android.net.Uri.encode(query)}"
+        val path = if (params.isEmpty()) "/api/artifacts" else "/api/artifacts?${params.joinToString("&")}"
+        val (bytes, resp) = performRaw(path)
+        resp.close()
+        return VeecoJson.decodeFromString(WireArtifactsResp.serializer(), bytes.decodeToString()).items
+    }
+
+    suspend fun fetchArtifactPreview(id: String): ArtifactPreview {
+        val (bytes, resp) = performRaw("/api/artifact/$id/preview")
+        resp.close()
+        return VeecoJson.decodeFromString(ArtifactPreview.serializer(), bytes.decodeToString())
+    }
+
+    suspend fun createPairCode(): PairCodeResponse {
+        val (bytes, resp) = performRaw("/api/device/pair", "POST", "{}")
+        resp.close()
+        return VeecoJson.decodeFromString(PairCodeResponse.serializer(), bytes.decodeToString())
+    }
+
+    suspend fun revokeDevice(id: String) {
+        val body = JsonObject(mapOf("id" to JsonPrimitive(id))).toString()
+        performRaw("/api/device/revoke", "POST", body).second.close()
+    }
+
+    // MARK: - Live SSE Stream
+
+    fun streamTask(id: String): Flow<TaskSSEEvent> = callbackFlow {
+        val call = try {
+            val req = buildRequest("/api/task/$id/stream", extraHeaders = mapOf("Accept" to "text/event-stream"))
+            streamClient.newCall(req)
+        } catch (e: Exception) {
+            close(e)
+            return@callbackFlow
+        }
+
+        val worker = Thread {
+            try {
+                call.execute().use { resp ->
+                    if (resp.code !in 200..299) {
+                        close()
+                        return@Thread
+                    }
+                    val stream = resp.body?.byteStream() ?: run { close(); return@Thread }
+                    val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
+                    var currentEvent = "status"
+                    while (!Thread.currentThread().isInterrupted) {
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("event:")) {
+                            currentEvent = line.removePrefix("event:").trim()
+                        } else if (line.startsWith("data:")) {
+                            val raw = line.removePrefix("data:").trim()
+                            val parsed = mutableMapOf<String, String>()
+                            runCatching {
+                                val obj = VeecoJson.parseToJsonElement(raw).jsonObject
+                                for ((k, v) in obj) {
+                                    (v as? JsonPrimitive)?.contentOrNull?.let { parsed[k] = it }
+                                }
+                            }
+                            trySend(TaskSSEEvent(currentEvent, parsed))
+                            if (currentEvent == "done" || currentEvent == "error") break
+                        }
+                    }
+                }
+                close()
+            } catch (e: Exception) {
+                close(e)
+            }
+        }
+        worker.isDaemon = true
+        worker.start()
+
+        awaitClose {
+            call.cancel()
+            worker.interrupt()
+        }
+    }
+}

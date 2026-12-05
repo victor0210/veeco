@@ -9,11 +9,29 @@ enum VeecoPalette {
     static let elevated = Color(.tertiarySystemGroupedBackground)
     static let separator = Color(.separator).opacity(0.45)
 
-    // Unified composer card tokens (clear light/dark separation from systemBackground)
-    static let composerFill = Color(.secondarySystemBackground)
-    static let composerChipFill = Color.primary.opacity(0.065)
-    static let composerBorder = Color.primary.opacity(0.08)
-    static let composerFocusedBorder = Color.primary.opacity(0.20)
+    // Unified elevated composer card tokens (crisp white elevated card in light, sleek charcoal in dark)
+    static let composerSurface = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.115, green: 0.115, blue: 0.125, alpha: 1.0)
+            : UIColor.white
+    })
+    static let composerThumb = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.22, green: 0.22, blue: 0.24, alpha: 1.0)
+            : UIColor.white
+    })
+    static let composerFill = composerSurface
+    static let composerChipFill = Color.primary.opacity(0.055)
+    static let composerBorder = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.12)
+            : UIColor.black.withAlphaComponent(0.09)
+    })
+    static let composerFocusedBorder = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.26)
+            : UIColor.black.withAlphaComponent(0.22)
+    })
 
     // Restrained semantic accents (dots, compact pills, decision callouts only)
     static let ok = Color(red: 0.08, green: 0.64, blue: 0.42)
@@ -160,6 +178,140 @@ struct SecondaryCapsuleButton: View {
             .background(Color.primary.opacity(0.07), in: Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Unified Floating Composer Chrome (Apple-Native Elevated Card, Concentric Corners)
+
+struct VeecoComposerShell<Content: View>: View {
+    let isFocused: Bool
+    var bottomPadding: CGFloat = 8
+    @Environment(\.colorScheme) private var colorScheme
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+                .background(
+                    VeecoPalette.composerSurface,
+                    in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .strokeBorder(
+                            isFocused ? VeecoPalette.composerFocusedBorder : VeecoPalette.composerBorder,
+                            lineWidth: isFocused ? 1.0 : 0.75
+                        )
+                )
+                .shadow(
+                    color: colorScheme == .dark ? Color.black.opacity(0.32) : Color.black.opacity(0.065),
+                    radius: isFocused ? 16 : 12,
+                    x: 0,
+                    y: isFocused ? 5 : 3
+                )
+                .shadow(
+                    color: colorScheme == .dark ? .clear : Color.black.opacity(0.03),
+                    radius: 2,
+                    x: 0,
+                    y: 1
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+                .padding(.bottom, bottomPadding)
+        }
+        .background(
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [Color(.systemBackground).opacity(0), Color(.systemBackground).opacity(0.92), Color(.systemBackground)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 18)
+                Color(.systemBackground)
+            }
+            .ignoresSafeArea(edges: .bottom)
+        )
+        .animation(.snappy(duration: 0.18), value: isFocused)
+    }
+}
+
+struct ComposerInlineSelector: View {
+    let icon: String
+    let label: String
+    var highlighted: Bool = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(highlighted ? Color.primary : Color.secondary)
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(highlighted ? Color.primary : Color.primary.opacity(0.84))
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 5.5)
+        .frame(height: 30)
+        .background(
+            highlighted ? Color.primary.opacity(0.055) : Color.clear,
+            in: Capsule()
+        )
+        .contentShape(Capsule())
+    }
+}
+
+struct ComposerInlineDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.10))
+            .frame(width: 0.75, height: 10)
+            .padding(.horizontal, 0.5)
+    }
+}
+
+struct ComposerActionCircle: View {
+    enum Mode {
+        case send(enabled: Bool)
+        case stop
+        case loading
+    }
+
+    let mode: Mode
+
+    var body: some View {
+        Group {
+            switch mode {
+            case .loading:
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Color(.systemBackground))
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary, in: Circle())
+            case .stop:
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(Color(.systemBackground))
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary, in: Circle())
+            case .send(let enabled):
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(enabled ? Color(.systemBackground) : Color.secondary.opacity(0.55))
+                    .frame(width: 34, height: 34)
+                    .background(enabled ? Color.primary : Color.primary.opacity(0.06), in: Circle())
+            }
+        }
+        .animation(.snappy(duration: 0.16), value: isActive)
+    }
+
+    private var isActive: Bool {
+        switch mode {
+        case .send(let enabled): return enabled
+        case .stop, .loading: return true
+        }
     }
 }
 

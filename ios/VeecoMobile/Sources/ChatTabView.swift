@@ -1341,177 +1341,153 @@ struct ChatConversationView: View {
         }
     }
 
-    // MARK: - Unified Native Composer Card (Owns Bottom Cleanly — Zero TabBar Underneath)
+    // MARK: - Unified Elevated Native Composer Card (Concentric Corners, Borderless Inline Toolbar)
 
     private var composerBar: some View {
         let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
         let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments
 
-        return VStack(alignment: .leading, spacing: 0) {
-            ComposerAttachmentsStrip(
-                attachments: pendingAttachments,
-                isUploading: isUploadingAttachments,
-                horizontalPadding: 12
-            ) { removeID in
-                pendingAttachments.removeAll { $0.id == removeID }
-            }
-
-            TextField(
-                selectedAgent == "chat" ? "向对话助手提问或起草提案…" : "输入需求、交办任务或附带图片…",
-                text: $draftText,
-                axis: .vertical
-            )
-            .font(.body)
-            .lineLimit(1...5)
-            .focused($isComposerFocused)
-            .padding(.horizontal, 14)
-            .padding(.top, hasAttachments ? 6 : 11)
-            .padding(.bottom, 6)
-
-            // Integrated Bottom Action Row
-            HStack(spacing: 6) {
-                PhotosPicker(
-                    selection: $selectedPhotos,
-                    maxSelectionCount: max(1, slotsLeft),
-                    matching: .images
-                ) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(slotsLeft > 0 ? .primary : .tertiary)
-                        .frame(width: 30, height: 30)
-                        .background(VeecoPalette.composerChipFill, in: Circle())
+        return VeecoComposerShell(isFocused: isComposerFocused, bottomPadding: isComposerFocused ? 6 : 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                ComposerAttachmentsStrip(
+                    attachments: pendingAttachments,
+                    isUploading: isUploadingAttachments,
+                    horizontalPadding: 14
+                ) { removeID in
+                    pendingAttachments.removeAll { $0.id == removeID }
                 }
-                .disabled(slotsLeft == 0 || isUploadingAttachments)
-                .onChange(of: selectedPhotos) { _, items in
-                    guard !items.isEmpty else { return }
-                    Task {
-                        await uploadPickedPhotos(items)
-                        selectedPhotos = []
+
+                TextField(
+                    selectedAgent == "chat" ? "向对话助手提问或起草提案…" : "输入需求、交办任务或附带图片…",
+                    text: $draftText,
+                    axis: .vertical
+                )
+                .font(.system(size: 16))
+                .lineLimit(1...5)
+                .focused($isComposerFocused)
+                .padding(.horizontal, 16)
+                .padding(.top, hasAttachments ? 8 : 14)
+                .padding(.bottom, 8)
+
+                // Borderless, low-noise bottom action row
+                HStack(spacing: 4) {
+                    PhotosPicker(
+                        selection: $selectedPhotos,
+                        maxSelectionCount: max(1, slotsLeft),
+                        matching: .images
+                    ) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(slotsLeft > 0 ? Color.secondary : Color.secondary.opacity(0.35))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
                     }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        Menu {
-                            ForEach(store.state.lines) { org in
-                                Button {
-                                    chatLineID = org.id
-                                    Haptics.selection()
-                                } label: {
-                                    Label(org.name, systemImage: effectiveLineID == org.id ? "checkmark" : "folder")
-                                }
-                            }
-                        } label: {
-                            composerChip(icon: "folder", label: store.lineName(for: effectiveLineID))
+                    .disabled(slotsLeft == 0 || isUploadingAttachments)
+                    .onChange(of: selectedPhotos) { _, items in
+                        guard !items.isEmpty else { return }
+                        Task {
+                            await uploadPickedPhotos(items)
+                            selectedPhotos = []
                         }
+                    }
 
-                        Menu {
-                            ForEach(store.availableEngines, id: \.self) { eng in
-                                Button {
-                                    selectedAgent = eng
-                                    Haptics.selection()
-                                } label: {
-                                    Label(
-                                        TextClean.agentDisplayName(eng),
-                                        systemImage: selectedAgent == eng ? "checkmark" : (eng == "chat" ? "bubble.left" : "sparkles")
-                                    )
-                                }
-                            }
-                        } label: {
-                            composerChip(
-                                icon: selectedAgent == "chat" ? "bubble.left" : "sparkles",
-                                label: TextClean.agentDisplayName(selectedAgent)
-                            )
-                        }
-
-                        if !isInExistingThread && selectedAgent != "chat" {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 1) {
                             Menu {
-                                ForEach(NewChatExecMode.allCases) { m in
+                                ForEach(store.state.lines) { org in
                                     Button {
-                                        execMode = m
+                                        chatLineID = org.id
                                         Haptics.selection()
                                     } label: {
-                                        Label(m.title, systemImage: execMode == m ? "checkmark" : m.symbol)
+                                        Label(org.name, systemImage: effectiveLineID == org.id ? "checkmark" : "folder")
                                     }
                                 }
                             } label: {
-                                composerChip(icon: execMode.symbol, label: execMode.shortTitle)
+                                ComposerInlineSelector(
+                                    icon: "folder",
+                                    label: store.lineName(for: effectiveLineID)
+                                )
+                            }
+
+                            ComposerInlineDivider()
+
+                            Menu {
+                                ForEach(store.availableEngines, id: \.self) { eng in
+                                    Button {
+                                        selectedAgent = eng
+                                        Haptics.selection()
+                                    } label: {
+                                        Label(
+                                            TextClean.agentDisplayName(eng),
+                                            systemImage: selectedAgent == eng ? "checkmark" : (eng == "chat" ? "bubble.left" : "sparkles")
+                                        )
+                                    }
+                                }
+                            } label: {
+                                ComposerInlineSelector(
+                                    icon: selectedAgent == "chat" ? "bubble.left" : "sparkles",
+                                    label: TextClean.agentDisplayName(selectedAgent),
+                                    highlighted: selectedAgent != "auto"
+                                )
+                            }
+
+                            if !isInExistingThread && selectedAgent != "chat" {
+                                ComposerInlineDivider()
+
+                                Menu {
+                                    ForEach(NewChatExecMode.allCases) { m in
+                                        Button {
+                                            execMode = m
+                                            Haptics.selection()
+                                        } label: {
+                                            Label(m.title, systemImage: execMode == m ? "checkmark" : m.symbol)
+                                        }
+                                    }
+                                } label: {
+                                    ComposerInlineSelector(
+                                        icon: execMode.symbol,
+                                        label: execMode.shortTitle,
+                                        highlighted: execMode != .turbo
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                if isComposerFocused {
+                    if isComposerFocused {
+                        Button {
+                            Haptics.light()
+                            isComposerFocused = false
+                            KeyboardHelper.dismiss()
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 34)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("收起键盘")
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
+
                     Button {
-                        Haptics.light()
-                        isComposerFocused = false
-                        KeyboardHelper.dismiss()
+                        sendCurrentDraft()
                     } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 30, height: 30)
-                            .background(VeecoPalette.composerChipFill, in: Circle())
+                        ComposerActionCircle(
+                            mode: (store.isSendingChat || isDispatchingTask)
+                                ? .loading
+                                : .send(enabled: canSend)
+                        )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("收起键盘")
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    .disabled(!canSend || store.isSendingChat || isDispatchingTask || isUploadingAttachments)
+                    .accessibilityLabel("发送消息")
                 }
-
-                Button {
-                    sendCurrentDraft()
-                } label: {
-                    Group {
-                        if store.isSendingChat || isDispatchingTask {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Color(.systemBackground))
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(canSend ? Color(.systemBackground) : Color.secondary)
-                        }
-                    }
-                    .frame(width: 32, height: 32)
-                    .background(canSend ? Color.primary : Color.primary.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend || store.isSendingChat || isDispatchingTask || isUploadingAttachments)
-                .accessibilityLabel("发送消息")
+                .padding(.horizontal, 10)
+                .padding(.bottom, 9)
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 7)
         }
-        .background(VeecoPalette.composerFill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(
-                    isComposerFocused ? VeecoPalette.composerFocusedBorder : VeecoPalette.composerBorder,
-                    lineWidth: 0.8
-                )
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .background(Color(.systemBackground))
-        .animation(.snappy(duration: 0.18), value: isComposerFocused)
-    }
-
-    private func composerChip(icon: String, label: String) -> some View {
-        HStack(spacing: 3.5) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .medium))
-            Text(label)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.secondary)
-        }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(VeecoPalette.composerChipFill, in: Capsule())
     }
 
     private var canSend: Bool {

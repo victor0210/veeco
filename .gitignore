@@ -9,3 +9,8 @@ ios/build/
 outputs/
 desktop/electron/node_modules/
 desktop/electron/dist/
+android/VeecoMobile/local.properties
+android/VeecoMobile/.gradle/
+android/VeecoMobile/.idea/
+android/VeecoMobile/build/
+android/VeecoMobile/app/build/
