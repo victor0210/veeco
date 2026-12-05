@@ -3,7 +3,13 @@
   "productName": "Veeco",
   "version": "0.1.0",
   "private": true,
-  "author": "Veeco",
+  "license": "MIT",
+  "author": "victor0210",
+  "homepage": "https://github.com/victor0210/veeco",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/victor0210/veeco.git"
+  },
   "description": "Veeco Electron Desktop Shell with native 120Hz embedded Chromium WebContentsView, shared CDP, and Notch Pet",
   "main": "main.js",
   "scripts": {

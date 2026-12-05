@@ -459,8 +459,8 @@ def main() -> None:
                 "call_id": "l2",
                 "name": "run_shell",
                 "kind": "command",
-                "cmd": "cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
-                "label": "运行命令: cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "cmd": "cat /Users/demo/.agents/skills/caveman/SKILL.md",
+                "label": "运行命令: cat /Users/demo/.agents/skills/caveman/SKILL.md",
                 "ok": True,
             })
             stream_bus.publish(live_tid, "text_delta", {"delta": "哈哈，打个招呼也挺好。"})
@@ -497,7 +497,7 @@ def main() -> None:
                 '',
                 '### 验证与实机状态',
                 '- **离线回归**：`node --check static/*.js` 全通。',
-                '- **工程记录**：已追加至 [产品工程记录.md:2497-2500](file:///Users/humengtao/Documents/ChatGPT/apliot/docs/产品工程',
+                '- **工程记录**：已追加至 [产品工程记录.md:2497-2500](file:///Users/demo/veeco/docs/产品工程',
               ].join('\\n');
               st.blocks = [{ type: 'text', role: 'final', text: baseMd }];
               st.text = baseMd;
@@ -518,7 +518,7 @@ def main() -> None:
               const li0After = draft.querySelector('ul > li');
               const codeInTail = [...draft.querySelectorAll('ul > li:last-child code.md-inline-code')].pop()?.textContent?.trim() || '';
               // Verify _advanceStreamShownLen never slices inside an already-complete [label](url)
-              const sampleFull = '见 [产品工程记录.md](file:///Users/humengtao/docs/产品工程记录.md) 完毕';
+              const sampleFull = '见 [产品工程记录.md](file:///Users/demo/docs/产品工程记录.md) 完毕';
               const advanced = _advanceStreamShownLen(sampleFull, 0);
               const sliced = sampleFull.slice(0, advanced);
               return {

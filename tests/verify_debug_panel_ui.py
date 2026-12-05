@@ -44,7 +44,7 @@ def main():
             t0 = store.now() - 160
             db.execute(
                 "INSERT INTO steps(task,stage,output,agent,created) VALUES(?,0,?,'antigravity',?)",
-                (run_id, "**核心结论**：Veeco MCP Hub 已发现 17 个 MCP，其中 11 个可直接启用。\n\n- `vmeg_gateway`\n- `stitch`\n", t0 + 130),
+                (run_id, "**核心结论**：Veeco MCP Hub 已发现 17 个 MCP，其中 11 个可直接启用。\n\n- `demo_gateway`\n- `stitch`\n", t0 + 130),
             )
             db.execute("INSERT INTO events(task,kind,body,created) VALUES(?,'start','交付草稿 · antigravity',?)", (run_id, t0))
             db.execute("INSERT INTO events(task,kind,body,created) VALUES(?,'start','验收 · antigravity',?)", (run_id, t0 + 135))

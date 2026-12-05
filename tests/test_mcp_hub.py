@@ -90,7 +90,7 @@ class McpHubTest(unittest.TestCase):
                 '[mcp_servers.cloudflare]',
                 'url = "https://mcp.cloudflare.com/mcp"',
                 '',
-                '[mcp_servers.vmeg_gateway]',
+                '[mcp_servers.demo_gateway]',
                 'url = "https://dev.example.com/mcp"',
                 'http_headers = { Authorization = "Bearer super_secret_token_999" }',
                 '',
@@ -138,10 +138,10 @@ class McpHubTest(unittest.TestCase):
         self.assertEqual(by_id["cloudflare"]["health_status"], "auth_required")
         self.assertFalse(by_id["cloudflare"]["enabled"])
 
-        self.assertIn("vmeg_gateway", by_id)
-        self.assertEqual(by_id["vmeg_gateway"]["stage"], "authorized")
-        self.assertTrue(by_id["vmeg_gateway"]["has_secrets"])
-        self.assertIn("Authorization", by_id["vmeg_gateway"]["secret_header_keys"])
+        self.assertIn("demo_gateway", by_id)
+        self.assertEqual(by_id["demo_gateway"]["stage"], "authorized")
+        self.assertTrue(by_id["demo_gateway"]["has_secrets"])
+        self.assertIn("Authorization", by_id["demo_gateway"]["secret_header_keys"])
 
         self.assertIn("codex_app", by_id)
         self.assertTrue(by_id["codex_app"]["private_host_only"])

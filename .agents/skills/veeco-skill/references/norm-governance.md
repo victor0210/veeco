@@ -37,10 +37,10 @@
 
 ## 3. 跨工具同步与防漂移
 
-- **唯一源码目录**：`/Users/humengtao/Documents/ChatGPT/apliot/.agents/skills/veeco-skill/`（纳入 Veeco Git 仓库版本控制）。
+- **唯一源码目录**：`<repo_root>/.agents/skills/veeco-skill/`（纳入 Veeco Git 仓库版本控制）。
 - **全局发现链接**：通过软链接暴露给本机多 Agent 工具，禁止人工复制多份副本：
-  - `~/.codex/skills/veeco-skill -> /Users/humengtao/Documents/ChatGPT/apliot/.agents/skills/veeco-skill`（同时被 Codex 与 Antigravity 全局 `skills.json` 自动加载）
-  - `~/.claude/skills/veeco-skill -> /Users/humengtao/Documents/ChatGPT/apliot/.agents/skills/veeco-skill`
+  - `~/.codex/skills/veeco-skill -> <repo_root>/.agents/skills/veeco-skill`（同时被 Codex 与 Antigravity 全局 `skills.json` 自动加载）
+  - `~/.claude/skills/veeco-skill -> <repo_root>/.agents/skills/veeco-skill`
 - 任何对规范的修改只改仓库内唯一源码目录，即刻对全部本地 Agent 生效且有完整 Git 历史可回溯。
 
 ---

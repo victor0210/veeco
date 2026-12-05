@@ -41,7 +41,7 @@ def main() -> None:
             )
             db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-code"), now() + 900))
             db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", ("apliot", "apliot"))
-            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", ("vcrib", "vcrib"))
+            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", ("demo_app", "demo_app"))
             db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", ("freshproj", "freshproj"))
             providers.save_cli_settings(db, st.root, {"agent": "codex", "enabled": True})
             providers.save_cli_settings(db, st.root, {"agent": "antigravity", "enabled": True})
@@ -119,8 +119,8 @@ def main() -> None:
             assert page.evaluate("() => activeThread?.execAgent") == "antigravity"
             page.screenshot(path=str(out_dir / "01_apliot_draft_dark.png"))
 
-            # 2. Switch to vcrib New Chat -> choose claude + type separate draft
-            click_org_plus("vcrib")
+            # 2. Switch to demo_app New Chat -> choose claude + type separate draft
+            click_org_plus("demo_app")
             page.wait_for_timeout(180)
             # Brand new project inherits global last-used model (antigravity/gemini-3.1-pro) initially!
             assert page.evaluate("() => activeThread?.execAgent") == "antigravity"
@@ -135,7 +135,7 @@ def main() -> None:
                   });
                 }"""
             )
-            page.fill("#agentInput", "vcrib 专属草稿内容")
+            page.fill("#agentInput", "demo_app 专属草稿内容")
             page.wait_for_timeout(120)
 
             # 3. Switch away to Settings, then return to apliot '+' -> apliot draft + Gemini restored!
@@ -148,18 +148,18 @@ def main() -> None:
             assert page.evaluate("() => activeThread?.execAgent") == "antigravity"
             assert page.evaluate("() => activeThread?.execParams?.model") == "gemini-3.1-pro"
 
-            # Return to vcrib '+' -> vcrib draft + Claude restored!
-            click_org_plus("vcrib")
+            # Return to demo_app '+' -> demo_app draft + Claude restored!
+            click_org_plus("demo_app")
             page.wait_for_timeout(180)
-            assert page.locator("#agentInput").input_value() == "vcrib 专属草稿内容"
+            assert page.locator("#agentInput").input_value() == "demo_app 专属草稿内容"
             assert page.evaluate("() => activeThread?.execAgent") == "claude"
 
             # 4. Reload page -> draft & chosen model survive full reload!
             page.reload(wait_until="domcontentloaded")
             page.locator("#orgs").wait_for(state="visible", timeout=10000)
-            click_org_plus("vcrib")
+            click_org_plus("demo_app")
             page.wait_for_timeout(180)
-            assert page.locator("#agentInput").input_value() == "vcrib 专属草稿内容"
+            assert page.locator("#agentInput").input_value() == "demo_app 专属草稿内容"
             assert page.evaluate("() => activeThread?.execAgent") == "claude"
 
             # 5. Actually create a task (in review mode) in apliot with Gemini -> draft text clears, next New Chat follows Gemini!

@@ -169,8 +169,8 @@ class TestA2uiProtocolAndInterleavedTimeline(unittest.TestCase):
             {
                 "name": "run_shell",
                 "kind": "command",
-                "cmd": "cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
-                "label": "运行命令: cat /Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "cmd": "cat /Users/demo/.agents/skills/caveman/SKILL.md",
+                "label": "运行命令: cat /Users/demo/.agents/skills/caveman/SKILL.md",
                 "status": "ok",
             }
         ])
@@ -180,7 +180,7 @@ class TestA2uiProtocolAndInterleavedTimeline(unittest.TestCase):
         run_skill_grp = a2ui.summarize_tool_group([
             {
                 "name": "read_file",
-                "path": "/Users/humengtao/.agents/skills/caveman/SKILL.md",
+                "path": "/Users/demo/.agents/skills/caveman/SKILL.md",
                 "status": "running",
             }
         ])

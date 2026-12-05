@@ -20,7 +20,7 @@ from workbench import goals_plans, server
 from workbench.store import Store, confirm, create_candidate, digest, now
 
 SHOT_DIR = Path(
-    "/Users/humengtao/.gemini/antigravity/brain/cb00d85a-7902-48ec-a973-b9de217020ab/scratch/plan_ui_shots"
+    os.environ.get("APLIOT_UI_SCREENSHOTS", "/tmp/veeco-plan-ui-shots")
 )
 
 

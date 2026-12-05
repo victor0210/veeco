@@ -1,0 +1,51 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in Veeco / 反馈软件缺陷或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce it quickly.
+        感谢反馈！请尽量补充以下运行环境与复现信息（请勿粘贴个人密码、Token 或私有群聊原文）。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / 运行平台
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - iOS / Android Companion
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions / 环境版本
+      description: OS version, Python version (`python3 --version`), Node version if applicable, and Veeco commit/release.
+      placeholder: "macOS 15.1, Python 3.12, commit 8c4bef8"
+    validations:
+      required: true
+  - type: input
+    id: agents
+    attributes:
+      label: CLI / Model Used / 使用的 CLI 或模型
+      placeholder: "Claude Code / Codex / Antigravity / DeepSeek / Ollama"
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述与复现步骤
+      description: Step-by-step reproduction steps and expected vs actual behavior.
+      placeholder: |
+        1. Start `python3 app.py serve`
+        2. Open ...
+        3. Expected ... but saw ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots / 日志或截图（注意脱敏）
+      description: Paste sanitized terminal output or browser console errors. Remove any API keys or private paths first.
+      render: shell

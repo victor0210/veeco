@@ -16,7 +16,7 @@ from workbench.store import Store, claim, confirm, create_candidate, digest, fin
 OUT_DIR = Path(
     os.environ.get(
         "APLIOT_UI_SCREENSHOTS",
-        "/Users/humengtao/.gemini/antigravity/brain/8f34e542-b808-4f12-bf8a-77d1d66b202b/scratch/waves_review",
+        "/tmp/veeco-waves-review",
     )
 )
 

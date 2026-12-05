@@ -37,10 +37,10 @@ def run():
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("mob-secret"), now() + 900))
 
             for lid, name in [
-                ("vmeg_tkp", "vmeg-tkp"),
-                ("vmeg_core", "vmeg-core"),
+                ("acme_web", "acme-web"),
+                ("acme_core", "acme-core"),
                 ("apliot_proj", "apliot"),
-                ("vmeg_svc", "vmeg-service"),
+                ("acme_svc", "acme-service"),
             ]:
                 db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES(?,?)", (lid, name))
 
@@ -66,7 +66,7 @@ def run():
                     db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:task:{tid}", str(ts)))
 
             add_task(
-                "t_prio_1", "vmeg_tkp",
+                "t_prio_1", "acme_web",
                 "排查 tongbu01 解锁隔离恢复失败",
                 "BD 反馈解锁隔离无法启动人工恢复窗口",
                 "blocked", ts_now - 300,
@@ -74,7 +74,7 @@ def run():
                 pinned=True,
             )
             add_task(
-                "t_prio_2", "vmeg_core",
+                "t_prio_2", "acme_core",
                 "核查用户取消订阅反馈",
                 "检查一次性付款是否误拦账号注销",
                 "done", ts_now - 900,
@@ -88,22 +88,22 @@ def run():
                 "running", ts_now - 1200,
             )
             add_task(
-                "t_today_1", "vmeg_svc",
+                "t_today_1", "acme_svc",
                 "部署到 Dev 环境测试",
                 "验证飞书群消息读取与同步",
                 "done", ts_now - 2400,
-                delivery="「VMEG.AI Premium Members」的消息能读到，飞书也已有对应群。历史上成功同步过 125 条群消息。",
+                delivery="「Acme AI Premium Members」的消息能读到，飞书也已有对应群。历史上成功同步过 125 条群消息。",
                 acked=True,
             )
             add_task(
-                "t_today_2", "vmeg_tkp",
+                "t_today_2", "acme_web",
                 "排查 tongbu03 同步账号停用",
                 "检查飞书授权与 TikTok 邮箱验证码状态",
                 "done", ts_now - 5400,
                 delivery="飞书授权已生效，但 tongbu03 仍停用。我向 TikTok 请求了一次邮箱验证码，等了 5 分钟。",
                 acked=True,
             )
-            th_yest = agent_core.create_thread(db, "vmeg_core", title="查找 Admin 后台代码位置")
+            th_yest = agent_core.create_thread(db, "acme_core", title="查找 Admin 后台代码位置")
             db.execute(
                 "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
                 ("m_yest_1", th_yest["id"], "user", "帮我找一下旧版 Admin 后台代码在哪", "", "", "[]", "[]", ts_now - 86400 - 4000),
@@ -112,7 +112,7 @@ def run():
                 "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     "m_yest_2", th_yest["id"], "assistant",
-                    "本机 `vmeg-skill` 已拉到最新 **main (57048bc)**，并补齐旧版 Admin 的前后端仓库、后台入口与部署说明。",
+                    "本机 `acme-skill` 已拉到最新 **main (57048bc)**，并补齐旧版 Admin 的前后端仓库、后台入口与部署说明。",
                     "codex", "gpt-5", "[]", "[]", ts_now - 86400 - 3600,
                 ),
             )
@@ -160,7 +160,7 @@ def run():
             assert page.locator("#sbThreads .sb-nav").count() == 0
 
             thread_card = page.locator('#orgs .sb-feed-row', has_text="查找 Admin 后台代码位置")
-            assert "vmeg-core" in thread_card.locator(".sb-feed-proj").inner_text()
+            assert "acme-core" in thread_card.locator(".sb-feed-proj").inner_text()
             snip = thread_card.locator(".sb-feed-snippet").inner_text()
             assert "57048bc" in snip and "**" not in snip and "`" not in snip, snip
 
@@ -246,11 +246,11 @@ def run():
             page.screenshot(path=str(OUT_DIR / "06e-project-tree-draft-org-active-dark.png"))
 
             # Cross-project thread click updates line & highlights only the target thread row
-            page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="vmeg_core"]) .sb-tree-item[data-cmd="thread"]').first.click()
+            page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="acme_core"]) .sb-tree-item[data-cmd="thread"]').first.click()
             page.locator(".msg-bubble-user", has_text="旧版 Admin 后台代码").wait_for(state="visible")
-            assert page.evaluate("line") == "vmeg_core"
+            assert page.evaluate("line") == "acme_core"
             assert page.locator('#orgs .sb-org-head.is-active').count() == 0
-            assert page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="vmeg_core"]) .sb-tree-item[data-cmd="thread"].active').count() == 1
+            assert page.locator('#orgs .sb-org-group:has([data-cmd="org"][data-key="acme_core"]) .sb-tree-item[data-cmd="thread"].active').count() == 1
 
             # Restore t_prio_3 session and light theme for subsequent toggle geometry checks
             page.evaluate("applyTheme('light');")

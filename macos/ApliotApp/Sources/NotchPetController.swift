@@ -2028,7 +2028,7 @@ final class NotchPetController {
             NotchTaskItem(
                 id: "t2", kind: "task", bucket: "running", status: "running",
                 title: "修复并发参数透传单元测试", activity: "正在编写并校验回归断言",
-                line: "vcrib", lineLabel: "vcrib", agent: "codex", agentLabel: "Codex",
+                line: "demo-app", lineLabel: "demo-app", agent: "codex", agentLabel: "Codex",
                 styleIdx: 0, shirt: "#2563EB", accessory: "headset", elapsedSec: 18
             ),
             NotchTaskItem(
@@ -2040,7 +2040,7 @@ final class NotchPetController {
             NotchTaskItem(
                 id: "t4", kind: "task", bucket: "review", status: "review",
                 title: "竞品功能矩阵与报价整理", activity: "已完成 · 点击验收签收",
-                line: "vmeg-core", lineLabel: "vmeg-core", agent: "codex", agentLabel: "Codex",
+                line: "acme-core", lineLabel: "acme-core", agent: "codex", agentLabel: "Codex",
                 styleIdx: 1, shirt: "#0891B2", accessory: "headset", elapsedSec: 210
             ),
         ]

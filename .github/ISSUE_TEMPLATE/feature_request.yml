@@ -1,0 +1,32 @@
+name: Feature Request / 功能建议
+description: Suggest an improvement, new CLI/model preset, workflow template, or Pixel Office skin / 提出功能建议或贡献皮肤与模板
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category / 所属方向
+      options:
+        - Pixel Office Skin / DIY Pack (像素办公室皮肤)
+        - CLI or Model Adapter (CLI 或模型接入)
+        - 7-Stage Workflow / Automation (流水线与调度)
+        - Mobile Companion / Remote Access (移动端与远程访问)
+        - i18n / Documentation (多语言与文档)
+        - Other (其他)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve? / 想解决什么痛点？
+      placeholder: Describe the workflow pain point or missing capability.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution / 期望方案
+      placeholder: Share how you expect it to work or look.
+    validations:
+      required: true

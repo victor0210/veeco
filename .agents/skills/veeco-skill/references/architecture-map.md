@@ -1,6 +1,6 @@
 # Veeco 架构与仓库地图
 
-代码仓根路径：`/Users/humengtao/Documents/ChatGPT/apliot`
+代码仓根路径：`<repo_root>`（当前分支 `master`）
 
 ## 1. 顶层目录与职责
 

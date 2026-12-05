@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Quick Start & Documentation / 使用文档
+    url: https://github.com/victor0210/veeco#readme
+    about: Check setup instructions and bilingual README before opening an issue.
+  - name: Security Vulnerability / 安全漏洞私有上报
+    url: https://github.com/victor0210/veeco/security/advisories/new
+    about: Do not report security issues publicly; use GitHub Security Advisories instead.
