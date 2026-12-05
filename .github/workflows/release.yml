@@ -56,7 +56,7 @@ jobs:
 
   build-macos-arm64:
     needs: verify
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,7 +70,14 @@ jobs:
         run: npm --prefix desktop/electron ci
 
       - name: Build macOS Apple Silicon DMG
-        run: npm --prefix desktop/electron run dist:mac
+        run: |
+          set -o pipefail
+          if ! npm --prefix desktop/electron run dist:mac 2>&1 | tee /tmp/electron-build.log; then
+            tail -n 30 /tmp/electron-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::${line}"
+            done
+            exit 1
+          fi
 
       - name: Verify standalone backend inside app bundle
         run: |
@@ -87,7 +94,7 @@ jobs:
 
   build-macos-x64:
     needs: verify
-    runs-on: macos-14
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -101,7 +108,14 @@ jobs:
         run: npm --prefix desktop/electron ci
 
       - name: Build macOS Intel x64 DMG
-        run: npm --prefix desktop/electron run dist:mac:x64
+        run: |
+          set -o pipefail
+          if ! npm --prefix desktop/electron run dist:mac:x64 2>&1 | tee /tmp/electron-build.log; then
+            tail -n 30 /tmp/electron-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::${line}"
+            done
+            exit 1
+          fi
 
       - name: Verify standalone backend inside x64 app bundle
         run: |
@@ -131,8 +145,20 @@ jobs:
       - name: Install Electron dependencies
         run: npm --prefix desktop/electron ci
 
+      - name: Install Linux packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 libarchive-tools
+
       - name: Build Linux AppImage & deb
-        run: npm --prefix desktop/electron run dist:linux
+        run: |
+          set -o pipefail
+          if ! npm --prefix desktop/electron run dist:linux 2>&1 | tee /tmp/electron-build.log; then
+            tail -n 30 /tmp/electron-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::${line}"
+            done
+            exit 1
+          fi
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4

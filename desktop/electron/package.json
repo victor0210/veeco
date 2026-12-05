@@ -17,9 +17,9 @@
     "start": "electron .",
     "pack:mac": "electron-builder --mac dir --arm64 --config.mac.identity=null",
     "pack:mac:x64": "electron-builder --mac dir --x64 --config.mac.identity=null",
-    "dist:mac": "electron-builder --mac dmg --arm64 --config.mac.identity=null",
-    "dist:mac:x64": "electron-builder --mac dmg --x64 --config.mac.identity=null",
-    "dist:linux": "electron-builder --linux AppImage deb"
+    "dist:mac": "electron-builder --mac dmg --arm64 --config.mac.identity=null --publish never",
+    "dist:mac:x64": "electron-builder --mac dmg --x64 --config.mac.identity=null --publish never",
+    "dist:linux": "electron-builder --linux AppImage deb --publish never"
   },
   "devDependencies": {
     "electron": "^35.1.5",
