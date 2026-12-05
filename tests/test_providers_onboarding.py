@@ -174,6 +174,7 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
                 return 0
 
         with patch.dict(os.environ, {"APLIOT_EXEC_MODE": "full"}, clear=False), \
+             patch("workbench.providers._find_cli_binary", side_effect=lambda exe: "/Users/test/.local/bin/claude" if "claude" in str(exe) else None), \
              patch("workbench.agents._resolve_binary", side_effect=lambda exe: "/Users/test/.local/bin/claude" if "claude" in str(exe) else None), \
              patch("workbench.agents.subprocess.Popen", side_effect=FakePopen):
             self.assertNotIn("claude", agents.available())
@@ -192,6 +193,7 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
             confirm(db, [dict(id=cid2, version=1)])
         seen.clear()
         with patch.dict(os.environ, {"APLIOT_EXEC_MODE": "sandbox"}, clear=False), \
+             patch("workbench.providers._find_cli_binary", side_effect=lambda exe: "/Users/test/.local/bin/claude" if "claude" in str(exe) else None), \
              patch("workbench.agents._resolve_binary", side_effect=lambda exe: "/Users/test/.local/bin/claude" if "claude" in str(exe) else None), \
              patch("workbench.agents.subprocess.Popen", side_effect=FakePopen):
             worked2 = agents.work_once(self.store)

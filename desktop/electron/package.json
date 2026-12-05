@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "author": "victor0210",
+  "author": "victor0210 <305945915@qq.com>",
   "homepage": "https://github.com/victor0210/veeco",
   "repository": {
     "type": "git",
@@ -102,6 +102,7 @@
     "linux": {
       "category": "Development",
       "executableName": "veeco",
+      "maintainer": "victor0210 <305945915@qq.com>",
       "icon": "assets/icon.png",
       "artifactName": "Veeco-${version}-${arch}.${ext}",
       "target": [

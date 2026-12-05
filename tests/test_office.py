@@ -1136,7 +1136,7 @@ class OfficeTests(unittest.TestCase):
 
         with tempfile.TemporaryFile() as fp:
             fp.write(
-                b"2026-11-27T09:03:53.146485Z ERROR codex_core::session::session: failed to load skill /Users/humengtao/.agents/skills/assistant-ui/SKILL.md: invalid description:\n"
+                b"2026-11-27T09:03:53.146485Z ERROR codex_core::session::session: failed to load skill /Users/demo/.agents/skills/assistant-ui/SKILL.md: invalid description:\n"
                 b"ERROR: upstream TLS handshake timed out after 30s\n"
             )
             summary = agents._extract_cli_error_summary(fp, limit=220)
