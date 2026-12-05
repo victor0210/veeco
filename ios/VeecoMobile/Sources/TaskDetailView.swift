@@ -108,6 +108,7 @@ struct CandidateDetailView: View {
 struct TaskDetailView: View {
     let taskID: String
     var embeddedInChat: Bool = false
+    var onOpenSessionSwitcher: (() -> Void)? = nil
 
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -222,10 +223,35 @@ struct TaskDetailView: View {
                 }
             }
         }
-        .modifier(ConditionalNavTitleModifier(enabled: !embeddedInChat, title: detail?.title ?? "任务详情"))
+        .modifier(ConditionalNavTitleModifier(enabled: onOpenSessionSwitcher == nil, title: detail?.title ?? "任务详情"))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(embeddedInChat ? (isFollowupFocused ? .hidden : .visible) : .hidden, for: .tabBar)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            if let onOpenSessionSwitcher {
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        Haptics.light()
+                        isFollowupFocused = false
+                        KeyboardHelper.dismiss()
+                        onOpenSessionSwitcher()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(detail?.title ?? store.state.tasks.first(where: { $0.id == taskID })?.title ?? "任务会话")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: 168)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("切换会话")
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let detail, !detail.artifacts.isEmpty {
                     Button {
@@ -1328,9 +1354,7 @@ struct TaskDetailView: View {
                 store.startNewThreadDraft()
             }
             await store.refresh(force: true)
-            if !embeddedInChat {
-                dismiss()
-            }
+            dismiss()
         } catch {
             store.showToast(error.localizedDescription, isError: true)
         }

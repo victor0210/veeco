@@ -1,7 +1,837 @@
 import PhotosUI
 import SwiftUI
 
+enum ChatRoute: Hashable {
+    case newChat
+    case thread(String)
+    case task(String)
+}
+
+// MARK: - Chat Tab Root: Native Conversation Hub (Zero Bottom Stacking with iOS 26 TabBar)
+
 struct ChatTabView: View {
+    @Environment(WorkbenchStore.self) private var store
+    @State private var chatPath: [ChatRoute] = []
+    @State private var searchText: String = ""
+    @State private var showComposeSheet = false
+    @State private var showSessionSwitcher = false
+
+    private var activeRoute: ChatRoute? {
+        chatPath.last
+    }
+
+    private func matchesSearch(_ fields: String...) -> Bool {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        return fields.contains { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var runningTaskSessions: [TaskSummary] {
+        store.recentActiveTasks.filter {
+            $0.isRunning && matchesSearch($0.title, $0.liveSummary, $0.bodyExcerpt, store.lineName(for: $0.line))
+        }
+    }
+
+    private var recentTaskSessions: [TaskSummary] {
+        let runningIDs = Set(runningTaskSessions.map(\.id))
+        return store.recentActiveTasks.filter {
+            !runningIDs.contains($0.id)
+                && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt, store.lineName(for: $0.line))
+        }
+    }
+
+    private var filteredThreads: [AgentThreadSummary] {
+        store.scopedThreads
+            .filter { matchesSearch($0.title, $0.lastExcerpt, store.lineName(for: $0.line)) }
+            .sorted { lhs, rhs in
+                if (lhs.pinnedAt > 0) != (rhs.pinnedAt > 0) { return lhs.pinnedAt > 0 }
+                return max(lhs.updated, lhs.created) > max(rhs.updated, rhs.created)
+            }
+    }
+
+    var body: some View {
+        NavigationStack(path: $chatPath) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    quickStartRow
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+
+                    if !runningTaskSessions.isEmpty {
+                        runningSessionsSection
+                    }
+
+                    if !recentTaskSessions.isEmpty {
+                        recentTasksSection
+                    }
+
+                    if !filteredThreads.isEmpty {
+                        threadsSection
+                    }
+
+                    if runningTaskSessions.isEmpty && recentTaskSessions.isEmpty && filteredThreads.isEmpty {
+                        emptyHubState
+                            .padding(.top, 28)
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            .background(VeecoPalette.canvas)
+            .navigationTitle("对话")
+            .navigationBarTitleDisplayMode(.large)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: "搜索任务会话或对话记录"
+            )
+            .refreshable {
+                await store.refresh(force: true)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    lineFilterMenu
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Haptics.light()
+                        openRoute(.newChat)
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.body.weight(.medium))
+                    }
+                    .accessibilityLabel("开启新会话")
+                }
+            }
+            .navigationDestination(for: ChatRoute.self) { route in
+                switch route {
+                case .newChat:
+                    ChatConversationView(
+                        threadID: nil,
+                        onSwitchRoute: { replaceActiveRoute($0) },
+                        onOpenSwitcher: { showSessionSwitcher = true }
+                    )
+                case .thread(let tid):
+                    ChatConversationView(
+                        threadID: tid,
+                        onSwitchRoute: { replaceActiveRoute($0) },
+                        onOpenSwitcher: { showSessionSwitcher = true }
+                    )
+                    .id("thread-\(tid)")
+                case .task(let tid):
+                    TaskDetailView(
+                        taskID: tid,
+                        embeddedInChat: true,
+                        onOpenSessionSwitcher: { showSessionSwitcher = true }
+                    )
+                    .id("task-\(tid)")
+                }
+            }
+        }
+        .sheet(isPresented: $showComposeSheet) {
+            ComposeTaskSheet()
+        }
+        .sheet(isPresented: $showSessionSwitcher) {
+            SessionSwitcherSheet(activeRoute: activeRoute) { nextRoute in
+                showSessionSwitcher = false
+                replaceActiveRoute(nextRoute)
+            }
+            .presentationDetents([.fraction(0.75), .large])
+            .presentationDragIndicator(.visible)
+        }
+        .onChange(of: store.activeChatTaskID) { _, newTaskID in
+            if let tid = newTaskID, !tid.isEmpty {
+                if chatPath.last != .task(tid) {
+                    chatPath = [.task(tid)]
+                }
+            }
+        }
+        .onChange(of: chatPath) { _, newPath in
+            if newPath.isEmpty {
+                store.activeChatTaskID = nil
+            }
+        }
+        #if targetEnvironment(simulator)
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--veeco-sim-newchat") {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                openRoute(.newChat)
+            } else if let idx = args.firstIndex(of: "--veeco-sim-task"), idx + 1 < args.count {
+                let tid = args[idx + 1]
+                if !tid.isEmpty {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    openRoute(.task(tid))
+                }
+            }
+            if args.contains("--veeco-sim-switcher") {
+                if chatPath.isEmpty {
+                    openRoute(.newChat)
+                }
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                showSessionSwitcher = true
+            }
+        }
+        #endif
+    }
+
+    // MARK: - Route Transitions
+
+    private func openRoute(_ route: ChatRoute) {
+        syncStore(for: route)
+        chatPath = [route]
+    }
+
+    private func replaceActiveRoute(_ route: ChatRoute) {
+        syncStore(for: route)
+        chatPath = [route]
+    }
+
+    private func syncStore(for route: ChatRoute) {
+        switch route {
+        case .newChat:
+            store.startNewThreadDraft()
+        case .thread(let tid):
+            store.activeChatTaskID = nil
+            if store.activeThreadID != tid {
+                Task { await store.loadThread(id: tid) }
+            }
+        case .task(let tid):
+            store.openTaskInChat(id: tid)
+        }
+    }
+
+    // MARK: - Hub Subviews
+
+    private var lineFilterMenu: some View {
+        Menu {
+            Button {
+                store.selectedLineID = ""
+                Haptics.selection()
+            } label: {
+                Label("全部项目", systemImage: store.selectedLineID.isEmpty ? "checkmark" : "square.grid.2x2")
+            }
+
+            if !store.state.lines.isEmpty {
+                Divider()
+                ForEach(store.state.lines) { org in
+                    Button {
+                        store.selectedLineID = org.id
+                        Haptics.selection()
+                    } label: {
+                        Label(org.name, systemImage: store.selectedLineID == org.id ? "checkmark" : "folder")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(store.connection.activeChannel.isOnline ? VeecoPalette.ok : VeecoPalette.warn)
+                    .frame(width: 7, height: 7)
+                Text(store.lineName(for: store.selectedLineID))
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+        }
+    }
+
+    private var quickStartRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                Haptics.light()
+                openRoute(.newChat)
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Color.primary)
+                            .frame(width: 38, height: 38)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color(.systemBackground))
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("开启新会话")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text("输入需求、附图或直接派工")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Haptics.light()
+                showComposeSheet = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text("表单")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: 62, height: 62)
+                .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("表单交办")
+        }
+    }
+
+    private var runningSessionsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(VeecoPalette.info)
+                    .frame(width: 7, height: 7)
+                Text("正在推进")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("\(runningTaskSessions.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(VeecoPalette.info)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(VeecoPalette.info.opacity(0.12), in: Capsule())
+            }
+            .padding(.horizontal, 20)
+
+            VStack(spacing: 0) {
+                ForEach(Array(runningTaskSessions.enumerated()), id: \.element.id) { idx, task in
+                    taskSessionRow(task)
+                    if idx < runningTaskSessions.count - 1 {
+                        Divider().padding(.leading, 56)
+                    }
+                }
+            }
+            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(VeecoPalette.info.opacity(0.26), lineWidth: 0.85)
+            )
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var recentTasksSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("最近任务会话")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(recentTaskSessions.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 20)
+
+            VStack(spacing: 0) {
+                let items = Array(recentTaskSessions.prefix(24))
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, task in
+                    taskSessionRow(task)
+                    if idx < items.count - 1 {
+                        Divider().padding(.leading, 56)
+                    }
+                }
+            }
+            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
+            )
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var threadsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("对话助手记录")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(filteredThreads.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 20)
+
+            VStack(spacing: 0) {
+                let items = Array(filteredThreads.prefix(16))
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, thread in
+                    threadSessionRow(thread)
+                    if idx < items.count - 1 {
+                        Divider().padding(.leading, 56)
+                    }
+                }
+            }
+            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
+            )
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func taskSessionRow(_ task: TaskSummary) -> some View {
+        let previewText: String = {
+            if task.isRunning && !task.liveSummary.isEmpty {
+                return task.liveSummary
+            }
+            return task.cleanDeliveryPreview
+        }()
+
+        return Button {
+            Haptics.light()
+            openRoute(.task(task.id))
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(task.statusTone.pillBackground)
+                        .frame(width: 32, height: 32)
+                    Image(systemName: task.statusSymbol)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(task.statusTone == .neutral ? Color.secondary : task.statusTone.color)
+                }
+                .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(task.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 4)
+
+                        if task.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        if task.sortTimestamp > 0 {
+                            Text(TextClean.relativeTime(from: task.sortTimestamp))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if !previewText.isEmpty {
+                        Text(previewText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .multilineTextAlignment(.leading)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(store.lineName(for: task.line))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.055), in: Capsule())
+
+                        if task.isRunning || task.needsDecision || task.isUnackedDelivery {
+                            Text(task.statusDisplayText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(task.statusTone.color)
+                        }
+
+                        if task.artifactsCount > 0 {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text("\(task.artifactsCount)")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+
+                        if task.turnsCount > 1 {
+                            Text("\(task.turnsCount) 轮")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.top, 1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
+            } label: {
+                Label(task.isPinned ? "取消置顶" : "置顶会话", systemImage: task.isPinned ? "pin.slash" : "pin")
+            }
+
+            if task.isUnackedDelivery {
+                Button {
+                    Task { await store.ackTask(task) }
+                } label: {
+                    Label("验收通过", systemImage: "checkmark.circle")
+                }
+            }
+
+            Button(role: .destructive) {
+                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: task.isArchived) }
+            } label: {
+                Label("归档", systemImage: "archivebox")
+            }
+        }
+    }
+
+    private func threadSessionRow(_ thread: AgentThreadSummary) -> some View {
+        let preview = TextClean.markdownPreview(thread.lastExcerpt, maxLength: 90)
+        let ts = max(thread.updated, thread.created)
+
+        return Button {
+            Haptics.light()
+            openRoute(.thread(thread.id))
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: "bubble.left")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(thread.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        Spacer(minLength: 4)
+
+                        if ts > 0 {
+                            Text(TextClean.relativeTime(from: ts))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if !preview.isEmpty {
+                        Text(preview)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    HStack(spacing: 6) {
+                        if !thread.line.isEmpty {
+                            Text(store.lineName(for: thread.line))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.055), in: Capsule())
+                        }
+                        if thread.msgCount > 0 {
+                            Text("\(thread.msgCount) 条消息")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.top, 1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var emptyHubState: some View {
+        ContentUnavailableView {
+            Label(
+                searchText.isEmpty ? "还没有会话记录" : "没有匹配的会话",
+                systemImage: searchText.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass"
+            )
+        } description: {
+            Text(searchText.isEmpty ? "点击上方「开启新会话」，直接发需求给 Mac 工作台执行。" : "换个关键词或切换左上角项目筛选再试试。")
+        } actions: {
+            if searchText.isEmpty {
+                PrimaryCapsuleButton(title: "开启新会话", systemImage: "sparkles") {
+                    openRoute(.newChat)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - High-Contrast Native Session Switcher Sheet (Replaces Unreadable Translucent Menu)
+
+struct SessionSwitcherSheet: View {
+    let activeRoute: ChatRoute?
+    let onSelect: (ChatRoute) -> Void
+
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var query: String = ""
+
+    private func matches(_ fields: String...) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        return fields.contains { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var filteredTasks: [TaskSummary] {
+        store.recentActiveTasks.filter {
+            matches($0.title, $0.deliveryExcerpt, $0.bodyExcerpt, store.lineName(for: $0.line))
+        }
+    }
+
+    private var filteredThreads: [AgentThreadSummary] {
+        store.scopedThreads
+            .filter { matches($0.title, $0.lastExcerpt, store.lineName(for: $0.line)) }
+            .sorted { max($0.updated, $0.created) > max($1.updated, $1.created) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        Haptics.selection()
+                        onSelect(.newChat)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color(.label))
+                                    .frame(width: 30, height: 30)
+                                Image(systemName: "plus")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(Color(.systemBackground))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("开启新会话")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("发起新任务或开启空白对话")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if activeRoute == .newChat {
+                                Image(systemName: "checkmark")
+                                    .font(.footnote.weight(.bold))
+                                    .foregroundStyle(VeecoPalette.info)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !filteredTasks.isEmpty {
+                    Section("最近任务会话") {
+                        ForEach(filteredTasks.prefix(24)) { task in
+                            let isCurrent = activeRoute == .task(task.id)
+                            Button {
+                                Haptics.selection()
+                                onSelect(.task(task.id))
+                            } label: {
+                                HStack(alignment: .top, spacing: 11) {
+                                    Image(systemName: task.statusSymbol)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(task.statusTone == .neutral ? Color.secondary : task.statusTone.color)
+                                        .frame(width: 22)
+                                        .padding(.top, 2)
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(task.title)
+                                            .font(.subheadline.weight(isCurrent ? .bold : .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+
+                                        HStack(spacing: 6) {
+                                            Text(store.lineName(for: task.line))
+                                                .foregroundStyle(.secondary)
+                                            Text("·")
+                                                .foregroundStyle(.quaternary)
+                                            Text(task.statusDisplayText)
+                                                .foregroundStyle(
+                                                    (task.isRunning || task.needsDecision || task.isUnackedDelivery)
+                                                        ? task.statusTone.color
+                                                        : .secondary
+                                                )
+                                            if task.artifactsCount > 0 {
+                                                Text("·")
+                                                    .foregroundStyle(.quaternary)
+                                                HStack(spacing: 2.5) {
+                                                    Image(systemName: "folder")
+                                                        .font(.system(size: 10, weight: .medium))
+                                                    Text("\(task.artifactsCount)")
+                                                        .monospacedDigit()
+                                                }
+                                                .foregroundStyle(.secondary)
+                                            }
+                                            if task.sortTimestamp > 0 {
+                                                Spacer(minLength: 4)
+                                                Text(TextClean.relativeTime(from: task.sortTimestamp))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        .font(.caption)
+                                    }
+
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .font(.footnote.weight(.bold))
+                                            .foregroundStyle(VeecoPalette.info)
+                                            .padding(.top, 3)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !filteredThreads.isEmpty {
+                    Section("对话助手记录") {
+                        ForEach(filteredThreads.prefix(16)) { th in
+                            let isCurrent = activeRoute == .thread(th.id)
+                            let ts = max(th.updated, th.created)
+                            Button {
+                                Haptics.selection()
+                                onSelect(.thread(th.id))
+                            } label: {
+                                HStack(alignment: .top, spacing: 11) {
+                                    Image(systemName: "bubble.left")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 22)
+                                        .padding(.top, 2)
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(th.title)
+                                            .font(.subheadline.weight(isCurrent ? .bold : .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+
+                                        HStack(spacing: 6) {
+                                            if !th.line.isEmpty {
+                                                Text(store.lineName(for: th.line))
+                                            }
+                                            if th.msgCount > 0 {
+                                                if !th.line.isEmpty { Text("·").foregroundStyle(.quaternary) }
+                                                Text("\(th.msgCount) 条消息")
+                                            }
+                                            if ts > 0 {
+                                                Spacer(minLength: 4)
+                                                Text(TextClean.relativeTime(from: ts))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .font(.footnote.weight(.bold))
+                                            .foregroundStyle(VeecoPalette.info)
+                                            .padding(.top, 3)
+                                    }
+                                }
+                                .padding(.vertical, 3)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if filteredTasks.isEmpty && filteredThreads.isEmpty && !query.isEmpty {
+                    Section {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(VeecoPalette.canvas)
+            .navigationTitle("切换会话")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索任务会话或对话"
+            )
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Pushed Full-Screen Chat / New Session View (TabBar Hidden -> Zero Bottom Stacking)
+
+struct ChatConversationView: View {
+    let threadID: String?
+    let onSwitchRoute: (ChatRoute) -> Void
+    let onOpenSwitcher: () -> Void
+
     @Environment(WorkbenchStore.self) private var store
     @State private var draftText: String = ""
     @State private var selectedAgent: String = "auto"
@@ -60,13 +890,7 @@ struct ChatTabView: View {
         store.activeThread != nil && !(store.activeThread?.messages.isEmpty ?? true)
     }
 
-    private var activeTaskTitle: String? {
-        guard let tid = store.activeChatTaskID else { return nil }
-        return store.state.tasks.first(where: { $0.id == tid })?.title ?? "任务会话"
-    }
-
     private var headerTitle: String {
-        if let t = activeTaskTitle { return t }
         if let th = store.activeThread, !th.title.isEmpty { return th.title }
         return "新会话"
     }
@@ -84,142 +908,96 @@ struct ChatTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let activeTaskID = store.activeChatTaskID {
-                    TaskDetailView(taskID: activeTaskID, embeddedInChat: true)
-                        .id(activeTaskID)
-                } else {
-                    VStack(spacing: 0) {
-                        if let thread = store.activeThread, !thread.messages.isEmpty {
-                            conversationStream(thread)
-                        } else if store.isLoadingThread {
-                            Spacer()
-                            ProgressView("加载对话中…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        } else {
-                            emptyChatCanvas
-                        }
-
-                        composerBar
-                    }
-                    .background(Color(.systemBackground))
-                    .toolbar(isComposerFocused ? .hidden : .visible, for: .tabBar)
-                }
+        VStack(spacing: 0) {
+            if let thread = store.activeThread, !thread.messages.isEmpty {
+                conversationStream(thread)
+            } else if store.isLoadingThread {
+                Spacer()
+                ProgressView("加载对话中…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                emptyChatCanvas
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    sessionSwitcherMenu
+
+            composerBar
+        }
+        .background(Color(.systemBackground))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button {
+                    Haptics.light()
+                    isComposerFocused = false
+                    KeyboardHelper.dismiss()
+                    onOpenSwitcher()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(headerTitle)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: 200)
                 }
-                ToolbarItem(placement: .topBarLeading) {
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换会话")
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                if isInExistingThread {
                     Button {
                         Haptics.light()
                         isComposerFocused = false
                         KeyboardHelper.dismiss()
-                        store.startNewThreadDraft()
+                        onSwitchRoute(.newChat)
                     } label: {
                         Image(systemName: "square.and.pencil")
                             .font(.body.weight(.medium))
                     }
-                    .accessibilityLabel("新会话")
-                }
-                if store.activeChatTaskID == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            Haptics.light()
-                            isComposerFocused = false
-                            KeyboardHelper.dismiss()
-                            showComposeSheet = true
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.body.weight(.medium))
-                        }
-                        .accessibilityLabel("表单交办")
+                    .accessibilityLabel("开启新会话")
+                } else {
+                    Button {
+                        Haptics.light()
+                        isComposerFocused = false
+                        KeyboardHelper.dismiss()
+                        showComposeSheet = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.body.weight(.medium))
                     }
+                    .accessibilityLabel("表单交办")
                 }
             }
-            .sheet(isPresented: $showComposeSheet) {
-                ComposeTaskSheet()
+        }
+        .sheet(isPresented: $showComposeSheet) {
+            ComposeTaskSheet()
+        }
+        .task(id: threadID) {
+            if let tid = threadID, !tid.isEmpty {
+                if store.activeThreadID != tid || store.activeThread == nil {
+                    await store.loadThread(id: tid)
+                }
+            } else {
+                store.startNewThreadDraft()
             }
             #if targetEnvironment(simulator)
-            .task {
-                let args = ProcessInfo.processInfo.arguments
-                if store.activeChatTaskID == nil {
-                    if let idx = args.firstIndex(of: "--veeco-sim-draft"), idx + 1 < args.count {
-                        draftText = args[idx + 1]
-                    }
-                    if args.contains("--veeco-sim-focus") {
-                        try? await Task.sleep(nanoseconds: 500_000_000)
-                        isComposerFocused = true
-                    }
-                }
+            let args = ProcessInfo.processInfo.arguments
+            if let idx = args.firstIndex(of: "--veeco-sim-draft"), idx + 1 < args.count {
+                draftText = args[idx + 1]
+            }
+            if args.contains("--veeco-sim-focus") {
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                isComposerFocused = true
             }
             #endif
-        }
-    }
-
-    // MARK: - Unified Session Switcher (New Chat + Recent Tasks + Recent Threads)
-
-    private var sessionSwitcherMenu: some View {
-        Menu {
-            Button {
-                Haptics.selection()
-                isComposerFocused = false
-                KeyboardHelper.dismiss()
-                store.startNewThreadDraft()
-            } label: {
-                Label("新会话", systemImage: "plus")
-            }
-
-            if !store.recentActiveTasks.isEmpty {
-                Section("最近任务会话") {
-                    ForEach(store.recentActiveTasks.prefix(12)) { task in
-                        Button {
-                            Haptics.selection()
-                            isComposerFocused = false
-                            KeyboardHelper.dismiss()
-                            store.openTaskInChat(id: task.id)
-                        } label: {
-                            Label(
-                                task.title,
-                                systemImage: store.activeChatTaskID == task.id ? "checkmark" : task.statusSymbol
-                            )
-                        }
-                    }
-                }
-            }
-
-            if !store.scopedThreads.isEmpty {
-                Section("对话助手记录") {
-                    ForEach(store.scopedThreads.prefix(8)) { th in
-                        Button {
-                            Haptics.selection()
-                            isComposerFocused = false
-                            KeyboardHelper.dismiss()
-                            Task { await store.loadThread(id: th.id) }
-                        } label: {
-                            Label(
-                                th.title,
-                                systemImage: store.activeThreadID == th.id ? "checkmark" : "bubble.left"
-                            )
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(headerTitle)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: 220)
         }
     }
 
@@ -228,7 +1006,7 @@ struct ChatTabView: View {
     private var emptyChatCanvas: some View {
         ScrollView {
             VStack(spacing: 24) {
-                Spacer(minLength: 42)
+                Spacer(minLength: 48)
 
                 VStack(spacing: 10) {
                     ZStack {
@@ -505,7 +1283,7 @@ struct ChatTabView: View {
             if let task = linkedTask {
                 Button {
                     Haptics.light()
-                    store.openTaskInChat(id: task.id)
+                    onSwitchRoute(.task(task.id))
                 } label: {
                     VeecoCard(borderColor: task.statusTone.color.opacity(0.3)) {
                         HStack(spacing: 10) {
@@ -563,7 +1341,7 @@ struct ChatTabView: View {
         }
     }
 
-    // MARK: - Unified Native Composer Card (Attachments + TextField + Controls)
+    // MARK: - Unified Native Composer Card (Owns Bottom Cleanly — Zero TabBar Underneath)
 
     private var composerBar: some View {
         let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
@@ -614,7 +1392,6 @@ struct ChatTabView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
-                        // Project / org line menu
                         Menu {
                             ForEach(store.state.lines) { org in
                                 Button {
@@ -628,7 +1405,6 @@ struct ChatTabView: View {
                             composerChip(icon: "folder", label: store.lineName(for: effectiveLineID))
                         }
 
-                        // Engine menu
                         Menu {
                             ForEach(store.availableEngines, id: \.self) { eng in
                                 Button {
@@ -648,7 +1424,6 @@ struct ChatTabView: View {
                             )
                         }
 
-                        // Execution mode menu (when dispatching a task from New Chat)
                         if !isInExistingThread && selectedAgent != "chat" {
                             Menu {
                                 ForEach(NewChatExecMode.allCases) { m in
@@ -717,7 +1492,7 @@ struct ChatTabView: View {
         )
         .padding(.horizontal, 12)
         .padding(.top, 6)
-        .padding(.bottom, isComposerFocused ? 6 : 8)
+        .padding(.bottom, 8)
         .background(Color(.systemBackground))
         .animation(.snappy(duration: 0.18), value: isComposerFocused)
     }
@@ -781,8 +1556,6 @@ struct ChatTabView: View {
         isComposerFocused = false
         KeyboardHelper.dismiss()
 
-        // Match Web agentForm routing:
-        // In New Chat, non-"chat" engines dispatch directly as a Task Session and open it live.
         let willDispatchTask = !isInExistingThread && selectedAgent != "chat"
         if willDispatchTask {
             Task {
@@ -810,7 +1583,7 @@ struct ChatTabView: View {
                     )
                     Haptics.success()
                     if runImmediately, let newID, !newID.isEmpty {
-                        store.openTaskInChat(id: newID)
+                        onSwitchRoute(.task(newID))
                     } else {
                         store.showToast("已加入任务待处理清单")
                     }

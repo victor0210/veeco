@@ -69,6 +69,9 @@ struct ContentView: View {
                 default: selectedTab = .chat
                 }
             }
+            if args.contains("--veeco-sim-newchat") || args.contains("--veeco-sim-switcher") {
+                selectedTab = .chat
+            }
             if let idx = args.firstIndex(of: "--veeco-sim-task"), idx + 1 < args.count {
                 let tid = args[idx + 1]
                 if !tid.isEmpty {
