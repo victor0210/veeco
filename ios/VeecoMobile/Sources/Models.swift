@@ -193,7 +193,7 @@ struct WorkbenchState: Codable, Sendable {
     var pendingWorkflowGates: [WorkflowGateItem]
     var myWorkflows: [WorkflowItem]
     var agentThreads: [AgentThreadSummary]
-    var agentProposals: [AgentProposal]
+    var agentProposals: [String: AgentProposal]
     var goals: [GoalItem]
     var schedules: [ScheduleItem]
     var knowledgeSources: [KnowledgeSourceItem]
@@ -222,7 +222,13 @@ struct WorkbenchState: Codable, Sendable {
         pendingWorkflowGates = (try? c.decode([WorkflowGateItem].self, forKey: .pendingWorkflowGates)) ?? []
         myWorkflows = (try? c.decode([WorkflowItem].self, forKey: .myWorkflows)) ?? []
         agentThreads = (try? c.decode([AgentThreadSummary].self, forKey: .agentThreads)) ?? []
-        agentProposals = (try? c.decode([AgentProposal].self, forKey: .agentProposals)) ?? []
+        if let dict = try? c.decode([String: AgentProposal].self, forKey: .agentProposals) {
+            agentProposals = dict
+        } else if let arr = try? c.decode([AgentProposal].self, forKey: .agentProposals) {
+            agentProposals = Dictionary(uniqueKeysWithValues: arr.map { ($0.id, $0) })
+        } else {
+            agentProposals = [:]
+        }
         goals = (try? c.decode([GoalItem].self, forKey: .goals)) ?? []
         schedules = (try? c.decode([ScheduleItem].self, forKey: .schedules)) ?? []
         knowledgeSources = (try? c.decode([KnowledgeSourceItem].self, forKey: .knowledgeSources)) ?? []
@@ -236,7 +242,7 @@ struct WorkbenchState: Codable, Sendable {
 
     static let empty = WorkbenchState(
         lines: [], candidates: [], tasks: [], pendingWorkflowGates: [], myWorkflows: [],
-        agentThreads: [], agentProposals: [], goals: [], schedules: [], knowledgeSources: [],
+        agentThreads: [], agentProposals: [:], goals: [], schedules: [], knowledgeSources: [],
         tips: [], agents: [], terminal: nil, devices: [], providers: nil, usageSummary: nil
     )
 
@@ -247,7 +253,7 @@ struct WorkbenchState: Codable, Sendable {
         pendingWorkflowGates: [WorkflowGateItem],
         myWorkflows: [WorkflowItem],
         agentThreads: [AgentThreadSummary],
-        agentProposals: [AgentProposal],
+        agentProposals: [String: AgentProposal],
         goals: [GoalItem],
         schedules: [ScheduleItem],
         knowledgeSources: [KnowledgeSourceItem],
@@ -536,6 +542,66 @@ struct TaskSummary: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+struct UploadedAttachment: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var filename: String
+    var mime: String
+    var kind: String
+    var size: Int
+    var url: String
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        filename = (try? c.decode(String.self, forKey: .filename)) ?? "image.jpg"
+        mime = (try? c.decode(String.self, forKey: .mime)) ?? "image/jpeg"
+        let rawKind = (try? c.decode(String.self, forKey: .kind)) ?? ""
+        kind = rawKind.isEmpty ? (mime.hasPrefix("image/") ? "image" : "file") : rawKind
+        size = (try? c.decode(Int.self, forKey: .size)) ?? 0
+        url = (try? c.decode(String.self, forKey: .url)) ?? "/api/office/upload/\(id)"
+    }
+
+    init(id: String, filename: String = "image.jpg", mime: String = "image/jpeg", kind: String = "image", size: Int = 0, url: String = "") {
+        self.id = id
+        self.filename = filename
+        self.mime = mime
+        self.kind = kind
+        self.size = size
+        self.url = url.isEmpty ? "/api/office/upload/\(id)" : url
+    }
+
+    var isImage: Bool {
+        kind == "image" || mime.lowercased().hasPrefix("image/")
+    }
+
+    var resolvedPath: String {
+        url.isEmpty ? "/api/office/upload/\(id)" : url
+    }
+}
+
+struct TaskEvent: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var kind: String
+    var body: String
+    var created: Int
+    var attachments: [UploadedAttachment]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let strID = try? c.decode(String.self, forKey: .id) {
+            id = strID
+        } else if let intID = try? c.decode(Int.self, forKey: .id) {
+            id = String(intID)
+        } else {
+            id = UUID().uuidString
+        }
+        kind = (try? c.decode(String.self, forKey: .kind)) ?? ""
+        body = (try? c.decode(String.self, forKey: .body)) ?? ""
+        created = (try? c.decode(Int.self, forKey: .created)) ?? 0
+        attachments = (try? c.decode([UploadedAttachment].self, forKey: .attachments)) ?? []
+    }
+}
+
 struct TaskDetail: Codable, Identifiable, Sendable {
     var id: String
     var title: String
@@ -556,6 +622,8 @@ struct TaskDetail: Codable, Identifiable, Sendable {
     var ackedAt: Int
     var steps: [TaskStep]
     var turns: [TaskTurn]
+    var events: [TaskEvent]
+    var attachments: [UploadedAttachment]
     var delivery: TaskDelivery?
     var artifacts: [ArtifactItem]
     var plan: TaskPlan?
@@ -565,7 +633,7 @@ struct TaskDetail: Codable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, body, criteria, line, status, reason, priority, revision, flow, agent
-        case created, updated, steps, turns, delivery, artifacts, plan
+        case created, updated, steps, turns, events, attachments, delivery, artifacts, plan
         case execMode = "exec_mode"
         case archivedAt = "archived_at"
         case pinnedAt = "pinned_at"
@@ -596,6 +664,8 @@ struct TaskDetail: Codable, Identifiable, Sendable {
         ackedAt = (try? c.decode(Int.self, forKey: .ackedAt)) ?? 0
         steps = (try? c.decode([TaskStep].self, forKey: .steps)) ?? []
         turns = (try? c.decode([TaskTurn].self, forKey: .turns)) ?? []
+        events = (try? c.decode([TaskEvent].self, forKey: .events)) ?? []
+        attachments = (try? c.decode([UploadedAttachment].self, forKey: .attachments)) ?? []
         delivery = try? c.decode(TaskDelivery.self, forKey: .delivery)
         artifacts = (try? c.decode([ArtifactItem].self, forKey: .artifacts)) ?? []
         plan = try? c.decode(TaskPlan.self, forKey: .plan)
@@ -639,9 +709,10 @@ struct TaskTurn: Codable, Identifiable, Sendable {
     var execMode: String
     var verdict: String
     var at: Int
+    var attachments: [UploadedAttachment]
 
     enum CodingKeys: String, CodingKey {
-        case round, role, text, agent, verdict, at
+        case round, role, text, agent, verdict, at, attachments
         case execMode = "exec_mode"
     }
 
@@ -654,6 +725,7 @@ struct TaskTurn: Codable, Identifiable, Sendable {
         execMode = (try? c.decode(String.self, forKey: .execMode)) ?? ""
         verdict = (try? c.decode(String.self, forKey: .verdict)) ?? ""
         at = (try? c.decode(Int.self, forKey: .at)) ?? 0
+        attachments = (try? c.decode([UploadedAttachment].self, forKey: .attachments)) ?? []
     }
 }
 
@@ -862,6 +934,7 @@ struct AgentMessage: Codable, Identifiable, Sendable {
     var model: String
     var created: Int
     var cards: [AgentInlineCard]
+    var attachments: [UploadedAttachment]
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -872,9 +945,19 @@ struct AgentMessage: Codable, Identifiable, Sendable {
         model = (try? c.decode(String.self, forKey: .model)) ?? ""
         created = (try? c.decode(Int.self, forKey: .created)) ?? 0
         cards = (try? c.decode([AgentInlineCard].self, forKey: .cards)) ?? []
+        attachments = (try? c.decode([UploadedAttachment].self, forKey: .attachments)) ?? []
     }
 
-    init(id: String = UUID().uuidString, role: String, content: String, runtime: String = "", model: String = "", created: Int = Int(Date().timeIntervalSince1970), cards: [AgentInlineCard] = []) {
+    init(
+        id: String = UUID().uuidString,
+        role: String,
+        content: String,
+        runtime: String = "",
+        model: String = "",
+        created: Int = Int(Date().timeIntervalSince1970),
+        cards: [AgentInlineCard] = [],
+        attachments: [UploadedAttachment] = []
+    ) {
         self.id = id
         self.role = role
         self.content = content
@@ -882,6 +965,7 @@ struct AgentMessage: Codable, Identifiable, Sendable {
         self.model = model
         self.created = created
         self.cards = cards
+        self.attachments = attachments
     }
 }
 
@@ -930,6 +1014,47 @@ struct AgentInlineCard: Codable, Identifiable, Sendable {
     }
 }
 
+struct ProposalPayload: Codable, Sendable {
+    var name: String
+    var title: String
+    var summary: String
+    var locator: String
+    var connector: String
+    var provider: String
+    var instructions: String
+    var authState: String
+    var authHint: String
+    var preview: String
+    var line: String
+    var serverName: String
+    var toolName: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, title, summary, locator, connector, provider, instructions, preview, line
+        case authState = "auth_state"
+        case authHint = "auth_hint"
+        case serverName = "server_name"
+        case toolName = "tool_name"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        locator = (try? c.decode(String.self, forKey: .locator)) ?? ""
+        connector = (try? c.decode(String.self, forKey: .connector)) ?? ""
+        provider = (try? c.decode(String.self, forKey: .provider)) ?? ""
+        instructions = (try? c.decode(String.self, forKey: .instructions)) ?? ""
+        authState = (try? c.decode(String.self, forKey: .authState)) ?? ""
+        authHint = (try? c.decode(String.self, forKey: .authHint)) ?? ""
+        preview = (try? c.decode(String.self, forKey: .preview)) ?? ""
+        line = (try? c.decode(String.self, forKey: .line)) ?? ""
+        serverName = (try? c.decode(String.self, forKey: .serverName)) ?? ""
+        toolName = (try? c.decode(String.self, forKey: .toolName)) ?? ""
+    }
+}
+
 struct AgentProposal: Codable, Identifiable, Sendable {
     var id: String
     var kind: String
@@ -937,16 +1062,66 @@ struct AgentProposal: Codable, Identifiable, Sendable {
     var line: String
     var title: String
     var summary: String
+    var payload: ProposalPayload?
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
         kind = (try? c.decode(String.self, forKey: .kind)) ?? ""
         status = (try? c.decode(String.self, forKey: .status)) ?? "pending"
-        line = (try? c.decode(String.self, forKey: .line)) ?? "personal"
-        title = (try? c.decode(String.self, forKey: .title)) ?? "待确认提案"
+        line = (try? c.decode(String.self, forKey: .line)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
         summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        payload = try? c.decode(ProposalPayload.self, forKey: .payload)
     }
+
+    var effectiveLine: String {
+        if let pl = payload?.line, !pl.isEmpty { return pl }
+        return line
+    }
+
+    var displayTitle: String {
+        if let p = payload {
+            if !p.name.isEmpty { return p.name }
+            if !p.title.isEmpty { return p.title }
+            if !p.toolName.isEmpty { return p.toolName }
+        }
+        return title.isEmpty ? "待确认提案" : title
+    }
+
+    var displaySubtitle: String {
+        if let p = payload {
+            if !p.locator.isEmpty { return p.locator }
+            if !p.summary.isEmpty { return p.summary }
+            if !p.instructions.isEmpty { return p.instructions }
+            if !p.preview.isEmpty { return p.preview }
+            if !p.authHint.isEmpty { return p.authHint }
+        }
+        return summary
+    }
+
+    var kindBadgeTitle: String {
+        switch kind {
+        case "knowledge_proposal": return "知识库接入"
+        case "goal_proposal": return "长期目标"
+        case "schedule_proposal": return "定时任务"
+        case "mcp_tool_proposal": return "MCP 写操作"
+        default: return "待确认提案"
+        }
+    }
+
+    var confirmButtonTitle: String {
+        switch kind {
+        case "knowledge_proposal": return "确认接入"
+        case "goal_proposal": return "确认立项"
+        case "schedule_proposal": return "确认创建"
+        case "mcp_tool_proposal": return "确认执行"
+        default: return "确认并派工"
+        }
+    }
+
+    var isConfirmed: Bool { status == "confirmed" || status == "done" }
+    var isDismissed: Bool { status == "dismissed" || status == "cancelled" }
 }
 
 // MARK: - Secondary Modules (Goals, Schedules, Knowledge, Artifacts, Terminal)
@@ -1250,6 +1425,30 @@ struct PairCodeResponse: Codable, Sendable {
 // MARK: - Helpers
 
 enum TextClean {
+    static let maxAttachments = 12
+
+    static let autoAttachmentPlaceholders: Set<String> = [
+        "结合附带文件与图片补充处理",
+        "结合附带文件与图片继续处理",
+        "结合附带图片补充处理",
+        "结合附带图片继续处理",
+        "分析所附文件与图片内容并给出结论",
+        "分析所附图片内容并给出结论",
+        "请分析附带图片",
+    ]
+
+    static func cleanUserDisplayText(_ raw: String, hasAttachments: Bool) -> String {
+        var text = raw
+        if let range = text.range(of: #"\n\n---\n(?:延续参考对话|延续参考任务)："#, options: .regularExpression) {
+            text = String(text[..<range.lowerBound])
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hasAttachments && autoAttachmentPlaceholders.contains(trimmed) {
+            return ""
+        }
+        return trimmed
+    }
+
     static func markdownPreview(_ raw: String, maxLength: Int = 120) -> String {
         let lines = raw.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1280,6 +1479,7 @@ enum TextClean {
     static func agentDisplayName(_ raw: String) -> String {
         switch raw.lowercased() {
         case "", "auto": return "自动调度"
+        case "chat": return "对话助手"
         case "antigravity": return "Antigravity"
         case "codex": return "Codex"
         case "claude": return "Claude Code"

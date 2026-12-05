@@ -10,14 +10,15 @@ enum MainTab: Hashable {
 struct ContentView: View {
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab: MainTab = .inbox
+    @State private var selectedTab: MainTab = .chat
     @State private var quickPairCode: String = ""
     @State private var isSubmittingCode = false
+    @FocusState private var isPairCodeFocused: Bool
 
     var body: some View {
         @Bindable var conn = store.connection
 
-        ZStack(alignment: .bottom) {
+        ZStack(alignment: .top) {
             Group {
                 if conn.profile == nil {
                     onboardingView
@@ -30,8 +31,9 @@ struct ContentView: View {
 
             if let notice = store.toast {
                 ToastOverlayView(notice: notice)
-                    .padding(.bottom, conn.isConnectedAndPaired ? 64 : 24)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
                     .zIndex(99)
             }
         }
@@ -63,9 +65,17 @@ struct ContentView: View {
             if let idx = args.firstIndex(of: "--veeco-sim-tab"), idx + 1 < args.count {
                 switch args[idx + 1] {
                 case "chat": selectedTab = .chat
+                case "inbox": selectedTab = .inbox
                 case "deliveries": selectedTab = .deliveries
                 case "terminal": selectedTab = .terminal
-                default: selectedTab = .inbox
+                default: selectedTab = .chat
+                }
+            }
+            if let idx = args.firstIndex(of: "--veeco-sim-task"), idx + 1 < args.count {
+                let tid = args[idx + 1]
+                if !tid.isEmpty {
+                    selectedTab = .chat
+                    store.openTaskInChat(id: tid)
                 }
             }
             #endif
@@ -82,18 +92,18 @@ struct ContentView: View {
             }
 
             TabView(selection: $selectedTab) {
+                ChatTabView()
+                    .tag(MainTab.chat)
+                    .tabItem {
+                        Label("对话", systemImage: "bubble.left.and.bubble.right")
+                    }
+
                 InboxView()
                     .tag(MainTab.inbox)
                     .tabItem {
                         Label("待拍板", systemImage: "tray.full")
                     }
                     .badge(store.decisionCount)
-
-                ChatTabView()
-                    .tag(MainTab.chat)
-                    .tabItem {
-                        Label("对话", systemImage: "bubble.left.and.bubble.right")
-                    }
 
                 DeliveriesView()
                     .tag(MainTab.deliveries)
@@ -176,6 +186,7 @@ struct ContentView: View {
                         TextField("输入一次性配对码", text: $quickPairCode)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .focused($isPairCodeFocused)
                             .font(.body.monospaced())
                             .padding(.horizontal, 14)
                             .frame(height: 48)
@@ -236,6 +247,8 @@ struct ContentView: View {
                 }
                 .padding(22)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnTap()
             .background(VeecoPalette.canvas)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -243,6 +256,13 @@ struct ContentView: View {
                         store.connection.unbindProfile()
                     }
                     .font(.subheadline)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起") {
+                        isPairCodeFocused = false
+                        KeyboardHelper.dismiss()
+                    }
                 }
             }
         }

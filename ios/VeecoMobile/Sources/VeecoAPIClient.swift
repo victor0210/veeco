@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 enum VeecoAPIError: LocalizedError, Sendable {
     case notConnected
@@ -288,15 +289,55 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/task/action", method: "POST", body: payload)
     }
 
-    func followupTask(id: String, prompt: String, revision: Int, agent: String? = nil, execMode: String? = nil) async throws {
+    func followupTask(
+        id: String,
+        prompt: String,
+        revision: Int,
+        agent: String? = nil,
+        execMode: String? = nil,
+        planMode: Bool = false,
+        attachmentIDs: [String] = []
+    ) async throws {
         var payload: [String: Any] = [
             "id": id,
             "prompt": prompt,
             "revision": revision,
+            "plan_mode": planMode,
         ]
         if let agent, !agent.isEmpty { payload["agent"] = agent }
         if let execMode, !execMode.isEmpty { payload["exec_mode"] = execMode }
+        if !attachmentIDs.isEmpty { payload["attachment_ids"] = attachmentIDs }
         _ = try await performRaw(path: "/api/task/followup", method: "POST", body: payload)
+    }
+
+    func supplementTask(
+        id: String,
+        revision: Int,
+        body: String,
+        attachmentIDs: [String] = [],
+        interrupt: Bool = true
+    ) async throws -> Bool {
+        var payload: [String: Any] = [
+            "id": id,
+            "revision": revision,
+            "action": "material",
+            "body": body,
+            "interrupt": interrupt,
+        ]
+        if !attachmentIDs.isEmpty {
+            payload["attachment_ids"] = attachmentIDs
+        }
+        let (data, _) = try await performRaw(path: "/api/task/action", method: "POST", body: payload)
+        let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return (obj["interrupted"] as? Bool) ?? false
+    }
+
+    func stopTask(id: String, revision: Int) async throws {
+        _ = try await performRaw(
+            path: "/api/task/action",
+            method: "POST",
+            body: ["id": id, "revision": revision, "action": "stop"]
+        )
     }
 
     func enqueueMessage(taskId: String, text: String) async throws {
@@ -336,19 +377,94 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/item/delete", method: "POST", body: ["kind": kind, "id": id])
     }
 
-    func uploadImage(line: String, filename: String, data: Data) async throws -> String {
-        let b64 = "data:image/jpeg;base64," + data.base64EncodedString()
+    func uploadImage(line: String, filename: String, data: Data) async throws -> UploadedAttachment {
+        let prepared = Self.prepareImageDataForUpload(data, originalName: filename)
+        let b64 = "data:\(prepared.mime);base64," + prepared.data.base64EncodedString()
         let (respData, _) = try await performRaw(
             path: "/api/office/upload",
             method: "POST",
-            body: ["line": line, "filename": filename, "data_base64": b64],
+            body: ["line": line, "filename": prepared.filename, "data_base64": b64],
             timeout: 45
         )
+        if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
+            return decoded
+        }
         let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
         guard let aid = obj["id"] as? String, !aid.isEmpty else {
             throw VeecoAPIError.serverError(status: 500, message: "上传未返回附件 ID")
         }
-        return aid
+        return UploadedAttachment(
+            id: aid,
+            filename: (obj["filename"] as? String) ?? prepared.filename,
+            mime: (obj["mime"] as? String) ?? prepared.mime,
+            kind: "image",
+            size: prepared.data.count,
+            url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)"
+        )
+    }
+
+    /// Ensure PNG/JPEG/WEBP/GIF magic bytes & <= 5MB limit (auto-transcodes iPhone HEIC & huge camera shots to JPEG).
+    private static func prepareImageDataForUpload(_ raw: Data, originalName: String) -> (data: Data, mime: String, filename: String) {
+        let maxBytes = 4_800_000
+        let detected = detectSafeImageFormat(raw)
+        if let detected, raw.count <= maxBytes {
+            let name = originalName.isEmpty ? "photo\(detected.ext)" : originalName
+            return (raw, detected.mime, name)
+        }
+        if let uiImage = UIImage(data: raw) {
+            let resized = downscaleImageIfNeeded(uiImage, maxDimension: 2560)
+            for quality in [CGFloat(0.86), 0.72, 0.56] {
+                if let jpeg = resized.jpegData(compressionQuality: quality), jpeg.count <= maxBytes {
+                    let stem = (originalName as NSString).deletingPathExtension
+                    let cleanName = (stem.isEmpty ? "photo" : stem) + ".jpg"
+                    return (jpeg, "image/jpeg", cleanName)
+                }
+            }
+            let smaller = downscaleImageIfNeeded(uiImage, maxDimension: 1600)
+            if let jpeg = smaller.jpegData(compressionQuality: 0.65) {
+                return (jpeg, "image/jpeg", "photo.jpg")
+            }
+        }
+        let fallbackMime = detected?.mime ?? "image/jpeg"
+        return (raw, fallbackMime, originalName.isEmpty ? "photo.jpg" : originalName)
+    }
+
+    private static func detectSafeImageFormat(_ data: Data) -> (mime: String, ext: String)? {
+        guard data.count >= 12 else { return nil }
+        let bytes = [UInt8](data.prefix(12))
+        if bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
+            return ("image/png", ".png")
+        }
+        if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return ("image/jpeg", ".jpg")
+        }
+        if bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 {
+            return ("image/gif", ".gif")
+        }
+        if bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+            return ("image/webp", ".webp")
+        }
+        return nil
+    }
+
+    private static func downscaleImageIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension, longest > 0 else { return image }
+        let scale = maxDimension / longest
+        let target = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: target, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+
+    func fetchAuthenticatedData(path: String) async throws -> Data {
+        let (data, _) = try await performRaw(path: path, timeout: 45)
+        return data
     }
 
     // MARK: - Workflows
@@ -395,7 +511,8 @@ final class VeecoAPIClient: @unchecked Sendable {
         line: String,
         message: String,
         agent: String,
-        createNew: Bool
+        createNew: Bool,
+        attachmentIDs: [String] = []
     ) async throws -> AgentChatResponse {
         var payload: [String: Any] = [
             "message": message,
@@ -407,8 +524,11 @@ final class VeecoAPIClient: @unchecked Sendable {
         if let threadId, !threadId.isEmpty {
             payload["thread_id"] = threadId
         }
-        if agent == "local" {
+        if agent == "local" || agent == "chat" {
             payload["provider_id"] = "chat"
+        }
+        if !attachmentIDs.isEmpty {
+            payload["attachment_ids"] = attachmentIDs
         }
         let (data, _) = try await performRaw(path: "/api/agent/chat", method: "POST", body: payload, timeout: 120)
         struct WireResp: Codable {

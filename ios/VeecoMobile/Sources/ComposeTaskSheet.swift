@@ -11,10 +11,11 @@ struct ComposeTaskSheet: View {
     @State private var approvalMode: ApprovalMode = .turbo
     @State private var priority: Int = 1
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var uploadedAttachmentIDs: [String] = []
+    @State private var uploadedAttachments: [UploadedAttachment] = []
     @State private var isUploading = false
     @State private var isSubmitting = false
     @State private var requestID = UUID().uuidString
+    @FocusState private var isBodyFocused: Bool
 
     enum ApprovalMode: String, CaseIterable, Identifiable {
         case turbo
@@ -63,6 +64,7 @@ struct ComposeTaskSheet: View {
                 Section("任务指令") {
                     TextEditor(text: $promptBody)
                         .frame(minHeight: 110)
+                        .focused($isBodyFocused)
                         .overlay(alignment: .topLeading) {
                             if promptBody.isEmpty {
                                 Text("描述你想交办的工作、问题或材料…")
@@ -73,16 +75,19 @@ struct ComposeTaskSheet: View {
                             }
                         }
 
-                    let attCount = uploadedAttachmentIDs.count
+                    let attCount = uploadedAttachments.count
+                    let remaining = max(0, TextClean.maxAttachments - attCount)
                     let uploadingNow = isUploading
                     PhotosPicker(
                         selection: $selectedPhotos,
-                        maxSelectionCount: 4,
+                        maxSelectionCount: max(1, remaining),
                         matching: .images
                     ) {
                         HStack {
                             Label(
-                                attCount == 0 ? "附带图片（最多 4 张）" : "已附带 \(attCount) 张图片",
+                                attCount == 0
+                                    ? "附带图片（最多 \(TextClean.maxAttachments) 张）"
+                                    : "已附带 \(attCount) / \(TextClean.maxAttachments) 张图片",
                                 systemImage: "photo.on.rectangle"
                             )
                             Spacer()
@@ -91,8 +96,38 @@ struct ComposeTaskSheet: View {
                             }
                         }
                     }
+                    .disabled(remaining == 0 || uploadingNow)
                     .onChange(of: selectedPhotos) { _, items in
-                        Task { await uploadSelectedPhotos(items) }
+                        guard !items.isEmpty else { return }
+                        Task {
+                            await uploadSelectedPhotos(items)
+                            selectedPhotos = []
+                        }
+                    }
+
+                    if !uploadedAttachments.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(uploadedAttachments) { att in
+                                    ZStack(alignment: .topTrailing) {
+                                        AuthenticatedRemoteImage(path: att.resolvedPath, contentMode: .fill)
+                                            .frame(width: 56, height: 56)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        Button {
+                                            uploadedAttachments.removeAll { $0.id == att.id }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 16))
+                                                .symbolRenderingMode(.palette)
+                                                .foregroundStyle(Color(.systemBackground), Color.primary.opacity(0.82))
+                                        }
+                                        .offset(x: 4, y: -4)
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.top, 5)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -151,6 +186,7 @@ struct ComposeTaskSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("新建任务")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -162,7 +198,14 @@ struct ComposeTaskSheet: View {
                         Task { await submit() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(isSubmitting || isUploading || (promptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && uploadedAttachmentIDs.isEmpty))
+                    .disabled(isSubmitting || isUploading || (promptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && uploadedAttachments.isEmpty))
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起") {
+                        isBodyFocused = false
+                        KeyboardHelper.dismiss()
+                    }
                 }
             }
             .onAppear {
@@ -175,25 +218,36 @@ struct ComposeTaskSheet: View {
 
     private func uploadSelectedPhotos(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
+        let slotsLeft = max(0, TextClean.maxAttachments - uploadedAttachments.count)
+        guard slotsLeft > 0 else {
+            store.showToast("单条任务最多附带 \(TextClean.maxAttachments) 张图片", isError: true)
+            return
+        }
         isUploading = true
         defer { isUploading = false }
-        var ids: [String] = []
-        for (index, item) in items.enumerated() {
+        var added = 0
+        for (index, item) in items.prefix(slotsLeft).enumerated() {
             if let data = try? await item.loadTransferable(type: Data.self) {
-                if let aid = try? await store.api.uploadImage(line: effectiveLine, filename: "ios_\(index + 1).jpg", data: data) {
-                    ids.append(aid)
+                do {
+                    let att = try await store.api.uploadImage(line: effectiveLine, filename: "ios_\(uploadedAttachments.count + index + 1).jpg", data: data)
+                    uploadedAttachments.append(att)
+                    added += 1
+                } catch {
+                    store.showToast(error.localizedDescription, isError: true)
                 }
             }
         }
-        uploadedAttachmentIDs = ids
+        if added > 0 { Haptics.light() }
     }
 
     private func submit() async {
+        isBodyFocused = false
+        KeyboardHelper.dismiss()
         let raw = promptBody.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = raw.isEmpty ? "分析所附图片内容并给出结论" : raw
-        let firstLine = body.components(separatedBy: .newlines).first?
+        let firstLine = raw.components(separatedBy: .newlines).first?
             .trimmingCharacters(in: CharacterSet(charactersIn: "#*- ")) ?? ""
-        let title = firstLine.count > 36 ? String(firstLine.prefix(35)) + "…" : (firstLine.isEmpty ? "移动端交办任务" : firstLine)
+        let title = firstLine.count > 36 ? String(firstLine.prefix(35)) + "…" : (firstLine.isEmpty ? "图片交办任务" : firstLine)
 
         isSubmitting = true
         defer { isSubmitting = false }
@@ -207,7 +261,7 @@ struct ComposeTaskSheet: View {
                 planMode: approvalMode == .plan,
                 priority: priority,
                 runImmediately: approvalMode != .review,
-                attachmentIDs: uploadedAttachmentIDs,
+                attachmentIDs: uploadedAttachments.map(\.id),
                 requestID: requestID
             )
             Haptics.success()

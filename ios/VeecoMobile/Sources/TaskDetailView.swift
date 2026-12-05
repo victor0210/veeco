@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -106,6 +107,8 @@ struct CandidateDetailView: View {
 
 struct TaskDetailView: View {
     let taskID: String
+    var embeddedInChat: Bool = false
+
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
@@ -114,18 +117,89 @@ struct TaskDetailView: View {
     @State private var errorMessage = ""
     @State private var followupText = ""
     @State private var isSendingFollowup = false
+    @State private var isStopping = false
+    @State private var runningSendMode: RunningSendMode = .steer
+    @State private var followupAgent: String = ""
+    @State private var followupExecMode: FollowupExecMode = .turbo
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var pendingAttachments: [UploadedAttachment] = []
+    @State private var isUploadingAttachments = false
+
     @State private var customQuestionAnswer = ""
     @State private var planFeedback = ""
     @State private var showPlanRevise = false
-    @State private var showSteps = false
+    @State private var showArtifactsSheet = false
+    @State private var showStepsSheet = false
     @State private var showDeleteAlert = false
-    @State private var previewArtifact: ArtifactItem?
     @State private var liveStreamLine: String = ""
     @State private var liveStreamText: String = ""
     @State private var elapsedSeconds: Int = 0
+    @State private var hasScrolledInitially = false
+
+    @FocusState private var isFollowupFocused: Bool
+
+    enum RunningSendMode: String, CaseIterable, Identifiable {
+        case steer
+        case queue
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .steer: return "立即插话"
+            case .queue: return "排队续接"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .steer: return "bolt.fill"
+            case .queue: return "text.append"
+            }
+        }
+    }
+
+    enum FollowupExecMode: String, CaseIterable, Identifiable {
+        case turbo
+        case plan
+        case sandbox
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .turbo: return "自动推进"
+            case .plan: return "先规划确认"
+            case .sandbox: return "沙盒只读"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .turbo: return "bolt.fill"
+            case .plan: return "list.clipboard"
+            case .sandbox: return "lock.shield"
+            }
+        }
+    }
+
+    private struct TimelineEntry: Identifiable {
+        let id: String
+        let role: String // "user", "assistant", "supplement"
+        let text: String
+        let attachments: [UploadedAttachment]
+        let agent: String
+        let at: Int
+        let sortTime: Int
+        let sortOrder: Int
+    }
 
     private var liveStreamKey: String {
         "\(taskID)-\(detail?.isRunning == true)-\(detail?.revision ?? 0)"
+    }
+
+    /// Watches the store's polled task summary so detail reloads immediately whenever Mac finishes/updates a turn.
+    private var storeTaskSyncKey: String {
+        guard let summary = store.state.tasks.first(where: { $0.id == taskID }) else { return "" }
+        return "\(summary.status)-\(summary.revision)-\(summary.updated)-\(summary.turnsCount)-\(summary.artifactsCount)-\(summary.queuedMessages.count)-\(summary.ackedAt)"
+    }
+
+    private var canSendFollowup: Bool {
+        !followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
     }
 
     var body: some View {
@@ -148,17 +222,53 @@ struct TaskDetailView: View {
                 }
             }
         }
-        .navigationTitle(detail?.title ?? "任务详情")
+        .modifier(ConditionalNavTitleModifier(enabled: !embeddedInChat, title: detail?.title ?? "任务详情"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(embeddedInChat ? (isFollowupFocused ? .hidden : .visible) : .hidden, for: .tabBar)
         .toolbar {
-            if let detail {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let detail, !detail.artifacts.isEmpty {
+                    Button {
+                        Haptics.light()
+                        isFollowupFocused = false
+                        KeyboardHelper.dismiss()
+                        showArtifactsSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder")
+                                .font(.subheadline.weight(.medium))
+                            Text("\(detail.artifacts.count)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                    }
+                    .accessibilityLabel("查看 \(detail.artifacts.count) 个产物文件")
+                }
+                if let detail {
                     taskActionMenu(detail)
                 }
             }
         }
         .task(id: taskID) {
+            hasScrolledInitially = false
             await loadDetail()
+            #if targetEnvironment(simulator)
+            let args = ProcessInfo.processInfo.arguments
+            if let idx = args.firstIndex(of: "--veeco-sim-draft"), idx + 1 < args.count {
+                followupText = args[idx + 1]
+            }
+            if args.contains("--veeco-sim-focus") {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                isFollowupFocused = true
+            }
+            if args.contains("--veeco-sim-artifacts") {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                showArtifactsSheet = true
+            }
+            #endif
+        }
+        .onChange(of: storeTaskSyncKey) { oldVal, newVal in
+            guard !newVal.isEmpty, oldVal != newVal else { return }
+            Task { await loadDetail() }
         }
         .task(id: liveStreamKey) {
             guard detail?.isRunning == true else {
@@ -170,14 +280,30 @@ struct TaskDetailView: View {
         }
         .task(id: liveStreamKey) {
             guard detail?.isRunning == true else { return }
+            var tick = 0
             while !Task.isCancelled && detail?.isRunning == true {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { break }
                 elapsedSeconds += 1
+                tick += 1
+                // Fallback sync every 4s in case SSE closed early or missed a turn transition
+                if tick % 4 == 0 {
+                    await loadDetail()
+                }
             }
         }
-        .sheet(item: $previewArtifact) { art in
-            ArtifactPreviewSheet(artifact: art)
+        .sheet(isPresented: $showArtifactsSheet) {
+            TaskArtifactsSheet(
+                taskTitle: detail?.title ?? "产物文件",
+                artifacts: detail?.artifacts ?? []
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showStepsSheet) {
+            TaskStepsSheet(steps: detail?.steps ?? [])
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .alert("确认删除此任务？", isPresented: $showDeleteAlert) {
             Button("取消", role: .cancel) {}
@@ -189,72 +315,183 @@ struct TaskDetailView: View {
         }
     }
 
+    private func buildTimeline(_ detail: TaskDetail) -> [TimelineEntry] {
+        var entries: [TimelineEntry] = []
+        if !detail.turns.isEmpty {
+            let userRounds = detail.turns.filter { $0.role == "user" }
+            for (idx, turn) in detail.turns.enumerated() {
+                var atts = turn.attachments
+                if turn.role == "user" && turn.round == 1 && atts.isEmpty && userRounds.count <= 1 && !detail.attachments.isEmpty {
+                    atts = detail.attachments
+                }
+                entries.append(
+                    TimelineEntry(
+                        id: "turn-\(turn.round)-\(turn.role)-\(idx)",
+                        role: turn.role,
+                        text: turn.text,
+                        attachments: atts,
+                        agent: turn.agent,
+                        at: turn.at,
+                        sortTime: turn.at > 0 ? turn.at : (detail.created + idx),
+                        sortOrder: idx * 10
+                    )
+                )
+            }
+        } else {
+            if !detail.body.isEmpty || !detail.attachments.isEmpty {
+                entries.append(
+                    TimelineEntry(
+                        id: "initial-body",
+                        role: "user",
+                        text: detail.body,
+                        attachments: detail.attachments,
+                        agent: detail.agent,
+                        at: detail.created,
+                        sortTime: detail.created,
+                        sortOrder: 0
+                    )
+                )
+            }
+            if let deliv = detail.delivery, !deliv.body.isEmpty {
+                entries.append(
+                    TimelineEntry(
+                        id: "initial-delivery",
+                        role: "assistant",
+                        text: deliv.body,
+                        attachments: [],
+                        agent: detail.agent,
+                        at: deliv.created,
+                        sortTime: max(deliv.created, detail.created + 1),
+                        sortOrder: 10
+                    )
+                )
+            }
+        }
+
+        // Include material supplement events (aligned with Web static/agent.js)
+        let supplements = detail.events.filter { ev in
+            guard ev.kind == "material" else { return false }
+            let b = ev.body
+            return !b.hasPrefix("验收返工：") && !b.hasPrefix("【用户已批准执行方案】")
+        }
+        for (idx, ev) in supplements.enumerated() {
+            entries.append(
+                TimelineEntry(
+                    id: "sup-\(ev.id)-\(idx)",
+                    role: "supplement",
+                    text: ev.body,
+                    attachments: ev.attachments,
+                    agent: "",
+                    at: ev.created,
+                    sortTime: ev.created,
+                    sortOrder: 500 + idx
+                )
+            )
+        }
+
+        entries.sort { lhs, rhs in
+            if lhs.sortTime != rhs.sortTime { return lhs.sortTime < rhs.sortTime }
+            return lhs.sortOrder < rhs.sortOrder
+        }
+        return entries
+    }
+
     private func contentView(_ detail: TaskDetail) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    headerStrip(detail)
+        let timeline = buildTimeline(detail)
 
-                    // 1. Minimal 2-line inline live status when running (VEECO-UI-004)
-                    if detail.isRunning {
-                        liveRunningStrip(detail)
+        return VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        headerStrip(detail)
+
+                        // 1. Conversation Turns + Material Supplements
+                        ForEach(timeline) { entry in
+                            timelineRow(entry)
+                                .id(entry.id)
+                        }
+
+                        // 2. Plan Confirmation Card
+                        if detail.isPlanConfirm, let plan = detail.plan {
+                            planConfirmCard(detail: detail, plan: plan)
+                        }
+
+                        // 3. Pending Agent Question Card
+                        if detail.isQuestion, let q = detail.pendingQuestion {
+                            agentQuestionCard(detail: detail, question: q)
+                        }
+
+                        // 4. Live Status & Streaming Output (placed naturally at the bottom of the stream, matching Web)
+                        if detail.isRunning {
+                            liveRunningStrip(detail)
+                        }
+
+                        if detail.isRunning && !liveStreamText.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                MarkdownContentView(markdown: liveStreamText)
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text("实时输出中…")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+
+                        // 5. Unacked Delivery Banner
+                        if detail.isUnackedDelivery {
+                            unackedDeliveryBanner(detail)
+                        }
+
+                        // 6. Queued follow-up messages
+                        if !detail.queuedMessages.isEmpty {
+                            queuedMessagesSection(detail.queuedMessages)
+                        }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("bottom-anchor")
                     }
-
-                    // 2. Plan Confirmation Card
-                    if detail.isPlanConfirm, let plan = detail.plan {
-                        planConfirmCard(detail: detail, plan: plan)
+                    .padding(16)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .dismissKeyboardOnTap()
+                .refreshable {
+                    await loadDetail()
+                }
+                .onAppear {
+                    if !hasScrolledInitially {
+                        hasScrolledInitially = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        }
                     }
-
-                    // 3. Pending Agent Question Card
-                    if detail.isQuestion, let q = detail.pendingQuestion {
-                        agentQuestionCard(detail: detail, question: q)
+                }
+                .onChange(of: timeline.count) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
-
-                    // 4. Unacked Delivery Banner
-                    if detail.isUnackedDelivery {
-                        unackedDeliveryBanner(detail)
+                }
+                .onChange(of: detail.isRunning) { _, running in
+                    if running {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        }
                     }
-
-                    // 5. Conversation Turns (or original prompt + delivery)
-                    turnsSection(detail)
-
-                    // 5b. Live streaming token output while task is executing
-                    if detail.isRunning && !liveStreamText.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            MarkdownContentView(markdown: liveStreamText)
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                Text("实时输出中…")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                }
+                .onChange(of: isFollowupFocused) { _, focused in
+                    if focused {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("bottom-anchor", anchor: .bottom)
                             }
                         }
                     }
-
-                    // 6. Artifacts list
-                    if !detail.artifacts.isEmpty {
-                        artifactsSection(detail.artifacts)
-                    }
-
-                    // 7. Collapsible Execution Steps (VEECO-UI-007)
-                    if !detail.steps.isEmpty {
-                        stepsDisclosure(detail.steps)
-                    }
-
-                    // 8. Queued follow-up messages
-                    if !detail.queuedMessages.isEmpty {
-                        queuedMessagesSection(detail.queuedMessages)
-                    }
                 }
-                .padding(16)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable {
-                await loadDetail()
             }
 
-            // Sticky Follow-up / Queue Composer
+            // Sticky Web-aligned Follow-up / Steer / Queue Composer
             if !detail.isPlanConfirm && !detail.isQuestion {
                 followupComposer(detail)
             }
@@ -303,7 +540,74 @@ struct TaskDetailView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+        )
+    }
+
+    @ViewBuilder
+    private func timelineRow(_ entry: TimelineEntry) -> some View {
+        if entry.role == "user" || entry.role == "supplement" {
+            let visibleText = TextClean.cleanUserDisplayText(entry.text, hasAttachments: !entry.attachments.isEmpty)
+            VStack(alignment: .trailing, spacing: 6) {
+                if !entry.attachments.isEmpty {
+                    HStack {
+                        Spacer(minLength: 36)
+                        MessageAttachmentsView(attachments: entry.attachments, alignRight: true)
+                    }
+                }
+                if !visibleText.isEmpty {
+                    HStack {
+                        Spacer(minLength: 36)
+                        Text(visibleText)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .textSelection(.enabled)
+                    }
+                }
+                if entry.role == "supplement" {
+                    HStack {
+                        Spacer()
+                        Text(entry.at > 0 ? "补充说明 · \(TextClean.relativeTime(from: entry.at))" : "补充说明")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                MarkdownContentView(markdown: entry.text)
+                HStack(spacing: 8) {
+                    if !entry.agent.isEmpty {
+                        Text(TextClean.agentDisplayName(entry.agent))
+                    }
+                    if entry.at > 0 {
+                        Text("·")
+                        Text(TextClean.relativeTime(from: entry.at))
+                    }
+                    Spacer()
+                    Button {
+                        UIPasteboard.general.string = entry.text
+                        Haptics.light()
+                        store.showToast("已复制正文")
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            }
+        }
     }
 
     private func planConfirmCard(detail: TaskDetail, plan: TaskPlan) -> some View {
@@ -341,6 +645,7 @@ struct TaskDetailView: View {
                 if showPlanRevise {
                     TextField("填写修改意见…", text: $planFeedback, axis: .vertical)
                         .font(.subheadline)
+                        .focused($isFollowupFocused)
                         .padding(10)
                         .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
@@ -348,6 +653,8 @@ struct TaskDetailView: View {
                 HStack(spacing: 10) {
                     SecondaryCapsuleButton(title: showPlanRevise ? "提交修改意见" : "退回修改") {
                         if showPlanRevise {
+                            isFollowupFocused = false
+                            KeyboardHelper.dismiss()
                             Task { await submitPlanDecision(detail: detail, plan: plan, decision: "revise") }
                         } else {
                             withAnimation { showPlanRevise = true }
@@ -355,6 +662,8 @@ struct TaskDetailView: View {
                     }
                     Spacer()
                     PrimaryCapsuleButton(title: "批准并执行", systemImage: "checkmark") {
+                        isFollowupFocused = false
+                        KeyboardHelper.dismiss()
                         Task { await submitPlanDecision(detail: detail, plan: plan, decision: "approve") }
                     }
                 }
@@ -374,6 +683,8 @@ struct TaskDetailView: View {
                     VStack(spacing: 8) {
                         ForEach(Array(question.options.enumerated()), id: \.offset) { idx, opt in
                             Button {
+                                isFollowupFocused = false
+                                KeyboardHelper.dismiss()
                                 Task { await submitQuestionAnswer(detail: detail, answer: opt, optionIndex: idx) }
                             } label: {
                                 HStack {
@@ -398,12 +709,15 @@ struct TaskDetailView: View {
                 HStack(spacing: 8) {
                     TextField("输入自定义回复…", text: $customQuestionAnswer)
                         .font(.subheadline)
+                        .focused($isFollowupFocused)
                         .padding(.horizontal, 12)
                         .frame(height: 38)
                         .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     PrimaryCapsuleButton(title: "回复") {
                         let txt = customQuestionAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !txt.isEmpty else { return }
+                        isFollowupFocused = false
+                        KeyboardHelper.dismiss()
                         Task { await submitQuestionAnswer(detail: detail, answer: txt, optionIndex: nil) }
                     }
                 }
@@ -438,149 +752,6 @@ struct TaskDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private func turnsSection(_ detail: TaskDetail) -> some View {
-        if !detail.turns.isEmpty {
-            ForEach(detail.turns) { turn in
-                if turn.role == "user" {
-                    HStack {
-                        Spacer(minLength: 36)
-                        Text(turn.text)
-                            .font(.body)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .textSelection(.enabled)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        MarkdownContentView(markdown: turn.text)
-                        HStack(spacing: 8) {
-                            if !turn.agent.isEmpty {
-                                Text(TextClean.agentDisplayName(turn.agent))
-                            }
-                            if turn.at > 0 {
-                                Text("·")
-                                Text(TextClean.relativeTime(from: turn.at))
-                            }
-                            Spacer()
-                            Button {
-                                UIPasteboard.general.string = turn.text
-                                Haptics.light()
-                                store.showToast("已复制正文")
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    }
-                }
-            }
-        } else {
-            if !detail.body.isEmpty {
-                HStack {
-                    Spacer(minLength: 36)
-                    Text(detail.body)
-                        .font(.body)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .textSelection(.enabled)
-                }
-            }
-            if let deliv = detail.delivery, !deliv.body.isEmpty {
-                MarkdownContentView(markdown: deliv.body)
-            }
-        }
-    }
-
-    private func artifactsSection(_ items: [ArtifactItem]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("产物文件 (\(items.count))")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, art in
-                    Button {
-                        Haptics.light()
-                        previewArtifact = art
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: art.isHTML ? "safari" : (art.isImage ? "photo" : "doc.text"))
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(art.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text("\(art.formattedSize) · \(art.isHTML ? "可交互原型" : art.kind)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                    }
-                    .buttonStyle(.plain)
-                    if idx < items.count - 1 {
-                        Divider().padding(.leading, 48)
-                    }
-                }
-            }
-            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
-            )
-        }
-    }
-
-    private func stepsDisclosure(_ steps: [TaskStep]) -> some View {
-        DisclosureGroup(isExpanded: $showSteps) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(steps) { step in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(step.phase.isEmpty ? "阶段 \(step.stage + 1)" : step.phase)
-                                .font(.caption.weight(.semibold))
-                            Text("· \(TextClean.agentDisplayName(step.agent))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if !step.verdict.isEmpty {
-                                StatusPill(text: step.verdict, tone: step.verdict == "pass" ? .ok : .neutral)
-                            }
-                        }
-                        if !step.output.isEmpty {
-                            Text(TextClean.markdownPreview(step.output, maxLength: 180))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-            .padding(.top, 8)
-        } label: {
-            Label("执行步骤与过程 (\(steps.count))", systemImage: "clock.arrow.circlepath")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
-        .padding(12)
-        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
     private func queuedMessagesSection(_ items: [QueuedMessage]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("排队中的补充指令 (\(items.count))")
@@ -602,58 +773,256 @@ struct TaskDetailView: View {
         }
     }
 
-    private func followupComposer(_ detail: TaskDetail) -> some View {
-        let placeholder = detail.isRunning ? "执行中排队插话（本轮结束后自动续接）…" : "继续追问或补充材料…"
-        let canSend = !followupText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    // MARK: - Unified Native Composer Card
 
-        return HStack(alignment: .bottom, spacing: 8) {
+    private func followupComposer(_ detail: TaskDetail) -> some View {
+        let placeholder: String = {
+            if detail.isRunning {
+                return runningSendMode == .steer
+                    ? "补充要求立即插话（支持附带图片）…"
+                    : "排队续接（本轮结束后自动继续）…"
+            }
+            return "继续追问、补充说明或附带图片…"
+        }()
+        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
+        let activeAgent = followupAgent.isEmpty ? detail.agent : followupAgent
+        let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments
+
+        return VStack(alignment: .leading, spacing: 0) {
+            ComposerAttachmentsStrip(
+                attachments: pendingAttachments,
+                isUploading: isUploadingAttachments,
+                horizontalPadding: 12
+            ) { removeID in
+                pendingAttachments.removeAll { $0.id == removeID }
+            }
+
             TextField(placeholder, text: $followupText, axis: .vertical)
                 .font(.body)
-                .lineLimit(1...4)
-                .padding(.vertical, 8)
-                .padding(.leading, 14)
+                .lineLimit(1...5)
+                .focused($isFollowupFocused)
+                .padding(.horizontal, 14)
+                .padding(.top, hasAttachments ? 6 : 11)
+                .padding(.bottom, 6)
 
-            Button {
-                Task { await submitFollowup(detail) }
-            } label: {
-                Group {
-                    if isSendingFollowup {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(Color(.systemBackground))
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(canSend ? Color(.systemBackground) : .secondary)
+            // Integrated Bottom Action Row
+            HStack(spacing: 6) {
+                PhotosPicker(
+                    selection: $selectedPhotos,
+                    maxSelectionCount: max(1, slotsLeft),
+                    matching: .images
+                ) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(slotsLeft > 0 ? .primary : .tertiary)
+                        .frame(width: 30, height: 30)
+                        .background(VeecoPalette.composerChipFill, in: Circle())
+                }
+                .disabled(slotsLeft == 0 || isUploadingAttachments)
+                .onChange(of: selectedPhotos) { _, items in
+                    guard !items.isEmpty else { return }
+                    Task {
+                        await uploadPickedPhotos(items, line: detail.line)
+                        selectedPhotos = []
                     }
                 }
-                .frame(width: 34, height: 34)
-                .background(canSend ? Color.primary : Color.primary.opacity(0.08), in: Circle())
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        if detail.isRunning {
+                            ForEach(RunningSendMode.allCases) { m in
+                                Button {
+                                    runningSendMode = m
+                                    Haptics.selection()
+                                } label: {
+                                    HStack(spacing: 3.5) {
+                                        Image(systemName: m.icon)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text(m.label)
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(runningSendMode == m ? Color(.systemBackground) : .primary)
+                                    .padding(.horizontal, 8.5)
+                                    .frame(height: 28)
+                                    .background(
+                                        runningSendMode == m ? Color.primary : VeecoPalette.composerChipFill,
+                                        in: Capsule()
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            Menu {
+                                ForEach(store.availableEngines.filter { $0 != "chat" && $0 != "local" }, id: \.self) { eng in
+                                    Button {
+                                        followupAgent = eng
+                                        Haptics.selection()
+                                    } label: {
+                                        Label(
+                                            TextClean.agentDisplayName(eng),
+                                            systemImage: activeAgent == eng ? "checkmark" : "sparkles"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                    Text(TextClean.agentDisplayName(activeAgent))
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 8)
+                                .frame(height: 28)
+                                .background(VeecoPalette.composerChipFill, in: Capsule())
+                            }
+
+                            Menu {
+                                ForEach(FollowupExecMode.allCases) { m in
+                                    Button {
+                                        followupExecMode = m
+                                        Haptics.selection()
+                                    } label: {
+                                        Label(m.label, systemImage: followupExecMode == m ? "checkmark" : m.icon)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: followupExecMode.icon)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                    Text(followupExecMode.label)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 8)
+                                .frame(height: 28)
+                                .background(VeecoPalette.composerChipFill, in: Capsule())
+                            }
+                        }
+                    }
+                }
+
+                if isFollowupFocused {
+                    Button {
+                        Haptics.light()
+                        isFollowupFocused = false
+                        KeyboardHelper.dismiss()
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(VeecoPalette.composerChipFill, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起键盘")
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+
+                if detail.isRunning && !canSendFollowup {
+                    Button {
+                        Task { await stopRunningTask(detail) }
+                    } label: {
+                        Group {
+                            if isStopping {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(Color(.systemBackground))
+                            } else {
+                                Image(systemName: "stop.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(Color(.systemBackground))
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .background(Color.primary, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isStopping)
+                    .accessibilityLabel("停止执行")
+                } else {
+                    Button {
+                        Task { await submitFollowup(detail) }
+                    } label: {
+                        Group {
+                            if isSendingFollowup {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(Color(.systemBackground))
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(canSendFollowup ? Color(.systemBackground) : .secondary)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                        .background(canSendFollowup ? Color.primary : Color.primary.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSendFollowup || isSendingFollowup || isUploadingAttachments)
+                    .accessibilityLabel("发送")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend || isSendingFollowup)
-            .padding(4)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 7)
         }
-        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(VeecoPalette.composerFill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(VeecoPalette.separator, lineWidth: 0.8)
+                .strokeBorder(
+                    isFollowupFocused ? VeecoPalette.composerFocusedBorder : VeecoPalette.composerBorder,
+                    lineWidth: 0.8
+                )
         )
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, isFollowupFocused ? 6 : 8)
         .background(Color(.systemBackground))
-        .overlay(alignment: .top) { Divider().opacity(0.5) }
+        .animation(.snappy(duration: 0.18), value: isFollowupFocused)
     }
 
     // MARK: - Toolbar Menu
 
     private func taskActionMenu(_ detail: TaskDetail) -> some View {
         Menu {
+            if !detail.artifacts.isEmpty {
+                Button {
+                    isFollowupFocused = false
+                    KeyboardHelper.dismiss()
+                    showArtifactsSheet = true
+                } label: {
+                    Label("产物文件 (\(detail.artifacts.count))", systemImage: "folder")
+                }
+            }
+
+            if !detail.steps.isEmpty {
+                Button {
+                    isFollowupFocused = false
+                    KeyboardHelper.dismiss()
+                    showStepsSheet = true
+                } label: {
+                    Label("执行步骤与过程 (\(detail.steps.count))", systemImage: "clock.arrow.circlepath")
+                }
+            }
+
+            if !detail.artifacts.isEmpty || !detail.steps.isEmpty {
+                Divider()
+            }
+
             if detail.isRunning {
                 Button {
-                    Task { await performTaskAction(detail, action: "pause") }
+                    Task { await stopRunningTask(detail) }
                 } label: {
-                    Label("暂停执行", systemImage: "pause.circle")
+                    Label("停止执行", systemImage: "stop.circle")
                 }
             } else if ["paused", "waiting", "blocked"].contains(detail.status) {
                 Button {
@@ -720,10 +1089,15 @@ struct TaskDetailView: View {
             let loaded = try await store.api.fetchTaskDetail(id: taskID)
             detail = loaded
             errorMessage = ""
+            if followupAgent.isEmpty && !loaded.agent.isEmpty {
+                followupAgent = loaded.agent
+            }
             if let liveSec = loaded.liveActivity?.elapsedSeconds, liveSec > 0 {
                 elapsedSeconds = max(elapsedSeconds, liveSec)
             } else if !loaded.isRunning {
                 elapsedSeconds = 0
+                liveStreamText = ""
+                liveStreamLine = ""
             }
             if let liveSummary = loaded.liveActivity?.summary, !liveSummary.isEmpty, liveStreamLine.isEmpty {
                 liveStreamLine = liveSummary
@@ -785,25 +1159,103 @@ struct TaskDetailView: View {
                     }
                 }
             }
+            // Stream ended normally; refresh to catch final state
+            await refreshDetailAndStore()
         } catch {
-            // Fall back silently to store polling
+            // Fall back to periodic detail polling
+        }
+    }
+
+    private func uploadPickedPhotos(_ items: [PhotosPickerItem], line: String) async {
+        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
+        guard slotsLeft > 0 else {
+            store.showToast("单条消息最多附带 \(TextClean.maxAttachments) 张图片", isError: true)
+            return
+        }
+        isUploadingAttachments = true
+        defer { isUploadingAttachments = false }
+        var added = 0
+        for (idx, item) in items.prefix(slotsLeft).enumerated() {
+            if let data = try? await item.loadTransferable(type: Data.self) {
+                do {
+                    let att = try await store.api.uploadImage(
+                        line: line,
+                        filename: "task_\(pendingAttachments.count + idx + 1).jpg",
+                        data: data
+                    )
+                    pendingAttachments.append(att)
+                    added += 1
+                } catch {
+                    store.showToast(error.localizedDescription, isError: true)
+                }
+            }
+        }
+        if added > 0 { Haptics.light() }
+    }
+
+    private func stopRunningTask(_ detail: TaskDetail) async {
+        guard !isStopping else { return }
+        isStopping = true
+        defer { isStopping = false }
+        do {
+            try await store.api.stopTask(id: detail.id, revision: detail.revision)
+            Haptics.light()
+            store.showToast("已停止任务执行")
+            await refreshDetailAndStore()
+        } catch {
+            Haptics.error()
+            store.showToast(error.localizedDescription, isError: true)
         }
     }
 
     private func submitFollowup(_ detail: TaskDetail) async {
-        let txt = followupText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !txt.isEmpty else { return }
+        let rawTrim = followupText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let atts = pendingAttachments
+        guard !rawTrim.isEmpty || !atts.isEmpty else { return }
+
+        isFollowupFocused = false
+        KeyboardHelper.dismiss()
         isSendingFollowup = true
         defer { isSendingFollowup = false }
+
         do {
             if detail.isRunning {
-                try await store.api.enqueueMessage(taskId: detail.id, text: txt)
-                store.showToast("已加入排队补充指令")
+                let isExplicitQueue = rawTrim.lowercased().hasPrefix("/queue")
+                let useQueue = (runningSendMode == .queue || isExplicitQueue) && atts.isEmpty
+                if useQueue {
+                    let qText = isExplicitQueue
+                        ? rawTrim.dropFirst(6).trimmingCharacters(in: .whitespacesAndNewlines)
+                        : rawTrim
+                    guard !qText.isEmpty else { return }
+                    try await store.api.enqueueMessage(taskId: detail.id, text: qText)
+                    store.showToast("已加入排队续接")
+                } else {
+                    let body = rawTrim.isEmpty ? "结合附带文件与图片补充处理" : rawTrim
+                    let interrupted = try await store.api.supplementTask(
+                        id: detail.id,
+                        revision: detail.revision,
+                        body: body,
+                        attachmentIDs: atts.map(\.id),
+                        interrupt: true
+                    )
+                    store.showToast(interrupted ? "已立即插话并带着补充内容重跑" : "已补充材料到当前任务")
+                }
             } else {
-                try await store.api.followupTask(id: detail.id, prompt: txt, revision: detail.revision)
-                store.showToast("已发送追问并继续推进")
+                let prompt = rawTrim.isEmpty ? "结合附带文件与图片继续处理" : rawTrim
+                let chosenAgent = followupAgent.isEmpty ? detail.agent : followupAgent
+                try await store.api.followupTask(
+                    id: detail.id,
+                    prompt: prompt,
+                    revision: detail.revision,
+                    agent: chosenAgent,
+                    execMode: followupExecMode == .sandbox ? "sandbox" : "full",
+                    planMode: followupExecMode == .plan,
+                    attachmentIDs: atts.map(\.id)
+                )
+                store.showToast(followupExecMode == .plan ? "已进入 Plan 只读调研" : "已发送追问并继续推进")
             }
             followupText = ""
+            pendingAttachments = []
             elapsedSeconds = 0
             liveStreamText = ""
             liveStreamLine = ""
@@ -858,8 +1310,13 @@ struct TaskDetailView: View {
             try await store.api.deleteItem(kind: "task", id: taskID)
             Haptics.warning()
             store.showToast("已删除任务")
+            if store.activeChatTaskID == taskID {
+                store.startNewThreadDraft()
+            }
             await store.refresh(force: true)
-            dismiss()
+            if !embeddedInChat {
+                dismiss()
+            }
         } catch {
             store.showToast(error.localizedDescription, isError: true)
         }
@@ -883,5 +1340,210 @@ struct TaskDetailView: View {
         if d.isPlanConfirm || d.isRunning { return .info }
         if d.isUnackedDelivery { return .ok }
         return .neutral
+    }
+}
+
+private struct ConditionalNavTitleModifier: ViewModifier {
+    let enabled: Bool
+    let title: String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.navigationTitle(title)
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Task Artifacts Sheet (On-Demand Drawer)
+
+private struct TaskArtifactsSheet: View {
+    let taskTitle: String
+    let artifacts: [ArtifactItem]
+    @Environment(\.dismiss) private var dismiss
+    @State private var previewArtifact: ArtifactItem?
+
+    private var protoItems: [ArtifactItem] {
+        artifacts.filter(\.isHTML)
+    }
+
+    private var imageItems: [ArtifactItem] {
+        artifacts.filter(\.isImage)
+    }
+
+    private var otherItems: [ArtifactItem] {
+        artifacts.filter { !$0.isImage && !$0.isHTML }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !protoItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("可交互原型 (\(protoItems.count))")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            VStack(spacing: 0) {
+                                ForEach(Array(protoItems.enumerated()), id: \.element.id) { idx, art in
+                                    artifactDocRow(art)
+                                    if idx < protoItems.count - 1 {
+                                        Divider().padding(.leading, 48)
+                                    }
+                                }
+                            }
+                            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+                            )
+                        }
+                    }
+
+                    if !imageItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("图片产物 (\(imageItems.count))")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+                            LazyVGrid(columns: cols, spacing: 10) {
+                                ForEach(imageItems) { art in
+                                    Button {
+                                        Haptics.light()
+                                        previewArtifact = art
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            AuthenticatedRemoteImage(path: art.rawUrl, contentMode: .fill)
+                                                .frame(height: 92)
+                                                .frame(maxWidth: .infinity)
+                                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            Text(art.name)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(6)
+                                        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    if !otherItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("文档与数据 (\(otherItems.count))")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            VStack(spacing: 0) {
+                                ForEach(Array(otherItems.enumerated()), id: \.element.id) { idx, art in
+                                    artifactDocRow(art)
+                                    if idx < otherItems.count - 1 {
+                                        Divider().padding(.leading, 48)
+                                    }
+                                }
+                            }
+                            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+                            )
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(VeecoPalette.canvas)
+            .navigationTitle("产物文件 (\(artifacts.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .sheet(item: $previewArtifact) { art in
+                ArtifactPreviewSheet(artifact: art)
+            }
+        }
+    }
+
+    private func artifactDocRow(_ art: ArtifactItem) -> some View {
+        Button {
+            Haptics.light()
+            previewArtifact = art
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: art.isHTML ? "safari" : "doc.text")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(art.name)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(art.formattedSize) · \(art.isHTML ? "可交互原型" : art.kind)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Task Steps Sheet (On-Demand Trace Viewer)
+
+private struct TaskStepsSheet: View {
+    let steps: [TaskStep]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(steps) { step in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(step.phase.isEmpty ? "阶段 \(step.stage + 1)" : step.phase)
+                                .font(.subheadline.weight(.semibold))
+                            Text("· \(TextClean.agentDisplayName(step.agent))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if !step.verdict.isEmpty {
+                                StatusPill(text: step.verdict, tone: step.verdict == "pass" ? .ok : .neutral)
+                            }
+                        }
+                        if !step.output.isEmpty {
+                            Text(TextClean.markdownPreview(step.output, maxLength: 360))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("执行步骤与过程 (\(steps.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
     }
 }

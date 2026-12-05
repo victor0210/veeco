@@ -21,7 +21,8 @@ final class WorkbenchStore {
     var lastError: String = ""
     var toast: ToastNotice?
 
-    // Active thread state for Chat tab
+    // Active conversation state for Chat tab (defaults to nil = New Chat, matching Web)
+    var activeChatTaskID: String?
     var activeThreadID: String?
     var activeThread: AgentThreadDetail?
     var isLoadingThread: Bool = false
@@ -132,14 +133,24 @@ final class WorkbenchStore {
     var availableEngines: [String] {
         var list = ["auto"]
         let raw = state.terminal?.agents ?? state.agents
-        for a in raw where !list.contains(a) && a != "local" {
+        for a in raw where !list.contains(a) && a != "local" && a != "chat" {
             list.append(a)
         }
         for fallback in ["antigravity", "codex", "claude"] where !list.contains(fallback) && raw.isEmpty {
             list.append(fallback)
         }
         list.append("local")
+        list.append("chat")
         return list
+    }
+
+    var recentActiveTasks: [TaskSummary] {
+        scopedTasks
+            .filter { !$0.isArchived }
+            .sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                return lhs.sortTimestamp > rhs.sortTimestamp
+            }
     }
 
     // MARK: - Toast Helper
@@ -244,9 +255,10 @@ final class WorkbenchStore {
         }
     }
 
-    // MARK: - Chat Thread Actions
+    // MARK: - Chat Thread & Unified Session Actions
 
     func loadThread(id: String) async {
+        activeChatTaskID = nil
         activeThreadID = id
         isLoadingThread = true
         defer { isLoadingThread = false }
@@ -257,25 +269,33 @@ final class WorkbenchStore {
         }
     }
 
+    func openTaskInChat(id: String) {
+        activeThreadID = nil
+        activeThread = nil
+        activeChatTaskID = id
+    }
+
     func startNewThreadDraft() {
+        activeChatTaskID = nil
         activeThreadID = nil
         activeThread = nil
     }
 
-    func sendChatMessage(_ text: String, line: String, agent: String) async {
+    func sendChatMessage(_ text: String, line: String, agent: String, attachments: [UploadedAttachment] = []) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSendingChat else { return }
+        guard (!trimmed.isEmpty || !attachments.isEmpty), !isSendingChat else { return }
+        let effectiveMsg = trimmed.isEmpty ? "请分析附带图片" : trimmed
         isSendingChat = true
         defer { isSendingChat = false }
 
         // Optimistically display user message immediately (both existing thread and brand-new chat)
-        let optimisticMsg = AgentMessage(role: "user", content: trimmed)
+        let optimisticMsg = AgentMessage(role: "user", content: effectiveMsg, attachments: attachments)
         let previousThread = activeThread
         if var current = activeThread {
             current.messages.append(optimisticMsg)
             activeThread = current
         } else {
-            let previewTitle = String(trimmed.prefix(24))
+            let previewTitle = trimmed.isEmpty ? "图片对话" : String(trimmed.prefix(24))
             activeThread = AgentThreadDetail(
                 id: activeThreadID ?? "",
                 line: line,
@@ -288,9 +308,10 @@ final class WorkbenchStore {
             let resp = try await api.sendAgentChat(
                 threadId: activeThreadID,
                 line: line,
-                message: trimmed,
+                message: effectiveMsg,
                 agent: agent,
-                createNew: activeThreadID == nil
+                createNew: activeThreadID == nil,
+                attachmentIDs: attachments.map(\.id)
             )
             if let nextThread = resp.thread {
                 activeThreadID = nextThread.id
