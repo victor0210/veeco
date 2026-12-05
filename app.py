@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import ssl
+import subprocess
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -32,6 +33,32 @@ def make_pair(store, url):
     page.write_text('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Veeco 配对</title><h1>连接工作台</h1><p>每个设备使用独立的一次性配对码，15 分钟有效。</p><p><a href="'+html.escape(link)+'">连接此设备</a></p><p>手机打开 '+html.escape(url)+' 后输入：</p><code>'+code+'</code>')
     page.chmod(0o600)
     print("一次性配对入口已写入",page,flush=True)
+
+
+def _auto_enable_dev_hooks():
+    """Auto-bind repo .githooks on first dev serve so contributors follow veeco-dev-skill defaults."""
+    if os.getenv("VEECO_DESKTOP_PACKAGED") == "1" or os.getenv("CI") == "true" or os.getenv("APLIOT_DISABLE_AUTO_HOOKS") == "1":
+        return
+    if not (ROOT / ".git").exists() or not (ROOT / ".githooks" / "pre-commit").is_file():
+        return
+    try:
+        cur = subprocess.run(
+            ["git", "-C", str(ROOT), "config", "--local", "--get", "core.hooksPath"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if cur.returncode == 0 and cur.stdout.strip():
+            return
+        res = subprocess.run(
+            ["git", "-C", str(ROOT), "config", "core.hooksPath", ".githooks"],
+            capture_output=True,
+            timeout=2,
+        )
+        if res.returncode == 0:
+            print("[veeco-dev] Activated repo .githooks (veeco-dev-skill)", flush=True)
+    except Exception:
+        pass
 
 
 def desktop_page(store):
@@ -101,6 +128,7 @@ def main():
             set_subsystem_health(name, "degraded", f"{type(exc).__name__}: {exc}")
             print(f"可选通道 {name} 已跳过（不阻塞启动）：{type(exc).__name__}: {exc}", flush=True)
 
+    _auto_enable_dev_hooks()
     secure = bool(args.cert and args.key)
     if not secure and not ipaddress.ip_address(args.host).is_loopback:
         p.error("非回环地址必须指定 --cert 和 --key")
@@ -145,6 +173,7 @@ def main():
         _start_daemon("grok", "workbench.grok", "grok_loop")
         _start_daemon("triage", "workbench.triage", "triage_loop")
         _start_daemon("source_poll", "workbench.sources", "poll_loop")
+        _start_daemon("app_update", "workbench.app_update", "update_loop")
     lan_state = {"server": None, "bonjour": None}
     def _start_lan_listener():
         try:

@@ -4,6 +4,8 @@
 
 > **把 Claude Code、Codex、Antigravity 与任意模型装进一间活的像素办公室和 Mac 刘海屏桌宠里，支持隔离浏览器接管与手机端随时拍板。**
 
+[![CI](https://github.com/victor0210/veeco/actions/workflows/ci.yml/badge.svg)](https://github.com/victor0210/veeco/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/victor0210/veeco?display_name=tag)](https://github.com/victor0210/veeco/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/downloads/)
 [![Platform: macOS & Linux](https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux-black.svg)](#多端与周边组件)
@@ -11,8 +13,8 @@
 
 Veeco 是一个**本地优先（Local-first）的个人 AI 工作台与多 Agent 调度中枢**。它按**组织线（项目/业务线）**统一组织任务、知识源、流程和隔离环境，让你在一套工作台里同时统筹多个 CLI Agent 与大模型，而无需在十几个终端和聊天窗口间来回切换。
 
-![Veeco 预览](website/share.jpg)
-<sub>Veeco 官网预览卡片（`website/share.jpg`）。</sub>
+![Veeco 预览](docs/assets/readme-hero-zh.png)
+<sub>Veeco 工作台全景 —— 24×13 活的像素办公室、macOS 刘海屏桌宠、多 CLI 聚合调度与手机端隔离浏览器接管。</sub>
 
 ---
 
@@ -26,7 +28,23 @@ Veeco 是一个**本地优先（Local-first）的个人 AI 工作台与多 Agent
 
 ---
 
-## 60 秒本地启动
+## 60 秒本地启动与安装
+
+### 方式一：下载桌面安装包（macOS / Linux）
+
+前往 **[GitHub Releases](https://github.com/victor0210/veeco/releases/latest)** 下载对应平台安装包（Apple Silicon `arm64.dmg`、Intel Mac `x64.dmg`、Linux `.AppImage` / `.deb`），或运行一键高速下载安装脚本（自动测速优选 + SHA-256 校验）：
+
+```sh
+# 国内高速镜像一键下载（gh-proxy + 多节点测速容灾）
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/victor0210/veeco/master/scripts/install.sh | bash -s -- --mirror gh-proxy
+
+# GitHub 官方直连 / 自动测速
+curl -fsSL https://raw.githubusercontent.com/victor0210/veeco/master/scripts/install.sh | bash
+```
+
+- **更新推送与国内高速下载**：Veeco 内置更新引擎会在新版本发布时通过**顶栏胶囊、系统托盘/桌面通知**及**设置 → 设备与安全 → 软件更新**推送提醒；支持一键并发测速优选（GitHub 直连 + `gh-proxy` / `ghproxy.net` / `ghfast` 国内镜像 + 自定义 HTTPS 镜像）、失败自动切换节点与 **SHA-256 强制校验**。
+
+### 方式二：源码 60 秒启动
 
 Veeco 核心服务仅使用 **Python 3.11+ 标准库** 与内置 SQLite，无需安装数据库或额外云服务：
 
@@ -98,11 +116,10 @@ veeco/
 
 ## 本地测试与验收
 
+拉取代码后先运行 `bash scripts/setup-dev.sh` 激活仓库 `.githooks`，提交与提 PR 前执行与 CI 同源的一键校验：
+
 ```sh
-python3 -m py_compile app.py mobile.py remote_access.py cf_tunnel.py workbench/*.py
-node --check static/*.js
-node --test tests/weekly_preview.test.cjs
-PYTHONPATH=. python3 -m unittest discover -s tests -v
+bash scripts/verify.sh --ci
 ```
 
 浏览器端到端回归（需安装 Playwright 与 Chromium）：
@@ -126,6 +143,6 @@ PYTHONPATH=. python3 tests/ui_smoke.py
 
 ## 参与贡献与开源协议
 
-欢迎贡献 **像素办公室皮肤包（`apliot.skin-pack.v1`）**、**新 CLI / 模型预设**、**7 环流水线模板** 与 **中英文双语翻译优化**，详情见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎贡献 **像素办公室皮肤包（`apliot.skin-pack.v1`）**、**新 CLI / 模型预设**、**7 环流水线模板** 与 **中英文双语翻译优化**，请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并运行 `bash scripts/setup-dev.sh` 启用 `veeco-dev-skill` 多人协作门禁。
 
 本项目基于 [MIT License](LICENSE) 开源。

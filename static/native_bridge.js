@@ -119,6 +119,12 @@
     }
   };
 
+  window.__apliotOnOpenUpdateModal = function __apliotOnOpenUpdateModal(payload) {
+    if (typeof window !== 'undefined' && typeof window.onVeecoOpenUpdateModal === 'function') {
+      window.onVeecoOpenUpdateModal(payload);
+    }
+  };
+
   window.__apliotOnNotchConfig = function __apliotOnNotchConfig(payload) {
     if (typeof window !== 'undefined' && typeof window.onVeecoNotchConfig === 'function') {
       window.onVeecoNotchConfig(payload);
@@ -146,6 +152,7 @@
       else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
       else if (type === 'notch-config') window.__apliotOnNotchConfig(payload);
       else if (type === 'zoom') window.__apliotOnPageZoom(payload);
+      else if (type === 'open-update') window.__apliotOnOpenUpdateModal(payload);
     });
   }
 

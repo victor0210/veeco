@@ -28,7 +28,7 @@ function resolveRepoRoot() {
   const candidates = [
     process.env.VEECO_REPO_ROOT,
     path.resolve(__dirname, '..', '..'),
-    path.join(os.homedir(), 'Documents', 'ChatGPT', 'apliot'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'backend') : '',
   ].filter(Boolean);
   for (const c of candidates) {
     try {
@@ -36,6 +36,33 @@ function resolveRepoRoot() {
     } catch {}
   }
   return path.resolve(__dirname, '..', '..');
+}
+
+function resolvePythonBinary() {
+  const candidates = [
+    process.env.PYTHON,
+    '/opt/homebrew/bin/python3',
+    '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
+    '/usr/local/bin/python3',
+    'python3',
+    '/usr/bin/python3',
+  ].filter(Boolean);
+  let fallback = '';
+  for (const cand of candidates) {
+    const exists = cand === 'python3' || (() => {
+      try { return fs.existsSync(cand); } catch { return false; }
+    })();
+    if (!exists) continue;
+    if (!fallback) fallback = cand;
+    try {
+      execFileSync(cand, ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'], {
+        stdio: 'ignore',
+        timeout: 1500,
+      });
+      return cand;
+    } catch {}
+  }
+  return fallback || 'python3';
 }
 
 const REPO_ROOT = resolveRepoRoot();
@@ -281,8 +308,21 @@ async function ensureBackendServer() {
   if (await checkHealth()) return true;
   const appPy = path.join(REPO_ROOT, 'app.py');
   if (!fs.existsSync(appPy)) return false;
-  const child = spawn(process.env.PYTHON || 'python3', [appPy, 'serve'], {
+  const isPackagedBackend = Boolean(
+    process.resourcesPath && path.resolve(REPO_ROOT).startsWith(path.resolve(process.resourcesPath)),
+  );
+  const args = [appPy, 'serve'];
+  if (isPackagedBackend) {
+    const runtimeDir = path.join(app.getPath('appData'), 'Veeco', 'runtime');
+    fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+    args.push('--data', runtimeDir);
+  }
+  const child = spawn(resolvePythonBinary(), args, {
     cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      ...(isPackagedBackend ? { VEECO_DESKTOP_PACKAGED: '1' } : {}),
+    },
     detached: true,
     stdio: 'ignore',
   });
@@ -1234,8 +1274,24 @@ function applyMainZoom(op = 'reset', rawFactor = 1, { notify = true } = {}) {
   return st;
 }
 
+let cachedUpdateInfo = null;
+let updateCheckTimer = null;
+let lastDesktopNotifiedVer = '';
+
+function openUpdateDialogInRenderer() {
+  showMainWindow();
+  setTimeout(() => {
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('veeco:open-update', { source: 'menu' });
+    }
+  }, 120);
+}
+
 function setupApplicationMenu() {
   const isMac = process.platform === 'darwin';
+  const updLabel = (cachedUpdateInfo && cachedUpdateInfo.has_update)
+    ? `发现新版本 ${cachedUpdateInfo.latest_tag || ('v' + cachedUpdateInfo.latest_version)}…`
+    : '检查更新…';
   const template = [
     ...(isMac
       ? [
@@ -1243,6 +1299,7 @@ function setupApplicationMenu() {
             label: APP_NAME,
             submenu: [
               { label: `关于 ${APP_NAME}`, role: 'about' },
+              { label: updLabel, click: () => openUpdateDialogInRenderer() },
               { type: 'separator' },
               { label: '服务', role: 'services' },
               { type: 'separator' },
@@ -1378,8 +1435,12 @@ function showMainWindow() {
 
 function refreshTrayMenu() {
   if (!tray) return;
+  const updLabel = (cachedUpdateInfo && cachedUpdateInfo.has_update)
+    ? `发现新版本 ${cachedUpdateInfo.latest_tag || ('v' + cachedUpdateInfo.latest_version)} — 立即下载`
+    : '检查更新与镜像下载…';
   const tpl = [
     { label: '打开 Veeco 工作台 (⇧⌘V)', click: () => showMainWindow() },
+    { label: updLabel, click: () => openUpdateDialogInRenderer() },
     {
       label: '刘海屏 Agent 桌宠',
       type: 'checkbox',
@@ -1793,6 +1854,34 @@ async function createMainWindow() {
   writeSharedState(true);
 }
 
+async function pollDesktopUpdateOnce() {
+  try {
+    const res = await httpGetJson(`${VEECO_BASE}/api/update/status`, 2500);
+    if (!res || typeof res !== 'object') return;
+    cachedUpdateInfo = res;
+    refreshTrayMenu();
+    if (process.platform === 'darwin') setupApplicationMenu();
+    const ver = String(res.latest_version || '');
+    if (res.has_update && !res.dismissed && ver && ver !== lastDesktopNotifiedVer) {
+      lastDesktopNotifiedVer = ver;
+      if (Notification.isSupported()) {
+        const n = new Notification({
+          title: `Veeco ${res.latest_tag || ('v' + ver)} 已发布`,
+          body: '点击查看更新说明并一键高速下载安装包。',
+        });
+        n.on('click', () => openUpdateDialogInRenderer());
+        n.show();
+      }
+    }
+  } catch {}
+}
+
+function startDesktopUpdateMonitor() {
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  setTimeout(() => { pollDesktopUpdateOnce().catch(() => {}); }, 6000);
+  updateCheckTimer = setInterval(() => { pollDesktopUpdateOnce().catch(() => {}); }, 6 * 3600 * 1000);
+}
+
 app.whenReady().then(async () => {
   applyAppBranding();
   await startControlServer();
@@ -1803,6 +1892,7 @@ app.whenReady().then(async () => {
     createNotchWindow();
   }
   startNotchPolling();
+  startDesktopUpdateMonitor();
 
   const refreshNotchLayout = () => {
     computeNotchGeometry(true);
@@ -1821,6 +1911,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   isQuitting = true;
   if (notchPollTimer) clearInterval(notchPollTimer);
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
   stopNotchPointerWatchdog();
   if (notchCollapseResizeTimer) clearTimeout(notchCollapseResizeTimer);
   try { globalShortcut.unregisterAll(); } catch {}

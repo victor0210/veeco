@@ -527,9 +527,11 @@ deal: hero split, nav nav-mega, close close-type, footer footer-columns (switche
       <div class="grid">
         <article class="card card--row span-6 m-nolift">
           <h3>macOS 与 Linux 桌面工作台</h3>
-          <p>macOS 13+ 提供 Swift 6 原生壳与刘海屏桌宠；Linux 基于 Python 3.11+ 标准库本地直启。</p>
+          <p>提供 macOS Apple Silicon / Intel `.dmg` 与 Linux `.AppImage` / `.deb` 安装包，内置更新推送与国内高速镜像下载；亦可 Python 3.11+ 本地直启。</p>
           <div class="veeco-dl-actions">
-            <button type="button" class="btn btn--secondary" data-copy-cmd="python3 app.py serve">复制启动命令</button>
+            <a class="btn btn--primary" href="https://github.com/victor0210/veeco/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases 下载</a>
+            <a class="btn btn--secondary" href="https://gh-proxy.com/https://github.com/victor0210/veeco/releases/latest/download/Veeco-0.1.0-arm64.dmg" target="_blank" rel="noopener noreferrer">国内高速镜像 (Mac arm64)</a>
+            <button type="button" class="btn btn--secondary" data-copy-cmd="python3 app.py serve">复制源码启动命令</button>
           </div>
           <div class="panel" data-ui="terminal-run">
             <div class="veeco-dl-panel">

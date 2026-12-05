@@ -5812,16 +5812,17 @@ function renderMcpHubSection(){
             }).join('')}
           </div>
         </div>`
+      :'';
     const editingSrv=d.id?servers.find(x=>x.id===d.id):null;
     const editErrHtml=editingSrv&&editingSrv.last_error
       ?`<div class="mcp-form-alert is-${editingSrv.health_status==='auth_required'?'warn':'err'}">${esc(editingSrv.last_error)}</div>`
-      :'';
       :'';
     formHtml=`<form id="mcpServerForm" class="mcp-form-card">
       <div class="mcp-form-head">
         <strong>${d.id?`配置 MCP · ${esc(d.name||d.id)}`:'接入新 MCP 服务'}</strong>
         <button type="button" class="btn-sm subtle" data-cmd="mcpcloseform">收起</button>
       </div>
+      ${editErrHtml}
       <div class="mcp-form-grid">
         <div class="mcp-field">
           <label class="mcp-lbl" for="mcpNameInput">服务名称</label>

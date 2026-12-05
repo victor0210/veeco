@@ -1,0 +1,15 @@
+# Default owner for all repository changes
+* @victor0210
+
+# Core state, security, browser isolation & release pipelines require owner review
+/workbench/store.py @victor0210
+/workbench/server.py @victor0210
+/workbench/browser_pool.py @victor0210
+/workbench/app_update.py @victor0210
+/workbench/relay_push.py @victor0210
+/remote_access.py @victor0210
+/cf_tunnel.py @victor0210
+/desktop/ @victor0210
+/.github/ @victor0210
+/.agents/skills/ @victor0210
+/VERSION @victor0210

@@ -1,0 +1,11 @@
+---
+description: Veeco mandatory multi-person collaboration workflow, verification gates, and code invariants (veeco-dev-skill)
+alwaysApply: true
+---
+
+# Veeco Development Standards (`veeco-dev-skill`)
+
+1. Always read and follow `.agents/skills/veeco-dev-skill/SKILL.md` and `AGENTS.md` before modifying files.
+2. Ensure git hooks are active on first checkout (`bash scripts/setup-dev.sh`). Use isolated branches or `git worktree` when concurrent changes exist; never push unverified code to `master`.
+3. Follow Conventional Commits (`type(scope): summary`) and run `bash scripts/verify.sh --ci` before committing or opening a PR.
+4. Preserve core invariants: button-confirmed task creation, org-line isolation, zero bare `<select>` (`richPicker` + `#apPopover`), strict CSP (no inline `style="..."`, no `data:`/`blob:` URLs), additive SQLite schema changes, synchronized static whitelists (`workbench/server.py`, `remote_access.py`, `cf_tunnel.py`), untouched `website/assets/`, and zero secrets/`.runtime/`/personal paths.

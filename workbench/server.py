@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from . import (agent_core, agent_quota, agy_core, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
+from . import (agent_core, agent_quota, agy_core, app_update, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
                followup_hints, goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
@@ -28,9 +28,32 @@ from .agents import (available, cancel_task_process, computer_use_capabilities, 
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
 from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,infer_flow,ingest,
-                    is_valid_agent_spec,line_last_exec_map,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_line_last_exec,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
+                    is_valid_agent_spec,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
 STATIC = Path(__file__).resolve().parent.parent/"static"
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_CACHE: dict[tuple[str, bool], tuple[int, int, str, bytes, bytes | None]] = {}
+
+
+def _load_static_cached(file: Path, *, inject_local_desktop: bool = False) -> tuple[str, bytes, bytes | None]:
+    """Return ``(etag, raw_bytes, gzip_bytes_or_none)`` cached by file mtime+size."""
+    st = file.stat()
+    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000)))
+    fsize = int(st.st_size)
+    cache_key = (str(file), bool(inject_local_desktop))
+    with _STATIC_CACHE_LOCK:
+        hit = _STATIC_CACHE.get(cache_key)
+        if hit is not None and hit[0] == mtime_ns and hit[1] == fsize:
+            return hit[2], hit[3], hit[4]
+    raw = file.read_bytes()
+    if inject_local_desktop:
+        raw = raw.replace(b'data-local-desktop="off"', b'data-local-desktop="on"', 1)
+    tag_suffix = "d" if inject_local_desktop else "r"
+    etag = f'W/"{mtime_ns:x}-{fsize:x}-{tag_suffix}"'
+    gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 2048 else None
+    with _STATIC_CACHE_LOCK:
+        _STATIC_CACHE[cache_key] = (mtime_ns, fsize, etag, raw, gz)
+    return etag, raw, gz
 
 
 _LAN_IP_CACHE = {"ts": 0.0, "ip": ""}
@@ -1337,6 +1360,15 @@ def mutate(db,path,data,store_root=None):
             if old and one(db,"SELECT status FROM candidates WHERE id=?",(cid,))["status"]!="confirmed":
                 raise Problem("该请求已存为候选，请从待确认中核对",409)
             confirm(db,[{"id":cid,"version":1,"prediction":data.get("prediction"),"signal":data.get("signal","")}])
+            if not old and data.get("priority") is not None:
+                try:
+                    prio_val = int(data.get("priority"))
+                except (TypeError, ValueError):
+                    raise Problem("无效优先级")
+                if prio_val not in (0, 1, 2):
+                    raise Problem("无效优先级")
+                if prio_val != 1:
+                    db.execute("UPDATE tasks SET priority=? WHERE id=?", (prio_val, cid))
             if not old and plan_mode_on:
                 goals_plans.init_task_plan(db, cid, flow_val, autonomy=str(data.get("plan_autonomy") or "auto"))
             if not old and flow_val not in ("archive", "quick"):
@@ -1648,14 +1680,14 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self._reply_static(svg_file, "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 inject_desktop = bool(path == "/" and eff_local_desktop and not eff_secure and sys.platform == "darwin")
                 mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
                 self._reply_static(file, mime, inject_local_desktop=inject_desktop)
                 return
             if not post and path=="/health":
-                self.reply(200,{"ok":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
+                self.reply(200,{"ok":True,"version":app_update.current_version(),"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
                 return
             if post and path == "/api/internal/mcp-hub":
                 peer_host = str((self.client_address or ("", 0))[0] or "")
@@ -2697,6 +2729,23 @@ def handler(store, secure=False, *, local_desktop=False):
                 proposal = goals_plans.build_goal_proposal(ctx_bundle)
                 self.reply(200, proposal, headers=headers)
                 return
+            if post and path == "/api/update/check":
+                with store.read() as db:
+                    self.session(db)
+                upd = app_update.check_for_update(store, force=bool(data.get("force", True)))
+                self.reply(200, {"ok": True, **upd}, headers=headers)
+                return
+            if post and path == "/api/update/probe":
+                with store.read() as db:
+                    self.session(db)
+                    upd_cur = app_update.get_update_status(db)
+                raw_url = str(data.get("url") or (upd_cur.get("recommended_asset") or {}).get("url") or "").strip()
+                raw_custom = str(data.get("custom_mirror") if "custom_mirror" in data else (upd_cur.get("prefs") or {}).get("custom_mirror") or "").strip()
+                if raw_custom:
+                    raw_custom = app_update._validate_mirror_prefix(raw_custom)
+                probed = app_update.probe_mirrors(raw_url, raw_custom)
+                self.reply(200, {"ok": True, "channels": probed}, headers=headers)
+                return
             cancel_ids: list[str] = []
             use_write_tx = bool(post or path == "/api/providers/agents/onboarding-kit")
             with (store.tx() if use_write_tx else store.read()) as db:
@@ -2736,7 +2785,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     name="手机浏览器" if any(x in agent for x in ("iPhone","Android","Mobile")) else "桌面浏览器"
                     headers["Set-Cookie"] = self.start_session(db,name)
                     result = {"ok":True}
-                elif (not post and path == "/api/notch/status") or (post and path in ("/api/notch/config", "/api/notch/seen")):
+                elif (not post and path in ("/api/notch/status", "/api/update/status")) or (post and path in ("/api/notch/config", "/api/notch/seen")):
                     authorized = False
                     try:
                         self.session(db)
@@ -2748,7 +2797,9 @@ def handler(store, secure=False, *, local_desktop=False):
                                 authorized = True
                     if not authorized:
                         raise Problem("需要登录后访问", 401)
-                    if not post:
+                    if not post and path == "/api/update/status":
+                        result = app_update.get_update_status(db)
+                    elif not post:
                         result = build_notch_status(db, store.root)
                     elif path == "/api/notch/seen":
                         marked = mark_notch_seen(db, data)
@@ -3333,6 +3384,44 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = {"ssh_nodes": ssh_nodes.list_nodes(db, line=q_line)}
                     elif not post and path == "/api/remote/relay":
                         result = {"remote_relay": relay_push.get_relay_config(db)}
+                    elif not post and path == "/api/update/download/status":
+                        result = app_update.DOWNLOAD_MANAGER.status()
+                    elif post and path == "/api/update/prefs":
+                        app_update.save_update_prefs(db, data)
+                        result = {"ok": True, **app_update.get_update_status(db)}
+                    elif post and path == "/api/update/dismiss":
+                        app_update.dismiss_update(db, str(data.get("version") or ""))
+                        result = {"ok": True, **app_update.get_update_status(db)}
+                    elif post and path == "/api/update/download":
+                        if not eff_local_desktop:
+                            raise Problem("远端设备请使用高速镜像链接直接下载安装包", 403)
+                        upd_cur = app_update.get_update_status(db)
+                        assets_list = upd_cur.get("assets") or []
+                        req_name = str(data.get("asset_name") or "").strip()
+                        picked = (next((a for a in assets_list if a.get("name") == req_name), None) if req_name else None) or upd_cur.get("recommended_asset")
+                        target_url = str(data.get("url") or (picked or {}).get("url") or "").strip()
+                        target_name = str(data.get("filename") or (picked or {}).get("name") or "").strip()
+                        target_sha = str(data.get("sha256") or (picked or {}).get("sha256") or "").strip()
+                        mirror_id = str(data.get("mirror_id") or (upd_cur.get("prefs") or {}).get("preferred_mirror") or "auto").strip()
+                        custom_m = str(data.get("custom_mirror") if "custom_mirror" in data else (upd_cur.get("prefs") or {}).get("custom_mirror") or "").strip()
+                        if custom_m:
+                            custom_m = app_update._validate_mirror_prefix(custom_m)
+                        dl_state = app_update.DOWNLOAD_MANAGER.start_download(
+                            target_url,
+                            target_name,
+                            expected_sha256=target_sha,
+                            mirror_id=mirror_id,
+                            custom_mirror=custom_m,
+                        )
+                        result = {"ok": True, "download": dl_state}
+                    elif post and path == "/api/update/download/cancel":
+                        result = {"ok": True, "download": app_update.DOWNLOAD_MANAGER.cancel()}
+                    elif post and path == "/api/update/open-installer":
+                        if not eff_local_desktop:
+                            raise Problem("仅限本机桌面端打开已下载安装包", 403)
+                        cur_dl = app_update.DOWNLOAD_MANAGER.status()
+                        target_path = str(data.get("path") or cur_dl.get("file_path") or "")
+                        result = app_update.open_downloaded_installer(target_path, reveal=bool(data.get("reveal")))
                     elif post and path == "/api/logout":
                         db.execute("DELETE FROM sessions WHERE token=?", (session,))
                         headers["Set-Cookie"]="apliot=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"

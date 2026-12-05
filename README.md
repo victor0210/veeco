@@ -4,6 +4,8 @@
 
 > **Turn your local CLIs and AI models into a living Pixel Office + macOS Notch Pet, with isolated browser takeover and a mobile companion.**
 
+[![CI](https://github.com/victor0210/veeco/actions/workflows/ci.yml/badge.svg)](https://github.com/victor0210/veeco/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/victor0210/veeco?display_name=tag)](https://github.com/victor0210/veeco/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/downloads/)
 [![Platform: macOS & Linux](https://img.shields.io/badge/Desktop-macOS%20%7C%20Linux-black.svg)](#desktop--mobile-clients)
@@ -11,8 +13,8 @@
 
 Veeco is a **local-first personal AI workbench and multi-agent orchestrator**. Instead of juggling disconnected terminal windows and endless chat tabs, Veeco unifies **Codex, Claude Code, Antigravity, Gemini CLI**, and any OpenAI/Anthropic/Gemini/Ollama-compatible model inside one structured workspace organized by **Org Lines** (projects/workstreams).
 
-![Veeco Preview](website/share.jpg)
-<sub>Static preview card from the Veeco landing page (`website/share.jpg`).</sub>
+![Veeco Preview](docs/assets/readme-hero.png)
+<sub>Veeco Workbench — Living 24×13 Pixel Office, macOS Notch Pet, Multi-CLI Orchestration & Mobile Isolated Chrome Takeover.</sub>
 
 ---
 
@@ -27,6 +29,22 @@ Veeco is a **local-first personal AI workbench and multi-agent orchestrator**. I
 ---
 
 ## 60-Second Quick Start
+
+### Option A — Download Desktop App (macOS / Linux)
+
+Grab the latest prebuilt installer from **[GitHub Releases](https://github.com/victor0210/veeco/releases/latest)** (`Veeco-<version>-arm64.dmg` for Apple Silicon, `Veeco-<version>-x64.dmg` for Intel Mac, `.AppImage` / `.deb` for Linux), or run the fast installer with automatic mirror probing + SHA-256 verification:
+
+```sh
+# Global / Auto fastest mirror
+curl -fsSL https://raw.githubusercontent.com/victor0210/veeco/master/scripts/install.sh | bash
+
+# China fast mirror (gh-proxy)
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/victor0210/veeco/master/scripts/install.sh | bash -s -- --mirror gh-proxy
+```
+
+- **Fast Mirror & Auto-Update**: Inside Veeco, new releases automatically push to the **Titlebar pill**, **Desktop Tray / macOS Notification**, and **Settings → Devices & Security → Software Updates**, with concurrent latency probing across GitHub Direct and China fast mirrors (`gh-proxy`, `ghproxy.net`, `ghfast`, or your custom HTTPS mirror) plus automatic **SHA-256 checksum verification**.
+
+### Option B — Run from Source
 
 The core backend runs on **Python 3.11+ standard library only** (plus SQLite)—no heavy database or cloud setup required.
 
@@ -99,13 +117,10 @@ veeco/
 
 ## Verification & Testing
 
-Run the local verification suite before submitting changes:
+Run the unified verification script (identical to GitHub Actions CI) after setting up local Git hooks (`bash scripts/setup-dev.sh`):
 
 ```sh
-python3 -m py_compile app.py mobile.py remote_access.py cf_tunnel.py workbench/*.py
-node --check static/*.js
-node --test tests/weekly_preview.test.cjs
-PYTHONPATH=. python3 -m unittest discover -s tests -v
+bash scripts/verify.sh --ci
 ```
 
 For browser UI E2E checks (requires Playwright + Chromium):
@@ -128,6 +143,6 @@ PYTHONPATH=. python3 tests/ui_smoke.py
 
 ## Contributing & License
 
-Contributions are warmly welcomed—especially **Pixel Office skin packs (`apliot.skin-pack.v1`)**, **new CLI/model presets**, **workflow templates**, and **English/Chinese UI translations**. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+Contributions are warmly welcomed—especially **Pixel Office skin packs (`apliot.skin-pack.v1`)**, **new CLI/model presets**, **workflow templates**, and **English/Chinese UI translations**. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and run `bash scripts/setup-dev.sh` first (`veeco-dev-skill` handles Git hooks, branch/worktree isolation, and CI verification automatically).
 
 Released under the [MIT License](LICENSE).

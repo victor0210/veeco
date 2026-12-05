@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MSG_FILE="${1:?commit message file required}"
+FIRST_LINE="$(head -n 1 "$MSG_FILE" | tr -d '\r')"
+
+if [[ "$FIRST_LINE" =~ ^(Merge\ |Revert\ |fixup!\ |squash!\ ) ]]; then
+  exit 0
+fi
+
+PATTERN='^(feat|fix|ui|perf|refactor|test|docs|chore|ci|release|build|revert)(\([a-z0-9._/-]+\))?!?: .{3,}'
+if ! [[ "$FIRST_LINE" =~ $PATTERN ]]; then
+  cat >&2 <<'EOF'
+[veeco-commit-msg] Commit subject must follow Conventional Commits:
+  <type>(<scope>): <summary>
+
+Allowed types: feat, fix, ui, perf, refactor, test, docs, chore, ci, release, build, revert
+Examples:
+  feat(update): add mirror speed probe and SHA-256 verification
+  fix(ui): repair mcpServerForm ternary closing branch in views.js
+  chore(collab): activate veeco-dev-skill git hooks
+EOF
+  echo "Got: $FIRST_LINE" >&2
+  exit 1
+fi

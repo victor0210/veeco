@@ -1,0 +1,248 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Resolve tag and verify VERSION match
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          FILE_VER="$(tr -d '[:space:]' < VERSION)"
+          if [ "$VER" != "$FILE_VER" ]; then
+            echo "ERROR: Tag $TAG ($VER) does not match VERSION ($FILE_VER)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Run full CI verification
+        env:
+          APLIOT_DISABLE_REMOTE_ACCESS: "1"
+          APLIOT_DISABLE_UPDATE_CHECK: "1"
+        run: |
+          bash scripts/verify.sh --ci
+
+  build-macos-arm64:
+    needs: verify
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Electron dependencies
+        run: npm --prefix desktop/electron ci
+
+      - name: Build macOS Apple Silicon DMG
+        run: npm --prefix desktop/electron run dist:mac
+
+      - name: Verify standalone backend inside app bundle
+        run: |
+          test -f desktop/electron/dist/mac-arm64/Veeco.app/Contents/Resources/backend/app.py
+          test -f desktop/electron/dist/mac-arm64/Veeco.app/Contents/Resources/backend/VERSION
+          ls -lh desktop/electron/dist/*.dmg
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: veeco-macos-arm64
+          path: desktop/electron/dist/*.dmg
+          if-no-files-found: error
+
+  build-macos-x64:
+    needs: verify
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Electron dependencies
+        run: npm --prefix desktop/electron ci
+
+      - name: Build macOS Intel x64 DMG
+        run: npm --prefix desktop/electron run dist:mac:x64
+
+      - name: Verify standalone backend inside x64 app bundle
+        run: |
+          test -f desktop/electron/dist/mac/Veeco.app/Contents/Resources/backend/app.py
+          test -f desktop/electron/dist/mac/Veeco.app/Contents/Resources/backend/VERSION
+          ls -lh desktop/electron/dist/*.dmg
+
+      - name: Upload macOS x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: veeco-macos-x64
+          path: desktop/electron/dist/*.dmg
+          if-no-files-found: error
+
+  build-linux-x64:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Electron dependencies
+        run: npm --prefix desktop/electron ci
+
+      - name: Build Linux AppImage & deb
+        run: npm --prefix desktop/electron run dist:linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: veeco-linux-x64
+          path: |
+            desktop/electron/dist/*.AppImage
+            desktop/electron/dist/*.deb
+          if-no-files-found: error
+
+  publish-release:
+    needs: [verify, build-macos-arm64, build-macos-x64, build-linux-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: raw-artifacts
+
+      - name: Generate SHA256SUMS.txt, latest.json & Release Notes
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
+          find raw-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib
+
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          repo = os.environ["REPO"]
+          out_dir = pathlib.Path("release-assets")
+          published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          def meta_for(name: str):
+              low = name.lower()
+              plat = "macos" if low.endswith(".dmg") else ("linux" if low.endswith((".appimage", ".deb")) else "other")
+              if "arm64" in low or "aarch64" in low:
+                  arch = "arm64"
+              elif "x64" in low or "x86_64" in low or "amd64" in low:
+                  arch = "x64"
+              else:
+                  arch = "universal"
+              return plat, arch
+
+          assets = []
+          for p in sorted(out_dir.iterdir()):
+              if not p.is_file() or p.name in ("SHA256SUMS.txt", "latest.json"):
+                  continue
+              plat, arch = meta_for(p.name)
+              sha = hashlib.sha256(p.read_bytes()).hexdigest()
+              assets.append({
+                  "name": p.name,
+                  "platform": plat,
+                  "arch": arch,
+                  "size": p.stat().st_size,
+                  "sha256": sha,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{p.name}",
+              })
+
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8") if pathlib.Path("CHANGELOG.md").is_file() else ""
+          notes_lines = [
+              f"## Veeco {tag}",
+              "",
+              "### Fast Download Mirrors / 高速下载通道",
+              "",
+              "| Package | Platform | Global Direct | China Mirror (`gh-proxy`) |",
+              "| --- | --- | --- | --- |",
+          ]
+          for a in assets:
+              u = a["url"]
+              notes_lines.append(f"| `{a['name']}` | {a['platform']} ({a['arch']}) | [GitHub]({u}) | [gh-proxy](https://gh-proxy.com/{u}) |")
+          notes_lines += [
+              "",
+              "### Checksums & Manifest",
+              "- Verify downloads with `SHA256SUMS.txt` (automatic in Veeco's built-in updater).",
+              "- Machine-readable update manifest: `latest.json`.",
+          ]
+          if changelog:
+              notes_lines += ["", "---", "", changelog]
+          notes_text = "\n".join(notes_lines)
+          pathlib.Path("release-notes.md").write_text(notes_text, encoding="utf-8")
+
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "name": f"Veeco {tag}",
+              "published_at": published_at,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": changelog[:4000] if changelog else f"Veeco {tag}",
+              "assets": assets,
+          }
+          (out_dir / "latest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+          ls -lh release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "Veeco $TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --title "Veeco $TAG" --notes-file release-notes.md
+          fi

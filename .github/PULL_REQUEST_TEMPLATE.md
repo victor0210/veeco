@@ -2,24 +2,29 @@
 
 -
 
-## Type of Change / 改动类型
+## Type & Risk Tier / 改动类型与风险分级
 
-- [ ] Bug fix / 缺陷修复
-- [ ] New feature or CLI/model preset / 新功能或适配器
-- [ ] Pixel Office skin or workflow template / 皮肤或流程模板
-- [ ] Documentation or i18n / 文档或多语言
-- [ ] Refactor or test improvement / 重构或测试补充
+- [ ] Bug fix (`fix`)
+- [ ] Feature (`feat`)
+- [ ] UI / Pixel Office (`ui`)
+- [ ] Docs / Skill / i18n (`docs`)
+- [ ] Refactor / Perf / Chore (`refactor` / `perf` / `chore`)
 
-## Verification / 自检与测试结果
+Highest Risk Tier (see `.agents/skills/veeco-dev-skill/references/collaboration-workflow.md`):
+- [ ] `L0` Docs / Skills / Static assets only
+- [ ] `L1` Isolated module / tests
+- [ ] `L2` Shared core (`store.py`, `server.py`, `static/`, `desktop/`, `ios/`, `android/`)
+- [ ] `L3` Security / Auth / Browser pool / Release / CI
 
-- [ ] `python3 -m py_compile app.py mobile.py remote_access.py cf_tunnel.py workbench/*.py`
-- [ ] `node --check static/*.js`
-- [ ] `node --test tests/weekly_preview.test.cjs`
-- [ ] `PYTHONPATH=. python3 -m unittest discover -s tests -v`
-- [ ] UI verified across light/dark/mobile if `static/` changed (zero bare `<select>`, strict CSP)
+## Verification / 验证与自检证据
 
-## Privacy & Hygiene Checklist / 脱敏与规范核对
+- [ ] `bash scripts/verify.sh --ci` passed (syntax, hygiene, whitelist sync, version sync, Node & Python tests)
+- [ ] Backward compatibility confirmed (SQLite migrations are additive; old desktop/mobile payloads won't crash)
+- [ ] If `static/` changed: light + dark/Codex + `390x844` mobile screenshots checked (zero bare `<select>`, strict CSP)
+- [ ] Distinguishes **offline/mocked regression** vs **live/device verification**:
 
-- [ ] No `.runtime/`, API keys, tokens, pairing codes, or private chat logs included
-- [ ] No hardcoded personal paths (e.g., `/Users/<name>/...`) or private project names in tests/docs
-- [ ] `website/assets/` untouched (website customizations kept inside `website/veeco/`)
+## Privacy & Hygiene / 脱敏与卫生检查
+
+- [ ] No `.runtime/`, SQLite files, API keys, tokens, pairing codes, or private chat logs
+- [ ] No hardcoded personal paths (`/Users/<non-demo>/...`)
+- [ ] `website/assets/` untouched (`website/veeco/` only)

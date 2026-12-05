@@ -73,7 +73,18 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
                 send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "cancelled"}}}})
                 continue
             if "PARALLEL_HOLD" in prompt_txt:
-                time.sleep(0.35)
+                t_start = time.time()
+                time.sleep(0.55)
+                t_end = time.time()
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"PID={{pid}} HOLD={{t_start:.6f}}:{{t_end:.6f}} ECHO={{prompt_txt}}"}}}}}},
+                }})
+                send({{
+                    "jsonrpc": "2.0", "id": mid,
+                    "result": {{"stopReason": "end_turn"}},
+                }})
+                continue
             if "MULTI_STEP_NARRATION" in prompt_txt:
                 send({{
                     "jsonrpc": "2.0", "method": "session/update",
@@ -275,7 +286,14 @@ class AcpClientTests(unittest.TestCase):
         pid1 = r1["text"].split()[0]
         pid2 = r2["text"].split()[0]
         self.assertNotEqual(pid1, pid2)
-        self.assertLess(elapsed, 0.7)
+        def _span(txt: str) -> tuple[float, float]:
+            tok = next(part for part in txt.split() if part.startswith("HOLD="))
+            s, e = tok.split("=", 1)[1].split(":", 1)
+            return float(s), float(e)
+        s1, e1 = _span(r1["text"])
+        s2, e2 = _span(r2["text"])
+        self.assertLess(max(s1, s2), min(e1, e2), f"Expected overlapping parallel execution: {(s1, e1)} vs {(s2, e2)}")
+        self.assertLess(elapsed, 4.5)
 
 
 if __name__ == "__main__":

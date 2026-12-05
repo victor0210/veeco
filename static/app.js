@@ -206,7 +206,35 @@ const notchSeenRecent=new Map();
 let _lastNativeActiveViewKey='';
 let _artFetchSeq=0;
 const NAV_STATE_KEY='apliot.navState.v1';
-let navHistory=[], navIdx=-1, navSuppress=false, navStateRestored=false;
+const LAST_CHAT_STATE_KEY='apliot.lastChatState.v1';
+let navHistory=[], navIdx=-1, navSuppress=false, navStateRestored=false, lastChatView=null;
+function loadPersistedLastChatView(){
+  try{
+    const v=JSON.parse(localStorage.getItem(LAST_CHAT_STATE_KEY)||'null');
+    if(!v||typeof v!=='object')return null;
+    if(v.page==='session'&&v.sessionId)return v;
+    if(v.page==='agent'&&(v.threadId==='__draft__'||v.threadId))return v;
+  }catch{}
+  return null;
+}
+function persistLastChatView(snap){
+  if(!snap)return;
+  if(snap.page==='session'&&snap.sessionId){
+    lastChatView={page:'session',line:snap.line||'',sessionKind:snap.sessionKind||'task',sessionId:snap.sessionId};
+  }else if(snap.page==='agent'&&(snap.threadId==='__draft__'||snap.threadId)){
+    const chatLine=snap.threadLine!==undefined?snap.threadLine:(snap.line||'');
+    lastChatView={
+      page:'agent',
+      line:chatLine,
+      threadId:snap.threadId,
+      ...(snap.draftAgent?{draftAgent:snap.draftAgent}:{}),
+      ...(snap.draftParams&&Object.keys(snap.draftParams).length?{draftParams:snap.draftParams}:{}),
+    };
+  }else{
+    return;
+  }
+  try{localStorage.setItem(LAST_CHAT_STATE_KEY,JSON.stringify(lastChatView));}catch{}
+}
 const canNavBack=()=>navIdx>0;
 const canNavForward=()=>navIdx>=0&&navIdx<navHistory.length-1;
 function resetPageScroll(){

@@ -23,21 +23,32 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Python syntax check
+      - name: Activate & verify contributor hooks
         run: |
-          python3 -m py_compile app.py mobile.py remote_access.py cf_tunnel.py workbench/*.py
+          bash scripts/setup-dev.sh --quiet
+          bash scripts/setup-dev.sh --check
 
-      - name: Frontend JS syntax check
-        run: |
-          node --check static/*.js
-
-      - name: Node preview & markdown tests
-        run: |
-          node --test tests/weekly_preview.test.cjs
-
-      - name: Python unit & integration tests
+      - name: Run unified verification script
         env:
-          PYTHONPATH: .
           APLIOT_DISABLE_REMOTE_ACCESS: "1"
+          APLIOT_DISABLE_UPDATE_CHECK: "1"
         run: |
-          python3 -m unittest discover -s tests -v
+          bash scripts/verify.sh --ci
+
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title follows Conventional Commits
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          title = os.environ.get("PR_TITLE", "").strip()
+          pat = re.compile(r"^(feat|fix|ui|perf|refactor|test|docs|chore|ci|release|build|revert)(\([a-z0-9._/-]+\))?!?: .{3,}$")
+          if not pat.match(title):
+              print(f"ERROR: PR title must follow Conventional Commits (<type>(<scope>): <summary>), got: {title!r}", file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: {title}")
+          PY

@@ -45,5 +45,8 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     ipcRenderer.on('veeco:zoom', (_ev, payload) => {
       try { cb('zoom', payload); } catch {}
     });
+    ipcRenderer.on('veeco:open-update', (_ev, payload) => {
+      try { cb('open-update', payload); } catch {}
+    });
   },
 });

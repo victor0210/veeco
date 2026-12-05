@@ -13,10 +13,12 @@
   "description": "Veeco Electron Desktop Shell with native 120Hz embedded Chromium WebContentsView, shared CDP, and Notch Pet",
   "main": "main.js",
   "scripts": {
+    "prepare": "node -e \"const fs=require('fs'),cp=require('child_process');if(!process.env.CI&&fs.existsSync('../../.git')&&fs.existsSync('../../scripts/setup-dev.sh')){try{cp.execFileSync('bash',['../../scripts/setup-dev.sh','--quiet'],{stdio:'ignore'})}catch{}}\"",
     "start": "electron .",
     "pack:mac": "electron-builder --mac dir --arm64 --config.mac.identity=null",
     "pack:mac:x64": "electron-builder --mac dir --x64 --config.mac.identity=null",
     "dist:mac": "electron-builder --mac dmg --arm64 --config.mac.identity=null",
+    "dist:mac:x64": "electron-builder --mac dmg --x64 --config.mac.identity=null",
     "dist:linux": "electron-builder --linux AppImage deb"
   },
   "devDependencies": {
@@ -35,12 +37,58 @@
       "package.json",
       "assets/*.png"
     ],
+    "extraResources": [
+      {
+        "from": "../../VERSION",
+        "to": "backend/VERSION"
+      },
+      {
+        "from": "../../app.py",
+        "to": "backend/app.py"
+      },
+      {
+        "from": "../../mobile.py",
+        "to": "backend/mobile.py"
+      },
+      {
+        "from": "../../remote_access.py",
+        "to": "backend/remote_access.py"
+      },
+      {
+        "from": "../../cf_tunnel.py",
+        "to": "backend/cf_tunnel.py"
+      },
+      {
+        "from": "../../workbench",
+        "to": "backend/workbench",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      },
+      {
+        "from": "../../static",
+        "to": "backend/static",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../../extensions",
+        "to": "backend/extensions",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
     "directories": {
       "output": "dist"
     },
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",
+      "artifactName": "Veeco-${version}-${arch}.${ext}",
       "extendInfo": {
         "CFBundleName": "Veeco",
         "CFBundleDisplayName": "Veeco"
@@ -55,6 +103,7 @@
       "category": "Development",
       "executableName": "veeco",
       "icon": "assets/icon.png",
+      "artifactName": "Veeco-${version}-${arch}.${ext}",
       "target": [
         "AppImage",
         "deb"

@@ -56,6 +56,8 @@ ALLOWED_STATIC = frozenset(
         "/my_workflows.js",
         "/workflow_hub.js",
         "/debug_panel.js",
+        "/app_update.js",
+        "/app_update.css",
         "/app.css",
         "/manifest.json",
         "/favicon.png",

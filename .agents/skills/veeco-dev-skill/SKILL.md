@@ -1,0 +1,72 @@
+---
+name: veeco-dev-skill
+description: >-
+  Veeco 多人协作开发、长期迭代总控与工程规范 Skill（拉取代码后的默认开发总入口）。
+  处理任何涉及 Veeco 功能开发、缺陷修复、多人分支/Worktree 隔离协作、PR 审查、
+  UI/后端/桌面端/移动端/浏览器池/官网改动、版本发布与更新链路，或新增/修订工程规范时激活。
+---
+
+# Veeco 多人协作开发与迭代总控（`veeco-dev-skill`）
+
+本 Skill 是 **Veeco 仓库面向所有协作者（人类开发者 + Codex / Claude Code / Antigravity / Cursor / Copilot）的默认执行规范**。拉取代码后首次开工先执行一次 `bash scripts/setup-dev.sh`（或 `make setup`），且在源码目录执行 `python3 app.py serve` 或 `desktop/electron` `npm install` 时也会在未配置 `core.hooksPath` 时自动激活仓库 `.githooks`。
+
+> 单一真源原则：本文件只负责开工路由、协作红线与硬不变量；细则沉淀在 `references/` 与仓库权威文档中。
+
+## 1. 权威文档优先级（冲突裁决顺序）
+
+1. **当前会话中用户的显式指令**（例如「暂不提交」「跳过 UI 复核」）
+2. **[AGENTS.md](../../../AGENTS.md)** 与 **[CLAUDE.md](../../../CLAUDE.md)**（仓库级硬红线与协作契约）
+3. **领域权威规范**：
+   - UI / 交互基线：[docs/设计规范.md](../../../docs/设计规范.md)
+   - 研发、自检与 Review 闭环：[docs/研发规范.md](../../../docs/研发规范.md)
+   - 产品边界与路线图：[产品与技术设计.md](../../../产品与技术设计.md) · [docs/产品演进路线图.md](../../../docs/产品演进路线图.md)
+   - 双向学习策略：[docs/双向学习.md](../../../docs/双向学习.md)
+4. **本 Skill 协作与规范注册表**：
+   - 多人协作标准流程：[references/collaboration-workflow.md](references/collaboration-workflow.md)
+   - 分域编号规范注册表：[references/project-norms.md](references/project-norms.md)
+5. **工程事实与踩坑日志**：[docs/产品工程记录.md](../../../docs/产品工程记录.md)
+
+## 2. 拉仓默认执行的协作前提（Pre-Flight）
+
+1. **Hook 自举就绪**：提交前确认 `git config core.hooksPath` 指向 `.githooks`（未配置时自动运行 `bash scripts/setup-dev.sh`）。
+2. **分支与 Worktree 隔离**：禁止直接在 `master` 上做未验收开发，禁止在存在他人/并行 Agent 未提交改动的同一工作目录混写代码；并行任务必须使用独立 `git worktree` + 短生命周期分支（`feat|fix|ui|perf|refactor|test|docs|chore|release/<scope>-<slug>`）。
+3. **统一验证对等**：提交与提 PR 前跑通 `bash scripts/verify.sh --ci`（本地钩子与 GitHub Actions CI 使用同一脚本）。
+4. **Conventional Commits**：提交信息与 PR 标题必须符合 `<type>(<scope>): <summary>`（由 `.githooks/commit-msg` 与 CI 自动校验）。
+
+## 3. 不可违背的硬不变量
+
+1. **人工按钮确认与幂等（`VEECO-PROD-001`）**：新任务录入须经用户手动点击确认；重复确认幂等，旧 `revision` 或失效执行者不得覆盖新状态。
+2. **组织线强隔离（`VEECO-PROD-002`）**：任务、附件、知识源、上下文交接、浏览器槽位与凭证按组织线隔离；跨线仅限显式指定且不扩权。
+3. **向后兼容与多端契约稳定（`VEECO-COLLAB-003`）**：SQLite Schema 变更仅做向后兼容增量迁移（严禁破坏旧版本或双端并发）；`/api/state` 与核心接口新增字段需带安全默认值；新增顶层静态资源必须**三端白名单同步**（`workbench/server.py` + `remote_access.py` + `cf_tunnel.py`）并更新 `static/index.html`。
+4. **全站零裸 `<select>` 与严格 CSP（`VEECO-UI-001` / `VEECO-ENG-001`）**：统一下拉走 `richPicker()` + `#apPopover`；严禁内联 `style="..."` 及 `data:` / `blob:` URL。
+5. **脱敏与仓库卫生（`VEECO-ENG-004`）**：严禁提交 `.runtime/`、SQLite 数据库、真实 API Key/Token/配对码、私有群正文或个人本机路径（`/Users/<non-demo>/...`）；严禁修改 `website/assets/` 原始套件。
+6. **同名同类全仓巡检 + 先验收再交付**：修复规范违规须排查全仓同类入口；交付前完成单测、E2E、真图视觉复核与工程记录沉淀，并区分离线回归与真机实测结果。
+
+## 4. 按改动类型分流
+
+| 改动类型 | 开工必读 | 核心约束与默认验证 |
+| --- | --- | --- |
+| 多人协作 / 分支 / PR / 冲突 / 回滚 | [references/collaboration-workflow.md](references/collaboration-workflow.md) | 独立分支 / Worktree、`L0–L3` 风险分级、`CODEOWNERS` 审查、Squash 合并 |
+| 前端 UI / 像素办公室 / 弹窗 / 更新提示 | [docs/设计规范.md](../../../docs/设计规范.md)、`VEECO-UI-*` | `richPicker` + `#apPopover`、对齐 `<= 1.5px`、亮/暗/Codex/`390×844` 真图复核 |
+| Python 后端 / SQLite / 调度 / API | [docs/研发规范.md](../../../docs/研发规范.md)、[references/architecture-map.md](references/architecture-map.md) | 增量迁移、网络调用移出事务外、`os.pread` 读共享流、`scripts/verify.sh --ci` |
+| Electron / macOS / Linux 桌面端 | `VEECO-DESK-*`、`VEECO-REL-001` | 品牌统一 `Veeco`、`VERSION` 单源、独立后端打包、刘海与 `⌘W` 规范 |
+| 隔离 Chrome 池 / 扩展 / 远控 | `VEECO-BROW-001` | 默认池 `9301–9304` 隔离、非默认 Store 独立池目录、最小权限单页授权 |
+| 官网 `website/` | `VEECO-WEB-001` | `website/assets/` 零改动、定制收口 `website/veeco/`、多断点核验 |
+| 版本发布 / Changelog / 镜像下载 | [references/collaboration-workflow.md](references/collaboration-workflow.md)、`VEECO-REL-001` | `scripts/bump-version.py`、`vX.Y.Z` tag 触发 `.github/workflows/release.yml` |
+| 全流程并行体验走查 | [references/verification-matrix.md](references/verification-matrix.md) | `tests/flow_review_parallel.py` 进程隔离沙盒走查 |
+| 新增、修订或废止项目规范 | [references/norm-governance.md](references/norm-governance.md) | 分配稳定 ID、绑定可执行检查、同步 `project-norms.md` |
+
+## 5. 标准开发闭环
+
+1. **Pre-Flight**：确认 `scripts/setup-dev.sh` 已启用 -> 切出干净功能分支或独立 `git worktree` -> 查影响模块与风险等级（`L0–L3`）。
+2. **受控实现**：严守硬不变量与接口/Schema 向后兼容；跨模块联动（如静态资源白名单、双端更新通知）一次改齐。
+3. **统一验证与视觉自检**：执行 `bash scripts/verify.sh --ci`；UI 改动补跑对应 Playwright 脚本并用 `read_file` 自检真图；后端改动重启本机常驻服务并核验 `/health` 与 `PRAGMA integrity_check`。
+4. **沉淀与提交**：重大取舍/踩坑记录至 `docs/产品工程记录.md` -> 新长期规范回填 `references/project-norms.md` -> 用 `type(scope): summary` 提交干净 commit（未获授权不直接强推 `master`）。
+
+## 6. 参考索引
+
+- [references/collaboration-workflow.md](references/collaboration-workflow.md) — 多人协作分支模型、Worktree 隔离、PR 门禁、稳定性护栏、发布与回滚流程
+- [references/project-norms.md](references/project-norms.md) — 分域编号的项目规范注册表（含 `VEECO-COLLAB-*` 与 `VEECO-REL-*`）
+- [references/architecture-map.md](references/architecture-map.md) — 仓库目录、核心模块、端口与常驻服务地图
+- [references/verification-matrix.md](references/verification-matrix.md) — `scripts/verify.sh` 与分层验证/视觉自检清单
+- [references/norm-governance.md](references/norm-governance.md) — 规范增删改机制、多工具软链同步与防膨胀自检

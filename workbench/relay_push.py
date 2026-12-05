@@ -17,7 +17,7 @@ DEFAULT_RELAY_CONFIG = {
     "relay_url": "",
     "device_label": "Veeco Mobile",
     "push_webhook_url": "",
-    "push_events": ["blocked", "done", "takeover"],
+    "push_events": ["blocked", "done", "takeover", "app_update"],
     "updated": 0,
 }
 
@@ -67,7 +67,7 @@ def save_relay_config(db, payload: dict) -> dict:
     relay_url = _validate_endpoint_url(payload.get("relay_url", cur["relay_url"]))
     push_url = _validate_endpoint_url(payload.get("push_webhook_url", cur["push_webhook_url"]))
     events_raw = payload.get("push_events", cur["push_events"])
-    allowed_events = {"blocked", "done", "takeover", "agent_question"}
+    allowed_events = {"blocked", "done", "takeover", "agent_question", "app_update"}
     clean_events = [str(e) for e in (events_raw if isinstance(events_raw, list) else []) if str(e) in allowed_events]
     next_cfg = {
         "enabled": bool(payload.get("enabled", cur["enabled"])),
@@ -75,7 +75,7 @@ def save_relay_config(db, payload: dict) -> dict:
         "relay_url": relay_url,
         "device_label": str(payload.get("device_label", cur["device_label"]) or "Veeco Mobile").strip()[:60],
         "push_webhook_url": push_url,
-        "push_events": clean_events or ["blocked", "done", "takeover"],
+        "push_events": clean_events or ["blocked", "done", "takeover", "app_update"],
         "updated": now(),
     }
     db.execute(
