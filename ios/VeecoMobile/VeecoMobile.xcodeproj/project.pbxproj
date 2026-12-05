@@ -25,7 +25,37 @@
 		AA0001170000000000000001 /* ComposeTaskSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001170000000000000001 /* ComposeTaskSheet.swift */; };
 		AA0001180000000000000001 /* TerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001180000000000000001 /* TerminalView.swift */; };
 		AA0001190000000000000001 /* SubModulesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001190000000000000001 /* SubModulesViews.swift */; };
+		AA0001200000000000000001 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001200000000000000001 /* LiveActivityManager.swift */; };
+		AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */; };
+		AA0002010000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */; };
+		AA0002020000000000000001 /* VeecoLiveActivityBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001300000000000000001 /* VeecoLiveActivityBundle.swift */; };
+		AA0002030000000000000001 /* VeecoLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001310000000000000001 /* VeecoLiveActivityWidget.swift */; };
+		AA0002040000000000000001 /* VeecoLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0002020000000000000001 /* VeecoLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		DD0002010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EE0002010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EE0001020000000000000001;
+			remoteInfo = VeecoLiveActivity;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CC0004010000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA0002040000000000000001 /* VeecoLiveActivity.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		BB0001010000000000000001 /* VeecoMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoMobileApp.swift; sourceTree = "<group>"; };
@@ -47,11 +77,25 @@
 		BB0001170000000000000001 /* ComposeTaskSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposeTaskSheet.swift; sourceTree = "<group>"; };
 		BB0001180000000000000001 /* TerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalView.swift; sourceTree = "<group>"; };
 		BB0001190000000000000001 /* SubModulesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubModulesViews.swift; sourceTree = "<group>"; };
-		BB0002010000000000000001 /* VeecoMobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VeecoMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0001200000000000000001 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
+		BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityAttributes.swift; sourceTree = "<group>"; };
+		BB0001220000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		BB0001300000000000000001 /* VeecoLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityBundle.swift; sourceTree = "<group>"; };
+		BB0001310000000000000001 /* VeecoLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityWidget.swift; sourceTree = "<group>"; };
+		BB0001320000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0002010000000000000001 /* Veeco.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veeco.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0002020000000000000001 /* VeecoLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VeecoLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		CC0001010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0001020000000000000001 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -65,8 +109,11 @@
 			isa = PBXGroup;
 			children = (
 				DD0001020000000000000001 /* Sources */,
+				DD0001040000000000000001 /* Shared */,
+				DD0001050000000000000001 /* LiveActivity */,
 				BB0001090000000000000001 /* Assets.xcassets */,
 				BB0001100000000000000001 /* Info.plist */,
+				BB0001220000000000000001 /* Signing.xcconfig */,
 				DD0001030000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -91,6 +138,7 @@
 				BB0001170000000000000001 /* ComposeTaskSheet.swift */,
 				BB0001180000000000000001 /* TerminalView.swift */,
 				BB0001190000000000000001 /* SubModulesViews.swift */,
+				BB0001200000000000000001 /* LiveActivityManager.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -98,9 +146,28 @@
 		DD0001030000000000000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				BB0002010000000000000001 /* VeecoMobile.app */,
+				BB0002010000000000000001 /* Veeco.app */,
+				BB0002020000000000000001 /* VeecoLiveActivity.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		DD0001040000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		DD0001050000000000000001 /* LiveActivity */ = {
+			isa = PBXGroup;
+			children = (
+				BB0001300000000000000001 /* VeecoLiveActivityBundle.swift */,
+				BB0001310000000000000001 /* VeecoLiveActivityWidget.swift */,
+				BB0001320000000000000001 /* Info.plist */,
+			);
+			path = LiveActivity;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -113,15 +180,34 @@
 				CC0002010000000000000001 /* Sources */,
 				CC0001010000000000000001 /* Frameworks */,
 				CC0003010000000000000001 /* Resources */,
+				CC0004010000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DD0003010000000000000001 /* PBXTargetDependency */,
+			);
+			name = VeecoMobile;
+			productName = VeecoMobile;
+			productReference = BB0002010000000000000001 /* Veeco.app */;
+			productType = "com.apple.product-type.application";
+		};
+		EE0001020000000000000001 /* VeecoLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF0001030000000000000001 /* Build configuration list for PBXNativeTarget "VeecoLiveActivity" */;
+			buildPhases = (
+				CC0002020000000000000001 /* Sources */,
+				CC0001020000000000000001 /* Frameworks */,
+				CC0003020000000000000001 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
-			name = VeecoMobile;
-			productName = VeecoMobile;
-			productReference = BB0002010000000000000001 /* VeecoMobile.app */;
-			productType = "com.apple.product-type.application";
+			name = VeecoLiveActivity;
+			productName = VeecoLiveActivity;
+			productReference = BB0002020000000000000001 /* VeecoLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -148,6 +234,7 @@
 			projectRoot = "";
 			targets = (
 				EE0001010000000000000001 /* VeecoMobile */,
+				EE0001020000000000000001 /* VeecoLiveActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -158,6 +245,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0001090000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0003020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -185,14 +279,35 @@
 				AA0001170000000000000001 /* ComposeTaskSheet.swift in Sources */,
 				AA0001180000000000000001 /* TerminalView.swift in Sources */,
 				AA0001190000000000000001 /* SubModulesViews.swift in Sources */,
+				AA0001200000000000000001 /* LiveActivityManager.swift in Sources */,
+				AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0002020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0002010000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */,
+				AA0002020000000000000001 /* VeecoLiveActivityBundle.swift in Sources */,
+				AA0002030000000000000001 /* VeecoLiveActivityWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		DD0003010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EE0001020000000000000001 /* VeecoLiveActivity */;
+			targetProxy = DD0002010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
 		FF0002010000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0001220000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -208,6 +323,7 @@
 		};
 		FF0002020000000000000001 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB0001220000000000000001 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
@@ -232,7 +348,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.2.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.veeco.mobile;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VEECO_APP_BUNDLE_ID)";
 				PRODUCT_NAME = Veeco;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -254,8 +370,56 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.2.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.veeco.mobile;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VEECO_APP_BUNDLE_ID)";
 				PRODUCT_NAME = Veeco;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		FF0004010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LiveActivity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VEECO_APP_BUNDLE_ID).LiveActivity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF0004020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LiveActivity/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VEECO_APP_BUNDLE_ID).LiveActivity";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -280,6 +444,15 @@
 			buildConfigurations = (
 				FF0003010000000000000001 /* Debug */,
 				FF0003020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF0001030000000000000001 /* Build configuration list for PBXNativeTarget "VeecoLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0004010000000000000001 /* Debug */,
+				FF0004020000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

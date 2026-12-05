@@ -52,6 +52,10 @@
 	<string>用于在局域网内自动发现并直连你的 Veeco 桌面工作台。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>用于在预览产物或附件图片时将图片保存到你的系统相册。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

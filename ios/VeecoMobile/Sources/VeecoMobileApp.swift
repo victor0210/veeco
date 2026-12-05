@@ -24,7 +24,7 @@ struct VeecoMobileApp: App {
                 .environment(store)
                 .preferredColorScheme(preferredColorScheme)
                 .onOpenURL { url in
-                    _ = store.connection.applyPairInput(url.absoluteString)
+                    store.handleIncomingURL(url)
                 }
         }
     }

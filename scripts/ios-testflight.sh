@@ -52,7 +52,7 @@ case "$CMD" in
       -destination "generic/platform=iOS" \
       -archivePath "$ARCHIVE_PATH" \
       DEVELOPMENT_TEAM="$TEAM_ID" \
-      PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+      VEECO_APP_BUNDLE_ID="$BUNDLE_ID" \
       CURRENT_PROJECT_VERSION="$BUILD_NUM" \
       -allowProvisioningUpdates \
       archive

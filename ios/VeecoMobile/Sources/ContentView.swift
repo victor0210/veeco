@@ -47,6 +47,8 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                store.endBackgroundLiveSync()
+                store.liveActivity.refreshActivityStatusFromSystem()
                 store.startPolling()
                 if store.connection.profile != nil {
                     Task {
@@ -56,6 +58,13 @@ struct ContentView: View {
                 }
             } else if phase == .background {
                 store.stopPolling()
+                store.beginBackgroundLiveSyncIfNeeded()
+            }
+        }
+        .onChange(of: store.requestedTab) { _, nextTab in
+            if let nextTab {
+                selectedTab = nextTab
+                store.requestedTab = nil
             }
         }
         .task {
@@ -77,6 +86,12 @@ struct ContentView: View {
                 if !tid.isEmpty {
                     selectedTab = .chat
                     store.openTaskInChat(id: tid)
+                }
+            }
+            if args.contains("--veeco-sim-live-preview") {
+                Task {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    await store.liveActivity.startOrCyclePreview()
                 }
             }
             #endif

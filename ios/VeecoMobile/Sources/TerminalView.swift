@@ -29,6 +29,36 @@ struct TerminalView: View {
         return raw.map { TextClean.agentDisplayName($0) }.joined(separator: " · ")
     }
 
+    private var liveActivityEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.liveActivity.isEnabled },
+            set: { next in
+                store.liveActivity.isEnabled = next
+                Haptics.selection()
+                if next {
+                    Task { await store.syncLiveActivity() }
+                }
+            }
+        )
+    }
+
+    private var liveActivityStatusText: String {
+        if !store.liveActivity.systemEnabled {
+            return "系统实时活动已关闭"
+        }
+        if !store.liveActivity.isEnabled {
+            return "已关闭"
+        }
+        if store.liveActivity.isActive {
+            let phaseLabel = store.liveActivity.activePhase?.shortLabel ?? "展示中"
+            if store.liveActivity.isPreviewActive {
+                return "预览中（\(phaseLabel)）"
+            }
+            return "\(phaseLabel) · \(store.liveActivity.activeTitle)"
+        }
+        return "待命中 · 有进行中或待拍板任务时自动上岛"
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -116,7 +146,73 @@ struct TerminalView: View {
                     }
                 }
 
-                // Section 4: Appearance & Security
+                // Section 4: Dynamic Island & Live Activities
+                Section {
+                    Toggle(isOn: liveActivityEnabledBinding) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles.rectangle.stack")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("灵动岛实时任务")
+                                    .font(.subheadline.weight(.medium))
+                                Text(liveActivityStatusText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    if !store.liveActivity.systemEnabled {
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Label("前往系统设置开启实时活动", systemImage: "gearshape")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    } else {
+                        Button {
+                            Haptics.light()
+                            Task {
+                                await store.liveActivity.startOrCyclePreview()
+                                if !store.liveActivity.lastError.isEmpty {
+                                    store.showToast(store.liveActivity.lastError, isError: true)
+                                } else if let phase = store.liveActivity.activePhase {
+                                    store.showToast("灵动岛预览：\(phase.shortLabel)（切回桌面或锁屏可查看）")
+                                }
+                            }
+                        } label: {
+                            Label(
+                                store.liveActivity.isPreviewActive ? "切换灵动岛预览状态" : "在灵动岛预览效果",
+                                systemImage: "rectangle.topthird.inset.filled"
+                            )
+                            .font(.subheadline.weight(.medium))
+                        }
+
+                        if store.liveActivity.isActive {
+                            Button(role: .destructive) {
+                                Haptics.light()
+                                Task {
+                                    await store.liveActivity.stopAllActivities(immediate: true)
+                                    store.showToast("已结束当前灵动岛显示")
+                                }
+                            } label: {
+                                Label("结束当前灵动岛", systemImage: "xmark.circle")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                        }
+                    }
+                } header: {
+                    Text("灵动岛")
+                } footer: {
+                    Text("任务执行中、待拍板或刚交付时自动在灵动岛与锁屏展示进度与计时，轻点直达任务详情。")
+                }
+
+                // Section 5: Appearance & Security
                 Section("外观与连接") {
                     Picker("外观模式", selection: appearance) {
                         ForEach(AppAppearance.allCases) { item in
@@ -198,6 +294,7 @@ struct TerminalView: View {
                 Button("取消", role: .cancel) {}
                 Button("解除绑定", role: .destructive) {
                     store.stopPolling()
+                    Task { await store.liveActivity.stopAllActivities(immediate: true) }
                     store.connection.unbindProfile()
                 }
             } message: {

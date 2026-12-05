@@ -1,0 +1,7 @@
+// Base signing & bundle ID configuration for VeecoMobile + VeecoLiveActivity.
+// For local device signing without modifying tracked project files, create a
+// gitignored file `ios/VeecoMobile/LocalSigning.xcconfig` containing:
+//   DEVELOPMENT_TEAM = XXXXXXXXXX
+//   VEECO_APP_BUNDLE_ID = com.veeco.mobile
+VEECO_APP_BUNDLE_ID = com.veeco.mobile
+#include? "LocalSigning.xcconfig"

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 struct ToastNotice: Identifiable, Equatable, Sendable {
     let id = UUID()
@@ -13,6 +14,7 @@ struct ToastNotice: Identifiable, Equatable, Sendable {
 final class WorkbenchStore {
     let connection: ConnectionManager
     let api: VeecoAPIClient
+    let liveActivity = LiveActivityManager()
 
     var state: WorkbenchState = .empty
     var selectedLineID: String = "" // empty = all lines
@@ -20,6 +22,7 @@ final class WorkbenchStore {
     var hasLoadedOnce: Bool = false
     var lastError: String = ""
     var toast: ToastNotice?
+    var requestedTab: MainTab?
 
     // Active conversation state for Chat tab (defaults to nil = New Chat, matching Web)
     var activeChatTaskID: String?
@@ -31,6 +34,8 @@ final class WorkbenchStore {
     private var lastETag: String?
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var backgroundSyncTask: Task<Void, Never>?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     init(connection: ConnectionManager) {
         self.connection = connection
@@ -74,9 +79,11 @@ final class WorkbenchStore {
                 state = next
                 hasLoadedOnce = true
                 lastError = ""
+                await syncLiveActivity()
             } else if res.notModified {
                 hasLoadedOnce = true
                 lastError = ""
+                await syncLiveActivity()
             }
         } catch VeecoAPIError.unauthorized {
             lastError = "会话已过期，请重新配对"
@@ -329,6 +336,7 @@ final class WorkbenchStore {
                 hasLoadedOnce = true
                 lastError = ""
                 lastETag = nil
+                await syncLiveActivity()
             } else {
                 await refresh(force: true)
             }
@@ -349,6 +357,7 @@ final class WorkbenchStore {
                 state = inlineState
                 hasLoadedOnce = true
                 lastETag = nil
+                await syncLiveActivity()
                 if let tid = activeThreadID {
                     activeThread = try? await api.fetchThread(id: tid)
                 }
@@ -375,6 +384,7 @@ final class WorkbenchStore {
                 state = inlineState
                 hasLoadedOnce = true
                 lastETag = nil
+                await syncLiveActivity()
                 if let tid = activeThreadID {
                     activeThread = try? await api.fetchThread(id: tid)
                 }
@@ -388,6 +398,80 @@ final class WorkbenchStore {
             }
         } catch {
             showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    // MARK: - Live Activity & Deep Links
+
+    func syncLiveActivity() async {
+        guard connection.isConnectedAndPaired else { return }
+        await liveActivity.sync(state: state) { [weak self] lineID in
+            self?.lineName(for: lineID) ?? lineID
+        }
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "veeco" else { return }
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "pair":
+            _ = connection.applyPairInput(url.absoluteString)
+        case "task":
+            let rawID = url.pathComponents.dropFirst().first ?? ""
+            let taskID = rawID.removingPercentEncoding ?? rawID
+            if !taskID.isEmpty {
+                requestedTab = .chat
+                openTaskInChat(id: taskID)
+            } else {
+                requestedTab = .tasks
+            }
+        case "tasks":
+            requestedTab = .tasks
+        case "chat":
+            requestedTab = .chat
+        case "terminal":
+            requestedTab = .terminal
+        default:
+            _ = connection.applyPairInput(url.absoluteString)
+        }
+    }
+
+    /// Briefly continues polling (~25s) when entering background with active running tasks
+    /// so quick tasks can flip the Dynamic Island to "已交付" or "待拍板" while locked.
+    func beginBackgroundLiveSyncIfNeeded() {
+        endBackgroundLiveSync()
+        guard connection.isConnectedAndPaired, liveActivity.isEnabled, liveActivity.systemEnabled else { return }
+        let hasRunning = state.tasks.contains { !$0.isArchived && $0.isRunning }
+        guard hasRunning else { return }
+
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "VeecoLiveActivitySync") { [weak self] in
+            Task { @MainActor in
+                self?.endBackgroundLiveSync()
+            }
+        }
+        guard backgroundTaskID != .invalid else { return }
+
+        backgroundSyncTask = Task { [weak self] in
+            for _ in 0..<7 {
+                guard !Task.isCancelled, let self else { break }
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard !Task.isCancelled else { break }
+                await self.refresh(force: false)
+                let stillRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
+                if !stillRunning { break }
+            }
+            await MainActor.run { [weak self] in
+                self?.endBackgroundLiveSync()
+            }
+        }
+    }
+
+    func endBackgroundLiveSync() {
+        backgroundSyncTask?.cancel()
+        backgroundSyncTask = nil
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
         }
     }
 }

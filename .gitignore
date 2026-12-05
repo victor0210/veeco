@@ -5,6 +5,7 @@ __pycache__/
 .code-review-graph/
 macos/build/
 ios/build/
+ios/VeecoMobile/LocalSigning.xcconfig
 .taste-skill/
 outputs/
 desktop/electron/node_modules/
