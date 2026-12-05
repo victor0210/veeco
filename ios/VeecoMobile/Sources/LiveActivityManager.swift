@@ -22,11 +22,14 @@ final class LiveActivityManager {
     var isPreviewActive: Bool = false
     var activeTitle: String = ""
     var activePhase: VeecoLiveActivityPhase?
+    var activeMascotForm: VeecoMascotForm = .mochi
     var lastError: String = ""
 
     private var lastPushedState: VeecoLiveActivityAttributes.ContentState?
     private var trackedRunningTaskID: String?
     private var trackedRunningStartedAt: [String: Date] = [:]
+    private var runningFormIndex: Int = 0
+    private var lastRunningFormShiftAt: Date = .distantPast
     private var completedHoldTaskID: String?
     private var completedHoldUntil: Date?
     private var enablementTask: Task<Void, Never>?
@@ -56,6 +59,7 @@ final class LiveActivityManager {
                         self?.isPreviewActive = false
                         self?.activeTitle = ""
                         self?.activePhase = nil
+                        self?.activeMascotForm = .mochi
                     }
                 }
             }
@@ -69,12 +73,14 @@ final class LiveActivityManager {
             isPreviewActive = current.attributes.isPreview
             activeTitle = current.content.state.title
             activePhase = current.content.state.phase
+            activeMascotForm = current.content.state.mascotForm
             lastPushedState = current.content.state
         } else {
             isActive = false
             isPreviewActive = false
             activeTitle = ""
             activePhase = nil
+            activeMascotForm = .mochi
         }
     }
 
@@ -111,10 +117,22 @@ final class LiveActivityManager {
 
         if let primaryRunning = runningTasks.first {
             // A real running task always supersedes preview or old completion hold.
+            let enteringRunning = trackedRunningTaskID == nil || lastPushedState?.phase != .running
             completedHoldTaskID = nil
             completedHoldUntil = nil
             completionCleanupTask?.cancel()
             trackedRunningTaskID = primaryRunning.id
+
+            let now = Date()
+            if enteringRunning {
+                runningFormIndex = 0
+                lastRunningFormShiftAt = now
+            } else if UIApplication.shared.applicationState == .active,
+                      now.timeIntervalSince(lastRunningFormShiftAt) >= 15 {
+                runningFormIndex = (runningFormIndex + 1) % VeecoMascotForm.runningSequence.count
+                lastRunningFormShiftAt = now
+            }
+            let runningForm = VeecoMascotForm.runningSequence[runningFormIndex % VeecoMascotForm.runningSequence.count]
 
             let startedAt = stableStartDate(for: primaryRunning)
             let detail = cleanedRunningDetail(primaryRunning)
@@ -124,13 +142,14 @@ final class LiveActivityManager {
                 lineName: lineNameResolver(primaryRunning.line),
                 engineName: displayEngine(primaryRunning.agent),
                 phase: .running,
+                mascotForm: runningForm,
                 statusLabel: primaryRunning.status == "publishing" ? "交付中" : (primaryRunning.status == "queued" ? "排队中" : "进行中"),
                 detail: detail,
                 runningCount: runningTasks.count,
                 attentionCount: attentionCount,
                 artifactsCount: primaryRunning.artifactsCount,
                 startedAt: startedAt,
-                updatedAt: Date()
+                updatedAt: now
             )
         } else if let trackedID = trackedRunningTaskID,
                   let transitioned = activeTasks.first(where: { $0.id == trackedID }) {
@@ -318,6 +337,7 @@ final class LiveActivityManager {
         isPreviewActive = false
         activeTitle = ""
         activePhase = nil
+        activeMascotForm = .mochi
         lastPushedState = nil
         lastError = ""
     }
@@ -350,6 +370,7 @@ final class LiveActivityManager {
                 isPreviewActive = isPreview
                 activeTitle = state.title
                 activePhase = state.phase
+                activeMascotForm = state.mascotForm
                 return
             }
 
@@ -368,6 +389,7 @@ final class LiveActivityManager {
             isPreviewActive = isPreview
             activeTitle = state.title
             activePhase = state.phase
+            activeMascotForm = state.mascotForm
             lastError = ""
             return
         }
@@ -396,6 +418,7 @@ final class LiveActivityManager {
             isPreviewActive = isPreview
             activeTitle = state.title
             activePhase = state.phase
+            activeMascotForm = state.mascotForm
             lastError = ""
         } catch {
             lastError = error.localizedDescription
@@ -527,6 +550,7 @@ final class LiveActivityManager {
             && lhs.lineName == rhs.lineName
             && lhs.engineName == rhs.engineName
             && lhs.phase == rhs.phase
+            && lhs.mascotForm == rhs.mascotForm
             && lhs.statusLabel == rhs.statusLabel
             && lhs.detail == rhs.detail
             && lhs.runningCount == rhs.runningCount

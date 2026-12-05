@@ -15,8 +15,12 @@ struct VeecoLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 6) {
-                        phaseDot(context.state.phase, size: 8)
+                    HStack(spacing: 7) {
+                        VeecoPorcelainMascotView(
+                            form: context.state.mascotForm,
+                            phase: context.state.phase,
+                            size: 22
+                        )
                         Text(context.state.engineName)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
@@ -53,15 +57,15 @@ struct VeecoLiveActivityWidget: Widget {
                             if context.state.runningCount > 1 {
                                 Text("共 \(context.state.runningCount) 项运行中")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Color(red: 0.45, green: 0.72, blue: 1.0))
+                                    .foregroundStyle(notchRunningInk)
                             } else if context.state.attentionCount > 0 && context.state.phase != .attention {
                                 Text("\(context.state.attentionCount) 项待拍板")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(notchAttentionInk)
                             } else if context.state.artifactsCount > 0 && context.state.phase == .done {
                                 Text("\(context.state.artifactsCount) 个产物")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.green)
+                                    .foregroundStyle(notchDoneInk)
                             }
 
                             Spacer(minLength: 4)
@@ -91,22 +95,24 @@ struct VeecoLiveActivityWidget: Widget {
 
     @ViewBuilder
     private func compactLeadingView(_ state: VeecoLiveActivityAttributes.ContentState) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: state.phase.symbolName)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(phaseAccent(state.phase))
+        HStack(spacing: 3) {
+            VeecoPorcelainMascotView(
+                form: state.mascotForm,
+                phase: state.phase,
+                size: 21
+            )
 
             if state.phase == .running && state.runningCount > 1 {
                 Text("\(state.runningCount)")
-                    .font(.caption2.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(notchRunningInk)
             } else if state.phase == .attention && state.attentionCount > 1 {
                 Text("\(state.attentionCount)")
-                    .font(.caption2.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.orange)
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(notchAttentionInk)
             }
         }
-        .padding(.leading, 2)
+        .padding(.leading, 1)
     }
 
     @ViewBuilder
@@ -122,21 +128,23 @@ struct VeecoLiveActivityWidget: Widget {
         case .attention:
             Text("拍板")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(notchAttentionInk)
                 .padding(.trailing, 2)
         case .done:
             Text("完成")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.green)
+                .foregroundStyle(notchDoneInk)
                 .padding(.trailing, 2)
         }
     }
 
     @ViewBuilder
     private func minimalView(_ state: VeecoLiveActivityAttributes.ContentState) -> some View {
-        Image(systemName: state.phase.symbolName)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(phaseAccent(state.phase))
+        VeecoPorcelainMascotView(
+            form: state.mascotForm,
+            phase: state.phase,
+            size: 19
+        )
     }
 
     @ViewBuilder
@@ -156,34 +164,41 @@ struct VeecoLiveActivityWidget: Widget {
         case .attention:
             Text(state.statusLabel)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(notchAttentionInk)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Color.orange.opacity(0.2), in: Capsule())
+                .background(notchAttentionInk.opacity(0.18), in: Capsule())
         case .done:
             Text(state.statusLabel)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.green)
+                .foregroundStyle(notchDoneInk)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Color.green.opacity(0.2), in: Capsule())
+                .background(notchDoneInk.opacity(0.18), in: Capsule())
         }
     }
 
-    private func phaseDot(_ phase: VeecoLiveActivityPhase, size: CGFloat) -> some View {
-        Circle()
-            .fill(phaseAccent(phase))
-            .frame(width: size, height: size)
+    // Mac Notch Pet refined muted tones (from desktop/electron/notch.html)
+    private var notchRunningInk: Color {
+        Color(red: 157.0 / 255.0, green: 179.0 / 255.0, blue: 202.0 / 255.0)
+    }
+
+    private var notchAttentionInk: Color {
+        Color(red: 237.0 / 255.0, green: 197.0 / 255.0, blue: 126.0 / 255.0)
+    }
+
+    private var notchDoneInk: Color {
+        Color(red: 128.0 / 255.0, green: 221.0 / 255.0, blue: 176.0 / 255.0)
     }
 
     private func phaseAccent(_ phase: VeecoLiveActivityPhase) -> Color {
         switch phase {
         case .running:
-            return Color(red: 0.36, green: 0.68, blue: 1.0)
+            return notchRunningInk
         case .attention:
-            return .orange
+            return notchAttentionInk
         case .done:
-            return .green
+            return notchDoneInk
         }
     }
 
@@ -218,10 +233,12 @@ private struct VeecoLockScreenBannerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: state.phase.symbolName)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(accentColor)
+                HStack(spacing: 7) {
+                    VeecoPorcelainMascotBadge(
+                        form: state.mascotForm,
+                        phase: state.phase,
+                        size: 22
+                    )
                     Text("Veeco")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.primary)

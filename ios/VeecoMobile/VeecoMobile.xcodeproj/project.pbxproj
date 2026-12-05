@@ -27,7 +27,9 @@
 		AA0001190000000000000001 /* SubModulesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001190000000000000001 /* SubModulesViews.swift */; };
 		AA0001200000000000000001 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001200000000000000001 /* LiveActivityManager.swift */; };
 		AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */; };
+		AA0001220000000000000001 /* VeecoPorcelainMascot.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001230000000000000001 /* VeecoPorcelainMascot.swift */; };
 		AA0002010000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */; };
+		AA0002050000000000000001 /* VeecoPorcelainMascot.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001230000000000000001 /* VeecoPorcelainMascot.swift */; };
 		AA0002020000000000000001 /* VeecoLiveActivityBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001300000000000000001 /* VeecoLiveActivityBundle.swift */; };
 		AA0002030000000000000001 /* VeecoLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0001310000000000000001 /* VeecoLiveActivityWidget.swift */; };
 		AA0002040000000000000001 /* VeecoLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0002020000000000000001 /* VeecoLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -79,6 +81,7 @@
 		BB0001190000000000000001 /* SubModulesViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubModulesViews.swift; sourceTree = "<group>"; };
 		BB0001200000000000000001 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
 		BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityAttributes.swift; sourceTree = "<group>"; };
+		BB0001230000000000000001 /* VeecoPorcelainMascot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoPorcelainMascot.swift; sourceTree = "<group>"; };
 		BB0001220000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		BB0001300000000000000001 /* VeecoLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityBundle.swift; sourceTree = "<group>"; };
 		BB0001310000000000000001 /* VeecoLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeecoLiveActivityWidget.swift; sourceTree = "<group>"; };
@@ -156,6 +159,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0001210000000000000001 /* VeecoLiveActivityAttributes.swift */,
+				BB0001230000000000000001 /* VeecoPorcelainMascot.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -281,6 +285,7 @@
 				AA0001190000000000000001 /* SubModulesViews.swift in Sources */,
 				AA0001200000000000000001 /* LiveActivityManager.swift in Sources */,
 				AA0001210000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */,
+				AA0001220000000000000001 /* VeecoPorcelainMascot.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -289,6 +294,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0002010000000000000001 /* VeecoLiveActivityAttributes.swift in Sources */,
+				AA0002050000000000000001 /* VeecoPorcelainMascot.swift in Sources */,
 				AA0002020000000000000001 /* VeecoLiveActivityBundle.swift in Sources */,
 				AA0002030000000000000001 /* VeecoLiveActivityWidget.swift in Sources */,
 			);

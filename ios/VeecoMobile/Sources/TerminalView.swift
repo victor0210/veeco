@@ -150,10 +150,11 @@ struct TerminalView: View {
                 Section {
                     Toggle(isOn: liveActivityEnabledBinding) {
                         HStack(spacing: 12) {
-                            Image(systemName: "sparkles.rectangle.stack")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24)
+                            VeecoPorcelainMascotBadge(
+                                form: store.liveActivity.activeMascotForm,
+                                phase: store.liveActivity.activePhase ?? .running,
+                                size: 24
+                            )
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("灵动岛实时任务")
                                     .font(.subheadline.weight(.medium))
@@ -270,9 +271,8 @@ struct TerminalView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("终端")
-            .refreshable {
-                await store.connection.resolveEndpoint(forceReconnect: false)
-                await store.refresh(force: true)
+            .veecoRefreshable {
+                await store.pullToRefresh(reconnectFirst: true)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
