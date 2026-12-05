@@ -356,7 +356,8 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
                 "health_status": "healthy", "health_summary": "",
                 "fix_kind": "", "fix_label": "", "fix_command": "", "env_key_hint": "",
             }
-            with patch("workbench.custom_agents._probe_builtin_cli", return_value=fake_ok):
+            with patch("workbench.custom_agents._probe_builtin_cli", return_value=fake_ok), \
+                 patch("workbench.providers._find_cli_binary", side_effect=lambda exe, custom_override="": "/usr/local/bin/codex" if exe == "codex" else None):
                 b_res = req_json("/api/providers/agents/custom", {"action": "test", "id": "codex"})
             self.assertTrue(b_res["ok"])
             codex_item = next(c for c in b_res["state"]["providers"]["cli_agents"] if c["id"] == "codex")

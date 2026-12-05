@@ -264,9 +264,9 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
 
         with patch("workbench.providers._find_cli_binary", return_value="/usr/local/bin/codex"):
             cli_en = call("/api/providers/cli", {"agent": "codex", "enabled": True})
-        self.assertIn("codex", cli_en["providers"]["enabled_cli_agents"])
+            self.assertIn("codex", cli_en["providers"]["enabled_cli_agents"])
 
-        ob2 = call("/api/onboarding", {"completed": True, "create_sample_candidate": True, "line": "personal"})
+            ob2 = call("/api/onboarding", {"completed": True, "create_sample_candidate": True, "line": "personal"})
         self.assertTrue(ob2["onboarding"]["completed"])
         self.assertFalse(ob2["onboarding"]["requires_agent_setup"])
         self.assertFalse(ob2["onboarding"]["auto_open"])

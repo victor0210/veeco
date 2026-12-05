@@ -182,7 +182,9 @@ fi
 python3 -m py_compile app.py mobile.py remote_access.py cf_tunnel.py workbench/*.py scripts/*.py
 echo "[veeco-verify] Python syntax: OK"
 
-node --check static/*.js desktop/electron/*.js
+for jf in static/*.js desktop/electron/*.js; do
+  node --check "$jf"
+done
 echo "[veeco-verify] Frontend & Electron JS syntax: OK"
 
 node --test tests/weekly_preview.test.cjs
