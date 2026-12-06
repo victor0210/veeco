@@ -264,6 +264,58 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("Git author identity is not configured", res.stdout)
 
+    def test_wt_script_lifecycle_new_list_env_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _create_mini_repo(tmp_path, branch="master")
+            shutil.copy2(REPO_ROOT / "scripts" / "wt.sh", repo / "scripts" / "wt.sh")
+            (repo / "scripts" / "wt.sh").chmod(0o755)
+            wt_root = tmp_path / "worktrees"
+            wt_env = {"VEECO_WT_ROOT": str(wt_root)}
+
+            # Reject master & bad branch names
+            bad1 = _run(["bash", "scripts/wt.sh", "new", "master", "--no-fetch"], cwd=repo, env=wt_env)
+            self.assertNotEqual(bad1.returncode, 0)
+            bad2 = _run(["bash", "scripts/wt.sh", "new", "invalid-branch", "--no-fetch"], cwd=repo, env=wt_env)
+            self.assertNotEqual(bad2.returncode, 0)
+
+            # Create valid worktree
+            created = _run(["bash", "scripts/wt.sh", "new", "feat/demo-wt", "--no-fetch"], cwd=repo, env=wt_env)
+            self.assertEqual(created.returncode, 0, f"{created.stdout}\n{created.stderr}")
+            wt_dir = wt_root / "feat-demo-wt"
+            self.assertTrue(wt_dir.is_dir())
+            self.assertIn("APLIOT_BROWSER_PORT_OFFSET=", created.stdout)
+
+            # List & env commands work
+            listed = _run(["bash", "scripts/wt.sh", "list"], cwd=repo, env=wt_env)
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            self.assertIn("feat/demo-wt", listed.stdout)
+            self.assertIn("merged", listed.stdout)
+
+            env_out = _run(["bash", "scripts/wt.sh", "env", "feat/demo-wt"], cwd=repo, env=wt_env)
+            self.assertEqual(env_out.returncode, 0, env_out.stderr)
+            self.assertIn("python3 app.py serve --port 87", env_out.stdout)
+
+            # Dry-run clean lists candidate without deleting
+            dry = _run(["bash", "scripts/wt.sh", "clean"], cwd=repo, env=wt_env)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("would remove worktree", dry.stdout)
+            self.assertTrue(wt_dir.exists())
+
+            # Dirty worktree is skipped even with --apply
+            (wt_dir / "dirty.txt").write_text("wip\n", encoding="utf-8")
+            skip_dirty = _run(["bash", "scripts/wt.sh", "clean", "--apply"], cwd=repo, env=wt_env)
+            self.assertEqual(skip_dirty.returncode, 0, skip_dirty.stderr)
+            self.assertIn("dirty", skip_dirty.stdout)
+            self.assertTrue(wt_dir.exists())
+            (wt_dir / "dirty.txt").unlink()
+
+            # Clean + merged worktree is removed with --apply
+            applied = _run(["bash", "scripts/wt.sh", "clean", "--apply"], cwd=repo, env=wt_env)
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertIn("removed worktree", applied.stdout)
+            self.assertFalse(wt_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

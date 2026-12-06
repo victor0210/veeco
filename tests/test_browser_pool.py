@@ -1140,3 +1140,23 @@ class BrowserPoolTests(unittest.TestCase):
             sess.ensure_viewport(755, 652, 2.0)
             sess._apply_headless_viewport(755, 652, 2.0)
             self.assertEqual(calls, [])
+
+    def test_browser_port_offset_isolates_worktree_cdp_ports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bp_root = Path(tmp) / "wt-pool"
+            with patch.dict(os.environ, {"APLIOT_BROWSER_PORT_OFFSET": "100"}, clear=False):
+                s_codex = browser_pool.slot_spec("codex", create_custom=False, root=bp_root)
+                self.assertEqual(s_codex["port"], 9402)
+                self.assertEqual(s_codex["cdp_url"], "http://127.0.0.1:9402")
+
+                s_custom = browser_pool.slot_spec("wt-qa", create_custom=True, root=bp_root)
+                self.assertEqual(s_custom["port"], 9405)
+                # Reading an already-registered custom slot must not double-apply offset
+                s_custom_again = browser_pool.slot_spec("wt-qa", create_custom=False, root=bp_root)
+                self.assertEqual(s_custom_again["port"], 9405)
+
+            # Invalid or out-of-range offsets safely fall back to 0 (no regression)
+            for bad_val in ("", "abc", "-10", "99999"):
+                with patch.dict(os.environ, {"APLIOT_BROWSER_PORT_OFFSET": bad_val}, clear=False):
+                    s_def = browser_pool.slot_spec("shared", create_custom=False, root=bp_root)
+                    self.assertEqual(s_def["port"], 9304)

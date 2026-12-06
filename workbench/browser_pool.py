@@ -53,6 +53,18 @@ _GROUPS_LOCK = threading.RLock()
 
 CUSTOM_PORT_RANGE = range(9305, 9350)
 SLOT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+MAX_BROWSER_PORT_OFFSET = 5000
+
+
+def _browser_port_offset() -> int:
+    raw = (os.environ.get("APLIOT_BROWSER_PORT_OFFSET") or "").strip()
+    if not raw:
+        return 0
+    try:
+        val = int(raw)
+    except ValueError:
+        return 0
+    return val if 0 <= val <= MAX_BROWSER_PORT_OFFSET else 0
 
 
 class LeaseConflictError(RuntimeError):
@@ -639,19 +651,22 @@ def _save_registry(root: Path, data: dict[str, dict]) -> None:
 def slot_spec(name: str, *, create_custom: bool = True, root: Path | None = None) -> dict:
     slot = _sanitize_slot(name)
     r, profiles_dir, state_dir = _ensure_dirs(root)
+    offset = _browser_port_offset()
     if slot in DEFAULT_SLOTS:
         meta = dict(DEFAULT_SLOTS[slot])
+        meta["port"] = int(meta["port"]) + offset
     else:
         reg = _load_registry(r)
         if slot in reg:
             meta = dict(reg[slot])
         elif create_custom:
-            used_ports = {v["port"] for v in DEFAULT_SLOTS.values()} | {
+            custom_range = range(CUSTOM_PORT_RANGE.start + offset, CUSTOM_PORT_RANGE.stop + offset)
+            used_ports = {int(v["port"]) + offset for v in DEFAULT_SLOTS.values()} | {
                 int(v.get("port") or 0) for v in reg.values() if isinstance(v, dict)
             }
-            free_port = next((p for p in CUSTOM_PORT_RANGE if p not in used_ports), None)
+            free_port = next((p for p in custom_range if p not in used_ports), None)
             if free_port is None:
-                raise RuntimeError("自定义浏览器槽位已达上限（9305–9349）")
+                raise RuntimeError(f"自定义浏览器槽位已达上限（{custom_range.start}–{custom_range.stop - 1}）")
             meta = {"port": free_port, "label": f"{slot} 专属浏览器"}
             reg[slot] = meta
             _save_registry(r, reg)
