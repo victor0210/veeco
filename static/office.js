@@ -495,6 +495,19 @@ function officeScopeLineLabel() {
 function renderOfficeAttachments(list) {
   if (!Array.isArray(list) || !list.length) return '';
   return `<div class="office-att-strip">${list.map(a => {
+    const isVid = typeof isVideoAttachment === 'function'
+      ? isVideoAttachment(a)
+      : String(a?.mime || '').toLowerCase().startsWith('video/');
+    if (isVid) {
+      const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
+      const thumb = a.poster_url
+        ? `<img class="office-att-thumb" src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频附件')}">`
+        : `<span class="office-att-vid-ico">${ICONS.video}</span>`;
+      return `<button type="button" class="office-att-link is-video" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频附件')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频">
+        ${thumb}
+        <span>${esc(a.filename || '视频')}${dur ? ` (${esc(dur)})` : ''}</span>
+      </button>`;
+    }
     const isImg = typeof isImageAttachment === 'function'
       ? isImageAttachment(a)
       : String(a?.mime || '').toLowerCase().startsWith('image/');
@@ -529,14 +542,15 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
       : (f => Boolean(f && (!f.type || f.type.startsWith('image/')))));
   const files = Array.from(fileList || []).filter(isAllowed);
   if (!files.length) {
-    if (fileList && fileList.length) toast('仅支持常见图片、PDF、Markdown、表格与代码文件');
+    if (fileList && fileList.length) toast('仅支持常见图片、视频（MP4/MOV/WEBM）、PDF、Markdown、表格与代码文件');
     return;
   }
   const isBrief = target === 'briefing';
   const curAtts = isBrief ? (officeState.briefingAttachments || []) : (officeState.omniAttachments || []);
-  const slotsLeft = 4 - curAtts.length;
+  const maxAtts = typeof CHAT_MAX_ATTACHMENTS === 'number' ? CHAT_MAX_ATTACHMENTS : 12;
+  const slotsLeft = maxAtts - curAtts.length;
   if (slotsLeft <= 0) {
-    toast('单个指令最多附带 4 个文件/图片');
+    toast(`单个指令最多附带 ${maxAtts} 个文件/图片`);
     return;
   }
   const targetLine = explicitLine || activeOmniLine();
@@ -561,18 +575,20 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
           continue;
         }
       } else {
-        if (file.size > 5 * 1024 * 1024) {
-          toast(`${file.name} 超过 5MB 限制，已跳过`);
+        if (file.size > 25 * 1024 * 1024) {
+          toast(`${file.name} 超过 25MB 限制，已跳过`);
           continue;
         }
         prepared = { filename: file.name || 'image.png', dataUrl: await readFileAsDataUrl(file), kind: 'image' };
       }
-      const uploaded = await api('/api/office/upload', {
-        line: targetLine,
-        filename: prepared.filename,
-        data_base64: prepared.dataUrl,
-        ...(prepared.kind === 'file' ? { kind: 'file' } : {}),
-      });
+      const uploaded = (prepared.binary && typeof uploadOfficeBinaryFile === 'function')
+        ? await uploadOfficeBinaryFile(prepared.file, targetLine, prepared.kind)
+        : await api('/api/office/upload', {
+          line: targetLine,
+          filename: prepared.filename,
+          data_base64: prepared.dataUrl,
+          ...(prepared.kind === 'file' ? { kind: 'file' } : {}),
+        });
       if (isBrief) {
         officeState.briefingAttachments = officeState.briefingAttachments || [];
         officeState.briefingAttachments.push(uploaded);
@@ -6245,8 +6261,8 @@ function briefingGuidance(t, detail, engOk, verifyReceipt, profAlias) {
       statusLabel: verifyReceipt ? '发布回执待核实' : `${curStageText} · 已停靠等待你处理`,
       nextTitle: '需要你的下一步操作',
       nextDesc: verifyReceipt
-        ? '外部发布已请求但未收到明确回执。请点击左下「重新核对回执」只读查询状态，避免重复发布。'
-        : '请在下方输入框补充关键参数/说明后按 Enter 发送并自动恢复；若只是临时环境波动，可直接点击左下「恢复执行」。',
+        ? '外部发布已请求但未收到明确回执。留空直接点右下角发送按钮，或通过右上「··· → 重新核对回执」只读查询状态，避免重复发布。'
+        : '请在下方输入框补充关键参数/说明后发送；若只是临时环境波动，留空直接点右下角发送按钮即可恢复执行。',
       issueText: verdict || lastEventErr,
       collapsedErr: '',
       clockAttr: '',
@@ -6259,7 +6275,33 @@ function briefingGuidance(t, detail, engOk, verifyReceipt, profAlias) {
       retryChip: '',
       statusLabel: `${curStageText} · 已暂停`,
       nextTitle: '当前由你接管 · 随时可继续',
-      nextDesc: '点击左下「恢复执行」按原计划推进，或在下方输入新的补充说明后按 Enter 发送恢复。',
+      nextDesc: '留空直接点右下角发送按钮按原计划推进，或在下方输入新的补充说明后发送恢复。',
+      issueText: verdict,
+      collapsedErr: '',
+      clockAttr: '',
+    };
+  }
+  if (t.status === 'waiting' && t.reason === 'plan_confirm') {
+    return {
+      pulse: false,
+      isBackoff: false,
+      retryChip: '',
+      statusLabel: `${curStageText} · 方案待确认`,
+      nextTitle: '执行方案已就绪 · 待你确认',
+      nextDesc: '请在上方方案确认卡中点击「批准并执行」，或在下方输入修订意见后发送。',
+      issueText: verdict,
+      collapsedErr: '',
+      clockAttr: '',
+    };
+  }
+  if (t.status === 'waiting' && t.reason === 'agent_question') {
+    return {
+      pulse: false,
+      isBackoff: false,
+      retryChip: '',
+      statusLabel: `${curStageText} · 等待你回答问题`,
+      nextTitle: '需要你的补充信息',
+      nextDesc: '请先在上方提问卡提交答复，或在下方输入回答内容后发送。',
       issueText: verdict,
       collapsedErr: '',
       clockAttr: '',
@@ -6271,7 +6313,7 @@ function briefingGuidance(t, detail, engOk, verifyReceipt, profAlias) {
     retryChip: '',
     statusLabel: `${curStageText} · 等待复查或材料唤醒`,
     nextTitle: '到达设定时间或收到新材料后将自动继续',
-    nextDesc: '如果想提前手动唤醒，点击左下「恢复执行」或直接在下方输入指令并发送。',
+    nextDesc: '如果想提前手动唤醒，留空直接点右下角发送按钮，或直接在下方输入指令并发送。',
     issueText: verdict,
     collapsedErr: '',
     clockAttr: '',
@@ -6456,7 +6498,7 @@ function _isWorkStepNoise(s) {
   if (!txt) return true;
   if (/^(?:(?:OpenAI Codex|workdir:|model:|provider:|approval:|sandbox:|reasoning\s|session id:|tokens used|mcp startup:|Reading additional input from stdin)|(?:codex|user|assistant|thinking|exec|system|[-=*_]{4,}|[\d,.\s%kKmMbB/+-]+)$)/i.test(txt)) return true;
   if (/^正在(?:通过 ACP|通过 Claude|通过 Codex|启动本地执行环境|准备 DeepSeek|读取上下文并分析|组织回复|调用\s+\S+…?$)/.test(txt)) return true;
-  if (/(?:【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)|Codex is ignoring \d+ unrecognized)/i.test(txt)) return true;
+  if (/(?:【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)|Codex is ignoring \d+ unrecognized)/i.test(txt)) return true;
   return false;
 }
 
@@ -6692,6 +6734,9 @@ function buildWorkSteps(t, detail, streamSnap) {
         break;
       }
     }
+    if (!thinkingHeadline && typeof a2uiExtractThinkingSummary === 'function') {
+      thinkingHeadline = a2uiExtractThinkingSummary(rawTh);
+    }
   }
   if (sseTools.length && pollLines.length) {
     for (const ln of pollLines) {
@@ -6793,7 +6838,7 @@ function resolveLiveWorkTitle(profAlias, opts = {}) {
     : Boolean(String(streamSnap?.text || '').trim());
   if (hasActiveFinalStream) return `${profAlias} 回复中`;
   if (total > 0) {
-    return `${profAlias} 思考中 · 已完成 ${Number(stepsInfo?.doneSteps || total)} 步`;
+    return `${profAlias} 执行中 · 已完成 ${Number(stepsInfo?.doneSteps || total)} 步`;
   }
   return `${profAlias} 思考中`;
 }
@@ -6829,9 +6874,10 @@ function renderWorkStepsHtml(stepsInfo, t) {
   const thHead = String(stepsInfo?.thinkingHeadline || '').trim();
   if (stepsInfo?.isThinking && t?.status === 'running') {
     if (thHead) {
-      rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">思考</span><span class="cf-step-target truncate" title="${esc(thHead)}">${esc(thHead)}</span></div>`);
+      const verb = rows.length > 0 ? '推进' : '思考';
+      rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${verb}</span><span class="cf-step-target truncate" title="${esc(thHead)}">${esc(thHead)}</span></div>`);
     } else {
-      const tailVerb = rows.length > 0 ? '继续思考中…' : '思考中…';
+      const tailVerb = rows.length > 0 ? '处理结果并推进下一步…' : '思考中…';
       rows.push(`<div class="cf-step-row is-thinking"><span class="cf-step-verb">${tailVerb}</span></div>`);
     }
   }
@@ -6968,17 +7014,20 @@ function renderInlineWorkStream(t, detail, opts = {}) {
   } else if (t.status === 'blocked') {
     summaryTitle = verifyReceipt ? '发布回执待核实' : '已停靠 · 需要你处理';
     actionHint = verifyReceipt
-      ? '点击「重新核对回执」只读确认外部状态，避免重复发布。'
-      : '在下方补充关键参数或说明按 Enter 自动恢复，或点击「恢复执行」。';
+      ? '留空直接点右下角发送按钮，或通过右上「··· → 重新核对回执」只读确认外部状态，避免重复发布。'
+      : '在下方补充关键参数或说明后发送，或留空直接点右下角发送按钮恢复执行。';
   } else if (t.status === 'paused') {
     summaryTitle = '已暂停 · 随时可继续';
-    actionHint = '可在下方发送新指令，或点击「恢复执行」按原计划继续。';
+    actionHint = '可在下方发送新指令，或留空直接点右下角发送按钮按原计划继续。';
   } else if (t.status === 'waiting' && t.reason === 'plan_confirm') {
     summaryTitle = '执行方案已就绪 · 待你确认';
     actionHint = '请在上方方案确认卡中核对成功标准、步骤与可选项，点击「批准并执行」开始推进。';
+  } else if (t.status === 'waiting' && t.reason === 'agent_question') {
+    summaryTitle = '需要你回答问题';
+    actionHint = '请先回答上方提问卡，或在下方输入答复内容后发送。';
   } else {
     summaryTitle = '等待触发条件';
-    actionHint = '达到设定条件或收到新材料后自动继续，也可在下方发消息提前唤醒。';
+    actionHint = '达到设定条件或收到新材料后自动继续，也可留空直接点右下角发送按钮提前唤醒。';
   }
   const takeover = detectBrowserTakeover(t, guide.issueText || guide.collapsedErr, eng);
   const takeoverHtml = takeover
@@ -7096,7 +7145,9 @@ function renderOfficeTheater(g, avail) {
   const profAlias = prof?.alias || names[eng] || eng;
   const verdict = latestIssueText(t, detail);
   const canPause = !['done', 'paused', 'waiting', 'blocked'].includes(t.status) && (!detail?.release || detail.release.state === 'ready');
-  const canResume = ['paused', 'waiting', 'blocked'].includes(t.status);
+  const canResume = typeof isTaskResumable === 'function'
+    ? isTaskResumable(t)
+    : (['paused', 'waiting', 'blocked'].includes(t.status) && !(t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')));
   const verifyReceipt = detail?.release?.state === 'checking' && exc;
 
   const hasDelivery = t.status === 'done' && Boolean(detail?.delivery);
@@ -7240,7 +7291,7 @@ function renderOfficeTheater(g, avail) {
             </div>`
           : `<form id="officeComposerForm" class="theater-composer-form" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}">
               ${typeof renderComposerAttStrip === 'function' ? renderComposerAttStrip('supplement', { taskId: t.id }) : ''}
-              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="直接补充参数、城市、背景材料或粘贴截图 (⌘V)…"></textarea>
+              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${canResume ? '补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…' : '直接补充参数、城市、背景材料或粘贴截图 (⌘V)…'}"></textarea>
               <div class="theater-composer-bar">
                 <div class="actions">
                   <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
@@ -7248,7 +7299,7 @@ function renderOfficeTheater(g, avail) {
                   ${canResume && verifyReceipt ? button('重新核对回执', 'officetaskaction', 'resume:' + t.id, 'btn-sm') : ''}
                   ${canPause ? button('暂停后续动作', 'officetaskaction', 'pause:' + t.id, 'btn-sm') : ''}
                 </div>
-                <button type="submit" class="primary">${canResume ? '补充并恢复执行 ↑' : '追加材料 ↑'}</button>
+                <button type="submit" class="primary">${canResume ? '恢复 / 发送 ↑' : '追加材料 ↑'}</button>
               </div>
             </form>`}
       </footer>
@@ -7881,10 +7932,11 @@ function renderOfficeOmniDock(avail) {
     { value: '__line_cfg__', label: '项目设置与目录…', shortLabel: branchLabel, icon: 'sliders', sepBefore: true, selected: false },
   ] : [];
 
-  const isExpanded = Boolean((officeState.omniDraft || '').trim() || atts.length || officeState.omniUploading);
+  const omniCtxCount = typeof getComposerCtxItems === 'function' ? getComposerCtxItems('omni').length : 0;
+  const isExpanded = Boolean((officeState.omniDraft || '').trim() || atts.length || omniCtxCount || officeState.omniUploading);
   const keepFocused = Boolean(officeState.omniFocused);
   const stopTask = activeStopTargetForOmni();
-  const hasOmniDraft = Boolean((officeState.omniDraft || '').trim() || atts.length);
+  const hasOmniDraft = Boolean((officeState.omniDraft || '').trim() || atts.length || omniCtxCount);
   return `<div id="officeOmniDock" class="office-omni-dock ${isExpanded ? 'is-expanded' : ''} ${keepFocused ? 'is-focused' : ''}">
     <div class="composer-shell omni-shell">
       <div class="composer-context-bar omni-context-bar">
@@ -7904,8 +7956,17 @@ function renderOfficeOmniDock(avail) {
           const omniCtxHtml = typeof renderComposerCtxChipsHtml === 'function' ? renderComposerCtxChipsHtml('omni') : '';
           if (!atts.length && !officeState.omniUploading && !omniCtxHtml) return '';
           const imgCount = atts.filter(a => typeof isImageAttachment === 'function' ? isImageAttachment(a) : true).length;
+          const vidCount = atts.filter(a => typeof isVideoAttachment === 'function' ? isVideoAttachment(a) : false).length;
           return `<div class="omni-att-strip">
             ${atts.map(a => {
+              const isVid = typeof isVideoAttachment === 'function' ? isVideoAttachment(a) : false;
+              if (isVid) {
+                const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
+                const thumbHtml = a.poster_url
+                  ? `<img src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频')}">`
+                  : `<span class="att-video-fallback is-omni">${ICONS.video}</span>`;
+                return `<div class="omni-att-item is-video"><button type="button" class="omni-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频：${esc(a.filename || '视频')}">${thumbHtml}<span class="att-video-play is-sm" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur is-sm">${esc(dur)}</span>` : ''}</button><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
+              }
               const isImg = typeof isImageAttachment === 'function' ? isImageAttachment(a) : true;
               if (isImg) {
                 return `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-omni-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
@@ -7915,7 +7976,8 @@ function renderOfficeOmniDock(avail) {
             }).join('')}
             ${omniCtxHtml}
             ${officeState.omniUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
-            ${!officeState.omniUploading && imgCount > 0 && officeState.omniAgent === 'auto' && avail.antigravity
+            ${!officeState.omniUploading && vidCount > 0 ? `<span class="omni-att-note">已附 ${vidCount} 段视频 · 支持预览与关键帧分析</span>` : ''}
+            ${!officeState.omniUploading && !vidCount && imgCount > 0 && officeState.omniAgent === 'auto' && avail.antigravity
               ? `<span class="omni-att-note">已附 ${imgCount} 张图 · 自动优先派给 Antigravity 识图</span>`
               : ''}
           </div>`;
@@ -7968,6 +8030,7 @@ function renderOfficeBriefingBubble(g, avail) {
     : exc ? '遇到卡点，需您拍板'
     : isBackoff ? '等待自动重试'
     : (t.status === 'waiting' && t.reason === 'plan_confirm') ? '方案已就绪，请确认后执行'
+    : (t.status === 'waiting' && t.reason === 'agent_question') ? '有几个问题需要你确认'
     : t.status === 'waiting' ? '等待触发条件'
     : t.status === 'paused' ? (t.reason === '已手动停止' ? '已取消执行' : '已暂停')
     : '正在推进，向您汇报进度';
@@ -8162,9 +8225,13 @@ function renderOfficeBriefingBubble(g, avail) {
   </div>`;
 
   const bAtts = officeState.briefingAttachments || [];
+  const bCtxCount = typeof getComposerCtxItems === 'function' ? getComposerCtxItems('briefing', t.id).length : 0;
   let replyMode = (officeState.briefingReplyMode === 'computer_use' || !officeState.briefingReplyMode) ? 'turbo' : officeState.briefingReplyMode;
+  const canResume = typeof isTaskResumable === 'function'
+    ? isTaskResumable(t)
+    : (['paused', 'waiting', 'blocked'].includes(t.status) && !(t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')));
   const canStop = ['running', 'queued', 'remote'].includes(t.status) && (!t.release || t.release.state === 'ready');
-  const hasBriefDraft = Boolean((officeState.briefingReplyDraft || '').trim() || bAtts.length);
+  const hasBriefDraft = Boolean((officeState.briefingReplyDraft || '').trim() || bAtts.length || bCtxCount);
   const briefingExecHtml = (t.flow !== 'archive' && typeof renderExecCascadePicker === 'function')
     ? renderExecCascadePicker({
       id: 'briefingTaskAgent',
@@ -8219,6 +8286,14 @@ function renderOfficeBriefingBubble(g, avail) {
           if (!bAtts.length && !officeState.briefingUploading && !bCtxHtml) return '';
           return `<div class="briefing-att-strip">
             ${bAtts.map(a => {
+              const isVid = typeof isVideoAttachment === 'function' ? isVideoAttachment(a) : false;
+              if (isVid) {
+                const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
+                const thumbHtml = a.poster_url
+                  ? `<img src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频')}">`
+                  : `<span class="att-video-fallback is-omni">${ICONS.video}</span>`;
+                return `<div class="omni-att-item is-video"><button type="button" class="omni-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频：${esc(a.filename || '视频')}">${thumbHtml}<span class="att-video-play is-sm" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur is-sm">${esc(dur)}</span>` : ''}</button><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
+              }
               const isImg = typeof isImageAttachment === 'function' ? isImageAttachment(a) : true;
               if (isImg) {
                 return `<div class="omni-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="omni-att-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
@@ -8233,7 +8308,9 @@ function renderOfficeBriefingBubble(g, avail) {
         ${(() => {
           const defaultBrPh = t.status === 'done'
             ? '继续向他追问、输入 / 使用指令，或粘贴截图 (Enter 发送)…'
-            : '补充要求立即插话（/queue 排队接续，/steer 显式插话）…';
+            : (canResume
+              ? '补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…'
+              : '补充要求立即插话（/queue 排队接续，/steer 显式插话）…');
           const brHint = (t.status === 'done' && typeof resolveFollowupPlaceholder === 'function')
             ? resolveFollowupPlaceholder(t, detail, { isMobile: false, defaultPlaceholder: defaultBrPh })
             : { placeholder: defaultBrPh, suggestion: '', fp: '' };
@@ -8244,7 +8321,7 @@ function renderOfficeBriefingBubble(g, avail) {
           <div class="briefing-composer-right">
             ${acceptAct}
             ${canStop ? `<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>` : ''}
-            <button type="submit" class="composer-send-btn" ${officeState.briefingUploading ? 'disabled' : ''} title="发送给员工 (Enter)" aria-label="发送给员工">${ICONS.send}</button>
+            <button type="submit" class="composer-send-btn" ${officeState.briefingUploading ? 'disabled' : ''} data-tip="${canResume ? '留空直接恢复执行，或补充并恢复 (Enter)' : '发送给员工 (Enter)'}" data-tip-pos="top" aria-label="${canResume ? '恢复执行或补充材料' : '发送给员工'}">${ICONS.send}</button>
           </div>
         </div>
       </form>
@@ -8494,14 +8571,24 @@ function patchOfficeInPlace() {
     if (curBody && newBody) {
       const sKey = newBody.dataset.scrollKey || '';
       if (curBody.innerHTML !== newBody.innerHTML || curBody.dataset.scrollKey !== sKey) {
-        const openDetails = Array.from(curBody.querySelectorAll('details')).map(d => d.open);
         const prevTop = curBody.scrollTop;
         const wasAtBottom = (curBody.scrollHeight - curBody.scrollTop - curBody.clientHeight) < 80;
         curBody.dataset.scrollKey = sKey;
-        curBody.innerHTML = newBody.innerHTML;
-        Array.from(curBody.querySelectorAll('details')).forEach((d, i) => {
-          if (openDetails[i]) d.open = true;
-        });
+        const curCfStream = curBody.querySelector(':scope > .cf-stream');
+        const newCfStream = newBody.querySelector(':scope > .cf-stream');
+        const patchedLive = Boolean(
+          curCfStream
+          && newCfStream
+          && typeof patchLiveStreamChildrenInPlace === 'function'
+          && patchLiveStreamChildrenInPlace(curCfStream, newCfStream, 'officeBriefingLiveDraft')
+        );
+        if (!patchedLive) {
+          const openDetails = Array.from(curBody.querySelectorAll('details')).map(d => d.open);
+          curBody.innerHTML = newBody.innerHTML;
+          Array.from(curBody.querySelectorAll('details')).forEach((d, i) => {
+            if (openDetails[i]) d.open = true;
+          });
+        }
         if (sKey && officeState.briefingScrolledKey !== sKey) {
           officeState.briefingScrolledKey = sKey;
           if (curBody.querySelector('[data-cf-supplement="1"]')) {
@@ -9212,13 +9299,27 @@ document.addEventListener('paste', ev => {
     }
   }
   if (!targetKind) return;
+  const isBrief = targetKind === 'briefing';
+  const bForm = isBrief ? document.getElementById('officeBriefingReplyForm') : null;
+  const targetLine = isBrief ? (bForm?.dataset.taskLine || '') : activeOmniLine();
+  const targetTaskId = isBrief ? (bForm?.dataset.taskId || officeState.briefingTaskId || '') : '';
+  const focusId = isBrief ? 'officeBriefingReplyInput' : 'officeOmniInput';
+  if (typeof handleComposerPasteEvent === 'function') {
+    handleComposerPasteEvent(ev, {
+      scope: isBrief ? 'briefing' : 'omni',
+      line: targetLine,
+      taskId: targetTaskId,
+      focusId,
+      targetEl: el,
+      uploadFilesFn: files => uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', isBrief ? (bForm?.dataset.taskLine || '') : ''),
+    });
+    return;
+  }
   const files = typeof extractClipboardImageFiles === 'function'
     ? extractClipboardImageFiles(ev.clipboardData)
     : Array.from(ev.clipboardData?.items || []).filter(it => it.kind === 'file' && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
   if (files.length) {
     ev.preventDefault();
-    const isBrief = targetKind === 'briefing';
-    const bForm = isBrief ? document.getElementById('officeBriefingReplyForm') : null;
     uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', bForm?.dataset.taskLine || '');
   }
 });
@@ -9227,7 +9328,8 @@ document.addEventListener('dragover', ev => {
   if (page !== 'office') return;
   const host = ev.target?.closest?.('#officeOmniDock,#officeBriefingReplyForm');
   if (!host) return;
-  if (Array.from(ev.dataTransfer?.types || []).includes('Files')) {
+  const types = Array.from(ev.dataTransfer?.types || []);
+  if (types.includes('Files') || types.includes('text/uri-list')) {
     ev.preventDefault();
     host.classList.add('is-dragover');
   }
@@ -9246,12 +9348,22 @@ document.addEventListener('drop', ev => {
   const host = ev.target?.closest?.('#officeOmniDock,#officeBriefingReplyForm');
   if (!host) return;
   host.classList.remove('is-dragover');
+  const isBrief = host.id === 'officeBriefingReplyForm';
+  if (typeof handleComposerDropEvent === 'function') {
+    handleComposerDropEvent(ev, {
+      scope: isBrief ? 'briefing' : 'omni',
+      line: isBrief ? (host.dataset.taskLine || '') : activeOmniLine(),
+      taskId: isBrief ? (host.dataset.taskId || officeState.briefingTaskId || '') : '',
+      focusId: isBrief ? 'officeBriefingReplyInput' : 'officeOmniInput',
+      uploadFilesFn: files => uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', isBrief ? (host.dataset.taskLine || '') : ''),
+    });
+    return;
+  }
   const files = typeof extractDropImageFiles === 'function'
     ? extractDropImageFiles(ev.dataTransfer)
     : Array.from(ev.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
   if (files.length) {
     ev.preventDefault();
-    const isBrief = host.id === 'officeBriefingReplyForm';
     uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', isBrief ? (host.dataset.taskLine || '') : '');
   }
 });
