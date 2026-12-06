@@ -1,0 +1,306 @@
+"""End-to-end tests for Veeco Multi-Tenant HTTPS Relay, Python relay_client, large uploads, sliding sessions, and LAN Root CA."""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+
+from workbench import lan_tls, relay_client, uploads
+from workbench.server import handler
+from workbench.store import Store, digest, now, uid
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _wait_http(host: str, port: int, path: str = "/_relay/health", timeout: float = 8.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        conn = http.client.HTTPConnection(host, port, timeout=1.5)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status == 200:
+                return json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            last_err = exc
+        finally:
+            conn.close()
+        time.sleep(0.1)
+    raise AssertionError(f"Service {host}:{port}{path} did not become ready: {last_err}")
+
+
+class TestRelayTunnelAndStability(unittest.TestCase):
+    def test_default_relay_blank_and_domain_hidden_in_ui_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Fresh config uses built-in default internally without exposing it as custom
+            cfg = relay_client.load_or_create_node_config(root)
+            self.assertEqual(cfg["relay_base_url"], relay_client.DEFAULT_RELAY_BASE_URL)
+            self.assertEqual(cfg["custom_relay_url"], "")
+            self.assertFalse(cfg["is_custom_relay"])
+            stored = json.loads((root / "relay-node.json").read_text(encoding="utf-8"))
+            self.assertEqual(stored["relay_base_url"], "")
+
+            ui_st = relay_client.format_relay_ui_status(relay_client.get_relay_tunnel_status(root))
+            self.assertFalse(ui_st["is_custom_relay"])
+            self.assertEqual(ui_st["relay_base_url"], "")
+            self.assertEqual(ui_st["custom_relay_url"], "")
+            self.assertEqual(ui_st["public_url"], "")
+
+            # 2. Legacy config explicitly storing default domain is still treated as default
+            stored["relay_base_url"] = relay_client.DEFAULT_RELAY_BASE_URL
+            (root / "relay-node.json").write_text(json.dumps(stored), encoding="utf-8")
+            ui_legacy = relay_client.format_relay_ui_status(relay_client.get_relay_tunnel_status(root))
+            self.assertFalse(ui_legacy["is_custom_relay"])
+            self.assertEqual(ui_legacy["relay_base_url"], "")
+            self.assertEqual(ui_legacy["public_url"], "")
+
+            # 3. Setting a custom self-hosted URL persists and surfaces cleanly
+            st_custom = relay_client.update_relay_tunnel_config(
+                root, enabled=True, relay_base_url="https://relay.example.com/"
+            )
+            self.assertTrue(st_custom["is_custom_relay"])
+            self.assertEqual(st_custom["relay_base_url"], "https://relay.example.com")
+            ui_custom = relay_client.format_relay_ui_status(st_custom)
+            self.assertTrue(ui_custom["is_custom_relay"])
+            self.assertEqual(ui_custom["relay_base_url"], "https://relay.example.com")
+            self.assertTrue(ui_custom["public_url"].startswith("https://relay.example.com/t/"))
+
+            # 4. Clearing to blank resets cleanly to built-in default without error
+            st_reset = relay_client.update_relay_tunnel_config(root, enabled=True, relay_base_url="")
+            self.assertFalse(st_reset["is_custom_relay"])
+            self.assertEqual(st_reset["relay_base_url"], relay_client.DEFAULT_RELAY_BASE_URL)
+            ui_reset = relay_client.format_relay_ui_status(st_reset)
+            self.assertEqual(ui_reset["relay_base_url"], "")
+            self.assertEqual(ui_reset["public_url"], "")
+
+            # 5. Non-empty invalid URL still rejected
+            with self.assertRaises(ValueError):
+                relay_client.update_relay_tunnel_config(root, enabled=True, relay_base_url="not-a-valid-url")
+
+    def test_mask_bytes_edge_lengths(self):
+        mask = b"\x37\xfa\x21\x3d"
+        for n in (0, 1, 2, 3, 4, 5, 13, 257, 65537):
+            data = os.urandom(n)
+            expected = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+            actual = relay_client._mask_bytes(data, mask)
+            self.assertEqual(actual, expected)
+            self.assertEqual(relay_client._mask_bytes(actual, mask), data)
+
+    def test_lan_persistent_ca_survives_ip_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx1, fp1, cert1, _ = lan_tls.ensure_lan_cert(root, "192.168.1.6")
+            self.assertIsNotNone(ctx1)
+            self.assertEqual(len(fp1), 64)
+            pem1 = cert1.read_text(encoding="utf-8")
+            self.assertEqual(pem1.count("-----BEGIN CERTIFICATE-----"), 2)
+
+            # Simulate DHCP IP drift: leaf is re-signed for new IP, CA fingerprint stays identical!
+            ctx2, fp2, cert2, _ = lan_tls.ensure_lan_cert(root, "192.168.1.7")
+            self.assertIsNotNone(ctx2)
+            self.assertEqual(fp1, fp2)
+            self.assertEqual(lan_tls.read_lan_cert_fingerprint(root), fp1)
+            pem2 = cert2.read_text(encoding="utf-8")
+            self.assertNotEqual(pem1, pem2)
+
+    def test_full_node_relay_python_client_and_large_upload_roundtrip(self):
+        relay_port = _free_port()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            relay_data = tmp / "relay-data"
+            app_data = tmp / "app-data"
+            app_data.mkdir(parents=True, exist_ok=True)
+
+            # 1. Start real Node.js relay/server.mjs
+            env = dict(os.environ)
+            env.update(
+                {
+                    "RELAY_HOST": "127.0.0.1",
+                    "RELAY_PORT": str(relay_port),
+                    "RELAY_PUBLIC_ORIGIN": f"http://127.0.0.1:{relay_port}",
+                    "RELAY_DATA_DIR": str(relay_data),
+                    "RELAY_MAX_BODY_BYTES": str(134_217_728),
+                }
+            )
+            relay_proc = subprocess.Popen(
+                ["node", str(ROOT / "relay" / "server.mjs")],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            store = Store(app_data)
+            app_srv = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                handler(store, secure=False, local_desktop=True),
+            )
+            app_port = int(app_srv.server_port)
+            app_thread = threading.Thread(target=app_srv.serve_forever, daemon=True)
+            app_thread.start()
+
+            stop_ev = threading.Event()
+            client = None
+            client_thread = None
+            try:
+                h = _wait_http("127.0.0.1", relay_port, "/_relay/health")
+                self.assertTrue(h["ok"])
+
+                # Configure node to point at local test relay
+                relay_client.update_relay_tunnel_config(
+                    app_data,
+                    enabled=True,
+                    relay_base_url=f"http://127.0.0.1:{relay_port}",
+                )
+                client = relay_client.RelayTunnelClient(
+                    app_data, local_host="127.0.0.1", local_port=app_port
+                )
+                client_thread = threading.Thread(
+                    target=client.run_forever, args=(stop_ev,), daemon=True
+                )
+                client_thread.start()
+
+                deadline = time.monotonic() + 8.0
+                status = client.status_snapshot()
+                while not status["connected"] and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    status = client.status_snapshot()
+                self.assertTrue(status["connected"], f"relay client failed to connect: {status}")
+                node_id = status["node_id"]
+                prefix = f"/t/{node_id}"
+
+                # 2. /health over relay
+                conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=5)
+                conn.request("GET", f"{prefix}/health")
+                r = conn.getresponse()
+                body = json.loads(r.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r.status, 200)
+                self.assertTrue(body["ok"])
+
+                # 3. Blocked streaming & web routes rejected
+                for bad_path, expected_code in (
+                    (f"{prefix}/", 404),
+                    (f"{prefix}/api/browser/stream/main", 403),
+                    (f"{prefix}/api/remote-screen/stream", 403),
+                    (f"{prefix}/api/desktop/reveal", 403),
+                ):
+                    conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=5)
+                    conn.request("GET", bad_path)
+                    r = conn.getresponse()
+                    r.read()
+                    conn.close()
+                    self.assertEqual(r.status, expected_code, f"path={bad_path}")
+
+                # 4. Pair over relay -> Set-Cookie + authenticated /api/state
+                pair_code = "pair-" + uid()
+                with store.tx() as db:
+                    db.execute(
+                        "INSERT INTO meta VALUES(?,?)",
+                        ("pair:" + digest(pair_code), now() + 900),
+                    )
+                conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=5)
+                pair_payload = json.dumps({"code": pair_code, "name": "iPhone Test"}).encode("utf-8")
+                conn.request(
+                    "POST",
+                    f"{prefix}/api/pair",
+                    body=pair_payload,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(pair_payload))},
+                )
+                r = conn.getresponse()
+                r.read()
+                set_cookie = r.getheader("Set-Cookie") or ""
+                conn.close()
+                self.assertEqual(r.status, 200)
+                self.assertIn("apliot=", set_cookie)
+                cookie_kv = set_cookie.split(";", 1)[0]
+                token_val = cookie_kv.split("=", 1)[1]
+
+                # Backdate session expiry to 10 days from now -> verify sliding renewal extends to ~30 days
+                with store.tx() as db:
+                    db.execute(
+                        "UPDATE sessions SET until=? WHERE token=?",
+                        (now() + 10 * 86400, digest(token_val)),
+                    )
+
+                conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=10)
+                conn.request("GET", f"{prefix}/api/state?scope=mobile", headers={"Cookie": cookie_kv})
+                r = conn.getresponse()
+                state_json = json.loads(r.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r.status, 200)
+                self.assertIn("lines", state_json)
+
+                # Wait briefly for async sliding session renewal
+                time.sleep(0.25)
+                with store.read() as db:
+                    row = db.execute("SELECT until FROM sessions WHERE token=?", (digest(token_val),)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertGreater(int(row["until"]), now() + 28 * 86400)
+
+                # 5. Upload a 7 MB PNG image (previously rejected by 5MB limit!) over relay and download back
+                png_header = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR"
+                big_png = png_header + os.urandom(7 * 1024 * 1024)
+                expected_sha = hashlib.sha256(big_png).hexdigest()
+                conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=30)
+                conn.request(
+                    "POST",
+                    f"{prefix}/api/office/upload?line=personal&filename=big_shot.png",
+                    body=big_png,
+                    headers={
+                        "Cookie": cookie_kv,
+                        "Content-Type": "image/png",
+                        "Content-Length": str(len(big_png)),
+                    },
+                )
+                r = conn.getresponse()
+                up_resp = json.loads(r.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r.status, 200, up_resp)
+                self.assertEqual(up_resp["size"], len(big_png))
+                self.assertEqual(up_resp["kind"], "image")
+
+                # Download uploaded 7 MB PNG back through relay
+                conn = http.client.HTTPConnection("127.0.0.1", relay_port, timeout=30)
+                conn.request("GET", f"{prefix}{up_resp['url']}", headers={"Cookie": cookie_kv})
+                r = conn.getresponse()
+                downloaded = r.read()
+                conn.close()
+                self.assertEqual(r.status, 200)
+                self.assertEqual(len(downloaded), len(big_png))
+                self.assertEqual(hashlib.sha256(downloaded).hexdigest(), expected_sha)
+                self.assertEqual(uploads.MAX_IMAGE_BYTES, 25 * 1024 * 1024)
+                self.assertEqual(uploads.MAX_VIDEO_BYTES, 120 * 1024 * 1024)
+            finally:
+                stop_ev.set()
+                if client is not None:
+                    client.notify_config_changed()
+                if client_thread is not None:
+                    client_thread.join(timeout=3)
+                app_srv.shutdown()
+                app_srv.server_close()
+                relay_proc.terminate()
+                try:
+                    relay_proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    relay_proc.kill()
+
+
+if __name__ == "__main__":
+    unittest.main()
