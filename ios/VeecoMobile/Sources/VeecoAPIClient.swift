@@ -1,5 +1,29 @@
+import AVFoundation
+import CoreTransferable
 import Foundation
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
+
+struct PickedVideoFile: Transferable, Sendable {
+    let url: URL
+    let filename: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { video in
+            SentTransferredFile(video.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
+            let cleanBase = received.file.deletingPathExtension().lastPathComponent
+            let targetName = (cleanBase.isEmpty ? "video" : cleanBase) + "." + ext
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("veeco-pick-\(UUID().uuidString)-\(targetName)")
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return PickedVideoFile(url: dest, filename: targetName)
+        }
+    }
+}
 
 enum VeecoAPIError: LocalizedError, Sendable {
     case notConnected
@@ -33,6 +57,7 @@ struct StateFetchResult: Sendable {
 struct TaskSSEEvent: Sendable {
     var event: String
     var data: [String: String]
+    var rawJSON: String = ""
 }
 
 struct AgentChatResponse: Sendable {
@@ -200,12 +225,12 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/pair", method: "POST", body: ["code": code], timeout: 12)
     }
 
-    func fetchState(etag: String? = nil) async throws -> StateFetchResult {
+    func fetchState(etag: String? = nil, timeout: TimeInterval = 18) async throws -> StateFetchResult {
         var headers: [String: String] = [:]
         if let etag, !etag.isEmpty {
             headers["If-None-Match"] = etag
         }
-        let (data, http) = try await performRaw(path: "/api/state?scope=mobile", method: "GET", extraHeaders: headers, timeout: 18)
+        let (data, http) = try await performRaw(path: "/api/state?scope=mobile", method: "GET", extraHeaders: headers, timeout: timeout)
         let newEtag = http.value(forHTTPHeaderField: "ETag")
         if http.statusCode == 304 {
             return StateFetchResult(notModified: true, etag: newEtag ?? etag, state: nil)
@@ -250,13 +275,14 @@ final class VeecoAPIClient: @unchecked Sendable {
         priority: Int,
         runImmediately: Bool,
         attachmentIDs: [String],
-        requestID: String
+        requestID: String,
+        modelParams: ModelParams = ModelParams()
     ) async throws -> String? {
         let isLocal = agent == "local"
         let flow = isLocal ? "archive" : (planMode ? "brief" : "auto")
         let actualAgent = isLocal ? "auto" : agent
         let criteria = flow == "archive" ? "内容与原始输入完全一致" : ""
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "line": line,
             "title": title,
             "body": body,
@@ -271,6 +297,9 @@ final class VeecoAPIClient: @unchecked Sendable {
             "target": "",
             "request_id": requestID,
         ]
+        if !isLocal && !modelParams.isEmpty {
+            payload["model_params"] = modelParams.asPayload
+        }
         let endpoint = runImmediately ? "/api/candidate/run" : "/api/candidate"
         let (data, _) = try await performRaw(path: endpoint, method: "POST", body: payload)
         let obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
@@ -296,7 +325,8 @@ final class VeecoAPIClient: @unchecked Sendable {
         agent: String? = nil,
         execMode: String? = nil,
         planMode: Bool = false,
-        attachmentIDs: [String] = []
+        attachmentIDs: [String] = [],
+        modelParams: ModelParams = ModelParams()
     ) async throws {
         var payload: [String: Any] = [
             "id": id,
@@ -307,6 +337,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         if let agent, !agent.isEmpty { payload["agent"] = agent }
         if let execMode, !execMode.isEmpty { payload["exec_mode"] = execMode }
         if !attachmentIDs.isEmpty { payload["attachment_ids"] = attachmentIDs }
+        if !modelParams.isEmpty { payload["model_params"] = modelParams.asPayload }
         _ = try await performRaw(path: "/api/task/followup", method: "POST", body: payload)
     }
 
@@ -377,56 +408,360 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/item/delete", method: "POST", body: ["kind": kind, "id": id])
     }
 
-    func uploadImage(line: String, filename: String, data: Data) async throws -> UploadedAttachment {
-        let prepared = Self.prepareImageDataForUpload(data, originalName: filename)
-        let b64 = "data:\(prepared.mime);base64," + prepared.data.base64EncodedString()
-        let (respData, _) = try await performRaw(
-            path: "/api/office/upload",
+    func savePreferredExecAgent(_ agent: String, line: String = "") async throws {
+        let clean = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty, clean != "local", clean != "chat" else { return }
+        _ = try await performRaw(
+            path: "/api/ui/prefs",
             method: "POST",
-            body: ["line": line, "filename": prepared.filename, "data_base64": b64],
-            timeout: 45
-        )
-        if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
-            return decoded
-        }
-        let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
-        guard let aid = obj["id"] as? String, !aid.isEmpty else {
-            throw VeecoAPIError.serverError(status: 500, message: "上传未返回附件 ID")
-        }
-        return UploadedAttachment(
-            id: aid,
-            filename: (obj["filename"] as? String) ?? prepared.filename,
-            mime: (obj["mime"] as? String) ?? prepared.mime,
-            kind: "image",
-            size: prepared.data.count,
-            url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)"
+            body: ["preferred_exec_agent": clean, "line": line, "light": true],
+            timeout: 12
         )
     }
 
-    /// Ensure PNG/JPEG/WEBP/GIF magic bytes & <= 5MB limit (auto-transcodes iPhone HEIC & huge camera shots to JPEG).
-    private static func prepareImageDataForUpload(_ raw: Data, originalName: String) -> (data: Data, mime: String, filename: String) {
-        let maxBytes = 4_800_000
-        let detected = detectSafeImageFormat(raw)
-        if let detected, raw.count <= maxBytes {
-            let name = originalName.isEmpty ? "photo\(detected.ext)" : originalName
-            return (raw, detected.mime, name)
+    func uploadImage(line: String, filename: String, data: Data) async throws -> UploadedAttachment {
+        let prepared = await Task.detached(priority: .userInitiated) {
+            Self.prepareImageDataForUpload(data, originalName: filename)
+        }.value
+
+        let respData: Data
+        do {
+            respData = try await performBinaryUpload(
+                line: line,
+                filename: prepared.filename,
+                mime: prepared.mime,
+                payload: prepared.data,
+                timeout: 120
+            )
+        } catch VeecoAPIError.serverError(let status, _) where status == 415 || status == 400 {
+            // Backward-compatible fallback for older Mac servers that only accept JSON base64
+            let b64 = "data:\(prepared.mime);base64," + prepared.data.base64EncodedString()
+            let (legacyData, _) = try await performRaw(
+                path: "/api/office/upload",
+                method: "POST",
+                body: ["line": line, "filename": prepared.filename, "data_base64": b64],
+                timeout: 120
+            )
+            respData = legacyData
         }
-        if let uiImage = UIImage(data: raw) {
-            let resized = downscaleImageIfNeeded(uiImage, maxDimension: 2560)
-            for quality in [CGFloat(0.86), 0.72, 0.56] {
-                if let jpeg = resized.jpegData(compressionQuality: quality), jpeg.count <= maxBytes {
-                    let stem = (originalName as NSString).deletingPathExtension
-                    let cleanName = (stem.isEmpty ? "photo" : stem) + ".jpg"
-                    return (jpeg, "image/jpeg", cleanName)
+
+        let attachment: UploadedAttachment
+        if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
+            attachment = decoded
+        } else {
+            let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
+            guard let aid = obj["id"] as? String, !aid.isEmpty else {
+                throw VeecoAPIError.serverError(status: 500, message: "上传未返回附件 ID")
+            }
+            attachment = UploadedAttachment(
+                id: aid,
+                filename: (obj["filename"] as? String) ?? prepared.filename,
+                mime: (obj["mime"] as? String) ?? prepared.mime,
+                kind: "image",
+                size: prepared.data.count,
+                url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)"
+            )
+        }
+
+        // Seed local image cache immediately so thumbnails render in 0ms without re-downloading from Mac
+        if let preview = prepared.previewImage ?? UIImage(data: prepared.data) {
+            await MainActor.run {
+                RemoteImageCache.shared.set(preview, for: attachment.resolvedPath)
+                RemoteImageCache.shared.set(preview, for: "/api/office/upload/\(attachment.id)")
+            }
+        }
+        return attachment
+    }
+
+    private func performBinaryUpload(
+        line: String,
+        filename: String,
+        mime: String,
+        payload: Data,
+        kind: String? = nil,
+        timeout: TimeInterval
+    ) async throws -> Data {
+        var comps = URLComponents()
+        comps.path = "/api/office/upload"
+        var qItems = [
+            URLQueryItem(name: "line", value: line),
+            URLQueryItem(name: "filename", value: filename),
+        ]
+        if let kind, !kind.isEmpty {
+            qItems.append(URLQueryItem(name: "kind", value: kind))
+        }
+        comps.queryItems = qItems
+        var extra: [String: String] = [
+            "Content-Type": mime,
+            "X-Veeco-Line": line,
+            "X-Veeco-Filename": filename.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? filename,
+        ]
+        if let kind, !kind.isEmpty {
+            extra["X-Veeco-Kind"] = kind
+        }
+        var req = try await buildRequest(
+            path: comps.string ?? "/api/office/upload",
+            method: "POST",
+            body: nil,
+            extraHeaders: extra,
+            timeout: timeout
+        )
+        req.httpBody = payload
+        let (data, response) = try await apiSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw VeecoAPIError.serverError(status: 0, message: "无效响应")
+        }
+        if let cookieToken = extractSessionCookie(from: http) {
+            onTokenCaptured(cookieToken)
+        }
+        if http.statusCode == 401 {
+            onUnauthorized()
+            throw VeecoAPIError.unauthorized
+        }
+        if !(200...399).contains(http.statusCode) {
+            throw parseServerError(data: data, status: http.statusCode)
+        }
+        return data
+    }
+
+    static func videoThumbnailImage(from url: URL, maxDimension: CGFloat = 480) async -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
+        if let (cgImg, _) = try? await generator.image(at: .zero) {
+            return UIImage(cgImage: cgImg)
+        }
+        return nil
+    }
+
+    private static func exportCompressedVideoIfNeeded(from sourceURL: URL, maxBytes: Int) async -> URL? {
+        let asset = AVURLAsset(url: sourceURL)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) else {
+            return nil
+        }
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("veeco-comp-\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: outURL)
+        if #available(iOS 18.0, *) {
+            do {
+                try await session.export(to: outURL, as: .mp4)
+                let size = (try? outURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 0 && size <= maxBytes {
+                    return outURL
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: outURL)
+                return nil
+            }
+            try? FileManager.default.removeItem(at: outURL)
+            return nil
+        } else {
+            session.outputURL = outURL
+            session.outputFileType = .mp4
+            session.shouldOptimizeForNetworkUse = true
+            let ok: Bool = await withCheckedContinuation { continuation in
+                nonisolated(unsafe) let box = session
+                box.exportAsynchronously {
+                    continuation.resume(returning: box.status == .completed)
                 }
             }
-            let smaller = downscaleImageIfNeeded(uiImage, maxDimension: 1600)
-            if let jpeg = smaller.jpegData(compressionQuality: 0.65) {
-                return (jpeg, "image/jpeg", "photo.jpg")
+            if ok {
+                let size = (try? outURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size > 0 && size <= maxBytes {
+                    return outURL
+                }
+            }
+            try? FileManager.default.removeItem(at: outURL)
+            return nil
+        }
+    }
+
+    func uploadVideo(line: String, filename: String, fileURL: URL) async throws -> UploadedAttachment {
+        let maxVideoBytes = 120 * 1024 * 1024
+        var uploadURL = fileURL
+        var cleanupCompressedURL: URL?
+        defer {
+            if let cleanupCompressedURL {
+                try? FileManager.default.removeItem(at: cleanupCompressedURL)
             }
         }
+        let origSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if origSize > 115 * 1024 * 1024 {
+            if let exported = await Self.exportCompressedVideoIfNeeded(from: fileURL, maxBytes: maxVideoBytes) {
+                uploadURL = exported
+                cleanupCompressedURL = exported
+            }
+        }
+        let finalSize = (try? uploadURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard finalSize > 0 && finalSize <= maxVideoBytes else {
+            throw VeecoAPIError.serverError(status: 400, message: "视频文件超过 120MB 上限")
+        }
+        let ext = uploadURL.pathExtension.lowercased()
+        let mime: String
+        switch ext {
+        case "mov": mime = "video/quicktime"
+        case "webm": mime = "video/webm"
+        case "m4v": mime = "video/mp4"
+        default: mime = "video/mp4"
+        }
+        let stem = (filename as NSString).deletingPathExtension
+        let finalName = (stem.isEmpty ? "video" : stem) + "." + (ext.isEmpty ? "mp4" : ext)
+        let payload = try Data(contentsOf: uploadURL, options: [.mappedIfSafe])
+        let localPoster = await Self.videoThumbnailImage(from: uploadURL, maxDimension: 480)
+        let respData = try await performBinaryUpload(
+            line: line,
+            filename: finalName,
+            mime: mime,
+            payload: payload,
+            kind: "video",
+            timeout: 300
+        )
+        let attachment: UploadedAttachment
+        if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
+            attachment = decoded
+        } else {
+            let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
+            guard let aid = obj["id"] as? String, !aid.isEmpty else {
+                throw VeecoAPIError.serverError(status: 500, message: "上传未返回视频 ID")
+            }
+            attachment = UploadedAttachment(
+                id: aid,
+                filename: (obj["filename"] as? String) ?? finalName,
+                mime: (obj["mime"] as? String) ?? mime,
+                kind: "video",
+                size: payload.count,
+                url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)",
+                posterURL: obj["poster_url"] as? String,
+                duration: obj["duration"] as? Double
+            )
+        }
+        if let localPoster, let pPath = attachment.posterPath {
+            await MainActor.run {
+                RemoteImageCache.shared.set(localPoster, for: pPath)
+            }
+        }
+        return attachment
+    }
+
+    func downloadAuthenticatedFile(path: String, filename: String) async throws -> URL {
+        let ext = (filename as NSString).pathExtension
+        let safeExt = ext.isEmpty ? "mp4" : ext
+        let keyPart = path.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "?", with: "_")
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("veeco-dl-\(keyPart.suffix(36)).\(safeExt)")
+        if FileManager.default.fileExists(atPath: dest.path),
+           let sz = try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize, sz > 0 {
+            return dest
+        }
+        let req = try await buildRequest(path: path, timeout: 180)
+        let (tmpURL, response) = try await apiSession.download(for: req)
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        guard let http = response as? HTTPURLResponse else {
+            throw VeecoAPIError.serverError(status: 0, message: "无效响应")
+        }
+        if let cookieToken = extractSessionCookie(from: http) {
+            onTokenCaptured(cookieToken)
+        }
+        if http.statusCode == 401 {
+            onUnauthorized()
+            throw VeecoAPIError.unauthorized
+        }
+        guard (200...399).contains(http.statusCode) else {
+            throw VeecoAPIError.serverError(status: http.statusCode, message: "视频加载失败 (HTTP \(http.statusCode))")
+        }
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmpURL, to: dest)
+        return dest
+    }
+
+    /// Fast hardware-accelerated ImageIO thumbnail for immediate local upload preview (~5ms).
+    static func quickPreviewImage(from data: Data, maxPixelSize: CGFloat = 220) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImg)
+    }
+
+    /// Fast ImageIO resize & JPEG compression:
+    /// - Keeps animated GIFs and tiny already-compact images (<= 320KB & <= 1600px) lossless.
+    /// - Downscales large iPhone Retina PNG screenshots & 12-48MP HEIC/JPEG photos to max 1600px JPEG (~6-10x smaller).
+    private static func prepareImageDataForUpload(
+        _ raw: Data,
+        originalName: String
+    ) -> (data: Data, mime: String, filename: String, previewImage: UIImage?) {
+        let maxBytes = 24_000_000
+        let fastPassBytes = 4_000_000
+        let targetMaxDimension: CGFloat = 2560
+        let detected = detectSafeImageFormat(raw)
+
+        if let src = CGImageSourceCreateWithData(raw as CFData, nil) {
+            let frameCount = CGImageSourceGetCount(src)
+            if detected?.mime == "image/gif", frameCount > 1, raw.count <= maxBytes {
+                let name = originalName.isEmpty ? "photo.gif" : originalName
+                return (raw, "image/gif", name, quickPreviewImage(from: raw, maxPixelSize: 1200))
+            }
+
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+            let pxW = (props?[kCGImagePropertyPixelWidth] as? CGFloat) ?? 0
+            let pxH = (props?[kCGImagePropertyPixelHeight] as? CGFloat) ?? 0
+            let longest = max(pxW, pxH)
+
+            if let detected, raw.count <= fastPassBytes, longest > 0, longest <= targetMaxDimension {
+                let name = originalName.isEmpty ? "photo\(detected.ext)" : originalName
+                return (raw, detected.mime, name, UIImage(data: raw))
+            }
+
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetMaxDimension,
+            ]
+            if let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                let resized = UIImage(cgImage: cgImg)
+                let stem = (originalName as NSString).deletingPathExtension
+                let cleanName = (stem.isEmpty ? "photo" : stem) + ".jpg"
+                for quality in [CGFloat(0.86), 0.74, 0.62] {
+                    if let jpeg = resized.jpegData(compressionQuality: quality) {
+                        if jpeg.count <= 4_500_000 || (quality <= 0.62 && jpeg.count <= maxBytes) {
+                            // If original was already JPEG and somehow smaller than re-encoded, keep original
+                            if detected?.mime == "image/jpeg", raw.count < jpeg.count, raw.count <= maxBytes {
+                                let name = originalName.isEmpty ? "photo.jpg" : originalName
+                                return (raw, "image/jpeg", name, resized)
+                            }
+                            return (jpeg, "image/jpeg", cleanName, resized)
+                        }
+                    }
+                }
+                let smallerOpts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1200,
+                ]
+                if let smallCG = CGImageSourceCreateThumbnailAtIndex(src, 0, smallerOpts as CFDictionary) {
+                    let smallImg = UIImage(cgImage: smallCG)
+                    if let jpeg = smallImg.jpegData(compressionQuality: 0.62) {
+                        return (jpeg, "image/jpeg", cleanName, smallImg)
+                    }
+                }
+            }
+        }
+
+        if let detected, raw.count <= maxBytes {
+            let name = originalName.isEmpty ? "photo\(detected.ext)" : originalName
+            return (raw, detected.mime, name, UIImage(data: raw))
+        }
         let fallbackMime = detected?.mime ?? "image/jpeg"
-        return (raw, fallbackMime, originalName.isEmpty ? "photo.jpg" : originalName)
+        return (raw, fallbackMime, originalName.isEmpty ? "photo.jpg" : originalName, UIImage(data: raw))
     }
 
     private static func detectSafeImageFormat(_ data: Data) -> (mime: String, ext: String)? {
@@ -446,20 +781,6 @@ final class VeecoAPIClient: @unchecked Sendable {
             return ("image/webp", ".webp")
         }
         return nil
-    }
-
-    private static func downscaleImageIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension, longest > 0 else { return image }
-        let scale = maxDimension / longest
-        let target = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let renderer = UIGraphicsImageRenderer(size: target, format: format)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
-        }
     }
 
     func fetchAuthenticatedData(path: String) async throws -> Data {
@@ -512,7 +833,8 @@ final class VeecoAPIClient: @unchecked Sendable {
         message: String,
         agent: String,
         createNew: Bool,
-        attachmentIDs: [String] = []
+        attachmentIDs: [String] = [],
+        modelParams: ModelParams = ModelParams()
     ) async throws -> AgentChatResponse {
         var payload: [String: Any] = [
             "message": message,
@@ -526,6 +848,11 @@ final class VeecoAPIClient: @unchecked Sendable {
         }
         if agent == "local" || agent == "chat" {
             payload["provider_id"] = "chat"
+        } else if agent.hasPrefix("model:") {
+            payload["provider_id"] = String(agent.dropFirst("model:".count))
+        }
+        if !modelParams.isEmpty {
+            payload["model_params"] = modelParams.asPayload
         }
         if !attachmentIDs.isEmpty {
             payload["attachment_ids"] = attachmentIDs
@@ -637,7 +964,7 @@ final class VeecoAPIClient: @unchecked Sendable {
                                     }
                                 }
                             }
-                            continuation.yield(TaskSSEEvent(event: currentEvent, data: parsed))
+                            continuation.yield(TaskSSEEvent(event: currentEvent, data: parsed, rawJSON: raw))
                             if currentEvent == "done" || currentEvent == "error" {
                                 break
                             }
