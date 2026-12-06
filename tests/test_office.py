@@ -1561,6 +1561,49 @@ class OfficeTests(unittest.TestCase):
         self.assertIn("docs/spec.md", paths)
         self.assertFalse(any(".git" in p for p in paths))
 
+    def test_attachment_limit_12_and_empty_prompt_followup(self):
+        """Uploading up to 12 attachments succeeds (13 fails) and image-only followup succeeds."""
+        from workbench import uploads
+
+        self.assertEqual(uploads.MAX_ATTACHMENTS, 12)
+        png_1px = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        with self.store.tx() as db:
+            ids = [
+                uploads.save_upload_bytes(db, self.store.root, "personal", png_1px, f"img_{i}.png")["id"]
+                for i in range(13)
+            ]
+            # 12 attachments bind cleanly
+            bound = uploads.bind_attachments(db, "task_limit_ok", "personal", ids[:12])
+            self.assertEqual(len(bound), 12)
+            # 13 attachments rejected
+            with self.assertRaises(Problem) as ctx:
+                uploads.bind_attachments(db, "task_limit_over", "personal", ids)
+            self.assertIn("12", str(ctx.exception))
+
+            # Image-only followup (empty prompt + attachment_ids) succeeds cleanly
+            from workbench.store import continue_task
+
+            tid = create_candidate(db, {
+                "line": "personal",
+                "title": "图片追问测试",
+                "body": "首轮消息",
+                "flow": "quick",
+                "agent": "codex",
+                "reviewer": "codex",
+                "request_id": "req-att-limit-12",
+            })
+            confirm(db, [{"id": tid, "version": 1}])
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+            t_row = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()
+            cont = continue_task(db, tid, {
+                "prompt": "",
+                "attachment_ids": ids[:6],
+                "revision": t_row["revision"],
+            })
+            self.assertEqual(cont["round"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

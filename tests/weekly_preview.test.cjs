@@ -274,3 +274,22 @@ test('stabilizeStreamingMarkdown suppresses unclosed URL/backtick/bold/table/fen
   const partialDiff=box.markdown(box.stabilizeStreamingMarkdown('```\n--- a/static/app.css\n+++ b/static/app.css\n-.old{color:red}'));
   assert.match(partialDiff,/class="md-diff-card"/);
 });
+
+test('markdown renders macOS bundles and launcher scripts as native-open quick chips without false positives',()=>{
+  const out=box.markdown([
+    '工程：`ios/VeecoMobile/VeecoMobile.xcodeproj`',
+    '脚本：`打开iOS工程.command`',
+    '应用：`desktop/electron/dist/mac-arm64/Veeco.app`',
+    '绝对链接：[VeecoMobile.xcodeproj](file:///Users/humengtao/Documents/ChatGPT/apliot/ios/VeecoMobile/VeecoMobile.xcodeproj)',
+    '普通词：`Python.app` 与 `VeecoMobile.xcodeproj`',
+  ].join('\n'));
+  assert.match(out,/class="md-file-ref is-native-open" data-cmd="ctxpreviewsrc" data-src-path="ios\/VeecoMobile\/VeecoMobile\.xcodeproj" data-native-open="1"/);
+  assert.match(out,/<span class="ft-ico is-xcode"[^>]*>XC<\/span><\/span><span class="md-file-ref-name">ios\/VeecoMobile\/VeecoMobile\.xcodeproj<\/span><span class="md-file-ref-ext"/);
+  assert.match(out,/class="md-file-ref is-native-open" data-cmd="ctxpreviewsrc" data-src-path="打开iOS工程\.command" data-native-open="1"/);
+  assert.match(out,/class="md-file-ref is-native-open" data-cmd="ctxpreviewsrc" data-src-path="desktop\/electron\/dist\/mac-arm64\/Veeco\.app" data-native-open="1"/);
+  assert.match(out,/<span class="ft-ico is-app"[^>]*>APP<\/span>/);
+  assert.match(out,/data-src-path="\/Users\/humengtao\/Documents\/ChatGPT\/apliot\/ios\/VeecoMobile\/VeecoMobile\.xcodeproj" data-native-open="1"/);
+  // Bare Python.app or directory-less .xcodeproj stays inline code (not false link)
+  assert.match(out,/<code class="md-inline-code">Python\.app<\/code>/);
+  assert.match(out,/<code class="md-inline-code">VeecoMobile\.xcodeproj<\/code>/);
+});
