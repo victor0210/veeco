@@ -3272,7 +3272,16 @@ def main():
             capture(b, "120-desktop-post-task-session-dark")
             b.locator('[data-cmd="toggletheme"]').first.click()
             b.wait_for_timeout(120)
+            # Switching to another nav menu and returning to Chat must stay on the active task session
+            active_task_id = b.evaluate("sessionTarget?.id || ''")
+            assert active_task_id, "expected active task session before leaving Chat"
+            b.locator('#nav [data-key="workflow"]').click()
+            b.wait_for_timeout(120)
             b.locator('#nav [data-key="agent"]').click()
+            b.locator(".session-workspace #officeComposerForm").wait_for()
+            assert b.evaluate("page === 'session' && sessionTarget?.id") == active_task_id
+            # Explicitly clicking '新会话' opens the Agent chat stream
+            b.locator('.sb-newchat[data-cmd="newthread"]').click()
             b.locator(".chat-stream").wait_for()
 
             # Verify project tree leading icon centers, block edges & upper/lower row title left edges align
@@ -3444,6 +3453,8 @@ def main():
             # Configure standalone custom (Ollama) provider without CLI dependency
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-models"]').click()
             b.locator("#settingsModalRoot #set-sec-models").wait_for()
+            if b.locator('#settingsModalRoot [data-picker-trigger="standaloneProviderPicker"]').count() == 0:
+                b.locator('#settingsModalRoot [data-cmd="openmodelform"]').first.click()
             b.locator('#settingsModalRoot [data-picker-trigger="standaloneProviderPicker"]').click()
             b.locator('#apPopover [data-value="custom"]').click()
             b.locator('#settingsModalRoot #standaloneModelInput').fill("qwen2.5:14b")
@@ -4350,18 +4361,16 @@ def main():
             pop_cas = b.locator("#apPopover.is-exec-cascade")
             pop_cas.wait_for(state="visible")
             pop_cas.locator(f'.ap-cascade-l1-opt[data-value="{chosen_ag}"]').hover()
-            pop_cas.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-            pop_cas.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2="__default__"]').hover()
-            pop_cas.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
-            pop_cas.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-effort="high"]').click()
+            pop_cas.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
+            pop_cas.locator('.ap-effort-stop[data-cascade-l3-effort="high"]').click()
+            b.keyboard.press("Escape")
             pop_cas.wait_for(state="detached")
             assert "高" in b.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label').inner_text()
             b.locator('[data-picker-trigger="agentExecAgent"]').click()
             pop_cas.wait_for(state="visible")
             pop_cas.locator(f'.ap-cascade-l1-opt[data-value="{chosen_ag}"]').hover()
-            pop_cas.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-            pop_cas.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2="__default__"]').hover()
-            pop_cas.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
+            pop_cas.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
+            pop_cas.locator(".ap-effort-dock").wait_for(state="visible")
             capture(b, "125-desktop-agent-model-params-light")
             b.keyboard.press("Escape")
             pop_cas.wait_for(state="detached")
@@ -4372,9 +4381,8 @@ def main():
             pop_cas_dark = b.locator("#apPopover.is-exec-cascade.is-dark")
             pop_cas_dark.wait_for(state="visible")
             pop_cas_dark.locator(f'.ap-cascade-l1-opt[data-value="{chosen_ag}"]').hover()
-            pop_cas_dark.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-            pop_cas_dark.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2="__default__"]').hover()
-            pop_cas_dark.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
+            pop_cas_dark.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
+            pop_cas_dark.locator(".ap-effort-dock").wait_for(state="visible")
             capture(b, "126-desktop-agent-model-params-dark")
             b.keyboard.press("Escape")
             pop_cas_dark.wait_for(state="detached")

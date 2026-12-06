@@ -92,14 +92,19 @@ def main():
             capture(b, "124-desktop-settings-model-params")
 
             b.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-models"]').click()
-            open_form_btn = b.locator('#settingsModalRoot #set-sec-models [data-cmd="openmodelform"]').first
+            open_form_btn = b.locator('#settingsModalRoot [data-cmd="openmodelform"]').first
             if open_form_btn.count() > 0:
                 open_form_btn.click()
             pick_option(b, "standaloneProviderPicker", "openai")
+            adv_fold = b.locator("#settingsModalRoot #set-sec-models .lw-model-adv")
+            if adv_fold.count() > 0 and not adv_fold.evaluate("el => el.open"):
+                adv_fold.locator("> summary").click()
             b.locator("#settingsModalRoot #set-sec-models [data-picker-trigger='standaloneEffort']").wait_for()
             b.locator("#settingsModalRoot #set-sec-models [data-picker-trigger='standaloneContext']").wait_for()
             b.locator("#settingsModalRoot #set-sec-models [data-picker-trigger='standaloneSpeed']").wait_for()
             pick_option(b, "standaloneProviderPicker", "deepseek")
+            if adv_fold.count() > 0 and not adv_fold.evaluate("el => el.open"):
+                adv_fold.locator("> summary").click()
             assert b.locator("#settingsModalRoot #set-sec-models [data-picker-trigger='standaloneSpeed']").count() == 0
             b.locator('#settingsModalRoot .set-modal-close').click()
             b.locator('#settingsModalRoot').wait_for(state="hidden")
