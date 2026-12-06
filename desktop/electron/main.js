@@ -22,7 +22,15 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const { fileURLToPath } = require('url');
 const { ANNOTATOR_CSS, buildAnnotatorScript, buildDestroyScript } = require('./annotator_inject');
+const {
+  isSafeExternalUrl,
+  isSafeEmbeddedBrowserUrl,
+  classifyMainWindowOpen,
+  classifyMainWindowNavigation,
+  buildMainContextMenuSpec,
+} = require('./link_policy');
 
 function resolveRepoRoot() {
   const candidates = [
@@ -456,11 +464,15 @@ function attachContextMenu(wc) {
     ];
     if (params.selectionText) tpl.push({ label: '复制', role: 'copy' });
     if (params.isEditable) tpl.push({ label: '粘贴', role: 'paste' }, { label: '全选', role: 'selectAll' });
-    if (params.linkURL) {
+    if (params.linkURL && isSafeExternalUrl(params.linkURL)) {
+      const linkUrl = String(params.linkURL).trim();
+      tpl.push({ type: 'separator' });
+      if (isSafeEmbeddedBrowserUrl(linkUrl)) {
+        tpl.push({ label: '在新标签页打开链接', click: () => createEmbeddedTab(linkUrl, { activate: true }) });
+      }
       tpl.push(
-        { type: 'separator' },
-        { label: '在新标签页打开链接', click: () => createEmbeddedTab(params.linkURL, { activate: true }) },
-        { label: '在系统默认浏览器打开', click: () => shell.openExternal(params.linkURL) },
+        { label: '在系统默认浏览器打开', click: () => shell.openExternal(linkUrl).catch(() => {}) },
+        { label: '复制链接地址', click: () => clipboard.writeText(linkUrl) },
       );
     }
     tpl.push(
@@ -468,6 +480,69 @@ function attachContextMenu(wc) {
       { label: '检查元素 (DevTools)', click: () => wc.openDevTools({ mode: 'detach' }) },
     );
     Menu.buildFromTemplate(tpl).popup({ window: mainWin });
+  });
+}
+
+function openLinkInEmbeddedBrowser(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!isSafeEmbeddedBrowserUrl(url)) return;
+  if (!mainWin || mainWin.isDestroyed()) return;
+  try {
+    mainWin.webContents.send('veeco:open-in-browser', {
+      url,
+      newTab: true,
+      reuseBlank: true,
+    });
+  } catch {}
+}
+
+function attachMainWindowLinkHandlers(win) {
+  if (!win || win.isDestroyed()) return;
+  const wc = win.webContents;
+
+  wc.setWindowOpenHandler(({ url }) => {
+    const action = classifyMainWindowOpen(url, VEECO_BASE);
+    if (action === 'external') {
+      shell.openExternal(String(url)).catch(() => {});
+    } else if (action === 'workbench') {
+      try {
+        if (url && url !== wc.getURL()) win.loadURL(url).catch(() => {});
+      } catch {}
+    }
+    return { action: 'deny' };
+  });
+
+  wc.on('will-navigate', (ev, url) => {
+    const action = classifyMainWindowNavigation(url, VEECO_BASE);
+    if (action === 'allow') return;
+    ev.preventDefault();
+    if (action === 'external') {
+      shell.openExternal(String(url)).catch(() => {});
+    }
+  });
+
+  wc.on('context-menu', (_ev, params) => {
+    if (!win || win.isDestroyed()) return;
+    const spec = buildMainContextMenuSpec(params, VEECO_BASE);
+    if (!spec.length) return;
+    const tpl = spec.map(item => {
+      if (item.type === 'separator') return { type: 'separator' };
+      if (item.id === 'open-external') {
+        return { label: item.label, click: () => shell.openExternal(item.url).catch(() => {}) };
+      }
+      if (item.id === 'open-embedded') {
+        return { label: item.label, click: () => openLinkInEmbeddedBrowser(item.url) };
+      }
+      if (item.id === 'copy-link') {
+        return { label: item.label, click: () => clipboard.writeText(item.url) };
+      }
+      return {
+        label: item.label,
+        role: item.role,
+        enabled: item.enabled !== false,
+      };
+    });
+    Menu.buildFromTemplate(tpl).popup({ window: win });
   });
 }
 
@@ -1555,6 +1630,171 @@ function registerIpcHandlers() {
     applyVisibleBounds();
   });
 
+function _decodeXmlEntities(s) {
+  return String(s || '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&');
+}
+
+function normalizeLocalPathForInspect(raw) {
+  let text = String(raw || '').trim();
+  if (!text || text.length > 4096 || /[\x00\r\n]/.test(text)) return '';
+  if (/^file:\/\//i.test(text)) {
+    try {
+      text = fileURLToPath(text);
+    } catch {
+      return '';
+    }
+  } else if (text.length >= 2 && text[0] === text[text.length - 1] && (text[0] === "'" || text[0] === '"')) {
+    text = text.slice(1, -1);
+  } else if (text.includes('\\') && !/^[A-Za-z]:[\\/]/.test(text)) {
+    text = text.replace(/\\([ \t'"()&[\];!$`~])/g, '$1');
+  }
+  if (text === '~' || text.startsWith('~/')) {
+    text = path.join(os.homedir(), text.slice(1));
+  }
+  if (!path.isAbsolute(text)) return '';
+  return text;
+}
+
+function inspectLocalPathsMain(rawPaths) {
+  if (!Array.isArray(rawPaths) || !rawPaths.length) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawPaths.slice(0, 16)) {
+    const norm = normalizeLocalPathForInspect(raw);
+    if (!norm) continue;
+    let exists = false;
+    let isDir = false;
+    let isFile = false;
+    let size = 0;
+    let resolved = norm;
+    try {
+      const st = fs.statSync(norm);
+      exists = true;
+      isDir = st.isDirectory();
+      isFile = st.isFile();
+      size = isFile ? Number(st.size || 0) : 0;
+      try { resolved = fs.realpathSync(norm); } catch { resolved = path.resolve(norm); }
+    } catch {
+      resolved = norm;
+    }
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push({
+      raw: String(raw || ''),
+      path: resolved,
+      name: path.basename(resolved) || resolved,
+      exists,
+      is_dir: isDir,
+      is_file: isFile,
+      size,
+    });
+  }
+  return out;
+}
+
+const MAC_CLIPBOARD_PATHS_JXA = `
+ObjC.import("AppKit");
+var pb = $.NSPasteboard.generalPasteboard;
+var out = [];
+var arr = pb.propertyListForType("NSFilenamesPboardType");
+if (arr && !arr.isNil() && arr.count) {
+  for (var i = 0; i < arr.count; i++) {
+    var s = ObjC.unwrap(arr.objectAtIndex(i));
+    if (s) out.push(String(s));
+  }
+}
+if (!out.length) {
+  var objs = pb.readObjectsForClassesOptions($([$.NSURL]), $({NSPasteboardURLReadingFileURLsOnlyKey: true}));
+  if (objs && !objs.isNil() && objs.count) {
+    for (var i = 0; i < objs.count; i++) {
+      var u = objs.objectAtIndex(i);
+      if (u && !u.isNil()) {
+        var fp = u.filePathURL;
+        var p = fp && !fp.isNil() ? ObjC.unwrap(fp.path) : ObjC.unwrap(u.path);
+        if (p) out.push(String(p));
+      }
+    }
+  }
+}
+JSON.stringify(out);
+`.trim();
+
+function readClipboardPathsMain() {
+  const rawPaths = [];
+  if (process.platform === 'darwin') {
+    try {
+      const buf = clipboard.readBuffer('NSFilenamesPboardType');
+      if (buf && buf.length > 0) {
+        const xml = buf.toString('utf8');
+        const re = /<string>([\s\S]*?)<\/string>/gi;
+        let m;
+        while ((m = re.exec(xml)) !== null) {
+          const p = _decodeXmlEntities(m[1]).trim();
+          if (p) rawPaths.push(p);
+        }
+      }
+    } catch {}
+    if (!rawPaths.length) {
+      try {
+        const fileUrl = String(clipboard.read('public.file-url') || '').trim();
+        if (fileUrl.startsWith('file://') && !fileUrl.startsWith('file:///.file/id=')) {
+          rawPaths.push(fileUrl);
+        } else if (fileUrl.startsWith('file:///.file/id=')) {
+          const res = execFileSync('osascript', ['-l', 'JavaScript', '-e', MAC_CLIPBOARD_PATHS_JXA], {
+            encoding: 'utf8',
+            timeout: 1200,
+          });
+          const parsed = JSON.parse(String(res || '[]').trim() || '[]');
+          if (Array.isArray(parsed)) {
+            for (const x of parsed) if (typeof x === 'string' && x.trim()) rawPaths.push(x.trim());
+          }
+        }
+      } catch {}
+    }
+  } else if (process.platform === 'linux') {
+    try {
+      const uriList = String(clipboard.read('text/uri-list') || clipboard.read('x-special/gnome-copied-files') || '');
+      for (const ln of uriList.split(/\r?\n/)) {
+        const s = ln.trim();
+        if (s.startsWith('file://')) rawPaths.push(s);
+      }
+    } catch {}
+  } else if (process.platform === 'win32') {
+    try {
+      const buf = clipboard.readBuffer('FileNameW');
+      if (buf && buf.length > 0) {
+        const p = buf.toString('ucs2').replace(/\0+$/, '').trim();
+        if (p) rawPaths.push(p);
+      }
+    } catch {}
+  }
+  if (!rawPaths.length) return [];
+  return inspectLocalPathsMain(rawPaths).filter(it => it.exists);
+}
+
+  ipcMain.on('veeco:clipboard-paths', ev => {
+    try {
+      ev.returnValue = { ok: true, items: readClipboardPathsMain() };
+    } catch {
+      ev.returnValue = { ok: false, items: [] };
+    }
+  });
+
+  ipcMain.on('veeco:inspect-paths', (ev, rawPaths) => {
+    try {
+      ev.returnValue = { ok: true, items: inspectLocalPathsMain(rawPaths) };
+    } catch {
+      ev.returnValue = { ok: false, items: [] };
+    }
+  });
+
   ipcMain.handle('veeco:native-invoke', async (_ev, action, params = {}) => {
     switch (action) {
       case 'browserSync': {
@@ -1588,6 +1828,30 @@ function registerIpcHandlers() {
         return buildBrowserState();
       }
       case 'browserNewTab': {
+        const targetUrl = normalizeUrl(params.url || 'about:blank');
+        if (params.reuseBlank && targetUrl !== 'about:blank') {
+          let blankEntry = null;
+          const activeEntry = tabs.get(activeTabId);
+          if (activeEntry && !activeEntry.view.webContents.isDestroyed()) {
+            const curU = activeEntry.view.webContents.getURL() || activeEntry.pendingUrl || '';
+            if (!curU || curU === 'about:blank') blankEntry = activeEntry;
+          }
+          if (!blankEntry && tabs.size === 1) {
+            const onlyEntry = tabs.values().next().value;
+            if (onlyEntry && !onlyEntry.view.webContents.isDestroyed()) {
+              const curU = onlyEntry.view.webContents.getURL() || onlyEntry.pendingUrl || '';
+              if (!curU || curU === 'about:blank') blankEntry = onlyEntry;
+            }
+          }
+          if (blankEntry) {
+            activeTabId = blankEntry.id;
+            blankEntry.pendingUrl = targetUrl;
+            blankEntry.view.webContents.loadURL(targetUrl).catch(() => {});
+            applyVisibleBounds();
+            emitBrowserState();
+            return buildBrowserState();
+          }
+        }
         createEmbeddedTab(params.url || 'about:blank', {
           activate: params.activate !== false,
           group_id: params.group_id || '',
@@ -1715,12 +1979,18 @@ function registerIpcHandlers() {
         return { ok: true };
       }
       case 'openPath': {
-        if (params.path) await shell.openPath(String(params.path));
+        if (params.path) {
+          const errMsg = await shell.openPath(String(params.path));
+          if (errMsg) return { ok: false, error: String(errMsg) };
+        }
         return { ok: true };
       }
       case 'openExternal': {
-        if (params.url) await shell.openExternal(String(params.url));
-        return { ok: true };
+        if (params.url && isSafeExternalUrl(params.url)) {
+          await shell.openExternal(String(params.url));
+          return { ok: true };
+        }
+        return { ok: false, error: 'unsupported url' };
       }
       case 'pickDirectory': {
         const res = await dialog.showOpenDialog(mainWin, {
@@ -1731,6 +2001,12 @@ function registerIpcHandlers() {
           return { ok: false, canceled: true };
         }
         return { ok: true, path: res.filePaths[0] };
+      }
+      case 'readClipboardPaths': {
+        return { ok: true, items: readClipboardPathsMain() };
+      }
+      case 'inspectPaths': {
+        return { ok: true, items: inspectLocalPathsMain(params?.paths) };
       }
       case 'notify': {
         if (Notification.isSupported()) {
@@ -1802,6 +2078,8 @@ async function createMainWindow() {
       sandbox: true,
     },
   });
+
+  attachMainWindowLinkHandlers(mainWin);
 
   mainWin.on('enter-full-screen', () => mainWin.webContents.send('veeco:fullscreen', true));
   mainWin.on('leave-full-screen', () => {
