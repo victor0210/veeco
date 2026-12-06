@@ -1,4 +1,4 @@
-"""Validated image and file attachments scoped by org line, stored safely under workspace root."""
+"""Validated image, video, and file attachments scoped by org line, stored safely under workspace root."""
 import base64
 import binascii
 import json
@@ -6,15 +6,22 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import time
+from urllib.parse import unquote, urlparse
 
 from .store import Problem, field, now, one, pack, rows, uid
 
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_ATTACHMENTS = 4
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_VIDEO_BYTES = 120 * 1024 * 1024
+MAX_ATTACHMENTS = 12
 ALLOWED_ID_RE = re.compile(r"^[0-9a-f]{24}$")
+ALLOWED_VIDEO_EXTS = frozenset({".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv"})
 ALLOWED_FILE_EXTS = frozenset({
     ".pdf", ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl",
     ".yaml", ".yml", ".xml", ".toml", ".ini", ".conf", ".log", ".diff", ".patch",
@@ -24,6 +31,12 @@ ALLOWED_FILE_EXTS = frozenset({
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".zip", ".tar", ".gz",
 })
 _INLINE_SAFE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+_INLINE_SAFE_VIDEO_MIMES = frozenset({"video/mp4", "video/quicktime", "video/webm", "video/x-m4v", "video/ogg"})
+_IMAGE_FTYP_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis"})
+_VIDEO_FTYP_BRANDS = frozenset({
+    b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"hvc1", b"mp71",
+    b"M4V ", b"M4VH", b"M4VP", b"qt  ", b"3gp4", b"3gp5", b"3gp6", b"3g2a", b"dash", b"MSNV", b"f4v ",
+})
 
 
 def detect_image_magic(raw: bytes):
@@ -41,17 +54,185 @@ def detect_image_magic(raw: bytes):
     return None
 
 
+def detect_video_magic(raw: bytes, filename: str = "") -> tuple[str, str] | None:
+    """Return (mime, extension) for MP4/MOV/M4V/WEBM/MKV/AVI/OGV magic bytes, else None."""
+    if len(raw) < 12:
+        return None
+    ext = Path(str(filename or "")).suffix.lower()
+    if raw[4:8] == b"ftyp":
+        brand = raw[8:12]
+        if brand in _IMAGE_FTYP_BRANDS:
+            return None
+        if brand == b"qt  " or (ext == ".mov" and brand in _VIDEO_FTYP_BRANDS):
+            return ("video/quicktime", ".mov")
+        if brand in (b"M4V ", b"M4VH", b"M4VP") or (ext == ".m4v" and brand in _VIDEO_FTYP_BRANDS):
+            return ("video/mp4", ".m4v")
+        if brand in _VIDEO_FTYP_BRANDS or (ext == ".mp4" and all(32 <= b < 127 for b in brand)):
+            return ("video/mp4", ".mp4")
+        return None
+    if raw[:4] == b"\x1a\x45\xdf\xa3":
+        if ext == ".mkv" or b"matroska" in raw[:64].lower():
+            return ("video/x-matroska", ".mkv")
+        return ("video/webm", ".webm")
+    if raw[:4] == b"RIFF" and raw[8:12] == b"AVI ":
+        return ("video/x-msvideo", ".avi")
+    if raw[:4] == b"OggS" and ext == ".ogv":
+        return ("video/ogg", ".ogv")
+    return None
+
+
 def _infer_kind(item: dict) -> str:
     explicit = str(item.get("kind") or "").strip().lower()
-    if explicit in ("image", "file"):
+    if explicit in ("image", "video", "file"):
         return explicit
-    return "image" if str(item.get("mime") or "").lower().startswith("image/") else "file"
+    mime = str(item.get("mime") or "").lower()
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("video/"):
+        return "video"
+    return "file"
 
 
 def _strip_public(item):
     out = {k: item[k] for k in ("id", "filename", "mime", "size", "url") if k in item}
     out["kind"] = _infer_kind(item)
+    if item.get("poster_url"):
+        out["poster_url"] = item["poster_url"]
+    for num_k in ("duration", "width", "height"):
+        val = item.get(num_k)
+        if isinstance(val, (int, float)) and val > 0:
+            out[num_k] = val
     return out
+
+
+def _probe_video_meta(video_path: Path) -> dict:
+    """Inspect video duration and pixel dimensions via ffprobe if available."""
+    meta: dict = {}
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin or not video_path.is_file():
+        return meta
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height",
+                "-show_entries", "format=duration",
+                "-of", "json", str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parsed = json.loads(proc.stdout)
+            streams = parsed.get("streams") if isinstance(parsed, dict) else None
+            if isinstance(streams, list) and streams and isinstance(streams[0], dict):
+                w = int(streams[0].get("width") or 0)
+                h = int(streams[0].get("height") or 0)
+                if w > 0 and h > 0:
+                    meta["width"] = w
+                    meta["height"] = h
+            fmt = parsed.get("format") if isinstance(parsed, dict) else None
+            if isinstance(fmt, dict) and fmt.get("duration") is not None:
+                dur = float(fmt["duration"])
+                if dur > 0:
+                    meta["duration"] = round(dur, 2)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    return meta
+
+
+def _probe_and_extract_video_poster(video_path: Path, poster_path: Path) -> dict:
+    """Best-effort ffprobe metadata + ffmpeg JPEG poster extraction for uploaded videos."""
+    meta = _probe_video_meta(video_path)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not video_path.is_file():
+        return meta
+    dur = float(meta.get("duration") or 0.0)
+    seek = min(0.5, dur * 0.15) if dur > 0.2 else 0.0
+    for attempt_seek in ([seek, 0.0] if seek > 0 else [0.0]):
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-v", "error",
+                    "-ss", f"{attempt_seek:.2f}",
+                    "-i", str(video_path),
+                    "-frames:v", "1",
+                    "-vf", "scale='min(640,iw)':-2",
+                    "-q:v", "4",
+                    str(poster_path),
+                ],
+                capture_output=True,
+                timeout=6.0,
+                check=False,
+            )
+            if proc.returncode == 0 and poster_path.is_file() and poster_path.stat().st_size > 0:
+                os.chmod(poster_path, 0o600)
+                meta["poster_ok"] = True
+                break
+        except (OSError, subprocess.SubprocessError):
+            break
+    return meta
+
+
+def ensure_video_keyframes(
+    video_path: Path,
+    aid: str,
+    *,
+    out_dir: Path | None = None,
+    duration: float = 0.0,
+    max_frames: int = 6,
+) -> list[str]:
+    """Extract representative JPEG keyframes for agent multimodal inspection (cached per upload ID)."""
+    clean_id = re.sub(r"[^0-9A-Za-z._-]", "_", str(aid or "vid"))[:48] or "vid"
+    frame_dir = out_dir if out_dir is not None else (video_path.parent / ".frames" / clean_id)
+    if frame_dir.is_dir():
+        cached = sorted(str(p) for p in frame_dir.glob("frame_*.jpg") if p.is_file() and p.stat().st_size > 0)
+        if cached:
+            return cached[:max_frames]
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not video_path.is_file():
+        return []
+    dur = float(duration or 0.0)
+    if dur <= 0:
+        dur = float(_probe_video_meta(video_path).get("duration") or 0.0)
+    if dur >= 4.0:
+        n = max(2, min(max_frames, int(round(dur / 2.5))))
+    elif dur >= 1.5:
+        n = min(max_frames, 3)
+    else:
+        n = 1
+    frame_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    deadline = time.monotonic() + 12.0
+    out_paths: list[str] = []
+    for idx in range(n):
+        rem = deadline - time.monotonic()
+        if rem <= 0.4:
+            break
+        ts = (dur * (idx + 0.5) / n) if dur > 0.2 else 0.0
+        dest = frame_dir / f"frame_{idx + 1:02d}.jpg"
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin, "-y", "-v", "error",
+                    "-ss", f"{ts:.2f}",
+                    "-i", str(video_path),
+                    "-frames:v", "1",
+                    "-vf", "scale='min(1280,iw)':-2",
+                    "-q:v", "4",
+                    str(dest),
+                ],
+                capture_output=True,
+                timeout=min(4.0, rem),
+                check=False,
+            )
+            if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+                os.chmod(dest, 0o600)
+                out_paths.append(str(dest))
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return out_paths
 
 
 def _safe_file_type(filename: str) -> tuple[str, str] | None:
@@ -81,33 +262,46 @@ def save_upload_bytes(
     filename: str = "",
     *,
     allow_file: bool = False,
+    allow_video: bool = False,
 ) -> dict:
-    """Validate raw image/file bytes, write safely under line-scoped uploads/, and record metadata."""
+    """Validate raw image/video/file bytes, write safely under line-scoped uploads/, and record metadata."""
     clean_line = str(line or "").strip()
     if not clean_line or len(clean_line) > 64:
         raise Problem("请选择所属组织线")
     one(db, "SELECT id FROM lines WHERE id=?", (clean_line,))
-    max_bytes = MAX_FILE_BYTES if allow_file else MAX_IMAGE_BYTES
+    max_bytes = MAX_VIDEO_BYTES if (allow_video or allow_file) else MAX_IMAGE_BYTES
     if not isinstance(raw, (bytes, bytearray)) or not (1 <= len(raw) <= max_bytes):
         limit_mb = max_bytes // (1024 * 1024)
-        raise Problem(f"{'文件' if allow_file else '图片'}大小须在 1B 到 {limit_mb}MB 之间")
+        label = "视频" if allow_video else ("文件" if allow_file else "图片")
+        raise Problem(f"{label}大小须在 1B 到 {limit_mb}MB 之间")
     raw_bytes = bytes(raw)
     img_kind = detect_image_magic(raw_bytes)
+    vid_kind = None if img_kind else detect_video_magic(raw_bytes, filename)
     att_kind = "image"
     if img_kind:
         if len(raw_bytes) > MAX_IMAGE_BYTES:
-            raise Problem("图片大小须在 1B 到 5MB 之间")
+            raise Problem(f"图片大小须在 1B 到 {MAX_IMAGE_BYTES // (1024 * 1024)}MB 之间")
         mime, ext = img_kind
+    elif vid_kind and (allow_video or allow_file):
+        if len(raw_bytes) > MAX_VIDEO_BYTES:
+            raise Problem(f"视频大小须在 1B 到 {MAX_VIDEO_BYTES // (1024 * 1024)}MB 之间")
+        mime, ext = vid_kind
+        att_kind = "video"
     elif allow_file:
+        if len(raw_bytes) > MAX_FILE_BYTES:
+            raise Problem(f"文件大小须在 1B 到 {MAX_FILE_BYTES // (1024 * 1024)}MB 之间")
         file_type = _safe_file_type(filename)
         if not file_type:
-            raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片及常见文档/代码附件")
+            raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片、常见视频及文档/代码附件")
         mime, ext = file_type
         att_kind = "file"
+    elif allow_video:
+        raise Problem("仅支持 MP4 / MOV / WEBM / M4V / MKV 视频格式")
     else:
         raise Problem("仅支持 PNG / JPG / WEBP / GIF 图片")
     name_raw = Path(str(filename or "")).name.strip()[:80]
-    safe_name = name_raw or (f"image{ext}" if att_kind == "image" else f"file{ext}")
+    default_name = f"video{ext}" if att_kind == "video" else (f"image{ext}" if att_kind == "image" else f"file{ext}")
+    safe_name = name_raw or default_name
 
     up_dir = Path(root) / "uploads"
     up_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -138,8 +332,19 @@ def save_upload_bytes(
         "rel": rel,
         "created": now(),
     }
+    if att_kind == "video":
+        poster_rel = f"uploads/{aid}.poster.jpg"
+        poster_dest = up_dir / f"{aid}.poster.jpg"
+        vmeta = _probe_and_extract_video_poster(dest, poster_dest)
+        for num_k in ("duration", "width", "height"):
+            if num_k in vmeta:
+                meta[num_k] = vmeta[num_k]
+        if vmeta.get("poster_ok"):
+            meta["poster_rel"] = poster_rel
+            meta["poster_url"] = f"/api/office/upload/{aid}?poster=1"
+
     db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"upload:{aid}", pack(meta)))
-    return {
+    out = {
         "id": aid,
         "line": clean_line,
         "filename": safe_name,
@@ -148,31 +353,48 @@ def save_upload_bytes(
         "size": len(raw_bytes),
         "url": f"/api/office/upload/{aid}",
     }
+    if meta.get("poster_url"):
+        out["poster_url"] = meta["poster_url"]
+    for num_k in ("duration", "width", "height"):
+        if num_k in meta:
+            out[num_k] = meta[num_k]
+    return out
 
 
 def save_upload(db, root: Path, data: dict) -> dict:
-    """Validate base64 image or file payload, write safely under uploads/, and record metadata."""
+    """Validate base64 image, video, or file payload, write safely under uploads/, and record metadata."""
     line = field(data, "line", 64)
-    allow_file = str(data.get("kind") or "").strip().lower() == "file"
+    raw_kind = str(data.get("kind") or "").strip().lower()
+    fname = str(data.get("filename") or "")
+    allow_file = raw_kind == "file"
+    allow_video = raw_kind == "video" or (allow_file and Path(fname).suffix.lower() in ALLOWED_VIDEO_EXTS)
     raw_b64 = str(data.get("data_base64") or "").strip()
     if raw_b64.lower().startswith("data:") and "," in raw_b64:
         raw_b64 = raw_b64.split(",", 1)[1].strip()
-    b64_limit = 14_000_000 if allow_file else 7_200_000
+    b64_limit = 28_000_000 if allow_video else (14_000_000 if allow_file else 7_200_000)
     if not raw_b64 or len(raw_b64) > b64_limit:
+        if allow_video:
+            raise Problem("请提供有效的视频内容（Base64 上限 20MB，更大视频请走二进制上传）")
         raise Problem("请提供有效的文件内容（最大 10MB）" if allow_file else "请提供有效的图片内容（最大 5MB）")
     try:
         raw = base64.b64decode(raw_b64, validate=True)
     except (ValueError, binascii.Error):
         raise Problem("附件数据编码无效")
-    return save_upload_bytes(db, root, line, raw, str(data.get("filename") or ""), allow_file=allow_file)
+    return save_upload_bytes(db, root, line, raw, fname, allow_file=allow_file, allow_video=allow_video)
 
 
 def is_inline_safe_upload(meta: dict) -> bool:
-    return _infer_kind(meta) == "image" and str(meta.get("mime") or "").lower() in _INLINE_SAFE_IMAGE_MIMES
+    kind = _infer_kind(meta)
+    mime = str(meta.get("mime") or "").lower()
+    if kind == "image":
+        return mime in _INLINE_SAFE_IMAGE_MIMES
+    if kind == "video":
+        return mime in _INLINE_SAFE_VIDEO_MIMES
+    return False
 
 
-def load_upload(db, root: Path, aid: str):
-    """Load an uploaded image binary after verifying ID format, metadata, and root containment."""
+def load_upload_path(db, root: Path, aid: str, *, poster: bool = False) -> tuple[Path, str, dict]:
+    """Validate upload ID and containment and return (disk_path, mime, metadata)."""
     if not ALLOWED_ID_RE.match(aid or ""):
         raise Problem("附件不存在", 404)
     row = db.execute("SELECT value FROM meta WHERE key=?", (f"upload:{aid}",)).fetchone()
@@ -180,13 +402,29 @@ def load_upload(db, root: Path, aid: str):
         raise Problem("附件不存在", 404)
     meta = json.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
     up_root = (Path(root) / "uploads").resolve()
+    if poster:
+        rel_val = meta.get("poster_rel")
+        if not isinstance(rel_val, str) or not rel_val:
+            raise Problem("视频封面不存在", 404)
+        full = (Path(root) / rel_val).resolve()
+        if not full.is_relative_to(up_root) or not full.is_file():
+            raise Problem("视频封面不存在", 404)
+        stem = Path(str(meta.get("filename") or "video")).stem or "video"
+        poster_meta = {**meta, "kind": "image", "mime": "image/jpeg", "filename": f"{stem}.poster.jpg"}
+        return full, "image/jpeg", poster_meta
     full = (Path(root) / meta["rel"]).resolve()
     if not full.is_relative_to(up_root) or not full.is_file():
         raise Problem("附件不存在", 404)
-    return full.read_bytes(), meta["mime"], meta
+    return full, meta["mime"], meta
 
 
-MAX_TASK_ATTACHMENTS = 8
+def load_upload(db, root: Path, aid: str):
+    """Load an uploaded attachment binary after verifying ID format, metadata, and root containment."""
+    full, mime, meta = load_upload_path(db, root, aid)
+    return full.read_bytes(), mime, meta
+
+
+MAX_TASK_ATTACHMENTS = 24
 
 
 def _resolve_upload_items(db, line: str, attachment_ids, *, allow_any_line: bool = False) -> list[dict]:
@@ -200,7 +438,7 @@ def _resolve_upload_items(db, line: str, attachment_ids, *, allow_any_line: bool
         if aid and aid not in uniq:
             uniq.append(aid)
     if len(uniq) > MAX_ATTACHMENTS:
-        raise Problem(f"单次最多附带 {MAX_ATTACHMENTS} 张图片")
+        raise Problem(f"单次最多附带 {MAX_ATTACHMENTS} 个文件/图片")
     items = []
     for aid in uniq:
         if not ALLOWED_ID_RE.match(aid):
@@ -219,6 +457,11 @@ def _resolve_upload_items(db, line: str, attachment_ids, *, allow_any_line: bool
             "size": meta["size"],
             "url": f"/api/office/upload/{aid}",
             "rel": meta["rel"],
+            **({"poster_url": meta["poster_url"]} if meta.get("poster_url") else {}),
+            **({"poster_rel": meta["poster_rel"]} if meta.get("poster_rel") else {}),
+            **({"duration": meta["duration"]} if meta.get("duration") else {}),
+            **({"width": meta["width"]} if meta.get("width") else {}),
+            **({"height": meta["height"]} if meta.get("height") else {}),
         })
     return items
 
@@ -283,7 +526,7 @@ def bind_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:
 
 
 def append_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:
-    """Append up to MAX_ATTACHMENTS uploads onto an existing task across turns (keeps latest 8)."""
+    """Append up to MAX_ATTACHMENTS uploads onto an existing task across turns (keeps latest MAX_TASK_ATTACHMENTS)."""
     added = _resolve_upload_items(db, line, attachment_ids)
     if not added:
         return []
@@ -358,5 +601,152 @@ def resolved_attachments(
             continue
         full = (base / rel).resolve()
         if full.is_relative_to(up_root) and full.is_file():
-            resolved.append({**_strip_public(it), "path": str(full)})
+            entry = {**_strip_public(it), "path": str(full)}
+            poster_rel = it.get("poster_rel")
+            if isinstance(poster_rel, str) and poster_rel:
+                p_full = (base / poster_rel).resolve()
+                if p_full.is_relative_to(up_root) and p_full.is_file():
+                    entry["poster_path"] = str(p_full)
+            resolved.append(entry)
     return resolved[-MAX_ATTACHMENTS:]
+
+
+MAX_INSPECT_PATHS = 16
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_POSIX_SHELL_UNESCAPE_RE = re.compile(r"\\([ \t'\"()&\[\];!$`~])")
+
+
+def normalize_local_path(raw: str) -> str | None:
+    """Normalize a candidate local filesystem path (supports ~, file://, shell quotes/escapes)."""
+    text = str(raw or "").strip()
+    if not text or len(text) > 4096 or "\x00" in text or "\n" in text or "\r" in text:
+        return None
+    if text.lower().startswith("file://"):
+        parsed = urlparse(text)
+        if parsed.scheme.lower() != "file":
+            return None
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            return None
+        text = unquote(parsed.path or "")
+        if not text:
+            return None
+    elif len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1]
+    elif "\\" in text and not _WIN_DRIVE_RE.match(text):
+        text = _POSIX_SHELL_UNESCAPE_RE.sub(r"\1", text)
+    if text.startswith("~"):
+        text = os.path.expanduser(text)
+    if not (text.startswith("/") or _WIN_DRIVE_RE.match(text)):
+        return None
+    return text
+
+
+def inspect_local_paths(raw_paths) -> list[dict]:
+    """Inspect up to MAX_INSPECT_PATHS candidate local paths and return directory/file metadata."""
+    if not isinstance(raw_paths, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for raw in raw_paths[:MAX_INSPECT_PATHS]:
+        norm = normalize_local_path(str(raw or ""))
+        if not norm:
+            continue
+        try:
+            p = Path(norm)
+            exists = p.exists()
+            resolved_str = str(p.resolve()) if exists else str(p)
+        except OSError:
+            continue
+        if resolved_str in seen:
+            continue
+        seen.add(resolved_str)
+        is_dir = False
+        is_file = False
+        size = 0
+        if exists:
+            try:
+                is_dir = p.is_dir()
+                if not is_dir:
+                    is_file = p.is_file()
+                    if is_file:
+                        size = int(p.stat().st_size)
+            except OSError:
+                exists = False
+        name = p.name or resolved_str
+        out.append({
+            "raw": str(raw or ""),
+            "path": resolved_str,
+            "name": name,
+            "exists": exists,
+            "is_dir": is_dir,
+            "is_file": is_file,
+            "size": size,
+        })
+    return out
+
+
+_MAC_CLIPBOARD_PATHS_JXA = """
+ObjC.import("AppKit");
+var pb = $.NSPasteboard.generalPasteboard;
+var out = [];
+var arr = pb.propertyListForType("NSFilenamesPboardType");
+if (arr && !arr.isNil() && arr.count) {
+  for (var i = 0; i < arr.count; i++) {
+    var s = ObjC.unwrap(arr.objectAtIndex(i));
+    if (s) out.push(String(s));
+  }
+}
+if (!out.length) {
+  var objs = pb.readObjectsForClassesOptions($([$.NSURL]), $({NSPasteboardURLReadingFileURLsOnlyKey: true}));
+  if (objs && !objs.isNil() && objs.count) {
+    for (var i = 0; i < objs.count; i++) {
+      var u = objs.objectAtIndex(i);
+      if (u && !u.isNil()) {
+        var fp = u.filePathURL;
+        var p = fp && !fp.isNil() ? ObjC.unwrap(fp.path) : ObjC.unwrap(u.path);
+        if (p) out.push(String(p));
+      }
+    }
+  }
+}
+JSON.stringify(out);
+""".strip()
+
+
+def read_local_clipboard_paths() -> list[dict]:
+    """Read copied file/folder paths from the local OS clipboard and inspect them."""
+    raw_paths: list[str] = []
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["osascript", "-l", "JavaScript", "-e", _MAC_CLIPBOARD_PATHS_JXA],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                parsed = json.loads(proc.stdout.strip())
+                if isinstance(parsed, list):
+                    raw_paths = [str(x) for x in parsed if isinstance(x, str) and x.strip()]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raw_paths = []
+    elif sys.platform.startswith("linux"):
+        cmds = []
+        if shutil.which("wl-paste"):
+            cmds.append(["wl-paste", "--no-newline", "--type", "text/uri-list"])
+        if shutil.which("xclip"):
+            cmds.append(["xclip", "-o", "-selection", "clipboard", "-t", "text/uri-list"])
+        for cmd in cmds:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1.5, check=False)
+                if proc.returncode == 0 and proc.stdout.strip():
+                    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                    raw_paths = [ln for ln in lines if ln.lower().startswith("file://")]
+                    if raw_paths:
+                        break
+            except (OSError, subprocess.SubprocessError):
+                continue
+    if not raw_paths:
+        return []
+    return [it for it in inspect_local_paths(raw_paths) if it.get("exists")]
