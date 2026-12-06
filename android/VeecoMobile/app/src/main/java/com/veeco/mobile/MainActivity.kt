@@ -292,7 +292,7 @@ private fun VeecoAppRoot(
                     }
                 ) { padding ->
                     Column(modifier = Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
-                        if (!connState.activeChannel.isOnline) {
+                        if (connState.shouldShowOfflineBanner) {
                             Surface(color = c.surface, shadowElevation = 1.dp) {
                                 Row(
                                     modifier = Modifier

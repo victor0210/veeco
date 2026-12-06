@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.Locale
 import java.util.UUID
 
 data class ToastNotice(
@@ -74,7 +75,17 @@ data class WorkbenchUiState(
     val availableEngines: List<String>
         get() {
             val list = mutableListOf("auto")
-            val raw = state.terminal?.agents?.takeIf { it.isNotEmpty() } ?: state.agents
+            val order = state.providers?.agentOrder.orEmpty()
+            val raw = state.providers?.let { p ->
+                p.enabledCliAgents + p.enabledCustomAgents + p.enabledModelAgents
+            }?.takeIf { it.isNotEmpty() }
+                ?: state.terminal?.agents?.takeIf { it.isNotEmpty() }
+                ?: state.agents
+            for (a in order) {
+                if (a !in list && a != "local" && a != "chat" && (a in raw || state.providers?.agentModels?.any { it.id == a && it.enabled } == true)) {
+                    list += a
+                }
+            }
             for (a in raw) {
                 if (a !in list && a != "local" && a != "chat") list += a
             }
@@ -87,6 +98,52 @@ data class WorkbenchUiState(
             list += "chat"
             return list
         }
+
+    fun agentModelSpec(agent: String): AgentModelSpec? {
+        val key = agent.trim().lowercase(Locale.ROOT)
+        if (key.isEmpty() || key in setOf("auto", "local", "chat")) return null
+        return state.providers?.agentModels?.firstOrNull { it.id.lowercase(Locale.ROOT) == key }
+    }
+
+    fun agentDisplayName(agent: String): String {
+        val label = agentModelSpec(agent)?.label.orEmpty()
+        return TextClean.agentDisplayName(agent, label)
+    }
+
+    fun defaultModelParams(agent: String, line: String): ModelParams {
+        val spec = agentModelSpec(agent)
+        val last = state.lineLastExec[line]
+        val useLast = last != null && last.agent.equals(agent, ignoreCase = true)
+        val lp = if (useLast) last?.modelParams else null
+        val defaultModel = lp?.model?.takeIf { it.isNotBlank() } ?: spec?.effectiveDefaultModel.orEmpty()
+        val defaultEffort = lp?.effort?.takeIf { it.isNotBlank() } ?: spec?.effectiveDefaultEffort.orEmpty()
+        val defaultSpeed = lp?.speed?.takeIf { it.isNotBlank() } ?: spec?.effectiveDefaultSpeed.orEmpty()
+        val defaultCtx = lp?.contextWindow?.takeIf { it.isNotBlank() } ?: spec?.contextWindow.orEmpty()
+        return ModelParams(
+            model = defaultModel,
+            effort = defaultEffort,
+            speed = defaultSpeed,
+            contextWindow = defaultCtx
+        )
+    }
+
+    fun effectiveModelLabel(agent: String, params: ModelParams): String {
+        val spec = agentModelSpec(agent) ?: return ""
+        val pickedModel = params.model.ifBlank { spec.effectiveDefaultModel }
+        val choiceLabel = spec.models.firstOrNull { it.id == pickedModel }?.displayLabel
+        val shortModel = TextClean.compactModelDisplayName(pickedModel, label = choiceLabel, maxLength = 16)
+        val parts = mutableListOf<String>()
+        if (shortModel.isNotBlank()) parts += shortModel
+        val eff = params.effort.ifBlank { spec.effectiveDefaultEffort }
+        if (eff.isNotBlank() && spec.capabilities.efforts.size > 1) {
+            parts += TextClean.effortDisplayName(eff)
+        }
+        val spd = params.speed.ifBlank { spec.effectiveDefaultSpeed }
+        if (spd == "fast" && spec.capabilities.speeds.size > 1) {
+            parts += "Fast"
+        }
+        return if (parts.isEmpty()) "模型" else parts.joinToString("·")
+    }
 }
 
 object RemoteBitmapCache {
@@ -111,6 +168,8 @@ class WorkbenchStore(
     private var lastETag: String? = null
     private var pollJob: Job? = null
     private var toastJob: Job? = null
+    private var consecutiveRefreshFailures: Int = 0
+    private var offlineRetryMs: Long = 5000L
 
     init {
         connection.onReadyForSync = { refresh(force = true) }
@@ -120,11 +179,26 @@ class WorkbenchStore(
         stopPolling()
         pollJob = scope.launch {
             while (isActive) {
-                if (connection.state.value.isConnectedAndPaired) {
+                val connState = connection.state.value
+                if (connState.isConnectedAndPaired) {
+                    offlineRetryMs = 5000L
                     refresh(force = false)
+                    val hasRunning = _ui.value.state.tasks.any { !it.isArchived && it.isRunning }
+                    delay(if (hasRunning) 3000L else 12000L)
+                } else if (connState.profile != null && !connState.requiresPairing && !connState.sessionToken.isNullOrBlank()) {
+                    if (!connState.isProbing) {
+                        connection.resolveEndpoint(forceReconnect = false)
+                    }
+                    val waitMs = if (connection.state.value.isConnectedAndPaired) 3000L else offlineRetryMs
+                    if (!connection.state.value.isConnectedAndPaired) {
+                        offlineRetryMs = (offlineRetryMs + 5000L).coerceAtMost(20000L)
+                    } else {
+                        offlineRetryMs = 5000L
+                    }
+                    delay(waitMs)
+                } else {
+                    delay(5000L)
                 }
-                val hasRunning = _ui.value.state.tasks.any { !it.isArchived && it.isRunning }
-                delay(if (hasRunning) 3000L else 12000L)
             }
         }
     }
@@ -146,15 +220,26 @@ class WorkbenchStore(
             val res = api.fetchState(etag = lastETag)
             if (res.etag != null) lastETag = res.etag
             if (!res.notModified && res.state != null) {
+                consecutiveRefreshFailures = 0
                 _ui.update { it.copy(state = res.state, hasLoadedOnce = true, lastError = "") }
             } else if (res.notModified) {
+                consecutiveRefreshFailures = 0
                 _ui.update { it.copy(hasLoadedOnce = true, lastError = "") }
             }
         } catch (_: VeecoAPIException.Unauthorized) {
             _ui.update { it.copy(lastError = "会话已过期，请重新配对") }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w("VeecoStore", "refresh failed: ${e.message}", e)
             _ui.update { it.copy(lastError = e.message ?: "刷新失败") }
+            consecutiveRefreshFailures += 1
+            val ch = connection.state.value.activeChannel
+            val isLan = ch == ActiveChannel.LAN || ch == ActiveChannel.BONJOUR || ch == ActiveChannel.LOCAL
+            if (isLan || consecutiveRefreshFailures >= 2) {
+                consecutiveRefreshFailures = 0
+                connection.handleTransportFailure()
+            }
         } finally {
             _ui.update { it.copy(isRefreshing = false) }
         }
@@ -260,20 +345,27 @@ class WorkbenchStore(
         _ui.update { it.copy(activeThreadID = null, activeThread = null) }
     }
 
-    suspend fun sendChatMessage(text: String, line: String, agent: String, attachments: List<UploadedAttachment> = emptyList()) {
+    suspend fun sendChatMessage(
+        text: String,
+        line: String,
+        agent: String,
+        attachments: List<UploadedAttachment> = emptyList(),
+        modelParams: ModelParams? = null
+    ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || _ui.value.isSendingChat) return
-        val effectiveMsg = trimmed.ifEmpty { "请分析附带图片" }
+        val effectiveMsg = trimmed.ifEmpty { TextClean.defaultAttachmentPrompt(attachments) }
         val prevThread = _ui.value.activeThread
         val currentThreadId = _ui.value.activeThreadID
         val optimistic = AgentMessage(role = "user", content = effectiveMsg, attachments = attachments)
+        val defaultTitle = if (attachments.any { it.isVideo }) "视频对话" else "图片对话"
         val updatedThread = if (prevThread != null) {
             prevThread.copy(messages = prevThread.messages + optimistic)
         } else {
             AgentThreadDetail(
                 id = currentThreadId.orEmpty(),
                 line = line,
-                title = trimmed.take(24).ifBlank { "图片对话" },
+                title = trimmed.take(24).ifBlank { defaultTitle },
                 messages = listOf(optimistic)
             )
         }
@@ -285,7 +377,8 @@ class WorkbenchStore(
                 message = effectiveMsg,
                 agent = agent,
                 createNew = currentThreadId == null,
-                attachmentIDs = attachments.map { it.id }
+                attachmentIDs = attachments.map { it.id },
+                modelParams = modelParams
             )
             if (resp.thread != null) {
                 _ui.update { it.copy(activeThreadID = resp.thread.id, activeThread = resp.thread) }
