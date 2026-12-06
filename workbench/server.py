@@ -17,18 +17,18 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from . import (agent_core, agent_quota, agy_core, app_update, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
-               followup_hints, goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_push,
+               followup_hints, goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_client, relay_push,
                remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
                workflow_hub, workflows, ws_proto)
 from .application.im import weekly
 from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
-from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,infer_flow,ingest,
-                    is_valid_agent_spec,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
+from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,get_last_exec_global,infer_flow,ingest,
+                    is_valid_agent_spec,line_last_exec_map,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,run_started_map,save_line_last_exec,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
 STATIC = Path(__file__).resolve().parent.parent/"static"
 _STATIC_CACHE_LOCK = threading.Lock()
@@ -155,30 +155,44 @@ def _detect_lan_ip():
     return ip
 
 
-def _terminal_info(*, agents=None, cu_enabled=None):
+def _terminal_info(*, agents=None, cu_enabled=None, data_root=None):
     host = socket.gethostname().removesuffix(".local")
     lan_ip = _detect_lan_ip()
     default_lan_url = f"https://{lan_ip}:8766" if lan_ip else ""
     lan_url = _LAN_STATUS["url"] or default_lan_url
+    runtime_root = Path(data_root) if data_root is not None else (Path(__file__).resolve().parent.parent / ".runtime")
     remote_url = str(os.getenv("APLIOT_REMOTE_URL") or "").strip()
     tailscale_url = str(os.getenv("APLIOT_TAILSCALE_URL") or "").strip()
-    effective_remote = remote_url or tailscale_url
-    if not effective_remote:
+    explicit_env_remote = remote_url or tailscale_url
+    relay_status = relay_client.get_relay_tunnel_status(runtime_root)
+    relay_pub = str(relay_status.get("public_url") or "").strip().rstrip("/")
+    relay_live_url = relay_pub if (relay_status.get("enabled") and relay_status.get("connected") and relay_pub) else ""
+    file_remote = ""
+    if not explicit_env_remote:
         for fname in ("remote-url", "tailscale-url"):
-            fpath = Path(__file__).resolve().parent.parent / ".runtime" / fname
+            fpath = runtime_root / fname
             if fpath.is_file():
                 try:
-                    val = fpath.read_text(encoding="utf-8").strip()
+                    val = fpath.read_text(encoding="utf-8").strip().rstrip("/")
                     if val:
-                        effective_remote = val
+                        file_remote = val
                         break
                 except OSError:
                     continue
+    effective_remote = explicit_env_remote or relay_live_url or file_remote or (relay_pub if relay_status.get("enabled") else "")
+    if effective_remote and relay_pub and effective_remote.rstrip("/") == relay_pub:
+        remote_kind = "relay"
+    elif ".ts.net" in effective_remote:
+        remote_kind = "tailscale"
+    elif effective_remote:
+        remote_kind = "custom"
+    else:
+        remote_kind = ""
     cert_sha256 = str(_LAN_STATUS.get("cert_sha256") or "").strip().lower()
     if not cert_sha256:
         try:
             from .lan_tls import read_lan_cert_fingerprint
-            cert_sha256 = read_lan_cert_fingerprint(Path(__file__).resolve().parent.parent / ".runtime")
+            cert_sha256 = read_lan_cert_fingerprint(runtime_root)
         except Exception:
             cert_sha256 = ""
     return {
@@ -196,6 +210,12 @@ def _terminal_info(*, agents=None, cu_enabled=None):
         "bonjour_service": "_veeco._tcp" if _LAN_STATUS["listening"] else "",
         "remote_url": effective_remote,
         "tailscale_url": effective_remote,
+        "remote_kind": remote_kind,
+        "relay_enabled": bool(relay_status.get("enabled")),
+        "relay_connected": bool(relay_status.get("connected")),
+        "relay_base_url": str(relay_status.get("custom_relay_url") or ""),
+        "relay_url": relay_pub,
+        "relay_error": str(relay_status.get("last_error") or ""),
         "local_url": "http://127.0.0.1:8765",
     }
 
@@ -281,6 +301,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
                         c.title,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON c.id=t.id
                         ORDER BY t.priority DESC,t.created DESC,t.rowid DESC""")
     title_map = resolve_task_titles(db, task_rows)
+    run_start_map = run_started_map(db, task_rows)
     for t in task_rows:
         tinfo = title_map.get(t["id"])
         if tinfo:
@@ -309,6 +330,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         t["acked_at"] = acks.get(t["id"], 0)
         t["queued_messages"] = queues_map.get(t["id"], [])
         t["pending_question"] = questions_map.get(t["id"])
+        t["run_started_at"] = run_start_map.get(t["id"], 0)
         if t["status"] == "running":
             summary, seq = live_activity_brief(t["id"])
             t["live_summary"] = summary
@@ -317,8 +339,9 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
             t["live_summary"] = ""
             t["live_seq"] = 0
     ctx_map = line_context.all_line_contexts(db, store_root=store_root)
+    last_exec_map = line_last_exec_map(db, params_map=params_map)
     line_rows = [
-        {**l, "pinned_at": pins.get(("line", l["id"]), 0), "context": ctx_map.get(l["id"], line_context.empty_context(l["id"], store_root=store_root))}
+        {**l, "pinned_at": pins.get(("line", l["id"]), 0), "context": ctx_map.get(l["id"], line_context.empty_context(l["id"], store_root=store_root)), "last_exec": last_exec_map.get(l["id"])}
         for l in rows(db, "SELECT * FROM lines ORDER BY name")
     ]
     prov_state = providers.list_providers(db, store_root)
@@ -335,6 +358,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         "knowledge_sources":knowledge.listing(db),
         "knowledge_bindings":knowledge.list_all_bindings(db),
         "lines":line_rows,
+        "line_last_exec":last_exec_map,
         "tips":rows(db,"""SELECT p.*,count(t.first_pass) AS evaluated,coalesce(sum(t.first_pass),0) AS first_pass
                       FROM tips p LEFT JOIN trials t ON t.lesson=p.id GROUP BY p.id ORDER BY p.created DESC"""),
         "patterns":rows(db,"""SELECT t.line,c.flow,count(*) AS total,
@@ -463,6 +487,8 @@ def mobile_snapshot(db, store_root=None) -> dict:
            ORDER BY t.priority DESC, t.created DESC, t.rowid DESC""",
     )
     title_map = resolve_task_titles(db, task_rows)
+    run_start_map = run_started_map(db, task_rows)
+    params_map = task_params_map(db)
     compact_tasks: list[dict] = []
     for t in task_rows:
         tid = t["id"]
@@ -485,6 +511,7 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "revision": t["revision"],
             "created": t["created"],
             "updated": t["updated"],
+            "run_started_at": run_start_map.get(tid, 0),
             "delivered_at": t["delivered_at"] or 0,
             "acked_at": acks.get(tid, 0),
             "archived_at": arch.get(("task", tid), 0),
@@ -503,6 +530,9 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "plan_revision": plan_info["revision"] if plan_info else 0,
             "queued_messages": queues_map.get(tid, []),
         }
+        t_params = params_map.get(tid)
+        if t_params:
+            entry["model_params"] = t_params
         if plan_info and t["status"] == "waiting" and t["reason"] == "plan_confirm":
             entry["plan"] = plan_info
         q_item = questions_map.get(tid)
@@ -510,8 +540,15 @@ def mobile_snapshot(db, store_root=None) -> dict:
             entry["pending_question"] = q_item
         compact_tasks.append(entry)
 
+    ctx_map = line_context.all_line_contexts(db, store_root=store_root)
+    last_exec_map = line_last_exec_map(db, params_map=params_map)
     line_rows = [
-        {"id": l["id"], "name": l["name"], "pinned_at": pins.get(("line", l["id"]), 0)}
+        {
+            "id": l["id"],
+            "name": l["name"],
+            "pinned_at": pins.get(("line", l["id"]), 0),
+            "default_agent": str((ctx_map.get(l["id"]) or {}).get("default_agent") or ""),
+        }
         for l in rows(db, "SELECT id, name FROM lines ORDER BY name")
     ]
     compact_wfs = [
@@ -529,9 +566,146 @@ def mobile_snapshot(db, store_root=None) -> dict:
         for w in my_workflows.list_my_workflows(db)
     ]
     avail_agents = sorted(available())
+    prov_state = providers.list_providers(db, store_root)
+    default_eng = prov_state.get("default_engine") if isinstance(prov_state.get("default_engine"), dict) else {}
+    routing_cfg = prov_state.get("routing") if isinstance(prov_state.get("routing"), dict) else {}
+    ui_prefs = get_ui_prefs(db)
+    global_last = get_last_exec_global(db, last_exec_map=last_exec_map)
+    preferred_exec_agent = str(ui_prefs.get("preferred_exec_agent") or (global_last or {}).get("agent") or "").strip()
+    compact_last_exec = {
+        k: {
+            "agent": str(v.get("agent") or ""),
+            "updated": int(v.get("updated") or 0),
+            **({"model_params": dict(v["model_params"])} if isinstance(v.get("model_params"), dict) and v["model_params"] else {}),
+        }
+        for k, v in last_exec_map.items()
+        if isinstance(v, dict) and v.get("agent")
+    }
+    agent_models: list[dict] = []
+    seen_agent_models: set[str] = set()
+    for c in (prov_state.get("cli_agents") or []):
+        if not isinstance(c, dict):
+            continue
+        aid = str(c.get("id") or "").strip()
+        if not aid or aid in seen_agent_models or not (c.get("installed") or c.get("enabled")):
+            continue
+        seen_agent_models.add(aid)
+        caps = c.get("capabilities") if isinstance(c.get("capabilities"), dict) else {}
+        models_out = [
+            {"id": str(m.get("id") or ""), "label": str(m.get("label") or m.get("id") or "")}
+            for m in (c.get("models") or [])
+            if isinstance(m, dict) and str(m.get("id") or "").strip()
+        ][:60]
+        agent_models.append({
+            "id": aid,
+            "label": str(c.get("label") or aid),
+            "kind": "cli",
+            "enabled": bool(c.get("enabled")),
+            "model": str(c.get("model") or ""),
+            "local_default_model": str(c.get("local_default_model") or ""),
+            "effort": str(c.get("effort") or ""),
+            "local_default_effort": str(c.get("local_default_effort") or ""),
+            "speed": str(c.get("speed") or ""),
+            "local_default_speed": str(c.get("local_default_speed") or ""),
+            "context_window": str(c.get("context_window") or ""),
+            "supports_model_select": bool(c.get("supports_model_select")),
+            "capabilities": {
+                "model": bool(caps.get("model")),
+                "efforts": list(caps.get("efforts") or []),
+                "speeds": list(caps.get("speeds") or []),
+                "context_windows": list(caps.get("context_windows") or []),
+            },
+            "models": models_out,
+        })
+    for c in (prov_state.get("custom_agents") or []):
+        if not isinstance(c, dict):
+            continue
+        aid = str(c.get("id") or "").strip()
+        if not aid or aid in seen_agent_models or not (c.get("enabled") or c.get("installed")):
+            continue
+        seen_agent_models.add(aid)
+        caps = c.get("capabilities") if isinstance(c.get("capabilities"), dict) else {}
+        models_out = [
+            {"id": str(m.get("id") or ""), "label": str(m.get("label") or m.get("id") or "")}
+            for m in (c.get("models") or [])
+            if isinstance(m, dict) and str(m.get("id") or "").strip()
+        ][:60]
+        agent_models.append({
+            "id": aid,
+            "label": str(c.get("name") or c.get("label") or aid),
+            "kind": "custom_cli",
+            "enabled": bool(c.get("enabled")),
+            "model": str(c.get("model") or ""),
+            "local_default_model": str(c.get("local_default_model") or ""),
+            "effort": str(c.get("effort") or ""),
+            "local_default_effort": str(c.get("local_default_effort") or ""),
+            "speed": str(c.get("speed") or ""),
+            "local_default_speed": str(c.get("local_default_speed") or ""),
+            "context_window": str(c.get("context_window") or ""),
+            "supports_model_select": bool(c.get("supports_model_select")),
+            "capabilities": {
+                "model": bool(caps.get("model")),
+                "efforts": list(caps.get("efforts") or []),
+                "speeds": list(caps.get("speeds") or []),
+                "context_windows": list(caps.get("context_windows") or []),
+            },
+            "models": models_out,
+        })
+    prov_items_by_id = {
+        str(p.get("id") or ""): p
+        for p in (prov_state.get("items") or [])
+        if isinstance(p, dict) and p.get("id")
+    }
+    for ma in (prov_state.get("model_agents") or []):
+        if not isinstance(ma, dict):
+            continue
+        aid = str(ma.get("agent_id") or "").strip()
+        if not aid or aid in seen_agent_models:
+            continue
+        seen_agent_models.add(aid)
+        pid = str(ma.get("provider_id") or "")
+        p_item = prov_items_by_id.get(pid) or {}
+        p_caps = p_item.get("capabilities") if isinstance(p_item.get("capabilities"), dict) else {}
+        ma_model = str(ma.get("model") or p_item.get("model") or "")
+        is_pinned = bool(ma.get("is_pinned"))
+        if not is_pinned:
+            raw_models = p_item.get("models") if isinstance(p_item.get("models"), list) else []
+            models_out = []
+            seen_m: set[str] = set()
+            for raw_m in ([ma_model] if ma_model else []) + list(raw_models):
+                ms = str(raw_m or "").strip()
+                if ms and ms not in seen_m:
+                    seen_m.add(ms)
+                    models_out.append({"id": ms, "label": ms})
+            models_out = models_out[:60]
+        else:
+            models_out = [{"id": ma_model, "label": ma_model}] if ma_model else []
+        can_select = bool(not is_pinned and len(models_out) > 1)
+        agent_models.append({
+            "id": aid,
+            "label": str(ma.get("label") or aid),
+            "kind": "model",
+            "enabled": True,
+            "model": ma_model,
+            "local_default_model": ma_model,
+            "effort": str(p_item.get("effort") or ""),
+            "local_default_effort": "",
+            "speed": str(p_item.get("speed") or ""),
+            "local_default_speed": "",
+            "context_window": str(p_item.get("context_window") or ""),
+            "supports_model_select": can_select,
+            "capabilities": {
+                "model": can_select,
+                "efforts": list(p_caps.get("efforts") or []),
+                "speeds": list(p_caps.get("speeds") or []),
+                "context_windows": list(p_caps.get("context_windows") or []),
+            },
+            "models": models_out,
+        })
     return {
         "_scope": "mobile",
         "lines": line_rows,
+        "line_last_exec": compact_last_exec,
         "candidates": compact_cands,
         "tasks": compact_tasks,
         "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db),
@@ -546,6 +720,18 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "SELECT id, line, advice AS body, advice, state, CASE WHEN state IN ('active', 'trial') THEN 1 ELSE 0 END AS enabled, created FROM tips ORDER BY created DESC LIMIT 120",
         ),
         "agents": avail_agents,
+        "providers": {
+            "default_engine": str(default_eng.get("agent") or "auto"),
+            "default_engine_label": str(default_eng.get("label") or ""),
+            "enabled_cli_agents": list(prov_state.get("enabled_cli_agents") or []),
+            "enabled_custom_agents": list(prov_state.get("enabled_custom_agents") or []),
+            "enabled_model_agents": list(prov_state.get("enabled_model_agents") or []),
+            "agent_order": list(prov_state.get("agent_order") or []),
+            "routing_role_active": bool(routing_cfg.get("mode") == "role" and routing_cfg.get("effective")),
+            "preferred_exec_agent": preferred_exec_agent,
+            "agent_models": agent_models,
+        },
+        "ui_prefs": ui_prefs,
         "terminal": _terminal_info(agents=avail_agents, cu_enabled=False),
     }
 
@@ -557,6 +743,7 @@ SUPPORTED_LOCALES = ("zh-CN", "en", "auto")
 def get_ui_prefs(db) -> dict:
     row = db.execute("SELECT value FROM meta WHERE key=?", (UI_PREFS_KEY,)).fetchone()
     locale = "zh-CN"
+    preferred_exec_agent = ""
     if row and row["value"]:
         try:
             parsed = json.loads(row["value"])
@@ -564,11 +751,21 @@ def get_ui_prefs(db) -> dict:
                 cand = str(parsed.get("locale") or "").strip()
                 if cand in SUPPORTED_LOCALES:
                     locale = cand
+                raw_agent = str(parsed.get("preferred_exec_agent") or "").strip()
+                if raw_agent:
+                    norm_agent = providers.normalize_agent_spec(raw_agent)
+                    if norm_agent and norm_agent not in ("local", "chat") and is_valid_agent_spec(norm_agent):
+                        preferred_exec_agent = norm_agent
         except (ValueError, TypeError):
             pass
+    if not preferred_exec_agent:
+        last_global = get_last_exec_global(db)
+        if last_global and last_global.get("agent"):
+            preferred_exec_agent = str(last_global["agent"])
     return {
         "locale": locale,
         "supported_locales": ["zh-CN", "en"],
+        "preferred_exec_agent": preferred_exec_agent,
     }
 
 
@@ -577,14 +774,31 @@ def set_ui_prefs(db, data: dict) -> dict:
         raise Problem("参数格式无效", 400)
     cur = get_ui_prefs(db)
     locale = cur["locale"]
+    preferred_exec_agent = cur.get("preferred_exec_agent") or ""
     if "locale" in data:
         cand = str(data.get("locale") or "").strip()
         if cand not in SUPPORTED_LOCALES:
             raise Problem("不支持的语言设置", 400)
         locale = cand
+    if "preferred_exec_agent" in data:
+        raw_agent = str(data.get("preferred_exec_agent") or "").strip()
+        if not raw_agent:
+            preferred_exec_agent = ""
+        else:
+            norm_agent = providers.normalize_agent_spec(raw_agent)
+            if norm_agent in ("local", "chat"):
+                pass
+            elif not is_valid_agent_spec(norm_agent):
+                raise Problem("无效的默认执行引擎", 400)
+            else:
+                preferred_exec_agent = norm_agent
+                save_line_last_exec(db, str(data.get("line") or ""), norm_agent)
+    payload = {"locale": locale}
+    if preferred_exec_agent:
+        payload["preferred_exec_agent"] = preferred_exec_agent
     db.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
-        (UI_PREFS_KEY, json.dumps({"locale": locale}, ensure_ascii=False)),
+        (UI_PREFS_KEY, json.dumps(payload, ensure_ascii=False)),
     )
     return get_ui_prefs(db)
 
@@ -959,6 +1173,7 @@ def build_notch_status(db, store_root) -> dict:
         t for t in active_tasks
         if t["status"] in ("running", "queued") or (t["status"] == "waiting" and not _is_waiting_approval(t))
     ]
+    notch_run_starts = run_started_map(db, active_tasks)
     pending_count = len(pending_cands) + len(waiting_approval_tasks) + len(pending_gates)
     blocked_count = len(blocked_tasks)
     running_count = len(running_tasks)
@@ -1006,7 +1221,12 @@ def build_notch_status(db, store_root) -> dict:
         if best:
             task_id = str(best["id"])
             title = _clip_notch_text(best.get("current_title") or best.get("title") or "", 26)
-            elapsed_sec = max(0, cur_ts - int(best.get("updated") or best.get("created") or cur_ts))
+            base_ts = (
+                notch_run_starts.get(task_id) or int(best.get("updated") or best.get("created") or cur_ts)
+                if best.get("status") in ("running", "publishing")
+                else int(best.get("updated") or best.get("created") or cur_ts)
+            )
+            elapsed_sec = max(0, cur_ts - base_ts)
             if best_state == "blocked":
                 raw_act = best.get("reason") or best.get("last_event") or "等待你的确认或补充信息"
                 human_act = _humanize_notch_activity(raw_act, status="blocked")
@@ -1038,7 +1258,11 @@ def build_notch_status(db, store_root) -> dict:
         lid = str(row_obj.get("line") or "")
         ag_raw = effective_agent(row_obj) if kind == "task" else str(row_obj.get("agent") or "").strip().lower()
         av = _resolve_notch_avatar(ag_raw, lid, layouts_map, default_agent=default_ag, agent_labels=agent_labels)
-        stamp = int(row_obj.get("updated") or row_obj.get("created") or cur_ts)
+        stamp = (
+            notch_run_starts.get(str(row_obj["id"])) or int(row_obj.get("updated") or row_obj.get("created") or cur_ts)
+            if kind == "task" and row_obj.get("status") in ("running", "publishing")
+            else int(row_obj.get("updated") or row_obj.get("created") or cur_ts)
+        )
         display_title = row_obj.get("current_title") or row_obj.get("title") or "未命名任务"
         sess_title = row_obj.get("session_title") or row_obj.get("title") or display_title
         entry = {
@@ -1356,6 +1580,13 @@ def mutate(db,path,data,store_root=None):
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:"+cid, exec_mode))
             if data.get("model_params") is not None:
                 save_task_params(db, cid, data.get("model_params"), strict=True)
+            save_line_last_exec(
+                db,
+                line,
+                agent_val,
+                data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
+                flow=flow_val,
+            )
         if path.endswith("/run"):
             if old and one(db,"SELECT status FROM candidates WHERE id=?",(cid,))["status"]!="confirmed":
                 raise Problem("该请求已存为候选，请从待确认中核对",409)
@@ -1614,15 +1845,42 @@ def handler(store, secure=False, *, local_desktop=False):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _maybe_renew_session(self, db, token_hash: str, until_ts: int) -> None:
+            cur = now()
+            if (until_ts - cur) >= 25 * 86400:
+                return
+            next_until = cur + 30 * 86400
+            if getattr(db, "in_transaction", False):
+                try:
+                    db.execute(
+                        "UPDATE sessions SET until=? WHERE token=? AND until<?",
+                        (next_until, token_hash, cur + 25 * 86400),
+                    )
+                except Exception:
+                    pass
+                return
+            def _bg_renew():
+                try:
+                    with store.tx() as wdb:
+                        wdb.execute(
+                            "UPDATE sessions SET until=? WHERE token=? AND until<?",
+                            (next_until, token_hash, cur + 25 * 86400),
+                        )
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_renew, daemon=True).start()
+
         def session(self, db):
             _, eff_local_desktop = self._req_flags()
             for raw_token in cookie_values(self.headers, "apliot"):
                 token_hash = digest(raw_token)
                 row = db.execute(
-                    "SELECT name FROM sessions WHERE token=? AND until>?",
+                    "SELECT name, until FROM sessions WHERE token=? AND until>?",
                     (token_hash, now()),
                 ).fetchone()
                 if row and (row["name"] != "本机桌面" or eff_local_desktop):
+                    if row["name"] != "本机桌面":
+                        self._maybe_renew_session(db, token_hash, int(row["until"] or 0))
                     return token_hash
             raise Problem("请用配对码登录", 401)
 
@@ -1662,6 +1920,100 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             self.reply(200, raw, mime, static_hdrs)
 
+        def _serve_upload_range(self, file_path: Path, mime: str, meta: dict, *, head_only: bool = False, is_poster: bool = False) -> None:
+            total = int(file_path.stat().st_size)
+            out_headers: dict[str, str] = {
+                "Accept-Ranges": "bytes",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            }
+            if not is_poster and not uploads.is_inline_safe_upload(meta):
+                fname_safe = quote(str(meta.get("filename") or "file"))
+                out_headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname_safe}"
+                out_headers["Content-Security-Policy"] = "sandbox"
+                out_headers["Cache-Control"] = "no-store"
+            else:
+                out_headers["Content-Security-Policy"] = (
+                    "default-src 'self'; script-src 'self'; style-src 'self'; "
+                    "connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+                )
+                if mime.startswith("image/") or mime.startswith("video/"):
+                    out_headers["Cache-Control"] = "private, max-age=600" if is_poster else "private, max-age=300"
+                else:
+                    out_headers["Cache-Control"] = "no-store"
+
+            status = 200
+            start = 0
+            end = max(0, total - 1)
+            range_hdr = str(self.headers.get("Range") or "").strip()
+            if range_hdr and range_hdr.lower().startswith("bytes="):
+                spec = range_hdr[6:].split(",", 1)[0].strip()
+                if "-" in spec:
+                    s_part, e_part = (p.strip() for p in spec.split("-", 1))
+                    bad_range = False
+                    try:
+                        if s_part == "" and e_part:
+                            suffix = int(e_part)
+                            if suffix <= 0 or total == 0:
+                                bad_range = True
+                            else:
+                                start = max(0, total - suffix)
+                                end = total - 1
+                        elif s_part:
+                            start = int(s_part)
+                            end = int(e_part) if e_part else (total - 1)
+                        else:
+                            bad_range = True
+                    except ValueError:
+                        bad_range = True
+                    if bad_range or total == 0 or start < 0 or start >= total or end < start:
+                        if getattr(self, "wfile", None) is None:
+                            self.reply(416, b"", mime, headers={**out_headers, "Content-Range": f"bytes */{total}"})
+                            return
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{total}")
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.end_headers()
+                        return
+                    end = min(end, total - 1)
+                    status = 206
+                    out_headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+            length = max(0, end - start + 1) if total > 0 else 0
+            if getattr(self, "wfile", None) is None or (not head_only and status == 200 and total <= 2 * 1024 * 1024):
+                if head_only or length <= 0:
+                    chunk_bytes = b""
+                else:
+                    with file_path.open("rb") as fp:
+                        if start > 0:
+                            fp.seek(start)
+                        chunk_bytes = fp.read(length)
+                self.reply(status, chunk_bytes, mime, headers=out_headers)
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(length))
+            for k, v in out_headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if head_only or length <= 0:
+                return
+            try:
+                with file_path.open("rb") as fp:
+                    if start > 0:
+                        fp.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = fp.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
+
         def dispatch(self, post):
             self._body_consumed = False
             eff_secure, eff_local_desktop = self._req_flags()
@@ -1687,7 +2039,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self._reply_static(file, mime, inject_local_desktop=inject_desktop)
                 return
             if not post and path=="/health":
-                self.reply(200,{"ok":True,"version":app_update.current_version(),"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
+                self.reply(200,{"ok":True,"version":app_update.current_version(),"remote_gateway":True,"python":platform.python_version(),"subsystems":get_subsystem_health(),"agent_core":agy_core.core_status()})
                 return
             if post and path == "/api/internal/mcp-hub":
                 peer_host = str((self.client_address or ("", 0))[0] or "")
@@ -2058,8 +2410,51 @@ def handler(store, secure=False, *, local_desktop=False):
                     pass
                 return
             headers = {}
+            if post and path == "/api/office/upload" and (self.headers.get_content_type() or "").lower() != "application/json":
+                with store.tx() as db:
+                    self.session(db)
+                qs = parse_qs(parsed_url.query)
+                up_line = str((qs.get("line") or [""])[0] or self.headers.get("X-Veeco-Line") or "").strip()
+                up_name = unquote(str((qs.get("filename") or [""])[0] or self.headers.get("X-Veeco-Filename") or "").strip())
+                up_kind = str((qs.get("kind") or [""])[0] or self.headers.get("X-Veeco-Kind") or "").strip().lower()
+                ctype = (self.headers.get_content_type() or "").lower()
+                allow_file = up_kind == "file"
+                allow_video = (
+                    up_kind == "video"
+                    or ctype.startswith("video/")
+                    or Path(up_name).suffix.lower() in uploads.ALLOWED_VIDEO_EXTS
+                )
+                max_bytes = (
+                    uploads.MAX_VIDEO_BYTES if allow_video
+                    else (uploads.MAX_FILE_BYTES if allow_file else uploads.MAX_IMAGE_BYTES)
+                )
+                try:
+                    content_len = int(self.headers.get("Content-Length", 0))
+                except (TypeError, ValueError):
+                    content_len = 0
+                if not (0 < content_len <= max_bytes):
+                    limit_mb = max_bytes // (1024 * 1024)
+                    label = "视频" if allow_video else ("文件" if allow_file else "图片")
+                    raise Problem(f"{label}大小须在 1B 到 {limit_mb}MB 之间", 400)
+                raw_bytes = self.rfile.read(content_len)
+                self._body_consumed = True
+                with store.tx() as db:
+                    result = uploads.save_upload_bytes(
+                        db,
+                        store.root,
+                        up_line,
+                        raw_bytes,
+                        up_name,
+                        allow_file=allow_file,
+                        allow_video=allow_video,
+                    )
+                self.reply(200, result, headers=headers)
+                return
             if post:
-                body_limit = 14_500_000 if path in ("/api/artifact/upload", "/api/office/upload") else 300000
+                body_limit = (
+                    35_000_000 if path in ("/api/office/upload", "/api/artifact/upload")
+                    else 300000
+                )
                 data = self.request_data(limit=body_limit)
             if post and path == "/api/browser/ext/pair":
                 if not eff_local_desktop or eff_secure:
@@ -2321,6 +2716,27 @@ def handler(store, secure=False, *, local_desktop=False):
                         headers["Set-Cookie"] = self.start_session(db,"本机桌面")
                 self.reply(200,{"ok":True},headers=headers)
                 return
+            if post and path == "/api/composer/inspect-paths":
+                with store.tx() as db:
+                    self.session(db)
+                peer_host = str((self.client_address or ("", 0))[0] or "")
+                if peer_host not in ("127.0.0.1", "::1", "localhost"):
+                    self.reply(200, {"ok": False, "local_only": True, "items": []}, headers=headers)
+                    return
+                raw_paths = data.get("paths") if isinstance(data, dict) else []
+                items = uploads.inspect_local_paths(raw_paths if isinstance(raw_paths, list) else [])
+                self.reply(200, {"ok": True, "items": items}, headers=headers)
+                return
+            if post and path == "/api/composer/clipboard-paths":
+                with store.tx() as db:
+                    self.session(db)
+                peer_host = str((self.client_address or ("", 0))[0] or "")
+                if not eff_local_desktop or eff_secure or peer_host not in ("127.0.0.1", "::1", "localhost"):
+                    self.reply(200, {"ok": False, "local_only": True, "items": []}, headers=headers)
+                    return
+                items = uploads.read_local_clipboard_paths()
+                self.reply(200, {"ok": True, "items": items}, headers=headers)
+                return
             if not post and path == "/api/remote-screen/status":
                 with store.tx() as db:
                     self.session(db)
@@ -2398,7 +2814,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     session = self.session(db)
                     if not clean_msg and not raw_att_ids:
                         raise Problem("请输入消息内容")
-                    effective_msg = clean_msg or "请分析附带图片"
+                    effective_msg = clean_msg or "请分析附带内容"
                     tid = str(data.get("thread_id") or "").strip()
                     if not tid:
                         target_line = str(data.get("line") or "")
@@ -2613,6 +3029,12 @@ def handler(store, secure=False, *, local_desktop=False):
                     scan_res = custom_agents.scan_local_agent_candidates_unlocked(existing)
                     self.reply(200, scan_res, headers=headers)
                     return
+                if act == "scan_local_models":
+                    with store.tx() as db:
+                        self.session(db)
+                    local_models = custom_agents.scan_local_model_runtimes_unlocked()
+                    self.reply(200, {"local_models": local_models}, headers=headers)
+                    return
                 if act == "infer":
                     with store.tx() as db:
                         self.session(db)
@@ -2745,6 +3167,15 @@ def handler(store, secure=False, *, local_desktop=False):
                     raw_custom = app_update._validate_mirror_prefix(raw_custom)
                 probed = app_update.probe_mirrors(raw_url, raw_custom)
                 self.reply(200, {"ok": True, "channels": probed}, headers=headers)
+                return
+            if not post and path.startswith("/api/office/upload/"):
+                aid = path.removeprefix("/api/office/upload/")
+                qs = parse_qs(parsed_url.query)
+                want_poster = (qs.get("poster") or [""])[0] == "1"
+                with store.read() as db:
+                    self.session(db)
+                    file_path, mime, meta = uploads.load_upload_path(db, store.root, aid, poster=want_poster)
+                self._serve_upload_range(file_path, mime, meta, head_only=False, is_poster=want_poster)
                 return
             cancel_ids: list[str] = []
             use_write_tx = bool(post or path == "/api/providers/agents/onboarding-kit")
@@ -2955,6 +3386,19 @@ def handler(store, secure=False, *, local_desktop=False):
                             raw_hdrs["Cache-Control"] = "private, max-age=300"
                         self.reply(200, raw_bytes, mime, headers=raw_hdrs)
                         return
+                    elif post and path == "/api/line/open-local":
+                        if not local_desktop:
+                            raise Problem("仅本机桌面端支持直接调用系统应用打开", 403)
+                        lid = str(data.get("line") or "").strip()
+                        rel_path = str(data.get("path") or "").strip()
+                        reveal = bool(data.get("reveal"))
+                        result = line_context.open_line_local_entry(
+                            db,
+                            lid,
+                            rel_path,
+                            reveal=reveal,
+                            store_root=store.root,
+                        )
                     elif not post and path.startswith("/api/line/context/"):
                         lid = path.removeprefix("/api/line/context/").strip("/")
                         result = line_context.line_context_detail(db, lid, store_root=store.root)
@@ -3006,7 +3450,10 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = get_ui_prefs(db)
                     elif post and path == "/api/ui/prefs":
                         prefs = set_ui_prefs(db, data)
-                        result = {"ui_prefs": prefs, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
+                        if data.get("light"):
+                            result = {"ok": True, "ui_prefs": prefs}
+                        else:
+                            result = {"ui_prefs": prefs, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
                     elif post and path == "/api/providers/save":
                         prov = providers.save_provider(db, store.root, data)
                         result = {"providers": prov, "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}}
@@ -3216,7 +3663,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif post and path == "/api/device/pair":
                         code=uid()
                         db.execute("INSERT INTO meta VALUES(?,?)",("pair:"+digest(code),now()+900))
-                        term = _terminal_info()
+                        term = _terminal_info(data_root=store.root)
                         result={"code":code,"terminal":term,"app_pair_uri":_build_app_pair_uri(code, term)}
                     elif post and path == "/api/device/revoke":
                         db.execute("DELETE FROM sessions WHERE id=? AND token!=?",(data["id"],session))
@@ -3245,19 +3692,6 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = artifacts.save_user_artifact(db, store.root, tid, fname, raw_bytes, include_abs=local_desktop)
                     elif post and path == "/api/artifact/delete":
                         result = artifacts.delete_artifact(db, store.root, str(data.get("id") or ""))
-                    elif not post and path.startswith("/api/office/upload/"):
-                        aid = path.removeprefix("/api/office/upload/")
-                        raw_bytes, mime, meta = uploads.load_upload(db, store.root, aid)
-                        out_headers = dict(headers)
-                        out_headers["X-Content-Type-Options"] = "nosniff"
-                        if not uploads.is_inline_safe_upload(meta):
-                            fname_safe = quote(str(meta.get("filename") or "file"))
-                            out_headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname_safe}"
-                            out_headers["Content-Security-Policy"] = "sandbox"
-                        elif mime.startswith("image/"):
-                            out_headers["Cache-Control"] = "private, max-age=300"
-                        self.reply(200, raw_bytes, mime, headers=out_headers)
-                        return
                     elif not post and path.startswith("/api/goal/"):
                         gid = path.removeprefix("/api/goal/").strip("/")
                         result = goals_plans.get_goal_detail(db, gid)
@@ -3329,7 +3763,16 @@ def handler(store, secure=False, *, local_desktop=False):
                         meta_ack = int(ack_row["value"]) if ack_row and str(ack_row["value"]).isdigit() else 0
                         fb_ack = int(result["feedback"]["updated"]) if result.get("feedback") and result["feedback"].get("updated") else 0
                         result["acked_at"] = max(meta_ack, fb_ack)
-                        result["live_activity"] = get_live_activity(tid) if result.get("status") == "running" else None
+                        run_started_ts = run_started_map(db, [result]).get(tid, 0)
+                        result["run_started_at"] = run_started_ts
+                        live_act = get_live_activity(tid) if result.get("status") == "running" else None
+                        if live_act and run_started_ts > 0:
+                            live_act = {
+                                **live_act,
+                                "started_at": run_started_ts,
+                                "elapsed_seconds": max(0, now() - run_started_ts),
+                            }
+                        result["live_activity"] = live_act
                         result["schedules"] = schedules.for_session(db, "task", tid)
                         result["plan"] = goals_plans.get_task_plan(db, tid)
                         result["todolist"] = task_todolist.get_todolist(db, tid)
@@ -3422,6 +3865,20 @@ def handler(store, secure=False, *, local_desktop=False):
                         cur_dl = app_update.DOWNLOAD_MANAGER.status()
                         target_path = str(data.get("path") or cur_dl.get("file_path") or "")
                         result = app_update.open_downloaded_installer(target_path, reveal=bool(data.get("reveal")))
+                    elif not post and path == "/api/mobile/relay":
+                        result = {"relay": relay_client.format_relay_ui_status(relay_client.get_relay_tunnel_status(store.root))}
+                    elif post and path == "/api/mobile/relay":
+                        try:
+                            en = data.get("enabled") if "enabled" in data else None
+                            r_url = data.get("relay_base_url") if "relay_base_url" in data else None
+                            rel_stat = relay_client.update_relay_tunnel_config(
+                                store.root,
+                                enabled=bool(en) if en is not None else None,
+                                relay_base_url=str(r_url) if r_url is not None else None,
+                            )
+                        except ValueError as exc:
+                            raise Problem(str(exc), 400)
+                        result = {"relay": relay_client.format_relay_ui_status(rel_stat), "terminal": _terminal_info(data_root=store.root)}
                     elif post and path == "/api/logout":
                         db.execute("DELETE FROM sessions WHERE token=?", (session,))
                         headers["Set-Cookie"]="apliot=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"
@@ -3486,6 +3943,31 @@ def handler(store, secure=False, *, local_desktop=False):
             self.send_response(405)
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+        def do_HEAD(self):
+            try:
+                parsed_url = urlsplit(self.path)
+                path = parsed_url.path
+                if path.startswith("/api/office/upload/"):
+                    aid = path.removeprefix("/api/office/upload/")
+                    qs = parse_qs(parsed_url.query)
+                    want_poster = (qs.get("poster") or [""])[0] == "1"
+                    with store.read() as db:
+                        self.session(db)
+                        file_path, mime, meta = uploads.load_upload_path(db, store.root, aid, poster=want_poster)
+                    self._serve_upload_range(file_path, mime, meta, head_only=True, is_poster=want_poster)
+                    return
+                self.send_response(405)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except Problem as exc:
+                self.send_response(exc.status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except Exception:
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
         def do_GET(self):
             self.safe(False)
