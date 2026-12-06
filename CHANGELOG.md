@@ -4,6 +4,20 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.1.2] - 2026-12-06
+
+### Highlights (English)
+- **Self-Healing macOS Electron Notch Pet & Startup Recovery**: Added `ensureNotchWindowReady()`, `powerMonitor` lock/unlock recovery, `render-process-gone` renderer auto-rebuild, cached `lastNotchData` replay on reload, main workbench `loadWorkbench` retry resilience, PID-guarded `writeSharedState` cleanup, and initial frontend-to-Electron notch state reconciliation (`syncInitialNativeNotchState`).
+- **Cleaner Left Navigation Rail**: Removed the standalone `#quotaNav` rail button/popover and the green active-dot pseudo-element on `#notchPetToggle`, keeping the sidebar rail clean and minimal in both light and dark themes.
+- **iOS Xcode Quick Launcher**: Added `打开iOS工程.command` to open `ios/VeecoMobile/VeecoMobile.xcodeproj` directly on macOS alongside the existing desktop launchers.
+
+### 更新摘要（简体中文）
+- **Electron 刘海屏桌宠自愈与启动恢复**：新增 `ensureNotchWindowReady()`、`powerMonitor` 锁屏/解锁恢复、`render-process-gone` 渲染进程崩溃自动重建、`lastNotchData` 缓存回放、主窗口 `loadWorkbench` 容错重试、`writeSharedState` PID 校验防误清共享状态，以及前端首屏拉取状态后向 Electron 宿主对齐桌宠配置（`syncInitialNativeNotchState`）。
+- **左侧导航轨精简**：移除独立 `#quotaNav` 配额入口及弹层，去掉 `#notchPetToggle` 激活态绿色圆点，亮/暗主题左侧栏更简洁克制。
+- **iOS 工程快捷启动脚本**：新增 `打开iOS工程.command`，支持 macOS 双击直接打开 `ios/VeecoMobile/VeecoMobile.xcodeproj`。
+
+---
+
 ## [v0.1.1] - 2026-12-06
 
 ### Highlights (English)
