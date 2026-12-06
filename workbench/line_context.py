@@ -787,6 +787,7 @@ def delete_line(db, line_id: str, *, force: bool = True) -> dict:
     db.execute("DELETE FROM goal_specs WHERE goal IN (SELECT id FROM goals WHERE line=?)", (clean_id,))
     db.execute("DELETE FROM goals WHERE line=?", (clean_id,))
     db.execute("DELETE FROM line_contexts WHERE line=?", (clean_id,))
+    db.execute("DELETE FROM meta WHERE key=?", (f"line_last_exec:{clean_id}",))
     db.execute("DELETE FROM lines WHERE id=?", (clean_id,))
     return {
         "ok": True,
@@ -1293,3 +1294,91 @@ def load_line_file_raw(
     mime, _, _ = _artifacts.classify_file(target)
     force_att = (mime in _artifacts._FORCE_ATTACHMENT_MIMES) or (mime not in _artifacts._INLINE_SAFE_MIMES)
     return (target.read_bytes(), mime, target.name, force_att)
+
+
+NATIVE_OPEN_EXTS = frozenset({
+    ".xcodeproj",
+    ".xcworkspace",
+    ".playground",
+    ".app",
+    ".command",
+    ".pkg",
+    ".dmg",
+})
+
+
+def open_line_local_entry(
+    db,
+    lid: str,
+    rel_path: str,
+    *,
+    reveal: bool = False,
+    store_root: Path | None = None,
+) -> dict:
+    """Safely open a whitelisted macOS/Linux bundle or launcher (or reveal an entry) inside a bound project root."""
+    import shutil
+    import subprocess
+    import sys
+
+    clean_id = str(lid or "").strip()
+    root: Path | None = None
+    if clean_id:
+        clean_id, root, _ = _resolve_line_root(db, clean_id)
+    if not root:
+        raw_s = str(rel_path or "").strip()
+        if raw_s.lower().startswith("file://") or raw_s.startswith("/"):
+            best_len = -1
+            for row in db.execute("SELECT line FROM line_contexts WHERE root_path != '' ORDER BY line").fetchall():
+                row_lid = str(row["line"] if isinstance(row, sqlite3.Row) else row[0])
+                cand_id, cand_root, _ = _resolve_line_root(db, row_lid)
+                if not cand_root:
+                    continue
+                try:
+                    _normalize_preview_rel_path(cand_root, raw_s)
+                except Problem:
+                    continue
+                rlen = len(str(cand_root))
+                if rlen > best_len:
+                    best_len = rlen
+                    clean_id, root = cand_id, cand_root
+    if not root:
+        raise Problem("当前项目尚未绑定本地工作目录", 404)
+
+    normalized_input = _normalize_preview_rel_path(root, rel_path)
+    target, norm_rel = _resolve_workspace_entry(root, normalized_input)
+    if not target.exists():
+        raise Problem("目标路径不存在", 404)
+    if target.is_file() and _is_secret_workspace_file(target):
+        raise Problem("敏感凭证文件不支持直接打开", 403)
+
+    ext = target.suffix.lower()
+    if not reveal and ext not in NATIVE_OPEN_EXTS:
+        raise Problem("该文件类型不支持一键唤起外部应用，请使用右侧预览或 Finder 显示", 403)
+
+    if sys.platform == "darwin":
+        cmd = ["/usr/bin/open", "-R", str(target)] if reveal else ["/usr/bin/open", str(target)]
+    elif sys.platform.startswith("linux"):
+        opener = shutil.which("xdg-open")
+        if not opener:
+            raise Problem("当前系统未找到 xdg-open", 501)
+        cmd = [opener, str(target.parent if reveal else target)]
+    else:
+        raise Problem("当前系统暂不支持该操作", 501)
+
+    try:
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        raise Problem(f"无法唤起系统应用：{exc}", 500) from exc
+
+    return {
+        "ok": True,
+        "line": clean_id,
+        "rel_path": norm_rel,
+        "name": target.name,
+        "mode": "reveal" if reveal else "open",
+    }
