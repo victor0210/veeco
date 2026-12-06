@@ -6,12 +6,18 @@ on:
   pull_request:
     branches: [master, main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -32,6 +38,7 @@ jobs:
         env:
           APLIOT_DISABLE_REMOTE_ACCESS: "1"
           APLIOT_DISABLE_UPDATE_CHECK: "1"
+          VEECO_DIFF_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
         run: |
           bash scripts/verify.sh --ci
 
@@ -51,4 +58,102 @@ jobs:
               print(f"ERROR: PR title must follow Conventional Commits (<type>(<scope>): <summary>), got: {title!r}", file=sys.stderr)
               sys.exit(1)
           print(f"OK: {title}")
+          PY
+
+  pr-governance:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository for diff analysis
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate PR risk tier, scope & size guardrails
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          body = os.environ.get("PR_BODY") or ""
+          base_ref = os.environ.get("BASE_REF", "origin/master")
+
+          checked_tiers = set(
+              m.upper()
+              for m in re.findall(r"-\s*\[[xX]\]\s*`?(L[0-3])`?", body)
+          )
+          if not checked_tiers:
+              print(
+                  "ERROR: PR description must check at least one Risk Tier (`L0`, `L1`, `L2`, or `L3`).",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          changed_files = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{base_ref}...HEAD"],
+              text=True,
+          ).splitlines()
+
+          l3_exact = {
+              "workbench/browser_pool.py",
+              "workbench/lan_tls.py",
+              "workbench/app_update.py",
+              "workbench/relay_push.py",
+              "remote_access.py",
+              "cf_tunnel.py",
+              "VERSION",
+          }
+          l3_prefixes = (".github/", ".githooks/", "scripts/release-")
+          l3_hits = [
+              f for f in changed_files
+              if f in l3_exact or f.startswith(l3_prefixes)
+          ]
+          if l3_hits and "L3" not in checked_tiers:
+              print(
+                  f"ERROR: PR touches L3 security/release/CI paths ({', '.join(l3_hits[:6])}) "
+                  f"but 'L3' risk tier is not checked (found: {sorted(checked_tiers)}).",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Compute net effective code lines (exclude docs, markdown, lockfiles)
+          numstat = subprocess.check_output(
+              ["git", "diff", "--numstat", f"{base_ref}...HEAD"],
+              text=True,
+          ).splitlines()
+          code_lines = 0
+          for row in numstat:
+              parts = row.split("\t")
+              if len(parts) != 3:
+                  continue
+              add_s, del_s, path = parts
+              if add_s == "-" or del_s == "-":
+                  continue
+              if path.startswith("docs/") or path.endswith((".md", "package-lock.json")):
+                  continue
+              code_lines += int(add_s) + int(del_s)
+
+          notes = [
+              f"- **Declared Risk Tier(s)**: {', '.join(sorted(checked_tiers))}",
+              f"- **Changed Files**: {len(changed_files)} · **Effective Code Churn**: {code_lines} lines",
+          ]
+          if code_lines > 400:
+              print(f"::warning::PR effective code churn is {code_lines} lines (>400). Consider splitting into smaller PRs for faster review.")
+              notes.append("- **Size Warning**: Effective churn exceeds 400 lines — consider splitting where feasible.")
+          if "workbench/store.py" in changed_files:
+              print("::notice::PR modifies workbench/store.py — verify SQLite migrations are additive-only and backward-compatible.")
+              notes.append("- **Schema Check**: `workbench/store.py` touched — confirm additive-only SQLite migration & old-DB tests.")
+          if any(f.startswith("static/") for f in changed_files):
+              print("::notice::PR modifies static/ — attach light, dark/Codex, and 390x844 mobile screenshot evidence.")
+              notes.append("- **UI Check**: `static/` touched — attach light + dark/Codex + `390x844` screenshots (zero bare `<select>`, strict CSP).")
+          if l3_hits:
+              notes.append(f"- **L3 Gate**: High-risk paths touched (`{', '.join(l3_hits[:5])}`) — confirm rollback plan & owner approval.")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("### Veeco PR Governance Check\n\n" + "\n".join(notes) + "\n")
+          print("OK:", "; ".join(notes))
           PY

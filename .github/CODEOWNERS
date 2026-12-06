@@ -1,15 +1,37 @@
-# Default owner for all repository changes
+# Veeco Domain CODEOWNERS
+# Phase A (current personal repository / small team): assign individual maintainer handles per domain.
+# Phase B (after moving to a GitHub Organization): replace handles with GitHub Teams
+# (e.g. @veeco-org/core, @veeco-org/ui, @veeco-org/clients, @veeco-org/security, @veeco-org/maintainers).
+
+# Default fallback owner
 * @victor0210
 
-# Core state, security, browser isolation & release pipelines require owner review
+# Domain: Core Backend & Persistence (L2)
 /workbench/store.py @victor0210
 /workbench/server.py @victor0210
+/workbench/agents.py @victor0210
+/workbench/agent_core.py @victor0210
+
+# Domain: Web Frontend & Pixel Office UI (L2)
+/static/ @victor0210
+
+# Domain: Desktop, Mobile & Extension Clients (L2)
+/desktop/ @victor0210
+/macos/ @victor0210
+/ios/ @victor0210
+/android/ @victor0210
+/extensions/ @victor0210
+/relay/ @victor0210
+
+# Domain: Security, Auth, Browser Pool, Release & CI Governance (L3)
 /workbench/browser_pool.py @victor0210
+/workbench/lan_tls.py @victor0210
 /workbench/app_update.py @victor0210
 /workbench/relay_push.py @victor0210
 /remote_access.py @victor0210
 /cf_tunnel.py @victor0210
-/desktop/ @victor0210
 /.github/ @victor0210
+/.githooks/ @victor0210
+/scripts/ @victor0210
 /.agents/skills/ @victor0210
 /VERSION @victor0210

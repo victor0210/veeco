@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v0.1.0)'
+        description: 'Release tag to publish (e.g. v0.1.3 or v0.2.0-rc.1)'
         required: true
         type: string
+      allow_hotfix:
+        description: 'Allow publishing a stable patch tag from a hotfix/* branch not yet merged to master'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -20,9 +25,14 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      manifest_name: ${{ steps.meta.outputs.manifest_name }}
+      is_hotfix: ${{ steps.lineage.outputs.is_hotfix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -34,18 +44,61 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Resolve tag and verify VERSION match
+      - name: Resolve tag, channel & validate release readiness
         id: meta
+        env:
+          RAW_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          VER="${TAG#v}"
-          FILE_VER="$(tr -d '[:space:]' < VERSION)"
-          if [ "$VER" != "$FILE_VER" ]; then
-            echo "ERROR: Tag $TAG ($VER) does not match VERSION ($FILE_VER)" >&2
-            exit 1
+          META_JSON="$(python3 scripts/release-prepare.py classify-tag --tag "$RAW_TAG")"
+          echo "$META_JSON"
+          python3 scripts/release-prepare.py check --tag "$RAW_TAG" --skip-git-checks
+          python3 - "$META_JSON" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          m = json.loads(sys.argv[1])
+          print(f"tag={m['tag']}")
+          print(f"version={m['version']}")
+          print(f"is_prerelease={'true' if m['is_prerelease'] else 'false'}")
+          print(f"manifest_name={m['manifest_name']}")
+          PY
+
+      - name: Verify tag commit lineage (master or authorized hotfix)
+        id: lineage
+        env:
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          ALLOW_HOTFIX: ${{ github.event.inputs.allow_hotfix || 'false' }}
+        run: |
+          git fetch origin master --depth=200 || git fetch origin master
+          git fetch origin 'refs/heads/hotfix/*:refs/remotes/origin/hotfix/*' || true
+
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/master 2>/dev/null; then
+            echo "is_hotfix=false" >> "$GITHUB_OUTPUT"
+            echo "[release-lineage] OK: $GITHUB_SHA is on origin/master."
+            exit 0
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            echo "is_hotfix=false" >> "$GITHUB_OUTPUT"
+            echo "[release-lineage] OK: prerelease tag allowed outside origin/master."
+            exit 0
+          fi
+
+          ON_HOTFIX=0
+          for href in $(git for-each-ref --format='%(refname)' refs/remotes/origin/hotfix/); do
+            if git merge-base --is-ancestor "$GITHUB_SHA" "$href" 2>/dev/null; then
+              ON_HOTFIX=1
+              break
+            fi
+          done
+
+          if [ "$ON_HOTFIX" = "1" ] || [ "$ALLOW_HOTFIX" = "true" ]; then
+            echo "is_hotfix=true" >> "$GITHUB_OUTPUT"
+            echo "[release-lineage] OK: authorized hotfix release ($GITHUB_SHA)."
+            exit 0
+          fi
+
+          echo "ERROR: Stable release tag commit $GITHUB_SHA is not an ancestor of origin/master (and not an origin/hotfix/* branch)." >&2
+          echo "Merge your PR into master first, or trigger workflow_dispatch with allow_hotfix=true for emergency patch releases." >&2
+          exit 1
 
       - name: Run full CI verification
         env:
@@ -181,21 +234,28 @@ jobs:
         with:
           path: raw-artifacts
 
-      - name: Generate SHA256SUMS.txt, latest.json & Release Notes
+      - name: Generate SHA256SUMS.txt, Update Manifest & Current-Version Release Notes
         env:
           TAG: ${{ needs.verify.outputs.tag }}
           VER: ${{ needs.verify.outputs.version }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
+          MANIFEST_NAME: ${{ needs.verify.outputs.manifest_name }}
+          IS_HOTFIX: ${{ needs.verify.outputs.is_hotfix }}
           REPO: ${{ github.repository }}
         run: |
           mkdir -p release-assets
           find raw-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} release-assets/ \;
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          python3 scripts/release-prepare.py extract-notes --tag "$TAG" --strict --output release-section.md
           python3 - <<'PY'
           import datetime, hashlib, json, os, pathlib
 
           tag = os.environ["TAG"]
           ver = os.environ["VER"]
           repo = os.environ["REPO"]
+          is_prerelease = os.environ.get("IS_PRERELEASE") == "true"
+          manifest_name = os.environ.get("MANIFEST_NAME", "latest.json")
+          is_hotfix = os.environ.get("IS_HOTFIX") == "true"
           out_dir = pathlib.Path("release-assets")
           published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -212,7 +272,7 @@ jobs:
 
           assets = []
           for p in sorted(out_dir.iterdir()):
-              if not p.is_file() or p.name in ("SHA256SUMS.txt", "latest.json"):
+              if not p.is_file() or p.name in ("SHA256SUMS.txt", "latest.json", "prerelease.json"):
                   continue
               plat, arch = meta_for(p.name)
               sha = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -225,9 +285,14 @@ jobs:
                   "url": f"https://github.com/{repo}/releases/download/{tag}/{p.name}",
               })
 
-          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8") if pathlib.Path("CHANGELOG.md").is_file() else ""
+          section = pathlib.Path("release-section.md").read_text(encoding="utf-8").strip()
+          badge = ""
+          if is_prerelease:
+              badge = " (Pre-release)"
+          elif is_hotfix:
+              badge = " (Hotfix)"
           notes_lines = [
-              f"## Veeco {tag}",
+              f"## Veeco {tag}{badge}",
               "",
               "### Fast Download Mirrors / 高速下载通道",
               "",
@@ -241,23 +306,24 @@ jobs:
               "",
               "### Checksums & Manifest",
               "- Verify downloads with `SHA256SUMS.txt` (automatic in Veeco's built-in updater).",
-              "- Machine-readable update manifest: `latest.json`.",
+              f"- Machine-readable update manifest: `{manifest_name}`.",
           ]
-          if changelog:
-              notes_lines += ["", "---", "", changelog]
-          notes_text = "\n".join(notes_lines)
+          if section:
+              notes_lines += ["", "---", "", section]
+          notes_text = "\n".join(notes_lines) + "\n"
           pathlib.Path("release-notes.md").write_text(notes_text, encoding="utf-8")
 
           manifest = {
               "version": ver,
               "tag": tag,
+              "channel": "prerelease" if is_prerelease else "stable",
               "name": f"Veeco {tag}",
               "published_at": published_at,
               "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
-              "notes": changelog[:4000] if changelog else f"Veeco {tag}",
+              "notes": section[:4000] if section else f"Veeco {tag}",
               "assets": assets,
           }
-          (out_dir / "latest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          (out_dir / manifest_name).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
           PY
           ls -lh release-assets
 
@@ -265,10 +331,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
         run: |
+          PRERELEASE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "Veeco $TAG" --notes-file release-notes.md
+            gh release edit "$TAG" --title "Veeco $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
           else
-            gh release create "$TAG" release-assets/* --title "Veeco $TAG" --notes-file release-notes.md
+            gh release create "$TAG" release-assets/* --title "Veeco $TAG" --notes-file release-notes.md $PRERELEASE_FLAG
           fi

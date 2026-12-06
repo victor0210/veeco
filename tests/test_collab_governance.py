@@ -316,6 +316,87 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             self.assertIn("removed worktree", applied.stdout)
             self.assertFalse(wt_dir.exists())
 
+    def test_release_prepare_classify_extract_and_check(self) -> None:
+        script = str(REPO_ROOT / "scripts" / "release-prepare.py")
+
+        # classify-tag: stable vs prerelease vs invalid
+        r_stable = _run(["python3", script, "classify-tag", "--tag", "v0.1.2"], cwd=REPO_ROOT)
+        self.assertEqual(r_stable.returncode, 0, r_stable.stderr)
+        import json as _json
+        m_stable = _json.loads(r_stable.stdout)
+        self.assertFalse(m_stable["is_prerelease"])
+        self.assertEqual(m_stable["manifest_name"], "latest.json")
+
+        r_rc = _run(["python3", script, "classify-tag", "--tag", "v0.2.0-rc.1"], cwd=REPO_ROOT)
+        self.assertEqual(r_rc.returncode, 0, r_rc.stderr)
+        m_rc = _json.loads(r_rc.stdout)
+        self.assertTrue(m_rc["is_prerelease"])
+        self.assertEqual(m_rc["manifest_name"], "prerelease.json")
+
+        r_bad = _run(["python3", script, "classify-tag", "--tag", "not-a-version"], cwd=REPO_ROOT)
+        self.assertNotEqual(r_bad.returncode, 0)
+
+        # extract-notes: returns ONLY v0.1.2 section from real CHANGELOG.md
+        r_ext = _run(["python3", script, "extract-notes", "--tag", "v0.1.2", "--strict"], cwd=REPO_ROOT)
+        self.assertEqual(r_ext.returncode, 0, r_ext.stderr)
+        self.assertIn("## [v0.1.2]", r_ext.stdout)
+        self.assertNotIn("## [v0.1.1]", r_ext.stdout)
+        self.assertNotIn("## [v0.1.0]", r_ext.stdout)
+
+        r_missing = _run(["python3", script, "extract-notes", "--tag", "v9.9.9", "--strict"], cwd=REPO_ROOT)
+        self.assertNotEqual(r_missing.returncode, 0)
+
+        # check on real repo with --skip-git-checks
+        ver = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        r_chk = _run(["python3", script, "check", "--tag", f"v{ver}", "--skip-git-checks"], cwd=REPO_ROOT)
+        self.assertEqual(r_chk.returncode, 0, f"{r_chk.stdout}\n{r_chk.stderr}")
+
+        r_mismatch = _run(["python3", script, "check", "--tag", "v9.9.9", "--skip-git-checks"], cwd=REPO_ROOT)
+        self.assertNotEqual(r_mismatch.returncode, 0)
+
+    def test_bump_version_default_vs_sync_all_preserves_store_build_numbers(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bump_version", REPO_ROOT / "scripts" / "bump-version.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "VERSION").write_text("0.1.2\n", encoding="utf-8")
+            (root / "desktop" / "electron").mkdir(parents=True)
+            (root / "desktop" / "electron" / "package.json").write_text('{"version":"0.1.2"}\n', encoding="utf-8")
+            (root / "macos" / "ApliotApp").mkdir(parents=True)
+            (root / "macos" / "ApliotApp" / "Info.plist").write_text(
+                "<key>CFBundleShortVersionString</key><string>0.1.2</string>\n", encoding="utf-8"
+            )
+            (root / "ios" / "VeecoMobile" / "VeecoMobile.xcodeproj").mkdir(parents=True)
+            pbx = root / "ios" / "VeecoMobile" / "VeecoMobile.xcodeproj" / "project.pbxproj"
+            pbx.write_text("CURRENT_PROJECT_VERSION = 7;\nMARKETING_VERSION = 0.2.0;\n", encoding="utf-8")
+            (root / "android" / "VeecoMobile" / "app").mkdir(parents=True)
+            gradle = root / "android" / "VeecoMobile" / "app" / "build.gradle.kts"
+            gradle.write_text('versionCode = 5\nversionName = "1.0.0"\n', encoding="utf-8")
+            (root / "extensions" / "veeco-tab-bridge").mkdir(parents=True)
+            ext = root / "extensions" / "veeco-tab-bridge" / "manifest.json"
+            ext.write_text('{"manifest_version": 3, "version": "0.2.0"}\n', encoding="utf-8")
+
+            # Default mode leaves mobile/extension independent
+            mod.bump_all("0.1.3", sync_all=False, repo_root=root)
+            self.assertEqual((root / "VERSION").read_text(encoding="utf-8").strip(), "0.1.3")
+            self.assertIn("MARKETING_VERSION = 0.2.0;", pbx.read_text(encoding="utf-8"))
+            self.assertIn('versionName = "1.0.0"', gradle.read_text(encoding="utf-8"))
+
+            # --sync-all aligns marketing versions while preserving build numbers & Chrome MV3 numeric format
+            mod.bump_all("0.3.0-rc.1", sync_all=True, repo_root=root)
+            self.assertEqual((root / "VERSION").read_text(encoding="utf-8").strip(), "0.3.0-rc.1")
+            pbx_after = pbx.read_text(encoding="utf-8")
+            self.assertIn("MARKETING_VERSION = 0.3.0;", pbx_after)
+            self.assertIn("CURRENT_PROJECT_VERSION = 7;", pbx_after)
+            gradle_after = gradle.read_text(encoding="utf-8")
+            self.assertIn('versionName = "0.3.0-rc.1"', gradle_after)
+            self.assertIn("versionCode = 5", gradle_after)
+            self.assertIn('"version": "0.3.0"', ext.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
