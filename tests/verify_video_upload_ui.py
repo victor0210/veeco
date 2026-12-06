@@ -267,7 +267,8 @@ def main() -> None:
             try:
                 for c_idx, ctx in enumerate(browser.contexts):
                     for p_idx, pg in enumerate(ctx.pages):
-                        print(f"CTX[{c_idx}] PAGE[{p_idx}] url={pg.url} body={pg.evaluate('document.body ? document.body.innerText.slice(0, 300) : \"no-body\"')!r}")
+                        body_preview = pg.evaluate("document.body ? document.body.innerText.slice(0, 300) : 'no-body'")
+                        print(f"CTX[{c_idx}] PAGE[{p_idx}] url={pg.url} body={body_preview!r}")
             except Exception as dbg_e:
                 print("DEBUG_ERR:", dbg_e)
             raise

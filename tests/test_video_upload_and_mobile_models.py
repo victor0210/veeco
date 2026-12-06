@@ -236,7 +236,11 @@ class VideoUploadAndMobileModelsTests(unittest.TestCase):
             self.assertEqual(r_run.status, 200, run_body)
             tid = run_body["id"]
 
-            with mock.patch("workbench.server.available", return_value={"antigravity", "codex", "claude"}):
+            with mock.patch("workbench.server.available", return_value={"antigravity", "codex", "claude"}), \
+                 mock.patch(
+                     "workbench.providers._find_cli_binary",
+                     side_effect=lambda exe, custom_override="": f"/usr/local/bin/{exe}" if exe in ("codex", "claude", "agy") else None,
+                 ):
                 conn.request("GET", "/api/state?scope=mobile", headers={"Cookie": cookie})
                 r_mob = conn.getresponse()
                 mob = json.loads(r_mob.read().decode("utf-8"))
