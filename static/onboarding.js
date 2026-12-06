@@ -10,6 +10,12 @@ const onboardingUi = {
   customContextOpen: false,
   lastTestInfo: null,
   modelFormOpen: false,
+  localModelsScanBusy: false,
+  localModelsScanned: false,
+  quickConnectingPreset: '',
+  quickConnectNeedsKeyPreset: '',
+  quickConnectError: null,
+  selectedLocalModels: {},
   scanning: false,
   hasScanned: false,
   scanTimer: null,
@@ -279,7 +285,7 @@ if (typeof window !== 'undefined') window._routingUiState = _routingCanvasState;
 const _routingProfileModalState = {
   editingId: '',
   name: '',
-  kind: 'orchestrator',
+  kind: 'skill_dispatch',
   strategy: 'balanced',
   nlPreference: '',
   briefPlan: true,
@@ -294,10 +300,243 @@ const _routingProfileModalState = {
   advOpen: false,
   composeMode: 'route',
   composeItems: [],
+  thinkingModel: '',
+  thinkingModelParams: {},
+  modelPool: [],
+  dispatchSkill: '',
+  dispatchSkillSlug: '',
+  previewTemplateKey: '',
+  modalSkillView: 'edit',
+  skillFullscreen: false,
+  skillFsView: 'split',
+  skillFsSidebarOpen: true,
+  localSkills: [],
+  localSkillsLoaded: false,
   applyTarget: null,
   lastPresetKey: '',
 };
 if (typeof window !== 'undefined') window._routingProfileModalState = _routingProfileModalState;
+
+const _FALLBACK_DISPATCH_SKILL_TEMPLATE = `# 通用全能调度 Skill
+
+## 调度目标
+- 先由默认 Thinking 模型理解任务目标、上下文与约束，再在已配置的「模型集合」内完成最优调度。
+- 严格只在当前模型集合内选型，不虚构未接入的模型或能力。
+
+## 模型分工偏好（可完全自定义修改）
+- 复杂架构、方案规划、深度推理与终审复核：优先使用默认 Thinking 模型。
+- 代码实现、脚本调试与单元测试：优先选择集合内擅长编码的 Agent / 模型。
+- 网页、桌面操控与读图附件：优先选择具备多模态或浏览器能力的引擎。
+- 简单问答、概念解释与快速整理：优先选择响应最快的轻量模型一步直出。
+
+## 多阶段调度指令（可选）
+在 Thinking 规划阶段末尾，若需明确指定后续执行与复核模型，可附加一行结构化指令：
+<!-- VEECO_DISPATCH: {"executor":"<模型集合中的agent_id>","reviewer":"<可选复核agent_id>","reason":"一句选型理由"} -->`;
+
+const DISPATCH_SKILL_TEMPLATES = [
+  {
+    key: 'general',
+    label: '通用全能',
+    defaultName: '通用全能调度',
+    desc: 'Thinking 拆解与复核，按场景自动匹配集合内模型',
+    body: _FALLBACK_DISPATCH_SKILL_TEMPLATE,
+  },
+  {
+    key: 'code_delivery',
+    label: '深度研发',
+    defaultName: '深度研发调度',
+    desc: '先定改造方案，编码模型落地，Thinking 独立复核验收',
+    body: `# 深度研发与评审 Skill
+
+## 阶段分工
+1. **方案拆解（默认 Thinking 模型）**：阅读需求与现状，明确改动文件边界、风险点与验证项，输出可执行计划。
+2. **代码实现（擅长编码模型）**：严格按方案改代码，补充或运行对应语法检查、单元测试与回归脚本。
+3. **独立复核（默认 Thinking 模型）**：逐项对照需求检查边界条件、回归覆盖率与潜在副作用，发现问题直接打回修复。
+
+## 选型规则
+- 代码修改、重构、排障与测试优先分配给集合内标注为「代码 / 研发」或 Codex / Claude 类模型。
+- 仅查询仓库事实或解释代码逻辑时，不触发冗余多阶段拆解。
+
+## 显式派工（可选）
+<!-- VEECO_DISPATCH: {"executor":"<编码模型agent_id>","reviewer":"<Thinking模型agent_id>","reason":"方案与复核由 Thinking 把关，编码实现交主力代码模型"} -->`,
+  },
+  {
+    key: 'research_writing',
+    label: '调研写作',
+    defaultName: '调研与写作调度',
+    desc: '资料梳理与长文结构化写作，强调证据来源与准确度',
+    body: `# 调研与方案写作 Skill
+
+## 调度原则
+- **大纲与结构判断**：复杂分析、竞品对比、策略建议先由默认 Thinking 模型确定核心论点与框架。
+- **信息收集与初稿**：多源资料检索、要点提炼与数据整理优先交给集合内速度快的模型并行或快速完成。
+- **定稿与校对**：最终长文润色、逻辑自洽检查与关键结论核验交回默认 Thinking 模型。
+
+## 输出要求
+- 明确区分「查证事实」与「推断建议」，禁止编造数据或链接。
+- 篇幅匹配问题复杂度，优先用清晰小标题、要点列表与紧凑表格呈现。`,
+  },
+  {
+    key: 'fast_cost',
+    label: '极速省钱',
+    defaultName: '极速轻快调度',
+    desc: '常规问答轻量模型一步直出，仅难题才调用高阶模型',
+    body: `# 极速省成本调度 Skill
+
+## 成本与速度策略
+- **默认直出**：日常问答、翻译、文案润色、格式转换、简单命令查询，直接派给模型集合中响应最快、成本最低的轻量模型一步给出答案。
+- **按需升级**：仅当任务涉及多文件代码改造、复杂根因排查、长上下文综合推理或高风险决策时，才升级交给默认 Thinking 模型深度处理。
+- 避免对简单请求做不必要的长篇铺垫或多阶段拆解。`,
+  },
+  {
+    key: 'browser_ops',
+    label: '桌面协作',
+    defaultName: '桌面与浏览器调度',
+    desc: '视觉与浏览器操控先定步骤，遇登录或风控立即交回人工',
+    body: `# 浏览器与桌面协作 Skill
+
+## 调度原则
+- 涉及网页浏览、截图读图、表单检查或本机桌面操控时，优先派给集合内具备多模态与 Computer-Use 能力的引擎。
+- 多步网页任务先由默认 Thinking 模型明确访问路径、核查要点与止损边界，再交执行引擎按步推进。
+
+## 安全红线
+- 严格在隔离浏览器槽位与授权任务范围内操作，不触碰无关个人窗口。
+- 遇到账号登录、扫码、2FA、验证码、付款或对外发布确认时，立即暂停并交回人工接管，绝不猜测凭证或绕过风控。`,
+  },
+];
+
+function _getDispatchSkillTemplate(key) {
+  const k = String(key || '').trim();
+  return DISPATCH_SKILL_TEMPLATES.find(t => t.key === k) || null;
+}
+
+function _defaultDispatchSkillTemplate() {
+  const r = getProvidersState().routing || {};
+  return String(r.default_dispatch_skill_template || _FALLBACK_DISPATCH_SKILL_TEMPLATE).trim();
+}
+
+function _rpmPoolKey(agent, params) {
+  const mp = (params && typeof params === 'object') ? params : {};
+  return `${String(agent || '').trim().toLowerCase()}|${String(mp.model || '').trim().toLowerCase()}|${String(mp.effort || '').trim().toLowerCase()}`;
+}
+
+function _defaultSkillDispatchSeed() {
+  const prov = getProvidersState();
+  const r = prov.routing || {};
+  const backendThink = String(r.default_thinking_model || '').trim();
+  const backendPool = Array.isArray(r.default_model_pool) ? r.default_model_pool : [];
+  if (backendThink && backendPool.length) {
+    return {
+      thinkingModel: backendThink,
+      thinkingModelParams: {},
+      modelPool: backendPool.map((m, idx) => ({
+        id: m.id || `mp_${idx + 1}`,
+        agent: m.agent,
+        model_params: { ...(m.model_params || {}) },
+        note: m.note || '',
+      })),
+    };
+  }
+  const clis = Array.isArray(prov.cli_agents) ? prov.cli_agents.filter(c => c && c.enabled).map(c => c.id) : [];
+  const models = Array.isArray(prov.items) ? prov.items.filter(p => p && p.ready && !p.is_local).map(p => p.agent_id) : [];
+  const pref = ['claude', 'antigravity', 'codex', 'deepseek', 'grokbot'];
+  const think = pref.find(id => clis.includes(id)) || clis[0] || models[0] || 'claude';
+  const ids = [];
+  for (const id of [think, ...clis, ...models]) {
+    if (id && !ids.includes(id)) ids.push(id);
+    if (ids.length >= 4) break;
+  }
+  return {
+    thinkingModel: think,
+    thinkingModelParams: {},
+    modelPool: ids.map((aid, idx) => ({ id: `mp_${idx + 1}`, agent: aid, model_params: {}, note: '' })),
+  };
+}
+
+function _ensureSkillDispatchSeeded(st) {
+  if (!st) return;
+  const seed = _defaultSkillDispatchSeed();
+  if (!Array.isArray(st.modelPool) || !st.modelPool.length) {
+    st.modelPool = seed.modelPool.map(m => ({ ...m, model_params: { ...(m.model_params || {}) } }));
+  }
+  if (!st.thinkingModel || st.thinkingModel === 'auto') {
+    st.thinkingModel = st.modelPool[0]?.agent || seed.thinkingModel || 'claude';
+    st.thinkingModelParams = { ...(st.modelPool[0]?.model_params || {}) };
+  }
+  const tk = _rpmPoolKey(st.thinkingModel, st.thinkingModelParams);
+  if (!st.modelPool.some(m => _rpmPoolKey(m.agent, m.model_params) === tk)) {
+    st.modelPool.unshift({
+      id: 'mp_think',
+      agent: st.thinkingModel,
+      model_params: { ...(st.thinkingModelParams || {}) },
+      note: '',
+    });
+  }
+  if (!String(st.dispatchSkill || '').trim() && !st.editingId) {
+    st.dispatchSkill = _defaultDispatchSkillTemplate();
+  }
+}
+
+function _renderDispatchSkillPreviewHtml(rawText, emptyHint = '*尚未填写调度 Skill，可在左侧选择模板预览并应用，或直接输入 Markdown 规则。*') {
+  const src = String(rawText || '');
+  if (!src.trim()) {
+    return typeof markdown === 'function' ? markdown(emptyHint) : `<p>${esc(emptyHint)}</p>`;
+  }
+  const formatted = src.replace(
+    /<!--\s*VEECO_DISPATCH:\s*([\s\S]*?)-->/g,
+    (_, payload) => {
+      let pretty = String(payload || '').trim();
+      try {
+        pretty = JSON.stringify(JSON.parse(pretty), null, 2);
+      } catch {}
+      return '\n```json\n// VEECO_DISPATCH 显式派工指令\n' + pretty + '\n```\n';
+    }
+  );
+  return typeof markdown === 'function' ? markdown(formatted) : `<pre>${esc(src)}</pre>`;
+}
+
+function _buildSkillImportPickerHtml(st) {
+  const pickerFn = typeof richPicker === 'function' ? richPicker : null;
+  const localSkills = Array.isArray(st?.localSkills) ? st.localSkills : [];
+  if (!pickerFn || !localSkills.length) return '';
+  return pickerFn({
+    id: 'rpmSkillImportPicker',
+    title: '从本机 Skill 库导入',
+    ariaLabel: '从本机 Skill 库导入',
+    layout: 'compact',
+    align: 'right',
+    extraClass: 'rpm-skill-import-pill',
+    btnClass: 'ap-form-picker-btn rpm-skill-import-btn',
+    options: [
+      { value: '', label: '导入 Skill…', selected: true },
+      ...localSkills.map(sk => ({
+        value: sk.id,
+        label: sk.name || sk.slug,
+        badge: sk.scope === 'project' ? '项目' : '全局',
+      })),
+    ],
+  });
+}
+
+async function _loadLocalSkillsForRoutingModal() {
+  const st = _routingProfileModalState;
+  if (!st || st.localSkillsLoaded) return;
+  st.localSkillsLoaded = true;
+  try {
+    const res = await api('/api/skills');
+    const items = Array.isArray(res?.items) ? res.items : [];
+    st.localSkills = items.filter(s => s && !s.broken).slice(0, 60);
+    if (modal.open && modal.classList.contains('routing-profile-modal') && st.kind === 'skill_dispatch') {
+      const slot = document.getElementById('rpmSkillImportSlot');
+      if (slot) {
+        slot.innerHTML = _buildSkillImportPickerHtml(st);
+        if (typeof syncAllApPickers === 'function') syncAllApPickers(slot);
+      }
+    }
+  } catch {
+    st.localSkills = [];
+  }
+}
 
 function _defaultRoutingModalStages() {
   return [
@@ -307,60 +546,99 @@ function _defaultRoutingModalStages() {
   ];
 }
 
-function _buildRoutingProfilePreset(presetKey) {
-  const prov = getProvidersState();
-  const clis = Array.isArray(prov.cli_agents) ? prov.cli_agents : [];
-  const enabledSet = new Set(clis.filter(c => c && c.enabled).map(c => c.id));
-  const pickEnabled = (preferred) => {
-    for (const id of preferred) {
-      if (enabledSet.has(id)) return id;
-    }
-    return 'auto';
+function _hydrateLegacyProfileToSkillDispatch(existing) {
+  const seed = _defaultSkillDispatchSeed();
+  const pool = [];
+  const seen = new Set();
+  const pushModel = (agent, params, note = '') => {
+    const aid = String(agent || '').trim();
+    if (!aid || aid === 'auto' || aid === 'none' || aid === 'local' || aid.startsWith('route:')) return;
+    const mp = (params && typeof params === 'object') ? { ...params } : {};
+    const k = _rpmPoolKey(aid, mp);
+    if (seen.has(k)) return;
+    seen.add(k);
+    pool.push({ id: `mp_${pool.length + 1}`, agent: aid, model_params: mp, note: String(note || '').trim().slice(0, 120) });
   };
-  if (presetKey === 'code_delivery') {
-    return {
-      key: 'code_delivery',
-      name: '代码深度交付',
-      kind: 'pipeline',
-      strategy: 'quality',
-      nlPreference: '',
-      briefPlan: true,
-      executorFallback: 'auto',
-      executorFallbackParams: {},
-      stages: [
-        { id: 'planner', name: '任务拆解', role: 'plan', role_label: '思考', duty: '', agent: pickEnabled(['antigravity', 'claude']), model_params: {} },
-        { id: 'executor', name: '代码实现', role: 'execute', role_label: '执行', duty: '', agent: pickEnabled(['codex', 'claude']), model_params: {} },
-        { id: 'reviewer', name: '质量验收', role: 'review', role_label: '验收', duty: '', agent: pickEnabled(['claude', 'antigravity']), model_params: {} },
-      ],
-    };
+  let thinkModel = '';
+  let thinkParams = {};
+  const setThinkIfValid = (agent, params) => {
+    const aid = String(agent || '').trim();
+    if (thinkModel || !aid || aid === 'auto' || aid === 'none' || aid === 'local' || aid.startsWith('route:')) return;
+    thinkModel = aid;
+    thinkParams = (params && typeof params === 'object') ? { ...params } : {};
+  };
+
+  if (existing.orchestrator) {
+    setThinkIfValid(existing.orchestrator, existing.orchestrator_params);
+    pushModel(existing.orchestrator, existing.orchestrator_params, '统筹规划与终审复核');
   }
-  if (presetKey === 'research_writing') {
-    return {
-      key: 'research_writing',
-      name: '调研与方案写作',
-      kind: 'auto',
-      strategy: 'quality',
-      nlPreference: '方案调研与长文写作优先 Claude，资料检索与整理自动择优',
-      briefPlan: true,
-      executorFallback: 'auto',
-      executorFallbackParams: {},
-      stages: _defaultRoutingModalStages(),
-    };
+  if (existing.planner) {
+    setThinkIfValid(existing.planner, {});
+    pushModel(existing.planner, {}, '任务拆解与规划');
   }
-  if (presetKey === 'quick_qa') {
-    return {
-      key: 'quick_qa',
-      name: '极速问答',
-      kind: 'auto',
-      strategy: 'fast',
-      nlPreference: '简单问题直接用最快模型直出，不做多余拆解',
-      briefPlan: false,
-      executorFallback: 'auto',
-      executorFallbackParams: {},
-      stages: _defaultRoutingModalStages(),
-    };
+  if (existing.executor) {
+    pushModel(existing.executor, existing.executor_params, '主力执行与交付');
   }
-  return null;
+  if (existing.executor_fallback) {
+    pushModel(existing.executor_fallback, existing.executor_fallback_params, '备选顺延模型');
+  }
+  if (Array.isArray(existing.stages)) {
+    for (const sg of existing.stages) {
+      if (!sg) continue;
+      if (sg.role === 'plan') setThinkIfValid(sg.agent, sg.model_params);
+      const sgNote = [sg.name, sg.duty].filter(Boolean).join('：');
+      pushModel(sg.agent, sg.model_params, sgNote);
+    }
+  }
+  if (existing.reviewer) {
+    pushModel(existing.reviewer, {}, '结果验收与复核');
+  }
+
+  if (!pool.length) {
+    seed.modelPool.forEach(m => pushModel(m.agent, m.model_params, m.note || ''));
+  }
+  if (!thinkModel) {
+    thinkModel = pool[0]?.agent || seed.thinkingModel || 'claude';
+    thinkParams = { ...(pool[0]?.model_params || seed.thinkingModelParams || {}) };
+  }
+
+  let skillBody = String(existing.dispatch_skill || '').trim();
+  if (!skillBody) {
+    const nl = String(existing.nl_preference || '').trim();
+    const stageLines = Array.isArray(existing.stages)
+      ? existing.stages.filter(s => s && (s.name || s.duty)).map((s, idx) => `${idx + 1}. **${s.name || `阶段 ${idx + 1}`}**：${s.duty || '按阶段职责完成对应任务'}`)
+      : [];
+    if (nl) {
+      skillBody = `# ${existing.name || '自定义调度'} Skill\n\n## 调度规则\n- ${nl}\n\n## 选型原则\n- 严格在已配置的模型集合内选型；复杂规划与复核优先交由默认 Thinking 模型处理。`;
+    } else if (stageLines.length) {
+      skillBody = `# ${existing.name || '自定义调度'} Skill\n\n## 阶段分工\n${stageLines.join('\n')}\n\n## 选型原则\n- 严格在已配置的模型集合内选型，复杂思考与验收交由默认 Thinking 模型把关。`;
+    } else {
+      skillBody = _defaultDispatchSkillTemplate();
+    }
+  }
+  return {
+    thinkingModel: thinkModel,
+    thinkingModelParams: thinkParams,
+    modelPool: pool,
+    dispatchSkill: skillBody,
+  };
+}
+
+function _buildRoutingProfilePreset(presetKey) {
+  const keyAlias = presetKey === 'quick_qa' ? 'fast_cost' : (presetKey === 'skill_dispatch' ? 'general' : presetKey);
+  const tpl = _getDispatchSkillTemplate(keyAlias) || DISPATCH_SKILL_TEMPLATES[0];
+  const seed = _defaultSkillDispatchSeed();
+  return {
+    key: tpl.key,
+    name: tpl.defaultName || tpl.label,
+    kind: 'skill_dispatch',
+    briefPlan: tpl.key !== 'fast_cost',
+    thinkingModel: seed.thinkingModel,
+    thinkingModelParams: seed.thinkingModelParams,
+    modelPool: seed.modelPool,
+    dispatchSkill: tpl.body,
+    dispatchSkillSlug: '',
+  };
 }
 
 function applyRoutingProfileModalPreset(presetKey) {
@@ -371,14 +649,12 @@ function applyRoutingProfileModalPreset(presetKey) {
   if (!st.name || st.name === prevPresetName) {
     st.name = preset.name;
   }
-  st.kind = preset.kind;
-  st.strategy = preset.strategy;
-  st.nlPreference = preset.nlPreference;
+  st.kind = 'skill_dispatch';
   st.briefPlan = preset.briefPlan;
-  st.executorFallback = preset.executorFallback;
-  st.executorFallbackParams = {};
-  st.stages = preset.stages.map(s => ({ ...s, model_params: { ...(s.model_params || {}) } }));
-  st.editingStageId = '';
+  st.dispatchSkill = preset.dispatchSkill || _defaultDispatchSkillTemplate();
+  st.dispatchSkillSlug = '';
+  st.previewTemplateKey = '';
+  _ensureSkillDispatchSeeded(st);
   st.lastPresetKey = preset.key;
   renderRoutingProfileModalBody();
 }
@@ -392,387 +668,391 @@ function openRoutingProfileModal(opts = {}) {
   st.editingStageId = '';
   st.advOpen = false;
   st.lastPresetKey = '';
+  st.previewTemplateKey = '';
+  st.modalSkillView = 'edit';
+  st.skillFullscreen = false;
+  if (!['edit', 'split', 'preview'].includes(st.skillFsView)) st.skillFsView = 'split';
+  if (typeof st.skillFsSidebarOpen !== 'boolean') st.skillFsSidebarOpen = true;
 
   if (existing) {
     st.editingId = existing.id;
     st.name = existing.name || '';
-    st.kind = ['orchestrator', 'composite', 'auto', 'pipeline'].includes(existing.kind)
-      ? existing.kind
-      : (existing.mode === 'auto' ? 'auto' : 'pipeline');
-    st.strategy = ['quality', 'balanced', 'fast'].includes(existing.strategy) ? existing.strategy : 'balanced';
-    st.nlPreference = existing.nl_preference || '';
+    st.kind = 'skill_dispatch';
     st.briefPlan = existing.brief_plan !== false;
-    st.orchestrator = existing.orchestrator || existing.planner || 'auto';
-    st.orchestratorParams = { ...(existing.orchestrator_params || {}) };
-    st.executor = existing.executor || 'auto';
-    st.executorParams = { ...(existing.executor_params || {}) };
-    st.executorFallback = existing.executor_fallback || 'auto';
-    st.executorFallbackParams = { ...(existing.executor_fallback_params || {}) };
-    st.stages = Array.isArray(existing.stages) && existing.stages.length
-      ? existing.stages.map(s => ({ ...s, model_params: { ...(s.model_params || {}) } }))
-      : _defaultRoutingModalStages();
-    st.composeMode = existing.compose_mode === 'chain' ? 'chain' : 'route';
-    st.composeItems = Array.isArray(existing.compose_items) ? existing.compose_items.map(it => ({ ...it })) : [];
+    if (existing.kind === 'skill_dispatch') {
+      st.thinkingModel = existing.thinking_model || '';
+      st.thinkingModelParams = { ...(existing.thinking_model_params || {}) };
+      st.modelPool = Array.isArray(existing.model_pool)
+        ? existing.model_pool.map((m, idx) => ({ id: m.id || `mp_${idx + 1}`, agent: m.agent, model_params: { ...(m.model_params || {}) }, note: m.note || '' }))
+        : [];
+      st.dispatchSkill = typeof existing.dispatch_skill === 'string' ? existing.dispatch_skill : '';
+      st.dispatchSkillSlug = existing.dispatch_skill_slug || '';
+    } else {
+      const migrated = _hydrateLegacyProfileToSkillDispatch(existing);
+      st.thinkingModel = migrated.thinkingModel;
+      st.thinkingModelParams = migrated.thinkingModelParams;
+      st.modelPool = migrated.modelPool;
+      st.dispatchSkill = migrated.dispatchSkill;
+      st.dispatchSkillSlug = existing.dispatch_skill_slug || '';
+    }
+    _ensureSkillDispatchSeeded(st);
   } else {
     st.editingId = '';
     st.name = '';
-    const requestedKind = opts.kind || 'orchestrator';
-    st.kind = ['orchestrator', 'pipeline', 'auto', 'composite'].includes(requestedKind) ? requestedKind : 'orchestrator';
-    st.strategy = 'balanced';
-    st.nlPreference = '';
+    st.kind = 'skill_dispatch';
     st.briefPlan = true;
-    st.orchestrator = 'auto';
-    st.orchestratorParams = {};
-    st.executor = 'auto';
-    st.executorParams = {};
-    st.executorFallback = 'auto';
-    st.executorFallbackParams = {};
-    st.stages = _defaultRoutingModalStages();
-    st.composeMode = 'route';
-    st.composeItems = st.kind === 'composite'
-      ? profiles.slice(0, 2).map((p, i) => ({ profile_id: p.id, domain: i === 0 ? 'code' : 'any', condition: '', label: '' }))
-      : [];
+    const sdSeed = _defaultSkillDispatchSeed();
+    st.thinkingModel = sdSeed.thinkingModel;
+    st.thinkingModelParams = { ...(sdSeed.thinkingModelParams || {}) };
+    st.modelPool = sdSeed.modelPool.map(m => ({ ...m, model_params: { ...(m.model_params || {}) } }));
+    st.dispatchSkill = _defaultDispatchSkillTemplate();
+    st.dispatchSkillSlug = '';
     if (opts.preset) {
       const preset = _buildRoutingProfilePreset(opts.preset);
       if (preset) {
         st.name = preset.name;
-        st.kind = preset.kind;
-        st.strategy = preset.strategy;
-        st.nlPreference = preset.nlPreference;
         st.briefPlan = preset.briefPlan;
-        st.stages = preset.stages.map(s => ({ ...s, model_params: { ...(s.model_params || {}) } }));
+        st.dispatchSkill = preset.dispatchSkill || st.dispatchSkill;
         st.lastPresetKey = preset.key;
       }
     }
+    _ensureSkillDispatchSeeded(st);
   }
+  st.localSkillsLoaded = false;
+  _loadLocalSkillsForRoutingModal();
 
-  const title = existing ? '编辑自定义调度策略' : '新建自定义调度策略';
+  const title = existing ? '编辑自定义调度' : '新建自定义调度';
   show(title, '<div id="routingProfileModalBody"></div>');
-  modal.classList.add('routing-profile-modal');
+  modal.classList.add('routing-profile-modal', 'is-skill-dispatch');
   renderRoutingProfileModalBody();
   document.getElementById('routingProfileName')?.focus({ preventScroll: true });
+}
+
+function _renderSkillMdToolbarHtml({ isFs = false } = {}) {
+  return `<div class="rpm-md-toolbar ${isFs ? 'is-fs' : ''}" role="toolbar" aria-label="Markdown 快捷格式">
+    <div class="rpm-md-tb-group">
+      <button type="button" class="rpm-tb-btn" data-cmd="rpmmdformat" data-key="h2" title="插入二级标题">H2</button>
+      <button type="button" class="rpm-tb-btn" data-cmd="rpmmdformat" data-key="h3" title="插入三级标题">H3</button>
+      <button type="button" class="rpm-tb-btn is-bold" data-cmd="rpmmdformat" data-key="bold" title="加粗 (⌘B)">B</button>
+      <button type="button" class="rpm-tb-btn" data-cmd="rpmmdformat" data-key="ul" title="无序列表">${ICONS.list}<span>列表</span></button>
+      <button type="button" class="rpm-tb-btn" data-cmd="rpmmdformat" data-key="ol" title="有序步骤">1. 步骤</button>
+      <button type="button" class="rpm-tb-btn" data-cmd="rpmmdformat" data-key="code" title="行内代码 (⌘E)">${ICONS.code}</button>
+    </div>
+    <span class="rpm-tb-sep" aria-hidden="true"></span>
+    <div class="rpm-md-tb-group">
+      <button type="button" class="rpm-tb-btn is-snippet" data-cmd="rpmmdformat" data-key="dispatch" title="插入 VEECO_DISPATCH 显式派工指令模板">+ 派工指令</button>
+    </div>
+  </div>`;
+}
+
+function _renderTemplatePreviewSheetHtml(activeTpl, { isFs = false } = {}) {
+  if (!activeTpl) return '';
+  const mdHtml = _renderDispatchSkillPreviewHtml(activeTpl.body);
+  return `<div class="rpm-tpl-preview ${isFs ? 'is-fs' : ''}" role="region" aria-label="模板预览：${esc(activeTpl.label)}">
+    <div class="rpm-tpl-preview-head">
+      <div class="rpm-tpl-preview-title">
+        <div class="rpm-tpl-preview-title-row">
+          <span class="rpm-tpl-preview-tag">模板预览</span>
+          <strong>${esc(activeTpl.label)}</strong>
+        </div>
+        <small>${esc(activeTpl.desc)} · 不会覆盖你当前编写的内容</small>
+      </div>
+      <div class="rpm-tpl-preview-acts">
+        <button type="button" class="btn-sm primary" data-cmd="rpmapplyskilltpl" data-key="${esc(activeTpl.key)}">应用模板</button>
+        <button type="button" class="btn-sm btn-ghost" data-cmd="rpmappendskilltpl" data-key="${esc(activeTpl.key)}">追加</button>
+        <button type="button" class="icon-btn-xs" data-cmd="rpmcloseskilltpl" aria-label="返回当前编辑" title="${isFs ? '返回实时预览 (Esc)' : '返回编辑 (Esc)'}">×</button>
+      </div>
+    </div>
+    <div class="rpm-tpl-preview-body md">${mdHtml}</div>
+  </div>`;
+}
+
+function _renderSkillTemplatesStripHtml(st, { isFs = false } = {}) {
+  const activeKey = st.previewTemplateKey || '';
+  const chipsHtml = DISPATCH_SKILL_TEMPLATES.map(tpl => {
+    const isAct = activeKey === tpl.key;
+    return `<button type="button" class="rpm-tpl-chip ${isAct ? 'is-active' : ''}" data-cmd="rpmpreviewskilltpl" data-key="${esc(tpl.key)}" aria-pressed="${isAct}" title="${esc(tpl.desc)}">${esc(tpl.label)}</button>`;
+  }).join('');
+
+  return `<div class="rpm-tpl-strip ${isFs ? 'is-fs' : ''}">
+    <span class="rpm-tpl-lbl">模板</span>
+    <div class="rpm-tpl-chips">${chipsHtml}</div>
+  </div>`;
 }
 
 function renderRoutingProfileModalBody() {
   const wrap = document.getElementById('routingProfileModalBody');
   if (!wrap) return;
   const st = _routingProfileModalState;
-  const r = getProvidersState().routing || {};
-  const otherProfiles = (Array.isArray(r.profiles) ? r.profiles : []).filter(p => p && p.id !== st.editingId);
-  const canComposite = otherProfiles.length >= 1 || st.kind === 'composite';
-  const pickerFn = typeof richPicker === 'function' ? richPicker : null;
-  const stages = Array.isArray(st.stages) && st.stages.length ? st.stages : _defaultRoutingModalStages();
-  if (!st.stages.length) st.stages = stages;
+  st.kind = 'skill_dispatch';
+  _ensureSkillDispatchSeeded(st);
+  const isFs = Boolean(st.skillFullscreen);
 
-  const presetsHtml = (!st.editingId && st.kind !== 'composite')
-    ? `<div class="rpm-presets">
-        <span class="rpm-presets-lbl">快速套用</span>
-        <div class="rpm-presets-row">
-          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'code_delivery' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="code_delivery">代码交付</button>
-          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'research_writing' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="research_writing">调研与写作</button>
-          <button type="button" class="rc-preset-btn ${st.lastPresetKey === 'quick_qa' ? 'is-saved' : ''}" data-cmd="rpmapplypreset" data-key="quick_qa">极速问答</button>
+  if (modal) {
+    modal.classList.add('is-skill-dispatch');
+    modal.classList.toggle('is-skill-fullscreen', isFs);
+  }
+
+  const importSkillPickerHtml = _buildSkillImportPickerHtml(st);
+  const skillText = String(st.dispatchSkill || '');
+  const lineCount = skillText ? skillText.split('\n').length : 0;
+  const activeTpl = st.previewTemplateKey ? _getDispatchSkillTemplate(st.previewTemplateKey) : null;
+  const pool = Array.isArray(st.modelPool) ? st.modelPool : [];
+  const thinkKey = _rpmPoolKey(st.thinkingModel, st.thinkingModelParams);
+
+  if (isFs) {
+    const narrow = typeof window !== 'undefined' && window.innerWidth <= 860;
+    let fsView = ['edit', 'split', 'preview'].includes(st.skillFsView) ? st.skillFsView : 'split';
+    if (narrow && fsView === 'split') fsView = 'edit';
+    const showSidebar = !narrow && st.skillFsSidebarOpen !== false;
+    const previewRendered = _renderDispatchSkillPreviewHtml(skillText);
+    const fsTemplatesHtml = DISPATCH_SKILL_TEMPLATES.map(tpl => {
+      const isAct = st.previewTemplateKey === tpl.key;
+      return `<button type="button" class="rpm-tpl-chip rpm-fs-tpl-item ${isAct ? 'is-active' : ''}" data-cmd="rpmpreviewskilltpl" data-key="${esc(tpl.key)}" aria-pressed="${isAct}">
+        <strong>${esc(tpl.label)}</strong>
+        <small>${esc(tpl.desc)}</small>
+      </button>`;
+    }).join('');
+    const fsModelsHtml = pool.map((item, idx) => {
+      const isThink = _rpmPoolKey(item.agent, item.model_params) === thinkKey;
+      const trigMeta = typeof formatExecCascadeTrigger === 'function'
+        ? formatExecCascadeTrigger(item.agent, item.model_params || {})
+        : { label: item.agent };
+      return `<button type="button" class="rpm-fs-model-item" data-cmd="rpminsertmodelref" data-key="${idx}" title="点击插入模型引用到光标处">
+        <span class="rpm-pool-ico" aria-hidden="true">${_routingChipIcon(item.agent)}</span>
+        <span class="rpm-fs-model-copy">
+          <strong class="truncate">${esc(trigMeta.label || item.agent)}</strong>
+          <small class="truncate">${esc(item.agent)}${isThink ? ' · Thinking' : ''}</small>
+        </span>
+        <span class="rpm-fs-model-plus" aria-hidden="true">+</span>
+      </button>`;
+    }).join('');
+
+    const effectiveView = activeTpl && fsView === 'edit' ? (narrow ? 'preview' : 'split') : fsView;
+    const hideEditor = effectiveView === 'preview';
+    const hidePreview = effectiveView === 'edit';
+
+    wrap.innerHTML = `<div class="rpm-fs-shell">
+      <header class="rpm-fs-bar">
+        <div class="rpm-fs-bar-left">
+          <button type="button" class="btn-sm btn-ghost rpm-fs-back-btn" data-cmd="rpmtoggleskillfs" title="返回调度配置 (Esc)">${ICONS.minimize}<span>返回配置</span></button>
+          <span class="rpm-fs-bar-sep" aria-hidden="true"></span>
+          <strong class="rpm-fs-title">调度 Skill</strong>
+          ${st.name ? `<span class="rc-kind-chip truncate">${esc(st.name)}</span>` : ''}
+          <button type="button" class="btn-sm btn-ghost rpm-fs-sidebar-btn ${showSidebar ? 'is-active' : ''}" data-cmd="rpmtogglefssidebar" aria-pressed="${showSidebar}" title="显示或收起模板与模型侧栏">模板与模型</button>
         </div>
+        <div class="lw-mode-seg rpm-fs-view-seg" role="group" aria-label="编辑视图模式">
+          <button type="button" class="lw-mode-seg-btn ${fsView === 'edit' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="edit" aria-pressed="${fsView === 'edit'}">编辑</button>
+          <button type="button" class="lw-mode-seg-btn rpm-fs-split-btn ${fsView === 'split' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="split" aria-pressed="${fsView === 'split'}">分栏</button>
+          <button type="button" class="lw-mode-seg-btn ${fsView === 'preview' ? 'is-active' : ''}" data-cmd="rpmsetskillfsview" data-key="preview" aria-pressed="${fsView === 'preview'}">预览</button>
+        </div>
+        <div class="rpm-fs-bar-right">
+          <span id="rpmSkillImportSlot" class="rpm-skill-import-slot">${importSkillPickerHtml}</span>
+          <button type="button" class="btn-sm btn-ghost" data-cmd="rpmsyncdispatchskill" title="将当前调度 Skill 保存或同步到本机 Skill 库">存为 Skill</button>
+          <button type="button" class="btn-sm primary" data-cmd="rpmtoggleskillfs">完成</button>
+        </div>
+      </header>
+      ${narrow ? `<div class="rpm-fs-mobile-tpl">${_renderSkillTemplatesStripHtml(st, { isFs: true })}</div>` : ''}
+      <div class="rpm-fs-workspace ${showSidebar ? 'has-sidebar' : ''}">
+        ${showSidebar ? `<aside class="rpm-fs-sidebar" aria-label="模板与快捷插入">
+          <section class="rpm-fs-side-sec">
+            <div class="rpm-fs-side-head"><span>模板快速预览</span><small>点击右侧对比</small></div>
+            <div class="rpm-fs-tpl-list">${fsTemplatesHtml}</div>
+          </section>
+          <section class="rpm-fs-side-sec">
+            <div class="rpm-fs-side-head"><span>模型集合</span><small>点击插入引用</small></div>
+            <div class="rpm-fs-model-list">${fsModelsHtml}</div>
+          </section>
+          <section class="rpm-fs-side-sec">
+            <div class="rpm-fs-side-head"><span>快捷片段</span></div>
+            <div class="rpm-fs-snippet-list">
+              <button type="button" class="rpm-fs-snippet-btn" data-cmd="rpmmdformat" data-key="dispatch">+ 显式派工指令</button>
+              <button type="button" class="rpm-fs-snippet-btn" data-cmd="rpmmdformat" data-key="stages">+ 阶段分工区块</button>
+              <button type="button" class="rpm-fs-snippet-btn" data-cmd="rpmmdformat" data-key="guardrail">+ 边界与安全红线</button>
+            </div>
+          </section>
+        </aside>` : ''}
+        <div class="rpm-fs-main is-view-${effectiveView}">
+          <div class="rpm-fs-editor-pane ${hideEditor ? 'is-pane-hidden' : ''}">
+            ${_renderSkillMdToolbarHtml({ isFs: true })}
+            <textarea id="rpmDispatchSkill" class="rpm-skill-editor is-fs" maxlength="12000" spellcheck="false" placeholder="输入自定义调度 Skill（支持完整 Markdown，如：模型分工原则、何时思考拆解、何时快答直出、输出约束等）">${esc(skillText)}</textarea>
+          </div>
+          <div class="rpm-fs-preview-pane ${hidePreview ? 'is-pane-hidden' : ''}">
+            ${activeTpl
+              ? _renderTemplatePreviewSheetHtml(activeTpl, { isFs: true })
+              : `<div class="rpm-fs-preview-head"><span>Markdown 实时预览</span><small>与左侧同步滚动</small></div>
+                 <div id="rpmSkillMdPreview" class="rpm-fs-preview-body md">${previewRendered}</div>`}
+          </div>
+        </div>
+      </div>
+      <footer class="rpm-fs-foot">
+        <span class="hint">Tab 缩进 · ⌘B 加粗 · ⌘E 代码 · Esc ${activeTpl ? '收起模板预览' : '返回策略配置'}</span>
+        <div class="rpm-fs-foot-right">
+          ${st.dispatchSkillSlug ? `<span class="rc-kind-chip">Skill: ${esc(st.dispatchSkillSlug)}</span>` : ''}
+          <span id="rpmDispatchSkillCount" class="rpm-skill-count">${lineCount} 行 · ${skillText.length} / 12000</span>
+        </div>
+      </footer>
+    </div>`;
+    if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
+    return;
+  }
+
+  const thinkPickerHtml = typeof renderExecCascadePicker === 'function'
+    ? renderExecCascadePicker({
+        id: 'rpmThinkingPicker',
+        name: 'thinking_model',
+        scope: 'profile-modal-thinking',
+        routingSlot: 'thinking_model',
+        agentId: st.thinkingModel || 'claude',
+        modelParams: st.thinkingModelParams || {},
+        hideCustomRouting: true,
+        includeAuto: false,
+        allowOfflineCli: true,
+        title: '默认 Thinking 模型',
+        ariaLabel: '默认 Thinking 模型',
+        align: 'right',
+        extraClass: 'select-pill-form',
+        btnClass: 'ap-form-picker-btn',
+      })
+    : '';
+  const addPoolPickerHtml = typeof renderExecCascadePicker === 'function'
+    ? renderExecCascadePicker({
+        id: 'rpmPoolAddPicker',
+        name: 'pool_add',
+        scope: 'profile-modal-pool-add',
+        routingSlot: 'pool_add',
+        agentId: st.thinkingModel || 'codex',
+        modelParams: {},
+        hideCustomRouting: true,
+        includeAuto: false,
+        allowOfflineCli: true,
+        placeholderLabel: '+ 添加模型',
+        title: '添加模型到集合',
+        ariaLabel: '添加模型到集合',
+        align: 'right',
+        extraClass: 'select-pill-form rpm-pool-add-pill',
+        btnClass: 'ap-form-picker-btn rpm-pool-add-btn',
+      })
+    : '';
+
+  const poolRowsHtml = pool.map((item, idx) => {
+    const isThink = _rpmPoolKey(item.agent, item.model_params) === thinkKey;
+    const trigMeta = typeof formatExecCascadeTrigger === 'function'
+      ? formatExecCascadeTrigger(item.agent, item.model_params || {})
+      : { label: item.agent };
+    return `<div class="rpm-pool-item ${isThink ? 'is-thinking' : ''}">
+      <div class="rpm-pool-row">
+        <div class="rpm-pool-lead">
+          <span class="rpm-pool-ico" aria-hidden="true">${_routingChipIcon(item.agent)}</span>
+          <strong class="truncate">${esc(trigMeta.label || item.agent)}</strong>
+          ${isThink ? '<span class="rpm-think-badge">Thinking</span>' : ''}
+        </div>
+        <div class="rpm-pool-acts">
+          ${!isThink ? `<button type="button" class="btn-sm btn-ghost rpm-set-think-btn" data-cmd="rpmsetthinking" data-key="${idx}">设为 Thinking</button>` : ''}
+          <button type="button" class="icon-btn-xs" data-cmd="rpmrmpoolitem" data-key="${idx}" ${pool.length <= 1 ? 'disabled' : ''} title="${pool.length <= 1 ? '至少保留 1 个模型' : '从模型集合移除'}">×</button>
+        </div>
+      </div>
+      <input class="rpm-pool-note-input" type="text" maxlength="120" value="${esc(item.note || '')}" data-rpm-pool-idx="${idx}" placeholder="备注擅长场景（如 代码实现 / 复杂架构 / 快速问答）">
+    </div>`;
+  }).join('');
+
+  const provNow = getProvidersState();
+  const existingAgents = new Set(pool.map(m => m.agent));
+  const quickCandidates = [];
+  for (const c of (Array.isArray(provNow.cli_agents) ? provNow.cli_agents : [])) {
+    if (c && c.enabled && !existingAgents.has(c.id)) {
+      quickCandidates.push({ id: c.id, label: c.label || c.id });
+    }
+  }
+  for (const p of (Array.isArray(provNow.items) ? provNow.items : [])) {
+    if (p && p.ready && p.agent_id && !existingAgents.has(p.agent_id)) {
+      quickCandidates.push({ id: p.agent_id, label: p.label || p.agent_id });
+    }
+  }
+  const quickAddHtml = quickCandidates.length
+    ? `<div class="rpm-pool-quick-row">
+        <span class="rpm-pool-quick-lbl">快速加入</span>
+        ${quickCandidates.slice(0, 6).map(c => `<button type="button" class="rc-preset-btn rpm-pool-quick-btn" data-cmd="rpmquickaddpool" data-key="${esc(c.id)}">+ ${esc(c.label)}</button>`).join('')}
       </div>`
     : '';
 
-  const modeSegHtml = `<div class="rpm-field">
-      <span class="rpm-lbl">调度方式</span>
-      <div class="lw-mode-seg rpm-mode-seg" role="group" aria-label="调度方式">
-        <button type="button" class="lw-mode-seg-btn ${st.kind === 'orchestrator' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="orchestrator" aria-pressed="${st.kind === 'orchestrator'}">统筹 + 执行</button>
-        <button type="button" class="lw-mode-seg-btn ${st.kind === 'pipeline' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="pipeline" aria-pressed="${st.kind === 'pipeline'}">多环节分工</button>
-        <button type="button" class="lw-mode-seg-btn ${st.kind === 'auto' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="auto" aria-pressed="${st.kind === 'auto'}">一句话规则</button>
-        ${canComposite ? `<button type="button" class="lw-mode-seg-btn ${st.kind === 'composite' ? 'is-active' : ''}" data-cmd="rpmsetkind" data-key="composite" aria-pressed="${st.kind === 'composite'}">多策略组合</button>` : ''}
-      </div>
-    </div>`;
+  const modalSkillView = st.modalSkillView === 'preview' ? 'preview' : 'edit';
+  const showSkillEditor = !activeTpl && modalSkillView === 'edit';
+  const showSkillPreview = !activeTpl && modalSkillView === 'preview';
+  const previewRendered = _renderDispatchSkillPreviewHtml(skillText);
+  const saveLabel = st.applyTarget ? '保存并使用' : (st.editingId ? '保存修改' : '保存调度');
 
-  let bodyHtml = '';
-  if (st.kind === 'orchestrator') {
-    const orchPickerHtml = typeof renderExecCascadePicker === 'function'
-      ? renderExecCascadePicker({
-          id: 'rpmOrchPicker',
-          name: 'orchestrator',
-          scope: 'profile-modal-orch',
-          routingSlot: 'orchestrator',
-          agentId: st.orchestrator || 'auto',
-          modelParams: st.orchestratorParams || {},
-          hideCustomRouting: true,
-          includeAuto: true,
-          allowOfflineCli: true,
-          title: '统筹引擎 (Orchestrator)',
-          ariaLabel: '统筹引擎',
-          align: 'right',
-          extraClass: 'select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-        })
-      : '';
-    const execPickerHtml = typeof renderExecCascadePicker === 'function'
-      ? renderExecCascadePicker({
-          id: 'rpmExecPicker',
-          name: 'executor',
-          scope: 'profile-modal-exec',
-          routingSlot: 'executor',
-          agentId: st.executor || 'auto',
-          modelParams: st.executorParams || {},
-          hideCustomRouting: true,
-          includeAuto: true,
-          allowOfflineCli: true,
-          title: '执行引擎 (Executor)',
-          ariaLabel: '执行引擎',
-          align: 'right',
-          extraClass: 'select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-        })
-      : '';
-    const fbPickerHtml = typeof renderExecCascadePicker === 'function'
-      ? renderExecCascadePicker({
-          id: 'rpmFallbackPicker',
-          name: 'executor_fallback',
-          scope: 'profile-modal-fallback',
-          routingSlot: 'executor_fallback',
-          agentId: st.executorFallback || 'auto',
-          modelParams: st.executorFallbackParams || {},
-          hideCustomRouting: true,
-          includeAuto: true,
-          includeNone: true,
-          allowOfflineCli: true,
-          title: '执行备选顺延',
-          ariaLabel: '执行备选顺延',
-          align: 'right',
-          extraClass: 'is-block select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-        })
-      : '';
-    bodyHtml = `<div class="rpm-orch-card">
-        <div class="rpm-orch-row">
-          <div class="rpm-orch-copy">
-            <strong>统筹引擎（Orchestrator）</strong>
-            <small>负责规划方案、做关键决策并验收结果。建议选推理能力强的引擎。</small>
-          </div>
-          <div class="rpm-orch-ctrl">${orchPickerHtml}</div>
-        </div>
-        <div class="rpm-orch-row">
-          <div class="rpm-orch-copy">
-            <strong>执行引擎（Executor）</strong>
-            <small>负责检索、改代码、跑工具与测试。可选更快或更省成本的引擎。</small>
-          </div>
-          <div class="rpm-orch-ctrl">${execPickerHtml}</div>
-        </div>
-      </div>
-      <details class="rpm-adv-fold" id="rpmAdvFold" ${st.advOpen ? 'open' : ''}>
-        <summary><span>更多选项</span><small>备选顺延 · 短任务先规划</small></summary>
-        <div class="rpm-adv-body">
-          <div class="rpm-adv-row">
-            <div class="rpm-adv-copy">
-              <strong>执行备选顺延</strong>
-              <small>主执行离线或忙时自动接力</small>
+  wrap.innerHTML = `<div class="rpm-studio-shell">
+    <div class="rpm-studio-grid">
+      <div class="rpm-config-pane">
+        <label class="rpm-field">
+          <span class="rpm-lbl">调度名称</span>
+          <input id="routingProfileName" type="text" maxlength="36" value="${esc(st.name || '')}" placeholder="如：深度研发调度、极速问答、日常全能" autofocus>
+        </label>
+        <div class="rpm-think-card">
+          <div class="rpm-think-row">
+            <div class="rpm-think-copy">
+              <strong>默认 Thinking 模型</strong>
+              <small>负责读 Skill、拆解派工与复核</small>
             </div>
-            <div class="rpm-adv-ctrl">${fbPickerHtml}</div>
-          </div>
-          <div class="rpm-adv-row">
-            <div class="rpm-adv-copy">
-              <strong>短任务也先走统筹规划</strong>
-              <small>关闭后，简单提问直接交给执行引擎直出</small>
-            </div>
-            <button type="button" role="switch" aria-checked="${st.briefPlan ? 'true' : 'false'}" aria-label="短任务也先走统筹规划" class="ap-switch ${st.briefPlan ? 'is-on' : ''}" data-cmd="rpmtogglebriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+            <div class="rpm-think-ctrl">${thinkPickerHtml}</div>
           </div>
         </div>
-      </details>`;
-  } else if (st.kind === 'pipeline') {
-    const roleChoices = [
-      ['plan', '思考'],
-      ['execute', '执行'],
-      ['review', '验收'],
-    ];
-    const stageRowsHtml = stages.map((sc, idx) => {
-      const roleInfo = ROUTING_ROLE_META[sc.role] || ROUTING_ROLE_META.execute;
-      const isEditingStage = st.editingStageId === sc.id;
-      const pickerHtml = typeof renderExecCascadePicker === 'function'
-        ? renderExecCascadePicker({
-            id: `rpmStagePicker_${sc.id}`,
-            name: 'agent',
-            scope: 'profile-modal-stage',
-            routingSlot: sc.id,
-            agentId: sc.agent || 'auto',
-            modelParams: sc.model_params || {},
-            hideCustomRouting: true,
-            includeAuto: true,
-            allowOfflineCli: true,
-            title: sc.name,
-            ariaLabel: sc.name,
-            align: 'right',
-            extraClass: 'is-block select-pill-form',
-            btnClass: 'ap-form-picker-btn',
-          })
-        : '';
-      const subEditHtml = isEditingStage
-        ? `<div class="rpm-stage-sub">
-            <div class="rpm-stage-sub-grid">
-              <label class="rpm-sub-field">
-                <span>环节名称</span>
-                <input id="rpmStageName_${esc(sc.id)}" type="text" maxlength="24" value="${esc(sc.name || '')}" data-rpm-stage-id="${esc(sc.id)}" data-rpm-stage-field="name" placeholder="如：安全审查">
-              </label>
-              <div class="rpm-sub-field">
-                <span>类型</span>
-                <div class="rc-role-seg" role="group" aria-label="环节类型">
-                  ${roleChoices.map(([rk, rlbl]) => `<button type="button" class="rc-role-opt ${sc.role === rk ? 'is-active' : ''}" data-cmd="rpmsetstagerole" data-key="${esc(sc.id)}:${rk}">${esc(rlbl)}</button>`).join('')}
-                </div>
+        <div class="rpm-field rpm-pool-section">
+          <div class="rpm-lbl-row">
+            <span class="rpm-lbl">模型集合（${pool.length}/16）</span>
+            ${pool.length < 16 ? `<div class="rpm-pool-add-wrap">${addPoolPickerHtml}</div>` : ''}
+          </div>
+          <div class="rpm-pool-list">${poolRowsHtml}</div>
+          ${quickAddHtml}
+        </div>
+        <details class="rpm-adv-fold" id="rpmAdvFold" ${st.advOpen ? 'open' : ''}>
+          <summary><span>更多选项</span><small>Thinking 预拆解与复核</small></summary>
+          <div class="rpm-adv-body">
+            <div class="rpm-adv-row">
+              <div class="rpm-adv-copy">
+                <strong>多模型时先由 Thinking 模型思考调度与复核</strong>
+                <small>关闭后跳过前置规划，直接按 Skill 选型一步执行</small>
               </div>
+              <button type="button" role="switch" aria-checked="${st.briefPlan ? 'true' : 'false'}" aria-label="多模型时先由 Thinking 模型思考调度与复核" class="ap-switch ${st.briefPlan ? 'is-on' : ''}" data-cmd="rpmtogglebriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
             </div>
-            <label class="rpm-sub-field">
-              <span>职责说明（可选）</span>
-              <input id="rpmStageDuty_${esc(sc.id)}" type="text" maxlength="160" value="${esc(sc.duty || '')}" data-rpm-stage-id="${esc(sc.id)}" data-rpm-stage-field="duty" placeholder="如：重点检查边界用例与权限安全">
-            </label>
-          </div>`
-        : '';
-      return `<div class="rpm-stage-item ${isEditingStage ? 'is-editing' : ''}">
-        <div class="rpm-stage-row">
-          <div class="rpm-stage-lead">
-            <span class="rc-step-badge">${idx + 1}</span>
-            <strong class="truncate">${esc(sc.name || roleInfo.label)}</strong>
-            <span class="rc-role-tag">${esc(sc.role_label || roleInfo.label)}</span>
           </div>
-          <div class="rpm-stage-picker">${pickerHtml}</div>
-          <div class="rpm-stage-acts">
-            <button type="button" class="icon-btn-xs" data-cmd="rpmtogglestageedit" data-key="${esc(sc.id)}" title="${isEditingStage ? '收起环节编辑' : '修改环节名称或职责'}">${ICONS.compose}</button>
-            ${stages.length > 1 ? `<button type="button" class="icon-btn-xs" data-cmd="rpmremovestage" data-key="${esc(sc.id)}" title="移除此环节">×</button>` : ''}
-          </div>
-        </div>
-        ${subEditHtml}
-      </div>`;
-    }).join('');
-
-    const fbPickerHtml = typeof renderExecCascadePicker === 'function'
-      ? renderExecCascadePicker({
-          id: 'rpmFallbackPicker',
-          name: 'executor_fallback',
-          scope: 'profile-modal-fallback',
-          routingSlot: 'executor_fallback',
-          agentId: st.executorFallback || 'auto',
-          modelParams: st.executorFallbackParams || {},
-          hideCustomRouting: true,
-          includeAuto: true,
-          includeNone: true,
-          allowOfflineCli: true,
-          title: '执行备选顺延',
-          ariaLabel: '执行备选顺延',
-          align: 'right',
-          extraClass: 'is-block select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-        })
-      : '';
-
-    bodyHtml = `<div class="rpm-field">
-        <div class="rpm-lbl-row">
-          <span class="rpm-lbl">各环节交给谁</span>
-          ${stages.length < 8 ? `<button type="button" class="btn-sm btn-ghost" data-cmd="rpmaddstage">+ 添加环节</button>` : ''}
-        </div>
-        <div class="rpm-stage-list">${stageRowsHtml}</div>
+        </details>
       </div>
-      <details class="rpm-adv-fold" id="rpmAdvFold" ${st.advOpen ? 'open' : ''}>
-        <summary><span>更多选项</span><small>备选顺延 · 短任务先规划</small></summary>
-        <div class="rpm-adv-body">
-          <div class="rpm-adv-row">
-            <div class="rpm-adv-copy">
-              <strong>执行备选顺延</strong>
-              <small>主执行离线或忙时自动接力</small>
+      <div class="rpm-skill-pane">
+        <div class="rpm-skill-topbar">
+          <div class="rpm-skill-topbar-left">
+            <span class="rpm-lbl">调度 Skill</span>
+            <div class="lw-mode-seg rpm-skill-view-seg" role="group" aria-label="Skill 视图">
+              <button type="button" class="lw-mode-seg-btn ${modalSkillView === 'edit' && !activeTpl ? 'is-active' : ''}" data-cmd="rpmsetmodalskillview" data-key="edit" aria-pressed="${modalSkillView === 'edit' && !activeTpl}">编辑</button>
+              <button type="button" class="lw-mode-seg-btn ${modalSkillView === 'preview' && !activeTpl ? 'is-active' : ''}" data-cmd="rpmsetmodalskillview" data-key="preview" aria-pressed="${modalSkillView === 'preview' && !activeTpl}">预览</button>
             </div>
-            <div class="rpm-adv-ctrl">${fbPickerHtml}</div>
           </div>
-          <div class="rpm-adv-row">
-            <div class="rpm-adv-copy">
-              <strong>短任务也先走思考规划</strong>
-              <small>关闭后，简单提问直接跳过拆解环节</small>
-            </div>
-            <button type="button" role="switch" aria-checked="${st.briefPlan ? 'true' : 'false'}" aria-label="短任务也先走思考规划" class="ap-switch ${st.briefPlan ? 'is-on' : ''}" data-cmd="rpmtogglebriefplan"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+          <div class="rpm-skill-acts">
+            <span id="rpmSkillImportSlot" class="rpm-skill-import-slot">${importSkillPickerHtml}</span>
+            <button type="button" class="btn-sm btn-ghost" data-cmd="rpmsyncdispatchskill" title="将当前调度 Skill 保存或同步到本机 Skill 库">存为 Skill</button>
+            <button type="button" class="btn-sm btn-ghost rpm-skill-fs-btn" data-cmd="rpmtoggleskillfs" title="进入全屏分栏编辑器">${ICONS.expand}<span>全屏</span></button>
           </div>
         </div>
-      </details>`;
-  } else if (st.kind === 'auto') {
-    const tiers = [
-      ['balanced', '均衡', '推荐', '自动权衡质量与速度'],
-      ['quality', '质量优先', '', '优先强模型与完整拆解'],
-      ['fast', '极速省钱', '', '短问直出，优先轻量快模型'],
-    ];
-    bodyHtml = `<div class="rpm-field">
-        <span class="rpm-lbl">优先倾向</span>
-        <div class="rc-strategy-row rpm-tier-row" role="group" aria-label="智能调度档位">
-          ${tiers.map(([k, lbl, rec, tip]) => `<button type="button" class="rc-strat-pill ${st.strategy === k ? 'is-active' : ''}" data-cmd="rpmsetstrategy" data-key="${k}" aria-pressed="${st.strategy === k}">
-            <strong><span>${esc(lbl)}${rec ? `<span class="rc-strat-rec">${esc(rec)}</span>` : ''}</span></strong>
-            <small>${esc(tip)}</small>
-          </button>`).join('')}
+        ${_renderSkillTemplatesStripHtml(st, { isFs: false })}
+        ${showSkillEditor ? _renderSkillMdToolbarHtml({ isFs: false }) : ''}
+        <div class="rpm-skill-canvas">
+          <textarea id="rpmDispatchSkill" class="rpm-skill-editor ${showSkillEditor ? '' : 'is-pane-hidden'}" maxlength="12000" spellcheck="false" placeholder="输入自定义调度 Skill（支持完整 Markdown，如：模型分工原则、何时思考拆解、何时快答直出、输出约束等）">${esc(skillText)}</textarea>
+          ${showSkillPreview ? `<div id="rpmSkillMdPreview" class="rpm-skill-md-preview md">${previewRendered}</div>` : ''}
+          ${activeTpl ? _renderTemplatePreviewSheetHtml(activeTpl, { isFs: false }) : ''}
+        </div>
+        <div class="rpm-skill-foot">
+          <span class="hint">Tab 缩进 · ⌘B 加粗 · ⌘↵ 保存</span>
+          <span class="rpm-skill-meta">
+            ${st.dispatchSkillSlug ? `<span class="rc-kind-chip">Skill: ${esc(st.dispatchSkillSlug)}</span>` : ''}
+            <span id="rpmDispatchSkillCount" class="rpm-skill-count">${lineCount} 行 · ${skillText.length} / 12000</span>
+          </span>
         </div>
       </div>
-      <label class="rpm-field">
-        <span class="rpm-lbl">一句话规则（可选）</span>
-        <textarea id="rpmNlPref" rows="2" placeholder="例：改代码优先 Codex，写方案用 Claude，简单问答用 DeepSeek">${esc(st.nlPreference || '')}</textarea>
-      </label>`;
-  } else {
-    const compMode = st.composeMode === 'chain' ? 'chain' : 'route';
-    const items = Array.isArray(st.composeItems) ? st.composeItems : [];
-    const domOpts = [
-      ['any', '通用兜底'],
-      ['code', '代码与研发'],
-      ['analysis', '方案与长文'],
-      ['browser', '桌面与浏览器'],
-      ['vision', '多模态读图'],
-      ['quick', '短问直出'],
-    ];
-    const profOpts = otherProfiles.map(p => ({ value: p.id, label: p.name }));
-    const rowsHtml = items.map((ci, idx) => {
-      const selProfOpts = profOpts.map(o => ({ ...o, selected: o.value === ci.profile_id }));
-      const selDomOpts = domOpts.map(([v, l]) => ({ value: v, label: l, selected: v === (ci.domain || 'any') }));
-      return `<div class="rc-compose-row">
-        <span class="rc-compose-idx">${idx + 1}</span>
-        <div class="rc-compose-col is-prof">${pickerFn ? pickerFn({
-          id: `rpmCompProf_${idx}`,
-          title: '选择子策略',
-          ariaLabel: '选择子策略',
-          layout: 'compact',
-          extraClass: 'is-block select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-          options: selProfOpts,
-        }) : ''}</div>
-        ${compMode === 'route' ? `<div class="rc-compose-col is-dom">${pickerFn ? pickerFn({
-          id: `rpmCompDom_${idx}`,
-          title: '命中场景',
-          ariaLabel: '命中场景',
-          layout: 'compact',
-          extraClass: 'is-block select-pill-form',
-          btnClass: 'ap-form-picker-btn',
-          options: selDomOpts,
-        }) : ''}</div>
-        <input id="rpmCompCond_${idx}" class="rc-compose-cond" type="text" value="${esc(ci.condition || '')}" placeholder="关键词（可选）">` : ''}
-        <div class="rc-compose-row-acts">
-          <button type="button" class="icon-btn-xs" data-cmd="rpmmovecompose" data-key="${idx}:-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
-          <button type="button" class="icon-btn-xs" data-cmd="rpmmovecompose" data-key="${idx}:1" ${idx === items.length - 1 ? 'disabled' : ''} title="下移">↓</button>
-          <button type="button" class="icon-btn-xs" data-cmd="rpmrmcompose" data-key="${idx}" title="移除">×</button>
-        </div>
-      </div>`;
-    }).join('');
-    bodyHtml = `<div class="rpm-field">
-        <div class="rc-compose-head">
-          <div class="lw-mode-seg" role="group" aria-label="组合方式">
-            <button type="button" class="lw-mode-seg-btn ${compMode === 'route' ? 'is-active' : ''}" data-cmd="rpmsetcomposemode" data-key="route">按场景分发</button>
-            <button type="button" class="lw-mode-seg-btn ${compMode === 'chain' ? 'is-active' : ''}" data-cmd="rpmsetcomposemode" data-key="chain">顺序串联</button>
-          </div>
-          <button type="button" class="btn-sm" data-cmd="rpmaddcompose" ${(!otherProfiles.length || items.length >= 8) ? 'disabled' : ''}>+ 添加子策略</button>
-        </div>
-        <div class="rc-compose-list">${rowsHtml || '<div class="hint">点击「+ 添加子策略」编排已有策略</div>'}</div>
-      </div>`;
-  }
-
-  const saveLabel = st.applyTarget ? '保存并使用' : (st.editingId ? '保存修改' : '保存策略');
-  wrap.innerHTML = `<div class="rpm-wrap">
-    ${presetsHtml}
-    <label class="rpm-field">
-      <span class="rpm-lbl">策略名称</span>
-      <input id="routingProfileName" type="text" maxlength="36" value="${esc(st.name || '')}" placeholder="如：代码深度交付、周报写作" autofocus>
-    </label>
-    ${modeSegHtml}
-    ${bodyHtml}
+    </div>
     <div class="rpm-foot">
       <div class="rpm-foot-left">
-        ${st.editingId ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(st.editingId)}">删除策略</button>` : ''}
+        ${st.editingId ? `<button type="button" class="btn-sm btn-danger-ghost" data-cmd="deleteroutingprofile" data-key="${esc(st.editingId)}">删除调度</button>` : '<span class="hint">运行时直接注入 Thinking 与执行模型，随时可改</span>'}
       </div>
       <div class="rpm-foot-right">
         <button type="button" class="btn-sm subtle" data-cmd="closemodal">取消</button>
@@ -1313,9 +1593,10 @@ function renderRoutingPolicySection(opts = {}) {
   const profRowsHtml = profilesList.length
     ? `<div class="rc-prof-list">${profilesList.map(pr => {
         const isComp = pr.kind === 'composite';
+        const isSkill = pr.kind === 'skill_dispatch';
         const isOrch = pr.kind === 'orchestrator';
-        const isAuto = !isComp && !isOrch && pr.mode === 'auto';
-        const kindTag = isComp ? '多策略组合' : (isOrch ? '统筹 + 执行' : (isAuto ? '一句话规则' : '分工流水线'));
+        const isAuto = !isComp && !isOrch && !isSkill && pr.mode === 'auto';
+        const kindTag = isSkill ? 'Skill 调度' : (isComp ? '多策略组合' : (isOrch ? '统筹 + 执行' : (isAuto ? '一句话规则' : '分工流水线')));
         const summaryTxt = pr.summary || (pr.mode === 'auto' ? (pr.nl_preference || '智能自动选路') : '按环节派工');
         return `<div class="rc-prof-row">
           <div class="rc-prof-info">
@@ -1332,20 +1613,20 @@ function renderRoutingPolicySection(opts = {}) {
         </div>`;
       }).join('')}</div>`
     : `<div class="rc-prof-empty">
-        <span class="hint">保存常用方案后可在输入框一键切换</span>
+        <span class="hint">也可直接在聊天输入框的模型下拉顶部点击「添加自定义调度」</span>
         <div class="rc-prof-empty-presets">
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="code_delivery">+ 代码交付</button>
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="research_writing">+ 调研与写作</button>
-          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="quick_qa">+ 极速问答</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="general">+ 通用全能</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="code_delivery">+ 深度研发</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="research_writing">+ 调研写作</button>
+          <button type="button" class="rc-preset-btn" data-cmd="newroutingprofilepreset" data-key="fast_cost">+ 极速省钱</button>
         </div>
       </div>`;
 
   const profilesCardHtml = `<div class="rc-profiles-card">
     <div class="rc-profiles-card-head">
-      <strong>自定义调度策略${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
+      <strong>自定义调度${profilesList.length ? ` (${profilesList.length})` : ''}</strong>
       <div class="rc-profiles-acts">
-        ${profilesList.length ? `<button type="button" class="btn-sm btn-ghost" data-cmd="newcompositeprofile">组合多策略</button>` : ''}
-        <button type="button" class="btn-sm ${profilesList.length ? '' : 'primary'}" data-cmd="newroutingprofile">+ 新建策略</button>
+        <button type="button" class="btn-sm ${profilesList.length ? '' : 'primary'}" data-cmd="newroutingprofile">+ 新建自定义调度</button>
       </div>
     </div>
     ${profRowsHtml}
@@ -1976,14 +2257,17 @@ function renderProviderHubSection(opts = {}) {
     return `<div class="lw-local-runtime-box">
       <div class="lw-subsec-head">
         <strong>本机推理引擎 (${detectedRuntimes.length})</strong>
-        <small>检测到本机 Ollama / oMLX，点「接入」填端口与可选密钥即可使用</small>
+        <small>已自动发现本机模型服务，支持一键接入或在「独立模型」管理</small>
       </div>
       <div class="lw-local-runtime-list">
         ${detectedRuntimes.map(lm => {
-          const cnt = Array.isArray(lm.models) ? lm.models.length : 0;
-          const runText = lm.running ? '运行中' : '已安装（未运行）';
-          const cntText = cnt ? ` · 发现 ${cnt} 个模型` : '';
-          const authText = lm.auth_required ? ' · 需本地 API Key' : ' · 本机免 Key';
+          const models = Array.isArray(lm.models) ? lm.models.filter(Boolean) : [];
+          const cnt = models.length;
+          const runText = lm.running ? '运行中' : '未启动';
+          const cntText = cnt === 1 ? ` · ${models[0]}` : (cnt > 1 ? ` · ${cnt} 个模型` : '');
+          const authText = lm.auth_required ? ' · 需本地 Key' : ' · 免 Key';
+          const canOneClick = Boolean(lm.running && cnt > 0 && !lm.auth_required);
+          const isBusy = onboardingUi.quickConnectingPreset === lm.preset;
           return `<div class="lw-local-runtime-row">
             <div class="lw-local-runtime-meta">
               <div class="lw-local-runtime-title">
@@ -1992,7 +2276,9 @@ function renderProviderHubSection(opts = {}) {
               </div>
               <small>${esc(lm.base_url)}${cntText}${authText}</small>
             </div>
-            <button type="button" class="btn-sm" data-cmd="connectlocalruntime" data-key="${esc(lm.preset)}">接入</button>
+            ${canOneClick
+              ? `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(lm.preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '接入中…' : '一键接入'}</button>`
+              : `<button type="button" class="btn-sm" data-cmd="connectlocalruntime" data-key="${esc(lm.preset)}">${lm.running ? '填入密钥' : '手动配置'}</button>`}
           </div>`;
         }).join('')}
       </div>
@@ -2277,13 +2563,72 @@ function openAgentOnboardModal(initialTab = 'scan') {
   }
 }
 
+async function refreshLocalModelDiscovery(force = false, opts = {}) {
+  if (onboardingUi.localModelsScanBusy) return null;
+  if (!force && onboardingUi.localModelsScanned && Array.isArray(onboardingUi.scanResult?.local_models)) {
+    return onboardingUi.scanResult.local_models;
+  }
+  onboardingUi.localModelsScanBusy = true;
+  if (modal?.open && document.getElementById('launchWizardBody') && typeof renderLaunchWizardBody === 'function') renderLaunchWizardBody();
+  else if (typeof render === 'function') render();
+  try {
+    let res = null;
+    try {
+      res = await api('/api/providers/agents/custom', { action: 'scan_local_models' });
+    } catch {
+      res = await api('/api/providers/agents/custom', { action: 'scan' });
+    }
+    const list = Array.isArray(res?.local_models) ? res.local_models : [];
+    const prev = onboardingUi.scanResult && typeof onboardingUi.scanResult === 'object'
+      ? onboardingUi.scanResult
+      : { agents: [], env_hints: [] };
+    onboardingUi.scanResult = { ...prev, local_models: list };
+    onboardingUi.localModelsScanned = true;
+    onboardingUi.quickConnectError = null;
+    if (opts.notify && typeof toast === 'function') {
+      const liveCnt = list.filter(x => x && x.running).length;
+      toast(liveCnt ? `扫描完成：发现 ${liveCnt} 个运行中的本机模型服务` : (list.length ? `发现 ${list.length} 个已安装服务（未启动）` : '扫描完成，暂未发现本机模型服务'));
+    }
+    return list;
+  } catch (err) {
+    if (opts.notify && typeof fail === 'function') fail(err);
+    return null;
+  } finally {
+    onboardingUi.localModelsScanBusy = false;
+    if (modal?.open && document.getElementById('launchWizardBody') && typeof renderLaunchWizardBody === 'function') renderLaunchWizardBody();
+    else if (typeof render === 'function') render();
+  }
+}
+
+function normalizeLocalEndpointUrl(url) {
+  return String(url || '').trim().toLowerCase().replace(/\/+$/, '');
+}
+
+function findConfiguredMatchForLocalRuntime(lm, configuredItems) {
+  if (!lm || !Array.isArray(configuredItems) || !configuredItems.length) return null;
+  const targetUrl = normalizeLocalEndpointUrl(lm.base_url);
+  const presetSlug = String(lm.preset || '').trim().toLowerCase();
+  const byUrl = targetUrl
+    ? configuredItems.find(p => normalizeLocalEndpointUrl(p.base_url) === targetUrl)
+    : null;
+  if (byUrl) return byUrl;
+  if (presetSlug) {
+    return configuredItems.find(p => p.id === `conn_${presetSlug}` || String(p.id || '').startsWith(`conn_${presetSlug}_`)) || null;
+  }
+  return null;
+}
+
 function renderStandaloneModelsSection(opts = {}) {
   const compact = Boolean(opts.compact);
+  const hideHeader = Boolean(opts.hideHeader);
   const prov = getProvidersState();
   const items = Array.isArray(prov.items) ? prov.items : [];
   const gatewayPresets = Array.isArray(prov.gateway_presets) ? prov.gateway_presets : [];
   const activePid = activeWizardProviderId();
   const draft = onboardingUi.newConnectionDraft;
+  const draftModels = draft
+    ? Array.from(new Set([...(Array.isArray(draft.models) ? draft.models : []), draft.default_model].filter(Boolean)))
+    : [];
   const cur = (activePid === '__new__' && draft)
     ? {
         id: '__new__',
@@ -2292,7 +2637,7 @@ function renderStandaloneModelsSection(opts = {}) {
         custom_connection: true,
         base_url: draft.base_url || '',
         model: draft.default_model || '',
-        models: draft.default_model ? [draft.default_model] : [],
+        models: draftModels,
         pinned_models: [],
         key_optional: Boolean(draft.key_optional),
         key_configured: false,
@@ -2307,28 +2652,11 @@ function renderStandaloneModelsSection(opts = {}) {
   const pinnedList = Array.isArray(onboardingUi.draftPinnedModels) ? onboardingUi.draftPinnedModels : (Array.isArray(cur.pinned_models) ? cur.pinned_models : []);
   const formOpen = Boolean(onboardingUi.modelFormOpen);
 
-  const headHtml = `<div class="lw-model-head">
-    <div class="lw-subhead">
-      <div>
-        <div class="lw-model-title-row">
-          <strong>${configuredItems.length ? `已添加独立模型 (${configuredItems.length})` : '独立模型 API'}</strong>
-        </div>
-        <small>${configuredItems.length ? '开启开关即可参与派工；支持自定义协议、上下文窗口、采样参数与额外请求头/体' : '默认不自动扫描环境变量与未接入端口，需手动添加接口后启用'}</small>
-      </div>
-    </div>
-    ${formOpen
-      ? `<button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起表单</button>`
-      : `<button type="button" class="btn-sm primary" data-cmd="openmodelform">+ 添加独立模型</button>`}
-  </div>`;
-
-  const gatewayStripHtml = gatewayPresets.length && (formOpen || configuredItems.length === 0)
-    ? `<div class="lw-gateway-strip">
-        <span class="lw-gateway-lbl">快速模板：</span>
-        <div class="lw-gateway-chips">
-          ${gatewayPresets.map(gp => `<button type="button" class="rc-preset-btn ${activePid === '__new__' && draft?.id === gp.id ? 'is-saved' : ''}" data-cmd="startnewmodelconn" data-key="${esc(gp.id)}" title="${esc(gp.hint || '')}">+ ${esc(gp.label)}</button>`).join('')}
-        </div>
-      </div>`
-    : '';
+  const detectedRuntimes = Array.isArray(onboardingUi.scanResult?.local_models)
+    ? onboardingUi.scanResult.local_models.filter(lm => lm && (lm.installed || lm.running))
+    : [];
+  const runningRuntimes = detectedRuntimes.filter(lm => lm.running);
+  const scanBusy = Boolean(onboardingUi.localModelsScanBusy || onboardingUi.scanBusy);
 
   const protoLabelMap = {
     openai: 'OpenAI Chat',
@@ -2337,43 +2665,181 @@ function renderStandaloneModelsSection(opts = {}) {
     gemini: 'Gemini 原生',
   };
 
+  const headHtml = hideHeader ? '' : `<div class="lw-model-head">
+    <div class="lw-subhead">
+      <div>
+        <div class="lw-model-title-row">
+          <strong>${configuredItems.length ? `独立模型 (${configuredItems.length})` : '独立模型'}</strong>
+        </div>
+        <small>优先自动发现本机模型一键接入；云端 API 可按需手动添加</small>
+      </div>
+    </div>
+    <div class="lw-model-head-acts">
+      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${ICONS.refresh}<span>${scanBusy ? '扫描中…' : '重新扫描'}</span></button>
+      ${formOpen
+        ? `<button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起表单</button>`
+        : `<button type="button" class="btn-sm" data-cmd="openmodelform">+ 手动配置</button>`}
+    </div>
+  </div>`;
+
   const activeListHtml = configuredItems.length
-    ? `<div class="lw-model-active-list">${configuredItems.map(p => {
-        const wOn = Boolean(p.worker_enabled);
-        const nextFlag = wOn ? '0' : '1';
-        const pPinnedCount = Array.isArray(p.pinned_models) ? p.pinned_models.filter(x => x && x !== p.model).length : 0;
-        const pProto = protoLabelMap[p.protocol || 'openai'] || 'OpenAI Chat';
-        return `<div class="lw-agent-card ${wOn ? 'is-on' : ''}">
-          <div class="lw-agent-main-row">
-            <div class="lw-agent-lead">
-              <span class="lw-agent-ico" aria-hidden="true">${vIcon(p.id, p.model, p.base_url)}</span>
-              <div class="lw-agent-meta">
-                <div class="lw-agent-title-row">
-                  <strong>${esc(p.label)}</strong>
-                  <span class="chip">${esc(pProto)}</span>
-                  ${pPinnedCount ? `<span class="chip">+${pPinnedCount} 画布模型</span>` : ''}
-                  <span class="lw-agent-state ${wOn ? 'is-on' : ''}">${wOn ? '可派工' : '未派工'}</span>
+    ? `<div class="lw-model-sec">
+        <div class="lw-subsec-head">
+          <strong>已接入模型 (${configuredItems.length})</strong>
+          <small>打开开关即可直接派工</small>
+        </div>
+        <div class="lw-model-active-list">${configuredItems.map(p => {
+          const wOn = Boolean(p.worker_enabled);
+          const nextFlag = wOn ? '0' : '1';
+          const pPinnedCount = Array.isArray(p.pinned_models) ? p.pinned_models.filter(x => x && x !== p.model).length : 0;
+          const pProto = protoLabelMap[p.protocol || 'openai'] || 'OpenAI Chat';
+          return `<div class="lw-agent-card ${wOn ? 'is-on' : ''}">
+            <div class="lw-agent-main-row">
+              <div class="lw-agent-lead">
+                <span class="lw-agent-ico" aria-hidden="true">${vIcon(p.id, p.model, p.base_url)}</span>
+                <div class="lw-agent-meta">
+                  <div class="lw-agent-title-row">
+                    <strong>${esc(p.label)}</strong>
+                    <span class="chip">${esc(pProto)}</span>
+                    ${pPinnedCount ? `<span class="chip">+${pPinnedCount} 模型</span>` : ''}
+                    <span class="lw-agent-state ${wOn ? 'is-on' : ''}">${wOn ? '可派工' : '未派工'}</span>
+                  </div>
+                  <small>${esc(p.model)}${p.context_window ? ` · ${esc(String(p.context_window).toUpperCase())}` : ''}${p.key_masked ? ` · Key ${esc(p.key_masked)}` : ''}${p.verified_at ? ' · 已验通' : ''}</small>
                 </div>
-                <small>${esc(p.model)}${p.context_window ? ` · ${esc(String(p.context_window).toUpperCase())}` : ''}${p.key_masked ? ` · Key ${esc(p.key_masked)}` : ''}${p.verified_at ? ' · 已验通' : ''}</small>
+              </div>
+              <div class="lw-agent-ctrl lw-model-row-ctrl">
+                <button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(p.id)}">编辑</button>
+                <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deleteprovider" data-key="${esc(p.id)}" title="移除 ${esc(p.label)}" aria-label="移除 ${esc(p.label)}">×</button>
+                <button type="button" role="switch" aria-checked="${wOn ? 'true' : 'false'}" aria-label="独立派工开关 ${esc(p.label)}" class="ap-switch ${wOn ? 'is-on' : ''}" data-cmd="togglemodelworker" data-key="${esc(p.id)}:${nextFlag}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
               </div>
             </div>
-            <div class="lw-agent-ctrl lw-model-row-ctrl">
-              <button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(p.id)}">编辑</button>
-              <button type="button" role="switch" aria-checked="${wOn ? 'true' : 'false'}" aria-label="独立派工开关 ${esc(p.label)}" class="ap-switch ${wOn ? 'is-on' : ''}" data-cmd="togglemodelworker" data-key="${esc(p.id)}:${nextFlag}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
-            </div>
-          </div>
-        </div>`;
-      }).join('')}</div>`
-    : (!formOpen ? `<div class="lw-model-empty">
-        <strong>暂未手动添加独立模型</strong>
-        <p class="hint">独立模型默认不自动扫描。点击右上角「+ 添加独立模型」，或直接选用下方常见入口填入配置。</p>
-        <div class="lw-model-empty-acts">
-          <button type="button" class="btn-sm primary" data-cmd="openmodelform">+ 添加独立模型</button>
-          <button type="button" class="btn-sm" data-cmd="startnewmodelconn" data-key="ollama">+ 本机 Ollama</button>
-          <button type="button" class="btn-sm" data-cmd="startnewmodelconn" data-key="omlx">+ 本机 oMLX</button>
-          <button type="button" class="btn-sm" data-cmd="startnewmodelconn" data-key="openrouter">+ OpenRouter</button>
+          </div>`;
+        }).join('')}</div>
+      </div>`
+    : '';
+
+  const smartMetaText = scanBusy
+    ? '正在探测本机服务…'
+    : (runningRuntimes.length
+      ? `发现 ${runningRuntimes.length} 个运行中服务`
+      : '支持 oMLX / Ollama / LM Studio');
+
+  const smartLocalHtml = `<section class="lw-smart-local-box" aria-label="本机模型一键智能配置">
+    <div class="lw-smart-local-head">
+      <div class="lw-smart-local-title-wrap">
+        <div class="lw-smart-local-title-row">
+          <strong>本机模型 · 一键智能配置</strong>
+          <span class="lw-smart-badge">推荐</span>
         </div>
-      </div>` : '');
+        <small>自动识别本机端口与已装模型，点一下直接接入，无需逐项填表</small>
+      </div>
+      <span class="lw-smart-meta">${esc(smartMetaText)}</span>
+    </div>
+    ${detectedRuntimes.length
+      ? `<div class="lw-local-runtime-list lw-smart-local-list">
+          ${detectedRuntimes.map(lm => {
+            const preset = String(lm.preset || 'local');
+            const models = Array.isArray(lm.models) ? lm.models.filter(Boolean) : [];
+            const matched = findConfiguredMatchForLocalRuntime(lm, configuredItems);
+            const selMap = onboardingUi.selectedLocalModels || {};
+            const chosenModel = (selMap[preset] && models.includes(selMap[preset])) ? selMap[preset] : (models[0] || '');
+            const missingModels = matched
+              ? models.filter(m => m !== matched.model && !(Array.isArray(matched.pinned_models) && matched.pinned_models.includes(m)))
+              : [];
+            const needKey = Boolean(lm.auth_required || onboardingUi.quickConnectNeedsKeyPreset === preset);
+            const isBusy = onboardingUi.quickConnectingPreset === preset;
+            const errMsg = onboardingUi.quickConnectError && onboardingUi.quickConnectError.preset === preset
+              ? onboardingUi.quickConnectError.msg
+              : '';
+            const shortHost = String(lm.base_url || '').replace(/^https?:\/\//i, '').replace(/\/v1\/?$/i, '');
+            const portSwitched = Boolean(lm.running && lm.detected_port && lm.configured_port && lm.detected_port !== lm.configured_port);
+            const subLine = lm.running
+              ? (models.length === 1
+                ? `${shortHost} · ${models[0]} · ${needKey ? '需本地 Key' : '免 Key'}`
+                : (models.length > 1
+                  ? `${shortHost} · ${models.length} 个可用模型 · ${needKey ? '需本地 Key' : '免 Key'}`
+                  : `${shortHost} · 运行中，暂未加载模型`))
+              : `已安装但未启动服务 · 启动后点「重新扫描」即可一键接入`;
+            const modelPickerHtml = (lm.running && models.length > 1 && !matched && pickerFn)
+              ? pickerFn({
+                  id: `smartLocalModel_${preset}`,
+                  title: `选择 ${lm.label} 主模型`,
+                  ariaLabel: `选择 ${lm.label} 主模型`,
+                  layout: 'compact',
+                  align: 'right',
+                  extraClass: 'select-pill-form lw-smart-model-picker',
+                  btnClass: 'ap-form-picker-btn',
+                  options: models.slice(0, 24).map(m => ({
+                    value: m,
+                    label: m,
+                    shortLabel: m.length > 26 ? `${m.slice(0, 25)}…` : m,
+                    selected: m === chosenModel,
+                  })),
+                })
+              : '';
+            const keyInputHtml = (lm.running && needKey && !matched)
+              ? `<input id="smartLocalKey_${esc(preset)}" class="lw-smart-key-input" type="password" value="" placeholder="本地 API Key" autocomplete="new-password">`
+              : '';
+            let actionHtml = '';
+            if (matched) {
+              if (missingModels.length > 0 && lm.running) {
+                actionHtml = `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '同步中…' : `一键同步 +${missingModels.length} 模型`}</button>`;
+              } else {
+                actionHtml = `<span class="lw-smart-done-tag">✓ 已接入</span><button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(matched.id)}">调整</button>`;
+              }
+            } else if (lm.running && models.length > 0) {
+              actionHtml = `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '接入中…' : '一键智能接入'}</button>`;
+            } else if (lm.running) {
+              actionHtml = `<button type="button" class="btn-sm" data-cmd="connectlocalruntime" data-key="${esc(preset)}">填入模型名</button>`;
+            } else {
+              actionHtml = `<button type="button" class="btn-sm subtle" data-cmd="connectlocalruntime" data-key="${esc(preset)}">手动填写</button>`;
+            }
+            return `<div class="lw-smart-local-item ${lm.running ? 'is-running' : 'is-stopped'}">
+              <div class="lw-smart-local-row">
+                <div class="lw-smart-local-lead">
+                  <span class="lw-agent-ico" aria-hidden="true">${vIcon(preset, chosenModel, lm.base_url)}</span>
+                  <div class="lw-local-runtime-meta">
+                    <div class="lw-local-runtime-title">
+                      <strong>${esc(lm.label)}</strong>
+                      <span class="lw-smart-status ${lm.running ? 'is-live' : ''}">${lm.running ? '运行中' : '未启动'}</span>
+                      ${portSwitched ? `<span class="chip">实测端口 ${esc(String(lm.detected_port))}</span>` : ''}
+                    </div>
+                    <small title="${esc(subLine)}">${esc(subLine)}</small>
+                  </div>
+                </div>
+                <div class="lw-smart-local-acts">
+                  ${modelPickerHtml}
+                  ${keyInputHtml}
+                  ${actionHtml}
+                </div>
+              </div>
+              ${errMsg ? `<div class="lw-smart-row-err">${esc(errMsg)}</div>` : ''}
+            </div>`;
+          }).join('')}
+        </div>`
+      : `<div class="lw-smart-local-empty">
+          <span>${scanBusy ? '正在自动扫描本机 oMLX / Ollama / LM Studio…' : '暂未检测到运行中的本机模型服务（支持 oMLX / Ollama / LM Studio）'}</span>
+          ${!scanBusy ? `<button type="button" class="btn-sm" data-cmd="scanlocalmodels">${ICONS.refresh}<span>重新扫描</span></button>` : ''}
+        </div>`}
+  </section>`;
+
+  const cloudQuickIds = new Set(['openrouter', 'siliconflow', 'ark', 'custom_openai', 'custom_anthropic']);
+  const cloudPresets = gatewayPresets.filter(gp => cloudQuickIds.has(gp.id));
+  const manualEntryHtml = `<div class="lw-manual-entry-box">
+    <div class="lw-manual-entry-head">
+      <div>
+        <strong>云端 API 或手动配置</strong>
+        <small>本机模型推荐上方一键接入；接入云端 API 或自建网关时使用下方入口</small>
+      </div>
+      ${formOpen ? '' : `<button type="button" class="btn-sm subtle" data-cmd="openmodelform">展开手动表单</button>`}
+    </div>
+    <div class="lw-gateway-chips">
+      ${cloudPresets.map(gp => `<button type="button" class="rc-preset-btn ${activePid === '__new__' && draft?.id === gp.id ? 'is-saved' : ''}" data-cmd="startnewmodelconn" data-key="${esc(gp.id)}" title="${esc(gp.hint || '')}">+ ${esc(gp.label)}</button>`).join('')}
+      <button type="button" class="rc-preset-btn ${formOpen && activePid === 'openai' ? 'is-saved' : ''}" data-cmd="editmodelprovider" data-key="openai">OpenAI</button>
+      <button type="button" class="rc-preset-btn ${formOpen && activePid === 'anthropic' ? 'is-saved' : ''}" data-cmd="editmodelprovider" data-key="anthropic">Anthropic</button>
+      <button type="button" class="rc-preset-btn ${formOpen && activePid === 'deepseek' ? 'is-saved' : ''}" data-cmd="editmodelprovider" data-key="deepseek">DeepSeek</button>
+    </div>
+  </div>`;
 
   const providerOpts = [
     ...items.map(p => ({
@@ -2387,14 +2853,10 @@ function renderStandaloneModelsSection(opts = {}) {
     ...(draft ? [{ value: '__new__', label: `+ 新增：${draft.label}`, shortLabel: `+ ${draft.label}`, badge: '新建', badgeTone: 'accent', selected: cur.id === '__new__' }] : []),
     { value: '__new_custom__', label: '+ 新建自定义连接 / 任意兼容接口…', shortLabel: '+ 自定义连接', icon: 'plus', badge: '自由配置', selected: false, sepBefore: true },
   ];
-  const presetModels = Array.isArray(cur.models) ? cur.models : [];
-  const modelPresetOpts = [
-    ...presetModels.map(m => ({ value: m, label: m, shortLabel: m, selected: cur.model === m })),
-    ...(cur.model && !presetModels.includes(cur.model) ? [{ value: cur.model, label: cur.model, shortLabel: cur.model, selected: true }] : []),
-  ];
+  const presetModels = Array.from(new Set((Array.isArray(cur.models) ? cur.models : []).filter(Boolean)));
   const keyPlaceholder = cur.key_configured && cur.key_masked
-    ? `已保存 (${cur.key_masked})，留空则保持不变`
-    : (cur.key_optional ? '已开启免 Key（或本机服务），需要时再填' : `填写 ${cur.env_key || 'API Key'}`);
+    ? `已保存 (${cur.key_masked})，留空保持不变`
+    : (cur.key_optional ? '本机免 Key，可留空' : `填写 ${cur.env_key || 'API Key'}`);
 
   const testNote = (onboardingUi.lastTestInfo && onboardingUi.lastTestInfo.provider === cur.id)
     ? `<span class="lw-model-test-ok">✓ 连通测试通过 (${Number(onboardingUi.lastTestInfo.ms || 0)}ms)</span>`
@@ -2409,6 +2871,11 @@ function renderStandaloneModelsSection(opts = {}) {
   const isCustomCtx = Boolean(onboardingUi.customContextOpen || (curCtx && !ctxPresetList.includes(curCtx)));
 
   const advTags = [];
+  if (cur.protocol && cur.protocol !== 'openai') advTags.push(protoLabelMap[cur.protocol] || cur.protocol);
+  if (cur.effort) advTags.push(`思考 ${cur.effort}`);
+  if (curCtx) advTags.push(`窗口 ${curCtx.toUpperCase()}`);
+  if (cur.speed === 'fast') advTags.push('加速');
+  if (pinnedList.length) advTags.push(`+${pinnedList.length} 挂载模型`);
   if (cur.max_tokens) advTags.push(`max ${cur.max_tokens}`);
   if (cur.temperature !== null && cur.temperature !== undefined && cur.temperature !== '') advTags.push(`temp ${cur.temperature}`);
   if (cur.top_p !== null && cur.top_p !== undefined && cur.top_p !== '') advTags.push(`top_p ${cur.top_p}`);
@@ -2418,54 +2885,74 @@ function renderStandaloneModelsSection(opts = {}) {
   if (cur.extra_headers && Object.keys(cur.extra_headers).length) advTags.push(`Headers×${Object.keys(cur.extra_headers).length}`);
   if (cur.extra_body && Object.keys(cur.extra_body).length) advTags.push(`Body×${Object.keys(cur.extra_body).length}`);
   if (cur.pricing && Object.keys(cur.pricing).length) advTags.push('自定义费率');
-  const advHasData = advTags.length > 0;
   const advHeadersStr = cur.extra_headers && Object.keys(cur.extra_headers).length ? JSON.stringify(cur.extra_headers, null, 2) : '';
   const advBodyStr = cur.extra_body && Object.keys(cur.extra_body).length ? JSON.stringify(cur.extra_body, null, 2) : '';
   const advPrice = cur.pricing && typeof cur.pricing === 'object' ? cur.pricing : {};
 
-  return `<div class="lw-model-hub ${compact ? 'is-compact' : ''}">
-    ${headHtml}
-    ${activeListHtml}
-    ${gatewayStripHtml}
-    ${formOpen ? `<div class="lw-model-form">
-      <div class="lw-model-form-head">
-        <div class="lw-model-form-head-row">
-          <div>
-            <strong>${cur.id === '__new__' ? `新建连接 · ${esc(cur.label)}` : (configuredItems.length ? '新增或修改独立模型配置' : '接入独立模型 API')}</strong>
-            <small>${esc(cur.hint || '支持任意模型 ID、协议、上下文窗口、采样参数、额外 Header/Body 与费率设定')}</small>
-          </div>
-          <button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起</button>
+  const caps = cur.capabilities || {};
+  const effs = Array.isArray(caps.efforts) && caps.efforts.length ? caps.efforts : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const allEfforts = Array.from(new Set(['none', 'minimal', ...effs, 'low', 'medium', 'high', 'xhigh', 'max'])).filter(e => e === 'none' || e === 'minimal' || effs.includes(e) || ['xhigh', 'max'].includes(e));
+  const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
+  const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { none: { short: '关闭' }, minimal: { short: '极低' }, low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
+  const curEffOpts = [{ value: '', label: '默认（不强制）', shortLabel: '默认', selected: !cur.effort }, ...allEfforts.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: cur.effort === e }))];
+  const ctxOpts = [
+    { value: '', label: '自动', shortLabel: '自动', selected: !curCtx && !isCustomCtx },
+    ...ctxPresetList.map(w => ({ value: w, label: ctxLabels[w] || w.toUpperCase(), shortLabel: ctxLabels[w] || w.toUpperCase(), selected: !isCustomCtx && curCtx === w })),
+    { value: '__custom__', label: '自定义数值…', shortLabel: curCtx && !ctxPresetList.includes(curCtx) ? curCtx.toUpperCase() : '自定义', icon: 'compose', sepBefore: true, selected: isCustomCtx },
+  ];
+
+  const manualFormHtml = formOpen ? `<div class="lw-model-form">
+    <div class="lw-model-form-head">
+      <div class="lw-model-form-head-row">
+        <div>
+          <strong>${cur.id === '__new__' ? `手动接入 · ${esc(cur.label)}` : `手动配置 · ${esc(cur.label)}`}</strong>
+          <small>${esc(cur.hint || '先填接口地址与密钥，再拉取或输入主模型 ID 即可保存')}</small>
         </div>
+        <button type="button" class="icon-btn-xs" data-cmd="closemodelform" title="收起手动表单" aria-label="收起手动表单">${ICONS.close}</button>
       </div>
-      <div class="lw-model-form-grid">
-        <label class="lw-field">
-          <span>模型提供方 / 连接</span>
-          ${pickerFn ? pickerFn({
-            id: 'standaloneProviderPicker',
-            title: '选择模型提供方',
-            ariaLabel: '选择模型提供方',
-            layout: 'compact',
-            extraClass: 'is-block select-pill-form',
-            btnClass: 'ap-form-picker-btn',
-            options: providerOpts,
-          }) : ''}
-        </label>
-        <label class="lw-field">
-          <span>快速填入预设 / 已拉取模型</span>
-          ${pickerFn ? pickerFn({
-            id: 'standaloneModelPreset',
-            title: '选择预设或已拉取模型',
-            ariaLabel: '选择预设或已拉取模型',
-            layout: 'compact',
-            extraClass: 'is-block select-pill-form',
-            btnClass: 'ap-form-picker-btn',
-            options: modelPresetOpts.length ? modelPresetOpts : [{ value: '', label: '暂无预设，请在下方自由填写', shortLabel: '自由输入', selected: true }],
-          }) : ''}
-        </label>
-        <label class="lw-field">
-          <span>连接显示名称</span>
-          <input id="standaloneConnLabel" type="text" maxlength="40" value="${esc(cur.label || '')}" placeholder="如：OpenRouter / 公司内网网关">
-        </label>
+    </div>
+    <div class="lw-model-form-grid">
+      <label class="lw-field">
+        <span>模型提供方 / 连接</span>
+        ${pickerFn ? pickerFn({
+          id: 'standaloneProviderPicker',
+          title: '选择模型提供方',
+          ariaLabel: '选择模型提供方',
+          layout: 'compact',
+          extraClass: 'is-block select-pill-form',
+          btnClass: 'ap-form-picker-btn',
+          options: providerOpts,
+        }) : ''}
+      </label>
+      <label class="lw-field">
+        <span>连接显示名称</span>
+        <input id="standaloneConnLabel" type="text" maxlength="40" value="${esc(cur.label || '')}" placeholder="如：OpenRouter / 公司网关">
+      </label>
+      <label class="lw-field">
+        <span>接口地址 (Base URL)</span>
+        <input id="standaloneBaseUrl" type="url" value="${esc(cur.base_url || '')}" placeholder="https://api.openai.com/v1" autocomplete="off">
+      </label>
+      <label class="lw-field">
+        <span>API Key${cur.key_optional ? '（可选）' : ''}</span>
+        <input id="standaloneApiKey" type="password" value="" placeholder="${esc(keyPlaceholder)}" autocomplete="new-password">
+      </label>
+      <div class="lw-field lw-field-span">
+        <span>主模型 ID</span>
+        <div class="lw-input-with-btn">
+          <input id="standaloneModelInput" type="text" value="${esc(cur.model || '')}" placeholder="点右侧拉取列表，或直接输入模型 ID（如 gpt-4.1、qwen3:32b）" autocomplete="off">
+          <button type="button" class="btn-sm" data-cmd="fetchprovidermodels" data-key="${esc(cur.id)}">拉取列表</button>
+        </div>
+        ${presetModels.length ? `<div class="lw-quick-model-chips">
+          ${presetModels.slice(0, 12).map(m => `<button type="button" class="rc-preset-btn ${cur.model === m ? 'is-saved' : ''}" data-cmd="pickstandalonemodel" data-key="${esc(m)}">${esc(m)}</button>`).join('')}
+        </div>` : ''}
+      </div>
+    </div>
+    <details class="lw-model-adv">
+      <summary>
+        <span>更多参数与高级选项（可选）</span>
+        <small>${advTags.length ? esc(advTags.join(' · ')) : '协议 · 思考深度 · 上下文 · 额外挂载模型 · 采样与费率'}</small>
+      </summary>
+      <div class="lw-adv-grid">
         <label class="lw-field">
           <span>接口协议</span>
           ${pickerFn ? pickerFn({
@@ -2483,26 +2970,22 @@ function renderStandaloneModelsSection(opts = {}) {
             ],
           }) : ''}
         </label>
-        <label class="lw-field lw-field-span">
-          <span>主模型 ID（可自由输入任意模型名，不受预设限制）</span>
-          <div class="lw-input-with-btn">
-            <input id="standaloneModelInput" type="text" value="${esc(cur.model || '')}" placeholder="如 deepseek/deepseek-r1、claude-opus-4-5、qwen3:32b 或任意自定义 ID" autocomplete="off">
-            <button type="button" class="btn-sm" data-cmd="fetchprovidermodels" data-key="${esc(cur.id)}">拉取列表</button>
-          </div>
-        </label>
-        <label class="lw-field lw-field-span">
-          <span>接口地址 (Base URL)</span>
-          <input id="standaloneBaseUrl" type="url" value="${esc(cur.base_url || '')}" placeholder="https://api.openai.com/v1（或完整端点 URL）" autocomplete="off">
-          <small class="lw-field-note">填根地址将自动按所选协议补全路径；直接填完整路径（如 /chat/completions 或 /responses）则原样请求</small>
-        </label>
-        <label class="lw-field lw-field-span">
-          <span>API Key${cur.key_optional ? '（已勾选免 Key / 本机可留空）' : ''}</span>
-          <input id="standaloneApiKey" type="password" value="" placeholder="${esc(keyPlaceholder)}" autocomplete="new-password">
-        </label>
+        ${pickerFn ? `<label class="lw-field"><span>默认思考深度</span>${pickerFn({
+          id: 'standaloneEffort', title: '默认思考深度', ariaLabel: '默认思考深度', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
+          options: curEffOpts,
+        })}</label>` : ''}
+        ${pickerFn ? `<div class="lw-field"><span>上下文窗口</span>${pickerFn({
+          id: 'standaloneContext', title: '上下文窗口', ariaLabel: '上下文窗口', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
+          options: ctxOpts,
+        })}${isCustomCtx ? `<input id="standaloneContextCustom" class="lw-ctx-custom-input" type="text" value="${esc(cur.context_window || '')}" placeholder="输入如 64k / 256k / 2m" autocomplete="off">` : ''}</div>` : ''}
+        ${hasFast && pickerFn ? `<label class="lw-field"><span>生成速度</span>${pickerFn({
+          id: 'standaloneSpeed', title: '生成速度', ariaLabel: '生成速度', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
+          options: [{ value: '', label: '标准速度', shortLabel: '标准', selected: !cur.speed || cur.speed === 'standard' }, { value: 'fast', label: '1.5× 加速模式', shortLabel: '1.5× 加速', selected: cur.speed === 'fast' }],
+        })}</label>` : ''}
         <div class="lw-field lw-field-span">
-          <span>同连接额外挂载模型（可自由输入任意模型 ID 加入画布切换，逗号分隔批量添加）</span>
+          <span>同连接额外挂载模型（可选，逗号分隔批量添加）</span>
           <div class="lw-pin-add-row">
-            <input id="standalonePinInput" type="text" value="" placeholder="输入额外模型 ID（如 o4-mini, gemini-2.5-pro）后点添加" autocomplete="off">
+            <input id="standalonePinInput" type="text" value="" placeholder="输入额外模型 ID 后点添加" autocomplete="off">
             <button type="button" class="btn-sm" data-cmd="addpinnedmodel" data-key="${esc(cur.id)}">+ 添加</button>
           </div>
           ${(pinnedList.length || pinCandidates.length) ? `<div class="lw-pin-model-chips">
@@ -2512,93 +2995,68 @@ function renderStandaloneModelsSection(opts = {}) {
             }).join('')}
           </div>` : ''}
         </div>
-        ${(() => {
-          const caps = cur.capabilities || {};
-          const effs = Array.isArray(caps.efforts) && caps.efforts.length ? caps.efforts : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-          const allEfforts = Array.from(new Set(['none', 'minimal', ...effs, 'low', 'medium', 'high', 'xhigh', 'max'])).filter(e => e === 'none' || e === 'minimal' || effs.includes(e) || ['xhigh', 'max'].includes(e));
-          const hasFast = Array.isArray(caps.speeds) && caps.speeds.includes('fast');
-          const effMeta = typeof EFFORT_META !== 'undefined' ? EFFORT_META : { none: { short: '关闭' }, minimal: { short: '极低' }, low: { short: '低' }, medium: { short: '中' }, high: { short: '高' }, xhigh: { short: '超高' }, max: { short: '极深' } };
-          const curEffOpts = [{ value: '', label: '默认（不强制）', shortLabel: '默认', selected: !cur.effort }, ...allEfforts.map(e => ({ value: e, label: effMeta[e]?.short || e, shortLabel: effMeta[e]?.short || e, selected: cur.effort === e }))];
-          const ctxOpts = [
-            { value: '', label: '自动', shortLabel: '自动', selected: !curCtx && !isCustomCtx },
-            ...ctxPresetList.map(w => ({ value: w, label: ctxLabels[w] || w.toUpperCase(), shortLabel: ctxLabels[w] || w.toUpperCase(), selected: !isCustomCtx && curCtx === w })),
-            { value: '__custom__', label: '自定义数值…', shortLabel: curCtx && !ctxPresetList.includes(curCtx) ? curCtx.toUpperCase() : '自定义', icon: 'compose', sepBefore: true, selected: isCustomCtx },
-          ];
-          return (pickerFn ? `<label class="lw-field"><span>默认思考深度</span>${pickerFn({
-            id: 'standaloneEffort', title: '默认思考深度', ariaLabel: '默认思考深度', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
-            options: curEffOpts,
-          })}</label>` : '') +
-          (pickerFn ? `<div class="lw-field"><span>上下文窗口</span>${pickerFn({
-            id: 'standaloneContext', title: '上下文窗口', ariaLabel: '上下文窗口', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
-            options: ctxOpts,
-          })}${isCustomCtx ? `<input id="standaloneContextCustom" class="lw-ctx-custom-input" type="text" value="${esc(cur.context_window || '')}" placeholder="输入如 64k / 256k / 2m / 131072" autocomplete="off">` : ''}</div>` : '') +
-          (hasFast && pickerFn ? `<label class="lw-field"><span>生成速度</span>${pickerFn({
-            id: 'standaloneSpeed', title: '生成速度', ariaLabel: '生成速度', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
-            options: [{ value: '', label: '标准速度', shortLabel: '标准', selected: !cur.speed || cur.speed === 'standard' }, { value: 'fast', label: '1.5× 加速模式', shortLabel: '1.5× 加速', selected: cur.speed === 'fast' }],
-          })}</label>` : '');
-        })()}
-      </div>
-      <details class="lw-model-adv"${advHasData ? ' open' : ''}>
-        <summary>
-          <span>高级推理、协议覆盖与费用参数</span>
-          <small>${advTags.length ? esc(advTags.join(' · ')) : 'max_tokens / Temperature / Top P / Header / JSON Body / 费率'}</small>
-        </summary>
-        <div class="lw-adv-grid">
-          <label class="lw-field">
-            <span>最大输出 Token (max_tokens)</span>
-            <input id="standaloneMaxTokens" type="number" min="1" max="200000" step="1" value="${cur.max_tokens ? esc(String(cur.max_tokens)) : ''}" placeholder="留空自动（4096–16384）">
-          </label>
-          <label class="lw-field">
-            <span>温度 Temperature (0–2)</span>
-            <input id="standaloneTemperature" type="number" min="0" max="2" step="0.05" value="${cur.temperature !== null && cur.temperature !== undefined && cur.temperature !== '' ? esc(String(cur.temperature)) : ''}" placeholder="留空默认 0.2">
-          </label>
-          <label class="lw-field">
-            <span>Top P (0–1)</span>
-            <input id="standaloneTopP" type="number" min="0" max="1" step="0.05" value="${cur.top_p !== null && cur.top_p !== undefined && cur.top_p !== '' ? esc(String(cur.top_p)) : ''}" placeholder="留空不传">
-          </label>
-          <label class="lw-field">
-            <span>思考预算 Thinking Budget</span>
-            <input id="standaloneThinkingBudget" type="number" min="256" max="128000" step="256" value="${cur.thinking_budget ? esc(String(cur.thinking_budget)) : ''}" placeholder="留空按思考深度映射">
-          </label>
-          <label class="lw-field">
-            <span>请求超时 (秒)</span>
-            <input id="standaloneTimeoutSec" type="number" min="10" max="900" step="5" value="${cur.timeout_sec ? esc(String(cur.timeout_sec)) : ''}" placeholder="90">
-          </label>
-          <label class="lw-field">
-            <span>自定义鉴权 Header 名</span>
-            <input id="standaloneAuthHeader" type="text" maxlength="64" value="${esc(cur.api_key_header || '')}" placeholder="留空自动（如 api-key / X-API-Key）" autocomplete="off">
-          </label>
-          <div class="lw-field lw-field-span lw-adv-toggles">
-            <label class="lw-check-opt"><input id="standaloneKeyOptional" type="checkbox" ${cur.key_optional ? 'checked' : ''}><span>允许免填 API Key（适用于内网白名单 / 无鉴权本地端点）</span></label>
-            <label class="lw-check-opt"><input id="standaloneUseCua" type="checkbox" ${cur.use_cua === false ? '' : 'checked'}><span>允许参与电脑操控与专属浏览器任务 (CUA)</span></label>
-          </div>
-          <label class="lw-field">
-            <span>附加请求头 Extra Headers (JSON)</span>
-            <textarea id="standaloneExtraHeaders" rows="2" placeholder='{"X-Custom-Tenant":"team-a"}'>${esc(advHeadersStr)}</textarea>
-          </label>
-          <label class="lw-field">
-            <span>附加请求体 Extra Body (JSON)</span>
-            <textarea id="standaloneExtraBody" rows="2" placeholder='{"seed":42,"stop":["DONE"]}'>${esc(advBodyStr)}</textarea>
-          </label>
-          <div class="lw-field lw-field-span">
-            <span>模型单价预设（USD / 1M tokens · 同步写入用量成本核算）</span>
-            <div class="lw-price-row">
-              <label class="lw-price-cell"><small>输入 Input</small><input id="standalonePriceIn" type="number" min="0" step="0.001" value="${advPrice.input !== undefined ? esc(String(advPrice.input)) : ''}" placeholder="例 2.5"></label>
-              <label class="lw-price-cell"><small>输出 Output</small><input id="standalonePriceOut" type="number" min="0" step="0.001" value="${advPrice.output !== undefined ? esc(String(advPrice.output)) : ''}" placeholder="例 10"></label>
-              <label class="lw-price-cell"><small>缓存命中 Cache</small><input id="standalonePriceCache" type="number" min="0" step="0.001" value="${advPrice.cache_read !== undefined ? esc(String(advPrice.cache_read)) : ''}" placeholder="例 0.25"></label>
-            </div>
+        <label class="lw-field">
+          <span>最大输出 Token (max_tokens)</span>
+          <input id="standaloneMaxTokens" type="number" min="1" max="200000" step="1" value="${cur.max_tokens ? esc(String(cur.max_tokens)) : ''}" placeholder="留空自动（4096–16384）">
+        </label>
+        <label class="lw-field">
+          <span>温度 Temperature (0–2)</span>
+          <input id="standaloneTemperature" type="number" min="0" max="2" step="0.05" value="${cur.temperature !== null && cur.temperature !== undefined && cur.temperature !== '' ? esc(String(cur.temperature)) : ''}" placeholder="留空默认 0.2">
+        </label>
+        <label class="lw-field">
+          <span>Top P (0–1)</span>
+          <input id="standaloneTopP" type="number" min="0" max="1" step="0.05" value="${cur.top_p !== null && cur.top_p !== undefined && cur.top_p !== '' ? esc(String(cur.top_p)) : ''}" placeholder="留空不传">
+        </label>
+        <label class="lw-field">
+          <span>思考预算 Thinking Budget</span>
+          <input id="standaloneThinkingBudget" type="number" min="256" max="128000" step="256" value="${cur.thinking_budget ? esc(String(cur.thinking_budget)) : ''}" placeholder="留空按思考深度映射">
+        </label>
+        <label class="lw-field">
+          <span>请求超时 (秒)</span>
+          <input id="standaloneTimeoutSec" type="number" min="10" max="900" step="5" value="${cur.timeout_sec ? esc(String(cur.timeout_sec)) : ''}" placeholder="90">
+        </label>
+        <label class="lw-field">
+          <span>自定义鉴权 Header 名</span>
+          <input id="standaloneAuthHeader" type="text" maxlength="64" value="${esc(cur.api_key_header || '')}" placeholder="留空自动（如 api-key / X-API-Key）" autocomplete="off">
+        </label>
+        <div class="lw-field lw-field-span lw-adv-toggles">
+          <label class="lw-check-opt"><input id="standaloneKeyOptional" type="checkbox" ${cur.key_optional ? 'checked' : ''}><span>允许免填 API Key（本机或内网无鉴权端点）</span></label>
+          <label class="lw-check-opt"><input id="standaloneUseCua" type="checkbox" ${cur.use_cua === false ? '' : 'checked'}><span>允许参与电脑操控与专属浏览器任务 (CUA)</span></label>
+        </div>
+        <label class="lw-field">
+          <span>附加请求头 Extra Headers (JSON)</span>
+          <textarea id="standaloneExtraHeaders" rows="2" placeholder='{"X-Custom-Tenant":"team-a"}'>${esc(advHeadersStr)}</textarea>
+        </label>
+        <label class="lw-field">
+          <span>附加请求体 Extra Body (JSON)</span>
+          <textarea id="standaloneExtraBody" rows="2" placeholder='{"seed":42,"stop":["DONE"]}'>${esc(advBodyStr)}</textarea>
+        </label>
+        <div class="lw-field lw-field-span">
+          <span>模型单价预设（USD / 1M tokens · 同步写入用量成本核算）</span>
+          <div class="lw-price-row">
+            <label class="lw-price-cell"><small>输入 Input</small><input id="standalonePriceIn" type="number" min="0" step="0.001" value="${advPrice.input !== undefined ? esc(String(advPrice.input)) : ''}" placeholder="例 2.5"></label>
+            <label class="lw-price-cell"><small>输出 Output</small><input id="standalonePriceOut" type="number" min="0" step="0.001" value="${advPrice.output !== undefined ? esc(String(advPrice.output)) : ''}" placeholder="例 10"></label>
+            <label class="lw-price-cell"><small>缓存命中 Cache</small><input id="standalonePriceCache" type="number" min="0" step="0.001" value="${advPrice.cache_read !== undefined ? esc(String(advPrice.cache_read)) : ''}" placeholder="例 0.25"></label>
           </div>
         </div>
-      </details>
-      <div class="lw-model-form-actions">
-        <div class="lw-model-form-btns">
-          <button type="button" class="btn-sm primary" data-cmd="saveprovider" data-key="${esc(cur.id)}">保存配置</button>
-          <button type="button" class="btn-sm" data-cmd="testprovider" data-key="${esc(cur.id)}">测试连通</button>
-          ${cur.key_configured || cur.custom_connection ? `<button type="button" class="btn-sm subtle" data-cmd="deleteprovider" data-key="${esc(cur.id)}">${cur.custom_connection ? '删除连接' : '清除配置'}</button>` : ''}
-        </div>
-        ${testNote}
       </div>
-    </div>` : ''}
+    </details>
+    <div class="lw-model-form-actions">
+      <div class="lw-model-form-btns">
+        <button type="button" class="btn-sm primary" data-cmd="saveprovider" data-key="${esc(cur.id)}">保存并启用</button>
+        <button type="button" class="btn-sm" data-cmd="testprovider" data-key="${esc(cur.id)}">测试连通</button>
+        ${cur.key_configured || cur.custom_connection ? `<button type="button" class="btn-sm subtle" data-cmd="deleteprovider" data-key="${esc(cur.id)}">${cur.custom_connection ? '删除连接' : '清除配置'}</button>` : ''}
+      </div>
+      ${testNote}
+    </div>
+  </div>` : '';
+
+  return `<div class="lw-model-hub ${compact ? 'is-compact' : ''}">
+    ${headHtml}
+    ${activeListHtml}
+    ${smartLocalHtml}
+    ${manualEntryHtml}
+    ${manualFormHtml}
   </div>`;
 }
 
