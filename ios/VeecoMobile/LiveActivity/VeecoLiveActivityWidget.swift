@@ -7,7 +7,8 @@ struct VeecoLiveActivityWidget: Widget {
         ActivityConfiguration(for: VeecoLiveActivityAttributes.self) { context in
             VeecoLockScreenBannerView(
                 state: context.state,
-                isPreview: context.attributes.isPreview
+                isPreview: context.attributes.isPreview,
+                isStale: context.isStale
             )
             .widgetURL(deepLinkURL(for: context.state))
             .activityBackgroundTint(Color(.systemBackground).opacity(0.92))
@@ -31,7 +32,7 @@ struct VeecoLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    expandedTrailingBadge(context.state)
+                    expandedTrailingBadge(context.state, isStale: context.isStale)
                         .padding(.trailing, 4)
                         .padding(.top, 2)
                 }
@@ -43,7 +44,11 @@ struct VeecoLiveActivityWidget: Widget {
                             .foregroundStyle(.white)
                             .lineLimit(1)
 
-                        Text(context.state.detail)
+                        Text(
+                            context.isStale && context.state.phase == .running
+                                ? "后台已暂停同步 · 轻点查看最新状态"
+                                : context.state.detail
+                        )
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.76))
                             .lineLimit(2)
@@ -82,7 +87,7 @@ struct VeecoLiveActivityWidget: Widget {
             } compactLeading: {
                 compactLeadingView(context.state)
             } compactTrailing: {
-                compactTrailingView(context.state)
+                compactTrailingView(context.state, isStale: context.isStale)
             } minimal: {
                 minimalView(context.state)
             }
@@ -116,15 +121,30 @@ struct VeecoLiveActivityWidget: Widget {
     }
 
     @ViewBuilder
-    private func compactTrailingView(_ state: VeecoLiveActivityAttributes.ContentState) -> some View {
+    private func compactTrailingView(
+        _ state: VeecoLiveActivityAttributes.ContentState,
+        isStale: Bool
+    ) -> some View {
         switch state.phase {
         case .running:
-            Text(state.startedAt, style: .timer)
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.92))
-                .multilineTextAlignment(.trailing)
-                .frame(minWidth: 32, maxWidth: 48, alignment: .trailing)
-                .padding(.trailing, 2)
+            if isStale {
+                Text("待刷新")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .padding(.trailing, 2)
+            } else if state.isQueued {
+                Text("排队")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(notchRunningInk)
+                    .padding(.trailing, 2)
+            } else {
+                Text(state.startedAt, style: .timer)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.92))
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 32, maxWidth: 48, alignment: .trailing)
+                    .padding(.trailing, 2)
+            }
         case .attention:
             Text("拍板")
                 .font(.caption2.weight(.semibold))
@@ -148,19 +168,38 @@ struct VeecoLiveActivityWidget: Widget {
     }
 
     @ViewBuilder
-    private func expandedTrailingBadge(_ state: VeecoLiveActivityAttributes.ContentState) -> some View {
+    private func expandedTrailingBadge(
+        _ state: VeecoLiveActivityAttributes.ContentState,
+        isStale: Bool
+    ) -> some View {
         switch state.phase {
         case .running:
-            HStack(spacing: 5) {
-                Text(state.startedAt, style: .timer)
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 58, alignment: .trailing)
+            if isStale {
+                Text("待刷新")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+            } else if state.isQueued {
+                Text("排队中")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(notchRunningInk)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(notchRunningInk.opacity(0.18), in: Capsule())
+            } else {
+                HStack(spacing: 5) {
+                    Text(state.startedAt, style: .timer)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 58, alignment: .trailing)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.white.opacity(0.14), in: Capsule())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Color.white.opacity(0.14), in: Capsule())
         case .attention:
             Text(state.statusLabel)
                 .font(.caption2.weight(.semibold))
@@ -218,6 +257,7 @@ struct VeecoLiveActivityWidget: Widget {
 private struct VeecoLockScreenBannerView: View {
     let state: VeecoLiveActivityAttributes.ContentState
     let isPreview: Bool
+    let isStale: Bool
 
     private var accentColor: Color {
         switch state.phase {
@@ -253,19 +293,22 @@ private struct VeecoLockScreenBannerView: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 6) {
-                    if state.phase == .running {
+                    if state.phase == .running && !isStale && !state.isQueued {
                         Text(state.startedAt, style: .timer)
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.trailing)
                             .frame(maxWidth: 56, alignment: .trailing)
                     }
-                    Text(state.statusLabel)
+                    Text(state.phase == .running && isStale ? "待刷新" : state.statusLabel)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(accentColor)
+                        .foregroundStyle(state.phase == .running && isStale ? .secondary : accentColor)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(accentColor.opacity(0.14), in: Capsule())
+                        .background(
+                            (state.phase == .running && isStale ? Color.secondary : accentColor).opacity(0.14),
+                            in: Capsule()
+                        )
                 }
             }
 
@@ -274,7 +317,7 @@ private struct VeecoLockScreenBannerView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
-            Text(state.detail)
+            Text(state.phase == .running && isStale ? "后台已暂停同步 · 轻点查看最新状态" : state.detail)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
