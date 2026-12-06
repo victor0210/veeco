@@ -166,7 +166,7 @@ def main() -> None:
             assert "等待或复查" in smenu_txt and "引用知识" in smenu_txt, smenu_txt
             page.keyboard.press("Escape")
 
-            # --- 2) Verify Level-3 Context Window popover (Cursor) has NO inline custom input ---
+            # --- 2) Verify Fused Level-2 Context Window controls (Cursor) have NO inline custom input ---
             page.locator('[data-picker-trigger="sessionActiveAgent"]').click()
             cpop = page.locator("#apPopover.is-exec-cascade")
             cpop.wait_for(state="visible")
@@ -174,20 +174,18 @@ def main() -> None:
             if cursor_opt.count() == 0:
                 cursor_opt = cpop.locator('.ap-cascade-l1-opt', has_text="Cursor").first
             cursor_opt.hover()
-            cpop.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-            cpop.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2]').first.hover()
-            l3 = cpop.locator(".ap-cascade-panel.is-level-3")
-            l3.wait_for(state="visible")
-            assert l3.locator("[data-cascade-l3-ctx]").count() >= 3, "should keep 自动 / 200K / 1M pills"
-            assert l3.locator(".ap-cascade-custom-row").count() == 0, "custom ctx input row must be removed"
-            assert l3.locator("[data-cascade-l3-ctx-input]").count() == 0
-            assert l3.locator("input").count() == 0
+            l2 = cpop.locator(f'.ap-cascade-panel.is-level-2[data-agent="{cursor_id}"]')
+            l2.wait_for(state="visible")
+            assert l2.locator("[data-cascade-l3-ctx]").count() >= 3, "should keep 自动 / 200K / 1M pills"
+            assert l2.locator(".ap-cascade-custom-row").count() == 0, "custom ctx input row must be removed"
+            assert l2.locator("[data-cascade-l3-ctx-input]").count() == 0
+            assert l2.locator("input").count() == 0
             page.wait_for_timeout(120)
             page.screenshot(path=str(out_dir / "02_cascade_l3_ctx_light.png"))
             page.keyboard.press("Escape")
             cpop.wait_for(state="detached")
 
-            # --- 3) Desktop Dark / Codex theme: running composer + Level-3 popover ---
+            # --- 3) Desktop Dark / Codex theme: running composer + Fused Level-2 popover ---
             page.evaluate("""() => {
               document.documentElement.setAttribute('data-theme', 'dark');
               localStorage.setItem('apliot.theme.v1', 'dark');
@@ -203,10 +201,10 @@ def main() -> None:
             if cursor_opt_d.count() == 0:
                 cursor_opt_d = cpop.locator('.ap-cascade-l1-opt', has_text="Cursor").first
             cursor_opt_d.hover()
-            cpop.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-            cpop.locator('.ap-cascade-panel.is-level-2 [data-cascade-hover-l2]').first.hover()
-            l3.wait_for(state="visible")
-            assert l3.locator("input").count() == 0
+            l2_d = cpop.locator(f'.ap-cascade-panel.is-level-2[data-agent="{cursor_id}"]')
+            l2_d.wait_for(state="visible")
+            assert l2_d.locator("[data-cascade-l3-ctx]").count() >= 3
+            assert l2.locator("input").count() == 0
             page.wait_for_timeout(120)
             page.screenshot(path=str(out_dir / "04_cascade_l3_ctx_dark.png"))
             page.keyboard.press("Escape")

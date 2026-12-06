@@ -118,10 +118,10 @@ def main() -> None:
                 pop.wait_for(state="visible")
                 page.wait_for_timeout(160)
                 pop.locator('.ap-cascade-l1-opt[data-value="antigravity"]').hover()
-                pop.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-                pop.locator('.ap-cascade-panel.is-level-2 [data-cascade-fam="v:gemini-4-neon"]').hover()
-                pop.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
-                pop.locator('.ap-cascade-panel.is-level-3 [data-cascade-l3-variant="gemini-4-neon-high"]').click()
+                pop.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
+                pop.locator('.ap-cascade-panel.is-level-2 [data-cascade-fam="v:gemini-4-neon"]').click()
+                pop.locator('.ap-effort-stop[data-cascade-l3-variant="gemini-4-neon-high"]').click()
+                page.keyboard.press("Escape")
                 pop.wait_for(state="detached")
 
                 # Trigger button itself shows chosen model + effort
@@ -156,29 +156,26 @@ def main() -> None:
                 assert agy_row_info["badges"] == [], agy_row_info
                 assert agy_row_info["titleWidth"] >= 60 and agy_row_info["gapToCheck"] >= 4, agy_row_info
 
-                # Hover Antigravity -> L2 & L3 open -> verify L2 & L3 pure core subjects!
-                pop.locator('.ap-cascade-l1-opt[data-value="antigravity"]').hover()
-                pop.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-                pop.locator('.ap-cascade-panel.is-level-2 [data-cascade-fam="v:gemini-4-neon"]').hover()
-                pop.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
+                # Auto-opened fused panel -> verify L2 model subject & bottom effort slider stops!
+                pop.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
                 page.wait_for_timeout(140)
                 page.screenshot(path=str(out_dir / "02-cascade-l1-l2-l3-dark.png"))
 
                 l2_l3_info = page.evaluate("""() => {
                   const l2 = document.querySelector('#apPopover .ap-cascade-l2-opt[data-cascade-fam="v:gemini-4-neon"]');
-                  const l3s = [...document.querySelectorAll('#apPopover .ap-cascade-panel.is-level-3 .ap-mp-depth-opt')];
+                  const lbls = [...document.querySelectorAll('#apPopover .ap-effort-dock .ap-effort-lbl')];
                   return {
                     l2Text: l2 ? l2.innerText.trim() : '',
                     l2Badges: l2 ? [...l2.querySelectorAll('.ap-opt-badge')].map(b => b.textContent.trim()) : ['missing'],
                     l2Selected: Boolean(l2 && l2.classList.contains('is-selected')),
-                    l3Texts: l3s.map(el => el.innerText.trim()),
-                    l3SmallCount: document.querySelectorAll('#apPopover .ap-cascade-panel.is-level-3 .ap-mp-depth-main small').length,
+                    effortLabels: lbls.map(el => el.innerText.trim()),
+                    l3PanelCount: document.querySelectorAll('#apPopover .ap-cascade-panel.is-level-3').length,
                   };
                 }""")
                 assert l2_l3_info["l2Text"] == "Gemini 4 Neon", l2_l3_info
                 assert l2_l3_info["l2Badges"] == [] and l2_l3_info["l2Selected"], l2_l3_info
-                assert l2_l3_info["l3Texts"] == ["低", "中", "高", "超高"], l2_l3_info
-                assert l2_l3_info["l3SmallCount"] == 0, l2_l3_info
+                assert l2_l3_info["effortLabels"] == ["低", "中", "高", "超高"], l2_l3_info
+                assert l2_l3_info["l3PanelCount"] == 0, l2_l3_info
 
                 # 3. Light mode check
                 page.keyboard.press("Escape")
@@ -187,14 +184,11 @@ def main() -> None:
                 page.wait_for_timeout(80)
                 page.locator('[data-picker-trigger="agentExecAgent"]').click()
                 pop.wait_for(state="visible")
-                pop.locator('.ap-cascade-l1-opt[data-value="antigravity"]').hover()
-                pop.locator(".ap-cascade-panel.is-level-2").wait_for(state="visible")
-                pop.locator('.ap-cascade-panel.is-level-2 [data-cascade-fam="v:gemini-4-neon"]').hover()
-                pop.locator(".ap-cascade-panel.is-level-3").wait_for(state="visible")
+                pop.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
                 page.wait_for_timeout(160)
                 page.screenshot(path=str(out_dir / "03-cascade-l1-l2-l3-light.png"))
 
-                # 4. Mobile 390x844 drill-down check
+                # 4. Mobile 390x844 2-level drill-down check
                 mob_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
                 mob_ctx.add_cookies([{"name": "apliot", "value": tok, "domain": "127.0.0.1", "path": "/"}])
                 mob = mob_ctx.new_page()
@@ -213,8 +207,9 @@ def main() -> None:
                 mpop = mob.locator("#apPopover.is-exec-cascade")
                 mpop.wait_for(state="visible")
                 mpop.locator('[data-cascade-drill-l1="antigravity"]').click()
-                mpop.locator('[data-cascade-drill-l2="v:gemini-4-neon"]').click()
-                mpop.locator('[data-cascade-l3-variant="gemini-4-neon-high"]').click()
+                mpop.locator('[data-cascade-fam="v:gemini-4-neon"]').click()
+                mpop.locator('.ap-effort-stop[data-cascade-l3-variant="gemini-4-neon-high"]').click()
+                mob.keyboard.press("Escape")
                 mpop.wait_for(state="detached")
                 mob.locator('[data-picker-trigger="agentExecAgent"]').click()
                 mpop.wait_for(state="visible")

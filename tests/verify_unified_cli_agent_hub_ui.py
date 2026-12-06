@@ -212,11 +212,16 @@ def run() -> None:
                     p.locator('[data-picker-trigger="agentExecAgent"]').click()
                     pop = p.locator("#apPopover.is-exec-cascade")
                     pop.wait_for(state="visible")
-                    pop.locator('[data-cascade-hover-l1="codex"]').hover()
-                    pop.locator('[data-cascade-hover-l2="p:gpt-6.2-astra"]').hover()
+                    # Auto-opens Codex fused panel -> pick GPT-6.2-Astra (stays open!) -> slide/click xhigh
+                    pop.locator('.ap-cascade-panel.is-level-2.is-fused-panel').wait_for(state="visible")
                     with p.expect_response(lambda r: r.url.endswith("/api/agent/thread/exec") and r.status == 200):
-                        pop.locator('.ap-mp-depth-opt[data-cascade-l3-effort="xhigh"]').click()
+                        pop.locator('.ap-cascade-l2-opt[data-cascade-fam="p:gpt-6.2-astra"]').click()
+                    with p.expect_response(lambda r: r.url.endswith("/api/agent/thread/exec") and r.status == 200):
+                        pop.locator('.ap-effort-stop[data-cascade-l3-effort="xhigh"]').click()
+                    assert pop.locator('.ap-effort-dock.is-ultra').count() == 1
+                    p.keyboard.press("Escape")
                     pop.wait_for(state="detached")
+                    assert p.locator('[data-picker-trigger="agentExecAgent"].is-ultra-effort').count() == 1
                     assert p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-main').inner_text().strip() == "GPT-6.2-Astra"
                     assert "超高" in p.locator('[data-picker-trigger="agentExecAgent"] .ap-picker-label-meta').inner_text().strip()
 
@@ -256,11 +261,9 @@ def run() -> None:
 
                     p.locator('[data-picker-trigger="agentExecAgent"]').click()
                     pop.wait_for(state="visible")
-                    pop.locator('[data-cascade-hover-l1="cli:hermes"]').hover()
                     l2_sel = pop.locator('.ap-cascade-l2-opt[data-cascade-l2-pick="model:deepseek-chat"].is-selected')
                     l2_sel.wait_for(state="visible")
-                    l2_sel.locator("..").hover()
-                    pop.locator('.ap-mp-depth-opt[data-cascade-l3-effort="high"].is-active').wait_for(state="visible")
+                    pop.locator('.ap-effort-stop[data-cascade-l3-effort="high"].is-active').wait_for(state="visible")
                     p.wait_for_timeout(120)
                     p.screenshot(path=str(out_dir / "04-composer-cascade-hermes-synced-dark.png"))
 
