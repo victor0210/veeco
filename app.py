@@ -174,43 +174,79 @@ def main():
         _start_daemon("triage", "workbench.triage", "triage_loop")
         _start_daemon("source_poll", "workbench.sources", "poll_loop")
         _start_daemon("app_update", "workbench.app_update", "update_loop")
-    lan_state = {"server": None, "bonjour": None}
-    def _start_lan_listener():
-        try:
-            from workbench.lan_tls import ensure_lan_cert, start_bonjour_advertiser, start_lan_https_thread
-            lan_ip = _detect_lan_ip()
-            if not lan_ip:
-                set_lan_listener_status(False, "", 8766, "未检测到局域网 IP")
-                set_subsystem_health("lan_https", "skipped", "未检测到局域网 IP")
-                return
-            lan_ctx, _fp, _, _ = ensure_lan_cert(store.root, lan_ip)
-            lan_srv, lan_url, lan_err = start_lan_https_thread(
-                lan_ip, 8766, lan_ctx, handler(store, True, local_desktop=False)
-            )
-            lan_state["server"] = lan_srv
-            set_lan_listener_status(bool(lan_srv), lan_url, 8766, lan_err, cert_sha256=_fp if lan_srv else "")
-            if lan_srv:
-                import socket as _sock
-                lan_state["bonjour"] = start_bonjour_advertiser(
-                    _sock.gethostname().removesuffix(".local"), 8766, fp=_fp
-                )
-                set_subsystem_health("lan_https", "ok", lan_url)
-                print(f"Veeco LAN HTTPS listening on {lan_url}", flush=True)
-            elif lan_err:
-                set_subsystem_health("lan_https", "degraded", lan_err)
-                print(f"Veeco LAN HTTPS skipped: {lan_err}", flush=True)
-        except Exception as exc:
-            set_lan_listener_status(False, "", 8766, str(exc))
-            set_subsystem_health("lan_https", "degraded", f"{type(exc).__name__}: {exc}")
-            print(f"Veeco LAN HTTPS skipped: {exc}", flush=True)
+    lan_state = {"server": None, "bonjour": None, "ip": ""}
 
-    if (
+    def _stop_lan_listener():
+        bonjour_proc = lan_state.get("bonjour")
+        lan_state["bonjour"] = None
+        if bonjour_proc is not None and bonjour_proc.poll() is None:
+            try:
+                bonjour_proc.terminate()
+                bonjour_proc.wait(timeout=3)
+            except Exception:
+                pass
+        lan_server = lan_state.get("server")
+        lan_state["server"] = None
+        if lan_server is not None:
+            try:
+                lan_server.shutdown()
+                lan_server.server_close()
+            except Exception:
+                pass
+
+    def _lan_listener_loop():
+        from workbench.lan_tls import ensure_lan_cert, start_bonjour_advertiser, start_lan_https_thread
+        import socket as _sock
+        while not stop.is_set():
+            try:
+                lan_ip = _detect_lan_ip()
+                if not lan_ip:
+                    if lan_state.get("server") is not None:
+                        _stop_lan_listener()
+                        lan_state["ip"] = ""
+                    set_lan_listener_status(False, "", 8766, "未检测到局域网 IP")
+                    set_subsystem_health("lan_https", "skipped", "未检测到局域网 IP")
+                elif lan_ip != lan_state.get("ip") or lan_state.get("server") is None:
+                    prev_ip = lan_state.get("ip") or ""
+                    if lan_state.get("server") is not None:
+                        _stop_lan_listener()
+                    lan_ctx, _fp, _, _ = ensure_lan_cert(store.root, lan_ip)
+                    lan_srv, lan_url, lan_err = start_lan_https_thread(
+                        lan_ip, 8766, lan_ctx, handler(store, True, local_desktop=False)
+                    )
+                    lan_state["server"] = lan_srv
+                    lan_state["ip"] = lan_ip if lan_srv else ""
+                    set_lan_listener_status(bool(lan_srv), lan_url, 8766, lan_err, cert_sha256=_fp if lan_srv else "")
+                    if lan_srv:
+                        lan_state["bonjour"] = start_bonjour_advertiser(
+                            _sock.gethostname().removesuffix(".local"), 8766, fp=_fp
+                        )
+                        set_subsystem_health("lan_https", "ok", lan_url)
+                        verb = f"reloaded ({prev_ip} -> {lan_ip})" if prev_ip else "listening"
+                        print(f"Veeco LAN HTTPS {verb} on {lan_url}", flush=True)
+                    elif lan_err:
+                        set_subsystem_health("lan_https", "degraded", lan_err)
+                        print(f"Veeco LAN HTTPS skipped: {lan_err}", flush=True)
+            except Exception as exc:
+                set_lan_listener_status(False, "", 8766, str(exc))
+                set_subsystem_health("lan_https", "degraded", f"{type(exc).__name__}: {exc}")
+                print(f"Veeco LAN HTTPS skipped: {exc}", flush=True)
+            stop.wait(15.0)
+
+    is_primary_local = (
         not secure
         and args.host in ("127.0.0.1", "localhost")
         and int(args.port) == 8765
-        and os.getenv("APLIOT_DISABLE_LAN", "").strip() != "1"
-    ):
-        threading.Thread(target=_start_lan_listener, daemon=True).start()
+    )
+    if is_primary_local and os.getenv("APLIOT_DISABLE_LAN", "").strip() != "1":
+        threading.Thread(target=_lan_listener_loop, name="apliot-lan-watch", daemon=True).start()
+    if is_primary_local and os.getenv("APLIOT_DISABLE_RELAY", "").strip() != "1":
+        _start_daemon(
+            "relay_tunnel",
+            "workbench.relay_client",
+            "relay_loop",
+            kwargs_dict={"local_host": "127.0.0.1", "local_port": int(args.port)},
+        )
     print(f"Veeco listening on {args.host}:{args.port}",flush=True)
     try:
         server.serve_forever()
@@ -220,18 +256,8 @@ def main():
             mcp_hub.HUB_POOL.close_all()
         except Exception:
             pass
-        bonjour_proc = lan_state.get("bonjour")
-        if bonjour_proc is not None and bonjour_proc.poll() is None:
-            try:
-                bonjour_proc.terminate()
-                bonjour_proc.wait(timeout=3)
-            except Exception:
-                pass
-        lan_server = lan_state.get("server")
-        if lan_server is not None:
-            set_lan_listener_status(False, "", 8766, "")
-            lan_server.shutdown()
-            lan_server.server_close()
+        set_lan_listener_status(False, "", 8766, "")
+        _stop_lan_listener()
         server.server_close()
 
 
