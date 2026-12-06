@@ -1,0 +1,925 @@
+"""Stdlib outbound WebSocket tunnel client for Veeco Multi-Tenant HTTPS Relay.
+
+Connects this Mac's Veeco backend to a shared or self-hosted Veeco Relay server
+(default ``https://m.veeco.dev``) over WSS without requiring any third-party
+Python packages, inbound router port forwarding, or manual VPN setup.
+
+Security invariants:
+- Persistent high-entropy ``node_id`` + ``node_secret`` stored only in local
+  ``.runtime/relay-node.json`` (mode 0600, gitignored).
+- Every tunneled request forwarded to local ``127.0.0.1:8765`` forcibly injects
+  ``X-Veeco-Remote-Gateway: 1`` and ``X-Veeco-Remote-Relay: 1`` so ``app.py``
+  enforces mobile privilege downgrade.
+- Live browser/screen streaming paths and desktop-only paths are rejected at the
+  client side as well (defense in depth alongside relay server rules).
+- Request and response bodies stream in 64 KB binary frames so large photos
+  (up to 25 MB) and videos (up to 120 MB) transfer with low memory usage.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import socket
+import ssl
+import struct
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+from .gateway_proxy import is_blocked_remote_path
+
+DEFAULT_RELAY_BASE_URL = "https://m.veeco.dev"
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_OP_CONT = 0x0
+_OP_TEXT = 0x1
+_OP_BIN = 0x2
+_OP_CLOSE = 0x8
+_OP_PING = 0x9
+_OP_PONG = 0xA
+
+_BIN_KIND_REQ_BODY = 0x01
+_BIN_KIND_RES_BODY = 0x02
+_BIN_HEADER_LEN = 17
+_MAX_CHUNK_BYTES = 64 * 1024
+_MAX_WS_FRAME_BYTES = 2 * 1024 * 1024
+
+_NODE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{16,64}$")
+
+_BLOCKED_RELAY_PREFIXES = (
+    "/api/browser/stream/",
+    "/api/browser/ws/",
+    "/api/browser/frame/",
+    "/api/remote-screen/",
+)
+
+_HOP_BY_HOP = frozenset(
+    (
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "x-veeco-remote-gateway",
+        "x-veeco-remote-relay",
+    )
+)
+
+_STRIP_RESP_HEADERS = frozenset(
+    (
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "server",
+        "date",
+    )
+)
+
+
+def is_blocked_relay_path(path: str) -> bool:
+    clean = str(path or "/")
+    if is_blocked_remote_path(clean):
+        return True
+    if any(clean.startswith(prefix) for prefix in _BLOCKED_RELAY_PREFIXES):
+        return True
+    if clean == "/health" or clean.startswith("/api/"):
+        return False
+    return True
+
+
+def normalize_relay_base_url(raw: str) -> str:
+    val = str(raw or "").strip().rstrip("/")
+    if not val:
+        return ""
+    parsed = urlsplit(val)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+
+def is_default_relay_url(raw: str) -> bool:
+    clean = normalize_relay_base_url(raw)
+    return (not clean) or clean == DEFAULT_RELAY_BASE_URL
+
+
+def _mask_bytes(data: bytes, mask: bytes) -> bytes:
+    n = len(data)
+    if n == 0:
+        return b""
+    pad = (-n) & 3
+    padded = data + (b"\x00" * pad) if pad else data
+    mask_full = mask * (len(padded) // 4)
+    xored = int.from_bytes(padded, "big") ^ int.from_bytes(mask_full, "big")
+    out = xored.to_bytes(len(padded), "big")
+    return out[:n] if pad else out
+
+
+def _encode_client_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes:
+    mask = os.urandom(4)
+    n = len(payload)
+    b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
+    if n < 126:
+        header = struct.pack("!BB", b0, 0x80 | n)
+    elif n < 65536:
+        header = struct.pack("!BBH", b0, 0x80 | 126, n)
+    else:
+        header = struct.pack("!BBQ", b0, 0x80 | 127, n)
+    return header + mask + _mask_bytes(payload, mask)
+
+
+def _pack_res_binary(req_id: str, chunk: bytes) -> bytes:
+    return bytes((_BIN_KIND_RES_BODY,)) + req_id.encode("ascii")[:16] + chunk
+
+
+class _StdlibWSClient:
+    """Minimal RFC 6455 client over Python stdlib socket/ssl."""
+
+    def __init__(self, ws_url: str, *, timeout: float = 15.0, ssl_context: ssl.SSLContext | None = None):
+        parsed = urlsplit(ws_url)
+        if parsed.scheme not in ("ws", "wss") or not parsed.hostname:
+            raise ValueError(f"无效 WebSocket 地址: {ws_url}")
+        self.scheme = parsed.scheme
+        self.host = parsed.hostname
+        self.port = int(parsed.port or (443 if parsed.scheme == "wss" else 80))
+        self.path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+        self.timeout = float(timeout)
+        self.ssl_context = ssl_context
+        self.sock: socket.socket | None = None
+        self._buf = bytearray()
+        self._send_lock = threading.Lock()
+        self.closed = False
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        try:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        if self.scheme == "wss":
+            ctx = self.ssl_context or ssl.create_default_context()
+            sock = ctx.wrap_socket(raw, server_hostname=self.host)
+        else:
+            sock = raw
+        sock.settimeout(self.timeout)
+        self.sock = sock
+
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        host_hdr = self.host if self.port in (80, 443) else f"{self.host}:{self.port}"
+        req = (
+            f"GET {self.path} HTTP/1.1\r\n"
+            f"Host: {host_hdr}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "User-Agent: Veeco-Desktop-RelayClient/1.0\r\n"
+            "\r\n"
+        )
+        sock.sendall(req.encode("ascii"))
+
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("中继握手提前关闭")
+            resp += chunk
+            if len(resp) > 16384:
+                raise ConnectionError("中继握手响应头过长")
+
+        head, rest = resp.split(b"\r\n\r\n", 1)
+        lines = head.decode("latin-1", "replace").split("\r\n")
+        status_line = lines[0] if lines else ""
+        if " 101 " not in status_line:
+            raise ConnectionError(f"中继握手失败: {status_line[:80]}")
+
+        hdrs: dict[str, str] = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        expected = base64.b64encode(
+            hashlib.sha1((ws_key + _WS_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+        if hdrs.get("sec-websocket-accept") != expected:
+            raise ConnectionError("中继握手 Accept 校验失败")
+
+        if rest:
+            self._buf.extend(rest)
+        sock.settimeout(65.0)
+
+    def _read_exact(self, n: int) -> bytes:
+        assert self.sock is not None
+        while len(self._buf) < n:
+            chunk = self.sock.recv(max(4096, n - len(self._buf)))
+            if not chunk:
+                raise EOFError("WebSocket 连接已关闭")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def recv_message(self) -> tuple[int, bytes] | None:
+        """Read next complete text/binary message; handles ping/pong/close automatically."""
+        frag_op: int | None = None
+        frag_parts: list[bytes] = []
+        frag_len = 0
+
+        while not self.closed:
+            b0, b1 = self._read_exact(2)
+            fin = bool(b0 & 0x80)
+            op = b0 & 0x0F
+            masked = bool(b1 & 0x80)
+            plen = b1 & 0x7F
+            if plen == 126:
+                (plen,) = struct.unpack("!H", self._read_exact(2))
+            elif plen == 127:
+                (plen,) = struct.unpack("!Q", self._read_exact(8))
+            if plen > _MAX_WS_FRAME_BYTES:
+                raise ValueError("WebSocket 帧超出大小限制")
+            mask_key = self._read_exact(4) if masked else b""
+            payload = self._read_exact(plen) if plen else b""
+            if masked and payload:
+                payload = _mask_bytes(payload, mask_key)
+
+            if op == _OP_PING:
+                self.send_pong(payload)
+                continue
+            if op == _OP_PONG:
+                continue
+            if op == _OP_CLOSE:
+                self.close()
+                return None
+
+            if op == _OP_CONT:
+                if frag_op is None:
+                    raise ValueError("意外的续传帧")
+                frag_len += len(payload)
+                if frag_len > _MAX_WS_FRAME_BYTES:
+                    raise ValueError("分片消息过大")
+                frag_parts.append(payload)
+                if fin:
+                    return frag_op, b"".join(frag_parts)
+                continue
+
+            if not fin:
+                frag_op = op
+                frag_parts = [payload]
+                frag_len = len(payload)
+            else:
+                return op, payload
+        return None
+
+    def send_text(self, text: str) -> None:
+        self._send_frame(_OP_TEXT, text.encode("utf-8"))
+
+    def send_json(self, obj: dict) -> None:
+        self.send_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+
+    def send_binary(self, data: bytes) -> None:
+        self._send_frame(_OP_BIN, data)
+
+    def send_ping(self, payload: bytes = b"") -> None:
+        self._send_frame(_OP_PING, payload)
+
+    def send_pong(self, payload: bytes = b"") -> None:
+        self._send_frame(_OP_PONG, payload)
+
+    def _send_frame(self, opcode: int, payload: bytes) -> None:
+        sock = self.sock
+        if self.closed or sock is None:
+            return
+        frame = _encode_client_frame(opcode, payload, fin=True)
+        with self._send_lock:
+            if not self.closed and self.sock is not None:
+                self.sock.sendall(frame)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        sock = self.sock
+        self.sock = None
+        if sock is not None:
+            try:
+                with self._send_lock:
+                    sock.sendall(_encode_client_frame(_OP_CLOSE, struct.pack("!H", 1000)))
+            except OSError:
+                pass
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _config_path(root: Path) -> Path:
+    return Path(root) / "relay-node.json"
+
+
+def load_or_create_node_config(root: Path) -> dict:
+    """Load or lazily generate persistent node_id & node_secret in *root*/relay-node.json."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = _config_path(root)
+    cfg: dict = {}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg = raw
+        except (OSError, ValueError):
+            cfg = {}
+
+    changed = False
+    node_id = str(cfg.get("node_id") or "").strip()
+    if not _NODE_ID_RE.match(node_id):
+        node_id = "v" + secrets.token_hex(12)
+        cfg["node_id"] = node_id
+        changed = True
+
+    node_secret = str(cfg.get("node_secret") or "").strip()
+    if len(node_secret) < 24:
+        node_secret = secrets.token_hex(24)
+        cfg["node_secret"] = node_secret
+        changed = True
+
+    if "enabled" not in cfg:
+        cfg["enabled"] = True
+        changed = True
+
+    stored_raw = normalize_relay_base_url(str(cfg.get("relay_base_url") or ""))
+    stored_custom = "" if is_default_relay_url(stored_raw) else stored_raw
+    if "relay_base_url" not in cfg:
+        cfg["relay_base_url"] = stored_custom
+        changed = True
+
+    if changed:
+        _write_node_config(path, cfg)
+
+    env_url = normalize_relay_base_url(os.getenv("APLIOT_RELAY_URL", ""))
+    effective_url = env_url or stored_custom or DEFAULT_RELAY_BASE_URL
+    custom_url = "" if is_default_relay_url(effective_url) else effective_url
+    effective_enabled = bool(cfg.get("enabled", True)) and os.getenv("APLIOT_DISABLE_RELAY", "").strip() != "1"
+    return {
+        "enabled": effective_enabled,
+        "stored_enabled": bool(cfg.get("enabled", True)),
+        "relay_base_url": effective_url,
+        "custom_relay_url": custom_url,
+        "stored_custom_relay_url": stored_custom,
+        "is_custom_relay": bool(custom_url),
+        "node_id": node_id,
+        "node_secret": node_secret,
+    }
+
+
+def _write_node_config(path: Path, cfg: dict) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    tmp.replace(path)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+class _InflightRequest:
+    def __init__(self, req_id: str, method: str, path: str, headers: list, content_length: int | None):
+        self.req_id = req_id
+        self.method = method
+        self.path = path
+        self.headers = headers
+        self.content_length = content_length
+        self.body_queue: queue.Queue = queue.Queue(maxsize=48)
+        self.aborted = threading.Event()
+
+
+class RelayTunnelClient:
+    """Maintains an outbound WSS tunnel to the Veeco Relay and forwards requests to local app.py."""
+
+    def __init__(
+        self,
+        data_root: Path,
+        *,
+        local_host: str = "127.0.0.1",
+        local_port: int = 8765,
+        ssl_context: ssl.SSLContext | None = None,
+    ):
+        self.data_root = Path(data_root)
+        self.local_host = local_host
+        self.local_port = int(local_port)
+        self.ssl_context = ssl_context
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._ws: _StdlibWSClient | None = None
+        self._inflight: dict[str, _InflightRequest] = {}
+        self._status = {
+            "enabled": False,
+            "connected": False,
+            "relay_base_url": DEFAULT_RELAY_BASE_URL,
+            "custom_relay_url": "",
+            "is_custom_relay": False,
+            "node_id": "",
+            "public_url": "",
+            "last_error": "",
+            "connected_at": 0,
+        }
+        self._refresh_config_snapshot()
+
+    def _refresh_config_snapshot(self) -> dict:
+        cfg = load_or_create_node_config(self.data_root)
+        with self._lock:
+            self._status["enabled"] = bool(cfg["enabled"])
+            self._status["relay_base_url"] = cfg["relay_base_url"]
+            self._status["custom_relay_url"] = cfg["custom_relay_url"]
+            self._status["is_custom_relay"] = bool(cfg["is_custom_relay"])
+            self._status["node_id"] = cfg["node_id"]
+            if cfg["enabled"] and cfg["relay_base_url"] and cfg["node_id"]:
+                self._status["public_url"] = f"{cfg['relay_base_url']}/t/{cfg['node_id']}"
+            else:
+                self._status["public_url"] = ""
+        return cfg
+
+    def status_snapshot(self) -> dict:
+        with self._lock:
+            return dict(self._status)
+
+    def notify_config_changed(self) -> None:
+        self._refresh_config_snapshot()
+        with self._lock:
+            ws = self._ws
+        if ws is not None:
+            ws.close()
+        self._wake.set()
+
+    def run_forever(self, stop: threading.Event) -> None:
+        backoff = 1.0
+        while not stop.is_set():
+            self._wake.clear()
+            cfg = self._refresh_config_snapshot()
+            if not cfg["enabled"]:
+                with self._lock:
+                    self._status["connected"] = False
+                    self._status["last_error"] = ""
+                self._wait_or_wake(stop, 15.0)
+                backoff = 1.0
+                continue
+
+            ws_url = self._build_ws_url(cfg["relay_base_url"])
+            ws: _StdlibWSClient | None = None
+            connected_ok = False
+            try:
+                ws = _StdlibWSClient(ws_url, timeout=15.0, ssl_context=self.ssl_context)
+                ws.connect()
+                with self._lock:
+                    self._ws = ws
+
+                hostname = socket.gethostname().removesuffix(".local")[:64]
+                ws.send_json(
+                    {
+                        "type": "register",
+                        "node_id": cfg["node_id"],
+                        "node_secret": cfg["node_secret"],
+                        "hostname": hostname,
+                        "version": 1,
+                    }
+                )
+
+                reg_msg = ws.recv_message()
+                if not reg_msg or reg_msg[0] != _OP_TEXT:
+                    raise ConnectionError("中继未返回注册确认")
+                reg = json.loads(reg_msg[1].decode("utf-8", "replace"))
+                if reg.get("type") != "registered":
+                    raise ConnectionError(str(reg.get("error") or "中继注册被拒绝"))
+
+                public_url = str(reg.get("public_url") or f"{cfg['relay_base_url']}/t/{cfg['node_id']}").rstrip("/")
+                connected_ok = True
+                backoff = 1.0
+                with self._lock:
+                    self._status["connected"] = True
+                    self._status["public_url"] = public_url
+                    self._status["last_error"] = ""
+                    self._status["connected_at"] = int(time.time())
+
+                self._serve_ws(ws, stop)
+            except Exception as exc:
+                err_text = str(exc) or type(exc).__name__
+                with self._lock:
+                    self._status["connected"] = False
+                    self._status["last_error"] = err_text[:180]
+            finally:
+                with self._lock:
+                    self._ws = None
+                    self._status["connected"] = False
+                    inflight_list = list(self._inflight.values())
+                    self._inflight.clear()
+                for req in inflight_list:
+                    req.aborted.set()
+                    try:
+                        req.body_queue.put_nowait(None)
+                    except queue.Full:
+                        pass
+                if ws is not None:
+                    ws.close()
+
+            if stop.is_set():
+                break
+            wait_s = 1.0 if (connected_ok or self._wake.is_set()) else backoff
+            self._wait_or_wake(stop, wait_s)
+            if not connected_ok and not self._wake.is_set():
+                backoff = min(30.0, backoff * 2.0)
+
+    def _wait_or_wake(self, stop: threading.Event, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while not stop.is_set() and not self._wake.is_set():
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            time.sleep(min(0.25, rem))
+
+    @staticmethod
+    def _build_ws_url(base_url: str) -> str:
+        parsed = urlsplit(base_url)
+        ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+        prefix = parsed.path.rstrip("/")
+        return f"{ws_scheme}://{parsed.netloc}{prefix}/_relay/connect"
+
+    def _serve_ws(self, ws: _StdlibWSClient, stop: threading.Event) -> None:
+        while not stop.is_set() and not ws.closed and not self._wake.is_set():
+            try:
+                item = ws.recv_message()
+            except socket.timeout:
+                ws.send_ping(b"hb")
+                continue
+            if item is None:
+                break
+            op, payload = item
+            if op == _OP_TEXT:
+                self._on_control(ws, payload)
+            elif op == _OP_BIN:
+                self._on_binary(payload)
+
+    def _on_control(self, ws: _StdlibWSClient, payload: bytes) -> None:
+        try:
+            msg = json.loads(payload.decode("utf-8", "replace"))
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        mtype = str(msg.get("type") or "")
+        if mtype == "ping":
+            ws.send_json({"type": "pong", "ts": int(time.time() * 1000)})
+            return
+        if mtype == "pong":
+            return
+
+        req_id = str(msg.get("id") or "")
+        if not req_id:
+            return
+
+        if mtype == "req_start":
+            method = str(msg.get("method") or "GET").upper()
+            req_path = str(msg.get("path") or "/")
+            headers = msg.get("headers") if isinstance(msg.get("headers"), list) else []
+            raw_cl = msg.get("content_length")
+            content_length = int(raw_cl) if isinstance(raw_cl, (int, float)) and raw_cl >= 0 else None
+            req = _InflightRequest(req_id, method, req_path, headers, content_length)
+            with self._lock:
+                self._inflight[req_id] = req
+            threading.Thread(
+                target=self._handle_request,
+                args=(ws, req),
+                name=f"veeco-relay-req-{req_id[:6]}",
+                daemon=True,
+            ).start()
+            return
+
+        with self._lock:
+            req = self._inflight.get(req_id)
+        if req is None:
+            return
+
+        if mtype == "req_end":
+            req.body_queue.put(None)
+        elif mtype == "req_abort":
+            req.aborted.set()
+            try:
+                req.body_queue.put_nowait(None)
+            except queue.Full:
+                pass
+
+    def _on_binary(self, payload: bytes) -> None:
+        if len(payload) < _BIN_HEADER_LEN or payload[0] != _BIN_KIND_REQ_BODY:
+            return
+        req_id = payload[1:_BIN_HEADER_LEN].decode("ascii", "replace")
+        with self._lock:
+            req = self._inflight.get(req_id)
+        if req is None or req.aborted.is_set():
+            return
+        chunk = payload[_BIN_HEADER_LEN:]
+        if chunk:
+            req.body_queue.put(chunk)
+
+    def _handle_request(self, ws: _StdlibWSClient, req: _InflightRequest) -> None:
+        conn: http.client.HTTPConnection | None = None
+        spool = None
+        try:
+            pathname = urlsplit(req.path).path or "/"
+            if is_blocked_relay_path(pathname):
+                self._send_json_response(
+                    ws,
+                    req.req_id,
+                    403,
+                    {"error": "该实时推流或桌面专享接口已在中继模式禁用"},
+                )
+                return
+
+            is_stream_path = pathname.startswith("/api/task/") and pathname.endswith("/stream")
+            req_timeout = (
+                300.0
+                if (
+                    pathname == "/api/office/upload"
+                    or pathname.startswith("/api/office/upload/")
+                    or pathname.startswith("/api/artifact/")
+                    or pathname.startswith("/api/agent/chat")
+                    or pathname.startswith("/api/providers/")
+                    or pathname.startswith("/api/mcp/probe")
+                    or pathname.startswith("/api/goal/propose")
+                )
+                else 60.0
+            )
+
+            fwd_headers: list[tuple[str, str]] = []
+            cookies: list[str] = []
+            for pair in req.headers:
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue
+                k = str(pair[0] or "").strip()
+                v = str(pair[1] or "")
+                kl = k.lower()
+                if not k or kl in _HOP_BY_HOP or kl == "content-length":
+                    continue
+                if kl == "cookie":
+                    if v.strip():
+                        cookies.append(v.strip())
+                    continue
+                fwd_headers.append((k, v))
+            if cookies:
+                fwd_headers.append(("Cookie", "; ".join(cookies)))
+            fwd_headers.append(("Host", f"{self.local_host}:{self.local_port}"))
+            fwd_headers.append(("X-Veeco-Remote-Gateway", "1"))
+            fwd_headers.append(("X-Veeco-Remote-Relay", "1"))
+            fwd_headers.append(("Connection", "close"))
+
+            body_len = req.content_length
+            if body_len is None and req.method in ("POST", "PUT", "PATCH"):
+                spool = tempfile.SpooledTemporaryFile(max_size=1024 * 1024)
+                total = 0
+                while not req.aborted.is_set():
+                    try:
+                        chunk = req.body_queue.get(timeout=30.0)
+                    except queue.Empty:
+                        raise TimeoutError("等待上传数据超时")
+                    if chunk is None:
+                        break
+                    spool.write(chunk)
+                    total += len(chunk)
+                if req.aborted.is_set():
+                    return
+                spool.seek(0)
+                body_len = total
+
+            conn = http.client.HTTPConnection(self.local_host, self.local_port, timeout=10.0)
+            conn.connect()
+            try:
+                if conn.sock is not None:
+                    conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    conn.sock.settimeout(None if is_stream_path else req_timeout)
+            except OSError:
+                pass
+
+            conn.putrequest(req.method, req.path, skip_host=True, skip_accept_encoding=True)
+            for k, v in fwd_headers:
+                conn.putheader(k, v)
+            if body_len is not None and (body_len > 0 or req.method in ("POST", "PUT", "PATCH")):
+                conn.putheader("Content-Length", str(int(body_len)))
+            conn.endheaders()
+
+            if spool is not None:
+                while not req.aborted.is_set():
+                    piece = spool.read(_MAX_CHUNK_BYTES)
+                    if not piece:
+                        break
+                    conn.send(piece)
+            elif body_len is not None and body_len > 0:
+                sent = 0
+                while sent < body_len and not req.aborted.is_set():
+                    try:
+                        chunk = req.body_queue.get(timeout=45.0)
+                    except queue.Empty:
+                        raise TimeoutError("上传请求体传输超时")
+                    if chunk is None:
+                        break
+                    conn.send(chunk)
+                    sent += len(chunk)
+            else:
+                # Drain any empty sentinel without blocking forever
+                pass
+
+            if req.aborted.is_set():
+                return
+
+            resp = conn.getresponse()
+            status = int(resp.status)
+            ctype = str(resp.getheader("Content-Type") or "").lower()
+            is_sse = is_stream_path or "text/event-stream" in ctype
+
+            resp_headers: list[list[str]] = []
+            for k, v in resp.getheaders():
+                kl = k.lower()
+                if kl in _STRIP_RESP_HEADERS:
+                    continue
+                if is_sse and kl == "content-length":
+                    continue
+                resp_headers.append([k, v])
+
+            ws.send_json(
+                {
+                    "type": "res_start",
+                    "id": req.req_id,
+                    "status": status,
+                    "headers": resp_headers,
+                }
+            )
+
+            if req.method != "HEAD" and status not in (204, 304):
+                read_sz = 4096 if is_sse else _MAX_CHUNK_BYTES
+                while not req.aborted.is_set() and not ws.closed:
+                    chunk = resp.read1(read_sz)
+                    if not chunk:
+                        break
+                    ws.send_binary(_pack_res_binary(req.req_id, chunk))
+
+            if not req.aborted.is_set() and not ws.closed:
+                ws.send_json({"type": "res_end", "id": req.req_id})
+        except Exception as exc:
+            if not req.aborted.is_set() and not ws.closed:
+                ws.send_json(
+                    {
+                        "type": "res_abort",
+                        "id": req.req_id,
+                        "status": 502,
+                        "reason": f"本机 Veeco 服务暂不可用：{exc}",
+                    }
+                )
+        finally:
+            if spool is not None:
+                try:
+                    spool.close()
+                except OSError:
+                    pass
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            with self._lock:
+                self._inflight.pop(req.req_id, None)
+
+    @staticmethod
+    def _send_json_response(ws: _StdlibWSClient, req_id: str, status: int, obj: dict) -> None:
+        raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        ws.send_json(
+            {
+                "type": "res_start",
+                "id": req_id,
+                "status": status,
+                "headers": [
+                    ["Content-Type", "application/json; charset=utf-8"],
+                    ["Content-Length", str(len(raw))],
+                ],
+            }
+        )
+        ws.send_binary(_pack_res_binary(req_id, raw))
+        ws.send_json({"type": "res_end", "id": req_id})
+
+
+_ACTIVE_CLIENT_LOCK = threading.Lock()
+_ACTIVE_CLIENT: RelayTunnelClient | None = None
+
+
+def get_relay_tunnel_status(root: Path | None = None) -> dict:
+    with _ACTIVE_CLIENT_LOCK:
+        client = _ACTIVE_CLIENT
+    if client is not None:
+        return client.status_snapshot()
+    if root is not None:
+        cfg = load_or_create_node_config(root)
+        pub = f"{cfg['relay_base_url']}/t/{cfg['node_id']}" if (cfg["enabled"] and cfg["relay_base_url"]) else ""
+        return {
+            "enabled": bool(cfg["enabled"]),
+            "connected": False,
+            "relay_base_url": cfg["relay_base_url"],
+            "custom_relay_url": cfg["custom_relay_url"],
+            "is_custom_relay": bool(cfg["is_custom_relay"]),
+            "node_id": cfg["node_id"],
+            "public_url": pub,
+            "last_error": "",
+            "connected_at": 0,
+        }
+    return {
+        "enabled": False,
+        "connected": False,
+        "relay_base_url": DEFAULT_RELAY_BASE_URL,
+        "custom_relay_url": "",
+        "is_custom_relay": False,
+        "node_id": "",
+        "public_url": "",
+        "last_error": "",
+        "connected_at": 0,
+    }
+
+
+def format_relay_ui_status(status: dict) -> dict:
+    """Return UI-safe relay status without exposing the built-in default relay domain."""
+    is_custom = bool(status.get("is_custom_relay"))
+    custom_url = str(status.get("custom_relay_url") or "").strip() if is_custom else ""
+    return {
+        "enabled": bool(status.get("enabled")),
+        "connected": bool(status.get("connected")),
+        "is_custom_relay": is_custom,
+        "custom_relay_url": custom_url,
+        "relay_base_url": custom_url,
+        "public_url": str(status.get("public_url") or "") if is_custom else "",
+        "last_error": str(status.get("last_error") or ""),
+        "connected_at": int(status.get("connected_at") or 0),
+    }
+
+
+def update_relay_tunnel_config(
+    root: Path,
+    *,
+    enabled: bool | None = None,
+    relay_base_url: str | None = None,
+) -> dict:
+    cfg = load_or_create_node_config(root)
+    next_enabled = cfg["stored_enabled"] if enabled is None else bool(enabled)
+    next_url = str(cfg.get("stored_custom_relay_url") or "")
+    if relay_base_url is not None:
+        raw_text = str(relay_base_url).strip()
+        if not raw_text:
+            next_url = ""
+        else:
+            clean = normalize_relay_base_url(raw_text)
+            if not clean:
+                raise ValueError("请输入有效的 https:// 中继服务地址，或留空使用默认云中继")
+            next_url = "" if is_default_relay_url(clean) else clean
+
+    stored = {
+        "enabled": next_enabled,
+        "relay_base_url": next_url,
+        "node_id": cfg["node_id"],
+        "node_secret": cfg["node_secret"],
+    }
+    _write_node_config(_config_path(root), stored)
+    with _ACTIVE_CLIENT_LOCK:
+        client = _ACTIVE_CLIENT
+    if client is not None:
+        client.notify_config_changed()
+    return get_relay_tunnel_status(root)
+
+
+def relay_loop(store, stop: threading.Event, *, local_host: str = "127.0.0.1", local_port: int = 8765) -> None:
+    global _ACTIVE_CLIENT
+    client = RelayTunnelClient(store.root, local_host=local_host, local_port=local_port)
+    with _ACTIVE_CLIENT_LOCK:
+        _ACTIVE_CLIENT = client
+    try:
+        client.run_forever(stop)
+    finally:
+        with _ACTIVE_CLIENT_LOCK:
+            if _ACTIVE_CLIENT is client:
+                _ACTIVE_CLIENT = None
