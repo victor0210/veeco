@@ -19,12 +19,17 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -62,6 +67,11 @@ class VeecoAPIClient(
     private val onUnauthorized: () -> Unit
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    companion object {
+        const val MAX_VIDEO_BYTES = 120L * 1024L * 1024L
+        const val MAX_IMAGE_BYTES = 24 * 1024 * 1024
+    }
 
     private val apiClient: OkHttpClient = CertificatePinning.configurePinning(
         OkHttpClient.Builder()
@@ -217,29 +227,32 @@ class VeecoAPIClient(
         priority: Int,
         runImmediately: Boolean,
         attachmentIDs: List<String>,
+        modelParams: ModelParams? = null,
         requestID: String = UUID.randomUUID().toString()
     ): String? {
         val isLocal = agent == "local"
         val flow = if (isLocal) "archive" else if (planMode) "brief" else "auto"
         val actualAgent = if (isLocal) "auto" else agent
         val criteria = if (flow == "archive") "内容与原始输入完全一致" else ""
-        val payload = JsonObject(
-            mapOf(
-                "line" to JsonPrimitive(line),
-                "title" to JsonPrimitive(title),
-                "body" to JsonPrimitive(bodyText),
-                "flow" to JsonPrimitive(flow),
-                "criteria" to JsonPrimitive(criteria),
-                "agent" to JsonPrimitive(actualAgent),
-                "reviewer" to JsonPrimitive(actualAgent),
-                "exec_mode" to JsonPrimitive(execMode),
-                "plan_mode" to JsonPrimitive(planMode && !isLocal),
-                "priority" to JsonPrimitive(priority),
-                "attachments" to JsonArray(attachmentIDs.map { JsonPrimitive(it) }),
-                "target" to JsonPrimitive(""),
-                "request_id" to JsonPrimitive(requestID)
-            )
-        ).toString()
+        val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+            "line" to JsonPrimitive(line),
+            "title" to JsonPrimitive(title),
+            "body" to JsonPrimitive(bodyText),
+            "flow" to JsonPrimitive(flow),
+            "criteria" to JsonPrimitive(criteria),
+            "agent" to JsonPrimitive(actualAgent),
+            "reviewer" to JsonPrimitive(actualAgent),
+            "exec_mode" to JsonPrimitive(execMode),
+            "plan_mode" to JsonPrimitive(planMode && !isLocal),
+            "priority" to JsonPrimitive(priority),
+            "attachments" to JsonArray(attachmentIDs.map { JsonPrimitive(it) }),
+            "target" to JsonPrimitive(""),
+            "request_id" to JsonPrimitive(requestID)
+        )
+        if (!isLocal) {
+            modelParams?.toJsonObjectOrNull()?.let { map["model_params"] = it }
+        }
+        val payload = JsonObject(map).toString()
         val endpoint = if (runImmediately) "/api/candidate/run" else "/api/candidate"
         val (bytes, resp) = performRaw(endpoint, "POST", payload)
         resp.close()
@@ -267,7 +280,8 @@ class VeecoAPIClient(
         agent: String? = null,
         execMode: String? = null,
         planMode: Boolean = false,
-        attachmentIDs: List<String> = emptyList()
+        attachmentIDs: List<String> = emptyList(),
+        modelParams: ModelParams? = null
     ) {
         val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
             "id" to JsonPrimitive(id),
@@ -278,6 +292,7 @@ class VeecoAPIClient(
         if (!agent.isNullOrBlank()) map["agent"] = JsonPrimitive(agent)
         if (!execMode.isNullOrBlank()) map["exec_mode"] = JsonPrimitive(execMode)
         if (attachmentIDs.isNotEmpty()) map["attachment_ids"] = JsonArray(attachmentIDs.map { JsonPrimitive(it) })
+        modelParams?.toJsonObjectOrNull()?.let { map["model_params"] = it }
         performRaw("/api/task/followup", "POST", JsonObject(map).toString()).second.close()
     }
 
@@ -352,20 +367,164 @@ class VeecoAPIClient(
         performRaw("/api/item/delete", "POST", body).second.close()
     }
 
+    suspend fun uploadVideo(line: String, filename: String, mime: String, file: File): UploadedAttachment =
+        withContext(Dispatchers.IO) {
+            val cleanName = filename.ifBlank { "video.mp4" }
+            val fileSize = file.length()
+            if (fileSize <= 0L) throw VeecoAPIException.ServerError(400, "视频文件为空")
+            if (fileSize > MAX_VIDEO_BYTES) throw VeecoAPIException.ServerError(413, "视频文件超过 120MB 上限")
+            val base = baseURLProvider()?.trim()?.trimEnd('/') ?: throw VeecoAPIException.NotConnected()
+            if (base.isEmpty()) throw VeecoAPIException.NotConnected()
+            val cleanMime = mime.ifBlank { "video/mp4" }
+            val encodedName = URLEncoder.encode(cleanName, "UTF-8").replace("+", "%20")
+            val builder = Request.Builder()
+                .url("$base/api/office/upload")
+                .header("User-Agent", "Veeco-Android/1.0 (Android; Native Jetpack Compose)")
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("X-Veeco-Line", line)
+                .header("X-Veeco-Filename", encodedName)
+                .header("X-Veeco-Kind", "video")
+            val token = tokenProvider()
+            if (!token.isNullOrBlank()) builder.header("Cookie", "apliot=$token")
+            builder.post(file.asRequestBody(cleanMime.toMediaTypeOrNull()))
+            val client = apiClient.newBuilder()
+                .readTimeout(300, TimeUnit.SECONDS)
+                .writeTimeout(300, TimeUnit.SECONDS)
+                .build()
+            val resp = client.newCall(builder.build()).execute()
+            val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
+            extractSessionCookie(resp.headers)?.let { onTokenCaptured(it) }
+            if (resp.code == 401) {
+                resp.close()
+                onUnauthorized()
+                throw VeecoAPIException.Unauthorized()
+            }
+            if (resp.code !in 200..399) {
+                val msg = runCatching {
+                    VeecoJson.parseToJsonElement(bodyBytes.decodeToString())
+                        .jsonObject["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                }.getOrDefault("")
+                val code = resp.code
+                resp.close()
+                throw VeecoAPIException.ServerError(code, msg)
+            }
+            resp.close()
+            val str = bodyBytes.decodeToString()
+            runCatching { VeecoJson.decodeFromString(UploadedAttachment.serializer(), str) }
+                .getOrNull()?.takeIf { it.id.isNotBlank() }
+                ?: run {
+                    val obj = VeecoJson.parseToJsonElement(str).jsonObject
+                    val aid = obj["id"]?.jsonPrimitive?.contentOrNull
+                        ?: throw VeecoAPIException.ServerError(500, "视频上传未返回附件 ID")
+                    UploadedAttachment(
+                        id = aid,
+                        filename = obj["filename"]?.jsonPrimitive?.contentOrNull ?: cleanName,
+                        mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: cleanMime,
+                        kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "video",
+                        size = fileSize,
+                        url = obj["url"]?.jsonPrimitive?.contentOrNull ?: "/api/office/upload/$aid",
+                        posterUrl = obj["poster_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                }
+        }
+
+    suspend fun downloadAuthenticatedFile(path: String, destFile: File): File = withContext(Dispatchers.IO) {
+        destFile.parentFile?.mkdirs()
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        val req = buildRequest(path, extraHeaders = mapOf("Accept" to "*/*"))
+        val client = apiClient.newBuilder().readTimeout(180, TimeUnit.SECONDS).build()
+        val resp = client.newCall(req).execute()
+        try {
+            extractSessionCookie(resp.headers)?.let { onTokenCaptured(it) }
+            if (resp.code == 401) {
+                onUnauthorized()
+                throw VeecoAPIException.Unauthorized()
+            }
+            if (resp.code !in 200..399) {
+                val errText = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                val msg = runCatching {
+                    VeecoJson.parseToJsonElement(errText).jsonObject["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                }.getOrDefault("")
+                throw VeecoAPIException.ServerError(resp.code, msg)
+            }
+            val bodyStream = resp.body?.byteStream() ?: throw VeecoAPIException.ServerError(500, "空响应体")
+            FileOutputStream(tmpFile).use { out ->
+                bodyStream.use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+            destFile
+        } finally {
+            resp.close()
+            if (tmpFile.exists()) tmpFile.delete()
+        }
+    }
+
     suspend fun uploadImage(line: String, filename: String, rawBytes: ByteArray): UploadedAttachment =
         withContext(Dispatchers.IO) {
             val (preparedBytes, mime, cleanName) = prepareImageForUpload(rawBytes, filename)
-            val b64 = "data:$mime;base64," + Base64.encodeToString(preparedBytes, Base64.NO_WRAP)
-            val payload = JsonObject(
-                mapOf(
-                    "line" to JsonPrimitive(line),
-                    "filename" to JsonPrimitive(cleanName),
-                    "data_base64" to JsonPrimitive(b64)
-                )
-            ).toString()
-            val (bytes, resp) = performRaw("/api/office/upload", "POST", payload, readTimeoutSeconds = 45)
-            resp.close()
-            val str = bytes.decodeToString()
+            val base = baseURLProvider()?.trim()?.trimEnd('/') ?: throw VeecoAPIException.NotConnected()
+            if (base.isEmpty()) throw VeecoAPIException.NotConnected()
+            val encodedName = URLEncoder.encode(cleanName, "UTF-8").replace("+", "%20")
+            val reqBuilder = Request.Builder()
+                .url("$base/api/office/upload")
+                .header("User-Agent", "Veeco-Android/1.0 (Android; Native Jetpack Compose)")
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("X-Veeco-Line", line)
+                .header("X-Veeco-Filename", encodedName)
+            val token = tokenProvider()
+            if (!token.isNullOrBlank()) reqBuilder.header("Cookie", "apliot=$token")
+            reqBuilder.post(preparedBytes.toRequestBody(mime.toMediaTypeOrNull()))
+            val client = apiClient.newBuilder()
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(120, TimeUnit.SECONDS)
+                .build()
+            val resp = client.newCall(reqBuilder.build()).execute()
+            val str: String
+            try {
+                val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
+                extractSessionCookie(resp.headers)?.let { onTokenCaptured(it) }
+                if (resp.code == 401) {
+                    onUnauthorized()
+                    throw VeecoAPIException.Unauthorized()
+                }
+                if (resp.code == 415 || resp.code == 400) {
+                    // Backward-compatible fallback for older servers expecting JSON base64
+                    val b64 = "data:$mime;base64," + Base64.encodeToString(preparedBytes, Base64.NO_WRAP)
+                    val payload = JsonObject(
+                        mapOf(
+                            "line" to JsonPrimitive(line),
+                            "filename" to JsonPrimitive(cleanName),
+                            "data_base64" to JsonPrimitive(b64)
+                        )
+                    ).toString()
+                    val (legacyBytes, legacyResp) = performRaw("/api/office/upload", "POST", payload, readTimeoutSeconds = 120)
+                    legacyResp.close()
+                    str = legacyBytes.decodeToString()
+                } else if (resp.code !in 200..399) {
+                    val msg = runCatching {
+                        VeecoJson.parseToJsonElement(bodyBytes.decodeToString())
+                            .jsonObject["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    }.getOrDefault("")
+                    throw VeecoAPIException.ServerError(resp.code, msg)
+                } else {
+                    str = bodyBytes.decodeToString()
+                }
+            } finally {
+                resp.close()
+            }
             runCatching { VeecoJson.decodeFromString(UploadedAttachment.serializer(), str) }
                 .getOrNull()?.takeIf { it.id.isNotBlank() }
                 ?: run {
@@ -377,14 +536,14 @@ class VeecoAPIClient(
                         filename = obj["filename"]?.jsonPrimitive?.contentOrNull ?: cleanName,
                         mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: mime,
                         kind = "image",
-                        size = preparedBytes.size,
+                        size = preparedBytes.size.toLong(),
                         url = obj["url"]?.jsonPrimitive?.contentOrNull ?: "/api/office/upload/$aid"
                     )
                 }
         }
 
     private fun prepareImageForUpload(raw: ByteArray, originalName: String): Triple<ByteArray, String, String> {
-        val maxBytes = 4_800_000
+        val maxBytes = MAX_IMAGE_BYTES
         val detected = detectImageFormat(raw)
         if (detected != null && raw.size <= maxBytes) {
             val name = originalName.ifBlank { "photo${detected.second}" }
@@ -393,7 +552,7 @@ class VeecoAPIClient(
         val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
         if (bmp != null) {
             val scaled = downscaleBitmap(bmp, 2560)
-            for (q in listOf(86, 72, 56)) {
+            for (q in listOf(88, 76, 62)) {
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
                 val arr = out.toByteArray()
@@ -492,7 +651,8 @@ class VeecoAPIClient(
         message: String,
         agent: String,
         createNew: Boolean,
-        attachmentIDs: List<String> = emptyList()
+        attachmentIDs: List<String> = emptyList(),
+        modelParams: ModelParams? = null
     ): AgentChatResponse {
         val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
             "message" to JsonPrimitive(message),
@@ -502,7 +662,17 @@ class VeecoAPIClient(
             "state_scope" to JsonPrimitive("mobile")
         )
         if (!threadId.isNullOrBlank()) map["thread_id"] = JsonPrimitive(threadId)
-        if (agent == "local" || agent == "chat") map["provider_id"] = JsonPrimitive("chat")
+        if (agent == "local" || agent == "chat") {
+            map["provider_id"] = JsonPrimitive("chat")
+        } else if (agent.startsWith("model:")) {
+            map["provider_id"] = JsonPrimitive(agent.removePrefix("model:"))
+            map["runtime"] = JsonPrimitive("chat")
+        }
+        modelParams?.toJsonObjectOrNull()?.let { mp ->
+            map["model_params"] = mp
+            val pickedModel = modelParams.model.trim()
+            if (pickedModel.isNotEmpty()) map["model"] = JsonPrimitive(pickedModel)
+        }
         if (attachmentIDs.isNotEmpty()) map["attachment_ids"] = JsonArray(attachmentIDs.map { JsonPrimitive(it) })
         val (bytes, resp) = performRaw("/api/agent/chat", "POST", JsonObject(map).toString(), readTimeoutSeconds = 120)
         resp.close()
