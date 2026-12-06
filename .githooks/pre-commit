@@ -2,4 +2,21 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [ "$BRANCH" = "master" ] || [ "$BRANCH" = "main" ]; then
+  if [ "${VEECO_ALLOW_MASTER_COMMIT:-0}" != "1" ]; then
+    cat >&2 <<'EOF'
+[veeco-pre-commit] Direct commits to 'master'/'main' are blocked to protect multi-person stability.
+  Create an isolated worktree & short-lived branch instead:
+    make wt-new BRANCH=feat/<scope>-<slug>
+  Or move staged changes onto a new branch:
+    git switch -c feat/<scope>-<slug>
+  Emergency revert or release override only:
+    VEECO_ALLOW_MASTER_COMMIT=1 git commit ...
+EOF
+    exit 1
+  fi
+fi
+
 exec bash "$ROOT/scripts/verify.sh" --staged

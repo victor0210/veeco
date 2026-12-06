@@ -2,4 +2,44 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+BRANCH_RE='^(feat|fix|ui|perf|refactor|test|docs|chore|ci|release|hotfix)/[a-z0-9][a-z0-9._/-]*$'
+
+if [ ! -t 0 ]; then
+  while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "${remote_ref:-}" ] && continue
+    [ "${local_sha:-}" = "$ZERO_SHA" ] && continue
+    case "$remote_ref" in
+      refs/tags/*)
+        continue
+        ;;
+      refs/heads/master|refs/heads/main)
+        if [ "${VEECO_ALLOW_MASTER_PUSH:-0}" != "1" ]; then
+          cat >&2 <<'EOF'
+[veeco-pre-push] Direct push to 'master'/'main' is blocked.
+  Push a short-lived branch and open a Pull Request instead:
+    git push -u origin <type>/<scope>-<slug>
+  Emergency maintainer override only:
+    VEECO_ALLOW_MASTER_PUSH=1 git push ...
+EOF
+          exit 1
+        fi
+        ;;
+      refs/heads/*)
+        BRANCH_NAME="${remote_ref#refs/heads/}"
+        if ! [[ "$BRANCH_NAME" =~ $BRANCH_RE ]]; then
+          cat >&2 <<EOF
+[veeco-pre-push] Branch name '$BRANCH_NAME' does not follow Veeco branch naming rules.
+  Expected: <type>/<scope>-<slug>
+  Allowed types: feat, fix, ui, perf, refactor, test, docs, chore, ci, release, hotfix
+  Example: feat/ui-picker-fix, fix/store-migration, hotfix/v0.1.3-crash
+EOF
+          exit 1
+        fi
+        ;;
+    esac
+  done
+fi
+
 exec bash "$ROOT/scripts/verify.sh" --quick

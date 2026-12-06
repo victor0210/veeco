@@ -26,6 +26,7 @@ echo "[veeco-verify] Mode: $MODE"
 
 python3 - "$MODE" <<'PY'
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -37,10 +38,8 @@ root = pathlib.Path(".")
 # 1. Forbidden files / directories & website/assets lock
 if mode == "staged":
     files = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"], text=True).splitlines()
-    deleted_or_changed = subprocess.check_output(["git", "diff", "--cached", "--name-only"], text=True).splitlines()
 else:
     files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-    deleted_or_changed = subprocess.check_output(["git", "diff", "--name-only"], text=True).splitlines()
 
 forbidden_prefixes = (".runtime/", "desktop/electron/node_modules/", "desktop/electron/dist/", "macos/build/")
 forbidden_patterns = (re.compile(r"\.sqlite3?(?:-wal|-shm)?$"), re.compile(r"(?:^|/)xcuserdata(?:/|$)"), re.compile(r"\.xcuserstate$"))
@@ -61,9 +60,10 @@ if wa_diff:
 secret_re = re.compile(r"(?:sk-(?:ant|proj)-[A-Za-z0-9_-]{18,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIzaSy[A-Za-z0-9_-]{20,})")
 user_path_re = re.compile(r"/Users/([A-Za-z0-9._-]+)")
 allowed_users = {"demo", "alice", "bob", "example", "runner", "user", "test", "you"}
+legacy_exempt_logs = {"docs/产品工程记录.md", "docs/engineering-logs/archive-2026-11-12.md"}
 
 def check_lines(path_str: str, lines_iter):
-    is_test_or_log = path_str.startswith("tests/") or path_str == "docs/产品工程记录.md"
+    is_test_or_log = path_str.startswith("tests/") or path_str in legacy_exempt_logs
     for lineno, line in lines_iter:
         if "hygiene: allow" in line:
             continue
@@ -122,7 +122,7 @@ if ver_file.is_file():
     if not pm or pm.group(1).strip() != ver:
         raise SystemExit(f"[version] VERSION ({ver}) != macos/ApliotApp/Info.plist ({pm.group(1) if pm else 'missing'})")
 
-# 5. veeco-dev-skill integrity check (frontmatter + relative links)
+# 5. veeco-dev-skill integrity check (frontmatter, relative links & tool symlinks)
 skill_dir = root / ".agents" / "skills" / "veeco-dev-skill"
 skill_md = skill_dir / "SKILL.md"
 if not skill_md.is_file():
@@ -138,20 +138,65 @@ for md_file in [skill_md, *sorted((skill_dir / "references").glob("*.md"))]:
         target = (md_file.parent / link).resolve()
         if not target.exists():
             raise SystemExit(f"[skill] Broken link in {md_file}: {link} -> {target}")
+expected_skill_dir = skill_dir.resolve()
+for tool_link in (
+    root / ".claude" / "skills" / "veeco-dev-skill",
+    root / ".codex" / "skills" / "veeco-dev-skill",
+    root / ".gemini" / "skills" / "veeco-dev-skill",
+):
+    if not tool_link.exists() or tool_link.resolve() != expected_skill_dir:
+        raise SystemExit(f"[skill] Broken or mismatched symlink: {tool_link} (expected -> {expected_skill_dir})")
 
-# 6. Staged static JS CSP / bare-<select> guard for NEW static files
+# 6. Diff-based CSP (inline style, data:/blob: URLs) & bare-<select> guard (--staged and --ci)
+comment_re = re.compile(r"^\s*(?://|\*|/\*)")
+inline_style_re = re.compile(r"""(?<![,\(\{])\sstyle\s*=\s*["']""", re.IGNORECASE)
+js_style_decl_re = re.compile(r"""\b(?:const|let|var)\s+style\s*=""")
+js_style_param_re = re.compile(r"""\(\s*style\s*=\s*["']""")
+data_blob_re = re.compile(r"""["'`]\s*(?:data|blob):""", re.IGNORECASE)
+bare_select_re = re.compile(r"<select\b", re.IGNORECASE)
+select_allow_tokens = ("sr-only", "richPicker", "select: allow", "select: richPicker")
+
+def is_browser_js(rel: str) -> bool:
+    return (rel.startswith("static/") or rel.startswith("extensions/veeco-tab-bridge/")) and rel.endswith(".js")
+
+def check_csp_diff(rel: str, diff_txt: str, label: str):
+    for ln in diff_txt.splitlines():
+        if not ln.startswith("+") or ln.startswith("+++"):
+            continue
+        body = ln[1:]
+        if comment_re.match(body):
+            continue
+        if "csp: allow" not in body:
+            if inline_style_re.search(body) and not js_style_decl_re.search(body) and not js_style_param_re.search(body):
+                raise SystemExit(f"[csp] Inline style attribute found in {label} {rel}: {body.strip()[:120]}")
+            if data_blob_re.search(body):
+                raise SystemExit(f"[csp] Disallowed data:/blob: URL found in {label} {rel}: {body.strip()[:120]}")
+        if bare_select_re.search(body) and not any(tok in body for tok in select_allow_tokens):
+            raise SystemExit(f"[ui] Bare <select> added in {label} {rel}: {body.strip()[:120]}")
+
 if mode == "staged":
     for rel in files:
-        if rel.startswith("static/") and rel.endswith(".js"):
-            txt = (root / rel).read_text(encoding="utf-8")
-            # Ensure no inline style="..." inside JS template strings in newly modified lines
+        if is_browser_js(rel):
             diff_txt = subprocess.check_output(["git", "diff", "--cached", "--unified=0", "--", rel], text=True)
-            for ln in diff_txt.splitlines():
-                if ln.startswith("+") and not ln.startswith("+++") and "csp: allow" not in ln:
-                    if re.search(r"""\sstyle\s*=\s*["']""", ln):
-                        raise SystemExit(f"[csp] Inline style attribute found in staged {rel}: {ln.strip()[:120]}")
-                    if re.search(r"<select\b", ln) and "sr-only" not in ln and "richPicker" not in ln:
-                        raise SystemExit(f"[ui] Bare <select> added in staged {rel}: {ln.strip()[:120]}")
+            check_csp_diff(rel, diff_txt, "staged")
+elif mode in ("ci", "ui"):
+    diff_base = os.environ.get("VEECO_DIFF_BASE", "").strip()
+    if not diff_base:
+        probe = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "origin/master"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if probe.returncode == 0:
+            diff_base = "origin/master"
+    if diff_base:
+        mb = subprocess.run(["git", "merge-base", diff_base, "HEAD"], capture_output=True, text=True)
+        if mb.returncode == 0 and mb.stdout.strip():
+            base_sha = mb.stdout.strip()
+            changed = subprocess.check_output(
+                ["git", "diff", "--name-only", "--diff-filter=ACMR", base_sha],
+                text=True,
+            ).splitlines()
+            for rel in changed:
+                if is_browser_js(rel):
+                    diff_txt = subprocess.check_output(["git", "diff", base_sha, "--unified=0", "--", rel], text=True)
+                    check_csp_diff(rel, diff_txt, f"diff({diff_base})")
 
 print("[veeco-verify] Hygiene, whitelist parity, version sync & skill integrity: OK")
 PY
@@ -168,26 +213,34 @@ if [ "$MODE" = "staged" ]; then
   STAGED_JS=()
   while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$f" ] && STAGED_JS+=("$f")
-  done < <(git diff --cached --name-only --diff-filter=ACMR -- 'static/*.js' 'desktop/electron/*.js' || true)
+  done < <(git diff --cached --name-only --diff-filter=ACMR -- 'static/*.js' 'desktop/electron/*.js' 'extensions/veeco-tab-bridge/*.js' 'relay/*.mjs' || true)
   if [ "${#STAGED_JS[@]}" -gt 0 ]; then
     for jf in "${STAGED_JS[@]}"; do
       node --check "$jf"
     done
-    echo "[veeco-verify] Staged JS syntax: OK (${#STAGED_JS[@]} files)"
+    echo "[veeco-verify] Staged JS/MJS syntax: OK (${#STAGED_JS[@]} files)"
   fi
   exit 0
 fi
 
 # Full syntax checks (--quick / --ci / --ui)
-python3 -m py_compile app.py mobile.py remote_access.py cf_tunnel.py workbench/*.py scripts/*.py
-echo "[veeco-verify] Python syntax: OK"
+PY_FILES=(app.py mobile.py remote_access.py cf_tunnel.py)
+while IFS= read -r pf; do
+  [ -n "$pf" ] && PY_FILES+=("$pf")
+done < <(find workbench scripts -name '*.py' -type f | sort)
+python3 -m py_compile "${PY_FILES[@]}"
+echo "[veeco-verify] Python syntax: OK (${#PY_FILES[@]} files)"
 
-for jf in static/*.js desktop/electron/*.js; do
+JS_COUNT=0
+for jf in static/*.js desktop/electron/*.js extensions/veeco-tab-bridge/*.js relay/*.mjs; do
+  [ -f "$jf" ] || continue
   node --check "$jf"
+  JS_COUNT=$((JS_COUNT + 1))
 done
-echo "[veeco-verify] Frontend & Electron JS syntax: OK"
+echo "[veeco-verify] Frontend, Electron, Extension & Relay JS/MJS syntax: OK (${JS_COUNT} files)"
 
 node --test tests/weekly_preview.test.cjs
+node --test relay/relay.test.mjs
 echo "[veeco-verify] Node tests: OK"
 
 if [ "$MODE" = "quick" ]; then

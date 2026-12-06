@@ -752,7 +752,7 @@ function richPicker(cfg){
   const activeLead=apLeadHtml(sel.icon,sel.dot,sel.logo);
   const caretSvg=(cfg?.extraClass&&String(cfg.extraClass).includes('select-pill-mc-ctx'))?ICONS.chevronsUD:ICONS.chevronDown;
   return `<span class="select-pill is-custom-picker ${esc(cfg.extraClass||'')}" data-picker-title="${esc(cfg.title||cfg.ariaLabel||'')}" data-picker-layout="${esc(cfg.layout||'compact')}" data-picker-align="${esc(cfg.align||'left')}">`
-    +`<select ${attrs}>${optHtml}</select>`
+    +`<select ${attrs}>${optHtml}</select>` /* select: richPicker */
     +`<button type="button" class="ap-picker-btn ${esc(cfg.btnClass||'')}" data-picker-trigger="${esc(pickerId)}" aria-haspopup="listbox" aria-expanded="false" aria-label="${esc(cfg.ariaLabel||cfg.title||'')}" ${cfg.title?`title="${esc(cfg.title)}"`:''} ${cfg.disabled?'disabled':''}>`
     +activeLead
     +`<span class="ap-picker-label">${esc(activeText)}</span>`
@@ -2057,7 +2057,7 @@ function renderExecCascadePicker(cfg={}){
     +` data-cascade-agent="${esc(agentId)}"`
     +` data-cascade-placeholder="${esc(placeholderLabel)}"`
     +` data-cascade-params="${esc(JSON.stringify(modelParams))}">`
-    +`<select id="${esc(id)}" name="${esc(name)}" aria-label="${esc(ariaLabel)}" ${disabled?'disabled':''}>${optHtml}</select>`
+    +`<select id="${esc(id)}" name="${esc(name)}" aria-label="${esc(ariaLabel)}" ${disabled?'disabled':''}>${optHtml}</select>` /* select: richPicker */
     +`<button type="button" class="${esc(btnCls)}" data-picker-trigger="${esc(id)}"${trig.effortTier?` data-effort-tier="${esc(trig.effortTier)}"`:''} aria-haspopup="menu" aria-expanded="${isOpen}" aria-label="${esc(ariaLabel)}：${esc(placeholderLabel||trig.label)}" title="${esc(btnTip)}" ${disabled?'disabled':''}>`
     +lead
     +`<span class="ap-picker-label truncate">${placeholderLabel?esc(placeholderLabel):_execCascadeLabelHtml(trig)}</span>`

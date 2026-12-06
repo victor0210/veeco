@@ -54,12 +54,20 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-chmod +x .githooks/pre-commit .githooks/commit-msg .githooks/pre-push scripts/verify.sh scripts/setup-dev.sh scripts/bump-version.py 2>/dev/null || true
+chmod +x .githooks/pre-commit .githooks/commit-msg .githooks/pre-push scripts/verify.sh scripts/setup-dev.sh scripts/bump-version.py scripts/wt.sh scripts/release-prepare.py 2>/dev/null || true
 
 if [ -e ".git" ]; then
   git config core.hooksPath .githooks
+  GIT_NAME="$(git config --get user.name 2>/dev/null || true)"
+  GIT_EMAIL="$(git config --get user.email 2>/dev/null || true)"
+  if [ -z "$GIT_NAME" ] || [ -z "$GIT_EMAIL" ]; then
+    log "[veeco-setup] WARN: Git author identity is not configured. Set your own identity before committing:"
+    log "  git config user.name \"<Your Name>\""
+    log "  git config user.email \"<your@email>\""
+  fi
 fi
 
 log "[veeco-setup] Active Git hooks: $(git config --get core.hooksPath || echo 'none')"
 log "[veeco-setup] Primary engineering skill: .agents/skills/veeco-dev-skill/SKILL.md"
+log "[veeco-setup] Start isolated worktrees with: make wt-new BRANCH=feat/<scope>-<slug>"
 log "[veeco-setup] Run 'bash scripts/verify.sh --ci' before opening a PR."
