@@ -47,7 +47,7 @@ if [ "$(uname -s)" = "Darwin" ] && [ "$DEV_MODE" -eq 0 ]; then
   if [ ! -x "$APP_BIN" ] || [ ! -f "$APP_ASAR" ]; then
     NEEDS_PACK=1
   else
-    for src in main.js annotator_inject.js preload.js notch_preload.js notch.html package.json assets/icon.icns assets/icon.png assets/trayTemplate.png assets/trayTemplate@2x.png; do
+    for src in main.js link_policy.js annotator_inject.js preload.js notch_preload.js notch.html package.json assets/icon.icns assets/icon.png assets/trayTemplate.png assets/trayTemplate@2x.png; do
       if [ -f "$src" ] && [ "$src" -nt "$APP_ASAR" ]; then
         NEEDS_PACK=1
         break

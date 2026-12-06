@@ -30,6 +30,7 @@
     "productName": "Veeco",
     "files": [
       "main.js",
+      "link_policy.js",
       "annotator_inject.js",
       "preload.js",
       "notch_preload.js",
