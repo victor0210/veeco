@@ -8,7 +8,7 @@ Before reading or editing any code in this repository, **load and follow [.agent
    ```bash
    bash scripts/setup-dev.sh
    ```
-2. **Isolate parallel work**: Check `git status -s` first. Never edit on a dirty `master` shared with another developer/agent; create a dedicated branch or `git worktree`.
+2. **Default isolated `git worktree` per new change**: Never edit directly on `master`. For every new feature, fix, UI tweak, or refactor, create an isolated `git worktree` + short-lived branch (`git worktree add -b <type>/<scope>-<slug> /tmp/veeco-<slug> origin/master`) and clean it up after merging.
 3. **Follow Veeco invariants**:
    - Manual button confirmation & revision idempotency for new tasks.
    - Org-line isolation & no secrets / `.runtime/` / personal `/Users/<name>/` paths in code, tests, or docs.
@@ -18,4 +18,4 @@ Before reading or editing any code in this repository, **load and follow [.agent
    ```bash
    bash scripts/verify.sh --ci
    ```
-5. **Commit format**: Conventional Commits (`feat|fix|ui|perf|refactor|test|docs|chore|ci|release(<scope>): <summary>`).
+5. **Incremental commits for fast rollback**: Record a clean Conventional Commit (`feat|fix|ui|perf|refactor|test|docs|chore|ci|release(<scope>): <summary>`) for each meaningful incremental modification so any change can be traced or reverted immediately.
