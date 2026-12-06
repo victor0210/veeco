@@ -2133,7 +2133,7 @@ def list_providers(db, store_root: Path | str | None = None) -> dict:
         "agent_order": order,
         "default_engine": default_engine,
         "deepseek_worker_enabled": deepseek_worker_enabled(db),
-        "routing": get_routing_policy(db, cfg, enabled_cli=enabled_cli),
+        "routing": get_routing_policy(db, cfg, enabled_cli=enabled_cli, secrets_map=secrets_map),
         "any_ai_ready": bool(enabled_cli or enabled_custom or enabled_models),
         "agent_core": agy_core.core_status(),
     }
@@ -2617,6 +2617,203 @@ _PROFILE_DOMAIN_LABELS = {
     "quick": "短问直出",
 }
 
+DEFAULT_DISPATCH_SKILL_TEMPLATE = """# 自定义调度 Skill
+
+## 调度目标
+- 先由默认 Thinking 模型理解任务目标、上下文与约束，再在已配置的「模型集合」内完成最优调度。
+- 严格只在当前模型集合内选型，不虚构未接入的模型或能力。
+
+## 模型分工偏好（可完全自定义修改）
+- 复杂架构、方案规划、深度推理与终审复核：优先使用默认 Thinking 模型。
+- 代码实现、脚本调试与单元测试：优先选择集合内擅长编码的 Agent / 模型。
+- 网页、桌面操控与读图附件：优先选择具备多模态或浏览器能力的引擎。
+- 简单问答、概念解释与快速整理：优先选择响应最快的轻量模型一步直出。
+
+## 多阶段调度指令（可选）
+在 Thinking 规划阶段末尾，若需明确指定后续执行与复核模型，可附加一行结构化指令：
+<!-- VEECO_DISPATCH: {"executor":"<模型集合中的agent_id>","reviewer":"<可选复核agent_id>","reason":"一句选型理由"} -->
+"""
+
+
+def _format_pool_entry_labels(
+    agent: str,
+    model_params: dict,
+    disp_full: dict[str, str],
+    disp_short: dict[str, str],
+) -> tuple[str, str]:
+    base_full = disp_full.get(agent, agent)
+    base_short = disp_short.get(agent, agent)
+    sub_m = str((model_params or {}).get("model") or "").strip()
+    eff = str((model_params or {}).get("effort") or "").strip()
+    if sub_m and sub_m.lower() not in base_full.lower():
+        full_lbl = f"{base_full} · {sub_m}"
+        short_lbl = sub_m[:18]
+    else:
+        full_lbl = base_full
+        short_lbl = base_short
+    if eff:
+        full_lbl = f"{full_lbl} ({eff})"
+    return full_lbl, short_lbl
+
+
+def _pool_entry_key(agent: str, model_params: dict | None) -> tuple[str, str, str]:
+    mp = model_params if isinstance(model_params, dict) else {}
+    return (
+        str(agent or "").strip().lower(),
+        str(mp.get("model") or "").strip().lower(),
+        str(mp.get("effort") or "").strip().lower(),
+    )
+
+
+def _normalize_model_pool(
+    raw_pool,
+    thinking_model: str,
+    thinking_params: dict,
+    disp_full: dict[str, str],
+    disp_short: dict[str, str],
+    *,
+    strict: bool = False,
+) -> tuple[list[dict], str, dict]:
+    """Normalize a skill_dispatch model pool and ensure thinking_model is valid & present."""
+    entries: list[dict] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+    raw_list = raw_pool if isinstance(raw_pool, list) else []
+    for idx, item in enumerate(raw_list[:16]):
+        if isinstance(item, str):
+            item = {"agent": item}
+        if not isinstance(item, dict):
+            continue
+        aid = normalize_agent_spec(str(item.get("agent") or "").strip())
+        if not aid or aid in ("auto", "local", "none") or aid.startswith("route:") or not is_valid_agent_spec(aid):
+            if strict and item.get("agent"):
+                raise Problem(f"模型集合包含无效引擎：{item.get('agent')}", 400)
+            continue
+        mp = compact_model_params(normalize_model_params(item.get("model_params"), strict=strict))
+        note = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", "", str(item.get("note") or "")).strip()[:120]
+        k = _pool_entry_key(aid, mp)
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        raw_eid = re.sub(r"[^a-z0-9_-]", "", str(item.get("id") or "").strip().lower())[:24]
+        eid = raw_eid or f"mp_{len(entries) + 1}"
+        full_lbl, short_lbl = _format_pool_entry_labels(aid, mp, disp_full, disp_short)
+        entries.append({
+            "id": eid,
+            "agent": aid,
+            "model_params": mp,
+            "note": note,
+            "label": full_lbl,
+            "short_label": short_lbl,
+            "is_thinking": False,
+        })
+
+    think_agent = normalize_agent_spec(str(thinking_model or "").strip())
+    if not think_agent or think_agent in ("auto", "local", "none") or think_agent.startswith("route:") or not is_valid_agent_spec(think_agent):
+        think_agent = ""
+    think_mp = {} if not think_agent else compact_model_params(normalize_model_params(thinking_params, strict=strict))
+
+    if not think_agent and entries:
+        think_agent = entries[0]["agent"]
+        think_mp = dict(entries[0]["model_params"])
+    elif think_agent:
+        tk = _pool_entry_key(think_agent, think_mp)
+        matched = False
+        for ent in entries:
+            if _pool_entry_key(ent["agent"], ent["model_params"]) == tk:
+                ent["is_thinking"] = True
+                matched = True
+                break
+        if not matched:
+            # If thinking_model has no params and same agent exists in pool, promote that entry
+            if not think_mp:
+                for ent in entries:
+                    if ent["agent"] == think_agent:
+                        ent["is_thinking"] = True
+                        think_mp = dict(ent["model_params"])
+                        matched = True
+                        break
+        if not matched:
+            full_lbl, short_lbl = _format_pool_entry_labels(think_agent, think_mp, disp_full, disp_short)
+            entries.insert(0, {
+                "id": "mp_think",
+                "agent": think_agent,
+                "model_params": think_mp,
+                "note": "",
+                "label": full_lbl,
+                "short_label": short_lbl,
+                "is_thinking": True,
+            })
+
+    if think_agent and not any(e["is_thinking"] for e in entries) and entries:
+        entries[0]["is_thinking"] = True
+    return entries[:16], think_agent, think_mp
+
+
+def default_thinking_model_and_pool(
+    db=None,
+    cfg: dict | None = None,
+    secrets_map: dict[str, str] | None = None,
+    *,
+    enabled_cli: list[str] | None = None,
+) -> tuple[str, list[dict]]:
+    """Return a sensible default Thinking model and starter model pool from available engines."""
+    loaded = cfg if cfg is not None else (_load_config(db) if db is not None else {})
+    smap = secrets_map if secrets_map is not None else {}
+    disp_full, disp_short = _routing_agent_display_map(loaded, smap)
+
+    if enabled_cli is None:
+        cli_list = [c["id"] for c in list_cli_agents(db, loaded) if c.get("enabled")] if db is not None else []
+    else:
+        cli_list = list(enabled_cli)
+    order = agent_priority_order(loaded)
+    ordered_cli = [a for a in order if a in cli_list] + [a for a in cli_list if a not in order]
+
+    from . import custom_agents
+    c_agents = [
+        ca["id"]
+        for ca in custom_agents.list_custom_agents(db=db, cfg=loaded)
+        if ca.get("enabled") and ca.get("installed") and ca.get("health_status") not in ("auth_required", "config_error", "missing", "error")
+    ]
+
+    cloud_models: list[str] = []
+    local_models: list[str] = []
+    for pid in all_provider_ids(loaded):
+        ent = _resolved_provider_entry(pid, loaded, smap, allow_env_unconfigured=False)
+        if not ent or not ent.get("ready"):
+            continue
+        aid = f"model:{pid}"
+        if ent.get("is_local"):
+            local_models.append(aid)
+        else:
+            cloud_models.append(aid)
+
+    # Prefer strong reasoning/thinking CLI agent first, then user's first enabled agent, then cloud model, then local model
+    thinking_pref = ("claude", "antigravity", "codex", "deepseek", "grokbot")
+    think = next((a for a in thinking_pref if a in ordered_cli), "")
+    if not think:
+        think = ordered_cli[0] if ordered_cli else (c_agents[0] if c_agents else (cloud_models[0] if cloud_models else (local_models[0] if local_models else "claude")))
+
+    pool_ids: list[str] = []
+    for aid in [think, *ordered_cli, *c_agents[:2], *cloud_models[:3]]:
+        if aid and aid not in pool_ids:
+            pool_ids.append(aid)
+        if len(pool_ids) >= 6:
+            break
+    if not pool_ids and local_models:
+        pool_ids.append(local_models[0])
+    if not pool_ids:
+        pool_ids.append(think)
+
+    pool_entries, resolved_think, _ = _normalize_model_pool(
+        [{"agent": aid, "model_params": {}, "note": ""} for aid in pool_ids],
+        think,
+        {},
+        disp_full,
+        disp_short,
+        strict=False,
+    )
+    return resolved_think or think, pool_entries
+
 
 def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, str], *, strict: bool = False) -> list[dict]:
     if not isinstance(raw_profiles, list) or not raw_profiles:
@@ -2638,7 +2835,7 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
                 raise Problem("调度策略名称不能为空", 400)
             name = f"策略 {idx + 1}"
         kind = str(item.get("kind") or "").strip().lower()
-        if kind not in ("orchestrator", "pipeline", "auto", "composite"):
+        if kind not in ("skill_dispatch", "orchestrator", "pipeline", "auto", "composite"):
             kind = "auto" if str(item.get("mode") or "").strip().lower() == "auto" else "pipeline"
         mode = "auto" if kind == "auto" else "role"
         strategy = str(item.get("strategy") or "balanced").strip().lower()
@@ -2713,7 +2910,95 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
                 "label": lbl,
             })
 
-        if kind == "composite":
+        thinking_model = ""
+        thinking_model_params: dict = {}
+        model_pool: list[dict] = []
+        dispatch_skill = ""
+        dispatch_skill_slug = ""
+        if kind == "skill_dispatch":
+            raw_think = str(item.get("thinking_model") or item.get("orchestrator") or item.get("planner") or "").strip()
+            raw_think_params = item.get("thinking_model_params") if isinstance(item.get("thinking_model_params"), dict) else {}
+            model_pool, thinking_model, thinking_model_params = _normalize_model_pool(
+                item.get("model_pool"),
+                raw_think,
+                raw_think_params,
+                disp_full,
+                disp_short,
+                strict=strict,
+            )
+            if strict and not model_pool:
+                raise Problem("自定义调度模式至少需要配置 1 个模型集合成员（并指定默认 Thinking 模型）", 400)
+            raw_skill = str(item.get("dispatch_skill") or "")
+            dispatch_skill = re.sub(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", "", raw_skill).strip()[:12000]
+            dispatch_skill_slug = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("dispatch_skill_slug") or "").strip())[:64]
+            planner = thinking_model or "auto"
+            orch_params = dict(thinking_model_params)
+            reviewer = thinking_model or "auto"
+            non_think = [e for e in model_pool if not e.get("is_thinking")]
+            executor = "auto" if len(model_pool) >= 2 else (model_pool[0]["agent"] if model_pool else "auto")
+            exec_params = {} if len(model_pool) >= 2 else (dict(model_pool[0]["model_params"]) if model_pool else {})
+            mode = "role" if (brief_plan and len(model_pool) >= 2) else "auto"
+            if brief_plan and len(model_pool) >= 2:
+                stages = [
+                    {
+                        "id": "skill_think",
+                        "name": "Thinking 调度",
+                        "role": "plan",
+                        "role_label": "Thinking",
+                        "duty": "依据自定义调度 Skill 分析需求，规划执行步骤并从模型集合中指派最佳执行模型",
+                        "agent": planner,
+                        "model_params": dict(thinking_model_params),
+                        "skill_mode": "auto",
+                        "skills": [],
+                    },
+                    {
+                        "id": "skill_exec",
+                        "name": "模型执行",
+                        "role": "execute",
+                        "role_label": "执行",
+                        "duty": "按 Thinking 调度方案与调度 Skill 约束完成核心交付",
+                        "agent": "auto",
+                        "model_params": {},
+                        "skill_mode": "auto",
+                        "skills": [],
+                    },
+                    {
+                        "id": "skill_review",
+                        "name": "Thinking 复核",
+                        "role": "review",
+                        "role_label": "复核",
+                        "duty": "由默认 Thinking 模型按任务目标与调度 Skill 验收核对结果",
+                        "agent": reviewer,
+                        "model_params": dict(thinking_model_params),
+                        "skill_mode": "auto",
+                        "skills": [],
+                    },
+                ]
+                custom_stages = True
+            else:
+                stages = []
+                custom_stages = False
+            effective = bool(model_pool)
+            brief_plan_eff = bool(brief_plan and len(model_pool) >= 2)
+            think_lbl, think_short = _format_pool_entry_labels(thinking_model, thinking_model_params, disp_full, disp_short) if thinking_model else ("未指定", "未指定")
+            skill_tag = "已配置 Skill" if dispatch_skill else "默认调度"
+            summary = f"Thinking: {think_lbl} · {len(model_pool)} 个模型 · {skill_tag}"
+            short_badge = f"{think_short}·{len(model_pool)}模型" if thinking_model else f"{len(model_pool)}模型"
+            stage_nodes = [
+                {
+                    "id": st["id"],
+                    "name": st["name"],
+                    "role": st["role"],
+                    "role_label": st.get("role_label") or _DEFAULT_ROLE_LABELS.get(st["role"], "执行"),
+                    "agent": st["agent"],
+                    "agent_label": disp_full.get(st["agent"], st["agent"]) if st["agent"] != "auto" else f"模型池({len(model_pool)})",
+                    "short_label": disp_short.get(st["agent"], st["agent"]) if st["agent"] != "auto" else f"模型池",
+                    "model_params": dict(st.get("model_params") or {}),
+                    "duty": st.get("duty") or "",
+                }
+                for st in stages
+            ] if stages else []
+        elif kind == "composite":
             effective = bool(comp_items)
             brief_plan_eff = effective
             summary = f"{'顺序串联' if compose_mode == 'chain' else '组合路由'} · {len(comp_items)} 套策略"
@@ -2759,8 +3044,8 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
             "executor_fallback": executor_fallback,
             "executor_fallback_params": fb_params,
             "reviewer": reviewer,
-            "stages": stages if kind in ("pipeline", "orchestrator") else [],
-            "custom_stages": custom_stages if kind in ("pipeline", "orchestrator") else False,
+            "stages": stages if kind in ("pipeline", "orchestrator", "skill_dispatch") else [],
+            "custom_stages": custom_stages if kind in ("pipeline", "orchestrator", "skill_dispatch") else False,
             "brief_plan": brief_plan,
             "brief_plan_effective": brief_plan_eff,
             "effective": effective,
@@ -2770,6 +3055,11 @@ def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, 
             "compose_mode": compose_mode,
             "compose_items": comp_items if kind == "composite" else [],
             "compose_nodes": [],
+            "thinking_model": thinking_model,
+            "thinking_model_params": thinking_model_params,
+            "model_pool": model_pool,
+            "dispatch_skill": dispatch_skill,
+            "dispatch_skill_slug": dispatch_skill_slug,
         })
 
     by_id = {p["id"]: p for p in profiles}
@@ -2841,9 +3131,11 @@ def resolve_effective_routing_policy(
         return base_policy
 
     def _from_single(p: dict, matched_name: str = "") -> dict:
-        parsed_rules = smart_routing.parse_nl_preference(p.get("nl_preference") or "").get("matched_rules", [])
+        nl_src = p.get("dispatch_skill") if p.get("kind") == "skill_dispatch" else (p.get("nl_preference") or "")
+        parsed_rules = smart_routing.parse_nl_preference(nl_src or "").get("matched_rules", [])
         return {
             **base_policy,
+            "kind": p.get("kind") or ("auto" if p.get("mode") == "auto" else "pipeline"),
             "mode": p["mode"],
             "strategy": p["strategy"],
             "nl_preference": p["nl_preference"],
@@ -2865,6 +3157,11 @@ def resolve_effective_routing_policy(
             "profile_id": p["id"],
             "profile_name": p["name"],
             "matched_profile_name": matched_name or p["name"],
+            "thinking_model": p.get("thinking_model") or "",
+            "thinking_model_params": dict(p.get("thinking_model_params") or {}),
+            "model_pool": [dict(m) for m in (p.get("model_pool") or [])],
+            "dispatch_skill": p.get("dispatch_skill") or "",
+            "dispatch_skill_slug": p.get("dispatch_skill_slug") or "",
         }
 
     def _resolve(pid: str, visited: set[str]) -> dict:
@@ -2957,7 +3254,12 @@ def resolve_effective_routing_policy(
     return _resolve(target_id, set())
 
 
-def get_routing_policy(db=None, cfg: dict | None = None, enabled_cli: list[str] | None = None) -> dict:
+def get_routing_policy(
+    db=None,
+    cfg: dict | None = None,
+    enabled_cli: list[str] | None = None,
+    secrets_map: dict[str, str] | None = None,
+) -> dict:
     from . import smart_routing
 
     loaded = cfg if cfg is not None else (_load_config(db) if db is not None else {})
@@ -2999,17 +3301,18 @@ def get_routing_policy(db=None, cfg: dict | None = None, enabled_cli: list[str] 
     if raw.get("stages"):
         planner, executor, reviewer = _sync_slots_from_stages(stages)
     custom_roles = _normalize_custom_roles(raw.get("custom_roles"))
-    secrets_map = {}
-    profiles = _normalize_routing_profiles(raw.get("profiles"), loaded, secrets_map, strict=False)
+    smap = secrets_map if isinstance(secrets_map, dict) else {}
+    profiles = _normalize_routing_profiles(raw.get("profiles"), loaded, smap, strict=False)
 
     parsed_rules = smart_routing.parse_nl_preference(nl_preference).get("matched_rules", [])
     effective, summary, short_badge = _build_routing_summary(
         mode, strategy, nl_preference, lane_overrides, planner, executor, executor_fallback, reviewer,
-        stages, custom_stages, *_routing_agent_display_map(loaded, {}),
+        stages, custom_stages, *_routing_agent_display_map(loaded, smap),
     )
     brief_plan_effective = (mode == "role") and brief_plan and (
         (custom_stages and len(stages) > 1) or (planner != "auto" and planner != executor)
     )
+    def_think, def_pool = default_thinking_model_and_pool(db, loaded, smap, enabled_cli=enabled_cli)
 
     return {
         "mode": mode,
@@ -3034,6 +3337,9 @@ def get_routing_policy(db=None, cfg: dict | None = None, enabled_cli: list[str] 
         "brief_plan_effective": brief_plan_effective,
         "summary": summary,
         "short_badge": short_badge,
+        "default_thinking_model": def_think,
+        "default_model_pool": def_pool,
+        "default_dispatch_skill_template": DEFAULT_DISPATCH_SKILL_TEMPLATE,
     }
 
 
@@ -3301,6 +3607,20 @@ def save_routing_policy(db, store_root: Path | str | None, data: dict) -> dict:
                 "brief_plan": p["brief_plan"],
                 "compose_mode": p["compose_mode"],
                 "compose_items": p["compose_items"],
+                "thinking_model": p.get("thinking_model", ""),
+                "thinking_model_params": p.get("thinking_model_params", {}),
+                "model_pool": [
+                    {
+                        "id": m.get("id", ""),
+                        "agent": m.get("agent", ""),
+                        "model_params": m.get("model_params", {}),
+                        "note": m.get("note", ""),
+                    }
+                    for m in (p.get("model_pool") or [])
+                    if isinstance(m, dict) and m.get("agent")
+                ],
+                "dispatch_skill": p.get("dispatch_skill", ""),
+                "dispatch_skill_slug": p.get("dispatch_skill_slug", ""),
             }
             for p in updated_list[:24]
         ]
@@ -3326,6 +3646,8 @@ def save_routing_policy(db, store_root: Path | str | None, data: dict) -> dict:
                 prof.get("executor"),
                 prof.get("executor_fallback"),
                 prof.get("reviewer"),
+                prof.get("thinking_model"),
+                *[m.get("agent") for m in (prof.get("model_pool") or []) if isinstance(m, dict)],
                 *[st.get("agent") for st in (prof.get("stages") or []) if isinstance(st, dict)],
                 *(prof.get("lane_overrides") or {}).values(),
             ])
