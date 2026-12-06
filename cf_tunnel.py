@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import plistlib
+import signal
 import subprocess
 import sys
 import threading
@@ -234,6 +235,25 @@ def cloudflare_handler(
 
             self._forward_or_local(post)
 
+        def do_HEAD(self):
+            req_host = str(self.headers.get("Host") or "").strip().lower().split(":")[0]
+            if req_host != clean_host:
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            path = urlsplit(self.path).path
+            if gateway_proxy.is_blocked_remote_path(path) or not (path in ALLOWED_STATIC or path.startswith("/api/")):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if upstream_url:
+                proxied = gateway_proxy.proxy_request(self, upstream_url, method="HEAD")
+                if proxied is not None:
+                    return
+            super().do_HEAD()
+
         def end_headers(self):
             self.send_header("Strict-Transport-Security", "max-age=31536000")
             self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
@@ -292,6 +312,56 @@ def install_services() -> None:
     _install_launch_agent(TUNNEL_LABEL, tunnel_settings)
 
 
+_EDGE_STALL_MARKERS = (
+    "TLS handshake with edge error",
+    "there are no free edge addresses left to resolve to",
+    "Unable to establish connection with Cloudflare edge",
+)
+
+
+class _EdgeStallDetector:
+    """Detect cloudflared getting wedged on stale proxy/Fake-IP edge caches."""
+
+    def __init__(self, *, threshold: int = 4, min_span_sec: float = 20.0):
+        self.threshold = max(1, int(threshold))
+        self.min_span_sec = max(0.0, float(min_span_sec))
+        self.fail_count = 0
+        self.first_fail_ts: float | None = None
+
+    def reset(self) -> None:
+        self.fail_count = 0
+        self.first_fail_ts = None
+
+    def observe(self, line: str, *, now_ts: float | None = None) -> bool:
+        ts = time.monotonic() if now_ts is None else float(now_ts)
+        if "Registered tunnel connection" in line:
+            self.reset()
+            return False
+        if any(marker in line for marker in _EDGE_STALL_MARKERS):
+            if self.first_fail_ts is None:
+                self.first_fail_ts = ts
+            self.fail_count += 1
+            if self.fail_count >= self.threshold and (ts - self.first_fail_ts) >= self.min_span_sec:
+                return True
+        return False
+
+
+def _terminate_child(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
 def run_connector() -> None:
     if not CLOUDFLARED.is_file():
         raise RuntimeError(f"未找到 cloudflared：{CLOUDFLARED}")
@@ -302,7 +372,62 @@ def run_connector() -> None:
         raise RuntimeError("Tunnel 凭据为空")
     env = dict(os.environ)
     env["TUNNEL_TOKEN"] = token
-    os.execve(str(CLOUDFLARED), [str(CLOUDFLARED), "tunnel", "--no-autoupdate", "--protocol", "http2", "run"], env)
+    cmd = [str(CLOUDFLARED), "tunnel", "--no-autoupdate", "--protocol", "http2", "run"]
+
+    stop_flag = False
+    active_proc: list[subprocess.Popen | None] = [None]
+
+    def _on_signal(_signum, _frame):
+        nonlocal stop_flag
+        stop_flag = True
+        _terminate_child(active_proc[0])
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
+    backoff = 2.0
+    while not stop_flag:
+        detector = _EdgeStallDetector(threshold=4, min_span_sec=20.0)
+        started_at = time.monotonic()
+        stalled = False
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        active_proc[0] = proc
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                if detector.observe(line):
+                    stalled = True
+                    print(
+                        "[veeco-tunnel] 检测到边缘 TLS/DNS 持续异常（常见于代理 Fake-IP 刷新后缓存失效），正在自动重启 cloudflared…",
+                        flush=True,
+                    )
+                    _terminate_child(proc)
+                    break
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _terminate_child(proc)
+        finally:
+            active_proc[0] = None
+
+        if stop_flag:
+            break
+        ran_for = time.monotonic() - started_at
+        if stalled or ran_for >= 60.0:
+            backoff = 2.0
+        time.sleep(backoff)
+        if not stalled:
+            backoff = min(15.0, backoff * 2.0)
 
 
 def _core_watch(stop: threading.Event) -> None:

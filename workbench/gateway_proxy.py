@@ -17,8 +17,11 @@ Security invariants:
 from __future__ import annotations
 
 import http.client
+import json
 import select
 import socket
+import threading
+import time
 from urllib.parse import urlsplit
 
 _HOP_BY_HOP = frozenset(
@@ -61,6 +64,44 @@ def _parse_upstream(upstream_url: str) -> tuple[str, int]:
     host = parsed.hostname or "127.0.0.1"
     port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
     return host, port
+
+
+_UPSTREAM_CAP_LOCK = threading.Lock()
+_UPSTREAM_CAP_CACHE: dict[tuple[str, int], tuple[float, bool]] = {}
+
+
+def _upstream_supports_remote_gateway(host: str, port: int) -> bool:
+    """Verify upstream /health explicitly advertises remote_gateway downgrade support.
+
+    Prevents proxying remote traffic into an older in-memory app.py process that
+    does not honor ``X-Veeco-Remote-Gateway: 1`` privilege downgrade.
+    """
+    key = (host, int(port))
+    now_mono = time.monotonic()
+    with _UPSTREAM_CAP_LOCK:
+        cached = _UPSTREAM_CAP_CACHE.get(key)
+        if cached and cached[0] > now_mono:
+            return cached[1]
+    supported = False
+    conn = http.client.HTTPConnection(host, int(port), timeout=1.5)
+    try:
+        conn.request("GET", "/health", headers={"Connection": "close"})
+        resp = conn.getresponse()
+        raw = resp.read(65536)
+        if resp.status == 200:
+            payload = json.loads(raw.decode("utf-8", "replace"))
+            supported = bool(isinstance(payload, dict) and payload.get("remote_gateway") is True)
+    except (OSError, ValueError, http.client.HTTPException):
+        supported = False
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+    ttl = 5.0 if supported else 3.0
+    with _UPSTREAM_CAP_LOCK:
+        _UPSTREAM_CAP_CACHE[key] = (now_mono + ttl, supported)
+    return supported
 
 
 def _set_nodelay(sock: socket.socket | None) -> None:
@@ -158,7 +199,10 @@ def _read_request_body(handler, path: str) -> bytes | None:
     if n < 0:
         handler.reply(400, {"error": "无效的 Content-Length"})
         return None
-    limit = 14_500_000 if path in ("/api/artifact/upload", "/api/office/upload") else 350_000
+    limit = (
+        130_000_000 if path == "/api/office/upload"
+        else (35_000_000 if path == "/api/artifact/upload" else 350_000)
+    )
     if n > limit:
         handler.reply(413, {"error": "请求体超过大小限制"})
         return None
@@ -186,39 +230,30 @@ def proxy_request(
     host, port = _parse_upstream(upstream_url)
     path = urlsplit(handler.path).path
 
+    if not _upstream_supports_remote_gateway(host, port):
+        return None
+
     if method == "GET" and _is_ws_upgrade(handler.headers):
         return _proxy_websocket(handler, host, port)
-
-    body = b""
-    if method == "POST":
-        body_or_none = _read_request_body(handler, path)
-        if body_or_none is None:
-            return 400
-        body = body_or_none
 
     is_stream_path = (
         (path.startswith("/api/task/") and path.endswith("/stream"))
         or path.startswith("/api/browser/stream/")
     )
-    req_timeout = 150.0 if path.startswith("/api/agent/chat") or path.startswith("/api/providers/") or path.startswith("/api/mcp/probe") or path.startswith("/api/goal/propose") or path.startswith("/api/workflow/hub/discover") else 45.0
-
-    fwd_headers: dict[str, str] = {}
-    cookies: list[str] = []
-    for k, v in handler.headers.items():
-        kl = k.lower()
-        if kl in _HOP_BY_HOP or kl in ("x-veeco-remote-gateway", "content-length"):
-            continue
-        if kl == "cookie":
-            if str(v or "").strip():
-                cookies.append(str(v).strip())
-            continue
-        fwd_headers[k] = v
-    if cookies:
-        fwd_headers["Cookie"] = "; ".join(cookies)
-    fwd_headers["X-Veeco-Remote-Gateway"] = "1"
-    fwd_headers["Connection"] = "close"
-    if method == "POST":
-        fwd_headers["Content-Length"] = str(len(body))
+    req_timeout = (
+        300.0
+        if (
+            path == "/api/office/upload"
+            or path.startswith("/api/office/upload/")
+            or path.startswith("/api/artifact/")
+            or path.startswith("/api/agent/chat")
+            or path.startswith("/api/providers/")
+            or path.startswith("/api/mcp/probe")
+            or path.startswith("/api/goal/propose")
+            or path.startswith("/api/workflow/hub/discover")
+        )
+        else 45.0
+    )
 
     conn = http.client.HTTPConnection(host, port, timeout=5.0)
     try:
@@ -226,6 +261,32 @@ def proxy_request(
             conn.connect()
         except OSError:
             return None
+
+        body = b""
+        if method == "POST":
+            body_or_none = _read_request_body(handler, path)
+            if body_or_none is None:
+                return 400
+            body = body_or_none
+
+        fwd_headers: dict[str, str] = {}
+        cookies: list[str] = []
+        for k, v in handler.headers.items():
+            kl = k.lower()
+            if kl in _HOP_BY_HOP or kl in ("x-veeco-remote-gateway", "content-length"):
+                continue
+            if kl == "cookie":
+                if str(v or "").strip():
+                    cookies.append(str(v).strip())
+                continue
+            fwd_headers[k] = v
+        if cookies:
+            fwd_headers["Cookie"] = "; ".join(cookies)
+        fwd_headers["X-Veeco-Remote-Gateway"] = "1"
+        fwd_headers["Connection"] = "close"
+        if method == "POST":
+            fwd_headers["Content-Length"] = str(len(body))
+
         _set_nodelay(conn.sock)
         _set_nodelay(getattr(handler, "connection", None))
         if conn.sock is not None:
@@ -234,16 +295,20 @@ def proxy_request(
             conn.request(method, handler.path, body=body if method == "POST" else None, headers=fwd_headers)
             resp = conn.getresponse()
         except OSError:
+            if method == "POST":
+                handler.reply(502, {"error": "主服务连接中断，请重试"})
+                return 502
             return None
 
         status = int(resp.status)
         ctype = str(resp.getheader("Content-Type") or "").lower()
         content_length_hdr = resp.getheader("Content-Length")
+        is_video_resp = ctype.startswith("video/") and method != "HEAD" and status not in (204, 304)
         is_streaming_resp = (
             is_stream_path
             or "text/event-stream" in ctype
             or "multipart/x-mixed-replace" in ctype
-            or (content_length_hdr is None and status not in (204, 304))
+            or (content_length_hdr is None and status not in (204, 304) and method != "HEAD")
         )
 
         # Collect response headers (preserving multi-value Set-Cookie)
@@ -259,18 +324,21 @@ def proxy_request(
             if k.lower() not in seen_lower:
                 raw_hdrs.append((k, v))
 
-        if is_streaming_resp:
+        if is_streaming_resp or is_video_resp:
             handler.send_response(status)
             for k, v in raw_hdrs:
                 handler.send_header(k, v)
+            if is_video_resp and content_length_hdr is not None:
+                handler.send_header("Content-Length", str(content_length_hdr))
             if "text/event-stream" in ctype and "x-accel-buffering" not in seen_lower:
                 handler.send_header("X-Accel-Buffering", "no")
             handler.send_header("Connection", "close")
             handler.close_connection = True
             handler.end_headers()
+            chunk_sz = 65536 if is_video_resp else 4096
             try:
                 while True:
-                    chunk = resp.read1(4096)
+                    chunk = resp.read1(chunk_sz)
                     if not chunk:
                         break
                     handler.wfile.write(chunk)
@@ -279,11 +347,14 @@ def proxy_request(
                 pass
             return status
 
-        payload = b"" if status in (204, 304) else resp.read()
+        payload = b"" if (method == "HEAD" or status in (204, 304)) else resp.read()
         handler.send_response(status)
         for k, v in raw_hdrs:
             handler.send_header(k, v)
-        if status not in (204, 304):
+        if method == "HEAD":
+            if content_length_hdr is not None:
+                handler.send_header("Content-Length", str(content_length_hdr))
+        elif status not in (204, 304):
             handler.send_header("Content-Length", str(len(payload)))
         handler.end_headers()
         if payload:
