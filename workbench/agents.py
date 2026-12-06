@@ -378,6 +378,40 @@ _BOILERPLATE_CRITERIA = frozenset({
 })
 
 
+def _enrich_video_attachments(
+    atts: list[dict],
+    *,
+    scratch_dir: str | None = None,
+    full_local: bool = True,
+) -> list[dict]:
+    """Attach extracted keyframe paths to video attachments for multimodal agent execution."""
+    if not atts:
+        return []
+    from . import uploads
+
+    enriched: list[dict] = []
+    for idx, att in enumerate(atts):
+        if not isinstance(att, dict):
+            continue
+        mime = str(att.get("mime") or "").lower()
+        is_vid = att.get("kind") == "video" or mime.startswith("video/")
+        if not is_vid or not att.get("path"):
+            enriched.append(att)
+            continue
+        out_dir = None if (full_local or not scratch_dir) else (Path(scratch_dir) / f"frames-{idx}")
+        frames = uploads.ensure_video_keyframes(
+            Path(att["path"]),
+            str(att.get("id") or f"vid-{idx}"),
+            out_dir=out_dir,
+            duration=float(att.get("duration") or 0.0),
+        )
+        item = dict(att)
+        if frames:
+            item["keyframes"] = frames
+        enriched.append(item)
+    return enriched
+
+
 def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     proj_ctx = job.get("project_context")
     raw_criteria = str(job.get("criteria") or "").strip()
@@ -470,10 +504,26 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             for a in job["artifacts"]
         ]
     if prompt_atts:
-        context["attachments"] = [
-            {"filename": a["filename"], "mime": a["mime"], "kind": a.get("kind") or ("image" if str(a.get("mime") or "").startswith("image/") else "file"), "size": a["size"], "path": a["path"]}
-            for a in prompt_atts
-        ]
+        att_ctx = []
+        for a in prompt_atts:
+            kind = a.get("kind") or (
+                "video" if str(a.get("mime") or "").startswith("video/")
+                else ("image" if str(a.get("mime") or "").startswith("image/") else "file")
+            )
+            entry = {
+                "filename": a["filename"],
+                "mime": a["mime"],
+                "kind": kind,
+                "size": a["size"],
+                "path": a["path"],
+            }
+            for num_k in ("duration", "width", "height"):
+                if a.get(num_k):
+                    entry[num_k] = a[num_k]
+            if a.get("keyframes"):
+                entry["keyframes"] = list(a["keyframes"])
+            att_ctx.append(entry)
+        context["attachments"] = att_ctx
     conv_note = (
         "注意：context.conversation 包含本任务从首轮至今的完整多轮对话记录，请延续同一任务上下文、已确认事实与历史交付物回应当前轮次（job.body），切勿将其视作孤立新任务从头猜测。"
         if len(job.get("conversation") or []) > 1 else ""
@@ -580,17 +630,28 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         "严禁未经用户明确指令修改密码/凭据、删除无关个人文件或对外发送消息、提交付款与发布账号内容。"
         if (full_local and want_cu) else browser_note
     )
-    has_non_image_att = any(
-        (a.get("kind") == "file") or (not str(a.get("mime") or "").lower().startswith("image/"))
+    has_video_att = any(
+        (a.get("kind") == "video") or str(a.get("mime") or "").lower().startswith("video/")
         for a in (prompt_atts or [])
     )
-    img_note = (
-        (("用户随任务附带了本地文件/图片（见 attachments 中的 path），请用文件或读图工具直接查看内容后再作答，不得凭空猜测细节。"
-          if has_non_image_att
-          else "用户随任务附带了本地图片（见 attachments 中的 path），请用读图/文件工具直接查看图片内容后再作答，不得凭空猜测图中细节。")
-         if full_local else "任务附带了沙盒工作目录内附件（见 attachments 中的 path），请在支持读取时核对；若当前只读纯文本执行节点无法查看图片或二进制内容，请如实说明需要识图模型或用户补充描述。")
-        if prompt_atts else ""
+    has_non_image_att = any(
+        (a.get("kind") in ("file", "video")) or (not str(a.get("mime") or "").lower().startswith("image/"))
+        for a in (prompt_atts or [])
     )
+    if not prompt_atts:
+        img_note = ""
+    elif full_local:
+        if has_video_att:
+            img_note = (
+                "用户随任务附带了本地视频（见 attachments 中的 path 与已自动提取的 keyframes 关键帧图片）；"
+                "请先用读图工具查看 keyframes 中的关键帧并结合文件内容作答，如需检查更细时间点可直接用 `ffprobe`/`ffmpeg` 抽帧，不得凭空猜测视频画面。"
+            )
+        elif has_non_image_att:
+            img_note = "用户随任务附带了本地文件/图片（见 attachments 中的 path），请用文件或读图工具直接查看内容后再作答，不得凭空猜测细节。"
+        else:
+            img_note = "用户随任务附带了本地图片（见 attachments 中的 path），请用读图/文件工具直接查看图片内容后再作答，不得凭空猜测图中细节。"
+    else:
+        img_note = "任务附带了沙盒工作目录内附件（见 attachments 中的 path/keyframes），请在支持读取时核对；若当前只读纯文本执行节点无法查看视频、图片或二进制内容，请如实说明需要多模态模型或用户补充描述。"
     phase_name = str(job.get("phase") or "").strip()
     stage_role_label = str(job.get("stage_role_label") or "").strip()
     stage_duty = str(job.get("stage_duty") or "").strip()
@@ -620,6 +681,30 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             "【调度大脑拆解清单】context.todolist 列出了本任务的分解步骤；"
             "请优先围绕当前阶段对应步骤逐项落实并在产出中清晰呼应，方便调度大脑同步进度。"
         )
+    dispatch_prof = job.get("dispatch_profile")
+    dispatch_note = ""
+    if isinstance(dispatch_prof, dict) and (dispatch_prof.get("dispatch_skill") or dispatch_prof.get("model_pool")):
+        dp_name = str(dispatch_prof.get("name") or "自定义调度").strip()
+        dp_think = str(dispatch_prof.get("thinking_model") or "").strip()
+        dp_pool = [m for m in (dispatch_prof.get("model_pool") or []) if isinstance(m, dict) and m.get("agent")]
+        pool_lines: list[str] = []
+        for idx_m, m in enumerate(dp_pool[:16], 1):
+            m_aid = str(m.get("agent") or "")
+            m_lbl = str(m.get("label") or m_aid)
+            m_note = str(m.get("note") or "").strip()
+            think_mark = " [默认 Thinking]" if m.get("is_thinking") or (dp_think and m_aid == dp_think) else ""
+            note_part = f" — {m_note}" if m_note else ""
+            pool_lines.append(f"{idx_m}. `{m_aid}` ({m_lbl}){think_mark}{note_part}")
+        dp_skill_txt = str(dispatch_prof.get("dispatch_skill") or "").strip()[:8000]
+        is_plan_stage = (not last) and (phase_name in ("思考规划", "Thinking 调度") or str(job.get("stage_role") or "") == "plan")
+        dispatch_tail = (
+            '\n若需明确指定下游执行或复核模型，请在回复末尾附一行：<!-- VEECO_DISPATCH: {"executor":"<模型集合中的agent_id>","reviewer":"<可选agent_id>","reason":"一句选型理由"} -->'
+            if is_plan_stage
+            else ""
+        )
+        pool_block = ("可用模型集合：\n" + "\n".join(pool_lines) + "\n") if pool_lines else ""
+        skill_block = ("用户自定义调度 Skill：\n" + dp_skill_txt) if dp_skill_txt else ""
+        dispatch_note = f"【自定义调度模式「{dp_name}」】\n{pool_block}{skill_block}{dispatch_tail}\n"
     if full_local:
         tail_instr = (
             '请严格只输出上面要求的 JSON 对象（不要额外解释文字），仅返回 JSON 对象 {"summary":"...","criteria":[...],"questions":[...],"steps":[...]}。'
@@ -641,6 +726,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + conv_note
                 + img_note
                 + plan_note
+                + dispatch_note
                 + tail_instr)
     else:
         tail_instr = (
@@ -662,6 +748,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + conv_note
                 + img_note
                 + plan_note
+                + dispatch_note
                 + tail_instr)
     return head + "\n" + pack(context)
 
@@ -692,7 +779,7 @@ _LIVE_NOISE_RE = re.compile(
 _PROMPT_ECHO_RE = re.compile(
     r"(?:"
     r"【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权"
-    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】"
+    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式"
     r"|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中"
     r"|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)"
     r"|Codex is ignoring \d+ unrecognized configuration"
@@ -849,13 +936,15 @@ def set_live_activity(
             and prev.get("runner") == runner_val
         )
         seq = int(prev.get("seq") or 0) if unchanged else int(prev.get("seq") or 0) + 1
+        ts_now = now()
         _LIVE_ACTIVITY[tid] = {
             "seq": max(1, seq),
             "phase": phase_val,
             "runner": runner_val,
             "current": cur_val,
             "lines": next_lines,
-            "updated": now(),
+            "started_at": int(prev.get("started_at") or ts_now),
+            "updated": ts_now,
         }
     if not unchanged and cur_val:
         stream_bus.publish(tid, "status", {"phase": phase_val, "runner": runner_val, "line": cur_val})
@@ -875,7 +964,15 @@ def get_live_activity(tid: str) -> dict | None:
         item = _LIVE_ACTIVITY.get(tid)
         if not item:
             return None
-        return {**item, "lines": list(item.get("lines") or [])}
+        started = int(item.get("started_at") or item.get("updated") or now())
+        return {
+            **item,
+            "lines": list(item.get("lines") or []),
+            "agent": str(item.get("runner") or ""),
+            "summary": str(item.get("current") or ""),
+            "started_at": started,
+            "elapsed_seconds": max(0, now() - started),
+        }
 
 
 def live_activity_brief(tid: str) -> tuple[str, int]:
@@ -1226,7 +1323,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
     full_local = effective_mode in ("full", "computer_use") and job["runner"] in ("antigravity", "codex", "claude")
     runner_cu = (effective_mode == "computer_use") or full_local
     raw_job_atts = job.get("current_turn_attachments") if "current_turn_attachments" in job else job.get("attachments")
-    job_atts = [a for a in (raw_job_atts or []) if isinstance(a, dict) and a.get("path")]
+    job_atts = _enrich_video_attachments(
+        [a for a in (raw_job_atts or []) if isinstance(a, dict) and a.get("path")],
+        full_local=True,
+    )
     tid = str(job.get("id") or "")
     phase = str(job.get("phase") or "")
     runner = str(job.get("runner") or "")
@@ -1496,7 +1596,11 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 else:
                     dst_path = Path(scratch_dir) / f"att-{idx}{src_path.suffix}"
                     shutil.copy2(src_path, dst_path)
-                    prompt_atts.append({**att, "path": str(dst_path)})
+                    copied = {**att, "path": str(dst_path)}
+                    copied.pop("keyframes", None)
+                    prompt_atts.append(copied)
+            if not full_local:
+                prompt_atts = _enrich_video_attachments(prompt_atts, scratch_dir=scratch_dir, full_local=False)
             prompt = _build_prompt(job, full_local, last, prompt_atts, computer_use=runner_cu)
             if full_local:
                 env = {k:v for k,v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
@@ -1612,11 +1716,18 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         eff_service_tier = "standard"
                     else:
                         eff_service_tier = cfg_service_tier
-                    img_paths = [
+                    direct_imgs = [
                         att["path"]
                         for att in prompt_atts
-                        if att.get("kind") == "image" or str(att.get("mime") or "").lower().startswith("image/") or not att.get("mime")
+                        if att.get("kind") == "image" or (att.get("kind") != "video" and str(att.get("mime") or "").lower().startswith("image/"))
                     ]
+                    video_frames: list[str] = []
+                    for att in prompt_atts:
+                        if att.get("kind") == "video" or str(att.get("mime") or "").lower().startswith("video/"):
+                            for kf in (att.get("keyframes") or []):
+                                if kf and kf not in video_frames and kf not in direct_imgs:
+                                    video_frames.append(kf)
+                    img_paths = direct_imgs + video_frames[: max(0, 8 - len(direct_imgs))]
                     if codex_client.is_enabled() and subprocess.Popen is _REAL_POPEN:
                         pers_base = Path(job_store_root) if job_store_root else Path(tempfile.gettempdir()) / f"veeco-cdx-{os.getuid()}"
                         eff_app_full = False if is_pure_ping else full_local
