@@ -10,6 +10,7 @@ final class ConnectionManager {
     var activeURL: URL?
     var activeChannel: ActiveChannel = .offline
     var isProbing: Bool = false
+    var hasCompletedInitialProbe: Bool = false
     var statusMessage: String = ""
     var discoveredHosts: [DiscoveredBonjourHost] = []
     var pendingPairCode: String?
@@ -35,7 +36,10 @@ final class ConnectionManager {
         startNetworkMonitor()
         startBonjourDiscovery()
         if profile != nil {
-            Task { await resolveEndpoint(forceReconnect: false) }
+            self.isProbing = true
+            Task { await resolveEndpoint(forceReconnect: true) }
+        } else {
+            self.hasCompletedInitialProbe = true
         }
     }
 
@@ -45,7 +49,15 @@ final class ConnectionManager {
     }
 
     var isConnectedAndPaired: Bool {
-        profile != nil && activeURL != nil && !(sessionToken ?? "").isEmpty && !requiresPairing
+        profile != nil
+            && activeChannel.isOnline
+            && activeURL != nil
+            && !(sessionToken ?? "").isEmpty
+            && !requiresPairing
+    }
+
+    var shouldShowOfflineBanner: Bool {
+        profile != nil && !activeChannel.isOnline && !isProbing && hasCompletedInitialProbe
     }
 
     func makeAPIClient() -> VeecoAPIClient {
@@ -98,13 +110,12 @@ final class ConnectionManager {
                     preference: .auto
                 )
                 profile = next
-                KeychainStore.saveProfile(next)
+                // Keep simulator CLI overrides ephemeral so test ports never poison saved Keychain profiles.
             }
         }
         if let simCode = argValue("--veeco-sim-code"), !simCode.isEmpty {
             pendingPairCode = simCode
             sessionToken = nil
-            KeychainStore.clearSessionToken()
         }
     }
     #endif
@@ -220,13 +231,17 @@ final class ConnectionManager {
         guard let current = profile, current.hasAnyEndpoint else {
             activeChannel = .offline
             activeURL = nil
+            hasCompletedInitialProbe = true
             return
         }
         if isProbing && !forceReconnect {
             return
         }
         isProbing = true
-        defer { isProbing = false }
+        defer {
+            isProbing = false
+            hasCompletedInitialProbe = true
+        }
 
         let candidates = buildCandidates(for: current)
         let winner: (ActiveChannel, URL)?
@@ -265,11 +280,14 @@ final class ConnectionManager {
             return
         }
 
-        if forceReconnect {
-            activeURL = candidates.first.flatMap { URL(string: $0.1) }
-        }
+        activeURL = nil
         activeChannel = .offline
         statusMessage = "无法连回 \(current.hostname)。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
+    }
+
+    func handleTransportFailure() async {
+        guard profile != nil, !isProbing else { return }
+        await resolveEndpoint(forceReconnect: false)
     }
 
     private func probeSequentially(
@@ -391,7 +409,9 @@ final class ConnectionManager {
     private func startNetworkMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let cellularOnly = !path.usesInterfaceType(.wifi) && path.usesInterfaceType(.cellular)
-            let summary = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))"
+            let ifaces = path.availableInterfaces.map(\.name).sorted().joined(separator: ",")
+            let gateways = path.gateways.map { "\($0)" }.sorted().joined(separator: ",")
+            let summary = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))-\(ifaces)-\(gateways)"
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isOnCellularOnly = cellularOnly

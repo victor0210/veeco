@@ -3,14 +3,18 @@ import Foundation
 import Security
 
 enum CertificatePinning {
+    static func certSHA256Hex(_ cert: SecCertificate) -> String {
+        let der = SecCertificateCopyData(cert) as Data
+        let digest = SHA256.hash(data: der)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     static func leafSHA256Hex(from serverTrust: SecTrust) -> String? {
         guard let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
               let leaf = chain.first else {
             return nil
         }
-        let der = SecCertificateCopyData(leaf) as Data
-        let digest = SHA256.hash(data: der)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return certSHA256Hex(leaf)
     }
 
     static func isPrivateLANHost(_ host: String) -> Bool {
@@ -27,8 +31,9 @@ enum CertificatePinning {
     }
 
     /// Evaluate TLS challenge strictly:
-    /// - Public/Tailscale (*.ts.net) hosts must pass standard Apple OS trust evaluation.
-    /// - Private LAN hosts match exact pinned SHA-256 fingerprint bound during QR pairing.
+    /// - Public/Relay/Tailscale hosts must pass standard Apple OS trust evaluation.
+    /// - Private LAN hosts match either the exact pinned leaf SHA-256 (legacy) or
+    ///   a leaf cryptographically signed by the pinned local Root CA SHA-256.
     static func evaluate(
         serverTrust: SecTrust,
         host: String,
@@ -36,19 +41,38 @@ enum CertificatePinning {
     ) -> Bool {
         let normalizedPin = pinnedSHA256.lowercased().filter { $0.isHexDigit }
 
-        // First try standard OS trust (always succeeds for valid Tailscale/CA certs).
+        // First try standard OS trust (always succeeds for valid Relay/Tailscale/CA certs).
         var cfError: CFError?
         if SecTrustEvaluateWithError(serverTrust, &cfError) {
             return true
         }
 
-        // Only allow self-signed pinning on private LAN hosts when a 64-char SHA-256 pin is bound.
+        // Only allow self-signed / local-CA pinning on private LAN hosts when a 64-char SHA-256 pin is bound.
         guard isPrivateLANHost(host),
               normalizedPin.count == 64,
-              let leafHex = leafSHA256Hex(from: serverTrust) else {
+              let chain = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate],
+              let leaf = chain.first else {
             return false
         }
-        return constantTimeEqual(leafHex, normalizedPin)
+        if constantTimeEqual(certSHA256Hex(leaf), normalizedPin) {
+            return true
+        }
+        for anchor in chain.dropFirst() {
+            if constantTimeEqual(certSHA256Hex(anchor), normalizedPin) {
+                var anchoredTrust: SecTrust?
+                let policy = SecPolicyCreateSSL(true, host as CFString)
+                let status = SecTrustCreateWithCertificates(chain as CFArray, policy, &anchoredTrust)
+                if status == errSecSuccess, let trust = anchoredTrust {
+                    SecTrustSetAnchorCertificates(trust, [anchor] as CFArray)
+                    SecTrustSetAnchorCertificatesOnly(trust, true)
+                    var anchorErr: CFError?
+                    if SecTrustEvaluateWithError(trust, &anchorErr) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
