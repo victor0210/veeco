@@ -167,6 +167,120 @@ def save_task_params(db, tid: str, raw_params, *, strict: bool = True) -> dict[s
     return compact
 
 
+_LINE_LAST_EXEC_PREFIX = "line_last_exec:"
+_GLOBAL_LAST_EXEC_KEY = "last_exec_global"
+
+
+def save_line_last_exec(
+    db,
+    line_id: str,
+    agent: str,
+    model_params: dict | None = None,
+    *,
+    flow: str = "",
+) -> dict | None:
+    if str(flow or "").strip().lower() == "archive":
+        return None
+    from . import providers
+    clean_agent = providers.normalize_agent_spec(str(agent or "").strip())
+    if not clean_agent or clean_agent in ("local", "chat") or not is_valid_agent_spec(clean_agent):
+        return None
+    if clean_agent == "auto":
+        pol = providers.get_routing_policy(db)
+        if not (pol.get("mode") == "role" and pol.get("effective")):
+            return None
+    compact = (
+        {}
+        if _is_routing_agent(clean_agent)
+        else providers.compact_model_params(model_params if isinstance(model_params, dict) else {})
+    )
+    rec = {"agent": clean_agent, "model_params": compact, "updated": now()}
+    encoded = json.dumps(rec, ensure_ascii=False)
+    clean_line = str(line_id or "").strip()
+    key = f"{_LINE_LAST_EXEC_PREFIX}{clean_line or '__none__'}"
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, encoded))
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (_GLOBAL_LAST_EXEC_KEY, encoded))
+    return rec
+
+
+def get_last_exec_global(db, *, last_exec_map: dict[str, dict] | None = None) -> dict | None:
+    from . import providers
+    row = db.execute("SELECT value FROM meta WHERE key=?", (_GLOBAL_LAST_EXEC_KEY,)).fetchone()
+    if row and row["value"]:
+        try:
+            parsed = json.loads(row["value"])
+        except (ValueError, TypeError):
+            parsed = {}
+        if isinstance(parsed, dict):
+            clean_agent = providers.normalize_agent_spec(str(parsed.get("agent") or "").strip())
+            if clean_agent and clean_agent not in ("local", "chat") and is_valid_agent_spec(clean_agent):
+                mp = (
+                    {}
+                    if _is_routing_agent(clean_agent)
+                    else providers.compact_model_params(parsed.get("model_params") if isinstance(parsed.get("model_params"), dict) else {})
+                )
+                return {"agent": clean_agent, "model_params": mp, "updated": int(parsed.get("updated") or 0)}
+    mp_all = last_exec_map if last_exec_map is not None else line_last_exec_map(db)
+    best: dict | None = None
+    for rec in mp_all.values():
+        if not isinstance(rec, dict) or not rec.get("agent"):
+            continue
+        if best is None or int(rec.get("updated") or 0) > int(best.get("updated") or 0):
+            best = rec
+    return best
+
+
+def line_last_exec_map(db, *, params_map: dict[str, dict] | None = None) -> dict[str, dict]:
+    from . import providers
+    out: dict[str, dict] = {}
+    for row in rows(db, "SELECT key,value FROM meta WHERE key LIKE 'line_last_exec:%'"):
+        raw_line = str(row["key"])[len(_LINE_LAST_EXEC_PREFIX):]
+        line_key = "" if raw_line == "__none__" else raw_line
+        try:
+            parsed = json.loads(row["value"] or "{}")
+        except (ValueError, TypeError):
+            parsed = {}
+        if not isinstance(parsed, dict):
+            continue
+        clean_agent = providers.normalize_agent_spec(str(parsed.get("agent") or "").strip())
+        if not clean_agent or clean_agent in ("local", "chat") or not is_valid_agent_spec(clean_agent):
+            continue
+        mp = (
+            {}
+            if _is_routing_agent(clean_agent)
+            else providers.compact_model_params(parsed.get("model_params") if isinstance(parsed.get("model_params"), dict) else {})
+        )
+        out[line_key] = {
+            "agent": clean_agent,
+            "model_params": mp,
+            "updated": int(parsed.get("updated") or 0),
+        }
+    if params_map is None:
+        params_map = task_params_map(db)
+    for row in rows(
+        db,
+        """SELECT c.id, c.line, c.agent, c.created
+           FROM candidates c
+           WHERE c.source = '手动'
+             AND c.flow != 'archive'
+             AND c.status IN ('pending', 'confirmed')
+             AND c.agent NOT IN ('', 'auto', 'local', 'chat')
+           ORDER BY c.created DESC, c.rowid DESC""",
+    ):
+        lid = str(row["line"] or "").strip()
+        if lid in out:
+            continue
+        clean_agent = providers.normalize_agent_spec(str(row["agent"] or "").strip())
+        if clean_agent and is_valid_agent_spec(clean_agent):
+            mp = {} if _is_routing_agent(clean_agent) else (params_map.get(row["id"]) or {})
+            out[lid] = {
+                "agent": clean_agent,
+                "model_params": mp,
+                "updated": int(row["created"] or 0),
+            }
+    return out
+
+
 def _is_routing_agent(agent: str) -> bool:
     norm = str(agent or "").strip().lower()
     return norm == "auto" or norm.startswith("route:")
@@ -301,6 +415,59 @@ def event(db, task, kind, body):
     return cur.lastrowid
 
 
+_RUN_RESET_EVENTS = frozenset({
+    "confirmed", "turn_user", "followup", "resume", "retry", "rework",
+    "agent_answer", "plan_approved", "plan_revised",
+    "stop", "pause", "delivered", "takeover", "agent_question", "plan_ready",
+})
+
+
+def run_started_map(db, task_rows) -> dict[str, int]:
+    """Return current-round actual execution start timestamp for running/publishing tasks.
+
+    Queued and non-running tasks are omitted (0) so timers never include idle/prior rounds
+    or queue wait time.
+    """
+    active = [
+        t for t in (task_rows or [])
+        if isinstance(t, dict) and str(t.get("status") or "") in ("running", "publishing") and t.get("id")
+    ]
+    if not active:
+        return {}
+    ids = [str(t["id"]) for t in active]
+    placeholders = ",".join("?" for _ in ids)
+    ev_rows = rows(
+        db,
+        f"SELECT task, kind, created FROM events WHERE task IN ({placeholders}) ORDER BY id ASC",
+        tuple(ids),
+    )
+    by_task: dict[str, list[dict]] = {}
+    for ev in ev_rows:
+        by_task.setdefault(str(ev["task"]), []).append(ev)
+
+    out: dict[str, int] = {}
+    for t in active:
+        tid = str(t["id"])
+        run_start = 0
+        material_reset = False
+        for ev in by_task.get(tid, []):
+            k = str(ev.get("kind") or "")
+            ts = int(ev.get("created") or 0)
+            if k in _RUN_RESET_EVENTS:
+                run_start = 0
+                material_reset = False
+            elif k == "material":
+                material_reset = True
+            elif k == "start":
+                if run_start == 0 or material_reset:
+                    run_start = ts
+                    material_reset = False
+        if run_start <= 0:
+            run_start = int(t.get("updated") or t.get("created") or 0)
+        out[tid] = max(0, int(run_start or 0))
+    return out
+
+
 _ARCHIVE_FLOW_RE = re.compile(r"原文归档|逐字保留|归档原文|保留原文|原样归档")
 _SYSTEM_CONTEXT_FOOTER_RE = re.compile(r"\n\n---\n(?:延续参考对话|延续参考任务)：[\s\S]*$")
 _BUILD_ACTION_RE = re.compile(
@@ -362,8 +529,11 @@ _GENERIC_SESSION_TITLES = {
     "后续跟进",
     "结合附带图片继续处理",
     "结合附带图片补充处理",
+    "结合附带文件与图片继续处理",
+    "结合附带文件与图片补充处理",
     "请分析附带图片",
     "分析所附图片内容并给出结论",
+    "分析所附文件与图片内容并给出结论",
     "帮我看看",
     "看下",
     "看看",
@@ -1168,8 +1338,10 @@ def _public_cand_attachments(db, tid):
         items = json.loads((row["value"] if isinstance(row, sqlite3.Row) else row[0]) or "[]")
     except ValueError:
         return []
+    from . import uploads
+
     return [
-        {k: it[k] for k in ("id", "filename", "mime", "size", "url") if k in it}
+        uploads._strip_public(it)
         for it in items if isinstance(it, dict)
     ]
 
@@ -1429,6 +1601,8 @@ def continue_task(db, tid, data):
     if t["status"] in ("running", "publishing"):
         raise Problem("当前回合仍在推进中，请等待本轮完成后再追问", 409)
     raw_prompt = data.get("prompt") if data.get("prompt") is not None else data.get("body")
+    if not str(raw_prompt or "").strip() and data.get("attachment_ids"):
+        raw_prompt = "结合附带文件与图片继续处理"
     prompt = field({"prompt": raw_prompt}, "prompt", 40000)
     from . import knowledge
     knowledge.record_mentions_from_text(db, prompt, line=c["line"], task_id=tid, share_to_line=False)
@@ -2068,21 +2242,61 @@ def claim(db, available, line=None, *, remote=False):
                     raw_task_params = providers.compact_model_params(parsed_p)
             except (ValueError, TypeError):
                 raw_task_params = {}
+        dispatch_profile = None
         if _is_routing_agent(c["agent"]) and c["flow"] != "archive":
             from . import providers, smart_routing
             stage_params = {}
+            eff_pol = providers.resolve_effective_routing_policy(
+                db,
+                agent_spec=c["agent"],
+                text=f"{c['title']}\n{c['body']}",
+                flow=c["flow"],
+                has_attachments=bool(current_turn_atts),
+                task_mode=task_mode,
+            )
+            if eff_pol.get("kind") == "skill_dispatch":
+                dispatch_profile = {
+                    "id": str(eff_pol.get("profile_id") or ""),
+                    "name": str(eff_pol.get("profile_name") or ""),
+                    "thinking_model": str(eff_pol.get("thinking_model") or ""),
+                    "thinking_model_params": dict(eff_pol.get("thinking_model_params") or {}),
+                    "model_pool": [dict(m) for m in (eff_pol.get("model_pool") or [])],
+                    "dispatch_skill": str(eff_pol.get("dispatch_skill") or ""),
+                    "dispatch_skill_slug": str(eff_pol.get("dispatch_skill_slug") or ""),
+                }
             if stage_spec and isinstance(stage_spec.get("model_params"), dict) and stage_spec.get("model_params") and (stage_spec.get("agent") == agent or stage_spec.get("agent") == "auto"):
                 stage_params = providers.compact_model_params(stage_spec.get("model_params"))
             else:
-                eff_pol = providers.resolve_effective_routing_policy(
-                    db,
-                    agent_spec=c["agent"],
-                    text=f"{c['title']}\n{c['body']}",
-                    flow=c["flow"],
-                    has_attachments=bool(current_turn_atts),
-                    task_mode=task_mode,
-                )
-                if eff_pol.get("mode") == "role":
+                if eff_pol.get("kind") == "skill_dispatch":
+                    if (is_plan or is_review) and agent == eff_pol.get("thinking_model") and eff_pol.get("thinking_model_params"):
+                        stage_params = providers.compact_model_params(eff_pol.get("thinking_model_params"))
+                    else:
+                        same_agent_entries = [
+                            m for m in (eff_pol.get("model_pool") or [])
+                            if isinstance(m, dict) and m.get("agent") == agent
+                        ]
+                        if len(same_agent_entries) > 1:
+                            sd_pick = smart_routing.resolve_route(
+                                db,
+                                text=f"{c['title']}\n{c['body']}",
+                                flow=c["flow"],
+                                stage=stage,
+                                stage_kind="execute",
+                                line=c["line"],
+                                pool={agent},
+                                running_peers=set(),
+                                has_attachments=bool(current_turn_atts),
+                                task_mode=task_mode,
+                                routing_policy=eff_pol,
+                                stage_spec=stage_spec,
+                            )
+                            if isinstance(sd_pick.get("model_params"), dict) and sd_pick.get("model_params"):
+                                stage_params = providers.compact_model_params(sd_pick.get("model_params"))
+                        if not stage_params and same_agent_entries:
+                            matched_pool_entry = next((m for m in same_agent_entries if m.get("model_params")), None)
+                            if matched_pool_entry:
+                                stage_params = providers.compact_model_params(matched_pool_entry.get("model_params"))
+                if not stage_params and eff_pol.get("mode") == "role":
                     want_role = "plan" if is_plan else ("review" if is_review else "execute")
                     pol_stages = list(eff_pol.get("stages") or [])
                     iter_stages = reversed(pol_stages) if want_role == "review" else pol_stages
@@ -2218,7 +2432,7 @@ def claim(db, available, line=None, *, remote=False):
         except Exception:
             pass
         return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
-                "exec_mode":task_mode,"model_params":raw_task_params,"conversation":conv,"quoted_turns":quoted_turns,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
+                "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
     return None
@@ -2461,6 +2675,55 @@ def finish(db, job, result=None, error=None):
         from . import goals_plans
         goals_plans.on_plan_stage_finished(db, tid, output)
         return
+    if not last and not is_review and _is_routing_agent(c["agent"]) and (
+        (stage_spec and stage_spec.get("role") == "plan") or phase_name in PLANNING_PHASES
+    ):
+        try:
+            from . import providers, smart_routing
+            eff_pol = providers.resolve_effective_routing_policy(
+                db, agent_spec=c["agent"], text=f"{c['title']}\n{c['body']}", flow=c["flow"],
+            )
+            if eff_pol.get("kind") == "skill_dispatch" and eff_pol.get("model_pool"):
+                directive = smart_routing.parse_thinking_dispatch_directive(output, eff_pol["model_pool"])
+                if directive and specs:
+                    next_specs = [dict(s) for s in specs]
+                    updated_dispatch = {}
+                    exec_ent = directive.get("executor")
+                    rev_ent = directive.get("reviewer")
+                    if isinstance(exec_ent, dict) and exec_ent.get("agent"):
+                        for idx_s in range(stage + 1, len(next_specs)):
+                            if next_specs[idx_s].get("role") == "execute":
+                                next_specs[idx_s]["agent"] = exec_ent["agent"]
+                                next_specs[idx_s]["model_params"] = dict(exec_ent.get("model_params") or {})
+                                updated_dispatch["executor"] = exec_ent["agent"]
+                                updated_dispatch["executor_label"] = exec_ent.get("label") or exec_ent["agent"]
+                                break
+                    if isinstance(rev_ent, dict) and rev_ent.get("agent"):
+                        for idx_s in range(stage + 1, len(next_specs)):
+                            if next_specs[idx_s].get("role") == "review":
+                                next_specs[idx_s]["agent"] = rev_ent["agent"]
+                                next_specs[idx_s]["model_params"] = dict(rev_ent.get("model_params") or {})
+                                updated_dispatch["reviewer"] = rev_ent["agent"]
+                                updated_dispatch["reviewer_label"] = rev_ent.get("label") or rev_ent["agent"]
+                                break
+                    if updated_dispatch:
+                        db.execute(
+                            "INSERT OR REPLACE INTO meta VALUES(?,?)",
+                            ("task_stage_specs:" + tid, json.dumps(next_specs, ensure_ascii=False)),
+                        )
+                        event(
+                            db,
+                            tid,
+                            "dispatch_decision",
+                            pack({
+                                "profile_id": eff_pol.get("profile_id") or "",
+                                "profile_name": eff_pol.get("profile_name") or "",
+                                "reason": directive.get("reason") or "",
+                                **updated_dispatch,
+                            }),
+                        )
+        except Exception:
+            pass
     from . import collab
     if last:
         try:
