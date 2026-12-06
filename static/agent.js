@@ -333,11 +333,15 @@ function renderInlineCard(card){
 
 function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
   if(msg.role==='user'){
-    const attHtml=Array.isArray(msg.attachments)&&msg.attachments.length?renderCfAttachments(msg.attachments):'';
+    const userAtts=Array.isArray(msg.attachments)?msg.attachments:[];
+    const attHtml=userAtts.length?renderCfAttachments(userAtts):'';
     const parsed=typeof parseUiAnnotationsFromText==='function'?parseUiAnnotationsFromText(msg.content||''):{cleanText:msg.content||'',payload:null};
     const annHtml=parsed.payload&&typeof renderUiAnnotationsCardHtml==='function'?renderUiAnnotationsCardHtml(parsed.payload):'';
-    const bubbleHtml=parsed.cleanText?`<div class="msg-bubble-user">${formatKbMentionsHtml(parsed.cleanText,{mode:'pill'})}</div>`:'';
-    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}${annHtml}${bubbleHtml}</div>`;
+    const ctxParsed=typeof parseComposerCtxFromText==='function'?parseComposerCtxFromText(parsed.cleanText):{cleanText:parsed.cleanText,folders:[],browsers:[]};
+    const ctxHtml=typeof renderCfContextCardsHtml==='function'?renderCfContextCardsHtml(ctxParsed.folders,ctxParsed.browsers):'';
+    const visibleText=(typeof isAutoAttachmentPlaceholder==='function'&&isAutoAttachmentPlaceholder(ctxParsed.cleanText,userAtts))?'':ctxParsed.cleanText;
+    const bubbleHtml=visibleText?`<div class="msg-bubble-user">${formatKbMentionsHtml(visibleText,{mode:'pill'})}</div>`:'';
+    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}${ctxHtml}${annHtml}${bubbleHtml}</div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
   const rawCards=Array.isArray(msg.cards)?msg.cards:[];
@@ -784,7 +788,9 @@ function sessionView(){
   const hasDelivery=t.status==='done'&&Boolean(detail?.delivery);
   const verdict=latestIssueText(t,detail);
   const canPause=!['done','paused','waiting','blocked'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
-  const canResume=['paused','waiting','blocked'].includes(t.status)&&!(t.status==='waiting'&&t.reason==='plan_confirm');
+  const canResume=typeof isTaskResumable==='function'
+    ?isTaskResumable(t)
+    :(['paused','waiting','blocked'].includes(t.status)&&!(t.status==='waiting'&&(t.reason==='plan_confirm'||t.reason==='agent_question')));
   const verifyReceipt=detail?.release?.state==='checking'&&exc;
   const cu=computerUseCaps();
   const turns=Array.isArray(detail?.turns)?detail.turns:[];
@@ -907,8 +913,12 @@ function sessionView(){
     }).map(ev=>{
       const supId=`ses-sup-${ev.id||(supIdx++)}`;
       const bodyStr=String(ev.body||'');
-      sessionTurnItems.push({id:supId,text:bodyStr,at:Number(ev.created||0),kind:'supplement'});
-      return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,Array.isArray(ev.attachments)?ev.attachments:[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
+      const supAtts=Array.isArray(ev.attachments)?ev.attachments:[];
+      const railText=(typeof isAutoAttachmentPlaceholder==='function'&&isAutoAttachmentPlaceholder(bodyStr,supAtts))
+        ?`附带 ${supAtts.length} 个附件`
+        :bodyStr;
+      sessionTurnItems.push({id:supId,text:railText,at:Number(ev.created||0),kind:'supplement'});
+      return `<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,supAtts,`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`;
     }).join('');
     const engIcon=typeof vendorIconHtml==='function'?vendorIconHtml(eng,profAlias):ICONS.cpu;
     const latestAsst=[...turns].reverse().find(x=>x&&x.role==='assistant'&&(!latestUser||x.round>=latestUser.round))||null;
@@ -1004,11 +1014,15 @@ function sessionView(){
       if(ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||evTs>=latestRoundAt)){
         const supId=`ses-sup-${ev.id||supIdx}`;
         supIdx++;
+        const supAtts=Array.isArray(ev.attachments)?ev.attachments:[];
+        const railText=(typeof isAutoAttachmentPlaceholder==='function'&&isAutoAttachmentPlaceholder(bodyStr,supAtts))
+          ?`附带 ${supAtts.length} 个附件`
+          :bodyStr;
         convoItems.push({
           ts:evTs,
           seq:90+Number(ev.id||0),
-          turnAnchor:{id:supId,text:bodyStr,at:evTs,kind:'supplement'},
-          html:`<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,Array.isArray(ev.attachments)?ev.attachments:[],`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`,
+          turnAnchor:{id:supId,text:railText,at:evTs,kind:'supplement'},
+          html:`<div class="cf-round-cur" data-cf-supplement="1" data-turn-anchor="${esc(supId)}">${renderCfUserTurn(bodyStr,supAtts,`<div class="cf-meta-right"><span class="hint">补充说明 · ${time(ev.created)}</span></div>`)}</div>`,
         });
       }
     }
@@ -1118,17 +1132,20 @@ function sessionView(){
     :{placeholder:defaultFollowupPh,suggestion:'',fp:'',source:''};
   const followupPh=followupHint.placeholder||defaultFollowupPh;
   const composePh=isMob
-    ?`在 ${termAddr} 上工作`
-    :(['running','remote','queued','publishing'].includes(t.status)
-      ?'补充要求立即插话（Enter 立即转向，/queue 排队接续，/steer 显式插话）…'
-      :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…');
+    ?(canResume?'补充说明，或直接点发送恢复执行':`在 ${termAddr} 上工作`)
+    :(canResume
+      ?'补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…'
+      :(['running','remote','queued','publishing'].includes(t.status)
+        ?'补充要求立即插话（Enter 立即转向，/queue 排队接续，/steer 显式插话）…'
+        :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…'));
 
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
   const boundTaskKbHtml=renderBoundKbChips({lineId:t.line||'',taskId:t.id||''});
   const followAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('followup',t.id):{items:[],uploading:false};
   const supAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('supplement',t.id):{items:[],uploading:false};
-  const hasSupAtts=Boolean(supAttBucket.items?.length);
+  const supCtxCount=typeof getComposerCtxItems==='function'?getComposerCtxItems('supplement',t.id).length:0;
+  const hasSupAtts=Boolean(supAttBucket.items?.length||supCtxCount);
   const curSessionMode=(typeof resolveSessionModeForTask==='function')?resolveSessionModeForTask(t):(t.exec_mode==='sandbox'?'sandbox':'turbo');
   const composerHtml=t.status==='done'
     ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
@@ -1166,7 +1183,7 @@ function sessionView(){
           <div class="composer-actions">
             ${richPicker({id:'sessionActiveMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)})}
             ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
-            <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} title="${canResume?'补充并恢复执行 (Enter)':'追加材料给员工 (Enter)'}" aria-label="${canResume?'补充并恢复执行':'追加材料'}">${ICONS.send}</button>
+            <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} data-tip="${canResume?'留空直接恢复执行，或补充并恢复 (Enter)':'追加材料给员工 (Enter)'}" data-tip-pos="top" aria-label="${canResume?'恢复执行或补充材料':'追加材料'}">${ICONS.send}</button>
           </div>
         </div>
       </form>`;
