@@ -6,6 +6,8 @@
    ============================================================================ */
 
 const A2UI_OPEN_TOOL_GROUPS = new Set();
+const A2UI_COLLAPSED_LIVE_TAILS = new Set();
+const A2UI_OPEN_LIVE_TOOL_ITEMS = new Set();
 const A2UI_OPEN_WORKED_FOLDS = new Set();
 const A2UI_EXPANDED_PROSE = new Set();
 
@@ -18,6 +20,7 @@ const A2UI_ICONS = {
   browser: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18"/></svg>',
   codeProto: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>',
   doc: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  check: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
   alert: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
 };
 
@@ -46,18 +49,30 @@ if (typeof document !== 'undefined') {
       else A2UI_OPEN_WORKED_FOLDS.delete(wfKey);
       return;
     }
+    const itemKey = det?.dataset?.toolItemKey;
+    if (itemKey) {
+      if (det.open) A2UI_OPEN_LIVE_TOOL_ITEMS.add(itemKey);
+      else A2UI_OPEN_LIVE_TOOL_ITEMS.delete(itemKey);
+      return;
+    }
     const tgKey = det?.dataset?.a2uiToolKey;
     if (!tgKey) return;
-    if (det.open) {
-      A2UI_OPEN_TOOL_GROUPS.add(tgKey);
-      if (det.classList.contains('a2ui-live-tail')) {
+    if (det.classList.contains('a2ui-live-tail')) {
+      if (det.open) {
+        A2UI_COLLAPSED_LIVE_TAILS.delete(tgKey);
         const dr = det.querySelector('.a2ui-tool-drawer');
         if (dr && typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => { dr.scrollTop = dr.scrollHeight; });
+          requestAnimationFrame(() => { if (dr.isConnected && det.open) dr.scrollTop = dr.scrollHeight; });
         } else if (dr) {
           dr.scrollTop = dr.scrollHeight;
         }
+      } else if (!det.classList.contains('is-static') && !det._a2uiProgrammaticClose) {
+        A2UI_COLLAPSED_LIVE_TAILS.add(tgKey);
       }
+      return;
+    }
+    if (det.open) {
+      A2UI_OPEN_TOOL_GROUPS.add(tgKey);
     } else {
       A2UI_OPEN_TOOL_GROUPS.delete(tgKey);
     }
@@ -191,7 +206,7 @@ function a2uiHumanizeTool(tool) {
     || Boolean(rawCmd)
   ) {
     const cmdSrc = rawCmd || cleanLbl;
-    if (/\b(?:pytest|unittest|node\s+--test|npm\s+test|ui_smoke|flow_review|verify_[a-z0-9_]+\.py)\b/.test(cmdSrc)) {
+    if (/\b(?:pytest|unittest|node\s+--test|npm\s+test|ui_smoke|flow_review|verify_[a-z0-9_]+(?:\.py)?)\b/.test(cmdSrc)) {
       return { category: 'command', verb: '运行', target: '自动化测试验证', status };
     }
     if (/\b(?:py_compile|node\s+--check|tsc|eslint|ruff|flake8)\b/.test(cmdSrc)) {
@@ -325,9 +340,10 @@ function a2uiSanitizeLiveStatus(rawStatus, fallbackLabel = '') {
     return String(fallbackLabel || '').trim();
   }
   const stripped = s.replace(/^(?:正在执行|正在运行|运行命令|执行命令|调用工具)[:：\s]*/u, '').trim();
+  const strippedNoEnv = stripped.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+/, '').trim();
   const looksLikeShellCmd = (
     /(?:\s--?[a-zA-Z0-9]|&&|\|\||[|><]|\$\()/.test(stripped)
-    || /^(?:rg|grep|egrep|fgrep|find|fd|python3?|node|npm|npx|git|cat|head|tail|sed|awk|ls|pwd|date|sleep|echo|curl|bash|sh|zsh|pytest|unittest|make|cargo|go)\b/i.test(stripped)
+    || /^(?:rg|grep|egrep|fgrep|find|fd|python3?|node|npm|npx|git|cat|head|tail|sed|awk|ls|pwd|date|sleep|echo|curl|bash|sh|zsh|pytest|unittest|make|cargo|go)\b/i.test(strippedNoEnv)
   );
   if (looksLikeShellCmd) {
     const p = a2uiHumanizeTool({ name: 'run_command', kind: 'execute', cmd: stripped, label: stripped, status: 'running' });
@@ -344,39 +360,82 @@ function a2uiSanitizeLiveStatus(rawStatus, fallbackLabel = '') {
 }
 
 const A2UI_LIVE_THINK_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-think-glyph" data-glyph="think" viewBox="0 0 24 24" aria-hidden="true">
+  <circle class="tg-ring" cx="11.2" cy="11.6" r="7.2"/>
   <path class="tg-main" d="M10.5 4.2 12.2 9.4 17.4 11.1 12.2 12.8 10.5 18 8.8 12.8 3.6 11.1 8.8 9.4Z"/>
   <path class="tg-sub" d="M17.8 4.4 18.6 6.7 20.9 7.5 18.6 8.3 17.8 10.6 17 8.3 14.7 7.5 17 6.7Z"/>
+  <circle class="tg-orbit" cx="17.8" cy="16.8" r="1.35"/>
 </svg>`;
 
 const A2UI_LIVE_BOOK_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-book-glyph" data-glyph="book" viewBox="0 0 24 24" aria-hidden="true">
   <path class="bk-left" d="M2.6 5.6h6.4a3 3 0 0 1 3 3v10.4a2.4 2.4 0 0 0-2.4-2.4h-7Z"/>
   <path class="bk-right" d="M21.4 5.6H15a3 3 0 0 0-3 3v10.4a2.4 2.4 0 0 1 2.4-2.4h7Z"/>
-  <path class="bk-leaf" d="M12 8.6a2.8 2.8 0 0 1 2.8-2.6h4.2v8.8h-4.2A2.8 2.8 0 0 0 12 17.4Z"/>
+  <g class="bk-s1">
+    <path class="bk-leaf" d="M12 8.6a2.8 2.8 0 0 1 2.8-2.6h4.2v8.8h-4.2A2.8 2.8 0 0 0 12 17.4Z"/>
+    <path class="bk-leaf2" d="M12 8.6a2.8 2.8 0 0 1 2.8-2.6h4.2v8.8h-4.2A2.8 2.8 0 0 0 12 17.4Z"/>
+  </g>
+  <g class="bk-s2">
+    <path class="bk-scan1" d="M5.2 9.4h4.2"/>
+    <path class="bk-scan2" d="M5.2 12.6h3.8"/>
+    <path class="bk-scan3" d="M14.8 9.4h4"/>
+    <path class="bk-scan4" d="M14.8 12.6h3.6"/>
+    <circle class="bk-mark" cx="18.6" cy="5.4" r="1.4"/>
+  </g>
 </svg>`;
 
 const A2UI_LIVE_TOOL_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-tool-glyph" data-glyph="tool" viewBox="0 0 24 24" aria-hidden="true">
-  <g class="tl-body">
-    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.4-3.4a5.5 5.5 0 0 1-7.3 7.3l-6.6 6.6a2 2 0 0 1-2.8-2.8l6.6-6.6a5.5 5.5 0 0 1 7.3-7.3l-3.6 3.2Z"/>
+  <g class="tl-s1">
+    <g class="tl-body">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.4-3.4a5.5 5.5 0 0 1-7.3 7.3l-6.6 6.6a2 2 0 0 1-2.8-2.8l6.6-6.6a5.5 5.5 0 0 1 7.3-7.3l-3.6 3.2Z"/>
+    </g>
+    <path class="tl-sp1" d="M5.2 6.8 7 8.2"/>
+    <path class="tl-sp2" d="M8.6 3.8 9.2 6"/>
+  </g>
+  <g class="tl-s2">
+    <g class="tl-gear">
+      <circle cx="12" cy="12" r="4.6"/>
+      <path d="M12 4.6v2.1M12 17.3v2.1M4.6 12h2.1M17.3 12h2.1M6.8 6.8l1.5 1.5M15.7 15.7l1.5 1.5M17.2 6.8l-1.5 1.5M8.3 15.7l-1.5 1.5"/>
+    </g>
+    <circle class="tl-core" cx="12" cy="12" r="1.7"/>
   </g>
 </svg>`;
 
 const A2UI_LIVE_SEARCH_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-search-glyph" data-glyph="search" viewBox="0 0 24 24" aria-hidden="true">
-  <g class="sr-scope">
-    <circle cx="10.5" cy="10.5" r="5.8"/>
-    <path d="m14.8 14.8 4.4 4.4"/>
-    <path class="sr-glint" d="M8.1 8.5a3.1 3.1 0 0 1 3.5-.7"/>
+  <g class="sr-s1">
+    <g class="sr-scope">
+      <circle cx="10.5" cy="10.5" r="5.8"/>
+      <path d="m14.8 14.8 4.4 4.4"/>
+      <path class="sr-glint" d="M8.1 8.5a3.1 3.1 0 0 1 3.5-.7"/>
+      <circle class="sr-hit" cx="10.5" cy="10.5" r="1.5"/>
+    </g>
+  </g>
+  <g class="sr-s2">
+    <circle class="sr-wave1" cx="12" cy="12" r="4.6"/>
+    <circle class="sr-wave2" cx="12" cy="12" r="8.2"/>
+    <path class="sr-sweep" d="M12 12 17.2 6.8"/>
+    <circle class="sr-core" cx="12" cy="12" r="1.7"/>
   </g>
 </svg>`;
 
 const A2UI_LIVE_EDIT_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-edit-glyph" data-glyph="edit" viewBox="0 0 24 24" aria-hidden="true">
-  <path class="ed-line" d="M4.2 19.6h15.6"/>
-  <g class="ed-pen">
-    <path d="M15.8 4.3a2 2 0 0 1 2.8 2.8l-9.1 9.1-3.8.9.9-3.8Z"/>
+  <g class="ed-s1">
+    <path class="ed-line" d="M4.2 19.6h15.6"/>
+    <path class="ed-line2" d="M4.2 15.8h7.2"/>
+    <g class="ed-pen">
+      <path d="M15.8 4.3a2 2 0 0 1 2.8 2.8l-9.1 9.1-3.8.9.9-3.8Z"/>
+    </g>
+    <circle class="ed-spark" cx="18.6" cy="16.2" r="1.35"/>
+  </g>
+  <g class="ed-s2">
+    <path class="ed-plus" d="M6.2 7.4v4.4M4 9.6h4.4"/>
+    <path class="ed-b1" d="M11.2 9.6h8.6"/>
+    <path class="ed-b2" d="M5.2 14.4h12.6"/>
+    <path class="ed-b3" d="M5.2 18.4h8.4"/>
   </g>
 </svg>`;
 
 const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-code-glyph" data-glyph="code" viewBox="0 0 24 24" aria-hidden="true">
   <rect class="cg-frame" x="2.5" y="3.5" width="19" height="17" rx="3.6"/>
+  <circle class="cg-led" cx="17.8" cy="7.2" r="1.15"/>
   <g class="cg-s1">
     <path class="cg-s1-p" d="M7.2 9.2 10.6 12.2 7.2 15.2"/>
     <path class="cg-s1-c" d="M12.6 15.2h4.4"/>
@@ -396,14 +455,48 @@ const A2UI_LIVE_CODE_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-code-glyph" 
 const A2UI_LIVE_BROWSER_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-browser-glyph" data-glyph="browser" viewBox="0 0 24 24" aria-hidden="true">
   <rect x="2.8" y="4" width="18.4" height="16" rx="3"/>
   <path d="M2.8 8.8h18.4"/>
-  <circle class="br-dot" cx="9" cy="14.2" r="1.5"/>
+  <g class="br-s1">
+    <circle class="br-ripple" cx="14.2" cy="13.2" r="2.8"/>
+    <circle class="br-dot" cx="9" cy="14.2" r="1.55"/>
+  </g>
+  <g class="br-s2">
+    <path class="br-prog" d="M5.2 6.4h13.6"/>
+    <rect class="br-card1" x="5.4" y="11.2" width="5.4" height="5.8" rx="1.2"/>
+    <path class="br-card2" d="M13.2 12.4h5.4"/>
+    <path class="br-card3" d="M13.2 15.6h3.8"/>
+  </g>
 </svg>`;
 
 const A2UI_LIVE_ORGANIZE_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-organize-glyph" data-glyph="organize" viewBox="0 0 24 24" aria-hidden="true">
-  <path class="og-l1" d="M4.5 7h15"/>
-  <path class="og-l2" d="M4.5 12h12"/>
-  <path class="og-l3" d="M4.5 17h8.5"/>
-  <circle class="og-dot" cx="17.8" cy="17" r="1.4"/>
+  <g class="og-s1">
+    <g class="og-grid">
+      <rect class="og-t1" x="5.2" y="5.2" width="5.2" height="5.2" rx="1.5"/>
+      <rect class="og-t2" x="13.6" y="5.2" width="5.2" height="5.2" rx="1.5"/>
+      <rect class="og-t3" x="13.6" y="13.6" width="5.2" height="5.2" rx="1.5"/>
+      <rect class="og-t4" x="5.2" y="13.6" width="5.2" height="5.2" rx="1.5"/>
+    </g>
+  </g>
+  <g class="og-s2">
+    <path class="og-e1" d="M12 5.4 18.2 16.4"/>
+    <path class="og-e2" d="M18.2 16.4 5.8 16.4"/>
+    <path class="og-e3" d="M5.8 16.4 12 5.4"/>
+    <circle class="og-n1" cx="12" cy="5.4" r="1.85"/>
+    <circle class="og-n2" cx="18.2" cy="16.4" r="1.85"/>
+    <circle class="og-n3" cx="5.8" cy="16.4" r="1.85"/>
+    <circle class="og-nc" cx="12" cy="12.6" r="1.55"/>
+  </g>
+  <g class="og-s3">
+    <path class="og-w1" d="M5.6 6.4v11.2"/>
+    <path class="og-w2" d="M9.9 5.2v13.6"/>
+    <path class="og-w3" d="M14.1 5.2v13.6"/>
+    <path class="og-w4" d="M18.4 6.4v11.2"/>
+  </g>
+  <g class="og-s4">
+    <path class="og-l1" d="M4.4 6.8h15.2"/>
+    <path class="og-l2" d="M4.4 12h11.8"/>
+    <path class="og-l3" d="M4.4 17.2h8.2"/>
+    <path class="og-dot" d="M17.6 13.6 18.4 16 20.8 16.8 18.4 17.6 17.6 20 16.8 17.6 14.4 16.8 16.8 16Z"/>
+  </g>
 </svg>`;
 
 const A2UI_LIVE_GLYPH_MAP = {
@@ -444,13 +537,13 @@ function a2uiResolveLiveActivityKind(mode, label, trailingTools, isStreamingFina
     if (p.category === 'command') return 'code';
   }
 
-  if (/(?:阅读|读取|翻阅|查阅).*(?:技能|skill|文档|规范|手册|说明|知识库|文件)|skill\.md/i.test(txt)) return 'book';
-  if (/(?:加载|调用|连接|初始化|挂载|装配).*(?:工具|tool|mcp|插件|服务|引擎)|^(?:正在)?(?:调用|加载)\b/i.test(txt)) return 'tool';
-  if (/(?:检索|搜索|调研|查找|查询|扫描|定位引用|grep|search)/i.test(txt)) return 'search';
-  if (/(?:修改|编辑|写入|更新|重构|修复|补齐|编写|创建文件|应用补丁)/u.test(txt)) return 'edit';
-  if (/(?:浏览器|网页|页面|截屏|截图|视口|点击页面|打开网页)/u.test(txt)) return 'browser';
-  if (isStreamingFinal || /(?:整理|梳理|汇总|总结|归纳|归类|排版|组织|起草|撰写|输出回复|复核|核对|对比|清单|结论)/u.test(txt)) return 'organize';
-  if (/(?:运行|执行|测试|验证|回归|编译|构建|语法|检查|终端|命令|单测|e2e)/i.test(txt)) return 'code';
+  if (/(?:阅读|读取|翻阅|查阅).*(?:技能|skill|文档|规范|手册|说明|知识库|文件)|skill\.md|\b(?:read_file|view_file|reading|inspecting|reviewing\s+(?:docs?|spec|skill|file|guide))\b/i.test(txt)) return 'book';
+  if (/(?:加载|调用|连接|初始化|挂载|装配).*(?:工具|tool|mcp|插件|服务|引擎)|^(?:正在)?(?:调用|加载)\b|\b(?:mcp__|tool_call|plugin|webhook|connector|invoking)\b/i.test(txt)) return 'tool';
+  if (/(?:检索|搜索|调研|查找|查询|扫描|定位引用|grep|search)|\b(?:find_by_name|ripgrep|lookup|scanning|investigating|querying|searching)\b/i.test(txt)) return 'search';
+  if (/(?:修改|编辑|写入|更新|重构|修复|补齐|编写|创建文件|应用补丁)|\b(?:edit_file|write_file|patch|refactor|refactoring|updating|modifying|fixing|implementing|undo\s+history|value\s+assignment)/i.test(txt)) return 'edit';
+  if (/(?:浏览器|网页|页面|截屏|截图|视口|点击页面|打开网页)|\b(?:browser|playwright|viewport|screenshot|navigate|clicking|webpage|dom\s+node)\b/i.test(txt)) return 'browser';
+  if (isStreamingFinal || /(?:整理|梳理|汇总|总结|归纳|归类|排版|组织|起草|撰写|输出回复|复核|核对|对比|清单|结论)|\b(?:summariz\w*|synthesiz\w*|organiz\w*|drafting|compos\w*|verifying\s+result\w*|wrapping\s+up)\b/i.test(txt)) return 'organize';
+  if (/(?:运行|执行|测试|验证|回归|编译|构建|语法|检查|终端|命令|单测|e2e)|\b(?:run_command|pytest|unittest|npm\s+run|tsc|eslint|compile|building|running\s+tests?|terminal|shell)\b/i.test(txt)) return 'code';
   if (mode === 'working') {
     if (arr.length) {
       const sum = a2uiSummarizeToolGroup(arr);
@@ -750,8 +843,68 @@ function partitionTurnBlocks(blocks, fallbackText = '', opts = {}) {
   };
 }
 
-function a2uiRenderToolItemsHtml(tools) {
+function a2uiExtractThinkingSummary(rawThinking) {
+  const src = String(rawThinking || '').trim();
+  if (!src) return '';
+  const lines = src.split('\n').map(x => x.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  const isTrivial = (s) => /^(?:思考中|思考|分析中|推理中|thinking|thought|plan|reasoning)[.。…:：]*$/iu.test(s);
+  const stripMd = (s) => s
+    .replace(/^\s*(?:#{1,6}\s+|[-*•+]\s+|\d+[.)、]\s+|>\s+)+/, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const isNoisyLine = (s) => (
+    !s
+    || s.length < 3
+    || /^```/.test(s)
+    || /^[{\[}|<>]/.test(s)
+    || /^https?:\/\//i.test(s)
+    || /\bmcp__[a-z0-9_]+/i.test(s)
+    || /^(?:file:\/\/|\/Users\/|\/tmp\/|\/var\/)/i.test(s)
+    || /(?:\s--[a-z0-9-]+|\s&&\s|\|\||<\/?[a-z]+>)/i.test(s)
+  );
+  // 1) Prefer latest standalone bold heading (**...**) or markdown heading (### ...)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const ln = lines[i];
+    if (ln.startsWith('**') && ln.endsWith('**') && ln.length > 4 && ln.length <= 104) {
+      const head = ln.replace(/^\*+|\*+$/g, '').trim();
+      if (head && !isTrivial(head) && !isNoisyLine(head)) return head.slice(0, 44);
+    }
+    if (/^#{1,4}\s+\S/.test(ln) && ln.length <= 104) {
+      const head = stripMd(ln);
+      if (head && !isTrivial(head) && !isNoisyLine(head)) return head.slice(0, 44);
+    }
+  }
+  // 2) Fallback: latest clean prose clause from recent reasoning lines
+  const tailLines = lines.slice(-8);
+  let inFence = false;
+  for (let i = tailLines.length - 1; i >= 0; i--) {
+    const rawLn = tailLines[i];
+    if (/^```/.test(rawLn)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    let clean = stripMd(rawLn);
+    if (isNoisyLine(clean) || isTrivial(clean)) continue;
+    clean = clean
+      .replace(/^(?:(?:好的|嗯|现在|接下来|那么|另外|注意)[,，:：\s]*|(?:好|行|先)[,，:：\s]+|(?:Let me|I will|I'll|I need to|Now let's|Now|First|Next|Okay|Wait|Alright)[,，:：\s]+)/iu, '')
+      .trim();
+    if (!clean || clean.length < 3 || isTrivial(clean)) continue;
+    // Prefer first concise clause if line is long
+    const clauseM = clean.match(/^(.{6,44}?)(?:[。！？；.!?;]|$)/u);
+    const picked = (clauseM ? clauseM[1] : clean.slice(0, 44)).replace(/[,，:：、\s]+$/u, '').trim();
+    if (picked.length >= 3 && !isTrivial(picked)) {
+      return picked.length > 44 ? `${picked.slice(0, 43)}…` : picked;
+    }
+  }
+  return '';
+}
+
+function a2uiRenderToolItemsHtml(tools, opts = {}) {
   const arr = Array.isArray(tools) ? tools : [];
+  const isLive = Boolean(opts?.isLive);
+  const keyPrefix = String(opts?.keyPrefix || '');
   const catIconMap = {
     skill: 'book',
     research: 'search',
@@ -762,18 +915,36 @@ function a2uiRenderToolItemsHtml(tools) {
     organize: 'doc',
     action: 'wrench',
   };
-  return arr.map(t => {
+  return arr.map((t, idx) => {
     const p = a2uiHumanizeTool(t);
-    const icoKey = p.status === 'error' ? 'alert' : (catIconMap[p.category] || 'wrench');
-    const icoHtml = A2UI_ICONS[icoKey] || A2UI_ICONS.wrench;
+    let icoCls = 'a2ui-tool-item-ico';
+    let icoHtml = '';
+    if (isLive) {
+      if (p.status === 'running') {
+        icoCls += ' is-running';
+        icoHtml = '<span class="a2ui-tool-live-dot"></span>';
+      } else if (p.status === 'error') {
+        icoCls += ' is-error';
+        icoHtml = A2UI_ICONS.alert;
+      } else {
+        icoCls += ' is-done';
+        icoHtml = A2UI_ICONS.check;
+      }
+    } else {
+      const icoKey = p.status === 'error' ? 'alert' : (catIconMap[p.category] || 'wrench');
+      icoHtml = A2UI_ICONS[icoKey] || A2UI_ICONS.wrench;
+    }
     const diffHtml = (Number(t.added) > 0 || Number(t.removed) > 0)
       ? `<span class="a2ui-tool-diff"><span class="is-add">+${Number(t.added || 0)}</span><span class="is-del">-${Number(t.removed || 0)}</span></span>`
       : '';
     const cmdLine = String(t.cmd || '').trim();
     const outTxt = String(t.output || '').trim();
-    const rowInner = `<span class="a2ui-tool-item-ico" aria-hidden="true">${icoHtml}</span>${p.verb ? `<span class="a2ui-tool-verb">${esc(p.verb)}</span>` : ''}<span class="a2ui-tool-target truncate">${esc(p.target)}</span>${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}${diffHtml}`;
+    const verbTxt = (isLive && p.status === 'running' && p.verb) ? `正在${p.verb}` : p.verb;
+    const rowInner = `<span class="${icoCls}" aria-hidden="true">${icoHtml}</span>${verbTxt ? `<span class="a2ui-tool-verb">${esc(verbTxt)}</span>` : ''}<span class="a2ui-tool-target truncate">${esc(p.target)}</span>${t.range ? `<span class="a2ui-tool-range">${esc(t.range)}</span>` : ''}${diffHtml}`;
     if (cmdLine || outTxt) {
-      return `<details class="a2ui-tool-item is-expandable is-${esc(p.status)}">
+      const itemKey = (isLive && keyPrefix) ? `${keyPrefix}:${t.call_id || idx}` : '';
+      const isItemOpen = itemKey && A2UI_OPEN_LIVE_TOOL_ITEMS.has(itemKey);
+      return `<details class="a2ui-tool-item is-expandable is-${esc(p.status)}"${itemKey ? ` data-tool-item-key="${esc(itemKey)}"` : ''}${isItemOpen ? ' open' : ''}>
         <summary class="a2ui-tool-item-main">${rowInner}<span class="a2ui-tool-item-chev" aria-hidden="true">›</span></summary>
         <div class="a2ui-tool-item-body">
           ${cmdLine ? `<code class="a2ui-tool-cmd truncate">$ ${esc(cmdLine)}</code>` : ''}
@@ -785,9 +956,34 @@ function a2uiRenderToolItemsHtml(tools) {
   }).join('');
 }
 
+function a2uiLiveMotifIndex(tid) {
+  const s = String(tid || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    h = ((h * 31) + s.charCodeAt(i)) & 0x7fffffff;
+  }
+  return String(h % 4);
+}
+
 function a2uiFormatCompactElapsed(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+
+function a2uiInferAdvancingPhrase(trailingTools, allTools) {
+  const pool = (Array.isArray(trailingTools) && trailingTools.length)
+    ? trailingTools
+    : (Array.isArray(allTools) ? allTools : []);
+  const lastDone = [...pool].reverse().find(t => t && t.status !== 'running') || null;
+  if (!lastDone) return '处理执行结果并推进下一步';
+  const p = a2uiHumanizeTool(lastDone);
+  if (p.category === 'command') return '核对运行结果并推进';
+  if (p.category === 'edit') return '核对改动并继续执行';
+  if (p.category === 'browser') return '核对页面状态并继续';
+  if (p.category === 'research' || p.category === 'read' || p.category === 'skill') {
+    return '结合查阅结果推进下一步';
+  }
+  return '处理执行结果并推进下一步';
 }
 
 function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, opts = {}) {
@@ -802,6 +998,12 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
   }
   const hasRunningTool = trailingTools.some(t => t?.status === 'running')
     || (Array.isArray(trailingToolBlocks) && trailingToolBlocks.some(tb => tb?.status === 'running'));
+  const doneCount = trailingTools.filter(t => t?.status !== 'running').length;
+  const totalCount = trailingTools.length;
+  const priorDoneCount = Array.isArray(st?.tools)
+    ? st.tools.filter(t => t && t.status !== 'running').length
+    : 0;
+  const effectiveDoneCount = Math.max(doneCount, priorDoneCount);
   const holdWorking = Boolean(
     !hasRunningTool
     && !isStreamingFinal
@@ -809,10 +1011,20 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
     && Date.now() < Number(st._toolEndHoldUntil)
     && st?._lastWorkingLabel
   );
-  const mode = (hasRunningTool || holdWorking) ? 'working' : 'thinking';
+  const rawThinkingSlice = String(st?.thinking || '').slice(Number(st?._thinkingBaseLen || 0));
+  const thinkingHint = String(st?.thinkingHint || '').trim() || a2uiExtractThinkingSummary(rawThinkingSlice);
+  const isGenericThinkingText = (s) => /^(?:思考中|正在思考|继续思考中?|分析中|推理中|thinking)[.。…:：\s]*$/iu.test(String(s || '').trim());
+
+  let phase = 'thinking';
+  let phaseLabel = '思考中';
+  let mode = 'thinking';
   let label = '';
   let liveKind = 'think';
+
   if (hasRunningTool) {
+    phase = 'executing';
+    phaseLabel = '执行中';
+    mode = 'working';
     const computed = trailingTools.length ? a2uiSummarizeToolGroup(trailingTools) : null;
     const rawRun = explicitRunningSummary || computed?.summary || String(st?.statusLine || '').trim();
     label = a2uiSanitizeLiveStatus(rawRun, '正在执行任务步骤') || '正在执行任务步骤';
@@ -822,18 +1034,59 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
       st._lastWorkingKind = liveKind;
     }
   } else if (holdWorking) {
+    phase = 'executing';
+    phaseLabel = '执行中';
+    mode = 'working';
     label = String(st._lastWorkingLabel || '正在执行任务步骤');
     liveKind = String(st._lastWorkingKind || a2uiResolveLiveActivityKind('working', label, trailingTools, false));
   } else if (isStreamingFinal) {
+    phase = 'responding';
+    phaseLabel = '回复中';
+    mode = 'working';
     label = '正在输出回复';
     liveKind = 'organize';
-  } else {
+  } else if (effectiveDoneCount > 0) {
+    phase = 'advancing';
+    phaseLabel = '执行中';
+    mode = 'working';
     const rawStatus = String(st?.statusLine || '').trim();
-    label = a2uiSanitizeLiveStatus(rawStatus, '思考中') || '思考中';
-    liveKind = a2uiResolveLiveActivityKind('thinking', label, [], false);
+    const cleanStatus = a2uiSanitizeLiveStatus(rawStatus, '');
+    const cleanNoDots = cleanStatus.replace(/(?:\.\.\.|…)+$/g, '').trim();
+    if (cleanNoDots && !isGenericThinkingText(cleanNoDots)) {
+      label = cleanNoDots;
+    } else if (thinkingHint) {
+      label = thinkingHint;
+    } else {
+      label = a2uiInferAdvancingPhrase(trailingTools, st?.tools);
+    }
+    const inferredKind = a2uiResolveLiveActivityKind('thinking', label, [], false);
+    liveKind = (inferredKind && inferredKind !== 'think') ? inferredKind : 'organize';
+  } else {
+    phase = 'thinking';
+    phaseLabel = '思考中';
+    mode = 'thinking';
+    const rawStatus = String(st?.statusLine || '').trim();
+    const cleanStatus = a2uiSanitizeLiveStatus(rawStatus, '');
+    const cleanNoDots = cleanStatus.replace(/(?:\.\.\.|…)+$/g, '').trim();
+    if (cleanNoDots && !isGenericThinkingText(cleanNoDots)) {
+      label = cleanNoDots;
+      liveKind = a2uiResolveLiveActivityKind('thinking', label, [], false);
+    } else if (thinkingHint) {
+      label = thinkingHint;
+      liveKind = 'think';
+    } else {
+      label = '分析问题与上下文';
+      liveKind = 'think';
+    }
   }
-  if (mode === 'thinking') {
-    label = label.replace(/(?:\.\.\.|…)+$/g, '').trim() || '思考中';
+  if (phase === 'thinking' || phase === 'advancing') {
+    label = label.replace(/(?:\.\.\.|…)+$/g, '').trim() || (phase === 'advancing' ? '处理执行结果并推进下一步' : '分析问题与上下文');
+  }
+  let stepMeta = '';
+  if (phase === 'executing' && totalCount > 0) {
+    stepMeta = `第 ${doneCount + 1} 步`;
+  } else if (effectiveDoneCount > 0) {
+    stepMeta = `已完成 ${doneCount > 0 ? doneCount : effectiveDoneCount} 步`;
   }
   const nowSec = Math.floor(Date.now() / 1000);
   const rawStarted = Number(opts?.startedAt || 0);
@@ -850,8 +1103,12 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
   const drawerSig = trailingTools.map(t => `${t.status || ''}:${t.label || t.name || ''}:${(t.output || '').length}:${t.added || 0}:${t.removed || 0}`).join(',');
   return {
     mode,
+    phase,
+    phaseLabel,
     liveKind,
+    motif: a2uiLiveMotifIndex(tid),
     label,
+    stepMeta,
     startedAt,
     clockLabel,
     hasDrawer,
@@ -862,14 +1119,21 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
 }
 
 function a2uiRenderLiveTailHtml(spec) {
-  const isOpen = spec.hasDrawer && A2UI_OPEN_TOOL_GROUPS.has(spec.tgKey);
-  const cls = `a2ui-live-tail is-${spec.mode}${spec.hasDrawer ? '' : ' is-static'}`;
-  const drawerHtml = spec.hasDrawer ? `<div class="a2ui-tool-drawer">${a2uiRenderToolItemsHtml(spec.tools)}</div>` : '';
-  return `<details class="${cls}" data-live-key="tail" data-live-kind="${esc(spec.liveKind || 'think')}" data-a2ui-tool-key="${esc(spec.tgKey)}" data-tail-drawer-sig="${esc(spec.drawerSig)}"${isOpen ? ' open' : ''}>
+  const isOpen = spec.hasDrawer && !A2UI_COLLAPSED_LIVE_TAILS.has(spec.tgKey);
+  const phaseCls = spec.phase === 'advancing'
+    ? ' is-advancing'
+    : (spec.phase === 'responding' ? ' is-responding' : '');
+  const cls = `a2ui-live-tail is-${spec.mode}${phaseCls}${spec.hasDrawer ? '' : ' is-static'}`;
+  const drawerHtml = spec.hasDrawer
+    ? `<div class="a2ui-tool-drawer is-live-steps">${a2uiRenderToolItemsHtml(spec.tools, { isLive: true, keyPrefix: spec.tgKey })}</div>`
+    : '';
+  return `<details class="${cls}" data-live-key="tail" data-live-phase="${esc(spec.phase || 'thinking')}" data-live-kind="${esc(spec.liveKind || 'think')}" data-live-motif="${esc(spec.motif || '0')}" data-a2ui-tool-key="${esc(spec.tgKey)}" data-tail-drawer-sig="${esc(spec.drawerSig)}"${isOpen ? ' open' : ''}>
     <summary class="a2ui-live-tail-sum" role="status" aria-live="polite">
       <span class="a2ui-live-glyph-slot" aria-hidden="true">${A2UI_ALL_LIVE_GLYPHS_HTML}</span>
+      <span class="a2ui-live-phase-pill" data-phase="${esc(spec.phase || 'thinking')}">${esc(spec.phaseLabel || '思考中')}</span>
       <span class="a2ui-live-tail-text is-shimmer">${esc(spec.label)}</span>
       <span class="a2ui-live-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>
+      <span class="a2ui-live-step-meta"${spec.stepMeta ? '' : ' hidden'}>${esc(spec.stepMeta || '')}</span>
       <span class="a2ui-live-clock" data-compact="1" data-live-elapsed="${esc(spec.startedAt)}">${esc(spec.clockLabel)}</span>
       <span class="a2ui-live-chev" aria-hidden="true">›</span>
     </summary>
@@ -1104,11 +1368,32 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
         // Mutate persistent tail node in place — SVG glyph & shimmer NEVER tear down or reset!
         node.classList.toggle('is-working', spec.mode === 'working');
         node.classList.toggle('is-thinking', spec.mode === 'thinking');
+        node.classList.toggle('is-advancing', spec.phase === 'advancing');
+        node.classList.toggle('is-responding', spec.phase === 'responding');
         node.classList.toggle('is-static', !spec.hasDrawer);
+        if (node.dataset.livePhase !== spec.phase) {
+          node.dataset.livePhase = spec.phase || 'thinking';
+        }
         if (node.dataset.liveKind !== spec.liveKind) {
           node.dataset.liveKind = spec.liveKind || 'think';
         }
+        if (!node.dataset.liveMotif || node.dataset.a2uiToolKey !== spec.tgKey) {
+          node.dataset.liveMotif = spec.motif || '0';
+          node.dataset.a2uiToolKey = spec.tgKey || '';
+        }
+        const phasePillEl = node.querySelector('.a2ui-live-phase-pill');
+        if (phasePillEl) {
+          if (phasePillEl.dataset.phase !== spec.phase) {
+            phasePillEl.dataset.phase = spec.phase || 'thinking';
+          }
+          setTextCalm(phasePillEl, spec.phaseLabel || '思考中');
+        }
         setTextCalm(node.querySelector('.a2ui-live-tail-text'), spec.label);
+        const stepMetaEl = node.querySelector('.a2ui-live-step-meta');
+        if (stepMetaEl) {
+          setTextCalm(stepMetaEl, spec.stepMeta || '');
+          stepMetaEl.hidden = !spec.stepMeta;
+        }
         const clockEl = node.querySelector('.a2ui-live-clock');
         if (clockEl && spec.startedAt) {
           const nextElapsed = String(spec.startedAt);
@@ -1118,26 +1403,43 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
           }
         }
         if (spec.hasDrawer) {
-          if (node.dataset.tailDrawerSig !== spec.drawerSig) {
+          const hadDrawerBefore = Boolean(node.querySelector('.a2ui-tool-drawer'));
+          if (node.dataset.tailDrawerSig !== spec.drawerSig || !hadDrawerBefore) {
             let drawer = node.querySelector('.a2ui-tool-drawer');
             if (!drawer) {
               drawer = document.createElement('div');
-              drawer.className = 'a2ui-tool-drawer';
+              drawer.className = 'a2ui-tool-drawer is-live-steps';
               node.appendChild(drawer);
+            } else if (!drawer.classList.contains('is-live-steps')) {
+              drawer.classList.add('is-live-steps');
             }
             const wasOpen = Boolean(node.open);
             const prevTop = drawer.scrollTop || 0;
             const wasNearBottom = !wasOpen || prevTop <= 2 || (drawer.scrollHeight - prevTop - drawer.clientHeight) < 36;
-            drawer.innerHTML = a2uiRenderToolItemsHtml(spec.tools);
+            drawer.innerHTML = a2uiRenderToolItemsHtml(spec.tools, { isLive: true, keyPrefix: spec.tgKey });
             node.dataset.tailDrawerSig = spec.drawerSig;
-            if (wasOpen) {
-              drawer.scrollTop = wasNearBottom ? drawer.scrollHeight : prevTop;
+            if (!hadDrawerBefore && !A2UI_COLLAPSED_LIVE_TAILS.has(spec.tgKey)) {
+              node.open = true;
+            }
+            if (node.open) {
+              if (wasNearBottom || !hadDrawerBefore) {
+                drawer.scrollTop = drawer.scrollHeight;
+                if (typeof requestAnimationFrame === 'function') {
+                  requestAnimationFrame(() => { if (drawer.isConnected && node.open) drawer.scrollTop = drawer.scrollHeight; });
+                }
+              } else {
+                drawer.scrollTop = prevTop;
+              }
             }
           }
         } else {
           const drawer = node.querySelector('.a2ui-tool-drawer');
           if (drawer) drawer.remove();
-          if (node.open) node.open = false;
+          if (node.open) {
+            node._a2uiProgrammaticClose = true;
+            node.open = false;
+            setTimeout(() => { node._a2uiProgrammaticClose = false; }, 0);
+          }
           node.dataset.tailDrawerSig = '';
         }
       } else if (item.kind === 'text' && node.classList.contains('a2ui-prose-seg')) {
@@ -1169,9 +1471,31 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
       if (item.sig) node.dataset.liveSig = item.sig;
       existingByKey.set(item.key, node);
       draftEl.insertBefore(node, refChild);
+      if (item.kind === 'tail' && node.open) {
+        const dr = node.querySelector('.a2ui-tool-drawer');
+        if (dr) {
+          dr.scrollTop = dr.scrollHeight;
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => { if (dr.isConnected && node.open) dr.scrollTop = dr.scrollHeight; });
+          }
+        }
+      }
     }
   }
   return true;
+}
+
+function a2uiScrollOpenLiveDrawers(scope) {
+  const rootEl = scope || (typeof document !== 'undefined' ? document : null);
+  if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+  for (const dr of rootEl.querySelectorAll('.a2ui-live-tail[open] > .a2ui-tool-drawer.is-live-steps')) {
+    if (dr.dataset.liveAutoScrolled === '1') continue;
+    dr.dataset.liveAutoScrolled = '1';
+    dr.scrollTop = dr.scrollHeight;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => { if (dr.isConnected) dr.scrollTop = dr.scrollHeight; });
+    }
+  }
 }
 
 /* Client-side incremental `st.blocks` maintenance for real-time SSE events */
@@ -1182,6 +1506,8 @@ function a2uiResetClientStreamState(phase = '', runner = '') {
     _lastRenderedLen: -1,
     _lastBlocksSig: '',
     thinking: '',
+    thinkingHint: '',
+    _thinkingBaseLen: 0,
     tools: [],
     blocks: [],
     _textClosed: false,
