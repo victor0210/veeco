@@ -92,6 +92,21 @@
     } catch {}
   };
 
+  window.__apliotNativeOpenInBrowser = async function __apliotNativeOpenInBrowser(payload) {
+    const url = String(typeof payload === 'string' ? payload : (payload?.url || '')).trim();
+    if (!url) return;
+    try {
+      if (typeof window.openBrowserLive === 'function') {
+        await window.openBrowserLive('', {
+          url,
+          newTab: typeof payload === 'object' ? payload?.newTab !== false : true,
+          reuseBlank: typeof payload === 'object' ? payload?.reuseBlank !== false : true,
+          forceInline: true,
+        });
+      }
+    } catch {}
+  };
+
   window.__apliotSetNativeFullScreen = function __apliotSetNativeFullScreen(active) {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('is-native-fullscreen', Boolean(active));
@@ -150,6 +165,7 @@
       else if (type === 'browser-annotate') window.__apliotNativeBrowserAnnotate(payload);
       else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(Boolean(payload));
       else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
+      else if (type === 'open-in-browser' && (typeof payload === 'string' ? payload : payload?.url)) window.__apliotNativeOpenInBrowser(payload);
       else if (type === 'notch-config') window.__apliotOnNotchConfig(payload);
       else if (type === 'zoom') window.__apliotOnPageZoom(payload);
       else if (type === 'open-update') window.__apliotOnOpenUpdateModal(payload);
@@ -165,6 +181,26 @@
     quickLook: path => invoke('quickLook', { path: String(path || '') }),
     startDrag: path => invoke('startDrag', { path: String(path || '') }),
     pickDirectory: (title = '选择目录') => invoke('pickDirectory', { title: String(title || '选择目录') }),
+    readClipboardPaths: () => invoke('readClipboardPaths', {}),
+    inspectPaths: paths => invoke('inspectPaths', { paths: Array.isArray(paths) ? paths : [] }),
+    getClipboardPathsSync: () => {
+      if (isNative && typeof host.getClipboardPathsSync === 'function') {
+        try { return host.getClipboardPathsSync() || { ok: false, items: [] }; } catch {}
+      }
+      return null;
+    },
+    inspectPathsSync: paths => {
+      if (isNative && typeof host.inspectPathsSync === 'function') {
+        try { return host.inspectPathsSync(Array.isArray(paths) ? paths : []) || { ok: false, items: [] }; } catch {}
+      }
+      return null;
+    },
+    getPathForFile: file => {
+      if (isNative && typeof host.getPathForFile === 'function') {
+        try { return String(host.getPathForFile(file) || ''); } catch {}
+      }
+      return (file && typeof file.path === 'string') ? file.path : '';
+    },
     notify: (title, body = '', taskId = '') => invoke('notify', {
       title: String(title || 'Veeco'),
       body: String(body || ''),
@@ -193,7 +229,10 @@
       return invoke('browserSync', opts || {});
     },
     browserNavigate: (url, tabId = '') => invoke('browserNavigate', { url: String(url || ''), ...(tabId ? { tabId: String(tabId) } : {}) }),
-    browserNewTab: (url = '') => invoke('browserNewTab', url ? { url: String(url) } : {}),
+    browserNewTab: (url = '', opts = {}) => invoke('browserNewTab', {
+      ...(url ? { url: String(url) } : {}),
+      ...(opts && typeof opts === 'object' ? opts : {}),
+    }),
     browserActivateTab: tabId => invoke('browserActivateTab', { tabId: String(tabId || '') }),
     browserCloseTab: tabId => invoke('browserCloseTab', { tabId: String(tabId || '') }),
     browserNav: op => invoke('browserNav', { op: String(op || '') }),

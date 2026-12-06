@@ -22,6 +22,7 @@ let _apLiveSyncTimer = null;
 let _apLiveStarting = false;
 let _apLiveError = '';
 let _apLiveOpenSeq = 0;
+let _apLiveOpening = false;
 let _apLiveShowImeBar = false;
 let _apLiveComposing = false;
 let _apLiveResizeObs = null;
@@ -134,6 +135,8 @@ function stopNativeOverlayObserver() {
 function _isNativeOverlayBlocked() {
   if (typeof document === 'undefined') return true;
   if (document.querySelector('dialog[open]')) return true;
+  const sm = document.getElementById('settingsModalRoot');
+  if (sm && !sm.hidden) return true;
   if (document.getElementById('apOverviewPopover')) return true;
   if (document.getElementById('apBrowserOverlay')) return true;
   if (document.getElementById('apLiveMenu') || document.getElementById('apItemMenu') || document.getElementById('apOrgMenu') || document.getElementById('apSessionMenu') || document.getElementById('apMsgActionsMenu')) return true;
@@ -1695,7 +1698,7 @@ function startBrowserLiveSyncLoop() {
 }
 
 function resumeInlineBrowserView() {
-  if (_apLiveHostMode !== 'inline') return;
+  if (_apLiveHostMode !== 'inline' || _apLiveOpening) return;
   const pane = document.getElementById('ctxPaneBrowser');
   if (!pane) return;
   _apLiveLastViewport = { w: 0, h: 0 };
@@ -1853,8 +1856,28 @@ async function openBrowserLiveMenu(kind, triggerEl) {
 async function openBrowserLive(slotId = '', opts = {}) {
   const seq = ++_apLiveOpenSeq;
   const mob = typeof isMobileViewport === 'function' && isMobileViewport();
-  const inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
-  const useModal = Boolean(opts.forceModal || document.fullscreenElement || inOfficeFullStage || mob);
+  const forceInline = Boolean(opts.forceInline && !mob);
+  let inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
+  if (forceInline) {
+    if (typeof settingsOpen !== 'undefined' && settingsOpen) {
+      settingsOpen = false;
+      const sm = document.getElementById('settingsModalRoot');
+      if (sm) { sm.hidden = true; sm.innerHTML = ''; }
+    }
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]') && typeof close === 'function') {
+      try { close(); } catch {}
+    }
+    if (inOfficeFullStage && typeof officeState !== 'undefined') {
+      officeState.fullStage = false;
+      officeState.floatDrawerOpen = false;
+      inOfficeFullStage = false;
+      if (typeof render === 'function') render();
+    }
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      try { document.exitFullscreen?.().catch?.(() => {}); } catch {}
+    }
+  }
+  const useModal = forceInline ? false : Boolean(opts.forceModal || document.fullscreenElement || inOfficeFullStage || mob);
   const electronAutoNative = Boolean(
     isElectronChromiumCapable()
     && !useModal
@@ -1902,7 +1925,12 @@ async function openBrowserLive(slotId = '', opts = {}) {
       officeState.floatDrawerOpen = false;
     }
     if (typeof renderContextSidePanel === 'function') renderContextSidePanel();
-    if (typeof setCtxPanelMode === 'function') setCtxPanelMode('browser');
+    _apLiveOpening = true;
+    try {
+      if (typeof setCtxPanelMode === 'function') setCtxPanelMode('browser');
+    } finally {
+      _apLiveOpening = false;
+    }
   }
 
   if (wantNative) {
@@ -1911,7 +1939,9 @@ async function openBrowserLive(slotId = '', opts = {}) {
     const targetUrl = String(opts.url || '').trim();
     try {
       const st = targetUrl
-        ? await window.apliotNative.browserNavigate(targetUrl)
+        ? (opts.newTab
+          ? await window.apliotNative.browserNewTab(targetUrl, { reuseBlank: opts.reuseBlank !== false })
+          : await window.apliotNative.browserNavigate(targetUrl))
         : await window.apliotNative.browserState();
       if (seq !== _apLiveOpenSeq) return;
       if (st && Array.isArray(st.tabs)) {
@@ -1927,6 +1957,11 @@ async function openBrowserLive(slotId = '', opts = {}) {
     } catch {}
     renderBrowserLiveView();
     ensureNativeOverlayObserver();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => syncNativeEmbeddedBrowserFrame({ immediate: true }));
+    } else {
+      syncNativeEmbeddedBrowserFrame({ immediate: true });
+    }
     fetchBrowserPoolSlots().catch(() => {});
     return;
   }
