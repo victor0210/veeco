@@ -251,7 +251,7 @@ def main():
                 dpage.locator('#mobilePairQrCanvas').wait_for(state="visible", timeout=8000)
                 assert dpage.locator('.connect-qr-tab[data-qr-mode="app"]').is_visible()
                 dpage.locator('.connect-qr-tab[data-qr-mode="app"]').click()
-                assert dpage.locator('#mobilePairQrCaption', has_text="Veeco iOS App").is_visible()
+                assert dpage.locator('#mobilePairQrCaption', has_text="Veeco App").is_visible()
                 dpage.screenshot(path=str(shot_dir / "desktop_connect_mobile.png"))
                 assert not d_errs, f"Desktop page errors: {d_errs}"
                 dctx.close()

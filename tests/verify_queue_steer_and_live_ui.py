@@ -101,7 +101,58 @@ def main() -> None:
             page.locator("#officeComposerInput").press("Enter")
             page.wait_for_function("() => document.querySelectorAll('.ap-queue-bar .ap-queue-item').length === 2")
 
-            # 4) Simulate Image 4 scenario: 26 completed tool calls (status=ok) while task is STILL running
+            # 4a) Pure initial Thinking state (0 completed tools yet) -> shows "思考中" pill + sparkle think glyph + wave dots
+            page.evaluate(
+                """(tid) => {
+                  const st = a2uiResetClientStreamState('execute', 'antigravity');
+                  st.blocks = [{ type: 'text', text: '先理清一下前端状态切换路径。', role: 'commentary' }];
+                  st.text = '先理清一下前端状态切换路径。';
+                  st.shownLen = st.text.length;
+                  st._textClosed = true;
+                  st.thinkingHint = '梳理实时流与状态徽标区分方案';
+                  liveTaskStreams.set(tid, st);
+                  patchLiveTaskStreamDom(tid);
+                }""",
+                tid,
+            )
+            page.locator("#sessionLiveDraft .a2ui-live-tail.is-thinking").wait_for(state="visible")
+            pure_think_metrics = page.evaluate("""() => {
+              const tail = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+              const thinkGlyph = tail?.querySelector('.a2ui-think-glyph');
+              const thinkMain = thinkGlyph?.querySelector('.tg-main');
+              const glyph = tail?.querySelector('.a2ui-code-glyph');
+              const dots = tail?.querySelector('.a2ui-live-dots');
+              const dot1 = dots?.querySelector('span');
+              const pill = tail?.querySelector('.a2ui-live-phase-pill');
+              const txt = tail?.querySelector('.a2ui-live-tail-text.is-shimmer');
+              const thinkCs = thinkGlyph ? getComputedStyle(thinkGlyph) : null;
+              const thinkMainCs = thinkMain ? getComputedStyle(thinkMain) : null;
+              const codeCs = glyph ? getComputedStyle(glyph) : null;
+              const dotsCs = dots ? getComputedStyle(dots) : null;
+              const dot1Cs = dot1 ? getComputedStyle(dot1) : null;
+              return {
+                isThinking: Boolean(tail?.classList.contains('is-thinking')),
+                livePhase: tail?.dataset?.livePhase || '',
+                liveKind: tail?.dataset?.liveKind || '',
+                phasePill: pill?.textContent?.trim() || '',
+                tailText: txt?.textContent?.trim() || '',
+                thinkVisible: Boolean(thinkCs && parseFloat(thinkCs.opacity) > 0.9),
+                codeHidden: Boolean(codeCs && parseFloat(codeCs.opacity) === 0),
+                thinkAnim: thinkMainCs?.animationName || '',
+                dotsVisible: Boolean(dotsCs && dotsCs.display !== 'none' && dots.querySelectorAll('span').length === 3),
+                dotsAnim: dot1Cs?.animationName || '',
+              };
+            }""")
+            assert pure_think_metrics["isThinking"] and pure_think_metrics["livePhase"] == "thinking", pure_think_metrics
+            assert pure_think_metrics["liveKind"] == "think" and pure_think_metrics["phasePill"] == "思考中", pure_think_metrics
+            assert "梳理实时流与状态徽标区分方案" in pure_think_metrics["tailText"], pure_think_metrics
+            assert pure_think_metrics["thinkVisible"] and pure_think_metrics["codeHidden"], pure_think_metrics
+            assert pure_think_metrics["thinkAnim"] == "tg-breathe", pure_think_metrics
+            assert pure_think_metrics["dotsVisible"] and pure_think_metrics["dotsAnim"] == "a2ui-dot-wave", pure_think_metrics
+            page.wait_for_timeout(240)
+            page.screenshot(path=str(out_dir / "00_dark_pure_thinking_phase.png"))
+
+            # 4b) Simulate 26 completed tool calls (status=ok) while task is STILL running -> Advancing phase (stays "执行中", NOT "思考中"!)
             page.evaluate(
                 """(tid) => {
                   const st = a2uiResetClientStreamState('execute', 'antigravity');
@@ -112,6 +163,7 @@ def main() -> None:
                     label: i === 0 ? 'uploads/57b0efffaad868cc236a4490.png' : ('static/file_' + i + '.js'),
                     status: 'ok',
                   }));
+                  st.tools = tools.map(t => ({ ...t }));
                   st.blocks = [{
                     type: 'tool_group',
                     tools,
@@ -124,16 +176,18 @@ def main() -> None:
                 }""",
                 tid,
             )
-            page.locator("#sessionLiveDraft .a2ui-live-tail.is-thinking").wait_for(state="visible")
+            page.locator("#sessionLiveDraft .a2ui-live-tail.is-advancing").wait_for(state="visible")
+            page.wait_for_timeout(240)
             live_tail_metrics = page.evaluate("""() => {
               const draft = document.getElementById('sessionLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
               const slot = tail?.querySelector('.a2ui-live-glyph-slot');
+              const orgGlyph = tail?.querySelector('.a2ui-organize-glyph');
               const thinkGlyph = tail?.querySelector('.a2ui-think-glyph');
-              const thinkMain = thinkGlyph?.querySelector('.tg-main');
               const glyph = tail?.querySelector('.a2ui-code-glyph');
               const s1 = glyph?.querySelector('.cg-s1');
               const s1c = glyph?.querySelector('.cg-s1-c');
+              const pill = tail?.querySelector('.a2ui-live-phase-pill');
               const txt = tail?.querySelector('.a2ui-live-tail-text.is-shimmer');
               const dots = tail?.querySelector('.a2ui-live-dots');
               const dot1 = dots?.querySelector('span');
@@ -145,8 +199,8 @@ def main() -> None:
               const cCs = s1c ? getComputedStyle(s1c) : null;
               const txtCs = txt ? getComputedStyle(txt) : null;
               const slotCs = slot ? getComputedStyle(slot) : null;
+              const orgCs = orgGlyph ? getComputedStyle(orgGlyph) : null;
               const thinkCs = thinkGlyph ? getComputedStyle(thinkGlyph) : null;
-              const thinkMainCs = thinkMain ? getComputedStyle(thinkMain) : null;
               const codeCs = glyph ? getComputedStyle(glyph) : null;
               const dotsCs = dots ? getComputedStyle(dots) : null;
               const dot1Cs = dot1 ? getComputedStyle(dot1) : null;
@@ -155,12 +209,16 @@ def main() -> None:
               return {
                 childCount: draft?.children?.length || 0,
                 toolRowCount: draft?.querySelectorAll('.a2ui-tool-row').length || 0,
+                isWorking: Boolean(tail?.classList.contains('is-working')),
+                isAdvancing: Boolean(tail?.classList.contains('is-advancing')),
                 isThinking: Boolean(tail?.classList.contains('is-thinking')),
+                livePhase: tail?.dataset?.livePhase || '',
+                phasePill: pill?.textContent?.trim() || '',
                 slotWidth: slotCs ? parseFloat(slotCs.width) : 0,
-                thinkVisibleInThinking: Boolean(thinkCs && parseFloat(thinkCs.opacity) > 0.9),
-                codeHiddenInThinking: Boolean(codeCs && parseFloat(codeCs.opacity) === 0),
-                thinkAnim: thinkMainCs?.animationName || '',
-                dotsVisibleInThinking: Boolean(dotsCs && dotsCs.display !== 'none' && dots.querySelectorAll('span').length === 3),
+                orgVisibleInAdvancing: Boolean(orgCs && parseFloat(orgCs.opacity) > 0.9),
+                thinkHiddenInAdvancing: Boolean(thinkCs && parseFloat(thinkCs.opacity) === 0),
+                codeHiddenInAdvancing: Boolean(codeCs && parseFloat(codeCs.opacity) === 0),
+                dotsHiddenInAdvancing: Boolean(dotsCs && dotsCs.display === 'none'),
                 dotsAnim: dot1Cs?.animationName || '',
                 hasGlyph: Boolean(glyph && glyph.querySelector('.cg-s2') && glyph.querySelector('.cg-s3')),
                 stageAnim: s1Cs?.animationName || '',
@@ -177,11 +235,13 @@ def main() -> None:
               };
             }""")
             assert live_tail_metrics["childCount"] == 1 and live_tail_metrics["toolRowCount"] == 0, live_tail_metrics
-            assert live_tail_metrics["isThinking"] and live_tail_metrics["slotWidth"] >= 14, live_tail_metrics
-            assert live_tail_metrics["liveKind"] == "think", live_tail_metrics
-            assert live_tail_metrics["thinkVisibleInThinking"] and live_tail_metrics["codeHiddenInThinking"], live_tail_metrics
-            assert live_tail_metrics["thinkAnim"] == "tg-breathe", live_tail_metrics
-            assert live_tail_metrics["dotsVisibleInThinking"] and live_tail_metrics["dotsAnim"] == "a2ui-dot-wave", live_tail_metrics
+            assert live_tail_metrics["isWorking"] and live_tail_metrics["isAdvancing"] and not live_tail_metrics["isThinking"], live_tail_metrics
+            assert live_tail_metrics["livePhase"] == "advancing" and live_tail_metrics["phasePill"] == "执行中", live_tail_metrics
+            assert live_tail_metrics["slotWidth"] >= 14, live_tail_metrics
+            assert live_tail_metrics["liveKind"] == "organize", live_tail_metrics
+            assert live_tail_metrics["orgVisibleInAdvancing"] and live_tail_metrics["thinkHiddenInAdvancing"] and live_tail_metrics["codeHiddenInAdvancing"], live_tail_metrics
+            assert live_tail_metrics["dotsHiddenInAdvancing"], live_tail_metrics
+            assert "思考中" not in live_tail_metrics["tailText"] and "查阅结果" in live_tail_metrics["tailText"], live_tail_metrics
             assert live_tail_metrics["hasGlyph"], live_tail_metrics
             assert live_tail_metrics["stageAnim"] == "cg-s1-vis", live_tail_metrics
             assert live_tail_metrics["cursorAnim"] == "cg-s1-cursor", live_tail_metrics
@@ -229,6 +289,7 @@ def main() -> None:
                   const tailFinal = draft.querySelector('.a2ui-live-tail');
                   const finalRect = tailFinal?.getBoundingClientRect();
                   const finalKind = tailFinal?.dataset?.liveKind || '';
+                  const finalPhase = tailFinal?.dataset?.livePhase || '';
                   // 4) Spot-check semantic live activity kinds across skill/book, tool, edit, code, browser
                   const kindChecks = {};
                   for (const [k, sample] of [
@@ -247,7 +308,7 @@ def main() -> None:
                       text: tailFinal?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '',
                     };
                   }
-                  // Restore organize thinking state for screenshot
+                  // Restore organize advancing state for screenshot
                   st.blocks[0].tools[0].status = 'ok';
                   st.blocks[0].status = 'ok';
                   st.statusLine = '正在整理验证结论并组织最终回复';
@@ -259,8 +320,9 @@ def main() -> None:
                     workingMode: Boolean(workingMode),
                     workingKind,
                     finalKind,
+                    finalPhase,
                     kindChecks,
-                    thinkingFinal: Boolean(tailFinal?.classList.contains('is-thinking')),
+                    advancingFinal: Boolean(tailFinal?.classList.contains('is-advancing')),
                     deltaTop: (tailRectBefore && workingRect && finalRect) ? Math.max(Math.abs(workingRect.top - tailRectBefore.top), Math.abs(finalRect.top - tailRectBefore.top)) : 999,
                     deltaHeight: (tailRectBefore && workingRect && finalRect) ? Math.max(Math.abs(workingRect.height - tailRectBefore.height), Math.abs(finalRect.height - tailRectBefore.height)) : 999,
                     textAfterCompleted,
@@ -272,7 +334,7 @@ def main() -> None:
             assert jitter_check["sameTailNode"], jitter_check
             assert jitter_check["sameGlyphNode"], jitter_check
             assert jitter_check["alwaysSingleRow"], jitter_check
-            assert jitter_check["workingMode"] and jitter_check["thinkingFinal"], jitter_check
+            assert jitter_check["workingMode"] and jitter_check["advancingFinal"] and jitter_check["finalPhase"] == "advancing", jitter_check
             assert jitter_check["workingKind"] == "search", jitter_check
             assert jitter_check["finalKind"] == "organize", jitter_check
             for exp_k in ("book", "tool", "edit", "code", "browser"):

@@ -162,12 +162,12 @@ def main() -> None:
 
             page.screenshot(path=str(out_dir / "01_light_session_done.png"))
 
-            # 2) Light theme live running drawer: clean Codex hairline 1-line list, bounded height, NO raw <pre> open by default
+            # 2) Light theme live running trajectory: OPEN BY DEFAULT, clean Codex hairline 1-line list,
+            #    bounded height, auto-scrolled to bottom, checkmarks on done steps, live dot on running step, NO raw <pre> open by default
             page.evaluate("""async (tid) => {
                 await openSession('task', tid);
             }""", live_tid)
-            page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").wait_for(state="visible", timeout=10000)
-            page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").click()
+            page.locator("#sessionLiveDraft .a2ui-live-tail[open] .a2ui-tool-drawer.is-live-steps").wait_for(state="visible", timeout=10000)
             page.wait_for_timeout(180)
 
             drawer_metrics = page.evaluate("""() => {
@@ -176,6 +176,11 @@ def main() -> None:
                 const r = dr?.getBoundingClientRect();
                 const cs = dr ? getComputedStyle(dr) : null;
                 const openItems = dr ? dr.querySelectorAll('details.a2ui-tool-item[open]').length : -1;
+                const doneIcos = dr ? dr.querySelectorAll('.a2ui-tool-item-ico.is-done').length : 0;
+                const runDots = dr ? dr.querySelectorAll('.a2ui-tool-item-ico.is-running .a2ui-tool-live-dot').length : 0;
+                const stepMeta = det?.querySelector('.a2ui-live-step-meta')?.textContent?.trim() || '';
+                const phasePill = det?.querySelector('.a2ui-live-phase-pill')?.textContent?.trim() || '';
+                const livePhase = det?.dataset?.livePhase || '';
                 return {
                     open: Boolean(det?.open),
                     height: r ? r.height : 0,
@@ -186,12 +191,20 @@ def main() -> None:
                     bg: cs ? cs.backgroundColor : '',
                     itemCount: dr ? dr.querySelectorAll('.a2ui-tool-item').length : 0,
                     openItems,
+                    doneIcos,
+                    runDots,
+                    stepMeta,
+                    phasePill,
+                    livePhase,
                 };
             }""")
             assert drawer_metrics["open"], drawer_metrics
             assert drawer_metrics["itemCount"] >= 12, drawer_metrics
+            assert drawer_metrics["doneIcos"] == 11 and drawer_metrics["runDots"] == 1, drawer_metrics
+            assert drawer_metrics["stepMeta"] == "第 12 步", drawer_metrics
+            assert drawer_metrics["livePhase"] == "executing" and drawer_metrics["phasePill"] == "执行中", drawer_metrics
             assert drawer_metrics["openItems"] == 0, f"tool raw outputs must stay collapsed by default: {drawer_metrics}"
-            assert 160 <= drawer_metrics["height"] <= 270, f"drawer height not bounded: {drawer_metrics}"
+            assert 160 <= drawer_metrics["height"] <= 210, f"drawer height not bounded: {drawer_metrics}"
             assert drawer_metrics["scrollHeight"] > drawer_metrics["clientHeight"] + 40, f"drawer not scrollable: {drawer_metrics}"
             assert drawer_metrics["overflowY"] == "auto", drawer_metrics
             assert drawer_metrics["bg"] == "rgba(0, 0, 0, 0)", drawer_metrics
@@ -203,6 +216,60 @@ def main() -> None:
             page.locator("#sessionLiveDraft .a2ui-tool-drawer details.a2ui-tool-item summary").last.click()
             page.wait_for_timeout(120)
             assert page.locator("#sessionLiveDraft .a2ui-tool-drawer details.a2ui-tool-item[open]").count() == 1
+
+            # Verify inter-step advancing gap after tool_end: stays in "执行中" (NOT reverting to "思考中"!) + extracted hint + "已完成 12 步"
+            stream_bus.publish(live_tid, "tool_end", {
+                "call_id": "c12",
+                "name": "run_command",
+                "label": "自动化测试验证",
+                "ok": True,
+                "output": "OK",
+            })
+            stream_bus.publish(live_tid, "thinking_delta", {
+                "delta": "现在核对浅色与暗色皮肤下的滚动边距和对比度表现，准备汇总最终结论。\n"
+            })
+            page.wait_for_timeout(520)
+            gap_metrics = page.evaluate("""() => {
+                const det = document.querySelector('#sessionLiveDraft .a2ui-live-tail');
+                return {
+                    open: Boolean(det?.open),
+                    isWorking: Boolean(det?.classList.contains('is-working')),
+                    isAdvancing: Boolean(det?.classList.contains('is-advancing')),
+                    isThinking: Boolean(det?.classList.contains('is-thinking')),
+                    livePhase: det?.dataset?.livePhase || '',
+                    liveKind: det?.dataset?.liveKind || '',
+                    phasePill: det?.querySelector('.a2ui-live-phase-pill')?.textContent?.trim() || '',
+                    label: det?.querySelector('.a2ui-live-tail-text')?.textContent?.trim() || '',
+                    stepMeta: det?.querySelector('.a2ui-live-step-meta')?.textContent?.trim() || '',
+                    doneIcos: det ? det.querySelectorAll('.a2ui-tool-item-ico.is-done').length : 0,
+                };
+            }""")
+            assert gap_metrics["open"] and gap_metrics["isWorking"] and gap_metrics["isAdvancing"] and not gap_metrics["isThinking"], gap_metrics
+            assert gap_metrics["livePhase"] == "advancing" and gap_metrics["phasePill"] == "执行中", gap_metrics
+            assert gap_metrics["liveKind"] == "organize", gap_metrics
+            assert "思考中" not in gap_metrics["label"] and "核对浅色与暗色皮肤下的滚动边距和对比度表现" in gap_metrics["label"], gap_metrics
+            assert gap_metrics["stepMeta"] == "已完成 12 步", gap_metrics
+            assert gap_metrics["doneIcos"] == 12, gap_metrics
+
+            # Switch to Dark/Codex on live running task to visually verify dark live step trajectory
+            page.evaluate("""() => {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                localStorage.setItem('apliot_theme', 'dark');
+                localStorage.setItem('apliot_bubble_skin', 'codex');
+            }""")
+            page.wait_for_timeout(140)
+            page.screenshot(path=str(out_dir / "02b_dark_live_steps_thinking_gap.png"))
+
+            # Verify user manual collapse is respected across subsequent SSE updates, then re-expand cleanly
+            page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").click()
+            page.wait_for_timeout(120)
+            assert not page.evaluate("() => Boolean(document.querySelector('#sessionLiveDraft .a2ui-live-tail')?.open)")
+            stream_bus.publish(live_tid, "thinking_delta", {"delta": "补充确认移动端 390px 不溢出。\n"})
+            page.wait_for_timeout(160)
+            assert not page.evaluate("() => Boolean(document.querySelector('#sessionLiveDraft .a2ui-live-tail')?.open)"), "manual collapse must not auto-reopen"
+            page.locator("#sessionLiveDraft .a2ui-live-tail .a2ui-live-tail-sum").click()
+            page.wait_for_timeout(120)
+            assert page.evaluate("() => Boolean(document.querySelector('#sessionLiveDraft .a2ui-live-tail')?.open)")
 
             # 3) Dark/Codex mode regression check (dark code/diff cards + typography + neutral charcoal popovers!)
             page.evaluate("""async (tid) => {
@@ -270,6 +337,17 @@ def main() -> None:
             mob_overflow = mob_page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
             assert not mob_overflow, "mobile horizontal overflow detected"
             mob_page.screenshot(path=str(out_dir / "04_mobile_light_session.png"))
+
+            # 4b) Mobile 390x844 Dark live step trajectory check (zero overflow + open by default)
+            mob_page.evaluate("""async (tid) => {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                await openSession('task', tid);
+            }""", live_tid)
+            mob_page.locator("#sessionLiveDraft .a2ui-live-tail[open] .a2ui-tool-drawer.is-live-steps").wait_for(state="visible", timeout=10000)
+            mob_page.wait_for_timeout(160)
+            mob_live_overflow = mob_page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+            assert not mob_live_overflow, "mobile live steps horizontal overflow detected"
+            mob_page.screenshot(path=str(out_dir / "05_mobile_dark_live_steps.png"))
 
             assert not errors, errors
             print("OK: Codex-grade Light theme + hairline bounded tool drawer verified across desktop light/dark and mobile.")
