@@ -32,15 +32,17 @@ make setup
   - `docs/readme-hero-refresh`
   - `release/v0.1.0`
 
-### 2.2 并行开发 / 多 Agent Worktree 强隔离规则
-当同一台开发机上有多个协作者或多个 AI Agent（如 Codex + Claude Code + Antigravity）同时推进任务时：
-1. **严禁共用同一脏工作区混写文件**：开工前先检查 `git status --short`。若主工作区存在他人或并行任务的在途未提交改动，**必须使用独立 `git worktree`** 从 `origin/master` 切出干净目录：
+### 2.2 默认独立 Git Worktree 隔离规则（每次新改动必守）
+无论是单人开发、多人协作，还是多个 AI Agent（如 Codex + Claude Code + Antigravity）同时推进任务，**默认每次新改动都单独在独立 `git worktree` 中完成**：
+1. **每次新改动单独开 Worktree**：开工前先拉齐主干，从 `origin/master`（或最新干净 `master`）新建独立目录与功能分支，严禁直接在主工作目录 `master` 上修改业务代码或共用脏目录混写文件：
    ```bash
    git fetch origin
-   git worktree add -b feat/<slug> /tmp/veeco-<slug> origin/master
+   git worktree add -b feat/<scope>-<slug> /tmp/veeco-<slug> origin/master
+   cd /tmp/veeco-<slug>
    ```
-2. **禁止在未确认归属时执行 `git checkout -- .` / `git reset --hard` / 全量 `git add -A`**：避免覆盖或夹带并行任务的在途修改。
-3. **同文件高频冲突区提前协调**：涉及 `workbench/store.py`、`workbench/server.py`、`static/views.js`、`static/app.js`、`static/app.css` 的大改动应拆小 PR 并尽量在 24 小时内完成评审合入。
+2. **开发完结及时合入并清理 Worktree**：验收通过并合并进 `master` 后，执行 `git worktree remove /tmp/veeco-<slug>` 与 `git branch -d feat/<scope>-<slug>` 回收临时目录，保持主工作目录常年 `clean`。
+3. **禁止在未确认归属时执行 `git checkout -- .` / `git reset --hard` / 全量 `git add -A`**：避免覆盖或夹带并行任务的在途修改。
+4. **同文件高频冲突区提前协调**：涉及 `workbench/store.py`、`workbench/server.py`、`static/views.js`、`static/app.js`、`static/app.css` 的大改动应拆小提交/小 PR 并尽量在 24 小时内完成评审合入。
 
 ---
 
@@ -58,9 +60,10 @@ make setup
 - `fix(ui): repair mcpServerForm ternary closing branch in views.js`
 - `chore(collab): wire veeco-dev-skill pre-commit hygiene gate`
 
-### 3.2 小步 PR 原则
-- 单次 PR 建议控制在 **400 行有效代码变更以内**（自动生成快照/文档/测试数据除外）。
-- 跨越「数据库迁移 + 后端接口 + 前端多端 UI」的大需求建议按 **Schema/后端契约（向后兼容） -> 前端/桌面端消费 -> 清理旧路径** 拆分为 2–3 个可独立回滚的小 PR。
+### 3.2 逐改小步提交与快速回溯原则
+- **每次有意义的修改都记录一次 Commit**：在独立 worktree 分支开发中，每完成一个自洽的模块变更、缺陷修复、UI 精修或测试补齐，立即记录 1 个原子 Conventional Commit（保持每个 commit 语法合法、可独立回溯），避免多轮改动滚成巨型脏工作区；一旦需要回退某步改动，可直接 `git revert <sha>` 或 `git reset` 精确还原。
+- **小步 PR 粒度**：单次 PR 建议控制在 **400 行有效代码变更以内**（自动生成快照/文档/测试数据除外）。
+- 跨越「数据库迁移 + 后端接口 + 前端多端 UI」的大需求建议按 **Schema/后端契约（向后兼容） -> 前端/桌面端消费 -> 清理旧路径** 拆分为多个可独立回滚的小 commit / 小 PR。
 
 ---
 

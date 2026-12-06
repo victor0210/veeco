@@ -94,9 +94,9 @@
 ### `VEECO-UI-007` · 统一 AG-UI 穿插时间线、执行期直出与完结态 `已工作 Xs ›` 自动收折及 A2UI 1.0 组件目录
 - **状态**：`active`
 - **适用范围**：`workbench/{a2ui.py,stream_bus.py,store.py,agent_core.py,acp_client.py,codex_client.py,claude_client.py,native_agent.py}`、`static/{a2ui.js,agent.js,office.js,views.js,app.js,app.css}`
-- **规则**：Agent 单轮输出统一维护有序 `blocks[]`，保持 `deliveries.body` 仅含最终洁净交付正文，`finalize_stream_blocks()` 跨阶段合并满足后缀幂等；执行期实时展示前导说明与单行语义工具/技能行，完结态自动将前置说明与工具组收折进默认闭合的 `<details class="a2ui-worked-fold">`（`已工作 Xs ›`）；结构化卡片仅允许映射 `A2UI_CATALOG` 受信任组件白名单。
-- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_a2ui_protocol.py`、`PYTHONPATH=. python3 tests/verify_a2ui_timeline_ui.py`。
-- **权威出处**：[docs/设计规范.md](../../../../docs/设计规范.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
+- **规则**：Agent 单轮输出统一维护有序 `blocks[]`（`text` | `tool_group` | `thinking` | `a2ui`），保持 `deliveries.body` 仅含最终洁净交付正文（Codex 多 `agentMessage` 跨 `item_id` 切换时须清空前置说明缓冲以确保 SHA-256 与复制正文纯净），`finalize_stream_blocks()` 跨阶段合并必须满足后缀幂等；前端按阶段双态呈现——**执行期（Live）**在 `#sessionLiveDraft` / `#officeBriefingLiveDraft` 实时展示前导说明、默认展开的无外框限高可滚动实时步骤轨迹（`.a2ui-live-tail[open] > .a2ui-tool-drawer.is-live-steps`，已完成步骤打勾保留、当前步骤高亮、自动滚到底部，标题行通过 `.a2ui-live-phase-pill` 与语义动效严格区分纯思考 `思考中`（0 工具）、操作执行中 `执行中`（`第 N 步`）、步间推进 `执行中`（已执行 `>=1` 步时不回退「思考中」或四芒星，直接透出思考摘要或按上步工具推断推进句 + `已完成 N 步`）及流式回复 `回复中`，支持用户手动收起并记住，同时隐藏重复顶部 `.cf-work-stream.is-run` 头栏；读取 `SKILL.md` 渲染书本图标 + `正在阅读 <Name> 技能`），**完结态（Delivered）**自动将全部前置说明（`commentary`）与工具组（`tool_group`）收折进默认闭合的 `<details class="a2ui-worked-fold">`（`已工作 Xs ›`），使交付结果中不裸露引用技能等中间过渡话术，点击 `已工作 Xs ›` 可随时展开完整穿插过程；HTML/图片产物优先呈现 `</> 打开可点击原型` 与缩略图并自动从文件表去重，结构化卡片仅允许映射 `A2UI_CATALOG` 受信任组件白名单（零裸 HTML、严格 CSP）。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_a2ui_protocol.py`、`PYTHONPATH=. python3 tests/verify_a2ui_timeline_ui.py`、`PYTHONPATH=. python3 tests/verify_live_drawer_scroll_ui.py`。
+- **权威出处**：[docs/设计规范.md](../../../../docs/设计规范.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03 / 2026-12-05）
 
 ---
 
@@ -195,11 +195,11 @@
 - **验证方式**：见 [verification-matrix.md](verification-matrix.md)。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
-### `VEECO-OPS-002` · 工程留档与任务粒度本地提交
+### `VEECO-OPS-002` · 工程留档与逐改小步提交（快速回溯）
 - **状态**：`active`
-- **适用范围**：每次完成验收的改动
-- **规则**：关键取舍、真实踩坑、恢复办法与验证证据追加至 `docs/产品工程记录.md`（注明日期及适用模块）；验收通过后默认生成任务粒度的本地 `git commit`（作者 `victor0210 <305945915@qq.com>`，仅暂存本次任务文件，严禁 `.runtime/`、凭证或未授权他处改动，未经要求不主动 `git push`）。
-- **验证方式**：`git status -s`、`git show --stat HEAD`。
+- **适用范围**：每次新改动及阶段性修改
+- **规则**：关键取舍、真实踩坑、恢复办法与验证证据追加至 `docs/产品工程记录.md`（注明日期及适用模块）；**每一次有意义的独立修改、缺陷修复或阶段里程碑验收通过后，必须在当前独立 worktree 分支上及时记录 1 个清晰、原子化的本地 `git commit`**（作者 `victor0210 <305945915@qq.com>`，Conventional Commits 格式，仅暂存本次改动文件，严禁 `.runtime/`、凭证或未授权他处改动，未经要求不主动 `git push`），确保任意单次修改都能通过 `git log` / `git revert` / `git reset` 秒级定位与快速回溯。
+- **验证方式**：`git status -s`、`git log --oneline -n 5`、`git show --stat HEAD`。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
 ### `VEECO-OPS-003` · 全流程体验 Review 与多分支走查默认进程隔离并行
@@ -213,11 +213,11 @@
 
 ## 8. 多人协作与稳定门禁（`VEECO-COLLAB`）
 
-### `VEECO-COLLAB-001` · 分支与 Git Worktree 并行隔离
+### `VEECO-COLLAB-001` · 默认每次新改动独立 Git Worktree 与短分支隔离
 - **状态**：`active`
-- **适用范围**：所有多人协作开发、多 Agent 并发任务与主干合入
-- **规则**：禁止直接在受保护主干 `master` 开展未验收开发；每项任务在独立短分支（`feat|fix|ui|perf|refactor|test|docs|chore|release/<scope>-<slug>`）推进；当本地主工作目录存在未提交在途修改或有并行 Agent 运行时，**必须使用独立 `git worktree`**，严禁混编、覆盖或提交他人未完成改动。
-- **验证方式**：`git status -s`、`git worktree list`、`.github/CODEOWNERS` 与 GitHub 分支保护规则。
+- **适用范围**：所有新功能开发、缺陷修复、UI 调整、重构、文档规范更新与多 Agent 并发任务
+- **规则**：**默认规则：每一次新改动（无论主工作区是否干净、无论单人还是多人/多 Agent 并行）都必须单独新建一个隔离的 `git worktree` 与独立短生命周期分支**（`git worktree add -b <type>/<scope>-<slug> /tmp/veeco-<slug> origin/master`），严禁直接在主工作目录 `master` 上做未验收开发或混写未提交修改；开发过程中每次有意义的修改都及时在独立分支记录原子 commit 以便快速回溯，全部验收通过后再合入 `master` 并清理临时 worktree（仅在用户明确指定「就在当前目录直接改」时例外）。
+- **验证方式**：`git status -s`、`git worktree list`、`git branch --show-current`、`.github/CODEOWNERS` 与 GitHub 分支保护规则。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)
 
 ### `VEECO-COLLAB-002` · 拉仓默认钩子与本地/CI 验证对等

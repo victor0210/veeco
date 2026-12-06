@@ -29,9 +29,9 @@ description: >-
 ## 2. 拉仓默认执行的协作前提（Pre-Flight）
 
 1. **Hook 自举就绪**：提交前确认 `git config core.hooksPath` 指向 `.githooks`（未配置时自动运行 `bash scripts/setup-dev.sh`）。
-2. **分支与 Worktree 隔离**：禁止直接在 `master` 上做未验收开发，禁止在存在他人/并行 Agent 未提交改动的同一工作目录混写代码；并行任务必须使用独立 `git worktree` + 短生命周期分支（`feat|fix|ui|perf|refactor|test|docs|chore|release/<scope>-<slug>`）。
+2. **默认独立 Worktree 隔离（硬规则）**：**每一次新改动都必须默认在独立 `git worktree` + 短生命周期分支**（`feat|fix|ui|perf|refactor|test|docs|chore|release/<scope>-<slug>`）中开发，严禁直接在主工作目录 `master` 上做未验收开发或混写代码；验收通过后再合入 `master` 并清理 worktree。
 3. **统一验证对等**：提交与提 PR 前跑通 `bash scripts/verify.sh --ci`（本地钩子与 GitHub Actions CI 使用同一脚本）。
-4. **Conventional Commits**：提交信息与 PR 标题必须符合 `<type>(<scope>): <summary>`（由 `.githooks/commit-msg` 与 CI 自动校验）。
+4. **逐改小步提交（Conventional Commits）**：每次有意义的修改或阶段验证通过后立即记录 1 个清晰原子 commit（`<type>(<scope>): <summary>`），方便随时快速回溯与 `git revert`（由 `.githooks/commit-msg` 与 CI 自动校验）。
 
 ## 3. 不可违背的硬不变量
 
@@ -58,10 +58,10 @@ description: >-
 
 ## 5. 标准开发闭环
 
-1. **Pre-Flight**：确认 `scripts/setup-dev.sh` 已启用 -> 切出干净功能分支或独立 `git worktree` -> 查影响模块与风险等级（`L0–L3`）。
-2. **受控实现**：严守硬不变量与接口/Schema 向后兼容；跨模块联动（如静态资源白名单、双端更新通知）一次改齐。
+1. **Pre-Flight**：确认 `scripts/setup-dev.sh` 已启用 -> **默认新建独立 `git worktree` + 功能分支**（`git worktree add -b <type>/<scope>-<slug> /tmp/veeco-<slug> origin/master`）-> 查影响模块与风险等级（`L0–L3`）。
+2. **受控实现与小步留档**：严守硬不变量与接口/Schema 向后兼容；跨模块联动（如静态资源白名单、双端更新通知）一次改齐；每完成一个独立可验证子修改即记录 1 个小步 commit 方便回溯。
 3. **统一验证与视觉自检**：执行 `bash scripts/verify.sh --ci`；UI 改动补跑对应 Playwright 脚本并用 `read_file` 自检真图；后端改动重启本机常驻服务并核验 `/health` 与 `PRAGMA integrity_check`。
-4. **沉淀与提交**：重大取舍/踩坑记录至 `docs/产品工程记录.md` -> 新长期规范回填 `references/project-norms.md` -> 用 `type(scope): summary` 提交干净 commit（未获授权不直接强推 `master`）。
+4. **沉淀与合入**：重大取舍/踩坑记录至 `docs/产品工程记录.md` -> 新长期规范回填 `references/project-norms.md` -> 用 `type(scope): summary` 记录清晰 commit，验毕合入 `master` 并清理 worktree（未获授权不直接强推 `master`）。
 
 ## 6. 参考索引
 
