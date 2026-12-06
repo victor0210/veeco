@@ -13,8 +13,10 @@ desktop/electron/dist/
 android/VeecoMobile/local.properties
 android/VeecoMobile/.gradle/
 android/VeecoMobile/.idea/
+android/VeecoMobile/.kotlin/
 android/VeecoMobile/build/
 android/VeecoMobile/app/build/
+relay-node.json
 **/xcuserdata/
 *.xcuserstate
 **/project.xcworkspace/xcuserdata/
