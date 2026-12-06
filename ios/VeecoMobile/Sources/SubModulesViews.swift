@@ -103,7 +103,7 @@ struct WorkflowsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("我的工作流")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refresh(force: true) }
+        .veecoRefreshable { await store.pullToRefresh() }
     }
 }
 
@@ -154,7 +154,7 @@ struct GoalsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("长期目标")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refresh(force: true) }
+        .veecoRefreshable { await store.pullToRefresh() }
     }
 
     private func goalStatusLabel(_ status: String) -> String {
@@ -209,7 +209,7 @@ struct SchedulesView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("定时任务")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refresh(force: true) }
+        .veecoRefreshable { await store.pullToRefresh() }
     }
 }
 
@@ -265,7 +265,7 @@ struct KnowledgeView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("知识库与经验")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refresh(force: true) }
+        .veecoRefreshable { await store.pullToRefresh() }
     }
 }
 
@@ -347,7 +347,7 @@ struct ArtifactsBrowserView: View {
         .onSubmit(of: .search) {
             Task { await loadArtifacts() }
         }
-        .refreshable { await loadArtifacts() }
+        .veecoRefreshable { await loadArtifacts() }
         .task { await loadArtifacts() }
         .sheet(item: $selectedArtifact) { art in
             ArtifactPreviewSheet(artifact: art)

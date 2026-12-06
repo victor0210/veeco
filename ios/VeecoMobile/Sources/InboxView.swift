@@ -116,9 +116,12 @@ struct InboxView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    segmentControl
+                    VeecoSearchBar(text: $searchText, prompt: "搜索任务、审批或交付")
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
+
+                    segmentControl
+                        .padding(.horizontal, 16)
 
                     switch segment {
                     case .pending:
@@ -133,11 +136,12 @@ struct InboxView: View {
                 }
                 .padding(.bottom, 28)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(VeecoPalette.canvas)
             .navigationTitle("任务")
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索任务、审批或交付")
-            .refreshable {
-                await store.refresh(force: true)
+            .navigationBarTitleDisplayMode(.large)
+            .veecoRefreshable {
+                await store.pullToRefresh()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -316,7 +320,7 @@ struct InboxView: View {
         }
 
         if !runningTasks.isEmpty {
-            activitySection(title: "正在推进 (\(runningTasks.count))", tasks: runningTasks)
+            activitySection(title: "正在推进 (\(runningTasks.count))", tasks: runningTasks, isRunningGroup: true)
         }
     }
 
@@ -375,7 +379,7 @@ struct InboxView: View {
             }
             .padding(.top, 48)
         } else {
-            activitySection(title: "进行中", tasks: runningTasks)
+            activitySection(title: "进行中", tasks: runningTasks, isRunningGroup: true)
         }
     }
 
@@ -630,10 +634,15 @@ struct InboxView: View {
 
     // MARK: - Grouped Activity List
 
-    private func activitySection(title: String, tasks: [TaskSummary]) -> some View {
+    private func activitySection(title: String, tasks: [TaskSummary], isRunningGroup: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if !tasks.isEmpty {
-                sectionHeader(title: title, count: nil, dotColor: nil)
+                sectionHeader(
+                    title: title,
+                    count: nil,
+                    dotColor: isRunningGroup ? VeecoPalette.info : nil,
+                    isLiveDot: isRunningGroup
+                )
                 VStack(spacing: 0) {
                     ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
                         NavigationLink(value: InboxDestination.task(task.id)) {
@@ -685,10 +694,7 @@ struct InboxView: View {
 
     private func taskListRow(_ task: TaskSummary) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: task.statusSymbol)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(task.statusTone.color)
-                .frame(width: 24, height: 24)
+            TaskStatusIconView(task: task, style: .plain(size: 24, iconSize: 17))
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
@@ -720,19 +726,23 @@ struct InboxView: View {
 
             Spacer(minLength: 8)
 
-            StatusPill(text: task.statusDisplayText, tone: task.statusTone)
+            StatusPill(text: task.statusDisplayText, tone: task.statusTone, isLive: task.isRunning)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
     }
 
-    private func sectionHeader(title: String, count: Int?, dotColor: Color?) -> some View {
+    private func sectionHeader(title: String, count: Int?, dotColor: Color?, isLiveDot: Bool = false) -> some View {
         HStack(spacing: 6) {
             if let dotColor {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 7, height: 7)
+                if isLiveDot {
+                    LivePulseDot(color: dotColor, size: 7)
+                } else {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                }
             }
             Text(count.map { "\(title) (\($0))" } ?? title)
                 .font(.footnote.weight(.semibold))

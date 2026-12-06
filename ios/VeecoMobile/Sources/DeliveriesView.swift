@@ -141,10 +141,7 @@ struct ArchivedTasksSheet: View {
                                 TaskDetailView(taskID: task.id)
                             } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: task.statusSymbol)
-                                        .font(.system(size: 16, weight: .medium))
-                                        .foregroundStyle(task.statusTone.color)
-                                        .frame(width: 22)
+                                    TaskStatusIconView(task: task, style: .plain(size: 22, iconSize: 16))
 
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(task.title)

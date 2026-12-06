@@ -103,7 +103,7 @@ struct ContentView: View {
 
     private var mainTabView: some View {
         VStack(spacing: 0) {
-            if store.connection.activeChannel == .offline {
+            if store.connection.shouldShowOfflineBanner {
                 offlineStrip
             }
 
@@ -284,14 +284,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.primary)
-                                .frame(width: 52, height: 52)
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundStyle(Color(.systemBackground))
-                        }
+                        VeecoBrandBadge(size: 54, cornerRadius: 15, iconSize: 30)
 
                         Text("Veeco")
                             .font(.system(size: 34, weight: .bold, design: .rounded))
