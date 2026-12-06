@@ -49,10 +49,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class FollowupExecMode(val label: String, val icon: ImageVector) {
-    TURBO("自动推进", Icons.Rounded.Bolt),
-    PLAN("先规划确认", Icons.Rounded.Checklist),
-    SANDBOX("沙盒只读", Icons.Rounded.Shield)
+enum class FollowupExecMode(val label: String, val shortLabel: String, val icon: ImageVector) {
+    TURBO("自动推进", "自动", Icons.Rounded.Bolt),
+    PLAN("先规划确认", "先规划", Icons.Rounded.Checklist),
+    SANDBOX("沙盒只读", "只读", Icons.Rounded.Shield)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +81,7 @@ fun TaskDetailScreen(
 
     var followupText by remember(taskID) { mutableStateOf("") }
     var followupAgent by remember(taskID) { mutableStateOf("") }
+    var followupModelParams by remember(taskID) { mutableStateOf(ModelParams()) }
     var followupExecMode by remember(taskID) { mutableStateOf(FollowupExecMode.TURBO) }
     var runningSteer by remember(taskID) { mutableStateOf(true) }
     var pendingAttachments by remember(taskID) { mutableStateOf<List<UploadedAttachment>>(emptyList()) }
@@ -92,7 +93,6 @@ fun TaskDetailScreen(
     var showArtifactsSheet by remember { mutableStateOf(false) }
     var showStepsSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
-    var showAgentMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var previewArtifact by remember { mutableStateOf<ArtifactItem?>(null) }
@@ -105,8 +105,20 @@ fun TaskDetailScreen(
             .onSuccess { loaded ->
                 detail = loaded
                 errorMessage = ""
-                if (followupAgent.isEmpty() && loaded.agent.isNotBlank()) followupAgent = loaded.agent
-                val liveSec = loaded.liveActivity?.elapsedSeconds ?: 0
+                if (followupAgent.isEmpty() && loaded.agent.isNotBlank()) {
+                    followupAgent = loaded.agent
+                }
+                if (followupModelParams.isEmpty) {
+                    val effAgent = followupAgent.ifBlank { loaded.agent }
+                    followupModelParams = loaded.modelParams?.takeIf { !it.isEmpty }
+                        ?: ui.defaultModelParams(effAgent, loaded.line)
+                }
+                val liveSec = when {
+                    (loaded.liveActivity?.elapsedSeconds ?: 0) > 0 -> loaded.liveActivity!!.elapsedSeconds
+                    loaded.isRunning && loaded.runStartedAt > 0 ->
+                        ((System.currentTimeMillis() / 1000L) - loaded.runStartedAt).coerceAtLeast(0L).toInt()
+                    else -> 0
+                }
                 if (liveSec > 0) elapsedSeconds = maxOf(elapsedSeconds, liveSec)
                 else if (!loaded.isRunning) {
                     elapsedSeconds = 0
@@ -173,17 +185,15 @@ fun TaskDetailScreen(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             isUploading = true
-            val slotsLeft = (TextClean.MAX_ATTACHMENTS - pendingAttachments.size).coerceAtLeast(0)
-            for ((idx, uri) in uris.take(slotsLeft).withIndex()) {
-                val bytes = withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                }
-                if (bytes != null) {
-                    runCatching {
-                        store.api.uploadImage(cur.line, "task_${pendingAttachments.size + idx + 1}.jpg", bytes)
-                    }.onSuccess { att -> pendingAttachments = pendingAttachments + att }
-                        .onFailure { store.showToast(it.message ?: "上传失败", isError = true) }
-                }
+            uploadPickedVisualMedia(
+                context = context,
+                store = store,
+                line = cur.line,
+                uris = uris,
+                currentCount = pendingAttachments.size,
+                prefix = "task"
+            ) { att ->
+                pendingAttachments = pendingAttachments + att
             }
             isUploading = false
         }
@@ -203,16 +213,16 @@ fun TaskDetailScreen(
             try {
                 if (d.isRunning) {
                     if (runningSteer) {
-                        val effective = text.ifEmpty { "结合附带图片补充处理" }
+                        val effective = text.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
                         store.api.supplementTask(d.id, d.revision, effective, atts.map { it.id }, interrupt = true)
                         store.showToast("已发送插话补充，正在生效")
                     } else {
-                        val effective = text.ifEmpty { "请结合附带图片继续处理" }
+                        val effective = text.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
                         store.api.enqueueMessage(d.id, effective)
                         store.showToast("已加入排队续接")
                     }
                 } else {
-                    val effective = text.ifEmpty { "结合附带图片继续处理" }
+                    val effective = text.ifEmpty { TextClean.defaultAttachmentPrompt(atts, followup = true) }
                     val eng = followupAgent.ifBlank { d.agent }
                     store.api.followupTask(
                         id = d.id,
@@ -221,7 +231,8 @@ fun TaskDetailScreen(
                         agent = eng,
                         execMode = if (followupExecMode == FollowupExecMode.SANDBOX) "sandbox" else "full",
                         planMode = followupExecMode == FollowupExecMode.PLAN,
-                        attachmentIDs = atts.map { it.id }
+                        attachmentIDs = atts.map { it.id },
+                        modelParams = followupModelParams
                     )
                     store.showToast("已发起新一轮跟进")
                 }
@@ -408,9 +419,9 @@ fun TaskDetailScreen(
             if (cur != null) {
                 val activeAgent = followupAgent.ifBlank { cur.agent }
                 val placeholder = when {
-                    cur.isRunning && runningSteer -> "补充要求立即插话（支持附带图片）…"
+                    cur.isRunning && runningSteer -> "补充要求立即插话（支持图片/视频）…"
                     cur.isRunning -> "排队续接（本轮结束后自动继续）…"
-                    else -> "继续追问、补充说明或附带图片…"
+                    else -> "继续追问、补充说明或附带图片/视频…"
                 }
                 VeecoComposerShell(isFocused = isFocused) {
                     ComposerAttachmentsStrip(
@@ -439,13 +450,13 @@ fun TaskDetailScreen(
                     ) {
                         val slotsLeft = (TextClean.MAX_ATTACHMENTS - pendingAttachments.size).coerceAtLeast(0)
                         IconButton(
-                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                             enabled = slotsLeft > 0 && !isUploading,
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Add,
-                                "附带图片",
+                                "附带图片或视频",
                                 tint = if (slotsLeft > 0) c.secondaryInk else c.tertiaryInk,
                                 modifier = Modifier.size(21.dp)
                             )
@@ -458,29 +469,25 @@ fun TaskDetailScreen(
                             if (cur.isRunning) {
                                 ComposerRunningSegment(isSteer = runningSteer) { runningSteer = it }
                             } else {
-                                Box {
-                                    ComposerInlineSelector(
-                                        icon = Icons.Rounded.AutoAwesome,
-                                        label = TextClean.agentDisplayName(activeAgent),
-                                        onClick = { showAgentMenu = true }
-                                    )
-                                    DropdownMenu(expanded = showAgentMenu, onDismissRequest = { showAgentMenu = false }) {
-                                        ui.availableEngines.filter { it != "chat" && it != "local" }.forEach { eng ->
-                                            DropdownMenuItem(
-                                                text = { Text(TextClean.agentDisplayName(eng)) },
-                                                leadingIcon = { Icon(if (activeAgent == eng) Icons.Rounded.Check else Icons.Rounded.AutoAwesome, null) },
-                                                onClick = { followupAgent = eng; showAgentMenu = false }
-                                            )
-                                        }
-                                    }
-                                }
+                                ComposerEngineModelSelector(
+                                    ui = ui,
+                                    activeAgent = activeAgent,
+                                    engines = ui.availableEngines.filter { it != "chat" && it != "local" },
+                                    params = followupModelParams,
+                                    onSelectAgent = { eng ->
+                                        followupAgent = eng
+                                        followupModelParams = ui.defaultModelParams(eng, cur.line)
+                                    },
+                                    onChangeParams = { followupModelParams = it },
+                                    maxLabelWidth = 108.dp
+                                )
 
                                 ComposerInlineDivider()
 
                                 Box {
                                     ComposerInlineSelector(
                                         icon = followupExecMode.icon,
-                                        label = followupExecMode.label,
+                                        label = followupExecMode.shortLabel,
                                         highlighted = followupExecMode != FollowupExecMode.TURBO,
                                         onClick = { showModeMenu = true }
                                     )
@@ -580,7 +587,8 @@ fun TaskDetailScreen(
                         StatusPill(statusLabel, tone, showDot = true)
                         Text(ui.lineName(cur.line), color = c.secondaryInk, fontSize = 12.5.sp)
                         Text("·", color = c.tertiaryInk)
-                        Text(TextClean.agentDisplayName(cur.agent), color = c.secondaryInk, fontSize = 12.5.sp)
+                        val metaModel = cur.modelParams?.model?.takeIf { it.isNotBlank() }?.let { " (${TextClean.shortModelDisplayName(it, 16)})" } ?: ""
+                        Text(ui.agentDisplayName(cur.agent) + metaModel, color = c.secondaryInk, fontSize = 12.5.sp)
                     }
                 }
 
