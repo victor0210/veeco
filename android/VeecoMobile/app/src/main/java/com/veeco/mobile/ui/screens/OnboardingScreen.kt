@@ -24,6 +24,7 @@ import com.veeco.mobile.data.ConnectionManager
 import com.veeco.mobile.model.SemanticTone
 import com.veeco.mobile.ui.components.SecondaryCapsuleButton
 import com.veeco.mobile.ui.components.StatusPill
+import com.veeco.mobile.ui.components.VeecoBrandBadge
 import com.veeco.mobile.ui.components.VeecoCard
 import com.veeco.mobile.ui.theme.VeecoTheme
 import kotlinx.coroutines.launch
@@ -69,20 +70,7 @@ fun OnboardingScreen(
         Spacer(Modifier.height(10.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(c.ink),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = c.onInk,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+            VeecoBrandBadge(size = 54.dp, cornerRadius = 15.dp, iconSize = 30.dp)
             Text("Veeco", color = c.ink, fontSize = 34.sp, fontWeight = FontWeight.Bold)
             Text("原生连接你的 Mac 个人工作台", color = c.ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Text(
@@ -369,7 +357,7 @@ fun ManualConfigSheet(
             OutlinedTextField(
                 value = remoteURL,
                 onValueChange = { remoteURL = it },
-                label = { Text("远程地址（例如 https://m.veeco.dev 或 ts.net）") },
+                label = { Text("远程地址（可选，自托管中继或 *.ts.net）") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
