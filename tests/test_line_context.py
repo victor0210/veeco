@@ -541,6 +541,67 @@ class LineContextTests(unittest.TestCase):
                 self.assertIn("line_2922 = 2922", win["content"])
                 self.assertIn("line_2929 = 2929", win["content"])
 
+    def test_open_line_local_entry_validates_whitelist_and_boundaries(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            xcode_dir = root / "ios" / "VeecoMobile" / "VeecoMobile.xcodeproj"
+            xcode_dir.mkdir(parents=True)
+            (xcode_dir / "project.pbxproj").write_text("// !$*UTF8*$!\n", encoding="utf-8")
+            cmd_file = root / "打开iOS工程.command"
+            cmd_file.write_text("#!/bin/zsh\nopen ios/VeecoMobile/VeecoMobile.xcodeproj\n", encoding="utf-8")
+            (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            (root / "notes.txt").write_text("hello\n", encoding="utf-8")
+
+            with self.store.tx() as db:
+                line_context.save_line_context(db, {"line": "personal", "root_path": str(root)})
+
+                launched = []
+
+                def fake_popen(cmd, **kwargs):
+                    launched.append(cmd)
+                    return object()
+
+                with patch("subprocess.Popen", side_effect=fake_popen):
+                    res1 = line_context.open_line_local_entry(
+                        db, "personal", "ios/VeecoMobile/VeecoMobile.xcodeproj"
+                    )
+                    self.assertTrue(res1["ok"])
+                    self.assertEqual(res1["name"], "VeecoMobile.xcodeproj")
+                    self.assertEqual(res1["mode"], "open")
+
+                    # Inferred line via file:// URL without explicit line id
+                    res2 = line_context.open_line_local_entry(
+                        db, "", f"file://{cmd_file.resolve()}"
+                    )
+                    self.assertTrue(res2["ok"])
+                    self.assertEqual(res2["line"], "personal")
+                    self.assertEqual(res2["name"], "打开iOS工程.command")
+
+                    # Reveal directory allowed when reveal=True
+                    res3 = line_context.open_line_local_entry(
+                        db, "personal", "ios/VeecoMobile", reveal=True
+                    )
+                    self.assertTrue(res3["ok"])
+                    self.assertEqual(res3["mode"], "reveal")
+
+                    # Non-whitelisted file rejected for direct open
+                    with self.assertRaises(Problem):
+                        line_context.open_line_local_entry(db, "personal", "notes.txt")
+
+                    # Secret file rejected even for reveal
+                    with self.assertRaises(Problem):
+                        line_context.open_line_local_entry(db, "personal", ".env", reveal=True)
+
+                    # Path traversal & outside root rejected
+                    with self.assertRaises(Problem):
+                        line_context.open_line_local_entry(db, "personal", "../etc/hosts")
+                    with self.assertRaises(Problem):
+                        line_context.open_line_local_entry(db, "personal", "file:///Applications/Safari.app")
+
+                self.assertEqual(len(launched), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

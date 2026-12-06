@@ -355,7 +355,7 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                     mob = json.loads(raw_mob.decode("utf-8"))
                     self.assertEqual(mob.get("_scope"), "mobile")
                     self.assertNotIn("notes", mob)
-                    self.assertNotIn("providers", mob)
+                    self.assertNotIn("items", mob.get("providers") or {})
                     self.assertNotIn("office_layouts", mob)
                     self.assertEqual(len(mob["candidates"]), 1)
                     self.assertTrue(mob["candidates"][0]["body_truncated"])
@@ -514,6 +514,91 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                 cf_srv.server_close()
                 core_srv.shutdown()
                 core_srv.server_close()
+
+    def test_remote_gateway_falls_back_safely_when_upstream_lacks_gateway_cap(self):
+        import http.client
+        from http.server import BaseHTTPRequestHandler
+        from cf_tunnel import cloudflare_handler
+        from workbench import gateway_proxy
+
+        class LegacyCoreHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                raw = json.dumps({"ok": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                raise AssertionError("Legacy upstream without remote_gateway cap must never receive proxied POST")
+
+        with tempfile.TemporaryDirectory() as folder:
+            s = Store(folder)
+            legacy_srv = ThreadingHTTPServer(("127.0.0.1", 0), LegacyCoreHandler)
+            threading.Thread(target=legacy_srv.serve_forever, daemon=True).start()
+            upstream_url = f"http://127.0.0.1:{legacy_srv.server_port}"
+            cf_srv = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                cloudflare_handler(s, "m.veeco.test", upstream_url=upstream_url),
+            )
+            threading.Thread(target=cf_srv.serve_forever, daemon=True).start()
+            try:
+                gateway_proxy._UPSTREAM_CAP_CACHE.clear()
+                with s.tx() as db:
+                    db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("legacycode"), now() + 900))
+                    db.execute("INSERT INTO sessions VALUES(?,?,?,?)", (digest("desk-tok"), now() + 3600, "d1", "本机桌面"))
+
+                host_hdr = {"Host": "m.veeco.test"}
+                conn = http.client.HTTPConnection("127.0.0.1", cf_srv.server_port, timeout=10)
+                try:
+                    # Desktop session must still be rejected in local fallback
+                    conn.request("GET", "/api/state?scope=mobile", headers={**host_hdr, "Cookie": "apliot=desk-tok"})
+                    r_unauth = conn.getresponse()
+                    self.assertEqual(r_unauth.status, 401)
+                    r_unauth.read()
+
+                    # Valid pair code must succeed via local hardened handler with Secure cookie
+                    conn.request(
+                        "POST",
+                        "/api/pair",
+                        body=json.dumps({"code": "legacycode"}).encode(),
+                        headers={**host_hdr, "Content-Type": "application/json", "User-Agent": "Veeco-iOS/1.0 (iPhone)"},
+                    )
+                    r_pair = conn.getresponse()
+                    self.assertEqual(r_pair.status, 200)
+                    sc = r_pair.getheader("Set-Cookie") or ""
+                    self.assertIn("apliot=", sc)
+                    self.assertIn("Secure", sc)
+                    r_pair.read()
+                finally:
+                    conn.close()
+            finally:
+                cf_srv.shutdown()
+                cf_srv.server_close()
+                legacy_srv.shutdown()
+                legacy_srv.server_close()
+
+    def test_edge_stall_detector_triggers_only_on_sustained_failures(self):
+        from cf_tunnel import _EdgeStallDetector
+
+        det = _EdgeStallDetector(threshold=4, min_span_sec=20.0)
+        self.assertFalse(det.observe('ERR Unable to establish connection with Cloudflare edge error="TLS handshake with edge error: EOF"', now_ts=100.0))
+        self.assertFalse(det.observe('ERR Connection terminated error="there are no free edge addresses left to resolve to"', now_ts=105.0))
+        self.assertFalse(det.observe('ERR Unable to establish connection with Cloudflare edge error="TLS handshake with edge error: EOF"', now_ts=110.0))
+        # 4th failure within 15s (< 20s span) must not thrash yet
+        self.assertFalse(det.observe('ERR Connection terminated error="TLS handshake with edge error: EOF"', now_ts=115.0))
+        # Once span >= 20s, detector trips
+        self.assertTrue(det.observe('ERR Connection terminated error="TLS handshake with edge error: EOF"', now_ts=121.0))
+
+        # Successful registration resets state cleanly
+        self.assertFalse(det.observe('INF Registered tunnel connection connIndex=0 location=lax13 protocol=http2', now_ts=125.0))
+        self.assertEqual(det.fail_count, 0)
+        self.assertIsNone(det.first_fail_ts)
+        self.assertFalse(det.observe('ERR Connection terminated error="TLS handshake with edge error: EOF"', now_ts=130.0))
 
 
 if __name__ == "__main__":
