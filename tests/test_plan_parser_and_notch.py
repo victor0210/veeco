@@ -414,6 +414,25 @@ class PlanParserAndNotchTests(unittest.TestCase):
         self.assertIn("--drawer-h", notch_html)
         self.assertNotIn("display: none", notch_html)
 
+    def test_electron_notch_startup_recovery_and_rail_cleanup(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        electron_main = (repo_root / "desktop" / "electron" / "main.js").read_text(encoding="utf-8")
+        index_html = (repo_root / "static" / "index.html").read_text(encoding="utf-8")
+        app_css = (repo_root / "static" / "app.css").read_text(encoding="utf-8")
+        app_js = (repo_root / "static" / "app.js").read_text(encoding="utf-8")
+
+        # Electron main.js must self-heal notch window on boot/poll/activate even if main loadURL transiently fails
+        self.assertIn("function ensureNotchWindowReady()", electron_main)
+        self.assertIn("Number(prev.pid) !== process.pid", electron_main)
+        self.assertIn("render-process-gone", electron_main)
+        self.assertIn("powerMonitor.on('unlock-screen'", electron_main)
+        self.assertIn("const loadWorkbench = async", electron_main)
+        # Frontend initial bootstrap reconciles notch_pet state with Electron host
+        self.assertIn("function syncInitialNativeNotchState(st)", app_js)
+        # Left rail cleanup: no green dot pseudo-element on active notch toggle, no standalone quotaNav
+        self.assertNotIn(".sb-rail-btn.is-pet-on::after", app_css)
+        self.assertNotIn('id="quotaNav"', index_html)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -402,6 +402,19 @@ def run() -> None:
                     p.goto(base)
                     p.locator("#sidebar").wait_for(state="visible")
                     assert p.locator("#notchPetToggle .icon-pet-mochi").count() == 1
+                    assert p.locator("#notchPetToggle.is-pet-on").count() == 1
+                    pet_after_content = p.evaluate(
+                        "() => getComputedStyle(document.querySelector('#notchPetToggle'), '::after').content"
+                    )
+                    assert pet_after_content in ("none", "normal", ""), f"Unexpected notch dot ::after={pet_after_content!r}"
+                    assert p.locator("#quotaNav").count() == 0, "Standalone #quotaNav should be removed"
+                    assert p.locator("#railQuotaBtn").count() == 0, "Standalone #railQuotaBtn should be removed"
+                    p.evaluate("document.documentElement.dataset.theme = 'dark'")
+                    p.wait_for_timeout(120)
+                    p.screenshot(path=str(out_dir / "03e-rail-dark.png"))
+                    p.evaluate("document.documentElement.dataset.theme = 'light'")
+                    p.wait_for_timeout(120)
+                    p.screenshot(path=str(out_dir / "03f-rail-light.png"))
                     p.get_by_role("button", name="接入与设置").click()
                     p.locator("#settingsModalRoot").wait_for(state="visible")
                     p.locator('#settingsModalRoot .set-nav-item[data-cmd="settingsjump"][data-key="set-sec-appearance"]').click()

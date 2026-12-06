@@ -31,7 +31,6 @@ function scheduleQuotaPollIfNeeded(){
         data.agent_quotas=q;
         if(typeof syncAllApPickers==='function')syncAllApPickers();
         if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
-        if(typeof refreshStandaloneQuotaPopoverInPlace==='function')refreshStandaloneQuotaPopoverInPlace();
         if(isUsageViewVisible())render();
         if(q.refreshing)scheduleQuotaPollIfNeeded();
       }
@@ -45,7 +44,6 @@ async function refreshAgentQuotas(agentId='',{silent=false}={}){
   usageQuotaState.refreshingAgent=aid;
   if(isUsageViewVisible())render();
   if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
-  if(typeof refreshStandaloneQuotaPopoverInPlace==='function')refreshStandaloneQuotaPopoverInPlace();
   try{
     const res=await api('/api/usage/quotas/refresh',aid?{agent:aid}:{});
     if(res&&typeof res==='object'&&data){
@@ -59,7 +57,6 @@ async function refreshAgentQuotas(agentId='',{silent=false}={}){
     usageQuotaState.refreshingAgent='';
     if(typeof syncAllApPickers==='function')syncAllApPickers();
     if(typeof refreshExecCascadePopoverInPlace==='function')refreshExecCascadePopoverInPlace();
-    if(typeof refreshStandaloneQuotaPopoverInPlace==='function')refreshStandaloneQuotaPopoverInPlace();
     if(isUsageViewVisible())render();
   }
 }
@@ -935,6 +932,20 @@ function syncTaskEventStream(){
       _taskStreamTid='';
     }
   });
+}
+let _initialNativeNotchSynced=false;
+function syncInitialNativeNotchState(st){
+  if(_initialNativeNotchSynced||!st?.notch_pet||typeof window==='undefined')return;
+  const native=window.apliotNative;
+  if(!native)return;
+  _initialNativeNotchSynced=true;
+  const enabled=st.notch_pet.enabled!==false;
+  const autoExpand=st.notch_pet.auto_expand!==false;
+  if(typeof native.setNotchConfig==='function'){
+    native.setNotchConfig({enabled,auto_expand:autoExpand,syncBackend:false}).catch(()=>{});
+  }else if(typeof native.setNotchPet==='function'){
+    native.setNotchPet(enabled).catch(()=>{});
+  }
 }
 function notifyNativeNotchRefresh(){
   try{
@@ -4625,7 +4636,7 @@ async function refresh(quiet=false,opts={}){
     const next=sanitizeCustomAgentState(rawNext,reqDeleteSeq!==customAgentDeleteSeq);
     applyOptimisticAcks(next);
     const stateChanged=!data||JSON.stringify(next)!==JSON.stringify(data);
-    trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;syncAgentNamesFromState(data);
+    trackMaterials(data,next);notifyNativeTaskTransitions(data,next);data=next;syncAgentNamesFromState(data);syncInitialNativeNotchState(data);
     await restorePersistedNavState();
     if(page==='agent'||activeThread)await ensureActiveThread(false,false);
     if(page==='agent'&&!activeThread)activeThread=makeDraftThread(line);
@@ -7872,10 +7883,6 @@ async function command(cmd,key,triggerEl=null){
     }
     case 'usagequotarefresh':{
       await refreshAgentQuotas(key||'');
-      break;
-    }
-    case 'togglequotapop':{
-      if(typeof toggleStandaloneQuotaPopover==='function')toggleStandaloneQuotaPopover(triggerEl);
       break;
     }
     case 'usagepricing':{

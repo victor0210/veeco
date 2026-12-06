@@ -12,6 +12,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -138,6 +139,8 @@ let notchEnabled = true;
 let notchAutoExpand = true;
 let notchExpanded = false;
 let notchPollTimer = null;
+let lastNotchData = null;
+let mainLoadRetryTimer = null;
 let activeMainViewKeys = new Set();
 let hideAfterExitFullScreen = false;
 
@@ -202,6 +205,9 @@ function writeSharedState(running) {
     let prev = {};
     if (fs.existsSync(SHARED_STATE_FILE)) {
       try { prev = JSON.parse(fs.readFileSync(SHARED_STATE_FILE, 'utf8')) || {}; } catch {}
+    }
+    if (!running && prev && Number(prev.pid || 0) > 0 && Number(prev.pid) !== process.pid) {
+      return;
     }
     const next = running
       ? {
@@ -1124,10 +1130,26 @@ function createNotchWindow() {
   notchWin.webContents.on('did-finish-load', () => {
     sendNotchGeometry();
     positionNotchWindow(notchExpanded, true);
+    if (lastNotchData && notchWin && !notchWin.isDestroyed()) {
+      try { notchWin.webContents.send('veeco:notch-data', lastNotchData); } catch {}
+    }
+    if (notchEnabled && !hasNativeSwiftNotchHost() && notchWin && !notchWin.isDestroyed() && !notchWin.isVisible()) {
+      notchWin.showInactive();
+    }
+  });
+  notchWin.webContents.on('render-process-gone', () => {
+    if (isQuitting) return;
+    try {
+      if (notchWin && !notchWin.isDestroyed()) notchWin.destroy();
+    } catch {}
+    notchWin = null;
+    if (notchEnabled && !hasNativeSwiftNotchHost()) {
+      setTimeout(() => ensureNotchWindowReady(), 400);
+    }
   });
   notchWin.loadFile(path.join(__dirname, 'notch.html')).catch(() => {});
   notchWin.once('ready-to-show', () => {
-    if (notchEnabled && notchWin && !notchWin.isDestroyed()) {
+    if (notchEnabled && !hasNativeSwiftNotchHost() && notchWin && !notchWin.isDestroyed()) {
       positionNotchWindow(notchExpanded, true);
       notchWin.showInactive();
     }
@@ -1145,15 +1167,36 @@ function createNotchWindow() {
   });
 }
 
+function ensureNotchWindowReady() {
+  if (isQuitting) return false;
+  const yieldToSwift = hasNativeSwiftNotchHost();
+  if (!notchEnabled || yieldToSwift) {
+    if (notchWin && !notchWin.isDestroyed() && notchWin.isVisible()) {
+      setNotchInteractive(false);
+      notchWin.hide();
+    }
+    return false;
+  }
+  if (notchWin && !notchWin.isDestroyed() && notchWin.webContents.isCrashed()) {
+    try { notchWin.destroy(); } catch {}
+    notchWin = null;
+  }
+  if (!notchWin || notchWin.isDestroyed()) {
+    createNotchWindow();
+  }
+  if (notchWin && !notchWin.isDestroyed()) {
+    positionNotchWindow(notchExpanded, true);
+    if (!notchWin.isVisible()) notchWin.showInactive();
+    return true;
+  }
+  return false;
+}
+
 function setNotchEnabled(enabled) {
   notchEnabled = Boolean(enabled);
   const yieldToSwift = hasNativeSwiftNotchHost();
   if (notchEnabled && !yieldToSwift) {
-    createNotchWindow();
-    if (notchWin && !notchWin.isDestroyed()) {
-      positionNotchWindow(notchExpanded, true);
-      notchWin.showInactive();
-    }
+    ensureNotchWindowReady();
   } else if (notchWin && !notchWin.isDestroyed()) {
     setNotchInteractive(false);
     notchWin.hide();
@@ -1272,6 +1315,12 @@ async function pollNotchStatusOnce() {
       notchAutoExpand = data.auto_expand;
       refreshTrayMenu();
       emitNotchConfigToMain();
+    }
+    if (data && typeof data === 'object') {
+      lastNotchData = data;
+    }
+    if (notchEnabled) {
+      ensureNotchWindowReady();
     }
     if (notchWin && !notchWin.isDestroyed() && notchEnabled) {
       if (!notchWin.isVisible()) notchWin.showInactive();
@@ -1935,7 +1984,8 @@ function readClipboardPathsMain() {
         const patch = { enabled: Boolean(params.enabled) };
         if (typeof params.auto_expand === 'boolean') patch.auto_expand = params.auto_expand;
         await updateNotchConfig(patch, { syncBackend: false, notifyMain: false });
-        pollNotchStatusOnce();
+        if (!notchPollTimer) startNotchPolling();
+        else pollNotchStatusOnce();
         return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
       }
       case 'setNotchConfig': {
@@ -1943,11 +1993,13 @@ function readClipboardPathsMain() {
         if (typeof params.enabled === 'boolean') patch.enabled = params.enabled;
         if (typeof params.auto_expand === 'boolean') patch.auto_expand = params.auto_expand;
         await updateNotchConfig(patch, { syncBackend: Boolean(params.syncBackend), notifyMain: false });
-        pollNotchStatusOnce();
+        if (!notchPollTimer) startNotchPolling();
+        else pollNotchStatusOnce();
         return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
       }
       case 'notchRefresh': {
-        pollNotchStatusOnce();
+        if (!notchPollTimer) startNotchPolling();
+        else pollNotchStatusOnce();
         return { ok: true };
       }
       case 'setActiveView': {
@@ -2113,8 +2165,16 @@ async function createMainWindow() {
     applyMainZoom(direction === 'in' ? 'in' : 'out');
   });
   mainWin.webContents.on('did-finish-load', () => {
+    if (mainLoadRetryTimer) {
+      clearTimeout(mainLoadRetryTimer);
+      mainLoadRetryTimer = null;
+    }
     const st = getMainZoomState();
     sendMainZoomState(st.percent === 100);
+    emitNotchConfigToMain();
+    if (!notchPollTimer) startNotchPolling();
+    else pollNotchStatusOnce();
+    ensureNotchWindowReady();
   });
   mainWin.on('close', ev => {
     if (process.platform === 'darwin' && !isQuitting) {
@@ -2123,13 +2183,31 @@ async function createMainWindow() {
     }
   });
   mainWin.on('closed', () => {
+    if (mainLoadRetryTimer) {
+      clearTimeout(mainLoadRetryTimer);
+      mainLoadRetryTimer = null;
+    }
     tabs.clear();
     activeTabId = '';
     mainWin = null;
   });
 
-  await mainWin.loadURL(`${VEECO_BASE}/?veeco_shell=1`);
   writeSharedState(true);
+  const loadWorkbench = async (attempt = 0) => {
+    if (isQuitting || !mainWin || mainWin.isDestroyed()) return;
+    try {
+      await mainWin.loadURL(`${VEECO_BASE}/?veeco_shell=1`);
+    } catch {
+      if (isQuitting || !mainWin || mainWin.isDestroyed() || attempt >= 8) return;
+      if (mainLoadRetryTimer) clearTimeout(mainLoadRetryTimer);
+      mainLoadRetryTimer = setTimeout(async () => {
+        mainLoadRetryTimer = null;
+        await ensureBackendServer().catch(() => false);
+        loadWorkbench(attempt + 1);
+      }, Math.min(2500, 500 + attempt * 350));
+    }
+  };
+  await loadWorkbench(0);
 }
 
 async function pollDesktopUpdateOnce() {
@@ -2165,29 +2243,40 @@ app.whenReady().then(async () => {
   await startControlServer();
   registerIpcHandlers();
   setupTrayAndShortcuts();
-  await createMainWindow();
-  if (!hasNativeSwiftNotchHost()) {
-    createNotchWindow();
-  }
-  startNotchPolling();
-  startDesktopUpdateMonitor();
 
   const refreshNotchLayout = () => {
     computeNotchGeometry(true);
     sendNotchGeometry();
     positionNotchWindow(notchExpanded, true);
+    ensureNotchWindowReady();
   };
   screen.on('display-metrics-changed', refreshNotchLayout);
   screen.on('display-added', refreshNotchLayout);
   screen.on('display-removed', refreshNotchLayout);
+  if (powerMonitor && typeof powerMonitor.on === 'function') {
+    powerMonitor.on('resume', refreshNotchLayout);
+    powerMonitor.on('unlock-screen', refreshNotchLayout);
+  }
 
   app.on('activate', async () => {
     showMainWindow();
+    ensureNotchWindowReady();
   });
+
+  try {
+    await createMainWindow();
+  } catch {}
+  ensureNotchWindowReady();
+  startNotchPolling();
+  startDesktopUpdateMonitor();
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
+  if (mainLoadRetryTimer) {
+    clearTimeout(mainLoadRetryTimer);
+    mainLoadRetryTimer = null;
+  }
   if (notchPollTimer) clearInterval(notchPollTimer);
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   stopNotchPointerWatchdog();
