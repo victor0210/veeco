@@ -138,6 +138,257 @@ DOMAIN_LABELS = {
 }
 
 
+_DISPATCH_DIRECTIVE_RE = re.compile(r"<!--\s*VEECO_DISPATCH\s*:\s*(\{[\s\S]*?\})\s*-->", re.I)
+
+
+def _match_pool_entry(target: str, model_pool: list[dict], *, preferred_model: str = "") -> dict | None:
+    """Match a Thinking model's dispatch target string against the configured model_pool."""
+    raw = str(target or "").strip()
+    if not raw or not model_pool:
+        return None
+    low = raw.lower()
+    pref_m = str(preferred_model or "").strip().lower()
+    # 1) Exact agent + optional model match
+    for ent in model_pool:
+        if not isinstance(ent, dict):
+            continue
+        aid = str(ent.get("agent") or "").strip().lower()
+        mp_m = str((ent.get("model_params") or {}).get("model") or "").strip().lower()
+        if aid == low and (not pref_m or mp_m == pref_m):
+            return ent
+    # 2) Exact agent match regardless of submodel
+    for ent in model_pool:
+        if isinstance(ent, dict) and str(ent.get("agent") or "").strip().lower() == low:
+            return ent
+    # 3) Exact pool id or model name match
+    for ent in model_pool:
+        if not isinstance(ent, dict):
+            continue
+        eid = str(ent.get("id") or "").strip().lower()
+        mp_m = str((ent.get("model_params") or {}).get("model") or "").strip().lower()
+        lbl = str(ent.get("label") or "").strip().lower()
+        short_lbl = str(ent.get("short_label") or "").strip().lower()
+        if low in (eid, mp_m, lbl, short_lbl) and low:
+            return ent
+    # 4) Substring match on agent / model / label
+    for ent in model_pool:
+        if not isinstance(ent, dict):
+            continue
+        hay = " ".join([
+            str(ent.get("agent") or ""),
+            str((ent.get("model_params") or {}).get("model") or ""),
+            str(ent.get("label") or ""),
+            str(ent.get("short_label") or ""),
+        ]).lower()
+        if low in hay:
+            return ent
+    return None
+
+
+def parse_thinking_dispatch_directive(output: str, model_pool: list[dict]) -> dict | None:
+    """Extract optional <!-- VEECO_DISPATCH: {...} --> directive produced by the Thinking model."""
+    txt = str(output or "")
+    if not txt or not model_pool:
+        return None
+    matches = list(_DISPATCH_DIRECTIVE_RE.finditer(txt))
+    if not matches:
+        return None
+    raw_json = matches[-1].group(1)
+    try:
+        parsed = json.loads(raw_json)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    exec_ent = _match_pool_entry(
+        str(parsed.get("executor") or parsed.get("model") or parsed.get("agent") or ""),
+        model_pool,
+        preferred_model=str(parsed.get("executor_model") or ""),
+    )
+    rev_ent = _match_pool_entry(
+        str(parsed.get("reviewer") or ""),
+        model_pool,
+        preferred_model=str(parsed.get("reviewer_model") or ""),
+    )
+    if not exec_ent and not rev_ent:
+        return None
+    reason = " ".join(str(parsed.get("reason") or "").split()).strip()[:160]
+    return {
+        "executor": exec_ent,
+        "reviewer": rev_ent,
+        "reason": reason,
+    }
+
+
+def _resolve_skill_dispatch_route(
+    db,
+    *,
+    text: str,
+    flow: str,
+    stage: int,
+    stage_kind: str,
+    line: str,
+    pool_set: set[str],
+    peers: set[str],
+    domain: str,
+    complexity: str,
+    policy: dict,
+    stage_spec: dict | None,
+) -> dict | None:
+    """Resolve routing strictly inside a custom skill_dispatch profile's model_pool + Thinking model + Skill."""
+    from . import providers
+
+    prof_name = str(policy.get("profile_name") or "自定义调度").strip()
+    think_agent = providers.normalize_agent_spec(str(policy.get("thinking_model") or policy.get("planner") or "").strip())
+    think_params = providers.compact_model_params(policy.get("thinking_model_params") or {})
+    raw_pool = list(policy.get("model_pool") or [])
+    pool_entries: list[dict] = []
+    for ent in raw_pool:
+        if not isinstance(ent, dict):
+            continue
+        aid = providers.normalize_agent_spec(str(ent.get("agent") or "").strip())
+        if not aid or aid in ("auto", "local", "none") or aid.startswith("route:"):
+            continue
+        pool_entries.append({
+            "id": str(ent.get("id") or ""),
+            "agent": aid,
+            "model_params": providers.compact_model_params(ent.get("model_params") or {}),
+            "note": str(ent.get("note") or "").strip(),
+            "label": str(ent.get("label") or "") or _agent_capability_profile(aid).get("label", aid),
+            "is_thinking": bool(ent.get("is_thinking")) or (aid == think_agent and providers.compact_model_params(ent.get("model_params") or {}) == think_params),
+        })
+    if think_agent and think_agent not in ("auto", "local", "none") and not any(e["agent"] == think_agent for e in pool_entries):
+        pool_entries.insert(0, {
+            "id": "mp_think",
+            "agent": think_agent,
+            "model_params": think_params,
+            "note": "",
+            "label": _agent_capability_profile(think_agent).get("label", think_agent),
+            "is_thinking": True,
+        })
+    if not pool_entries:
+        return None
+
+    # Honor explicit stage_spec assignment (e.g. dynamic dispatch written by Thinking stage)
+    if isinstance(stage_spec, dict):
+        raw_sa = str(stage_spec.get("agent") or "auto").strip()
+        sa = providers.normalize_agent_spec(raw_sa) if raw_sa.lower() != "auto" else "auto"
+        if sa not in ("", "auto") and sa in pool_set:
+            sa_mp = providers.compact_model_params(stage_spec.get("model_params") or {})
+            if not sa_mp:
+                matched_ent = next((e for e in pool_entries if e["agent"] == sa), None)
+                if matched_ent:
+                    sa_mp = dict(matched_ent["model_params"])
+            lbl = _agent_capability_profile(sa).get("label", sa)
+            st_name = str(stage_spec.get("name") or stage_kind)
+            return {
+                "agent": sa,
+                "model_params": sa_mp,
+                "domain": domain,
+                "complexity": complexity,
+                "reason": f"自定义调度「{prof_name}」· {st_name} → {lbl}",
+                "matched_pref": prof_name,
+            }
+
+    online_entries = [e for e in pool_entries if e["agent"] in pool_set]
+    if not online_entries:
+        return None
+
+    # Plan / Review stages always prefer the designated default Thinking model
+    if stage_kind in ("plan", "review"):
+        think_online = next((e for e in online_entries if e["is_thinking"]), None) or next(
+            (e for e in online_entries if e["agent"] == think_agent), None
+        ) or online_entries[0]
+        return {
+            "agent": think_online["agent"],
+            "model_params": dict(think_online["model_params"]),
+            "domain": domain,
+            "complexity": complexity,
+            "reason": f"自定义调度「{prof_name}」· 默认 Thinking 模型 → {think_online['label']}",
+            "matched_pref": f"Thinking: {think_online['label']}",
+        }
+
+    # Execute stage: parse custom dispatch_skill + pool member notes strictly within online_entries
+    dispatch_skill = str(policy.get("dispatch_skill") or "").strip()
+    allowed_agents = {e["agent"] for e in online_entries}
+    parsed_skill = parse_nl_preference(dispatch_skill, allowed_agents)
+    dom_boosts = parsed_skill["domain_boosts"].get(domain, {})
+    st_boosts = parsed_skill["stage_boosts"].get(stage_kind, {})
+    penalties = parsed_skill["penalties"]
+    obs_rates = _observation_rates(db, line, flow, stage, list(allowed_agents))
+    override_scores = load_domain_override_scores(db, line, domain)
+    custom_agents_map = {}
+    if db is not None:
+        from . import custom_agents
+        custom_agents_map = {a["id"]: a for a in custom_agents.list_custom_agents(db)}
+
+    low_text = str(text or "").lower()
+    best_ent = online_entries[0]
+    best_score = -999.0
+    best_reason = ""
+    for idx, ent in enumerate(online_entries):
+        aid = ent["agent"]
+        mp = ent["model_params"]
+        note = ent["note"]
+        cap = _agent_capability_profile(aid, custom_agents_map)
+        aff = float(cap.get("affinity", {}).get(domain, 0.6))
+        q_norm = float(cap.get("quality_tier", 2)) / 3.0
+        s_norm = float(cap.get("speed_tier", 2)) / 3.0
+        sub_m_low = str(mp.get("model") or "").lower()
+        if any(tok in sub_m_low for tok in ("flash", "mini", "haiku", "turbo", "nano", "lite")):
+            s_norm = 1.0
+            if domain == "quick":
+                aff = max(aff, 0.96)
+        elif any(tok in sub_m_low for tok in ("opus", "pro", "reasoner", "r1", "max", "o3", "o4", "thinking")):
+            q_norm = 1.0
+            if domain in ("analysis", "code"):
+                aff = max(aff, 0.94)
+
+        tier_score = (0.20 * q_norm + 0.55 * s_norm) if domain == "quick" else (0.45 * q_norm + 0.20 * s_norm)
+        skill_bonus = float(dom_boosts.get(aid, 0.0)) + float(st_boosts.get(aid, 0.0)) - float(penalties.get(aid, 0.0))
+        note_bonus = 0.0
+        if note:
+            if domain == "code" and _CODE_RE.search(note):
+                note_bonus += 0.85
+            elif domain == "analysis" and _ANALYSIS_RE.search(note):
+                note_bonus += 0.85
+            elif domain == "browser" and _BROWSER_RE.search(note):
+                note_bonus += 0.90
+            elif domain == "quick" and (_SIMPLE_QA_RE.search(note) or re.search(r"(简单|快速|轻量|速答|省钱)", note, re.I)):
+                note_bonus += 0.90
+            elif domain == "vision" and re.search(r"(图|视觉|多模态|截图|vision)", note, re.I):
+                note_bonus += 0.90
+            # Direct keyword hit between task text and member note
+            note_tokens = [t.strip().lower() for t in re.split(r"[,，;；、/\s]+", note) if len(t.strip()) >= 2]
+            if any(tok in low_text for tok in note_tokens):
+                note_bonus += 0.55
+
+        # Direct model-name mention in dispatch_skill for the active domain
+        if sub_m_low and dispatch_skill and sub_m_low in dispatch_skill.lower():
+            skill_bonus += 0.25
+
+        think_bonus = 0.18 if (ent["is_thinking"] and domain == "analysis" and complexity == "deep") else 0.0
+        obs_bonus = (obs_rates.get(aid, 0.66) - 0.66) * 0.40
+        learn_bonus = float(override_scores.get(aid, 0.0))
+        peer_penalty = -0.85 if (aid in peers and len(online_entries) > 1) else 0.0
+        tie_eps = -idx * 0.0001
+        total = aff + tier_score + skill_bonus + note_bonus + think_bonus + obs_bonus + learn_bonus + peer_penalty + tie_eps
+        if total > best_score:
+            best_score = total
+            best_ent = ent
+            why = "命中 Skill 规则" if skill_bonus > 0.2 else ("命中模型备注分工" if note_bonus > 0.2 else "模型池能力匹配")
+            best_reason = f"自定义调度「{prof_name}」· {DOMAIN_LABELS.get(domain, domain)} · {why} → {ent['label']}"
+
+    return {
+        "agent": best_ent["agent"],
+        "model_params": dict(best_ent["model_params"]),
+        "domain": domain,
+        "complexity": complexity,
+        "reason": best_reason,
+        "matched_pref": "；".join(parsed_skill["matched_rules"][:2]) or prof_name,
+    }
+
+
 def _agent_capability_profile(aid: str, custom_agents_map: dict | None = None) -> dict:
     if aid in AGENT_CAPABILITIES:
         return AGENT_CAPABILITIES[aid]
@@ -289,7 +540,7 @@ def parse_nl_preference(nl_text: str, pool: set[str] | None = None) -> dict:
         }
 
     clauses = [c.strip() for c in re.split(r"[，,；;。\n]+", clean) if c.strip()]
-    for clause in clauses[:12]:
+    for clause in clauses[:40]:
         agents = _detect_mentioned_agents(clause, pool)
         if not agents:
             continue
@@ -521,6 +772,25 @@ def resolve_route(
     domain = feat["domain"]
     complexity = feat["complexity"]
     lane_key = _domain_to_lane_key(domain)
+
+    # 0) Custom Skill-driven model-pool dispatch profile (kind == "skill_dispatch")
+    if policy.get("kind") == "skill_dispatch":
+        sd_res = _resolve_skill_dispatch_route(
+            db,
+            text=text,
+            flow=flow,
+            stage=stage,
+            stage_kind=stage_kind,
+            line=line,
+            pool_set=pool_set,
+            peers=peers,
+            domain=domain,
+            complexity=complexity,
+            policy=policy,
+            stage_spec=stage_spec,
+        )
+        if sd_res is not None:
+            return sd_res
 
     # 1) Explicit capability lane override (when user pinned a domain lane)
     lane_target = str(lane_ov.get(lane_key) or "auto").strip()
@@ -794,7 +1064,9 @@ def simulate_routing(
         )
         aid = res["agent"]
         st_mp = {}
-        if st_spec and isinstance(st_spec.get("model_params"), dict) and st_spec.get("model_params") and (st_spec.get("agent") == aid or st_spec.get("agent") == "auto"):
+        if isinstance(res.get("model_params"), dict) and res.get("model_params"):
+            st_mp = providers.compact_model_params(res.get("model_params"))
+        elif st_spec and isinstance(st_spec.get("model_params"), dict) and st_spec.get("model_params") and (st_spec.get("agent") == aid or st_spec.get("agent") == "auto"):
             st_mp = providers.compact_model_params(st_spec.get("model_params"))
         elif policy.get("mode") == "role":
             pol_stages = list(policy.get("stages") or [])
@@ -825,7 +1097,8 @@ def simulate_routing(
             "reason": res["reason"],
         })
 
-    parsed_nl = parse_nl_preference(str(policy.get("nl_preference") or ""), pool or None)
+    nl_src = str(policy.get("dispatch_skill") or "") if policy.get("kind") == "skill_dispatch" else str(policy.get("nl_preference") or "")
+    parsed_nl = parse_nl_preference(nl_src, pool or None)
     return {
         "text": clean_text,
         "domain": domain,
