@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -38,6 +39,88 @@ enum VeecoPalette {
     static let info = Color(red: 0.16, green: 0.46, blue: 0.88)
     static let warn = Color(red: 0.85, green: 0.49, blue: 0.06)
     static let danger = Color(red: 0.84, green: 0.24, blue: 0.24)
+
+    // Editorial Markdown reading tokens (PC Codex-parity hierarchy in Light & Dark)
+    static let proseInk = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.902, green: 0.902, blue: 0.918, alpha: 1.0) // #E6E6EA
+            : UIColor(red: 0.125, green: 0.141, blue: 0.165, alpha: 1.0) // #20242A
+    })
+    static let proseSubInk = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.780, green: 0.792, blue: 0.824, alpha: 1.0) // #C7CAD2
+            : UIColor(red: 0.294, green: 0.333, blue: 0.388, alpha: 1.0) // #4B5563
+    })
+    static let inlineCodeBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.085)
+            : UIColor.black.withAlphaComponent(0.052)
+    })
+    static let inlineCodeFg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.902, green: 0.902, blue: 0.918, alpha: 1.0)
+            : UIColor(red: 0.118, green: 0.157, blue: 0.220, alpha: 1.0)
+    })
+    static let codeRouteFg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.620, green: 0.812, blue: 0.961, alpha: 1.0)
+            : UIColor(red: 0.141, green: 0.306, blue: 0.451, alpha: 1.0)
+    })
+    static let codeRouteBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 0.13)
+            : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 0.065)
+    })
+    static let codeCmdFg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.925, green: 0.882, blue: 0.788, alpha: 1.0)
+            : UIColor(red: 0.333, green: 0.286, blue: 0.212, alpha: 1.0)
+    })
+    static let codeCmdBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.085)
+            : UIColor(red: 0.471, green: 0.376, blue: 0.235, alpha: 0.065)
+    })
+    static let codePathFg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.855, green: 0.835, blue: 0.918, alpha: 1.0)
+            : UIColor(red: 0.282, green: 0.251, blue: 0.361, alpha: 1.0)
+    })
+    static let codePathBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.085)
+            : UIColor(red: 0.345, green: 0.282, blue: 0.471, alpha: 0.06)
+    })
+    static let codeOkFg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.659, green: 0.910, blue: 0.769, alpha: 1.0)
+            : UIColor(red: 0.125, green: 0.369, blue: 0.275, alpha: 1.0)
+    })
+    static let codeOkBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 0.13)
+            : UIColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.095)
+    })
+    static let fileRefFg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.420, green: 0.678, blue: 0.980, alpha: 1.0)
+            : UIColor(red: 0.118, green: 0.294, blue: 0.725, alpha: 1.0)
+    })
+    static let fileRefBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.310, green: 0.561, blue: 0.941, alpha: 0.14)
+            : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 0.07)
+    })
+    static let cmdStripBg = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.06)
+            : UIColor(red: 0.961, green: 0.965, blue: 0.973, alpha: 1.0)
+    })
+    static let cmdStripBorder = Color(uiColor: UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.10)
+            : UIColor.black.withAlphaComponent(0.075)
+    })
 }
 
 enum SemanticTone {
@@ -88,14 +171,89 @@ enum Haptics {
 
 // MARK: - Reusable Native Components
 
+struct LivePulseDot: View {
+    let color: Color
+    var size: CGFloat = 7
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
+
+    var body: some View {
+        ZStack {
+            if !reduceMotion {
+                Circle()
+                    .fill(color.opacity(0.35))
+                    .frame(width: size, height: size)
+                    .scaleEffect(pulsing ? 2.0 : 1.0)
+                    .opacity(pulsing ? 0.0 : 0.85)
+            }
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+        }
+        .frame(width: size + 4, height: size + 4)
+        .onAppear {
+            guard !reduceMotion, !pulsing else { return }
+            withAnimation(.easeOut(duration: 1.45).repeatForever(autoreverses: false)) {
+                pulsing = true
+            }
+        }
+    }
+}
+
+struct TaskStatusIconView: View {
+    enum Style {
+        case circleBadge(size: CGFloat = 32, iconSize: CGFloat = 14)
+        case plain(size: CGFloat = 24, iconSize: CGFloat = 17)
+    }
+
+    let task: TaskSummary
+    var style: Style = .plain()
+
+    var body: some View {
+        switch style {
+        case .circleBadge(let size, let iconSize):
+            ZStack {
+                Circle()
+                    .fill(task.statusTone.pillBackground)
+                    .frame(width: size, height: size)
+                if task.isRunning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(VeecoPalette.info)
+                } else {
+                    Image(systemName: task.statusSymbol)
+                        .font(.system(size: iconSize, weight: .semibold))
+                        .foregroundStyle(task.statusTone == .neutral ? Color.secondary : task.statusTone.color)
+                }
+            }
+        case .plain(let size, let iconSize):
+            Group {
+                if task.isRunning {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(VeecoPalette.info)
+                } else {
+                    Image(systemName: task.statusSymbol)
+                        .font(.system(size: iconSize, weight: .medium))
+                        .foregroundStyle(task.statusTone == .neutral ? Color.secondary : task.statusTone.color)
+                }
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
 struct StatusPill: View {
     let text: String
     let tone: SemanticTone
     var showDot: Bool = false
+    var isLive: Bool = false
 
     var body: some View {
-        HStack(spacing: 5) {
-            if showDot {
+        HStack(spacing: isLive ? 4 : 5) {
+            if isLive {
+                LivePulseDot(color: tone.color, size: 6)
+            } else if showDot {
                 Circle()
                     .fill(tone.color)
                     .frame(width: 6, height: 6)
@@ -181,6 +339,49 @@ struct SecondaryCapsuleButton: View {
     }
 }
 
+// MARK: - Inline Native Search Bar (Zero NavigationBar/RefreshControl Layout Glitch on iOS 26)
+
+struct VeecoSearchBar: View {
+    @Binding var text: String
+    var prompt: String
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            TextField(prompt, text: $text)
+                .font(.system(size: 16))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isFocused)
+
+            if !text.isEmpty {
+                Button {
+                    Haptics.light()
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(Color(.secondarySystemFill).opacity(0.75), in: Capsule())
+        .contentShape(Capsule())
+        .onTapGesture {
+            isFocused = true
+        }
+    }
+}
+
 // MARK: - Unified Floating Composer Chrome (Apple-Native Elevated Card, Concentric Corners)
 
 struct VeecoComposerShell<Content: View>: View {
@@ -235,20 +436,268 @@ struct VeecoComposerShell<Content: View>: View {
     }
 }
 
-struct ComposerInlineSelector: View {
-    let icon: String
-    let label: String
-    var highlighted: Bool = false
+// MARK: - Veeco Brand Mark & Vendor Icons
+
+/// Official Veeco origami "V" silhouette (parity with Web `ICONS.logo`, 24x24 viewBox, even-odd fill).
+struct VeecoBrandShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24.0
+        let sy = rect.height / 24.0
+        let ox = rect.minX
+        let oy = rect.minY
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * sx, y: oy + y * sy)
+        }
+
+        var path = Path()
+        // Outer origami V silhouette
+        path.move(to: pt(3.8, 6.2))
+        path.addLine(to: pt(7.9, 6.2))
+        path.addCurve(to: pt(9.5, 7.2), control1: pt(8.6, 6.2), control2: pt(9.2, 6.6))
+        path.addLine(to: pt(12.4, 13.7))
+        path.addLine(to: pt(15.4, 9.2))
+        path.addLine(to: pt(15.4, 4.5))
+        path.addCurve(to: pt(17.4, 3.4), control1: pt(15.4, 3.4), control2: pt(16.5, 2.8))
+        path.addLine(to: pt(21.3, 6.1))
+        path.addCurve(to: pt(21.8, 8.0), control1: pt(21.9, 6.5), control2: pt(22.1, 7.3))
+        path.addLine(to: pt(16.0, 19.8))
+        path.addCurve(to: pt(14.1, 21.0), control1: pt(15.6, 20.5), control2: pt(14.9, 21.0))
+        path.addLine(to: pt(9.7, 21.0))
+        path.addCurve(to: pt(7.8, 19.8), control1: pt(8.9, 21.0), control2: pt(8.2, 20.5))
+        path.addLine(to: pt(2.3, 8.4))
+        path.addCurve(to: pt(3.8, 6.2), control1: pt(1.8, 7.3), control2: pt(2.6, 6.2))
+        path.closeSubpath()
+
+        // Inner origami fold crease (cut out via even-odd fill)
+        path.move(to: pt(21.5, 7.2))
+        path.addLine(to: pt(15.7, 9.6))
+        path.addLine(to: pt(9.7, 20.5))
+        path.addLine(to: pt(16.2, 10.6))
+        path.closeSubpath()
+
+        return path
+    }
+}
+
+/// Plan A minimalist unboxed Veeco origami V brand mark (matches Web `.agent-hero-mark`).
+struct VeecoBrandMark: View {
+    var size: CGFloat = 44
+    var color: Color? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var resolvedColor: Color {
+        if let color { return color }
+        return colorScheme == .dark
+            ? Color(red: 0.957, green: 0.957, blue: 0.961).opacity(0.88) // #F4F4F5 @ 88%
+            : Color(red: 0.165, green: 0.165, blue: 0.165).opacity(0.86) // #2A2A2A @ 86%
+    }
 
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(highlighted ? Color.primary : Color.secondary)
+        VeecoBrandShape()
+            .fill(resolvedColor, style: FillStyle(eoFill: true))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Warm-ivory / dark-charcoal bordered squircle badge housing the Veeco origami V (echoes AppIcon).
+struct VeecoBrandBadge: View {
+    var size: CGFloat = 54
+    var cornerRadius: CGFloat = 15
+    var iconSize: CGFloat? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var fillColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.118, green: 0.118, blue: 0.133) // #1E1E22
+            : Color(red: 1.0, green: 0.996, blue: 0.988)   // #FFFEFC (matches AppIcon-1024)
+    }
+
+    private var strokeColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.11)
+            : Color.black.opacity(0.08)
+    }
+
+    private var glyphColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.957, green: 0.957, blue: 0.961) // #F4F4F5
+            : Color(red: 0.165, green: 0.165, blue: 0.165) // #2A2A2A (matches AppIcon-1024)
+    }
+
+    var body: some View {
+        let resolvedIconSize = iconSize ?? round(size * 0.56)
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(fillColor)
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(strokeColor, lineWidth: 0.75)
+                )
+                .shadow(
+                    color: colorScheme == .dark ? .clear : Color.black.opacity(0.045),
+                    radius: 4,
+                    x: 0,
+                    y: 1.5
+                )
+            VeecoBrandMark(size: resolvedIconSize, color: glyphColor)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+enum AgentVendorGlyph: Equatable {
+    case asset(name: String, isMonochrome: Bool)
+    case symbol(name: String)
+
+    static func resolve(agent: String, hint: String = "") -> AgentVendorGlyph {
+        let trimmed = agent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        if lower.isEmpty || lower == "auto" || lower.hasPrefix("route:") {
+            return .symbol(name: "sparkles")
+        }
+        if lower == "chat" {
+            return .symbol(name: "bubble.left")
+        }
+        if lower == "local" {
+            return .symbol(name: "laptopcomputer")
+        }
+
+        let isCLI = lower.hasPrefix("cli:")
+        let stripped = isCLI ? String(lower.dropFirst(4)) : lower
+        if stripped == "claude" {
+            return .asset(name: "vendor_claudecode", isMonochrome: false)
+        }
+        if stripped == "gemini_cli" {
+            return .asset(name: "vendor_geminicli", isMonochrome: false)
+        }
+        if stripped == "codex" {
+            return .asset(name: "vendor_openai", isMonochrome: true)
+        }
+        if stripped == "antigravity" {
+            return .asset(name: "vendor_antigravity", isMonochrome: false)
+        }
+
+        let searchBase: String
+        if lower.hasPrefix("model:") {
+            let body = String(lower.dropFirst(6))
+            searchBase = "\(body) \(hint.lowercased())"
+        } else {
+            searchBase = "\(stripped) \(hint.lowercased())"
+        }
+
+        if let matched = matchVendor(in: searchBase) {
+            return matched
+        }
+        return .symbol(name: isCLI ? "terminal" : "cpu")
+    }
+
+    private static func matchVendor(in s: String) -> AgentVendorGlyph? {
+        func hasWord(_ pattern: String) -> Bool {
+            s.range(of: pattern, options: .regularExpression) != nil
+        }
+
+        if hasWord(#"\b(claudecode|claude-code|claude_code)\b"#) { return .asset(name: "vendor_claudecode", isMonochrome: false) }
+        if hasWord(#"\b(claude|anthropic)\b"#) { return .asset(name: "vendor_claude", isMonochrome: false) }
+        if hasWord(#"\b(openai|codex|chatgpt)\b|gpt[-_0-9]|(?:^|\s)o[134](?:-|\s|$)"#) { return .asset(name: "vendor_openai", isMonochrome: true) }
+        if hasWord(#"\b(grok|grokbot|xai)\b|x\.ai"#) { return .asset(name: "vendor_grok", isMonochrome: true) }
+        if s.contains("deepseek") { return .asset(name: "vendor_deepseek", isMonochrome: false) }
+        if s.contains("qwen") || s.contains("dashscope") || s.contains("tongyi") || s.contains("通义") { return .asset(name: "vendor_qwen", isMonochrome: false) }
+        if hasWord(#"\bgemini_cli\b|\bgeminicli\b"#) { return .asset(name: "vendor_geminicli", isMonochrome: false) }
+        if s.contains("gemini") { return .asset(name: "vendor_gemini", isMonochrome: false) }
+        if s.contains("antigravity") || hasWord(#"\bagy\b"#) { return .asset(name: "vendor_antigravity", isMonochrome: false) }
+        if s.contains("kimi") || s.contains("moonshot") { return .asset(name: "vendor_kimi", isMonochrome: false) }
+        if s.contains("chatglm") || s.contains("zhipu") || hasWord(#"\bglm\b"#) { return .asset(name: "vendor_chatglm", isMonochrome: false) }
+        if s.contains("ollama") || s.contains("11434") { return .asset(name: "vendor_ollama", isMonochrome: true) }
+        if s.contains("llama") || hasWord(#"\bmeta\b"#) { return .asset(name: "vendor_meta", isMonochrome: false) }
+        if hasWord(#"\b(cursor_agent|cursor-agent|cursor)\b"#) { return .asset(name: "vendor_cursor", isMonochrome: true) }
+        if hasWord(#"\bhermes\b"#) { return .asset(name: "vendor_hermes", isMonochrome: false) }
+        if hasWord(#"\bopenclaw\b"#) { return .asset(name: "vendor_openclaw", isMonochrome: false) }
+        if hasWord(#"\bopencode\b"#) { return .asset(name: "vendor_opencode", isMonochrome: true) }
+        if hasWord(#"\baider\b"#) { return .asset(name: "vendor_aider", isMonochrome: true) }
+        if hasWord(#"\bamp\b"#) { return .asset(name: "vendor_amp", isMonochrome: true) }
+        if hasWord(#"\bcline\b"#) { return .asset(name: "vendor_cline", isMonochrome: true) }
+        if hasWord(#"\bgoose\b"#) { return .asset(name: "vendor_goose", isMonochrome: true) }
+        if hasWord(#"\bkiro\b"#) { return .asset(name: "vendor_kiro", isMonochrome: true) }
+        if hasWord(#"\bcrush\b"#) { return .asset(name: "vendor_crush", isMonochrome: true) }
+        if hasWord(#"\b(droid|factory[-_ ]?droid)\b"#) { return .asset(name: "vendor_droid", isMonochrome: true) }
+        if hasWord(#"\bcopilot\b"#) { return .asset(name: "vendor_copilot", isMonochrome: true) }
+        if hasWord(#"\bqoder\b"#) { return .asset(name: "vendor_qoder", isMonochrome: true) }
+        if hasWord(#"\b(pi|pi_coding|pi-coding)\b"#) { return .asset(name: "vendor_pi", isMonochrome: true) }
+        return nil
+    }
+}
+
+struct AgentVendorIcon: View {
+    let agent: String
+    var hint: String = ""
+    var size: CGFloat = 13.5
+    var monochromeTint: Color = .secondary
+
+    var body: some View {
+        switch AgentVendorGlyph.resolve(agent: agent, hint: hint) {
+        case .asset(let name, let isMonochrome):
+            if isMonochrome {
+                Image(name)
+                    .renderingMode(.template)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .foregroundStyle(monochromeTint)
+            } else {
+                Image(name)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+            }
+        case .symbol(let symbolName):
+            Image(systemName: symbolName)
+                .font(.system(size: max(10.5, size - 2.0), weight: .medium))
+                .foregroundStyle(monochromeTint)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+struct ComposerSymbolIcon: View {
+    let systemName: String
+    let highlighted: Bool
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(highlighted ? Color.primary : Color.secondary)
+    }
+}
+
+struct ComposerInlineSelector<Leading: View>: View {
+    let label: String
+    var highlighted: Bool = false
+    var showBadgeDot: Bool = false
+    var maxLabelWidth: CGFloat? = nil
+    @ViewBuilder let leading: () -> Leading
+
+    var body: some View {
+        HStack(spacing: 4) {
+            leading()
             Text(label)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(highlighted ? Color.primary : Color.primary.opacity(0.84))
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: maxLabelWidth, alignment: .leading)
+            if showBadgeDot {
+                Circle()
+                    .fill(VeecoPalette.info)
+                    .frame(width: 4.5, height: 4.5)
+            }
             Image(systemName: "chevron.down")
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(.tertiary)
@@ -260,6 +709,22 @@ struct ComposerInlineSelector: View {
             in: Capsule()
         )
         .contentShape(Capsule())
+    }
+}
+
+extension ComposerInlineSelector where Leading == ComposerSymbolIcon {
+    init(
+        icon: String,
+        label: String,
+        highlighted: Bool = false,
+        showBadgeDot: Bool = false,
+        maxLabelWidth: CGFloat? = nil
+    ) {
+        self.label = label
+        self.highlighted = highlighted
+        self.showBadgeDot = showBadgeDot
+        self.maxLabelWidth = maxLabelWidth
+        self.leading = { ComposerSymbolIcon(systemName: icon, highlighted: highlighted) }
     }
 }
 
@@ -348,13 +813,214 @@ enum KeyboardHelper {
     }
 }
 
+// MARK: - Pull-to-Refresh Stabilizer (Prevents iOS ScrollView / UIRefreshControl Stuck Offset)
+
+private struct ScrollViewRefreshSnapBackView: UIViewRepresentable {
+    let completionTick: Int
+
+    final class Coordinator {
+        var lastCompletionTick: Int = 0
+        var pendingWork: DispatchWorkItem?
+        weak var cachedScrollView: UIScrollView?
+
+        deinit {
+            pendingWork?.cancel()
+        }
+
+        @MainActor
+        func scheduleSnapBack(from anchor: UIView, attempt: Int = 0, delay: TimeInterval = 0.12) {
+            pendingWork?.cancel()
+            guard attempt < 26 else { return }
+
+            let work = DispatchWorkItem { [weak self, weak anchor] in
+                guard let self, let anchor, anchor.window != nil else { return }
+                Task { @MainActor in
+                    self.performSnapBackCheck(from: anchor, attempt: attempt)
+                }
+            }
+            pendingWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+
+        @MainActor
+        private func performSnapBackCheck(from anchor: UIView, attempt: Int) {
+            guard let scrollView = resolveScrollView(from: anchor) else { return }
+
+            // Never fight the user while their finger is still dragging or tracking.
+            if scrollView.isTracking || scrollView.isDragging {
+                scheduleSnapBack(from: anchor, attempt: attempt + 1, delay: 0.12)
+                return
+            }
+
+            // If SwiftUI's async refresh action already completed but UIRefreshControl is still spinning,
+            // explicitly end it and re-check once the top inset collapses.
+            if let rc = scrollView.refreshControl, rc.isRefreshing {
+                rc.endRefreshing()
+                scheduleSnapBack(from: anchor, attempt: attempt + 1, delay: 0.14)
+                return
+            }
+
+            // Give natural deceleration a moment before snapping back.
+            if scrollView.isDecelerating && attempt < 8 {
+                scheduleSnapBack(from: anchor, attempt: attempt + 1, delay: 0.12)
+                return
+            }
+
+            let restingTopY = -scrollView.adjustedContentInset.top
+            if scrollView.contentOffset.y < restingTopY - 1.5 {
+                scrollView.setContentOffset(
+                    CGPoint(x: scrollView.contentOffset.x, y: restingTopY),
+                    animated: true
+                )
+                // Re-verify once after the collapse animation in case large-title adjustedContentInset shifted.
+                if attempt < 22 {
+                    scheduleSnapBack(from: anchor, attempt: 22, delay: 0.36)
+                }
+            }
+        }
+
+        @MainActor
+        private func resolveScrollView(from anchor: UIView) -> UIScrollView? {
+            if let cached = cachedScrollView, cached.window != nil {
+                return cached
+            }
+
+            // 1. Check ancestors first (if hosted inside a ScrollView/List cell).
+            var cursor = anchor.superview
+            var ancestorFallback: UIScrollView?
+            var depth = 0
+            while let current = cursor, depth < 10 {
+                if let sv = current as? UIScrollView {
+                    if sv.refreshControl != nil {
+                        cachedScrollView = sv
+                        return sv
+                    }
+                    if ancestorFallback == nil && sv.bounds.height > 120 {
+                        ancestorFallback = sv
+                    }
+                }
+                cursor = current.superview
+                depth += 1
+            }
+            if let ancestorFallback {
+                cachedScrollView = ancestorFallback
+                return ancestorFallback
+            }
+
+            // 2. Search sibling / hosting container subviews (when attached via `.background(...)` on ScrollView/List).
+            var container: UIView = anchor
+            for _ in 0..<5 {
+                guard let parent = container.superview else { break }
+                container = parent
+                if let found = findRefreshableScrollView(in: container) {
+                    cachedScrollView = found
+                    return found
+                }
+            }
+            return nil
+        }
+
+        @MainActor
+        private func findRefreshableScrollView(in root: UIView) -> UIScrollView? {
+            var queue: [UIView] = [root]
+            var fallback: UIScrollView?
+            while !queue.isEmpty {
+                let node = queue.removeFirst()
+                if let sv = node as? UIScrollView {
+                    if sv.refreshControl != nil {
+                        return sv
+                    }
+                    if fallback == nil && (sv.alwaysBounceVertical || sv.bounds.height > 200) && sv.bounds.height > 120 {
+                        fallback = sv
+                    }
+                }
+                queue.append(contentsOf: node.subviews)
+            }
+            return fallback
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if completionTick != context.coordinator.lastCompletionTick {
+            context.coordinator.lastCompletionTick = completionTick
+            context.coordinator.scheduleSnapBack(from: uiView, attempt: 0, delay: 0.12)
+        }
+    }
+}
+
+private struct VeecoRefreshableModifier: ViewModifier {
+    let minimumDuration: TimeInterval
+    let action: @MainActor () async -> Void
+
+    @State private var completionTick: Int = 0
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                ScrollViewRefreshSnapBackView(completionTick: completionTick)
+                    .allowsHitTesting(false)
+            )
+            .refreshable {
+                let start = ContinuousClock.now
+                defer {
+                    completionTick &+= 1
+                }
+                // Run in an unstructured task so SwiftUI re-renders during pull-to-refresh
+                // cannot cancel the refresh mid-flight and leave UIRefreshControl desynced.
+                await Task { @MainActor in
+                    await action()
+                }.value
+
+                let elapsed = start.duration(to: .now)
+                let minVisible = Duration.seconds(minimumDuration)
+                if elapsed < minVisible {
+                    try? await Task.sleep(for: minVisible - elapsed)
+                }
+            }
+    }
+}
+
 extension View {
+    func veecoRefreshable(
+        minimumDuration: TimeInterval = 0.36,
+        action: @escaping @MainActor () async -> Void
+    ) -> some View {
+        modifier(VeecoRefreshableModifier(minimumDuration: minimumDuration, action: action))
+    }
+
     func dismissKeyboardOnTap() -> some View {
         self.simultaneousGesture(
             TapGesture().onEnded {
                 KeyboardHelper.dismiss()
             }
         )
+    }
+
+    /// Starts long conversation streams at the exact bottom without layout jump,
+    /// while keeping short conversations aligned cleanly at the top (iOS 18+).
+    func initialBottomScrollAnchor() -> some View {
+        modifier(InitialBottomScrollAnchorModifier())
+    }
+}
+
+private struct InitialBottomScrollAnchorModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            content
+        }
     }
 }
 
@@ -1138,18 +1804,105 @@ struct ImageLightboxSheet: View {
     }
 }
 
+struct VideoPlayerPresentation: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let path: String
+}
+
+struct AuthenticatedVideoPlayerSheet: View {
+    let presentation: VideoPlayerPresentation
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var isLoading = true
+    @State private var errorMessage = ""
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let player {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea(edges: .bottom)
+                        .onAppear {
+                            player.play()
+                        }
+                        .onDisappear {
+                            player.pause()
+                        }
+                } else if isLoading {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(.white)
+                        Text("正在加载视频…")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        Image(systemName: "video.slash")
+                            .font(.largeTitle)
+                            .foregroundStyle(.white.opacity(0.65))
+                        Text(errorMessage.isEmpty ? "视频暂时无法加载" : errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button("重试") {
+                            Task { await loadVideo() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            .navigationTitle(presentation.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .task(id: presentation.id) {
+                await loadVideo()
+            }
+        }
+    }
+
+    private func loadVideo() async {
+        isLoading = true
+        errorMessage = ""
+        do {
+            let localURL = try await store.api.downloadAuthenticatedFile(
+                path: presentation.path,
+                filename: presentation.title
+            )
+            player = AVPlayer(url: localURL)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+}
+
 struct MessageAttachmentsView: View {
     let attachments: [UploadedAttachment]
     var alignRight: Bool = true
     var galleryImages: [GalleryImageItem]? = nil
     @State private var imageGallery: ImageGalleryPresentation?
+    @State private var videoPlayer: VideoPlayerPresentation?
 
     private var imageAttachments: [UploadedAttachment] {
         attachments.filter(\.isImage)
     }
 
+    private var videoAttachments: [UploadedAttachment] {
+        attachments.filter(\.isVideo)
+    }
+
     private var fileAttachments: [UploadedAttachment] {
-        attachments.filter { !$0.isImage }
+        attachments.filter { !$0.isImage && !$0.isVideo }
     }
 
     private func openPreview(for att: UploadedAttachment) {
@@ -1202,6 +1955,59 @@ struct MessageAttachmentsView: View {
                 }
             }
 
+            if !videoAttachments.isEmpty {
+                VStack(alignment: alignRight ? .trailing : .leading, spacing: 6) {
+                    ForEach(videoAttachments) { att in
+                        Button {
+                            Haptics.light()
+                            videoPlayer = VideoPlayerPresentation(id: att.id, title: att.filename, path: att.resolvedPath)
+                        } label: {
+                            ZStack {
+                                if let poster = att.posterPath {
+                                    AuthenticatedRemoteImage(path: poster, contentMode: .fill)
+                                } else {
+                                    LinearGradient(
+                                        colors: [Color(.secondarySystemFill), Color(.tertiarySystemFill)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                    Image(systemName: "video.fill")
+                                        .font(.title2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Circle()
+                                    .fill(Color.black.opacity(0.6))
+                                    .frame(width: 40, height: 40)
+                                    .overlay(
+                                        Image(systemName: "play.fill")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .offset(x: 1)
+                                    )
+                            }
+                            .frame(width: 190, height: 124)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(alignment: .bottomTrailing) {
+                                if let dur = att.formattedDuration {
+                                    Text(dur)
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.black.opacity(0.68), in: Capsule())
+                                        .padding(7)
+                                }
+                            }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.6)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             if !fileAttachments.isEmpty {
                 VStack(alignment: alignRight ? .trailing : .leading, spacing: 4) {
                     ForEach(fileAttachments) { att in
@@ -1228,27 +2034,87 @@ struct MessageAttachmentsView: View {
         .fullScreenCover(item: $imageGallery) { presentation in
             ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
         }
+        .fullScreenCover(item: $videoPlayer) { presentation in
+            AuthenticatedVideoPlayerSheet(presentation: presentation)
+        }
+    }
+}
+
+struct UploadingPhotoItem: Identifiable {
+    let id: UUID
+    var preview: UIImage?
+    var isVideo: Bool
+
+    init(id: UUID = UUID(), preview: UIImage? = nil, isVideo: Bool = false) {
+        self.id = id
+        self.preview = preview
+        self.isVideo = isVideo
     }
 }
 
 struct ComposerAttachmentsStrip: View {
     let attachments: [UploadedAttachment]
     let isUploading: Bool
+    var uploadingItems: [UploadingPhotoItem] = []
     var horizontalPadding: CGFloat = 12
     let onRemove: (String) -> Void
     @State private var imageGallery: ImageGalleryPresentation?
+    @State private var videoPlayer: VideoPlayerPresentation?
 
     private var imageAttachments: [UploadedAttachment] {
         attachments.filter(\.isImage)
     }
 
     var body: some View {
-        if !attachments.isEmpty || isUploading {
+        if !attachments.isEmpty || isUploading || !uploadingItems.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(attachments) { att in
                         ZStack(alignment: .topTrailing) {
-                            if att.isImage {
+                            if att.isVideo {
+                                Button {
+                                    Haptics.light()
+                                    videoPlayer = VideoPlayerPresentation(id: att.id, title: att.filename, path: att.resolvedPath)
+                                } label: {
+                                    ZStack {
+                                        if let poster = att.posterPath {
+                                            AuthenticatedRemoteImage(path: poster, contentMode: .fill)
+                                        } else {
+                                            Color(.tertiarySystemFill)
+                                            Image(systemName: "video.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Circle()
+                                            .fill(Color.black.opacity(0.62))
+                                            .frame(width: 22, height: 22)
+                                            .overlay(
+                                                Image(systemName: "play.fill")
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .offset(x: 0.5)
+                                            )
+                                    }
+                                    .frame(width: 58, height: 50)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if let dur = att.formattedDuration {
+                                            Text(dur)
+                                                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                                .padding(3)
+                                        }
+                                    }
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(VeecoPalette.separator, lineWidth: 0.6)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            } else if att.isImage {
                                 Button {
                                     Haptics.light()
                                     let items = imageAttachments.map {
@@ -1297,7 +2163,41 @@ struct ComposerAttachmentsStrip: View {
                         .padding(.top, 6)
                     }
 
-                    if isUploading {
+                    if !uploadingItems.isEmpty {
+                        ForEach(uploadingItems) { item in
+                            ZStack {
+                                if let preview = item.preview {
+                                    Image(uiImage: preview)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                        .frame(width: item.isVideo ? 58 : 50, height: 50)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(Color.black.opacity(0.32))
+                                        )
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .tint(.white)
+                                } else {
+                                    VStack(spacing: 3) {
+                                        ProgressView().controlSize(.small)
+                                        Text(item.isVideo ? "传视频" : "上传中")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .frame(width: item.isVideo ? 58 : 50, height: 50)
+                                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+                            .frame(width: item.isVideo ? 58 : 50, height: 50)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.6)
+                            )
+                            .padding(.top, 6)
+                        }
+                    } else if isUploading {
                         VStack(spacing: 3) {
                             ProgressView().controlSize(.small)
                             Text("上传中")
@@ -1320,30 +2220,413 @@ struct ComposerAttachmentsStrip: View {
             .fullScreenCover(item: $imageGallery) { presentation in
                 ImageGalleryLightbox(items: presentation.items, initialID: presentation.initialID)
             }
+            .fullScreenCover(item: $videoPlayer) { presentation in
+                AuthenticatedVideoPlayerSheet(presentation: presentation)
+            }
         }
     }
 }
 
-// MARK: - Rich Native Markdown Renderer (Headings, Lists, Tables, Quotes, Code, Inline)
+struct ComposerEngineModelMenu: View {
+    let activeAgent: String
+    let engines: [String]
+    let spec: AgentModelSpec?
+    @Binding var params: ModelParams
+    let agentFullName: (String) -> String
+    let onSelectAgent: (String) -> Void
+    var maxLabelWidth: CGFloat = 96
 
-struct MarkdownContentView: View {
+    private var shortAgentLabel: String {
+        TextClean.compactAgentDisplayName(activeAgent, label: spec?.label)
+    }
+
+    private var effectiveModelID: String {
+        guard let spec else { return params.model }
+        return params.model.isEmpty ? spec.effectiveDefaultModel : params.model
+    }
+
+    private var effectiveEffort: String {
+        guard let spec else { return params.effort }
+        return params.effort.isEmpty
+            ? (spec.effort.isEmpty ? spec.localDefaultEffort : spec.effort)
+            : params.effort
+    }
+
+    private var effectiveSpeed: String {
+        guard let spec else { return params.speed }
+        return params.speed.isEmpty
+            ? (spec.speed.isEmpty ? spec.localDefaultSpeed : spec.speed)
+            : params.speed
+    }
+
+    private var hasCustomOverride: Bool {
+        guard let spec else { return false }
+        let defaultEffort = spec.effort.isEmpty ? spec.localDefaultEffort : spec.effort
+        let defaultSpeed = spec.speed.isEmpty ? spec.localDefaultSpeed : spec.speed
+        let modelChanged = !params.model.isEmpty && params.model != spec.effectiveDefaultModel
+        let effortChanged = !params.effort.isEmpty && params.effort != defaultEffort
+        let speedChanged = !params.speed.isEmpty && params.speed != defaultSpeed
+        return modelChanged || effortChanged || speedChanged
+    }
+
+    private var currentModelDisplay: String {
+        guard let spec else { return "默认" }
+        let m = effectiveModelID
+        guard !m.isEmpty else { return "默认" }
+        let matched = spec.models.first(where: { $0.id == m })?.label
+        return TextClean.compactModelDisplayName(m, label: matched, maxLength: 24)
+    }
+
+    private var currentEffortDisplay: String {
+        effectiveEffort.isEmpty ? "默认" : TextClean.effortDisplayName(effectiveEffort)
+    }
+
+    private var currentSpeedDisplay: String {
+        effectiveSpeed.isEmpty ? "默认" : TextClean.speedDisplayName(effectiveSpeed)
+    }
+
+    var body: some View {
+        Menu {
+            if let spec, spec.hasSelectableOptions {
+                Section("\(agentFullName(activeAgent)) · 模型与参数") {
+                    if !spec.models.isEmpty {
+                        Menu {
+                            Button {
+                                params.model = ""
+                                Haptics.selection()
+                            } label: {
+                                let defLabel = spec.effectiveDefaultModel.isEmpty
+                                    ? "默认"
+                                    : "默认 (\(TextClean.compactModelDisplayName(spec.effectiveDefaultModel, maxLength: 22)))"
+                                Label(defLabel, systemImage: params.model.isEmpty ? "checkmark" : "circle")
+                            }
+                            ForEach(spec.models) { choice in
+                                Button {
+                                    params.model = choice.id
+                                    Haptics.selection()
+                                } label: {
+                                    Label(choice.label, systemImage: params.model == choice.id ? "checkmark" : "cpu")
+                                }
+                            }
+                        } label: {
+                            Label("模型", systemImage: "cpu")
+                            Text(currentModelDisplay)
+                        }
+                    }
+
+                    if !spec.capabilities.efforts.isEmpty {
+                        Menu {
+                            Button {
+                                params.effort = ""
+                                Haptics.selection()
+                            } label: {
+                                Label("默认思考深度", systemImage: params.effort.isEmpty ? "checkmark" : "circle")
+                            }
+                            ForEach(spec.capabilities.efforts, id: \.self) { eff in
+                                Button {
+                                    params.effort = eff
+                                    Haptics.selection()
+                                } label: {
+                                    Label(TextClean.effortDisplayName(eff), systemImage: params.effort == eff ? "checkmark" : "brain")
+                                }
+                            }
+                        } label: {
+                            Label("思考深度", systemImage: "brain")
+                            Text(currentEffortDisplay)
+                        }
+                    }
+
+                    if !spec.capabilities.speeds.isEmpty {
+                        Menu {
+                            Button {
+                                params.speed = ""
+                                Haptics.selection()
+                            } label: {
+                                Label("默认速度", systemImage: params.speed.isEmpty ? "checkmark" : "circle")
+                            }
+                            ForEach(spec.capabilities.speeds, id: \.self) { spd in
+                                Button {
+                                    params.speed = spd
+                                    Haptics.selection()
+                                } label: {
+                                    Label(
+                                        TextClean.speedDisplayName(spd),
+                                        systemImage: params.speed == spd ? "checkmark" : "gauge.with.dots.needle.67percent"
+                                    )
+                                }
+                            }
+                        } label: {
+                            Label("推理速度", systemImage: "gauge.with.dots.needle.67percent")
+                            Text(currentSpeedDisplay)
+                        }
+                    }
+                }
+            }
+
+            Section("执行引擎") {
+                ForEach(engines, id: \.self) { eng in
+                    let displayName = agentFullName(eng)
+                    Toggle(isOn: Binding(
+                        get: { activeAgent == eng },
+                        set: { selected in
+                            if selected {
+                                onSelectAgent(eng)
+                                Haptics.selection()
+                            }
+                        }
+                    )) {
+                        switch AgentVendorGlyph.resolve(agent: eng, hint: displayName) {
+                        case .asset(let name, _):
+                            Label(displayName, image: name)
+                        case .symbol(let symbolName):
+                            Label(displayName, systemImage: symbolName)
+                        }
+                    }
+                }
+            }
+        } label: {
+            ComposerInlineSelector(
+                label: shortAgentLabel,
+                highlighted: hasCustomOverride,
+                showBadgeDot: hasCustomOverride,
+                maxLabelWidth: maxLabelWidth
+            ) {
+                AgentVendorIcon(
+                    agent: activeAgent,
+                    hint: spec?.label ?? agentFullName(activeAgent),
+                    size: 13.5,
+                    monochromeTint: hasCustomOverride ? Color.primary : Color.secondary
+                )
+            }
+        }
+    }
+}
+
+struct InlineModelParamsMenu: View {
+    let spec: AgentModelSpec
+    @Binding var params: ModelParams
+    var highlighted: Bool = false
+
+    private var activeLabel: String {
+        let m = params.model.isEmpty ? spec.effectiveDefaultModel : params.model
+        let eff = params.effort.isEmpty ? (spec.effort.isEmpty ? spec.localDefaultEffort : spec.effort) : params.effort
+        let spd = params.speed.isEmpty ? (spec.speed.isEmpty ? spec.localDefaultSpeed : params.speed) : params.speed
+        var parts: [String] = []
+        if !m.isEmpty {
+            let matchedLabel = spec.models.first(where: { $0.id == m })?.label
+            parts.append(TextClean.compactModelDisplayName(m, label: matchedLabel, maxLength: 16))
+        }
+        if !eff.isEmpty && !TextClean.modelIncludesEffortSuffix(m, effort: eff) {
+            parts.append(TextClean.effortDisplayName(eff))
+        }
+        if spd == "fast" { parts.append("1.5×") }
+        return parts.isEmpty ? "默认模型" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let curModel = params.model
+        let curEffort = params.effort
+        let curSpeed = params.speed
+        Menu {
+            if !spec.models.isEmpty {
+                Section("模型") {
+                    Button {
+                        params.model = ""
+                        Haptics.selection()
+                    } label: {
+                        let defLabel = spec.effectiveDefaultModel.isEmpty
+                            ? "默认"
+                            : "默认 (\(TextClean.compactModelDisplayName(spec.effectiveDefaultModel, maxLength: 22)))"
+                        Label(defLabel, systemImage: curModel.isEmpty ? "checkmark" : "circle")
+                    }
+                    ForEach(spec.models) { choice in
+                        Button {
+                            params.model = choice.id
+                            Haptics.selection()
+                        } label: {
+                            Label(choice.label, systemImage: curModel == choice.id ? "checkmark" : "cpu")
+                        }
+                    }
+                }
+            }
+            if !spec.capabilities.efforts.isEmpty {
+                Section("思考深度") {
+                    Button {
+                        params.effort = ""
+                        Haptics.selection()
+                    } label: {
+                        Label("默认思考深度", systemImage: curEffort.isEmpty ? "checkmark" : "circle")
+                    }
+                    ForEach(spec.capabilities.efforts, id: \.self) { eff in
+                        Button {
+                            params.effort = eff
+                            Haptics.selection()
+                        } label: {
+                            Label(TextClean.effortDisplayName(eff), systemImage: curEffort == eff ? "checkmark" : "brain")
+                        }
+                    }
+                }
+            }
+            if !spec.capabilities.speeds.isEmpty {
+                Section("推理速度") {
+                    Button {
+                        params.speed = ""
+                        Haptics.selection()
+                    } label: {
+                        Label("默认速度", systemImage: curSpeed.isEmpty ? "checkmark" : "circle")
+                    }
+                    ForEach(spec.capabilities.speeds, id: \.self) { spd in
+                        Button {
+                            params.speed = spd
+                            Haptics.selection()
+                        } label: {
+                            Label(TextClean.speedDisplayName(spd), systemImage: curSpeed == spd ? "checkmark" : "gauge.with.dots.needle.67percent")
+                        }
+                    }
+                }
+            }
+        } label: {
+            ComposerInlineSelector(
+                icon: "cpu",
+                label: activeLabel,
+                highlighted: highlighted || !params.isEmpty,
+                maxLabelWidth: 148
+            )
+        }
+    }
+}
+
+// MARK: - Rich Native Markdown Renderer (PC Codex-Parity Editorial Mobile Typography)
+
+@MainActor
+private final class MarkdownBlockCache {
+    static let shared = MarkdownBlockCache()
+
+    final class Entry {
+        let blocks: [MarkdownContentView.Block]
+        init(_ blocks: [MarkdownContentView.Block]) {
+            self.blocks = blocks
+        }
+    }
+
+    private let cache = NSCache<NSString, Entry>()
+
+    private init() {
+        cache.countLimit = 240
+    }
+
+    func blocks(for markdown: String) -> [MarkdownContentView.Block] {
+        let key = markdown as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.blocks
+        }
+        let parsed = MarkdownContentView.parseBlocks(markdown)
+        cache.setObject(Entry(parsed), forKey: key)
+        return parsed
+    }
+}
+
+private struct MarkdownCodeBlockView: View {
+    let lang: String
+    let code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(lang.isEmpty ? "代码" : lang)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    Haptics.light()
+                    withAnimation(.easeInOut(duration: 0.16)) { copied = true }
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        withAnimation(.easeInOut(duration: 0.16)) { copied = false }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(copied ? "已复制" : "复制")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(copied ? VeecoPalette.ok : .secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.primary.opacity(0.045))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(VeecoPalette.proseInk)
+                    .lineSpacing(3.5)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+            }
+        }
+        .background(VeecoPalette.cmdStripBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(VeecoPalette.cmdStripBorder, lineWidth: 0.75)
+        )
+    }
+}
+
+struct MarkdownContentView: View, Equatable {
     let markdown: String
 
-    private enum Block: Identifiable {
-        case heading(id: Int, level: Int, text: String)
-        case paragraph(id: Int, text: String)
-        case bullet(id: Int, indent: Int, text: String)
-        case numbered(id: Int, indent: Int, number: String, text: String)
-        case quote(id: Int, text: String)
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.markdown == rhs.markdown
+    }
+
+    fileprivate enum InlineCodeKind {
+        case plain, route, cmd, path, ok
+
+        var foreground: Color {
+            switch self {
+            case .plain: return VeecoPalette.inlineCodeFg
+            case .route: return VeecoPalette.codeRouteFg
+            case .cmd: return VeecoPalette.codeCmdFg
+            case .path: return VeecoPalette.codePathFg
+            case .ok: return VeecoPalette.codeOkFg
+            }
+        }
+
+        var background: Color {
+            switch self {
+            case .plain: return VeecoPalette.inlineCodeBg
+            case .route: return VeecoPalette.codeRouteBg
+            case .cmd: return VeecoPalette.codeCmdBg
+            case .path: return VeecoPalette.codePathBg
+            case .ok: return VeecoPalette.codeOkBg
+            }
+        }
+    }
+
+    fileprivate enum Block: Identifiable {
+        case heading(id: Int, level: Int, attributed: AttributedString)
+        case paragraph(id: Int, attributed: AttributedString)
+        case bullet(id: Int, indent: Int, attributed: AttributedString)
+        case commandBullet(id: Int, indent: Int, command: String, kind: InlineCodeKind, verdict: String?, detail: AttributedString?)
+        case numbered(id: Int, indent: Int, number: String, attributed: AttributedString)
+        case quote(id: Int, attributed: AttributedString)
         case rule(id: Int)
         case code(id: Int, lang: String, code: String)
-        case table(id: Int, headers: [String], rows: [[String]])
+        case table(id: Int, headers: [AttributedString], rows: [[AttributedString]])
 
         var id: Int {
             switch self {
             case .heading(let id, _, _),
                  .paragraph(let id, _),
                  .bullet(let id, _, _),
+                 .commandBullet(let id, _, _, _, _, _),
                  .numbered(let id, _, _, _),
                  .quote(let id, _),
                  .rule(let id),
@@ -1352,98 +2635,294 @@ struct MarkdownContentView: View {
                 return id
             }
         }
+
+        var listIndent: Int? {
+            switch self {
+            case .bullet(_, let indent, _),
+                 .commandBullet(_, let indent, _, _, _, _),
+                 .numbered(_, let indent, _, _):
+                return indent
+            default:
+                return nil
+            }
+        }
+
+        var isHeading: Bool {
+            if case .heading = self { return true }
+            return false
+        }
+
+        var isRule: Bool {
+            if case .rule = self { return true }
+            return false
+        }
     }
 
+    private static let fileLinkRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\[([^\]]+)\]\(file://([^\)]+)\)"#
+    )
+    private static let fileLineSuffixRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"#L(\d+)(?:-L?(\d+))?$"#
+    )
+    private static let commandLeadRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^`([^`\n]{10,})`\s*(?:[:：—–]|->|→|\s+(?=返回|输出|状态|已|通过|全通))\s*(.+)$"#
+    )
+    private static let shortPassVerdictRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:\*{0,2})((?:\d+\/\d+\s*)?(?:全通|全部通过|通过|OK|PASS(?:ED)?))(?:\*{0,2})[。.\s]*$"#,
+        options: .caseInsensitive
+    )
+    private static let leadingPassVerdictRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:\*{0,2})((?:\d+\/\d+\s*)?(?:全通|全部通过|通过|OK|PASS(?:ED)?))(?:\*{0,2})\s*(?:[,，:：—–-]\s*(.+)|([（(].+))$"#,
+        options: .caseInsensitive
+    )
+    private static let routeCodeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\S+|\/(?:api|health|ws|static|v\d)\b\S*|(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/\S*)?|https?:\/\/\S+|wss?:\/\/\S+)$"#,
+        options: .caseInsensitive
+    )
+    private static let okCodeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?:=\s*(?:ok|pass(?:ed)?|true)\s*$)|^(?:200\s*OK|OK|PASS(?:ED)?|\d+\/\d+\s+(?:OK|Pass))$"#,
+        options: .caseInsensitive
+    )
+    private static let cmdCodeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:(?:PYTHONPATH=\S+\s+|ENV=\S+\s+)?(?:python3?|node|npm|npx|pnpm|yarn|uv|pip3?|git|curl|bash|zsh|sh|chmod|mkdir|rm|cp|mv|ls|cat|grep|rg|sed|awk|lsof|ps|kill|sqlite3|pytest|playwright|xcodebuild|xcrun|swift|gradle|\.\/gradlew)\s+\S|(?:PRAGMA|SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\s+\S)"#,
+        options: .caseInsensitive
+    )
+    private static let pathCodeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:\.[a-z0-9_-]+\/\S+|~\/\S+|\/tmp\/\S+|(?:\S+\/)?[a-z0-9._-]+\.(?:sqlite3?|db|pid|sock|lock|env|swift|kt|py|js|cjs|ts|css|md|json|yaml|yml))$"#,
+        options: .caseInsensitive
+    )
+
     private var blocks: [Block] {
-        Self.parseBlocks(markdown)
+        MarkdownBlockCache.shared.blocks(for: markdown)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(_, let level, let text):
-                    Text(inlineAttributed(text))
-                        .font(headingFont(level))
-                        .foregroundStyle(.primary)
-                        .padding(.top, level <= 2 ? 6 : 3)
-                        .textSelection(.enabled)
-
-                case .paragraph(_, let text):
-                    Text(inlineAttributed(text))
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-
-                case .bullet(_, let indent, let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(indent > 0 ? "◦" : "•")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10, alignment: .center)
-                        Text(inlineAttributed(text))
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.leading, CGFloat(min(indent, 3)) * 16)
-
-                case .numbered(_, let indent, let number, let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text("\(number).")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 18, alignment: .trailing)
-                        Text(inlineAttributed(text))
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.leading, CGFloat(min(indent, 3)) * 16)
-
-                case .quote(_, let text):
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(VeecoPalette.separator)
-                            .frame(width: 3)
-                        Text(inlineAttributed(text))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                    }
-                    .padding(.vertical, 2)
-
-                case .rule:
-                    Divider()
-                        .padding(.vertical, 4)
-
-                case .code(_, let lang, let code):
-                    codeBlockView(lang: lang, code: code)
-
-                case .table(_, let headers, let rows):
-                    tableView(headers: headers, rows: rows)
-                }
+        let items = blocks
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, block in
+                let prev = idx > 0 ? items[idx - 1] : nil
+                blockRow(block, prev: prev)
+                    .padding(.top, topSpacing(for: block, prev: prev))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func headingFont(_ level: Int) -> Font {
-        switch level {
-        case 1: return .title3.weight(.bold)
-        case 2: return .headline
-        case 3: return .subheadline.weight(.semibold)
-        default: return .footnote.weight(.semibold)
+    @ViewBuilder
+    private func blockRow(_ block: Block, prev: Block?) -> some View {
+        switch block {
+        case .heading(_, let level, let attributed):
+            VStack(alignment: .leading, spacing: 0) {
+                if level <= 2, let prev, !prev.isRule, !prev.isHeading {
+                    Divider()
+                        .opacity(0.55)
+                        .padding(.bottom, 12)
+                }
+                Text(attributed)
+                    .font(headingFont(level))
+                    .foregroundStyle(.primary)
+                    .lineSpacing(level <= 2 ? 3 : 2.5)
+                    .tracking(level <= 2 ? -0.2 : -0.1)
+                    .textSelection(.enabled)
+            }
+
+        case .paragraph(_, let attributed):
+            Text(attributed)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(VeecoPalette.proseInk)
+                .lineSpacing(5.5)
+                .textSelection(.enabled)
+
+        case .bullet(_, let indent, let attributed):
+            bulletRow(indent: indent, attributed: attributed)
+
+        case .commandBullet(_, let indent, let command, let kind, let verdict, let detail):
+            commandBulletRow(indent: indent, command: command, kind: kind, verdict: verdict, detail: detail)
+
+        case .numbered(_, let indent, let number, let attributed):
+            let isSub = indent > 0
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("\(number).")
+                    .font(.system(size: isSub ? 13 : 13.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 18, alignment: .trailing)
+                Text(attributed)
+                    .font(.system(size: isSub ? 14 : 15, weight: .regular))
+                    .foregroundStyle(isSub ? VeecoPalette.proseSubInk : VeecoPalette.proseInk)
+                    .lineSpacing(isSub ? 4.5 : 5.5)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, CGFloat(min(indent, 2)) * 12)
+
+        case .quote(_, let attributed):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(VeecoPalette.separator.opacity(0.9))
+                    .frame(width: 3)
+                Text(attributed)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(VeecoPalette.proseSubInk)
+                    .lineSpacing(4.5)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.032), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        case .rule:
+            Divider()
+                .opacity(0.6)
+                .padding(.vertical, 4)
+
+        case .code(_, let lang, let code):
+            MarkdownCodeBlockView(lang: lang, code: code)
+
+        case .table(_, let headers, let rows):
+            tableView(headers: headers, rows: rows)
         }
     }
 
-    private static func parseBlocks(_ raw: String) -> [Block] {
+    @ViewBuilder
+    private func bulletRow(indent: Int, attributed: AttributedString) -> some View {
+        let isSub = indent > 0
+        if isSub {
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(VeecoPalette.separator.opacity(0.75))
+                    .frame(width: 1.5)
+                    .padding(.vertical, 3)
+                Text(attributed)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(VeecoPalette.proseSubInk)
+                    .lineSpacing(4.5)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, CGFloat(min(indent, 2)) * 11)
+        } else {
+            HStack(alignment: .top, spacing: 9) {
+                Circle()
+                    .fill(Color.secondary.opacity(0.65))
+                    .frame(width: 5, height: 5)
+                    .padding(.top, 8)
+                Text(attributed)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(VeecoPalette.proseInk)
+                    .lineSpacing(5.5)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func commandBulletRow(
+        indent: Int,
+        command: String,
+        kind: InlineCodeKind,
+        verdict: String?,
+        detail: AttributedString?
+    ) -> some View {
+        let isSub = indent > 0
+        HStack(alignment: .top, spacing: 8) {
+            if isSub {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(VeecoPalette.separator.opacity(0.75))
+                    .frame(width: 1.5)
+                    .padding(.vertical, 3)
+            } else {
+                Circle()
+                    .fill(Color.secondary.opacity(0.65))
+                    .frame(width: 5, height: 5)
+                    .padding(.top, 9)
+            }
+
+            VStack(alignment: .leading, spacing: 4.5) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(command)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(kind.foreground)
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 4)
+                        .background(kind.background, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(VeecoPalette.cmdStripBorder, lineWidth: 0.5)
+                        )
+
+                    if let verdict, !verdict.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(verdict)
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(VeecoPalette.codeOkFg)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(VeecoPalette.codeOkBg, in: Capsule())
+                        .fixedSize()
+                        .padding(.top, 1)
+                    }
+                }
+
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: isSub ? 13.5 : 14.5, weight: .regular))
+                        .foregroundStyle(isSub ? VeecoPalette.proseSubInk : VeecoPalette.proseInk)
+                        .lineSpacing(4.5)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, isSub ? CGFloat(min(indent, 2)) * 11 : 0)
+    }
+
+    private func topSpacing(for block: Block, prev: Block?) -> CGFloat {
+        guard let prev else { return 0 }
+        switch block {
+        case .heading(_, let level, _):
+            if prev.isHeading { return 6 }
+            switch level {
+            case 1: return 20
+            case 2: return 18
+            case 3: return 15
+            default: return 13
+            }
+        case .paragraph:
+            return prev.isHeading ? 6 : 10
+        case .bullet(_, let indent, _), .commandBullet(_, let indent, _, _, _, _), .numbered(_, let indent, _, _):
+            if prev.isHeading { return 6 }
+            if indent > 0 {
+                return 6
+            }
+            if let prevIndent = prev.listIndent, prevIndent > 0 {
+                return 12
+            }
+            return 8
+        case .quote, .code, .table:
+            return prev.isHeading ? 6 : 10
+        case .rule:
+            return 14
+        }
+    }
+
+    private func headingFont(_ level: Int) -> Font {
+        switch level {
+        case 1: return .system(size: 19, weight: .bold)
+        case 2: return .system(size: 17, weight: .bold)
+        case 3: return .system(size: 15.5, weight: .bold)
+        default: return .system(size: 14.5, weight: .semibold)
+        }
+    }
+
+    fileprivate static func parseBlocks(_ raw: String) -> [Block] {
         let lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var result: [Block] = []
         var paraBuf: [String] = []
@@ -1457,7 +2936,21 @@ struct MarkdownContentView: View {
         func flushPara() {
             let joined = paraBuf.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !joined.isEmpty {
-                result.append(.paragraph(id: idx, text: joined))
+                // Promote standalone short all-bold lines (e.g. **关键改动**) to level-4 headings for clear rhythm
+                if !joined.contains("\n"),
+                   joined.hasPrefix("**"),
+                   joined.hasSuffix("**"),
+                   joined.count >= 6,
+                   joined.count <= 48 {
+                    let inner = String(joined.dropFirst(2).dropLast(2))
+                    if !inner.contains("**"), !inner.hasSuffix("。"), !inner.hasSuffix(".") {
+                        result.append(.heading(id: idx, level: 4, attributed: inlineAttributed(inner, baseSize: 14.5, isHeading: true)))
+                        idx += 1
+                        paraBuf.removeAll()
+                        return
+                    }
+                }
+                result.append(.paragraph(id: idx, attributed: inlineAttributed(joined, baseSize: 15)))
                 idx += 1
             }
             paraBuf.removeAll()
@@ -1466,7 +2959,7 @@ struct MarkdownContentView: View {
         func flushQuote() {
             let joined = quoteBuf.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !joined.isEmpty {
-                result.append(.quote(id: idx, text: joined))
+                result.append(.quote(id: idx, attributed: inlineAttributed(joined, baseSize: 14, isSubItem: true)))
                 idx += 1
             }
             quoteBuf.removeAll()
@@ -1532,7 +3025,9 @@ struct MarkdownContentView: View {
                     i += 1
                 }
                 if !headers.isEmpty {
-                    result.append(.table(id: idx, headers: headers, rows: tableRows))
+                    let attrHeaders = headers.map { inlineAttributed($0, baseSize: 13, isHeading: true) }
+                    let attrRows = tableRows.map { row in row.map { inlineAttributed($0, baseSize: 13) } }
+                    result.append(.table(id: idx, headers: attrHeaders, rows: attrRows))
                     idx += 1
                 }
                 continue
@@ -1542,7 +3037,8 @@ struct MarkdownContentView: View {
             if let (level, content) = parseHeading(trimmed) {
                 flushPara()
                 flushQuote()
-                result.append(.heading(id: idx, level: level, text: content))
+                let headingSize: CGFloat = level == 1 ? 19 : (level == 2 ? 17 : (level == 3 ? 15.5 : 14.5))
+                result.append(.heading(id: idx, level: level, attributed: inlineAttributed(content, baseSize: headingSize, isHeading: true)))
                 idx += 1
                 i += 1
                 continue
@@ -1562,7 +3058,22 @@ struct MarkdownContentView: View {
             // Unordered list item (- / * / •)
             if let (indent, content) = parseBullet(line) {
                 flushPara()
-                result.append(.bullet(id: idx, indent: indent, text: content))
+                if let parsedCmd = parseCommandBullet(content, isSubItem: indent > 0) {
+                    result.append(.commandBullet(
+                        id: idx,
+                        indent: indent,
+                        command: parsedCmd.command,
+                        kind: parsedCmd.kind,
+                        verdict: parsedCmd.verdict,
+                        detail: parsedCmd.detail
+                    ))
+                } else {
+                    result.append(.bullet(
+                        id: idx,
+                        indent: indent,
+                        attributed: inlineAttributed(content, baseSize: indent > 0 ? 14 : 15, isSubItem: indent > 0)
+                    ))
+                }
                 idx += 1
                 i += 1
                 continue
@@ -1571,7 +3082,12 @@ struct MarkdownContentView: View {
             // Ordered list item (1. / 2. ...)
             if let (indent, number, content) = parseNumbered(line) {
                 flushPara()
-                result.append(.numbered(id: idx, indent: indent, number: number, text: content))
+                result.append(.numbered(
+                    id: idx,
+                    indent: indent,
+                    number: number,
+                    attributed: inlineAttributed(content, baseSize: indent > 0 ? 14 : 15, isSubItem: indent > 0)
+                ))
                 idx += 1
                 i += 1
                 continue
@@ -1588,6 +3104,58 @@ struct MarkdownContentView: View {
             flushQuote()
         }
         return result
+    }
+
+    private static func parseCommandBullet(
+        _ content: String,
+        isSubItem: Bool
+    ) -> (command: String, kind: InlineCodeKind, verdict: String?, detail: AttributedString?)? {
+        guard let regex = commandLeadRegex else { return nil }
+        let fullRange = NSRange(content.startIndex..., in: content)
+        guard let match = regex.firstMatch(in: content, range: fullRange),
+              let cmdRange = Range(match.range(at: 1), in: content),
+              let restRange = Range(match.range(at: 2), in: content) else {
+            return nil
+        }
+        let cmd = String(content[cmdRange]).trimmingCharacters(in: .whitespaces)
+        let rest = String(content[restRange]).trimmingCharacters(in: .whitespaces)
+        guard !cmd.isEmpty, !rest.isEmpty else { return nil }
+        let kind = classifyInlineCodeKind(cmd)
+        guard kind == .cmd || kind == .route || (cmd.contains(" ") && cmd.count >= 20) else {
+            return nil
+        }
+        let rRange = NSRange(rest.startIndex..., in: rest)
+        if let vRegex = shortPassVerdictRegex,
+           let vMatch = vRegex.firstMatch(in: rest, range: rRange),
+           let labelRange = Range(vMatch.range(at: 1), in: rest) {
+            let verdictLabel = String(rest[labelRange]).trimmingCharacters(in: .whitespaces)
+            return (cmd, kind, verdictLabel, nil)
+        }
+        let detailSize: CGFloat = isSubItem ? 13.5 : 14.5
+        if let lvRegex = leadingPassVerdictRegex,
+           let lvMatch = lvRegex.firstMatch(in: rest, range: rRange),
+           let labelRange = Range(lvMatch.range(at: 1), in: rest) {
+            let verdictLabel = String(rest[labelRange]).trimmingCharacters(in: .whitespaces)
+            let detailStr: String? = {
+                if lvMatch.range(at: 2).location != NSNotFound, let r = Range(lvMatch.range(at: 2), in: rest) {
+                    return String(rest[r]).trimmingCharacters(in: .whitespaces)
+                }
+                if lvMatch.range(at: 3).location != NSNotFound, let r = Range(lvMatch.range(at: 3), in: rest) {
+                    var s = String(rest[r]).trimmingCharacters(in: .whitespaces)
+                    if (s.hasPrefix("（") && s.hasSuffix("）")) || (s.hasPrefix("(") && s.hasSuffix(")")) {
+                        s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                    } else if (s.hasPrefix("（") && s.hasSuffix("）。")) || (s.hasPrefix("(") && s.hasSuffix(").")) {
+                        s = String(s.dropFirst().dropLast(2)).trimmingCharacters(in: .whitespaces)
+                    }
+                    return s
+                }
+                return nil
+            }()
+            if let detailStr, !detailStr.isEmpty {
+                return (cmd, kind, verdictLabel, inlineAttributed(detailStr, baseSize: detailSize, isSubItem: isSubItem))
+            }
+        }
+        return (cmd, kind, nil, inlineAttributed(rest, baseSize: detailSize, isSubItem: isSubItem))
     }
 
     private static func parseHeading(_ trimmed: String) -> (Int, String)? {
@@ -1659,38 +3227,126 @@ struct MarkdownContentView: View {
         }
     }
 
-    private func sanitizeInlineMarkdown(_ raw: String) -> String {
-        // Convert local Mac file:// links like [server.py](file:///Users/...) to clean inline code `server.py`
-        let pattern = #"\[([^\]]+)\]\(file://[^\)]+\)"#
-        if let regex = try? NSRegularExpression(pattern: pattern) {
-            let range = NSRange(raw.startIndex..., in: raw)
-            return regex.stringByReplacingMatches(in: raw, range: range, withTemplate: "`$1`")
-        }
-        return raw
+    fileprivate static func classifyInlineCodeKind(_ rawCode: String) -> InlineCodeKind {
+        let s = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return .plain }
+        let ns = NSRange(s.startIndex..., in: s)
+        if routeCodeRegex?.firstMatch(in: s, range: ns) != nil { return .route }
+        if okCodeRegex?.firstMatch(in: s, range: ns) != nil { return .ok }
+        if cmdCodeRegex?.firstMatch(in: s, range: ns) != nil { return .cmd }
+        if pathCodeRegex?.firstMatch(in: s, range: ns) != nil { return .path }
+        return .plain
     }
 
-    private func inlineAttributed(_ raw: String) -> AttributedString {
+    private static func sanitizeInlineMarkdown(_ raw: String) -> String {
+        // Convert local Mac file:// links like [app.js](file:///.../app.js#L120) to semantic file-ref tokens
+        // while preserving line anchors so two links to the same file remain distinct.
+        guard let regex = fileLinkRegex else { return raw }
+        let matches = regex.matches(in: raw, range: NSRange(raw.startIndex..., in: raw))
+        guard !matches.isEmpty else { return raw }
+        var out = raw
+        for m in matches.reversed() {
+            guard let fullRange = Range(m.range, in: out),
+                  let labelRange = Range(m.range(at: 1), in: out),
+                  let urlRange = Range(m.range(at: 2), in: out) else {
+                continue
+            }
+            var label = String(out[labelRange]).trimmingCharacters(in: .whitespaces)
+            let urlTail = String(out[urlRange])
+            if !label.contains(":"),
+               let lineRegex = fileLineSuffixRegex,
+               let lm = lineRegex.firstMatch(in: urlTail, range: NSRange(urlTail.startIndex..., in: urlTail)),
+               let startR = Range(lm.range(at: 1), in: urlTail) {
+                let startLine = String(urlTail[startR])
+                if lm.range(at: 2).location != NSNotFound,
+                   let endR = Range(lm.range(at: 2), in: urlTail) {
+                    label += ":\(startLine)-\(urlTail[endR])"
+                } else {
+                    label += ":\(startLine)"
+                }
+            }
+            out.replaceSubrange(fullRange, with: "[\(label)](veeco-file://ref)")
+        }
+        return out
+    }
+
+    private static func inlineAttributed(
+        _ raw: String,
+        baseSize: CGFloat = 15,
+        isHeading: Bool = false,
+        isSubItem: Bool = false
+    ) -> AttributedString {
         let cleaned = sanitizeInlineMarkdown(raw)
-        if let attr = try? AttributedString(
+        guard let parsed = try? AttributedString(
             markdown: cleaned,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
-        ) {
-            return attr
+        ) else {
+            return AttributedString(cleaned)
         }
-        return AttributedString(cleaned)
+
+        let codeSize = max(11.5, baseSize - 2.2)
+        var result = AttributedString()
+        for run in parsed.runs {
+            let snippet = String(parsed[run.range].characters)
+            var piece = AttributedString(snippet)
+
+            if let link = run.link, link.scheme == "veeco-file" {
+                piece = AttributedString("\u{202F}\(snippet)\u{202F}")
+                piece.font = .system(size: codeSize, weight: .medium, design: .monospaced)
+                piece.foregroundColor = VeecoPalette.fileRefFg
+                piece.backgroundColor = VeecoPalette.fileRefBg
+            } else if let intent = run.inlinePresentationIntent, intent.contains(.code) {
+                let kind = classifyInlineCodeKind(snippet)
+                let isBoldCode = isHeading || intent.contains(.stronglyEmphasized)
+                piece = AttributedString("\u{202F}\(snippet)\u{202F}")
+                piece.font = .system(size: codeSize, weight: isBoldCode ? .semibold : .regular, design: .monospaced)
+                piece.foregroundColor = kind.foreground
+                piece.backgroundColor = kind.background
+            } else {
+                let intent = run.inlinePresentationIntent
+                let isBold = intent?.contains(.stronglyEmphasized) == true
+                let isItalic = intent?.contains(.emphasized) == true
+                let isStrike = intent?.contains(.strikethrough) == true
+
+                if isBold {
+                    piece.font = .system(size: baseSize, weight: isHeading ? .bold : .semibold)
+                    if !isHeading {
+                        piece.foregroundColor = .primary
+                    }
+                } else if isItalic {
+                    piece.font = .system(size: baseSize, weight: .regular).italic()
+                }
+                if isStrike {
+                    piece.strikethroughStyle = .single
+                    piece.foregroundColor = .secondary
+                }
+                if let link = run.link, link.scheme == "http" || link.scheme == "https" {
+                    piece.link = link
+                    piece.foregroundColor = VeecoPalette.fileRefFg
+                    piece.underlineStyle = .single
+                }
+            }
+            result.append(piece)
+        }
+        return result
     }
 
-    private func tableView(headers: [String], rows: [[String]]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private func tableView(headers: [AttributedString], rows: [[AttributedString]]) -> some View {
+        let colWidths: [CGFloat] = headers.enumerated().map { idx, _ in
+            if headers.count == 2 { return idx == 0 ? 120 : 210 }
+            if idx == headers.count - 1 { return 185 }
+            return 118
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(Array(headers.enumerated()), id: \.offset) { idx, h in
-                        Text(inlineAttributed(h))
-                            .font(.caption.weight(.semibold))
+                        Text(h)
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: idx == headers.count - 1 ? 200 : 120, alignment: .leading)
+                            .frame(width: colWidths[idx], alignment: .leading)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                     }
@@ -1701,58 +3357,24 @@ struct MarkdownContentView: View {
                     Divider()
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(0..<headers.count, id: \.self) { cIdx in
-                            let val = cIdx < row.count ? row[cIdx] : ""
-                            Text(inlineAttributed(val))
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                                .frame(width: cIdx == headers.count - 1 ? 200 : 120, alignment: .leading)
+                            let val = cIdx < row.count ? row[cIdx] : AttributedString("")
+                            Text(val)
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(VeecoPalette.proseInk)
+                                .lineSpacing(3)
+                                .frame(width: colWidths[cIdx], alignment: .leading)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
                         }
                     }
-                    .background(rIdx % 2 == 1 ? Color.primary.opacity(0.02) : Color.clear)
+                    .background(rIdx % 2 == 1 ? Color.primary.opacity(0.022) : Color.clear)
                 }
             }
         }
-        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
-        )
-    }
-
-    private func codeBlockView(lang: String, code: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(lang.isEmpty ? "代码" : lang)
-                    .font(.caption2.weight(.medium).monospaced())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    Haptics.light()
-                } label: {
-                    Label("复制", systemImage: "doc.on.doc")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.primary.opacity(0.05))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(12)
-            }
-        }
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(VeecoPalette.cmdStripBorder, lineWidth: 0.75)
         )
     }
 }
@@ -1767,7 +3389,11 @@ extension TaskSummary {
         if isBlocked { return "需接管" }
         if isUnackedDelivery { return "新交付" }
         if status == "done" { return "已验收" }
-        if isRunning { return "进行中" }
+        if isRunning {
+            if status == "queued" { return "排队中" }
+            if status == "publishing" { return "交付中" }
+            return "进行中"
+        }
         if status == "paused" { return "已暂停" }
         return "等待中"
     }
@@ -1789,7 +3415,7 @@ extension TaskSummary {
         if isPlanConfirm { return "list.clipboard" }
         if isUnackedDelivery { return "checkmark.seal" }
         if status == "done" { return "checkmark.circle" }
-        if isRunning { return "arrow.trianglehead.2.clockwise" }
+        if isRunning { return "bolt.circle" }
         if status == "paused" { return "pause.circle" }
         return "clock"
     }
