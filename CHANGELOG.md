@@ -4,6 +4,26 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.1.1] - 2026-12-06
+
+### Highlights (English)
+- **Multi-Tenant HTTPS Cloud Relay & Auto-Healing LAN TLS**: Added zero-dependency Node.js WSS/HTTPS/SSE relay (`relay/`) and outbound tunnel client (`workbench/relay_client.py`) with persistent LAN root CA, auto-healing LAN HTTPS listener loop, blank-default privacy-masked relay settings, and streamlined single-screen Connect Mobile modal.
+- **One-Click Local Model Smart Setup & Skill Dispatch Editor**: Redesigned independent model onboarding with automatic local model discovery (`oMLX`, `Ollama`, `LM Studio`, etc.) plus clean manual fallback, alongside a fullscreen skill-aware dispatch editor (`workbench/smart_routing.py`).
+- **Fused Model Cascade & Stardust Effort Slider**: Rebuilt the composer model/effort selector with a zero-jitter two-column cascade, diagonal hover safe-triangle, compact auto-height right column, obsidian-to-supernova multi-tier stardust slider, and neutral footer trigger typography.
+- **Real-Time Kinetic Live Traces & Stable Sidebar Patching**: Strictly separated pure thinking, tool execution, step progression, and streaming reply indicators (`VEECO-UI-007`), added keyed in-place sidebar/live-stream patching to eliminate spinner flicker, and enabled empty-send resume in session and office composers.
+- **Full-Stack Video Uploads, Desktop Link Routing & Mobile Companions**: Expanded image/video uploads with poster thumbnails and HTTP Range streaming across backend, proxy, Web, iOS, and Android; routed Electron external links to the OS browser with optional right-side embedded pane; fixed iOS bottom scroll bounce, aligned iOS/Android Markdown & vendor brand badges, and added accurate Live Activity run start timing.
+- **Default Worktree & Incremental Commit Governance (`veeco-dev-skill`)**: Unified `veeco-skill` into `veeco-dev-skill` and made isolated `git worktree` per new change + atomic per-modification Conventional Commits the default development rule across `AGENTS.md`, `CLAUDE.md`, `docs/研发规范.md`, and `.cursor/rules/veeco-dev.mdc`.
+
+### 更新摘要（简体中文）
+- **多租户 HTTPS 云中继与自愈 LAN TLS**：新增零依赖 Node.js 云中继服务端（`relay/`）与桌面端 WSS 隧道客户端（`workbench/relay_client.py`），支持持久化局域网根证书、局域网 HTTPS 自动重连监听、默认留空隐藏官方域名的中继设置，以及极简无滚动「连接手机端」弹窗。
+- **本机模型一键智能配置与全屏 Skill 调度编辑器**：重构独立模型配置页，支持本机代理/模型（`oMLX` / `Ollama` / `LM Studio` 等）自动发现与一键接入及手动表单降级，并升级技能感知调度路由与全屏调度 Skill 编辑器。
+- **模型级联菜单与思考深度星尘滑块**：重做底部模型与思考深度选择器——零抖动双栏级联 + 对角安全三角防误切 + 右列紧凑自适应高度 + 底部固定全光谱星尘滑块（黑曜石低档至超新星极深档）+ 外部胶囊中性文字色。
+- **执行态实时轨迹透明化与侧边栏零闪烁修复**：严格区分「思考中 / 执行中 / 步间推进 / 回复中」语义状态（`VEECO-UI-007`），引入侧边栏与实时流就地键控更新彻底消除轮询重置闪烁，支持输入框留空直接点发送恢复执行。
+- **全端视频上传、桌面外链策略与 iOS/Android 体验对齐**：打通 PC/Web/iOS/Android 大图与视频 Range 流式上传预览及首帧封面；Electron 外链默认走系统浏览器并支持右键右侧内置浏览器打开；修复 iOS 滑底反复回弹，补齐双端厂商图标/Markdown 排版与灵动岛真实起跑计时。
+- **工程协作规范升级（`veeco-dev-skill`）**：统一 `veeco-skill` 至 `veeco-dev-skill` 唯一真源，默认强制每次新改动独立 `git worktree` 开发 + 逐改小步提交以便快速回溯。
+
+---
+
 ## [v0.1.0] - 2026-12-05
 
 First public open-source release under the **MIT License**.
