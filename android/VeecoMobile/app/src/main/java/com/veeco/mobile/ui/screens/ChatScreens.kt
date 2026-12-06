@@ -229,12 +229,7 @@ fun ChatHubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(
-                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(c.ink),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = c.onInk, modifier = Modifier.size(18.dp))
-                            }
+                            VeecoBrandBadge(size = 38.dp, cornerRadius = 11.dp, iconSize = 21.dp)
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("开启新会话", color = c.ink, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                                 Text("输入需求、附图或直接派工", color = c.secondaryInk, fontSize = 12.sp, maxLines = 1)
@@ -537,6 +532,7 @@ fun ChatConversationScreen(
 
     var draftText by remember { mutableStateOf("") }
     var selectedAgent by remember { mutableStateOf("auto") }
+    var modelParams by remember { mutableStateOf(ModelParams()) }
     var execMode by remember { mutableStateOf(NewChatExecMode.TURBO) }
     var chatLineID by remember { mutableStateOf("") }
     var pendingAttachments by remember { mutableStateOf<List<UploadedAttachment>>(emptyList()) }
@@ -545,12 +541,20 @@ fun ChatConversationScreen(
     var isFocused by remember { mutableStateOf(false) }
 
     var showLineMenu by remember { mutableStateOf(false) }
-    var showAgentMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
 
     val effectiveLineID = chatLineID.ifBlank { ui.defaultLineID }
     val isInExistingThread = threadID != null || ui.activeThreadID != null
     val canSend = draftText.trim().isNotEmpty() || pendingAttachments.isNotEmpty()
+
+    LaunchedEffect(selectedAgent, effectiveLineID) {
+        modelParams = ui.defaultModelParams(selectedAgent, effectiveLineID)
+    }
+    LaunchedEffect(ui.state.providers, ui.state.lineLastExec) {
+        if (modelParams.isEmpty) {
+            modelParams = ui.defaultModelParams(selectedAgent, effectiveLineID)
+        }
+    }
 
     LaunchedEffect(threadID) {
         if (threadID != null) {
@@ -566,20 +570,15 @@ fun ChatConversationScreen(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             isUploading = true
-            val slotsLeft = (TextClean.MAX_ATTACHMENTS - pendingAttachments.size).coerceAtLeast(0)
-            for ((idx, uri) in uris.take(slotsLeft).withIndex()) {
-                val bytes = withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
-                }
-                if (bytes != null) {
-                    runCatching {
-                        store.api.uploadImage(effectiveLineID, "chat_${pendingAttachments.size + idx + 1}.jpg", bytes)
-                    }.onSuccess { att ->
-                        pendingAttachments = pendingAttachments + att
-                    }.onFailure {
-                        store.showToast(it.message ?: "图片上传失败", isError = true)
-                    }
-                }
+            uploadPickedVisualMedia(
+                context = context,
+                store = store,
+                line = effectiveLineID,
+                uris = uris,
+                currentCount = pendingAttachments.size,
+                prefix = "chat"
+            ) { att ->
+                pendingAttachments = pendingAttachments + att
             }
             isUploading = false
         }
@@ -597,11 +596,11 @@ fun ChatConversationScreen(
         if (willDispatchTask) {
             scope.launch {
                 isDispatching = true
-                val body = trimmed.ifEmpty { "分析所附图片内容并给出结论" }
+                val body = trimmed.ifEmpty { TextClean.defaultAttachmentPrompt(atts) }
                 val firstLine = trimmed.lineSequence().firstOrNull()?.trim('#', '*', '-', ' ').orEmpty()
                 val title = when {
                     firstLine.length > 36 -> firstLine.take(35) + "…"
-                    firstLine.isEmpty() -> "图片交办任务"
+                    firstLine.isEmpty() -> if (atts.any { it.isVideo }) "视频交办任务" else "图片交办任务"
                     else -> firstLine
                 }
                 val runImmediately = execMode != NewChatExecMode.REVIEW
@@ -615,7 +614,8 @@ fun ChatConversationScreen(
                         planMode = execMode == NewChatExecMode.PLAN,
                         priority = 1,
                         runImmediately = runImmediately,
-                        attachmentIDs = atts.map { it.id }
+                        attachmentIDs = atts.map { it.id },
+                        modelParams = modelParams
                     )
                 }.onSuccess { newID ->
                     if (runImmediately && !newID.isNullOrBlank()) {
@@ -633,7 +633,7 @@ fun ChatConversationScreen(
             }
         } else {
             scope.launch {
-                store.sendChatMessage(trimmed, effectiveLineID, selectedAgent, atts)
+                store.sendChatMessage(trimmed, effectiveLineID, selectedAgent, atts, modelParams)
             }
         }
     }
@@ -699,7 +699,7 @@ fun ChatConversationScreen(
                 ComposerInputField(
                     value = draftText,
                     onValueChange = { draftText = it },
-                    placeholder = if (selectedAgent == "chat") "向对话助手提问或起草提案…" else "输入需求、交办任务或附带图片…",
+                    placeholder = if (selectedAgent == "chat") "向对话助手提问或起草提案…" else "输入需求、交办任务或附带图片/视频…",
                     hasAttachments = pendingAttachments.isNotEmpty() || isUploading,
                     onFocusChange = { isFocused = it }
                 )
@@ -715,14 +715,14 @@ fun ChatConversationScreen(
                     val slotsLeft = (TextClean.MAX_ATTACHMENTS - pendingAttachments.size).coerceAtLeast(0)
                     IconButton(
                         onClick = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                         },
                         enabled = slotsLeft > 0 && !isUploading,
                         modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Add,
-                            "附带图片",
+                            "附带图片或视频",
                             tint = if (slotsLeft > 0) c.secondaryInk else c.tertiaryInk,
                             modifier = Modifier.size(21.dp)
                         )
@@ -738,6 +738,7 @@ fun ChatConversationScreen(
                             ComposerInlineSelector(
                                 icon = Icons.Rounded.FolderOpen,
                                 label = ui.lineName(effectiveLineID),
+                                maxLabelWidth = 68.dp,
                                 onClick = { showLineMenu = true }
                             )
                             DropdownMenu(expanded = showLineMenu, onDismissRequest = { showLineMenu = false }) {
@@ -755,29 +756,15 @@ fun ChatConversationScreen(
 
                         ComposerInlineDivider()
 
-                        Box {
-                            ComposerInlineSelector(
-                                icon = if (selectedAgent == "chat") Icons.Rounded.ChatBubbleOutline else Icons.Rounded.AutoAwesome,
-                                label = TextClean.agentDisplayName(selectedAgent),
-                                highlighted = selectedAgent != "auto",
-                                onClick = { showAgentMenu = true }
-                            )
-                            DropdownMenu(expanded = showAgentMenu, onDismissRequest = { showAgentMenu = false }) {
-                                ui.availableEngines.forEach { eng ->
-                                    DropdownMenuItem(
-                                        text = { Text(TextClean.agentDisplayName(eng)) },
-                                        leadingIcon = {
-                                            Icon(
-                                                if (selectedAgent == eng) Icons.Rounded.Check
-                                                else if (eng == "chat") Icons.Rounded.ChatBubbleOutline else Icons.Rounded.AutoAwesome,
-                                                null
-                                            )
-                                        },
-                                        onClick = { selectedAgent = eng; showAgentMenu = false }
-                                    )
-                                }
-                            }
-                        }
+                        ComposerEngineModelSelector(
+                            ui = ui,
+                            activeAgent = selectedAgent,
+                            engines = ui.availableEngines,
+                            params = modelParams,
+                            onSelectAgent = { eng -> selectedAgent = eng },
+                            onChangeParams = { modelParams = it },
+                            maxLabelWidth = 88.dp
+                        )
 
                         if (!isInExistingThread && selectedAgent != "chat") {
                             ComposerInlineDivider()
@@ -833,17 +820,12 @@ fun ChatConversationScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Spacer(Modifier.height(24.dp))
-                Box(
-                    modifier = Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).background(c.ink),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = c.onInk, modifier = Modifier.size(26.dp))
-                }
+                VeecoBrandMark(size = 46.dp)
                 Spacer(Modifier.height(14.dp))
                 Text("新会话", color = c.ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "直接输入需求或附图，发送即由 ${TextClean.agentDisplayName(selectedAgent)} 在 Mac 工作台执行并实时回传。",
+                    "直接输入需求、图片或视频，发送即由 ${ui.agentDisplayName(selectedAgent)} 在 Mac 工作台执行并实时回传。",
                     color = c.secondaryInk,
                     fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
@@ -1260,9 +1242,14 @@ fun ComposeTaskBottomSheet(
     var body by remember { mutableStateOf("") }
     var lineID by remember { mutableStateOf(ui.defaultLineID) }
     var agent by remember { mutableStateOf("auto") }
+    var modelParams by remember { mutableStateOf(ModelParams()) }
     var planMode by remember { mutableStateOf(false) }
     var runNow by remember { mutableStateOf(true) }
     var isSubmitting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(agent, lineID) {
+        modelParams = ui.defaultModelParams(agent, lineID)
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.surface) {
         Column(
@@ -1311,8 +1298,44 @@ fun ComposeTaskBottomSheet(
                     FilterChip(
                         selected = agent == eng,
                         onClick = { agent = eng },
-                        label = { Text(TextClean.agentDisplayName(eng)) }
+                        label = { Text(ui.agentDisplayName(eng)) }
                     )
+                }
+            }
+
+            val agentSpec = ui.agentModelSpec(agent)
+            if (agentSpec != null && agentSpec.hasSelectableOptions) {
+                if (agentSpec.supportsModelSelect && agentSpec.models.isNotEmpty()) {
+                    val activeModel = modelParams.model.ifBlank { agentSpec.effectiveDefaultModel }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        agentSpec.models.forEach { choice ->
+                            FilterChip(
+                                selected = activeModel == choice.id,
+                                onClick = { modelParams = modelParams.copy(model = choice.id) },
+                                label = { Text(choice.displayLabel) }
+                            )
+                        }
+                    }
+                }
+                if (agentSpec.capabilities.efforts.size > 1 || agentSpec.capabilities.speeds.size > 1) {
+                    val activeEffort = modelParams.effort.ifBlank { agentSpec.effectiveDefaultEffort }
+                    val activeSpeed = modelParams.speed.ifBlank { agentSpec.effectiveDefaultSpeed }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        agentSpec.capabilities.efforts.forEach { eff ->
+                            FilterChip(
+                                selected = activeEffort == eff,
+                                onClick = { modelParams = modelParams.copy(effort = eff) },
+                                label = { Text(TextClean.effortDisplayName(eff)) }
+                            )
+                        }
+                        agentSpec.capabilities.speeds.forEach { spd ->
+                            FilterChip(
+                                selected = activeSpeed == spd,
+                                onClick = { modelParams = modelParams.copy(speed = spd) },
+                                label = { Text(TextClean.speedDisplayName(spd)) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1342,7 +1365,8 @@ fun ComposeTaskBottomSheet(
                                 planMode = planMode,
                                 priority = 1,
                                 runImmediately = runNow,
-                                attachmentIDs = emptyList()
+                                attachmentIDs = emptyList(),
+                                modelParams = modelParams
                             )
                         }.onSuccess { newID ->
                             store.refresh(force = true)
