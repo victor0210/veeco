@@ -563,7 +563,8 @@ class LineContextTests(unittest.TestCase):
                     launched.append(cmd)
                     return object()
 
-                with patch("subprocess.Popen", side_effect=fake_popen):
+                with patch("subprocess.Popen", side_effect=fake_popen), \
+                     patch("shutil.which", return_value="/usr/bin/xdg-open"):
                     res1 = line_context.open_line_local_entry(
                         db, "personal", "ios/VeecoMobile/VeecoMobile.xcodeproj"
                     )
