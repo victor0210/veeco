@@ -36,6 +36,7 @@ struct VeecoLiveActivityAttributes: ActivityAttributes {
         var runningCount: Int
         var attentionCount: Int
         var artifactsCount: Int
+        var isQueued: Bool
         var startedAt: Date
         var updatedAt: Date
 
@@ -51,6 +52,7 @@ struct VeecoLiveActivityAttributes: ActivityAttributes {
             runningCount: Int,
             attentionCount: Int,
             artifactsCount: Int,
+            isQueued: Bool = false,
             startedAt: Date,
             updatedAt: Date
         ) {
@@ -65,13 +67,14 @@ struct VeecoLiveActivityAttributes: ActivityAttributes {
             self.runningCount = runningCount
             self.attentionCount = attentionCount
             self.artifactsCount = artifactsCount
+            self.isQueued = isQueued
             self.startedAt = startedAt
             self.updatedAt = updatedAt
         }
 
         private enum CodingKeys: String, CodingKey {
             case taskId, title, lineName, engineName, phase, mascotForm
-            case statusLabel, detail, runningCount, attentionCount, artifactsCount
+            case statusLabel, detail, runningCount, attentionCount, artifactsCount, isQueued
             case startedAt, updatedAt
         }
 
@@ -90,6 +93,7 @@ struct VeecoLiveActivityAttributes: ActivityAttributes {
             self.runningCount = try c.decode(Int.self, forKey: .runningCount)
             self.attentionCount = try c.decode(Int.self, forKey: .attentionCount)
             self.artifactsCount = try c.decode(Int.self, forKey: .artifactsCount)
+            self.isQueued = try c.decodeIfPresent(Bool.self, forKey: .isQueued) ?? false
             self.startedAt = try c.decode(Date.self, forKey: .startedAt)
             self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
         }
