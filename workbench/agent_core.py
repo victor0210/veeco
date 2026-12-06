@@ -29,6 +29,7 @@ from .store import (
     one,
     pack,
     rows,
+    save_line_last_exec,
     uid,
 )
 
@@ -1014,7 +1015,7 @@ def chat_turn(
     raw_clean = str(user_text or "").strip()
     if not raw_clean and not attachment_ids:
         raise Problem("请输入消息内容")
-    clean_text = field({"body": raw_clean or "请分析附带图片"}, "body", 20000).strip()
+    clean_text = field({"body": raw_clean}, "body", 20000).strip() if raw_clean else ""
 
     norm_params = providers.normalize_model_params(model_params, strict=False) if isinstance(model_params, dict) else {"model": "", "effort": "", "speed": "", "context_window": ""}
     clean_pid = str(provider_id or "").strip().lower()
@@ -1074,6 +1075,20 @@ def chat_turn(
         if attachment_ids:
             from . import uploads
             public_atts, resolved_atts = uploads.resolve_chat_attachments(db, target_line, attachment_ids, store.root)
+        if not clean_text:
+            has_vid = any((a.get("kind") == "video") or str(a.get("mime") or "").startswith("video/") for a in public_atts)
+            has_img = any((a.get("kind") == "image") or str(a.get("mime") or "").startswith("image/") for a in public_atts)
+            has_other = any(
+                not ((a.get("kind") in ("image", "video")) or str(a.get("mime") or "").startswith(("image/", "video/")))
+                for a in public_atts
+            )
+            if has_vid and not has_img and not has_other:
+                default_msg = "请分析附带视频"
+            elif has_img and not has_vid and not has_other:
+                default_msg = "请分析附带图片"
+            else:
+                default_msg = "请分析附带内容"
+            clean_text = field({"body": default_msg}, "body", 20000).strip()
         db.execute(
             "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
             (user_msg_id, thread_id, "user", clean_text, "", "", "[]", "[]", stamp),
@@ -1093,6 +1108,8 @@ def chat_turn(
                 else ("chat" if str(provider_id or "").strip().lower() == "chat" else ("" if stale_saved_prov else saved_exec_agent))
             )
             _save_thread_exec(db, thread_id, next_ea, norm_params)
+        if preferred == "provider-direct" and active_prov:
+            save_line_last_exec(db, target_line, f"model:{active_prov['id']}", norm_params)
         if chosen_model != thread["model"]:
             db.execute("UPDATE agent_threads SET model=?,updated=? WHERE id=?", (chosen_model, stamp, thread_id))
         else:
@@ -1104,15 +1121,42 @@ def chat_turn(
     clean_ctx = str(page_context or "agent").strip().lower() or "agent"
     llm_user_text = clean_text
     if resolved_atts:
-        has_file = any(
-            (a.get("kind") == "file") or (not str(a.get("mime") or "").lower().startswith("image/"))
+        from . import uploads
+        has_video = any(
+            (a.get("kind") == "video") or str(a.get("mime") or "").lower().startswith("video/")
             for a in resolved_atts
         )
-        att_lines = [
-            f"- {a.get('filename') or 'attachment'} ({a.get('mime') or 'application/octet-stream'}, 本地路径: {a.get('path') or a.get('url')})"
+        has_file = any(
+            (a.get("kind") == "file") or (not str(a.get("mime") or "").lower().startswith(("image/", "video/")))
             for a in resolved_atts
-        ]
-        att_header = "[用户随本消息附带文件/图片]" if has_file else "[用户随本消息附带图片]"
+        )
+        att_lines = []
+        for idx, a in enumerate(resolved_atts):
+            mime_str = a.get("mime") or "application/octet-stream"
+            path_str = a.get("path") or a.get("url")
+            if a.get("kind") == "video" or str(mime_str).lower().startswith("video/"):
+                dur_val = float(a.get("duration") or 0.0)
+                dur_tag = f", 时长 {dur_val:.1f}s" if dur_val > 0 else ""
+                frames = (
+                    uploads.ensure_video_keyframes(
+                        Path(a["path"]), str(a.get("id") or f"chat-vid-{idx}"), duration=dur_val
+                    )
+                    if a.get("path") else []
+                )
+                kf_tag = f", 关键帧图片: {frames}" if frames else ""
+                att_lines.append(
+                    f"- {a.get('filename') or 'video'} ({mime_str}{dur_tag}, 本地视频路径: {path_str}{kf_tag})"
+                )
+            else:
+                att_lines.append(f"- {a.get('filename') or 'attachment'} ({mime_str}, 本地路径: {path_str})")
+        if has_video and has_file:
+            att_header = "[用户随本消息附带视频/文件/图片]"
+        elif has_video:
+            att_header = "[用户随本消息附带视频]"
+        elif has_file:
+            att_header = "[用户随本消息附带文件/图片]"
+        else:
+            att_header = "[用户随本消息附带图片]"
         llm_user_text = clean_text + f"\n\n{att_header}\n" + "\n".join(att_lines)
     if preferred == "provider-direct" and active_prov:
         try:
