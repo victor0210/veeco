@@ -38,7 +38,8 @@ enum class ActiveChannel(val displayLabel: String) {
     @SerialName("lan") LAN("局域网直连"),
     @SerialName("bonjour") BONJOUR("局域网自动发现"),
     @SerialName("tailscale") TAILSCALE("Tailscale 远程"),
-    @SerialName("cloudflare") CLOUDFLARE("Cloudflare 远程"),
+    @SerialName("relay") RELAY("Veeco 云中继"),
+    @SerialName("cloudflare") CLOUDFLARE("远程 HTTPS"),
     @SerialName("local") LOCAL("本机调试"),
     @SerialName("offline") OFFLINE("未连接");
 
@@ -68,8 +69,14 @@ data class HostProfile(
 
     val remoteChannelKind: ActiveChannel
         get() {
-            val host = runCatching { Uri.parse(tailscaleURL).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
-            return if (host.endsWith(".ts.net")) ActiveChannel.TAILSCALE else ActiveChannel.CLOUDFLARE
+            val uri = runCatching { Uri.parse(tailscaleURL) }.getOrNull()
+            val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
+            val path = uri?.path.orEmpty()
+            return when {
+                host.endsWith(".ts.net") -> ActiveChannel.TAILSCALE
+                path.startsWith("/t/") || host == "m.veeco.dev" -> ActiveChannel.RELAY
+                else -> ActiveChannel.CLOUDFLARE
+            }
         }
 }
 
@@ -104,13 +111,14 @@ data class PairPayload(
                 return PairPayload(code, host, lan, ts, fp)
             }
 
-            // 2. Web pairing URL: https://<ip>:8766/#pair=<code> or https://m.veeco.dev/#pair=<code>
+            // 2. Web pairing URL: https://<ip>:8766/#pair=<code> or https://m.veeco.dev/t/<node_id>/#pair=<code>
             val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
             val host = uri.host
             if ((scheme == "https" || scheme == "http") && !host.isNullOrBlank()) {
                 val portPart = if (uri.port > 0) ":${uri.port}" else ""
-                val base = normalizeBaseURL("$scheme://$host$portPart")
+                val pathPart = uri.path.orEmpty().trimEnd('/')
+                val base = normalizeBaseURL("$scheme://$host$portPart$pathPart")
                 var code = ""
                 val frag = uri.fragment.orEmpty()
                 for (part in frag.split("&")) {
@@ -187,6 +195,7 @@ data class WorkbenchState(
     val terminal: TerminalInfo? = null,
     val devices: List<DeviceSession> = emptyList(),
     val providers: ProvidersSnapshot? = null,
+    @SerialName("line_last_exec") val lineLastExec: Map<String, LineLastExec> = emptyMap(),
     @SerialName("usage_summary") val usageSummary: UsageSummary? = null
 ) {
     val agentProposals: Map<String, AgentProposal>
@@ -291,6 +300,7 @@ data class TaskSummary(
     val revision: Int = 1,
     val created: Long = 0,
     val updated: Long = 0,
+    @SerialName("run_started_at") val runStartedAt: Long = 0,
     @SerialName("delivered_at") val deliveredAt: Long = 0,
     @SerialName("acked_at") val ackedAt: Long = 0,
     @SerialName("archived_at") val archivedAt: Long = 0,
@@ -301,6 +311,7 @@ data class TaskSummary(
     @SerialName("delivery_excerpt") val deliveryExcerpt: String = "",
     @SerialName("body_excerpt") val bodyExcerpt: String = "",
     @SerialName("exec_mode") val execMode: String = "full",
+    @SerialName("model_params") val modelParams: ModelParams? = null,
     @SerialName("artifacts_count") val artifactsCount: Int = 0,
     @SerialName("turns_count") val turnsCount: Int = 1,
     @SerialName("live_summary") val liveSummary: String = "",
@@ -353,14 +364,41 @@ data class UploadedAttachment(
     val filename: String = "image.jpg",
     val mime: String = "image/jpeg",
     val kind: String = "",
-    val size: Int = 0,
-    val url: String = ""
+    val size: Long = 0,
+    val url: String = "",
+    @SerialName("poster_url") val posterUrl: String = "",
+    val duration: Double? = null,
+    val width: Int? = null,
+    val height: Int? = null
 ) {
+    val isVideo: Boolean
+        get() {
+            val k = kind.lowercase(Locale.ROOT)
+            val m = mime.lowercase(Locale.ROOT)
+            val ext = filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            return k == "video" || m.startsWith("video/") || ext in setOf("mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp", "ts", "flv")
+        }
+
     val isImage: Boolean
-        get() = kind == "image" || mime.lowercase(Locale.ROOT).startsWith("image/")
+        get() = !isVideo && (kind.lowercase(Locale.ROOT) == "image" || mime.lowercase(Locale.ROOT).startsWith("image/"))
 
     val resolvedPath: String
         get() = url.ifBlank { "/api/office/upload/$id" }
+
+    val posterPath: String
+        get() = posterUrl.ifBlank { if (isVideo) "$resolvedPath?poster=1" else "" }
+
+    val formattedDuration: String
+        get() {
+            val sec = duration ?: return ""
+            if (!sec.isFinite() || sec < 0) return ""
+            val total = kotlin.math.round(sec).toInt()
+            val h = total / 3600
+            val m = (total % 3600) / 60
+            val s = total % 60
+            return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+            else String.format(Locale.US, "%d:%02d", m, s)
+        }
 }
 
 @Serializable
@@ -430,8 +468,10 @@ data class TaskDetail(
     val flow: String = "brief",
     val agent: String = "auto",
     @SerialName("exec_mode") val execMode: String = "full",
+    @SerialName("model_params") val modelParams: ModelParams? = null,
     val created: Long = 0,
     val updated: Long = 0,
+    @SerialName("run_started_at") val runStartedAt: Long = 0,
     @SerialName("archived_at") val archivedAt: Long = 0,
     @SerialName("pinned_at") val pinnedAt: Long = 0,
     @SerialName("acked_at") val ackedAt: Long = 0,
@@ -731,9 +771,90 @@ data class DeviceSession(
 }
 
 @Serializable
+data class ModelChoice(
+    val id: String = "",
+    val label: String = ""
+) {
+    val displayLabel: String get() = label.ifBlank { id }
+}
+
+@Serializable
+data class ModelCapabilities(
+    val model: Boolean = false,
+    val efforts: List<String> = emptyList(),
+    val speeds: List<String> = emptyList(),
+    @SerialName("context_windows") val contextWindows: List<String> = emptyList()
+)
+
+@Serializable
+data class AgentModelSpec(
+    val id: String = "",
+    val label: String = "",
+    val kind: String = "cli",
+    val enabled: Boolean = true,
+    val model: String = "",
+    @SerialName("local_default_model") val localDefaultModel: String = "",
+    val effort: String = "",
+    @SerialName("local_default_effort") val localDefaultEffort: String = "",
+    val speed: String = "",
+    @SerialName("local_default_speed") val localDefaultSpeed: String = "",
+    @SerialName("context_window") val contextWindow: String = "",
+    @SerialName("supports_model_select") val supportsModelSelect: Boolean = false,
+    val capabilities: ModelCapabilities = ModelCapabilities(),
+    val models: List<ModelChoice> = emptyList()
+) {
+    val effectiveDefaultModel: String
+        get() = model.ifBlank { localDefaultModel }
+
+    val effectiveDefaultEffort: String
+        get() = effort.ifBlank { localDefaultEffort }
+
+    val effectiveDefaultSpeed: String
+        get() = speed.ifBlank { localDefaultSpeed }
+
+    val hasSelectableOptions: Boolean
+        get() = (supportsModelSelect && models.isNotEmpty()) ||
+            capabilities.efforts.size > 1 ||
+            capabilities.speeds.size > 1
+}
+
+@Serializable
+data class ModelParams(
+    val model: String = "",
+    val effort: String = "",
+    val speed: String = "",
+    @SerialName("context_window") val contextWindow: String = ""
+) {
+    val isEmpty: Boolean
+        get() = model.isBlank() && effort.isBlank() && speed.isBlank() && contextWindow.isBlank()
+
+    fun toJsonObjectOrNull(): JsonObject? {
+        val entries = buildMap<String, JsonElement> {
+            if (model.isNotBlank()) put("model", JsonPrimitive(model.trim()))
+            if (effort.isNotBlank()) put("effort", JsonPrimitive(effort.trim()))
+            if (speed.isNotBlank()) put("speed", JsonPrimitive(speed.trim()))
+            if (contextWindow.isNotBlank()) put("context_window", JsonPrimitive(contextWindow.trim()))
+        }
+        return if (entries.isEmpty()) null else JsonObject(entries)
+    }
+}
+
+@Serializable
+data class LineLastExec(
+    val agent: String = "",
+    @SerialName("exec_mode") val execMode: String = "",
+    @SerialName("model_params") val modelParams: ModelParams? = null
+)
+
+@Serializable
 data class ProvidersSnapshot(
     @SerialName("default_engine") val defaultEngine: String = "auto",
-    @SerialName("enabled_cli_agents") val enabledCliAgents: List<String> = emptyList()
+    @SerialName("default_engine_label") val defaultEngineLabel: String = "",
+    @SerialName("enabled_cli_agents") val enabledCliAgents: List<String> = emptyList(),
+    @SerialName("enabled_custom_agents") val enabledCustomAgents: List<String> = emptyList(),
+    @SerialName("enabled_model_agents") val enabledModelAgents: List<String> = emptyList(),
+    @SerialName("agent_order") val agentOrder: List<String> = emptyList(),
+    @SerialName("agent_models") val agentModels: List<AgentModelSpec> = emptyList()
 )
 
 @Serializable
@@ -765,10 +886,40 @@ object TextClean {
         "结合附带文件与图片继续处理",
         "结合附带图片补充处理",
         "结合附带图片继续处理",
+        "结合附带视频补充处理",
+        "结合附带视频继续处理",
+        "结合附带媒体与文件补充处理",
+        "结合附带媒体与文件继续处理",
         "分析所附文件与图片内容并给出结论",
         "分析所附图片内容并给出结论",
-        "请分析附带图片"
+        "分析所附视频内容并给出结论",
+        "分析所附内容并给出结论",
+        "请分析附带图片",
+        "请分析附带视频",
+        "请分析附带文件",
+        "请分析附带内容"
     )
+
+    fun defaultAttachmentPrompt(attachments: List<UploadedAttachment>, followup: Boolean = false): String {
+        val hasVideo = attachments.any { it.isVideo }
+        val hasImage = attachments.any { it.isImage }
+        val hasOther = attachments.any { !it.isVideo && !it.isImage }
+        return if (followup) {
+            when {
+                hasVideo && !hasImage && !hasOther -> "结合附带视频继续处理"
+                hasImage && !hasVideo && !hasOther -> "结合附带图片继续处理"
+                hasVideo || hasOther -> "结合附带媒体与文件继续处理"
+                else -> "结合附带图片继续处理"
+            }
+        } else {
+            when {
+                hasVideo && !hasImage && !hasOther -> "请分析附带视频"
+                hasImage && !hasVideo && !hasOther -> "请分析附带图片"
+                hasVideo || hasOther -> "请分析附带内容"
+                else -> "请分析附带图片"
+            }
+        }
+    }
 
     private val refSeparatorRegex = Regex("""\n\n---\n(?:延续参考对话|延续参考任务)：""")
     private val hrRegex = Regex("""^[-*_]{3,}$""")
@@ -831,7 +982,7 @@ object TextClean {
         }
     }
 
-    fun agentDisplayName(raw: String): String = when (raw.lowercase(Locale.ROOT)) {
+    fun agentDisplayName(raw: String, specLabel: String = ""): String = when (raw.lowercase(Locale.ROOT)) {
         "", "auto" -> "自动调度"
         "chat" -> "对话助手"
         "antigravity" -> "Antigravity"
@@ -841,9 +992,68 @@ object TextClean {
         "deepseek" -> "DeepSeek"
         "gemini_cli" -> "Gemini CLI"
         else -> when {
+            specLabel.isNotBlank() -> specLabel
             raw.startsWith("cli:") -> raw.removePrefix("cli:").replaceFirstChar { it.uppercase() }
             raw.startsWith("model:") -> raw.removePrefix("model:")
             else -> raw
+        }
+    }
+
+    fun effortDisplayName(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+        "none" -> "无推理"
+        "minimal" -> "极简"
+        "low" -> "低推理"
+        "medium" -> "中推理"
+        "high" -> "高推理"
+        "xhigh" -> "超高推理"
+        "max" -> "最高推理"
+        else -> raw
+    }
+
+    fun speedDisplayName(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+        "fast" -> "Fast 快速"
+        "standard" -> "标准"
+        else -> raw
+    }
+
+    fun shortModelDisplayName(raw: String, maxLength: Int = 18): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val clean = trimmed.substringAfterLast('/')
+        return if (clean.length <= maxLength) clean else clean.take(maxLength - 1) + "…"
+    }
+
+    fun compactModelDisplayName(raw: String, label: String? = null, maxLength: Int = 16): String {
+        val preferred = label?.trim().orEmpty()
+        var s = if (preferred.isNotEmpty()) preferred else raw.trim().substringAfterLast('/')
+        s = s.replace(Regex("""\s*\([^)]*\)\s*$"""), "")
+            .replace(Regex("""-20\d{6}$"""), "")
+            .replace(Regex("""-orchestrator-""", RegexOption.IGNORE_CASE), "-")
+            .replace(Regex("""-preview$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""-latest$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (s.isEmpty()) return "默认模型"
+        return if (s.length <= maxLength || maxLength < 6) s else s.take(maxLength - 1) + "…"
+    }
+
+    fun compactAgentDisplayName(raw: String, label: String? = null): String {
+        val low = raw.trim().lowercase(Locale.ROOT)
+        return when (low) {
+            "", "auto" -> "自动"
+            "chat" -> "对话"
+            "antigravity" -> "Antigravity"
+            "codex" -> "Codex"
+            "claude" -> "Claude"
+            "gemini_cli" -> "Gemini"
+            "deepseek" -> "DeepSeek"
+            "local" -> "归档"
+            else -> {
+                var display = label?.trim().orEmpty().ifEmpty { agentDisplayName(raw) }
+                if (display.length > 11) {
+                    display = display.replace(Regex("""\s+(?:CLI|Code|Agent)$""", RegexOption.IGNORE_CASE), "").trim()
+                }
+                if (display.length > 12) display.take(11) + "…" else display.ifEmpty { "自动" }
+            }
         }
     }
 }
