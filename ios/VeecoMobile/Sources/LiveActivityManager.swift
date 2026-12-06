@@ -26,6 +26,7 @@ final class LiveActivityManager {
     var lastError: String = ""
 
     private var lastPushedState: VeecoLiveActivityAttributes.ContentState?
+    private var lastActivityPushAt: Date = .distantPast
     private var trackedRunningTaskID: String?
     private var trackedRunningStartedAt: [String: Date] = [:]
     private var runningFormIndex: Int = 0
@@ -96,9 +97,27 @@ final class LiveActivityManager {
         }
 
         let activeTasks = state.tasks.filter { !$0.isArchived }
-        let runningTasks = activeTasks
-            .filter { $0.isRunning }
-            .sorted { $0.sortTimestamp > $1.sortTimestamp }
+        let runningTasks = activeTasks.filter { $0.isRunning }
+        let executingTasks = runningTasks.filter { $0.isExecutingNow }
+        let queuedTasks = runningTasks.filter { !$0.isExecutingNow }
+        let primaryRunning: TaskSummary? = {
+            if let trackedID = trackedRunningTaskID,
+               let kept = executingTasks.first(where: { $0.id == trackedID }) {
+                return kept
+            }
+            if let newestExecuting = executingTasks.max(by: { lhs, rhs in
+                let lt = lhs.runStartedAt > 0 ? lhs.runStartedAt : lhs.sortTimestamp
+                let rt = rhs.runStartedAt > 0 ? rhs.runStartedAt : rhs.sortTimestamp
+                return lt < rt
+            }) {
+                return newestExecuting
+            }
+            if let trackedID = trackedRunningTaskID,
+               let keptQueued = queuedTasks.first(where: { $0.id == trackedID }) {
+                return keptQueued
+            }
+            return queuedTasks.max(by: { $0.sortTimestamp < $1.sortTimestamp })
+        }()
         let attentionTasks = activeTasks
             .filter { $0.needsDecision }
             .sorted { $0.sortTimestamp > $1.sortTimestamp }
@@ -115,7 +134,7 @@ final class LiveActivityManager {
         var alertTitle = ""
         var alertBody = ""
 
-        if let primaryRunning = runningTasks.first {
+        if let primaryRunning {
             // A real running task always supersedes preview or old completion hold.
             let enteringRunning = trackedRunningTaskID == nil || lastPushedState?.phase != .running
             completedHoldTaskID = nil
@@ -134,6 +153,7 @@ final class LiveActivityManager {
             }
             let runningForm = VeecoMascotForm.runningSequence[runningFormIndex % VeecoMascotForm.runningSequence.count]
 
+            let isQueued = !primaryRunning.isExecutingNow
             let startedAt = stableStartDate(for: primaryRunning)
             let detail = cleanedRunningDetail(primaryRunning)
             desiredState = VeecoLiveActivityAttributes.ContentState(
@@ -143,11 +163,12 @@ final class LiveActivityManager {
                 engineName: displayEngine(primaryRunning.agent),
                 phase: .running,
                 mascotForm: runningForm,
-                statusLabel: primaryRunning.status == "publishing" ? "交付中" : (primaryRunning.status == "queued" ? "排队中" : "进行中"),
+                statusLabel: primaryRunning.status == "publishing" ? "交付中" : (isQueued ? "排队中" : "进行中"),
                 detail: detail,
                 runningCount: runningTasks.count,
                 attentionCount: attentionCount,
                 artifactsCount: primaryRunning.artifactsCount,
+                isQueued: isQueued,
                 startedAt: startedAt,
                 updatedAt: now
             )
@@ -339,7 +360,22 @@ final class LiveActivityManager {
         activePhase = nil
         activeMascotForm = .mochi
         lastPushedState = nil
+        lastActivityPushAt = .distantPast
         lastError = ""
+    }
+
+    /// Tightens `staleDate` right before iOS suspends the app in background so a running
+    /// timer cleanly freezes to「待刷新」instead of counting upward indefinitely.
+    func markBackgroundSuspendedIfRunning() async {
+        guard isEnabled, systemEnabled, !isPreviewActive else { return }
+        guard let state = lastPushedState, state.phase == .running else { return }
+        await upsertActivity(
+            state: state,
+            isPreview: false,
+            alertTitle: nil,
+            alertBody: nil,
+            staleIntervalOverride: 60
+        )
     }
 
     // MARK: - ActivityKit Upsert
@@ -348,7 +384,8 @@ final class LiveActivityManager {
         state: VeecoLiveActivityAttributes.ContentState,
         isPreview: Bool,
         alertTitle: String?,
-        alertBody: String?
+        alertBody: String?,
+        staleIntervalOverride: TimeInterval? = nil
     ) async {
         let existing = Activity<VeecoLiveActivityAttributes>.activities
 
@@ -359,13 +396,17 @@ final class LiveActivityManager {
             }
         }
 
-        let staleDate: Date? = state.phase == .running
-            ? Date().addingTimeInterval(600)
-            : Date().addingTimeInterval(1800)
+        let now = Date()
+        let staleSeconds: TimeInterval = staleIntervalOverride ?? (state.phase == .running ? 120 : 1800)
+        let staleDate: Date? = now.addingTimeInterval(staleSeconds)
         let content = ActivityContent(state: state, staleDate: staleDate)
 
         if let current = existing.first, current.attributes.isPreview == isPreview {
-            if let prev = lastPushedState, isSemanticallyEqual(prev, state) {
+            let needsHeartbeat = state.phase == .running && now.timeIntervalSince(lastActivityPushAt) >= 45
+            if let prev = lastPushedState,
+               isSemanticallyEqual(prev, state),
+               staleIntervalOverride == nil,
+               !needsHeartbeat {
                 isActive = true
                 isPreviewActive = isPreview
                 activeTitle = state.title
@@ -385,6 +426,7 @@ final class LiveActivityManager {
                 await current.update(content)
             }
             lastPushedState = state
+            lastActivityPushAt = now
             isActive = true
             isPreviewActive = isPreview
             activeTitle = state.title
@@ -414,6 +456,7 @@ final class LiveActivityManager {
         do {
             _ = try Activity.request(attributes: attrs, content: content, pushType: nil)
             lastPushedState = state
+            lastActivityPushAt = now
             isActive = true
             isPreviewActive = isPreview
             activeTitle = state.title
@@ -440,14 +483,23 @@ final class LiveActivityManager {
     }
 
     private func stableStartDate(for task: TaskSummary) -> Date {
+        let now = Date()
+        // 1. Prefer authoritative server current-round execution start timestamp
+        if task.runStartedAt > 0 {
+            let serverDate = min(now, Date(timeIntervalSince1970: TimeInterval(task.runStartedAt)))
+            trackedRunningStartedAt[task.id] = serverDate
+            return serverDate
+        }
+        // 2. Queued tasks haven't started executing yet; avoid seeding from old creation time
+        if !task.isExecutingNow {
+            return now
+        }
+        // 3. Fallback for older servers without run_started_at: cached -> recent updated -> now
         if let cached = trackedRunningStartedAt[task.id] {
             return cached
         }
-        let now = Date()
         let candidateTs: Int
-        if task.created > 0 && now.timeIntervalSince1970 - Double(task.created) < 7200 {
-            candidateTs = task.created
-        } else if task.updated > 0 && now.timeIntervalSince1970 - Double(task.updated) < 3600 {
+        if task.updated > 0 && now.timeIntervalSince1970 - Double(task.updated) < 3600 {
             candidateTs = task.updated
         } else {
             candidateTs = Int(now.timeIntervalSince1970)
@@ -556,6 +608,7 @@ final class LiveActivityManager {
             && lhs.runningCount == rhs.runningCount
             && lhs.attentionCount == rhs.attentionCount
             && lhs.artifactsCount == rhs.artifactsCount
+            && lhs.isQueued == rhs.isQueued
             && abs(lhs.startedAt.timeIntervalSince(rhs.startedAt)) < 2
     }
 }
