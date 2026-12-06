@@ -286,6 +286,7 @@ const mobileCodexState = {
   compose: {
     line: '',
     agent: 'auto',
+    _agentTouched: false,
     modelParams: { model: '', effort: '', speed: '', context_window: '' },
     flow: 'brief',
     execMode: 'turbo', // 'turbo' | 'sandbox' | 'review'
@@ -945,6 +946,16 @@ function ensureComposeDefaults() {
   if (!cmp.line || !lines.some(x => x.id === cmp.line)) {
     cmp.line = line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal');
   }
+  if (!cmp._agentTouched) {
+    const curLineObj = lines.find(x => x.id === cmp.line);
+    const lineDef = String(curLineObj?.context?.default_agent || '').trim().toLowerCase();
+    const last = typeof readLastExecSelection === 'function' ? readLastExecSelection(cmp.line) : null;
+    const defEng = String(data?.providers?.default_engine?.agent || '').trim().toLowerCase();
+    const resolved = (lineDef && lineDef !== 'auto')
+      ? lineDef
+      : (last?.agent || (defEng && defEng !== 'auto' ? defEng : 'auto'));
+    if (resolved) cmp.agent = resolved;
+  }
   if (!cmp.draftKey) cmp.draftKey = crypto.randomUUID();
   return cmp;
 }
@@ -1016,7 +1027,19 @@ function mobileComposeView() {
       `</div>`+
       `<form id="mcComposeForm" class="mc-compose-card">`+
         (atts.length || cmp.uploading ? `<div class="mc-att-strip">`+
-          atts.map(a => `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`).join('')+
+          atts.map(a => {
+            if (typeof isVideoAttachment === 'function' && isVideoAttachment(a)) {
+              const dur = typeof formatVideoDuration === 'function' ? formatVideoDuration(a.duration) : '';
+              const thumb = a.poster_url
+                ? `<img src="${esc(a.poster_url)}" alt="${esc(a.filename || '视频')}">`
+                : `<span class="att-video-fallback">${ICONS.video}</span>`;
+              return `<div class="mc-att-item is-video"><button type="button" class="composer-att-preview" data-cmd="vidpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '视频')}" data-poster="${esc(a.poster_url || '')}" title="点击播放视频">${thumb}<span class="att-video-play" aria-hidden="true">${ICONS.play}</span>${dur ? `<span class="att-video-dur">${esc(dur)}</span>` : ''}</button><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除视频">×</button></div>`;
+            }
+            if (typeof isImageAttachment === 'function' && !isImageAttachment(a)) {
+              return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span><button type="button" class="composer-ctx-chip-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
+            }
+            return `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
+          }).join('')+
           (cmp.uploading ? '<span class="mc-att-loading">上传中…</span>' : '')+
         `</div>` : '')+
         `<textarea id="mcComposeInput" name="body" rows="2" data-slash-input="1" placeholder="向 ${esc(term.display_addr)} 提问、输入 / 用快捷模式，或下达任务…" ${cmp.busy ? 'disabled' : ''}>${esc(cmp.body)}</textarea>`+
@@ -1127,8 +1150,8 @@ function renderMobilePopMenuHtml() {
     posCls = 'is-bottom-left';
     const isTaskSess = page === 'session' && sessionTarget?.kind === 'task' && sessionTarget?.id;
     content =
-      `<button type="button" class="mc-pop-item" data-cmd="mpickmedia" data-key="camera">${ICONS.camera}<span>拍照</span></button>`+
-      `<button type="button" class="mc-pop-item" data-cmd="mpickmedia" data-key="photo">${ICONS.image}<span>照片</span></button>`+
+      `<button type="button" class="mc-pop-item" data-cmd="mpickmedia" data-key="camera">${ICONS.camera}<span>拍照与录像</span></button>`+
+      `<button type="button" class="mc-pop-item" data-cmd="mpickmedia" data-key="photo">${ICONS.image}<span>照片、视频与文件</span></button>`+
       (isTaskSess
         ? `<button type="button" class="mc-pop-item" data-cmd="mpickmedia" data-key="taskfile">${ICONS.paperclip}<span>上传文件到任务</span></button>`
         : `<button type="button" class="mc-pop-item" data-cmd="mpickmedia" data-key="form">${ICONS.sliders}<span>完整表单交办</span></button>`);
@@ -1190,7 +1213,7 @@ function ensureMobileUploadInputs() {
     const inp = document.createElement('input');
     inp.id = 'mcPhotoInput';
     inp.type = 'file';
-    inp.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    inp.accept = typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*,video/*';
     inp.multiple = true;
     inp.hidden = true;
     document.body.appendChild(inp);
@@ -1199,7 +1222,7 @@ function ensureMobileUploadInputs() {
     const cam = document.createElement('input');
     cam.id = 'mcCameraInput';
     cam.type = 'file';
-    cam.accept = 'image/*';
+    cam.accept = 'image/*,video/*';
     cam.setAttribute('capture', 'environment');
     cam.hidden = true;
     document.body.appendChild(cam);
@@ -1286,31 +1309,45 @@ function openMobilePairSheet() {
 
 async function uploadMobileComposeImages(fileList) {
   const cmp = ensureComposeDefaults();
-  const isImg = typeof isLikelyImageFile === 'function'
-    ? isLikelyImageFile
-    : (f => Boolean(f && (!f.type || f.type.startsWith('image/'))));
-  const files = Array.from(fileList || []).filter(isImg);
-  if (!files.length) return;
-  const left = 4 - (cmp.attachments || []).length;
-  if (left <= 0) {
-    toast('单条任务最多附带 4 张图片');
+  const isAllowed = typeof isSupportedComposerFile === 'function'
+    ? isSupportedComposerFile
+    : (typeof isLikelyImageFile === 'function'
+      ? isLikelyImageFile
+      : (f => Boolean(f && (!f.type || f.type.startsWith('image/') || f.type.startsWith('video/')))));
+  const files = Array.from(fileList || []).filter(isAllowed);
+  if (!files.length) {
+    if (fileList && fileList.length) toast('仅支持常见图片、视频（MP4/MOV/WEBM）与文档文件');
     return;
   }
+  const maxAtts = typeof CHAT_MAX_ATTACHMENTS === 'number' ? CHAT_MAX_ATTACHMENTS : 12;
+  const left = maxAtts - (cmp.attachments || []).length;
+  if (left <= 0) {
+    toast(`单条任务最多附带 ${maxAtts} 个附件`);
+    return;
+  }
+  const targetLine = cmp.line || line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal');
   cmp.uploading = true;
   if (page === 'mcompose') render();
   try {
     for (const file of files.slice(0, left)) {
       let prepared;
-      if (typeof prepareImageUploadPayload === 'function') {
+      if (typeof prepareComposerFilePayload === 'function') {
         try {
-          prepared = await prepareImageUploadPayload(file);
+          prepared = await prepareComposerFilePayload(file);
+        } catch (err) {
+          toast(err?.message || '读取文件失败');
+          continue;
+        }
+      } else if (typeof prepareImageUploadPayload === 'function') {
+        try {
+          prepared = { ...(await prepareImageUploadPayload(file)), kind: 'image' };
         } catch (err) {
           toast(err?.message || '读取图片失败');
           continue;
         }
       } else {
-        if (file.size > 5 * 1024 * 1024) {
-          toast(`${file.name} 超过 5MB 限制，已跳过`);
+        if (file.size > 25 * 1024 * 1024) {
+          toast(`${file.name} 超过 25MB 限制，已跳过`);
           continue;
         }
         const b64 = await new Promise((resolve, reject) => {
@@ -1319,13 +1356,16 @@ async function uploadMobileComposeImages(fileList) {
           r.onerror = () => reject(new Error('读取图片失败'));
           r.readAsDataURL(file);
         });
-        prepared = { filename: file.name || 'photo.png', dataUrl: b64 };
+        prepared = { filename: file.name || 'photo.png', dataUrl: b64, kind: 'image' };
       }
-      const uploaded = await api('/api/office/upload', {
-        line: cmp.line || line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal'),
-        filename: prepared.filename,
-        data_base64: prepared.dataUrl,
-      });
+      const uploaded = (prepared.binary && typeof uploadOfficeBinaryFile === 'function')
+        ? await uploadOfficeBinaryFile(prepared.file, targetLine, prepared.kind)
+        : await api('/api/office/upload', {
+          line: targetLine,
+          filename: prepared.filename,
+          data_base64: prepared.dataUrl,
+          ...(prepared.kind === 'file' ? { kind: 'file' } : {}),
+        });
       cmp.attachments.push(uploaded);
     }
     if (page !== 'mcompose') {
@@ -1333,7 +1373,7 @@ async function uploadMobileComposeImages(fileList) {
       page = 'mcompose';
     }
   } catch (err) {
-    toast(err?.message || '上传图片失败');
+    toast(err?.message || '上传附件失败');
   } finally {
     cmp.uploading = false;
     render();
@@ -1361,7 +1401,7 @@ async function submitMobileCompose() {
   } else if (rawBody && typeof recordRecentSkillsFromText === 'function') {
     recordRecentSkillsFromText(rawBody, targetLine);
   }
-  const body = rawBody || '分析所附图片内容并给出结论';
+  const body = rawBody || (typeof defaultAttachmentPrompt === 'function' ? defaultAttachmentPrompt(atts, 'analyze') : '分析所附图片内容并给出结论');
   const firstLine = body.split(/\r?\n/)[0].replace(/^[#*\-\s]+/, '').trim();
   const title = (firstLine.length > 36 ? firstLine.slice(0, 35) + '…' : firstLine) || '移动远程任务';
   const chosenAgent = cmp.agent || 'auto';
@@ -1689,8 +1729,12 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     }
     if (t.id === 'mcCtxAgent') {
       mobileCodexState.compose.agent = t.value || 'auto';
+      mobileCodexState.compose._agentTouched = true;
       if (mobileCodexState.compose.modelParams) mobileCodexState.compose.modelParams.model = '';
       mobileCodexState.compose.flow = mobileCodexState.compose.agent === 'local' ? 'archive' : 'auto';
+      if (typeof recordLastExecSelection === 'function') {
+        recordLastExecSelection(mobileCodexState.compose.line || '', mobileCodexState.compose.agent, mobileCodexState.compose.modelParams);
+      }
       render();
       return;
     }
