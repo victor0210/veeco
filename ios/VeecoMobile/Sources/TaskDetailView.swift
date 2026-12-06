@@ -32,7 +32,15 @@ struct CandidateDetailView: View {
                             .font(.title3.weight(.bold))
 
                         HStack(spacing: 12) {
-                            Label(TextClean.agentDisplayName(candidate.agent), systemImage: "sparkles")
+                            HStack(spacing: 5) {
+                                AgentVendorIcon(
+                                    agent: candidate.agent,
+                                    hint: TextClean.agentDisplayName(candidate.agent),
+                                    size: 13,
+                                    monochromeTint: .secondary
+                                )
+                                Text(TextClean.agentDisplayName(candidate.agent))
+                            }
                             Label(candidate.origin, systemImage: "tray.and.arrow.down")
                         }
                         .font(.caption)
@@ -121,9 +129,11 @@ struct TaskDetailView: View {
     @State private var isStopping = false
     @State private var runningSendMode: RunningSendMode = .steer
     @State private var followupAgent: String = ""
+    @State private var followupModelParams = ModelParams()
     @State private var followupExecMode: FollowupExecMode = .turbo
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var pendingAttachments: [UploadedAttachment] = []
+    @State private var uploadingItems: [UploadingPhotoItem] = []
     @State private var isUploadingAttachments = false
 
     @State private var customQuestionAnswer = ""
@@ -134,7 +144,12 @@ struct TaskDetailView: View {
     @State private var showDeleteAlert = false
     @State private var liveStreamLine: String = ""
     @State private var liveStreamText: String = ""
-    @State private var elapsedSeconds: Int = 0
+    @State private var liveSteps: [LiveToolStep] = []
+    @State private var liveThinkingBuf: String = ""
+    @State private var liveThinkingHint: String = ""
+    @State private var liveElapsedBase: Int = 0
+    @State private var liveElapsedAnchor: Date = Date()
+    @State private var visibleHistoryLimit: Int = 40
     @State private var hasScrolledInitially = false
 
     @FocusState private var isFollowupFocused: Bool
@@ -167,6 +182,13 @@ struct TaskDetailView: View {
             case .turbo: return "自动推进"
             case .plan: return "先规划确认"
             case .sandbox: return "沙盒只读"
+            }
+        }
+        var shortLabel: String {
+            switch self {
+            case .turbo: return "自动"
+            case .plan: return "先规划"
+            case .sandbox: return "只读"
             }
         }
         var icon: String {
@@ -275,7 +297,15 @@ struct TaskDetailView: View {
             }
         }
         .task(id: taskID) {
+            if detail?.id != taskID {
+                detail = nil
+                isLoading = true
+                errorMessage = ""
+                followupAgent = ""
+                followupModelParams = ModelParams()
+            }
             hasScrolledInitially = false
+            visibleHistoryLimit = 40
             await loadDetail()
             #if targetEnvironment(simulator)
             let args = ProcessInfo.processInfo.arguments
@@ -300,22 +330,20 @@ struct TaskDetailView: View {
             guard detail?.isRunning == true else {
                 liveStreamText = ""
                 liveStreamLine = ""
+                liveSteps = []
+                liveThinkingBuf = ""
+                liveThinkingHint = ""
                 return
             }
             await observeLiveUpdatesIfNeeded()
         }
         .task(id: liveStreamKey) {
             guard detail?.isRunning == true else { return }
-            var tick = 0
             while !Task.isCancelled && detail?.isRunning == true {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled { break }
-                elapsedSeconds += 1
-                tick += 1
                 // Fallback sync every 4s in case SSE closed early or missed a turn transition
-                if tick % 4 == 0 {
-                    await loadDetail()
-                }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if Task.isCancelled { break }
+                await loadDetail()
             }
         }
         .sheet(isPresented: $showArtifactsSheet) {
@@ -424,6 +452,10 @@ struct TaskDetailView: View {
 
     private func contentView(_ detail: TaskDetail) -> some View {
         let timeline = buildTimeline(detail)
+        let hiddenHistoryCount = max(0, timeline.count - visibleHistoryLimit)
+        let visibleTimeline = hiddenHistoryCount > 0
+            ? Array(timeline.suffix(visibleHistoryLimit))
+            : timeline
         let timelineGalleryImages: [GalleryImageItem] = {
             var seen = Set<String>()
             var result: [GalleryImageItem] = []
@@ -438,11 +470,37 @@ struct TaskDetailView: View {
         return VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    // Use non-lazy VStack so variable-height Markdown turns never mutate
+                    // UIScrollView.contentSize mid-scroll or trigger endless bottom bounce.
+                    VStack(alignment: .leading, spacing: 16) {
                         headerStrip(detail)
 
+                        if hiddenHistoryCount > 0 {
+                            Button {
+                                Haptics.light()
+                                visibleHistoryLimit += 40
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.caption.weight(.medium))
+                                    Text("展开更早的 \(hiddenHistoryCount) 条记录")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(VeecoPalette.surface, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                        }
+
                         // 1. Conversation Turns + Material Supplements
-                        ForEach(timeline) { entry in
+                        ForEach(visibleTimeline) { entry in
                             timelineRow(entry, galleryImages: timelineGalleryImages)
                                 .id(entry.id)
                         }
@@ -465,6 +523,7 @@ struct TaskDetailView: View {
                         if detail.isRunning && !liveStreamText.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 MarkdownContentView(markdown: liveStreamText)
+                                    .equatable()
                                 HStack(spacing: 6) {
                                     ProgressView()
                                         .controlSize(.mini)
@@ -491,26 +550,31 @@ struct TaskDetailView: View {
                     }
                     .padding(16)
                 }
+                .id(detail.id)
+                .initialBottomScrollAnchor()
                 .scrollDismissesKeyboard(.interactively)
                 .dismissKeyboardOnTap()
-                .refreshable {
+                .veecoRefreshable {
                     await loadDetail()
                 }
                 .onAppear {
                     if !hasScrolledInitially {
                         hasScrolledInitially = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                        if #unavailable(iOS 18.0) {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+                            }
                         }
                     }
                 }
-                .onChange(of: timeline.count) { _, _ in
+                .onChange(of: timeline.count) { oldCount, newCount in
+                    guard newCount > oldCount else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
                 }
-                .onChange(of: detail.isRunning) { _, running in
-                    if running {
+                .onChange(of: detail.isRunning) { oldRunning, running in
+                    if !oldRunning && running {
                         withAnimation(.easeOut(duration: 0.2)) {
                             proxy.scrollTo("bottom-anchor", anchor: .bottom)
                         }
@@ -539,7 +603,7 @@ struct TaskDetailView: View {
 
     private func headerStrip(_ detail: TaskDetail) -> some View {
         HStack(spacing: 8) {
-            StatusPill(text: statusLabel(detail), tone: statusTone(detail), showDot: true)
+            StatusPill(text: statusLabel(detail), tone: statusTone(detail), showDot: true, isLive: detail.isRunning)
             Text(store.lineName(for: detail.line))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -556,32 +620,25 @@ struct TaskDetailView: View {
     }
 
     private func liveRunningStrip(_ detail: TaskDetail) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(VeecoPalette.info)
-                    .frame(width: 7, height: 7)
-                Text("\(TextClean.agentDisplayName(detail.liveActivity?.agent.isEmpty == false ? detail.liveActivity!.agent : detail.agent)) 思考与执行中")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text("\(max(elapsedSeconds, detail.liveActivity?.elapsedSeconds ?? 0))s")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            let summary = !liveStreamLine.isEmpty
-                ? liveStreamLine
-                : (detail.liveActivity?.summary.isEmpty == false ? detail.liveActivity!.summary : "正在同步桌面终端实时动态…")
-            Text(summary)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+        let agentName = TextClean.agentDisplayName(
+            detail.liveActivity?.agent.isEmpty == false ? detail.liveActivity!.agent : detail.agent
+        )
+        let hasRunningStep = liveSteps.contains(where: { $0.status == .running })
+        let isResponding = !hasRunningStep && !liveStreamText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let fallbackLine: String = {
+            if !liveStreamLine.isEmpty { return liveStreamLine }
+            if !hasRunningStep && !liveThinkingHint.isEmpty { return liveThinkingHint }
+            if !liveSteps.isEmpty { return "处理执行结果并推进下一步…" }
+            if let s = detail.liveActivity?.summary, !s.isEmpty { return s }
+            return "分析问题与上下文…"
+        }()
+        return LiveRunningStripView(
+            agentName: agentName,
+            summary: fallbackLine,
+            steps: liveSteps,
+            isResponding: isResponding,
+            baseElapsedSeconds: max(liveElapsedBase, detail.liveActivity?.elapsedSeconds ?? 0),
+            anchorDate: liveElapsedAnchor
         )
     }
 
@@ -624,6 +681,7 @@ struct TaskDetailView: View {
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 MarkdownContentView(markdown: entry.text)
+                    .equatable()
                 HStack(spacing: 8) {
                     if !entry.agent.isEmpty {
                         Text(TextClean.agentDisplayName(entry.agent))
@@ -819,20 +877,21 @@ struct TaskDetailView: View {
         let placeholder: String = {
             if detail.isRunning {
                 return runningSendMode == .steer
-                    ? "补充要求立即插话（支持附带图片）…"
+                    ? "补充要求立即插话（支持图片与视频）…"
                     : "排队续接（本轮结束后自动继续）…"
             }
-            return "继续追问、补充说明或附带图片…"
+            return "继续追问、补充说明或附带图片/视频…"
         }()
-        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
+        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count - uploadingItems.count)
         let activeAgent = followupAgent.isEmpty ? detail.agent : followupAgent
-        let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments
+        let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments || !uploadingItems.isEmpty
 
         return VeecoComposerShell(isFocused: isFollowupFocused, bottomPadding: isFollowupFocused ? 6 : 8) {
             VStack(alignment: .leading, spacing: 0) {
                 ComposerAttachmentsStrip(
                     attachments: pendingAttachments,
                     isUploading: isUploadingAttachments,
+                    uploadingItems: uploadingItems,
                     horizontalPadding: 14
                 ) { removeID in
                     pendingAttachments.removeAll { $0.id == removeID }
@@ -851,7 +910,7 @@ struct TaskDetailView: View {
                     PhotosPicker(
                         selection: $selectedPhotos,
                         maxSelectionCount: max(1, slotsLeft),
-                        matching: .images
+                        matching: .any(of: [.images, .videos])
                     ) {
                         Image(systemName: "plus")
                             .font(.system(size: 17, weight: .medium))
@@ -907,24 +966,19 @@ struct TaskDetailView: View {
                                 .padding(2)
                                 .background(Color.primary.opacity(0.055), in: Capsule())
                             } else {
-                                Menu {
-                                    ForEach(store.availableEngines.filter { $0 != "chat" && $0 != "local" }, id: \.self) { eng in
-                                        Button {
-                                            followupAgent = eng
-                                            Haptics.selection()
-                                        } label: {
-                                            Label(
-                                                TextClean.agentDisplayName(eng),
-                                                systemImage: activeAgent == eng ? "checkmark" : "sparkles"
-                                            )
-                                        }
-                                    }
-                                } label: {
-                                    ComposerInlineSelector(
-                                        icon: "sparkles",
-                                        label: TextClean.agentDisplayName(activeAgent)
-                                    )
-                                }
+                                ComposerEngineModelMenu(
+                                    activeAgent: activeAgent,
+                                    engines: store.availableEngines.filter { $0 != "chat" && $0 != "local" },
+                                    spec: store.agentModelSpec(for: activeAgent),
+                                    params: $followupModelParams,
+                                    agentFullName: { store.agentDisplayName($0) },
+                                    onSelectAgent: { eng in
+                                        followupAgent = eng
+                                        followupModelParams = store.defaultModelParams(forLine: detail.line, agent: eng)
+                                        store.recordPreferredAgent(eng, line: detail.line, modelParams: followupModelParams)
+                                    },
+                                    maxLabelWidth: 108
+                                )
 
                                 ComposerInlineDivider()
 
@@ -940,13 +994,21 @@ struct TaskDetailView: View {
                                 } label: {
                                     ComposerInlineSelector(
                                         icon: followupExecMode.icon,
-                                        label: followupExecMode.label,
+                                        label: followupExecMode.shortLabel,
                                         highlighted: followupExecMode != .turbo
                                     )
                                 }
                             }
                         }
+                        .padding(.trailing, 8)
                     }
+                    .mask(
+                        HStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 14)
+                        }
+                    )
 
                     if isFollowupFocused {
                         Button {
@@ -1094,13 +1156,31 @@ struct TaskDetailView: View {
             errorMessage = ""
             if followupAgent.isEmpty && !loaded.agent.isEmpty {
                 followupAgent = loaded.agent
+                followupModelParams = loaded.modelParams
             }
-            if let liveSec = loaded.liveActivity?.elapsedSeconds, liveSec > 0 {
-                elapsedSeconds = max(elapsedSeconds, liveSec)
+            let serverElapsed: Int = {
+                if let liveSec = loaded.liveActivity?.elapsedSeconds, liveSec > 0 {
+                    return liveSec
+                }
+                if loaded.isRunning && loaded.runStartedAt > 0 {
+                    return max(0, Int(Date().timeIntervalSince1970) - loaded.runStartedAt)
+                }
+                return 0
+            }()
+            if serverElapsed > 0 {
+                let projected = liveElapsedBase + max(0, Int(Date().timeIntervalSince(liveElapsedAnchor)))
+                if serverElapsed > projected + 1 || !loaded.isRunning {
+                    liveElapsedBase = serverElapsed
+                    liveElapsedAnchor = Date()
+                }
             } else if !loaded.isRunning {
-                elapsedSeconds = 0
+                liveElapsedBase = 0
+                liveElapsedAnchor = Date()
                 liveStreamText = ""
                 liveStreamLine = ""
+                liveSteps = []
+                liveThinkingBuf = ""
+                liveThinkingHint = ""
             }
             if let liveSummary = loaded.liveActivity?.summary, !liveSummary.isEmpty, liveStreamLine.isEmpty {
                 liveStreamLine = liveSummary
@@ -1124,8 +1204,19 @@ struct TaskDetailView: View {
                     if let line = ev.data["status_line"], !line.isEmpty {
                         liveStreamLine = line
                     }
+                    if let th = ev.data["thinking"], !th.isEmpty {
+                        liveThinkingBuf = th
+                        liveThinkingHint = Self.extractThinkingHint(from: th)
+                    }
+                    let snapSteps = Self.parseSnapshotTools(rawJSON: ev.rawJSON)
+                    if !snapSteps.isEmpty {
+                        liveSteps = snapSteps
+                    }
                 case "stage_start":
                     liveStreamText = ""
+                    liveSteps = []
+                    liveThinkingBuf = ""
+                    liveThinkingHint = ""
                     if let phase = ev.data["phase"], !phase.isEmpty {
                         liveStreamLine = "阶段：\(phase)"
                     }
@@ -1139,13 +1230,38 @@ struct TaskDetailView: View {
                     }
                 case "text_reset":
                     liveStreamText = ""
+                case "thinking_delta":
+                    if let delta = ev.data["delta"], !delta.isEmpty {
+                        liveThinkingBuf.append(delta)
+                        if liveThinkingBuf.count > 2400 {
+                            liveThinkingBuf = String(liveThinkingBuf.suffix(1600))
+                        }
+                        let hint = Self.extractThinkingHint(from: liveThinkingBuf)
+                        if !hint.isEmpty {
+                            liveThinkingHint = hint
+                            if !liveSteps.contains(where: { $0.status == .running }) {
+                                liveStreamLine = hint
+                            }
+                        }
+                    }
                 case "tool_start":
-                    if let lbl = ev.data["label"] ?? ev.data["name"], !lbl.isEmpty {
+                    let callID = ev.data["call_id"] ?? ""
+                    let lbl = Self.cleanLiveToolLabel(ev.data["label"] ?? ev.data["name"] ?? "")
+                    liveThinkingBuf = ""
+                    liveThinkingHint = ""
+                    if !lbl.isEmpty {
                         liveStreamLine = "执行中：\(lbl)"
+                        upsertLiveStep(callID: callID, label: lbl, status: .running)
                     }
                 case "tool_end":
-                    if let lbl = ev.data["label"] ?? ev.data["name"], !lbl.isEmpty {
-                        liveStreamLine = lbl
+                    let callID = ev.data["call_id"] ?? ""
+                    let lbl = Self.cleanLiveToolLabel(ev.data["label"] ?? ev.data["name"] ?? "")
+                    let stepStatus: LiveToolStep.Status = (ev.data["ok"] == "false") ? .error : .ok
+                    if !lbl.isEmpty || !callID.isEmpty {
+                        upsertLiveStep(callID: callID, label: lbl, status: stepStatus)
+                    }
+                    if !liveSteps.contains(where: { $0.status == .running }) {
+                        liveStreamLine = ""
                     }
                 case "status":
                     if let text = ev.data["line"] ?? ev.data["current"] ?? ev.data["summary"] ?? ev.data["detail"], !text.isEmpty {
@@ -1154,6 +1270,9 @@ struct TaskDetailView: View {
                 case "done", "error":
                     liveStreamText = ""
                     liveStreamLine = ""
+                    liveSteps = []
+                    liveThinkingBuf = ""
+                    liveThinkingHint = ""
                     await refreshDetailAndStore()
                     return
                 default:
@@ -1170,30 +1289,31 @@ struct TaskDetailView: View {
     }
 
     private func uploadPickedPhotos(_ items: [PhotosPickerItem], line: String) async {
-        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
-        guard slotsLeft > 0 else {
-            store.showToast("单条消息最多附带 \(TextClean.maxAttachments) 张图片", isError: true)
-            return
-        }
         isUploadingAttachments = true
-        defer { isUploadingAttachments = false }
-        var added = 0
-        for (idx, item) in items.prefix(slotsLeft).enumerated() {
-            if let data = try? await item.loadTransferable(type: Data.self) {
-                do {
-                    let att = try await store.api.uploadImage(
-                        line: line,
-                        filename: "task_\(pendingAttachments.count + idx + 1).jpg",
-                        data: data
-                    )
+        defer {
+            isUploadingAttachments = false
+            uploadingItems = []
+        }
+        await store.uploadPickedPhotos(
+            items,
+            line: line,
+            filenamePrefix: "task",
+            existingCount: pendingAttachments.count,
+            onPlaceholdersInit: { placeholders in
+                uploadingItems = placeholders
+            },
+            onPlaceholderPreview: { pid, thumb in
+                if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
+                    uploadingItems[pos].preview = thumb
+                }
+            },
+            onPlaceholderFinished: { pid, att in
+                uploadingItems.removeAll { $0.id == pid }
+                if let att {
                     pendingAttachments.append(att)
-                    added += 1
-                } catch {
-                    store.showToast(error.localizedDescription, isError: true)
                 }
             }
-        }
-        if added > 0 { Haptics.light() }
+        )
     }
 
     private func stopRunningTask(_ detail: TaskDetail) async {
@@ -1233,7 +1353,7 @@ struct TaskDetailView: View {
                     try await store.api.enqueueMessage(taskId: detail.id, text: qText)
                     store.showToast("已加入排队续接")
                 } else {
-                    let body = rawTrim.isEmpty ? "结合附带文件与图片补充处理" : rawTrim
+                    let body = rawTrim.isEmpty ? TextClean.defaultAttachmentPrompt(for: atts, kind: "supplement") : rawTrim
                     let interrupted = try await store.api.supplementTask(
                         id: detail.id,
                         revision: detail.revision,
@@ -1244,7 +1364,7 @@ struct TaskDetailView: View {
                     store.showToast(interrupted ? "已立即插话并带着补充内容重跑" : "已补充材料到当前任务")
                 }
             } else {
-                let prompt = rawTrim.isEmpty ? "结合附带文件与图片继续处理" : rawTrim
+                let prompt = rawTrim.isEmpty ? TextClean.defaultAttachmentPrompt(for: atts, kind: "followup") : rawTrim
                 let chosenAgent = followupAgent.isEmpty ? detail.agent : followupAgent
                 try await store.api.followupTask(
                     id: detail.id,
@@ -1253,21 +1373,98 @@ struct TaskDetailView: View {
                     agent: chosenAgent,
                     execMode: followupExecMode == .sandbox ? "sandbox" : "full",
                     planMode: followupExecMode == .plan,
-                    attachmentIDs: atts.map(\.id)
+                    attachmentIDs: atts.map(\.id),
+                    modelParams: followupModelParams
                 )
                 store.showToast(followupExecMode == .plan ? "已进入 Plan 只读调研" : "已发送追问并继续推进")
             }
             followupText = ""
             pendingAttachments = []
-            elapsedSeconds = 0
+            liveElapsedBase = 0
+            liveElapsedAnchor = Date()
             liveStreamText = ""
             liveStreamLine = ""
+            liveSteps = []
+            liveThinkingBuf = ""
+            liveThinkingHint = ""
             Haptics.success()
             await refreshDetailAndStore()
         } catch {
             Haptics.error()
             store.showToast(error.localizedDescription, isError: true)
         }
+    }
+
+    private func upsertLiveStep(callID: String, label: String, status: LiveToolStep.Status) {
+        if !callID.isEmpty, let idx = liveSteps.lastIndex(where: { $0.callID == callID }) {
+            liveSteps[idx].status = status
+            if !label.isEmpty { liveSteps[idx].label = label }
+            return
+        }
+        if status != .running, let idx = liveSteps.lastIndex(where: { $0.status == .running && (label.isEmpty || $0.label == label) }) {
+            liveSteps[idx].status = status
+            if !label.isEmpty { liveSteps[idx].label = label }
+            return
+        }
+        let finalLabel = label.isEmpty ? "执行任务步骤" : label
+        liveSteps.append(LiveToolStep(callID: callID, label: finalLabel, status: status))
+        if liveSteps.count > 40 {
+            liveSteps.removeFirst(liveSteps.count - 40)
+        }
+    }
+
+    private static func cleanLiveToolLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("mcp__"), let last = trimmed.split(separator: "_").last {
+            return String(last)
+        }
+        return String(trimmed.prefix(72))
+    }
+
+    private static func parseSnapshotTools(rawJSON: String) -> [LiveToolStep] {
+        guard !rawJSON.isEmpty,
+              let data = rawJSON.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tools = obj["tools"] as? [[String: Any]] else {
+            return []
+        }
+        var out: [LiveToolStep] = []
+        for item in tools.suffix(40) {
+            let cid = (item["call_id"] as? String) ?? ""
+            let rawLbl = (item["label"] as? String) ?? (item["name"] as? String) ?? ""
+            let lbl = cleanLiveToolLabel(rawLbl)
+            guard !lbl.isEmpty else { continue }
+            let stStr = (item["status"] as? String) ?? "ok"
+            let st: LiveToolStep.Status = stStr == "running" ? .running : (stStr == "error" ? .error : .ok)
+            out.append(LiveToolStep(callID: cid, label: lbl, status: st))
+        }
+        return out
+    }
+
+    private static func extractThinkingHint(from raw: String) -> String {
+        let lines = raw
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+        for ln in lines.reversed() {
+            if ln.hasPrefix("**") && ln.hasSuffix("**") && ln.count > 4 && ln.count <= 96 {
+                let clean = ln.trimmingCharacters(in: CharacterSet(charactersIn: "* "))
+                if !clean.isEmpty { return String(clean.prefix(40)) }
+            }
+        }
+        for ln in lines.suffix(6).reversed() {
+            if ln.hasPrefix("```") || ln.hasPrefix("{") || ln.hasPrefix("[") || ln.hasPrefix("http") { continue }
+            let stripped = ln
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "`", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "#-*•> "))
+            if stripped.count >= 4 {
+                return String(stripped.prefix(40))
+            }
+        }
+        return ""
     }
 
     private func submitQuestionAnswer(detail: TaskDetail, answer: String, optionIndex: Int?) async {
@@ -1330,7 +1527,11 @@ struct TaskDetailView: View {
         if d.status == "blocked" { return "需接管" }
         if d.isUnackedDelivery { return "新交付" }
         if d.status == "done" { return "已验收" }
-        if d.isRunning { return "进行中" }
+        if d.isRunning {
+            if d.status == "queued" { return "排队中" }
+            if d.status == "publishing" { return "交付中" }
+            return "进行中"
+        }
         if d.status == "paused" { return "已暂停" }
         return "等待中"
     }
@@ -1354,6 +1555,148 @@ private struct ConditionalNavTitleModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct LiveToolStep: Identifiable, Equatable {
+    enum Status: Equatable {
+        case running
+        case ok
+        case error
+    }
+    let id: String = UUID().uuidString
+    var callID: String
+    var label: String
+    var status: Status
+}
+
+/// Isolated 1-second timer strip so elapsed-time ticks never invalidate the parent ScrollView.
+private struct LiveRunningStripView: View {
+    let agentName: String
+    let summary: String
+    let steps: [LiveToolStep]
+    let isResponding: Bool
+    let baseElapsedSeconds: Int
+    let anchorDate: Date
+
+    private var doneCount: Int {
+        steps.filter { $0.status != .running }.count
+    }
+
+    private var hasRunningStep: Bool {
+        steps.contains { $0.status == .running }
+    }
+
+    private var phaseLabel: String {
+        if hasRunningStep { return "执行中" }
+        if isResponding { return "回复中" }
+        if !steps.isEmpty { return "执行中" }
+        return "思考中"
+    }
+
+    private var phaseTint: Color {
+        if hasRunningStep { return VeecoPalette.info }
+        if isResponding { return VeecoPalette.ok }
+        if !steps.isEmpty { return VeecoPalette.info }
+        return .secondary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(phaseTint)
+                Text(agentName)
+                    .font(.subheadline.weight(.medium))
+                Text(phaseLabel)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(phaseTint)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(phaseTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                Spacer()
+                if doneCount > 0 || hasRunningStep {
+                    Text(hasRunningStep ? "第 \(doneCount + 1) 步" : "已完成 \(doneCount) 步")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    let sec = max(baseElapsedSeconds, baseElapsedSeconds + Int(ctx.date.timeIntervalSince(anchorDate)))
+                    Text("\(sec)s")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !steps.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(steps) { step in
+                                HStack(alignment: .center, spacing: 7) {
+                                    Group {
+                                        switch step.status {
+                                        case .running:
+                                            Circle()
+                                                .fill(Color.primary.opacity(0.72))
+                                                .frame(width: 6, height: 6)
+                                                .frame(width: 13, height: 13)
+                                        case .ok:
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(VeecoPalette.ok.opacity(0.88))
+                                                .frame(width: 13, height: 13)
+                                        case .error:
+                                            Image(systemName: "exclamationmark.circle")
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(VeecoPalette.warn)
+                                                .frame(width: 13, height: 13)
+                                        }
+                                    }
+                                    Text(step.label)
+                                        .font(.caption)
+                                        .fontWeight(step.status == .running ? .medium : .regular)
+                                        .foregroundStyle(step.status == .running ? .primary : .secondary)
+                                        .lineLimit(1)
+                                }
+                                .id(step.id)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 124)
+                    .padding(.leading, 9)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(VeecoPalette.separator)
+                            .frame(width: 1.5)
+                            .padding(.vertical, 2)
+                    }
+                    .onChange(of: steps.count) { _, _ in
+                        if let last = steps.last {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                proxy.scrollTo(last.id, anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !summary.isEmpty && !hasRunningStep {
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+        )
     }
 }
 
