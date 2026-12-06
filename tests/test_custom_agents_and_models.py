@@ -255,6 +255,38 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
         self.assertNotIn("sec-xyz", dumped)
         self.assertTrue(any(m["preset"] == "omlx" for m in eco["local_models"]))
 
+    def test_probe_omlx_detects_live_dynamic_port_and_open_chat_endpoint(self) -> None:
+        from workbench import custom_agents
+        fake_home = self.root / "omlx_dyn_home"
+        omlx_dir = fake_home / ".omlx"
+        omlx_dir.mkdir(parents=True)
+        (omlx_dir / "settings.json").write_text(json.dumps({
+            "server": {"host": "127.0.0.1", "port": 8000},
+            "auth": {"api_key": "should-never-leak", "skip_api_key_verification": False},
+        }), encoding="utf-8")
+
+        def fake_probe(url: str, timeout: float = 1.0):
+            if url == "http://127.0.0.1:8001/v1/models":
+                return ("ok", {"data": [{"id": "MiniCPM5-15B-A2.5B-MLX"}]})
+            return ("down", None)
+
+        with patch("workbench.custom_agents.Path.home", return_value=fake_home), \
+             patch("workbench.custom_agents._resolve_command", return_value=""), \
+             patch("workbench.custom_agents._find_listening_ports_for_process", return_value=[("127.0.0.1", 8001)]), \
+             patch("workbench.custom_agents._probe_http_endpoint", side_effect=fake_probe), \
+             patch("workbench.custom_agents._probe_chat_auth_required", return_value=False):
+            info = custom_agents._probe_omlx_runtime()
+
+        self.assertIsNotNone(info)
+        self.assertTrue(info["running"])
+        self.assertEqual(info["base_url"], "http://127.0.0.1:8001/v1")
+        self.assertEqual(info["detected_port"], 8001)
+        self.assertEqual(info["configured_port"], 8000)
+        self.assertEqual(info["models"], ["MiniCPM5-15B-A2.5B-MLX"])
+        self.assertFalse(info["auth_required"])
+        self.assertTrue(info["key_optional"])
+        self.assertNotIn("should-never-leak", json.dumps(info))
+
     def test_health_check_diagnosis_batch_repair_and_disable_unhealthy(self) -> None:
         # 1. Error diagnosis classification & ANSI/warning cleanup
         d_cursor = custom_agents.diagnose_custom_agent_error(
