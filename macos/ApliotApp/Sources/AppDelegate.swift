@@ -259,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             quickLook: true,
             startDrag: true,
             pickDirectory: true,
+            clipboardPaths: true,
             notify: true,
             notchPet: true,
             windowZoom: true,

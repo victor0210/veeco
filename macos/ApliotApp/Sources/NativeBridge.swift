@@ -118,6 +118,34 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, NSDraggingSource {
                 }
             }
 
+        case "readClipboardPaths":
+            var items: [[String: Any]] = []
+            let pb = NSPasteboard.general
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+                var seen = Set<String>()
+                let fm = FileManager.default
+                for url in urls.prefix(16) {
+                    let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+                    let p = resolved.path
+                    if p.isEmpty || seen.contains(p) { continue }
+                    seen.insert(p)
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: p, isDirectory: &isDir) else { continue }
+                    let attrs = try? fm.attributesOfItem(atPath: p)
+                    let size = isDir.boolValue ? 0 : Int((attrs?[.size] as? NSNumber)?.int64Value ?? 0)
+                    items.append([
+                        "raw": p,
+                        "path": p,
+                        "name": resolved.lastPathComponent.isEmpty ? p : resolved.lastPathComponent,
+                        "exists": true,
+                        "is_dir": isDir.boolValue,
+                        "is_file": !isDir.boolValue,
+                        "size": size,
+                    ])
+                }
+            }
+            reply(reqId, ok: true, payload: ["ok": true, "items": items])
+
         case "notify":
             let title = (params["title"] as? String) ?? "Veeco"
             let body = (params["body"] as? String) ?? ""
