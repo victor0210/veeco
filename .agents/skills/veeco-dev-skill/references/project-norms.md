@@ -166,12 +166,12 @@
 
 ## 5. 浏览器池与远程桥接规范（`VEECO-BROW`）
 
-### `VEECO-BROW-001` · 默认隔离浏览器池、非生产 Store 隔离与单页扩展护栏
+### `VEECO-BROW-001` · 默认隔离浏览器池、非生产 Store 隔离、Worktree 端口偏移与单页扩展护栏
 - **状态**：`active`
 - **适用范围**：`workbench/browser_pool.py`、`workbench/store.py`、`workbench/server.py`、`workbench/tab_bridge.py`、`extensions/veeco-tab-bridge/`、`workbench/remote_screen.py`、`static/views.js`
-- **规则**：默认强制使用独立隔离 Chrome 池（端口 `9301–9304`），严禁静默触碰个人日常 Chrome；非默认 `.runtime` 的 `Store` 必须经 `pool_root_for_store()` / `pool_root_for_db()` 自动隔离至 `<store_root>/browser-pool`；单标签页扩展仅申请最小权限（`activeTab` + `scripting`），经 SHA-256 口令与 `tab_id + origin` 双锁，完结收回；远程控屏降帧（`<= 2 fps`）且空闲 `120s` 自动断流。
+- **规则**：默认强制使用独立隔离 Chrome 池（端口 `9301–9304`），严禁静默触碰个人日常 Chrome；非默认 `.runtime` 的 `Store` 必须经 `pool_root_for_store()` / `pool_root_for_db()` 自动隔离至 `<store_root>/browser-pool`；多 Worktree 并行运行时通过 `APLIOT_BROWSER_PORT_OFFSET`（`0..5000`，默认 `0`）隔离 CDP 端口，杜绝端口碰撞；单标签页扩展仅申请最小权限（`activeTab` + `scripting`），经 SHA-256 口令与 `tab_id + origin` 双锁，完结收回；远程控屏降帧（`<= 2 fps`）且空闲 `120s` 自动断流。
 - **验证方式**：`tests/test_browser_pool.py`、`tests/verify_settings_cleanup_ui.py`、`tests/test_wave2_wave3_extensions_nodes.py`。
-- **权威出处**：[docs/产品演进路线图.md](../../../../docs/产品演进路线图.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
+- **权威出处**：[docs/产品演进路线图.md](../../../../docs/产品演进路线图.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03 / 2026-12-06）
 
 ---
 
@@ -195,11 +195,11 @@
 - **验证方式**：见 [verification-matrix.md](verification-matrix.md)。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
-### `VEECO-OPS-002` · 工程留档与逐改小步提交（快速回溯）
+### `VEECO-OPS-002` · 零冲突碎片工程留档与多人实名逐改小步提交（快速回溯）
 - **状态**：`active`
 - **适用范围**：每次新改动及阶段性修改
-- **规则**：关键取舍、真实踩坑、恢复办法与验证证据追加至 `docs/产品工程记录.md`（注明日期及适用模块）；**每一次有意义的独立修改、缺陷修复或阶段里程碑验收通过后，必须在当前独立 worktree 分支上及时记录 1 个清晰、原子化的本地 `git commit`**（作者 `victor0210 <305945915@qq.com>`，Conventional Commits 格式，仅暂存本次改动文件，严禁 `.runtime/`、凭证或未授权他处改动，未经要求不主动 `git push`），确保任意单次修改都能通过 `git log` / `git revert` / `git reset` 秒级定位与快速回溯。
-- **验证方式**：`git status -s`、`git log --oneline -n 5`、`git show --stat HEAD`。
+- **规则**：关键取舍、真实踩坑、恢复办法与验证证据以独立碎片文件记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`（[docs/产品工程记录.md](../../../../docs/产品工程记录.md) 仅作索引，严禁向只读归档 `docs/engineering-logs/archive-2026-11-12.md` 追加）；**每一次有意义的独立修改、缺陷修复或阶段里程碑验收通过后，必须在当前独立 worktree 分支上及时记录 1 个清晰、原子化的本地 `git commit`**（必须使用协作者本人真实 Git `user.name`/`user.email`，严禁冒用或硬编码他人作者身份，AI 协助可附 `Co-authored-by:`；Conventional Commits 格式，仅暂存本次改动文件，严禁 `.runtime/`、凭证或未授权他处改动，未经要求不主动 `git push`），确保任意单次修改都能通过 `git log` / `git revert` 秒级定位与快速回溯。
+- **验证方式**：`git status -s`、`git log --oneline -n 5`、`git show --stat HEAD`、`scripts/verify.sh --ci`。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
 ### `VEECO-OPS-003` · 全流程体验 Review 与多分支走查默认进程隔离并行
@@ -213,43 +213,43 @@
 
 ## 8. 多人协作与稳定门禁（`VEECO-COLLAB`）
 
-### `VEECO-COLLAB-001` · 默认每次新改动独立 Git Worktree 与短分支隔离
+### `VEECO-COLLAB-001` · 默认每次新改动独立持久化 Git Worktree 与短分支隔离
 - **状态**：`active`
 - **适用范围**：所有新功能开发、缺陷修复、UI 调整、重构、文档规范更新与多 Agent 并发任务
-- **规则**：**默认规则：每一次新改动（无论主工作区是否干净、无论单人还是多人/多 Agent 并行）都必须单独新建一个隔离的 `git worktree` 与独立短生命周期分支**（`git worktree add -b <type>/<scope>-<slug> /tmp/veeco-<slug> origin/master`），严禁直接在主工作目录 `master` 上做未验收开发或混写未提交修改；开发过程中每次有意义的修改都及时在独立分支记录原子 commit 以便快速回溯，全部验收通过后再合入 `master` 并清理临时 worktree（仅在用户明确指定「就在当前目录直接改」时例外）。
-- **验证方式**：`git status -s`、`git worktree list`、`git branch --show-current`、`.github/CODEOWNERS` 与 GitHub 分支保护规则。
+- **规则**：**默认规则：每一次新改动（无论主工作区是否干净、无论单人还是多人/多 Agent 并行）都必须通过 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 新建隔离 `git worktree` 与独立短生命周期分支**（`/tmp/veeco-*` 仅用于自动化测试与临时实验），严禁直接在主工作目录 `master` 上做未验收开发、提交或直推（由 `.githooks/pre-commit` 与 `pre-push` 强制拦截）；多 Worktree 并行运行时须用 `make wt-env` 隔离端口、数据目录与 `APLIOT_BROWSER_PORT_OFFSET`；开发过程中每次有意义的修改都及时在独立分支记录原子 commit，全部验收经 PR 合入 `master` 后用 `make wt-clean APPLY=1` 清理（仅在用户明确指定「就在当前目录直接改」时例外）。
+- **验证方式**：`make wt-list`、`tests/test_collab_governance.py`、`.githooks/{pre-commit,pre-push}`、`.github/CODEOWNERS` 与 GitHub 分支保护规则。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)
 
-### `VEECO-COLLAB-002` · 拉仓默认钩子与本地/CI 验证对等
+### `VEECO-COLLAB-002` · 拉仓默认钩子与本地/CI 全覆盖验证对等
 - **状态**：`active`
 - **适用范围**：所有本地提交、推送与 GitHub Actions CI
-- **规则**：拉取代码后默认执行 `bash scripts/setup-dev.sh`（或 `npm install` `prepare` 自动挂接 `.githooks`），本地 `pre-commit`、`commit-msg`、`pre-push` 与远端 CI 统一调用 `scripts/verify.sh` 执行完全同源的静态检查、脱敏检查、白名单校验与测试；禁止在常规流程使用 `--no-verify` 跳过检查。
-- **验证方式**：`bash scripts/setup-dev.sh --check`、`bash scripts/verify.sh --ci`、`.github/workflows/ci.yml`。
+- **规则**：拉取代码后默认执行 `bash scripts/setup-dev.sh`（或 `npm install` `prepare` 自动挂接 `.githooks`），本地 `pre-commit`、`commit-msg`、`pre-push` 与远端 CI 统一调用 `scripts/verify.sh` 执行完全同源的递归 Python 语法校验、前端/Electron/扩展/云中继 JS/MJS 语法校验、diff 级 CSP（内联 `style=` / `data:` / `blob:`）与裸 `<select>` 检查、脱敏扫描（含全部新工程日志碎片）、三端白名单、Skill 软链一致性及 Node（`weekly_preview` + `relay`）/Python 测试；禁止在常规流程使用 `--no-verify` 跳过检查。
+- **验证方式**：`bash scripts/setup-dev.sh --check`、`bash scripts/verify.sh --ci`、`tests/test_collab_governance.py`、`.github/workflows/ci.yml`。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)
 
 ### `VEECO-COLLAB-003` · SQLite/API 向后兼容与三端静态白名单同步
 - **状态**：`active`
-- **适用范围**：`workbench/store.py`、`workbench/server.py`、`remote_access.py`、`cf_tunnel.py`、`static/index.html`、`ios/`、`android/`、`desktop/`
-- **规则**：SQLite 表结构调整必须只增不破坏（保留旧字段兼容读取，禁止直接删改导致旧库或双端崩溃）；`/api/state` 与关键 API 新增字段必须带安全默认值；`static/index.html` 引用任何顶层 `.js`/`.css` 资源时，必须同步更新 `workbench/server.py`、`remote_access.py` 与 `cf_tunnel.py` 三处静态白名单。
+- **适用范围**：`workbench/store.py`、`workbench/server.py`、`remote_access.py`、`cf_tunnel.py`、`static/index.html`、`ios/`、`android/`、`desktop/`、`extensions/`
+- **规则**：SQLite 表结构调整必须只增不破坏（保留旧字段兼容读取，禁止直接删改导致旧库或双端崩溃）；`/api/state` 与关键 API 新增字段必须带安全默认值且兼容最近 2 个次版本移动端与扩展；`static/index.html` 引用任何顶层 `.js`/`.css` 资源时，必须同步更新 `workbench/server.py`、`remote_access.py` 与 `cf_tunnel.py` 三处静态白名单。
 - **验证方式**：`scripts/verify.sh` 静态白名单三端一致性自动校验 + `tests/test_private_access.py` + `tests/test_workbench.py`。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)
 
-### `VEECO-COLLAB-004` · Conventional Commits、零敏感泄露与风险分级审查
+### `VEECO-COLLAB-004` · Conventional Commits、零敏感泄露与 `L0–L3` 风险分级审查
 - **状态**：`active`
 - **适用范围**：全部 Git 提交、Pull Request 与 AI 代理自动发现桥梁（`AGENTS.md` / `CLAUDE.md` / `.cursor/` / `.github/copilot-instructions.md`）
-- **规则**：所有提交消息与 PR 标题必须符合 Conventional Commits（`type(scope): summary`）；PR 按 `L0–L3` 风险分级自检，`L2/L3` 核心与安全模块需 `CODEOWNERS` 审查；提交与日志中绝不允许出现真实凭证、`.runtime/`、私有群原文或本机个人用户名路径。
-- **验证方式**：`.githooks/commit-msg`、`scripts/verify.sh --staged`、`.github/workflows/ci.yml` PR 标题校验。
+- **规则**：所有提交消息与 PR 标题必须符合 Conventional Commits（`type(scope): summary`）并使用协作者本人真实身份；PR 必须在模板勾选 `L0–L3` 风险分级（由 CI `pr-governance` 自动拦截未勾选或低报 `L3` 安全/发版/CI 改动，超 400 行有效代码自动预警），`L2/L3` 核心与安全模块需对应域 `CODEOWNERS` 审查；提交与日志中绝不允许出现真实凭证、`.runtime/`、私有群原文或本机个人用户名路径。
+- **验证方式**：`.githooks/commit-msg`、`scripts/verify.sh --ci`、`.github/workflows/ci.yml`（`pr-title` & `pr-governance`）。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)、[CONTRIBUTING.md](../../../../CONTRIBUTING.md)
 
 ---
 
 ## 9. 版本发布、更新推送与高速下载链路（`VEECO-REL`）
 
-### `VEECO-REL-001` · 版本单源、独立打包桌面端与双端更新/镜像下载链路
+### `VEECO-REL-001` · 分层单源版本、Tag 血缘校验、Pre-release 隔离与更新/镜像下载链路
 - **状态**：`active`
-- **适用范围**：`VERSION`、`CHANGELOG.md`、`scripts/bump-version.py`、`workbench/app_update.py`、`static/app_update.{js,css}`、`desktop/electron/`、`.github/workflows/release.yml`
-- **规则**：全仓版本号以根目录 `VERSION` 为单一真源，由 `scripts/bump-version.py` 同步至 `desktop/electron/package.json` 与 `macos/ApliotApp/Info.plist`；Electron 打包应用必须经 `extraResources` 内置 Python 后端并将运行库落至可写 `appData/Veeco/runtime`，绝不写回只读 `.app` 包或硬编码开发者本机路径；更新探测优先支持 ETag 与 `latest.json` 多镜像回退（全部网络请求在 SQLite 事务外执行），支持并发镜像测速、一键下载与 SHA-256 强制校验，自定义镜像必须校验 HTTPS 与防 SSRF。
-- **验证方式**：`scripts/verify.sh` 版本一致性校验、`tests/test_app_update.py`、`tests/verify_app_update_ui.py`、`npm --prefix desktop/electron run dist:mac` 打包产物核验。
+- **适用范围**：`VERSION`、`CHANGELOG.md`、`scripts/bump-version.py`、`scripts/release-prepare.py`、`workbench/app_update.py`、`static/app_update.{js,css}`、`desktop/electron/`、`.github/workflows/release.yml`
+- **规则**：桌面核心组（`VERSION`、`desktop/electron/package.json`、`macos/ApliotApp/Info.plist`）以根目录 `VERSION` 为单一真源由 `scripts/bump-version.py` 强同步；iOS、Android 与 Chrome 扩展按商店节奏独立演进（后端兼容最近 2 个次版本），大版本对齐可使用 `--sync-all` 且绝不覆写单调递增的商店构建号（`CURRENT_PROJECT_VERSION`/`versionCode`）；正式发版前须通过 `scripts/release-prepare.py check`，`release.yml` 强制校验正式 Tag 血缘位于 `origin/master`（或显式授权的 `hotfix/*`）、仅注入当期 `CHANGELOG.md` 段落，并将 `-alpha`/`-beta`/`-rc` 预发布 Tag 路由至 `--prerelease` 与 `prerelease.json`（绝不覆盖正式通道 `latest.json`）；Electron 打包应用经 `extraResources` 内置 Python 后端并落盘至可写 `appData/Veeco/runtime`，更新探测在 SQLite 事务外支持 ETag、多镜像并发测速与 SHA-256 强制校验。
+- **验证方式**：`scripts/verify.sh` 版本一致性校验、`scripts/release-prepare.py check`、`tests/test_collab_governance.py`、`tests/test_app_update.py`、`tests/verify_app_update_ui.py`、`npm --prefix desktop/electron run dist:mac`。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)
 
 ---

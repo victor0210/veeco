@@ -23,12 +23,19 @@ Then open `http://127.0.0.1:8765` in your browser. All collaboration rules, risk
 
 ### 2. Multi-Person Branch & Worktree Workflow
 
-- **`master` is always releasable**: develop on short-lived branches (`feat|fix|ui|perf|refactor|test|docs|chore/<scope>-<slug>`).
-- **Parallel agents / multi-task isolation**: if uncommitted work exists locally, always work in an isolated `git worktree` rather than sharing a dirty working tree.
-- **Conventional Commits** (enforced by `.githooks/commit-msg` & CI): `<type>(<scope>): <summary>`.
-- **Backward compatibility**: SQLite migrations must be additive-only; keep `/api/state` backward compatible; whenever adding top-level JS/CSS to `static/index.html`, update all 3 static whitelists (`workbench/server.py`, `remote_access.py`, `cf_tunnel.py`).
+- **`master` is always releasable & protected**: never develop or commit directly on `master` (enforced locally by `.githooks/pre-commit` and `.githooks/pre-push`, and remotely by branch protection).
+- **Default isolated `git worktree` per new change**: for every new feature, fix, UI tweak, or docs change—whether solo or parallel—create a dedicated persistent worktree & short-lived branch (`1–3` days):
+  ```sh
+  make wt-new BRANCH=feat/<scope>-<slug>
+  # Creates ../veeco-worktrees/feat-<scope>-<slug> and prints an isolated port/data/CDP launch command
+  ```
+  Use `make wt-list` to inspect active worktrees and `make wt-clean APPLY=1` after your PR merges.
+- **Branch naming** (enforced by `.githooks/pre-push`): `<type>/<scope>-<slug>` (`feat`, `fix`, `ui`, `perf`, `refactor`, `test`, `docs`, `chore`, `ci`, `release`, `hotfix`).
+- **Conventional Commits & real author identity** (enforced by `.githooks/commit-msg` & CI): `<type>(<scope>): <summary>`. Always commit with your own `git config user.name`/`user.email` (AI assistants may add `Co-authored-by:`).
+- **Backward compatibility**: SQLite migrations must be additive-only; keep `/api/state` backward compatible across at least the last 2 minor mobile/extension versions; whenever adding top-level JS/CSS to `static/index.html`, update all 3 static whitelists (`workbench/server.py`, `remote_access.py`, `cf_tunnel.py`).
+- **Conflict-free engineering logs**: record notable design tradeoffs or pitfalls as a standalone fragment under `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` (never append to the read-only historical archive).
 
-### 3. Unified Verification Before PR
+### 3. Unified Verification & PR Governance
 
 Run the unified verification command (identical to GitHub Actions CI):
 
@@ -36,7 +43,11 @@ Run the unified verification command (identical to GitHub Actions CI):
 bash scripts/verify.sh --ci
 ```
 
-If you modify frontend UI (`static/`), also verify light mode, dark mode, Codex theme, and `390x844` mobile layout (using `richPicker` + `#apPopover` instead of bare `<select>`, and keeping strict CSP compliance with no inline `style="..."` or `data:`/`blob:` URLs). See [docs/设计规范.md](docs/设计规范.md) and [docs/研发规范.md](docs/研发规范.md).
+When opening a Pull Request:
+- Follow Conventional Commits in the PR title (checked by `pr-title`).
+- Check the appropriate Risk Tier (`L0`–`L3`) in the PR template (checked by `pr-governance`; touching security, browser pool, TLS, updater, CI, or `VERSION` requires `L3`).
+- Keep PRs small and focused (`<= 400` effective code lines recommended).
+- If you modify frontend UI (`static/`), also verify light mode, dark mode, Codex theme, and `390x844` mobile layout (using `richPicker` + `#apPopover` instead of bare `<select>`, and keeping strict CSP compliance with no inline `style="..."` or `data:`/`blob:` URLs). See [docs/设计规范.md](docs/设计规范.md) and [docs/研发规范.md](docs/研发规范.md).
 
 ### 4. High-Impact Ways to Contribute
 
@@ -70,18 +81,28 @@ python3 app.py serve
 
 ### 2. 多人协作分支与 Worktree 隔离约定
 
-- **`master` 始终保持可发布状态**：在短生命周期分支（`feat|fix|ui|perf|refactor|test|docs|chore/<scope>-<slug>`）开发并提交 PR。
-- **多任务 / 多 Agent 并发隔离**：本机存在未提交改动时，务必新开独立 `git worktree`，禁止多人/多 Agent 共用同一脏工作区。
-- **Conventional Commits**（`.githooks/commit-msg` 与 CI 自动校验）：`<type>(<scope>): <summary>`。
-- **向后兼容**：SQLite 仅做增量迁移；新增顶层静态文件须同步更新 `workbench/server.py`、`remote_access.py`、`cf_tunnel.py` 三处白名单。
+- **`master` 始终受保护且可发布**：严禁直接在 `master` 上开发、提交或直推（本地由 `.githooks/pre-commit` 与 `.githooks/pre-push` 拦截，远端由分支保护守卫）。
+- **默认每次新改动单独开独立 `git worktree`**：无论单人、多人还是多 Agent 并行，每一次新需求、修 Bug 或改文档都默认使用脚手架在主仓同级持久化目录创建独立 Worktree 与短生命周期分支（1–3 天）：
+  ```sh
+  make wt-new BRANCH=feat/<scope>-<slug>
+  # 在 ../veeco-worktrees/feat-<scope>-<slug> 创建隔离目录并输出独立端口/数据/CDP 启动命令
+  ```
+  使用 `make wt-list` 查看状态，PR 合入后执行 `make wt-clean APPLY=1` 安全清理。
+- **分支命名**（`.githooks/pre-push` 自动校验）：`<type>/<scope>-<slug>`（允许类型：`feat`、`fix`、`ui`、`perf`、`refactor`、`test`、`docs`、`chore`、`ci`、`release`、`hotfix`）。
+- **Conventional Commits 与实名提交**（`.githooks/commit-msg` 与 CI 自动校验）：`<type>(<scope>): <summary>`。请使用协作者本人的 Git `user.name`/`user.email`，严禁冒用他人身份（AI 协助可附 `Co-authored-by:`）。
+- **向后兼容**：SQLite 仅做增量迁移，后端 API 兼容最近 2 个次版本移动/扩展端；新增顶层静态文件须同步更新 `workbench/server.py`、`remote_access.py`、`cf_tunnel.py` 三处白名单。
+- **零冲突工程记录**：重大取舍与踩坑在 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` 新建独立碎片文件，勿向历史归档单文件末尾追加。
 
-### 3. 提交 PR 前统一自检
+### 3. 提交 PR 前统一自检与治理门禁
 
 ```sh
 bash scripts/verify.sh --ci
 ```
 
-如果改动了前端界面（`static/`），请对照 [docs/设计规范.md](docs/设计规范.md) 与 [docs/研发规范.md](docs/研发规范.md) 核查：禁止裸原生 `<select>`（统一使用 `richPicker` + `#apPopover`）、严守严格 CSP（禁止内联 `style="..."` 与 `data:`/`blob:` URL），并检查浅色/暗色/`390×844` 移动端表现。
+提 PR 时请注意：
+- PR 标题符合 Conventional Commits（由 `pr-title` 校验），并在模板中勾选对应风险级别 `L0–L3`（由 `pr-governance` 校验；触及安全/浏览器池/TLS/更新/CI/`VERSION` 须勾选 `L3`）。
+- 建议单次 PR 净有效代码变更控制在 400 行以内，便于快速审查与回滚。
+- 如果改动了前端界面（`static/`），请对照 [docs/设计规范.md](docs/设计规范.md) 与 [docs/研发规范.md](docs/研发规范.md) 核查：禁止裸原生 `<select>`（统一使用 `richPicker` + `#apPopover`）、严守严格 CSP（禁止内联 `style="..."` 与 `data:`/`blob:` URL），并检查浅色/暗色/`390×844` 移动端表现。
 
 ### 4. 安全与脱敏红线
 

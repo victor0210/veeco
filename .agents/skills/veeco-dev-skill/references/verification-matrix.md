@@ -22,8 +22,9 @@ bash scripts/verify.sh --ci
 - **仓库卫生与脱敏门禁**：拦截 `.runtime/`、`*.sqlite3`、`xcuserdata`、`website/assets/` 修改、真实密钥/Token 模式与硬编码 `/Users/<non-demo>/` 个人路径。
 - **三端静态白名单一致性**：核对 `static/index.html` 引入的顶层 `.js` / `.css` 在 `workbench/server.py`、`remote_access.py`、`cf_tunnel.py` 三处均存在。
 - **版本单源一致性**：核对 `VERSION`、`desktop/electron/package.json`、`macos/ApliotApp/Info.plist` 版本号一致。
-- **Skill 自检**：校验 `.agents/skills/veeco-dev-skill/SKILL.md` YAML frontmatter 与内部相对链接零断链。
-- **语法与测试**：`py_compile` + `node --check` + `node --test tests/weekly_preview.test.cjs` + `python3 -m unittest discover -s tests`。
+- **Skill 自检**：校验 `.agents/skills/veeco-dev-skill/SKILL.md` YAML frontmatter、内部相对链接零断链，以及 `.claude`/`.codex`/`.gemini` 软链指向正确。
+- **diff 级 CSP 与裸 `<select>` 门禁**：在 `--staged` 与 `--ci`（基于 `VEECO_DIFF_BASE` / `origin/master`）拦截新增的内联 `style=`、`data:`/`blob:` URL 与非受控 `<select>`。
+- **语法与测试**：全仓递归 `py_compile` + 前端/Electron/扩展/云中继 `node --check` + `node --test tests/weekly_preview.test.cjs` + `node --test relay/relay.test.mjs` + `python3 -m unittest discover -s tests`。
 
 ## 2. UI / 交互 E2E 与专项回归
 
@@ -87,6 +88,6 @@ npm --prefix desktop/electron run dist:mac
 ## 6. 交付汇报与留档要求
 
 1. **区分证据类型**：明确列出「离线/合成回归」与「真机/常驻服务实测」结果；未做真机实测的外部能力如实标明。
-2. **更新工程记录**：将关键取舍、踩坑、恢复办法与验证证据追加至 `docs/产品工程记录.md`。
+2. **更新工程记录**：将关键取舍、踩坑、恢复办法与验证证据以独立碎片文件记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`（勿向历史只读归档追加）。
 3. **同步规范**：若本次改动确立新长期约束，同步更新 `.agents/skills/veeco-dev-skill/references/project-norms.md`。
 4. **分支与提交**：在独立分支 / Worktree 上以 Conventional Commits 提交干净变更；未获授权不强推 `master`。

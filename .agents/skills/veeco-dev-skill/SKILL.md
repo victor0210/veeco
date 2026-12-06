@@ -24,44 +24,44 @@ description: >-
 4. **本 Skill 协作与规范注册表**：
    - 多人协作标准流程：[references/collaboration-workflow.md](references/collaboration-workflow.md)
    - 分域编号规范注册表：[references/project-norms.md](references/project-norms.md)
-5. **工程事实与踩坑日志**：[docs/产品工程记录.md](../../../docs/产品工程记录.md)
+5. **工程事实与踩坑日志**：[docs/产品工程记录.md](../../../docs/产品工程记录.md)（索引页；新记录写入 [docs/engineering-logs/README.md](../../../docs/engineering-logs/README.md) 约定的独立月度碎片文件）
 
 ## 2. 拉仓默认执行的协作前提（Pre-Flight）
 
-1. **Hook 自举就绪**：提交前确认 `git config core.hooksPath` 指向 `.githooks`（未配置时自动运行 `bash scripts/setup-dev.sh`）。
-2. **默认独立 Worktree 隔离（硬规则）**：**每一次新改动都必须默认在独立 `git worktree` + 短生命周期分支**（`feat|fix|ui|perf|refactor|test|docs|chore|release/<scope>-<slug>`）中开发，严禁直接在主工作目录 `master` 上做未验收开发或混写代码；验收通过后再合入 `master` 并清理 worktree。
-3. **统一验证对等**：提交与提 PR 前跑通 `bash scripts/verify.sh --ci`（本地钩子与 GitHub Actions CI 使用同一脚本）。
-4. **逐改小步提交（Conventional Commits）**：每次有意义的修改或阶段验证通过后立即记录 1 个清晰原子 commit（`<type>(<scope>): <summary>`），方便随时快速回溯与 `git revert`（由 `.githooks/commit-msg` 与 CI 自动校验）。
+1. **Hook 自举就绪**：提交前确认 `git config core.hooksPath` 指向 `.githooks`（未配置时自动运行 `bash scripts/setup-dev.sh`），并配置**协作者本人**真实的 `git config user.name` / `user.email`。
+2. **默认独立 Worktree 隔离（硬规则）**：**每一次新改动都必须默认使用 `make wt-new BRANCH=<type>/<scope>-<slug>` 在持久化目录 `../veeco-worktrees/<branch-slug>` 中开发**（`.githooks/pre-commit` 与 `pre-push` 自动拦截直接提交/推送 `master`）；并行运行本地服务使用 `make wt-env` 分配的隔离端口、数据目录与 `APLIOT_BROWSER_PORT_OFFSET`；验毕合入后用 `make wt-clean APPLY=1` 清理。
+3. **统一验证对等**：提交与提 PR 前跑通 `bash scripts/verify.sh --ci`（本地钩子与 GitHub Actions CI 使用同一脚本，并覆盖全仓递归 Python、前端/Electron/扩展/云中继 JS/MJS、diff 级 CSP/裸 `<select>` 与全量 Node/Python 测试）。
+4. **逐改小步实名提交（Conventional Commits）**：每次有意义的修改或阶段验证通过后立即用本人 Git 身份记录 1 个清晰原子 commit（`<type>(<scope>): <summary>`，AI 协助可附 `Co-authored-by:`），方便随时快速回溯与 `git revert`。
 
 ## 3. 不可违背的硬不变量
 
-1. **人工按钮确认与幂等（`VEECO-PROD-001`）**：新任务录入须经用户手动点击确认；重复确认幂等，旧 `revision` 或失效执行者不得覆盖新状态。
+1. **人工按钮确认与幂等（`VEECO-PROD-001`）**：新任务录入须经用户手动点击确认；重复确认幂等，旧 `revision` 或失效执行者不得覆盖新状态；用户确认后，已授权的任务内步骤可自动推进。
 2. **组织线强隔离（`VEECO-PROD-002`）**：任务、附件、知识源、上下文交接、浏览器槽位与凭证按组织线隔离；跨线仅限显式指定且不扩权。
-3. **向后兼容与多端契约稳定（`VEECO-COLLAB-003`）**：SQLite Schema 变更仅做向后兼容增量迁移（严禁破坏旧版本或双端并发）；`/api/state` 与核心接口新增字段需带安全默认值；新增顶层静态资源必须**三端白名单同步**（`workbench/server.py` + `remote_access.py` + `cf_tunnel.py`）并更新 `static/index.html`。
+3. **向后兼容与多端契约稳定（`VEECO-COLLAB-003`）**：SQLite Schema 变更仅做向后兼容增量迁移（严禁破坏旧版本或双端并发）；`/api/state` 与核心接口新增字段需带安全默认值（兼容最近 2 个次版本移动/扩展端）；新增顶层静态资源必须**三端白名单同步**（`workbench/server.py` + `remote_access.py` + `cf_tunnel.py`）并更新 `static/index.html`。
 4. **全站零裸 `<select>` 与严格 CSP（`VEECO-UI-001` / `VEECO-ENG-001`）**：统一下拉走 `richPicker()` + `#apPopover`；严禁内联 `style="..."` 及 `data:` / `blob:` URL。
 5. **脱敏与仓库卫生（`VEECO-ENG-004`）**：严禁提交 `.runtime/`、SQLite 数据库、真实 API Key/Token/配对码、私有群正文或个人本机路径（`/Users/<non-demo>/...`）；严禁修改 `website/assets/` 原始套件。
-6. **同名同类全仓巡检 + 先验收再交付**：修复规范违规须排查全仓同类入口；交付前完成单测、E2E、真图视觉复核与工程记录沉淀，并区分离线回归与真机实测结果。
+6. **同名同类全仓巡检 + 先验收再交付**：修复规范违规须排查全仓同类入口；交付前完成单测、E2E、真图视觉复核与独立碎片工程记录沉淀，并区分离线回归与真机实测结果。
 
 ## 4. 按改动类型分流
 
 | 改动类型 | 开工必读 | 核心约束与默认验证 |
 | --- | --- | --- |
-| 多人协作 / 分支 / PR / 冲突 / 回滚 | [references/collaboration-workflow.md](references/collaboration-workflow.md) | 独立分支 / Worktree、`L0–L3` 风险分级、`CODEOWNERS` 审查、Squash 合并 |
+| 多人协作 / 分支 / PR / 冲突 / 回滚 | [references/collaboration-workflow.md](references/collaboration-workflow.md) | `make wt-new` 持久化 Worktree、`L0–L3` 风险分级、`pr-governance`、`CODEOWNERS`、Squash 合入 |
 | 前端 UI / 像素办公室 / 弹窗 / 更新提示 | [docs/设计规范.md](../../../docs/设计规范.md)、`VEECO-UI-*` | `richPicker` + `#apPopover`、对齐 `<= 1.5px`、亮/暗/Codex/`390×844` 真图复核 |
 | Python 后端 / SQLite / 调度 / API | [docs/研发规范.md](../../../docs/研发规范.md)、[references/architecture-map.md](references/architecture-map.md) | 增量迁移、网络调用移出事务外、`os.pread` 读共享流、`scripts/verify.sh --ci` |
 | Electron / macOS / Linux 桌面端 | `VEECO-DESK-*`、`VEECO-REL-001` | 品牌统一 `Veeco`、`VERSION` 单源、独立后端打包、刘海与 `⌘W` 规范 |
-| 隔离 Chrome 池 / 扩展 / 远控 | `VEECO-BROW-001` | 默认池 `9301–9304` 隔离、非默认 Store 独立池目录、最小权限单页授权 |
+| 隔离 Chrome 池 / 扩展 / 远控 | `VEECO-BROW-001` | 默认池 `9301–9304` 隔离、Worktree `APLIOT_BROWSER_PORT_OFFSET`、非默认 Store 独立池目录、最小权限单页授权 |
 | 官网 `website/` | `VEECO-WEB-001` | `website/assets/` 零改动、定制收口 `website/veeco/`、多断点核验 |
-| 版本发布 / Changelog / 镜像下载 | [references/collaboration-workflow.md](references/collaboration-workflow.md)、`VEECO-REL-001` | `scripts/bump-version.py`、`vX.Y.Z` tag 触发 `.github/workflows/release.yml` |
+| 版本发布 / Changelog / 镜像下载 | [references/collaboration-workflow.md](references/collaboration-workflow.md)、`VEECO-REL-001` | `scripts/bump-version.py`、`scripts/release-prepare.py check`、Tag 血缘校验与 RC/正式分流 |
 | 全流程并行体验走查 | [references/verification-matrix.md](references/verification-matrix.md) | `tests/flow_review_parallel.py` 进程隔离沙盒走查 |
 | 新增、修订或废止项目规范 | [references/norm-governance.md](references/norm-governance.md) | 分配稳定 ID、绑定可执行检查、同步 `project-norms.md` |
 
 ## 5. 标准开发闭环
 
-1. **Pre-Flight**：确认 `scripts/setup-dev.sh` 已启用 -> **默认新建独立 `git worktree` + 功能分支**（`git worktree add -b <type>/<scope>-<slug> /tmp/veeco-<slug> origin/master`）-> 查影响模块与风险等级（`L0–L3`）。
-2. **受控实现与小步留档**：严守硬不变量与接口/Schema 向后兼容；跨模块联动（如静态资源白名单、双端更新通知）一次改齐；每完成一个独立可验证子修改即记录 1 个小步 commit 方便回溯。
-3. **统一验证与视觉自检**：执行 `bash scripts/verify.sh --ci`；UI 改动补跑对应 Playwright 脚本并用 `read_file` 自检真图；后端改动重启本机常驻服务并核验 `/health` 与 `PRAGMA integrity_check`。
-4. **沉淀与合入**：重大取舍/踩坑记录至 `docs/产品工程记录.md` -> 新长期规范回填 `references/project-norms.md` -> 用 `type(scope): summary` 记录清晰 commit，验毕合入 `master` 并清理 worktree（未获授权不直接强推 `master`）。
+1. **Pre-Flight**：确认 `scripts/setup-dev.sh` 已启用 -> **默认新建独立持久化 Worktree + 功能分支**（`make wt-new BRANCH=<type>/<scope>-<slug>`）-> 查影响模块与风险等级（`L0–L3`）。
+2. **受控实现与小步留档**：严守硬不变量与接口/Schema 向后兼容；跨模块联动（如静态资源白名单、双端更新通知）一次改齐；每完成一个独立可验证子修改即用本人身份记录 1 个小步 commit 方便回溯。
+3. **统一验证与视觉自检**：执行 `bash scripts/verify.sh --ci`；UI 改动补跑对应 Playwright 脚本并用 `read_file` 自检真图；后端改动核验 `/health` 与 `PRAGMA integrity_check`。
+4. **沉淀与合入**：重大取舍/踩坑新增碎片记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` -> 新长期规范回填 `references/project-norms.md` -> 提 PR 通过 `verify` / `pr-title` / `pr-governance` 与 `CODEOWNERS` 审查 -> 合入 `master` 后执行 `make wt-clean APPLY=1` 清理（未获授权不直接强推 `master`）。
 
 ## 6. 参考索引
 

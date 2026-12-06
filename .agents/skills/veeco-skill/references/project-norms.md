@@ -196,7 +196,7 @@
 ### `VEECO-OPS-002` · 工程留档与任务粒度本地提交
 - **状态**：`active`
 - **适用范围**：每次完成验收的改动
-- **规则**：关键取舍、真实踩坑、恢复办法与验证证据追加至 `docs/产品工程记录.md`（注明日期及适用模块）；验收通过后默认生成 1 个任务粒度的本地 `git commit`（作者 `victor0210 <305945915@qq.com>`，仅暂存本次任务文件，严禁 `.runtime/`、凭证或未授权他处改动，未经要求不主动 `git push`）。
+- **规则**：关键取舍、真实踩坑、恢复办法与验证证据写入 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`；验收通过后默认生成清晰原子本地 `git commit`（使用协作者本人真实 Git 身份，仅暂存本次任务文件，严禁 `.runtime/`、凭证或未授权他处改动，未经要求不主动 `git push`）。
 - **验证方式**：`git status -s`、`git show --stat HEAD`。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 

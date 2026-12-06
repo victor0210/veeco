@@ -60,7 +60,7 @@ if wa_diff:
 secret_re = re.compile(r"(?:sk-(?:ant|proj)-[A-Za-z0-9_-]{18,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIzaSy[A-Za-z0-9_-]{20,})")
 user_path_re = re.compile(r"/Users/([A-Za-z0-9._-]+)")
 allowed_users = {"demo", "alice", "bob", "example", "runner", "user", "test", "you"}
-legacy_exempt_logs = {"docs/产品工程记录.md", "docs/engineering-logs/archive-2026-11-12.md"}
+legacy_exempt_logs = {"docs/engineering-logs/archive-2026-11-12.md"}
 
 def check_lines(path_str: str, lines_iter):
     is_test_or_log = path_str.startswith("tests/") or path_str in legacy_exempt_logs

@@ -86,6 +86,6 @@ python3 -c "import sqlite3; c=sqlite3.connect('file:.runtime/workbench.sqlite3?m
 ## 7. 交付汇报与留档要求
 
 1. **区分证据类型**：明确列出「离线/合成回归」与「真机/常驻服务实测」结果；未做真机实测的外部能力如实标明。
-2. **更新工程记录**：将关键取舍、踩坑、恢复办法与验证证据追加至 `docs/产品工程记录.md`。
-3. **同步规范**：若本次改动涉及新的长期约束，同步更新 `.agents/skills/veeco-skill/references/project-norms.md`。
-4. **本地提交**：检查 `git status -s` 无 `.runtime/` 或无关文件后，执行 1 次本地 `git commit`（作者 `victor0210 <305945915@qq.com>`，不主动 `git push`）。
+2. **更新工程记录**：将关键取舍、踩坑、恢复办法与验证证据以独立碎片文件写入 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`。
+3. **同步规范**：若本次改动涉及新的长期约束，同步更新 `.agents/skills/veeco-dev-skill/references/project-norms.md`。
+4. **本地提交**：检查 `git status -s` 无 `.runtime/` 或无关文件后，使用协作者本人 Git 身份执行本地 `git commit`（不主动 `git push`）。

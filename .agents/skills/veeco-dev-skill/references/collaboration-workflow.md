@@ -16,77 +16,88 @@ make setup
 
 `setup-dev.sh` 自动完成以下动作（幂等可重复执行；此外在源码目录首次启动 `python3 app.py serve` 或执行 `desktop/electron` `npm install` `prepare` 时也会自动检测并补绑）：
 1. 将仓库 Git 钩子目录配置为 `.githooks/`（`git config core.hooksPath .githooks`），使 `pre-commit`、`commit-msg`、`pre-push` 立即生效（可通过 `APLIOT_DISABLE_AUTO_HOOKS=1` 跳过自动绑定）。
-2. 检查 `python3`（3.11+）与 `node`（20+）运行环境。
+2. 检查 `python3`（3.11+）、`node`（20+）运行环境与协作者本人的 `git config user.name` / `user.email`（缺失时友好提醒，绝不写入任何硬编码个人作者）。
 3. 核对 `.agents/skills/veeco-dev-skill/SKILL.md` 及 `.claude/skills/veeco-dev-skill`、`.codex/skills/veeco-dev-skill`、`.gemini/skills/veeco-dev-skill` 相对软链、`.cursor/rules/veeco-dev.mdc`、`CLAUDE.md`、`AGENTS.md` 就绪状态，确保所有主流 AI 编码工具自动注入同一套规范。
 
 ---
 
 ## 2. 分支模型与多 Agent Worktree 隔离（`VEECO-COLLAB-001`）
 
-### 2.1 分支约定
-- **`master`**：唯一长期受保护主干，**永远保持可编译、全测试通过、可打 Tag 发布**。禁止未通过 `scripts/verify.sh` 的提交直接推入 `master`。
-- **开发分支命名**：`<type>/<scope>-<short-slug>`，例如：
-  - `feat/update-mirror-probe`
-  - `fix/views-syntax-guard`
-  - `ui/office-skin-drawer`
-  - `docs/readme-hero-refresh`
-  - `release/v0.1.0`
+### 2.1 简化 Trunk-Based + 紧急热修双轨分支模型
 
-### 2.2 默认独立 Git Worktree 隔离规则（每次新改动必守）
-无论是单人开发、多人协作，还是多个 AI Agent（如 Codex + Claude Code + Antigravity）同时推进任务，**默认每次新改动都单独在独立 `git worktree` 中完成**：
-1. **每次新改动单独开 Worktree**：开工前先拉齐主干，从 `origin/master`（或最新干净 `master`）新建独立目录与功能分支，严禁直接在主工作目录 `master` 上修改业务代码或共用脏目录混写文件：
+| 分支类型 | 命名正则 / 规范 | 生命周期 | 切出基准 | 合入去向与合并方式 |
+| --- | --- | --- | --- | --- |
+| **受保护主干** | `master` | 永久 | — | 仅接受 PR 合入；永远可编译、全测试通过、可发布；本地 `pre-commit` / `pre-push` 默认拦截直改与直推 |
+| **日常功能 / 修复** | `<type>/<scope>-<slug>`（`feat`/`fix`/`ui`/`perf`/`refactor`/`test`/`docs`/`chore`/`ci`） | 1–3 天 | `origin/master` | **Squash and merge** -> `master`，合后自动删分支 |
+| **发版稳定（可选）** | `release/vX.Y.Z` | 1–2 天 | `origin/master` | 仅收发版前 Bugfix、`bump-version`、`CHANGELOG`；**Merge commit** 回合 `master` 后打 Tag |
+| **线上紧急热修** | `hotfix/vX.Y.Z-<slug>` | 数小时 | 线上故障 Tag（如 `v0.1.2`） | 验证后打补丁 Tag（`v0.1.3`），发布后开 PR **Merge commit** 回合 `master` |
+
+> 分支命名正则（`.githooks/pre-push` 自动校验）：`^(feat|fix|ui|perf|refactor|test|docs|chore|ci|release|hotfix)/[a-z0-9][a-z0-9._/-]*$`。
+
+### 2.2 持久化 Git Worktree 脚手架与并行运行时隔离（每次新改动必守）
+
+无论是单人开发、多人协作，还是多个 AI Agent（Codex + Claude Code + Antigravity）同时推进任务，**默认每次新改动都通过 `scripts/wt.sh` / `Makefile` 在独立持久化 Worktree 中完成**（默认路径位于主仓同级 `../veeco-worktrees/<branch-slug>`，可通过 `VEECO_WT_ROOT` 覆写；`/tmp/veeco-*` 仅用于自动化测试与一次性实验，避免 macOS 重启清空丢进度）：
+
+1. **新建隔离 Worktree**：
    ```bash
-   git fetch origin
-   git worktree add -b feat/<scope>-<slug> /tmp/veeco-<slug> origin/master
-   cd /tmp/veeco-<slug>
+   make wt-new BRANCH=feat/<scope>-<slug>
+   # 等价于 bash scripts/wt.sh new feat/<scope>-<slug>
    ```
-2. **开发完结及时合入并清理 Worktree**：验收通过并合并进 `master` 后，执行 `git worktree remove /tmp/veeco-<slug>` 与 `git branch -d feat/<scope>-<slug>` 回收临时目录，保持主工作目录常年 `clean`。
-3. **禁止在未确认归属时执行 `git checkout -- .` / `git reset --hard` / 全量 `git add -A`**：避免覆盖或夹带并行任务的在途修改。
-4. **同文件高频冲突区提前协调**：涉及 `workbench/store.py`、`workbench/server.py`、`static/views.js`、`static/app.js`、`static/app.css` 的大改动应拆小提交/小 PR 并尽量在 24 小时内完成评审合入。
+   自动拉齐 `origin/master`、校验分支名、确认 `.githooks` 激活，并输出该 Worktree 的确定性隔离运行参数。
+2. **多 Worktree 并行运行时与浏览器池隔离**：
+   非主仓调试必须避开默认 `8765`/`8766`、`.runtime/` 与默认浏览器池端口（`9300–9304`），直接运行 `make wt-env` 给出的隔离命令（注入 `APLIOT_BROWSER_PORT_OFFSET`、独立 `--port` 与 `../veeco-worktrees/.data/<slug>`）：
+   ```bash
+   make wt-env
+   # 示例输出：
+   APLIOT_DISABLE_LAN=1 APLIOT_DISABLE_RELAY=1 APLIOT_DISABLE_REMOTE_ACCESS=1 APLIOT_DISABLE_UPDATE_CHECK=1 \
+   APLIOT_BROWSER_PORT_OFFSET=100 \
+     python3 app.py serve --port 8772 --data ../veeco-worktrees/.data/feat-ui-picker-fix
+   ```
+3. **巡检与安全清理**：
+   ```bash
+   make wt-list              # 查看所有 Worktree 的脏净、领先/落后与合入状态
+   make wt-clean             # 默认 dry-run 预览可清理项
+   make wt-clean APPLY=1     # 仅安全清理干净且已合入的 Worktree 与分支（绝不强删未合入分支）
+   ```
+4. **防误覆盖与热点源码协调**：
+   - 禁止在未确认归属时执行 `git checkout -- .`、`git reset --hard` 或全量 `git add -A`。
+   - 涉及高频冲突源码（`workbench/store.py`、`workbench/server.py`、`static/views.js`、`static/app.js`、`static/app.css`）的跨层需求，按「Schema/后端契约（向后兼容） -> 前端消费」拆分为小 PR，尽量 24 小时内评审合入。
+   - **零冲突工程日志**：严禁向只读归档 `docs/engineering-logs/archive-2026-11-12.md` 追加内容；每个 PR 的关键取舍与踩坑在 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` 新建独立碎片文件。
 
 ---
 
-## 3. 提交规范与 PR 粒度（`VEECO-COLLAB-004`）
+## 3. 提交规范、实名身份与 PR 粒度（`VEECO-COLLAB-004`）
 
-### 3.1 Conventional Commits 格式（`.githooks/commit-msg` 自动拦截）
+### 3.1 Conventional Commits 格式（`.githooks/commit-msg` 与 CI `pr-title` 自动拦截）
 ```text
 <type>(<scope>): <imperative summary>
 ```
 允许的 `<type>`：`feat`、`fix`、`ui`、`perf`、`refactor`、`test`、`docs`、`chore`、`ci`、`release`、`build`、`revert`。
-允许可选破坏性标记 `feat(api)!: ...`（自动升级提示同步要求）。
+允许可选破坏性标记 `feat(api)!: ...`（需说明迁移路径与兼容窗口）。
 
-示例：
-- `feat(update): add mirror speed probe and SHA-256 download verifier`
-- `fix(ui): repair mcpServerForm ternary closing branch in views.js`
-- `chore(collab): wire veeco-dev-skill pre-commit hygiene gate`
-
-### 3.2 逐改小步提交与快速回溯原则
-- **每次有意义的修改都记录一次 Commit**：在独立 worktree 分支开发中，每完成一个自洽的模块变更、缺陷修复、UI 精修或测试补齐，立即记录 1 个原子 Conventional Commit（保持每个 commit 语法合法、可独立回溯），避免多轮改动滚成巨型脏工作区；一旦需要回退某步改动，可直接 `git revert <sha>` 或 `git reset` 精确还原。
-- **小步 PR 粒度**：单次 PR 建议控制在 **400 行有效代码变更以内**（自动生成快照/文档/测试数据除外）。
-- 跨越「数据库迁移 + 后端接口 + 前端多端 UI」的大需求建议按 **Schema/后端契约（向后兼容） -> 前端/桌面端消费 -> 清理旧路径** 拆分为多个可独立回滚的小 commit / 小 PR。
+### 3.2 多协作者实名提交与逐改小步提交
+- **严禁伪造或硬编码他人作者身份**：所有提交必须使用协作者本人的 `git config user.name` 与 `user.email`；AI 代理不得冒用或覆写他人作者信息，必要时在 commit body 附加标准 `Co-authored-by:` trailer。
+- **每次有意义的修改都记录一次原子 Commit**：在独立 worktree 分支中每完成一个自洽的模块变更、缺陷修复、UI 精修或测试补齐，立即记录 1 个可独立回溯的 commit（默认不主动 `git push`）。
+- **小步 PR 粒度**：单次 PR 建议控制在 **400 行有效代码变更以内**（CI `pr-governance` 超过 400 行自动输出拆分提醒）。
 
 ---
 
 ## 4. 稳定性防护与变更风险分级（`L0–L3`）
 
-提 PR 时必须在 PR 描述中标明本次最高风险级别并执行对应门禁：
+提 PR 时必须在 PR 模板中勾选本次最高风险级别（CI `pr-governance` 强制校验）：
 
-| 级别 | 涉及范围 | 强制稳定性门禁 |
-| --- | --- | --- |
-| **L0 · 文档与静态资源** | `README*`、`docs/`、`.agents/skills/`、`CHANGELOG.md` | 脱敏与个人路径扫描、Markdown 相对链接检查、`website/assets/` 零改动 |
-| **L1 · 独立模块与测试** | 新增独立后端模块、独立前端脚本、单元测试、E2E 用例 | `bash scripts/verify.sh --ci` 全绿 |
-| **L2 · 共享核心与跨端契约** | `workbench/{store,server,agents,agent_core}.py`、`static/{views,app,app.css,index.html}`、`remote_access.py`、`cf_tunnel.py`、`desktop/electron/`、`ios/`、`android/` | **L1 全部 +** SQLite 仅增量迁移、API 向后兼容旧客户端、三端静态白名单同步检查、Playwright UI + 亮/暗/`390×844` 真图视觉自检 |
-| **L3 · 安全边界、浏览器池与发版** | 鉴权/配对/`lan_tls.py`/`browser_pool.py`/`relay_push.py`/`app_update.py`、`.github/workflows/`、`VERSION` | **L2 全部 +** `CODEOWNERS` 核心维护者审批 + 隔离沙盒/端到端实测证据 + 回滚预案 |
+| 级别 | 涉及范围 | 审批门槛与响应 SLA | 强制稳定性门禁 |
+| --- | --- | --- | --- |
+| **L0 · 文档与静态文本** | `README*`、`docs/`、`docs/engineering-logs/`、`.agents/skills/`、`CHANGELOG.md` | 1 人快速审批（`< 4h`） | 脱敏与个人路径扫描、Markdown 相对链接与 Skill 软链检查、`website/assets/` 零改动 |
+| **L1 · 独立模块与测试** | 新增独立后端模块、独立前端脚本、单元测试、E2E 用例、非发版脚本 | 1 位模块维护者（`< 1 工作日`） | `bash scripts/verify.sh --ci` 全绿 |
+| **L2 · 共享核心与跨端契约** | `workbench/{store,server,agents,agent_core}.py`、`static/`、`desktop/`、`macos/`、`ios/`、`android/`、`relay/`、`extensions/` | 对应域 `CODEOWNER` 审批（`< 1 工作日`） | **L1 全部 +** SQLite 增量迁移、API 向后兼容、三端静态白名单同步、Playwright UI + 亮/暗/`390×844` 真图复核 |
+| **L3 · 安全边界、浏览器池、CI 与发版** | `browser_pool.py`、`lan_tls.py`、`app_update.py`、`relay_push.py`、`remote_access.py`、`cf_tunnel.py`、`.github/`、`.githooks/`、`VERSION` | **双人审批**（域 Owner + 核心维护者；2 人以下团队须核心维护者审查并留档自检清单，`< 24h`） | **L2 全部 +** `pr-governance` 强制校验勾选 `L3` + 隔离沙盒/实机实测证据 + 回滚预案 |
 
 ### 核心稳定性红线（`VEECO-COLLAB-003`）
-1. **SQLite 增量演进（Additive-Only）**：禁止在未做双写与兼容读取前直接删除或重命名列；新增表或字段必须使用 `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ... ADD COLUMN` 并在读取端提供安全默认值，兼容跨版本回退。
-2. **三端静态白名单同步**：只要在 `static/index.html` 新增顶层 `.js` / `.css` 引用，必须同步加入：
-   - `workbench/server.py` 静态路由白名单
-   - `remote_access.py` Tailscale 私网白名单
-   - `cf_tunnel.py` Cloudflare Tunnel 白名单
-   （`scripts/verify.sh` 会自动拦截遗漏！）
-3. **浏览器与服务隔离**：测试严禁触碰 `.runtime/` 或用户个人 Chrome；使用临时目录与 `APLIOT_DISABLE_REMOTE_ACCESS=1` / `APLIOT_DISABLE_UPDATE_CHECK=1` 保障单元测试零外网副作用。
-4. **单源版本号**：所有发版版本号以根目录 `VERSION` 为唯一真源，禁止手工散改 `package.json` / `Info.plist`。
+1. **SQLite 增量演进（Additive-Only）**：禁止在未做双写与兼容读取前直接删除或重命名列；新增表或字段必须使用 `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ... ADD COLUMN` 并提供安全默认值。
+2. **三端静态白名单同步**：只要在 `static/index.html` 新增顶层 `.js` / `.css` 引用，必须同步加入 `workbench/server.py`、`remote_access.py`、`cf_tunnel.py` 三处白名单（`scripts/verify.sh` 自动拦截遗漏）。
+3. **浏览器与服务隔离**：测试严禁触碰 `.runtime/` 或用户个人 Chrome；多 Worktree 使用 `APLIOT_BROWSER_PORT_OFFSET` 隔离 CDP 端口；单元测试固定 `APLIOT_DISABLE_REMOTE_ACCESS=1` / `APLIOT_DISABLE_UPDATE_CHECK=1`。
+4. **分层单源版本号**：桌面核心组以根目录 `VERSION` 为唯一真源（`scripts/bump-version.py` 同步）；iOS/Android/Chrome 扩展独立按商店节奏演进，后端保持至少最近 2 个次版本 API 兼容窗口；大版本全端对齐可使用 `scripts/bump-version.py <ver> --sync-all`（绝不覆写单调递增的商店构建号）。
 
 ---
 
@@ -94,50 +105,56 @@ make setup
 
 | 阶段 | 触发时机 | 执行命令 | 拦截内容 |
 | --- | --- | --- | --- |
-| `pre-commit` | 每次 `git commit` | `bash scripts/verify.sh --staged` | `.runtime/`、`*.sqlite3`、`xcuserdata`、`website/assets/` 改动、真实 Key/Token、本机 `/Users/<non-demo>/` 路径、暂存区 `.py`/`.js` 语法错误、CSP 内联样式与新增裸 `<select>`、版本号不一致 |
-| `commit-msg` | 每次 `git commit` | `.githooks/commit-msg` | 强制 Conventional Commits 规范格式 |
-| `pre-push` | 每次 `git push` | `bash scripts/verify.sh --quick` | 全量 Python/JS 语法 + 全仓卫生与白名单同步 + `veeco-dev-skill` 完整性 + Node 单测 |
-| GitHub Actions `CI` | `push` & `pull_request` | `bash scripts/verify.sh --ci` + PR 标题格式校验 | 上述全部 + 全量 `unittest discover` |
+| `pre-commit` | 每次 `git commit` | 禁主干提交 + `scripts/verify.sh --staged` | 拦截直接提交 `master`/`main`（仅 `VEECO_ALLOW_MASTER_COMMIT=1` 应急放行）、禁止文件/密钥/个人路径、暂存 `.py`/`.js`/`.mjs` 语法、diff 内联 `style=` / `data:` / `blob:` / 裸 `<select>`、版本与白名单一致性 |
+| `commit-msg` | 每次 `git commit` | `.githooks/commit-msg` | 强制 Conventional Commits 格式 |
+| `pre-push` | 每次 `git push` | 禁推主干 + 分支名校验 + `scripts/verify.sh --quick` | 拦截直推 `master`/`main`（仅 `VEECO_ALLOW_MASTER_PUSH=1` 应急放行）、分支名正则校验、全仓递归 Python 语法 + 前端/Electron/扩展/云中继 JS/MJS 语法 + 全仓卫生/白名单/Skill 软链 + `weekly_preview.test.cjs` & `relay.test.mjs` |
+| GitHub Actions `CI` | `push` & `pull_request` | `concurrency` + `verify` + `pr-title` + `pr-governance` | 上述全部 + diff 级 CSP/裸 `<select>` 检查 + 全量 Python `unittest` + PR 标题格式 + PR `L0–L3` 风险分级与高危路径护栏 |
 
-> 严禁常规开发中使用 `--no-verify` 绕过本地钩子；若仅因临时环境缺失跳过，必须在 PR 中如实说明并等待 CI 全绿。
+> 严禁常规开发中使用 `--no-verify` 绕过本地钩子；所有钩子均保留显式应急环境变量用于紧急 `git revert` 或维护者发布。
 
 ---
 
 ## 6. Code Review、合入与故障回滚
 
-### 6.1 审查要点
-1. **红线审查**：人工确认门控、组织线隔离、CSP 合规、零裸 `<select>`、零密钥/个人路径泄露。
-2. **并发与事务**：网络/子进程/文件锁严禁放进 `with store.tx():`；流读取使用 `os.pread`。
-3. **验证证据**：PR 必须区分「离线单测 / Playwright 模拟回归」与「真机 / 常驻服务实测」。
+### 6.1 `CODEOWNERS` 两阶段演进与审查要点
+- **阶段 A（当前个人仓库 / 2–4 人协作者）**：`.github/CODEOWNERS` 已按核心后端、前端 UI、多端客户端与安全/发版四大域补全规则，按域绑定具体维护者账号（避免在个人仓库提前填写未创建的组织 Team slug 导致审批静默失效）。
+- **阶段 B（迁移至 GitHub Organization / 5+ 人团队）**：将各域账号一键替换为组织 Teams（如 `@veeco-org/core`、`@veeco-org/ui`、`@veeco-org/clients`、`@veeco-org/security`）。
+- **审查重点**：红线不变量（人工按钮确认、组织线隔离、CSP、零裸 `<select>`、脱敏）、事务外 I/O 与 `os.pread`、明确区分「离线/合成回归」与「真机/常驻服务实测」。
 
-### 6.2 合入与紧急回滚
-- GitHub PR 默认采用 **Squash and merge**（PR 标题符合 Conventional Commits），保持 `master` 提交历史线性清晰；`release/*` 或多人长链路分支可用 Merge Commit 保留里程碑。
-- 一旦 `master` 出现 CI 失败或线上回归：
-  1. **15 分钟内优先 `git revert <commit>` 恢复 `master` 绿色**，严禁在已推送公共分支上 `git push --force`；
-  2. 在独立修复分支复现问题并补 1 条自动化回归测试；
-  3. 修复合并后，将根因与防回归条款补入 `references/project-norms.md` 与 `docs/产品工程记录.md`。
+### 6.2 合入策略与紧急回滚
+- 日常功能/修复 PR 统一 **Squash and merge** + 合并后自动删分支；`release/*` / `hotfix/*` 回合 `master` 使用 **Merge commit** 保留里程碑。
+- 一旦 `master` 变红或线上回归：
+  1. **15 分钟内优先 `git revert <commit>` 开快审 PR 恢复 `master` 绿灯**，严禁强推公共分支历史；
+  2. 在独立 Worktree 复现问题并补 1 条自动化回归测试；
+  3. 合入后将根因与防回归措施写入 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` 及 `references/project-norms.md`。
 
 ---
 
-## 7. 发版与热修复流程（`VEECO-REL-001`）
+## 7. 发版、灰度预发布与热修复流程（`VEECO-REL-001`）
 
-1. **版本递增**：运行 `python3 scripts/bump-version.py X.Y.Z`（同步 `VERSION`、`desktop/electron/package.json`、`macos/ApliotApp/Info.plist`）。
-2. **更新日志**：在 `CHANGELOG.md` 补充中英双语变更摘要与升级说明。
-3. **本地验收**：运行 `bash scripts/verify.sh --ci` 与目标平台桌面打包验证（如 `npm --prefix desktop/electron run dist:mac` 核对 `Contents/Resources/backend/app.py` 打包完整）。
-4. **打 Tag 自动发布**：
+1. **版本递增**：运行 `python3 scripts/bump-version.py X.Y.Z`（或大版本全端对齐加 `--sync-all`；预发布使用 `X.Y.Z-rc.1` / `-beta.1`）。
+2. **更新日志**：在 `CHANGELOG.md` 顶部补充对应 `## [vX.Y.Z] - YYYY-MM-DD` 中英双语段落。
+3. **统一发版前自检**：
+   ```bash
+   make release-check TAG=vX.Y.Z
+   bash scripts/verify.sh --ci
+   ```
+   `scripts/release-prepare.py check` 会校验 `VERSION`、`package.json`、`Info.plist`、`CHANGELOG.md` 当期段落存在性以及工作区干净与分支合规。
+4. **打 Tag 自动发布（`.github/workflows/release.yml`）**：
    ```bash
    git tag -a vX.Y.Z -m "Release vX.Y.Z"
-   git push origin master --tags
+   git push origin vX.Y.Z
    ```
-   `.github/workflows/release.yml` 自动构建 macOS（Apple Silicon + Intel）`.dmg`、Linux `.AppImage` / `.deb`，生成 `SHA256SUMS.txt` 与 `latest.json` 并发布 GitHub Release，客户端内置更新检查与高速镜像通道自动生效。
+   - **Tag 血缘校验**：正式版 `vX.Y.Z` 强制校验 commit 位于 `origin/master` 祖先链（热修需位于 `origin/hotfix/*` 或通过 `workflow_dispatch` 显式勾选 `allow_hotfix=true`），杜绝脏分支误发版。
+   - **单期 Changelog 注入**：通过 `scripts/release-prepare.py extract-notes --tag "$TAG" --strict` 仅注入当前版本段落，不再灌入全文历史。
+   - **Pre-release / RC 通道隔离**：含预发布后缀（`-alpha`/`-beta`/`-rc`）的 Tag 自动打 `--prerelease` 标记并生成 `prerelease.json`，绝不覆盖正式通道 `/releases/latest/download/latest.json`。
 
 ---
 
 ## 8. 仓库管理员 GitHub 分支保护推荐配置
 
-请在 GitHub 仓库 `Settings -> Branches -> Add branch protection rule` 对 `master` 开启：
-- **Require a pull request before merging**（至少 1 个 Approval，勾选 `Require review from Code Owners`）
-- **Require status checks to pass before merging**（勾选 `Require branches to be up to date`，必选检查：`verify` & `pr-title`）
-- **Require conversation resolution before merging**
-- **Do not allow bypassing the above settings**（管理员在紧急回滚外遵守）
-- **Allow force pushes**：关闭（Disabled）；**Allow deletions**：关闭（Disabled）。
+请在 GitHub 仓库 `Settings -> Rules -> Rulesets`（或 `Branches`）对 `master` 开启：
+- **合并按钮**：允许 `Squash merging`（默认）与 `Merge commits`（用于 `release/*` / `hotfix/*`），关闭 `Rebase merging`；开启 `Automatically delete head branches`。
+- **Require a pull request before merging**：至少 1 个 Approval（团队 `>= 4` 人后对 `L3` 路径可追加 Ruleset 升至 2 个），勾选 `Dismiss stale pull request approvals`、`Require review from Code Owners`、`Require conversation resolution before merging`。
+- **Require status checks to pass before merging**：勾选 `Require branches to be up to date`，必选检查：`verify`、`pr-title`、`pr-governance`。
+- **Allow force pushes**：关闭（Disabled）；**Allow deletions**：关闭（Disabled）；日均并发 PR > 5 时开启 **Merge Queue**。
