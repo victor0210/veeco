@@ -1185,6 +1185,92 @@ def _probe_http_endpoint(url: str, timeout: float = 1.0) -> tuple[str, dict | No
         return ("down", None)
 
 
+def _probe_chat_auth_required(base_url: str, timeout: float = 0.7) -> bool | None:
+    """Zero-inference auth probe on /chat/completions: True=requires key, False=open, None=inconclusive."""
+    try:
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/chat/completions",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout):
+            return False
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return True
+        if exc.code in (400, 404, 422):
+            return False
+        return None
+    except Exception:
+        return None
+
+
+def _find_listening_ports_for_process(patterns: tuple[str, ...]) -> list[tuple[str, int]]:
+    """Safely find local TCP LISTEN (host, port) pairs owned by processes matching patterns."""
+    if not patterns:
+        return []
+    compiled = [re.compile(p, re.I) for p in patterns]
+    my_pid = os.getpid()
+    pids: list[str] = []
+    try:
+        ps_out = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,args="],
+            capture_output=True,
+            text=True,
+            timeout=0.8,
+            check=False,
+            shell=False,
+        ).stdout or ""
+    except Exception:
+        return []
+    for line in ps_out.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        pid_int = int(parts[0])
+        if pid_int == my_pid:
+            continue
+        cmdline = parts[1]
+        if any(rx.search(cmdline) for rx in compiled):
+            pids.append(str(pid_int))
+    if not pids:
+        return []
+    try:
+        lsof_out = subprocess.run(
+            ["lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", ",".join(pids[:12])],
+            capture_output=True,
+            text=True,
+            timeout=0.8,
+            check=False,
+            shell=False,
+        ).stdout or ""
+    except Exception:
+        return []
+    found: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for line in lsof_out.splitlines():
+        m = re.search(r"\bTCP\s+(\[[^\]]+\]|[^:\s]+):(\d+)\s+\(LISTEN\)", line)
+        if not m:
+            continue
+        raw_h = m.group(1).strip()
+        try:
+            pnum = int(m.group(2))
+        except ValueError:
+            continue
+        if pnum <= 0 or pnum > 65535 or pnum == 8765:
+            continue
+        norm_h = "127.0.0.1" if raw_h in ("*", "0.0.0.0", "[::]", "::", "localhost", "[::1]", "::1") else raw_h.strip("[]")
+        pair = (norm_h, pnum)
+        if pair not in seen:
+            seen.add(pair)
+            found.append(pair)
+    return found
+
+
 def _scan_local_mlx_model_dirs(model_dirs: list[Path]) -> list[str]:
     names: list[str] = []
     for root in model_dirs:
@@ -1255,11 +1341,32 @@ def _probe_omlx_runtime() -> dict | None:
         or settings_exists
         or omlx_dir.is_dir()
     )
+    candidates: list[tuple[str, int]] = [(host, port)]
+    for live_pair in _find_listening_ports_for_process((r"(?:^|/|\s)omlx(?:-server|\s+serve)(?:\s|$)",)):
+        if live_pair not in candidates:
+            candidates.append(live_pair)
+
     base_url = f"http://{host}:{port}/v1"
-    status, data = _probe_http_endpoint(f"{base_url}/models", timeout=0.9)
+    status = "down"
+    data = None
+    active_port = port
+    for cand_host, cand_port in candidates:
+        cand_url = f"http://{cand_host}:{cand_port}/v1"
+        c_status, c_data = _probe_http_endpoint(f"{cand_url}/models", timeout=0.9)
+        if c_status in ("ok", "auth"):
+            base_url = cand_url
+            status = c_status
+            data = c_data
+            active_port = cand_port
+            break
+
     running = status in ("ok", "auth")
     if status == "auth":
         auth_required = True
+    elif status == "ok" and auth_required:
+        live_auth = _probe_chat_auth_required(base_url, timeout=0.7)
+        if live_auth is False:
+            auth_required = False
     names: list[str] = []
     if isinstance(data, dict) and isinstance(data.get("data"), list):
         names = [str(m.get("id") or "").strip() for m in data["data"] if isinstance(m, dict) and m.get("id")]
@@ -1278,7 +1385,79 @@ def _probe_omlx_runtime() -> dict | None:
         "running": bool(running),
         "auth_required": bool(auth_required),
         "key_optional": not bool(auth_required),
+        "detected_port": active_port,
+        "configured_port": port,
     }
+
+
+def scan_local_model_runtimes_unlocked() -> list[dict]:
+    """Fast read-only discovery of local model inference servers (oMLX, Ollama, LM Studio)."""
+    if (os.getenv("APLIOT_DISABLE_HOST_AGENT_SCAN") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return []
+    local_models: list[dict] = []
+
+    omlx_info = _probe_omlx_runtime()
+    if omlx_info:
+        local_models.append(omlx_info)
+
+    ollama_cands: list[tuple[str, int]] = [("127.0.0.1", 11434)]
+    ollama_base = "http://127.0.0.1:11434/v1"
+    ollama_status = "down"
+    ollama_data = None
+    for oh, op in ollama_cands:
+        st, dt = _probe_http_endpoint(f"http://{oh}:{op}/api/tags", timeout=0.9)
+        if st == "ok":
+            ollama_status, ollama_data, ollama_base = st, dt, f"http://{oh}:{op}/v1"
+            break
+    if ollama_status != "ok":
+        for oh, op in _find_listening_ports_for_process((r"(?:^|/|\s)ollama(?:\s+serve)?(?:\s|$)",)):
+            if (oh, op) in ollama_cands:
+                continue
+            st, dt = _probe_http_endpoint(f"http://{oh}:{op}/api/tags", timeout=0.9)
+            if st == "ok":
+                ollama_status, ollama_data, ollama_base = st, dt, f"http://{oh}:{op}/v1"
+                break
+    ollama_names: list[str] = []
+    if isinstance(ollama_data, dict) and isinstance(ollama_data.get("models"), list):
+        ollama_names = [str(m.get("name") or "").strip() for m in ollama_data["models"] if isinstance(m, dict) and m.get("name")]
+    ollama_installed = bool(_resolve_command("ollama") or Path("/Applications/Ollama.app").exists())
+    ollama_running = ollama_status == "ok"
+    if ollama_running or ollama_installed:
+        local_models.append({
+            "preset": "ollama",
+            "label": "本机 Ollama",
+            "base_url": ollama_base,
+            "protocol": "openai",
+            "models": ollama_names[:40],
+            "installed": True,
+            "running": ollama_running,
+            "auth_required": False,
+            "key_optional": True,
+        })
+
+    lms_base = "http://127.0.0.1:1234/v1"
+    lms_status, lms_data = _probe_http_endpoint("http://127.0.0.1:1234/v1/models", timeout=0.9)
+    lms_names: list[str] = []
+    if isinstance(lms_data, dict) and isinstance(lms_data.get("data"), list):
+        lms_names = [str(m.get("id") or "").strip() for m in lms_data["data"] if isinstance(m, dict) and m.get("id")]
+    lms_installed = bool(_resolve_command("lms") or Path("/Applications/LM Studio.app").exists())
+    lms_running = lms_status in ("ok", "auth")
+    if lms_running or lms_installed:
+        local_models.append({
+            "preset": "lmstudio",
+            "label": "LM Studio",
+            "base_url": lms_base,
+            "protocol": "openai",
+            "models": lms_names[:40],
+            "installed": True,
+            "running": lms_running,
+            "auth_required": lms_status == "auth",
+            "key_optional": lms_status != "auth",
+        })
+
+    # Sort running runtimes (with discovered models first) ahead of stopped ones
+    local_models.sort(key=lambda m: (0 if m.get("running") else 1, 0 if m.get("models") else 1))
+    return local_models
 
 
 def scan_local_agent_candidates_unlocked(existing: dict[str, dict] | None = None) -> dict:
@@ -1317,49 +1496,7 @@ def scan_local_agent_candidates_unlocked(existing: dict[str, dict] | None = None
             "status": existing_map.get(aid, {}).get("status", "discovered"),
         })
 
-    local_models: list[dict] = []
-    ollama_status, ollama_data = _probe_http_endpoint("http://127.0.0.1:11434/api/tags", timeout=0.9)
-    ollama_names: list[str] = []
-    if isinstance(ollama_data, dict) and isinstance(ollama_data.get("models"), list):
-        ollama_names = [str(m.get("name") or "").strip() for m in ollama_data["models"] if isinstance(m, dict) and m.get("name")]
-    ollama_installed = bool(_resolve_command("ollama") or Path("/Applications/Ollama.app").exists())
-    ollama_running = ollama_status == "ok"
-    if ollama_running or ollama_installed:
-        local_models.append({
-            "preset": "ollama",
-            "label": "本机 Ollama",
-            "base_url": "http://127.0.0.1:11434/v1",
-            "protocol": "openai",
-            "models": ollama_names[:40],
-            "installed": True,
-            "running": ollama_running,
-            "auth_required": False,
-            "key_optional": True,
-        })
-
-    omlx_info = _probe_omlx_runtime()
-    if omlx_info:
-        local_models.append(omlx_info)
-
-    lms_status, lms_data = _probe_http_endpoint("http://127.0.0.1:1234/v1/models", timeout=0.9)
-    lms_names: list[str] = []
-    if isinstance(lms_data, dict) and isinstance(lms_data.get("data"), list):
-        lms_names = [str(m.get("id") or "").strip() for m in lms_data["data"] if isinstance(m, dict) and m.get("id")]
-    lms_installed = bool(_resolve_command("lms") or Path("/Applications/LM Studio.app").exists())
-    lms_running = lms_status in ("ok", "auth")
-    if lms_running or lms_installed:
-        local_models.append({
-            "preset": "lmstudio",
-            "label": "LM Studio",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "protocol": "openai",
-            "models": lms_names[:40],
-            "installed": True,
-            "running": lms_running,
-            "auth_required": lms_status == "auth",
-            "key_optional": lms_status != "auth",
-        })
-
+    local_models = scan_local_model_runtimes_unlocked()
     return {"agents": found_agents, "local_models": local_models, "env_hints": []}
 
 
