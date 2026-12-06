@@ -53,9 +53,12 @@ struct ChatTabView: View {
         NavigationStack(path: $chatPath) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    quickStartRow
+                    VeecoSearchBar(text: $searchText, prompt: "搜索任务会话或对话记录")
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
+
+                    quickStartRow
+                        .padding(.horizontal, 16)
 
                     if !runningTaskSessions.isEmpty {
                         runningSessionsSection
@@ -76,16 +79,12 @@ struct ChatTabView: View {
                 }
                 .padding(.bottom, 28)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(VeecoPalette.canvas)
             .navigationTitle("对话")
             .navigationBarTitleDisplayMode(.large)
-            .searchable(
-                text: $searchText,
-                placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: "搜索任务会话或对话记录"
-            )
-            .refreshable {
-                await store.refresh(force: true)
+            .veecoRefreshable {
+                await store.pullToRefresh()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -248,14 +247,7 @@ struct ChatTabView: View {
                 openRoute(.newChat)
             } label: {
                 HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(Color.primary)
-                            .frame(width: 38, height: 38)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color(.systemBackground))
-                    }
+                    VeecoBrandBadge(size: 38, cornerRadius: 11, iconSize: 21)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("开启新会话")
@@ -311,9 +303,7 @@ struct ChatTabView: View {
     private var runningSessionsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(VeecoPalette.info)
-                    .frame(width: 7, height: 7)
+                LivePulseDot(color: VeecoPalette.info, size: 7)
                 Text("正在推进")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -418,15 +408,8 @@ struct ChatTabView: View {
             openRoute(.task(task.id))
         } label: {
             HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(task.statusTone.pillBackground)
-                        .frame(width: 32, height: 32)
-                    Image(systemName: task.statusSymbol)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(task.statusTone == .neutral ? Color.secondary : task.statusTone.color)
-                }
-                .padding(.top, 2)
+                TaskStatusIconView(task: task, style: .circleBadge(size: 32, iconSize: 14))
+                    .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -600,7 +583,7 @@ struct ChatTabView: View {
             Text(searchText.isEmpty ? "点击上方「开启新会话」，直接发需求给 Mac 工作台执行。" : "换个关键词或切换左上角项目筛选再试试。")
         } actions: {
             if searchText.isEmpty {
-                PrimaryCapsuleButton(title: "开启新会话", systemImage: "sparkles") {
+                PrimaryCapsuleButton(title: "开启新会话", systemImage: "square.and.pencil") {
                     openRoute(.newChat)
                 }
             }
@@ -682,10 +665,7 @@ struct SessionSwitcherSheet: View {
                                 onSelect(.task(task.id))
                             } label: {
                                 HStack(alignment: .top, spacing: 11) {
-                                    Image(systemName: task.statusSymbol)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(task.statusTone == .neutral ? Color.secondary : task.statusTone.color)
-                                        .frame(width: 22)
+                                    TaskStatusIconView(task: task, style: .plain(size: 22, iconSize: 15))
                                         .padding(.top, 2)
 
                                     VStack(alignment: .leading, spacing: 4) {
@@ -834,14 +814,17 @@ struct ChatConversationView: View {
 
     @Environment(WorkbenchStore.self) private var store
     @State private var draftText: String = ""
-    @State private var selectedAgent: String = "auto"
+    @State private var selectedAgent: String = ""
+    @State private var selectedModelParams = ModelParams()
     @State private var execMode: NewChatExecMode = .turbo
     @State private var chatLineID: String = ""
     @State private var showComposeSheet = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var pendingAttachments: [UploadedAttachment] = []
+    @State private var uploadingItems: [UploadingPhotoItem] = []
     @State private var isUploadingAttachments = false
     @State private var isDispatchingTask = false
+    @State private var visibleMessageLimit: Int = 40
     @FocusState private var isComposerFocused: Bool
 
     enum NewChatExecMode: String, CaseIterable, Identifiable {
@@ -884,6 +867,10 @@ struct ChatConversationView: View {
         if !chatLineID.isEmpty { return chatLineID }
         if let tLine = store.activeThread?.line, !tLine.isEmpty { return tLine }
         return store.defaultLineID
+    }
+
+    private var effectiveAgent: String {
+        selectedAgent.isEmpty ? store.defaultAgent(forLine: effectiveLineID) : selectedAgent
     }
 
     private var isInExistingThread: Bool {
@@ -981,6 +968,7 @@ struct ChatConversationView: View {
             ComposeTaskSheet()
         }
         .task(id: threadID) {
+            visibleMessageLimit = 40
             if let tid = threadID, !tid.isEmpty {
                 if store.activeThreadID != tid || store.activeThread == nil {
                     await store.loadThread(id: tid)
@@ -1008,24 +996,17 @@ struct ChatConversationView: View {
             VStack(spacing: 24) {
                 Spacer(minLength: 48)
 
-                VStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.primary)
-                            .frame(width: 48, height: 48)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(Color(.systemBackground))
-                    }
+                VStack(spacing: 12) {
+                    VeecoBrandMark(size: 44)
 
                     Text("新会话")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.primary)
 
                     Text(
-                        selectedAgent == "chat"
+                        effectiveAgent == "chat"
                             ? "轻量对话起草任务、接入知识库或查询工作台状态。"
-                            : "直接输入需求或附图，发送即由 \(TextClean.agentDisplayName(selectedAgent)) 在 Mac 工作台执行并实时回传。"
+                            : "直接输入需求或附图，发送即由 \(TextClean.agentDisplayName(effectiveAgent)) 在 Mac 工作台执行并实时回传。"
                     )
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -1077,6 +1058,10 @@ struct ChatConversationView: View {
     // MARK: - Conversation Stream (Agent Thread)
 
     private func conversationStream(_ thread: AgentThreadDetail) -> some View {
+        let hiddenMessagesCount = max(0, thread.messages.count - visibleMessageLimit)
+        let visibleMessages = hiddenMessagesCount > 0
+            ? Array(thread.messages.suffix(visibleMessageLimit))
+            : thread.messages
         let threadGalleryImages: [GalleryImageItem] = {
             var seen = Set<String>()
             var result: [GalleryImageItem] = []
@@ -1090,8 +1075,33 @@ struct ChatConversationView: View {
 
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    ForEach(thread.messages) { msg in
+                // Non-lazy VStack prevents variable-height Markdown virtualization jitter & bottom bounce loop.
+                VStack(alignment: .leading, spacing: 18) {
+                    if hiddenMessagesCount > 0 {
+                        Button {
+                            Haptics.light()
+                            visibleMessageLimit += 40
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.caption.weight(.medium))
+                                Text("展开更早的 \(hiddenMessagesCount) 条消息")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(VeecoPalette.surface, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                    }
+
+                    ForEach(visibleMessages) { msg in
                         messageRow(msg, galleryImages: threadGalleryImages)
                             .id(msg.id)
                     }
@@ -1100,27 +1110,48 @@ struct ChatConversationView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("\(TextClean.agentDisplayName(selectedAgent == "auto" ? "chat" : selectedAgent)) 思考与整理中…")
+                            Text("\(TextClean.agentDisplayName(effectiveAgent == "auto" ? "chat" : effectiveAgent)) 思考与整理中…")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 16)
                         .id("sending-indicator")
                     }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("chat-bottom-anchor")
                 }
                 .padding(.vertical, 16)
             }
+            .id(thread.id)
+            .initialBottomScrollAnchor()
             .scrollDismissesKeyboard(.interactively)
             .dismissKeyboardOnTap()
             .onAppear {
-                if let lastID = thread.messages.last?.id {
-                    proxy.scrollTo(lastID, anchor: .bottom)
+                if #unavailable(iOS 18.0) {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                 }
             }
-            .onChange(of: thread.messages.count) { _, _ in
-                if let lastID = thread.messages.last?.id {
+            .onChange(of: thread.messages.count) { oldCount, newCount in
+                guard newCount > oldCount else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            }
+            .onChange(of: store.isSendingChat) { _, sending in
+                if sending {
                     withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(lastID, anchor: .bottom)
+                        proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: isComposerFocused) { _, focused in
+                if focused {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -1160,6 +1191,7 @@ struct ChatConversationView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !msg.content.isEmpty {
                     MarkdownContentView(markdown: msg.content)
+                        .equatable()
                 }
 
                 if !msg.cards.isEmpty {
@@ -1344,21 +1376,22 @@ struct ChatConversationView: View {
     // MARK: - Unified Elevated Native Composer Card (Concentric Corners, Borderless Inline Toolbar)
 
     private var composerBar: some View {
-        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
-        let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments
+        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count - uploadingItems.count)
+        let hasAttachments = !pendingAttachments.isEmpty || isUploadingAttachments || !uploadingItems.isEmpty
 
         return VeecoComposerShell(isFocused: isComposerFocused, bottomPadding: isComposerFocused ? 6 : 8) {
             VStack(alignment: .leading, spacing: 0) {
                 ComposerAttachmentsStrip(
                     attachments: pendingAttachments,
                     isUploading: isUploadingAttachments,
+                    uploadingItems: uploadingItems,
                     horizontalPadding: 14
                 ) { removeID in
                     pendingAttachments.removeAll { $0.id == removeID }
                 }
 
                 TextField(
-                    selectedAgent == "chat" ? "向对话助手提问或起草提案…" : "输入需求、交办任务或附带图片…",
+                    effectiveAgent == "chat" ? "向对话助手提问或起草提案…" : "输入需求、交办任务或附带图片/视频…",
                     text: $draftText,
                     axis: .vertical
                 )
@@ -1374,7 +1407,7 @@ struct ChatConversationView: View {
                     PhotosPicker(
                         selection: $selectedPhotos,
                         maxSelectionCount: max(1, slotsLeft),
-                        matching: .images
+                        matching: .any(of: [.images, .videos])
                     ) {
                         Image(systemName: "plus")
                             .font(.system(size: 17, weight: .medium))
@@ -1405,33 +1438,28 @@ struct ChatConversationView: View {
                             } label: {
                                 ComposerInlineSelector(
                                     icon: "folder",
-                                    label: store.lineName(for: effectiveLineID)
+                                    label: store.lineName(for: effectiveLineID),
+                                    maxLabelWidth: 68
                                 )
                             }
 
                             ComposerInlineDivider()
 
-                            Menu {
-                                ForEach(store.availableEngines, id: \.self) { eng in
-                                    Button {
-                                        selectedAgent = eng
-                                        Haptics.selection()
-                                    } label: {
-                                        Label(
-                                            TextClean.agentDisplayName(eng),
-                                            systemImage: selectedAgent == eng ? "checkmark" : (eng == "chat" ? "bubble.left" : "sparkles")
-                                        )
-                                    }
-                                }
-                            } label: {
-                                ComposerInlineSelector(
-                                    icon: selectedAgent == "chat" ? "bubble.left" : "sparkles",
-                                    label: TextClean.agentDisplayName(selectedAgent),
-                                    highlighted: selectedAgent != "auto"
-                                )
-                            }
+                            ComposerEngineModelMenu(
+                                activeAgent: effectiveAgent,
+                                engines: store.availableEngines,
+                                spec: store.agentModelSpec(for: effectiveAgent),
+                                params: $selectedModelParams,
+                                agentFullName: { store.agentDisplayName($0) },
+                                onSelectAgent: { eng in
+                                    selectedAgent = eng
+                                    selectedModelParams = store.defaultModelParams(forLine: effectiveLineID, agent: eng)
+                                    store.recordPreferredAgent(eng, line: effectiveLineID, modelParams: selectedModelParams)
+                                },
+                                maxLabelWidth: 88
+                            )
 
-                            if !isInExistingThread && selectedAgent != "chat" {
+                            if !isInExistingThread && effectiveAgent != "chat" {
                                 ComposerInlineDivider()
 
                                 Menu {
@@ -1452,7 +1480,15 @@ struct ChatConversationView: View {
                                 }
                             }
                         }
+                        .padding(.trailing, 8)
                     }
+                    .mask(
+                        HStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 14)
+                        }
+                    )
 
                     if isComposerFocused {
                         Button {
@@ -1495,30 +1531,31 @@ struct ChatConversationView: View {
     }
 
     private func uploadPickedPhotos(_ items: [PhotosPickerItem]) async {
-        let slotsLeft = max(0, TextClean.maxAttachments - pendingAttachments.count)
-        guard slotsLeft > 0 else {
-            store.showToast("单条消息最多附带 \(TextClean.maxAttachments) 张图片", isError: true)
-            return
-        }
         isUploadingAttachments = true
-        defer { isUploadingAttachments = false }
-        var added = 0
-        for (idx, item) in items.prefix(slotsLeft).enumerated() {
-            if let data = try? await item.loadTransferable(type: Data.self) {
-                do {
-                    let att = try await store.api.uploadImage(
-                        line: effectiveLineID,
-                        filename: "chat_\(pendingAttachments.count + idx + 1).jpg",
-                        data: data
-                    )
+        defer {
+            isUploadingAttachments = false
+            uploadingItems = []
+        }
+        await store.uploadPickedPhotos(
+            items,
+            line: effectiveLineID,
+            filenamePrefix: "chat",
+            existingCount: pendingAttachments.count,
+            onPlaceholdersInit: { placeholders in
+                uploadingItems = placeholders
+            },
+            onPlaceholderPreview: { pid, thumb in
+                if let pos = uploadingItems.firstIndex(where: { $0.id == pid }) {
+                    uploadingItems[pos].preview = thumb
+                }
+            },
+            onPlaceholderFinished: { pid, att in
+                uploadingItems.removeAll { $0.id == pid }
+                if let att {
                     pendingAttachments.append(att)
-                    added += 1
-                } catch {
-                    store.showToast(error.localizedDescription, isError: true)
                 }
             }
-        }
-        if added > 0 { Haptics.light() }
+        )
     }
 
     private func sendCurrentDraft() {
@@ -1527,36 +1564,43 @@ struct ChatConversationView: View {
         guard !trimmed.isEmpty || !atts.isEmpty else { return }
         guard !store.isSendingChat && !isDispatchingTask else { return }
 
+        let chosenAgent = effectiveAgent
         draftText = ""
         pendingAttachments = []
         isComposerFocused = false
         KeyboardHelper.dismiss()
 
-        let willDispatchTask = !isInExistingThread && selectedAgent != "chat"
+        let willDispatchTask = !isInExistingThread && chosenAgent != "chat"
+        let activeParams = selectedModelParams.isEmpty
+            ? store.defaultModelParams(forLine: effectiveLineID, agent: chosenAgent)
+            : selectedModelParams
         if willDispatchTask {
             Task {
                 isDispatchingTask = true
                 defer { isDispatchingTask = false }
-                let body = trimmed.isEmpty ? "分析所附图片内容并给出结论" : trimmed
+                let body = trimmed.isEmpty ? TextClean.defaultAttachmentPrompt(for: atts, kind: "analyze") : trimmed
                 let firstLine = trimmed.components(separatedBy: .newlines).first?
                     .trimmingCharacters(in: CharacterSet(charactersIn: "#*- ")) ?? ""
+                let emptyTitle = atts.contains(where: \.isVideo) ? "视频交办任务" : "图片交办任务"
                 let title = firstLine.count > 36
                     ? String(firstLine.prefix(35)) + "…"
-                    : (firstLine.isEmpty ? "图片交办任务" : firstLine)
+                    : (firstLine.isEmpty ? emptyTitle : firstLine)
                 let runImmediately = execMode != .review
                 do {
                     let newID = try await store.api.submitTask(
                         line: effectiveLineID,
                         title: title,
                         body: body,
-                        agent: selectedAgent,
+                        agent: chosenAgent,
                         execMode: execMode == .sandbox ? "sandbox" : "full",
                         planMode: execMode == .plan,
                         priority: 1,
                         runImmediately: runImmediately,
                         attachmentIDs: atts.map(\.id),
-                        requestID: UUID().uuidString
+                        requestID: UUID().uuidString,
+                        modelParams: activeParams
                     )
+                    store.recordPreferredAgent(chosenAgent, line: effectiveLineID, modelParams: activeParams)
                     Haptics.success()
                     if runImmediately, let newID, !newID.isEmpty {
                         onSwitchRoute(.task(newID))
@@ -1573,7 +1617,13 @@ struct ChatConversationView: View {
             }
         } else {
             Task {
-                await store.sendChatMessage(trimmed, line: effectiveLineID, agent: selectedAgent, attachments: atts)
+                await store.sendChatMessage(
+                    trimmed,
+                    line: effectiveLineID,
+                    agent: chosenAgent,
+                    attachments: atts,
+                    modelParams: activeParams
+                )
             }
         }
     }
