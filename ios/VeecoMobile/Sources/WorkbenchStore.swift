@@ -1,7 +1,9 @@
 import Foundation
 import Observation
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ToastNotice: Identifiable, Equatable, Sendable {
     let id = UUID()
@@ -31,11 +33,18 @@ final class WorkbenchStore {
     var isLoadingThread: Bool = false
     var isSendingChat: Bool = false
 
+    // Locally remembered fallback execution engine (stays synced with Mac server)
+    var localPreferredAgent: String = UserDefaults.standard.string(forKey: "veeco.ios.last_exec_agent") ?? ""
+
     private var lastETag: String?
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var backgroundSyncTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var isManualPullRefreshing: Bool = false
+
+    private var consecutiveRefreshFailures: Int = 0
+    private var offlineRetrySeconds: UInt64 = 5
 
     init(connection: ConnectionManager) {
         self.connection = connection
@@ -52,12 +61,29 @@ final class WorkbenchStore {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.connection.isConnectedAndPaired {
+                if self.connection.isConnectedAndPaired && !self.isManualPullRefreshing {
+                    self.offlineRetrySeconds = 5
                     await self.refresh(force: false)
+                    let hasRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
+                    let delay: UInt64 = hasRunning ? 3_000_000_000 : 12_000_000_000
+                    try? await Task.sleep(nanoseconds: delay)
+                } else if self.connection.profile != nil
+                    && !self.connection.requiresPairing
+                    && !(self.connection.sessionToken ?? "").isEmpty
+                    && !self.isManualPullRefreshing {
+                    if !self.connection.isProbing {
+                        await self.connection.resolveEndpoint(forceReconnect: false)
+                    }
+                    let waitSecs = self.connection.isConnectedAndPaired ? 3 : self.offlineRetrySeconds
+                    if !self.connection.isConnectedAndPaired {
+                        self.offlineRetrySeconds = min(20, self.offlineRetrySeconds + 5)
+                    } else {
+                        self.offlineRetrySeconds = 5
+                    }
+                    try? await Task.sleep(nanoseconds: waitSecs * 1_000_000_000)
+                } else {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
-                let hasRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
-                let delay: UInt64 = hasRunning ? 3_000_000_000 : 12_000_000_000
-                try? await Task.sleep(nanoseconds: delay)
             }
         }
     }
@@ -67,28 +93,67 @@ final class WorkbenchStore {
         pollTask = nil
     }
 
-    func refresh(force: Bool = false) async {
+    /// Interactive pull-to-refresh entry point:
+    /// - Runs in an unstructured task so SwiftUI view updates mid-pull never cancel the request.
+    /// - Uses a bounded timeout so stale connections never trap UIRefreshControl open.
+    /// - Enforces a brief minimum duration (~360ms) so fast LAN responses don't call endRefreshing() mid-bounce.
+    func pullToRefresh(reconnectFirst: Bool = false) async {
+        let start = ContinuousClock.now
+        isManualPullRefreshing = true
+        defer { isManualPullRefreshing = false }
+
+        await Task { @MainActor [weak self] in
+            guard let self else { return }
+            if reconnectFirst || !self.connection.isConnectedAndPaired {
+                await self.connection.resolveEndpoint(forceReconnect: false)
+            }
+            await self.refresh(force: true, timeout: 8)
+        }.value
+
+        let elapsed = start.duration(to: .now)
+        let minVisible = Duration.milliseconds(360)
+        if elapsed < minVisible {
+            try? await Task.sleep(for: minVisible - elapsed)
+        }
+    }
+
+    func refresh(force: Bool = false, timeout: TimeInterval = 18) async {
         guard connection.isConnectedAndPaired else { return }
         if force { lastETag = nil }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
-            let res = try await api.fetchState(etag: lastETag)
+            let res = try await api.fetchState(etag: lastETag, timeout: timeout)
             if let etag = res.etag { lastETag = etag }
             if !res.notModified, let next = res.state {
                 state = next
                 hasLoadedOnce = true
                 lastError = ""
-                await syncLiveActivity()
+                consecutiveRefreshFailures = 0
+                // Sync ActivityKit off the critical path so XPC never stalls pull-to-refresh collapse.
+                Task { [weak self] in
+                    await self?.syncLiveActivity()
+                }
             } else if res.notModified {
                 hasLoadedOnce = true
                 lastError = ""
-                await syncLiveActivity()
+                consecutiveRefreshFailures = 0
+                Task { [weak self] in
+                    await self?.syncLiveActivity()
+                }
             }
         } catch VeecoAPIError.unauthorized {
             lastError = "会话已过期，请重新配对"
+        } catch is CancellationError {
+            return
         } catch {
             lastError = error.localizedDescription
+            consecutiveRefreshFailures += 1
+            let isLanChannel = connection.activeChannel == .lan || connection.activeChannel == .bonjour || connection.activeChannel == .local
+            if isLanChannel || consecutiveRefreshFailures >= 2 {
+                consecutiveRefreshFailures = 0
+                await connection.handleTransportFailure()
+            }
         }
     }
 
@@ -143,16 +208,269 @@ final class WorkbenchStore {
 
     var availableEngines: [String] {
         var list = ["auto"]
-        let raw = state.terminal?.agents ?? state.agents
-        for a in raw where !list.contains(a) && a != "local" && a != "chat" {
+        var rawPool: [String] = []
+        if let prov = state.providers {
+            for a in prov.agentOrder where !rawPool.contains(a) { rawPool.append(a) }
+            for a in prov.enabledCliAgents where !rawPool.contains(a) { rawPool.append(a) }
+            for a in prov.enabledCustomAgents where !rawPool.contains(a) { rawPool.append(a) }
+            for a in prov.enabledModelAgents where !rawPool.contains(a) { rawPool.append(a) }
+        }
+        let installed = Set(state.terminal?.agents ?? state.agents)
+        for a in rawPool {
+            guard a != "auto", a != "local", a != "chat", !list.contains(a) else { continue }
+            if a.hasPrefix("model:") || a.hasPrefix("cli:") || installed.isEmpty || installed.contains(a) {
+                list.append(a)
+            }
+        }
+        let fallbackRaw = state.terminal?.agents ?? state.agents
+        for a in fallbackRaw where !list.contains(a) && a != "local" && a != "chat" && a != "auto" {
             list.append(a)
         }
-        for fallback in ["antigravity", "codex", "claude"] where !list.contains(fallback) && raw.isEmpty {
+        for fallback in ["antigravity", "codex", "claude"] where !list.contains(fallback) && list.count <= 1 {
             list.append(fallback)
         }
         list.append("local")
         list.append("chat")
         return list
+    }
+
+    private func isSelectableExecAgent(_ raw: String) -> Bool {
+        let ag = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !ag.isEmpty, ag != "local", ag != "chat" else { return false }
+        if ag == "auto" {
+            return state.providers?.routingRoleActive == true
+        }
+        let engines = Set(availableEngines.map { $0.lowercased() })
+        if engines.contains(ag) { return true }
+        return ag.hasPrefix("model:") || ag.hasPrefix("cli:") || ag.hasPrefix("route:")
+    }
+
+    /// Resolve the default engine for a new session, matching Desktop priority:
+    /// 1) Line explicit `default_agent`
+    /// 2) Server-synced `line_last_exec[lineID]`
+    /// 3) Server-synced global `preferred_exec_agent` (from Desktop or Mobile)
+    /// 4) Most recent `line_last_exec` across lines
+    /// 5) Local iOS remembered `localPreferredAgent`
+    /// 6) Server `providers.default_engine`
+    /// 7) First enabled CLI engine (unless role routing is active)
+    func defaultAgent(forLine lineID: String) -> String {
+        let cleanLine = lineID.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidates: [String] = []
+
+        if !cleanLine.isEmpty,
+           let lineDef = state.lines.first(where: { $0.id == cleanLine })?.defaultAgent,
+           !lineDef.isEmpty {
+            candidates.append(lineDef)
+        }
+        if !cleanLine.isEmpty, let lineLast = state.lineLastExec[cleanLine]?.agent, !lineLast.isEmpty {
+            candidates.append(lineLast)
+        }
+        if let pref = state.uiPrefs?.preferredExecAgent, !pref.isEmpty {
+            candidates.append(pref)
+        }
+        if let provPref = state.providers?.preferredExecAgent, !provPref.isEmpty {
+            candidates.append(provPref)
+        }
+        if let newest = state.lineLastExec.values.max(by: { $0.updated < $1.updated })?.agent, !newest.isEmpty {
+            candidates.append(newest)
+        }
+        if !localPreferredAgent.isEmpty {
+            candidates.append(localPreferredAgent)
+        }
+        if let defEng = state.providers?.defaultEngine, !defEng.isEmpty {
+            candidates.append(defEng)
+        }
+
+        for cand in candidates {
+            let norm = cand.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if isSelectableExecAgent(norm) {
+                return norm
+            }
+        }
+
+        if state.providers?.routingRoleActive == true {
+            return "auto"
+        }
+        if let firstConcrete = availableEngines.first(where: { $0 != "auto" && $0 != "local" && $0 != "chat" }) {
+            return firstConcrete
+        }
+        return "auto"
+    }
+
+    func agentModelSpec(for agentID: String) -> AgentModelSpec? {
+        let norm = agentID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty, norm != "auto", norm != "local", norm != "chat" else { return nil }
+        return state.providers?.agentModels.first(where: { $0.id.lowercased() == norm })
+    }
+
+    func agentDisplayName(_ agentID: String) -> String {
+        let norm = agentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let spec = agentModelSpec(for: norm), !spec.label.isEmpty {
+            return spec.label
+        }
+        return TextClean.agentDisplayName(norm)
+    }
+
+    func effectiveModelDisplay(for agentID: String, params: ModelParams) -> String {
+        guard let spec = agentModelSpec(for: agentID) else { return "" }
+        let m = params.model.isEmpty ? spec.effectiveDefaultModel : params.model
+        let eff = params.effort.isEmpty ? (spec.effort.isEmpty ? spec.localDefaultEffort : spec.effort) : params.effort
+        let spd = params.speed.isEmpty ? (spec.speed.isEmpty ? spec.localDefaultSpeed : spec.speed) : params.speed
+        var parts: [String] = []
+        if !m.isEmpty {
+            let matchedLabel = spec.models.first(where: { $0.id == m })?.label
+            parts.append(TextClean.compactModelDisplayName(m, label: matchedLabel))
+        }
+        if !eff.isEmpty && !TextClean.modelIncludesEffortSuffix(m, effort: eff) {
+            parts.append(TextClean.effortDisplayName(eff))
+        }
+        if spd == "fast" { parts.append("1.5×") }
+        return parts.isEmpty ? "默认模型" : parts.joined(separator: " · ")
+    }
+
+    func defaultModelParams(forLine lineID: String, agent: String) -> ModelParams {
+        let cleanLine = lineID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normAgent = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !cleanLine.isEmpty,
+           let last = state.lineLastExec[cleanLine],
+           last.agent.lowercased() == normAgent,
+           !last.modelParams.isEmpty {
+            return last.modelParams
+        }
+        return ModelParams()
+    }
+
+    func recordPreferredAgent(_ agent: String, line: String, modelParams: ModelParams = ModelParams()) {
+        let norm = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty, norm != "local", norm != "chat" else { return }
+        localPreferredAgent = norm
+        UserDefaults.standard.set(norm, forKey: "veeco.ios.last_exec_agent")
+
+        let cleanLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if state.uiPrefs == nil {
+            state.uiPrefs = UIPrefsSnapshot(preferredExecAgent: norm)
+        } else {
+            state.uiPrefs?.preferredExecAgent = norm
+        }
+        state.providers?.preferredExecAgent = norm
+        if !cleanLine.isEmpty {
+            state.lineLastExec[cleanLine] = LineLastExec(agent: norm, updated: Int(Date().timeIntervalSince1970), modelParams: modelParams)
+        }
+
+        let client = api
+        Task {
+            try? await client.savePreferredExecAgent(norm, line: cleanLine)
+        }
+    }
+
+    /// Concurrent photo/video loader & uploader (up to 3 in-flight) with instant local thumbnail previews.
+    func uploadPickedPhotos(
+        _ items: [PhotosPickerItem],
+        line: String,
+        filenamePrefix: String,
+        existingCount: Int,
+        onPlaceholdersInit: @escaping @MainActor ([UploadingPhotoItem]) -> Void,
+        onPlaceholderPreview: @escaping @MainActor (UUID, UIImage) -> Void,
+        onPlaceholderFinished: @escaping @MainActor (UUID, UploadedAttachment?) -> Void
+    ) async {
+        let slotsLeft = max(0, TextClean.maxAttachments - existingCount)
+        guard slotsLeft > 0 else {
+            showToast("单条消息最多附带 \(TextClean.maxAttachments) 个附件", isError: true)
+            return
+        }
+        let batch = Array(items.prefix(slotsLeft))
+        guard !batch.isEmpty else { return }
+
+        let initialPlaceholders = batch.map { item -> UploadingPhotoItem in
+            let types = item.supportedContentTypes
+            let isVid = types.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+                && !types.contains { $0.conforms(to: .image) }
+            return UploadingPhotoItem(isVideo: isVid)
+        }
+        onPlaceholdersInit(initialPlaceholders)
+
+        let indexedEntries = Array(zip(batch.indices, batch)).map { (idx, item) in
+            (index: idx, placeholderID: initialPlaceholders[idx].id, item: item, isVideo: initialPlaceholders[idx].isVideo)
+        }
+        let apiClient = self.api
+        var successCount = 0
+        let maxConcurrent = 3
+
+        await withTaskGroup(of: (UUID, Result<UploadedAttachment, Error>?).self) { group in
+            var nextIdx = 0
+
+            func enqueue(_ entry: (index: Int, placeholderID: UUID, item: PhotosPickerItem, isVideo: Bool)) {
+                let seqNum = existingCount + entry.index + 1
+                let pid = entry.placeholderID
+                let pickerItem = entry.item
+                let isVid = entry.isVideo
+                group.addTask {
+                    if isVid {
+                        guard let picked = try? await pickerItem.loadTransferable(type: PickedVideoFile.self) else {
+                            return (pid, nil)
+                        }
+                        defer {
+                            try? FileManager.default.removeItem(at: picked.url)
+                        }
+                        if let thumb = await VeecoAPIClient.videoThumbnailImage(from: picked.url, maxDimension: 260) {
+                            await MainActor.run {
+                                onPlaceholderPreview(pid, thumb)
+                            }
+                        }
+                        do {
+                            let ext = picked.url.pathExtension.isEmpty ? "mp4" : picked.url.pathExtension
+                            let vidName = picked.filename.isEmpty ? "\(filenamePrefix)_\(seqNum).\(ext)" : picked.filename
+                            let att = try await apiClient.uploadVideo(line: line, filename: vidName, fileURL: picked.url)
+                            return (pid, .success(att))
+                        } catch {
+                            return (pid, .failure(error))
+                        }
+                    } else {
+                        let filename = "\(filenamePrefix)_\(seqNum).jpg"
+                        guard let rawData = try? await pickerItem.loadTransferable(type: Data.self) else {
+                            return (pid, nil)
+                        }
+                        if let thumb = VeecoAPIClient.quickPreviewImage(from: rawData, maxPixelSize: 220) {
+                            await MainActor.run {
+                                onPlaceholderPreview(pid, thumb)
+                            }
+                        }
+                        do {
+                            let att = try await apiClient.uploadImage(line: line, filename: filename, data: rawData)
+                            return (pid, .success(att))
+                        } catch {
+                            return (pid, .failure(error))
+                        }
+                    }
+                }
+            }
+
+            while nextIdx < min(maxConcurrent, indexedEntries.count) {
+                enqueue(indexedEntries[nextIdx])
+                nextIdx += 1
+            }
+
+            for await (pid, outcome) in group {
+                switch outcome {
+                case .success(let att):
+                    onPlaceholderFinished(pid, att)
+                    successCount += 1
+                case .failure(let err):
+                    onPlaceholderFinished(pid, nil)
+                    showToast(err.localizedDescription, isError: true)
+                case nil:
+                    onPlaceholderFinished(pid, nil)
+                }
+                if nextIdx < indexedEntries.count {
+                    enqueue(indexedEntries[nextIdx])
+                    nextIdx += 1
+                }
+            }
+        }
+
+        if successCount > 0 {
+            Haptics.light()
+        }
     }
 
     var recentActiveTasks: [TaskSummary] {
@@ -292,10 +610,16 @@ final class WorkbenchStore {
         activeThread = nil
     }
 
-    func sendChatMessage(_ text: String, line: String, agent: String, attachments: [UploadedAttachment] = []) async {
+    func sendChatMessage(
+        _ text: String,
+        line: String,
+        agent: String,
+        attachments: [UploadedAttachment] = [],
+        modelParams: ModelParams = ModelParams()
+    ) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || !attachments.isEmpty), !isSendingChat else { return }
-        let effectiveMsg = trimmed.isEmpty ? "请分析附带图片" : trimmed
+        let effectiveMsg = trimmed.isEmpty ? TextClean.defaultAttachmentPrompt(for: attachments, kind: "chat") : trimmed
         isSendingChat = true
         defer { isSendingChat = false }
 
@@ -306,7 +630,7 @@ final class WorkbenchStore {
             current.messages.append(optimisticMsg)
             activeThread = current
         } else {
-            let previewTitle = trimmed.isEmpty ? "图片对话" : String(trimmed.prefix(24))
+            let previewTitle = trimmed.isEmpty ? (attachments.contains(where: \.isVideo) ? "视频对话" : "图片对话") : String(trimmed.prefix(24))
             activeThread = AgentThreadDetail(
                 id: activeThreadID ?? "",
                 line: line,
@@ -322,7 +646,8 @@ final class WorkbenchStore {
                 message: effectiveMsg,
                 agent: agent,
                 createNew: activeThreadID == nil,
-                attachmentIDs: attachments.map(\.id)
+                attachmentIDs: attachments.map(\.id),
+                modelParams: modelParams
             )
             if let nextThread = resp.thread {
                 activeThreadID = nextThread.id
@@ -452,13 +777,21 @@ final class WorkbenchStore {
         guard backgroundTaskID != .invalid else { return }
 
         backgroundSyncTask = Task { [weak self] in
-            for _ in 0..<7 {
+            for _ in 0..<8 {
                 guard !Task.isCancelled, let self else { break }
-                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                let remaining = await MainActor.run { UIApplication.shared.backgroundTimeRemaining }
+                if remaining < 7.0 { break }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard !Task.isCancelled else { break }
                 await self.refresh(force: false)
                 let stillRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
                 if !stillRunning { break }
+            }
+            if let self, !Task.isCancelled {
+                let stillRunning = self.state.tasks.contains { !$0.isArchived && $0.isRunning }
+                if stillRunning {
+                    await self.liveActivity.markBackgroundSuspendedIfRunning()
+                }
             }
             await MainActor.run { [weak self] in
                 self?.endBackgroundLiveSync()
