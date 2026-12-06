@@ -583,14 +583,30 @@ def on_stage_finished(
     return save_todolist(db, tid, todo, bump_version=True)
 
 
-def _resolve_brain_caller(db, store_root: Path | str | None, chat_fn=None):
+def _resolve_brain_caller(db, store_root: Path | str | None, chat_fn=None, *, agent_spec: str = ""):
     if chat_fn is not None:
         return {"provider": None, "label": "调度大脑", "chat_fn": chat_fn}
     if (os.getenv("APLIOT_AGENT_MODE") or "auto").strip().lower() == "local":
         return None
     from . import providers
 
-    active_prov = providers.resolve_active_provider(db, store_root)
+    preferred_id: str | None = None
+    if str(agent_spec or "").strip().lower().startswith("route:"):
+        try:
+            eff_pol = providers.resolve_effective_routing_policy(db, agent_spec=agent_spec)
+            if eff_pol.get("kind") == "skill_dispatch":
+                tm = str(eff_pol.get("thinking_model") or "").strip().lower()
+                if tm.startswith("model:"):
+                    pid, sub_m = providers.parse_model_agent_id(tm)
+                    mp_m = str((eff_pol.get("thinking_model_params") or {}).get("model") or "").strip()
+                    model_ov = mp_m or sub_m
+                    preferred_id = f"{pid}:{model_ov}" if (pid and model_ov) else pid
+        except Exception:
+            preferred_id = None
+
+    active_prov = providers.resolve_active_provider(db, store_root, preferred_id=preferred_id) if preferred_id else None
+    if not active_prov:
+        active_prov = providers.resolve_active_provider(db, store_root)
     if active_prov and active_prov.get("key_configured") and active_prov.get("manually_configured", True):
         label = str(active_prov.get("label") or active_prov.get("id") or "AI 大脑").strip()
         return {
@@ -618,7 +634,7 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
             if todo and (todo["source"] in ("brain", "plan") or int(todo.get("round") or 1) > round_no):
                 return
             phases = task_phases(db, tid, c_row["flow"])
-            brain = _resolve_brain_caller(db, store.root, chat_fn=chat_fn)
+            brain = _resolve_brain_caller(db, store.root, chat_fn=chat_fn, agent_spec=str(c_row["agent"] or ""))
             if not brain:
                 return
             stage_now = int(t_row["stage"] or 0)
@@ -775,7 +791,7 @@ def _run_brain_monitor(
             cur = get_todolist(db, tid)
             if not cur or int(cur.get("round") or 1) > round_no:
                 return
-            brain = _resolve_brain_caller(db, store.root, chat_fn=chat_fn)
+            brain = _resolve_brain_caller(db, store.root, chat_fn=chat_fn, agent_spec=str(c_row["agent"] or ""))
             cur_stage = int(t_row["stage"] or 0)
             snapshot_todo = {
                 "summary": cur.get("summary") or "",
