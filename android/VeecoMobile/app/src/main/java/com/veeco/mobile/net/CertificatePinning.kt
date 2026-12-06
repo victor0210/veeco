@@ -36,6 +36,22 @@ object CertificatePinning {
                     if (actual.equals(expectedPin, ignoreCase = true)) {
                         return
                     }
+                    // Persistent local Root CA pinning: verify leaf chain cryptographically against pinned CA anchor.
+                    val matchedAnchor = chain.drop(1).firstOrNull { ca ->
+                        sha256Hex(ca.encoded).equals(expectedPin, ignoreCase = true)
+                    }
+                    if (matchedAnchor != null) {
+                        val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                            load(null, null)
+                            setCertificateEntry("veeco-lan-ca", matchedAnchor)
+                        }
+                        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                            init(ks)
+                        }
+                        val caTrust = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+                        caTrust.checkServerTrusted(chain, authType)
+                        return
+                    }
                 }
                 // Fall back to standard system CA validation (Cloudflare / Tailscale / trusted CAs)
                 try {
@@ -61,10 +77,10 @@ object CertificatePinning {
             if (defaultOk) return@HostnameVerifier true
             if (!PairPayload.isPrivateLanHost(hostname)) return@HostnameVerifier false
             val expectedPin = pinProvider().lowercase(Locale.ROOT).filter { it in '0'..'9' || it in 'a'..'f' }
-            val peer = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }.getOrNull()
-                ?: return@HostnameVerifier false
+            val certs = runCatching { session.peerCertificates.filterIsInstance<X509Certificate>() }.getOrDefault(emptyList())
+            val peer = certs.firstOrNull() ?: return@HostnameVerifier false
             if (expectedPin.length == 64) {
-                sha256Hex(peer.encoded).equals(expectedPin, ignoreCase = true)
+                certs.any { sha256Hex(it.encoded).equals(expectedPin, ignoreCase = true) }
             } else {
                 isSelfSignedPrivateCert(peer)
             }

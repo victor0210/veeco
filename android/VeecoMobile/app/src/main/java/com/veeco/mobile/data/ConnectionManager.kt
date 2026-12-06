@@ -27,6 +27,7 @@ data class ConnectionUiState(
     val activeURL: String? = null,
     val activeChannel: ActiveChannel = ActiveChannel.OFFLINE,
     val isProbing: Boolean = false,
+    val hasCompletedInitialProbe: Boolean = false,
     val statusMessage: String = "",
     val discoveredHosts: List<DiscoveredLanHost> = emptyList(),
     val pendingPairCode: String? = null,
@@ -36,7 +37,9 @@ data class ConnectionUiState(
 ) {
     val isCertPinned: Boolean get() = (profile?.normalizedFingerprint?.length ?: 0) == 64
     val isConnectedAndPaired: Boolean
-        get() = profile != null && !activeURL.isNullOrBlank() && !sessionToken.isNullOrBlank() && !requiresPairing
+        get() = profile != null && activeChannel.isOnline && !activeURL.isNullOrBlank() && !sessionToken.isNullOrBlank() && !requiresPairing
+    val shouldShowOfflineBanner: Boolean
+        get() = profile != null && !activeChannel.isOnline && !isProbing && hasCompletedInitialProbe
 }
 
 class ConnectionManager(
@@ -46,11 +49,15 @@ class ConnectionManager(
     private val appContext = context.applicationContext
     private val store = ProfileStore(appContext)
     private val _state = MutableStateFlow(
-        ConnectionUiState(
-            profile = store.loadProfile(),
-            sessionToken = store.loadSessionToken(),
-            appearance = store.loadAppearance()
-        )
+        store.loadProfile().let { loaded ->
+            ConnectionUiState(
+                profile = loaded,
+                sessionToken = store.loadSessionToken(),
+                appearance = store.loadAppearance(),
+                isProbing = loaded != null,
+                hasCompletedInitialProbe = loaded == null
+            )
+        }
     )
     val state: StateFlow<ConnectionUiState> = _state.asStateFlow()
 
@@ -65,7 +72,7 @@ class ConnectionManager(
         startNetworkMonitor()
         startMdnsDiscovery()
         if (_state.value.profile != null) {
-            scope.launch { resolveEndpoint(forceReconnect = false) }
+            scope.launch { resolveEndpoint(forceReconnect = true) }
         }
     }
 
@@ -214,7 +221,14 @@ class ConnectionManager(
     suspend fun resolveEndpoint(forceReconnect: Boolean) {
         val current = _state.value.profile
         if (current == null || !current.hasAnyEndpoint) {
-            _state.update { it.copy(activeChannel = ActiveChannel.OFFLINE, activeURL = null) }
+            _state.update {
+                it.copy(
+                    activeChannel = ActiveChannel.OFFLINE,
+                    activeURL = null,
+                    isProbing = false,
+                    hasCompletedInitialProbe = true
+                )
+            }
             return
         }
         if (_state.value.isProbing && !forceReconnect) return
@@ -264,18 +278,22 @@ class ConnectionManager(
                 return
             }
 
-            if (forceReconnect) {
-                _state.update { it.copy(activeURL = candidates.firstOrNull()?.second) }
-            }
             _state.update {
                 it.copy(
+                    activeURL = null,
                     activeChannel = ActiveChannel.OFFLINE,
                     statusMessage = "无法连回 ${current.hostname}。请确认 Mac 开机联网不休眠；外出请确认远程入口已开启。"
                 )
             }
         } finally {
-            _state.update { it.copy(isProbing = false) }
+            _state.update { it.copy(isProbing = false, hasCompletedInitialProbe = true) }
         }
+    }
+
+    suspend fun handleTransportFailure() {
+        val cur = _state.value
+        if (cur.profile == null || cur.isProbing) return
+        resolveEndpoint(forceReconnect = false)
     }
 
     private suspend fun probeSequentially(
