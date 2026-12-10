@@ -23,7 +23,7 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
         self.addCleanup(providers._CLI_PROCESS_OVERRIDES.clear)
         self.addCleanup(providers._CLI_MODEL_CACHE.clear)
         self.addCleanup(providers._FILE_MODEL_CACHE.clear)
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.store = Store(self.tmp.name)
 
@@ -102,6 +102,7 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
                         "base_url": "https://api.anthropic.com/v1",
                         "model": "claude-sonnet-4-5",
                         "api_key": "sk-ant-test-key-4321",
+                        "agent_core": True,
                         "set_active": True,
                     },
                 )
@@ -753,8 +754,9 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
             row = db.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
             self.assertEqual(row["status"], "done")
 
-        # When APLIOT_AGY_CORE=0 and cua-driver is present in full mode, standalone model runs via legacy CUA loop.
+        # When Agent Core is opted in and APLIOT_AGY_CORE=0 with cua-driver in full mode, standalone model runs via legacy CUA loop.
         with self.store.tx() as db:
+            providers.save_provider(db, self.store.root, {"id": "openai", "agent_core": True})
             cid2 = create_candidate(db, {"line": "personal", "title": "独立模型走Cua", "flow": "brief", "agent": "model:openai", "reviewer": "model:openai"})
             confirm(db, [{"id": cid2, "version": 1}])
 

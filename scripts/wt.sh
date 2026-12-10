@@ -26,10 +26,11 @@ usage() {
 Usage: bash scripts/wt.sh <command> [args]
 
 Commands:
-  new <branch> [base] [--no-fetch]   Create isolated worktree under ../veeco-worktrees/<slug>
+  new <branch> [base] [--no-fetch]   Create isolated worktree under ../veeco-worktrees/<slug> (defaults to dev/pc if present, else origin/master)
   list                               List all active worktrees with clean/dirty and merge status
   env [branch-or-slug]               Print isolated runtime env vars & python3 app.py serve command
-  clean [--apply]                    Dry-run (default) or safely remove clean, merged worktrees
+  land <branch>                      Merge a branch into local 'dev/pc' in main repo without deleting its worktree
+  clean [--apply] [--include-dev]    Dry-run (default) or safely remove clean, merged worktrees (never removes dev/pc)
 
 Environment:
   VEECO_WT_ROOT                      Override worktree root directory (default: ../veeco-worktrees)
@@ -115,7 +116,9 @@ cmd_new() {
   fi
 
   if [ -z "$base" ]; then
-    if git -C "$MAIN_ROOT" rev-parse --verify --quiet origin/master >/dev/null 2>&1; then
+    if git -C "$MAIN_ROOT" show-ref --verify --quiet refs/heads/dev/pc; then
+      base="dev/pc"
+    elif git -C "$MAIN_ROOT" rev-parse --verify --quiet origin/master >/dev/null 2>&1; then
       base="origin/master"
     else
       base="master"
@@ -166,6 +169,7 @@ def git(cwd, *args):
 base_ref = "origin/master"
 if git(main_root, "rev-parse", "--verify", "--quiet", base_ref).returncode != 0:
     base_ref = "master"
+has_dev_pc = git(main_root, "show-ref", "--verify", "--quiet", "refs/heads/dev/pc").returncode == 0
 
 raw = git(main_root, "worktree", "list", "--porcelain").stdout
 entries = []
@@ -195,11 +199,18 @@ for e in entries:
         sync = f"+{ahead}/-{behind}"
     else:
         sync = "-"
-    if is_main or branch in ("master", "main"):
-        merged = "main"
+    if is_main:
+        merged = "dev-local" if branch == "dev/pc" else "main"
+    elif branch in ("master", "main", "dev/pc"):
+        merged = "protected"
     else:
         m = git(main_root, "merge-base", "--is-ancestor", e.get("HEAD", ""), base_ref)
-        merged = "merged" if m.returncode == 0 else "open"
+        if m.returncode == 0:
+            merged = "merged"
+        elif has_dev_pc and git(main_root, "merge-base", "--is-ancestor", e.get("HEAD", ""), "dev/pc").returncode == 0:
+            merged = "in-dev/pc"
+        else:
+            merged = "open"
     dt = git(wt_path, "log", "-1", "--format=%cs").stdout.strip() or "-"
     rows.append((branch, state, sync, merged, dt, str(wt_path)))
 
@@ -223,23 +234,57 @@ cmd_env() {
   print_env_for_slug "$slug"
 }
 
+cmd_land() {
+  local branch="${1:-}"
+  if [ -z "$branch" ]; then
+    echo "[veeco-wt] ERROR: branch name required. Example: make wt-land BRANCH=ui/artifact-thumb-lightbox" >&2
+    exit 1
+  fi
+  if [ "$branch" = "dev/pc" ] || [ "$branch" = "master" ] || [ "$branch" = "main" ]; then
+    echo "[veeco-wt] ERROR: refusing to land protected/integration branch '$branch'." >&2
+    exit 1
+  fi
+  if ! git -C "$MAIN_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+    echo "[veeco-wt] ERROR: local branch '$branch' not found." >&2
+    exit 1
+  fi
+  if [ -n "$(git -C "$MAIN_ROOT" status --porcelain --untracked-files=no)" ]; then
+    echo "[veeco-wt] ERROR: main worktree ($MAIN_ROOT) has uncommitted tracked changes; commit or stash first." >&2
+    exit 1
+  fi
+  if git -C "$MAIN_ROOT" show-ref --verify --quiet refs/heads/dev/pc; then
+    local cur_branch
+    cur_branch="$(git -C "$MAIN_ROOT" symbolic-ref --short HEAD 2>/dev/null || true)"
+    if [ "$cur_branch" != "dev/pc" ]; then
+      git -C "$MAIN_ROOT" switch dev/pc
+    fi
+  else
+    git -C "$MAIN_ROOT" switch -c dev/pc master
+  fi
+  git -C "$MAIN_ROOT" merge --no-ff "$branch" -m "chore(dev): merge $branch into dev/pc"
+  echo "[veeco-wt] Merged '$branch' into local 'dev/pc' (worktree preserved)."
+}
+
 cmd_clean() {
   local apply=0
+  local include_dev=0
   for arg in "$@"; do
     case "$arg" in
       --apply) apply=1 ;;
       --dry-run) apply=0 ;;
+      --include-dev) include_dev=1 ;;
       -h|--help) usage; exit 0 ;;
       *) echo "[veeco-wt] Unknown clean option: $arg" >&2; exit 1 ;;
     esac
   done
 
-  python3 - "$MAIN_ROOT" "$PWD" "$apply" <<'PY'
+  python3 - "$MAIN_ROOT" "$PWD" "$apply" "$include_dev" <<'PY'
 import pathlib, subprocess, sys
 
 main_root = pathlib.Path(sys.argv[1]).resolve()
 cwd = pathlib.Path(sys.argv[2]).resolve()
 apply = sys.argv[3] == "1"
+include_dev = sys.argv[4] == "1"
 
 def git(c, *args):
     return subprocess.run(["git", "-C", str(c), *args], text=True, capture_output=True, check=False)
@@ -247,6 +292,7 @@ def git(c, *args):
 base_ref = "origin/master"
 if git(main_root, "rev-parse", "--verify", "--quiet", base_ref).returncode != 0:
     base_ref = "master"
+has_dev_pc = git(main_root, "show-ref", "--verify", "--quiet", "refs/heads/dev/pc").returncode == 0
 
 raw = git(main_root, "worktree", "list", "--porcelain").stdout
 entries = []
@@ -273,14 +319,16 @@ for e in entries:
     if cwd == wt_path or wt_path in cwd.parents:
         skipped.append((branch or "(detached)", str(wt_path), "current working directory"))
         continue
-    if branch in ("master", "main"):
+    if branch in ("master", "main", "dev/pc"):
         skipped.append((branch, str(wt_path), "protected branch"))
         continue
     if git(wt_path, "status", "--porcelain").stdout.strip():
         skipped.append((branch or "(detached)", str(wt_path), "uncommitted changes (dirty)"))
         continue
     head_sha = e.get("HEAD", "")
-    if not head_sha or git(main_root, "merge-base", "--is-ancestor", head_sha, base_ref).returncode != 0:
+    in_base = bool(head_sha) and git(main_root, "merge-base", "--is-ancestor", head_sha, base_ref).returncode == 0
+    in_dev = include_dev and has_dev_pc and bool(head_sha) and git(main_root, "merge-base", "--is-ancestor", head_sha, "dev/pc").returncode == 0
+    if not (in_base or in_dev):
         skipped.append((branch or "(detached)", str(wt_path), f"not merged into {base_ref}"))
         continue
     candidates.append((branch, wt_path))
@@ -322,6 +370,7 @@ case "$CMD" in
   new) cmd_new "$@" ;;
   list) cmd_list "$@" ;;
   env) cmd_env "$@" ;;
+  land) cmd_land "$@" ;;
   clean) cmd_clean "$@" ;;
   -h|--help|help) usage ;;
   *) echo "[veeco-wt] Unknown command: $CMD" >&2; usage; exit 1 ;;

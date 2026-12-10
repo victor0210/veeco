@@ -306,8 +306,13 @@ final class VeecoAPIClient: @unchecked Sendable {
         return obj["id"] as? String
     }
 
-    func ackTask(id: String, acked: Bool = true) async throws {
-        _ = try await performRaw(path: "/api/task/ack", method: "POST", body: ["id": id, "acked": acked])
+    func ackTask(id: String, acked: Bool = true, verify: Bool? = nil) async throws {
+        var body: [String: Any] = ["id": id, "acked": acked]
+        if verify ?? acked {
+            body["verify"] = true
+            body["verify_source"] = "manual"
+        }
+        _ = try await performRaw(path: "/api/task/ack", method: "POST", body: body)
     }
 
     func taskAction(id: String, action: String, revision: Int, extra: [String: Any] = [:]) async throws {
@@ -375,14 +380,93 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/task/queue/add", method: "POST", body: ["id": taskId, "text": text])
     }
 
-    func answerQuestion(taskId: String, answer: String, optionIndex: Int?, revision: Int) async throws {
+    func answerQuestion(
+        taskId: String,
+        answer: String,
+        optionIndex: Int?,
+        revision: Int,
+        answers: [[String: String]]? = nil,
+        dismissed: Bool = false
+    ) async throws {
         var payload: [String: Any] = [
             "id": taskId,
             "answer": answer,
             "revision": revision,
         ]
         if let optionIndex { payload["option_index"] = optionIndex }
+        if let answers, !answers.isEmpty { payload["answers"] = answers }
+        if dismissed { payload["dismissed"] = true }
         _ = try await performRaw(path: "/api/task/question/answer", method: "POST", body: payload)
+    }
+
+    // MARK: - Work Tracks & Code Changes
+
+    func updateTrack(
+        trackId: String,
+        state: String? = nil,
+        progressSummary: String? = nil,
+        nextAction: String? = nil,
+        expectedRevision: Int? = nil
+    ) async throws -> WorkTrackDetail? {
+        var payload: [String: Any] = ["track_id": trackId]
+        if let state { payload["track_state"] = state }
+        if let progressSummary { payload["progress_summary"] = progressSummary }
+        if let nextAction { payload["next_action"] = nextAction }
+        if let expectedRevision { payload["expected_revision"] = expectedRevision }
+        let (data, _) = try await performRaw(path: "/api/tracks/update", method: "POST", body: payload)
+        struct Resp: Codable { var track: WorkTrackDetail? }
+        return (try? JSONDecoder().decode(Resp.self, from: data))?.track
+    }
+
+    func triggerTrackSelfReview(trackId: String) async throws -> (message: String, continued: Bool, track: WorkTrackDetail?) {
+        let (data, _) = try await performRaw(
+            path: "/api/tracks/review",
+            method: "POST",
+            body: ["track_id": trackId]
+        )
+        struct Resp: Codable {
+            var message: String?
+            var continued: Bool?
+            var track: WorkTrackDetail?
+        }
+        let decoded = try? JSONDecoder().decode(Resp.self, from: data)
+        return (decoded?.message ?? "已完成 AI 自审", decoded?.continued ?? false, decoded?.track)
+    }
+
+    func toggleTrackItemStatus(trackId: String, itemId: String, status: String) async throws -> WorkTrackDetail? {
+        let (data, _) = try await performRaw(
+            path: "/api/tracks/item/upsert",
+            method: "POST",
+            body: ["track_id": trackId, "item_id": itemId, "status": status]
+        )
+        struct Resp: Codable { var track: WorkTrackDetail? }
+        return (try? JSONDecoder().decode(Resp.self, from: data))?.track
+    }
+
+    func fetchTaskChangeReview(taskId: String, round: String = "") async throws -> CodeChangeReview {
+        var comps = URLComponents()
+        comps.path = "/api/task/\(taskId)/changes"
+        if !round.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "round", value: round)]
+        }
+        return try await performJSON(CodeChangeReview.self, path: comps.string ?? "/api/task/\(taskId)/changes")
+    }
+
+    func fetchLineGitStatus(line: String) async throws -> LineGitStatus {
+        var comps = URLComponents()
+        comps.path = "/api/line/git"
+        comps.queryItems = [
+            URLQueryItem(name: "line", value: line),
+            URLQueryItem(name: "branches", value: "0"),
+        ]
+        return try await performJSON(LineGitStatus.self, path: comps.string ?? "/api/line/git")
+    }
+
+    func fetchLineWorkingTreeDiff(line: String) async throws -> CodeChangeReview {
+        var comps = URLComponents()
+        comps.path = "/api/line/git/diff"
+        comps.queryItems = [URLQueryItem(name: "line", value: line)]
+        return try await performJSON(CodeChangeReview.self, path: comps.string ?? "/api/line/git/diff")
     }
 
     func confirmPlan(taskId: String, decision: String, revision: Int, feedback: String = "") async throws {

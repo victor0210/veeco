@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E2E & visual verification: L1/L2/L3 cascade menu rows strictly show core subject + checkmark before and after selection."""
+"""E2E & visual verification: L1/L2 cascade menu uses dedicated selected highlight (no reserved checkmark column), distinct from hover, and renders Codex credits fallback cleanly."""
 from __future__ import annotations
 
 import json
@@ -55,9 +55,10 @@ def main() -> None:
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "APLIOT_BROWSER_POOL_DIR": os.path.join(folder, "browser-pool"),
             "APLIOT_DISABLE_BACKGROUND_LOOPS": "1",
+            "APLIOT_QUOTA_DISABLE_PROBE": "1",
         }
 
-        from workbench import providers
+        from workbench import agent_quota, providers
         from workbench.store import Store, digest, now, uid
 
         st = Store(Path(folder))
@@ -66,6 +67,64 @@ def main() -> None:
             db.execute("INSERT INTO sessions VALUES(?,?,?,?)", (digest(tok), now() + 3600, uid(), "本机桌面"))
             db.execute("INSERT OR REPLACE INTO meta VALUES('onboarding:state',?)", (json.dumps({"completed": True, "dismissed": True}),))
             db.execute("INSERT OR REPLACE INTO meta VALUES('wf_hub:onboarding_completed','1')")
+            agent_quota._save_persisted_snapshot(db, {
+                "items": [],
+                "by_agent": {
+                    "codex": {
+                        "agent_id": "codex",
+                        "label": "Codex",
+                        "kind": "cli",
+                        "supported": True,
+                        "status": "exhausted",
+                        "plan": "Pro",
+                        "summary_text": "0%",
+                        "min_remaining_pct": 0,
+                        "groups": [
+                            {
+                                "name": "Codex 额度",
+                                "windows": [{"id": "codex:primary", "label": "周限额", "remaining_pct": 0, "used_pct": 100}],
+                            }
+                        ],
+                        "credits": {
+                            "label": "Credits",
+                            "display": "29,246 credits",
+                            "amount": 29246,
+                            "unit": "credits",
+                            "unlimited": False,
+                        },
+                        "manage_url": "https://chatgpt.com/codex/settings/usage",
+                        "source": "codex_app_server",
+                        "note": "",
+                        "updated_at": int(time.time()),
+                        "error": "",
+                    },
+                    "antigravity": {
+                        "agent_id": "antigravity",
+                        "label": "Antigravity",
+                        "kind": "cli",
+                        "supported": True,
+                        "status": "ok",
+                        "plan": "",
+                        "summary_text": "54%",
+                        "min_remaining_pct": 54,
+                        "groups": [
+                            {
+                                "name": "Gemini Models",
+                                "windows": [{"id": "agy:weekly", "label": "周限额", "remaining_pct": 54, "used_pct": 46}],
+                            }
+                        ],
+                        "credits": None,
+                        "manage_url": "",
+                        "source": "agy_cli",
+                        "note": "",
+                        "updated_at": int(time.time()),
+                        "error": "",
+                    },
+                },
+                "updated_at": int(time.time()),
+                "ttl_seconds": 3600,
+                "refreshing": False,
+            })
             for ag in ("codex", "claude", "antigravity"):
                 providers.save_cli_settings(db, st.root, {"agent": ag, "enabled": True, "binary": str(bin_dir / ("agy" if ag == "antigravity" else ag))})
             providers._save_persisted_cli_models(db, "antigravity", [
@@ -136,25 +195,40 @@ def main() -> None:
 
                 agy_row_info = page.evaluate("""() => {
                   const opt = document.querySelector('#apPopover .ap-cascade-l1-opt[data-value="antigravity"]');
-                  if (!opt) return null;
+                  const codexOpt = document.querySelector('#apPopover .ap-cascade-l1-opt[data-value="codex"]');
+                  if (!opt || !codexOpt) return null;
+                  const wrap = opt.closest('.ap-cascade-row-wrap');
                   const title = opt.querySelector('.ap-opt-title');
-                  const check = opt.querySelector('.ap-opt-check');
                   const badges = [...opt.querySelectorAll('.ap-opt-badge')].map(b => b.textContent.trim());
+                  const codexQuota = codexOpt.querySelector('.ap-opt-quota');
+                  const drill = opt.parentElement.querySelector('.ap-cascade-drill-btn');
                   const tr = title.getBoundingClientRect();
-                  const cr = check.getBoundingClientRect();
+                  const dr = drill ? drill.getBoundingClientRect() : null;
+                  const cr = codexQuota ? codexQuota.getBoundingClientRect() : null;
+                  const codexDrill = codexOpt.parentElement.querySelector('.ap-cascade-drill-btn');
+                  const cdr = codexDrill ? codexDrill.getBoundingClientRect() : null;
                   return {
-                    text: opt.innerText.trim(),
                     titleText: title.textContent.trim(),
                     badges,
                     titleWidth: tr.width,
-                    gapToCheck: cr.left - tr.right,
-                    selected: opt.classList.contains('is-selected'),
+                    checkCount: document.querySelectorAll('#apPopover .ap-opt-check').length,
+                    selected: opt.classList.contains('is-selected') && Boolean(wrap && wrap.classList.contains('is-selected')),
+                    selectedBg: wrap ? getComputedStyle(wrap).backgroundColor : '',
+                    selectedShadow: wrap ? getComputedStyle(wrap).boxShadow : '',
+                    gapToDrill: dr ? (dr.left - tr.right) : 0,
+                    codexQuotaText: codexQuota ? codexQuota.textContent.trim() : '',
+                    codexQuotaExhausted: Boolean(codexQuota && codexQuota.classList.contains('is-exhausted')),
+                    codexQuotaGapToDrill: (cr && cdr) ? (cdr.left - cr.right) : -1,
                   };
                 }""")
                 assert agy_row_info and agy_row_info["selected"], agy_row_info
-                assert agy_row_info["text"] == "Antigravity", agy_row_info
+                assert agy_row_info["titleText"] == "Antigravity", agy_row_info
                 assert agy_row_info["badges"] == [], agy_row_info
-                assert agy_row_info["titleWidth"] >= 60 and agy_row_info["gapToCheck"] >= 4, agy_row_info
+                assert agy_row_info["checkCount"] == 0, agy_row_info
+                assert agy_row_info["titleWidth"] >= 60 and agy_row_info["gapToDrill"] >= 4, agy_row_info
+                assert agy_row_info["codexQuotaText"] == "29,246 credits", agy_row_info
+                assert not agy_row_info["codexQuotaExhausted"], agy_row_info
+                assert 2 <= agy_row_info["codexQuotaGapToDrill"] <= 14, agy_row_info
 
                 # Auto-opened fused panel -> verify L2 model subject & bottom effort slider stops!
                 pop.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
@@ -163,21 +237,44 @@ def main() -> None:
 
                 l2_l3_info = page.evaluate("""() => {
                   const l2 = document.querySelector('#apPopover .ap-cascade-l2-opt[data-cascade-fam="v:gemini-4-neon"]');
+                  const l2Wrap = l2 ? l2.closest('.ap-cascade-row-wrap') : null;
                   const lbls = [...document.querySelectorAll('#apPopover .ap-effort-dock .ap-effort-lbl')];
                   return {
                     l2Text: l2 ? l2.innerText.trim() : '',
                     l2Badges: l2 ? [...l2.querySelectorAll('.ap-opt-badge')].map(b => b.textContent.trim()) : ['missing'],
-                    l2Selected: Boolean(l2 && l2.classList.contains('is-selected')),
+                    l2Selected: Boolean(l2 && l2.classList.contains('is-selected') && l2Wrap && l2Wrap.classList.contains('is-selected')),
+                    l2SelectedBg: l2Wrap ? getComputedStyle(l2Wrap).backgroundColor : '',
+                    checkCount: document.querySelectorAll('#apPopover .ap-opt-check').length,
                     effortLabels: lbls.map(el => el.innerText.trim()),
                     l3PanelCount: document.querySelectorAll('#apPopover .ap-cascade-panel.is-level-3').length,
                   };
                 }""")
                 assert l2_l3_info["l2Text"] == "Gemini 4 Neon", l2_l3_info
                 assert l2_l3_info["l2Badges"] == [] and l2_l3_info["l2Selected"], l2_l3_info
+                assert l2_l3_info["checkCount"] == 0, l2_l3_info
                 assert l2_l3_info["effortLabels"] == ["低", "中", "高", "超高"], l2_l3_info
                 assert l2_l3_info["l3PanelCount"] == 0, l2_l3_info
 
-                # 3. Light mode check
+                # Hover Codex while Antigravity stays selected -> verify selected vs hover/expanded distinction!
+                pop.locator('.ap-cascade-l1-opt[data-value="codex"]').hover()
+                page.wait_for_timeout(160)
+                page.screenshot(path=str(out_dir / "02b-cascade-selected-vs-hover-dark.png"))
+                dark_contrast = page.evaluate("""() => {
+                  const selWrap = document.querySelector('#apPopover .ap-cascade-l1-opt[data-value="antigravity"]')?.closest('.ap-cascade-row-wrap');
+                  const hovWrap = document.querySelector('#apPopover .ap-cascade-l1-opt[data-value="codex"]')?.closest('.ap-cascade-row-wrap');
+                  return {
+                    selBg: selWrap ? getComputedStyle(selWrap).backgroundColor : '',
+                    selShadow: selWrap ? getComputedStyle(selWrap).boxShadow : '',
+                    hovBg: hovWrap ? getComputedStyle(hovWrap).backgroundColor : '',
+                    hovShadow: hovWrap ? getComputedStyle(hovWrap).boxShadow : '',
+                    hovExpanded: Boolean(hovWrap && hovWrap.classList.contains('is-expanded')),
+                  };
+                }""")
+                assert dark_contrast["hovExpanded"], dark_contrast
+                assert dark_contrast["selBg"] != dark_contrast["hovBg"], dark_contrast
+                assert dark_contrast["selShadow"] != dark_contrast["hovShadow"], dark_contrast
+
+                # 3. Light mode check (including selected vs hover contrast)
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(80)
                 page.evaluate("document.documentElement.dataset.theme = 'light'")
@@ -187,6 +284,23 @@ def main() -> None:
                 pop.locator(".ap-cascade-panel.is-level-2.is-fused-panel").wait_for(state="visible")
                 page.wait_for_timeout(160)
                 page.screenshot(path=str(out_dir / "03-cascade-l1-l2-l3-light.png"))
+                pop.locator('.ap-cascade-l1-opt[data-value="codex"]').hover()
+                page.wait_for_timeout(160)
+                page.screenshot(path=str(out_dir / "03b-cascade-selected-vs-hover-light.png"))
+                light_contrast = page.evaluate("""() => {
+                  const selWrap = document.querySelector('#apPopover .ap-cascade-l1-opt[data-value="antigravity"]')?.closest('.ap-cascade-row-wrap');
+                  const hovWrap = document.querySelector('#apPopover .ap-cascade-l1-opt[data-value="codex"]')?.closest('.ap-cascade-row-wrap');
+                  return {
+                    selBg: selWrap ? getComputedStyle(selWrap).backgroundColor : '',
+                    selShadow: selWrap ? getComputedStyle(selWrap).boxShadow : '',
+                    hovBg: hovWrap ? getComputedStyle(hovWrap).backgroundColor : '',
+                    hovShadow: hovWrap ? getComputedStyle(hovWrap).boxShadow : '',
+                    hovExpanded: Boolean(hovWrap && hovWrap.classList.contains('is-expanded')),
+                  };
+                }""")
+                assert light_contrast["hovExpanded"], light_contrast
+                assert light_contrast["selBg"] != light_contrast["hovBg"], light_contrast
+                assert light_contrast["selShadow"] != light_contrast["hovShadow"], light_contrast
 
                 # 4. Mobile 390x844 2-level drill-down check
                 mob_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
@@ -214,8 +328,9 @@ def main() -> None:
                 mob.locator('[data-picker-trigger="agentExecAgent"]').click()
                 mpop.wait_for(state="visible")
                 mob.wait_for_timeout(160)
-                mob_agy_txt = mpop.locator('.ap-cascade-l1-opt[data-value="antigravity"]').inner_text().strip()
-                assert mob_agy_txt == "Antigravity", mob_agy_txt
+                mob_agy_title = mpop.locator('.ap-cascade-l1-opt[data-value="antigravity"] .ap-opt-title').inner_text().strip()
+                assert mob_agy_title == "Antigravity", mob_agy_title
+                assert mpop.locator('.ap-opt-check').count() == 0
                 assert mob.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0
                 mob.screenshot(path=str(out_dir / "04-mobile-cascade-l1.png"))
 

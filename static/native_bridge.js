@@ -85,7 +85,8 @@
         markNotchAttentionSeen([{ kind: resolvedKind, id: cleanId }], { force: true });
       }
       if (typeof openSession === 'function') {
-        await openSession(resolvedKind, cleanId);
+        window.__veecoRecordNavTrace?.('nativeNavigateTask', { kind: resolvedKind, targetId: cleanId });
+        await openSession(resolvedKind, cleanId, { traceReason: 'nativeNavigateTask' });
       } else if (typeof selectOfficeItem === 'function') {
         selectOfficeItem(resolvedKind, cleanId, false);
       }
@@ -95,25 +96,45 @@
   window.__apliotNativeOpenInBrowser = async function __apliotNativeOpenInBrowser(payload) {
     const url = String(typeof payload === 'string' ? payload : (payload?.url || '')).trim();
     if (!url) return;
+    const newTab = typeof payload === 'object' ? payload?.newTab !== false : true;
+    const reuseBlank = typeof payload === 'object' ? payload?.reuseBlank !== false : true;
     try {
-      if (typeof window.openBrowserLive === 'function') {
-        await window.openBrowserLive('', {
+      if (typeof window.openWorkbenchLink === 'function') {
+        await window.openWorkbenchLink(url, {
+          external: false,
+          newTab,
+          reuseBlank,
+          forceEmbedded: true,
+        });
+      } else if (typeof window.openBrowserLive === 'function') {
+        await window.openBrowserLive('__native__', {
           url,
-          newTab: typeof payload === 'object' ? payload?.newTab !== false : true,
-          reuseBlank: typeof payload === 'object' ? payload?.reuseBlank !== false : true,
+          newTab,
+          reuseBlank,
           forceInline: true,
+          preferNative: true,
         });
       }
     } catch {}
   };
 
-  window.__apliotSetNativeFullScreen = function __apliotSetNativeFullScreen(active) {
+  window.__apliotSetNativeFullScreen = function __apliotSetNativeFullScreen(input) {
     if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('is-native-fullscreen', Boolean(active));
+      const active = (input && typeof input === 'object') ? Boolean(input.active) : Boolean(input);
+      const mode = (input && typeof input === 'object') ? String(input.mode || '') : '';
+      document.documentElement.classList.toggle('is-native-fullscreen', active);
+      document.documentElement.classList.toggle('is-native-simple-fullscreen', active && mode === 'simple');
+    }
+    if (typeof window !== 'undefined' && typeof window.syncNativeEmbeddedBrowserFrame === 'function') {
+      const sync = () => {
+        try { window.syncNativeEmbeddedBrowserFrame({ immediate: true }); } catch {}
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(sync);
+      else sync();
     }
   };
   if (typeof document !== 'undefined' && host?.fullScreen) {
-    window.__apliotSetNativeFullScreen(true);
+    window.__apliotSetNativeFullScreen(host.fullScreen);
   }
 
   window.__apliotNativeBrowserEvent = function __apliotNativeBrowserEvent(state) {
@@ -128,6 +149,36 @@
     }
   };
 
+  window.__apliotNativeBrowserClosePanel = function __apliotNativeBrowserClosePanel(payload) {
+    if (typeof window !== 'undefined' && typeof window.onNativeBrowserClosePanel === 'function') {
+      window.onNativeBrowserClosePanel(payload);
+    }
+  };
+
+  window.__apliotNativeBrowserCloseTab = function __apliotNativeBrowserCloseTab(payload) {
+    if (typeof window !== 'undefined' && typeof window.onNativeBrowserCloseTab === 'function') {
+      window.onNativeBrowserCloseTab(payload);
+    }
+  };
+
+  window.__apliotNativeCloseSurface = function __apliotNativeCloseSurface(payload) {
+    let result = { handled: false, closed: '' };
+    try {
+      if (typeof window !== 'undefined' && typeof window.onNativeCloseSurface === 'function') {
+        const raw = window.onNativeCloseSurface(payload || {});
+        if (raw && typeof raw === 'object') {
+          result = { handled: Boolean(raw.handled), closed: String(raw.closed || '') };
+        } else {
+          result = { handled: Boolean(raw), closed: '' };
+        }
+      }
+    } catch {}
+    if (payload && payload.reqId && isNative && typeof host?.replyCloseSurface === 'function') {
+      try { host.replyCloseSurface(payload.reqId, result); } catch {}
+    }
+    return result;
+  };
+
   window.__apliotOnPageZoom = function __apliotOnPageZoom(payload) {
     if (typeof window !== 'undefined' && typeof window.onVeecoPageZoom === 'function') {
       window.onVeecoPageZoom(payload);
@@ -137,6 +188,12 @@
   window.__apliotOnOpenUpdateModal = function __apliotOnOpenUpdateModal(payload) {
     if (typeof window !== 'undefined' && typeof window.onVeecoOpenUpdateModal === 'function') {
       window.onVeecoOpenUpdateModal(payload);
+    }
+  };
+
+  window.__apliotOnNewSession = function __apliotOnNewSession(payload) {
+    if (typeof window !== 'undefined' && typeof window.onVeecoNewSessionShortcut === 'function') {
+      window.onVeecoNewSessionShortcut(payload || { source: 'native-menu' });
     }
   };
 
@@ -163,12 +220,26 @@
     host.onEvent((type, payload) => {
       if (type === 'browser-event') window.__apliotNativeBrowserEvent(payload);
       else if (type === 'browser-annotate') window.__apliotNativeBrowserAnnotate(payload);
-      else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(Boolean(payload));
+      else if (type === 'browser-close-panel') window.__apliotNativeBrowserClosePanel(payload);
+      else if (type === 'browser-close-tab') window.__apliotNativeBrowserCloseTab(payload);
+      else if (type === 'close-surface') window.__apliotNativeCloseSurface(payload);
+      else if (type === 'fullscreen') window.__apliotSetNativeFullScreen(payload);
       else if (type === 'navigate-task' && payload?.taskId) window.__apliotNativeNavigateTask(payload.taskId, payload.kind || '');
       else if (type === 'open-in-browser' && (typeof payload === 'string' ? payload : payload?.url)) window.__apliotNativeOpenInBrowser(payload);
       else if (type === 'notch-config') window.__apliotOnNotchConfig(payload);
       else if (type === 'zoom') window.__apliotOnPageZoom(payload);
       else if (type === 'open-update') window.__apliotOnOpenUpdateModal(payload);
+      else if (type === 'new-session') window.__apliotOnNewSession(payload);
+      else if (type === 'window-visibility' && typeof document !== 'undefined') {
+        const isVis = payload && payload.visible !== false;
+        document.documentElement.classList.toggle('is-win-bg', !isVis);
+        if (isVis && typeof window.resumeOfficeLoopIfNeeded === 'function') {
+          window.resumeOfficeLoopIfNeeded();
+        }
+        if (isVis && typeof window.onVeecoWindowVisible === 'function') {
+          window.onVeecoWindowVisible();
+        }
+      }
     });
   }
 
@@ -219,6 +290,7 @@
     }),
     windowDrag: () => invoke('windowDrag', {}),
     windowZoom: () => invoke('windowZoom', {}),
+    toggleFullScreen: () => invoke('toggleFullScreen', {}),
     browserSync: opts => {
       if (isNative && typeof host.browserSyncFast === 'function') {
         try {
@@ -228,13 +300,20 @@
       }
       return invoke('browserSync', opts || {});
     },
-    browserNavigate: (url, tabId = '') => invoke('browserNavigate', { url: String(url || ''), ...(tabId ? { tabId: String(tabId) } : {}) }),
+    browserNavigate: (url, tabId = '', opts = {}) => invoke('browserNavigate', {
+      url: String(url || ''),
+      ...(tabId ? { tabId: String(tabId) } : {}),
+      ...(opts && typeof opts === 'object' ? opts : {}),
+    }),
     browserNewTab: (url = '', opts = {}) => invoke('browserNewTab', {
       ...(url ? { url: String(url) } : {}),
       ...(opts && typeof opts === 'object' ? opts : {}),
     }),
     browserActivateTab: tabId => invoke('browserActivateTab', { tabId: String(tabId || '') }),
-    browserCloseTab: tabId => invoke('browserCloseTab', { tabId: String(tabId || '') }),
+    browserCloseTab: (tabId, opts = {}) => invoke('browserCloseTab', {
+      tabId: String(tabId || ''),
+      ...(opts && typeof opts === 'object' ? opts : {}),
+    }),
     browserNav: op => invoke('browserNav', { op: String(op || '') }),
     browserReset: () => invoke('browserReset', {}),
     browserState: () => invoke('browserState', {}),
@@ -262,7 +341,7 @@
     const isTitlebarBlank = target => {
       const bar = target?.closest?.('#appTitlebar');
       if (!bar) return false;
-      return !target.closest('button, a, input, select, textarea, [data-cmd], [data-ctx-tab], [data-ctx-close-tab], [data-live-cmd], [data-live-act], [data-live-tab], .ap-live-tab, .ctx-pane-tab-wrap, .ap-picker-btn');
+      return !target.closest('button, a, input, select, textarea, [data-cmd], [data-ctx-tab], [data-ctx-close-tab], [data-live-cmd], [data-live-act], [data-live-tab], [data-live-scope-view], .ap-live-tab, .ap-live-scope-seg, .ctx-pane-tab-wrap, .ap-picker-btn');
     };
     document.addEventListener('mousedown', ev => {
       if (ev.button !== 0 || !isTitlebarBlank(ev.target)) return;

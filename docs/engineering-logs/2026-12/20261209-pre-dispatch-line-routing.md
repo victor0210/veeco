@@ -1,0 +1,23 @@
+# 2026-12-09 · 分配前多信号项目归属预判引擎（`line_routing`）与一键改派学习闭环
+
+- **问题定位**：
+  - 既有“智能调度”（`infer_flow` 流程判别、`collab.decide_silent_routing` 静默并入/冲突串行/无冲突并行、`smart_routing` 执行档位 L0–L3 与选引擎）全部发生在目标项目（工作线 `line`）拍定之后；
+  - 决定归属项目的入口此前仅做纯字面子串匹配（`static/app.js` `_inferBotDispatchLine`、`workbench/bot_hub.py`、`workbench/agent_core.py`），在右上角停留在「全部工作线」且正文中未写出完整项目名/ID 时直接静默兜底到「个人工作（`personal`）」，后端 `/api/candidate/run` 亦无复核与改派学习机制。
+- **核心改动**：
+  - **新增预判与学习引擎**（`workbench/line_routing.py`）：实现 5 层分配前多信号项目路由：
+    - Layer 0：用户显式锁定工作线（右栏筛选或绑定子 Bot）绝对优先；
+    - Layer 1：项目名/ID、唯一名称分段与仓库目录名、正文/上下文路径与仓库文件匹配、工作习惯关键词及历史改派纠偏权重（`meta['line_routing:corrections']`）；
+    - Layer 2：按项目动态聚合仓库文档（`AGENTS.md`/`CLAUDE.md`/`README.md` 等）、项目指令、目标、知识源、上下文卡片与近期任务构建 L2 归一化 BM25/IDF 词项画像（避免大项目任务量压制小项目，并在中文切词前剔除 `一下`/`排查`/`看下` 等口语虚词防噪声双字）；
+    - Layer 3：仅在无强直接/词项命中时，对指代性/截图追问应用同对话延续信号（`thread_continuity`）；跨对话全局活跃项目（`recent_active`）上限严格控制在自动分配阈值以下，仅作为改派弹窗顶部建议候选，杜绝无关运行中任务劫持当前派发；
+    - Layer 4：带领先差值门禁（`high: score >= 5.2 & margin >= 1.2`、`medium: score >= 2.2 & margin >= 0.55`）的置信度裁决与安全兜底，持久化决策轨迹至 `meta['task_line_routing:<id>']`（纯增量向后兼容），并提供 `reassign_task_line()` 一键改派同步更新候选/任务/上下文卡片/产物/笔记/工作追踪/事项/专属线程/Bot 对话卡片与气泡文案，并回写学习权重。
+  - **后端链路打通**（`workbench/server.py`、`workbench/bot_hub.py`、`workbench/agent_core.py`、`workbench/secretary_prep.py`）：
+    - 新增 `POST /api/line/route-preview`（只读预判）与 `POST /api/task/reassign-line`（改派 + 事务内联级同步 + 刷新状态）；
+    - `/api/candidate/run` 与 `/api/candidate` 在 `auto_line=true` 时先于 `infer_flow()`、附件归属校验与 `collab.decide_silent_routing()` 执行项目预判并落盘；
+    - `/api/state` 快照与 Bot 工作区事项列表透出 `line_routing` 元数据；`bot_hub.record_task_in_bot_thread` 在 Bot 回复中内联展示预判依据，并在低置信度兜底时明示可一键改派。
+  - **前端展示与一键改派**（`static/app.js`、`static/bot.js`、`static/app.css`）：
+    - 未锁线派发前先请求 `/api/line/route-preview` 对齐目标工作线及附件作用域；
+    - Bot 任务跟进条新增项目标签按钮（`.bot-task-followup-line`，兜底态带琥珀圆点提示），点击复用全站 `#apPopover` 展示按预判得分排序的项目列表与依据，选择后调用 `/api/task/reassign-line` 即时切换并学习偏好。
+- **验证结果**：
+  - **离线/合成回归**：`tests/test_line_routing.py`（10 项单测/HTTP 测试，含附件键 `cand_attachments:<id>` 改派联动与 `auto_line` 静默并入前附件归属前置对齐回归）与 `tests/test_bot_hub.py`、`tests/test_secretary_v4.py`、`tests/test_agent_core.py` 共 47/47 通过；Playwright 无头 E2E 真图复核暗色模式、暗色改派弹窗、浅色改派后文案重写及 `390×844` 移动端零溢出与零控制台报错。
+  - **真实本机库只读抽样核验**：对本机六条工作线运行 `analyze_line_routing`，覆盖指代、领域词和无项目上下文三类输入。抽样中未发现跨项目误派。
+  - **CI 门禁与服务生效**：修复 `tests/test_line_routing.py` 环境变量隔离及改派/自动并入附件归属同步（`cand_attachments:<id>` 键修正 + `server.py` 前置对齐并守住跨组织线隔离）后，全量 `bash scripts/verify.sh --ci`（529 项 Python 单测 + 全部 Node/卫生/CSP 检查）通过；已按 `VEECO-OPS-004` 安排脱离父进程的延迟重启以加载最新后端修复并核验 `/health` 与 `PRAGMA integrity_check`。

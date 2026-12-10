@@ -78,17 +78,11 @@ class LeaseConflictError(RuntimeError):
 
 
 def default_bg_mode() -> str:
-    """Preferred background Chrome mode: real-headed (OneDay-style) when display/xvfb exists."""
+    """Preferred background Chrome mode for external slots: pure headless by default to avoid macOS window flash / focus steal."""
     override = (os.getenv("APLIOT_BROWSER_BG_MODE") or "").strip().lower()
     if override in ("headed_bg", "headless", "visible"):
         return override
-    if sys.platform == "darwin":
-        return "headed_bg"
-    if sys.platform.startswith("linux"):
-        if shutil.which("xvfb-run") or (os.getenv("DISPLAY") or "").strip():
-            return "headed_bg"
-        return "headless"
-    return "headed_bg"
+    return "headless"
 
 
 def _normalize_mode(raw: str | None) -> str:
@@ -131,6 +125,25 @@ def _save_groups_data(path: Path, data: dict) -> None:
         path.chmod(0o600)
     except OSError:
         pass
+
+
+def _infer_line_from_group(group_name: str, explicit_line: str = "") -> str:
+    exp = str(explicit_line or "").strip()
+    if exp:
+        return exp
+    raw = str(group_name or "").strip()
+    if ":" in raw:
+        prefix, suffix = raw.split(":", 1)
+        pref = prefix.strip().lower()
+        suf = suffix.strip()
+        if suf:
+            if suf.lower() == "personal":
+                return "personal"
+            if pref in ("line", "project"):
+                return suf
+            if re.fullmatch(r"[0-9a-f]{12,32}", suf, flags=re.IGNORECASE):
+                return suf
+    return ""
 
 
 def _slug_group_id(name: str) -> str:
@@ -235,8 +248,9 @@ def assign_tab_group(
 ) -> dict:
     """Create or update a named tab group and bind *target_id* into it."""
     tid = str(target_id or "").strip()
-    clean_name = str(group_name or "").strip()[:32] or (str(agent or "shared").strip()[:32])
+    clean_name = str(group_name or "").strip()[:64] or (str(agent or "shared").strip()[:64])
     gid = _slug_group_id(clean_name)
+    resolved_line = _infer_line_from_group(clean_name, line)
     gpath = _groups_file_for(slot_name, root=root)
     now_i = int(time.time())
     with _GROUPS_LOCK:
@@ -248,7 +262,7 @@ def assign_tab_group(
             "name": clean_name,
             "color": resolved_color,
             "agent": str(agent or existing.get("agent") or ""),
-            "line": str(line or existing.get("line") or ""),
+            "line": str(resolved_line or existing.get("line") or ""),
             "created_at": int(existing.get("created_at") or now_i),
             "updated_at": now_i,
         }
@@ -718,6 +732,10 @@ def _write_state_file(path: str | Path, data: dict) -> None:
         p.chmod(0o600)
     except OSError:
         pass
+    try:
+        clear_fast_slots_cache()
+    except Exception:
+        pass
 
 
 def _pid_alive(pid: int) -> bool:
@@ -785,8 +803,31 @@ def _pick_target(tabs: list[dict], target_id: str | None = None, state: dict | N
     return tabs[0] if tabs else None
 
 
+_FAST_SLOTS_CACHE_LOCK = threading.Lock()
+_FAST_SLOTS_CACHE: dict[str, tuple[float, dict]] = {}
+_FAST_SLOTS_CACHE_TTL = 3.0
+_ORIG_PORT_OPEN = _port_open
+_ORIG_ALL_SLOT_SPECS = _all_slot_specs
+
+
+def clear_fast_slots_cache() -> None:
+    with _FAST_SLOTS_CACHE_LOCK:
+        _FAST_SLOTS_CACHE.clear()
+
+
 def fast_slots_summary(*, root: Path | None = None) -> dict:
     """Fast non-blocking snapshot summary (<5ms) suitable for /api/state polling."""
+    use_cache = (
+        _port_open is _ORIG_PORT_OPEN
+        and _all_slot_specs is _ORIG_ALL_SLOT_SPECS
+    )
+    cache_key = str(root or "")
+    now_m = time.monotonic()
+    if use_cache:
+        with _FAST_SLOTS_CACHE_LOCK:
+            hit = _FAST_SLOTS_CACHE.get(cache_key)
+        if hit is not None and (now_m - hit[0]) < _FAST_SLOTS_CACHE_TTL:
+            return hit[1]
     has_chrome = chrome_available()
     slots = []
     running_count = 0
@@ -804,19 +845,25 @@ def fast_slots_summary(*, root: Path | None = None) -> dict:
             "mode": str(st.get("mode") or ("headless" if is_up else "stopped")),
             "builtin": spec["builtin"],
         })
-    return {
+    res = {
         "available": has_chrome,
         "running_count": running_count,
         "slots": slots,
     }
+    if use_cache:
+        with _FAST_SLOTS_CACHE_LOCK:
+            if len(_FAST_SLOTS_CACHE) > 16:
+                _FAST_SLOTS_CACHE.clear()
+            _FAST_SLOTS_CACHE[cache_key] = (now_m, res)
+    return res
 
 
-def _slot_status_for_spec(spec: dict) -> dict:
+def _slot_status_for_spec(spec: dict, *, root: Path | None = None) -> dict:
     ver = _cdp_version(spec["port"], timeout=0.35) if _port_open(spec["port"], timeout=0.05) else None
     running = ver is not None
     st = _read_state_file(spec["state_file"])
     tabs = _cdp_tabs(spec["port"], timeout=0.6) if running else []
-    ginfo = list_tab_groups(spec["slot"], live_tabs=tabs if running else None)
+    ginfo = list_tab_groups(spec["slot"], live_tabs=tabs if running else None, root=root)
     gmap = {g["group_id"]: g for g in (ginfo.get("groups") or [])}
     t2g = ginfo.get("tab_group") or {}
     leases = ginfo.get("leases") or {}
@@ -826,11 +873,14 @@ def _slot_status_for_spec(spec: dict) -> dict:
         gid = t2g.get(tid) or ""
         gmeta = gmap.get(gid)
         lrec = leases.get(tid)
+        gname = gmeta["name"] if gmeta else ""
+        gline = _infer_line_from_group(gname, gmeta.get("line", "") if gmeta else "")
         enriched_tabs.append({
             **tb,
             "group_id": gid,
-            "group_name": gmeta["name"] if gmeta else "",
+            "group_name": gname,
             "group_color": gmeta["color"] if gmeta else "",
+            "line": gline,
             "lease": lrec if lrec else None,
         })
     active = _pick_target(enriched_tabs, state=st) if enriched_tabs else None
@@ -861,7 +911,7 @@ def _slot_status_for_spec(spec: dict) -> dict:
 
 def list_slots(*, root: Path | None = None) -> list[dict]:
     """Full status of all configured slots including open page tabs for running browsers."""
-    return [_slot_status_for_spec(spec) for spec in _all_slot_specs(root=root)]
+    return [_slot_status_for_spec(spec, root=root) for spec in _all_slot_specs(root=root)]
 
 
 def get_slot_status(slot_name: str) -> dict:
@@ -1040,7 +1090,12 @@ def ensure_slot(
     ]
     if norm_mode == "headless":
         args.append("--headless=new")
-        args.append("--force-device-scale-factor=2")
+        if (os.getenv("APLIOT_BROWSER_HEADLESS_GPU") or "").strip().lower() not in ("1", "true", "on"):
+            args.append("--disable-gpu")
+        args.append("--mute-audio")
+        raw_dpr = (os.getenv("APLIOT_BROWSER_HEADLESS_DPR") or "1").strip()
+        dpr = "2" if raw_dpr == "2" else "1"
+        args.append(f"--force-device-scale-factor={dpr}")
     elif norm_mode == "headed_bg":
         if sys.platform == "darwin":
             args.append("--window-position=100,72")
@@ -1077,6 +1132,7 @@ def ensure_slot(
         "xvfb": use_xvfb,
         "hidden": bool(norm_mode == "headed_bg" and sys.platform == "darwin"),
         "started_at": int(time.time()),
+        "last_used_at": int(time.time()),
     })
 
     deadline = time.monotonic() + timeout
@@ -1103,8 +1159,8 @@ def ensure_slot(
     raise RuntimeError(f"等待 {spec['label']} CDP 端口 {port} 就绪超时")
 
 
-def stop_slot(slot_name: str, *, timeout: float = 4.0) -> dict:
-    spec = slot_spec(slot_name, create_custom=False)
+def stop_slot(slot_name: str, *, timeout: float = 4.0, root: Path | None = None) -> dict:
+    spec = slot_spec(slot_name, create_custom=False, root=root)
     _cleanup_relay(spec["slot"])
     port = spec["port"]
     st = _read_state_file(spec["state_file"])
@@ -1138,6 +1194,8 @@ def stop_slot(slot_name: str, *, timeout: float = 4.0) -> dict:
         except OSError:
             pass
     _write_state_file(spec["state_file"], {**st, "pid": 0, "mode": "stopped", "stopped_at": int(time.time())})
+    if root is not None:
+        return _slot_status_for_spec(slot_spec(spec["slot"], create_custom=False, root=root))
     return get_slot_status(spec["slot"])
 
 
@@ -1219,7 +1277,15 @@ def bring_to_front(slot_name: str, *, target_id: str | None = None) -> dict:
 
 def park_background(slot_name: str) -> dict:
     """Park a visible headed Chrome window back off-screen without restarting or losing tabs."""
-    return switch_mode(slot_name, default_bg_mode())
+    override = (os.getenv("APLIOT_BROWSER_BG_MODE") or "").strip().lower()
+    if override == "headless":
+        return switch_mode(slot_name, "headless")
+    if sys.platform == "darwin" or (
+        sys.platform.startswith("linux")
+        and (shutil.which("xvfb-run") or (os.getenv("DISPLAY") or "").strip())
+    ):
+        return switch_mode(slot_name, "headed_bg")
+    return switch_mode(slot_name, "headless")
 
 
 def reset_profile(slot_name: str) -> dict:
@@ -1909,6 +1975,7 @@ def new_tab(
     if not st["running"]:
         st = ensure_slot(slot_name, mode=default_bg_mode())
     safe_url = _normalize_url(url) or "about:blank"
+    resolved_line = _infer_line_from_group(group_name or agent, line)
     el_res = _electron_control_call(
         slot_name,
         "POST",
@@ -1918,7 +1985,7 @@ def new_tab(
             "group_name": group_name or agent,
             "color": _pick_group_color(group_name or agent, agent=agent, explicit=color) if (group_name or agent or color) else "",
             "agent": agent,
-            "line": line,
+            "line": resolved_line,
             "activate": activate,
             "reuse_blank": False,
         },
@@ -1927,7 +1994,7 @@ def new_tab(
         tid = str(el_res.get("target_id") or "")
         gid = ""
         if tid and (group_name or agent):
-            grec = assign_tab_group(slot_name, tid, group_name or agent, color=color, agent=agent, line=line)
+            grec = assign_tab_group(slot_name, tid, group_name or agent, color=color, agent=agent, line=resolved_line)
             gid = grec["group_id"]
         if tid and owner:
             try:
@@ -1986,6 +2053,7 @@ def open_group_tab(
     safe_url = _normalize_url(url) or "about:blank"
     gid = _slug_group_id(group_name or agent or "shared")
     resolved_color = _pick_group_color(group_name or agent, agent=agent, explicit=color)
+    resolved_line = _infer_line_from_group(group_name or agent, line)
 
     el_res = _electron_control_call(
         slot_name,
@@ -1997,14 +2065,14 @@ def open_group_tab(
             "group_name": group_name or agent or "共享",
             "color": resolved_color,
             "agent": agent,
-            "line": line,
+            "line": resolved_line,
             "activate": activate,
             "reuse_blank": reuse_blank,
         },
     )
     if isinstance(el_res, dict) and el_res.get("ok"):
         tid = str(el_res.get("target_id") or "")
-        grec = assign_tab_group(slot_name, tid, group_name or agent, color=resolved_color, agent=agent, line=line) if tid else None
+        grec = assign_tab_group(slot_name, tid, group_name or agent, color=resolved_color, agent=agent, line=resolved_line) if tid else None
         lrec = acquire_tab_lease(slot_name, tid, owner, ttl=ttl, group_id=grec["group_id"]) if (tid and owner and grec) else None
         return {"slot": get_slot_status(slot_name), "target_id": tid, "electron_tab_id": el_res.get("id", ""), "group": grec, "lease": lrec}
 
@@ -2317,28 +2385,93 @@ def dispatch_input_fast(slot_name: str, payload: dict) -> dict:
     raise ValueError(f"不支持的输入类型: {kind}")
 
 
-def cleanup_idle_slots(max_idle_sec: float = 1800.0) -> list[str]:
-    """Stop idle headless browser slots with zero active viewers to conserve host RAM."""
+def _default_idle_reap_sec() -> float:
+    raw = (os.getenv("APLIOT_BROWSER_IDLE_REAP_SEC") or "").strip()
+    if raw:
+        try:
+            return max(60.0, float(raw))
+        except ValueError:
+            pass
+    return 900.0
+
+
+def cleanup_idle_slots(max_idle_sec: float | None = None, *, root: Path | None = None) -> list[str]:
+    """Stop idle headless browser slots with zero active viewers or leases to conserve host RAM."""
     stopped: list[str] = []
-    cutoff = time.monotonic() - max(60.0, float(max_idle_sec))
+    eff_idle = _default_idle_reap_sec() if max_idle_sec is None else float(max_idle_sec)
+    idle_window = max(60.0, eff_idle)
+    cutoff_mono = time.monotonic() - idle_window
+    cutoff_wall = time.time() - idle_window
+    pool_r = Path(root) if root is not None else pool_root()
     with _RELAYS_LOCK:
+        active_relay_slots = set(_RELAYS.keys())
         candidates = [
             (slot, relay)
             for slot, relay in list(_RELAYS.items())
-            if relay._viewers <= 0 and relay._last_used < cutoff
+            if relay._viewers <= 0 and relay._last_used < cutoff_mono
         ]
+    seen: set[str] = set()
     for slot, relay in candidates:
-        st = _read_state_file(relay.state_file)
-        if str(st.get("mode") or "headless") in ("visible", "embedded_electron"):
+        seen.add(slot)
+        if slot == "shared":
             continue
-        if has_active_leases(slot):
+        st = _read_state_file(relay.state_file)
+        if str(st.get("mode") or "headless") in ("visible", "headed_bg", "embedded_electron", "stopped"):
+            continue
+        if has_active_leases(slot, root=pool_r):
             continue
         try:
-            stop_slot(slot)
+            stop_slot(slot, root=pool_r)
             stopped.append(slot)
         except Exception:
             pass
+    state_dir = pool_r / "state"
+    if state_dir.is_dir():
+        for sf in sorted(state_dir.glob("*.json")):
+            slot = sf.stem
+            if slot in seen or slot in active_relay_slots or slot == "shared":
+                continue
+            if slot.endswith(".tabs") or ".tabs" in slot:
+                continue
+            st = _read_state_file(sf)
+            mode = str(st.get("mode") or "")
+            if mode != "headless":
+                continue
+            pid = int(st.get("pid") or 0)
+            port = int(st.get("port") or 0)
+            if not ((pid > 0 and _pid_alive(pid)) or (port > 0 and _port_open(port, timeout=0.03))):
+                continue
+            try:
+                last_ts = float(st.get("last_used_at") or st.get("started_at") or sf.stat().st_mtime)
+            except OSError:
+                continue
+            if last_ts >= cutoff_wall:
+                continue
+            if has_active_leases(slot, root=pool_r):
+                continue
+            try:
+                stop_slot(slot, root=pool_r)
+                stopped.append(slot)
+            except Exception:
+                pass
     return stopped
+
+
+def idle_reap_loop(store, stop, interval_sec: float = 180.0, max_idle_sec: float | None = None) -> None:
+    """Periodically reap idle headless browser slots that have no active viewers or leases."""
+    root = pool_root_for_store(getattr(store, "root", None))
+    wait_s = max(30.0, float(interval_sec))
+    startup_grace = min(15.0, wait_s)
+    if not stop.wait(startup_grace):
+        try:
+            cleanup_idle_slots(max_idle_sec=max_idle_sec, root=root)
+        except Exception:
+            pass
+    while not stop.wait(wait_s):
+        try:
+            cleanup_idle_slots(max_idle_sec=max_idle_sec, root=root)
+        except Exception:
+            pass
 
 
 def is_challenge_url(url: str) -> bool:
@@ -2738,7 +2871,7 @@ def main(argv: list[str] | None = None) -> int:
             args.url,
             color=args.color,
             agent=args.agent,
-            line=args.line,
+            line=args.line or os.environ.get("APLIOT_LINE", ""),
             owner=args.owner,
             ttl=args.ttl,
             activate=args.activate,

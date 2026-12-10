@@ -1,4 +1,5 @@
 """Tests for per-line project context container (Plan A)."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,9 @@ import unittest
 from http.server import ThreadingHTTPServer
 import urllib.request
 
-from workbench import agent_core, agents, collab, line_context
+from workbench import agent_core, agents, collab, line_context, uploads
 from workbench.server import handler, mutate, snapshot
-from workbench.store import Problem, Store, claim, confirm, create_candidate, digest, infer_flow, now, rows
+from workbench.store import Problem, Store, claim, confirm, create_candidate, digest, finish, infer_flow, now, rows
 
 
 class LineContextTests(unittest.TestCase):
@@ -273,8 +274,8 @@ class LineContextTests(unittest.TestCase):
         # Read-only Wiki/docs/inventory queries & appended system context footers must NOT trigger 4-stage 'build'
         self.assertEqual(
             infer_flow(
-                "@PixRipple Wiki 看看今年做了哪些需求",
-                "@PixRipple Wiki 看看今年做了哪些需求\n\n---\n延续参考对话：接入知识库\n前序上下文：已检测到 lark-cli，只读",
+                "@Demo Workspace Wiki 看看今年做了哪些需求",
+                "@Demo Workspace Wiki 看看今年做了哪些需求\n\n---\n延续参考对话：接入知识库\n前序上下文：已检测到 lark-cli，只读",
             ),
             "brief",
         )
@@ -315,6 +316,42 @@ class LineContextTests(unittest.TestCase):
             )
             self.assertEqual(preview["decision"], "sequence_conflict")
             self.assertIn("同项目目录串行保护", preview["conflicts"])
+
+    def test_annotated_ui_feedback_requires_implementation_and_review(self):
+        message = "这个有点多余，不需要吧"
+        self.assertEqual(infer_flow(message, message), "brief")
+        for feedback in ("顶栏的下一件按钮有点多余", "鼠标放这里的时候老闪呢？"):
+            self.assertEqual(infer_flow(feedback, feedback), "build")
+        self.assertEqual(
+            infer_flow(message, message + "\n\n---\n当前聚焦上下文：上一个事项", has_attachments=True), "build",
+        )
+        advice = "先只评估怎么修复顶栏按钮多余的问题"
+        self.assertNotEqual(infer_flow(advice, advice, has_attachments=True), "build")
+
+        with self.store.tx() as db:
+            image = uploads.save_upload_bytes(
+                db, self.store.root, "personal",
+                base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+                "feedback.png",
+            )
+            task_id = mutate(db, "/api/candidate/run", {
+                "line": "personal", "title": message, "body": message, "flow": "auto",
+                "agent": "codex", "reviewer": "claude", "attachments": [image["id"]],
+                "request_id": "annotated-ui-feedback",
+            })["id"]
+            self.assertEqual(db.execute("SELECT flow FROM candidates WHERE id=?", (task_id,)).fetchone()[0], "build")
+            for phase in ("调研", "设计", "研发"):
+                job = claim(db, {"codex", "claude"})
+                self.assertEqual((job["id"], job["phase"], job["runner"]), (task_id, phase, "codex"))
+                if phase == "研发":
+                    self.assertIn("实际修改并执行相关检查", agents._build_prompt(job, True, False, []))
+                finish(db, job, {"output": "可以去掉顶部的下一件"})
+            review = claim(db, {"codex", "claude"})
+            self.assertEqual((review["phase"], review["runner"]), ("测试与验收", "claude"))
+            self.assertIn("只返回建议", agents._build_prompt(review, True, True, []))
+            finish(db, review, {"pass": False, "output": "未发现实际修改"})
+            self.assertEqual(db.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0], "queued")
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE task=? AND kind='delivered'", (task_id,)).fetchone()[0], 0)
 
     def test_zero_config_defaults_path_detection_and_external_import_delete(self):
         # Default context uses 'direct' concurrency and managed dir under store.root.
@@ -602,6 +639,440 @@ class LineContextTests(unittest.TestCase):
                         line_context.open_line_local_entry(db, "personal", "file:///Applications/Safari.app")
 
                 self.assertEqual(len(launched), 3)
+
+    def test_project_default_model_params_and_isolation(self):
+        from workbench.server import get_ui_prefs, mobile_snapshot, set_ui_prefs
+        from workbench.store import get_last_exec_global, line_last_exec_map, save_line_last_exec
+
+        with self.store.tx() as db:
+            proj_a = mutate(
+                db,
+                "/api/line",
+                {
+                    "name": "ProjAlpha",
+                    "default_agent": "codex",
+                    "default_model_params": {"model": "gpt-5.4", "effort": "high", "speed": "fast"},
+                },
+            )
+            proj_b = mutate(db, "/api/line", {"name": "ProjBeta"})
+            lid_a = proj_a["id"]
+            lid_b = proj_b["id"]
+
+            self.assertEqual(proj_a["context"]["default_agent"], "codex")
+            self.assertEqual(
+                proj_a["context"]["default_model_params"],
+                {"model": "gpt-5.4", "effort": "high", "speed": "fast"},
+            )
+            self.assertEqual(line_context.get_line_context(db, lid_b)["default_agent"], "")
+            self.assertEqual(line_context.get_line_context(db, lid_b)["default_model_params"], {})
+
+            # Desktop & mobile snapshots expose both default_agent and default_model_params
+            snap = snapshot(db, self.store.root, local_desktop=True)
+            row_a = next(x for x in snap["lines"] if x["id"] == lid_a)
+            self.assertEqual(row_a["context"]["default_agent"], "codex")
+            self.assertEqual(row_a["context"]["default_model_params"]["model"], "gpt-5.4")
+
+            mob = mobile_snapshot(db, self.store.root)
+            mob_a = next(x for x in mob["lines"] if x["id"] == lid_a)
+            self.assertEqual(mob_a["default_agent"], "codex")
+            self.assertEqual(mob_a["default_model_params"]["effort"], "high")
+
+            # Seed global preference explicitly
+            set_ui_prefs(db, {"preferred_exec_agent": "antigravity", "line": ""})
+            self.assertEqual(get_ui_prefs(db)["preferred_exec_agent"], "antigravity")
+            self.assertEqual((get_last_exec_global(db) or {}).get("agent"), "antigravity")
+
+            # Project-scoped switch in unconfigured ProjBeta writes ONLY line_last_exec[lid_b], NOT global
+            set_ui_prefs(
+                db,
+                {
+                    "line": lid_b,
+                    "line_exec_agent": "claude",
+                    "line_exec_params": {"model": "claude-opus-4-6", "effort": "max"},
+                },
+            )
+            self.assertEqual(get_ui_prefs(db)["preferred_exec_agent"], "antigravity")
+            self.assertEqual((get_last_exec_global(db) or {}).get("agent"), "antigravity")
+            lmap = line_last_exec_map(db)
+            self.assertEqual(lmap[lid_b]["agent"], "claude")
+            self.assertEqual(lmap[lid_b]["model_params"], {"model": "claude-opus-4-6", "effort": "max"})
+
+            # Temporary switch / run in pinned ProjAlpha is skipped when skip_if_project_default=True
+            res_skip = save_line_last_exec(
+                db,
+                lid_a,
+                "claude",
+                {"model": "claude-sonnet-4-6"},
+                skip_if_project_default=True,
+            )
+            self.assertIsNone(res_skip)
+            self.assertNotIn(lid_a, line_last_exec_map(db))
+            self.assertEqual((get_last_exec_global(db) or {}).get("agent"), "antigravity")
+
+            # Changing default_agent to another engine without params clears stale params
+            upd = mutate(db, "/api/line/context", {"line": lid_a, "default_agent": "claude"})
+            self.assertEqual(upd["context"]["default_agent"], "claude")
+            self.assertEqual(upd["context"]["default_model_params"], {})
+
+            # Clearing default_agent via 'none' resets both fields
+            cleared = mutate(db, "/api/line/context", {"line": lid_a, "default_agent": "none"})
+            self.assertEqual(cleared["context"]["default_agent"], "")
+            self.assertEqual(cleared["context"]["default_model_params"], {})
+
+    def test_inspect_and_checkout_git_repo_and_http_api(self):
+        import subprocess
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from workbench.server import handler
+
+        def git(*args, cwd=None):
+            res = subprocess.run(
+                ["git", *args],
+                cwd=str(cwd or self.proj_dir),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return res.stdout.strip()
+
+        # Non-git directory returns is_git=False safely
+        non_git = line_context.inspect_git_repo(self.proj_dir)
+        self.assertFalse(non_git["is_git"])
+        self.assertEqual(non_git["branch"], "")
+
+        # Initialize real git repo with multiple branches and a linked worktree
+        git("init", "-b", "main")
+        git("config", "user.name", "Test User")
+        git("config", "user.email", "test@example.com")
+        (self.proj_dir / "README.md").write_text("# Demo\n", encoding="utf-8")
+        git("add", "README.md")
+        git("commit", "-m", "initial")
+        git("checkout", "-b", "dev/pc")
+        (self.proj_dir / "app.txt").write_text("v1\n", encoding="utf-8")
+        git("add", "app.txt")
+        git("commit", "-m", "add app")
+
+        wt_dir = self.proj_dir.parent / "wt-other"
+        git("worktree", "add", "-b", "feat/wt-locked", str(wt_dir))
+
+        # Clean inspect
+        clean_info = line_context.inspect_git_repo(self.proj_dir, include_branches=True)
+        self.assertTrue(clean_info["is_git"])
+        self.assertEqual(clean_info["branch"], "dev/pc")
+        self.assertFalse(clean_info["dirty"])
+        self.assertEqual(clean_info["dirty_count"], 0)
+        by_name = {b["name"]: b for b in clean_info["branches"]}
+        self.assertIn("dev/pc", by_name)
+        self.assertIn("main", by_name)
+        self.assertIn("feat/wt-locked", by_name)
+        self.assertTrue(by_name["dev/pc"]["current"])
+        self.assertEqual(by_name["dev/pc"]["other_worktree"], "")
+        self.assertEqual(by_name["feat/wt-locked"]["other_worktree"], "wt-other")
+
+        # Dirty working tree (unstaged + untracked + staged)
+        (self.proj_dir / "app.txt").write_text("v2\nline2\n", encoding="utf-8")
+        (self.proj_dir / "new.txt").write_text("untracked\nline2\n", encoding="utf-8")
+        (self.proj_dir / "staged.txt").write_text("staged\n", encoding="utf-8")
+        git("add", "staged.txt")
+        dirty_info = line_context.inspect_git_repo(self.proj_dir, include_branches=False)
+        self.assertTrue(dirty_info["dirty"])
+        self.assertEqual(dirty_info["dirty_count"], 3)
+        self.assertEqual(dirty_info["staged_count"], 1)
+        self.assertEqual(dirty_info["unstaged_count"], 1)
+        self.assertEqual(dirty_info["untracked_count"], 1)
+        self.assertEqual(dirty_info["diff_files"], 3)
+        self.assertEqual(dirty_info["diff_added"], 5)
+        self.assertEqual(dirty_info["diff_removed"], 1)
+
+        # Clean back up before checkout tests
+        git("reset", "HEAD", "staged.txt")
+        (self.proj_dir / "staged.txt").unlink()
+        (self.proj_dir / "new.txt").unlink()
+        git("checkout", "--", "app.txt")
+
+        # Validation rejects dangerous / invalid branch names
+        for bad in ("", "--help", "a..b", "bad name", "foo.lock", "a@{b}"):
+            with self.assertRaises(Problem):
+                line_context.checkout_git_branch(self.proj_dir, bad, create=True)
+
+        # Bind project and verify HTTP API endpoints (/api/line/git & /api/line/git/checkout)
+        from workbench.store import digest, now
+        with self.store.tx() as db:
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-git"), now() + 300))
+            created = mutate(db, "/api/line", {
+                "name": "GitDemo",
+                "root_path": str(self.proj_dir),
+                "git_mode": "direct",
+            })
+            lid = created["id"]
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.store, "desk-git"))
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            # Pair cookie via /api/pair
+            pair_req = urllib.request.Request(
+                base + "/api/pair",
+                data=json.dumps({"code": "desk-git", "name": "test"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": base},
+                method="POST",
+            )
+            with urllib.request.urlopen(pair_req) as r:
+                cookie = r.headers.get("Set-Cookie", "").split(";", 1)[0]
+
+            def req_json(path_str, body=None):
+                hdrs = {"Cookie": cookie, "Origin": base}
+                payload = None
+                method = "GET"
+                if body is not None:
+                    method = "POST"
+                    payload = json.dumps(body).encode("utf-8")
+                    hdrs["Content-Type"] = "application/json"
+                r = urllib.request.Request(base + path_str, data=payload, headers=hdrs, method=method)
+                with urllib.request.urlopen(r) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            g1 = req_json(f"/api/line/git?line={lid}&branches=1")
+            self.assertTrue(g1["ok"])
+            self.assertTrue(g1["is_git"])
+            self.assertEqual(g1["branch"], "dev/pc")
+            self.assertFalse(g1["dirty"])
+            self.assertEqual(g1["diff_files"], 0)
+
+            # Working-tree diff endpoint on dirty repo returns structured review files
+            (self.proj_dir / "app.txt").write_text("v2\nextra\n", encoding="utf-8")
+            (self.proj_dir / "added_note.txt").write_text("hello\nworld\n", encoding="utf-8")
+            g_dirty = req_json(f"/api/line/git?line={lid}&branches=0")
+            self.assertTrue(g_dirty["dirty"])
+            self.assertEqual(g_dirty["diff_files"], 2)
+            self.assertEqual(g_dirty["diff_added"], 4)
+            self.assertEqual(g_dirty["diff_removed"], 1)
+
+            diff_rev = req_json(f"/api/line/git/diff?line={lid}")
+            self.assertTrue(diff_rev["ok"])
+            self.assertEqual(diff_rev["scope"], "working_tree")
+            self.assertEqual(diff_rev["branch"], "dev/pc")
+            self.assertEqual(diff_rev["files_count"], 2)
+            self.assertEqual(diff_rev["added"], 4)
+            self.assertEqual(diff_rev["removed"], 1)
+            self.assertEqual({f["path"] for f in diff_rev["files"]}, {"app.txt", "added_note.txt"})
+            # Clean before checkout assertions
+            (self.proj_dir / "added_note.txt").unlink()
+            git("checkout", "--", "app.txt")
+
+            # Create & switch branch via API
+            sw1 = req_json("/api/line/git/checkout", {"line": lid, "branch": "feat/new-ui", "create": True})
+            self.assertTrue(sw1["ok"])
+            self.assertEqual(sw1["branch"], "feat/new-ui")
+            self.assertEqual(sw1["context"]["git_branch"], "feat/new-ui")
+
+            # Switch back to dev/pc via API
+            sw2 = req_json("/api/line/git/checkout", {"line": lid, "branch": "dev/pc", "create": False})
+            self.assertTrue(sw2["ok"])
+            self.assertEqual(sw2["branch"], "dev/pc")
+
+            # Readonly project blocks checkout with HTTP 403
+            with self.store.tx() as db:
+                mutate(db, "/api/line/context", {"line": lid, "root_path": str(self.proj_dir), "git_mode": "readonly"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                req_json("/api/line/git/checkout", {"line": lid, "branch": "main", "create": False})
+            self.assertEqual(ctx_err.exception.code, 403)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_nested_worktrees_discovery_inspect_diff_and_checkout(self):
+        import subprocess
+        import time
+
+        ws_dir = Path(self.folder.name) / "multi-ws"
+        ws_dir.mkdir(parents=True)
+
+        def git_at(cwd: Path, *args: str):
+            subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True)
+
+        # Unborn container root (0 commits, like multi-repo worktree workspaces)
+        git_at(ws_dir, "init", "-b", "master")
+
+        # Create a real base repo outside and attach worktrees inside ws_dir/worktrees/
+        base_repo = Path(self.folder.name) / "origin-web"
+        base_repo.mkdir()
+        git_at(base_repo, "init", "-b", "main")
+        git_at(base_repo, "config", "user.name", "Test User")
+        git_at(base_repo, "config", "user.email", "test@example.com")
+        (base_repo / "index.ts").write_text("export const v = 1;\n", encoding="utf-8")
+        git_at(base_repo, "add", "index.ts")
+        git_at(base_repo, "commit", "-m", "init web")
+        git_at(base_repo, "branch", "release/v2")
+
+        wt_depth1 = ws_dir / "worktrees" / "quick-fix"
+        wt_depth2 = ws_dir / "worktrees" / "pricing-release" / "web-mono"
+        wt_depth2.parent.mkdir(parents=True)
+        git_at(base_repo, "worktree", "add", "-b", "fix/quick", str(wt_depth1))
+        git_at(base_repo, "worktree", "add", "-b", "feat/pricing", str(wt_depth2))
+        # Ensure wt_depth2 has newer mtime than wt_depth1
+        now_ts = time.time()
+        os.utime(wt_depth1, (now_ts - 60, now_ts - 60))
+        os.utime(wt_depth2, (now_ts, now_ts))
+
+        # Ignored nested .git inside node_modules must NOT be discovered
+        nm_git = ws_dir / "node_modules" / "fake-pkg" / ".git"
+        nm_git.mkdir(parents=True)
+        (nm_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+        # Dangling worktree `.git` pointer pointing to a deleted gitdir must NOT be discovered
+        dangling_wt = ws_dir / "worktrees" / "stale-task" / "dead-repo"
+        dangling_wt.mkdir(parents=True)
+        (dangling_wt / ".git").write_text("gitdir: /nonexistent/path/to/gitdir\n", encoding="utf-8")
+
+        # Direct child repo when root is unborn
+        direct_child = ws_dir / "standalone-cli"
+        direct_child.mkdir()
+        git_at(direct_child, "init", "-b", "develop")
+        git_at(direct_child, "config", "user.name", "Test User")
+        git_at(direct_child, "config", "user.email", "test@example.com")
+        (direct_child / "cli.py").write_text("print('hi')\n", encoding="utf-8")
+        git_at(direct_child, "add", "cli.py")
+        git_at(direct_child, "commit", "-m", "init cli")
+        os.utime(direct_child, (now_ts - 120, now_ts - 120))
+
+        # 1. Pure-IO probe & discovery
+        self.assertTrue(line_context.has_nested_git_repos(ws_dir, include_direct_children=True))
+        discovered = line_context.discover_nested_git_repos(ws_dir, include_direct_children=True)
+        paths = [x["path"] for x in discovered]
+        self.assertEqual(paths[0], "worktrees/pricing-release/web-mono")
+        self.assertIn("worktrees/quick-fix", paths)
+        self.assertIn("standalone-cli", paths)
+        self.assertFalse(any("node_modules" in p for p in paths))
+        self.assertFalse(any("dead-repo" in p for p in paths))
+        top_item = discovered[0]
+        self.assertEqual(top_item["group"], "pricing-release")
+        self.assertEqual(top_item["name"], "web-mono")
+        self.assertEqual(top_item["branch"], "feat/pricing")
+        self.assertTrue(top_item["is_worktree"])
+
+        # 2. Path safety guards
+        for bad in ("../origin-web", "/etc", "worktrees/../../etc", "worktrees/nonexistent", "worktrees/stale-task/dead-repo"):
+            with self.assertRaises(Problem):
+                line_context.resolve_nested_git_path(ws_dir, bad)
+
+        # 3. Root inspect reports unborn + nested repos; subrepo inspect reports real branch & dirty diff
+        root_info = line_context.inspect_git_repo(ws_dir, include_branches=True)
+        self.assertTrue(root_info["is_git"])
+        self.assertTrue(root_info["unborn"])
+        self.assertTrue(root_info["root_unborn"])
+        self.assertEqual(root_info["active_subrepo"], "")
+        self.assertEqual(root_info["nested_count"], 3)
+
+        (wt_depth2 / "index.ts").write_text("export const v = 2;\nexport const ok = true;\n", encoding="utf-8")
+        sub_rel = "worktrees/pricing-release/web-mono"
+        sub_info = line_context.inspect_git_repo(ws_dir, include_branches=True, subrepo=sub_rel)
+        self.assertTrue(sub_info["is_git"])
+        self.assertFalse(sub_info["unborn"])
+        self.assertTrue(sub_info["root_unborn"])
+        self.assertEqual(sub_info["active_subrepo"], sub_rel)
+        self.assertEqual(sub_info["active_subrepo_group"], "pricing-release")
+        self.assertEqual(sub_info["active_subrepo_name"], "web-mono")
+        self.assertEqual(sub_info["branch"], "feat/pricing")
+        self.assertTrue(sub_info["dirty"])
+        self.assertEqual(sub_info["diff_files"], 1)
+        self.assertEqual(sub_info["diff_added"], 2)
+        self.assertEqual(sub_info["diff_removed"], 1)
+        self.assertEqual(sub_info["nested_count"], 3)
+
+        # 4. Non-git parent container also discovers nested worktrees
+        nongit_ws = Path(self.folder.name) / "nongit-ws"
+        (nongit_ws / "worktrees").mkdir(parents=True)
+        wt_ng = nongit_ws / "worktrees" / "sub-a"
+        git_at(base_repo, "worktree", "add", "-b", "feat/ng", str(wt_ng))
+        ng_info = line_context.inspect_git_repo(nongit_ws, include_branches=True)
+        self.assertFalse(ng_info["is_git"])
+        self.assertFalse(ng_info["root_is_git"])
+        self.assertEqual(ng_info["nested_count"], 1)
+        self.assertEqual(ng_info["nested_repos"][0]["path"], "worktrees/sub-a")
+
+        # 5. HTTP API roundtrip: /api/line/git, /api/line/git/diff, /api/line/git/checkout with subrepo & fallback
+        from workbench.store import digest, now
+        with self.store.tx() as db:
+            db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("desk-wt"), now() + 300))
+            created = mutate(db, "/api/line", {
+                "name": "MultiWS",
+                "root_path": str(ws_dir),
+                "git_mode": "direct",
+            })
+            lid = created["id"]
+            self.assertTrue(created["context"]["has_nested_git"])
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(self.store, "desk-wt"))
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            pair_req = urllib.request.Request(
+                base + "/api/pair",
+                data=json.dumps({"code": "desk-wt", "name": "test"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": base},
+                method="POST",
+            )
+            with urllib.request.urlopen(pair_req) as r:
+                cookie = r.headers.get("Set-Cookie", "").split(";", 1)[0]
+
+            def req_json(path_str, body=None):
+                hdrs = {"Cookie": cookie, "Origin": base}
+                payload = None
+                method = "GET"
+                if body is not None:
+                    method = "POST"
+                    payload = json.dumps(body).encode("utf-8")
+                    hdrs["Content-Type"] = "application/json"
+                r = urllib.request.Request(base + path_str, data=payload, headers=hdrs, method=method)
+                with urllib.request.urlopen(r) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            enc_sub = urllib.parse.quote(sub_rel, safe="")
+            g_sub = req_json(f"/api/line/git?line={lid}&branches=1&subrepo={enc_sub}")
+            self.assertTrue(g_sub["ok"])
+            self.assertFalse(g_sub["subrepo_fallback"])
+            self.assertEqual(g_sub["active_subrepo"], sub_rel)
+            self.assertEqual(g_sub["branch"], "feat/pricing")
+            self.assertEqual(g_sub["diff_files"], 1)
+
+            d_sub = req_json(f"/api/line/git/diff?line={lid}&subrepo={enc_sub}")
+            self.assertTrue(d_sub["ok"])
+            self.assertEqual(d_sub["subrepo"], sub_rel)
+            self.assertEqual(d_sub["subrepo_label"], "pricing-release/web-mono")
+            self.assertEqual(d_sub["branch"], "feat/pricing")
+            self.assertEqual(d_sub["files_count"], 1)
+            self.assertEqual(d_sub["files"][0]["path"], "index.ts")
+
+            # Stale/missing subrepo gracefully falls back to root with subrepo_fallback=True
+            g_fb = req_json(f"/api/line/git?line={lid}&branches=1&subrepo=worktrees%2Fdeleted-wt")
+            self.assertTrue(g_fb["ok"])
+            self.assertTrue(g_fb["subrepo_fallback"])
+            self.assertEqual(g_fb["active_subrepo"], "")
+            self.assertTrue(g_fb["unborn"])
+
+            # Clean change then create/switch branch inside nested worktree
+            git_at(wt_depth2, "checkout", "--", "index.ts")
+            sw = req_json("/api/line/git/checkout", {
+                "line": lid,
+                "branch": "feat/pricing-v2",
+                "create": True,
+                "subrepo": sub_rel,
+            })
+            self.assertTrue(sw["ok"])
+            self.assertEqual(sw["subrepo"], sub_rel)
+            self.assertEqual(sw["branch"], "feat/pricing-v2")
+            self.assertEqual(sw["git"]["active_subrepo"], sub_rel)
+            self.assertEqual(line_context.detect_git_branch(wt_depth2), "feat/pricing-v2")
+            # Root remains untouched on master
+            self.assertEqual(line_context.detect_git_branch(ws_dir), "master")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

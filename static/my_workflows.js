@@ -834,7 +834,7 @@ function myWorkflowsView() {
           <button type="button" class="btn-sm subtle" data-cmd="mwdup" data-key="${esc(draft.id)}">复制</button>
           <button type="button" class="btn-sm subtle" data-cmd="mwdel" data-key="${esc(draft.id)}">删除</button>
           <button type="button" class="btn-sm" data-cmd="mwdryrun" ${myWorkflowsState.runBusy ? 'disabled' : ''}>试跑</button>
-          <button type="button" class="btn-sm primary" data-cmd="mwsave" ${myWorkflowsState.busy ? 'disabled' : ''}>${myWorkflowsState.busy ? '保存中…' : '保存'}</button>
+          <button type="button" class="btn-sm primary" data-cmd="mwsave" ${myWorkflowsState.busy ? 'disabled' : ''}>${myWorkflowsState.busy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>保存中…</span>' : '保存'}</button>
         </div>
       </div>`
     : '';

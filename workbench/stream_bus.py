@@ -104,6 +104,7 @@ class _TaskStreamState:
             "status_line": self.status_line,
             "usage": dict(self.usage) if self.usage else {},
             "done": self.done,
+            "age_sec": round(max(0.0, time.monotonic() - self.updated_at)) if self.updated_at > 0 else 0,
         }
 
 

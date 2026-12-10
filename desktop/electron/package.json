@@ -1,7 +1,7 @@
 {
   "name": "veeco-desktop",
   "productName": "Veeco",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "author": "victor0210 <305945915@qq.com>",
@@ -15,14 +15,15 @@
   "scripts": {
     "prepare": "node -e \"const fs=require('fs'),cp=require('child_process');if(!process.env.CI&&fs.existsSync('../../.git')&&fs.existsSync('../../scripts/setup-dev.sh')){try{cp.execFileSync('bash',['../../scripts/setup-dev.sh','--quiet'],{stdio:'ignore'})}catch{}}\"",
     "start": "electron .",
-    "pack:mac": "electron-builder --mac dir --arm64 --config.mac.identity=null",
-    "pack:mac:x64": "electron-builder --mac dir --x64 --config.mac.identity=null",
-    "dist:mac": "electron-builder --mac dmg --arm64 --config.mac.identity=null --publish never",
-    "dist:mac:x64": "electron-builder --mac dmg --x64 --config.mac.identity=null --publish never",
+    "build:native:mac": "bash scripts/build-macos-fullscreen-edge.sh",
+    "pack:mac": "npm run build:native:mac && electron-builder --mac dir --arm64 --config.mac.identity=null",
+    "pack:mac:x64": "npm run build:native:mac && electron-builder --mac dir --x64 --config.mac.identity=null",
+    "dist:mac": "npm run build:native:mac && electron-builder --mac dmg --arm64 --config.mac.identity=null --publish never",
+    "dist:mac:x64": "npm run build:native:mac && electron-builder --mac dmg --x64 --config.mac.identity=null --publish never",
     "dist:linux": "electron-builder --linux AppImage deb --publish never"
   },
   "devDependencies": {
-    "electron": "^35.1.5",
+    "electron": "^44.3.0",
     "electron-builder": "^25.1.8"
   },
   "build": {
@@ -31,12 +32,18 @@
     "files": [
       "main.js",
       "link_policy.js",
+      "tab_state.js",
+      "fullscreen_policy.js",
       "annotator_inject.js",
       "preload.js",
       "notch_preload.js",
       "notch.html",
+      "native/macos_fullscreen_edge.node",
       "package.json",
       "assets/*.png"
+    ],
+    "asarUnpack": [
+      "native/*.node"
     ],
     "extraResources": [
       {
@@ -80,6 +87,18 @@
         "to": "backend/extensions",
         "filter": [
           "**/*"
+        ]
+      },
+      {
+        "from": "../../relay/ws_server.mjs",
+        "to": "backend/relay/ws_server.mjs"
+      },
+      {
+        "from": "../../org-hub",
+        "to": "backend/org-hub",
+        "filter": [
+          "*.mjs",
+          "!*.test.mjs"
         ]
       }
     ],

@@ -52,6 +52,8 @@ function isWorkbenchDownloadUrl(rawUrl, veecoBase) {
 
 function classifyMainWindowOpen(rawUrl, veecoBase) {
   if (isMainWorkbenchUrl(rawUrl, veecoBase)) return 'workbench';
+  if (isWorkbenchDownloadUrl(rawUrl, veecoBase)) return 'download';
+  if (isSafeEmbeddedBrowserUrl(rawUrl)) return 'embedded';
   if (isSafeExternalUrl(rawUrl)) return 'external';
   return 'deny';
 }
@@ -59,6 +61,7 @@ function classifyMainWindowOpen(rawUrl, veecoBase) {
 function classifyMainWindowNavigation(rawUrl, veecoBase) {
   if (isMainWorkbenchUrl(rawUrl, veecoBase)) return 'allow';
   if (isWorkbenchDownloadUrl(rawUrl, veecoBase)) return 'allow';
+  if (isSafeEmbeddedBrowserUrl(rawUrl)) return 'embedded';
   if (isSafeExternalUrl(rawUrl)) return 'external';
   return 'deny';
 }
@@ -68,18 +71,22 @@ function buildMainContextMenuSpec(params = {}, veecoBase = 'http://127.0.0.1:876
   const linkURL = String(params?.linkURL || '').trim();
   const hasSafeLink = isSafeExternalUrl(linkURL);
   if (hasSafeLink) {
-    items.push({
-      id: 'open-external',
-      label: '在系统默认浏览器打开',
-      url: linkURL,
-    });
-    if (isSafeEmbeddedBrowserUrl(linkURL) && !isMainWorkbenchUrl(linkURL, veecoBase)) {
+    if (
+      isSafeEmbeddedBrowserUrl(linkURL)
+      && !isMainWorkbenchUrl(linkURL, veecoBase)
+      && !isWorkbenchDownloadUrl(linkURL, veecoBase)
+    ) {
       items.push({
         id: 'open-embedded',
         label: '在右侧内置浏览器打开',
         url: linkURL,
       });
     }
+    items.push({
+      id: 'open-external',
+      label: '在系统默认浏览器打开',
+      url: linkURL,
+    });
     items.push({
       id: 'copy-link',
       label: '复制链接地址',

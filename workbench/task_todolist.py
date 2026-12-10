@@ -132,7 +132,10 @@ def _normalize_todolist(raw: dict | None, *, default_round: int = 1) -> dict | N
     source = str(raw.get("source") or "heuristic").strip().lower()
     if source not in ("heuristic", "brain", "plan"):
         source = "heuristic"
-    brain_label = " ".join(str(raw.get("brain_label") or "调度大脑").split()).strip()[:48] or "调度大脑"
+    mode = str(raw.get("mode") or "routing").strip().lower()
+    if mode not in ("routing", "shadow"):
+        mode = "routing"
+    brain_label = " ".join(str(raw.get("brain_label") or ("旁路追踪" if mode == "shadow" else "调度大脑")).split()).strip()[:48] or "调度大脑"
     summary = " ".join(str(raw.get("summary") or "").split()).strip()[:160]
     try:
         updated_at = int(raw.get("updated_at") or now())
@@ -141,7 +144,7 @@ def _normalize_todolist(raw: dict | None, *, default_round: int = 1) -> dict | N
     return {
         "version": version,
         "round": rnd,
-        "mode": "routing",
+        "mode": mode,
         "source": source,
         "brain_label": brain_label,
         "summary": summary,
@@ -165,8 +168,10 @@ def get_todolist(db, tid: str) -> dict | None:
 
 
 def todolists_map(db) -> dict[str, dict]:
+    from .store import meta_prefix_rows
+
     out: dict[str, dict] = {}
-    for row in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_todolist:%'"):
+    for row in meta_prefix_rows(db, TODOLIST_META_PREFIX):
         key = str(row.get("key") or "")
         tid = key[len(TODOLIST_META_PREFIX):].strip()
         if not tid or not row.get("value"):
@@ -238,14 +243,14 @@ def should_use_todolist(
     has_attachments: bool = False,
     task_mode: str = "full",
     has_plan: bool = False,
+    is_direct_model: bool = False,
 ) -> bool:
     clean_flow = str(flow or "brief").strip().lower()
-    if clean_flow in ("archive", "quick"):
+    clean_agent = str(agent or "").strip().lower()
+    if clean_flow in ("archive", "quick") or clean_agent == "local" or is_direct_model:
         return False
     if has_plan:
         return True
-    if not _is_routing_spec(agent):
-        return False
     clean_phases = [str(p).strip() for p in (phases or []) if str(p).strip()]
     if len(clean_phases) <= 1 and not has_attachments and str(task_mode or "full").strip().lower() != "computer_use":
         domain, _ = _feature_summary(title, body, clean_flow, has_attachments, task_mode)
@@ -305,7 +310,8 @@ def _heuristic_items(
             else:
                 titles_for_stage = ["梳理需求与背景资料", f"完成「{pname}」阶段核心产出"]
         elif "验收" in pname or "测试" in pname or "核" in pname:
-            titles_for_stage = [spec_duty[:80] if spec_duty else f"独立{pname}并核对关键依据"]
+            review_label = pname if pname.startswith("独立") else f"独立{pname}"
+            titles_for_stage = [spec_duty[:80] if spec_duty else f"{review_label}并核对关键依据"]
         else:
             titles_for_stage = [spec_duty[:80] if spec_duty else f"推进「{pname}」并完善交付细节"]
 
@@ -341,6 +347,7 @@ def seed_heuristic_todolist(
     line: str = "personal",
     has_attachments: bool = False,
     task_mode: str = "full",
+    is_direct_model: bool = False,
 ) -> dict | None:
     eff_phases = list(phases) if phases else task_phases(db, tid, flow)
     if not should_use_todolist(
@@ -351,6 +358,7 @@ def seed_heuristic_todolist(
         phases=eff_phases,
         has_attachments=has_attachments,
         task_mode=task_mode,
+        is_direct_model=is_direct_model,
     ):
         delete_todolist(db, tid)
         return None
@@ -364,12 +372,13 @@ def seed_heuristic_todolist(
         has_attachments=has_attachments,
         task_mode=task_mode,
     )
+    is_routing = _is_routing_spec(agent)
     payload = {
         "version": 1,
         "round": max(1, int(round_no or 1)),
-        "mode": "routing",
+        "mode": "routing" if is_routing else "shadow",
         "source": "heuristic",
-        "brain_label": "调度大脑",
+        "brain_label": "调度大脑" if is_routing else "旁路追踪",
         "summary": summary,
         "items": items,
     }
@@ -469,10 +478,11 @@ def on_stage_claimed(
     stage_specs: list[dict] | None = None,
     task_mode: str = "full",
     has_attachments: bool = False,
+    is_direct_model: bool = False,
 ) -> dict | None:
     cand = candidate_row or {}
     cand_flow = str(cand.get("flow") or "brief").strip().lower()
-    if cand_flow in ("archive", "quick"):
+    if cand_flow in ("archive", "quick") or is_direct_model:
         return None
     todo = get_todolist(db, tid)
     if todo is None:
@@ -489,6 +499,7 @@ def on_stage_claimed(
             line=str(cand.get("line") or "personal"),
             has_attachments=has_attachments,
             task_mode=task_mode,
+            is_direct_model=is_direct_model,
         )
     if not todo:
         return None
@@ -499,6 +510,101 @@ def on_stage_claimed(
     elif phase_name:
         todo["summary"] = f"正在推进「{phase_name}」"
     return save_todolist(db, tid, todo, bump_version=True)
+
+
+_VERIFY_TOOL_RE = re.compile(r"\b(?:pytest|unittest|verify|test|vitest|jest|npm\s+test|cargo\s+test|go\s+test|eslint|tsc|check)\b|自检|验收|测试", re.I)
+_EDIT_TOOL_RE = re.compile(r"\b(?:edit|write|patch|replace|apply|create_file|save_file|mkdir)\b|修改|写入|编辑|改动", re.I)
+
+
+def sync_from_stream_signals(
+    db,
+    tid: str,
+    *,
+    stage: int = 0,
+    runner: str = "",
+    snap: dict | None = None,
+) -> dict | None:
+    """Tier-1 zero-cost shadow step tracker driven directly by native stream_bus tool/text events."""
+    clean_id = str(tid or "").strip()
+    if not clean_id:
+        return None
+    cur = get_todolist(db, clean_id)
+    if not cur:
+        return None
+    if snap is None:
+        try:
+            from . import stream_bus
+            snap = stream_bus.get_snapshot(clean_id)
+        except Exception:
+            snap = None
+    if not isinstance(snap, dict):
+        return None
+    s_tools = list(snap.get("tools") or [])
+    if not s_tools and isinstance(snap.get("blocks"), list):
+        for blk in snap["blocks"]:
+            if isinstance(blk, dict) and blk.get("type") == "tool_group":
+                s_tools.extend(t for t in (blk.get("tools") or []) if isinstance(t, dict))
+    s_text = str(snap.get("text") or "").strip()
+    if not s_tools and not s_text:
+        return None
+
+    stage_items = [it for it in cur["items"] if int(it.get("stage") or 0) == int(stage or 0)]
+    if not stage_items:
+        return None
+
+    has_edit = False
+    has_verify = False
+    latest_note = ""
+    for tl in s_tools:
+        if not isinstance(tl, dict):
+            continue
+        blob = " ".join(str(tl.get(k) or "") for k in ("kind", "name", "label", "cmd", "path"))
+        if _VERIFY_TOOL_RE.search(blob):
+            has_verify = True
+        elif _EDIT_TOOL_RE.search(blob) or tl.get("added") or tl.get("removed"):
+            has_edit = True
+        lbl = str(tl.get("label") or tl.get("cmd") or tl.get("path") or tl.get("name") or "").strip()
+        if lbl:
+            latest_note = lbl[:90]
+
+    target_idx = 0
+    if len(stage_items) >= 3:
+        if has_verify or (has_edit and len(s_text) >= 180):
+            target_idx = len(stage_items) - 1
+        elif has_edit or len(s_tools) >= 3:
+            target_idx = 1
+        else:
+            target_idx = 0
+    elif len(stage_items) == 2:
+        if has_edit or has_verify or len(s_tools) >= 2 or len(s_text) >= 180:
+            target_idx = 1
+        else:
+            target_idx = 0
+
+    changed = False
+    runner_lbl = _agent_label(runner)
+    for idx, it in enumerate(stage_items):
+        if idx < target_idx:
+            if it["status"] not in ("done", "skipped"):
+                it["status"] = "done"
+                if runner_lbl and not it.get("agent"):
+                    it["agent"] = runner_lbl
+                changed = True
+        elif idx == target_idx:
+            if it["status"] != "in_progress":
+                it["status"] = "in_progress"
+                if runner_lbl and not it.get("agent"):
+                    it["agent"] = runner_lbl
+                changed = True
+            if latest_note and it.get("note") != latest_note:
+                it["note"] = latest_note
+                changed = True
+    if changed:
+        active_it = stage_items[target_idx]
+        prefix = f"{runner_lbl}：" if runner_lbl else ""
+        cur["summary"] = f"{prefix}{active_it['title'][:36]}" + (f" · {latest_note[:30]}" if latest_note else "")
+        return save_todolist(db, clean_id, cur, bump_version=True)
+    return cur
 
 
 def on_stage_finished(
@@ -604,9 +710,9 @@ def _resolve_brain_caller(db, store_root: Path | str | None, chat_fn=None, *, ag
         except Exception:
             preferred_id = None
 
-    active_prov = providers.resolve_active_provider(db, store_root, preferred_id=preferred_id) if preferred_id else None
+    active_prov = providers.resolve_background_provider(db, store_root, preferred_id=preferred_id) if preferred_id else None
     if not active_prov:
-        active_prov = providers.resolve_active_provider(db, store_root)
+        active_prov = providers.resolve_background_provider(db, store_root)
     if active_prov and active_prov.get("key_configured") and active_prov.get("manually_configured", True):
         label = str(active_prov.get("label") or active_prov.get("id") or "AI 大脑").strip()
         return {
@@ -619,6 +725,8 @@ def _resolve_brain_caller(db, store_root: Path | str | None, chat_fn=None, *, ag
 
 def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
     try:
+        if not Path(store.path).exists():
+            return
         with store.tx() as db:
             t_row = db.execute("SELECT id, status, stage, line FROM tasks WHERE id=?", (tid,)).fetchone()
             c_row = db.execute("SELECT title, body, flow, criteria, agent FROM candidates WHERE id=?", (tid,)).fetchone()
@@ -626,7 +734,7 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
                 not t_row
                 or not c_row
                 or t_row["status"] == "done"
-                or not _is_routing_spec(c_row["agent"])
+                or str(c_row["agent"] or "").strip().lower() == "local"
                 or c_row["flow"] in ("archive", "quick")
             ):
                 return
@@ -685,7 +793,7 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
                 tid,
                 {
                     "round": round_no,
-                    "mode": "routing",
+                    "mode": (cur or {}).get("mode") or ("routing" if _is_routing_spec(c_row["agent"]) else "shadow"),
                     "source": "brain",
                     "brain_label": brain["label"],
                     "summary": new_summary or (cur or {}).get("summary") or f"调度大脑已拆解 {len(clean_items)} 个环节",
@@ -704,9 +812,10 @@ def _run_brain_plan(store, tid: str, round_no: int, *, chat_fn=None) -> None:
 
 def plan_with_brain_async(store, job: dict, *, round_no: int = 1, chat_fn=None, sync: bool = False) -> bool:
     tid = str((job or {}).get("id") or "").strip()
+    agent_str = str((job or {}).get("agent") or "").strip().lower()
     if (
         not tid
-        or not _is_routing_spec((job or {}).get("agent") or "")
+        or agent_str == "local"
         or str((job or {}).get("flow") or "").strip().lower() in ("archive", "quick")
     ):
         return False
@@ -746,7 +855,7 @@ def _strip_markdown_note(text: str) -> str:
 
 def _apply_note_fallback(store, tid: str, *, stage: int, latest_line: str, round_no: int) -> None:
     clean_line = _strip_markdown_note(latest_line)
-    if not clean_line:
+    if not clean_line or not Path(store.path).exists():
         return
     with store.tx() as db:
         t_now = db.execute("SELECT status, stage FROM tasks WHERE id=?", (tid,)).fetchone()
@@ -777,6 +886,8 @@ def _run_brain_monitor(
     chat_fn=None,
 ) -> None:
     try:
+        if not Path(store.path).exists():
+            return
         with store.tx() as db:
             t_row = db.execute("SELECT status, stage FROM tasks WHERE id=?", (tid,)).fetchone()
             c_row = db.execute("SELECT agent, flow FROM candidates WHERE id=?", (tid,)).fetchone()
@@ -784,14 +895,21 @@ def _run_brain_monitor(
                 not t_row
                 or not c_row
                 or t_row["status"] == "done"
-                or not _is_routing_spec(c_row["agent"])
+                or str(c_row["agent"] or "").strip().lower() == "local"
                 or c_row["flow"] in ("archive", "quick")
             ):
                 return
+            # Tier-1 zero-cost native signal sync before optional LLM brain monitor
+            sync_from_stream_signals(db, tid, stage=int(stage or 0), runner=runner)
             cur = get_todolist(db, tid)
             if not cur or int(cur.get("round") or 1) > round_no:
                 return
             brain = _resolve_brain_caller(db, store.root, chat_fn=chat_fn, agent_spec=str(c_row["agent"] or ""))
+            if not brain and cur.get("source") == "heuristic":
+                default_lbl = "旁路追踪" if cur.get("mode") == "shadow" else "调度大脑"
+                if cur.get("brain_label") != default_lbl:
+                    cur["brain_label"] = default_lbl
+                    save_todolist(db, tid, cur, bump_version=True)
             cur_stage = int(t_row["stage"] or 0)
             snapshot_todo = {
                 "summary": cur.get("summary") or "",
@@ -832,6 +950,8 @@ def _run_brain_monitor(
         }
         new_summary = " ".join(str(parsed.get("summary") or "").split()).strip()[:120]
 
+        if not Path(store.path).exists():
+            return
         with store.tx() as db:
             t_now = db.execute("SELECT status, stage FROM tasks WHERE id=?", (tid,)).fetchone()
             if not t_now or t_now["status"] == "done":

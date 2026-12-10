@@ -192,6 +192,20 @@ def main():
                 sync_btn.click()
             assert "+1 模型" in b.locator("#settingsModalRoot .lw-model-active-list").inner_text()
 
+            # 4b. Toggle oMLX switch OFF -> card stays visible as 已停用, enabled=False & active cleared
+            omlx_switch = b.locator('#settingsModalRoot .lw-model-active-list [data-cmd="togglemodelworker"][data-key^="conn_omlx:"]')
+            assert omlx_switch.get_attribute("aria-checked") == "true"
+            with b.expect_response(lambda res: res.url.endswith("/api/providers/save") and res.status == 200):
+                omlx_switch.click()
+            b.locator('#settingsModalRoot .lw-model-active-list [data-cmd="togglemodelworker"][data-key="conn_omlx:1"]').wait_for()
+            assert "已停用" in b.locator("#settingsModalRoot .lw-model-active-list").inner_text()
+            omlx_state = b.evaluate("() => (data?.providers?.items || []).find(p => p.id === 'conn_omlx')")
+            assert omlx_state and omlx_state["manually_configured"] and not omlx_state["enabled"] and not omlx_state["worker_enabled"] and not omlx_state["ready"], omlx_state
+            # Toggle back ON so subsequent visual capture matches enabled state
+            with b.expect_response(lambda res: res.url.endswith("/api/providers/save") and res.status == 200):
+                b.locator('#settingsModalRoot .lw-model-active-list [data-cmd="togglemodelworker"][data-key="conn_omlx:1"]').click()
+            b.locator('#settingsModalRoot .lw-model-active-list [data-cmd="togglemodelworker"][data-key="conn_omlx:0"]').wait_for()
+
             # 5. Open manual form -> verify clean 3-step order (Base URL & API Key ABOVE Model ID),
             #    single close button in form, advanced <details> collapsed, and fetch replaces local-model
             b.locator('#settingsModalRoot [data-cmd="startnewmodelconn"][data-key="openrouter"]').click()

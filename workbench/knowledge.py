@@ -86,10 +86,12 @@ def unbind_source(db, scope_kind: str, scope_id: str, source_id: str) -> list[st
 
 
 def list_all_bindings(db) -> dict:
+    from .store import meta_prefix_rows
+
     out = {"threads": {}, "tasks": {}, "lines": {}}
     plural = {"thread": "threads", "task": "tasks", "line": "lines"}
     valid_ids = {r["id"] for r in rows(db, "SELECT id FROM knowledge_sources WHERE enabled=1")}
-    for r in rows(db, "SELECT key,value FROM meta WHERE key LIKE ?", (_REF_PREFIX + "%",)):
+    for r in meta_prefix_rows(db, _REF_PREFIX):
         rest = r["key"][len(_REF_PREFIX):]
         if ":" not in rest:
             continue
@@ -118,7 +120,7 @@ def extract_mentions(db, text: str, *, line: str = "") -> list[dict]:
         cands = rows(db, "SELECT id,line,name,provider,locator FROM knowledge_sources WHERE enabled=1 AND line=?", (line,))
     else:
         cands = rows(db, "SELECT id,line,name,provider,locator FROM knowledge_sources WHERE enabled=1")
-    # Match longest name first so names with spaces (e.g. @PixRipple Wiki) resolve accurately
+    # Match longest name first so names with spaces (e.g. @Demo Workspace Wiki) resolve accurately
     cands.sort(key=lambda s: len(str(s.get("name") or "")), reverse=True)
     matched: list[dict] = []
     seen: set[str] = set()
@@ -194,8 +196,10 @@ def _default_meta(provider: str, *, trigger_mode: str = "always_attach") -> dict
 
 
 def _read_meta_map(db) -> dict[str, dict]:
+    from .store import meta_prefix_rows
+
     out: dict[str, dict] = {}
-    for r in rows(db, "SELECT key,value FROM meta WHERE key LIKE ?", (_META_PREFIX + "%",)):
+    for r in meta_prefix_rows(db, _META_PREFIX):
         sid = r["key"][len(_META_PREFIX):]
         try:
             parsed = json.loads(r["value"] or "{}")

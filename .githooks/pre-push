@@ -26,6 +26,17 @@ EOF
           exit 1
         fi
         ;;
+      refs/heads/dev/pc)
+        if [ "${VEECO_ALLOW_DEV_PUSH:-0}" != "1" ]; then
+          cat >&2 <<'EOF'
+[veeco-pre-push] 'dev/pc' is a local-only PC development & integration branch.
+  Keep daily PC testing local, and manually merge 'dev/pc' into 'master' (or open a PR) when ready to release.
+  Explicit backup push override only:
+    VEECO_ALLOW_DEV_PUSH=1 git push -u origin dev/pc
+EOF
+          exit 1
+        fi
+        ;;
       refs/heads/*)
         BRANCH_NAME="${remote_ref#refs/heads/}"
         if ! [[ "$BRANCH_NAME" =~ $BRANCH_RE ]]; then

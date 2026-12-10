@@ -800,13 +800,24 @@ def run_native_agent_stage(
 
     hub_store = Store(store_root) if store_root else None
     has_hub = bool(hub_store and job.get("_mcp_has_hub_tools"))
+    eff_runner = str(runner or job.get("runner") or "")
+    cua_bin = cua.driver_bin() if (use_cua and not last) else ""
+    cua_ws_dir: str | None = str(ws_path) if ws_path else None
+    if cua_ws_dir is None:
+        raw_job_ws = str(job.get("workspace_dir") or "").strip()
+        if raw_job_ws:
+            try:
+                cand_ws = Path(raw_job_ws).expanduser().resolve()
+                if cand_ws.is_dir():
+                    cua_ws_dir = str(cand_ws)
+            except OSError:
+                cua_ws_dir = None
     cua_ctx = (
         cua.CuaMcpSession(
-            cua.driver_bin(),
-            work_dir=str(ws_path) if ws_path else None,
-            env=cua._browser_env(job),
+            cua_bin,
+            workspace_dir=cua_ws_dir,
         )
-        if (use_cua and cua.driver_bin() and not last)
+        if cua_bin
         else nullcontext(None)
     )
 
@@ -845,14 +856,16 @@ def run_native_agent_stage(
             cua_names = {s["function"]["name"] for s in cua_specs}
         if has_hub and hub_store is not None and not last:
             try:
-                hub_raw = mcp_hub.openai_tool_specs(
+                hub_raw = mcp_hub.list_hub_tools(
                     hub_store,
                     line=str(job.get("line") or ""),
                     exec_mode=effective_mode,
-                    task_id=tid,
+                    runner=eff_runner,
+                    prompt_text=prompt,
                 )
-                tools_specs.extend(hub_raw)
-                hub_names = {s["function"]["name"] for s in hub_raw}
+                hub_specs = cua.mcp_tools_to_openai(hub_raw)
+                tools_specs.extend(hub_specs)
+                hub_names = {s["function"]["name"] for s in hub_specs}
             except Exception:
                 pass
 
@@ -914,27 +927,43 @@ def run_native_agent_stage(
                         on_progress(lbl)
                     try:
                         res_obj = cua_sess.call_tool(tname, targs)
-                        out_txt = cua.sanitize_mcp_result(res_obj)
-                        ok = not bool(res_obj.get("isError"))
+                        if isinstance(res_obj, dict):
+                            out_txt = cua.sanitize_mcp_result(res_obj)
+                            ok = not bool(res_obj.get("isError"))
+                        else:
+                            out_txt = _truncate_text(str(res_obj or ""), cua.MAX_TOOL_TEXT_BYTES)
+                            ok = not out_txt.lstrip().startswith("[MCP_TOOL_ERROR]")
                     except Exception as exc:
                         ok, out_txt = False, f"Cua 调用失败: {exc}"
                     stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "kind": "browser", "label": lbl, "ok": ok})
-                elif hub_store is not None and tname in hub_names:
+                elif hub_store is not None and (
+                    tname in hub_names
+                    or (has_hub and (tname.startswith("mcp__") or tname in ("veeco_mcp_discover", "veeco_mcp_call")))
+                ):
                     lbl = f"MCP 工具 {tname}"
                     stream_bus.publish(tid, "tool_start", {"call_id": call_id, "name": tname, "label": lbl})
                     if callable(on_progress):
                         on_progress(lbl)
                     try:
-                        res_obj = mcp_hub.invoke_tool_for_agent(
+                        res_obj = mcp_hub.call_hub_tool(
                             hub_store,
-                            tool_name=tname,
-                            arguments=targs,
                             line=str(job.get("line") or ""),
                             exec_mode=effective_mode,
+                            runner=eff_runner,
                             task_id=tid,
+                            full_tool_name=tname,
+                            arguments=targs,
                         )
-                        out_txt = _truncate_text(json.dumps(res_obj, ensure_ascii=False) if not isinstance(res_obj, str) else res_obj)
-                        ok = True
+                        if isinstance(res_obj, dict) and "content" in res_obj:
+                            out_txt = _truncate_text(cua.sanitize_mcp_result(res_obj))
+                            ok = not bool(res_obj.get("isError"))
+                        else:
+                            out_txt = _truncate_text(
+                                json.dumps(res_obj, ensure_ascii=False)
+                                if not isinstance(res_obj, str)
+                                else res_obj
+                            )
+                            ok = not (isinstance(res_obj, dict) and bool(res_obj.get("isError")))
                     except Exception as exc:
                         ok, out_txt = False, f"MCP 调用失败: {exc}"
                     stream_bus.publish(tid, "tool_end", {"call_id": call_id, "name": tname, "label": lbl, "ok": ok})
@@ -973,6 +1002,174 @@ def run_native_agent_stage(
             "transport": "native_stream",
             "prompt_chars": len(prompt),
             "ttfo_ms": first_ttfo_ms,
+            "runner_wall_ms": wall_ms,
+            "model": model_name,
+            "effort": effort,
+            "mcp_isolated": True,
+            "exit_code": 0,
+            "output_chars": len(str(fin.get("output") or "")),
+        }
+    return fin
+
+
+def _build_direct_messages(job: dict, prompt_atts: list[dict] | None = None) -> list[dict[str, Any]]:
+    """Build clean multi-turn chat messages for direct model I/O without Agent Core prompt bloat."""
+    messages: list[dict[str, Any]] = []
+    conv = job.get("conversation")
+    if isinstance(conv, list) and conv:
+        for item in conv[-24:]:
+            if not isinstance(item, dict):
+                continue
+            role = "assistant" if str(item.get("role") or "").strip().lower() == "assistant" else "user"
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                messages.append({"role": role, "content": txt})
+
+    body_txt = str(job.get("body") or job.get("title") or "").strip()
+    extra_parts: list[str] = []
+    quotes = job.get("quoted_turns")
+    if isinstance(quotes, list) and quotes:
+        q_lines: list[str] = []
+        for q in quotes[:4]:
+            if not isinstance(q, dict):
+                continue
+            excerpt = str(q.get("excerpt") or q.get("assistant_reply") or q.get("user_prompt") or "").strip()
+            if excerpt:
+                q_lines.append(f"[引用第 {int(q.get('round') or 1)} 轮]\n{excerpt[:1600]}")
+        if q_lines:
+            extra_parts.append("\n\n".join(q_lines))
+
+    atts = [a for a in (prompt_atts or []) if isinstance(a, dict)]
+    if atts:
+        att_lines = [
+            f"- {a.get('filename') or 'attachment'} ({a.get('mime') or 'application/octet-stream'}, {a.get('path') or a.get('url') or ''})"
+            for a in atts
+        ]
+        extra_parts.append("[附带文件]\n" + "\n".join(att_lines))
+
+    mats: list[str] = []
+    for m in (job.get("materials") or []):
+        m_txt = str(m.get("body") if isinstance(m, dict) else m or "").strip()
+        if m_txt:
+            mats.append(m_txt)
+
+    if mats:
+        if not conv:
+            extra_parts.append("[补充说明]\n" + "\n".join(f"- {m}" for m in mats[-6:]))
+        else:
+            existing_user_text = "\n".join(m["content"] for m in messages if m["role"] == "user")
+            missing_mats = [m for m in mats[-6:] if m not in existing_user_text]
+            if missing_mats:
+                extra_parts.append("[补充说明]\n" + "\n".join(f"- {m}" for m in missing_mats))
+
+    if messages and messages[-1]["role"] == "assistant":
+        body_already_present = bool(body_txt) and any(body_txt in m["content"] for m in messages if m["role"] == "user")
+        if body_already_present and extra_parts:
+            messages.append({"role": "user", "content": "\n\n".join(extra_parts)})
+        else:
+            user_content = (body_txt + ("\n\n" + "\n\n".join(extra_parts) if extra_parts else "")).strip() or "你好"
+            messages.append({"role": "user", "content": user_content})
+    elif messages and messages[-1]["role"] == "user":
+        cur_last = str(messages[-1]["content"] or "").strip()
+        if not cur_last:
+            user_content = (body_txt + ("\n\n" + "\n\n".join(extra_parts) if extra_parts else "")).strip() or "你好"
+            messages[-1]["content"] = user_content
+        elif extra_parts:
+            messages[-1]["content"] = (cur_last + "\n\n" + "\n\n".join(extra_parts)).strip()
+    else:
+        user_content = (body_txt + ("\n\n" + "\n\n".join(extra_parts) if extra_parts else "")).strip() or "你好"
+        messages.append({"role": "user", "content": user_content})
+    return messages
+
+
+def run_direct_model_stage(
+    job: dict,
+    last: bool,
+    still_owned: Callable[[], bool],
+    *,
+    provider_cfg: dict,
+    prompt_atts: list[dict] | None = None,
+    runner: str = "",
+    effort: str = "",
+    speed: str = "",
+    max_tokens: int = 4096,
+    on_progress: Callable[[str], None] | None = None,
+    finalize: Callable[[str, bool], dict] | None = None,
+    fallback_prompt: str = "",
+) -> dict[str, Any]:
+    """Execute direct single-turn streaming LLM I/O without local tools, MCP, Cua, or Agent Core prompt."""
+    tid = str(job.get("id") or "")
+    phase = str(job.get("phase") or "")
+    model_name = str(provider_cfg.get("model") or "")
+    prov_label = str(provider_cfg.get("label") or runner or "Direct Model")
+    t_start = time.monotonic()
+
+    if tid:
+        stream_bus.start_stage(tid, phase=phase, runner=runner or "model", model=model_name, transport="model_direct")
+    if callable(on_progress):
+        on_progress(f"正在直连 {prov_label} ({model_name})…")
+
+    if not still_owned():
+        raise Problem("任务已暂停或领取失效", 409)
+
+    if last and fallback_prompt:
+        messages: list[dict[str, Any]] = [{"role": "user", "content": fallback_prompt}]
+    else:
+        messages = _build_direct_messages(job, prompt_atts)
+
+    prompt_chars = sum(len(str(m.get("content") or "")) for m in messages)
+    turn_res = stream_provider_turn(
+        provider_cfg,
+        messages,
+        tools=None,
+        system_prompt="",
+        max_tokens=max_tokens,
+        temperature=float(provider_cfg["temperature"]) if provider_cfg.get("temperature") is not None else 0.2,
+        effort=effort,
+        speed=speed,
+        thinking_budget=int(provider_cfg["thinking_budget"]) if isinstance(provider_cfg.get("thinking_budget"), int) else None,
+        still_owned=still_owned,
+        on_text_delta=(lambda d: stream_bus.publish(tid, "text_delta", {"delta": d})) if tid else None,
+        on_thinking_delta=(lambda d: stream_bus.publish(tid, "thinking_delta", {"delta": d})) if tid else None,
+    )
+    if not still_owned():
+        raise Problem("任务已暂停或领取失效", 409)
+
+    usage_acc: dict[str, int] = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_reported": 0,
+        "context_tokens": 0,
+    }
+    _merge_usage(usage_acc, turn_res.get("usage") or {})
+    final_text = str(turn_res.get("text") or "").strip()
+    wall_ms = int((time.monotonic() - t_start) * 1000)
+    ttfo_ms = int(turn_res.get("ttfo_ms") or wall_ms)
+    norm_usage: dict[str, Any] = {}
+    if usage_acc["input_tokens"] or usage_acc["output_tokens"] or usage_acc["cache_read_tokens"]:
+        norm_usage = {
+            "input_tokens": usage_acc["input_tokens"],
+            "output_tokens": usage_acc["output_tokens"],
+            "cache_read_tokens": usage_acc["cache_read_tokens"],
+            "cache_write_tokens": usage_acc["cache_write_tokens"],
+            "cache_reported": bool(usage_acc["cache_reported"]),
+            "context_tokens": usage_acc["context_tokens"],
+        }
+        if tid:
+            stream_bus.publish(tid, "usage", {"usage": norm_usage, "model": model_name})
+
+    fin = finalize(final_text, last) if callable(finalize) else ({"pass": True, "output": final_text} if last else {"output": final_text})
+    if isinstance(fin, dict):
+        if norm_usage:
+            fin["usage"] = norm_usage
+        if model_name:
+            fin["model"] = model_name
+        fin["_perf"] = {
+            "transport": "model_direct",
+            "prompt_chars": prompt_chars,
+            "ttfo_ms": ttfo_ms,
             "runner_wall_ms": wall_ms,
             "model": model_name,
             "effort": effort,

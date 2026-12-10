@@ -80,32 +80,8 @@ struct TerminalView: View {
                     Text("所有任务执行与业务数据均保留在你的 Mac 本机，外出回连需保持 Mac 开机联网不休眠。")
                 }
 
-                // Section 2: Workflows, Goals & Schedules (Mobile-useful modules only — NO Pixel Office / Skin Market)
+                // Section 2: Schedules (Workflows & Goals entries temporarily hidden from nav)
                 Section("自动化与进度") {
-                    NavigationLink {
-                        WorkflowsView()
-                    } label: {
-                        moduleRow(
-                            title: "我的工作流",
-                            subtitle: "审批门禁与手动触发",
-                            symbol: "arrow.triangle.branch",
-                            badgeCount: store.scopedWorkflowGates.count,
-                            badgeTone: .warn
-                        )
-                    }
-
-                    NavigationLink {
-                        GoalsView()
-                    } label: {
-                        moduleRow(
-                            title: "长期目标",
-                            subtitle: "阶段进度与交付拆解",
-                            symbol: "flag",
-                            badgeCount: store.state.goals.filter { $0.status == "blocked" || $0.status == "review" }.count,
-                            badgeTone: .info
-                        )
-                    }
-
                     NavigationLink {
                         SchedulesView()
                     } label: {

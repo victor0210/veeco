@@ -137,10 +137,13 @@ struct TaskDetailView: View {
     @State private var isUploadingAttachments = false
 
     @State private var customQuestionAnswer = ""
+    @State private var multiQuestionSelections: [String: String] = [:]
     @State private var planFeedback = ""
     @State private var showPlanRevise = false
     @State private var showArtifactsSheet = false
     @State private var showStepsSheet = false
+    @State private var diffReviewSheetMode: DiffReviewSheetMode?
+    @State private var lineGitStatus: LineGitStatus?
     @State private var showDeleteAlert = false
     @State private var liveStreamLine: String = ""
     @State private var liveStreamText: String = ""
@@ -153,6 +156,18 @@ struct TaskDetailView: View {
     @State private var hasScrolledInitially = false
 
     @FocusState private var isFollowupFocused: Bool
+
+    enum DiffReviewSheetMode: Identifiable {
+        case task(taskId: String, initialRound: Int?)
+        case workspace(line: String, branch: String)
+
+        var id: String {
+            switch self {
+            case .task(let tid, let r): return "task-\(tid)-\(r ?? 0)"
+            case .workspace(let line, let branch): return "ws-\(line)-\(branch)"
+            }
+        }
+    }
 
     enum RunningSendMode: String, CaseIterable, Identifiable {
         case steer
@@ -346,6 +361,18 @@ struct TaskDetailView: View {
                 await loadDetail()
             }
         }
+        .task(id: detail?.line ?? "") {
+            guard let lineID = detail?.line, !lineID.isEmpty else {
+                lineGitStatus = nil
+                return
+            }
+            lineGitStatus = try? await store.api.fetchLineGitStatus(line: lineID)
+        }
+        .sheet(item: $diffReviewSheetMode) { mode in
+            CodeChangeReviewSheet(mode: mode)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showArtifactsSheet) {
             TaskArtifactsSheet(
                 taskTitle: detail?.title ?? "产物文件",
@@ -475,6 +502,10 @@ struct TaskDetailView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         headerStrip(detail)
 
+                        if (lineGitStatus?.isGit == true && !(lineGitStatus?.branch ?? "").isEmpty) || !detail.turnChanges.isEmpty {
+                            gitAndChangesStrip(detail)
+                        }
+
                         if hiddenHistoryCount > 0 {
                             Button {
                                 Haptics.light()
@@ -600,6 +631,73 @@ struct TaskDetailView: View {
     }
 
     // MARK: - Subviews
+
+    private func gitAndChangesStrip(_ detail: TaskDetail) -> some View {
+        let totalFiles = detail.turnChanges.reduce(0) { $0 + $1.filesCount }
+        let totalAdded = detail.turnChanges.reduce(0) { $0 + $1.added }
+        let totalRemoved = detail.turnChanges.reduce(0) { $0 + $1.removed }
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if let git = lineGitStatus, git.isGit, !git.branch.isEmpty {
+                    Button {
+                        Haptics.light()
+                        diffReviewSheetMode = .workspace(line: detail.line, branch: git.branch)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text(git.branch)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if git.dirty && git.diffFiles > 0 {
+                                Text("· \(git.diffFiles) 改动")
+                                    .font(.caption2)
+                                    .foregroundStyle(VeecoPalette.warn)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(VeecoPalette.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(VeecoPalette.separator, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if totalFiles > 0 {
+                    Button {
+                        Haptics.light()
+                        diffReviewSheetMode = .task(taskId: detail.id, initialRound: detail.turnChanges.last?.round)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(VeecoPalette.info)
+                            Text("\(totalFiles) 个文件变更")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if totalAdded > 0 {
+                                Text("+\(totalAdded)")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(VeecoPalette.ok)
+                            }
+                            if totalRemoved > 0 {
+                                Text("-\(totalRemoved)")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(VeecoPalette.danger)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(VeecoPalette.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(VeecoPalette.separator, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
 
     private func headerStrip(_ detail: TaskDetail) -> some View {
         HStack(spacing: 8) {
@@ -770,53 +868,185 @@ struct TaskDetailView: View {
     }
 
     private func agentQuestionCard(detail: TaskDetail, question: PendingQuestion) -> some View {
-        VeecoCard(borderColor: VeecoPalette.warn.opacity(0.38)) {
+        let promptItems = question.questions.isEmpty
+            ? [QuestionPromptItem(id: "q1", question: question.prompt.isEmpty ? "请确认下一步处理方式" : question.prompt, context: question.context, options: question.optionItems, allowFreeform: question.allowFreeform)]
+            : question.questions
+        let isMulti = promptItems.count > 1
+
+        return VeecoCard(borderColor: VeecoPalette.warn.opacity(0.38)) {
             VStack(alignment: .leading, spacing: 12) {
-                StatusPill(text: "子代理等待你的回复", tone: .warn, showDot: true)
-
-                Text(question.prompt.isEmpty ? "请确认下一步处理方式" : question.prompt)
-                    .font(.subheadline.weight(.medium))
-
-                if !question.options.isEmpty {
-                    VStack(spacing: 8) {
-                        ForEach(Array(question.options.enumerated()), id: \.offset) { idx, opt in
-                            Button {
-                                isFollowupFocused = false
-                                KeyboardHelper.dismiss()
-                                Task { await submitQuestionAnswer(detail: detail, answer: opt, optionIndex: idx) }
-                            } label: {
-                                HStack {
-                                    Text(opt)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.primary)
-                                        .multilineTextAlignment(.leading)
-                                    Spacer()
-                                    Image(systemName: "arrow.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    TextField("输入自定义回复…", text: $customQuestionAnswer)
-                        .font(.subheadline)
-                        .focused($isFollowupFocused)
-                        .padding(.horizontal, 12)
-                        .frame(height: 38)
-                        .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    PrimaryCapsuleButton(title: "回复") {
-                        let txt = customQuestionAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !txt.isEmpty else { return }
+                HStack {
+                    StatusPill(text: isMulti ? "子代理等待你的 \(promptItems.count) 项确认" : "子代理等待你的回复", tone: .warn, showDot: true)
+                    Spacer()
+                    Button("跳过按推荐推进") {
                         isFollowupFocused = false
                         KeyboardHelper.dismiss()
-                        Task { await submitQuestionAnswer(detail: detail, answer: txt, optionIndex: nil) }
+                        Task { await submitQuestionAnswer(detail: detail, answer: "", optionIndex: nil, dismissed: true) }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+
+                if !question.context.isEmpty && promptItems.first?.context != question.context {
+                    Text(question.context)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if !isMulti, let single = promptItems.first {
+                    Text(single.question)
+                        .font(.subheadline.weight(.medium))
+
+                    if !single.options.isEmpty {
+                        VStack(spacing: 8) {
+                            ForEach(Array(single.options.enumerated()), id: \.offset) { idx, opt in
+                                Button {
+                                    isFollowupFocused = false
+                                    KeyboardHelper.dismiss()
+                                    Task { await submitQuestionAnswer(detail: detail, answer: opt.label, optionIndex: idx) }
+                                } label: {
+                                    HStack(alignment: .center, spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                if opt.recommended {
+                                                    Text("推荐")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(VeecoPalette.ok)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(VeecoPalette.ok.opacity(0.14), in: Capsule())
+                                                }
+                                                Text(opt.label)
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(.primary)
+                                                    .multilineTextAlignment(.leading)
+                                            }
+                                            if !opt.detail.isEmpty {
+                                                Text(opt.detail)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .multilineTextAlignment(.leading)
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: "arrow.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if single.allowFreeform {
+                        HStack(spacing: 8) {
+                            TextField("输入自定义回复…", text: $customQuestionAnswer)
+                                .font(.subheadline)
+                                .focused($isFollowupFocused)
+                                .padding(.horizontal, 12)
+                                .frame(height: 38)
+                                .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            PrimaryCapsuleButton(title: "回复") {
+                                let txt = customQuestionAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !txt.isEmpty else { return }
+                                isFollowupFocused = false
+                                KeyboardHelper.dismiss()
+                                Task { await submitQuestionAnswer(detail: detail, answer: txt, optionIndex: nil) }
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(Array(promptItems.enumerated()), id: \.element.id) { qIdx, qItem in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("\(qIdx + 1). \(qItem.question)")
+                                    .font(.subheadline.weight(.medium))
+                                if !qItem.options.isEmpty {
+                                    VStack(spacing: 6) {
+                                        ForEach(Array(qItem.options.enumerated()), id: \.offset) { _, opt in
+                                            let selected = multiQuestionSelections[qItem.id] == opt.label
+                                            Button {
+                                                Haptics.selection()
+                                                multiQuestionSelections[qItem.id] = opt.label
+                                            } label: {
+                                                HStack(alignment: .center, spacing: 8) {
+                                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                                        .font(.subheadline)
+                                                        .foregroundStyle(selected ? VeecoPalette.info : .secondary)
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        HStack(spacing: 6) {
+                                                            if opt.recommended {
+                                                                Text("推荐")
+                                                                    .font(.caption2.weight(.semibold))
+                                                                    .foregroundStyle(VeecoPalette.ok)
+                                                                    .padding(.horizontal, 5)
+                                                                    .padding(.vertical, 1.5)
+                                                                    .background(VeecoPalette.ok.opacity(0.14), in: Capsule())
+                                                            }
+                                                            Text(opt.label)
+                                                                .font(.subheadline)
+                                                                .foregroundStyle(.primary)
+                                                                .multilineTextAlignment(.leading)
+                                                        }
+                                                        if !opt.detail.isEmpty {
+                                                            Text(opt.detail)
+                                                                .font(.caption)
+                                                                .foregroundStyle(.secondary)
+                                                                .multilineTextAlignment(.leading)
+                                                        }
+                                                    }
+                                                    Spacer()
+                                                }
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 8)
+                                                .background(
+                                                    selected ? VeecoPalette.info.opacity(0.10) : Color.primary.opacity(0.045),
+                                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                                if qItem.allowFreeform {
+                                    TextField(
+                                        "或输入第 \(qIdx + 1) 题补充说明…",
+                                        text: Binding(
+                                            get: { multiQuestionSelections[qItem.id] ?? "" },
+                                            set: { multiQuestionSelections[qItem.id] = $0 }
+                                        )
+                                    )
+                                    .font(.footnote)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 34)
+                                    .background(VeecoPalette.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                }
+                            }
+                        }
+
+                        HStack {
+                            Spacer()
+                            let pairs = promptItems.compactMap { qItem -> [String: String]? in
+                                let ans = (multiQuestionSelections[qItem.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !ans.isEmpty else { return nil }
+                                return ["question": qItem.question, "answer": ans]
+                            }
+                            PrimaryCapsuleButton(title: "合并提交回复 (\(pairs.count)/\(promptItems.count))", systemImage: "paperplane.fill") {
+                                guard !pairs.isEmpty else {
+                                    store.showToast("请至少选择或填写一项答复", isError: true)
+                                    return
+                                }
+                                isFollowupFocused = false
+                                KeyboardHelper.dismiss()
+                                Task {
+                                    await submitQuestionAnswer(detail: detail, answer: "", optionIndex: nil, answers: pairs)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1467,12 +1697,26 @@ struct TaskDetailView: View {
         return ""
     }
 
-    private func submitQuestionAnswer(detail: TaskDetail, answer: String, optionIndex: Int?) async {
+    private func submitQuestionAnswer(
+        detail: TaskDetail,
+        answer: String,
+        optionIndex: Int?,
+        answers: [[String: String]]? = nil,
+        dismissed: Bool = false
+    ) async {
         do {
-            try await store.api.answerQuestion(taskId: detail.id, answer: answer, optionIndex: optionIndex, revision: detail.revision)
+            try await store.api.answerQuestion(
+                taskId: detail.id,
+                answer: answer,
+                optionIndex: optionIndex,
+                revision: detail.revision,
+                answers: answers,
+                dismissed: dismissed
+            )
             customQuestionAnswer = ""
+            multiQuestionSelections = [:]
             Haptics.success()
-            store.showToast("已回复并恢复任务执行")
+            store.showToast(dismissed ? "已跳过并按推荐继续执行" : "已回复并恢复任务执行")
             await refreshDetailAndStore()
         } catch {
             Haptics.error()
@@ -1900,6 +2144,203 @@ private struct TaskStepsSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Read-Only Code Change & Working Tree Diff Review Sheet
+
+private struct CodeChangeReviewSheet: View {
+    let mode: TaskDetailView.DiffReviewSheetMode
+    @Environment(WorkbenchStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var review: CodeChangeReview?
+    @State private var selectedRound: String = ""
+    @State private var isLoading = true
+    @State private var errorMsg = ""
+
+    private var sheetTitle: String {
+        switch mode {
+        case .task: return "代码改动 Review"
+        case .workspace(_, let branch): return branch.isEmpty ? "工作区未提交改动" : "分支 \(branch) 改动"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading && review == nil {
+                    ProgressView("加载代码改动…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(VeecoPalette.canvas)
+                } else if let review {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 8) {
+                                if !review.branch.isEmpty {
+                                    Label(review.branch, systemImage: "arrow.triangle.branch")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text("\(review.filesCount) 文件")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                if review.added > 0 {
+                                    Text("+\(review.added)")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(VeecoPalette.ok)
+                                }
+                                if review.removed > 0 {
+                                    Text("-\(review.removed)")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(VeecoPalette.danger)
+                                }
+                                Spacer()
+                            }
+
+                            if review.rounds.count > 1 {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        roundChip(label: "全部轮次", value: "all")
+                                        ForEach(review.rounds) { rnd in
+                                            roundChip(label: "第 \(rnd.round) 轮 (\(rnd.filesCount))", value: "\(rnd.round)")
+                                        }
+                                    }
+                                }
+                            }
+
+                            if review.files.isEmpty {
+                                ContentUnavailableView("当前无代码文件变更", systemImage: "checkmark.circle")
+                                    .padding(.top, 24)
+                            } else {
+                                ForEach(review.files) { file in
+                                    fileDiffCard(file)
+                                }
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .background(VeecoPalette.canvas)
+                } else {
+                    ContentUnavailableView {
+                        Label("暂无代码改动记录", systemImage: "doc.text.magnifyingglass")
+                    } description: {
+                        Text(errorMsg.isEmpty ? "未检索到可用变更" : errorMsg)
+                    }
+                }
+            }
+            .navigationTitle(sheetTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .task {
+                if case .task(_, let initialRound) = mode, let r = initialRound {
+                    selectedRound = "\(r)"
+                }
+                await loadReview()
+            }
+        }
+    }
+
+    private func roundChip(label: String, value: String) -> some View {
+        let active = selectedRound == value || (selectedRound.isEmpty && value == "all")
+        return Button {
+            Haptics.selection()
+            selectedRound = value
+            Task { await loadReview() }
+        } label: {
+            Text(label)
+                .font(.caption.weight(active ? .semibold : .medium))
+                .foregroundStyle(active ? Color(.systemBackground) : .primary)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(active ? Color.primary : Color.primary.opacity(0.06), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func fileDiffCard(_ file: CodeChangeFile) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(file.status)
+                    .font(.caption2.weight(.bold).monospaced())
+                    .foregroundStyle(file.status == "D" ? VeecoPalette.danger : (file.status == "A" ? VeecoPalette.ok : VeecoPalette.info))
+                    .frame(width: 18)
+                Text(file.path)
+                    .font(.caption.weight(.semibold).monospaced())
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer()
+                if file.added > 0 {
+                    Text("+\(file.added)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(VeecoPalette.ok)
+                }
+                if file.removed > 0 {
+                    Text("-\(file.removed)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(VeecoPalette.danger)
+                }
+            }
+
+            if file.binary {
+                Text("二进制文件（略过文本预览）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if !file.hunks.isEmpty {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
+                            Text(hunk.header)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(VeecoPalette.info)
+                                .padding(.vertical, 3)
+                            ForEach(Array(hunk.lines.prefix(200).enumerated()), id: \.offset) { _, line in
+                                let prefix = line.type == "add" ? "+" : (line.type == "del" ? "-" : " ")
+                                let lineBg: Color = line.type == "add"
+                                    ? VeecoPalette.ok.opacity(0.11)
+                                    : (line.type == "del" ? VeecoPalette.danger.opacity(0.11) : .clear)
+                                Text("\(prefix)\(line.text)")
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(line.type == "del" ? VeecoPalette.danger : (line.type == "add" ? VeecoPalette.ok : .primary))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(lineBg)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(8)
+                .background(VeecoPalette.cmdStripBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(12)
+        .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(VeecoPalette.separator, lineWidth: 0.7)
+        )
+    }
+
+    private func loadReview() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            switch mode {
+            case .task(let tid, _):
+                review = try await store.api.fetchTaskChangeReview(taskId: tid, round: selectedRound)
+            case .workspace(let line, _):
+                review = try await store.api.fetchLineWorkingTreeDiff(line: line)
+            }
+            errorMsg = ""
+        } catch {
+            errorMsg = error.localizedDescription
         }
     }
 }

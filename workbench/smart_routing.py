@@ -6,6 +6,14 @@ from .store import now, one, rows
 
 ROUTING_STRATEGIES = ("quality", "balanced", "fast")
 ROUTING_LANE_KEYS = ("computer_use", "code", "analysis", "quick")
+TASK_DISPATCH_META_PREFIX = "task_dispatch:"
+
+DISPATCH_TIERS = {
+    "L0": {"label": "极速直出", "short_label": "L0 极速"},
+    "L1": {"label": "单体追踪", "short_label": "L1 单体"},
+    "L2": {"label": "双步闭环", "short_label": "L2 双步"},
+    "L3": {"label": "完整编排", "short_label": "L3 编排"},
+}
 
 AGENT_CAPABILITIES = {
     "antigravity": {
@@ -14,7 +22,7 @@ AGENT_CAPABILITIES = {
         "is_model": False,
         "quality_tier": 3,
         "speed_tier": 2,
-        "affinity": {"browser": 1.0, "vision": 0.95, "analysis": 0.88, "code": 0.72, "quick": 0.72},
+        "affinity": {"browser": 1.0, "vision": 0.95, "analysis": 0.80, "code": 0.72, "quick": 0.72},
     },
     "codex": {
         "label": "Codex",
@@ -22,7 +30,7 @@ AGENT_CAPABILITIES = {
         "is_model": False,
         "quality_tier": 3,
         "speed_tier": 2,
-        "affinity": {"code": 1.0, "analysis": 0.75, "vision": 0.70, "browser": 0.50, "quick": 0.75},
+        "affinity": {"code": 1.0, "analysis": 0.80, "vision": 0.70, "browser": 0.50, "quick": 0.75},
     },
     "claude": {
         "label": "Claude Code",
@@ -111,7 +119,28 @@ _BROWSER_RE = re.compile(
     re.I,
 )
 _CODE_RE = re.compile(
-    r"(代码|接口|单测|测试|报错|修复|重构|脚本|编译|部署|数据库|\bsql\b|\bapi\b|\bbug\b|\bgit\b|\bpr\b|\bcommit\b|\btest\b|pytest|unittest|python|react|node)",
+    r"(代码|接口|单测|测试|报错|修复|重构|脚本|编译|部署|数据库|实际做修改|改一下|修一下|排查|调试|联调|初步验收|"
+    r"\bsql\b|\bapi\b|\bbug\b|\bgit\b|\bpr\b|\bcommit\b|\btest\b|pytest|unittest|python|react|node)",
+    re.I,
+)
+_L2_VERIFY_RE = re.compile(
+    r"(独立验收|初步验收|验收|复核|交叉验证|回归测试|单元测试|集成测试|补单测|重构|多文件|核心链路|"
+    r"设计(?:并且|并|和)?实现|方案.{0,6}实现|"
+    r"数据库|迁移|权限|支付|安全|上线|发布|改造|\b(?:refactor|verify|review|migration|security|release)\b)",
+    re.I,
+)
+_RESEARCH_L2_VERIFY_RE = re.compile(
+    r"(独立验收|初步验收|交叉验证|复核|核验|核对证据|回归测试|做验收|帮我验收|验收一下|严格验收|\b(?:verify|cross[- ]?check|audit)\b)",
+    re.I,
+)
+_RESEARCH_L2_RE = re.compile(
+    r"(调研报告|分析报告|评估报告|趋势报告|行业报告|研究报告|方案评估|综述|横向对比|对比分析|多源|系统调研|市场调研|行业分析|趋势分析|数据汇总|前两页)",
+    re.I,
+)
+_NODE_PROMPT_PREFIX_RE = re.compile(r"^\[节点(?:追问|插话)\s*·\s*[^\]]+\]\s*")
+_L3_ORCH_RE = re.compile(
+    r"(全链路|跨端|跨仓|多端同步|多模块|架构重构|架构升级|从零搭建|完整系统|分阶段|并行调研|多目标|并发拆解|"
+    r"调研.{0,8}设计.{0,8}(?:研发|开发|实现)|\b(?:end-to-end|multi-repo|cross-platform|architecture)\b)",
     re.I,
 )
 _ANALYSIS_RE = re.compile(
@@ -447,8 +476,9 @@ def classify_task_features(
     flow: str = "brief",
     has_attachments: bool = False,
     task_mode: str = "full",
+    suggested_domain: str = "",
 ) -> dict:
-    """Deterministic zero-latency task feature classifier."""
+    """Deterministic zero-latency task feature classifier (honors lightweight multimodal router domain when present)."""
     clean = str(text or "").strip()
     signals: list[str] = []
     if task_mode == "computer_use":
@@ -472,6 +502,26 @@ def classify_task_features(
     if flow == "quick" or _QUICK_RE.match(clean) or (_SIMPLE_QA_RE.search(clean) and not has_code and not has_browser):
         signals.append("轻量直出")
         return {"domain": "quick", "complexity": "quick", "signals": signals}
+    clean_sug_dom = str(suggested_domain or "").strip().lower()
+    if clean_sug_dom in ("browser", "vision", "code", "analysis", "quick"):
+        signals.append("图文模型语义判域")
+        if clean_sug_dom == "quick" and not has_attachments:
+            return {"domain": "quick", "complexity": "quick", "signals": signals}
+        if clean_sug_dom == "browser":
+            return {"domain": "browser", "complexity": "deep" if len(clean) > 40 else "standard", "signals": signals}
+        if clean_sug_dom == "code":
+            comp = "deep" if (flow == "build" or len(clean) > 70) else "standard"
+            return {"domain": "code", "complexity": comp, "signals": signals}
+        if clean_sug_dom == "vision":
+            return {"domain": "vision", "complexity": "standard", "signals": signals}
+        if clean_sug_dom == "analysis":
+            comp = "deep" if (flow in ("build", "research") or len(clean) > 80) else "standard"
+            return {"domain": "analysis", "complexity": comp, "signals": signals}
+    if not has_attachments and not has_browser:
+        from . import store as _store_mod
+        if _store_mod.is_readonly_progress_query("", clean, has_attachments=has_attachments, exec_mode=task_mode):
+            signals.append("只读进展速查")
+            return {"domain": "quick", "complexity": "quick", "signals": signals}
     if has_browser:
         return {"domain": "browser", "complexity": "deep" if len(clean) > 40 else "standard", "signals": signals}
     if has_attachments:
@@ -486,6 +536,270 @@ def classify_task_features(
         signals.append("短句问答")
         return {"domain": "quick", "complexity": "quick", "signals": signals}
     return {"domain": "analysis", "complexity": "standard", "signals": signals or ["通用任务"]}
+
+
+def _effective_dispatch_text(text: str) -> str:
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    lines = [_NODE_PROMPT_PREFIX_RE.sub("", ln.strip()).strip() for ln in raw.splitlines() if ln.strip()]
+    lines = [ln for ln in lines if ln]
+    if len(lines) >= 2:
+        first_probe = lines[0].rstrip("….").strip()
+        if len(first_probe) >= 8 and lines[1].startswith(first_probe):
+            lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
+def classify_dispatch_tier(
+    text: str,
+    *,
+    flow: str = "brief",
+    has_attachments: bool = False,
+    task_mode: str = "full",
+    has_target: bool = False,
+    is_direct_model: bool = False,
+    has_repo_context: bool = False,
+    explicit_flow: bool = False,
+    phases: list[str] | None = None,
+    suggested_tier: str = "",
+    suggested_reason: str = "",
+    suggested_domain: str = "",
+) -> dict:
+    """Classify a task into L0–L3 adaptive dispatch tiers without over-splitting."""
+    clean = _effective_dispatch_text(text)
+    clean_flow = str(flow or "brief").strip().lower() or "brief"
+    feat = classify_task_features(
+        clean,
+        flow=clean_flow,
+        has_attachments=has_attachments,
+        task_mode=task_mode,
+        suggested_domain=suggested_domain,
+    )
+    domain = feat["domain"]
+    domain_label = DOMAIN_LABELS.get(domain, "常规任务")
+    complexity = feat["complexity"]
+    signals = list(feat.get("signals") or [])
+    if has_repo_context and "绑定代码仓" not in signals:
+        signals.append("绑定代码仓")
+    if has_target and "外部交付目标" not in signals:
+        signals.append("外部交付目标")
+
+    def _pack(tier: str, rec_phases: list[str], *, shadow_steps: bool, cross_review: bool, reason: str) -> dict:
+        meta = DISPATCH_TIERS.get(tier, DISPATCH_TIERS["L1"])
+        return {
+            "tier": tier,
+            "label": meta["label"],
+            "short_label": meta["short_label"],
+            "domain": domain,
+            "domain_label": domain_label,
+            "complexity": complexity,
+            "phases": list(rec_phases),
+            "shadow_steps": bool(shadow_steps),
+            "cross_review": bool(cross_review),
+            "reason": reason,
+            "signals": signals,
+        }
+
+    if clean_flow == "archive":
+        return _pack(
+            "L1",
+            ["整理原文", "核对原文"],
+            shadow_steps=False,
+            cross_review=False,
+            reason="原文归档 · 逐字校验",
+        )
+
+    if (
+        clean_flow == "quick"
+        or is_direct_model
+        or (domain == "quick" and not has_attachments and not has_target and not explicit_flow and task_mode != "computer_use")
+    ):
+        return _pack(
+            "L0",
+            ["直接回复"],
+            shadow_steps=False,
+            cross_review=False,
+            reason="轻问答直出 · 零额外编排开销",
+        )
+
+    # Honor explicitly supplied multi-phase structure (e.g., approved plan or custom workflow)
+    explicit_phases = [str(p).strip() for p in (phases or []) if str(p).strip()]
+    if len(explicit_phases) >= 3:
+        return _pack(
+            "L3",
+            explicit_phases,
+            shadow_steps=True,
+            cross_review=True,
+            reason=f"{domain_label} · {len(explicit_phases)} 阶段完整编排",
+        )
+    if len(explicit_phases) == 2:
+        return _pack(
+            "L2",
+            explicit_phases,
+            shadow_steps=True,
+            cross_review=True,
+            reason=f"{domain_label} · 双步执行与独立验收",
+        )
+
+    # Honor lightweight multimodal/semantic router tier recommendation when provided on auto-flow tasks
+    clean_sug_tier = str(suggested_tier or "").strip().upper()
+    if not explicit_flow and clean_sug_tier in ("L1", "L2", "L3"):
+        sug_note = str(suggested_reason or "").strip()
+        if clean_sug_tier == "L3":
+            signals.append("图文模型综合判为多阶段")
+            rec_p = (
+                ["调研", "设计", "研发", "测试与验收"]
+                if clean_flow == "build"
+                else (["调研", "撰写报告", "验收"] if clean_flow == "research" else ["思考规划", "交付草稿", "验收"])
+            )
+            return _pack(
+                "L3",
+                rec_p,
+                shadow_steps=True,
+                cross_review=True,
+                reason=f"{domain_label} · {sug_note or '多阶段完整编排'}",
+            )
+        if clean_sug_tier == "L2":
+            signals.append("图文模型判需独立验收")
+            rec_p = (
+                ["研发与实现", "独立验收"]
+                if clean_flow == "build"
+                else (["调研", "独立验收"] if clean_flow == "research" else ["交付草稿", "验收"])
+            )
+            return _pack(
+                "L2",
+                rec_p,
+                shadow_steps=True,
+                cross_review=True,
+                reason=f"{domain_label} · {sug_note or '执行 + 独立交叉验收'}",
+            )
+        if clean_sug_tier == "L1" and not has_target:
+            signals.append("图文模型判为单体直跑")
+            return _pack(
+                "L1",
+                ["直接回复"],
+                shadow_steps=True,
+                cross_review=False,
+                reason=f"{domain_label} · {sug_note or '单轮高速执行 + 旁路步骤追踪'}",
+            )
+
+    line_count = len([ln for ln in clean.splitlines() if ln.strip()])
+    has_l3_signal = bool(
+        _L3_ORCH_RE.search(clean)
+        or (clean_flow == "build" and (len(clean) >= 240 or line_count >= 5))
+        or (clean_flow == "research" and (len(clean) >= 160 or re.search(r"竞品|多维度|全景|深度调研|对比.{0,12}(?:款|个|家)", clean)))
+    )
+    if has_l3_signal:
+        signals.append("高复杂度/多模块")
+        rec_p = (
+            ["调研", "设计", "研发", "测试与验收"]
+            if clean_flow == "build"
+            else (["调研", "撰写报告", "验收"] if clean_flow == "research" else ["思考规划", "交付草稿", "验收"])
+        )
+        return _pack(
+            "L3",
+            rec_p,
+            shadow_steps=True,
+            cross_review=True,
+            reason=f"{domain_label} · 复杂任务启用多阶段编排",
+        )
+
+    if clean_flow == "research":
+        has_l2_signal = bool(
+            has_target
+            or _RESEARCH_L2_VERIFY_RE.search(clean)
+            or _RESEARCH_L2_RE.search(clean)
+            or len(clean) >= 120
+            or line_count >= 4
+        )
+    else:
+        has_l2_signal = bool(
+            has_target
+            or _L2_VERIFY_RE.search(clean)
+        )
+    if has_l2_signal:
+        signals.append("需独立验收/复核")
+        if clean_flow == "build":
+            rec_p = ["研发与实现", "独立验收"]
+        elif clean_flow == "research":
+            rec_p = ["调研", "独立验收"]
+        else:
+            rec_p = ["交付草稿", "验收"]
+        return _pack(
+            "L2",
+            rec_p,
+            shadow_steps=True,
+            cross_review=True,
+            reason=f"{domain_label} · 执行 + 独立交叉验收",
+        )
+
+    return _pack(
+        "L1",
+        ["直接回复"],
+        shadow_steps=True,
+        cross_review=False,
+        reason=f"{domain_label} · 单轮高速执行 + 旁路步骤追踪",
+    )
+
+
+def save_task_dispatch(db, tid: str, info: dict) -> dict | None:
+    clean_id = str(tid or "").strip()
+    if not clean_id or not isinstance(info, dict):
+        return None
+    tier = str(info.get("tier") or "L1").upper()
+    if tier not in DISPATCH_TIERS:
+        tier = "L1"
+    meta = DISPATCH_TIERS[tier]
+    rec = {
+        "tier": tier,
+        "label": str(info.get("label") or meta["label"])[:32],
+        "short_label": str(info.get("short_label") or meta["short_label"])[:24],
+        "domain": str(info.get("domain") or "analysis")[:32],
+        "domain_label": str(info.get("domain_label") or DOMAIN_LABELS.get(str(info.get("domain") or ""), "常规任务"))[:32],
+        "agent": str(info.get("agent") or "")[:64],
+        "reason": str(info.get("reason") or "")[:160],
+        "shadow_steps": bool(info.get("shadow_steps", tier != "L0")),
+        "cross_review": bool(info.get("cross_review", tier in ("L2", "L3"))),
+        "signals": [str(s)[:32] for s in (info.get("signals") or [])[:6] if str(s or "").strip()],
+        "updated_at": int(info.get("updated_at") or now()),
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (f"{TASK_DISPATCH_META_PREFIX}{clean_id}", json.dumps(rec, ensure_ascii=False)),
+    )
+    return rec
+
+
+def get_task_dispatch(db, tid: str) -> dict | None:
+    clean_id = str(tid or "").strip()
+    if not clean_id:
+        return None
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"{TASK_DISPATCH_META_PREFIX}{clean_id}",)).fetchone()
+    if not row or not row["value"]:
+        return None
+    try:
+        parsed = json.loads(row["value"])
+        return parsed if isinstance(parsed, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def task_dispatch_map(db) -> dict[str, dict]:
+    from .store import meta_prefix_rows
+    out: dict[str, dict] = {}
+    for row in meta_prefix_rows(db, TASK_DISPATCH_META_PREFIX):
+        key = str(row.get("key") or "")
+        tid = key[len(TASK_DISPATCH_META_PREFIX):].strip()
+        if not tid or not row.get("value"):
+            continue
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict):
+                out[tid] = parsed
+        except (ValueError, TypeError):
+            continue
+    return out
 
 
 def _detect_mentioned_agents(clause: str, pool: set[str] | None = None) -> list[str]:
@@ -755,6 +1069,8 @@ def resolve_route(
     task_mode: str = "full",
     routing_policy: dict | None = None,
     stage_spec: dict | None = None,
+    exclude_runner: str = "",
+    suggested_domain: str = "",
 ) -> dict:
     """Resolve the best agent/model for a stage using hard constraints + role/lane + smart scoring."""
     pool_set = {a for a in (pool or set()) if a and a != "local"}
@@ -768,7 +1084,13 @@ def resolve_route(
     nl_pref = str(policy.get("nl_preference") or "").strip()
     lane_ov = policy.get("lane_overrides") if isinstance(policy.get("lane_overrides"), dict) else {}
 
-    feat = classify_task_features(text, flow=flow, has_attachments=has_attachments, task_mode=task_mode)
+    feat = classify_task_features(
+        text,
+        flow=flow,
+        has_attachments=has_attachments,
+        task_mode=task_mode,
+        suggested_domain=suggested_domain,
+    )
     domain = feat["domain"]
     complexity = feat["complexity"]
     lane_key = _domain_to_lane_key(domain)
@@ -849,19 +1171,18 @@ def resolve_route(
                 lbl = _agent_capability_profile(fb).get("label", fb)
                 return {"agent": fb, "domain": domain, "complexity": complexity, "reason": f"主执行不可用，顺延备选 → {lbl}", "matched_pref": ""}
 
-    # 3) Default deterministic priority (Agent first -> Cloud Model -> Local Model)
-    # Hard capability gate: computer_use / visual attachments require a Cua/vision-capable agent when available.
+    # 3) Capability-aware default smart scoring (affinity + historical success + availability + cross-review diversity)
     candidates = _candidate_order(pool_set, db=db, policy=policy)
     parsed_nl = parse_nl_preference(nl_pref, pool_set)
     override_scores = load_domain_override_scores(db, line, domain)
-    has_active_smart_bias = (
-        strategy != "balanced"
-        or bool(nl_pref)
-        or bool(override_scores)
-        or any(str(v or "auto") != "auto" for v in lane_ov.values())
-    )
-    if not has_active_smart_bias and mode == "auto":
-        if (task_mode == "computer_use" or has_attachments) and "antigravity" in pool_set:
+    # Hard capability gate: computer_use / visual attachments prefer CUA/vision-capable Antigravity unless NL/model domain overrides.
+    if (
+        not nl_pref
+        and not override_scores
+        and (task_mode == "computer_use" or (has_attachments and str(suggested_domain or "").strip().lower() not in ("code", "analysis")))
+        and "antigravity" in pool_set
+    ):
+        if not (stage_kind == "review" and exclude_runner == "antigravity" and len(candidates) > 1):
             return {
                 "agent": "antigravity",
                 "domain": domain,
@@ -869,24 +1190,6 @@ def resolve_route(
                 "reason": "桌面操控 / 视觉附件硬能力匹配 → Antigravity",
                 "matched_pref": "",
             }
-        non_local = [a for a in candidates if not _is_local_model_id(a, db)]
-        primary_pool = non_local if non_local else candidates
-        idle_pool = [a for a in primary_pool if a not in peers]
-        picked = idle_pool[0] if idle_pool else primary_pool[0]
-        lbl = _agent_capability_profile(picked).get("label", picked)
-        is_model_pick = str(picked).startswith("model:")
-        reason = (
-            f"默认调度 · 列表首个可用 Agent → {lbl}"
-            if not is_model_pick
-            else (f"默认调度 · 无可用 Agent，使用首个模型 → {lbl}")
-        )
-        return {
-            "agent": picked,
-            "domain": domain,
-            "complexity": complexity,
-            "reason": reason,
-            "matched_pref": "",
-        }
 
     obs_rates = _observation_rates(db, line, flow, stage, candidates)
     dom_boosts = parsed_nl["domain_boosts"].get(domain, {})
@@ -898,12 +1201,24 @@ def resolve_route(
         from . import custom_agents
         custom_agents_map = {a["id"]: a for a in custom_agents.list_custom_agents(db)}
 
+    clean_excl = str(exclude_runner or "").strip()
+    has_non_excluded = bool(
+        clean_excl
+        and any(a != clean_excl and not _is_local_model_id(a, db) for a in candidates)
+    )
+    has_domain_signal = bool(
+        (feat.get("signals") and feat["signals"] != ["通用任务"])
+        or strategy != "balanced"
+        or nl_pref
+        or override_scores
+        or stage_kind == "review"
+    )
     best_agent = candidates[0]
     best_score = -999.0
     best_reason = ""
     for idx, aid in enumerate(candidates):
         cap = _agent_capability_profile(aid, custom_agents_map)
-        aff = float(cap.get("affinity", {}).get(domain, 0.6))
+        aff = float(cap.get("affinity", {}).get(domain, 0.6)) if has_domain_signal else 0.75
         q_norm = float(cap.get("quality_tier", 2)) / 3.0
         s_norm = float(cap.get("speed_tier", 2)) / 3.0
         if strategy == "quality":
@@ -916,15 +1231,22 @@ def resolve_route(
         nl_bonus = float(dom_boosts.get(aid, 0.0)) + float(st_boosts.get(aid, 0.0)) - float(penalties.get(aid, 0.0))
         obs_bonus = (obs_rates.get(aid, 0.66) - 0.66) * 0.45
         learn_bonus = float(override_scores.get(aid, 0.0))
+        # Prefer full CLI agents over bare model:* wrappers for code/browser/vision tasks unless NL/learn overrides
+        is_cli_agent = not bool(cap.get("is_model"))
+        cli_domain_bonus = 0.22 if (has_domain_signal and is_cli_agent and domain in ("code", "browser", "vision") and nl_bonus <= 0.0) else 0.0
+        # L2/L3 heterogeneous cross-review: penalize repeating the exact same engine on review stage
+        cross_rev_penalty = -0.65 if (stage_kind == "review" and has_non_excluded and aid == clean_excl and nl_bonus <= 0.0) else 0.0
         peer_penalty = -0.95 if (aid in peers and len(candidates) > 1) else 0.0
         local_penalty = -0.85 if (_is_local_model_id(aid, db) and nl_bonus <= 0.0 and len(candidates) > 1) else 0.0
-        tie_eps = -idx * 0.0001
-        total = aff + tier_score + nl_bonus + obs_bonus + learn_bonus + peer_penalty + local_penalty + tie_eps
+        tie_eps = -idx * 0.005
+        total = aff + tier_score + nl_bonus + obs_bonus + learn_bonus + cli_domain_bonus + cross_rev_penalty + peer_penalty + local_penalty + tie_eps
         if total > best_score:
             best_score = total
             best_agent = aid
             parts = [DOMAIN_LABELS.get(domain, domain)]
-            if nl_bonus > 0.2:
+            if stage_kind == "review" and has_non_excluded and aid != clean_excl:
+                parts.append("异构交叉验收")
+            elif nl_bonus > 0.2:
                 parts.append("命中自然语言偏好")
             elif learn_bonus > 0.1:
                 parts.append("沿用历史改派偏好")

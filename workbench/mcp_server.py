@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-from . import goals_plans, knowledge, mcp_hub, schedules, workflows
+from . import goals_plans, knowledge, mcp_hub, schedules, team, workflows
 from .agents import available as available_agents, computer_use_capabilities, validate_computer_use_assignment
 from .store import AGENTS, FLOWS, Problem, Store, create_candidate, now, one, rows, uid
 
@@ -52,8 +52,10 @@ def get_proposal(db, proposal_id: str) -> dict:
 
 
 def list_proposals(db, *, limit: int = 80) -> dict[str, dict]:
+    from .store import meta_prefix_rows
+
     out: list[dict] = []
-    for r in rows(db, "SELECT value FROM meta WHERE key LIKE ?", (_PROPOSAL_PREFIX + "%",)):
+    for r in meta_prefix_rows(db, _PROPOSAL_PREFIX, columns="value"):
         try:
             parsed = json.loads(r["value"] or "{}")
             if isinstance(parsed, dict) and parsed.get("id"):
@@ -587,6 +589,38 @@ class ScopedToolbox:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_org_directory",
+                    "description": "查询当前组织共享工作线所属团队的本地职能目录与成员名片（仅在已绑定组织共享线时可用，只读）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string", "description": "可选：按职能关键词或成员名过滤"},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "veeco_ask_peer",
+                    "description": "向当前共享工作线所属组织的指定职能或同事发起脱敏 A2A 异步询问（个人私有线不可用，自动脱敏并按策略进入待确认或发件箱）。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "target_capability": {"type": "string", "description": "目标职能 slug（如 order-settlement）"},
+                            "target_member_id": {"type": "string", "description": "可选：显式指定的目标成员 ID"},
+                            "question": {"type": "string", "description": "明确、脱敏后的核心问题"},
+                            "context_summary": {"type": "string", "description": "最小必要背景摘要（禁止含本地路径/凭据）"},
+                            "urgency": {"type": "string", "enum": ["blocking", "normal", "low"]},
+                            "task_id": {"type": "string", "description": "可选：需要挂起等待回复的本地任务 ID"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
         ]
 
     def _add_card(self, kind: str, item_id: str = "", note: str = ""):
@@ -629,7 +663,85 @@ class ScopedToolbox:
                 str(args.get("item_id") or ""),
                 str(args.get("note") or ""),
             )
+        if name == "veeco_org_directory":
+            return self._veeco_org_directory(str(args.get("query") or ""))
+        if name == "veeco_ask_peer":
+            return self._veeco_ask_peer(args)
         raise Problem(f"未授权的工具调用：{name}", 403)
+
+    def _veeco_org_directory(self, query: str = "") -> dict:
+        line_id = self.line or "personal"
+        with self.store.read() as db:
+            binding = team.get_line_team_binding(db, line_id)
+            if binding.get("share_scope") != "org_shared" or not binding.get("org_id"):
+                return {
+                    "bound": False,
+                    "line": line_id,
+                    "note": "当前工作线为个人私有线，未绑定组织共享线，无法检索团队目录。",
+                    "capabilities": [],
+                    "members": [],
+                }
+            directory = team.list_directory(db, binding["org_id"])
+        q = str(query or "").strip().lower()
+        caps = directory.get("capabilities") or []
+        mems = directory.get("members") or []
+        if q:
+            caps = [
+                c for c in caps
+                if q in str(c.get("slug") or "").lower()
+                or q in str(c.get("title") or "").lower()
+                or q in str(c.get("description") or "").lower()
+                or any(q in str(k).lower() for k in (c.get("keywords") or []))
+            ]
+            mems = [
+                m for m in mems
+                if q in str(m.get("display_name") or "").lower()
+                or q in str(m.get("user_handle") or "").lower()
+            ]
+        return {
+            "bound": True,
+            "org_id": binding["org_id"],
+            "org_name": binding.get("org_name") or "",
+            "shared_line_id": binding.get("shared_line_id") or "",
+            "capabilities": caps[:20],
+            "members": [
+                {
+                    "id": m.get("id"),
+                    "display_name": m.get("display_name"),
+                    "user_handle": m.get("user_handle"),
+                    "member_kind": m.get("member_kind"),
+                    "availability": m.get("availability"),
+                    "online": m.get("online"),
+                }
+                for m in mems[:30]
+            ],
+        }
+
+    def _veeco_ask_peer(self, args: dict) -> dict:
+        line_id = self.line or "personal"
+        with self.store.tx() as db:
+            inq = team.create_outbound_inquiry(
+                db,
+                line_id=line_id,
+                source_task_id=str(args.get("task_id") or ""),
+                target_capability=str(args.get("target_capability") or ""),
+                target_member_id=str(args.get("target_member_id") or ""),
+                question=str(args.get("question") or ""),
+                context_summary=str(args.get("context_summary") or ""),
+                urgency=str(args.get("urgency") or "blocking"),
+            )
+        from . import team_client
+        team_client.wake_team_sync()
+        return {
+            "inquiry_id": inq["id"],
+            "status": inq["status"],
+            "deadline_at": inq["deadline_at"],
+            "note": (
+                "已生成脱敏跨人询问草稿，待本机用户一键确认发送。"
+                if inq["status"] == "draft_confirm"
+                else "已入队发送至 Org Hub，待对方同事拍板后自动唤醒任务。"
+            ),
+        }
 
     def _scope_sql(self, col: str = "line"):
         if self.line:

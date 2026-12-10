@@ -486,10 +486,10 @@ def read_goal_propose_context(db, store_root: Path | str | None, data: dict) -> 
     auto_sched = bool(data.get("auto_schedule_review", bool(due)))
     lctx = line_context.build_prompt_context(db, target_line, include_excerpts=False)
     recent_goals = rows(db, "SELECT id,title FROM goals WHERE line=? ORDER BY rowid DESC LIMIT 5", (target_line,))
-    active_prov = providers.resolve_active_provider(db, store_root)
+    active_prov = providers.resolve_background_provider(db, store_root)
     fast_prov = active_prov if (active_prov and active_prov.get("key_configured")) else None
     ds_row = next((p for p in providers.list_providers(db, store_root).get("items", []) if p["id"] == "deepseek"), None)
-    has_ds = bool(ds_row and ds_row.get("manually_configured") and ds_row.get("key_configured"))
+    has_ds = bool(ds_row and ds_row.get("manually_configured") and ds_row.get("ready") and ds_row.get("worker_enabled") and ds_row.get("key_configured"))
     return {
         "line": target_line,
         "line_name": line_row["name"],
@@ -1114,6 +1114,11 @@ def goal_action(db, data: dict) -> dict:
                 (stamp, tid),
             )
             event(db, tid, "pause", "所属长期目标已暂停")
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", tid)
+            except Exception:
+                pass
             cancel_ids.append(tid)
         db.execute(
             "UPDATE goal_specs SET status='paused',summary='已暂停推进',revision=revision+1,updated=? WHERE goal=?",
@@ -1132,6 +1137,11 @@ def goal_action(db, data: dict) -> dict:
                 (stamp, row["id"]),
             )
             event(db, row["id"], "resume", "恢复长期目标推进")
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", row["id"])
+            except Exception:
+                pass
         if not paused_tasks:
             milestones = _safe_json_loads(spec["milestones_json"], [])
             next_idx = next(
@@ -1361,6 +1371,11 @@ def on_plan_stage_finished(db, tid: str, output: str) -> None:
         (stamp, tid),
     )
     event(db, tid, "plan_ready", parsed["summary"])
+    try:
+        from . import work_tracks
+        work_tracks.auto_sync_entity(db, "task", tid)
+    except Exception:
+        pass
 
 
 def _row_to_plan_dict(row, fallback_title: str = "") -> dict:
@@ -1449,6 +1464,11 @@ def confirm_task_plan(db, data: dict) -> dict:
             (stamp, tid),
         )
         event(db, tid, "plan_cancelled", "用户取消了当前执行方案")
+        try:
+            from . import work_tracks
+            work_tracks.auto_sync_entity(db, "task", tid)
+        except Exception:
+            pass
     elif decision == "revise":
         note = str(data.get("user_note") or data.get("feedback") or "").strip()[:2000]
         if not note:
@@ -1458,12 +1478,18 @@ def confirm_task_plan(db, data: dict) -> dict:
             (note, stamp, tid),
         )
         db.execute("DELETE FROM steps WHERE task=? AND stage=0", (tid,))
+        db.execute("DELETE FROM meta WHERE key=?", (f"task_question:{tid}",))
         db.execute(
             "UPDATE tasks SET status='queued',stage=0,reason='',wake=0,lease='',tries=0,updated=? WHERE id=?",
             (stamp, tid),
         )
         event(db, tid, "material", f"方案修订意见：{note}")
         event(db, tid, "plan_revised", note)
+        try:
+            from . import work_tracks
+            work_tracks.auto_sync_entity(db, "task", tid)
+        except Exception:
+            pass
     else:
         if plan["status"] not in ("awaiting_confirm", "planning", "revising"):
             raise Problem("当前方案状态无需重复批准", 409)
@@ -1520,10 +1546,16 @@ def confirm_task_plan(db, data: dict) -> dict:
         event(db, tid, "material", compiled)
         event(db, tid, "plan_approved", plan["summary"] or "已批准执行方案")
         next_stage = max(1, int(t["stage"] or 0))
+        db.execute("DELETE FROM meta WHERE key=?", (f"task_question:{tid}",))
         db.execute(
             "UPDATE tasks SET status='queued',stage=?,reason='',wake=0,lease='',tries=0,updated=? WHERE id=?",
             (next_stage, stamp, tid),
         )
+        try:
+            from . import work_tracks
+            work_tracks.auto_sync_entity(db, "task", tid)
+        except Exception:
+            pass
         if cand["agent"] == "auto":
             from . import task_todolist
             from .store import task_phases

@@ -213,7 +213,7 @@ if [ "$MODE" = "staged" ]; then
   STAGED_JS=()
   while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$f" ] && STAGED_JS+=("$f")
-  done < <(git diff --cached --name-only --diff-filter=ACMR -- 'static/*.js' 'desktop/electron/*.js' 'extensions/veeco-tab-bridge/*.js' 'relay/*.mjs' || true)
+  done < <(git diff --cached --name-only --diff-filter=ACMR -- 'static/*.js' 'desktop/electron/*.js' 'extensions/veeco-tab-bridge/*.js' 'relay/*.mjs' 'org-hub/*.mjs' || true)
   if [ "${#STAGED_JS[@]}" -gt 0 ]; then
     for jf in "${STAGED_JS[@]}"; do
       node --check "$jf"
@@ -232,15 +232,21 @@ python3 -m py_compile "${PY_FILES[@]}"
 echo "[veeco-verify] Python syntax: OK (${#PY_FILES[@]} files)"
 
 JS_COUNT=0
-for jf in static/*.js desktop/electron/*.js extensions/veeco-tab-bridge/*.js relay/*.mjs; do
+for jf in static/*.js desktop/electron/*.js extensions/veeco-tab-bridge/*.js relay/*.mjs org-hub/*.mjs; do
   [ -f "$jf" ] || continue
   node --check "$jf"
   JS_COUNT=$((JS_COUNT + 1))
 done
-echo "[veeco-verify] Frontend, Electron, Extension & Relay JS/MJS syntax: OK (${JS_COUNT} files)"
+echo "[veeco-verify] Frontend, Electron, Extension, Relay & Org Hub JS/MJS syntax: OK (${JS_COUNT} files)"
 
-node --test tests/weekly_preview.test.cjs
+for tf in tests/*.test.cjs; do
+  [ -f "$tf" ] || continue
+  node --test "$tf"
+done
 node --test relay/relay.test.mjs
+if [ -f org-hub/hub.test.mjs ]; then
+  node --test org-hub/hub.test.mjs
+fi
 echo "[veeco-verify] Node tests: OK"
 
 if [ "$MODE" = "quick" ]; then

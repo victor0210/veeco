@@ -1,6 +1,7 @@
 """Per-turn Git code change capture, safe unified diff parsing, and read-only Review storage."""
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 import os
@@ -35,6 +36,11 @@ CREATE INDEX IF NOT EXISTS idx_task_turn_changes_task ON task_turn_changes(task,
 """
 
 MAX_FILES_PER_TURN = 80
+MAX_SNAPSHOT_FINGERPRINTS = 400
+MAX_UNTRACKED_SCAN_FILES = 80
+MAX_UNTRACKED_SNAPSHOT_FILES = 200
+MAX_UNTRACKED_SCAN_DEPTH = 6
+MAX_UNTRACKED_DIR_VISITS = 400
 MAX_FILE_PATCH_CHARS = 70_000
 MAX_TOTAL_PATCH_CHARS = 380_000
 MAX_UNTRACKED_BYTES = 256 * 1024
@@ -55,7 +61,30 @@ _SENSITIVE_NAMES = frozenset({
     "id_ecdsa",
 })
 _SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
-_IGNORED_PREFIXES = (".runtime/", ".git/", "node_modules/", "__pycache__/", ".venv/", "venv/")
+_IGNORED_PREFIXES = (
+    ".runtime/",
+    ".git/",
+    "node_modules/",
+    "__pycache__/",
+    ".venv/",
+    "venv/",
+    ".pnpm-store/",
+    ".pnpm/",
+    ".npm/",
+    ".yarn/",
+    "worktrees/",
+    ".worktrees/",
+    ".code-review-graph/",
+    ".next/",
+    ".nuxt/",
+    ".turbo/",
+    ".cache/",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    "dist/",
+    "build/",
+)
 
 
 def _norm_rel_path(raw: str) -> str:
@@ -65,7 +94,7 @@ def _norm_rel_path(raw: str) -> str:
     return s.lstrip("/")
 
 
-def _is_sensitive_or_ignored(rel_path: str) -> bool:
+def _is_ignored_path(rel_path: str) -> bool:
     norm = _norm_rel_path(rel_path)
     if not norm:
         return True
@@ -73,6 +102,15 @@ def _is_sensitive_or_ignored(rel_path: str) -> bool:
     for pref in _IGNORED_PREFIXES:
         if low.startswith(pref) or f"/{pref}" in low:
             return True
+    return False
+
+
+def _is_sensitive_or_ignored(rel_path: str) -> bool:
+    if _is_ignored_path(rel_path):
+        return True
+    norm = _norm_rel_path(rel_path)
+    if norm.endswith("/"):
+        return False
     name = norm.rsplit("/", 1)[-1]
     name_low = name.lower()
     if name_low == ".env.example":
@@ -85,9 +123,13 @@ def _is_sensitive_or_ignored(rel_path: str) -> bool:
 
 
 def _run_git(cwd: Path, args: list[str], *, timeout: float = GIT_TIMEOUT_SEC) -> tuple[int, bytes]:
+    cmd = ["git"]
+    if not args or args[0] != "--no-optional-locks":
+        cmd.append("--no-optional-locks")
+    cmd.extend(args)
     try:
         proc = subprocess.run(
-            ["git", *args],
+            cmd,
             cwd=str(cwd),
             capture_output=True,
             timeout=timeout,
@@ -122,7 +164,7 @@ def _file_fingerprint(full_path: Path) -> str:
 
 
 def _parse_porcelain_z(raw: bytes) -> dict[str, str]:
-    """Return {rel_path: xy_status} from `git status --porcelain=v1 -z -uall`."""
+    """Return {rel_path: xy_status} from `git status --porcelain=v1 -z`."""
     if not raw:
         return {}
     entries = raw.split(b"\x00")
@@ -143,6 +185,141 @@ def _parse_porcelain_z(raw: bytes) -> dict[str, str]:
         if norm and not _is_sensitive_or_ignored(norm):
             out[norm] = xy
     return out
+
+
+def _expand_untracked_dir(
+    repo_root: Path,
+    dir_rel: str,
+    *,
+    max_files: int,
+    max_depth: int = MAX_UNTRACKED_SCAN_DEPTH,
+    max_visits: int = MAX_UNTRACKED_DIR_VISITS,
+) -> tuple[list[str], bool]:
+    """Bounded BFS expansion of an untracked directory reported by `--untracked-files=normal`."""
+    base_rel = _norm_rel_path(dir_rel).rstrip("/")
+    if not base_rel or _is_ignored_path(base_rel + "/"):
+        return [], False
+    start = repo_root / base_rel
+    try:
+        if start.is_symlink() or not start.is_dir():
+            return [], False
+        if (start / ".git").exists():
+            return [], False
+    except OSError:
+        return [], False
+
+    files: list[str] = []
+    truncated = False
+    visits = 0
+    queue: deque[tuple[Path, str, int]] = deque([(start, base_rel, 0)])
+    while queue:
+        cur_dir, cur_rel, depth = queue.popleft()
+        try:
+            with os.scandir(cur_dir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            visits += 1
+            if visits > max_visits:
+                return files, True
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_file = (not is_dir) and entry.is_file(follow_symlinks=False)
+            except OSError:
+                continue
+            rel = f"{cur_rel}/{entry.name}"
+            if is_dir:
+                if _is_ignored_path(rel + "/"):
+                    continue
+                try:
+                    if (Path(entry.path) / ".git").exists():
+                        continue
+                except OSError:
+                    continue
+                if depth + 1 > max_depth:
+                    truncated = True
+                    continue
+                queue.append((Path(entry.path), rel, depth + 1))
+            elif is_file:
+                if _is_sensitive_or_ignored(rel):
+                    continue
+                if len(files) >= max_files:
+                    return files, True
+                files.append(rel)
+    return files, truncated
+
+
+def _scan_git_status_bounded(
+    repo_root: Path,
+    *,
+    include_untracked: bool = True,
+    max_untracked_files: int = MAX_UNTRACKED_SCAN_FILES,
+    timeout: float = 4.0,
+) -> tuple[dict[str, str], bool]:
+    """Scan working tree via `--untracked-files=normal` with bounded untracked dir expansion."""
+    mode_arg = "--untracked-files=normal" if include_untracked else "--untracked-files=no"
+    rc_st, out_st = _run_git(repo_root, ["status", "--porcelain=v1", "-z", mode_arg], timeout=timeout)
+    if rc_st != 0:
+        return {}, False
+    raw_map = _parse_porcelain_z(out_st)
+    result: dict[str, str] = {}
+    loose_untracked: list[str] = []
+    untracked_dirs: list[str] = []
+    for rel, xy in raw_map.items():
+        if xy == "??":
+            if rel.endswith("/"):
+                untracked_dirs.append(rel)
+            else:
+                loose_untracked.append(rel)
+        else:
+            result[rel] = xy
+
+    if not include_untracked or max_untracked_files <= 0:
+        return result, False
+
+    truncated = False
+    untracked_collected: list[str] = []
+    loose_sorted = sorted(loose_untracked)
+    if len(loose_sorted) > max_untracked_files:
+        untracked_collected.extend(loose_sorted[:max_untracked_files])
+        truncated = True
+    else:
+        untracked_collected.extend(loose_sorted)
+
+    if untracked_dirs:
+        small_dir_files: list[str] = []
+        oversized_dir_files: list[str] = []
+        if len(untracked_collected) >= max_untracked_files:
+            for d_rel in sorted(untracked_dirs):
+                probe_files, probe_trunc = _expand_untracked_dir(repo_root, d_rel, max_files=1)
+                if probe_files or probe_trunc:
+                    truncated = True
+                    break
+        else:
+            for d_rel in sorted(untracked_dirs):
+                d_files, d_trunc = _expand_untracked_dir(repo_root, d_rel, max_files=max_untracked_files)
+                if d_trunc:
+                    truncated = True
+                    oversized_dir_files.extend(d_files)
+                else:
+                    small_dir_files.extend(d_files)
+            for rel in small_dir_files:
+                if len(untracked_collected) >= max_untracked_files:
+                    truncated = True
+                    break
+                untracked_collected.append(rel)
+            for rel in oversized_dir_files:
+                if len(untracked_collected) >= max_untracked_files:
+                    truncated = True
+                    break
+                untracked_collected.append(rel)
+
+    for rel in untracked_collected:
+        result[rel] = "??"
+    return result, truncated
 
 
 def resolve_git_toplevel(directory: str | Path) -> Path | None:
@@ -172,19 +349,31 @@ def capture_before_snapshot(directory: str | Path) -> dict[str, Any] | None:
         return None
     rc_head, out_head = _run_git(repo_root, ["rev-parse", "HEAD"])
     head = out_head.decode("utf-8", errors="replace").strip() if rc_head == 0 else ""
+    unborn = not bool(head)
     rc_br, out_br = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = out_br.decode("utf-8", errors="replace").strip() if rc_br == 0 else ""
     if branch == "HEAD" and head:
         branch = head[:7]
-    rc_st, out_st = _run_git(repo_root, ["status", "--porcelain=v1", "-z", "-uall"])
-    status_map = _parse_porcelain_z(out_st) if rc_st == 0 else {}
+    if not branch and unborn:
+        rc_sym, out_sym = _run_git(repo_root, ["symbolic-ref", "--short", "HEAD"])
+        if rc_sym == 0:
+            branch = out_sym.decode("utf-8", errors="replace").strip()
+    status_map, untracked_truncated = _scan_git_status_bounded(
+        repo_root,
+        include_untracked=not unborn,
+        max_untracked_files=MAX_UNTRACKED_SNAPSHOT_FILES,
+    )
+    tracked_keys = [rel for rel, xy in status_map.items() if xy != "??"]
+    untracked_keys = [rel for rel, xy in status_map.items() if xy == "??"]
     fingerprints: dict[str, str] = {}
-    for rel in list(status_map.keys())[:400]:
+    for rel in (tracked_keys + untracked_keys)[:MAX_SNAPSHOT_FINGERPRINTS]:
         fingerprints[rel] = _file_fingerprint(repo_root / rel)
     return {
         "repo_root": str(repo_root),
         "branch": branch,
         "head": head,
+        "unborn": unborn,
+        "untracked_truncated": untracked_truncated,
         "status_map": status_map,
         "fingerprints": fingerprints,
         "captured_at": now(),
@@ -396,18 +585,27 @@ def compute_turn_changes(before_snap: dict[str, Any] | None) -> dict[str, Any] |
                     patches_map[rel] = patch_by_file[rel]
 
     # 2) Uncommitted working-tree + untracked changes created or modified during this turn
-    rc_cur, out_cur = _run_git(repo_root, ["status", "--porcelain=v1", "-z", "-uall"])
-    after_status = _parse_porcelain_z(out_cur) if rc_cur == 0 else {}
+    after_unborn = not bool(after_head)
+    after_status, after_untracked_trunc = _scan_git_status_bounded(
+        repo_root,
+        include_untracked=not after_unborn,
+        max_untracked_files=MAX_UNTRACKED_SNAPSHOT_FILES,
+    )
     changed_wt_tracked: list[str] = []
     changed_wt_untracked: list[str] = []
     for rel, xy in after_status.items():
         if _is_sensitive_or_ignored(rel):
             continue
-        cur_fp = _file_fingerprint(repo_root / rel)
         existed_before = rel in before_status
-        fp_changed = (not existed_before) or (before_fps.get(rel) != cur_fp)
-        if not fp_changed and rel not in files_map:
-            continue
+        if existed_before:
+            if rel not in before_fps:
+                # Pre-existing dirty/untracked file beyond fingerprint cap; never falsely blame this turn
+                if rel not in files_map:
+                    continue
+            else:
+                cur_fp = _file_fingerprint(repo_root / rel)
+                if before_fps[rel] == cur_fp and rel not in files_map:
+                    continue
         if xy == "??":
             changed_wt_untracked.append(rel)
         else:
@@ -450,8 +648,8 @@ def compute_turn_changes(before_snap: dict[str, Any] | None) -> dict[str, Any] |
         return None
 
     sorted_files = sorted(files_map.values(), key=lambda x: x["path"])
-    truncated = len(sorted_files) > MAX_FILES_PER_TURN
-    if truncated:
+    truncated = len(sorted_files) > MAX_FILES_PER_TURN or bool(after_untracked_trunc and changed_wt_untracked)
+    if len(sorted_files) > MAX_FILES_PER_TURN:
         sorted_files = sorted_files[:MAX_FILES_PER_TURN]
 
     kept_patches: dict[str, str] = {}
@@ -600,20 +798,34 @@ def list_task_turn_changes(db, task_id: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for r in recs:
         try:
-            files = json.loads(r["summary_json"] or "[]")
-            if not isinstance(files, list):
-                files = []
+            raw_files = json.loads(r["summary_json"] or "[]")
+            if not isinstance(raw_files, list):
+                raw_files = []
         except (ValueError, TypeError):
-            files = []
+            raw_files = []
+        files = [
+            f for f in raw_files
+            if isinstance(f, dict) and not _is_sensitive_or_ignored(str(f.get("path") or ""))
+        ]
+        if raw_files and not files:
+            continue
+        if len(files) != len(raw_files):
+            f_cnt = len(files)
+            f_add = sum(int(f.get("added") or 0) for f in files)
+            f_rem = sum(int(f.get("removed") or 0) for f in files)
+        else:
+            f_cnt = int(r["files_count"] or len(files))
+            f_add = int(r["added"] or 0)
+            f_rem = int(r["removed"] or 0)
         out.append({
             "id": r["id"],
             "round": int(r["round"] or 1),
             "branch": str(r["branch"] or ""),
             "base_head": str(r["base_head"] or "")[:12],
             "after_head": str(r["after_head"] or "")[:12],
-            "files_count": int(r["files_count"] or len(files)),
-            "added": int(r["added"] or 0),
-            "removed": int(r["removed"] or 0),
+            "files_count": f_cnt,
+            "added": f_add,
+            "removed": f_rem,
             "files": files,
             "truncated": bool(r["truncated"]),
             "updated": int(r["updated"] or 0),
@@ -702,11 +914,25 @@ def get_task_change_review(
     for r in recs:
         rno = int(r["round"] or 1)
         try:
-            f_list = json.loads(r["summary_json"] or "[]")
-            if not isinstance(f_list, list):
-                f_list = []
+            raw_files = json.loads(r["summary_json"] or "[]")
+            if not isinstance(raw_files, list):
+                raw_files = []
         except (ValueError, TypeError):
-            f_list = []
+            raw_files = []
+        f_list = [
+            f for f in raw_files
+            if isinstance(f, dict) and not _is_sensitive_or_ignored(str(f.get("path") or ""))
+        ]
+        if raw_files and not f_list:
+            continue
+        if len(f_list) != len(raw_files):
+            f_cnt = len(f_list)
+            f_add = sum(int(f.get("added") or 0) for f in f_list)
+            f_rem = sum(int(f.get("removed") or 0) for f in f_list)
+        else:
+            f_cnt = int(r["files_count"] or len(f_list))
+            f_add = int(r["added"] or 0)
+            f_rem = int(r["removed"] or 0)
         try:
             d_map = json.loads(r["diff_json"] or "{}")
             if not isinstance(d_map, dict):
@@ -721,9 +947,9 @@ def get_task_change_review(
             "branch": str(r["branch"] or ""),
             "base_head": str(r["base_head"] or "")[:12],
             "after_head": str(r["after_head"] or "")[:12],
-            "files_count": int(r["files_count"] or len(f_list)),
-            "added": int(r["added"] or 0),
-            "removed": int(r["removed"] or 0),
+            "files_count": f_cnt,
+            "added": f_add,
+            "removed": f_rem,
             "truncated": bool(r["truncated"]),
             "updated": int(r["updated"] or 0),
         }
@@ -827,6 +1053,262 @@ def get_task_change_review(
         "files_count": len(rendered_files),
         "added": sum(int(f["added"]) for f in rendered_files),
         "removed": sum(int(f["removed"]) for f in rendered_files),
+        "truncated": truncated_any,
+        "files": rendered_files,
+    }
+
+
+def _count_untracked_lines(repo_root: Path, rel_path: str) -> tuple[int, bool]:
+    full = repo_root / rel_path
+    try:
+        if not full.is_file() or full.is_symlink():
+            return 0, True
+        if full.stat().st_size > MAX_UNTRACKED_BYTES:
+            return 0, True
+        raw = full.read_bytes()
+    except OSError:
+        return 0, True
+    if b"\x00" in raw[:4096]:
+        return 0, True
+    if not raw:
+        return 0, False
+    return len(raw.splitlines()), False
+
+
+def inspect_working_tree_diff_summary(repo_root: Path, *, unborn: bool = False) -> dict[str, Any]:
+    """Compute lightweight, consistent uncommitted diff totals outside SQLite tx.
+
+    Uses `--untracked-files=normal` with bounded directory expansion (never `-uall`),
+    and for 0-commit (`unborn`) repos counts only staged changes (`git add`).
+    """
+    status_map, untracked_truncated = _scan_git_status_bounded(
+        repo_root,
+        include_untracked=not unborn,
+        max_untracked_files=MAX_UNTRACKED_SCAN_FILES,
+        timeout=4.0,
+    )
+    if not status_map:
+        return {"diff_files": 0, "diff_added": 0, "diff_removed": 0, "diff_truncated": False}
+
+    added = 0
+    removed = 0
+    tracked_paths: set[str] = set()
+    if not unborn:
+        rc_ns, out_ns = _run_git(repo_root, ["diff", "--numstat", "-z", "-M", "HEAD"], timeout=4.0)
+        if rc_ns == 0:
+            for rel, info in _parse_numstat_z(out_ns).items():
+                tracked_paths.add(rel)
+                added += int(info.get("added") or 0)
+                removed += int(info.get("removed") or 0)
+    else:
+        rc_ns, out_ns = _run_git(repo_root, ["diff", "--cached", "--numstat", "-z", "-M"], timeout=4.0)
+        if rc_ns == 0:
+            for rel, info in _parse_numstat_z(out_ns).items():
+                tracked_paths.add(rel)
+                added += int(info.get("added") or 0)
+                removed += int(info.get("removed") or 0)
+
+    # Every counted untracked file (<= MAX_UNTRACKED_SCAN_FILES) is also line-counted for 1:1 consistency
+    untracked = [rel for rel, xy in status_map.items() if xy == "??"]
+    for rel in untracked:
+        cnt, is_bin = _count_untracked_lines(repo_root, rel)
+        if not is_bin:
+            added += cnt
+
+    all_paths = set(status_map.keys()) | tracked_paths
+    return {
+        "diff_files": len(all_paths),
+        "diff_added": added,
+        "diff_removed": removed,
+        "diff_truncated": bool(untracked_truncated),
+    }
+
+
+def get_working_tree_change_review(
+    root_path: str | Path,
+    *,
+    line_id: str = "",
+    local_desktop: bool = False,
+    subrepo: str = "",
+    subrepo_label: str = "",
+) -> dict[str, Any]:
+    """Build live uncommitted working-tree diff Review payload compatible with Turn Review UI."""
+    repo_root = resolve_git_toplevel(root_path)
+    if not repo_root:
+        return {
+            "ok": True,
+            "scope": "working_tree",
+            "task_id": "",
+            "line": line_id,
+            "subrepo": subrepo,
+            "subrepo_label": subrepo_label,
+            "branch": "",
+            "head": "",
+            "unborn": False,
+            "selected_round": "working_tree",
+            "rounds": [],
+            "files_count": 0,
+            "added": 0,
+            "removed": 0,
+            "staged_count": 0,
+            "unstaged_count": 0,
+            "untracked_count": 0,
+            "truncated": False,
+            "files": [],
+        }
+
+    rc_head, out_head = _run_git(repo_root, ["rev-parse", "HEAD"], timeout=4.0)
+    head = out_head.decode("utf-8", errors="replace").strip() if rc_head == 0 else ""
+    unborn = not bool(head)
+    rc_br, out_br = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=4.0)
+    branch = out_br.decode("utf-8", errors="replace").strip() if rc_br == 0 else ""
+    if branch == "HEAD" and head:
+        branch = head[:7]
+    if not branch:
+        rc_sym, out_sym = _run_git(repo_root, ["symbolic-ref", "--short", "HEAD"], timeout=4.0)
+        if rc_sym == 0:
+            branch = out_sym.decode("utf-8", errors="replace").strip()
+
+    status_map, untracked_truncated = _scan_git_status_bounded(
+        repo_root,
+        include_untracked=not unborn,
+        max_untracked_files=MAX_FILES_PER_TURN,
+        timeout=4.0,
+    )
+    staged_count = 0
+    unstaged_count = 0
+    untracked_count = 0
+    untracked_paths: list[str] = []
+    for rel, xy in status_map.items():
+        if xy == "??":
+            untracked_count += 1
+            untracked_paths.append(rel)
+        else:
+            if len(xy) >= 1 and xy[0] not in (" ", "?"):
+                staged_count += 1
+            if len(xy) >= 2 and xy[1] not in (" ", "?"):
+                unstaged_count += 1
+
+    files_map: dict[str, dict[str, Any]] = {}
+    patches_map: dict[str, str] = {}
+    truncated_any = bool(untracked_truncated)
+
+    if status_map:
+        if head:
+            rc_ns, out_ns = _run_git(repo_root, ["diff", "--numstat", "-z", "-M", "HEAD"])
+            rc_nm, out_nm = _run_git(repo_root, ["diff", "--name-status", "-z", "-M", "HEAD"])
+            rc_p, out_p = _run_git(repo_root, ["diff", "-U3", "-M", "--no-color", "HEAD"])
+            ns_map = _parse_numstat_z(out_ns) if rc_ns == 0 else {}
+            nm_map = _parse_name_status_z(out_nm) if rc_nm == 0 else {}
+            patch_by_file = _split_git_diff_by_file(out_p.decode("utf-8", errors="replace")) if rc_p == 0 else {}
+            for rel, info in ns_map.items():
+                files_map[rel] = _file_meta(
+                    rel,
+                    nm_map.get(rel, "M"),
+                    info["added"],
+                    info["removed"],
+                    binary=info["binary"],
+                    old_path=info.get("old_path", ""),
+                )
+                if rel in patch_by_file:
+                    patches_map[rel] = patch_by_file[rel]
+        else:
+            # Unborn repo (0 commits): only include staged (`git add`) changes
+            rc_ns, out_ns = _run_git(repo_root, ["diff", "--cached", "--numstat", "-z", "-M"])
+            rc_nm, out_nm = _run_git(repo_root, ["diff", "--cached", "--name-status", "-z", "-M"])
+            rc_p, out_p = _run_git(repo_root, ["diff", "--cached", "-U3", "-M", "--no-color"])
+            ns_map = _parse_numstat_z(out_ns) if rc_ns == 0 else {}
+            nm_map = _parse_name_status_z(out_nm) if rc_nm == 0 else {}
+            patch_by_file = _split_git_diff_by_file(out_p.decode("utf-8", errors="replace")) if rc_p == 0 else {}
+            for rel, info in ns_map.items():
+                if rel not in files_map:
+                    files_map[rel] = _file_meta(
+                        rel,
+                        nm_map.get(rel, "A"),
+                        info["added"],
+                        info["removed"],
+                        binary=info["binary"],
+                        old_path=info.get("old_path", ""),
+                    )
+                if rel in patch_by_file and rel not in patches_map:
+                    patches_map[rel] = patch_by_file[rel]
+
+        tracked_count = len(files_map)
+        untracked_budget = max(0, MAX_FILES_PER_TURN - tracked_count)
+        if len(untracked_paths) > untracked_budget:
+            truncated_any = True
+        for rel in untracked_paths[:untracked_budget]:
+            if rel in files_map:
+                continue
+            added_lines, is_bin, patch_txt = _build_untracked_patch(repo_root, rel)
+            files_map[rel] = _file_meta(rel, "A", added_lines, 0, binary=is_bin)
+            if patch_txt:
+                patches_map[rel] = patch_txt
+
+    sorted_files = sorted(files_map.values(), key=lambda x: str(x.get("path") or ""))
+    if len(sorted_files) > MAX_FILES_PER_TURN:
+        sorted_files = sorted_files[:MAX_FILES_PER_TURN]
+        truncated_any = True
+
+    rendered_files: list[dict[str, Any]] = []
+    used_patch_chars = 0
+    for f in sorted_files:
+        rel = str(f.get("path") or "")
+        if not rel or _is_sensitive_or_ignored(rel):
+            continue
+        raw_patch = str(patches_map.get(rel) or "")
+        patch_trunc = False
+        if len(raw_patch) > MAX_FILE_PATCH_CHARS:
+            raw_patch = raw_patch[:MAX_FILE_PATCH_CHARS]
+            patch_trunc = True
+            truncated_any = True
+        if used_patch_chars + len(raw_patch) > MAX_TOTAL_PATCH_CHARS:
+            remain = max(0, MAX_TOTAL_PATCH_CHARS - used_patch_chars)
+            raw_patch = raw_patch[:remain]
+            patch_trunc = True
+            truncated_any = True
+        used_patch_chars += len(raw_patch)
+        hunks, h_trunc = parse_unified_diff_hunks(raw_patch)
+        abs_path = ""
+        if local_desktop:
+            try:
+                cand = (repo_root / rel).resolve()
+                if cand == repo_root or cand.is_relative_to(repo_root):
+                    abs_path = str(cand)
+            except OSError:
+                abs_path = ""
+        rendered_files.append({
+            "path": rel,
+            "name": str(f.get("name") or rel.rsplit("/", 1)[-1]),
+            "dir": str(f.get("dir") or (rel.rsplit("/", 1)[0] if "/" in rel else "")),
+            "status": str(f.get("status") or "M"),
+            "added": int(f.get("added") or 0),
+            "removed": int(f.get("removed") or 0),
+            "binary": bool(f.get("binary")),
+            "old_path": str(f.get("old_path") or ""),
+            "truncated": bool(patch_trunc or h_trunc),
+            "hunks": hunks,
+            "abs_path": abs_path,
+        })
+
+    return {
+        "ok": True,
+        "scope": "working_tree",
+        "task_id": "",
+        "line": line_id,
+        "subrepo": subrepo,
+        "subrepo_label": subrepo_label,
+        "branch": branch,
+        "head": head[:12],
+        "unborn": unborn,
+        "selected_round": "working_tree",
+        "rounds": [],
+        "files_count": len(rendered_files),
+        "added": sum(int(f["added"]) for f in rendered_files),
+        "removed": sum(int(f["removed"]) for f in rendered_files),
+        "staged_count": staged_count,
+        "unstaged_count": unstaged_count,
+        "untracked_count": untracked_count,
         "truncated": truncated_any,
         "files": rendered_files,
     }

@@ -657,6 +657,270 @@ for raw in sys.stdin:
             self.assertIn("**Replying briefly in Chinese**", cdx_lines)
             self.assertNotIn("你好，我在。有什么想让我帮忙的？", cdx_lines)
 
+    def test_native_agent_cua_session_init_and_call_tool_str_return(self) -> None:
+        seen_tool_msgs: list[dict] = []
+        turn_counter = {"n": 0}
+
+        class _MockCuaLLMHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                turn_counter["n"] += 1
+                if turn_counter["n"] == 1:
+                    tool_names = [t["function"]["name"] for t in (body.get("tools") or [])]
+                    assert "list_apps" in tool_names and "fail_tool" in tool_names, tool_names
+                    chunks = [
+                        {"choices": [{"delta": {"tool_calls": [
+                            {"index": 0, "id": "cua_1", "function": {"name": "list_apps", "arguments": "{}"}},
+                            {"index": 1, "id": "cua_2", "function": {"name": "fail_tool", "arguments": '{"target":"demo"}'}},
+                        ]}}]},
+                    ]
+                else:
+                    seen_tool_msgs.extend(m for m in (body.get("messages") or []) if m.get("role") == "tool")
+                    chunks = [
+                        {"choices": [{"delta": {"content": "Cua 工具调用已完成"}}]},
+                    ]
+                for ch in chunks:
+                    self.wfile.write(f"data: {json.dumps(ch, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockCuaLLMHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        prev_cua_env = os.environ.get("APLIOT_CUA_DRIVER")
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                ws = Path(folder) / "ws"
+                ws.mkdir()
+                fake_cua = Path(folder) / "fake-cua-driver"
+                fake_cua.write_text(
+                    """#!/usr/bin/env python3
+import json, os, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"instructions": "fake cua"}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": [
+            {"name": "list_apps", "description": "List apps", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "fail_tool", "description": "Failing tool", "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}}},
+        ]}}
+    elif method == "tools/call":
+        params = msg.get("params") or {}
+        tname = params.get("name")
+        if tname == "list_apps":
+            payload = {"cwd": os.getcwd(), "ws_env": os.environ.get("APLIOT_TASK_WORKSPACE", ""), "apps": ["Finder"]}
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(payload)}]}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": "permissions_pending"}]}}
+    else:
+        continue
+    print(json.dumps(resp, ensure_ascii=False), flush=True)
+""",
+                    encoding="utf-8",
+                )
+                fake_cua.chmod(fake_cua.stat().st_mode | stat.S_IEXEC)
+                os.environ["APLIOT_CUA_DRIVER"] = str(fake_cua)
+
+                tid = "t-native-cua-fix"
+                stream_bus.clear(tid)
+                res = native_agent.run_native_agent_stage(
+                    {"id": tid, "phase": "调研", "flow": "brief", "line": "personal", "workspace_dir": str(ws)},
+                    "列出本机应用",
+                    False,
+                    lambda: True,
+                    provider_cfg={
+                        "id": "local-mlx",
+                        "label": "Local MLX",
+                        "protocol": "openai",
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                        "model": "MiniCPM5-15B-A2.5B-MLX",
+                        "key_optional": True,
+                    },
+                    effective_mode="full",
+                    work_dir=ws,
+                    use_cua=True,
+                    runner="model:local-mlx",
+                )
+                self.assertEqual(res["output"], "Cua 工具调用已完成")
+                self.assertEqual(len(seen_tool_msgs), 2)
+                cua_ok_payload = json.loads(seen_tool_msgs[0]["content"])
+                self.assertEqual(Path(cua_ok_payload["cwd"]).resolve(), ws.resolve())
+                self.assertEqual(Path(cua_ok_payload["ws_env"]).resolve(), ws.resolve())
+                self.assertIn("[MCP_TOOL_ERROR]", seen_tool_msgs[1]["content"])
+                self.assertIn("permissions_pending", seen_tool_msgs[1]["content"])
+
+                snap = stream_bus.get_snapshot(tid)
+                self.assertIsNotNone(snap)
+                tools_by_name = {t["name"]: t for t in snap["tools"]}
+                self.assertEqual(tools_by_name["list_apps"]["status"], "ok")
+                self.assertEqual(tools_by_name["fail_tool"]["status"], "error")
+                stream_bus.clear(tid)
+        finally:
+            if prev_cua_env is None:
+                os.environ.pop("APLIOT_CUA_DRIVER", None)
+            else:
+                os.environ["APLIOT_CUA_DRIVER"] = prev_cua_env
+            srv.shutdown()
+            srv.server_close()
+
+    def test_native_agent_mcp_hub_list_and_call_tools(self) -> None:
+        from unittest import mock
+        from workbench import mcp_hub
+
+        seen_tools_sent: list[str] = []
+        seen_tool_msgs: list[dict] = []
+        list_calls: list[dict] = []
+        invoke_calls: list[dict] = []
+        turn_counter = {"n": 0}
+
+        class _MockHubLLMHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                turn_counter["n"] += 1
+                if turn_counter["n"] == 1:
+                    seen_tools_sent.extend(t["function"]["name"] for t in (body.get("tools") or []))
+                    chunks = [
+                        {"choices": [{"delta": {"tool_calls": [
+                            {"index": 0, "id": "hub_1", "function": {"name": "mcp__demo__get_weather", "arguments": '{"city":"Hangzhou"}'}},
+                            {"index": 1, "id": "hub_2", "function": {"name": "mcp__demo__write_doc", "arguments": '{"title":"Note"}'}},
+                            {"index": 2, "id": "hub_3", "function": {"name": "mcp__demo__broken", "arguments": "{}"}},
+                        ]}}]},
+                    ]
+                else:
+                    seen_tool_msgs.extend(m for m in (body.get("messages") or []) if m.get("role") == "tool")
+                    chunks = [
+                        {"choices": [{"delta": {"content": "MCP Hub 工具结果已汇总"}}]},
+                    ]
+                for ch in chunks:
+                    self.wfile.write(f"data: {json.dumps(ch, ensure_ascii=False)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        def _fake_list_hub_tools(store, *, line="", exec_mode="full", runner="", prompt_text="", refresh_missing=True):
+            list_calls.append({
+                "line": line,
+                "exec_mode": exec_mode,
+                "runner": runner,
+                "prompt_text": prompt_text,
+            })
+            return [
+                {
+                    "name": "mcp__demo__get_weather",
+                    "description": "[Demo] Query weather",
+                    "inputSchema": {"type": "object", "properties": {"city": {"type": "string"}}},
+                },
+                {
+                    "name": "mcp__demo__write_doc",
+                    "description": "[Demo·写入需确认] Write doc",
+                    "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}}},
+                },
+            ]
+
+        def _fake_call_hub_tool(store, *, line="", exec_mode="full", runner="", task_id="", full_tool_name="", arguments=None, confirmed=False):
+            invoke_calls.append({
+                "line": line,
+                "exec_mode": exec_mode,
+                "runner": runner,
+                "task_id": task_id,
+                "full_tool_name": full_tool_name,
+                "arguments": arguments,
+            })
+            if full_tool_name == "mcp__demo__get_weather":
+                return {"content": [{"type": "text", "text": "杭州 晴 24°C"}], "isError": False}
+            if full_tool_name == "mcp__demo__write_doc":
+                return {"requires_manual_confirm": True, "proposal_id": "prop_42", "message": "需人工确认"}
+            return {"content": [{"type": "text", "text": "downstream timeout"}], "isError": True}
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockHubLLMHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                store = Store(folder)
+                tid = "t-native-hub-fix"
+                stream_bus.clear(tid)
+                with (
+                    mock.patch.object(mcp_hub, "list_hub_tools", side_effect=_fake_list_hub_tools),
+                    mock.patch.object(mcp_hub, "call_hub_tool", side_effect=_fake_call_hub_tool),
+                ):
+                    res = native_agent.run_native_agent_stage(
+                        {
+                            "id": tid,
+                            "phase": "调研",
+                            "flow": "brief",
+                            "line": "ops",
+                            "_mcp_has_hub_tools": True,
+                        },
+                        "查询杭州天气并写文档",
+                        False,
+                        lambda: True,
+                        provider_cfg={
+                            "id": "custom",
+                            "label": "Custom",
+                            "protocol": "openai",
+                            "base_url": f"http://127.0.0.1:{port}/v1",
+                            "model": "demo-model",
+                            "_secret": "sk-test",
+                        },
+                        effective_mode="full",
+                        use_cua=False,
+                        store_root=str(store.root),
+                        runner="model:custom",
+                    )
+                self.assertEqual(res["output"], "MCP Hub 工具结果已汇总")
+                self.assertIn("mcp__demo__get_weather", seen_tools_sent)
+                self.assertIn("mcp__demo__write_doc", seen_tools_sent)
+                self.assertEqual(len(list_calls), 1)
+                self.assertEqual(list_calls[0]["line"], "ops")
+                self.assertEqual(list_calls[0]["exec_mode"], "full")
+                self.assertEqual(list_calls[0]["runner"], "model:custom")
+                self.assertEqual(list_calls[0]["prompt_text"], "查询杭州天气并写文档")
+
+                self.assertEqual([c["full_tool_name"] for c in invoke_calls], [
+                    "mcp__demo__get_weather",
+                    "mcp__demo__write_doc",
+                    "mcp__demo__broken",
+                ])
+                self.assertEqual(invoke_calls[0]["task_id"], tid)
+                self.assertEqual(invoke_calls[0]["arguments"], {"city": "Hangzhou"})
+                self.assertEqual(invoke_calls[0]["runner"], "model:custom")
+
+                self.assertEqual(len(seen_tool_msgs), 3)
+                self.assertIn("杭州 晴 24°C", seen_tool_msgs[0]["content"])
+                self.assertIn("prop_42", seen_tool_msgs[1]["content"])
+                self.assertIn("[MCP_TOOL_ERROR]", seen_tool_msgs[2]["content"])
+
+                snap = stream_bus.get_snapshot(tid)
+                self.assertIsNotNone(snap)
+                tools_by_name = {t["name"]: t for t in snap["tools"]}
+                self.assertEqual(tools_by_name["mcp__demo__get_weather"]["status"], "ok")
+                self.assertEqual(tools_by_name["mcp__demo__write_doc"]["status"], "ok")
+                self.assertEqual(tools_by_name["mcp__demo__broken"]["status"], "error")
+                stream_bus.clear(tid)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -455,6 +455,13 @@ function resetOfficeDraftOnOrgSwitch() {
   officeState.floatDrawerOpen = false;
   officeState.omniAttachments = [];
   officeState.omniLine = null;
+  if (typeof resolveDefaultExecForLine === 'function') {
+    const defExec = resolveDefaultExecForLine(line || '');
+    if (defExec && defExec.agent) {
+      officeState.omniAgent = defExec.agent;
+      officeState.omniParams = { ...(defExec.params || {}) };
+    }
+  }
   officeState.omniDraftKey = globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : '';
   officeState.taskDetail = null;
   officeState.stationPage = 0;
@@ -512,10 +519,10 @@ function renderOfficeAttachments(list) {
       ? isImageAttachment(a)
       : String(a?.mime || '').toLowerCase().startsWith('image/');
     if (isImg) {
-      return `<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="点击查看大图">
+      return withImageCopy(`<button type="button" class="office-att-link" data-cmd="imgpreview" data-key="${esc(a.url)}" data-caption="${esc(a.filename || '图片附件')}" title="点击查看大图">
         <img class="office-att-thumb" src="${esc(a.url)}" alt="${esc(a.filename || '图片附件')}">
         <span>${esc(a.filename || '图片')}</span>
-      </button>`;
+      </button>`);
     }
     const sz = typeof formatAttSize === 'function' ? formatAttSize(a.size) : '';
     return `<a class="office-att-link is-file" href="${esc(a.url)}" download="${esc(a.filename || 'file')}" title="${esc(a.filename || '文件附件')}${sz ? ` (${sz})` : ''}">
@@ -546,7 +553,9 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
     return;
   }
   const isBrief = target === 'briefing';
-  const curAtts = isBrief ? (officeState.briefingAttachments || []) : (officeState.omniAttachments || []);
+  const briefTid = isBrief ? String(officeState.briefingTaskId || '') : '';
+  const briefBucket = (isBrief && briefTid && typeof getComposerAttBucket === 'function') ? getComposerAttBucket('briefing', briefTid) : null;
+  const curAtts = isBrief ? (briefBucket ? (briefBucket.items || []) : (officeState.briefingAttachments || [])) : (officeState.omniAttachments || []);
   const maxAtts = typeof CHAT_MAX_ATTACHMENTS === 'number' ? CHAT_MAX_ATTACHMENTS : 12;
   const slotsLeft = maxAtts - curAtts.length;
   if (slotsLeft <= 0) {
@@ -590,8 +599,13 @@ async function uploadOfficeImageFiles(fileList, target = 'omni', explicitLine = 
           ...(prepared.kind === 'file' ? { kind: 'file' } : {}),
         });
       if (isBrief) {
-        officeState.briefingAttachments = officeState.briefingAttachments || [];
-        officeState.briefingAttachments.push(uploaded);
+        if (briefTid && typeof addComposerAttachment === 'function') {
+          addComposerAttachment('briefing', uploaded, briefTid, targetLine);
+          officeState.briefingAttachments = [...(getComposerAttBucket('briefing', briefTid).items || [])];
+        } else {
+          officeState.briefingAttachments = officeState.briefingAttachments || [];
+          officeState.briefingAttachments.push(uploaded);
+        }
       } else {
         officeState.omniAttachments.push(uploaded);
       }
@@ -645,7 +659,7 @@ function isQuickTaskDelivery(t, steps) {
   if (!t) return false;
   if (t.flow === 'quick') return true;
   const list = Array.isArray(steps) ? steps : (typeof taskPhases === 'function' ? taskPhases(t) : []);
-  return list.length === 1 && !['核对原文', '验收', '测试与验收'].includes(list[0]);
+  return list.length === 1 && !['核对原文', '验收', '测试与验收', '独立验收'].includes(list[0]);
 }
 
 function isValidEngineId(eng) {
@@ -1133,8 +1147,10 @@ function openOfficeBriefing(taskId) {
   officeState.theaterOpen = false;
   officeState.preferredSlotIdx = null;
   if (changed) {
-    officeState.briefingAttachments = [];
-    officeState.briefingReplyDraft = '';
+    const savedBriefAtts = (typeof getComposerAttBucket === 'function') ? [...(getComposerAttBucket('briefing', taskId).items || [])] : [];
+    const savedBriefDraft = (typeof loadTaskComposerDraft === 'function') ? loadTaskComposerDraft(taskId) : '';
+    officeState.briefingAttachments = savedBriefAtts;
+    officeState.briefingReplyDraft = savedBriefDraft;
     officeState.briefingUploading = false;
     officeState.briefingScrolledKey = '';
   }
@@ -5957,24 +5973,33 @@ function mountOfficeCanvas() {
     officeState.observer.observe(obsTarget);
   }
   let _lastOfficePaint = 0;
+  const _isOfficeLoopPaused = () => (
+    document.hidden
+    || document.documentElement.classList.contains('is-win-bg')
+    || (typeof settingsOpen !== 'undefined' && settingsOpen)
+    || (typeof modal !== 'undefined' && modal?.open)
+    || officeState.theaterOpen
+  );
+  function ensureOfficeLoop() {
+    if (officeState.rafId || !canvas.isConnected || page !== 'office' || _isOfficeLoopPaused()) return;
+    officeState.rafId = requestAnimationFrame(loop);
+  }
+  window.resumeOfficeLoopIfNeeded = ensureOfficeLoop;
   const loop = t => {
-    if (!canvas.isConnected || page !== 'office') {
+    if (!canvas.isConnected || page !== 'office' || _isOfficeLoopPaused()) {
       officeState.rafId = 0;
       return;
     }
-    const paused = document.hidden || (typeof settingsOpen !== 'undefined' && settingsOpen) || (typeof modal !== 'undefined' && modal?.open) || officeState.theaterOpen;
-    if (!paused) {
-      const vp = officeState.viewport;
-      const isAnimatingCam = Boolean(vp && (Math.abs((vp.zoom || 1) - (vp.targetZoom || 1)) > 0.002 || Math.hypot((vp.panX || 0) - (vp.targetPanX || 0), (vp.panY || 0) - (vp.targetPanY || 0)) > 0.5));
-      const minInterval = isAnimatingCam ? 16 : 33;
-      if (!(_lastOfficePaint && (t - _lastOfficePaint) < minInterval)) {
-        _lastOfficePaint = t;
-        renderOnce(t, false);
-      }
+    const vp = officeState.viewport;
+    const isAnimatingCam = Boolean(vp && (Math.abs((vp.zoom || 1) - (vp.targetZoom || 1)) > 0.002 || Math.hypot((vp.panX || 0) - (vp.targetPanX || 0), (vp.panY || 0) - (vp.targetPanY || 0)) > 0.5));
+    const minInterval = isAnimatingCam ? 16 : 33;
+    if (!(_lastOfficePaint && (t - _lastOfficePaint) < minInterval)) {
+      _lastOfficePaint = t;
+      renderOnce(t, false);
     }
     officeState.rafId = requestAnimationFrame(loop);
   };
-  officeState.rafId = requestAnimationFrame(loop);
+  ensureOfficeLoop();
 }
 
 /* ============================================================================
@@ -6024,7 +6049,7 @@ function renderDiyDesigner() {
   } else if (officeState.diyTab === 'elements') {
     body = typeof renderElementPainterSection === 'function'
       ? renderElementPainterSection(draft)
-      : '<p class="hint">像素元素工坊加载中…</p>';
+      : '<p class="hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>像素元素工坊加载中…</span></p>';
   } else if (officeState.diyTab === 'decor') {
     const customTools = (draft.custom_elements || []).map(el => [
       'custom:' + el.id,
@@ -6152,7 +6177,7 @@ function renderDiyDesigner() {
     ).join('')}</div>
     <div class="office-drawer-body diy-body">${body}</div>
     <div class="office-drawer-foot">
-      <button type="button" class="primary" data-diy="save" ${officeState.diyBusy ? 'disabled' : ''}>${officeState.diyBusy ? '保存中…' : '保存装修'}</button>
+      <button type="button" class="primary" data-diy="save" ${officeState.diyBusy ? 'disabled' : ''}>${officeState.diyBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>保存中…</span>' : '保存装修'}</button>
       <button type="button" class="btn-ghost" data-diy="exit">取消</button>
     </div>
   </aside>`;
@@ -6320,31 +6345,69 @@ function briefingGuidance(t, detail, engOk, verifyReceipt, profAlias) {
   };
 }
 
-function detectBrowserTakeover(t, issueText = '', fallbackEng = '') {
-  if (!t || t.status !== 'blocked') return null;
-  const stepTxt = Array.isArray(t.steps) && t.steps.length ? String(t.steps[t.steps.length - 1]?.output || '') : '';
-  const hay = [issueText, t.reason, stepTxt].filter(Boolean).join('\n');
-  if (!/实时接管|专属浏览器|chrome|browser|captcha|recaptcha|人机验证|验证码|扫码|2fa|双因素|登录态|apliot-browser|930[1-4]|headless|visible|cloudflare|turnstile|门禁|风控|手动登录/i.test(hay)) {
-    return null;
-  }
-  let slot = '';
-  if (/\bclaude\b|9300/i.test(hay)) slot = 'claude';
-  else if (/\bantigravity\b|9301/i.test(hay)) slot = 'antigravity';
-  else if (/\bcodex\b|9302/i.test(hay)) slot = 'codex';
-  else if (/\bdeepseek\b|9303/i.test(hay)) slot = 'deepseek';
-  else if (/\bshared\b|9304|通用浏览器/.test(hay)) slot = 'shared';
-  else {
-    const eng = String(fallbackEng || t.agent || '').trim().toLowerCase();
-    slot = ['antigravity', 'codex', 'claude', 'deepseek'].includes(eng) ? eng : 'shared';
-  }
-  const slotLabels = {
+function _formatTakeoverSlotLabel(slot) {
+  const s = String(slot || '').trim().toLowerCase() || 'shared';
+  const staticLabels = {
     claude: 'Claude Code (9300)',
     antigravity: 'Antigravity (9301)',
     codex: 'Codex (9302)',
     deepseek: 'DeepSeek (9303)',
-    shared: '通用浏览器 (9304)',
+    shared: 'Veeco 内置浏览器 (9304)',
   };
-  return { slot, label: slotLabels[slot] || slot };
+  if (staticLabels[s]) return staticLabels[s];
+  if (typeof liveSlotDisplayName === 'function') {
+    const metaSlot = (typeof data !== 'undefined' && Array.isArray(data?.browser_pool?.slots))
+      ? data.browser_pool.slots.find(x => x.slot === s)
+      : null;
+    const base = liveSlotDisplayName(s);
+    return metaSlot?.port ? `${base} (${metaSlot.port})` : base;
+  }
+  return s;
+}
+
+function detectBrowserTakeover(t, issueText = '', fallbackEng = '') {
+  if (!t || t.status !== 'blocked') return null;
+  if (t.takeover && t.takeover.slot) {
+    const slot = String(t.takeover.slot).trim().toLowerCase() || 'shared';
+    return {
+      slot,
+      label: _formatTakeoverSlotLabel(slot),
+      blockedUrl: String(t.takeover.blocked_url || ''),
+    };
+  }
+  const primaryTxt = [issueText, t.reason].filter(Boolean).join('\n').trim();
+  const stepTxt = Array.isArray(t.steps) && t.steps.length ? String(t.steps[t.steps.length - 1]?.output || '') : '';
+  const hay = primaryTxt || stepTxt.slice(0, 900);
+  if (!hay) return null;
+  const hasGate = /\/sorry\/index|recaptcha|hcaptcha|turnstile|人机验证|滑块验证|安全验证|扫码登录|2fa|双因素|验证码|实时接管|\[need_takeover|手动登录|登录墙|风控验证/i.test(hay);
+  const hasHalt = /已立即停止|已停止|暂无法获取|无法继续|无法获取|无法完成|已暂停|需要人工|请先完成|请在\s*veeco|完成验证|完成登录|解除验证|防绕过|等待人工接管|\[need_takeover/i.test(hay);
+  if (!hasGate || !hasHalt) return null;
+  let slot = '';
+  const mLine = hay.match(/\b(line_[a-z0-9][a-z0-9_-]{0,25})\b/i);
+  if (mLine) slot = mLine[1].toLowerCase();
+  if (!slot) {
+    const mCmd = hay.match(/apliot-browser\s+(?:ensure|group-open|goto|visible|headless)\s+([a-z0-9_-]{2,32})\b/i);
+    if (mCmd) slot = mCmd[1].toLowerCase();
+  }
+  if (!slot) {
+    if (/\bshared\b|9304|通用浏览器|内置浏览器/i.test(hay)) slot = 'shared';
+    else if (/\bclaude\b|9300/i.test(hay)) slot = 'claude';
+    else if (/\bantigravity\b|9301/i.test(hay)) slot = 'antigravity';
+    else if (/\bcodex\b|9302/i.test(hay)) slot = 'codex';
+    else if (/\bdeepseek\b|9303/i.test(hay)) slot = 'deepseek';
+    else {
+      const scope = String((typeof data !== 'undefined' ? (data?.browser_pool?.slot_scope || data?.ui_prefs?.browser_slot_scope) : '') || 'shared').trim().toLowerCase();
+      if (scope === 'line' && t.line && typeof resolveLineSlotId === 'function') {
+        slot = resolveLineSlotId(t.line);
+      } else if (scope === 'agent') {
+        const eng = String(fallbackEng || t.agent || '').trim().toLowerCase();
+        slot = ['antigravity', 'codex', 'claude', 'deepseek'].includes(eng) ? eng : 'shared';
+      } else {
+        slot = 'shared';
+      }
+    }
+  }
+  return { slot, label: _formatTakeoverSlotLabel(slot), blockedUrl: '' };
 }
 
 function formatTraceEvent(e) {
@@ -6373,6 +6436,7 @@ function formatTraceEvent(e) {
     release: '发布',
     guard_blocked: '审批',
     agent_question: '提问',
+    preflight_decision: '预检',
     takeover: '接管',
     collab: '协同',
     reference: '引用',
@@ -6410,6 +6474,14 @@ function formatTraceEvent(e) {
         }
       } catch {}
     }
+  }
+  if (kind === 'preflight_decision') {
+    try {
+      const parsed = JSON.parse(raw);
+      const chosen = String(parsed?.chosen || '').trim();
+      const qTxt = String(parsed?.question || '').trim();
+      if (chosen) return { label, text: `已自动按「${chosen}」推进${qTxt ? `（${qTxt.slice(0, 48)}）` : ''}` };
+    } catch {}
   }
   if (kind === 'guard_blocked' || kind === 'agent_question') {
     try {
@@ -7012,10 +7084,13 @@ function renderInlineWorkStream(t, detail, opts = {}) {
     summaryTitle = engOk ? `正在派给 ${profAlias}` : `缺少「${profAlias}」执行入口`;
     if (engOk) liveLineText = cleanCurrentLine || '正在启动工作线程…';
   } else if (t.status === 'blocked') {
+    const hasBlockedQa = Boolean((detail?.pending_question || t?.pending_question)?.question) && !verifyReceipt;
     summaryTitle = verifyReceipt ? '发布回执待核实' : '已停靠 · 需要你处理';
     actionHint = verifyReceipt
       ? '留空直接点右下角发送按钮，或通过右上「··· → 重新核对回执」只读确认外部状态，避免重复发布。'
-      : '在下方补充关键参数或说明后发送，或留空直接点右下角发送按钮恢复执行。';
+      : (hasBlockedQa
+        ? '下方已将阻断项提炼为待处理选项，可逐项点选提交，或在输入框补充说明 / 留空直接点发送恢复执行。'
+        : '在下方补充关键参数或说明后发送，或留空直接点右下角发送按钮恢复执行。');
   } else if (t.status === 'paused') {
     summaryTitle = '已暂停 · 随时可继续';
     actionHint = '可在下方发送新指令，或留空直接点右下角发送按钮按原计划继续。';
@@ -7446,7 +7521,6 @@ function renderCeoDesk(g, avail) {
           <button type="button" class="btn-sm primary" data-cmd="feishuoauthstart">${fAuth?.user_logged_in ? '重新扫码授权' : '个人飞书扫码授权'}</button>
           <button type="button" class="btn-sm" data-cmd="feishuapptoggle">${officeState.feishuAppOpen ? '收起凭证表单' : '自建应用凭证'}</button>
           <button type="button" class="btn-sm" data-cmd="feishutest"${officeState.feishuTestBusy ? ' disabled' : ''}>${officeState.feishuTestBusy ? '测试中…' : '测试连接'}</button>
-          <button type="button" class="btn-sm subtle" data-cmd="page" data-key="workflow">7 环全景流程编排 →</button>
         </div>
         ${(officeState.feishuTestBusy || officeState.feishuFeedback) ? (() => {
           const fb = officeState.feishuFeedback;
@@ -7520,7 +7594,7 @@ function renderCeoDesk(g, avail) {
   } else {
     bodyHtml = `
       <form id="ceoGoalForm" class="ceo-dispatch-box">
-        <div class="ceo-sec-head"><strong>🎯 主动设定目标</strong>${button('目标页', 'page', 'projects', 'textlink')}</div>
+        <div class="ceo-sec-head"><strong>🎯 主动设定目标</strong></div>
         <input id="ceoGoalTitle" name="title" type="text" maxlength="180" placeholder="输入本阶段或长期目标（例：Q4 自动化覆盖率达到 85%）" required>
         <input id="ceoGoalMetric" name="metric" type="text" maxlength="400" placeholder="验收衡量标准（留空默认同标题）">
         <input type="hidden" name="line" value="${esc(targetLine)}">
@@ -7711,7 +7785,7 @@ function renderOfficeInspector(g, avail) {
   const detailFresh = Boolean(rawDetail && (typeof isTaskDetailStale === 'function' ? !isTaskDetailStale(rawDetail, live) : rawDetail.revision === live.revision));
   if (!detailFresh) fetchOfficeTaskDetail(live.id);
   const detail = rawDetail;
-  const t = detail ? { ...detail, ...live } : live;
+  const t = typeof mergeTaskWithDetail === 'function' ? mergeTaskWithDetail(detail, live) : (detail ? { ...detail, ...live } : live);
   const { steps, total, doneCount, currentStep } = stageProgressParts(t);
   const exc = t.status === 'blocked';
   const eng = resolveTaskEngine(t, avail);
@@ -7837,7 +7911,7 @@ function renderOfficeInspector(g, avail) {
         <summary><span>步骤留痕、材料与验收条件</span><small>点击展开 ▾</small></summary>
         <div class="drawer-fold-body">
           ${t.criteria ? `<p class="drawer-criteria"><strong>验收条件：</strong>${esc(t.criteria)}</p>` : ''}
-          ${detail ? auditDetails(detail) : '<p class="hint">正在加载最新执行轨迹…</p>'}
+          ${detail ? auditDetails(detail) : '<p class="hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载最新执行轨迹…</span></p>'}
         </div>
       </details>
     </div>
@@ -7975,7 +8049,7 @@ function renderOfficeOmniDock(avail) {
               return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}${sz ? ` (${sz})` : ''}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span>${sz ? `<small class="composer-ctx-chip-sub">${esc(sz)}</small>` : ''}<button type="button" class="composer-ctx-chip-rm" data-omni-rm="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
             }).join('')}
             ${omniCtxHtml}
-            ${officeState.omniUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
+            ${officeState.omniUploading ? '<span class="omni-att-loading ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>上传附件中…</span></span>' : ''}
             ${!officeState.omniUploading && vidCount > 0 ? `<span class="omni-att-note">已附 ${vidCount} 段视频 · 支持预览与关键帧分析</span>` : ''}
             ${!officeState.omniUploading && !vidCount && imgCount > 0 && officeState.omniAgent === 'auto' && avail.antigravity
               ? `<span class="omni-att-note">已附 ${imgCount} 张图 · 自动优先派给 Antigravity 识图</span>`
@@ -7988,7 +8062,12 @@ function renderOfficeOmniDock(avail) {
             <input id="officeOmniFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
             <button type="button" class="composer-plus-btn omni-icon-btn" data-cmd="composerctx" data-key="omni" data-tip="添加上下文（文件 / 目录 / @ / / / 浏览器）" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
             ${typeof renderExecCascadePicker === 'function'
-              ? renderExecCascadePicker({ id: 'officeOmniAgent', scope: 'omni', agentId: officeState.omniAgent || 'auto', modelParams: officeState.omniParams, disabled: busy, useLogos: true, extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', includeLocal: true })
+              ? (() => {
+                const oLine = selectedOmniLine();
+                const oDef = oLine && typeof getProjectDefaultExec === 'function' ? getProjectDefaultExec(oLine) : null;
+                const oTemp = Boolean(oDef && typeof isSameExecConfig === 'function' && !isSameExecConfig(officeState.omniAgent || 'auto', officeState.omniParams, oDef.agent, oDef.params));
+                return renderExecCascadePicker({ id: 'officeOmniAgent', scope: 'omni', lineId: oLine, isTempOverride: oTemp, agentId: officeState.omniAgent || 'auto', modelParams: officeState.omniParams, disabled: busy, useLogos: true, extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', includeLocal: true });
+              })()
               : richPicker({ id: 'officeOmniAgent', title: '执行 Agent', ariaLabel: '选择执行 Agent', layout: 'compact', extraClass: 'select-pill-inline select-pill-ghost select-pill-omni', btnClass: 'composer-picker-btn composer-ghost-picker omni-select', options: agentPickerOpts })}
           </div>
           <div class="composer-actions omni-right">
@@ -8013,7 +8092,7 @@ function renderOfficeBriefingBubble(g, avail) {
   const detailStale = typeof isTaskDetailStale === 'function' ? isTaskDetailStale(rawDetail, live) : (!rawDetail || rawDetail.revision !== live.revision);
   if (detailStale) fetchOfficeTaskDetail(live.id);
   const detail = rawDetail;
-  const t = detail ? { ...detail, ...live } : live;
+  const t = typeof mergeTaskWithDetail === 'function' ? mergeTaskWithDetail(detail, live) : (detail ? { ...detail, ...live } : live);
   const availMap = avail || engineAvailability();
   const eng = resolveTaskEngine(t, availMap);
   const engOk = availMap[eng];
@@ -8080,7 +8159,7 @@ function renderOfficeBriefingBubble(g, avail) {
         ${u ? renderCfUserTurn(u.text, u.attachments) : ''}
         ${a ? `<div class="cf-agent is-prior a2ui-turn-flow">
           ${priorPart.leadHtml}
-          <div class="cf-prose reading">${renderOfficeRichText(t.flow, priorPart.finalText)}</div>
+          <div class="cf-prose reading">${typeof renderDistilledProseBlock === 'function' ? renderDistilledProseBlock(priorPart.finalText, t.flow, { distill: a.distill, proseKey: `br-p-${t.id}-${rno}`, taskId: t.id, allowQuickFollowup: false }) : renderOfficeRichText(t.flow, priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
           ${typeof renderArtifactStrip === 'function' ? renderArtifactStrip(t, detail, { round: Number(rno), userTurns }) : ''}
           ${typeof renderTurnChangesCard === 'function' ? renderTurnChangesCard(t, detail, { round: Number(rno) }) : ''}
@@ -8110,6 +8189,10 @@ function renderOfficeBriefingBubble(g, avail) {
         ? partitionTurnBlocks(latestAsst.blocks, detail.delivery.body, { keyPrefix: `br-cur-${t.id}`, flow: t.flow, separateFinalText: true, renderRichText: true, workedSec: curDurSec })
         : { leadHtml: '', finalText: detail.delivery.body, tailCardsHtml: '' };
       const finalBodyTxt = curTurnPart.finalText || detail.delivery.body;
+      const curDistill = detail?.delivery_distill || latestAsst?.distill || null;
+      const renderCurBriefProse = () => (typeof renderDistilledProseBlock === 'function'
+        ? renderDistilledProseBlock(finalBodyTxt, t.flow, { distill: curDistill, proseKey: `br-cur-${t.id}-${Number(latestUser?.round || 1)}`, taskId: t.id, allowQuickFollowup: t.status === 'done' })
+        : renderOfficeRichText(t.flow, finalBodyTxt));
       if (t.flow === 'archive') {
         bodyHtml = `<div class="cf-agent a2ui-turn-flow">
           <pre class="office-pre">${esc(detail.delivery.body)}</pre>
@@ -8122,7 +8205,7 @@ function renderOfficeBriefingBubble(g, avail) {
         bodyHtml = `<div class="cf-agent a2ui-turn-flow">
           ${todoCardHtml}
           ${curTurnPart.leadHtml}
-          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, finalBodyTxt)}</div>
+          <div class="briefing-main cf-prose reading">${renderCurBriefProse()}</div>
           ${curTurnPart.tailCardsHtml}
           ${artStripInline}
           ${turnChgInline}
@@ -8135,7 +8218,7 @@ function renderOfficeBriefingBubble(g, avail) {
           ${planCardHtml}
           ${todoCardHtml}
           ${curTurnPart.leadHtml}
-          <div class="briefing-main cf-prose reading">${renderOfficeRichText(t.flow, finalBodyTxt)}</div>
+          <div class="briefing-main cf-prose reading">${renderCurBriefProse()}</div>
           ${curTurnPart.tailCardsHtml}
           ${artStripInline}
           ${turnChgInline}
@@ -8157,7 +8240,8 @@ function renderOfficeBriefingBubble(g, avail) {
   } else if (t.status === 'waiting' && t.reason === 'plan_confirm' && planCardHtml) {
     bodyHtml = `<div class="cf-agent a2ui-turn-flow">${planCardHtml}</div>`;
   } else if (t.status === 'waiting' && t.reason === 'agent_question' && qaCardHtml) {
-    bodyHtml = `<div class="cf-agent a2ui-turn-flow">${qaCardHtml}</div>`;
+    const qaProse = typeof renderAgentQuestionProseHtml === 'function' ? renderAgentQuestionProseHtml(t, detail) : '';
+    bodyHtml = `${qaProse}<div class="cf-agent a2ui-turn-flow">${qaCardHtml}</div>`;
   } else {
     const streamSnap = (typeof liveTaskStreams !== 'undefined') ? liveTaskStreams.get(t.id) : null;
     const rawStreamTxt = String(streamSnap?.text || '');
@@ -8185,6 +8269,8 @@ function renderOfficeBriefingBubble(g, avail) {
         return ev.kind === 'material'
           && !bStr.startsWith('验收返工：')
           && !bStr.startsWith('【用户已批准执行方案】')
+          && !bStr.startsWith('【中枢预检已自动拍板】')
+          && !bStr.startsWith('【未竟事项自审已自动续做】')
           && (userTurns.length <= 1 || Number(ev.created || 0) >= latestRoundAt);
       })
       .sort((a, b) => Number(a.created || 0) - Number(b.created || 0) || Number(a.id || 0) - Number(b.id || 0));
@@ -8224,7 +8310,8 @@ function renderOfficeBriefingBubble(g, avail) {
     <button type="button" class="icon-btn" data-office-briefing="close" data-tip="关闭汇报 (Esc)" data-tip-pos="bottom" aria-label="关闭汇报">${ICONS.close}</button>
   </div>`;
 
-  const bAtts = officeState.briefingAttachments || [];
+  const bAttBucket = typeof getComposerAttBucket === 'function' ? getComposerAttBucket('briefing', t.id) : null;
+  const bAtts = bAttBucket ? (bAttBucket.items || []) : (officeState.briefingAttachments || []);
   const bCtxCount = typeof getComposerCtxItems === 'function' ? getComposerCtxItems('briefing', t.id).length : 0;
   let replyMode = (officeState.briefingReplyMode === 'computer_use' || !officeState.briefingReplyMode) ? 'turbo' : officeState.briefingReplyMode;
   const canResume = typeof isTaskResumable === 'function'
@@ -8280,6 +8367,7 @@ function renderOfficeBriefingBubble(g, avail) {
     ${typeof renderTurnDotRail === 'function' ? renderTurnDotRail(briefingTurnItems, 'briefingBody') : ''}
     <footer class="briefing-foot">
       ${queueBarHtml}
+      ${typeof renderChatBranchFootbar === 'function' ? renderChatBranchFootbar({ lineId: t.line || '', task: t, detail, variant: 'briefing' }) : ''}
       <form id="officeBriefingReplyForm" class="briefing-composer-card ${canStop ? 'is-running-task' : ''} ${hasBriefDraft ? 'has-draft' : ''}" data-task-id="${esc(t.id)}" data-task-status="${esc(t.status)}" data-task-line="${esc(t.line)}">
         ${(() => {
           const bCtxHtml = typeof renderComposerCtxChipsHtml === 'function' ? renderComposerCtxChipsHtml('briefing', t.id) : '';
@@ -8302,7 +8390,7 @@ function renderOfficeBriefingBubble(g, avail) {
               return `<span class="composer-ctx-chip is-file" title="${esc(a.filename || '文件')}${sz ? ` (${sz})` : ''}"><span class="composer-ctx-chip-ico">${ICONS.fileText}</span><span class="composer-ctx-chip-label truncate">${esc(a.filename || '文件')}</span>${sz ? `<small class="composer-ctx-chip-sub">${esc(sz)}</small>` : ''}<button type="button" class="composer-ctx-chip-rm" data-briefing-rm="${esc(a.id)}" aria-label="移除文件">×</button></span>`;
             }).join('')}
             ${bCtxHtml}
-            ${officeState.briefingUploading ? '<span class="omni-att-loading">上传附件中…</span>' : ''}
+            ${officeState.briefingUploading ? '<span class="omni-att-loading ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>上传附件中…</span></span>' : ''}
           </div>`;
         })()}
         ${(() => {
@@ -8645,6 +8733,9 @@ function patchOfficeInPlace() {
           if (newTa.dataset.tabHintFp) curTa.dataset.tabHintFp = newTa.dataset.tabHintFp;
           else delete curTa.dataset.tabHintFp;
         }
+        if (typeof syncComposerTextareaHeight === 'function') {
+          syncComposerTextareaHeight(curTa, { keepScrollPinned: false });
+        }
       }
       const curLeft = curForm.querySelector('.briefing-composer-left');
       const newLeft = newForm.querySelector('.briefing-composer-left');
@@ -8765,8 +8856,14 @@ document.addEventListener('click', ev => {
   const rmBriefBtn = ev.target.closest('[data-briefing-rm]');
   if (rmBriefBtn) {
     const aid = rmBriefBtn.dataset.briefingRm;
-    officeState.briefingAttachments = (officeState.briefingAttachments || []).filter(a => a.id !== aid);
-    render();
+    const bTid = String(officeState.briefingTaskId || '');
+    if (bTid && typeof removeComposerAttachment === 'function') {
+      removeComposerAttachment('briefing', aid, bTid);
+      officeState.briefingAttachments = [...(getComposerAttBucket('briefing', bTid).items || [])];
+    } else {
+      officeState.briefingAttachments = (officeState.briefingAttachments || []).filter(a => a.id !== aid);
+      render();
+    }
     return;
   }
   if (ev.target.closest('[data-omni-toggle]')) {
@@ -9184,11 +9281,22 @@ document.addEventListener('change', async ev => {
     officeState.omniLine = nextLine;
     if (nextLine && line && line !== nextLine) line = nextLine;
     else if (!nextLine && line) line = '';
-    const targetObj = nextLine ? data?.lines?.find(x => x.id === nextLine) : null;
-    const ctx = targetObj?.context || {};
-    if (ctx.default_agent) {
-      const avail = engineAvailability();
-      if (ctx.default_agent === 'auto' || avail[ctx.default_agent]) officeState.omniAgent = ctx.default_agent;
+    if (typeof resolveDefaultExecForLine === 'function') {
+      const resolved = resolveDefaultExecForLine(nextLine);
+      if (resolved && resolved.agent) {
+        officeState.omniAgent = resolved.agent;
+        officeState.omniParams = { ...(resolved.params || {}) };
+      }
+    } else {
+      const targetObj = nextLine ? data?.lines?.find(x => x.id === nextLine) : null;
+      const ctx = targetObj?.context || {};
+      if (ctx.default_agent) {
+        const avail = engineAvailability();
+        if (ctx.default_agent === 'auto' || avail[ctx.default_agent]) {
+          officeState.omniAgent = ctx.default_agent;
+          officeState.omniParams = { ...(ctx.default_model_params || {}) };
+        }
+      }
     }
     render();
     return;
@@ -9255,14 +9363,12 @@ document.addEventListener('input', ev => {
   if (page !== 'office') return;
   if (ev.target.id === 'officeOmniInput') {
     officeState.omniDraft = ev.target.value;
-    ev.target.rows = Math.min(4, Math.max(2, ev.target.value.split('\n').length));
     const form = ev.target.closest('#officeOmniForm');
     if (form) form.classList.toggle('has-draft', Boolean(ev.target.value.trim() || (officeState.omniAttachments || []).length));
     return;
   }
   if (ev.target.id === 'officeBriefingReplyInput') {
     officeState.briefingReplyDraft = ev.target.value;
-    ev.target.rows = Math.min(5, Math.max(1, ev.target.value.split('\n').length));
     const form = ev.target.closest('#officeBriefingReplyForm');
     if (form) form.classList.toggle('has-draft', Boolean(ev.target.value.trim() || (officeState.briefingAttachments || []).length));
     return;
@@ -9312,6 +9418,35 @@ document.addEventListener('paste', ev => {
       focusId,
       targetEl: el,
       uploadFilesFn: files => uploadOfficeImageFiles(files, isBrief ? 'briefing' : 'omni', isBrief ? (bForm?.dataset.taskLine || '') : ''),
+      onUploadedAttachments: items => {
+        const maxAtts = typeof CHAT_MAX_ATTACHMENTS === 'number' ? CHAT_MAX_ATTACHMENTS : 12;
+        if (isBrief) {
+          const cur = (targetTaskId && typeof getComposerAttBucket === 'function')
+            ? (getComposerAttBucket('briefing', targetTaskId).items || [])
+            : (officeState.briefingAttachments || []);
+          const left = Math.max(0, maxAtts - cur.length);
+          const next = items.slice(0, left);
+          for (const item of next) {
+            if (targetTaskId && typeof addComposerAttachment === 'function') {
+              addComposerAttachment('briefing', item, targetTaskId, targetLine);
+            } else {
+              officeState.briefingAttachments = officeState.briefingAttachments || [];
+              officeState.briefingAttachments.push(item);
+            }
+          }
+          if (targetTaskId && typeof getComposerAttBucket === 'function') {
+            officeState.briefingAttachments = [...(getComposerAttBucket('briefing', targetTaskId).items || [])];
+          }
+          render();
+          return next.length;
+        }
+        officeState.omniAttachments = officeState.omniAttachments || [];
+        const left = Math.max(0, maxAtts - officeState.omniAttachments.length);
+        const next = items.slice(0, left);
+        officeState.omniAttachments.push(...next);
+        render();
+        return next.length;
+      },
     });
     return;
   }

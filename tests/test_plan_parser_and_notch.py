@@ -381,14 +381,21 @@ class PlanParserAndNotchTests(unittest.TestCase):
 
         js_src = electron_main.read_text(encoding="utf-8")
         self.assertIn("accelerator: 'CommandOrControl+W'", js_src)
+        self.assertIn("accelerator: 'CommandOrControl+Shift+W'", js_src)
         self.assertIn("function hideMainWindow()", js_src)
-        self.assertIn("function handleCloseWindowShortcut(event, input)", js_src)
-        # Both main window webContents and embedded browser WebContentsView must wire Cmd/Ctrl+W to hideMainWindow
-        self.assertGreaterEqual(js_src.count("handleCloseWindowShortcut(event, input)"), 2)
+        self.assertIn("function handleCloseWindowShortcut(event, input, opts = {})", js_src)
+        self.assertIn("function closeActiveEmbeddedTabOrPanel(", js_src)
+        self.assertIn("function requestRendererCloseSurface(", js_src)
+        # Both main window webContents and embedded browser WebContentsView must wire Cmd/Ctrl+W through handleCloseWindowShortcut
+        self.assertIn("handleCloseWindowShortcut(event, input, { source: 'embedded-browser', tabId: id })", js_src)
+        self.assertIn("if (handleCloseWindowShortcut(event, input)) return;", js_src)
         self.assertIn("mainWin.setFullScreen(false)", js_src)
 
         swift_src = swift_delegate.read_text(encoding="utf-8")
-        self.assertIn('action: #selector(hideMainWindow), keyEquivalent: "w"', swift_src)
+        self.assertIn('action: #selector(handleCloseShortcut), keyEquivalent: "w"', swift_src)
+        self.assertIn('action: #selector(hideMainWindow), keyEquivalent: "W"', swift_src)
+        self.assertIn("@objc private func handleCloseShortcut()", swift_src)
+        self.assertIn("__apliotNativeCloseSurface", swift_src)
         self.assertIn("@objc private func hideMainWindow()", swift_src)
         self.assertIn("hideAfterExitFullScreen = true", swift_src)
 
@@ -412,7 +419,80 @@ class PlanParserAndNotchTests(unittest.TestCase):
         self.assertIn("--ease-spring:", notch_html)
         self.assertIn("--ease-collapse:", notch_html)
         self.assertIn("--drawer-h", notch_html)
+        self.assertIn("MAX_VISIBLE_TASKS", notch_html)
+        self.assertIn("sortNotchTasks", notch_html)
+        self.assertIn(".task.is-priority", notch_html)
+        self.assertIn(".task.is-background", notch_html)
         self.assertNotIn("display: none", notch_html)
+
+    def test_notch_status_orders_attention_then_review_before_running_and_caps_at_20(self) -> None:
+        with self.store.tx() as db:
+            def _make(title: str, status: str, reason: str = "", offset: int = 0) -> str:
+                cid = create_candidate(
+                    db,
+                    dict(
+                        line="personal",
+                        title=title,
+                        body=title,
+                        flow="brief",
+                        agent="codex",
+                        reviewer="codex",
+                    ),
+                )
+                confirm(db, [dict(id=cid, version=1)])
+                db.execute(
+                    "UPDATE tasks SET status=?, reason=?, updated=? WHERE id=?",
+                    (status, reason, now() + offset, cid),
+                )
+                return cid
+
+            blk_id = _make("需人工接管任务", "blocked", "等待人工登录", offset=1)
+            plan_id = _make("方案待审批任务", "waiting", "plan_confirm", offset=2)
+            rev_ids = [_make(f"已完成交付 {i}", "done", offset=10 + i) for i in range(2)]
+            run_ids = [_make(f"后台执行 {i}", "running", offset=20 + i) for i in range(5)]
+            q_id = _make("排队等待任务", "queued", offset=30)
+
+            st = server.build_notch_status(db, self.store.root)
+            self.assertEqual(st["blocked_count"], 1)
+            self.assertEqual(st["pending_count"], 1)
+            self.assertEqual(st["review_count"], 2)
+            self.assertEqual(st["running_count"], 6)
+            got_statuses = [(x["bucket"], x["status"]) for x in st["tasks"]]
+            self.assertEqual(
+                got_statuses,
+                [
+                    ("attention", "blocked"),
+                    ("attention", "pending"),
+                    ("review", "review"),
+                    ("review", "review"),
+                    ("running", "running"),
+                    ("running", "running"),
+                    ("running", "running"),
+                    ("running", "running"),
+                    ("running", "running"),
+                    ("running", "queued"),
+                ],
+            )
+            self.assertEqual(st["tasks"][0]["id"], blk_id)
+            self.assertEqual(st["tasks"][1]["id"], plan_id)
+            self.assertEqual({st["tasks"][2]["id"], st["tasks"][3]["id"]}, set(rev_ids))
+            self.assertEqual(st["tasks"][-1]["id"], q_id)
+            self.assertTrue(set(run_ids).issubset({x["id"] for x in st["tasks"]}))
+
+            # Create 14 more running tasks -> total 24 active items, API caps at 20 while keeping priority items first
+            for i in range(14):
+                _make(f"更多后台任务 {i}", "running", offset=40 + i)
+            st_many = server.build_notch_status(db, self.store.root)
+            self.assertEqual(len(st_many["tasks"]), 20)
+            self.assertEqual(
+                [(x["bucket"], x["status"]) for x in st_many["tasks"][:4]],
+                [
+                    ("attention", "blocked"),
+                    ("attention", "pending"),
+                    ("review", "review"),
+                    ("review", "review"),
+                ],
+            )
 
     def test_electron_notch_startup_recovery_and_rail_cleanup(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
@@ -432,6 +512,36 @@ class PlanParserAndNotchTests(unittest.TestCase):
         # Left rail cleanup: no green dot pseudo-element on active notch toggle, no standalone quotaNav
         self.assertNotIn(".sb-rail-btn.is-pet-on::after", app_css)
         self.assertNotIn('id="quotaNav"', index_html)
+
+    def test_bot_view_no_unexpected_session_hijack_and_notch_click_guard(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        app_js = (repo_root / "static" / "app.js").read_text(encoding="utf-8")
+        browser_live_js = (repo_root / "static" / "browser_live.js").read_text(encoding="utf-8")
+        native_bridge_js = (repo_root / "static" / "native_bridge.js").read_text(encoding="utf-8")
+        slash_plan_js = (repo_root / "static" / "slash_plan.js").read_text(encoding="utf-8")
+        notch_html = (repo_root / "desktop" / "electron" / "notch.html").read_text(encoding="utf-8")
+        electron_main_js = (repo_root / "desktop" / "electron" / "main.js").read_text(encoding="utf-8")
+
+        # Auto-expanded notch drawer must ignore accidental clicks within 450ms of expanding
+        self.assertIn("if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 450)", notch_html)
+        # Do not auto-expand notch drawer over an already focused Veeco main window (prevents click-hijack jumps out of Bot view)
+        self.assertIn("function isMainWindowFocused()", electron_main_js)
+        self.assertIn("suppress_auto_expand: isMainWindowFocused()", electron_main_js)
+        self.assertIn("mainWin.on('focus'", electron_main_js)
+        self.assertIn("const suppressAutoExpand = Boolean(latest.suppress_auto_expand);", notch_html)
+        self.assertIn("if (hasNewNotice && autoExpandEnabled && !suppressAutoExpand)", notch_html)
+        self.assertIn("else if (autoExpandedByAttention && (suppressAutoExpand || nextExpandable.size === 0) && !isPointerInside)", notch_html)
+        # Composer target detection in Bot mode must stay in Bot chat instead of falling through to switchMainMode('agent')
+        self.assertIn("ensureBotChat:true", app_js)
+        self.assertIn("target.ensureBotChat && typeof botState !== 'undefined'", browser_live_js)
+        # Async dispatch / slash / assignForm must not hijack back to Bot or kick out of Bot to Session
+        self.assertIn("const stayedInBot=page==='bot'||page==='today';", app_js)
+        self.assertIn("await openSession(run?'task':'candidate',submitted.id,{traceReason:'dispatchNewSessionTask'});", app_js)
+        self.assertIn("const stayBot=page==='bot'||page==='today';", app_js)
+        self.assertIn("else if (typeof page !== 'undefined' && (page === 'bot' || page === 'today'))", slash_plan_js)
+        # Navigation trace ring buffer records programmatic session/native jumps
+        self.assertIn("window.__veecoNavTrace=_veecoNavTrace;", app_js)
+        self.assertIn("window.__veecoRecordNavTrace?.('nativeNavigateTask'", native_bridge_js)
 
 
 if __name__ == "__main__":

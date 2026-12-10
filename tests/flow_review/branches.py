@@ -574,7 +574,7 @@ def _run_workflows_lines_knowledge(ctx: BranchRunnerContext, sb: IsolatedVeecoSa
         # Goals 2.0: 1-sentence intent -> AI Proposal Card (criteria/boundaries/questions/milestones)
         page.goto(sb.desktop_pair_url, wait_until="domcontentloaded")
         page.locator("#agentInput").wait_for(state="visible")
-        page.locator('#nav [data-cmd="page"][data-key="projects"]').click()
+        page.evaluate("() => command('page', 'projects')")
         page.locator(".goals-page").wait_for(state="visible")
         page.locator('#appTitlebar [data-cmd="goal"]').click()
         page.locator("#goalProposeIntentForm").wait_for(state="visible")
@@ -638,7 +638,7 @@ def _run_workflows_lines_knowledge(ctx: BranchRunnerContext, sb: IsolatedVeecoSa
 
     def _s4():
         # Workflow smart_branch routing inspector focus check + Skills & Schedules
-        page.locator('#nav [data-key="workflow"]').click()
+        page.evaluate("() => command('page', 'workflow')")
         hub_tab = page.locator('[data-cmd="mwsurface"][data-key="system_hub"]')
         if hub_tab.count() and hub_tab.is_visible():
             hub_tab.click()

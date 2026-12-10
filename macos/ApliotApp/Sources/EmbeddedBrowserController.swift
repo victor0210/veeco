@@ -136,6 +136,32 @@ final class EmbeddedBrowserController: NSObject, WKNavigationDelegate, WKUIDeleg
         return snapshotState()
     }
 
+    var isVisible: Bool {
+        !hostView.isHidden && hostView.superview != nil
+    }
+
+    func closeActiveTabFromShortcut() -> Bool {
+        guard isVisible else { return false }
+        guard let cur = currentTab() else {
+            hostView.isHidden = true
+            parentWebView?.evaluateJavaScript(
+                "window.__apliotNativeBrowserClosePanel && window.__apliotNativeBrowserClosePanel({reason:'shortcut-empty'})",
+                completionHandler: nil
+            )
+            return true
+        }
+        let wasLast = tabs.count <= 1
+        _ = closeTab(id: cur.id)
+        if wasLast {
+            hostView.isHidden = true
+            parentWebView?.evaluateJavaScript(
+                "window.__apliotNativeBrowserClosePanel && window.__apliotNativeBrowserClosePanel({reason:'shortcut-last-tab'})",
+                completionHandler: nil
+            )
+        }
+        return true
+    }
+
     func closeTab(id: String) -> [String: Any] {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else {
             return snapshotState()

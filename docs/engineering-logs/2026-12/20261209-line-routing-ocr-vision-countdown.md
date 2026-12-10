@@ -1,0 +1,22 @@
+# 2026-12-09 · 项目路由补齐本地 OCR / 视觉与语义判别及 10 秒倒计时候选确认条
+
+- **背景问题**：
+  - 既有分配前项目路由（`workbench/line_routing.py`）仅解析正文文本与文件名，无法识别截图里的项目标识或界面文字；当带图消息缺少文本项目关键词时，易落入同对话延续兜底（`thread_continuity`）被错误派给上一条任务的项目线。
+  - 同时，长网页截图 OCR 提取的英文通用界面词与二字母功能词（如 `in`/`to`/`or`/`it`/`up`/`free`/`contact`/`tools`/`two`/`both`）在跨项目 IDF 稀缺时会反向拉高无关项目得分，导致真正命中的品牌前缀与领域词被稀释。
+- **核心改动**：
+  - **多模态能力判定与协议转换**（`workbench/providers.py`）：新增 `provider_supports_vision()` 识别当前模型是否支持图片输入（Gemini / Claude / GPT-4o / Qwen-VL 等），并在 Anthropic / Gemini / OpenAI Responses 请求转换中透传 `image_url`（`data:image/...;base64,...`）。
+  - **本地 OCR + 视觉/语义分层路由 + 抗噪词项评分**（`workbench/line_routing.py`、`workbench/server.py`）：
+    - 新增 `resolve_attachment_image_paths()` 与 `extract_image_ocr_text()`：macOS 优先调用系统 Apple Vision（`VNRecognizeTextRequest` 精准模式，开启 `automaticallyDetectsLanguage = true` 并动态载入 `supportedRecognitionLanguages` 全部系统支持语言，无语种限制）做本地快速 OCR，非 macOS 自动降级 `tesseract`（动态探测 `--list-langs` 全部已安装语言包），带 `mtime/size` 内存缓存；`extract_terms()` 同步补齐非 ASCII 多语种词项提取；
+    - 新增 `analyze_line_routing_outside_tx()` 在 SQLite 事务外执行 OCR 与可选 LLM 判别：模型支持识图时优先带图走 Vision LLM，不支持识图时自动复用 OCR 文字走关键词/词项画像匹配与纯文本语义 LLM 兜底；
+    - 补齐二字母英文停用词与常见网页通用词至 `_EN_STOPWORDS`，提高 OCR 共享品牌前缀权重（`3.6`）并收紧 OCR 词项准入门槛（`contrib >= 0.50`），防止长截图噪声压制真实项目信号；
+    - 仅命中软上下文（`thread_continuity` / `recent_active`）或图文语义仍无法确定（低置信度 / 特征接近）时返回 `needs_confirmation=true`、`auto_confirm_sec=10`、`default_line` 及排序候选列表，杜绝跨项目截图静默劫持；用户手动点选异于默认项时在 `/api/candidate/run` 自动回写 `record_routing_correction()` 学习记忆。
+  - **Bot 输入框上方 10 秒倒计时候选确认条**（`static/app.js`、`static/bot.js`、`static/app.css`）：
+    - 未锁线发送前先调用 `/api/line/route-preview`（带 `attachment_ids`）；若返回 `needs_confirmation`，渲染 `.bot-route-choice-dock` 候选胶囊条（含 `1–5` 快捷键、`Enter` 确认默认、`Esc` 取消并还原草稿与附件、悬停/点击暂停倒计时、`更多…` 复用 `#apPopover`）；倒计时归零自动按默认项派发。
+- **验证结果**：
+  - **离线/合成回归**：
+    - `tests/test_line_routing.py` 16/16 通过（含多模态协议转换、OCR 压过 `thread_continuity`、noisy 英文网页截图抗噪、Vision/非 Vision 降级、10s 倒计时候选、macOS Apple Vision 实测，以及全语种 OCR 自动检测/Tesseract 动态语言包/多语种分词）；
+    - `tests/verify_bot_route_choice_ui.py` 无头 Playwright E2E 通过，真图复核暗色 / 浅色 / `390×844` 移动端对齐（偏差 `<= 1.5px`）、零溢出与零控制台报错，覆盖取消还原草稿、手动选非默认项并触发学习记忆、倒计时归零自动派发；
+    - `bash scripts/verify.sh --ci` 全量门禁通过。
+  - **真机/常驻服务实测**：
+    - 对本机真实跨项目截图（通用无项目名追问 + 历史上下文为另一项目）只读复测：`apple_vision` 提取界面正文并精准命中目标项目（`high` 置信度 `0.97`），未再被无关项目英文停用词或同对话延续劫持；
+    - 按 `VEECO-OPS-004` 脱离父进程延迟重启常驻服务 `local.apliot.server`，核验 `/health` 与 `PRAGMA integrity_check` 正常。

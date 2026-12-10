@@ -404,7 +404,7 @@ def _resolve_hint_caller(db, store_root: Path | str | None, *, chat_fn=None) -> 
         return None
     from . import providers
 
-    active_prov = providers.resolve_active_provider(db, store_root)
+    active_prov = providers.resolve_background_provider(db, store_root)
     if active_prov and active_prov.get("key_configured") and active_prov.get("manually_configured", True):
         model = str(active_prov.get("model") or "").strip()
         return {

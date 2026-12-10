@@ -248,7 +248,7 @@
             <small>${escapeHtml(subText)}</small>
           </div>
           <div class="vu-settings-acts">
-            <button type="button" class="btn-sm" data-vu-action="check-now" ${state.checking ? 'disabled' : ''}>${escapeHtml(state.checking ? txt('检查中…', 'Checking…') : txt('检查更新', 'Check Now'))}</button>
+            <button type="button" class="btn-sm" data-vu-action="check-now" ${state.checking ? 'disabled' : ''}>${state.checking ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span>${escapeHtml(state.checking ? txt('检查中…', 'Checking…') : txt('检查更新', 'Check Now'))}</span></button>
             <button type="button" class="btn-sm primary" data-vu-action="open-modal">${escapeHtml(txt('下载与镜像', 'Download Center'))}</button>
           </div>
         </div>
@@ -344,7 +344,7 @@
         <section class="vu-section">
           <div class="vu-section-head">
             <h3 class="vu-section-title">${escapeHtml(txt('更新说明', 'Release Notes'))}</h3>
-            <button type="button" class="btn-sm" data-vu-action="check-now" ${state.checking ? 'disabled' : ''}>${escapeHtml(state.checking ? txt('检查中…', 'Checking…') : txt('立即检查', 'Check Now'))}</button>
+            <button type="button" class="btn-sm" data-vu-action="check-now" ${state.checking ? 'disabled' : ''}>${state.checking ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span>${escapeHtml(state.checking ? txt('检查中…', 'Checking…') : txt('立即检查', 'Check Now'))}</span></button>
           </div>
           <pre class="vu-notes-pre">${escapeHtml(notesTxt)}</pre>
         </section>
@@ -355,7 +355,7 @@
               <h3 class="vu-section-title">${escapeHtml(txt('高速下载节点', 'Fast Download Channels'))}</h3>
               <div class="vu-meta-line">${escapeHtml(assetMeta)}</div>
             </div>
-            <button type="button" class="btn-sm" data-vu-action="probe-mirrors" ${(!asset || state.probing) ? 'disabled' : ''}>${escapeHtml(state.probing ? txt('测速中…', 'Probing…') : txt('测速优选节点', 'Probe Mirrors'))}</button>
+            <button type="button" class="btn-sm" data-vu-action="probe-mirrors" ${(!asset || state.probing) ? 'disabled' : ''}>${state.probing ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span>${escapeHtml(state.probing ? txt('测速中…', 'Probing…') : txt('测速优选节点', 'Probe Mirrors'))}</span></button>
           </div>
           <div class="vu-mirror-grid">
             ${channels.map(ch => {
@@ -663,7 +663,13 @@
       return;
     }
     if (act === 'open-release') {
-      openExternalLink(state.status?.release_url || 'https://github.com/victor0210/veeco/releases');
+      const url = state.status?.release_url || 'https://github.com/victor0210/veeco/releases';
+      const wantExternal = Boolean(ev.metaKey || ev.ctrlKey);
+      if (typeof globalScope.openWorkbenchLink === 'function') {
+        globalScope.openWorkbenchLink(url, { external: wantExternal });
+      } else {
+        openExternalLink(url);
+      }
       return;
     }
     if (act === 'copy-git-pull') {

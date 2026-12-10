@@ -1,14 +1,28 @@
 """Token usage, cache hit rate, and per-line/model cost tracking for Veeco."""
 from __future__ import annotations
 
+import copy
 import json
 import re
+import threading
 import time
 from typing import Any
 
 from .store import now, rows, uid
 
 PRICING_META_KEY = "usage:pricing:v1"
+_USAGE_CACHE_LOCK = threading.Lock()
+_USAGE_SUMMARY_CACHE: dict[tuple[str, int, str], tuple[float, int, tuple[int, int, str], dict[str, Any]]] = {}
+_USAGE_SUMMARY_TTL = 10.0
+_USAGE_CACHE_GEN = 0
+
+
+def clear_usage_cache() -> None:
+    """Invalidate cached usage_summary entries after usage or pricing writes."""
+    global _USAGE_CACHE_GEN
+    with _USAGE_CACHE_LOCK:
+        _USAGE_CACHE_GEN += 1
+        _USAGE_SUMMARY_CACHE.clear()
 
 # Default USD per 1M tokens: (input, output, cache_read, cache_write)
 DEFAULT_PRICING: dict[str, dict[str, float]] = {
@@ -91,6 +105,7 @@ def save_pricing(db, overrides: dict[str, Any]) -> dict[str, dict[str, float]]:
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
         (PRICING_META_KEY, json.dumps(current, ensure_ascii=False)),
     )
+    clear_usage_cache()
     return get_pricing(db)
 
 
@@ -345,6 +360,7 @@ def record_usage(
                 stamp,
             ),
         )
+    clear_usage_cache()
     return {
         "id": rec_id,
         "task": task_id,
@@ -365,6 +381,28 @@ def record_usage(
 
 def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
     days_clamped = max(1, min(int(days or 30), 365))
+    clean_line = str(line or "")
+    db_path = ""
+    sig: tuple[int, int, str] | None = None
+    try:
+        db_list = db.execute("PRAGMA database_list").fetchall()
+        for entry in db_list:
+            if entry[1] == "main":
+                db_path = str(entry[2] or "")
+                break
+        if db_path:
+            rc = db.execute("SELECT count(*), coalesce(max(rowid), 0) FROM usage_records").fetchone()
+            pr = db.execute("SELECT value FROM meta WHERE key=?", (PRICING_META_KEY,)).fetchone()
+            sig = (int(rc[0] or 0), int(rc[1] or 0), str((pr["value"] if pr else "") or ""))
+            ck = (db_path, days_clamped, clean_line)
+            now_m = time.monotonic()
+            with _USAGE_CACHE_LOCK:
+                hit = _USAGE_SUMMARY_CACHE.get(ck)
+                if hit is not None and (now_m - hit[0]) < _USAGE_SUMMARY_TTL and hit[1] == _USAGE_CACHE_GEN and hit[2] == sig:
+                    return copy.deepcopy(hit[3])
+    except Exception:
+        db_path = ""
+        sig = None
     since = int(time.time()) - days_clamped * 86400
     params: list[Any] = [since]
     where = "WHERE u.created >= ?"
@@ -514,7 +552,7 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
         for item in bucket.values():
             item["cost"] = round(item["cost"], 4)
 
-    return {
+    summary_out = {
         "days": days_clamped,
         "line": line or "",
         "totals": totals,
@@ -525,3 +563,8 @@ def usage_summary(db, *, days: int = 30, line: str | None = None) -> dict:
         "recent": recent_out,
         "pricing": pricing,
     }
+    if db_path and sig is not None:
+        ck = (db_path, days_clamped, clean_line)
+        with _USAGE_CACHE_LOCK:
+            _USAGE_SUMMARY_CACHE[ck] = (time.monotonic(), _USAGE_CACHE_GEN, sig, copy.deepcopy(summary_out))
+    return summary_out

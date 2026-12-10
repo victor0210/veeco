@@ -6,6 +6,7 @@ import collections
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -18,6 +19,19 @@ from .store import Problem
 
 class AcpUnavailableError(RuntimeError):
     """Raised when the target binary does not support ACP or fails initial handshake."""
+
+
+_ACP_INLINE_FATAL_RE = re.compile(
+    r"^\s*⚠\s*(?:"
+    r"failed to construct executor:[^\n]*"
+    r"|There was a network issue connecting to the server[^\n]*"
+    r")\s*$",
+    re.IGNORECASE,
+)
+
+
+class _AcpRetryablePreToolError(Problem):
+    """Raised when a warm ACP worker fails with an inline fatal banner before executing any tools."""
 
 
 def is_agy_acp_enabled() -> bool:
@@ -342,7 +356,12 @@ class _AcpWorker:
         threading.Thread(target=_read_stdout, daemon=True, name=f"veeco-acp-out-{self.mode_key}").start()
         threading.Thread(target=_read_stderr, daemon=True, name=f"veeco-acp-err-{self.mode_key}").start()
 
-    def ensure_started(self, *, init_timeout: float = 20.0) -> tuple[bool, int]:
+    def ensure_started(
+        self,
+        *,
+        init_timeout: float = 20.0,
+        still_owned: Callable[[], bool] | None = None,
+    ) -> tuple[bool, int]:
         """Ensure warm process is initialized. Returns (was_warm, init_ms)."""
         if self.is_alive() and not self.is_expired():
             return True, 0
@@ -381,7 +400,12 @@ class _AcpWorker:
                     "clientInfo": {"name": "veeco", "version": "1.0.0"},
                 },
             })
-            resp = self._wait_response(rid, timeout=init_timeout, allow_abort=False)
+            resp = self._wait_response(
+                rid,
+                timeout=init_timeout,
+                still_owned=still_owned,
+                allow_abort=(still_owned is not None),
+            )
             if "error" in resp:
                 err_msg = str((resp.get("error") or {}).get("message") or resp.get("error"))
                 raise AcpUnavailableError(f"ACP initialize 失败：{err_msg}")
@@ -392,7 +416,7 @@ class _AcpWorker:
         except Exception as exc:
             detail = self._stderr_summary()
             self.close()
-            if isinstance(exc, AcpUnavailableError):
+            if isinstance(exc, (AcpUnavailableError, Problem)):
                 raise
             raise AcpUnavailableError(f"ACP 初始化异常：{exc}" + (f" ({detail})" if detail else "")) from exc
 
@@ -504,15 +528,39 @@ class _AcpWorker:
         effort: str = "",
         prefer_fast_model: bool = False,
         plan_readonly: bool = False,
+        no_tools: bool = False,
+        image_blocks: list[dict[str, Any]] | None = None,
         mcp_servers: list[dict] | None = None,
         still_owned: Callable[[], bool] | None = None,
         idle_timeout: float = 0.0,
         max_wall: float = 0.0,
         on_live_update: Callable[[str, list[str]], None] | None = None,
         on_stream_event: Callable[[str, dict], None] | None = None,
+        _lock_held: bool = False,
+        lock_poll_sec: float = 1.0,
     ) -> dict[str, Any]:
-        with self.lock:
-            was_warm, init_ms = self.ensure_started()
+        poll = max(0.05, float(lock_poll_sec or 1.0))
+        if not _lock_held:
+            while True:
+                if still_owned is not None and not still_owned():
+                    raise Problem("任务已暂停或领取失效", 409)
+                if self.lock.acquire(timeout=poll):
+                    break
+        try:
+            turn_deadline = (time.monotonic() + float(max_wall)) if max_wall and max_wall > 0 else 0.0
+
+            def _wall_timeout(cap: float) -> float:
+                if turn_deadline <= 0:
+                    return cap
+                rem = turn_deadline - time.monotonic()
+                if rem <= 0.25:
+                    raise Problem("antigravity (ACP) 执行超时", 504)
+                return min(cap, rem)
+
+            was_warm, init_ms = self.ensure_started(
+                init_timeout=_wall_timeout(25.0),
+                still_owned=still_owned,
+            )
             self._drain_queue()
             t_turn0 = time.monotonic()
 
@@ -525,7 +573,7 @@ class _AcpWorker:
                 "method": "session/new",
                 "params": {"cwd": str(work_dir), "mcpServers": list(mcp_servers or [])},
             })
-            s_resp = self._wait_response(rid_new, timeout=30.0, still_owned=still_owned)
+            s_resp = self._wait_response(rid_new, timeout=_wall_timeout(30.0), still_owned=still_owned)
             if "error" in s_resp:
                 err_msg = str((s_resp.get("error") or {}).get("message") or s_resp.get("error"))
                 raise Problem(f"antigravity (ACP) 创建会话失败：{err_msg}")
@@ -555,12 +603,20 @@ class _AcpWorker:
                         "jsonrpc": "2.0", "id": rid_mode, "method": "session/set_config_option",
                         "params": {"sessionId": session_id, "configId": "mode", "value": "plan"},
                     })
-                    self._wait_response(rid_mode, timeout=10.0, allow_abort=False)
+                    self._wait_response(rid_mode, timeout=_wall_timeout(10.0), allow_abort=False)
 
                 target_model_id = ""
                 if clean_model:
+                    base_clean_m = clean_model
+                    for suf in ("-xhigh", "-high", "-medium", "-low", "-max"):
+                        if base_clean_m.endswith(suf):
+                            base_clean_m = base_clean_m[:-len(suf)]
+                            break
                     cand_combined = f"{clean_model}-{clean_effort}" if clean_effort else clean_model
-                    if cand_combined in avail_models:
+                    cand_rebased = f"{base_clean_m}-{clean_effort}" if (clean_effort and base_clean_m != clean_model) else ""
+                    if cand_rebased and cand_rebased in avail_models:
+                        target_model_id = cand_rebased
+                    elif cand_combined in avail_models:
                         target_model_id = cand_combined
                     elif clean_model in avail_models:
                         target_model_id = clean_model
@@ -571,7 +627,7 @@ class _AcpWorker:
                             break
                 elif clean_effort in ("low", "medium", "high", "xhigh") and cur_model:
                     base_m = cur_model
-                    for suf in ("-xhigh", "-high", "-medium", "-low"):
+                    for suf in ("-xhigh", "-high", "-medium", "-low", "-max"):
                         if base_m.endswith(suf):
                             base_m = base_m[:-len(suf)]
                             break
@@ -579,15 +635,29 @@ class _AcpWorker:
                     if cand_same_base in avail_models:
                         target_model_id = cand_same_base
 
-                if target_model_id and target_model_id != cur_model:
-                    rid_m = self._next_id()
-                    self._send({
-                        "jsonrpc": "2.0", "id": rid_m, "method": "session/set_model",
-                        "params": {"sessionId": session_id, "modelId": target_model_id},
-                    })
-                    m_resp = self._wait_response(rid_m, timeout=10.0, allow_abort=False)
-                    if "error" not in m_resp:
+                if target_model_id:
+                    if target_model_id != cur_model:
+                        rid_m = self._next_id()
+                        self._send({
+                            "jsonrpc": "2.0", "id": rid_m, "method": "session/set_model",
+                            "params": {"sessionId": session_id, "modelId": target_model_id},
+                        })
+                        m_resp = self._wait_response(rid_m, timeout=_wall_timeout(10.0), allow_abort=False)
+                        if "error" not in m_resp:
+                            effective_model = target_model_id
+                    else:
                         effective_model = target_model_id
+                    if (
+                        clean_effort in ("low", "medium", "high", "xhigh")
+                        and not (effective_model or target_model_id).endswith(f"-{clean_effort}")
+                        and "orchestrator" not in (effective_model or clean_model).lower()
+                    ):
+                        rid_e = self._next_id()
+                        self._send({
+                            "jsonrpc": "2.0", "id": rid_e, "method": "session/set_config_option",
+                            "params": {"sessionId": session_id, "configId": "thought_level", "value": clean_effort},
+                        })
+                        self._wait_response(rid_e, timeout=_wall_timeout(10.0), allow_abort=False)
                 else:
                     if clean_model:
                         rid_m = self._next_id()
@@ -595,16 +665,19 @@ class _AcpWorker:
                             "jsonrpc": "2.0", "id": rid_m, "method": "session/set_config_option",
                             "params": {"sessionId": session_id, "configId": "model", "value": clean_model},
                         })
-                        m_resp = self._wait_response(rid_m, timeout=10.0, allow_abort=False)
+                        m_resp = self._wait_response(rid_m, timeout=_wall_timeout(10.0), allow_abort=False)
                         if "error" not in m_resp:
                             effective_model = clean_model
-                    if clean_effort in ("low", "medium", "high", "xhigh"):
+                    if (
+                        clean_effort in ("low", "medium", "high", "xhigh")
+                        and "orchestrator" not in (effective_model or clean_model).lower()
+                    ):
                         rid_e = self._next_id()
                         self._send({
                             "jsonrpc": "2.0", "id": rid_e, "method": "session/set_config_option",
                             "params": {"sessionId": session_id, "configId": "thought_level", "value": clean_effort},
                         })
-                        self._wait_response(rid_e, timeout=10.0, allow_abort=False)
+                        self._wait_response(rid_e, timeout=_wall_timeout(10.0), allow_abort=False)
             except Exception:
                 # Config option failure is non-fatal; proceed with server default model
                 pass
@@ -617,6 +690,7 @@ class _AcpWorker:
             first_output_mono = 0.0
             last_ctx_used = 0
             last_ctx_size = 0
+            saw_tool_call = False
             t_prompt0 = time.monotonic()
 
             def _push_live(line_text: str, *, replace_title: str = "") -> None:
@@ -643,7 +717,7 @@ class _AcpWorker:
                         pass
 
             def _on_notif(msg: dict) -> None:
-                nonlocal first_output_mono, last_ctx_used, last_ctx_size
+                nonlocal first_output_mono, last_ctx_used, last_ctx_size, saw_tool_call
                 if msg.get("method") != "session/update":
                     return
                 upd = (msg.get("params") or {}).get("update") or {}
@@ -704,6 +778,7 @@ class _AcpWorker:
                     if size_v > 0:
                         last_ctx_size = size_v
                 elif kind in ("tool_call", "tool_call_update"):
+                    saw_tool_call = True
                     if not first_output_mono:
                         first_output_mono = time.monotonic()
                     # Text emitted BEFORE a subsequent tool call is intermediate progress
@@ -746,22 +821,30 @@ class _AcpWorker:
             recycle_worker = False
             try:
                 rid_p = self._next_id()
+                prompt_blocks: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+                for ib in (image_blocks or []):
+                    if isinstance(ib, dict) and ib.get("type") == "image" and ib.get("data") and ib.get("mimeType"):
+                        prompt_blocks.append({
+                            "type": "image",
+                            "data": str(ib["data"]),
+                            "mimeType": str(ib["mimeType"]),
+                        })
                 self._send({
                     "jsonrpc": "2.0",
                     "id": rid_p,
                     "method": "session/prompt",
                     "params": {
                         "sessionId": session_id,
-                        "prompt": [{"type": "text", "text": prompt}],
+                        "prompt": prompt_blocks,
                     },
                 })
                 p_resp = self._wait_response(
                     rid_p,
-                    timeout=max_wall if max_wall > 0 else 14400.0,
+                    timeout=_wall_timeout(max_wall if max_wall > 0 else 14400.0),
                     idle_timeout=idle_timeout,
                     still_owned=still_owned,
                     on_notification=_on_notif,
-                    allow_tools=(self.full_local and not plan_readonly),
+                    allow_tools=(self.full_local and not plan_readonly and not no_tools),
                     session_id=session_id,
                 )
             except Problem as exc:
@@ -798,6 +881,17 @@ class _AcpWorker:
 
             p_res = p_resp.get("result") or {}
             out_text = "".join(final_chunks).strip() or "".join(text_chunks).strip()
+            if out_text and _ACP_INLINE_FATAL_RE.match(out_text):
+                self.close()
+                clean_fatal = out_text.strip().lstrip("⚠").strip()
+                if not saw_tool_call:
+                    if on_stream_event is not None:
+                        try:
+                            on_stream_event("text_reset", {})
+                        except Exception:
+                            pass
+                    raise _AcpRetryablePreToolError(f"antigravity (ACP) 执行异常：{clean_fatal}")
+                raise Problem(f"antigravity (ACP) 连接中断：{clean_fatal}")
             if not out_text:
                 stop_reason = str(p_res.get("stopReason") or "")
                 raise Problem(f"antigravity (ACP) 未返回文本输出（stopReason={stop_reason or 'empty'}）")
@@ -826,33 +920,154 @@ class _AcpWorker:
                 "ttfo_ms": max(0, ttfo_ms),
                 "runner_wall_ms": max(0, wall_ms),
             }
+        finally:
+            if not _lock_held:
+                _release_worker(self)
 
 
 _POOL_LOCK = threading.Lock()
+_POOL_COND = threading.Condition(_POOL_LOCK)
 _POOL: dict[tuple[str, str, str], list[_AcpWorker]] = {}
-_MAX_POOL_WORKERS = 6
+_MAX_POOL_WORKERS: int | None = None
+_WORKER_SEQ = 0
+_REAPER_STARTED = False
 _ACTIVE_SESSIONS_LOCK = threading.Lock()
 _ACTIVE_SESSIONS: dict[str, tuple[_AcpWorker, str]] = {}
 
 
-def _get_worker(agy_bin: str, *, full_local: bool, env: dict[str, str], lane: str = "main") -> _AcpWorker:
+def _max_pool_workers() -> int | None:
+    """Return optional ACP pool cap from APLIOT_AGY_ACP_MAX_WORKERS, or None (unlimited by default)."""
+    raw_override = (os.getenv("APLIOT_AGY_ACP_MAX_WORKERS") or "").strip().lower()
+    if not raw_override or raw_override in ("0", "none", "unlimited", "inf", "off", "false"):
+        return _MAX_POOL_WORKERS
+    try:
+        v = int(raw_override)
+        return v if v > 0 else None
+    except ValueError:
+        return _MAX_POOL_WORKERS
+
+
+def reap_expired_workers() -> int:
+    """Close and remove idle expired/dead ACP workers so concurrency bursts do not leak processes."""
+    victims: list[_AcpWorker] = []
+    with _POOL_COND:
+        empty_keys: list[tuple[str, str, str]] = []
+        for key, bucket in _POOL.items():
+            kept: list[_AcpWorker] = []
+            for w in bucket:
+                if w.is_expired() and w.lock.acquire(blocking=False):
+                    victims.append(w)
+                else:
+                    kept.append(w)
+            if kept:
+                _POOL[key] = kept
+            else:
+                empty_keys.append(key)
+        for key in empty_keys:
+            _POOL.pop(key, None)
+        if victims:
+            _POOL_COND.notify_all()
+    for w in victims:
+        try:
+            w.close()
+        except Exception:
+            pass
+        finally:
+            try:
+                w.lock.release()
+            except RuntimeError:
+                pass
+    return len(victims)
+
+
+def _ensure_reaper_started_locked() -> None:
+    global _REAPER_STARTED
+    if _REAPER_STARTED:
+        return
+    _REAPER_STARTED = True
+
+    def _reaper_loop() -> None:
+        while True:
+            interval = min(60.0, max(5.0, _idle_ttl_sec() / 2.0))
+            time.sleep(interval)
+            try:
+                reap_expired_workers()
+            except Exception:
+                pass
+
+    threading.Thread(target=_reaper_loop, daemon=True, name="veeco-acp-reaper").start()
+
+
+def _release_worker(worker: _AcpWorker) -> None:
+    try:
+        worker.lock.release()
+    finally:
+        with _POOL_COND:
+            _POOL_COND.notify_all()
+
+
+def _try_claim_worker_locked(
+    key: tuple[str, str, str],
+    agy_bin: str,
+    mode_key: str,
+    clean_lane: str,
+    *,
+    full_local: bool,
+    env: dict[str, str],
+) -> _AcpWorker | None:
+    global _WORKER_SEQ
+    bucket = _POOL.setdefault(key, [])
+    # Prefer an already-warm idle worker; if all warm workers are busy, spawn a parallel worker.
+    for w in bucket:
+        if w.is_alive() and not w.is_expired() and w.lock.acquire(blocking=False):
+            return w
+    for w in bucket:
+        if w.lock.acquire(blocking=False):
+            return w
+    cap = _max_pool_workers()
+    if cap is None or len(bucket) < cap:
+        _WORKER_SEQ += 1
+        w = _AcpWorker(str(agy_bin), f"{mode_key}-{clean_lane}-{_WORKER_SEQ}", full_local=full_local, env=env)
+        bucket.append(w)
+        w.lock.acquire()
+        _ensure_reaper_started_locked()
+        return w
+    return None
+
+
+def _acquire_worker(
+    agy_bin: str,
+    *,
+    full_local: bool,
+    env: dict[str, str],
+    lane: str = "main",
+    still_owned: Callable[[], bool] | None = None,
+    on_live_update: Callable[[str, list[str]], None] | None = None,
+    wait_poll_sec: float = 1.0,
+) -> _AcpWorker:
     mode_key = "full" if full_local else "sandbox"
     clean_lane = "quick" if str(lane or "").strip().lower() == "quick" else "main"
     key = (str(agy_bin), mode_key, clean_lane)
-    with _POOL_LOCK:
-        bucket = _POOL.setdefault(key, [])
-        # Prefer an already-warm idle worker; if all warm workers are busy, spawn a parallel worker.
-        for w in bucket:
-            if not w.lock.locked() and w.is_alive() and not w.is_expired():
+    poll = max(0.05, float(wait_poll_sec or 1.0))
+    notified_wait = False
+    while True:
+        if still_owned is not None and not still_owned():
+            raise Problem("任务已暂停或领取失效", 409)
+        with _POOL_COND:
+            w = _try_claim_worker_locked(key, agy_bin, mode_key, clean_lane, full_local=full_local, env=env)
+            if w is not None:
                 return w
-        for w in bucket:
-            if not w.lock.locked():
+        if not notified_wait and on_live_update is not None:
+            notified_wait = True
+            try:
+                on_live_update("等待空闲 ACP 常驻通道…", ["等待空闲 ACP 常驻通道…"])
+            except Exception:
+                pass
+        with _POOL_COND:
+            w = _try_claim_worker_locked(key, agy_bin, mode_key, clean_lane, full_local=full_local, env=env)
+            if w is not None:
                 return w
-        if len(bucket) < _MAX_POOL_WORKERS:
-            w = _AcpWorker(str(agy_bin), f"{mode_key}-{clean_lane}-{len(bucket)}", full_local=full_local, env=env)
-            bucket.append(w)
-            return w
-        return bucket[int(time.monotonic() * 1000) % len(bucket)]
+            _POOL_COND.wait(timeout=poll)
 
 
 def run_agy_acp_turn(
@@ -868,6 +1083,8 @@ def run_agy_acp_turn(
     lane: str = "main",
     prefer_fast_model: bool = False,
     plan_readonly: bool = False,
+    no_tools: bool = False,
+    image_blocks: list[dict[str, Any]] | None = None,
     mcp_servers: list[dict] | None = None,
     still_owned: Callable[[], bool] | None = None,
     idle_timeout: float = 0.0,
@@ -875,22 +1092,47 @@ def run_agy_acp_turn(
     on_live_update: Callable[[str, list[str]], None] | None = None,
     on_stream_event: Callable[[str, dict], None] | None = None,
 ) -> dict[str, Any]:
-    worker = _get_worker(agy_bin, full_local=full_local, env=env, lane=lane)
-    return worker.run_turn(
-        tid=tid,
-        prompt=prompt,
-        work_dir=work_dir,
-        model=model,
-        effort=effort,
-        prefer_fast_model=prefer_fast_model,
-        plan_readonly=plan_readonly,
-        mcp_servers=mcp_servers,
-        still_owned=still_owned,
-        idle_timeout=idle_timeout,
-        max_wall=max_wall,
-        on_live_update=on_live_update,
-        on_stream_event=on_stream_event,
-    )
+    outer_deadline = (time.monotonic() + float(max_wall)) if max_wall and max_wall > 0 else 0.0
+    for attempt in range(2):
+        rem_wall = 0.0
+        if outer_deadline > 0:
+            rem_wall = outer_deadline - time.monotonic()
+            if rem_wall < (3.0 if attempt > 0 else 0.5):
+                raise Problem("antigravity (ACP) 执行超时", 504)
+        worker = _acquire_worker(
+            agy_bin,
+            full_local=full_local,
+            env=env,
+            lane=lane,
+            still_owned=still_owned,
+            on_live_update=on_live_update,
+        )
+        try:
+            return worker.run_turn(
+                tid=tid,
+                prompt=prompt,
+                work_dir=work_dir,
+                model=model,
+                effort=effort,
+                prefer_fast_model=prefer_fast_model,
+                plan_readonly=plan_readonly,
+                no_tools=no_tools,
+                image_blocks=image_blocks,
+                mcp_servers=mcp_servers,
+                still_owned=still_owned,
+                idle_timeout=idle_timeout,
+                max_wall=rem_wall if outer_deadline > 0 else max_wall,
+                on_live_update=on_live_update,
+                on_stream_event=on_stream_event,
+                _lock_held=True,
+            )
+        except _AcpRetryablePreToolError:
+            if attempt == 0 and (outer_deadline <= 0 or (outer_deadline - time.monotonic()) >= 3.0):
+                continue
+            raise
+        finally:
+            _release_worker(worker)
+    raise Problem("antigravity (ACP) 重试后仍未成功")
 
 
 def cancel_task(tid: str) -> bool:
@@ -907,8 +1149,15 @@ def cancel_task(tid: str) -> bool:
 
 
 def _warmup_single_lane(agy_bin: str, *, full_local: bool, env: dict[str, str], work_dir: str, lane: str) -> None:
-    worker = _get_worker(agy_bin, full_local=full_local, env=env, lane=lane)
-    if not worker.lock.acquire(blocking=False):
+    mode_key = "full" if full_local else "sandbox"
+    clean_lane = "quick" if str(lane or "").strip().lower() == "quick" else "main"
+    key = (str(agy_bin), mode_key, clean_lane)
+    with _POOL_COND:
+        bucket = _POOL.setdefault(key, [])
+        if any(w.is_alive() and not w.is_expired() for w in bucket):
+            return
+        worker = _try_claim_worker_locked(key, agy_bin, mode_key, clean_lane, full_local=full_local, env=env)
+    if worker is None:
         return
     try:
         if worker.is_alive() and not worker.is_expired():
@@ -930,7 +1179,7 @@ def _warmup_single_lane(agy_bin: str, *, full_local: bool, env: dict[str, str], 
     except Exception:
         pass
     finally:
-        worker.lock.release()
+        _release_worker(worker)
 
 
 def warmup_pool_async(
@@ -970,9 +1219,10 @@ def pool_status() -> list[dict[str, Any]]:
 
 
 def shutdown_all() -> None:
-    with _POOL_LOCK:
+    with _POOL_COND:
         workers = [w for bucket in _POOL.values() for w in bucket]
         _POOL.clear()
+        _POOL_COND.notify_all()
     for w in workers:
         try:
             w.close()

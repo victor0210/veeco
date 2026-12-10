@@ -295,10 +295,13 @@ def main():
             b.locator("#officeComposerForm").wait_for()
             user_bubble_txt = b.locator(".cf-user-pill").first.inner_text()
             assert "第一阶段用 codex 调研架构" in user_bubble_txt and "延续参考对话" not in user_bubble_txt and "前序上下文" not in user_bubble_txt, user_bubble_txt
-            b.locator(".session-answer-footer .ap-ctx-pill").wait_for()
+            b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").wait_for()
             assert b.locator("#officeComposerForm .ap-ctx-pill").count() == 0
-            ctx_txt = b.locator(".session-answer-footer .ap-ctx-pill").inner_text()
-            assert "tokens" not in ctx_txt and "%" in ctx_txt, ctx_txt
+            assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 0
+            ctx_el = b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx")
+            ctx_txt = ctx_el.inner_text()
+            ctx_title = ctx_el.get_attribute("title") or ""
+            assert "tokens" not in ctx_txt and "/" in ctx_txt and "%" in ctx_title, (ctx_txt, ctx_title)
             picker_box = b.evaluate("""() => {
               const btn = document.querySelector('[data-picker-trigger="sessionActiveAgent"]');
               if (!btn) return null;

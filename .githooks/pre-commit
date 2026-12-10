@@ -10,6 +10,8 @@ if [ "$BRANCH" = "master" ] || [ "$BRANCH" = "main" ]; then
 [veeco-pre-commit] Direct commits to 'master'/'main' are blocked to protect multi-person stability.
   Create an isolated worktree & short-lived branch instead:
     make wt-new BRANCH=feat/<scope>-<slug>
+  Or work on the local PC integration branch:
+    git switch dev/pc   # (or git switch -c dev/pc)
   Or move staged changes onto a new branch:
     git switch -c feat/<scope>-<slug>
   Emergency revert or release override only:

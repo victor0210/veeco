@@ -41,7 +41,7 @@ def run() -> None:
                     browser = pw.chromium.launch(headless=True)
 
                     # --- Part 1: Electron notch.html behavior & visual verification ---
-                    notch_ctx = browser.new_context(viewport={"width": 440, "height": 340}, device_scale_factor=2)
+                    notch_ctx = browser.new_context(viewport={"width": 440, "height": 520}, device_scale_factor=2)
                     np = notch_ctx.new_page()
                     notch_errs: list[str] = []
                     np.on("pageerror", lambda e: notch_errs.append(str(e)))
@@ -185,10 +185,111 @@ def run() -> None:
                     np.screenshot(path=str(out_dir / "mixed-collapsed.png"))
                     np.locator("#bar").click()
                     np.wait_for_timeout(450)
-                    assert np.locator(".task .badge").all_inner_texts() == ["执行中"] * 3 + ["新交付"]
+                    assert np.locator(".task .badge").all_inner_texts() == ["新交付"] + ["执行中"] * 3
                     assert np.locator("#footSummary").inner_text() == "运行 3 · 待处理 0 · 新交付 1"
                     assert np.locator(".task .badge.review").evaluate("el => getComputedStyle(el).color") == "rgb(128, 221, 176)"
+                    rev_box = np.locator('[data-tid="result"]').bounding_box()
+                    run_box = np.locator('[data-tid="0"]').bounding_box()
+                    assert rev_box and run_box and rev_box["y"] < run_box["y"], (rev_box, run_box)
+                    assert rev_box["height"] > run_box["height"] + 6, (rev_box, run_box)
+                    assert np.locator('[data-tid="result"].is-priority.is-review').count() == 1
+                    assert np.locator('[data-tid="0"].is-background.is-compact').count() == 1
                     np.screenshot(path=str(out_dir / "mixed-expanded.png"))
+
+                    # 2c) Regression: 4 running + 1 review MUST show review prominently at top + all 4 running compact below
+                    four_run_one_rev = {
+                        "auto_expand": False, "running_count": 4, "review_count": 1,
+                        "tasks": [
+                            {"id": f"r{i}", "bucket": "running", "status": "running", "title": title,
+                             "activity": act, "agent_label": "Antigravity"}
+                            for i, (title, act) in enumerate([
+                                ("可以，按照你的建议来吧", "正在通过 ACP 常驻通道调度执行…"),
+                                ("你可以直接帮我申请起吗？需要我提供信息的时候再…", "正在翻看项目文件与线索…"),
+                                ("我说的无头不是完全看不到东西哦", "已完成：File workbench/browser_pool.py"),
+                                ("我准备给项目在 landing page 也加一个 live…", "已完成：File website/index.html"),
+                            ])
+                        ] + [{
+                            "id": "rev-top", "bucket": "review", "status": "review",
+                            "title": "灵动岛展示排序与视觉层级排查报告", "activity": "已交付 · 点击查看", "agent_label": "Antigravity",
+                        }],
+                    }
+                    np.evaluate(render, four_run_one_rev)
+                    np.wait_for_timeout(160)
+                    assert np.locator(".task").count() == 5
+                    assert np.locator(".task .badge").all_inner_texts() == ["新交付"] + ["执行中"] * 4
+                    assert np.locator("#footSummary").inner_text() == "运行 4 · 待处理 0 · 新交付 1"
+                    np.screenshot(path=str(out_dir / "mixed-4run-1review.png"))
+
+                    # 2d) Full 3-tier layout (takeover + approval + 2 deliveries + 6 running/queued = 10 items)
+                    tiered_10 = {
+                        "auto_expand": False, "blocked_count": 1, "pending_count": 1, "attention_count": 2,
+                        "review_count": 2, "running_count": 6,
+                        "tasks": [
+                            {"id": "blk-1", "bucket": "attention", "status": "blocked",
+                             "title": "登录状态已失效，需扫码接管", "activity": "等待人工登录验证", "agent_label": "Antigravity"},
+                            {"id": "pend-1", "bucket": "attention", "status": "pending",
+                             "title": "发布前变更方案待批准", "activity": "执行方案待批准 · 点击审批", "agent_label": "Codex"},
+                            {"id": "rev-1", "bucket": "review", "status": "review",
+                             "title": "重构灵动岛任务优先级与层级", "activity": "已交付 · 点击查看", "agent_label": "Antigravity"},
+                            {"id": "rev-2", "bucket": "review", "status": "review",
+                             "title": "补充移动端导航回归测试", "activity": "已交付 · 点击查看", "agent_label": "Claude"},
+                        ] + [
+                            {"id": f"bg-{i}", "bucket": "running", "status": "queued" if i == 5 else "running",
+                             "title": f"后台同步任务 #{i + 1} · 校验模块依赖", "activity": "正在推进执行中…", "agent_label": "Codex"}
+                            for i in range(6)
+                        ],
+                    }
+                    np.evaluate(render, tiered_10)
+                    np.wait_for_timeout(200)
+                    assert np.locator(".task").count() == 10
+                    assert np.locator(".task .badge").all_inner_texts() == [
+                        "需接管", "待审批", "新交付", "新交付", "执行中", "执行中", "执行中", "执行中", "执行中", "排队中"
+                    ]
+                    assert np.locator(".task-sec-head").count() == 3
+                    assert np.locator(".task-more").count() == 0
+                    np.screenshot(path=str(out_dir / "tiered-10-items.png"))
+
+                    # 2e) Overflow > 12 items shows clickable overflow footer inside scrollable list
+                    overflow_14 = {
+                        "auto_expand": False, "blocked_count": 1, "pending_count": 0, "attention_count": 1,
+                        "review_count": 1, "running_count": 12,
+                        "tasks": [
+                            {"id": "ov-blk", "bucket": "attention", "status": "blocked",
+                             "title": "关键审批需确认", "activity": "等待你的确认", "agent_label": "Codex"},
+                            {"id": "ov-rev", "bucket": "review", "status": "review",
+                             "title": "周报汇总已完成", "activity": "已交付 · 点击查看", "agent_label": "Claude"},
+                        ] + [
+                            {"id": f"ov-r{i}", "bucket": "running", "status": "running",
+                             "title": f"并行巡检任务 {i + 1}", "activity": "执行中", "agent_label": "Antigravity"}
+                            for i in range(12)
+                        ],
+                    }
+                    np.evaluate(render, overflow_14)
+                    np.wait_for_timeout(180)
+                    assert np.locator(".task").count() == 12
+                    assert np.locator(".task-more").count() == 1
+                    assert "还有 2 项" in np.locator(".task-more").inner_text()
+                    np.screenshot(path=str(out_dir / "tiered-overflow-14.png"))
+
+                    # 2f) Running-only quiet view (6 running items, zero priority items)
+                    running_only_6 = {
+                        "auto_expand": False, "running_count": 6, "attention_count": 0, "review_count": 0,
+                        "tasks": [
+                            {"id": f"ro-{i}", "bucket": "running", "status": "running",
+                             "title": f"后台巡检任务 {i + 1}", "activity": "正在核对变更与单测…", "agent_label": "Codex"}
+                            for i in range(6)
+                        ],
+                    }
+                    np.evaluate(render, running_only_6)
+                    np.wait_for_timeout(180)
+                    assert np.locator(".task").count() == 6
+                    assert np.locator(".task.is-background:not(.is-compact)").count() == 6
+                    assert np.locator(".task-sec-head").count() == 0
+                    np.screenshot(path=str(out_dir / "running-only-6.png"))
+
+                    # Restore mixed before testing click dismissal
+                    np.evaluate(render, mixed)
+                    np.wait_for_timeout(120)
                     np.locator('[data-tid="result"]').click()
                     assert indicator.get_attribute("data-state") == "running"
                     assert np.evaluate("() => window.__veecoNotchTest.hasBadge()") is False

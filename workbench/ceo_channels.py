@@ -93,30 +93,156 @@ def _verify_feishu_app_credentials(app_id: str, app_secret: str) -> tuple[bool, 
     return False, str(body.get("msg") or "飞书应用凭证校验失败")
 
 
+_SCOPE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{3,90}$")
+_PROXY_CAPABILITY_SPECS = (
+    (
+        "read_chats",
+        ("im:chat:read",),
+        "im:chat:read",
+        "读取会话列表",
+        "自动发现你的私聊与群聊范围",
+    ),
+    (
+        "read_messages",
+        ("im:message.p2p_msg:get_as_user", "im:message.group_msg:get_as_user", "im:message:readonly"),
+        "im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user",
+        "读取消息内容",
+        "拉取增量消息并提炼重点事项",
+    ),
+    (
+        "send_reply",
+        ("im:message.send_as_user",),
+        "im:message.send_as_user",
+        "以本人身份发送回复",
+        "授权后可在 Veeco 中 1 键回复飞书消息",
+    ),
+    (
+        "contacts",
+        ("contact:user:search", "contact:user.basic_profile:readonly"),
+        "contact:user:search",
+        "检索通讯录",
+        "从飞书通讯录一键拉入协作同事",
+    ),
+    (
+        "docs_write",
+        ("docx:document:create", "wiki:node:create", "space:folder:create"),
+        "docx:document:create wiki:node:create space:folder:create",
+        "读写专属知识库",
+        "在专属目录内写入或追加飞书云文档",
+    ),
+)
+
+
+def _lark_cli_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["LARKSUITE_CLI_NO_UPDATE_NOTIFIER"] = "1"
+    env["LARKSUITE_CLI_NO_SKILLS_NOTIFIER"] = "1"
+    return env
+
+
+def _parse_lark_cli_json(raw: str) -> dict:
+    txt = str(raw or "").strip()
+    if not txt:
+        return {}
+    try:
+        obj = json.loads(txt)
+        return obj if isinstance(obj, dict) else {}
+    except ValueError:
+        idx = txt.find("{")
+        if idx >= 0:
+            try:
+                obj = json.loads(txt[idx:])
+                return obj if isinstance(obj, dict) else {}
+            except ValueError:
+                pass
+    return {}
+
+
+def _format_lark_auth_error_info(stdout: str, stderr: str, fallback: str) -> tuple[str, dict]:
+    parsed = _parse_lark_cli_json(stderr) or _parse_lark_cli_json(stdout)
+    err = parsed.get("error")
+    extra: dict = {}
+    if isinstance(err, dict):
+        msg = str(err.get("message") or err.get("msg") or "").strip()
+        subtype = str(err.get("subtype") or "").strip().lower()
+        console_url = str(err.get("console_url") or err.get("consoleUrl") or "").strip()
+        if console_url:
+            extra["console_url"] = console_url
+        ms = err.get("missing_scopes") or err.get("missingScopes")
+        if isinstance(ms, list):
+            extra["missing_scopes"] = [str(x).strip() for x in ms if str(x).strip()]
+        if subtype == "authorization_pending" or "pending" in msg.lower():
+            extra["error_code"] = "authorization_pending"
+            return "尚未检测到飞书页面的确认授权，请先在打开的飞书页面点击「同意授权」后再试", extra
+        if subtype == "expired_token" or "expired" in msg.lower():
+            extra["error_code"] = "expired_token"
+            return "本次授权码已过期，请重新点击发起授权", extra
+        if console_url or "not enabled" in msg.lower() or "未开通" in msg or "app scope" in msg.lower():
+            extra["error_code"] = "app_scope_unenabled"
+            return "该飞书应用尚未在开放平台开通发送权限，请先在飞书开发者后台开通后再授权", extra
+        if msg:
+            extra["error_code"] = subtype or "auth_error"
+            return msg[:180], extra
+    elif isinstance(err, str) and err.strip():
+        return err.strip()[:180], {"error_code": "auth_error"}
+    raw = (stderr or stdout or "").strip()
+    if raw and not raw.startswith("{"):
+        return raw[:160], {"error_code": "auth_error"}
+    return fallback, {"error_code": "auth_error"}
+
+
+def _format_lark_auth_error(stdout: str, stderr: str, fallback: str) -> str:
+    msg, _ = _format_lark_auth_error_info(stdout, stderr, fallback)
+    return msg
+
+
+def _compute_feishu_capabilities(scopes: list[str], *, user_logged_in: bool, bot_ready: bool) -> dict:
+    scope_set = set(scopes)
+    caps: dict[str, bool] = {"bot_ready": bool(bot_ready)}
+    missing_scopes: list[str] = []
+    missing_hints: list[dict[str, str]] = []
+    for key, any_of, grant_spec, label, desc in _PROXY_CAPABILITY_SPECS:
+        ok = bool(user_logged_in and any(s in scope_set for s in any_of))
+        caps[key] = ok
+        if user_logged_in and not ok:
+            for s in grant_spec.split():
+                if s not in missing_scopes:
+                    missing_scopes.append(s)
+            missing_hints.append({"key": key, "scope": grant_spec, "label": label, "desc": desc})
+    return {
+        "capabilities": caps,
+        "missing_scopes": missing_scopes,
+        "missing_capability_hints": missing_hints,
+        "granted_scope_count": len(scope_set) if user_logged_in else 0,
+    }
+
+
 def _probe_lark_cli(cli_path: str, verify_network: bool = False) -> dict:
+    empty_caps = _compute_feishu_capabilities([], user_logged_in=False, bot_ready=False)
     if not cli_path or os.getenv("APLIOT_DISABLE_LARK_PROBE") == "1":
-        return {"user_logged_in": False, "user_label": "", "detail": ""}
+        return {"user_logged_in": False, "user_label": "", "user_open_id": "", "detail": "", **empty_caps}
     args = [cli_path, "auth", "status", "--json"]
     if verify_network:
         args.append("--verify")
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=8 if verify_network else 4)
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=8 if verify_network else 4, env=_lark_cli_env())
     except (OSError, subprocess.TimeoutExpired):
-        return {"user_logged_in": False, "user_label": "", "detail": "lark-cli 状态检测超时"}
+        return {"user_logged_in": False, "user_label": "", "user_open_id": "", "detail": "lark-cli 状态检测超时", **empty_caps}
     raw = (proc.stdout or "").strip()
     if proc.returncode != 0 or not raw:
-        return {"user_logged_in": False, "user_label": "", "detail": ""}
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return {"user_logged_in": False, "user_label": "", "detail": ""}
+        return {"user_logged_in": False, "user_label": "", "user_open_id": "", "detail": "", **empty_caps}
+    data = _parse_lark_cli_json(raw)
+    if not data:
+        return {"user_logged_in": False, "user_label": "", "user_open_id": "", "detail": "", **empty_caps}
     root = data.get("data", data) if isinstance(data, dict) else {}
     if not isinstance(root, dict):
-        return {"user_logged_in": False, "user_label": "", "detail": ""}
+        return {"user_logged_in": False, "user_label": "", "user_open_id": "", "detail": "", **empty_caps}
 
     identities = root.get("identities")
     if isinstance(identities, dict) and isinstance(identities.get("user"), dict):
         u = identities["user"]
+        bot = identities.get("bot") if isinstance(identities.get("bot"), dict) else {}
+        bot_ready = bool(bot.get("available") is True or str(bot.get("status") or "").lower() == "ready")
         u_status = str(u.get("status") or "").strip().lower()
         u_tok = str(u.get("tokenStatus") or u.get("token_status") or "").strip().lower()
         u_avail = u.get("available")
@@ -128,13 +254,26 @@ def _probe_lark_cli(cli_path: str, verify_network: bool = False) -> dict:
             logged = False
         if verify_network and (u_verified is False or root.get("verified") is False):
             logged = False
+        open_id = str(u.get("openId") or u.get("open_id") or "").strip()
         label = str(
             u.get("userName")
             or u.get("user_name")
             or u.get("name")
-            or _mask_id(str(u.get("openId") or u.get("open_id") or ""))
+            or _mask_id(open_id)
         )
-        return {"user_logged_in": logged, "user_label": label[:40], "detail": ""}
+        raw_scope = u.get("scope") or u.get("scopes") or ""
+        if isinstance(raw_scope, list):
+            scopes = [str(s).strip() for s in raw_scope if str(s).strip()]
+        else:
+            scopes = [s.strip() for s in re.split(r"[\s,]+", str(raw_scope)) if s.strip()]
+        cap_info = _compute_feishu_capabilities(scopes, user_logged_in=logged, bot_ready=bot_ready)
+        return {
+            "user_logged_in": logged,
+            "user_label": label[:40],
+            "user_open_id": open_id[:100] if logged else "",
+            "detail": "",
+            **cap_info,
+        }
 
     logged = bool(
         root.get("logged_in")
@@ -148,17 +287,30 @@ def _probe_lark_cli(cli_path: str, verify_network: bool = False) -> dict:
     if str(root.get("status") or "").lower() in ("logged_out", "unauthenticated", "none", "expired"):
         logged = False
     label = ""
+    open_id = ""
     if isinstance(root.get("user"), dict):
+        open_id = str(root["user"].get("openId") or root["user"].get("open_id") or "").strip()
         label = str(
             root["user"].get("userName")
             or root["user"].get("name")
-            or _mask_id(str(root["user"].get("openId") or root["user"].get("open_id") or ""))
+            or _mask_id(open_id)
         )
     elif root.get("userName") or root.get("name"):
+        open_id = str(root.get("openId") or root.get("open_id") or "").strip()
         label = str(root.get("userName") or root.get("name"))
     elif root.get("openId") or root.get("open_id"):
-        label = _mask_id(str(root.get("openId") or root.get("open_id")))
-    return {"user_logged_in": logged, "user_label": label[:40], "detail": ""}
+        open_id = str(root.get("openId") or root.get("open_id") or "").strip()
+        label = _mask_id(open_id)
+    raw_scope = root.get("scope") or root.get("scopes") or ""
+    scopes = [s.strip() for s in re.split(r"[\s,]+", str(raw_scope)) if s.strip()] if isinstance(raw_scope, str) else []
+    cap_info = _compute_feishu_capabilities(scopes, user_logged_in=logged, bot_ready=False)
+    return {
+        "user_logged_in": logged,
+        "user_label": label[:40],
+        "user_open_id": open_id[:100] if logged else "",
+        "detail": "",
+        **cap_info,
+    }
 
 
 def feishu_auth_status(store_root: Path | str, *, verify_network: bool = False) -> dict:
@@ -172,6 +324,7 @@ def feishu_auth_status(store_root: Path | str, *, verify_network: bool = False) 
         "cli_installed": bool(cli_path),
         "user_logged_in": user_ok,
         "user_label": cli_info["user_label"],
+        "user_open_id": cli_info.get("user_open_id", ""),
         "app_configured": app_ok,
         "app_id_masked": _mask_id(creds["app_id"]) if creds else "",
         "app_verified": bool(creds and creds.get("verified")),
@@ -179,6 +332,42 @@ def feishu_auth_status(store_root: Path | str, *, verify_network: bool = False) 
         "ready": bool(user_ok or app_ok),
         "active_mode": active,
         "detail": cli_info["detail"],
+        "capabilities": cli_info.get("capabilities") or {},
+        "missing_scopes": cli_info.get("missing_scopes") or [],
+        "missing_capability_hints": cli_info.get("missing_capability_hints") or [],
+        "granted_scope_count": int(cli_info.get("granted_scope_count") or 0),
+    }
+
+
+def _start_lark_device_login(cli_path: str, args: list[str]) -> dict:
+    try:
+        proc = subprocess.run([cli_path, "auth", "login", *args, "--no-wait", "--json"], capture_output=True, text=True, timeout=15, env=_lark_cli_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Problem("发起飞书个人授权失败：" + str(exc))
+    if proc.returncode != 0:
+        err, extra = _format_lark_auth_error_info(proc.stdout, proc.stderr, "飞书个人授权初始化失败")
+        raise Problem(err, extra=extra)
+    res = _parse_lark_cli_json(proc.stdout)
+    if not res:
+        raise Problem("未能解析 lark-cli 授权返回结果")
+    body = res.get("data", res) if isinstance(res, dict) else {}
+    url = str(
+        body.get("verification_uri_complete")
+        or body.get("verificationUriComplete")
+        or body.get("verification_url")
+        or body.get("verificationUrl")
+        or body.get("url")
+        or ""
+    ).strip()
+    dev_code = str(body.get("device_code") or body.get("deviceCode") or "").strip()
+    user_code = str(body.get("user_code") or body.get("userCode") or "").strip()
+    if not url or not dev_code:
+        raise Problem("飞书未返回授权链接或 device_code")
+    return {
+        "verification_url": url,
+        "user_code": user_code,
+        "device_code": dev_code,
+        "expires_in": int(body.get("expires_in") or body.get("expiresIn") or 300),
     }
 
 
@@ -189,41 +378,45 @@ def configure_feishu_auth(store_root: Path | str, data: dict) -> dict:
         if not cli_path:
             raise Problem("本机未检测到 lark-cli，请先安装或改用「自建应用凭证」")
         try:
-            proc = subprocess.run(
-                [cli_path, "auth", "login", "--recommend", "--domain", "im,docs,wiki", "--no-wait", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=15,
+            flow = _start_lark_device_login(
+                cli_path,
+                ["--recommend", "--domain", "im,docs,wiki", "--scope", "im:message.send_as_user"],
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Problem("发起飞书个人授权失败：" + str(exc))
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()[:160]
-            raise Problem("飞书个人授权初始化失败" + (f"：{err}" if err else ""))
-        try:
-            res = json.loads((proc.stdout or "").strip() or "{}")
-        except ValueError:
-            raise Problem("未能解析 lark-cli 授权返回结果")
-        body = res.get("data", res) if isinstance(res, dict) else {}
-        url = str(
-            body.get("verification_uri_complete")
-            or body.get("verificationUriComplete")
-            or body.get("verification_url")
-            or body.get("verificationUrl")
-            or body.get("url")
-            or ""
-        ).strip()
-        dev_code = str(body.get("device_code") or body.get("deviceCode") or "").strip()
-        user_code = str(body.get("user_code") or body.get("userCode") or "").strip()
-        if not url or not dev_code:
-            raise Problem("飞书未返回授权链接或 device_code")
+        except Problem:
+            flow = _start_lark_device_login(cli_path, ["--recommend", "--domain", "im,docs,wiki"])
         return {
             "ok": True,
             "mode": "user_oauth_start",
-            "verification_url": url,
-            "user_code": user_code,
-            "device_code": dev_code,
-            "expires_in": int(body.get("expires_in") or body.get("expiresIn") or 300),
+            **flow,
+            "status": feishu_auth_status(store_root),
+        }
+
+    if mode == "grant_scopes":
+        if not cli_path:
+            raise Problem("本机未检测到 lark-cli，请先安装 lark-cli 后再授权")
+        raw_scopes = (data or {}).get("scopes")
+        scopes: list[str] = []
+        if isinstance(raw_scopes, list):
+            for s in raw_scopes:
+                for tok in re.split(r"[\s,]+", str(s or "").strip()):
+                    if tok and tok not in scopes:
+                        scopes.append(tok)
+        elif isinstance(raw_scopes, str) and raw_scopes.strip():
+            for tok in re.split(r"[\s,]+", raw_scopes.strip()):
+                if tok and tok not in scopes:
+                    scopes.append(tok)
+        if not scopes:
+            cur = feishu_auth_status(store_root)
+            scopes = list(cur.get("missing_scopes") or []) or ["im:message.send_as_user"]
+        scopes = [s for s in scopes if _SCOPE_TOKEN_RE.fullmatch(s)][:20]
+        if not scopes:
+            raise Problem("未提供有效的飞书权限范围（scope）")
+        flow = _start_lark_device_login(cli_path, ["--scope", " ".join(scopes)])
+        return {
+            "ok": True,
+            "mode": "grant_scopes",
+            "scopes": scopes,
+            **flow,
             "status": feishu_auth_status(store_root),
         }
 
@@ -231,22 +424,30 @@ def configure_feishu_auth(store_root: Path | str, data: dict) -> dict:
         if not cli_path:
             raise Problem("本机未检测到 lark-cli")
         dev_code = field(data, "device_code", 256)
+        quick = bool((data or {}).get("quick"))
         try:
             proc = subprocess.run(
                 [cli_path, "auth", "login", "--device-code", dev_code, "--json"],
                 capture_output=True,
                 text=True,
-                timeout=25,
+                timeout=6 if quick else 25,
+                env=_lark_cli_env(),
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Problem("确认飞书授权超时：" + str(exc))
+        except subprocess.TimeoutExpired:
+            if quick:
+                return {"ok": False, "pending": True, "mode": "user_oauth_complete"}
+            raise Problem("尚未检测到飞书页面的确认授权，请先在飞书页面点击「同意授权」后再试")
+        except OSError as exc:
+            raise Problem("确认飞书授权失败：" + str(exc))
         if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()[:160]
-            raise Problem("尚未完成扫码确认或授权已过期" + (f"：{err}" if err else ""))
+            err, extra = _format_lark_auth_error_info(proc.stdout, proc.stderr, "尚未完成扫码确认或授权已过期")
+            if quick and extra.get("error_code") == "authorization_pending":
+                return {"ok": False, "pending": True, "mode": "user_oauth_complete"}
+            raise Problem(err, extra=extra)
         return {
             "ok": True,
             "mode": "user_oauth_complete",
-            "message": "本人飞书账号授权完成",
+            "message": "飞书权限授权已完成并立即生效",
             "status": feishu_auth_status(store_root, verify_network=False),
         }
 
@@ -285,6 +486,122 @@ def configure_feishu_auth(store_root: Path | str, data: dict) -> dict:
         return {"ok": False, "message": "尚未配置本人飞书授权或应用凭证", "status": st}
 
     raise Problem("未知飞书认证模式")
+
+
+def search_feishu_contacts(
+    store_root: Path | str,
+    *,
+    query: str = "",
+    limit: int = 20,
+    exclude_open_id: str = "",
+) -> dict:
+    """Discover real Feishu colleagues via local `lark-cli` (user identity, read-only)."""
+    cli_path = _find_lark_cli()
+    if not cli_path or os.getenv("APLIOT_DISABLE_LARK_PROBE") == "1":
+        return {
+            "ok": True,
+            "available": False,
+            "reason": "cli_missing",
+            "message": "当前设备未启用飞书客户端授权，可先通过邀请码邀请同事，或手动填写飞书 open_id。",
+            "contacts": [],
+        }
+
+    st = feishu_auth_status(store_root, verify_network=False)
+    if not st.get("user_logged_in"):
+        return {
+            "ok": True,
+            "available": False,
+            "reason": "user_not_logged_in",
+            "message": "需完成飞书个人账号登录后才可搜索通讯录，也可先使用邀请码邀请同事。",
+            "contacts": [],
+        }
+
+    q = str(query or "").strip()[:64]
+    max_items = max(1, min(50, int(limit or 20)))
+    args = [cli_path, "contact", "+search-user", "--as", "user", "--exclude-external-users", "--json"]
+    if q:
+        args.extend(["--query", q])
+    else:
+        args.append("--has-chatted")
+
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=12)
+    except (OSError, subprocess.TimeoutExpired):
+        return {
+            "ok": False,
+            "available": True,
+            "reason": "timeout",
+            "message": "查询飞书通讯录超时，请稍后重试。",
+            "contacts": [],
+        }
+
+    raw = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not raw:
+        err = (proc.stderr or proc.stdout or "").strip()[:160]
+        return {
+            "ok": False,
+            "available": True,
+            "reason": "cli_error",
+            "message": "读取飞书通讯录失败" + (f"：{err}" if err else ""),
+            "contacts": [],
+        }
+
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {
+            "ok": False,
+            "available": True,
+            "reason": "parse_error",
+            "message": "未能解析飞书通讯录返回结果",
+            "contacts": [],
+        }
+
+    root = parsed.get("data", parsed) if isinstance(parsed, dict) else {}
+    raw_users = (root.get("users") or root.get("items") or []) if isinstance(root, dict) else []
+    self_oid = str(exclude_open_id or st.get("user_open_id") or "").strip()
+
+    seen: set[str] = set()
+    contacts: list[dict] = []
+    for u in raw_users:
+        if not isinstance(u, dict):
+            continue
+        oid = str(u.get("open_id") or u.get("openId") or "").strip()
+        if not oid or oid == self_oid or oid in seen:
+            continue
+        if u.get("is_activated") is False:
+            continue
+        name = str(
+            u.get("localized_name")
+            or u.get("name")
+            or u.get("en_name")
+            or _mask_id(oid)
+        ).strip()[:64]
+        if not name:
+            continue
+        seen.add(oid)
+        dept = str(u.get("department") or "").strip()[:80]
+        email = str(u.get("enterprise_email") or u.get("email") or "").strip()[:100]
+        contacts.append(
+            {
+                "open_id": oid,
+                "display_name": name,
+                "department": dept,
+                "email": email,
+                "has_chatted": bool(u.get("has_chatted")),
+                "chat_recency_hint": str(u.get("chat_recency_hint") or "").strip()[:32],
+            }
+        )
+        if len(contacts) >= max_items:
+            break
+
+    return {
+        "ok": True,
+        "available": True,
+        "query": q,
+        "has_more": bool(root.get("has_more")) if isinstance(root, dict) else False,
+        "contacts": contacts,
+    }
 
 
 def _classify_doc_provider(url: str) -> str:
@@ -448,7 +765,7 @@ def _parse_deterministic(message: str, target_line: str) -> list[dict]:
 def _maybe_llm_refine(db, store_root: Path | str, message: str, target_line: str, fallback_actions: list[dict]) -> tuple[list[dict] | None, str]:
     if os.getenv("APLIOT_CEO_LLM_PLAN") == "0":
         return None, "deterministic"
-    prov = providers.resolve_active_provider(db, store_root)
+    prov = providers.resolve_background_provider(db, store_root)
     if not prov:
         return None, "deterministic"
     if str(prov.get("_secret") or "").startswith("sk-smoke"):

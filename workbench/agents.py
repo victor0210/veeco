@@ -22,7 +22,7 @@ from . import acp_client, agy_core, artifacts, browser_pool, claude_client, code
 _REAL_AGY_RUN_STAGE = agy_core.run_model_task_stage
 _REAL_CUA_RUN_STAGE = cua.run_provider_computer_use
 from .deepseek_bridge import DeepSeekResponsesBridge
-from .store import Problem, claim, digest, event, finish, now, one, pack
+from .store import Problem, REVIEW_PHASES, claim, digest, event, finish, now, one, pack
 
 _REAL_POPEN = subprocess.Popen
 
@@ -67,7 +67,7 @@ def available():
     return engines
 
 
-def computer_use_capabilities():
+def computer_use_capabilities(*, browser_pool_summary: dict | None = None):
     """Probe real host Computer-Use support per execution engine."""
     host_mode = exec_mode()
     installed = available()
@@ -167,20 +167,21 @@ def computer_use_capabilities():
     }
     model_agents = providers.enabled_model_agents()
     for mid in model_agents:
-        m_ok = host_mode != "sandbox" and has_cua
-        m_reason = (
-            "已包含 Cua Driver MCP 工具闭环，支持操控桌面与专属浏览器"
-            if m_ok else (
-                "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
-                if host_mode == "sandbox"
-                else "本机未检测到 cua-driver（无法操控本机桌面，仅走纯对话 API）"
-            )
-        )
+        ac_cua_ready = providers.is_model_cua_ready(mid)
+        m_ok = host_mode != "sandbox" and has_cua and ac_cua_ready
+        if host_mode == "sandbox":
+            m_reason = "服务端处于 APLIOT_EXEC_MODE=sandbox 安全模式，已禁用授权操作电脑"
+        elif not ac_cua_ready:
+            m_reason = "默认走模型直连，需先开启 Agent Core 调度与 CUA 权限"
+        elif not has_cua:
+            m_reason = "本机未检测到 cua-driver（无法操控本机桌面，仅走纯对话 API）"
+        else:
+            m_reason = "已开启 Agent Core 与 Cua Driver MCP 工具闭环，支持操控桌面与专属浏览器"
         engines[mid] = {
             "supported": m_ok,
             "installed": True,
             "tier": "cua-mcp" if m_ok else "none",
-            "label": "模型+Cua" if m_ok else "仅对话API",
+            "label": "模型+Cua" if m_ok else "仅模型直连",
             "reason": m_reason,
         }
     supported = [name for name in (*COMPUTER_USE_PRIORITY, *model_agents) if engines.get(name, {}).get("supported")]
@@ -191,7 +192,7 @@ def computer_use_capabilities():
         "preferred": supported[0] if supported else "",
         "supported": supported,
         "driver": {"available": has_cua, "name": "Cua Driver (MIT)", "path": cua_path},
-        "browser_pool": browser_pool.fast_slots_summary(),
+        "browser_pool": browser_pool_summary if isinstance(browser_pool_summary, dict) else browser_pool.fast_slots_summary(),
         "tools": tools,
         "engines": engines,
     }
@@ -247,9 +248,9 @@ def _finalize_stage_result(raw_text, last):
             result = result.split("\n", 1)[1].rsplit("```", 1)[0].strip()
         review = None
         try:
-            review = json.loads(result)
+            review = json.loads(result, strict=False)
         except ValueError:
-            dec = json.JSONDecoder()
+            dec = json.JSONDecoder(strict=False)
             for idx in range(len(result) - 1, -1, -1):
                 if result[idx] != "{":
                     continue
@@ -322,8 +323,8 @@ _BROWSER_HINT_RE = re.compile(
     re.I,
 )
 _DESKTOP_HINT_RE = re.compile(
-    r"电脑|桌面|窗口|应用|软件|点击|操控|操作.*(?:电脑|桌面|应用|后台)|打开|"
-    r"\b(?:safari|chrome|finder|cua)\b|微信|飞书|钉钉|录屏|剪贴板|截屏|截图|辅助功能",
+    r"电脑|桌面|窗口|原生应用|桌面应用|软件|操控|操作.*(?:电脑|桌面|应用)|"
+    r"\b(?:safari|finder|cua|cua-driver)\b|微信|飞书|钉钉|录屏|剪贴板|辅助功能",
     re.I,
 )
 _WORKSPACE_HINT_RE = re.compile(
@@ -530,6 +531,22 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     )
     if job.get("quoted_turns"):
         conv_note += "【显式引用历史节点】用户在本轮通过引用卡片指明了焦点历史轮次（context.quoted_turns，含原文与引用片段），请优先围绕被引用节点的问题与结论作答，避免被中间插播的无关轮次带偏。"
+    raw_mats = [
+        str(m.get("body") if isinstance(m, dict) else m or "").strip()
+        for m in (job.get("materials") or [])
+    ]
+    user_mats = [
+        b for b in raw_mats
+        if b and not b.startswith(("授权仓库上下文：", "项目测试运行记录：", "【未竟事项自审已自动续做】", "【中枢预检已自动拍板】", "【用户已批准执行方案】", "验收返工："))
+    ]
+    if user_mats:
+        if any(b.startswith(("用户针对提问", "用户跳过了当前提问")) for b in user_mats):
+            conv_note += (
+                "【本轮提问已获用户答复（必读）】context.materials 按时间顺序记录了用户针对先前提问的最新答复与补充说明；"
+                "请直接按用户已确认的选项/答复推进落地，严禁对已答复的同一问题再次输出 [VEECO_QUESTION] 重复提问。"
+            )
+        else:
+            conv_note += "【本轮补充说明】context.materials 按时间顺序记录了用户在当前轮次追加的补充说明或材料，请一并纳入本轮处理。"
     peer_note = (
         "【同组织线协作上下文】context.peer_contexts 包含关联进行中或刚完成任务的工作摘要与产物文件；请复用其已确认发现、避免重复抓取或覆盖同工位正在处理的文件，并保持输出结构便于最终汇总。"
         if job.get("peer_contexts") else ""
@@ -600,8 +617,11 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     want_browser = _needs_browser_hint(job)
     plan_readonly = bool(job.get("plan_readonly")) or (str(job.get("phase") or "").strip() == "制定方案")
     is_explicit_cu = str(job.get("exec_mode") or "").strip().lower() == "computer_use"
-    want_cu = False if plan_readonly else (bool(computer_use) and (is_explicit_cu or _needs_desktop_hint(job) or want_browser or not job.get("flow")))
-    cua_hint = "优先调用 `cua-driver`（MCP `cua-driver` 工具或 `cua-driver call` 命令行，支持后台不抢焦点读取桌面窗口控件树，操作浏览器时须严格遵守下文隔离规则），也可" if cua.driver_bin() else "可"
+    want_cu = False if plan_readonly else (bool(computer_use) and (is_explicit_cu or _needs_desktop_hint(job)))
+    cua_hint = (
+        "操控原生 macOS 桌面应用或非浏览器窗口时优先调用 `cua-driver`（MCP `cua-driver` 工具或 `cua-driver call` 命令行，支持后台不抢焦点读取桌面窗口控件树；常规网页调研严禁改用 `cua-driver` 另弹外部 Chrome 窗口，须严格遵守下文浏览器规则），也可"
+        if cua.driver_bin() else "可"
+    )
     runner = str(job.get("runner") or "codex").strip().lower()
     explicit_slot = str(job.get("browser_slot") or "").strip().lower()
     bp_root_raw = str(job.get("browser_pool_root") or "").strip()
@@ -611,15 +631,22 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     else:
         slot_info = browser_pool.slot_spec(runner if runner in browser_pool.DEFAULT_SLOTS else "shared", create_custom=False, root=bp_root)
     tab_group_name = f"{runner}:{job.get('line') or 'personal'}"
+    is_shared_embedded = slot_info["slot"] == browser_pool.SHARED_PRIMARY_SLOT
+    slot_mode_desc = (
+        f"Veeco 右栏内置浏览器槽位 `{slot_info['slot']}`（默认宿主在 Veeco 桌面端右栏，不弹外部桌面窗口、不抢用户焦点，用户展开右栏 `⇧⌘B` 即可 120Hz 实时查看与接管；环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`，专属 Tab 组 `$APLIOT_BROWSER_TAB_GROUP` = `{tab_group_name}`）"
+        if is_shared_embedded
+        else f"Veeco 后台无头隔离浏览器槽位 `{slot_info['slot']}`（默认 `--headless=new` 后台静默运行，不弹外部桌面窗口、不抢用户焦点，画面实时投屏至 Veeco 右栏「浏览器」画布；环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`，专属 Tab 组 `$APLIOT_BROWSER_TAB_GROUP` = `{tab_group_name}`）"
+    )
     browser_note = (
-        f"【浏览器强隔离规则（必守）】除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
+        f"【浏览器强隔离规则（必守 · 优先内置无弹窗）】纯文档、API 或检索类调研优先使用 `search_web` / `curl` / Python HTTP（无需启动浏览器）。"
+        f"需要浏览器渲染时，除非用户在当前任务正文中明确指名操作其日常个人浏览器（如「我的 Chrome / 个人浏览器 / 日常 Chrome」），"
         f"否则严禁连接、唤醒或探测用户个人 Chrome，禁用 `chrome-devtools` MCP 工具（如 `new_page`/`navigate_page`/`list_pages`/`take_screenshot`），"
         f"禁止对 `cua-driver` `browser_prepare` 传入 `existing_profile` 或个人 Chrome 的 `pid`，亦禁止 `open -a \"Google Chrome\"` 或用 `osascript` 控制个人 Chrome（以免触发系统「Allow remote debugging?」弹窗）。"
-        f"需要操作网页时，必须仅使用持久化真有头 Chrome CDP 槽位 `{slot_info['slot']}`（环境变量 `$APLIOT_BROWSER_SLOT`，CDP `$APLIOT_BROWSER_CDP_URL` = `{slot_info['cdp_url']}`，专属 Tab 组 `$APLIOT_BROWSER_TAB_GROUP` = `{tab_group_name}`）："
-        f"执行 `apliot-browser ensure {slot_info['slot']}` 按需启动/复用同一共享进程与稳态 Profile，再用 `apliot-browser group-open {slot_info['slot']} \"{tab_group_name}\" <url> --agent {runner}` 在自己的 Tab 组内打开或复用标签页（多 Agent 并发不互相踩页面），并配合 Playwright `connect_over_cdp` 连 `{slot_info['cdp_url']}` 与 `lease-acquire/heartbeat/release` 维护租约；"
-        f"（若改用 `cua-driver` `browser_prepare`，必须传 `allow_launch: true` 与 `profile: {{\"mode\": \"isolated_named\", \"name\": \"apliot-{slot_info['slot']}\"}}`，且绝不附着个人 Chrome）；"
-        f"该浏览器画面会实时投屏到本工作台工位与「💻 浏览器 → 实时接管」。"
-        "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控，直接停下并告知用户可在 Veeco「💻 浏览器 → 实时接管」完成操作后交回。"
+        f"常规网页调研严禁调用 `cua-driver` `browser_prepare` 另开外部可见 Chrome 窗口抢占用户焦点；必须优先使用 {slot_mode_desc}："
+        f"执行 `apliot-browser ensure {slot_info['slot']}` 按需复用内置/后台槽位，再用 `apliot-browser group-open {slot_info['slot']} \"{tab_group_name}\" <url> --agent {runner}` 在自己的彩色 Tab 组内打开或复用标签页（多 Agent 并发不互相踩页面），并配合 Playwright `connect_over_cdp` 连 `{slot_info['cdp_url']}` 与 `lease-acquire/heartbeat/release` 维护租约；"
+        f"（仅在遇强反爬必须桌面可见窗口的极少数兜底场景才可改用 `cua-driver` `browser_prepare`，且必须传 `allow_launch: true` 与 `profile: {{\"mode\": \"isolated_named\", \"name\": \"apliot-{slot_info['slot']}\"}}`，绝不附着个人 Chrome）。"
+        f"该浏览器画面支持在 Veeco 右栏（`⇧⌘B` → 浏览器）与「💻 浏览器 → 实时接管」随时查看。"
+        "如遇需要人工登录、扫码、2FA 或验证码，切勿猜密码或绕过风控，直接停下并告知用户可在 Veeco 右栏「浏览器」或「💻 浏览器 → 实时接管」完成操作后交回。"
         if (full_local and (want_browser or (want_cu and is_explicit_cu))) else ""
     )
     cu_note = (
@@ -676,6 +703,18 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         plan_note = duty_prefix + "【上游方案输入】context.previous 已包含思考规划或前置调研产出，请严格结合其方案与关键约束完成本阶段实际交付。"
     else:
         plan_note = duty_prefix
+    if job.get("flow") == "build" and not plan_readonly:
+        if last:
+            plan_note += (
+                "\n【研发交付初验】按原始交办和验收条件独立检查实际产物。"
+                "本地可用时，查看具体改动并运行与问题对应的最小验证。"
+                "需要修改但只返回建议、计划，或缺乏可核实的改动与验证结果时，返回 pass=false 并指出缺项。"
+            )
+        elif phase_name == "研发" or job.get("stage_role") == "execute":
+            plan_note += (
+                "\n【研发执行】明确要求修改的事项，在授权工作目录实际修改并执行相关检查。"
+                "交接时给出改动位置或产物、已运行的验证和结果，方便下一阶段复核。"
+            )
     if isinstance(job.get("todolist"), dict) and (job["todolist"].get("items") or []):
         plan_note += (
             "【调度大脑拆解清单】context.todolist 列出了本任务的分解步骤；"
@@ -705,12 +744,25 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         pool_block = ("可用模型集合：\n" + "\n".join(pool_lines) + "\n") if pool_lines else ""
         skill_block = ("用户自定义调度 Skill：\n" + dp_skill_txt) if dp_skill_txt else ""
         dispatch_note = f"【自定义调度模式「{dp_name}」】\n{pool_block}{skill_block}{dispatch_tail}\n"
+    team_hint = str(job.get("team_directory_hint") or "").strip()
+    team_note = (team_hint + "\n") if (team_hint and not last and not plan_readonly) else ""
+    autonomy_note = (
+        "【自治预检与输出契约】遇到实现细节、低风险可逆工程选型或已有明确最优解时，直接按最佳实践执行完并在结尾一句说明已选方案，切勿反问确认；"
+        "仅在三类场景才停下询问用户：① 高成本/高风险/不可逆操作（删数据、改生产配置、对外发布/发送、付费、改凭据）；② 纯个人偏好/主观方向（视觉风格、文案口吻、输出格式、产品优先级）；③ 缺失私有信息或需人工登录/扫码。"
+        "【未竟与补充项自审】每轮收尾前，若你发现还有未完成步骤或用户未提到但非常应该补充的高价值内容（如关联缺陷修复、明显交互/提示优化、必要回归测试或防错校验），请先对照上述三类边界自审：只要不属于高风险/不可逆、主观偏好或缺失私有/外部信息，就不要停下写「可选改进/下一步」等审批，而是在本轮直接顺手完成并验证，一次性交付完整结果；仅把确实需要人工拍板或等待外部确认的事项留给用户，勿为凑格式写空泛的「可选改进」。"
+        "正式回复请直接用清晰、简洁的 Markdown 结论先行输出（无需包装多余结构化摘要标签）。"
+        "若确实属于上述三类必须人工拍板的场景（支持单题或多题批量一次确认），先用简明 Markdown 写清背景与影响，再在回复末尾输出单行 "
+        '[VEECO_QUESTION]{"questions":[{"question":"完整问句","options":[{"label":"选项A直说重点","detail":"可选短补充","recommended":true},{"label":"选项B直说重点"}]}],"context":"一句背景与影响","category":"preference|high_risk|missing_info","risk":"low|medium|high","cost":"low|medium|high"}[/VEECO_QUESTION] '
+        "（单题也可直接写 `{\"question\":\"...\",\"options\":[...]}`；选项 `label` 直接说清重点、`detail` 仅在确需补充差异时写极简短语且不重复 `label`；工作台会自动渲染为贴近输入框的 Plan Mode 交互式 Question 选项卡，多题支持逐步点选并一次合并提交）。"
+        if (not last and not plan_readonly)
+        else ""
+    )
     if full_local:
         tail_instr = (
             '请严格只输出上面要求的 JSON 对象（不要额外解释文字），仅返回 JSON 对象 {"summary":"...","criteria":[...],"questions":[...],"steps":[...]}。'
             if (not last and plan_readonly)
             else (
-                '请独立核验上一阶段交付物（必要时可在本地验证），重点判断核心结论是否准确完整、是否依据实际查询/本机检查给出可信答案；即使回答简练、未贴出原始 curl 命令、HTTP 状态码或经纬度坐标，只要关键地点/时间口径与来源已简要说明，即视为有效证据；仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据与未满足项"}。仅在确实缺少仅用户本人掌握的私有参数/凭据时设 need_input 为 true。'
+                '请独立核验上一阶段交付物（必要时可在本地验证），重点判断核心结论是否准确完整、是否依据实际查询/本机检查给出可信答案；即使回答简练、未贴出原始 curl 命令、HTTP 状态码或经纬度坐标，只要关键地点/时间口径与来源已简要说明，即视为有效证据；仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据与未满足项","questions":[{"question":"可选：若 pass 为 false 且需人工逐项拍板，列 1–4 个简短问句","options":[{"label":"推荐处理方式","recommended":true},{"label":"备选方式"}]}]}。仅在确实缺少仅用户本人掌握的私有参数/凭据时设 need_input 为 true（pass 为 true 时无需输出 questions）。'
                 if last
                 else "请根据问题复杂度匹配篇幅，用自然、清晰、直接的 Markdown 作答：若用户输入仅为简短问候、闲聊或测试词，直接用 1–2 句自然回复即可，切勿输出工作目录、分支、未运行测试或「依据与备注」等套话；正式任务直接给出结果与必要说明（无需套用「核心结论：」等固定模板前缀），用清晰的小标题、分点列表或紧凑表格组织内容与 `**加粗**` 突出重点（避免大段堆砌无换行文本或滥用荧光高亮标记），代码块标注语言（如 ```python）；代码修改已由工作台改动审查区自动承接，正文中勿粘贴大段 ```diff 补丁（除非用户明确要求查看 diff），改为用简洁分点说明改动文件、关键变更与验证结果；若生成了图表或截图，请保存在当前工作目录并用 `![图注](文件名.png)` 引用；仅当任务明确要求核查或存在真实未决项时才列待验证事项，勿为凑格式硬写能力边界或无关的未实测项；简单查询（如天气、日常速查）禁止在正文堆砌原始 curl 命令、HTTP 状态码、坐标经纬度或时区换算过程，仅在文末用简短的 `### 依据与备注` 列 1–2 句关键来源与注意事项；标题不要加「交付草稿：」「阶段产物：」前缀。如因私有凭据缺失等原因确实无法完成，请首行写明情况并列出缺失项。"
             )
@@ -727,13 +779,15 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + img_note
                 + plan_note
                 + dispatch_note
+                + team_note
+                + autonomy_note
                 + tail_instr)
     else:
         tail_instr = (
             '请严格只输出上面要求的 JSON 对象（不要额外解释文字），仅返回 JSON 对象 {"summary":"...","criteria":[...],"questions":[...],"steps":[...]}。'
             if (not last and plan_readonly)
             else (
-                '仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据、未满足条件与建议补充项"}。仅当缺少用户参数或需联网/外部能力（单纯重做草稿仍无法满足）时才将 need_input 设为 true。'
+                '仅返回 JSON 对象 {"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据、未满足条件与建议补充项","questions":[{"question":"可选：若 pass 为 false 且需人工逐项拍板，列 1–4 个简短问句","options":[{"label":"推荐处理方式","recommended":true},{"label":"备选方式"}]}]}。仅当缺少用户参数或需联网/外部能力（单纯重做草稿仍无法满足）时才将 need_input 设为 true（pass 为 true 时无需输出 questions）。'
                 if last
                 else "请根据问题复杂度匹配篇幅，用自然、直接、简洁的 Markdown 返回结果（无需套用「核心结论：」等固定前缀），用清晰的小标题、分点列表或紧凑表格组织重点，代码块标注语言，代码修改改为简明列出改动文件与要点（勿在正文中粘贴大段 ```diff 补丁，除非用户明确要求），文末可按需附简短 `### 依据与备注`；标题勿加「交付草稿：」「阶段产物：」前缀；若因缺少必填参数或实时外部能力无法完成，简明列出缺失项与可选方案。"
             )
@@ -749,6 +803,8 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + img_note
                 + plan_note
                 + dispatch_note
+                + team_note
+                + autonomy_note
                 + tail_instr)
     return head + "\n" + pack(context)
 
@@ -779,7 +835,7 @@ _LIVE_NOISE_RE = re.compile(
 _PROMPT_ECHO_RE = re.compile(
     r"(?:"
     r"【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权"
-    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式"
+    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式|【自治预检与输出契约】"
     r"|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中"
     r"|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)"
     r"|Codex is ignoring \d+ unrecognized configuration"
@@ -788,6 +844,7 @@ _PROMPT_ECHO_RE = re.compile(
 )
 _LIVE_LOCK = threading.Lock()
 _LIVE_ACTIVITY: dict[str, dict] = {}
+_LIVE_ACTIVITY_VERSION = 0
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: dict[str, subprocess.Popen] = {}
 
@@ -946,6 +1003,9 @@ def set_live_activity(
             "started_at": int(prev.get("started_at") or ts_now),
             "updated": ts_now,
         }
+        if not unchanged:
+            global _LIVE_ACTIVITY_VERSION
+            _LIVE_ACTIVITY_VERSION += 1
     if not unchanged and cur_val:
         stream_bus.publish(tid, "status", {"phase": phase_val, "runner": runner_val, "line": cur_val})
 
@@ -954,7 +1014,15 @@ def clear_live_activity(tid: str) -> None:
     if not tid:
         return
     with _LIVE_LOCK:
-        _LIVE_ACTIVITY.pop(tid, None)
+        removed = _LIVE_ACTIVITY.pop(tid, None)
+        if removed is not None:
+            global _LIVE_ACTIVITY_VERSION
+            _LIVE_ACTIVITY_VERSION += 1
+
+
+def live_activity_version() -> int:
+    with _LIVE_LOCK:
+        return _LIVE_ACTIVITY_VERSION
 
 
 def get_live_activity(tid: str) -> dict | None:
@@ -1165,10 +1233,13 @@ def _resolve_runner_params(runner: str, job: dict, prov_cfg: dict | None = None)
         base_p = providers.cli_agent_params(runner)
     else:
         base_p = {"model": "", "effort": "", "speed": "", "context_window": ""}
-    return {
+    out = {
         k: (task_p.get(k) or base_p.get(k) or "")
         for k in ("model", "effort", "speed", "context_window")
     }
+    if runner.startswith("model:"):
+        out["agent_core"] = task_p.get("agent_core") or base_p.get("agent_core") or ""
+    return out
 
 
 def _stage_idle_timeout_sec() -> int:
@@ -1296,8 +1367,15 @@ def _fd_size(file_obj) -> int:
         return 0
 
 
+def is_review_job(job) -> bool:
+    """Return True iff job executes a review/acceptance stage (synced with store.REVIEW_PHASES)."""
+    if not isinstance(job, dict):
+        return False
+    return (str(job.get("stage_role") or "") == "review") or (str(job.get("phase") or "") in REVIEW_PHASES)
+
+
 def run_agent(job, still_owned, *, on_live_lines=None):
-    last = (str(job.get("stage_role") or "") == "review") or (job["phase"] in {"核对原文","验收","测试与验收"})
+    last = is_review_job(job)
     if job["runner"] == "local":
         if not last:
             return {"output":job["body"]}
@@ -1372,9 +1450,38 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             if eff_params["model"]:
                 eff_prov["model"] = eff_params["model"]
             prov_label = str(eff_prov.get("label") or runner)
+            agent_core_on = providers.is_model_agent_core_enabled(eff_prov, eff_params)
+            raw_job_ac = (job.get("model_params") or {}).get("agent_core") if isinstance(job.get("model_params"), dict) else None
+            explicit_ac_off = providers._normalize_agent_core_flag(raw_job_ac, strict=False) == "off"
+            env_agy_force = (os.getenv("APLIOT_MODEL_USE_AGY_CORE") or "").strip().lower() in ("1", "true", "on")
+            ctx_toks = providers.context_window_to_tokens(eff_params.get("context_window"))
+            max_out = int(eff_prov["max_tokens"]) if isinstance(eff_prov.get("max_tokens"), int) else 4096
+            if not isinstance(eff_prov.get("max_tokens"), int):
+                if eff_params["effort"] == "max":
+                    max_out = 16384
+                elif eff_params["effort"] in ("high", "xhigh") or ctx_toks >= 400_000:
+                    max_out = 8192
+
+            if not agent_core_on and not (env_agy_force and not explicit_ac_off and effective_mode != "direct_only" and agy_core.is_enabled()):
+                fallback_review = _build_prompt(job, False, True, job_atts) if last else ""
+                return native_agent.run_direct_model_stage(
+                    job,
+                    last,
+                    still_owned,
+                    provider_cfg=eff_prov,
+                    prompt_atts=job_atts,
+                    runner=runner,
+                    effort=eff_params["effort"],
+                    speed=eff_params["speed"],
+                    max_tokens=max_out,
+                    on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
+                    finalize=_finalize_stage_result,
+                    fallback_prompt=fallback_review,
+                )
+
             use_agy_core = (
                 (agy_core.run_model_task_stage is not _REAL_AGY_RUN_STAGE and agy_core.is_enabled())
-                or (agy_core.is_enabled() and effective_mode != "direct_only" and (os.getenv("APLIOT_MODEL_USE_AGY_CORE") or "").strip().lower() in ("1", "true", "on"))
+                or (agy_core.is_enabled() and effective_mode != "direct_only" and env_agy_force)
             )
             if use_agy_core and effective_mode != "direct_only":
                 ws_dir_raw = str(job.get("workspace_dir") or "").strip()
@@ -1432,20 +1539,13 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     runner=runner,
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                 )
-            if native_agent.is_enabled():
+            if native_agent.is_enabled() and effective_mode != "direct_only":
                 ws_dir_raw = str(job.get("workspace_dir") or "").strip()
                 proj_ctx = job.get("project_context") if isinstance(job.get("project_context"), dict) else None
                 proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
                 proj_ok = bool(proj_root and (proj_ctx or {}).get("path_exists"))
                 work_dir_native = proj_root if (proj_ok and effective_mode != "sandbox") else (ws_dir_raw or None)
                 prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=use_cua_direct)
-                ctx_toks = providers.context_window_to_tokens(eff_params.get("context_window"))
-                max_out = int(eff_prov["max_tokens"]) if isinstance(eff_prov.get("max_tokens"), int) else 4096
-                if not isinstance(eff_prov.get("max_tokens"), int):
-                    if eff_params["effort"] == "max":
-                        max_out = 16384
-                    elif eff_params["effort"] in ("high", "xhigh") or ctx_toks >= 400_000:
-                        max_out = 8192
                 return native_agent.run_native_agent_stage(
                     job,
                     prompt,
@@ -1628,6 +1728,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     env["APLIOT_BROWSER_POOL_DIR"] = bp_root_raw
                 env["APLIOT_BROWSER_SLOT"] = runner_slot["slot"]
                 env["APLIOT_BROWSER_CDP_URL"] = runner_slot["cdp_url"]
+                env["APLIOT_LINE"] = str(job.get("line") or "personal")
                 env["APLIOT_BROWSER_TAB_GROUP"] = f"{runner}:{job.get('line') or 'personal'}"
                 if ws_raw:
                     env["APLIOT_TASK_WORKSPACE"] = ws_raw
@@ -1805,6 +1906,8 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     finalized["model"] = str(cdx_res["model"])
                                 if gen_imgs and "output" in finalized:
                                     finalized["_generated_images"] = gen_imgs
+                                if cdx_res.get("requested_questions"):
+                                    finalized["requested_questions"] = cdx_res["requested_questions"]
                                 ctx_bd = {
                                     "body": len(str(job.get("body") or "")),
                                     "conversation": len(pack(job.get("conversation") or [])) if job.get("conversation") else 0,
@@ -2269,7 +2372,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
         clear_live_activity(tid)
 
 
-def work_once(store, capabilities=None):
+def _claim_next_job(store, capabilities=None):
     with store.tx() as db:
         if capabilities is None:
             from . import custom_agents
@@ -2278,7 +2381,10 @@ def work_once(store, capabilities=None):
             eff_avail = available() | db_custom | db_models
         else:
             eff_avail = capabilities
-        job = claim(db, eff_avail)
+        return claim(db, eff_avail)
+
+
+def _execute_claimed_job(store, job):
     if not job:
         return False
     def heartbeat():
@@ -2293,24 +2399,8 @@ def work_once(store, capabilities=None):
             job["workspace_dir"] = str(ws_dir)
             job["artifacts"] = artifacts.list_task_artifacts(db, store.root, job["id"], include_abs=False)
             round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (job["id"],)).fetchone()[0])
-            from . import line_context
-            if not job.get("project_context"):
-                mentioned = line_context.detect_mentioned_project_path(f"{job.get('title','')}\n{job.get('body','')}")
-                if mentioned:
-                    job["project_context"] = line_context.build_ad_hoc_prompt_context(mentioned, line_id=job["line"])
-                else:
-                    job["managed_project_dir"] = str(line_context.managed_project_dir(store.root, job["line"], create=True))
             runner_id = str(job.get("runner") or "")
             job["_store_root"] = str(store.root)
-            job["_mcp_isolate"] = mcp_hub.should_isolate_cli_mcp(db)
-            direct_mcps, on_demand_mcps = mcp_hub.resolve_servers_for_context(
-                db,
-                line=str(job.get("line") or ""),
-                exec_mode=str(job.get("exec_mode") or "full"),
-                runner=runner_id,
-                prompt_text=f"{job.get('title','')}\n{job.get('body','')}",
-            )
-            job["_mcp_has_hub_tools"] = bool(direct_mcps or on_demand_mcps)
             if runner_id.startswith("model:"):
                 pid = runner_id.split(":", 1)[1]
                 job["_provider_cfg"] = providers.resolve_active_provider(db, store.root, pid)
@@ -2318,16 +2408,49 @@ def work_once(store, capabilities=None):
                 from . import custom_agents
                 c_map = {c["id"]: c for c in custom_agents.list_custom_agents(db) if c.get("enabled")}
                 job["_custom_agent_cfg"] = c_map.get(runner_id)
+            is_direct_model_job = (
+                runner_id.startswith("model:")
+                and isinstance(job.get("_provider_cfg"), dict)
+                and not providers.is_model_agent_core_enabled(
+                    job["_provider_cfg"],
+                    _resolve_runner_params(runner_id, job, job["_provider_cfg"]),
+                )
+            )
+            if is_direct_model_job:
+                job["_mcp_isolate"] = True
+                job["_mcp_has_hub_tools"] = False
+            else:
+                from . import line_context
+                if not job.get("project_context"):
+                    mentioned = line_context.detect_mentioned_project_path(f"{job.get('title','')}\n{job.get('body','')}")
+                    if mentioned:
+                        job["project_context"] = line_context.build_ad_hoc_prompt_context(mentioned, line_id=job["line"])
+                    else:
+                        job["managed_project_dir"] = str(line_context.managed_project_dir(store.root, job["line"], create=True))
+                job["_mcp_isolate"] = mcp_hub.should_isolate_cli_mcp(db)
+                direct_mcps, on_demand_mcps = mcp_hub.resolve_servers_for_context(
+                    db,
+                    line=str(job.get("line") or ""),
+                    exec_mode=str(job.get("exec_mode") or "full"),
+                    runner=runner_id,
+                    prompt_text=f"{job.get('title','')}\n{job.get('body','')}",
+                )
+                job["_mcp_has_hub_tools"] = bool(direct_mcps or on_demand_mcps)
         from . import task_todolist
         is_routing_auto = (
             (str(job.get("agent") or "") == "auto" or str(job.get("agent") or "").startswith("route:"))
             and (job.get("flow") not in ("archive", "quick"))
         )
+        enable_shadow_steps = (
+            not is_direct_model_job
+            and (job.get("flow") not in ("archive", "quick"))
+            and str(job.get("agent") or "").strip().lower() != "local"
+        )
         if is_routing_auto:
             task_todolist.plan_with_brain_async(store, job, round_no=round_no)
 
         def _on_live_lines(lines):
-            if is_routing_auto:
+            if enable_shadow_steps:
                 task_todolist.monitor_progress_async(
                     store,
                     job["id"],
@@ -2338,14 +2461,27 @@ def work_once(store, capabilities=None):
                     round_no=round_no,
                 )
 
-        _git_root_hint = str(((job.get("project_context") or {}).get("root_path") if isinstance(job.get("project_context"), dict) else "") or "").strip()
+        _git_root_hint = "" if is_direct_model_job else str(((job.get("project_context") or {}).get("root_path") if isinstance(job.get("project_context"), dict) else "") or "").strip()
         _git_before_snap = code_changes.capture_before_snapshot(_git_root_hint) if _git_root_hint else None
         _exec_t0 = time.monotonic()
+        def _invoke_run_agent(j, hb):
+            if enable_shadow_steps:
+                import inspect as _insp
+                try:
+                    sig = _insp.signature(run_agent)
+                    if "on_live_lines" in sig.parameters or any(
+                        p.kind == _insp.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        return run_agent(j, hb, on_live_lines=_on_live_lines)
+                except (TypeError, ValueError):
+                    pass
+            return run_agent(j, hb)
+
         if job["flow"]=="build" and target and target["kind"]=="project":
             from .projects import execute_project
-            result=execute_project(job,target,(lambda j, h: run_agent(j, h, on_live_lines=_on_live_lines)) if is_routing_auto else run_agent,heartbeat)
+            result=execute_project(job,target,_invoke_run_agent,heartbeat)
         else:
-            result=run_agent(job,heartbeat,on_live_lines=_on_live_lines) if is_routing_auto else run_agent(job,heartbeat)
+            result=_invoke_run_agent(job,heartbeat)
         _exec_wall_ms = int((time.monotonic() - _exec_t0) * 1000)
         _perf_info = result.pop("_perf", None) if isinstance(result, dict) else None
         _turn_code_changes = code_changes.compute_turn_changes(_git_before_snap) if _git_before_snap else None
@@ -2421,7 +2557,7 @@ def work_once(store, capabilities=None):
                 _fh.schedule_followup_hint_async(store, job["id"])
             except Exception:
                 pass
-        if is_routing_auto and not stage_done and isinstance(result, dict) and result.get("output"):
+        if enable_shadow_steps and not stage_done and isinstance(result, dict) and result.get("output"):
             task_todolist.monitor_progress_async(
                 store,
                 job["id"],
@@ -2475,6 +2611,13 @@ def work_once(store, capabilities=None):
     return True
 
 
+def work_once(store, capabilities=None):
+    job = _claim_next_job(store, capabilities=capabilities)
+    if not job:
+        return False
+    return _execute_claimed_job(store, job)
+
+
 _TAKEOVER_CLEAR_AT: dict[str, float] = {}
 _TAKEOVER_FIRST_URL: dict[str, str] = {}
 
@@ -2484,7 +2627,8 @@ def poll_browser_takeover_resumes(store, *, debounce_sec: float = 2.0) -> list[s
     from . import browser_pool
 
     with store.tx() as db:
-        rows = db.execute("SELECT key, value FROM meta WHERE key LIKE 'takeover:%'").fetchall()
+        from .store import meta_prefix_rows
+        rows = meta_prefix_rows(db, "takeover:")
         if not rows:
             return []
         pending = []
@@ -2547,6 +2691,11 @@ def poll_browser_takeover_resumes(store, *, debounce_sec: float = 2.0) -> list[s
                 "UPDATE tasks SET status='queued',lease='',expires=0,tries=0,reason='',wake=0,updated=? WHERE id=?",
                 (now(), tid),
             )
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", tid)
+            except Exception:
+                pass
             resumed.append(tid)
         _TAKEOVER_CLEAR_AT.pop(tid, None)
         _TAKEOVER_FIRST_URL.pop(tid, None)
@@ -2555,21 +2704,40 @@ def poll_browser_takeover_resumes(store, *, debounce_sec: float = 2.0) -> list[s
 
 _WORK_WAKE_COND = threading.Condition()
 _WORK_WAKE_SEQ = 0
+_ACTIVE_WORKERS_LOCK = threading.Lock()
+_ACTIVE_WORKERS_COUNT = 0
+
+
+def configured_max_workers() -> int | None:
+    """Return optional total concurrency cap from APLIOT_WORKERS, or None (unlimited by default)."""
+    raw = (os.getenv("APLIOT_WORKERS") or "").strip().lower()
+    if not raw or raw in ("0", "none", "unlimited", "inf", "off", "false"):
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def active_worker_count() -> int:
+    with _ACTIVE_WORKERS_LOCK:
+        return _ACTIVE_WORKERS_COUNT
 
 
 def wake_workers() -> None:
-    """Immediately wake idle worker threads so newly queued tasks start in <5ms."""
+    """Immediately wake idle worker dispatcher so newly queued tasks start in <5ms."""
     global _WORK_WAKE_SEQ
     with _WORK_WAKE_COND:
         _WORK_WAKE_SEQ += 1
         _WORK_WAKE_COND.notify_all()
 
 
-def _wait_for_work(stop: threading.Event, timeout: float = 1.0) -> None:
+def _wait_for_work(stop: threading.Event, timeout: float = 1.0, *, since_seq: int | None = None) -> None:
     if stop.is_set():
         return
     with _WORK_WAKE_COND:
-        seen = _WORK_WAKE_SEQ
+        seen = _WORK_WAKE_SEQ if since_seq is None else since_seq
         deadline = time.monotonic() + max(0.05, float(timeout))
         while not stop.is_set() and _WORK_WAKE_SEQ == seen:
             rem = deadline - time.monotonic()
@@ -2578,19 +2746,73 @@ def _wait_for_work(stop: threading.Event, timeout: float = 1.0) -> None:
             _WORK_WAKE_COND.wait(timeout=min(rem, 0.25))
 
 
-def loop(store, stop, *, handle_release=True):
+def loop(store, stop, *, handle_release=True, max_workers: int | None = None, capabilities=None):
+    """Dynamic on-demand task dispatcher (unbounded concurrency by default)."""
+    global _ACTIVE_WORKERS_COUNT
     from .release import release_once
     last_takeover_poll = 0.0
+    active_lock = threading.Lock()
+    active_count = 0
+
+    def _resolve_cap() -> int | None:
+        if max_workers is not None:
+            return int(max_workers) if int(max_workers) > 0 else None
+        return configured_max_workers()
+
+    def _run_job_thread(claimed_job: dict) -> None:
+        nonlocal active_count
+        global _ACTIVE_WORKERS_COUNT
+        try:
+            _execute_claimed_job(store, claimed_job)
+        except Exception as exc:
+            print("执行任务线程异常：", type(exc).__name__, flush=True)
+        finally:
+            with active_lock:
+                active_count = max(0, active_count - 1)
+            with _ACTIVE_WORKERS_LOCK:
+                _ACTIVE_WORKERS_COUNT = max(0, _ACTIVE_WORKERS_COUNT - 1)
+            wake_workers()
+
     while not stop.is_set():
         try:
+            with _WORK_WAKE_COND:
+                cycle_seq = _WORK_WAKE_SEQ
             if handle_release:
                 now_mono = time.monotonic()
                 if now_mono - last_takeover_poll >= 2.5:
                     last_takeover_poll = now_mono
                     poll_browser_takeover_resumes(store)
             did_release = release_once(store) if handle_release else False
-            if not did_release and not work_once(store):
-                _wait_for_work(stop, 1.0)
+            dispatched = False
+            while not stop.is_set():
+                cap = _resolve_cap()
+                with active_lock:
+                    if cap is not None and active_count >= cap:
+                        break
+                job = _claim_next_job(store, capabilities=capabilities)
+                if not job:
+                    break
+                dispatched = True
+                with active_lock:
+                    active_count += 1
+                with _ACTIVE_WORKERS_LOCK:
+                    _ACTIVE_WORKERS_COUNT += 1
+                try:
+                    tid_short = str(job.get("id") or "job")[:8]
+                    threading.Thread(
+                        target=_run_job_thread,
+                        args=(job,),
+                        daemon=True,
+                        name=f"veeco-job-{tid_short}",
+                    ).start()
+                except Exception:
+                    with active_lock:
+                        active_count = max(0, active_count - 1)
+                    with _ACTIVE_WORKERS_LOCK:
+                        _ACTIVE_WORKERS_COUNT = max(0, _ACTIVE_WORKERS_COUNT - 1)
+                    raise
+            if not did_release and not dispatched:
+                _wait_for_work(stop, 1.0, since_seq=cycle_seq)
         except Exception as exc:
             print("执行节点异常：",type(exc).__name__,flush=True)
             stop.wait(3)

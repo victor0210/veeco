@@ -898,9 +898,12 @@ def get_autopilot_digest(db, store_root: Path | str | None = None) -> dict:
     return digest
 
 
-def get_workflow_hub(db, store_root: Path | str | None = None, *, fast: bool = False) -> dict:
+def get_workflow_hub(db, store_root: Path | str | None = None, *, fast: bool = False, prov_state: dict | None = None) -> dict:
     """Return full normalized 7-stage Workflow Hub state plus runtime telemetry and skills."""
-    routing_policy = providers.get_routing_policy(db) if db is not None else {}
+    if isinstance(prov_state, dict) and isinstance(prov_state.get("routing"), dict):
+        routing_policy = prov_state["routing"]
+    else:
+        routing_policy = providers.get_routing_policy(db) if db is not None else {}
     stored = _load_stored_hub(db)
     cfg = normalize_workflow_hub(stored, routing_policy=routing_policy)
 

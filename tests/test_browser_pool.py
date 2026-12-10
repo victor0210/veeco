@@ -57,9 +57,30 @@ class BrowserPoolTests(unittest.TestCase):
                     [],
                     computer_use=True,
                 )
-                self.assertIn("本机电脑操作模式（Computer-Use）", prompt)
+                self.assertIn("浏览器强隔离规则", prompt)
+                self.assertNotIn("本机电脑操作模式（Computer-Use）", prompt)
                 self.assertIn("apliot-browser ensure codex", prompt)
                 self.assertIn("http://127.0.0.1:9302", prompt)
+
+                cu_prompt = agents._build_prompt(
+                    {
+                        "runner": "codex",
+                        "title": "桌面测试",
+                        "body": "检查桌面 Finder 窗口",
+                        "criteria": "完成查看",
+                        "phase": "交付草稿",
+                        "exec_mode": "computer_use",
+                        "previous": [],
+                        "materials": [],
+                        "notes": [],
+                        "shared": [],
+                    },
+                    True,
+                    False,
+                    [],
+                    computer_use=True,
+                )
+                self.assertIn("本机电脑操作模式（Computer-Use）", cu_prompt)
 
     def test_full_mode_agent_receives_computer_use_and_browser_slot_env(self) -> None:
         captured = {}
@@ -102,9 +123,10 @@ class BrowserPoolTests(unittest.TestCase):
             ), patch("workbench.agents.subprocess.Popen", side_effect=fake_popen):
                 res = agents.run_agent(job, lambda: True)
             self.assertEqual(res["output"], "**核心结论**：已处理")
-            self.assertEqual(captured["env"].get("APLIOT_BROWSER_SLOT"), "line_personal")
+            self.assertEqual(captured["env"].get("APLIOT_BROWSER_SLOT"), "shared")
             self.assertTrue(str(captured["env"].get("APLIOT_BROWSER_CDP_URL") or "").startswith("http://127.0.0.1:93"))
             self.assertIn("本机电脑操作模式（Computer-Use）", captured["prompt"])
+            self.assertIn("浏览器强隔离规则", captured["prompt"])
 
     def test_browser_pool_http_routes_require_session_and_dispatch(self) -> None:
         from email.message import Message
@@ -405,7 +427,7 @@ class BrowserPoolTests(unittest.TestCase):
                 browser_pool.ensure_slot("antigravity", mode="visible", initial_url="https://example.com/login")
         self.assertEqual(len(spawned_args), 1)
         self.assertNotIn("--headless=new", spawned_args[0])
-        self.assertNotIn("--force-device-scale-factor=2", spawned_args[0])
+        self.assertFalse(any(a.startswith("--force-device-scale-factor=") for a in spawned_args[0]))
         self.assertEqual(spawned_args[0][-1], "https://example.com/login")
 
         headless_args: list[list[str]] = []
@@ -424,7 +446,9 @@ class BrowserPoolTests(unittest.TestCase):
                 browser_pool.ensure_slot("antigravity", mode="headless")
         self.assertEqual(len(headless_args), 1)
         self.assertIn("--headless=new", headless_args[0])
-        self.assertIn("--force-device-scale-factor=2", headless_args[0])
+        self.assertIn("--disable-gpu", headless_args[0])
+        self.assertIn("--mute-audio", headless_args[0])
+        self.assertIn("--force-device-scale-factor=1", headless_args[0])
 
     def test_normalize_url_and_resize_viewport_and_server_actions(self) -> None:
         self.assertEqual(browser_pool._normalize_url("localhost:8765"), "http://localhost:8765")
@@ -726,6 +750,7 @@ class BrowserPoolTests(unittest.TestCase):
                 self.assertGreaterEqual(sp["port"], 9305)
                 s = Store(Path(tmp))
                 with s.tx() as db:
+                    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('browser:slot_scope', 'line')")
                     cid = create_candidate(db, {"line": "personal", "title": "打开网页抓取", "body": "访问 https://example.com", "flow": "brief", "agent": "codex", "reviewer": "claude"})
                     confirm(db, [{"id": cid, "version": 1}])
                     from workbench.store import claim
@@ -1101,6 +1126,7 @@ class BrowserPoolTests(unittest.TestCase):
                  patch.object(browser_pool, "pool_root", return_value=fake_global):
                 st = Store(isolated_store_dir)
                 with st.tx() as db:
+                    db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('browser:slot_scope', 'line')")
                     lid = mutate(db, "/api/line", {"name": "TempLine", "git_mode": "readonly"})["id"]
                     cid = create_candidate(db, {
                         "line": lid, "title": "隔离池测试", "body": "检查槽位目录",
@@ -1117,7 +1143,8 @@ class BrowserPoolTests(unittest.TestCase):
                 # Manual non-line slot + orphan line slot + live line slot
                 browser_pool.slot_spec("crm-qa", create_custom=True, root=expected_bp)
                 browser_pool.slot_for_line("deleted-line-id", "已删业务线", create=True, root=expected_bp)
-                removed = browser_pool.prune_orphan_line_slots(["personal", lid], root=expected_bp)
+                with patch.object(browser_pool, "_port_open", return_value=False):
+                    removed = browser_pool.prune_orphan_line_slots(["personal", lid], root=expected_bp)
                 self.assertEqual(removed, ["line_deleted-line-id"])
                 reg_after = browser_pool._load_registry(expected_bp)
                 self.assertIn("crm-qa", reg_after)
@@ -1160,3 +1187,224 @@ class BrowserPoolTests(unittest.TestCase):
                 with patch.dict(os.environ, {"APLIOT_BROWSER_PORT_OFFSET": bad_val}, clear=False):
                     s_def = browser_pool.slot_spec("shared", create_custom=False, root=bp_root)
                     self.assertEqual(s_def["port"], 9304)
+
+    def test_default_headless_bg_mode_shared_scope_prefs_and_snapshot_takeover(self) -> None:
+        from email.message import Message
+        import io
+        from workbench.server import get_ui_prefs, set_ui_prefs, snapshot
+        from workbench.store import claim, finish
+
+        env_clean = {k: v for k, v in os.environ.items() if k != "APLIOT_BROWSER_BG_MODE"}
+        with patch.dict(os.environ, env_clean, clear=True):
+            self.assertEqual(browser_pool.default_bg_mode(), "headless")
+        with patch.dict(os.environ, {"APLIOT_BROWSER_BG_MODE": "headed_bg"}, clear=False):
+            self.assertEqual(browser_pool.default_bg_mode(), "headed_bg")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            raw_tok = "scope-tok-1"
+            with store.tx() as db:
+                db.execute(
+                    "INSERT INTO sessions(token, until, id, name) VALUES(?,?,?,?)",
+                    (digest(raw_tok), now() + 3600, "s-scope", "本机桌面"),
+                )
+                self.assertEqual(get_ui_prefs(db)["browser_slot_scope"], "shared")
+                cid1 = create_candidate(db, {"line": "personal", "title": "默认共享调研", "body": "访问 https://example.com", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+                confirm(db, [{"id": cid1, "version": 1}])
+                job1 = claim(db, {"codex"})
+                self.assertEqual(job1["browser_slot"], "shared")
+                with patch("workbench.browser_pool.get_slot_active_url", return_value="https://www.google.com/sorry/index"):
+                    finish(db, job1, {"output": "访问触发 Google reCAPTCHA 人机验证（/sorry/index），已立即停止，请在 Veeco 完成验证。"})
+
+                cid2 = create_candidate(db, {"line": "personal", "title": "普通格式阻断", "body": "梳理浏览器方案", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+                confirm(db, [{"id": cid2, "version": 1}])
+                db.execute("UPDATE tasks SET status='blocked', reason='验收结果格式错误，保留上一阶段产物' WHERE id=?", (cid2,))
+
+                snap = snapshot(db, store_root=Path(tmp))
+                self.assertEqual(snap["browser_pool"]["slot_scope"], "shared")
+                t1 = next(t for t in snap["tasks"] if t["id"] == cid1)
+                t2 = next(t for t in snap["tasks"] if t["id"] == cid2)
+                self.assertIsNotNone(t1["takeover"])
+                self.assertEqual(t1["takeover"]["slot"], "shared")
+                self.assertEqual(t1["takeover"]["blocked_url"], "https://www.google.com/sorry/index")
+                self.assertIsNone(t2["takeover"])
+
+                # Switch scope to 'line' via prefs API helper
+                updated = set_ui_prefs(db, {"browser_slot_scope": "line"})
+                self.assertEqual(updated["browser_slot_scope"], "line")
+                cid3 = create_candidate(db, {"line": "personal", "title": "项目隔离调研", "body": "访问 https://example.com", "flow": "brief", "agent": "codex", "reviewer": "codex"})
+                confirm(db, [{"id": cid3, "version": 1}])
+                job3 = claim(db, {"codex"})
+                self.assertEqual(job3["browser_slot"], "line_personal")
+
+            cls = handler(store, local_desktop=True)
+            h = object.__new__(cls)
+            h.path = "/api/browser/slots"
+            h.headers = Message()
+            h.headers["Cookie"] = f"apliot={raw_tok}"
+            cap = {}
+            h.send_response = lambda code: cap.__setitem__("code", code)
+            h.send_header = lambda k, v: None
+            h.end_headers = lambda: None
+            h.wfile = io.BytesIO()
+            with patch.dict(os.environ, {"APLIOT_BROWSER_POOL_DIR": tmp}, clear=False):
+                h.safe(False)
+            self.assertEqual(cap["code"], 200)
+            payload = json.loads(h.wfile.getvalue().decode("utf-8"))
+            self.assertEqual(payload["slot_scope"], "line")
+
+    def test_electron_main_js_hidden_tab_bounds_and_no_bg_throttling(self) -> None:
+        main_js = (Path(__file__).resolve().parent.parent / "desktop" / "electron" / "main.js").read_text(encoding="utf-8")
+        # Active / agent-touched embedded tabs start unthrottled (!startHot -> false) and dynamically
+        # re-sync via setBackgroundThrottling so idle hidden tabs do not burn CPU indefinitely.
+        self.assertIn("backgroundThrottling: !startHot", main_js)
+        self.assertIn("syncEmbeddedTabThrottling()", main_js)
+        self.assertIn("setBackgroundThrottling(shouldThrottle)", main_js)
+        self.assertIn("reclaimIdleEmbeddedTabs", main_js)
+        self.assertIn("DEFAULT_HIDDEN_TAB_BOUNDS", main_js)
+        self.assertIn("resolveInitialEmbeddedBounds()", main_js)
+
+    def test_frontend_takeover_detection_and_right_panel_default_slot(self) -> None:
+        import shutil
+        import subprocess
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node not installed")
+        repo_root = Path(__file__).resolve().parent.parent
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const officeSrc = fs.readFileSync(path.join(process.argv[1], 'static/office.js'), 'utf8');
+const liveSrc = fs.readFileSync(path.join(process.argv[1], 'static/browser_live.js'), 'utf8');
+
+function extractFn(src, name) {
+  const idx = src.indexOf(`function ${name}(`);
+  if (idx < 0) throw new Error('Missing function ' + name);
+  let depth = 0, started = false;
+  for (let i = idx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '{') { depth++; started = true; }
+    else if (ch === '}') {
+      depth--;
+      if (started && depth === 0) return src.slice(idx, i + 1);
+    }
+  }
+  throw new Error('Unterminated function ' + name);
+}
+
+const ctx = {
+  data: {
+    lines: [{ id: 'aaaaaaaaaaaaaaaaaaaaaaaa', name: 'apliot' }],
+    browser_pool: {
+      slot_scope: 'shared',
+      slots: [
+        { slot: 'shared', port: 9304, running: true, mode: 'embedded_electron', tabs_count: 0, tabs: [] },
+        { slot: 'line_aaaaaaaaaaaaaaaaaaaaaaaa', port: 9306, label: 'apliot 浏览器', running: true, mode: 'headless', tabs_count: 1, tabs: [{ id: 't1', url: 'https://example.com' }] },
+      ],
+    },
+  },
+  _apLiveMeta: { slot_scope: 'shared', shared_slot: 'shared', slots: [], line_slots: {} },
+  _apLiveTaskCtx: null,
+  line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+  resolveActiveProjectLine: () => ctx.line,
+};
+const bundle = [
+  'const _AP_LIVE_SLOT_NAMES = { antigravity: "Antigravity", codex: "Codex", deepseek: "DeepSeek", claude: "Claude Code", shared: "Veeco 共享真浏览器" };',
+  extractFn(liveSrc, 'liveSlotDisplayName'),
+  extractFn(liveSrc, 'resolveLineSlotId'),
+  extractFn(liveSrc, '_currentBrowserSlotScope'),
+  extractFn(liveSrc, '_slotHasNonBlankTab'),
+  extractFn(liveSrc, 'resolveDefaultBrowserSlot'),
+  extractFn(officeSrc, '_formatTakeoverSlotLabel'),
+  extractFn(officeSrc, 'detectBrowserTakeover'),
+].join('\n');
+vm.runInNewContext(bundle, ctx);
+
+// 1. False-positive regression: non-takeover blocked task discussing chrome/headless/realtime takeover must return null
+const falsePos = ctx.detectBrowserTakeover(
+  {
+    status: 'blocked',
+    reason: '验收结果格式错误，保留上一阶段产物',
+    agent: 'antigravity',
+    line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+    steps: [{ output: '调研 chrome headless apliot-browser visible 实时接管方案' }],
+  },
+  '验收结果格式错误，保留上一阶段产物',
+  'antigravity'
+);
+if (falsePos !== null) throw new Error('Expected null for format error, got ' + JSON.stringify(falsePos));
+
+// 2. Structured backend takeover metadata with line_* slot must be honored directly
+const structured = ctx.detectBrowserTakeover(
+  {
+    status: 'blocked',
+    reason: 'blocked',
+    line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+    takeover: { slot: 'line_aaaaaaaaaaaaaaaaaaaaaaaa', blocked_url: 'https://www.google.com/sorry/index' },
+  },
+  'blocked',
+  'antigravity'
+);
+if (!structured || structured.slot !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
+  throw new Error('Expected structured line slot, got ' + JSON.stringify(structured));
+}
+
+// 3. Fallback text with gate+halt mentioning line_* parses line_* (not antigravity)
+const parsedLine = ctx.detectBrowserTakeover(
+  {
+    status: 'blocked',
+    reason: '在 line_aaaaaaaaaaaaaaaaaaaaaaaa 触发 reCAPTCHA 人机验证，已立即停止，请完成验证。',
+    agent: 'antigravity',
+    line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+  },
+  '',
+  'antigravity'
+);
+if (!parsedLine || parsedLine.slot !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
+  throw new Error('Expected parsed line slot, got ' + JSON.stringify(parsedLine));
+}
+
+// 4. Right-panel default slot focus: when shared has 0 tabs but active project line slot has real tabs, focus line slot; when shared has real tabs, focus shared
+const pickedLine = ctx.resolveDefaultBrowserSlot();
+if (pickedLine !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
+  throw new Error('Expected active project line slot focus, got ' + pickedLine);
+}
+ctx.data.browser_pool.slots[0].tabs = [{ id: 's1', url: 'https://github.com' }];
+ctx.data.browser_pool.slots[0].tabs_count = 1;
+const pickedShared = ctx.resolveDefaultBrowserSlot();
+if (pickedShared !== 'shared') {
+  throw new Error('Expected shared focus when shared has active tabs, got ' + pickedShared);
+}
+console.log('JS_BROWSER_ASSERTIONS_OK');
+"""
+        proc = subprocess.run([node_bin, "-e", script, str(repo_root)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"Node assertion failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("JS_BROWSER_ASSERTIONS_OK", proc.stdout)
+
+    def test_tab_group_preserves_full_line_and_infers_project_line_on_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            full_line = "bbbbbbbbbbbbbbbbbbbbbbbb"
+            gname = f"antigravity:{full_line}"
+            rec = browser_pool.assign_tab_group("shared", "T-Demo-1", gname, agent="antigravity", root=root)
+            self.assertEqual(rec["name"], gname)
+            self.assertEqual(rec["line"], full_line)
+            self.assertEqual(browser_pool._infer_line_from_group("codex:personal"), "personal")
+            self.assertEqual(browser_pool._infer_line_from_group("antigravity:bbbbbbbbbbbbbbbbbbbb"), "bbbbbbbbbbbbbbbbbbbb")
+            self.assertEqual(browser_pool._infer_line_from_group("antigravity:apple-enroll", "aaaaaaaaaaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaaaaaaaaaa")
+
+            spec = browser_pool.slot_spec("shared", root=root)
+            fake_tabs = [
+                {"id": "T-Demo-1", "title": "Demo | Live Translation", "url": "http://localhost:3000/tools/live-translator/", "ws_url": "ws://127.0.0.1:9304/devtools/page/T-Demo-1"},
+            ]
+            with patch.dict(os.environ, {"APLIOT_BROWSER_POOL_DIR": str(root)}, clear=False), \
+                 patch.object(browser_pool, "_port_open", return_value=True), \
+                 patch.object(browser_pool, "_cdp_version", return_value={"Browser": "Chrome/134"}), \
+                 patch.object(browser_pool, "_cdp_tabs", return_value=fake_tabs):
+                st = browser_pool._slot_status_for_spec(spec)
+            self.assertEqual(len(st["tabs"]), 1)
+            self.assertEqual(st["tabs"][0]["line"], full_line)
+            self.assertEqual(st["tabs"][0]["group_name"], gname)

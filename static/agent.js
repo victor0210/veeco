@@ -296,18 +296,82 @@ function renderContextualAgentDock(pageCtx){
   </section>`;
 }
 
+function renderBotInlineTaskCard(t, opts = {}){
+  if(!t)return '';
+  const detail=(typeof botState!=='undefined'&&botState.taskDetails&&botState.taskDetails[t.id])||null;
+  if((t.status==='done'||t.status==='running'||t.status==='waiting'||t.status==='blocked')&&typeof ensureBotTaskDetail==='function'){
+    ensureBotTaskDetail(t.id,t.revision||0);
+  }
+  const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
+  const exc=t.status==='blocked';
+  const isWaitQ=t.status==='waiting'&&t.reason==='agent_question';
+  const isWaitPlan=t.status==='waiting'&&t.reason==='plan_confirm';
+  const isDone=t.status==='done';
+  const isActive=['running','queued','publishing','remote'].includes(t.status);
+  const stLabel=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t):(isWaitQ?'等你回答':(isWaitPlan?'方案待确认':(statuses[t.status]||t.status)));
+  const isInfoTask=typeof isInfoSummaryTask==='function'&&isInfoSummaryTask(t);
+  const tone=isDone?'ok':((exc||isWaitQ||isWaitPlan)?'warn':'run');
+  const delivBody=String(detail?.delivery?.body||'').trim();
+  const hasLongDeliv=delivBody.length>420;
+  const delivPreview=hasLongDeliv?(delivBody.slice(0,420).trimEnd()+'…'):delivBody;
+  const delivHtml=isDone
+    ?(delivBody
+      ?`<div class="bot-inline-delivery md">${typeof markdown==='function'?markdown(delivPreview,{suppressDiff:true}):esc(delivPreview)}</div>`+
+        (hasLongDeliv?`<details class="bot-inline-deliv-more" data-disclosure="bot-deliv-${esc(t.id)}"><summary>${isInfoTask?'展开完整内容':'展开完整交付正文'}</summary><div class="bot-inline-delivery is-full md">${typeof markdown==='function'?markdown(delivBody,{suppressDiff:true}):esc(delivBody)}</div></details>`:'')
+      :`<p class="hint">${isInfoTask?'已完成，正在加载内容…':'已完成交付，正在加载交付正文…'}</p>`)
+    :'';
+  const stepsHtml=(!isDone&&steps.length)
+    ?`<div class="bot-inline-steps">${steps.map((s,i)=>`<span class="bot-inline-step ${i<t.stage?'is-done':(i===t.stage?(exc?'is-halt':'is-cur'):'')}">${esc(s)}</span>`).join('')}</div>`
+    :'';
+  return `<article class="card bot-inline-task-card is-${esc(tone)}" data-bot-live-task="${esc(t.id)}">
+    <div class="bot-inline-task-head">
+      <div class="marks">${org(t.line)}${pill(stLabel,tone)}${isActive?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':''}</div>
+      <span class="bot-card-time">${t.updated?time(t.updated):''}</span>
+    </div>
+    <h3 class="bot-inline-task-title">${esc(t.title)}</h3>
+    ${stepsHtml}
+    ${(!isDone&&t.reason&&!['agent_question','plan_confirm'].includes(t.reason))?`<p class="${exc?'warn-note':'hint'}">${esc(t.reason)}</p>`:''}
+    ${delivHtml}
+    <div class="bot-card-actions">
+      ${isDone
+        ?`${button('右栏完整阅读','canvas',t.id,'desktop-only btn-sm primary')}${button('打开完整会话','session','task:'+t.id,'btn-sm subtle')}<button type="button" class="btn-sm subtle" data-cmd="botfollowuptask" data-key="${esc(t.id)}">继续追问</button>`
+        :(isWaitQ||isWaitPlan||exc
+          ?`${button(isWaitQ?'去回答问题':(isWaitPlan?'确认方案':'打开接管'),'session','task:'+t.id,'btn-sm primary')}${exc?button('重试执行','resumetask',t.id,'btn-sm subtle'):''}${button('右栏查看','canvas',t.id,'desktop-only btn-sm subtle')}`
+          :`${button('右栏查看','canvas',t.id,'desktop-only btn-sm subtle')}${button('打开完整会话','session','task:'+t.id,'btn-sm subtle')}`)}
+    </div>
+  </article>`;
+}
+
 function renderInlineCard(card){
   if(!card||!card.kind)return '';
   if(['knowledge_proposal','goal_proposal','schedule_proposal','mcp_tool_proposal'].includes(card.kind)){
     return renderProposalCard(card.kind,card.id);
   }
-  if(card.kind==='candidate'){
+  const inBot=(typeof page!=='undefined'&&(page==='bot'||page==='today'));
+  if(card.kind==='bot_task'||card.kind==='candidate'){
     const c=data.candidates.find(x=>x.id===card.id);
-    if(c)return `<div class="inline-card-wrap" data-inline-candidate="${esc(c.id)}">${focusCard(c)}</div>`;
+    if(c){
+      if(inBot||card.kind==='bot_task'){
+        return `<article class="card bot-inline-task-card is-cand" data-inline-candidate="${esc(c.id)}">
+          <div class="bot-inline-task-head"><div class="marks">${org(c.line)}${pill('待你 1 键确认','warn')}</div><span class="bot-card-time">${c.created?time(c.created):''}</span></div>
+          <h3 class="bot-inline-task-title">${esc(c.title)}</h3>
+          ${c.body&&c.body!==c.title?`<p class="hint">${esc(String(c.body).slice(0,220))}</p>`:''}
+          <div class="bot-card-actions">
+            <button type="button" class="btn-sm primary" data-cmd="botconfirmcand" data-key="${esc(c.id)}" data-ver="${esc(c.version||1)}">1 键确认启动</button>
+            <button type="button" class="btn-sm subtle" data-cmd="session" data-key="candidate:${esc(c.id)}">调整详情</button>
+            <button type="button" class="btn-sm subtle" data-cmd="botdismisscand" data-key="${esc(c.id)}">忽略</button>
+          </div>
+        </article>`;
+      }
+      return `<div class="inline-card-wrap" data-inline-candidate="${esc(c.id)}">${focusCard(c)}</div>`;
+    }
     const t=data.tasks.find(x=>x.id===card.id);
     if(t){
+      if(inBot||card.kind==='bot_task'){
+        return renderBotInlineTaskCard(t);
+      }
       const tone=t.status==='done'?'ok':t.status==='blocked'?'warn':'run';
-      const doneLbl='已交付';
+      const doneLbl=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已交付';
       return `<article class="card inline-settled"><div class="row">${org(t.line)}${pill(t.status==='done'?doneLbl:'✓ 已确认并派工',tone)}</div><div class="row"><h3>${esc(t.title)}</h3><div class="actions">${button(t.status==='done'?'查看详情':'查看进度','session','task:'+t.id,'btn-ghost')}${button('右栏查看','canvas',t.id,'desktop-only textlink')}</div></div></article>`;
     }
     return `<div class="inline-retired">${pill('该候选已忽略或已更新','muted')}</div>`;
@@ -315,12 +379,18 @@ function renderInlineCard(card){
   if(card.kind==='exception'||card.kind==='task'||card.kind==='deliverable'){
     const t=data.tasks.find(x=>x.id===card.id);
     if(!t)return '';
+    if(inBot)return renderBotInlineTaskCard(t);
     if(t.status==='done'||card.kind==='deliverable'){
-      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill('已交付','ok')}</div><h3>${esc(t.title)}</h3><p class="hint">已归档至当前组织线工作台，附带完整过程记录与 SHA-256 凭证。</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('查看详情','session','task:'+t.id,'primary')}</div></article>`;
+      const doneLbl=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已交付';
+      const isInfo=typeof isInfoSummaryTask==='function'&&isInfoSummaryTask(t);
+      const sum=isInfo&&typeof extractTaskSummaryFallback==='function'?extractTaskSummaryFallback(t):null;
+      const descText=(isInfo&&sum&&sum.headline)?sum.headline:'已归档至当前组织线工作台，附带完整过程记录与 SHA-256 凭证。';
+      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill(doneLbl,'ok')}</div><h3>${esc(t.title)}</h3><p class="hint">${esc(descText)}</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('查看详情','session','task:'+t.id,'primary')}</div></article>`;
     }
     const exc=t.status==='blocked';
     const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
-    return `<article class="focus-stage inline-task"><div class="row">${org(t.line)}${pill(statuses[t.status]||t.status,exc?'warn':'run')}</div><h3>${esc(t.title)}</h3>
+    const curLbl=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t):(statuses[t.status]||t.status);
+    return `<article class="focus-stage inline-task"><div class="row">${org(t.line)}${pill(curLbl,exc?'warn':'run')}</div><h3>${esc(t.title)}</h3>
       <div class="pipeline-4">${steps.map((s,i)=>`<div class="pipe-box ${i<t.stage?'done':i===t.stage?(exc?'halt':'current-stage'):''}"><small>阶段 ${i+1}</small><strong>${esc(s)}</strong></div>`).join('')}</div>
       ${t.reason?`<p class="${exc?'warn-note':'hint'}">${esc(t.reason)}</p>`:''}
       <div class="actions">${button('右栏详情','canvas',t.id,'desktop-only')}${button(exc?'查看并处理例外 →':'查看执行与控制','task',t.id,exc?'btn-warn':'')}</div></article>`;
@@ -341,7 +411,7 @@ function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
     const ctxHtml=typeof renderCfContextCardsHtml==='function'?renderCfContextCardsHtml(ctxParsed.folders,ctxParsed.browsers):'';
     const visibleText=(typeof isAutoAttachmentPlaceholder==='function'&&isAutoAttachmentPlaceholder(ctxParsed.cleanText,userAtts))?'':ctxParsed.cleanText;
     const bubbleHtml=visibleText?`<div class="msg-bubble-user">${formatKbMentionsHtml(visibleText,{mode:'pill'})}</div>`:'';
-    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}">${attHtml}${ctxHtml}${annHtml}${bubbleHtml}</div>`;
+    return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}" data-msg-id="${esc(msg.id||'')}">${attHtml}${ctxHtml}${annHtml}${bubbleHtml}</div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
   const rawCards=Array.isArray(msg.cards)?msg.cards:[];
@@ -381,7 +451,7 @@ function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
     showModel?`<span class="a2ui-meta-model">${esc(msg.model)}</span>`:'',
     msg.created?`<span class="a2ui-meta-time">${time(msg.created)}</span>`:'',
   ].filter(Boolean).join('');
-  return `<article class="msg-row msg-assistant a2ui-turn-flow">
+  return `<article class="msg-row msg-assistant a2ui-turn-flow" data-msg-id="${esc(msg.id||'')}">
     ${bodyFlowHtml}
     ${metaParts?`<div class="a2ui-msg-meta">${metaParts}</div>`:''}
   </article>`;
@@ -395,7 +465,7 @@ function renderContextualCanvas(){
   const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
   return `<aside class="agent-canvas" aria-label="右侧预览画布">
     <div class="canvas-head">
-      <div><div class="marks">${org(t.line)} ${pill(statuses[t.status]||t.status,delivery?'ok':exc?'warn':'run')}</div><h3>${esc(t.title)}</h3></div>
+      <div><div class="marks">${org(t.line)} ${pill(typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t):(statuses[t.status]||t.status),delivery?'ok':exc?'warn':'run')}</div><h3>${esc(t.title)}</h3></div>
       <button type="button" class="btn-ghost btn-sm" data-cmd="closecanvas" aria-label="收起画布">×</button>
     </div>
     <div class="canvas-body">
@@ -450,44 +520,28 @@ function agentHeroMarkSvg(){
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3.8 6.2H7.9C8.6 6.2 9.2 6.6 9.5 7.2L12.4 13.7L15.4 9.2V4.5C15.4 3.4 16.5 2.8 17.4 3.4L21.3 6.1C21.9 6.5 22.1 7.3 21.8 8.0L16.0 19.8C15.6 20.5 14.9 21.0 14.1 21.0H9.7C8.9 21.0 8.2 20.5 7.8 19.8L2.3 8.4C1.8 7.3 2.6 6.2 3.8 6.2ZM21.5 7.2L15.7 9.6L9.7 20.5L16.2 10.6Z"/></svg>`;
 }
 
-function agentView(){
-  const g=groups();
+function renderStandardAgentComposerHtml(opts = {}){
+  const isBot=Boolean(opts.isBot);
+  const g=opts.groupsObj||groups();
   const ac=data.agent_core||{};
-  const thread=activeThread||{title:(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话'),line:line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
-  const msgs=thread.messages||[];
+  const thread=opts.thread||{title:(isBot?'Veeco Bot':(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话')),line:isBot?'':line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
   const isDraftNew=Boolean(thread.isDraft||!thread.id);
   const draftAgent=thread.execAgent||'auto';
   const draftMode=thread.execMode||'turbo';
   const draftEnv=thread.execEnv||'local';
-  const isBlank=!isChatSending&&msgs.length===0;
-  const rtLabel=typeof agentBadgeLabel==='function'?agentBadgeLabel():'Agent';
-  const curLine=(thread.line!==undefined&&thread.line!==null)?String(thread.line):String(line||'');
+  const curLine=(opts.targetLine!==undefined&&opts.targetLine!==null)
+    ?String(opts.targetLine)
+    :((thread.line!==undefined&&thread.line!==null)?String(thread.line):String(line||''));
   const activeLineObj=curLine?(data.lines||[]).find(l=>l.id===curLine):null;
-  const liveExtra=isBlank?'':liveWelcomeCards(g,msgs);
-  const scheds=scoped(data.schedules||[]).filter(s=>s.status==='active');
-  const starterRows=[
-    g.blocked.length
-      ?{icon:ICONS.alert,label:`排查当前 ${g.blocked.length} 项例外停靠任务`,cmd:'prompt',key:'排查例外停靠任务'}
-      :(g.candidates.length
-        ?{icon:ICONS.inbox,label:`梳理当前 ${g.candidates.length} 项待确认事项与周报线索`,cmd:'prompt',key:'梳理待确认与周报线索'}
-        :{icon:ICONS.spark,label:'梳理当前工作台进展与最新交付',cmd:'prompt',key:'梳理当前工作台进展与最新交付'}),
-    scheds.length
-      ?{icon:ICONS.calendarCheck,label:`查看定时任务：${scheds[0].title}`,cmd:'schedopen',key:scheds[0].id}
-      :{icon:ICONS.calendarCheck,label:'新建定时任务，按周期自动执行',cmd:'schednew',key:''},
-    {icon:ICONS.cpu,label:'核对本机 Agent 引擎与工作台状态',cmd:'prompt',key:'核对本机 Agent 引擎与工作台状态'},
-  ];
-  const models=(ac.models&&ac.models.length?ac.models:['deepseek-chat','deepseek-reasoner']);
-  const curModel=models.includes(thread.model)?thread.model:(ac.default_model||models[0]||'deepseek-chat');
   const avail=typeof engineAvailability==='function'?engineAvailability():{};
   const layout=typeof activeOfficeLayout==='function'?activeOfficeLayout():{profiles:{}};
   const rMeta=typeof routingAutoSummary==='function'?routingAutoSummary():{effective:false,summary:'',shortBadge:''};
   const cu=typeof computerUseCaps==='function'?computerUseCaps():{enabled:false};
   const modelEntries=typeof enabledModelAgentEntries==='function'?enabledModelAgentEntries():[];
-  const heroTitle=typeof tr==='function'?tr('agent.heroTitle',{},'你好，接下来推进什么？'):'你好，接下来推进什么？';
   const localHostLabel=typeof tr==='function'?tr('agent.localHost',{},'本机电脑'):'本机电脑';
-  const noProjectLabel=typeof tr==='function'?tr('agent.noProject',{},'不关联项目'):'不关联项目';
+  const noProjectLabel=isBot?'全局上下文（自动识别项目）':(typeof tr==='function'?tr('agent.noProject',{},'不关联项目'):'不关联项目');
   const newProjectLabel=typeof tr==='function'?tr('agent.newProject',{},'新建或导入项目'):'新建或导入项目';
-  const inputPh=typeof tr==='function'?tr('agent.inputPlaceholder',{},'直接描述你想交办的任务、粘贴反馈，或选择 Agent 开始执行…'):'直接描述你想交办的任务、粘贴反馈，或选择 Agent 开始执行…';
+  const inputPh=opts.inputPlaceholder||(typeof tr==='function'?tr('agent.inputPlaceholder',{},'直接描述你想交办的任务、粘贴反馈，或选择 Agent 开始执行…'):'直接描述你想交办的任务、粘贴反馈，或选择 Agent 开始执行…');
 
   const envPickerOpts=[
     {value:'local',label:localHostLabel,shortLabel:localHostLabel,desc:'在这台电脑上直接运行本机 Agent 与工具',icon:'laptop',selected:draftEnv==='local'},
@@ -532,17 +586,11 @@ function agentView(){
     })),
   ];
 
-  const latestCardIdx=new Map();
-  msgs.forEach((m,i)=>{
-    for(const c of (m.cards||[]))if(c?.kind)latestCardIdx.set(c.kind+':'+(c.id||''),i);
-  });
   const hasCtxStats=g.candidates.length>0||g.blocked.length>0;
-  const skin=(typeof currentBubbleSkin==='function')?currentBubbleSkin():'auto';
-  const agentTurnItems=isBlank?[]:msgs.reduce((acc,m,i)=>{
-    if(m&&m.role==='user')acc.push({id:`chat-u-${i}`,text:String(m.content||''),at:Number(m.created||0),kind:''});
-    return acc;
-  },[]);
-  const resolvedExec=(typeof resolveThreadExecState==='function')
+  const botExecKey=opts.botExecKey||'';
+  const resolvedExec=botExecKey
+    ?resolveBotComposerExec(botExecKey)
+    :(typeof resolveThreadExecState==='function')
     ?resolveThreadExecState(thread,ac,isDraftNew)
     :{
       agent:isDraftNew?(thread.execAgent||'auto'):(thread.execAgent||thread.exec_agent||(ac.active_provider?('model:'+ac.active_provider):'chat')),
@@ -550,19 +598,171 @@ function agentView(){
     };
   const curExecAgent=resolvedExec.agent;
   const curExecParams=resolvedExec.params;
+  const projDef=(curLine&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(curLine):null;
+  const isTempOverride=Boolean(projDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curExecAgent,curExecParams,projDef.agent,projDef.params));
+  const execPickerTitle=botExecKey
+    ?(resolvedExec.turn?'模型与 Agent · 仅本轮':(resolvedExec.saved?'模型与 Agent · Bot 默认':'模型与 Agent · 跟随工作台'))
+    :projDef
+    ?(isTempOverride
+      ?`本次临时切换（${projDef.lineName} 默认：${typeof formatExecCascadeTrigger==='function'?formatExecCascadeTrigger(projDef.agent,projDef.params,{compact:true}).label:projDef.agent}）`
+      :`项目默认 · ${projDef.lineName}`)
+    :'调度模式与执行引擎';
   const willDispatchTask=curExecAgent!=='chat'&&(isDraftNew||!curExecAgent.startsWith('model:'));
+  const isDirectModel=curExecAgent.startsWith('model:');
+  const isModelCoreOn=isDirectModel&&typeof resolveModelAgentCoreEnabled==='function'&&resolveModelAgentCoreEnabled(curExecAgent,curExecParams);
+  const showApprovalAndEnv=willDispatchTask&&(!isDirectModel||isModelCoreOn);
   const execSelectorHtml=(typeof renderExecCascadePicker==='function')
     ?renderExecCascadePicker({
-      id:'agentExecAgent',name:'agent',scope:'agent',
+      id:'agentExecAgent',name:'agent',scope:botExecKey?'bot':'agent',
+      title:execPickerTitle,
+      lineId:curLine,
+      isTempOverride:botExecKey?Boolean(resolvedExec.turn):isTempOverride,
       agentId:curExecAgent,modelParams:curExecParams,
-      threadId:isDraftNew?'':(thread.id||''),
+      threadId:botExecKey||(isDraftNew?'':(thread.id||'')),
       disabled:isChatSending,
-      includeChat:false,includeLocal:isDraftNew,useLogos:true,
+      includeChat:false,includeLocal:!botExecKey&&isDraftNew,useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
       btnClass:'composer-picker-btn composer-ghost-picker',
     })
     :richPicker({id:'agentExecAgent',name:'agent',title:'执行 Agent',ariaLabel:'选择执行 Agent',layout:'compact',extraClass:'select-pill-inline select-pill-ghost',btnClass:'composer-picker-btn composer-ghost-picker',disabled:isChatSending,options:execAgentOpts});
-  return `<header class="topbar agent-topbar mobile-only">
+  const agentBranchInlineHtml=typeof renderChatBranchTrigger==='function'
+    ?renderChatBranchTrigger({lineId:curLine,inline:true})
+    :'';
+  const draftScopeKey=typeof resolveActiveAgentDraftScope==='function'
+    ?resolveActiveAgentDraftScope({isBot,thread,isDraft:isDraftNew,line:curLine,matterId:opts.matterId||''})
+    :(isBot?('bot:'+(opts.matterId?('matter:'+opts.matterId):'global')):(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||''))));
+  const savedScopedDraft=(!isDraftNew&&typeof loadAgentScopeDraft==='function')?loadAgentScopeDraft(draftScopeKey):'';
+  const draftVal=isDraftNew
+    ?String(thread.draftText||'')
+    :(typeof loadAgentScopeDraft==='function'
+      ?savedScopedDraft
+      :(isBot&&draftScopeKey==='bot:global'?String(botState?.draftInput||''):''));
+  const agentAttBucket=typeof getComposerAttBucket==='function'?getComposerAttBucket('agent',draftScopeKey):{items:[],uploading:false};
+  const focusedChipHtml=opts.focusedChipHtml||'';
+
+  if(opts.variant==='pill'){
+    const aboveChipHtml=opts.aboveFocusChipHtml||focusedChipHtml||'';
+    const inlineChipHtml=opts.inlineFocusChipHtml||'';
+    const attStripHtml=typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:false}):'';
+    const initMultiline=draftVal.includes('\n');
+    return `<div class="composer-shell is-pill-variant">
+      ${aboveChipHtml?`<div class="bot-pill-above-row">${aboveChipHtml}</div>`:''}
+      <form id="agentForm" class="composer-box bot-pill-box${initMultiline?' is-multiline':''}" data-bot-composer="${isBot?'1':'0'}" data-bot-exec-key="${esc(botExecKey)}">
+        ${attStripHtml}
+        <div class="bot-pill-row">
+          <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
+          <button type="button" class="bot-pill-plus-btn" data-cmd="agentplus" data-tip="添加附件或引用" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+          ${inlineChipHtml}
+          <div class="kb-mention-wrap bot-pill-input-wrap">
+            <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop'})}</div>
+            <textarea id="agentInput" name="message" rows="1" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="给 Veeco Bot 发消息">${esc(draftVal)}</textarea>
+          </div>
+          <div class="bot-pill-actions">
+            ${botExecKey?execSelectorHtml:''}
+            ${(isChatSending&&(!isBot||typeof isBotThinkingForCurrentView!=='function'||isBotThinkingForCurrentView({matterId:opts.matterId||''})))
+              ?`<button type="button" id="agentStop" class="composer-stop-btn bot-pill-send-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
+              :`<button type="submit" id="agentSend" class="composer-send-btn bot-pill-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="发送消息" data-tip="发送 (Enter)" data-tip-pos="top">${ICONS.send}</button>`}
+          </div>
+        </div>
+      </form>
+    </div>`;
+  }
+
+  return `<div class="composer-shell">
+    <div class="composer-context-bar">
+      <div class="composer-ctx-left">
+        ${focusedChipHtml}
+        ${(showApprovalAndEnv&&curExecAgent!=='local')
+          ?richPicker({id:'agentEnv',name:'env',title:'运行环境',ariaLabel:'切换运行环境',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:envPickerOpts})
+          :`<span class="composer-ctx-item is-host">${ICONS.laptop}<span>${esc(localHostLabel)}</span></span>`}
+        ${richPicker({
+          id:'agentLine',name:'line',title:'关联项目',ariaLabel:'切换项目上下文',layout:'compact',
+          extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,
+          options:linePickerOpts
+        })}
+        ${gitPickerOpts.length
+          ?richPicker({id:'agentGitMode',name:'git_mode',title:activeLineObj.name,ariaLabel:'切换项目分支与隔离模式',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:gitPickerOpts})
+          :''}
+        ${agentBranchInlineHtml}
+        ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||''),inline:true})}
+      </div>
+      ${!isBot&&hasCtxStats?`<div class="composer-ctx-right desktop-only">
+        ${g.candidates.length?`<button type="button" class="composer-ctx-stat" data-cmd="summon" data-key="candidates"><i></i><span>待确认 ${g.candidates.length}</span></button>`:''}
+        ${g.blocked.length?`<button type="button" class="composer-ctx-stat is-warn" data-cmd="summon" data-key="blocked"><i></i><span>例外 ${g.blocked.length}</span></button>`:''}
+      </div>`:''}
+      ${isBot&&opts.composerRightHtml?`<div class="composer-ctx-right desktop-only">${opts.composerRightHtml}</div>`:''}
+    </div>
+    <form id="agentForm" class="composer-box" data-bot-composer="${isBot?'1':'0'}">
+      ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
+      <div class="kb-mention-wrap">
+        <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop'})}</div>
+        <textarea id="agentInput" name="message" rows="${opts.rows||2}" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="${isBot?'给 Veeco Bot 发消息':'向 Veeco 对话交办'}">${esc(draftVal)}</textarea>
+      </div>
+      <div class="composer-bar">
+        <div class="composer-meta">
+          <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
+          <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="添加上下文与更多操作" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+          ${execSelectorHtml}
+        </div>
+        <div class="composer-actions">
+          ${isDirectModel
+            ?richPicker({id:'agentModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isModelCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isModelCoreOn?' mode-turbo':''}`,disabled:isChatSending,options:modelRuntimeModeOptions(isModelCoreOn)})
+            :''}
+          ${showApprovalAndEnv
+            ?richPicker({id:'agentExecMode',name:'exec_mode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
+            :''}
+          ${isChatSending
+            ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
+            :`<button type="submit" id="agentSend" class="composer-send-btn" ${agentAttBucket.uploading?'disabled':''} aria-label="${willDispatchTask?'派发执行任务':'发送对话'}" data-tip="${willDispatchTask?'派发任务 (Enter)':'发送对话 (Enter)'}" data-tip-pos="top">${ICONS.send}</button>`}
+        </div>
+      </div>
+    </form>
+  </div>`;
+}
+
+function agentView(opts = {}){
+  const isBot=Boolean(opts.isBot);
+  const g=groups();
+  const ac=data.agent_core||{};
+  const baseThread=opts.thread||activeThread;
+  const thread=baseThread||{title:(isBot?'Veeco Bot':(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话')),line:isBot?'':line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
+  const msgs=thread.messages||[];
+  const isDraftNew=Boolean(thread.isDraft||!thread.id);
+  const isBlank=!isChatSending&&msgs.length===0;
+  const curLine=(opts.targetLine!==undefined&&opts.targetLine!==null)
+    ?String(opts.targetLine)
+    :((thread.line!==undefined&&thread.line!==null)?String(thread.line):String(line||''));
+  const liveExtra=(isBlank||isBot)?'':liveWelcomeCards(g,msgs);
+  const scheds=scoped(data.schedules||[]).filter(s=>s.status==='active');
+  const starterRows=Array.isArray(opts.starters)&&opts.starters.length
+    ?opts.starters
+    :[
+      g.blocked.length
+        ?{icon:ICONS.alert,label:`排查当前 ${g.blocked.length} 项例外停靠任务`,cmd:'prompt',key:'排查例外停靠任务'}
+        :(g.candidates.length
+          ?{icon:ICONS.inbox,label:`梳理当前 ${g.candidates.length} 项待确认事项与周报线索`,cmd:'prompt',key:'梳理待确认与周报线索'}
+          :{icon:ICONS.spark,label:'梳理当前工作台进展与最新交付',cmd:'prompt',key:'梳理当前工作台进展与最新交付'}),
+      scheds.length
+        ?{icon:ICONS.calendarCheck,label:`查看定时任务：${scheds[0].title}`,cmd:'schedopen',key:scheds[0].id}
+        :{icon:ICONS.calendarCheck,label:'新建定时任务，按周期自动执行',cmd:'schednew',key:''},
+      {icon:ICONS.cpu,label:'核对本机 Agent 引擎与工作台状态',cmd:'prompt',key:'核对本机 Agent 引擎与工作台状态'},
+    ];
+  const heroTitle=opts.heroTitle||(typeof tr==='function'?tr('agent.heroTitle',{},'你好，接下来推进什么？'):'你好，接下来推进什么？');
+  const heroSub=opts.heroSub||'';
+  const heroMarkHtml=opts.heroMarkHtml||agentHeroMarkSvg();
+
+  const latestCardIdx=new Map();
+  msgs.forEach((m,i)=>{
+    for(const c of (m.cards||[]))if(c?.kind)latestCardIdx.set(c.kind+':'+(c.id||''),i);
+  });
+  const skin=(typeof currentBubbleSkin==='function')?currentBubbleSkin():'auto';
+  const agentTurnItems=isBlank?[]:msgs.reduce((acc,m,i)=>{
+    if(m&&m.role==='user')acc.push({id:`chat-u-${i}`,text:String(m.content||''),at:Number(m.created||0),kind:''});
+    return acc;
+  },[]);
+  const headerHtml=opts.headerHtml!==undefined
+    ?opts.headerHtml
+    :`<header class="topbar agent-topbar mobile-only">
     <div class="topbar-left">
       <button type="button" class="icon-btn mobile-only mc-drawer-btn" data-cmd="mopendrawer" title="菜单" aria-label="打开菜单">${ICONS.mcMenu}</button>
       ${thread.archived_at?pill('已归档','muted'):''}
@@ -571,70 +771,40 @@ function agentView(){
     <div class="topbar-right">
       ${button('＋ 表单交办','new','','primary btn-sm')}
     </div>
-  </header>
-    <div class="agent-workspace skin-${esc(skin)} ${canvasTask?'canvas-open':''}">
+  </header>`;
+  const topDockHtml=opts.topDockHtml||'';
+  const composerShellHtml=renderStandardAgentComposerHtml({
+    isBot,
+    groupsObj:g,
+    thread,
+    targetLine:curLine,
+    inputPlaceholder:opts.inputPlaceholder,
+    composerRightHtml:opts.composerRightHtml,
+    focusedChipHtml:opts.focusedChipHtml,
+  });
+  return `${headerHtml}
+    <div class="agent-workspace${isBot?' is-bot-workspace':''} skin-${esc(skin)} ${canvasTask?'canvas-open':''}">
       <section class="agent-stage ${isBlank?'is-blank':''}">
-        <div class="chat-scroll" id="chatScroll">
+        ${topDockHtml}
+        <div class="chat-scroll" id="chatScroll" data-chat-scroll="1" data-chat-scroll-key="agent:${esc(thread?.id||(isDraftNew?'draft':'active'))}" data-scroll-scope="agent:${esc(thread?.id||(isDraftNew?'draft':'active'))}">
           <div class="chat-stream">
             ${isBlank
-              ?`<div class="agent-hero">
-                  <div class="agent-hero-mark">${agentHeroMarkSvg()}</div>
+              ?`<div class="agent-hero${isBot?' is-bot-hero':''}">
+                  <div class="agent-hero-mark">${heroMarkHtml}</div>
                   <h2 class="agent-hero-title">${esc(heroTitle)}</h2>
+                  ${heroSub?`<p class="agent-hero-sub">${esc(heroSub)}</p>`:''}
                 </div>`
               :`${msgs.map((m,i)=>renderMessage(m,i,latestCardIdx,msgs)).join('')}
-                ${(!isDraftNew&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
+                ${(!isDraftNew&&!isBot&&thread.id)?renderSessionSchedulesStrip('thread',thread.id):''}
                 ${liveExtra?`<section class="live-pinned"><div class="section-row-head"><h2>当前工作台待办卡</h2><small>实时状态 · 须本人按钮确认</small></div><div class="inline-cards">${liveExtra}</div></section>`:''}
-                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum">${typeof A2UI_LIVE_CODE_GLYPH==='string'?A2UI_LIVE_CODE_GLYPH:'<span class="a2ui-live-spinner" aria-hidden="true"></span>'}<span class="a2ui-tool-text is-shimmer">正在核对工作台上下文并组织回复…</span></span></div></div>`:''}`}
+                ${isChatSending?`<div class="msg-row msg-assistant msg-typing a2ui-turn-flow"><div class="a2ui-tool-row is-static is-running"><span class="a2ui-tool-sum">${typeof A2UI_LIVE_CODE_GLYPH==='string'?A2UI_LIVE_CODE_GLYPH:'<span class="sb-st sb-st-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>'}<span class="a2ui-tool-text is-shimmer">${isBot?'Veeco Bot 正在结合全局上下文与策略组织回复…':'正在核对工作台上下文并组织回复…'}</span></span></div></div>`:''}`}
           </div>
         </div>
         ${typeof renderTurnDotRail==='function'?renderTurnDotRail(agentTurnItems,'chatScroll'):''}
         <footer class="composer-dock">
           <div class="composer-inner">
             ${isBlank?`<div class="agent-starters" aria-label="快捷起点">${starterRows.map(s=>`<button type="button" class="agent-starter-row" data-cmd="${esc(s.cmd)}" data-key="${esc(s.key)}"><span class="agent-starter-ico">${s.icon}</span><span class="agent-starter-label truncate">${esc(s.label)}</span></button>`).join('')}</div>`:''}
-            <div class="composer-shell">
-              <div class="composer-context-bar">
-                <div class="composer-ctx-left">
-                  ${(willDispatchTask&&curExecAgent!=='local')
-                    ?richPicker({id:'agentEnv',name:'env',title:'运行环境',ariaLabel:'切换运行环境',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:envPickerOpts})
-                    :`<span class="composer-ctx-item is-host">${ICONS.laptop}<span>${esc(localHostLabel)}</span></span>`}
-                  ${richPicker({
-                    id:'agentLine',name:'line',title:'关联项目',ariaLabel:'切换项目上下文',layout:'compact',
-                    extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,
-                    options:linePickerOpts
-                  })}
-                  ${gitPickerOpts.length
-                    ?richPicker({id:'agentGitMode',name:'git_mode',title:activeLineObj.name,ariaLabel:'切换项目分支与隔离模式',layout:'detailed',extraClass:'select-pill-ctx',btnClass:'composer-ctx-picker',disabled:isChatSending,options:gitPickerOpts})
-                    :''}
-                  ${renderBoundKbChips({lineId:curLine,threadId:isDraftNew?'':(thread.id||''),inline:true})}
-                </div>
-                ${hasCtxStats?`<div class="composer-ctx-right desktop-only">
-                  ${g.candidates.length?`<button type="button" class="composer-ctx-stat" data-cmd="summon" data-key="candidates"><i></i><span>待确认 ${g.candidates.length}</span></button>`:''}
-                  ${g.blocked.length?`<button type="button" class="composer-ctx-stat is-warn" data-cmd="summon" data-key="blocked"><i></i><span>例外 ${g.blocked.length}</span></button>`:''}
-                </div>`:''}
-              </div>
-              <form id="agentForm" class="composer-box">
-                ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
-                <div class="kb-mention-wrap">
-                  <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(isDraftNew?String(thread.draftText||''):'',{mode:'backdrop'})}</div>
-                  <textarea id="agentInput" name="message" rows="2" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||'')))}" placeholder="${esc(inputPh)}" aria-label="向 Veeco 对话交办">${esc(isDraftNew?String(thread.draftText||''):'')}</textarea>
-                </div>
-                <div class="composer-bar">
-                  <div class="composer-meta">
-                    <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
-                    <button type="button" class="composer-plus-btn" data-cmd="agentplus" data-tip="添加上下文与更多操作" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
-                    ${execSelectorHtml}
-                  </div>
-                  <div class="composer-actions">
-                    ${willDispatchTask
-                      ?richPicker({id:'agentExecMode',name:'exec_mode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(draftMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(draftMode)}`,disabled:isChatSending,options:officeModeOptions(cu.enabled,true,draftMode)})
-                      :''}
-                    ${isChatSending
-                      ?`<button type="button" id="agentStop" class="composer-stop-btn" data-cmd="stopchat" data-tip="停止回复" data-tip-pos="top" aria-label="停止回复">${ICONS.stop}</button>`
-                      :`<button type="submit" id="agentSend" class="composer-send-btn" ${typeof chatComposerAtts!=='undefined'&&chatComposerAtts.agent?.uploading?'disabled':''} aria-label="${willDispatchTask?'派发执行任务':'发送对话'}" data-tip="${willDispatchTask?'派发任务 (Enter)':'发送对话 (Enter)'}" data-tip-pos="top">${ICONS.send}</button>`}
-                  </div>
-                </div>
-              </form>
-            </div>
+            ${composerShellHtml}
           </div>
         </footer>
       </section>
@@ -718,66 +888,14 @@ function renderSessionTraceModalHtml(t,detail){
   return `<div class="session-trace-modal">${auditHtml}${procHtml}</div>`;
 }
 
-function sessionView(){
-  const target=sessionTarget;
-  const g=groups();
-  const skin=(typeof currentBubbleSkin==='function')?currentBubbleSkin():'auto';
-  if(!target||!target.id){
-    return agentView();
-  }
-
-  let kind=target.kind;
-  let candidate=kind==='candidate'?data.candidates.find(x=>x.id===target.id):null;
-  let live=kind==='task'?data.tasks.find(x=>x.id===target.id):null;
-  if(kind==='candidate'&&!candidate){
-    const promoted=data.tasks.find(x=>x.id===target.id);
-    if(promoted){
-      kind='task';
-      live=promoted;
-      sessionTarget={kind:'task',id:promoted.id};
-    }
-  }
-
-  if(kind==='candidate'&&candidate){
-    const atts=renderOfficeAttachments(candidate.attachments);
-    const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
-    return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only">
-      <div class="topbar-left">
-        <button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button>
-        <div class="mc-ses-titlebox mobile-only">
-          <h1 class="topbar-title truncate">${esc(candidate.title)}</h1>
-          <div class="mc-ses-sub truncate">${esc(lineName(candidate.line))} · ${esc(termAddr)} · 待确认</div>
-        </div>
-      </div>
-      <div class="topbar-right">
-        <div class="mc-ses-pill mobile-only">
-          <button type="button" class="mc-ses-pill-btn" data-cmd="mopencompose" title="新建任务" aria-label="新建任务">${ICONS.compose}</button>
-          <button type="button" class="mc-ses-pill-btn" data-cmd="msessionmenu" data-key="${esc(candidate.id)}" title="更多操作" aria-label="更多操作">${ICONS.moreDots}</button>
-        </div>
-      </div>
-    </header>
-    <div class="session-workspace">
-      <div class="session-scroll" id="sessionScroll">
-        <div class="session-stream">
-          ${atts?`<div class="session-att-card"><strong>附带图片材料</strong>${atts}</div>`:''}
-          ${focusCard(candidate)}
-        </div>
-      </div>
-    </div></div>`;
-  }
-
-  if(!live){
-    return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only"><div class="topbar-left"><button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button><div class="mc-ses-titlebox mobile-only"><h1 class="topbar-title truncate">任务会话</h1></div></div></header>`+
-      `<div class="session-workspace"><div class="session-scroll"><div class="session-stream">${empty('该任务或会话已更新或移出当前队列','可以返回像素办公室查看最新调度，或开启新的对话。',button('返回像素办公室','mode','office','primary'))}</div></div></div></div>`;
-  }
-
-  const rawDetail=sessionTaskDetail?.id===live.id?sessionTaskDetail:null;
-  if(typeof isTaskDetailStale==='function'?isTaskDetailStale(rawDetail,live):(!rawDetail||rawDetail.revision!==live.revision)){
-    fetchSessionTaskDetail(live.id);
-  }
-  const detail=rawDetail;
-  const t=detail?{...detail,...live}:live;
-  editingTask=t;
+function renderTaskCoreConversation(live, detail, opts = {}){
+  const t=typeof mergeTaskWithDetail==='function'?mergeTaskWithDetail(detail,live):(detail?{...detail,...live}:live);
+  const embeddedInBot=Boolean(opts.embeddedInBot);
+  const leadBannerHtml=String(opts.leadBannerHtml||'');
+  const tailActionsHtml=String(opts.tailActionsHtml||'');
+  const composerAboveHtml=String(opts.composerAboveHtml||'');
+  const composerPlaceholder=String(opts.composerPlaceholder||'');
+  const hideFootbar=Boolean(opts.hideFootbar);
   const avail=engineAvailability();
   const eng=resolveTaskEngine(t,avail);
   const engOk=avail[eng];
@@ -827,7 +945,7 @@ function sessionView(){
         ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:'',u.quotes||[]):''}
         ${a?`<div class="cf-agent is-prior a2ui-turn-flow" data-turn-round="${rno}">
           ${priorPart.leadHtml}
-          <div class="cf-prose reading">${renderOfficeRichText(t.flow,priorPart.finalText)}</div>
+          <div class="cf-prose reading">${typeof renderDistilledProseBlock==='function'?renderDistilledProseBlock(priorPart.finalText,t.flow,{distill:a.distill,proseKey:`ses-p-${t.id}-${rno}`,taskId:t.id,allowQuickFollowup:false}):renderOfficeRichText(t.flow,priorPart.finalText)}</div>
           ${priorPart.tailCardsHtml}
           ${renderArtifactStrip(t,detail,{round:Number(rno),userTurns})}
           ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,{round:Number(rno)}):''}
@@ -880,10 +998,9 @@ function sessionView(){
   const engineWarn=!engOk&&!['done','running','publishing'].includes(t.status)
     ?`<div class="warn-box"><strong>${eng==='deepseek'?'纯文本 DeepSeek 执行器已禁用':'当前节点暂不可用：'+esc(profAlias)}</strong><p class="hint">${eng==='deepseek'?'默认由具备本机环境的 Codex / Antigravity 承接任务；如需单独启用，请在启动环境设置 APLIOT_ENABLE_DEEPSEEK_WORKER=1。':eng==='grokbot'?'请配置 APLIOT_GROKBOT_ADAPTER 或 APLIOT_GROK_ROUTINES 后重启服务，或切换可用引擎。':'请前往「设置 → 本机 Agent」完成登录/修复，或在下方切换其他可用 Agent。'}</p><div>${button('前往本机 Agent 设置','opensettings','set-sec-ai','btn-sm')}</div></div>`
     :'';
-  const ctxMeterHtml=typeof renderContextMeterPill==='function'?renderContextMeterPill(t,detail):'';
-
   const curArtOpts=userTurns.length?{round:Number(latestUser?.round||1),userTurns}:{};
   let streamBody='';
+  let qaDockHtml='';
   if(hasDelivery){
     const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
     const bodyContent=detail.delivery.body;
@@ -909,7 +1026,7 @@ function sessionView(){
     const curRoundSupplementsHtml=(detail?.events||[]).filter(ev=>{
       const bodyStr=String(ev.body||'');
       const evTs=Number(ev.created||0);
-      return ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||evTs>=latestRoundAt);
+      return ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&!bodyStr.startsWith('【中枢预检已自动拍板】')&&!bodyStr.startsWith('【未竟事项自审已自动续做】')&&(userTurns.length<=1||evTs>=latestRoundAt);
     }).map(ev=>{
       const supId=`ses-sup-${ev.id||(supIdx++)}`;
       const bodyStr=String(ev.body||'');
@@ -929,6 +1046,10 @@ function sessionView(){
       ?partitionTurnBlocks(latestAsst.blocks,bodyContent,{keyPrefix:`ses-cur-${t.id}`,flow:t.flow,separateFinalText:true,renderRichText:true,workedSec:curDurSec})
       :{leadHtml:'',finalText:bodyContent,tailCardsHtml:''};
     const finalDelivText=curTurnPart.finalText||bodyContent;
+    const curDistill=detail?.delivery_distill||latestAsst?.distill||null;
+    const renderCurDelivProse=()=>typeof renderDistilledProseBlock==='function'
+      ?renderDistilledProseBlock(finalDelivText,t.flow,{distill:curDistill,proseKey:`ses-cur-${t.id}-${curRoundNo}`,taskId:t.id,allowQuickFollowup:t.status==='done'})
+      :renderOfficeRichText(t.flow,finalDelivText);
     const traceMetaInline=`<div class="cf-trace-line is-inline-meta">${engIcon}<span>${esc(profAlias)}</span>${(!isQuick&&hasExtDest)?` · ${esc(destLabel)}`:''} · ${time(detail.delivery.created)}</div>`;
     const actionsRow=`<div class="session-msg-actions" aria-label="消息操作">
           <button type="button" class="icon-btn" data-cmd="copy" data-key="${esc(t.id)}" data-tip="复制正文" data-tip-pos="top" aria-label="复制正文">${ICONS.copy}</button>
@@ -936,10 +1057,11 @@ function sessionView(){
           <button type="button" class="icon-btn" data-cmd="feedback" data-key="${esc(t.id)}" data-tip="记录使用反馈" data-tip-pos="top" aria-label="记录使用反馈">${ICONS.feedback}</button>
           <button type="button" class="icon-btn" data-cmd="msgmoremenu" data-key="${esc(t.id)}:${curRoundNo}" data-tip="更多操作" data-tip-pos="top" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${ICONS.moreDots}</button>
         </div>`;
-    const answerFooterHtml=`<div class="session-answer-footer"><div class="session-footer-left">${actionsRow}${traceMetaInline}</div>${ctxMeterHtml}</div>`;
+    const answerFooterHtml=`<div class="session-answer-footer"><div class="session-footer-left">${actionsRow}${traceMetaInline}</div></div>`;
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
     if(isQuick){
-      streamBody=`<div class="session-stream">
+      streamBody=`<div class="session-stream${embeddedInBot?' is-bot-embedded':''}">
+      ${leadBannerHtml}
       ${forkOriginHtml}
       ${priorThreadHtml}
       ${promptStrip}
@@ -948,18 +1070,20 @@ function sessionView(){
         ${todoCardHtml}
         ${curTurnPart.leadHtml}
         <article class="theater-msg is-delivery">
-          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,finalDelivText)}</div>
+          <div class="theater-msg-body reading">${renderCurDelivProse()}</div>
         </article>
         ${curTurnPart.tailCardsHtml}
         ${renderArtifactStrip(t,detail,curArtOpts)}
         ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,curArtOpts):''}
+        ${tailActionsHtml}
         ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
     </div>`;
     }else{
       const planCardHtml=typeof renderPlanConfirmCard==='function'?renderPlanConfirmCard(t,detail):'';
-      streamBody=`<div class="session-stream">
+      streamBody=`<div class="session-stream${embeddedInBot?' is-bot-embedded':''}">
+      ${leadBannerHtml}
       ${forkOriginHtml}
       ${priorThreadHtml}
       ${promptStrip}
@@ -969,12 +1093,13 @@ function sessionView(){
         ${todoCardHtml}
         ${curTurnPart.leadHtml}
         ${finalDelivText?`<article class="theater-msg is-delivery">
-          <div class="theater-msg-body reading">${renderOfficeRichText(t.flow,finalDelivText)}</div>
+          <div class="theater-msg-body reading">${renderCurDelivProse()}</div>
         </article>`:''}
         ${curTurnPart.tailCardsHtml}
         ${renderArtifactStrip(t,detail,curArtOpts)}
         ${typeof renderTurnChangesCard==='function'?renderTurnChangesCard(t,detail,curArtOpts):''}
         ${renderCollabStrip(t,detail)}
+        ${tailActionsHtml}
         ${answerFooterHtml}
       </div>
       ${renderSessionSchedulesStrip('task',t.id)}
@@ -1011,7 +1136,7 @@ function sessionView(){
       if(ev.kind==='start'&&evTs>lastStartAt)lastStartAt=evTs;
       if(ev.kind==='collab'&&!firstCollabAt)firstCollabAt=evTs;
       const bodyStr=String(ev.body||'');
-      if(ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&(userTurns.length<=1||evTs>=latestRoundAt)){
+      if(ev.kind==='material'&&!bodyStr.startsWith('验收返工：')&&!bodyStr.startsWith('【用户已批准执行方案】')&&!bodyStr.startsWith('【中枢预检已自动拍板】')&&!bodyStr.startsWith('【未竟事项自审已自动续做】')&&(userTurns.length<=1||evTs>=latestRoundAt)){
         const supId=`ses-sup-${ev.id||supIdx}`;
         supIdx++;
         const supAtts=Array.isArray(ev.attachments)?ev.attachments:[];
@@ -1029,6 +1154,8 @@ function sessionView(){
 
     const planCardHtml=typeof renderPlanConfirmCard==='function'?renderPlanConfirmCard(t,detail):'';
     const qaCardHtml=typeof renderAgentQuestionCard==='function'?renderAgentQuestionCard(t,detail):'';
+    const qaProseHtml=(qaCardHtml&&typeof renderAgentQuestionProseHtml==='function')?renderAgentQuestionProseHtml(t,detail):'';
+    if(qaCardHtml)qaDockHtml=qaCardHtml;
     const todoCardHtml=typeof renderTaskTodolistCard==='function'?renderTaskTodolistCard(t,detail):'';
     const hideWorkForPlanConfirm=(t.status==='waiting'&&t.reason==='plan_confirm'&&Boolean(planCardHtml))||(t.status==='waiting'&&t.reason==='agent_question'&&Boolean(qaCardHtml));
     const draftFoldOpen=_openStageDraftTasks.has(t.id);
@@ -1076,21 +1203,22 @@ function sessionView(){
         }).join('')}</div></details>`
       :'';
 
-    streamBody=`<div class="session-stream">
+    streamBody=`<div class="session-stream${embeddedInBot?' is-bot-embedded':''}">
+      ${leadBannerHtml}
       ${forkOriginHtml}
       ${priorThreadHtml}
       ${userPromptCard}
       ${engineWarn}
       ${convoItems.map(x=>x.html).join('')}
       ${planCardHtml?`<div class="cf-agent">${planCardHtml}</div>`:''}
-      ${qaCardHtml?`<div class="cf-agent">${qaCardHtml}</div>`:''}
+      ${qaProseHtml}
       ${tailInlineWorkHtml}
       ${artifactStripHtml}
       ${turnChangesHtml}
       ${collabStripHtml}
+      ${tailActionsHtml}
       ${renderSessionSchedulesStrip('task',t.id)}
       ${eventsHtml}
-      ${ctxMeterHtml?`<div class="session-answer-footer is-live">${ctxMeterHtml}</div>`:''}
     </div>`;
   }
 
@@ -1105,9 +1233,13 @@ function sessionView(){
   const curFollowParams=followExec.params;
   const activeCfgAgent=savedTaskAgent;
   const activeCfgParams=(typeof normalizeClientModelParams==='function')?normalizeClientModelParams(t.model_params):{};
+  const taskProjDef=(t.line&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(t.line):null;
+  const followTempOverride=Boolean(taskProjDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curFollowAgent,curFollowParams,taskProjDef.agent,taskProjDef.params));
+  const activeTempOverride=Boolean(taskProjDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(activeCfgAgent,activeCfgParams,taskProjDef.agent,taskProjDef.params));
   const followupExecHtml=(typeof renderExecCascadePicker==='function')
     ?renderExecCascadePicker({
-      id:'sessionFollowupAgent',scope:'followup',taskId:t.id,
+      id:'sessionFollowupAgent',scope:'followup',taskId:t.id,lineId:t.line||'',
+      isTempOverride:followTempOverride,
       agentId:curFollowAgent,modelParams:curFollowParams,
       disabled:sessionFollowupBusy,useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
@@ -1116,7 +1248,8 @@ function sessionView(){
     :'';
   const activeExecHtml=(t.flow!=='archive'&&typeof renderExecCascadePicker==='function')
     ?renderExecCascadePicker({
-      id:'sessionActiveAgent',scope:'session-active',taskId:t.id,
+      id:'sessionActiveAgent',scope:'session-active',taskId:t.id,lineId:t.line||'',
+      isTempOverride:activeTempOverride,
       agentId:activeCfgAgent,modelParams:activeCfgParams,
       disabled:t.status==='publishing',useLogos:true,
       extraClass:'select-pill-inline select-pill-ghost select-pill-exec',
@@ -1126,18 +1259,18 @@ function sessionView(){
 
   const isMob=(typeof isMobileViewport==='function'&&isMobileViewport());
   const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
-  const defaultFollowupPh=isMob?`在 ${termAddr} 上工作`:'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
+  const defaultFollowupPh=isMob?(embeddedInBot?'继续追问或下发下一步…':`在 ${termAddr} 上工作`):'基于此结果继续追问、补充要求或下发下一步任务（Enter 下发，Shift+Enter 换行）…';
   const followupHint=(typeof resolveFollowupPlaceholder==='function')
     ?resolveFollowupPlaceholder(t,detail,{isMobile:isMob,defaultPlaceholder:defaultFollowupPh})
     :{placeholder:defaultFollowupPh,suggestion:'',fp:'',source:''};
-  const followupPh=followupHint.placeholder||defaultFollowupPh;
-  const composePh=isMob
-    ?(canResume?'补充说明，或直接点发送恢复执行':`在 ${termAddr} 上工作`)
+  const followupPh=composerPlaceholder||followupHint.placeholder||defaultFollowupPh;
+  const composePh=composerPlaceholder||(isMob
+    ?(canResume?'补充说明，或直接点发送恢复执行':(embeddedInBot?'补充要求立即插话，或 /queue 排队…':`在 ${termAddr} 上工作`))
     :(canResume
       ?'补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…'
       :(['running','remote','queued','publishing'].includes(t.status)
         ?'补充要求立即插话（Enter 立即转向，/queue 排队接续，/steer 显式插话）…'
-        :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…'));
+        :'直接补充参数、城市、背景材料或修订要求（Enter 发送，Shift+Enter 换行）…')));
 
   const canStop=['running','queued','remote'].includes(t.status)&&(!detail?.release||detail.release.state==='ready');
   const queueBarHtml=typeof renderTaskQueueBar==='function'?renderTaskQueueBar(t,detail):'';
@@ -1147,8 +1280,17 @@ function sessionView(){
   const supCtxCount=typeof getComposerCtxItems==='function'?getComposerCtxItems('supplement',t.id).length:0;
   const hasSupAtts=Boolean(supAttBucket.items?.length||supCtxCount);
   const curSessionMode=(typeof resolveSessionModeForTask==='function')?resolveSessionModeForTask(t):(t.exec_mode==='sandbox'?'sandbox':'turbo');
+  const isFollowDirectModel=String(curFollowAgent||'').startsWith('model:');
+  const isFollowCoreOn=isFollowDirectModel&&typeof resolveModelAgentCoreEnabled==='function'&&resolveModelAgentCoreEnabled(curFollowAgent,curFollowParams);
+  const isActiveDirectModel=String(activeCfgAgent||'').startsWith('model:');
+  const isActiveCoreOn=isActiveDirectModel&&typeof resolveModelAgentCoreEnabled==='function'&&resolveModelAgentCoreEnabled(activeCfgAgent,activeCfgParams);
+  const sessionFootbarHtml=(!hideFootbar&&typeof renderChatBranchFootbar==='function')
+    ?renderChatBranchFootbar({lineId:t.line||'',task:t,detail,variant:'session'})
+    :'';
+  const embeddedAttr=embeddedInBot?' data-embedded-bot="1"':'';
+  const composerAboveBlock=composerAboveHtml?`<div class="bot-core-composer-above">${composerAboveHtml}</div>`:'';
   const composerHtml=t.status==='done'
-    ?`${boundTaskKbHtml}<form id="sessionFollowupForm" class="session-composer-box" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}">
+    ?`${composerAboveBlock}${boundTaskKbHtml}${sessionFootbarHtml}<form id="sessionFollowupForm" class="session-composer-box${embeddedInBot?' is-bot-embedded':''}" data-origin-task="${esc(t.id)}" data-origin-line="${esc(t.line)}"${embeddedAttr}>
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('followup',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
@@ -1162,12 +1304,13 @@ function sessionView(){
             ${followupExecHtml}
           </div>
           <div class="composer-actions">
-            ${richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)})}
+            ${isFollowDirectModel?richPicker({id:'sessionFollowupModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isFollowCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isFollowCoreOn?' mode-turbo':''}`,disabled:sessionFollowupBusy,options:modelRuntimeModeOptions(isFollowCoreOn)}):''}
+            ${(!isFollowDirectModel||isFollowCoreOn)?richPicker({id:'sessionFollowupMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:sessionFollowupBusy,options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
             <button type="submit" id="sessionFollowupSend" class="composer-send-btn" ${sessionFollowupBusy||followAttBucket.uploading?'disabled':''} aria-label="发送追问任务">${ICONS.send}</button>
           </div>
         </div>
       </form>`
-    :`${boundTaskKbHtml}${queueBarHtml}<form id="officeComposerForm" class="session-composer-box ${canStop?'is-running-task':''} ${hasSupAtts?'has-draft':''}" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}">
+    :`${composerAboveBlock}${boundTaskKbHtml}${queueBarHtml}${sessionFootbarHtml}<form id="officeComposerForm" class="session-composer-box${embeddedInBot?' is-bot-embedded':''} ${canStop?'is-running-task':''} ${hasSupAtts?'has-draft':''}" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}"${embeddedAttr}>
         ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('supplement',{taskId:t.id}):''}
         <div class="kb-mention-wrap">
           <div class="kb-mention-backdrop" aria-hidden="true"></div>
@@ -1181,12 +1324,94 @@ function sessionView(){
             ${activeExecHtml}
           </div>
           <div class="composer-actions">
-            ${richPicker({id:'sessionActiveMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)})}
+            ${isActiveDirectModel?richPicker({id:'sessionActiveModelRuntime',name:'model_runtime',title:'模型运行模式',ariaLabel:'模型运行模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode${isActiveCoreOn?' mode-turbo':''}`,btnClass:`composer-picker-btn composer-ghost-picker${isActiveCoreOn?' mode-turbo':''}`,disabled:t.status==='publishing',options:modelRuntimeModeOptions(isActiveCoreOn)}):''}
+            ${(!isActiveDirectModel||isActiveCoreOn)?richPicker({id:'sessionActiveMode',title:'审批模式',ariaLabel:'审批模式',layout:'detailed',align:'right',extraClass:`select-pill-inline select-pill-ghost select-pill-mode mode-${esc(curSessionMode)}`,btnClass:`composer-picker-btn composer-ghost-picker mode-${esc(curSessionMode)}`,disabled:t.status==='publishing',options:officeModeOptions(cu.enabled,t.flow!=='archive',curSessionMode)}):''}
             ${canStop?`<button type="button" class="composer-stop-btn" data-cmd="stoptask" data-key="${esc(t.id)}" data-tip="停止当前任务" data-tip-pos="top" aria-label="停止当前任务">${ICONS.stop}</button>`:''}
             <button type="submit" class="composer-send-btn" ${supAttBucket.uploading?'disabled':''} data-tip="${canResume?'留空直接恢复执行，或补充并恢复 (Enter)':'追加材料给员工 (Enter)'}" data-tip-pos="top" aria-label="${canResume?'恢复执行或补充材料':'追加材料'}">${ICONS.send}</button>
           </div>
         </div>
       </form>`;
+
+  return {
+    t,
+    hasDelivery,
+    roundCount,
+    profAlias,
+    eng,
+    termAddr,
+    streamBody,
+    qaDockHtml,
+    composerHtml,
+    sessionTurnItems,
+  };
+}
+
+function sessionView(){
+  const target=sessionTarget;
+  const g=groups();
+  const skin=(typeof currentBubbleSkin==='function')?currentBubbleSkin():'auto';
+  if(!target||!target.id){
+    return agentView();
+  }
+
+  let kind=target.kind;
+  let candidate=kind==='candidate'?data.candidates.find(x=>x.id===target.id):null;
+  let live=kind==='task'?data.tasks.find(x=>x.id===target.id):null;
+  if(kind==='task'&&!live&&sessionTaskDetail&&sessionTaskDetail.id===target.id)live=sessionTaskDetail;
+  if(kind==='candidate'&&!candidate){
+    const promoted=data.tasks.find(x=>x.id===target.id);
+    if(promoted){
+      kind='task';
+      live=promoted;
+      sessionTarget={kind:'task',id:promoted.id};
+    }
+  }
+
+  if(kind==='candidate'&&candidate){
+    const atts=renderOfficeAttachments(candidate.attachments);
+    const termAddr=typeof terminalDisplayAddr==='function'?terminalDisplayAddr():'本机终端';
+    const candFootbarHtml=typeof renderChatBranchFootbar==='function'
+      ?renderChatBranchFootbar({lineId:candidate.line||'',variant:'candidate'})
+      :'';
+    return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button>
+        <div class="mc-ses-titlebox mobile-only">
+          <h1 class="topbar-title truncate">${esc(candidate.title)}</h1>
+          <div class="mc-ses-sub truncate">${esc(lineName(candidate.line))} · ${esc(termAddr)} · 待确认</div>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="mc-ses-pill mobile-only">
+          <button type="button" class="mc-ses-pill-btn" data-cmd="mopencompose" title="新建任务" aria-label="新建任务">${ICONS.compose}</button>
+          <button type="button" class="mc-ses-pill-btn" data-cmd="msessionmenu" data-key="${esc(candidate.id)}" title="更多操作" aria-label="更多操作">${ICONS.moreDots}</button>
+        </div>
+      </div>
+    </header>
+    <div class="session-workspace">
+      <div class="session-scroll" id="sessionScroll">
+        <div class="session-stream">
+          ${atts?`<div class="session-att-card"><strong>附带图片材料</strong>${atts}</div>`:''}
+          ${candFootbarHtml}
+          ${focusCard(candidate)}
+        </div>
+      </div>
+    </div></div>`;
+  }
+
+  if(!live){
+    return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only"><div class="topbar-left"><button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button><div class="mc-ses-titlebox mobile-only"><h1 class="topbar-title truncate">任务会话</h1></div></div></header>`+
+      `<div class="session-workspace"><div class="session-scroll"><div class="session-stream">${empty('该任务或会话已更新或移出当前队列','可以返回像素办公室查看最新调度，或开启新的对话。',button('返回像素办公室','mode','office','primary'))}</div></div></div></div>`;
+  }
+
+  const rawDetail=sessionTaskDetail?.id===live.id?sessionTaskDetail:null;
+  if(typeof isTaskDetailStale==='function'?isTaskDetailStale(rawDetail,live):(!rawDetail||rawDetail.revision!==live.revision)){
+    fetchSessionTaskDetail(live.id);
+  }
+  const detail=rawDetail;
+  const rendered=renderTaskCoreConversation(live,detail);
+  const {t,hasDelivery,roundCount,termAddr,streamBody,qaDockHtml,composerHtml,sessionTurnItems}=rendered;
+  editingTask=t;
 
   return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only">
     <div class="topbar-left">
@@ -1204,9 +1429,9 @@ function sessionView(){
     </div>
   </header>
   <div class="session-workspace">
-    <div class="session-scroll" id="sessionScroll" data-task-id="${esc(t.id)}" data-tab="${hasDelivery?'result':'process'}">${streamBody}</div>
+    <div class="session-scroll" id="sessionScroll" data-task-id="${esc(t.id)}" data-task-status="${esc(t.status)}" data-task-reason="${esc(t.reason||'')}" data-tab="${hasDelivery?'result':'process'}">${streamBody}</div>
     ${typeof renderTurnDotRail==='function'?renderTurnDotRail(sessionTurnItems,'sessionScroll'):''}
-    <footer class="session-composer">${composerHtml}</footer>
+    <footer class="session-composer${qaDockHtml?' has-qa-dock':''}">${qaDockHtml}${composerHtml}</footer>
   </div></div>`;
 }
 
@@ -1248,14 +1473,58 @@ function sessionView(){
     if(form?.dataset?.originLine)return form.dataset.originLine;
     if(form?.dataset?.taskLine)return form.dataset.taskLine;
     if(el?.id==='officeOmniInput'&&typeof activeOmniLine==='function')return String(activeOmniLine()||'');
-    if(el?.id==='agentInput'&&typeof activeThread!=='undefined'&&activeThread?.line!==undefined){
-      return String(activeThread.line||'');
+    if(el?.id==='agentInput'){
+      const thLine=typeof activeThread!=='undefined'?String(activeThread?.line||''):'';
+      if(thLine)return thLine;
+      const botLine=typeof botState!=='undefined'?String(botState?.line||''):'';
+      if(botLine)return botLine;
     }
     return typeof line!=='undefined'?String(line||''):'';
   }
   function resolveCurrentTaskId(el){
     const form=el?.closest?.('form');
     return String(form?.dataset?.originTask||form?.dataset?.taskId||'');
+  }
+  function kbSourceVisual(s){
+    const conn=String(s?.connector||'').toLowerCase();
+    const prov=String(s?.provider||'').toLowerCase();
+    if(conn==='feishu_doc'||prov==='feishu')return {icon:ICONS.feishu,icoTone:'is-brand'};
+    if(conn==='public_web'||conn==='browser_session')return {icon:ICONS.globe,icoTone:'is-info'};
+    if(conn==='mcp_source')return {icon:ICONS.plug,icoTone:'is-violet'};
+    if(conn==='local_fs')return {icon:ICONS.folderOpen,icoTone:'is-ok'};
+    if(conn==='dingtalk_doc'||prov==='dingtalk')return {icon:ICONS.book,icoTone:'is-accent'};
+    return {icon:ICONS.book,icoTone:'is-ok'};
+  }
+  function fileAtMeta(f){
+    if(f?.is_dir)return {label:'目录',tone:'is-dir'};
+    const raw=String(f?.name||f?.path||'').trim().toLowerCase();
+    const base=raw.includes('/')?raw.slice(raw.lastIndexOf('/')+1):raw;
+    const dot=base.lastIndexOf('.');
+    const ext=dot>0?base.slice(dot+1):'';
+    if(base==='license'||base.startsWith('license.'))return {label:'协议',tone:'is-warn'};
+    if(base==='version')return {label:'版本',tone:'is-info'};
+    if(base==='makefile'||base==='justfile')return {label:'脚本',tone:'is-sh'};
+    if(base==='dockerfile'||base.startsWith('dockerfile.'))return {label:'Docker',tone:'is-ts'};
+    if(base==='.env'||base.startsWith('.env.')||ext==='env')return {label:'配置',tone:'is-yml'};
+    if(ext==='py')return {label:'Python',tone:'is-py'};
+    if(ext==='js'||ext==='mjs'||ext==='cjs')return {label:'JS',tone:'is-js'};
+    if(ext==='ts'||ext==='tsx'||ext==='jsx')return {label:'TS',tone:'is-ts'};
+    if(ext==='md'||ext==='markdown')return {label:'MD',tone:'is-md'};
+    if(ext==='css'||ext==='scss'||ext==='less')return {label:'CSS',tone:'is-css'};
+    if(ext==='html'||ext==='htm'||ext==='xml')return {label:'HTML',tone:'is-html'};
+    if(ext==='json'||ext==='jsonl')return {label:'JSON',tone:'is-json'};
+    if(ext==='yml'||ext==='yaml'||ext==='toml'||ext==='ini'||ext==='conf')return {label:'配置',tone:'is-yml'};
+    if(ext==='sh'||ext==='zsh'||ext==='bash'||ext==='command')return {label:'脚本',tone:'is-sh'};
+    if(ext==='sql')return {label:'SQL',tone:'is-sql'};
+    if(ext==='swift')return {label:'Swift',tone:'is-html'};
+    if(ext==='go')return {label:'Go',tone:'is-sql'};
+    if(ext==='rs')return {label:'Rust',tone:'is-html'};
+    if(ext==='vue')return {label:'Vue',tone:'is-ok'};
+    if(ext==='csv'||ext==='tsv')return {label:'表格',tone:'is-ok'};
+    if(ext==='pdf')return {label:'PDF',tone:'is-danger'};
+    if(ext==='svg'||['png','jpg','jpeg','webp','gif','icns','ico','bmp'].includes(ext))return {label:'图片',tone:'is-ok'};
+    if(ext==='txt'||ext==='log')return {label:'文本',tone:'is-muted'};
+    return {label:ext?ext.toUpperCase().slice(0,6):'文件',tone:'is-muted'};
   }
   function filterKbSources(query,curLine){
     const all=(data?.knowledge_sources||[]).filter(s=>s&&s.enabled);
@@ -1269,13 +1538,18 @@ function sessionView(){
     return list.slice(0,6).map(s=>{
       const connLbl=KB_CONNECTOR_LABELS[s.connector]||s.provider||'文档';
       const shared=Array.isArray(lineMap[s.line])&&lineMap[s.line].includes(s.id);
+      const vis=kbSourceVisual(s);
+      const ln=lineName(s.line);
       return {
         kind:'kb',
         insert:`@${s.name} `,
         title:s.name,
-        sub:`${connLbl} · ${lineName(s.line)}`,
+        sub:ln?`${connLbl} · ${ln}`:connLbl,
         badge:shared?'已共享':'知识库',
-        icon:ICONS.book,
+        badgeTone:shared?'is-ok':'is-accent',
+        icon:vis.icon,
+        icoTone:vis.icoTone,
+        tooltip:`${s.name}（${connLbl}${ln?` · ${ln}`:''}）`,
       };
     });
   }
@@ -1289,14 +1563,28 @@ function sessionView(){
     const items=q
       ?cached.items.filter(f=>String(f.path||'').toLowerCase().includes(q)||String(f.name||'').toLowerCase().includes(q))
       :cached.items;
-    return items.slice(0,8).map(f=>({
-      kind:'file',
-      insert:`@${f.path} `,
-      title:f.name||f.path,
-      sub:f.path,
-      badge:f.is_dir?'目录':'文件',
-      icon:f.is_dir?ICONS.folder:ICONS.fileText,
-    }));
+    return items.slice(0,10).map(f=>{
+      const rawPath=String(f.path||'');
+      const title=String(f.name||rawPath);
+      const slash=rawPath.lastIndexOf('/');
+      const parentDir=slash>0?rawPath.slice(0,slash+1):'';
+      const meta=fileAtMeta(f);
+      const iconHtml=f.is_dir
+        ?ICONS.folder
+        :(typeof fileTypeIconHtml==='function'?fileTypeIconHtml(title):ICONS.fileText);
+      return {
+        kind:'file',
+        insert:`@${rawPath} `,
+        title,
+        sub:parentDir,
+        subMono:Boolean(parentDir),
+        badge:meta.label,
+        badgeTone:meta.tone,
+        icon:iconHtml,
+        icoTone:f.is_dir?'is-dir':'is-ft',
+        tooltip:rawPath||title,
+      };
+    });
   }
   function filterRecentTasks(query,curLine,excludeTaskId){
     const all=(data?.tasks||[]).filter(t=>t&&!t.archived_at&&t.id!==excludeTaskId);
@@ -1306,15 +1594,23 @@ function sessionView(){
     const list=q
       ?pool.filter(t=>String(t.current_title||t.title||'').toLowerCase().includes(q))
       :pool;
-    return list.slice(0,4).map(t=>{
+    return list.slice(0,5).map(t=>{
       const label=String(t.current_title||t.title||'任务').replace(/\s+/g,' ').trim();
+      const st=String(t.status||'').toLowerCase();
+      let icon=ICONS.bolt,icoTone='is-info',badge='进行中',badgeTone='is-info';
+      if(st==='done'){icon=ICONS.check;icoTone='is-ok';badge=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已交付';badgeTone='is-ok';}
+      else if(st==='blocked'||st==='failed'){icon=ICONS.alert;icoTone='is-danger';badge='阻塞';badgeTone='is-danger';}
+      else if(st==='waiting'||st==='needs_review'||st==='pending_confirm'||st==='candidate'){icon=ICONS.clock;icoTone='is-warn';badge='待处理';badgeTone='is-warn';}
       return {
         kind:'task',
         insert:`@任务「${label}」 `,
         title:label,
-        sub:`${lineName(t.line)} · ${t.status==='done'?'已交付':'进行中'}`,
-        badge:'任务',
-        icon:ICONS.chat,
+        sub:lineName(t.line)||'',
+        badge,
+        badgeTone,
+        icon,
+        icoTone,
+        tooltip:`${label}（${badge}）`,
       };
     });
   }
@@ -1361,7 +1657,7 @@ function sessionView(){
       const uTxt=String(typeof stripSystemContextFooter==='function'?stripSystemContextFooter(pair.user?.text||''):(pair.user?.text||'')).replace(/\s+/g,' ').trim();
       const aTxt=String(pair.assistant?.text||'').replace(/[#*`>\n\r]+/g,' ').replace(/\s+/g,' ').trim();
       const title=uTxt?uTxt.slice(0,56):`第 ${pair.round} 轮`;
-      const sub=aTxt?aTxt.slice(0,72):(uTxt.slice(0,72)||'等待回复');
+      const sub=aTxt?aTxt.slice(0,72):(uTxt?'':'等待回复');
       const hay=`#${pair.round} 第${pair.round}轮 r${pair.round} ${uTxt} ${aTxt}`.toLowerCase();
       if(q&&!hay.includes(q))continue;
       out.push({
@@ -1374,7 +1670,10 @@ function sessionView(){
         excerpt:(aTxt||uTxt).slice(0,220),
         anchor:`ses-r-${pair.round}`,
         badge:`#${pair.round}`,
+        badgeTone:'is-accent',
         icon:ICONS.quoteReply,
+        icoTone:'is-turn',
+        tooltip:`第 ${pair.round} 轮 · ${title}`,
       });
     }
     return out.slice(0,8);
@@ -1421,8 +1720,10 @@ function sessionView(){
     const pop=document.getElementById('apAtPopover');
     if(!pop)return;
     pop.querySelectorAll('.ap-at-item').forEach((btn,i)=>{
-      btn.classList.toggle('is-active',i===hiIdx);
-      btn.setAttribute('aria-selected',i===hiIdx?'true':'false');
+      const on=i===hiIdx;
+      btn.classList.toggle('is-active',on);
+      btn.setAttribute('aria-selected',on?'true':'false');
+      if(on&&typeof btn.scrollIntoView==='function')btn.scrollIntoView({block:'nearest'});
     });
   }
   function renderAtPopover(el,token,{skipFetch=false,forceShow=false}={}){
@@ -1438,49 +1739,69 @@ function sessionView(){
     activeEl=el;
     activeToken=token;
     hiIdx=Math.min(hiIdx,Math.max(0,matches.length-1));
+    const host=el.closest?.('dialog')||(document.fullscreenElement&&document.fullscreenElement.contains(el)?document.fullscreenElement:document.body);
     let pop=document.getElementById('apAtPopover');
     if(!pop){
       pop=document.createElement('div');
       pop.id='apAtPopover';
-      pop.className='ap-at-popover';
       pop.setAttribute('role','listbox');
       pop.setAttribute('aria-label','选择要引用的上下文');
-      document.body.appendChild(pop);
+      host.appendChild(pop);
+    }else if(pop.parentNode!==host){
+      host.appendChild(pop);
     }
+    const isDark=typeof isPickerDarkContext==='function'
+      ?isPickerDarkContext(el)
+      :(document.documentElement.dataset.theme==='dark');
+    pop.className=`ap-at-popover ${isDark?'is-dark':'is-light'}`;
     const groupsHtml=[];
     let idx=0;
-    const pushGroup=(title,list)=>{
+    const pushGroup=(groupKey,title,list)=>{
       if(!list.length)return;
-      groupsHtml.push(`<div class="ap-at-head">${esc(title)}</div>`);
+      const rows=[];
       for(const it of list){
         const curIdx=idx++;
-        groupsHtml.push(
-          `<button type="button" class="ap-at-item ${curIdx===hiIdx?'is-active':''}" data-at-idx="${curIdx}" role="option" aria-selected="${curIdx===hiIdx}">`+
-            `<span class="ap-at-ico">${it.icon}</span>`+
-            `<span class="ap-at-main"><strong class="truncate">${esc(it.title)}</strong><small class="truncate">${esc(it.sub||'')}</small></span>`+
-            (it.badge?`<span class="ap-at-badge">${esc(it.badge)}</span>`:'')+
+        const subHtml=it.sub
+          ?`<small class="ap-at-sub truncate${it.subMono?' mono':''}">${esc(it.sub)}</small>`
+          :'';
+        rows.push(
+          `<button type="button" class="ap-at-item ${curIdx===hiIdx?'is-active':''}" data-at-idx="${curIdx}" data-at-kind="${esc(it.kind||groupKey)}" role="option" aria-selected="${curIdx===hiIdx}" title="${esc(it.tooltip||it.title)}">`+
+            `<span class="ap-at-ico ${esc(it.icoTone||'')}" aria-hidden="true">${it.icon}</span>`+
+            `<span class="ap-at-main"><strong class="ap-at-title truncate">${esc(it.title)}</strong>${subHtml}</span>`+
+            (it.badge?`<span class="ap-at-badge ${esc(it.badgeTone||'')}">${esc(it.badge)}</span>`:'')+
           `</button>`
         );
       }
+      groupsHtml.push(
+        `<div class="ap-at-group" data-at-group="${esc(groupKey)}">`+
+          `<div class="ap-at-head is-${esc(groupKey)}">`+
+            `<span class="ap-at-head-dot" aria-hidden="true"></span>`+
+            `<span class="ap-at-head-lbl">${esc(title)}</span>`+
+            `<span class="ap-at-head-cnt">${list.length}</span>`+
+          `</div>`+
+          rows.join('')+
+        `</div>`
+      );
     };
-    pushGroup('本会话轮次',turnItems);
-    pushGroup('知识库',kbItems);
-    pushGroup('项目文件',fileItems);
-    pushGroup('近期任务',taskItems);
+    pushGroup('turn','本会话轮次',turnItems);
+    pushGroup('kb','知识库',kbItems);
+    pushGroup('file','项目文件',fileItems);
+    pushGroup('task','近期任务',taskItems);
     if(!groupsHtml.length){
-      groupsHtml.push(`<div class="ap-at-head">@ 引用上下文</div><div class="ap-at-empty">${token.query?'未找到匹配的知识库、项目文件或任务':'暂无可引用项，可在项目设置绑定本地目录或添加知识库'}</div>`);
+      groupsHtml.push(`<div class="ap-at-head"><span class="ap-at-head-lbl">@ 引用上下文</span></div><div class="ap-at-empty">${token.query?'未找到匹配的知识库、项目文件或任务':'暂无可引用项，可在项目设置绑定本地目录或添加知识库'}</div>`);
     }
     pop.innerHTML=groupsHtml.join('');
-    const anchor=el.closest('.composer-box,.session-composer-box,.briefing-composer-card')||el;
+    const anchor=el.closest('.composer-box,.session-composer-box,.briefing-composer-card,.bot-pill-box')||el;
     const rect=typeof zoomedRect==='function'?zoomedRect(anchor):anchor.getBoundingClientRect();
     const vp=typeof zoomedViewport==='function'?zoomedViewport():{w:window.innerWidth,h:window.innerHeight};
     const vpW=Number(vp.w||vp.width||window.innerWidth);
     const vpH=Number(vp.h||vp.height||window.innerHeight);
-    const popW=Math.min(380,Math.max(250,Math.round(rect.width*0.54)));
+    const idealW=vpW<=560?Math.round(rect.width):Math.max(280,Math.round(rect.width*0.58));
+    const popW=Math.min(400,Math.max(220,vpW-20),Math.max(240,idealW));
     pop.style.width=popW+'px';
     const left=Math.max(10,Math.min(vpW-popW-10,rect.left));
     pop.style.left=left+'px';
-    const popH=Math.min(280,pop.offsetHeight||120);
+    const popH=Math.min(300,pop.offsetHeight||120);
     const openUp=rect.top>popH+16;
     pop.style.top=(openUp?Math.max(10,rect.top-popH-6):Math.min(vpH-popH-10,rect.bottom+6))+'px';
   }
@@ -1564,4 +1885,1007 @@ function sessionView(){
     }
     if(e.target!==activeEl&&!pop.contains(e.target))closeAtPopover();
   });
+})();
+
+/* ============================================================================
+   BaoCode-style Chat Bottom Branch Bar & Interactive Git Branch Popover
+   ============================================================================ */
+(function initChatGitBranchBar(){
+  const GIT_CACHE_TTL_MS=15000;
+  const GIT_SUBREPO_STORE_KEY='apliot.gitSubrepo.v1';
+  const _gitCache=new Map();
+  let _subrepoMap=null;
+  let _popState=null;
+  let _lastFocusRefreshAt=0;
+
+  function _loadSubrepoMap(){
+    if(_subrepoMap)return _subrepoMap;
+    _subrepoMap={};
+    try{
+      const raw=typeof localStorage!=='undefined'?localStorage.getItem(GIT_SUBREPO_STORE_KEY):'';
+      if(raw){
+        const parsed=JSON.parse(raw);
+        if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed)){
+          for(const [k,v] of Object.entries(parsed)){
+            if(k&&typeof v==='string'&&v.trim())_subrepoMap[k]=v.trim();
+          }
+        }
+      }
+    }catch{}
+    return _subrepoMap;
+  }
+
+  function getSelectedGitSubrepo(lineId){
+    const lid=String(lineId||'').trim();
+    if(!lid)return '';
+    return String(_loadSubrepoMap()[lid]||'');
+  }
+
+  function setSelectedGitSubrepo(lineId,subrepo){
+    const lid=String(lineId||'').trim();
+    if(!lid)return;
+    const map=_loadSubrepoMap();
+    const clean=String(subrepo||'').trim();
+    if(clean)map[lid]=clean;
+    else delete map[lid];
+    try{
+      if(typeof localStorage!=='undefined')localStorage.setItem(GIT_SUBREPO_STORE_KEY,JSON.stringify(map));
+    }catch{}
+  }
+
+  function _findLineObj(lineId){
+    const lid=String(lineId||'').trim();
+    if(!lid||typeof data==='undefined'||!data?.lines)return null;
+    return data.lines.find(l=>l&&l.id===lid)||null;
+  }
+
+  function _isDarkSurface(anchor){
+    if(typeof document==='undefined')return false;
+    if(document.documentElement.getAttribute('data-theme')==='dark')return true;
+    if(anchor?.closest?.('.skin-codex,.is-dark'))return true;
+    return Boolean(document.querySelector('.session-shell.skin-codex,.agent-workspace.skin-codex'));
+  }
+
+  function _formatDirtyBreakdown(info){
+    if(!info||!info.is_git)return '';
+    if(info.unborn){
+      const staged=Number(info.staged_count||0);
+      const untracked=Number(info.untracked_count||0);
+      if(staged>0)return `尚未建立首次提交（已暂存 ${staged}）`;
+      return untracked>0
+        ?`尚未建立首次提交（${untracked} 项未跟踪未计入变更）`
+        :'尚未建立首次提交（空仓库）';
+    }
+    const total=Number(info.dirty_count||0);
+    if(total<=0)return '工作区干净';
+    const parts=[];
+    if(Number(info.staged_count||0)>0)parts.push(`已暂存 ${info.staged_count}`);
+    if(Number(info.unstaged_count||0)>0)parts.push(`未暂存 ${info.unstaged_count}`);
+    if(Number(info.untracked_count||0)>0)parts.push(`未跟踪 ${info.untracked_count}`);
+    return parts.length?`${total} 处未提交（${parts.join(' · ')}）`:`${total} 处未提交改动`;
+  }
+
+  function _buildBranchTooltip(lineObj,ctx,info){
+    const activeSub=String(info?.active_subrepo||'').trim();
+    const subLabel=String(info?.active_subrepo_label||activeSub||'').trim();
+    const nestedCount=Number(info?.nested_count||0);
+    const branch=(info&&info.is_git)?String(info.branch||''):(!activeSub?String(ctx?.git_branch||''):'');
+    const parts=[];
+    if(activeSub){
+      parts.push(`Worktree：${subLabel}`);
+    }
+    if(branch){
+      const tag=info?.unborn?'（尚未建立首次提交）':(info?.detached?'（游离 HEAD）':'');
+      parts.push(`Git 分支：${branch}${tag}`);
+    }else if(nestedCount>0){
+      parts.push(`多仓工作区：检测到 ${nestedCount} 个嵌套 Worktree`);
+    }
+    if(info?.is_git){
+      parts.push(_formatDirtyBreakdown(info));
+      if(info.upstream){
+        const sync=[];
+        if(Number(info.ahead||0)>0)sync.push(`领先 ${info.ahead}`);
+        if(Number(info.behind||0)>0)sync.push(`落后 ${info.behind}`);
+        parts.push(sync.length?`上游 ${info.upstream}（${sync.join(' / ')}）`:`已与 ${info.upstream} 同步`);
+      }
+    }
+    if(!activeSub&&nestedCount>0&&branch){
+      parts.push(`检测到 ${nestedCount} 个嵌套 Worktree，可在弹窗切换查看`);
+    }
+    const gm=ctx?.git_mode||'direct';
+    if(gm==='readonly')parts.push('仅只读访问');
+    else if(gm==='serial')parts.push('串行保护模式');
+    if(lineObj?.name)parts.push(`项目：${lineObj.name}`);
+    parts.push(nestedCount>0?'点击切换 Worktree 或分支':'点击查看或切换分支');
+    return parts.join('\n');
+  }
+
+  function _branchBtnInnerHtml(branchName,info,gitMode,opts={}){
+    const activeSub=String(info?.active_subrepo||'').trim();
+    const subShort=String(info?.active_subrepo_name||info?.active_subrepo_label||'').trim();
+    const nestedCount=Number(info?.nested_count||0);
+    const isGit=info?Boolean(info.is_git):Boolean(branchName);
+    const isDirty=Boolean(info?.dirty);
+    const isUnborn=Boolean(info?.unborn);
+    const ahead=Number(info?.ahead||0);
+    const behind=Number(info?.behind||0);
+    const modeBadge=opts.hideModeBadge?'':(gitMode==='readonly'?'只读':(gitMode==='serial'?'串行':''));
+    const brIco=(typeof ICONS!=='undefined'&&(ICONS.gitBranch||ICONS.branch))||'';
+    const caretIco=(typeof ICONS!=='undefined'&&ICONS.chevronDown)||'';
+    if(activeSub&&subShort&&branchName){
+      return `<span class="ap-branch-ico" aria-hidden="true">${brIco}</span>`
+        +`<span class="ap-branch-subrepo truncate">${esc(subShort)}</span>`
+        +`<span class="ap-branch-sep" aria-hidden="true">/</span>`
+        +`<span class="ap-branch-name truncate">${esc(branchName)}</span>`
+        +(isDirty?'<span class="ap-branch-dirty" aria-label="存在未提交改动">*</span>':'')
+        +(ahead>0?`<span class="ap-branch-sync" aria-label="领先远端 ${ahead} 个提交">↑${ahead}</span>`:'')
+        +(behind>0?`<span class="ap-branch-sync" aria-label="落后远端 ${behind} 个提交">↓${behind}</span>`:'')
+        +(modeBadge?`<span class="ap-branch-mode">${esc(modeBadge)}</span>`:'')
+        +`<span class="ap-branch-caret" aria-hidden="true">${caretIco}</span>`;
+    }
+    if(!isGit||!branchName){
+      const wtTag=nestedCount>0?`${nestedCount} Worktree`:'Worktree';
+      return `<span class="ap-branch-ico" aria-hidden="true">${brIco}</span>`
+        +`<span class="ap-branch-name truncate">${esc(wtTag)}</span>`
+        +(modeBadge?`<span class="ap-branch-mode">${esc(modeBadge)}</span>`:'')
+        +`<span class="ap-branch-caret" aria-hidden="true">${caretIco}</span>`;
+    }
+    const wtBadge=nestedCount>0
+      ?(opts.hideModeBadge
+        ?(isUnborn?`<span class="ap-branch-mode is-wt">${nestedCount} wt</span>`:'')
+        :`<span class="ap-branch-mode is-wt" aria-label="检测到 ${nestedCount} 个嵌套 Worktree">${nestedCount} Worktree</span>`)
+      :'';
+    return `<span class="ap-branch-ico" aria-hidden="true">${brIco}</span>`
+      +`<span class="ap-branch-name truncate">${esc(branchName)}</span>`
+      +(isDirty?'<span class="ap-branch-dirty" aria-label="存在未提交改动">*</span>':'')
+      +(isUnborn?'<span class="ap-branch-mode" aria-label="尚未建立首次提交">未初始化</span>':'')
+      +wtBadge
+      +(ahead>0?`<span class="ap-branch-sync" aria-label="领先远端 ${ahead} 个提交">↑${ahead}</span>`:'')
+      +(behind>0?`<span class="ap-branch-sync" aria-label="落后远端 ${behind} 个提交">↓${behind}</span>`:'')
+      +(modeBadge?`<span class="ap-branch-mode">${esc(modeBadge)}</span>`:'')
+      +`<span class="ap-branch-caret" aria-hidden="true">${caretIco}</span>`;
+  }
+
+  function _branchDiffBtnInnerHtml(info){
+    if(!info||!info.is_git)return '';
+    const hasExplicitDiff=info.diff_files!==undefined&&info.diff_files!==null;
+    const files=hasExplicitDiff?Number(info.diff_files||0):(info.unborn?0:Number(info.dirty_count||0));
+    if(files<=0)return '';
+    const trunc=Boolean(info.diff_truncated);
+    const added=Number(info.diff_added||0);
+    const removed=Number(info.diff_removed||0);
+    const hasLineStats=added>0||removed>0;
+    return `<span class="ap-branch-diff-files">${files}${trunc?'+':''} 个文件变更</span>`
+      +(hasLineStats
+        ?`<span class="cf-chg-add">+${added}</span><span class="cf-chg-del">-${removed}</span>`
+        :'');
+  }
+
+  function _buildBranchDiffTooltip(info){
+    if(!info||!info.is_git)return '查看当前分支未提交代码变更';
+    const parts=[];
+    if(info.active_subrepo_label){
+      parts.push(`Worktree：${info.active_subrepo_label}`);
+    }
+    const breakdown=_formatDirtyBreakdown(info);
+    if(breakdown)parts.push(`当前分支未提交：${breakdown}`);
+    const added=Number(info.diff_added||0);
+    const removed=Number(info.diff_removed||0);
+    if(added>0||removed>0)parts.push(`代码行变更：+${added} / -${removed}`);
+    if(info.diff_truncated){
+      const shown=Number(info.diff_files||0);
+      parts.push(`未跟踪文件超出统计上限，当前仅统计前 ${shown} 个文件（文件数与行变更口径一致）`);
+    }
+    parts.push('点击查看完整 Diff Review');
+    return parts.join('\n');
+  }
+
+  function _syncBranchDom(lineId,info){
+    if(typeof document==='undefined'||!lineId||!info)return;
+    const lineObj=_findLineObj(lineId);
+    const ctx=lineObj?.context||{};
+    const gitMode=ctx.git_mode||'direct';
+    const activeSub=String(info.active_subrepo||'').trim();
+    const nestedCount=Number(info.nested_count||0);
+    if(lineObj&&ctx){
+      if(!activeSub&&info.is_git&&info.branch&&ctx.git_branch!==info.branch){
+        ctx.git_branch=info.branch;
+      }else if(activeSub&&info.root_is_git&&info.root_branch&&ctx.git_branch!==info.root_branch){
+        ctx.git_branch=info.root_branch;
+      }
+      ctx.has_nested_git=nestedCount>0;
+    }
+    const hasDisplayable=Boolean((info.is_git&&info.branch)||nestedCount>0);
+    const btns=document.querySelectorAll(`[data-git-branch-trigger="1"][data-git-line="${CSS.escape(lineId)}"]`);
+    for(const btn of btns){
+      if(!hasDisplayable){
+        const bar=btn.closest('.ap-chat-footbar');
+        btn.remove();
+        if(bar&&!bar.querySelector('.ap-footbar-left')?.children.length&&!bar.querySelector('.ap-footbar-right')?.children.length){
+          bar.remove();
+        }
+        continue;
+      }
+      const hideModeBadge=btn.dataset.gitInline==='1';
+      btn.classList.toggle('is-dirty',Boolean(info.is_git&&info.dirty));
+      btn.classList.toggle('is-readonly',gitMode==='readonly');
+      btn.classList.toggle('is-subrepo',Boolean(activeSub));
+      btn.dataset.gitSubrepo=activeSub;
+      btn.title=_buildBranchTooltip(lineObj,ctx,info);
+      btn.innerHTML=_branchBtnInnerHtml(info.is_git?info.branch:'',info,gitMode,{hideModeBadge});
+    }
+    const diffBtns=document.querySelectorAll(`[data-git-diff-trigger="1"][data-git-line="${CSS.escape(lineId)}"]`);
+    const diffHtml=_branchDiffBtnInnerHtml(info);
+    const diffTip=_buildBranchDiffTooltip(info);
+    for(const dbtn of diffBtns){
+      dbtn.dataset.gitSubrepo=activeSub;
+      if(!info.is_git||!diffHtml){
+        dbtn.hidden=true;
+        dbtn.innerHTML='';
+      }else{
+        dbtn.hidden=false;
+        dbtn.title=diffTip;
+        dbtn.innerHTML=diffHtml;
+      }
+    }
+    const metas=document.querySelectorAll(`[data-git-meta-line="${CSS.escape(lineId)}"]`);
+    for(const el of metas){
+      const cnt=Number(info.dirty_count||0);
+      el.textContent=cnt>0?`${cnt} 处未提交`:'';
+      el.hidden=cnt<=0;
+    }
+    if(_popState&&_popState.lineId===lineId){
+      _popState.git=info;
+      _renderGitBranchPopoverContent();
+    }
+  }
+
+  async function ensureLineGitStatus(lineId,opts={}){
+    const lid=String(lineId||'').trim();
+    if(!lid||typeof api!=='function')return null;
+    const lineObj=_findLineObj(lid);
+    if(!lineObj?.context?.root_path||lineObj.context.path_exists===false)return null;
+    const wantBranches=Boolean(opts.includeBranches);
+    const force=Boolean(opts.force);
+    const subrepo=opts.subrepo!==undefined?String(opts.subrepo||'').trim():getSelectedGitSubrepo(lid);
+    const entry=_gitCache.get(lid);
+    const nowMs=Date.now();
+    if(!force&&entry?.data&&entry.subrepo===subrepo&&(nowMs-entry.fetchedAt)<GIT_CACHE_TTL_MS&&(!wantBranches||entry.hasBranches)){
+      return entry.data;
+    }
+    if(!force&&entry?.inflight&&entry.inflightSubrepo===subrepo&&(!wantBranches||entry.inflightBranches)){
+      return entry.inflight;
+    }
+    const qs=`line=${encodeURIComponent(lid)}&branches=${wantBranches?'1':'0'}${subrepo?`&subrepo=${encodeURIComponent(subrepo)}`:''}`;
+    const req=api(`/api/line/git?${qs}`)
+      .then(res=>{
+        if(res?.subrepo_fallback&&subrepo){
+          setSelectedGitSubrepo(lid,'');
+        }
+        const effectiveSub=String(res?.active_subrepo||'').trim();
+        const curWanted=getSelectedGitSubrepo(lid);
+        if(opts.subrepo===undefined&&!res?.subrepo_fallback&&curWanted!==effectiveSub){
+          return res;
+        }
+        const curEntry=_gitCache.get(lid);
+        const samePrevSub=curEntry&&curEntry.subrepo===effectiveSub;
+        const prevBranches=samePrevSub?(curEntry?.data?.branches||[]):[];
+        const merged=(!wantBranches&&prevBranches.length&&(!res?.branches||!res.branches.length))
+          ?{...res,branches:prevBranches}
+          :res;
+        _gitCache.set(lid,{
+          data:merged,
+          subrepo:effectiveSub,
+          fetchedAt:Date.now(),
+          hasBranches:wantBranches||(samePrevSub&&Boolean(curEntry?.hasBranches)),
+          inflight:null,
+          inflightBranches:false,
+          inflightSubrepo:effectiveSub,
+        });
+        _syncBranchDom(lid,merged);
+        return merged;
+      })
+      .catch(()=>{
+        const cur=_gitCache.get(lid);
+        if(cur&&cur.inflight===req)cur.inflight=null;
+        return null;
+      });
+    _gitCache.set(lid,{
+      data:entry?.data||null,
+      subrepo:entry?.subrepo||'',
+      fetchedAt:entry?.fetchedAt||0,
+      hasBranches:Boolean(entry?.hasBranches),
+      inflight:req,
+      inflightBranches:wantBranches,
+      inflightSubrepo:subrepo,
+    });
+    return req;
+  }
+
+  function invalidateLineGitStatus(lineId){
+    if(lineId){
+      const lid=String(lineId).trim();
+      const entry=_gitCache.get(lid);
+      if(entry)entry.fetchedAt=0;
+      if(typeof document!=='undefined'&&document.querySelector(`[data-git-branch-trigger="1"][data-git-line="${CSS.escape(lid)}"]`)){
+        ensureLineGitStatus(lid,{force:true});
+      }
+      return;
+    }
+    for(const entry of _gitCache.values())entry.fetchedAt=0;
+    if(typeof document!=='undefined'){
+      const seen=new Set();
+      for(const el of document.querySelectorAll('[data-git-branch-trigger="1"][data-git-line]')){
+        const lid=String(el.dataset.gitLine||'').trim();
+        if(lid&&!seen.has(lid)){
+          seen.add(lid);
+          ensureLineGitStatus(lid,{force:true});
+        }
+      }
+    }
+  }
+
+  function renderChatBranchTrigger(opts={}){
+    const lineId=String(opts.lineId||'').trim();
+    const inline=Boolean(opts.inline);
+    const lineObj=lineId?_findLineObj(lineId):null;
+    const ctx=lineObj?.context||{};
+    const activeSub=getSelectedGitSubrepo(lineId);
+    const cachedEntry=_gitCache.get(lineId);
+    const cached=(cachedEntry&&cachedEntry.subrepo===activeSub)?cachedEntry.data:(cachedEntry?.data||null);
+    if(!lineObj||!ctx.root_path)return '';
+    if(ctx.path_exists===false){
+      const brIco=(typeof ICONS!=='undefined'&&(ICONS.gitBranch||ICONS.branch))||'';
+      return `<button type="button" class="ap-branch-btn is-warn${inline?' is-inline':''}" data-git-open-cfg="${esc(lineId)}" title="项目目录不可达：${esc(ctx.root_path)}&#10;点击打开项目设置">
+        <span class="ap-branch-ico" aria-hidden="true">${brIco}</span>
+        <span class="ap-branch-name">目录不可达</span>
+      </button>`;
+    }
+    const isGit=cached?Boolean(cached.is_git):Boolean(ctx.git_branch);
+    const hasNested=cached?Number(cached.nested_count||0)>0:Boolean(ctx.has_nested_git);
+    const branchName=String((cached&&cached.is_git?cached.branch:'')||(!activeSub?ctx.git_branch:'')||'').trim();
+    if((!isGit||!branchName)&&!hasNested&&!activeSub)return '';
+    const gitMode=ctx.git_mode||'direct';
+    const isDirty=Boolean(cached?.is_git&&cached?.dirty);
+    const tip=_buildBranchTooltip(lineObj,ctx,cached);
+    if(typeof window!=='undefined'){
+      Promise.resolve().then(()=>ensureLineGitStatus(lineId,{includeBranches:false}));
+    }
+    return `<button type="button" class="ap-branch-btn${inline?' is-inline':''}${isDirty?' is-dirty':''}${gitMode==='readonly'?' is-readonly':''}${activeSub?' is-subrepo':''}" data-git-branch-trigger="1" data-git-line="${esc(lineId)}" data-git-subrepo="${esc(activeSub)}"${inline?' data-git-inline="1"':''} aria-haspopup="dialog" aria-expanded="false" title="${esc(tip)}">${_branchBtnInnerHtml(branchName,cached,gitMode,{hideModeBadge:inline})}</button>`;
+  }
+
+  function renderChatBranchFootbar(opts={}){
+    const variant=String(opts.variant||'session');
+    const lineId=String(opts.lineId||'').trim();
+    const activeSub=getSelectedGitSubrepo(lineId);
+    const cachedEntry=_gitCache.get(lineId);
+    const cached=(cachedEntry&&cachedEntry.subrepo===activeSub)?cachedEntry.data:null;
+    const branchBtnHtml=renderChatBranchTrigger({lineId,inline:false});
+    const diffInnerHtml=branchBtnHtml?_branchDiffBtnInnerHtml(cached):'';
+    const diffBtnHtml=(branchBtnHtml&&lineId)
+      ?`<button type="button" class="ap-branch-diff-btn" data-git-diff-trigger="1" data-git-line="${esc(lineId)}" data-git-subrepo="${esc(activeSub)}" data-cmd="openlinegitdiff" data-key="${esc(lineId)}" title="${esc(_buildBranchDiffTooltip(cached))}" aria-label="查看当前分支未提交代码变更"${diffInnerHtml?'':' hidden'}>${diffInnerHtml}</button>`
+      :'';
+    const leftHtml=branchBtnHtml?(branchBtnHtml+diffBtnHtml):'';
+
+    let rightHtml='';
+    if((variant==='session'||variant==='briefing')&&opts.task&&typeof renderFootbarContextRing==='function'){
+      rightHtml=renderFootbarContextRing(opts.task,opts.detail);
+    }
+
+    if(!leftHtml&&!rightHtml)return '';
+    const modCls=variant==='briefing'?' is-briefing':(variant==='candidate'?' is-candidate':'');
+    return `<div class="ap-chat-footbar${modCls}" data-footbar-variant="${esc(variant)}">
+      <div class="ap-footbar-left">${leftHtml}</div>
+      <div class="ap-footbar-right">${rightHtml}</div>
+    </div>`;
+  }
+
+  function closeGitBranchPopover(opts={}){
+    if(typeof document==='undefined')return;
+    const pop=document.getElementById('apGitBranchPopover');
+    if(pop)pop.remove();
+    const prevTrigger=_popState?.trigger||null;
+    if(prevTrigger){
+      prevTrigger.setAttribute('aria-expanded','false');
+      prevTrigger.classList.remove('is-open');
+    }
+    _popState=null;
+    if(opts.restoreFocus&&prevTrigger&&document.body.contains(prevTrigger)){
+      try{prevTrigger.focus({preventScroll:true});}catch{}
+    }
+    if(typeof _apDeferredRenderAfterPopover!=='undefined'&&_apDeferredRenderAfterPopover){
+      _apDeferredRenderAfterPopover=false;
+      if(typeof render==='function')render({quietPoll:true});
+    }
+  }
+
+  function _positionGitPopover(pop,trigger){
+    if(!pop||!trigger)return;
+    const tr=trigger.getBoundingClientRect();
+    const vw=window.innerWidth||1200;
+    const vh=window.innerHeight||800;
+    const pad=10;
+    const hasNested=Boolean(Number(_popState?.git?.nested_count||0)>0);
+    const w=Math.min(hasNested?380:336,Math.max(276,vw-pad*2));
+    pop.style.width=`${w}px`;
+    const spaceAbove=tr.top-pad;
+    const spaceBelow=vh-tr.bottom-pad;
+    const openUp=spaceAbove>=220||spaceAbove>=spaceBelow;
+    const maxH=Math.max(180,Math.min(hasNested?440:380,(openUp?spaceAbove:spaceBelow)-8));
+    pop.style.maxHeight=`${maxH}px`;
+    let left=tr.left;
+    if(left+w>vw-pad)left=vw-pad-w;
+    if(left<pad)left=pad;
+    pop.style.left=`${Math.round(left)}px`;
+    if(openUp){
+      pop.classList.add('open-up');
+      pop.classList.remove('open-down');
+      pop.style.top='auto';
+      pop.style.bottom=`${Math.round(vh-tr.top+6)}px`;
+    }else{
+      pop.classList.add('open-down');
+      pop.classList.remove('open-up');
+      pop.style.bottom='auto';
+      pop.style.top=`${Math.round(tr.bottom+6)}px`;
+    }
+  }
+
+  function _isCreatableBranchName(raw){
+    const s=String(raw||'').trim();
+    if(!s||s.length>120)return false;
+    if(s.startsWith('-')||s.startsWith('/')||s.endsWith('/')||s.endsWith('.')||s.endsWith('.lock'))return false;
+    if(s.includes('..')||s.includes('@{'))return false;
+    return !/[\s\x00-\x1f\x7f~^:?*\[\\]/.test(s);
+  }
+
+  function _renderGitBranchPopoverContent(){
+    if(!_popState)return;
+    const pop=document.getElementById('apGitBranchPopover');
+    if(!pop)return;
+    const {lineId,git,loading,busy,busyKind,error,query,createFocus,hiIdx}=_popState;
+    const lineObj=_findLineObj(lineId);
+    const ctx=lineObj?.context||{};
+    const gitMode=ctx.git_mode||'direct';
+    const isReadonly=gitMode==='readonly';
+    const activeSub=String(git?.active_subrepo||getSelectedGitSubrepo(lineId)||'').trim();
+    const nestedRepos=Array.isArray(git?.nested_repos)?git.nested_repos:[];
+    const nestedCount=nestedRepos.length||Number(git?.nested_count||0);
+    const hasNested=nestedCount>0||Boolean(activeSub);
+    const curTab=(hasNested&&_popState.tab==='worktrees')?'worktrees':'branches';
+    const curBranch=(git&&git.is_git)?String(git.branch||''):(!activeSub?String(ctx.git_branch||''):'');
+    const branches=Array.isArray(git?.branches)?git.branches:[];
+    const cleanQ=String(query||'').trim();
+    const lowQ=cleanQ.toLowerCase();
+
+    const headSubBase=busy
+      ?(busyKind==='subrepo'?'正在切换 Worktree…':'正在切换分支…')
+      :(loading&&!git?.is_git&&!nestedCount?'正在读取 Git 信息…':(git?.is_git?_formatDirtyBreakdown(git):(nestedCount>0?`检测到 ${nestedCount} 个嵌套 Worktree`:'')));
+    const diffStatText=(!busy&&git?.is_git&&((git.diff_added||0)>0||(git.diff_removed||0)>0))
+      ?`+${Number(git.diff_added||0)} -${Number(git.diff_removed||0)}`
+      :'';
+    const syncText=git?.upstream&&((git.ahead||0)>0||(git.behind||0)>0)
+      ?`${git.ahead>0?`↑${git.ahead}`:''}${git.ahead>0&&git.behind>0?' ':''}${git.behind>0?`↓${git.behind}`:''}`
+      :'';
+    const headParts=[];
+    if(activeSub&&git?.active_subrepo_group)headParts.push(git.active_subrepo_group);
+    if(!activeSub&&nestedCount>0&&(!git?.is_git||git?.unborn)){
+      headParts.push(git?.is_git?'根目录未初始化':'多仓工作区');
+      headParts.push(`检测到 ${nestedCount} 个嵌套 Worktree`);
+    }else{
+      if(headSubBase)headParts.push(headSubBase);
+      if(diffStatText)headParts.push(diffStatText);
+      if(syncText)headParts.push(syncText);
+    }
+
+    const headMeta=pop.querySelector('.ap-git-pop-sub');
+    if(headMeta)headMeta.textContent=headParts.join(' · ');
+    const headTitle=pop.querySelector('.ap-git-pop-title');
+    if(headTitle){
+      if(activeSub){
+        const subName=git?.active_subrepo_name||git?.active_subrepo_label||activeSub;
+        headTitle.textContent=`${subName} · ${curBranch||'HEAD'}`;
+        headTitle.title=git?.active_subrepo_label||activeSub;
+      }else{
+        const baseName=lineObj?.name||git?.repo_root_name||'Git 仓库';
+        headTitle.textContent=`${baseName} · ${curBranch||(hasNested?'工作区根目录':'HEAD')}`;
+        headTitle.title=headTitle.textContent;
+      }
+    }
+    const tabsEl=pop.querySelector('.ap-git-pop-tabs');
+    if(tabsEl){
+      tabsEl.hidden=!hasNested;
+      const wtTab=tabsEl.querySelector('[data-git-pop-tab="worktrees"]');
+      const brTab=tabsEl.querySelector('[data-git-pop-tab="branches"]');
+      if(wtTab){
+        wtTab.textContent=`Worktree (${nestedCount})`;
+        wtTab.classList.toggle('is-active',curTab==='worktrees');
+        wtTab.setAttribute('aria-selected',curTab==='worktrees'?'true':'false');
+      }
+      if(brTab){
+        brTab.textContent=git?.is_git?`分支 (${branches.length})`:'分支';
+        brTab.classList.toggle('is-active',curTab==='branches');
+        brTab.setAttribute('aria-selected',curTab==='branches'?'true':'false');
+      }
+    }
+    const errEl=pop.querySelector('.ap-git-pop-err');
+    if(errEl){
+      errEl.textContent=error||'';
+      errEl.hidden=!error;
+    }
+    const roEl=pop.querySelector('.ap-git-pop-ro');
+    if(roEl)roEl.hidden=!(isReadonly&&curTab==='branches');
+    const listEl=pop.querySelector('.ap-git-pop-list');
+    if(!listEl)return;
+
+    const brIco=(typeof ICONS!=='undefined'&&(ICONS.gitBranch||ICONS.branch))||'';
+    const fldIco=(typeof ICONS!=='undefined'&&ICONS.folder)||brIco;
+    const chkIco=(typeof ICONS!=='undefined'&&ICONS.check)||'✓';
+    const plusIco=(typeof ICONS!=='undefined'&&ICONS.plus)||'+';
+
+    const rows=[];
+    if(curTab==='worktrees'){
+      if(loading&&!nestedRepos.length&&!activeSub){
+        rows.push('<div class="ap-git-pop-empty ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在扫描嵌套 Worktree…</span></div>');
+      }else{
+        let idx=0;
+        const showRootRow=Boolean(git?.root_is_git||activeSub);
+        const rootBranch=String(git?.root_branch||(!activeSub&&git?.is_git?git.branch:'')||ctx.git_branch||'');
+        const rootSearchHay=`工作区根目录 root ${lineObj?.name||''} ${rootBranch}`.toLowerCase();
+        if(showRootRow&&(!lowQ||rootSearchHay.includes(lowQ))){
+          const isAct=!activeSub;
+          const rootTag=git?.root_is_git
+            ?(git?.root_unborn?(rootBranch?`${rootBranch} · 未初始化`:'未初始化'):(rootBranch||'根目录'))
+            :'非 Git 目录';
+          const rTip=`工作区根目录：${ctx.root_path||lineObj?.name||''}`;
+          rows.push(`<button type="button" class="ap-git-branch-row is-subrepo${isAct?' is-current':''}${idx===hiIdx?' is-highlighted':''}" data-git-subrepo="" data-git-idx="${idx}" ${busy?'disabled':''} title="${esc(rTip)}">
+            <span class="ap-git-row-ico" aria-hidden="true">${isAct?chkIco:fldIco}</span>
+            <span class="ap-git-subrepo-main">
+              <span class="ap-git-subrepo-name truncate">工作区根目录</span>
+              ${lineObj?.name?`<span class="ap-git-subrepo-group truncate">${esc(lineObj.name)}</span>`:''}
+            </span>
+            <span class="ap-git-row-badge ap-git-wt-br truncate">${esc(rootTag)}</span>
+          </button>`);
+          idx++;
+        }
+        const filteredWt=lowQ
+          ?nestedRepos.filter(item=>{
+              const hay=`${item.path||''} ${item.label||''} ${item.group||''} ${item.name||''} ${item.branch||''}`.toLowerCase();
+              return hay.includes(lowQ);
+            })
+          :nestedRepos;
+        for(const item of filteredWt){
+          const isAct=Boolean(activeSub&&item.path===activeSub);
+          const tip=`${item.path}${item.branch?`\n分支：${item.branch}`:''}`;
+          rows.push(`<button type="button" class="ap-git-branch-row is-subrepo${isAct?' is-current':''}${idx===hiIdx?' is-highlighted':''}" data-git-subrepo="${esc(item.path)}" data-git-idx="${idx}" ${busy?'disabled':''} title="${esc(tip)}">
+            <span class="ap-git-row-ico" aria-hidden="true">${isAct?chkIco:fldIco}</span>
+            <span class="ap-git-subrepo-main">
+              <span class="ap-git-subrepo-name truncate">${esc(item.name||item.label||item.path)}</span>
+              ${item.group?`<span class="ap-git-subrepo-group truncate">${esc(item.group)}</span>`:''}
+            </span>
+            ${item.branch?`<span class="ap-git-row-badge ap-git-wt-br truncate" title="${esc(item.branch)}">${esc(item.branch)}</span>`:''}
+          </button>`);
+          idx++;
+        }
+        if(!rows.length){
+          rows.push(`<div class="ap-git-pop-empty">${cleanQ?'未找到匹配的 Worktree':'暂未检测到嵌套 Worktree'}</div>`);
+        }
+      }
+    }else{
+      const filtered=lowQ
+        ?branches.filter(b=>String(b.name||'').toLowerCase().includes(lowQ)||String(b.subject||'').toLowerCase().includes(lowQ))
+        :branches;
+      const exactMatch=Boolean(cleanQ&&branches.some(b=>b.name===cleanQ));
+      const showCreateRow=Boolean(!isReadonly&&git?.is_git&&cleanQ&&!exactMatch&&_isCreatableBranchName(cleanQ));
+      if(loading&&!branches.length){
+        rows.push('<div class="ap-git-pop-empty ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载本地分支…</span></div>');
+      }else{
+        let idx=0;
+        for(const b of filtered){
+          const lockedWt=Boolean(b.other_worktree&&!b.current);
+          const rowDisabled=busy||isReadonly||lockedWt;
+          const rowCls=[
+            'ap-git-branch-row',
+            b.current?'is-current':'',
+            lockedWt?'is-worktree':'',
+            idx===hiIdx?'is-highlighted':'',
+          ].filter(Boolean).join(' ');
+          const tip=lockedWt
+            ?`分支 ${b.name} 已在其他 Worktree（${b.other_worktree}）中检出`
+            :(b.subject?`${b.name} · ${b.commit}\n${b.subject}`:`${b.name}${b.commit?` · ${b.commit}`:''}`);
+          const rightMeta=lockedWt
+            ?`<span class="ap-git-row-badge" title="${esc(tip)}">worktree</span>`
+            :`<span class="ap-git-row-commit">${esc(b.commit||'')}</span>`;
+          rows.push(`<button type="button" class="${rowCls}" data-git-switch="${esc(b.name)}" data-git-idx="${idx}" ${rowDisabled?'disabled':''} title="${esc(tip)}">
+            <span class="ap-git-row-ico" aria-hidden="true">${b.current?chkIco:brIco}</span>
+            <span class="ap-git-row-name truncate">${esc(b.name)}</span>
+            ${rightMeta}
+          </button>`);
+          idx++;
+        }
+        if(showCreateRow){
+          rows.push(`<button type="button" class="ap-git-branch-row is-create${idx===hiIdx?' is-highlighted':''}" data-git-create="${esc(cleanQ)}" data-git-idx="${idx}" ${busy?'disabled':''}>
+            <span class="ap-git-row-ico" aria-hidden="true">${plusIco}</span>
+            <span class="ap-git-row-name truncate">新建并切换到「${esc(cleanQ)}」</span>
+          </button>`);
+          idx++;
+        }
+        if(!rows.length){
+          const emptyMsg=cleanQ
+            ?(isReadonly?'未找到匹配分支（只读模式不可新建）':(git?.is_git?'未找到匹配分支，请输入合法分支名后回车新建':'当前目录不是 Git 仓库'))
+            :(!git?.is_git&&hasNested
+              ?'根目录不是 Git 仓库，请切到「Worktree」选择子仓库'
+              :(git?.unborn
+                ?(hasNested?'当前根目录尚未建立首次提交，可切到「Worktree」查看子仓库':'当前仓库尚未建立首次提交，暂无可切换分支')
+                :'暂无本地分支'));
+          rows.push(`<div class="ap-git-pop-empty">${emptyMsg}</div>`);
+        }
+      }
+    }
+    listEl.innerHTML=rows.join('');
+    listEl.setAttribute('aria-label',curTab==='worktrees'?'嵌套 Worktree 列表':'本地分支列表');
+    const inp=pop.querySelector('.ap-git-search-inp');
+    if(inp){
+      inp.placeholder=curTab==='worktrees'
+        ?'搜索 Worktree 目录或分支名…'
+        :(createFocus?'输入新分支名后按 Enter 创建…':'搜索或输入新分支名…');
+    }
+    const newBtn=pop.querySelector('[data-git-pop-new="1"]');
+    if(newBtn){
+      newBtn.hidden=curTab==='worktrees';
+      newBtn.disabled=busy||isReadonly||!git?.is_git;
+    }
+    const wtHint=pop.querySelector('.ap-git-foot-hint');
+    if(wtHint){
+      wtHint.hidden=curTab!=='worktrees';
+      wtHint.textContent='按最近修改排序';
+    }
+    const refBtn=pop.querySelector('[data-git-pop-refresh="1"]');
+    if(refBtn)refBtn.disabled=busy||loading;
+  }
+
+  async function _performSubrepoSelect(subrepoPath){
+    if(!_popState||_popState.busy)return;
+    const {lineId}=_popState;
+    const target=String(subrepoPath||'').trim();
+    const prev=getSelectedGitSubrepo(lineId);
+    if(target===prev&&_popState.git){
+      if(_popState.git.is_git){
+        _popState.tab='branches';
+        _popState.userPickedTab=true;
+        _popState.query='';
+        _popState.hiIdx=0;
+        const inp=document.querySelector('#apGitBranchPopover .ap-git-search-inp');
+        if(inp)inp.value='';
+        _renderGitBranchPopoverContent();
+      }else{
+        closeGitBranchPopover({restoreFocus:true});
+      }
+      return;
+    }
+    _popState.busy=true;
+    _popState.busyKind='subrepo';
+    _popState.error='';
+    _renderGitBranchPopoverContent();
+    setSelectedGitSubrepo(lineId,target);
+    try{
+      const fresh=await ensureLineGitStatus(lineId,{includeBranches:true,force:true,subrepo:target});
+      if(!fresh){
+        throw new Error('无法读取目标 Worktree 状态');
+      }
+      closeGitBranchPopover({restoreFocus:false});
+      if(typeof ctxReviewState!=='undefined'&&ctxReviewState&&ctxReviewState.scope==='working_tree'&&ctxReviewState.line===lineId&&typeof openLineGitDiffReview==='function'){
+        openLineGitDiffReview(lineId,{refreshGit:false,subrepo:String(fresh.active_subrepo||'')});
+      }
+      if(typeof toast==='function'){
+        if(fresh.active_subrepo){
+          const lbl=fresh.active_subrepo_label||fresh.active_subrepo;
+          toast(`已切换 Worktree：${lbl}${fresh.branch?`（${fresh.branch}）`:''}`);
+        }else{
+          toast('已切回工作区根目录');
+        }
+      }
+    }catch(err){
+      setSelectedGitSubrepo(lineId,prev);
+      if(_popState){
+        _popState.busy=false;
+        _popState.busyKind='';
+        _popState.error=err?.message||'切换 Worktree 失败';
+        _renderGitBranchPopoverContent();
+      }
+      if(typeof toast==='function')toast(err?.message||'切换 Worktree 失败');
+    }
+  }
+
+  async function _performBranchCheckout(branchName,create=false){
+    if(!_popState||_popState.busy)return;
+    const {lineId,git}=_popState;
+    const target=String(branchName||'').trim();
+    const activeSub=String(git?.active_subrepo||getSelectedGitSubrepo(lineId)||'').trim();
+    if(!target)return;
+    if(!create&&git?.branch===target&&!git?.detached){
+      closeGitBranchPopover({restoreFocus:true});
+      return;
+    }
+    _popState.busy=true;
+    _popState.busyKind='branch';
+    _popState.error='';
+    _renderGitBranchPopoverContent();
+    try{
+      const payload={line:lineId,branch:target,create:Boolean(create)};
+      if(activeSub)payload.subrepo=activeSub;
+      const res=await api('/api/line/git/checkout',payload);
+      if(res?.git){
+        const effSub=String(res.subrepo||res.git.active_subrepo||'').trim();
+        _gitCache.set(lineId,{
+          data:res.git,
+          subrepo:effSub,
+          fetchedAt:Date.now(),
+          hasBranches:true,
+          inflight:null,
+          inflightBranches:false,
+          inflightSubrepo:effSub,
+        });
+      }
+      if(res?.state&&typeof data!=='undefined'){
+        data=res.state;
+      }else if(res?.context){
+        const lo=_findLineObj(lineId);
+        if(lo)lo.context={...(lo.context||{}),...res.context};
+      }
+      if(typeof ctxLineDetailCache!=='undefined')ctxLineDetailCache.delete(lineId);
+      closeGitBranchPopover({restoreFocus:false});
+      if(typeof render==='function')render();
+      if(res?.git)_syncBranchDom(lineId,res.git);
+      if(typeof toast==='function')toast(create?`已新建并切换到分支 ${target}`:`已切换到分支 ${target}`);
+    }catch(err){
+      if(_popState){
+        _popState.busy=false;
+        _popState.busyKind='';
+        _popState.error=err?.message||'切换分支失败';
+        _renderGitBranchPopoverContent();
+      }
+      if(typeof toast==='function')toast(err?.message||'切换分支失败');
+    }
+  }
+
+  function openGitBranchPopover(trigger,lineId){
+    if(typeof document==='undefined'||!trigger||!lineId)return;
+    if(_popState&&_popState.trigger===trigger){
+      closeGitBranchPopover({restoreFocus:true});
+      return;
+    }
+    if(typeof closeApPicker==='function')closeApPicker();
+    closeGitBranchPopover();
+    const activeSub=getSelectedGitSubrepo(lineId);
+    const cachedEntry=_gitCache.get(lineId);
+    const cached=(cachedEntry&&cachedEntry.subrepo===activeSub)?cachedEntry.data:(cachedEntry?.data||null);
+    const lineObj=_findLineObj(lineId);
+    const isDark=_isDarkSurface(trigger);
+    const pop=document.createElement('div');
+    pop.id='apGitBranchPopover';
+    pop.className=`ap-popover ap-git-popover ${isDark?'is-dark':'is-light'}`;
+    pop.setAttribute('role','dialog');
+    pop.setAttribute('aria-label','切换 Git 分支或 Worktree');
+    const refIco=(typeof ICONS!=='undefined'&&(ICONS.refresh||ICONS.wrapLines))||'↻';
+    const plusIco=(typeof ICONS!=='undefined'&&ICONS.plus)||'+';
+    const setIco=(typeof ICONS!=='undefined'&&ICONS.sliders)||'';
+    pop.innerHTML=`<div class="ap-git-pop-head">
+      <div class="ap-git-pop-head-txt">
+        <div class="ap-git-pop-title truncate"></div>
+        <div class="ap-git-pop-sub truncate"></div>
+      </div>
+      <button type="button" class="ap-git-pop-icon-btn" data-git-pop-refresh="1" title="刷新 Git 状态" aria-label="刷新 Git 状态">${refIco}</button>
+    </div>
+    <div class="ap-git-pop-tabs" role="tablist" aria-label="切换视图" hidden>
+      <button type="button" class="ap-git-tab-btn" role="tab" data-git-pop-tab="worktrees" aria-selected="false">Worktree</button>
+      <button type="button" class="ap-git-tab-btn" role="tab" data-git-pop-tab="branches" aria-selected="true">分支</button>
+    </div>
+    <div class="ap-git-pop-ro" hidden>仅只读模式：可查看分支，切换已锁定</div>
+    <div class="ap-git-pop-err" hidden></div>
+    <div class="ap-git-pop-search-wrap">
+      <input type="text" class="ap-git-search-inp" id="apGitBranchSearch" placeholder="搜索或输入新分支名…" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="ap-git-pop-list" role="listbox" aria-label="本地分支列表"></div>
+    <div class="ap-git-pop-foot">
+      <button type="button" class="ap-git-foot-btn" data-git-pop-new="1">${plusIco}<span>新建分支</span></button>
+      <span class="ap-git-foot-hint" hidden>按最近修改排序</span>
+      ${lineObj?`<button type="button" class="ap-git-foot-btn is-muted" data-git-pop-cfg="${esc(lineId)}">${setIco}<span>项目设置…</span></button>`:''}
+    </div>`;
+
+    const host=document.fullscreenElement||document.body;
+    host.appendChild(pop);
+    trigger.setAttribute('aria-expanded','true');
+    trigger.classList.add('is-open');
+
+    const preferWt=Boolean(cached&&Number(cached.nested_count||0)>0&&!cached.active_subrepo&&(cached.unborn||!cached.is_git));
+    _popState={
+      trigger,
+      lineId,
+      git:cached,
+      tab:preferWt?'worktrees':'branches',
+      userPickedTab:false,
+      loading:true,
+      busy:false,
+      busyKind:'',
+      error:'',
+      query:'',
+      createFocus:false,
+      hiIdx:0,
+    };
+    _renderGitBranchPopoverContent();
+    _positionGitPopover(pop,trigger);
+    const inp=pop.querySelector('.ap-git-search-inp');
+    if(inp){
+      try{inp.focus({preventScroll:true});}catch{}
+    }
+    ensureLineGitStatus(lineId,{includeBranches:true,force:true}).then(fresh=>{
+      if(!_popState||_popState.lineId!==lineId)return;
+      _popState.loading=false;
+      if(fresh){
+        _popState.git=fresh;
+        if(!_popState.userPickedTab&&Number(fresh.nested_count||0)>0&&!fresh.active_subrepo&&(fresh.unborn||!fresh.is_git)){
+          _popState.tab='worktrees';
+        }
+      }
+      _renderGitBranchPopoverContent();
+      _positionGitPopover(pop,trigger);
+    });
+  }
+
+  if(typeof document!=='undefined'){
+    document.addEventListener('click',e=>{
+      const cfgTrigger=e.target.closest?.('[data-git-open-cfg]');
+      if(cfgTrigger){
+        e.preventDefault();
+        e.stopPropagation();
+        const lo=_findLineObj(cfgTrigger.dataset.gitOpenCfg);
+        if(lo&&typeof openLineModal==='function')openLineModal(lo);
+        return;
+      }
+      const trig=e.target.closest?.('[data-git-branch-trigger="1"]');
+      if(trig){
+        e.preventDefault();
+        e.stopPropagation();
+        openGitBranchPopover(trig,trig.dataset.gitLine);
+        return;
+      }
+      const pop=document.getElementById('apGitBranchPopover');
+      if(!pop)return;
+      if(!pop.contains(e.target)){
+        closeGitBranchPopover();
+        return;
+      }
+      const tabBtn=e.target.closest?.('[data-git-pop-tab]');
+      if(tabBtn&&_popState&&!_popState.busy){
+        e.preventDefault();
+        const nextTab=tabBtn.dataset.gitPopTab==='worktrees'?'worktrees':'branches';
+        if(_popState.tab!==nextTab){
+          _popState.tab=nextTab;
+          _popState.userPickedTab=true;
+          _popState.query='';
+          _popState.hiIdx=0;
+          _popState.createFocus=false;
+          _popState.error='';
+          const inp=pop.querySelector('.ap-git-search-inp');
+          if(inp){inp.value='';try{inp.focus({preventScroll:true});}catch{}}
+          _renderGitBranchPopoverContent();
+          _positionGitPopover(pop,_popState.trigger);
+        }
+        return;
+      }
+      const subRow=e.target.closest?.('[data-git-subrepo]');
+      if(subRow&&!subRow.disabled){
+        e.preventDefault();
+        _performSubrepoSelect(subRow.dataset.gitSubrepo||'');
+        return;
+      }
+      const sw=e.target.closest?.('[data-git-switch]');
+      if(sw&&!sw.disabled){
+        e.preventDefault();
+        _performBranchCheckout(sw.dataset.gitSwitch,false);
+        return;
+      }
+      const cr=e.target.closest?.('[data-git-create]');
+      if(cr&&!cr.disabled){
+        e.preventDefault();
+        _performBranchCheckout(cr.dataset.gitCreate,true);
+        return;
+      }
+      if(e.target.closest?.('[data-git-pop-refresh="1"]')){
+        e.preventDefault();
+        if(!_popState||_popState.busy)return;
+        _popState.loading=true;
+        _popState.error='';
+        _renderGitBranchPopoverContent();
+        ensureLineGitStatus(_popState.lineId,{includeBranches:true,force:true}).then(fresh=>{
+          if(!_popState)return;
+          _popState.loading=false;
+          if(fresh)_popState.git=fresh;
+          _renderGitBranchPopoverContent();
+        });
+        return;
+      }
+      if(e.target.closest?.('[data-git-pop-new="1"]')){
+        e.preventDefault();
+        if(!_popState||_popState.busy)return;
+        const inp=pop.querySelector('.ap-git-search-inp');
+        const val=String(inp?.value||'').trim();
+        if(val&&_isCreatableBranchName(val)&&!(_popState.git?.branches||[]).some(b=>b.name===val)){
+          _performBranchCheckout(val,true);
+          return;
+        }
+        _popState.createFocus=true;
+        _renderGitBranchPopoverContent();
+        if(inp){inp.focus();inp.select();}
+        return;
+      }
+      const popCfg=e.target.closest?.('[data-git-pop-cfg]');
+      if(popCfg){
+        e.preventDefault();
+        const lid=popCfg.dataset.gitPopCfg;
+        closeGitBranchPopover();
+        const lo=_findLineObj(lid);
+        if(lo&&typeof openLineModal==='function')openLineModal(lo);
+      }
+    });
+
+    document.addEventListener('input',e=>{
+      const inp=e.target.closest?.('#apGitBranchSearch');
+      if(!inp||!_popState)return;
+      _popState.query=inp.value;
+      _popState.hiIdx=0;
+      _popState.error='';
+      _renderGitBranchPopoverContent();
+    });
+
+    document.addEventListener('keydown',e=>{
+      if(!_popState)return;
+      const pop=document.getElementById('apGitBranchPopover');
+      if(!pop)return;
+      if(e.key==='Escape'){
+        e.preventDefault();
+        e.stopPropagation();
+        closeGitBranchPopover({restoreFocus:true});
+        return;
+      }
+      if(!pop.contains(e.target))return;
+      if(typeof window.isImeEnter==='function'&&window.isImeEnter(e))return;
+      const enabledRows=Array.from(pop.querySelectorAll('.ap-git-branch-row:not(:disabled)'));
+      if(!enabledRows.length)return;
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+        e.preventDefault();
+        const curIdx=enabledRows.findIndex(r=>r.classList.contains('is-highlighted'));
+        const nextPos=e.key==='ArrowDown'
+          ?(curIdx<0?0:(curIdx+1)%enabledRows.length)
+          :(curIdx<0?enabledRows.length-1:(curIdx-1+enabledRows.length)%enabledRows.length);
+        enabledRows.forEach((r,i)=>r.classList.toggle('is-highlighted',i===nextPos));
+        _popState.hiIdx=Number(enabledRows[nextPos].dataset.gitIdx||0);
+        enabledRows[nextPos].scrollIntoView({block:'nearest'});
+        return;
+      }
+      if(e.key==='Enter'){
+        e.preventDefault();
+        const targetRow=enabledRows.find(r=>r.classList.contains('is-highlighted'))||enabledRows[0];
+        if(targetRow&&targetRow.hasAttribute('data-git-subrepo'))_performSubrepoSelect(targetRow.dataset.gitSubrepo||'');
+        else if(targetRow?.dataset.gitSwitch)_performBranchCheckout(targetRow.dataset.gitSwitch,false);
+        else if(targetRow?.dataset.gitCreate)_performBranchCheckout(targetRow.dataset.gitCreate,true);
+      }
+    },true);
+
+    window.addEventListener('resize',()=>{if(_popState)closeGitBranchPopover();});
+    window.addEventListener('focus',()=>{
+      const nowMs=Date.now();
+      if(nowMs-_lastFocusRefreshAt<6000)return;
+      _lastFocusRefreshAt=nowMs;
+      invalidateLineGitStatus();
+    });
+  }
+
+  globalThis.renderChatBranchTrigger=renderChatBranchTrigger;
+  globalThis.renderChatBranchFootbar=renderChatBranchFootbar;
+  globalThis.ensureLineGitStatus=ensureLineGitStatus;
+  globalThis.invalidateLineGitStatus=invalidateLineGitStatus;
+  globalThis.closeGitBranchPopover=closeGitBranchPopover;
+  globalThis.getSelectedGitSubrepo=getSelectedGitSubrepo;
+  globalThis.setSelectedGitSubrepo=setSelectedGitSubrepo;
 })();

@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import urllib.parse
 
-from .store import AGENTS, FLOWS, Problem, now, one, rows
+from .store import AGENTS, FLOWS, Problem, is_valid_agent_spec, now, one, rows
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS line_contexts (
@@ -18,6 +19,7 @@ CREATE TABLE IF NOT EXISTS line_contexts (
  auto_docs INTEGER NOT NULL DEFAULT 1,
  default_flow TEXT NOT NULL DEFAULT '',
  default_agent TEXT NOT NULL DEFAULT '',
+ default_model_params TEXT NOT NULL DEFAULT '',
  updated INTEGER NOT NULL DEFAULT 0
 );
 """
@@ -108,6 +110,706 @@ def validate_root_path(raw: str) -> str:
         if _is_under(resolved, home / sens) or _is_under(resolved, Path("/root") / sens) or resolved.name == sens:
             raise Problem(f"不允许将敏感凭据目录（{sens}）设为项目目录")
     return resolved_str
+
+
+_BRANCH_UNSAFE_RE = re.compile(r"[\s\x00-\x1f\x7f~^:?*\[\\]")
+_AHEAD_RE = re.compile(r"\bahead\s+(\d+)\b")
+_BEHIND_RE = re.compile(r"\bbehind\s+(\d+)\b")
+
+
+def _run_git_cmd(cwd: Path, args: list[str], *, timeout: float = 4.0, optional_locks: bool = True) -> tuple[int, str, str]:
+    cmd = ["git"]
+    if optional_locks:
+        cmd.append("--no-optional-locks")
+    cmd.extend(args)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", str(exc)
+
+
+def _empty_git_info(*, is_git: bool = False) -> dict:
+    return {
+        "is_git": is_git,
+        "repo_root_name": "",
+        "branch": "",
+        "detached": False,
+        "unborn": False,
+        "head": "",
+        "dirty": False,
+        "dirty_count": 0,
+        "staged_count": 0,
+        "unstaged_count": 0,
+        "untracked_count": 0,
+        "diff_files": 0,
+        "diff_added": 0,
+        "diff_removed": 0,
+        "diff_truncated": False,
+        "ahead": 0,
+        "behind": 0,
+        "upstream": "",
+        "branches": [],
+        "active_subrepo": "",
+        "active_subrepo_label": "",
+        "active_subrepo_name": "",
+        "active_subrepo_group": "",
+        "root_is_git": is_git,
+        "root_branch": "",
+        "root_unborn": False,
+        "nested_repos": [],
+        "nested_count": 0,
+    }
+
+
+_NESTED_GIT_CONTAINERS = ("worktrees", ".worktrees")
+_NESTED_SKIP_DIRS = frozenset({
+    "worktrees",
+    ".worktrees",
+    "node_modules",
+    "__pycache__",
+    "outputs",
+    "dist",
+    "build",
+    "venv",
+    ".venv",
+    ".git",
+    ".runtime",
+    ".pnpm-store",
+    ".pnpm",
+    ".npm",
+    ".yarn",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".cache",
+})
+
+
+def _split_nested_repo_label(rel_path: str) -> tuple[str, str, str]:
+    """Return (label, group, name) for a nested git repo relative path."""
+    clean = str(rel_path or "").replace("\\", "/").strip("/")
+    display = clean
+    for pref in ("worktrees/", ".worktrees/"):
+        if display.startswith(pref):
+            display = display[len(pref):]
+            break
+    if "/" in display:
+        group, name = display.rsplit("/", 1)
+        return display, group, name
+    return display, "", display
+
+
+def nested_repo_label(rel_path: str) -> str:
+    return _split_nested_repo_label(rel_path)[0]
+
+
+def _resolve_git_dir_fast(repo_dir: Path) -> Path | None:
+    """Resolve `.git` directory or worktree gitdir pointer via pure file I/O."""
+    try:
+        git_entry = repo_dir / ".git"
+        if git_entry.is_dir():
+            return git_entry
+        if git_entry.is_file():
+            raw_ptr = git_entry.read_text(encoding="utf-8", errors="replace").strip()
+            for line in raw_ptr.splitlines():
+                if line.lower().startswith("gitdir:"):
+                    target = line.split(":", 1)[1].strip()
+                    cand = Path(target)
+                    if not cand.is_absolute():
+                        cand = (repo_dir / cand).resolve()
+                    if cand.is_dir():
+                        return cand
+                    break
+    except OSError:
+        return None
+    return None
+
+
+def _is_unborn_git_dir_fast(repo_dir: Path) -> bool:
+    """Fast pure-IO check for whether a git directory has 0 commits (unborn HEAD)."""
+    git_dir = _resolve_git_dir_fast(repo_dir)
+    if git_dir is None:
+        return False
+    try:
+        head_file = git_dir / "HEAD"
+        if not head_file.is_file():
+            return False
+        head = head_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not head.startswith("ref:"):
+            return False
+        ref = head.split(":", 1)[1].strip()
+        if not ref:
+            return False
+        if (git_dir / ref).is_file():
+            return False
+        common_dir = git_dir
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            rel_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+            if rel_common:
+                cand_common = Path(rel_common)
+                if not cand_common.is_absolute():
+                    cand_common = (git_dir / cand_common).resolve()
+                if cand_common.is_dir():
+                    common_dir = cand_common
+        if (common_dir / ref).is_file():
+            return False
+        packed = common_dir / "packed-refs"
+        if packed.is_file():
+            for ln in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.startswith("#") or ln.startswith("^"):
+                    continue
+                parts = ln.split()
+                if len(parts) >= 2 and parts[1] == ref:
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def _has_git_marker(cand: Path) -> bool:
+    return _resolve_git_dir_fast(cand) is not None
+
+
+def has_nested_git_repos(root_path: Path | str, *, include_direct_children: bool = False) -> bool:
+    """Ultra-fast short-circuit probe for nested git repos / worktrees under root_path."""
+    try:
+        root = Path(root_path).resolve()
+    except OSError:
+        return False
+    if not root.is_dir():
+        return False
+    for cname in _NESTED_GIT_CONTAINERS:
+        cdir = root / cname
+        try:
+            if cdir.is_symlink() or not cdir.is_dir():
+                continue
+            with os.scandir(cdir) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    ep = Path(entry.path)
+                    if _has_git_marker(ep):
+                        return True
+                    try:
+                        with os.scandir(ep) as sub_it:
+                            for sub in sub_it:
+                                if sub.name.startswith("."):
+                                    continue
+                                try:
+                                    if sub.is_symlink() or not sub.is_dir(follow_symlinks=False):
+                                        continue
+                                except OSError:
+                                    continue
+                                if _has_git_marker(Path(sub.path)):
+                                    return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    if include_direct_children:
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    if entry.name.startswith(".") or entry.name in _NESTED_SKIP_DIRS:
+                        continue
+                    try:
+                        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if _has_git_marker(Path(entry.path)):
+                        return True
+        except OSError:
+            return False
+    return False
+
+
+def discover_nested_git_repos(
+    root_path: Path | str,
+    *,
+    include_direct_children: bool = False,
+    max_repos: int = 100,
+) -> list[dict]:
+    """Discover nested git worktrees / sub-repositories via pure file I/O (no subprocesses).
+
+    Scans `worktrees/` and `.worktrees/` (depth 1 and depth 2) and, when `include_direct_children`
+    is True (unborn or non-git root container), direct child repositories at depth 1.
+    """
+    try:
+        root = Path(root_path).resolve()
+    except OSError:
+        return []
+    if not root.is_dir():
+        return []
+
+    found_paths: list[Path] = []
+    seen_rel: set[str] = set()
+    max_candidates = max(max_repos * 3, 240)
+
+    def _record(cand: Path) -> None:
+        if len(found_paths) >= max_candidates:
+            return
+        try:
+            resolved = cand.resolve()
+            if not resolved.is_relative_to(root) or resolved == root:
+                return
+            rel = resolved.relative_to(root).as_posix()
+        except OSError:
+            return
+        if not rel or rel in seen_rel:
+            return
+        seen_rel.add(rel)
+        found_paths.append(resolved)
+
+    for cname in _NESTED_GIT_CONTAINERS:
+        cdir = root / cname
+        try:
+            if cdir.is_symlink() or not cdir.is_dir():
+                continue
+            with os.scandir(cdir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if len(found_paths) >= max_candidates:
+                break
+            if entry.name.startswith("."):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            ep = Path(entry.path)
+            if _has_git_marker(ep):
+                _record(ep)
+                continue
+            try:
+                with os.scandir(ep) as sub_it:
+                    sub_entries = sorted(sub_it, key=lambda e: e.name)
+            except OSError:
+                continue
+            for sub in sub_entries:
+                if len(found_paths) >= max_candidates:
+                    break
+                if sub.name.startswith("."):
+                    continue
+                try:
+                    if sub.is_symlink() or not sub.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                sp = Path(sub.path)
+                if _has_git_marker(sp):
+                    _record(sp)
+
+    if include_direct_children and len(found_paths) < max_candidates:
+        try:
+            with os.scandir(root) as it:
+                root_entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            root_entries = []
+        for entry in root_entries:
+            if len(found_paths) >= max_candidates:
+                break
+            if entry.name.startswith(".") or entry.name in _NESTED_SKIP_DIRS:
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            ep = Path(entry.path)
+            if _has_git_marker(ep):
+                _record(ep)
+
+    items: list[dict] = []
+    for rp in found_paths:
+        try:
+            rel = rp.relative_to(root).as_posix()
+            mtime = int(rp.stat().st_mtime)
+            git_marker = rp / ".git"
+            is_wt = git_marker.is_file()
+        except OSError:
+            continue
+        label, group, name = _split_nested_repo_label(rel)
+        items.append({
+            "path": rel,
+            "label": label,
+            "group": group,
+            "name": name,
+            "branch": detect_git_branch(rp),
+            "is_worktree": is_wt,
+            "mtime": mtime,
+        })
+
+    items.sort(key=lambda x: (-int(x.get("mtime") or 0), str(x.get("path") or "")))
+    return items[:max_repos]
+
+
+def resolve_nested_git_path(root_path: Path | str, subrepo: str) -> tuple[Path, str]:
+    """Safely resolve a nested git repo relative path inside root_path."""
+    raw_root = str(root_path or "").strip()
+    if not raw_root:
+        raise Problem("当前项目未绑定本地目录", 400)
+    try:
+        resolved_root = Path(raw_root).resolve()
+    except OSError:
+        raise Problem("项目目录不存在或不可达", 404) from None
+    if not resolved_root.is_dir():
+        raise Problem("项目目录不存在或不可达", 404)
+
+    raw_sub = str(subrepo or "").strip().replace("\\", "/")
+    if not raw_sub:
+        return resolved_root, ""
+    if len(raw_sub) > 400 or "\x00" in raw_sub or raw_sub.startswith("/"):
+        raise Problem("嵌套 Worktree 路径格式无效", 400)
+    parts = [seg for seg in raw_sub.split("/") if seg]
+    if not parts or any(seg in (".", "..") for seg in parts):
+        raise Problem("嵌套 Worktree 路径越界", 400)
+    clean_rel = "/".join(parts)
+    try:
+        cand = (resolved_root / clean_rel).resolve()
+    except OSError:
+        raise Problem("无法解析嵌套 Worktree 目录", 404) from None
+    if cand == resolved_root or not cand.is_relative_to(resolved_root):
+        raise Problem("嵌套 Worktree 路径越界", 400)
+    if not cand.is_dir() or not _has_git_marker(cand):
+        raise Problem("指定的嵌套 Worktree 不存在或不是有效的 Git 仓库", 404)
+    return cand, cand.relative_to(resolved_root).as_posix()
+
+
+def _parse_porcelain_branch_header(header: str) -> tuple[str, bool, bool, str, int, int]:
+    """Parse `## ...` header from `git status --porcelain=v1 -b`."""
+    raw = header[2:].strip() if header.startswith("##") else header.strip()
+    if not raw:
+        return "", False, False, "", 0, 0
+    if raw.startswith("HEAD (no branch)") or raw == "HEAD":
+        return "", True, False, "", 0, 0
+    for prefix in ("No commits yet on ", "Initial commit on "):
+        if raw.startswith(prefix):
+            return raw[len(prefix):].strip(), False, True, "", 0, 0
+    ahead = 0
+    behind = 0
+    track_idx = raw.rfind(" [")
+    body = raw
+    if track_idx != -1 and raw.endswith("]"):
+        track_part = raw[track_idx + 2:-1]
+        m_a = _AHEAD_RE.search(track_part)
+        m_b = _BEHIND_RE.search(track_part)
+        if m_a:
+            ahead = int(m_a.group(1))
+        if m_b:
+            behind = int(m_b.group(1))
+        body = raw[:track_idx]
+    if "..." in body:
+        branch, upstream = body.split("...", 1)
+        return branch.strip(), False, False, upstream.strip(), ahead, behind
+    return body.strip(), False, False, "", ahead, behind
+
+
+def inspect_git_repo(
+    root_path: Path | str,
+    *,
+    include_branches: bool = True,
+    max_branches: int = 80,
+    subrepo: str = "",
+    include_nested: bool = True,
+) -> dict:
+    """Inspect real-time git branch, dirty working tree status, ahead/behind, local branches,
+    and optional nested git worktrees / sub-repositories.
+
+    Must be called outside any SQLite transaction.
+    """
+    raw = str(root_path or "").strip()
+    if not raw:
+        return _empty_git_info(is_git=False)
+    try:
+        base_root = Path(raw).resolve()
+    except OSError:
+        return _empty_git_info(is_git=False)
+    if not base_root.is_dir():
+        return _empty_git_info(is_git=False)
+
+    active_subrepo = ""
+    active_subrepo_label = ""
+    active_subrepo_group = ""
+    active_subrepo_name = ""
+    target_dir = base_root
+
+    clean_sub = str(subrepo or "").strip()
+    if clean_sub:
+        target_dir, active_subrepo = resolve_nested_git_path(base_root, clean_sub)
+        active_subrepo_label, active_subrepo_group, active_subrepo_name = _split_nested_repo_label(active_subrepo)
+
+    root_has_git_marker = _has_git_marker(base_root)
+    root_branch_fast = detect_git_branch(base_root) if root_has_git_marker else ""
+    root_unborn_fast = _is_unborn_git_dir_fast(base_root) if root_has_git_marker else False
+
+    rc_top, out_top, _ = _run_git_cmd(target_dir, ["rev-parse", "--show-toplevel"])
+    if rc_top != 0 or not out_top.strip():
+        out = _empty_git_info(is_git=False)
+        out["root_is_git"] = False
+        out["root_branch"] = ""
+        out["root_unborn"] = False
+        if include_nested and not active_subrepo:
+            nested = discover_nested_git_repos(base_root, include_direct_children=True)
+            out["nested_repos"] = nested
+            out["nested_count"] = len(nested)
+        return out
+    try:
+        repo_root = Path(out_top.strip()).resolve()
+    except OSError:
+        repo_root = Path(out_top.strip())
+
+    rc_st, out_st, _ = _run_git_cmd(repo_root, ["status", "--porcelain=v1", "-b", "--untracked-files=normal"])
+    branch = ""
+    detached = False
+    unborn = False
+    upstream = ""
+    ahead = 0
+    behind = 0
+    dirty_count = 0
+    staged_count = 0
+    unstaged_count = 0
+    untracked_count = 0
+
+    if rc_st == 0 and out_st:
+        from . import code_changes
+        lines = out_st.splitlines()
+        if lines and lines[0].startswith("##"):
+            branch, detached, unborn, upstream, ahead, behind = _parse_porcelain_branch_header(lines[0])
+            status_lines = lines[1:]
+        else:
+            status_lines = lines
+        for ln in status_lines:
+            if not ln or len(ln) < 3:
+                continue
+            xy = ln[:2]
+            path_part = ln[3:].strip()
+            if " -> " in path_part and (xy[0] in ("R", "C") or xy[1] in ("R", "C")):
+                path_part = path_part.split(" -> ", 1)[1].strip()
+            if path_part.startswith('"') and path_part.endswith('"'):
+                path_part = path_part[1:-1]
+            if code_changes._is_ignored_path(path_part):
+                continue
+            if xy == "??":
+                untracked_count += 1
+                if not unborn:
+                    dirty_count += 1
+            else:
+                dirty_count += 1
+                if xy[0] not in (" ", "?"):
+                    staged_count += 1
+                if xy[1] not in (" ", "?"):
+                    unstaged_count += 1
+
+    rc_head, out_head, _ = _run_git_cmd(repo_root, ["rev-parse", "--short", "HEAD"])
+    head = out_head.strip() if rc_head == 0 else ""
+    if not branch:
+        if detached and head:
+            branch = head
+        else:
+            branch = detect_git_branch(repo_root)
+
+    branches: list[dict] = []
+    if include_branches:
+        fmt = "%(HEAD)%09%(refname:short)%09%(objectname:short)%09%(upstream:short)%09%(upstream:track)%09%(worktreepath)%09%(subject)"
+        rc_br, out_br, _ = _run_git_cmd(
+            repo_root,
+            ["for-each-ref", "--sort=-committerdate", f"--format={fmt}", "refs/heads"],
+        )
+        if rc_br == 0 and out_br:
+            for ln in out_br.splitlines():
+                if len(branches) >= max_branches:
+                    break
+                parts = ln.split("\t", 6)
+                if len(parts) < 3:
+                    continue
+                head_mark = parts[0].strip()
+                bname = parts[1].strip()
+                if not bname:
+                    continue
+                bcommit = parts[2].strip()
+                bup = parts[3].strip() if len(parts) > 3 else ""
+                btrack = parts[4].strip() if len(parts) > 4 else ""
+                bwt_raw = parts[5].strip() if len(parts) > 5 else ""
+                bsubj = parts[6].strip() if len(parts) > 6 else ""
+                b_ahead = 0
+                b_behind = 0
+                if btrack:
+                    m_a = _AHEAD_RE.search(btrack)
+                    m_b = _BEHIND_RE.search(btrack)
+                    if m_a:
+                        b_ahead = int(m_a.group(1))
+                    if m_b:
+                        b_behind = int(m_b.group(1))
+                other_wt = ""
+                if bwt_raw:
+                    try:
+                        wt_p = Path(bwt_raw).resolve()
+                        if wt_p != repo_root:
+                            other_wt = wt_p.name or "worktree"
+                    except OSError:
+                        if bwt_raw != str(repo_root):
+                            other_wt = Path(bwt_raw).name or "worktree"
+                branches.append({
+                    "name": bname,
+                    "current": head_mark == "*",
+                    "commit": bcommit,
+                    "upstream": bup,
+                    "ahead": b_ahead,
+                    "behind": b_behind,
+                    "other_worktree": other_wt,
+                    "subject": bsubj[:120],
+                })
+
+    diff_files = 0
+    diff_added = 0
+    diff_removed = 0
+    diff_truncated = False
+    if dirty_count > 0:
+        try:
+            from . import code_changes
+            dsum = code_changes.inspect_working_tree_diff_summary(repo_root, unborn=unborn)
+            diff_files = int(dsum.get("diff_files") or 0)
+            diff_added = int(dsum.get("diff_added") or 0)
+            diff_removed = int(dsum.get("diff_removed") or 0)
+            diff_truncated = bool(dsum.get("diff_truncated"))
+        except Exception:
+            diff_files = dirty_count
+
+    root_is_git = True if not active_subrepo else bool(root_has_git_marker)
+    root_branch = branch if not active_subrepo else root_branch_fast
+    root_unborn = unborn if not active_subrepo else root_unborn_fast
+
+    nested_repos: list[dict] = []
+    if include_nested:
+        nested_repos = discover_nested_git_repos(
+            base_root,
+            include_direct_children=(not root_is_git or root_unborn),
+        )
+
+    return {
+        "is_git": True,
+        "repo_root_name": repo_root.name or "",
+        "branch": branch,
+        "detached": detached,
+        "unborn": unborn,
+        "head": head,
+        "dirty": dirty_count > 0,
+        "dirty_count": dirty_count,
+        "staged_count": staged_count,
+        "unstaged_count": unstaged_count,
+        "untracked_count": untracked_count,
+        "diff_files": diff_files,
+        "diff_added": diff_added,
+        "diff_removed": diff_removed,
+        "diff_truncated": diff_truncated,
+        "ahead": ahead,
+        "behind": behind,
+        "upstream": upstream,
+        "branches": branches,
+        "active_subrepo": active_subrepo,
+        "active_subrepo_label": active_subrepo_label,
+        "active_subrepo_name": active_subrepo_name,
+        "active_subrepo_group": active_subrepo_group,
+        "root_is_git": root_is_git,
+        "root_branch": root_branch,
+        "root_unborn": root_unborn,
+        "nested_repos": nested_repos,
+        "nested_count": len(nested_repos),
+    }
+
+
+def validate_git_branch_name(repo_root: Path, branch: str) -> str:
+    clean = str(branch or "").strip()
+    if not clean:
+        raise Problem("请填写分支名称", 400)
+    if len(clean) > 160:
+        raise Problem("分支名称过长（最多 160 字符）", 400)
+    if clean.startswith("-") or clean.startswith("/") or clean.endswith("/") or clean.endswith(".") or clean.endswith(".lock"):
+        raise Problem("分支名称格式不合法", 400)
+    if ".." in clean or "@{" in clean or _BRANCH_UNSAFE_RE.search(clean):
+        raise Problem("分支名称包含不支持的字符", 400)
+    rc, _, _ = _run_git_cmd(repo_root, ["check-ref-format", "--branch", clean])
+    if rc != 0:
+        raise Problem("分支名称不符合 Git 命名规范", 400)
+    return clean
+
+
+def _friendly_git_checkout_error(stderr: str, branch: str) -> str:
+    low = (stderr or "").lower()
+    if "would be overwritten" in low or "local changes" in low or "please commit your changes or stash" in low:
+        return "当前分支存在未提交改动与目标分支冲突，请先提交或暂存后再切换"
+    if "already used by worktree" in low or "already checked out at" in low:
+        return f"分支 {branch} 已在其他 Worktree 中检出，无法在同一仓库重复切换"
+    if "already exists" in low:
+        return f"分支 {branch} 已存在"
+    if "invalid reference" in low or "did not match any file" in low:
+        return f"未找到分支 {branch}"
+    detail = (stderr or "").strip().splitlines()
+    first_line = detail[0].strip() if detail else ""
+    return f"切换分支失败：{first_line}" if first_line else "切换分支失败"
+
+
+def checkout_git_branch(
+    root_path: Path | str,
+    branch: str,
+    *,
+    create: bool = False,
+    start_point: str = "",
+) -> dict:
+    """Safely switch to or create a local git branch. Must be called outside SQLite transactions."""
+    raw = str(root_path or "").strip()
+    if not raw:
+        raise Problem("当前项目未绑定本地目录", 400)
+    p = Path(raw)
+    if not p.is_dir():
+        raise Problem("项目目录不存在或不可达", 404)
+    rc_top, out_top, _ = _run_git_cmd(p, ["rev-parse", "--show-toplevel"])
+    if rc_top != 0 or not out_top.strip():
+        raise Problem("当前项目目录不是 Git 仓库", 400)
+    repo_root = Path(out_top.strip()).resolve()
+    clean_branch = validate_git_branch_name(repo_root, branch)
+
+    if create:
+        rc_ex, _, _ = _run_git_cmd(repo_root, ["show-ref", "--verify", "--quiet", f"refs/heads/{clean_branch}"])
+        if rc_ex == 0:
+            raise Problem(f"分支 {clean_branch} 已存在", 409)
+        cmd = ["switch", "-c", clean_branch]
+        clean_start = str(start_point or "").strip()
+        if clean_start:
+            if clean_start.startswith("-") or _BRANCH_UNSAFE_RE.search(clean_start):
+                raise Problem("起始分支/提交格式不合法", 400)
+            cmd.append(clean_start)
+        rc, _, err = _run_git_cmd(repo_root, cmd, timeout=8.0, optional_locks=False)
+        if rc != 0:
+            raise Problem(_friendly_git_checkout_error(err, clean_branch), 409)
+    else:
+        rc_ex, _, _ = _run_git_cmd(repo_root, ["show-ref", "--verify", "--quiet", f"refs/heads/{clean_branch}"])
+        if rc_ex != 0:
+            raise Problem(f"未找到本地分支 {clean_branch}", 404)
+        rc, _, err = _run_git_cmd(repo_root, ["switch", clean_branch], timeout=8.0, optional_locks=False)
+        if rc != 0:
+            raise Problem(_friendly_git_checkout_error(err, clean_branch), 409)
+
+    return inspect_git_repo(repo_root, include_branches=True)
 
 
 def detect_git_branch(root: Path) -> str:
@@ -231,6 +933,25 @@ def detect_mentioned_project_path(text: str) -> str:
     return ""
 
 
+def _parse_default_model_params(raw, default_agent: str = "") -> dict[str, str]:
+    clean_agent = str(default_agent or "").strip().lower()
+    if not clean_agent or clean_agent in ("auto", "local", "chat", "none") or clean_agent.startswith("route:"):
+        return {}
+    parsed = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(parsed, dict):
+        return {}
+    from . import providers
+    return providers.compact_model_params(providers.normalize_model_params(parsed, strict=False))
+
+
 def empty_context(line_id: str, *, store_root: Path | str | None = None) -> dict:
     managed = str(managed_project_dir(store_root, line_id, create=False)) if store_root else ""
     return {
@@ -241,11 +962,13 @@ def empty_context(line_id: str, *, store_root: Path | str | None = None) -> dict
         "is_managed_root": True,
         "path_exists": False,
         "git_branch": "",
+        "has_nested_git": False,
         "git_mode": "direct",
         "instructions": "",
         "auto_docs": True,
         "default_flow": "",
         "default_agent": "",
+        "default_model_params": {},
         "doc_files": [],
         "updated": 0,
     }
@@ -271,6 +994,7 @@ def _hydrate_context(
     path_exists = False
     root_name = ""
     git_branch = ""
+    has_nested_git = False
     doc_files: list[dict] = []
     excerpts: list[dict] = []
     if root_path:
@@ -282,8 +1006,14 @@ def _hydrate_context(
             path_exists = False
         if path_exists:
             git_branch = detect_git_branch(p)
+            has_nested_git = has_nested_git_repos(
+                p,
+                include_direct_children=(not bool(git_branch) or _is_unborn_git_dir_fast(p)),
+            )
             doc_files, excerpts = discover_project_docs(p, include_excerpts=(include_excerpts and auto_docs))
     managed = str(managed_project_dir(store_root, line_id, create=False)) if store_root else ""
+    default_agent = str(row.get("default_agent") or "").strip()
+    default_model_params = _parse_default_model_params(row.get("default_model_params"), default_agent)
     out = {
         "line": str(line_id),
         "root_path": root_path,
@@ -292,11 +1022,13 @@ def _hydrate_context(
         "is_managed_root": not bool(root_path),
         "path_exists": path_exists,
         "git_branch": git_branch,
+        "has_nested_git": has_nested_git,
         "git_mode": git_mode,
         "instructions": str(row.get("instructions") or ""),
         "auto_docs": auto_docs,
         "default_flow": str(row.get("default_flow") or ""),
-        "default_agent": str(row.get("default_agent") or ""),
+        "default_agent": default_agent,
+        "default_model_params": default_model_params,
         "doc_files": doc_files,
         "updated": int(row.get("updated") or 0),
     }
@@ -383,17 +1115,35 @@ def save_line_context(db, data: dict) -> dict:
     else:
         default_flow = existing["default_flow"]
 
+    from . import providers
     if "default_agent" in data and data.get("default_agent") is not None:
-        default_agent = str(data.get("default_agent") or "").strip()
-        if default_agent and default_agent not in AGENTS:
-            raise Problem("未知的默认执行引擎")
+        raw_agent = str(data.get("default_agent") or "").strip()
+        if not raw_agent or raw_agent.lower() == "none":
+            default_agent = ""
+        else:
+            norm_agent = providers.normalize_agent_spec(raw_agent)
+            if not norm_agent or norm_agent in ("local", "chat") or not is_valid_agent_spec(norm_agent):
+                raise Problem("未知的默认执行引擎")
+            default_agent = norm_agent
     else:
         default_agent = existing["default_agent"]
 
+    if "default_model_params" in data:
+        default_model_params = _parse_default_model_params(data.get("default_model_params"), default_agent)
+    elif "default_agent" in data and default_agent != existing["default_agent"]:
+        default_model_params = {}
+    else:
+        default_model_params = _parse_default_model_params(existing.get("default_model_params"), default_agent)
+    default_model_params_json = (
+        json.dumps(default_model_params, ensure_ascii=False, separators=(",", ":"))
+        if default_model_params
+        else ""
+    )
+
     stamp = now()
     db.execute(
-        """INSERT INTO line_contexts(line,root_path,git_mode,instructions,auto_docs,default_flow,default_agent,updated)
-           VALUES(?,?,?,?,?,?,?,?)
+        """INSERT INTO line_contexts(line,root_path,git_mode,instructions,auto_docs,default_flow,default_agent,default_model_params,updated)
+           VALUES(?,?,?,?,?,?,?,?,?)
            ON CONFLICT(line) DO UPDATE SET
              root_path=excluded.root_path,
              git_mode=excluded.git_mode,
@@ -401,8 +1151,9 @@ def save_line_context(db, data: dict) -> dict:
              auto_docs=excluded.auto_docs,
              default_flow=excluded.default_flow,
              default_agent=excluded.default_agent,
+             default_model_params=excluded.default_model_params,
              updated=excluded.updated""",
-        (line_id, root_path, git_mode, instructions, auto_docs, default_flow, default_agent, stamp),
+        (line_id, root_path, git_mode, instructions, auto_docs, default_flow, default_agent, default_model_params_json, stamp),
     )
     return get_line_context(db, line_id)
 
@@ -415,7 +1166,7 @@ def build_prompt_context(db, line_id: str, *, include_excerpts: bool = True) -> 
     if not line_row:
         return None
     ctx = get_line_context(db, clean_id, include_excerpts=include_excerpts)
-    if not ctx["root_path"] and not ctx["instructions"] and not ctx["default_flow"] and not ctx["default_agent"]:
+    if not ctx["root_path"] and not ctx["instructions"] and not ctx["default_flow"] and not ctx["default_agent"] and not ctx["default_model_params"]:
         return None
     out = {
         "line": clean_id,
@@ -429,6 +1180,7 @@ def build_prompt_context(db, line_id: str, *, include_excerpts: bool = True) -> 
         "auto_docs": ctx["auto_docs"],
         "default_flow": ctx["default_flow"],
         "default_agent": ctx["default_agent"],
+        "default_model_params": dict(ctx.get("default_model_params") or {}),
         "doc_files": ctx["doc_files"],
     }
     if include_excerpts:
@@ -456,6 +1208,7 @@ def build_ad_hoc_prompt_context(root_path: str, *, line_id: str = "", line_name:
         "auto_docs": True,
         "default_flow": "",
         "default_agent": "",
+        "default_model_params": {},
         "doc_files": doc_files,
         "doc_excerpts": doc_excerpts,
         "ad_hoc": True,
@@ -757,7 +1510,8 @@ def delete_line(db, line_id: str, *, force: bool = True) -> dict:
         db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"archive:thread:{thid}", f"pin:thread:{thid}"))
 
     db.execute("DELETE FROM meta WHERE key IN (?, ?)", (f"office_layout:{clean_id}", f"pin:line:{clean_id}"))
-    db.execute("DELETE FROM meta WHERE key LIKE ?", (f"shared:{clean_id}:%",))
+    from .store import delete_meta_prefix
+    delete_meta_prefix(db, f"shared:{clean_id}:")
 
     db.execute(
         "DELETE FROM weekly_packets WHERE source IN (SELECT id FROM sources WHERE line=?) OR candidate IN (SELECT id FROM candidates WHERE line=?)",

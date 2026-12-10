@@ -126,7 +126,11 @@ def main():
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 page.on("console", lambda m: errors.append(m.text) if "Content Security Policy" in m.text else None)
                 page.goto(url + "/#pair=" + code)
-                page.locator(".mc-home-page" if width <= 760 else "#officeCanvas").wait_for()
+                if width <= 760:
+                    page.locator(".mc-home-page").wait_for()
+                else:
+                    page.locator('#officeNav [data-cmd="page"][data-key="office"]').click()
+                    page.locator("#officeCanvas").wait_for()
                 return page
 
             a, b = device(390, "phone-secret"), device(1440, "desktop-secret")
@@ -152,11 +156,13 @@ def main():
                 pop.locator(f'.ap-popover-opt[data-value="{value}"]').click()
                 pop.wait_for(state="detached")
 
-            # 0. Verify A1 default landing on clean Office Dispatch stage (desktop) + Codex Mobile Home (phone)
+            # 0. Verify Office Dispatch after navigation and the default Codex Mobile Home.
             b.locator(".mode-switch .mode-tab.active", has_text="办公室调度").wait_for()
             assert b.locator(".office-blackboard").count() == 0
             assert b.locator("#officeRecentRail").count() == 0
-            assert "个人工作" in b.locator("#orgs").inner_text()
+            if b.locator("#orgs .sb-feed").count():
+                b.locator('#orgs [data-cmd="sbviewtoggleview"]').click()
+            b.locator("#orgs .sb-org-head", has_text="个人工作").wait_for()
             b.wait_for_timeout(180)
             capture(b, "29-desktop-codex-office-home")
             assert a.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -784,8 +790,8 @@ def main():
             row_weather.locator('.sb-st.sb-st-review').wait_for()
             assert row_export.locator('.sb-tree-item[data-tip-status="待验收"][data-tip-tone="review"]').count() == 1
             assert row_weather.locator('.sb-tree-item[data-tip-status="待验收"][data-tip-tone="review"]').count() == 1
-            assert row_export.locator('.sb-tree-age, .sb-feed-proj').inner_text().strip() != ""
-            assert row_weather.locator('.sb-tree-age, .sb-feed-proj').inner_text().strip() != ""
+            assert (row_export.locator('.sb-tree-age').count() and row_export.locator('.sb-tree-age').inner_text().strip() != "") or (row_export.locator('.sb-tree-item').get_attribute("data-tip-meta") or "").strip() != ""
+            assert (row_weather.locator('.sb-tree-age').count() and row_weather.locator('.sb-tree-age').inner_text().strip() != "") or (row_weather.locator('.sb-tree-item').get_attribute("data-tip-meta") or "").strip() != ""
 
             seat_pending = b.evaluate("assignStations(activeOfficeLayout(), engineAvailability()).slots.map(s => ({st: s.station.id, id: s.assigned?.task?.id || '', status: s.assigned?.task?.status || '', lbl: s.assigned?.instanceLabel || ''}))")
             for a_row, b_row in zip(seat_before, seat_pending):
@@ -925,7 +931,8 @@ def main():
             assert session_order["btnGap"] <= 2, session_order
             assert 12 <= session_order["icoW"] <= 14.5 and 12 <= session_order["icoH"] <= 14.5, session_order
             assert b.locator("#sessionFollowupForm .ap-ctx-pill").count() == 0
-            assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 1
+            assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 0
+            assert b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").count() == 1
             fu_picker = b.evaluate("""() => {
               const btn = document.querySelector('[data-picker-trigger="sessionFollowupAgent"]');
               if (!btn) return null;
@@ -3275,7 +3282,7 @@ def main():
             # Switching to another nav menu and returning to Chat must stay on the active task session
             active_task_id = b.evaluate("sessionTarget?.id || ''")
             assert active_task_id, "expected active task session before leaving Chat"
-            b.locator('#nav [data-key="workflow"]').click()
+            b.locator('#nav [data-key="schedules"]').click()
             b.wait_for_timeout(120)
             b.locator('#nav [data-key="agent"]').click()
             b.locator(".session-workspace #officeComposerForm").wait_for()
@@ -4446,7 +4453,7 @@ def main():
               return res.id;
             }""")
             long_table_md = (
-                "**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、VMEG）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`（结束标记验证）。\n\n"
+                "**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、Demo）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`（结束标记验证）。\n\n"
                 "### 前两页产品全量清单\n\n"
                 "| 页/位次 | 产品名称 | 展示域名与路径 (`<cite>`) | 类型 | 核心定位（据页面摘要/评分） |\n"
                 "|---|---|---|---|---|\n"
@@ -4953,8 +4960,9 @@ def main():
                 b.locator('.ap-plan-card [data-plan-action="approve"]').click()
             b.locator(".ap-plan-approved-trace").wait_for(state="visible")
 
-            # Goals 2.0 flow: single-sentence intent -> AI Proposal Confirmation Card -> Launch -> Light/Dark/Mobile
-            b.locator('#nav [data-cmd="page"][data-key="projects"]').click()
+            # Goals 2.0 flow (hidden from primary nav, preserved route): single-sentence intent -> AI Proposal Confirmation Card -> Launch -> Light/Dark/Mobile
+            assert b.locator('#nav [data-cmd="page"][data-key="projects"]').count() == 0
+            b.evaluate("() => command('page', 'projects')")
             b.locator(".goals-page").wait_for(state="visible")
             b.locator('#appTitlebar [data-cmd="goal"]').click()
             b.locator("#goalProposeIntentForm").wait_for(state="visible")
@@ -4979,7 +4987,7 @@ def main():
             b.evaluate("document.documentElement.dataset.theme = 'light'")
 
             a.locator('[data-cmd="mback"]:visible').first.click()
-            mobile_go(a, "projects")
+            a.evaluate("() => command('page', 'projects')")
             a.locator(".goal-card").first.wait_for(state="visible")
             assert a.evaluate("document.documentElement.scrollWidth <= innerWidth")
             capture(a, "155-mobile-goals")

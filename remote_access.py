@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from app import DEFAULT_DATA, make_pair
 from workbench import gateway_proxy
+from workbench.bot_avatar_assets import CLOSEUP_ASSET_PATHS
 from workbench.server import handler
 from workbench.store import Store
 
@@ -66,7 +67,7 @@ def mobile_handler(store, owner, *, upstream_url=None):
                 self.reply(404,{"error":"手机入口无此资源"})
                 return
             is_vendor_svg = path.startswith("/icons/vendors/") and path.endswith(".svg") and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in path[len("/icons/vendors/"):-4])
-            if not (path in ("/","/health","/i18n.js","/app.js","/views.js","/a2ui.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/slash_plan.js","/skills.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png") or is_vendor_svg or path.startswith("/api/")):
+            if not (path in ("/","/health","/i18n.js","/app.js","/views.js","/a2ui.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/slash_plan.js","/skills.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png") or path in CLOSEUP_ASSET_PATHS or is_vendor_svg or path.startswith("/api/")):
                 self.reply(404,{"error":"手机入口无此资源"})
                 return
             if post and self.headers.get("Sec-Fetch-Site")=="cross-site":

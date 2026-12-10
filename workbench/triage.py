@@ -93,6 +93,11 @@ def enrich_once(store):
                                    (now(),tid,c["line"],"source:"+c["source"])).rowcount
                 if changed:
                     event(db,tid,"material",c["body"])
+                    try:
+                        from . import work_tracks
+                        work_tracks.auto_sync_entity(db, "task", tid)
+                    except Exception:
+                        pass
                     matched=True
             if dup and dup in {i["id"] for i in others}:
                 matched=bool(db.execute("""UPDATE candidates SET body=substr(body||char(10)||?,1,40000),version=version+1

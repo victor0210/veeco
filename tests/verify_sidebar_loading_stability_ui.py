@@ -112,30 +112,48 @@ def run() -> None:
 
             # 1) Open running task session with active SSE stream + live tail
             page.locator(f'#orgs .sb-feed-item[data-key="task:{running_tid}"]').click()
+            page.mouse.move(700, 400)
             page.locator("#sessionLiveDraft .a2ui-live-tail").wait_for(state="visible")
             page.wait_for_timeout(120)
 
-            # Verify negative animation delays for zero-blink start
-            delays = page.evaluate("""(tid) => {
-              const spin = document.querySelector('#orgs .sb-feed-item[data-key="task:' + tid + '"] .sb-st-spin');
-              return spin ? [...spin.querySelectorAll('i')].map(i => getComputedStyle(i).animationDelay) : [];
+            # Verify unified 2x2 dot-matrix spinner in flat feed mode (matches project tree loader)
+            spin_meta = page.evaluate("""(tid) => {
+              const spin = document.querySelector('#orgs .sb-feed-item[data-key="task:' + tid + '"] .sb-feed-trail .sb-st-spin');
+              const dots = spin ? [...spin.querySelectorAll('i')] : [];
+              const cs = spin ? getComputedStyle(spin) : null;
+              const dotCs = dots[0] ? getComputedStyle(dots[0]) : null;
+              return {
+                found: Boolean(spin),
+                display: cs?.display || '',
+                borderRadius: cs?.borderRadius || '',
+                dotCount: dots.length,
+                dotAnimName: dotCs?.animationName || '',
+              };
             }""", running_tid)
-            assert delays == ["0s", "-0.78s", "-0.26s", "-0.52s"], f"Unexpected animation delays: {delays}"
+            assert (
+                spin_meta["found"]
+                and spin_meta["display"] == "grid"
+                and spin_meta["borderRadius"] == "0px"
+                and spin_meta["dotCount"] == 4
+                and "sb-dot-matrix" in spin_meta["dotAnimName"]
+            ), spin_meta
 
             # Capture DOM refs & initial animation timestamp in Codex Recent Feed
             t0 = page.evaluate("""(tid) => {
               const row = document.querySelector('#orgs .sb-feed-row:has(.sb-feed-item[data-key="task:' + tid + '"])');
-              const spin = row?.querySelector('.sb-st-spin');
+              const item = row?.querySelector('.sb-feed-item');
+              const trail = row?.querySelector('.sb-feed-trail');
+              const spin = trail?.querySelector('.sb-st-spin');
               const dot = spin?.querySelector('i');
               const draft = document.getElementById('sessionLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
               const shimmer = tail?.querySelector('.a2ui-live-tail-text');
-              window.__stabFlat = { row, spin, dot, draft, tail, shimmer };
+              window.__stabFlat = { row, trail, spin, dot, draft, tail, shimmer };
               const anim = dot?.getAnimations?.()[0];
               const tailAnim = shimmer?.getAnimations?.()[0];
               return {
-                hasAll: Boolean(row && spin && dot && draft && tail && shimmer),
-                snippet: row?.querySelector('.sb-feed-snippet')?.textContent?.trim() || '',
+                hasAll: Boolean(row && trail && spin && dot && draft && tail && shimmer),
+                snippet: item?.dataset?.tipSnippet || '',
                 dotTime: anim ? Number(anim.currentTime || 0) : -1,
                 tailTime: tailAnim ? Number(tailAnim.currentTime || 0) : -1,
               };
@@ -148,7 +166,9 @@ def run() -> None:
             page.evaluate("async () => { await refresh(true); render({ quietPoll: true }); }")
             t1 = page.evaluate("""(tid) => {
               const row = document.querySelector('#orgs .sb-feed-row:has(.sb-feed-item[data-key="task:' + tid + '"])');
-              const spin = row?.querySelector('.sb-st-spin');
+              const item = row?.querySelector('.sb-feed-item');
+              const trail = row?.querySelector('.sb-feed-trail');
+              const spin = trail?.querySelector('.sb-st-spin');
               const dot = spin?.querySelector('i');
               const draft = document.getElementById('sessionLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
@@ -157,20 +177,20 @@ def run() -> None:
               const tailAnim = shimmer?.getAnimations?.()[0];
               return {
                 sameRow: row === window.__stabFlat.row,
-                sameSpin: spin === window.__stabFlat.spin,
-                sameDot: dot === window.__stabFlat.dot,
+                sameTrail: trail === window.__stabFlat.trail,
+                sameSpin: spin === window.__stabFlat.spin && dot === window.__stabFlat.dot,
                 sameDraft: draft === window.__stabFlat.draft,
                 sameTail: tail === window.__stabFlat.tail,
                 sameShimmer: shimmer === window.__stabFlat.shimmer,
-                snippet: row?.querySelector('.sb-feed-snippet')?.textContent?.trim() || '',
+                snippet: item?.dataset?.tipSnippet || '',
                 dotTime: anim ? Number(anim.currentTime || 0) : -1,
                 tailTime: tailAnim ? Number(tailAnim.currentTime || 0) : -1,
               };
             }""", running_tid)
-            assert t1["sameRow"] and t1["sameSpin"] and t1["sameDot"], t1
+            assert t1["sameRow"] and t1["sameTrail"] and t1["sameSpin"], t1
             assert t1["sameDraft"] and t1["sameTail"] and t1["sameShimmer"], t1
             assert "views.js" in t1["snippet"], t1
-            assert t1["dotTime"] > t0["dotTime"], f"Dot animation reset! t0={t0['dotTime']} t1={t1['dotTime']}"
+            assert t1["dotTime"] > t0["dotTime"], f"Spinner animation reset! t0={t0['dotTime']} t1={t1['dotTime']}"
             assert t1["tailTime"] > t0["tailTime"], f"Tail animation reset! t0={t0['tailTime']} t1={t1['tailTime']}"
 
             # Mutate live_activity #2 + poll + render
@@ -179,7 +199,9 @@ def run() -> None:
             page.evaluate("async () => { await refresh(true); render({ quietPoll: true }); }")
             t2 = page.evaluate("""(tid) => {
               const row = document.querySelector('#orgs .sb-feed-row:has(.sb-feed-item[data-key="task:' + tid + '"])');
-              const spin = row?.querySelector('.sb-st-spin');
+              const item = row?.querySelector('.sb-feed-item');
+              const trail = row?.querySelector('.sb-feed-trail');
+              const spin = trail?.querySelector('.sb-st-spin');
               const dot = spin?.querySelector('i');
               const draft = document.getElementById('sessionLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
@@ -188,17 +210,17 @@ def run() -> None:
               const tailAnim = shimmer?.getAnimations?.()[0];
               return {
                 sameRow: row === window.__stabFlat.row,
-                sameSpin: spin === window.__stabFlat.spin,
-                sameDot: dot === window.__stabFlat.dot,
+                sameTrail: trail === window.__stabFlat.trail,
+                sameSpin: spin === window.__stabFlat.spin && dot === window.__stabFlat.dot,
                 sameDraft: draft === window.__stabFlat.draft,
                 sameTail: tail === window.__stabFlat.tail,
                 sameShimmer: shimmer === window.__stabFlat.shimmer,
-                snippet: row?.querySelector('.sb-feed-snippet')?.textContent?.trim() || '',
+                snippet: item?.dataset?.tipSnippet || '',
                 dotTime: anim ? Number(anim.currentTime || 0) : -1,
                 tailTime: tailAnim ? Number(tailAnim.currentTime || 0) : -1,
               };
             }""", running_tid)
-            assert t2["sameRow"] and t2["sameSpin"] and t2["sameDot"], t2
+            assert t2["sameRow"] and t2["sameTrail"] and t2["sameSpin"], t2
             assert t2["sameDraft"] and t2["sameTail"] and t2["sameShimmer"], t2
             assert "app.css" in t2["snippet"], t2
             assert t2["dotTime"] > t1["dotTime"], f"Dot animation reset! t1={t1['dotTime']} t2={t2['dotTime']}"
@@ -300,7 +322,7 @@ def run() -> None:
 
             o0 = page.evaluate("""(tid) => {
               const row = document.querySelector('#orgs .sb-feed-row:has(.sb-feed-item[data-key="task:' + tid + '"])');
-              const spin = row?.querySelector('.sb-st-spin');
+              const spin = row?.querySelector('.sb-feed-trail .sb-st-spin');
               const dot = spin?.querySelector('i');
               const draft = document.getElementById('officeBriefingLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
@@ -319,15 +341,14 @@ def run() -> None:
             page.evaluate("async () => { await refresh(true); }")
             o1 = page.evaluate("""(tid) => {
               const row = document.querySelector('#orgs .sb-feed-row:has(.sb-feed-item[data-key="task:' + tid + '"])');
-              const spin = row?.querySelector('.sb-st-spin');
+              const spin = row?.querySelector('.sb-feed-trail .sb-st-spin');
               const dot = spin?.querySelector('i');
               const draft = document.getElementById('officeBriefingLiveDraft');
               const tail = draft?.querySelector('.a2ui-live-tail');
               const shimmer = tail?.querySelector('.a2ui-live-tail-text');
               return {
                 sameRow: row === window.__stabOffice.row,
-                sameSpin: spin === window.__stabOffice.spin,
-                sameDot: dot === window.__stabOffice.dot,
+                sameSpin: spin === window.__stabOffice.spin && dot === window.__stabOffice.dot,
                 sameDraft: draft === window.__stabOffice.draft,
                 sameTail: tail === window.__stabOffice.tail,
                 sameShimmer: shimmer === window.__stabOffice.shimmer,
@@ -335,7 +356,7 @@ def run() -> None:
                 tailTime: Number(shimmer?.getAnimations?.()[0]?.currentTime || -1),
               };
             }""", running_tid)
-            assert o1["sameRow"] and o1["sameSpin"] and o1["sameDot"] and o1["sameDraft"] and o1["sameTail"] and o1["sameShimmer"], o1
+            assert o1["sameRow"] and o1["sameSpin"] and o1["sameDraft"] and o1["sameTail"] and o1["sameShimmer"], o1
             assert o1["dotTime"] > o0["dotTime"] and o1["tailTime"] > o0["tailTime"], (o0, o1)
 
             # Close briefing bubble before status transitions so done doesn't auto-ack immediately

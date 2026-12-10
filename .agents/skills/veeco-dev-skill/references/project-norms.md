@@ -63,12 +63,12 @@
 - **验证方式**：桌面深/浅色与移动端截图人工核对信息密度与操作路径。
 - **权威出处**：[docs/设计规范.md](../../../../docs/设计规范.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)
 
-### `VEECO-UI-003` · 克制中性配色与无多余外框按钮
+### `VEECO-UI-003` · 克制中性配色、全站 Token 单一真源与无多余外框按钮/输入框
 - **状态**：`active`
-- **适用范围**：全站浅色、暗色与 Codex 皮肤
-- **规则**：浅色以 `Slate/Zinc`、暗色以深炭灰与柔白为主骨，主操作按钮沿用主色调，语义色仅用于圆点、小徽标与需人工拍板告警卡；关闭按钮、图标按钮与幽灵按钮默认无边框与分离式焦点框，`<dialog>` 打开时不自动聚焦关闭按钮。
-- **验证方式**：真图视觉自检（亮色 + 暗色/Codex 皮肤 + 弹窗打开态）。
-- **权威出处**：[docs/设计规范.md](../../../../docs/设计规范.md)
+- **适用范围**：全站浅色、暗色与 Codex 皮肤（含 Agent 工作台、Veeco Bot / DAG / 悬停卡、Plan/QA 选择区、浮层与全部输入框）
+- **规则**：以 Agent 工作台色阶（见 [color-design-system.md](color-design-system.md)）为唯一配色真源：浅色纯白中性灰（`#FFFFFF` / `#F7F7F8` / `#EFEFF1`）、暗色纯中性炭灰（`#181818` 画布 / `#1A1A1A` 图标轨 / `#1F1F1F` 侧栏顶栏 / `#222222` 卡片 / `#252525` 浮层 / `#262626` 输入卡 / `#272727` 次级面），子工作区（`--bot-*`、`--hc-*`、Plan/QA 卡）必须别名映射核心 Token，严禁另起偏冷蓝/紫暗灰硬编码色板；主操作按钮沿用主色调，语义色仅用于圆点、小徽标与需人工拍板告警卡；关闭按钮、图标按钮与幽灵按钮默认无边框与分离式焦点框，`<dialog>` 打开时不自动聚焦关闭按钮；所有文本输入框与组合输入卡在聚焦输入态严禁出现浏览器默认 `outline` 或合成外圈 `box-shadow`（仅保留容器 `:focus-within` 柔和 `var(--focus-border)` 边框过渡）。
+- **验证方式**：真图视觉自检（亮色 + 暗色/Codex 皮肤 + 弹窗打开态 + Bot 页与工作台对比 + 输入框聚焦态）。
+- **权威出处**：[docs/设计规范.md](../../../../docs/设计规范.md)、[color-design-system.md](color-design-system.md)
 
 ### `VEECO-UI-004` · 内容区与输入卡像素级对齐与极简实时流
 - **状态**：`active`
@@ -137,6 +137,16 @@
 - **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_mcp_hub.py`、`PYTHONPATH=. python3 tests/verify_mcp_hub_ui.py`。
 - **权威出处**：[产品与技术设计.md](../../../../产品与技术设计.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-02）
 
+### `VEECO-ENG-006` · 后端热路径预算、SQLite 区间查询与具体模型默认直连基线
+- **状态**：`active`
+- **适用范围**：`workbench/{store,server,providers,custom_agents,agents,native_agent,agent_core,usage,workflow_hub}.py`
+- **规则**：
+  1. **具体模型默认直连**：`model:*` 执行器默认关闭 `Agent Core`（允许单连接/单任务/单会话显式开启），直连路径走纯对话 I/O（`run_direct_model_stage` / `run_provider_direct_turn`），禁止生成 `task_todolist`、注入知识库/记忆/项目文档摘录、解析 MCP 工具或采集 Git diff 快照。
+  2. **禁止 `meta.key LIKE` 全表扫**：所有前缀查询/删除必须调用 `store.meta_prefix_rows()` / `store.delete_meta_prefix()`（基于 `key >= ? AND key < ?` 走主键索引）；`Store.connect()` 保持 `synchronous=NORMAL`、`cache_size=-16000`、`temp_store=MEMORY`。
+  3. **单次 `/api/state` 零重复探测**：`snapshot()` 内最多调用 1 次 `providers.list_providers()` 并向下共享 `prov_state`；`list_providers()` 复用 `custom_agents` 与显示名映射；本地 CLI 二进制/配置文件探测须带 mtime/size 或 mock 感知短 TTL 缓存；`lite=1` 轮询响应裁剪 `notes` 摘要并复用 `usage_summary` 缓存。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_model_agent_core_toggle.py tests/test_perf_optimizations.py`、`EXPLAIN QUERY PLAN` 零 `SCAN meta`。
+- **权威出处**：[performance-playbook.md](performance-playbook.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-07）
+
 ---
 
 ## 4. 桌面端规范（`VEECO-DESK`）
@@ -155,12 +165,22 @@
 - **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_plan_parser_and_notch.py`、`PYTHONPATH=. python3 tests/verify_notch_auto_expand_ui.py`。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
 
-### `VEECO-DESK-003` · 桌面端 `⌘W` / `Ctrl+W` 统一直接隐藏主窗口并保活后台能力
+### `VEECO-DESK-003` · 桌面端 `⌘W` / `Ctrl+W` 分层关闭（优先关闭浮层/右侧面板与页签，无展开面板时再隐藏主窗口）与 `⇧⌘W` 直隐
 - **状态**：`active`
-- **适用范围**：`desktop/electron/main.js`、`macos/ApliotApp/Sources/AppDelegate.swift`
-- **规则**：macOS 下自定义菜单保留 `CommandOrControl+W` 关闭窗口入口；无论焦点位于工作台主视图还是内嵌 `WebContentsView`，按下 `⌘W` 均须直接隐藏主窗口并保活托盘、灵动岛与共享 CDP（`9304`）；全屏态须先退出全屏再隐藏；`⌘Q` 才彻底退出。
-- **验证方式**：`node --check desktop/electron/main.js`、`PYTHONPATH=. python3 -m unittest tests/test_plan_parser_and_notch.py`。
-- **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03）
+- **适用范围**：`desktop/electron/{main.js,tab_state.js,preload.js}`、`static/{native_bridge.js,app.js,browser_live.js}`、`macos/ApliotApp/Sources/{AppDelegate.swift,EmbeddedBrowserController.swift}`
+- **规则**：桌面端菜单与 `before-input-event` 保留 `CommandOrControl+W` 快捷关闭，同时提供 `CommandOrControl+Shift+W`（`⇧⌘W`）强制隐藏主窗口；`⌘W` 必须按「独立副窗口 → 内置浏览器标签页（多标签切至相邻页，最后 1 页重置为 `about:blank` 保活 `9304` CDP 并关闭浏览器页签） → 全屏浏览器/模态弹窗/设置/未竟浮层 → 右侧面板页签与面板本身（文件预览 `file`、代码变更 `review`、浏览器 `browser` 依次关闭，仅剩 `home` 时连同右侧面板一起收起；处于 `home` 时直接收起右侧面板） → 办公室右侧抽屉/剧场 → 无任何打开面板/浮层时隐藏 Veeco 主窗口」分层处理；严禁长按 `isAutoRepeat` 误触发隐藏主窗口；全屏态须先退出全屏再隐藏；保留 macOS `Ctrl+W` 删词；`⌘Q` 才彻底退出。
+- **验证方式**：`node --check desktop/electron/main.js`、`node --test tests/electron_tab_state.test.cjs`、`PYTHONPATH=. python3 -m unittest tests/test_plan_parser_and_notch.py`。
+- **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-03 / 2026-12-07）
+
+### `VEECO-DESK-004` · 客户端前后台分级降频、隐藏态动画冻结与无头浏览器池资源回收基线
+- **状态**：`active`
+- **适用范围**：`static/{app.js,app.css,native_bridge.js}`、`desktop/electron/main.js`、`workbench/browser_pool.py`
+- **规则**：
+  1. **后台全量动画冻结**：窗口隐藏（`html.is-win-bg`）必须暂停全部 CSS 动画（`*` / `*::before` / `*::after`）；失焦态（`html.is-win-unfocused`）暂停装饰性后台扫描动画；回到前台立即恢复并按需补拉最新状态。
+  2. **前后台分级轮询**：`scheduleNextRefresh()` 必须按「隐藏暂停轮询（15s 兜底）→ 失焦降频（5s/15s）→ 前景活跃（SSE 在线 3s / 无 SSE 2s）→ 前景空闲（10s）」分级节流；`Notch` 关闭时轮询间隔放宽至 `15s`；高频时钟文本更新前先比对 `textContent` 避免无效重排。
+  3. **无头浏览器降耗与及时回收**：`browser_pool` `headless` 模式默认附加 `--disable-gpu --mute-audio --force-device-scale-factor=1`（按需环境变量覆写）；`idle_reap_loop` 启动后 15s 执行首次回收并每 3 分钟巡检，默认回收超过 15 分钟（`900s`）无活跃租约与查看者的无头槽位。
+- **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_browser_pool.py tests/test_perf_optimizations.py`、`tests/ui_smoke.py`（定时器隔离）。
+- **权威出处**：[performance-playbook.md](performance-playbook.md)、[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-07）
 
 ---
 
@@ -191,7 +211,7 @@
 ### `VEECO-OPS-001` · 强制自检闭环、证据区分与常驻服务核对
 - **状态**：`active`
 - **适用范围**：所有功能开发、缺陷修复与界面调整
-- **规则**：除用户明确要求跳过外，交付前必须完成语法、单测、E2E 与真图 `read_file` 视觉自检；改动 Python 后端必须重启本地独立守护进程并验证 `127.0.0.1:8765/health` 与 `.runtime/workbench.sqlite3` `PRAGMA integrity_check = ok`；汇报区分**离线/合成回归**与**真机实测结果**。
+- **规则**：除用户明确要求跳过外，交付前必须完成语法、单测、E2E 与真图 `read_file` 视觉自检；改动需要重启的组件时遵循 `VEECO-OPS-004` 自动重启并验证 `127.0.0.1:8765/health` 与 `.runtime/workbench.sqlite3` `PRAGMA integrity_check = ok`；汇报区分**离线/合成回归**与**真机实测结果**。
 - **验证方式**：见 [verification-matrix.md](verification-matrix.md)。
 - **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)
 
@@ -209,14 +229,23 @@
 - **验证方式**：`PYTHONPATH=. python3 -m unittest tests/test_flow_review_parallel.py`、`PYTHONPATH=. python3 tests/flow_review_parallel.py run --workers 6 --fail-on p0`。
 - **权威出处**：[docs/产品工程记录.md](../../../../docs/产品工程记录.md)（2026-12-01）、[verification-matrix.md](verification-matrix.md)
 
+### `VEECO-OPS-004` · 需要重启的改动默认自动重启生效（免询问）
+- **状态**：`active`
+- **适用范围**：全部需要重启本地服务、桌面客户端或后台进程才能生效的 Veeco 改动（包括 Python 后端 `local.apliot.server` / Linux `veeco.service`、Electron 桌面端 `Veeco.app` / `scripts/veeco-electron`、macOS 原生壳、隔离浏览器池、隧道/转发守护进程等；不含远端生产服务器未授权变更）
+- **规则**：在 Veeco 仓内完成任何需要重启才能生效的改动并验证通过后，**默认直接自动重启对应组件并核验健康状态，严禁停下来询问用户或要求用户手动重启**（仅当用户当轮明确说明「暂不重启」时例外；本机服务端自带会话恢复，无需因其他运行中会话暂停等待）。若当前 Agent 运行在 Veeco 托管的任务内部，禁止直接同步向宿主 `local.apliot.server` 发送 `SIGTERM` 导致当轮回复中断，必须派发独立脱离的后台守护脚本待本轮回复落盘后自动触发重启并核验 `/health`。
+- **验证方式**：服务端验证 `curl -sf http://127.0.0.1:8765/health` 返回 `{"ok":true}` 与只读 `PRAGMA integrity_check = ok`；桌面端及其他组件核验新进程 PID 存活且变更生效，见 [verification-matrix.md](verification-matrix.md)。
+- **权威出处**：[AGENTS.md](../../../../AGENTS.md)、[docs/研发规范.md](../../../../docs/研发规范.md)、[verification-matrix.md](verification-matrix.md)
+
 ---
 
 ## 8. 多人协作与稳定门禁（`VEECO-COLLAB`）
 
-### `VEECO-COLLAB-001` · 默认每次新改动独立持久化 Git Worktree 与短分支隔离
+### `VEECO-COLLAB-001` · 受保护主干、`dev/pc` PC 本地集测分支与 Worktree 隔离双模式
 - **状态**：`active`
 - **适用范围**：所有新功能开发、缺陷修复、UI 调整、重构、文档规范更新与多 Agent 并发任务
-- **规则**：**默认规则：每一次新改动（无论主工作区是否干净、无论单人还是多人/多 Agent 并行）都必须通过 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 新建隔离 `git worktree` 与独立短生命周期分支**（`/tmp/veeco-*` 仅用于自动化测试与临时实验），严禁直接在主工作目录 `master` 上做未验收开发、提交或直推（由 `.githooks/pre-commit` 与 `pre-push` 强制拦截）；多 Worktree 并行运行时须用 `make wt-env` 隔离端口、数据目录与 `APLIOT_BROWSER_PORT_OFFSET`；开发过程中每次有意义的修改都及时在独立分支记录原子 commit，全部验收经 PR 合入 `master` 后用 `make wt-clean APPLY=1` 清理（仅在用户明确指定「就在当前目录直接改」时例外）。
+- **规则**：严禁直接在 `master` 上做未验收开发、提交或直推（由 `.githooks/pre-commit` 与 `pre-push` 强制拦截）。日常开发采用双模式：
+  1. **PC 统一本地开发测试分支 `dev/pc`（纯本地）**：主仓常驻 `dev/pc` 运行 `127.0.0.1:8765` 与 `Veeco.app` 以真实数据叠加验证全部 PC 改动；当用户明确指定统一在 `dev/pc` 开发时，可直接在 `dev/pc` 做单线开发与原子 Conventional Commit；各功能 Worktree 验毕后可通过 `make wt-land BRANCH=<branch>` 合并进 `dev/pc`（**不强制删除原 Worktree**）；`.githooks/pre-push` 默认拦截意外推送 `dev/pc`（仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）；仅在准备发版时由用户手动审查并合入 `master`。因主仓共用真实 `.runtime/`，必须严守 `VEECO-COLLAB-003`（SQLite 仅增量兼容迁移）。
+  2. **多 Agent / 并行任务默认独立 Worktree 隔离**：并行或未显式指定直接改 `dev/pc` 时，通过 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 新建隔离 `git worktree`（存在 `dev/pc` 时默认基于 `dev/pc` 切出，`/tmp/veeco-*` 仅用于自动化测试与临时实验），并行运行时使用 `make wt-env` 隔离端口、数据目录与 `APLIOT_BROWSER_PORT_OFFSET`；按需清理已合入 `master` 的 Worktree 可显式执行 `make wt-clean APPLY=1`。
 - **验证方式**：`make wt-list`、`tests/test_collab_governance.py`、`.githooks/{pre-commit,pre-push}`、`.github/CODEOWNERS` 与 GitHub 分支保护规则。
 - **权威出处**：[collaboration-workflow.md](collaboration-workflow.md)
 

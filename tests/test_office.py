@@ -363,10 +363,13 @@ class OfficeTests(unittest.TestCase):
             self.assertEqual(t_done["delivery_excerpt"], "补充后草稿已完成。")
             self.assertIsNotNone(t_done["delivered_at"])
 
-        # Verify _finalize_stage_result extracts valid JSON from wrapped prose.
+        # Verify _finalize_stage_result extracts valid JSON from wrapped prose, including literal newlines.
         parsed_review = _finalize_stage_result('核验完毕如下：\n{"pass": true, "need_input": false, "output": "OK"}\n以上', True)
         self.assertTrue(parsed_review["pass"])
         self.assertFalse(parsed_review["need_input"])
+        parsed_multiline = _finalize_stage_result('{"pass": true, "need_input": false, "output": "第一行\n第二行"}', True)
+        self.assertTrue(parsed_multiline["pass"])
+        self.assertIn("第二行", parsed_multiline["output"])
 
         # Mock Popen to verify default full local execution flags and DEEPSEEK_API_KEY scrubbing vs sandbox mode.
         seen_calls = []
