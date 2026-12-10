@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.2.0] - 2026-12-10
+
+### Highlights (English)
+
+- **Secretary workspace and dispatch**: Organize work by project, follow task and DAG progress in one place, and review decisions and deliveries. Project routing and model selection use the active work context.
+- **Team collaboration and Feishu**: Added a self-hosted Org Hub, shared work lines, team inquiries, and a Feishu inbox that supports reviewing conversations and source material before replying.
+- **Desktop browser and conversations**: The embedded browser keeps tabs scoped to their projects and agent groups. Updated close shortcuts, macOS fullscreen, chat attachments, session search, and task status displays.
+- **iOS companion**: Added task collaboration, queue controls, and a live execution detail view.
+
+### 更新摘要（简体中文）
+
+- **秘书工作台与任务调度**：按项目组织任务，在同一处查看任务与 DAG 进度、处理待拍板事项和验收交付。项目路由与模型选择复用当前工作上下文。
+- **团队协作与飞书**：新增可自托管的组织 Hub、共享工作线、跨成员询问与飞书收件箱。回复前可核对会话和引用资料。
+- **桌面浏览器与会话**：内置浏览器按项目和 Agent 分组隔离标签。更新关闭快捷键、macOS 全屏、会话附件、会话搜索和任务状态显示。
+- **iOS 伴侣端**：新增任务协作、队列操作与实时执行详情。
+
+---
+
 ## [v0.1.2] - 2026-12-06
 
 ### Highlights (English)
