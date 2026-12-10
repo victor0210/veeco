@@ -90,6 +90,10 @@
         ]
       },
       {
+        "from": "../../relay/ws_server.mjs",
+        "to": "backend/relay/ws_server.mjs"
+      },
+      {
         "from": "../../org-hub",
         "to": "backend/org-hub",
         "filter": [
