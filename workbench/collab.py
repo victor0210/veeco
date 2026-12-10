@@ -2,7 +2,24 @@
 import json
 import re
 
-from .store import Problem, confirm, continue_task, create_candidate, event, is_quick_request, now, one, pack, rows, uid
+from .store import (
+    PLANNING_PHASES,
+    REVIEW_PHASES,
+    Problem,
+    confirm,
+    continue_task,
+    create_candidate,
+    event,
+    is_quick_request,
+    meta_prefix_rows,
+    now,
+    one,
+    pack,
+    rows,
+    task_phases,
+    task_stage_specs,
+    uid,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_context_cards(
@@ -40,10 +57,126 @@ CREATE INDEX IF NOT EXISTS idx_task_links_dst ON task_links(dst_task);
 ACTIVE_STATUSES = ("queued", "running", "waiting", "paused", "blocked")
 LINK_KINDS = ("context_ref", "depends_on", "merged_into", "synthesizes")
 ENGINE_ORDER = ("codex", "antigravity", "deepseek", "grokbot")
+COLLAB_PARENT_META_PREFIX = "task_collab_parent:"
+
+
+def classify_task_stage(db, tid: str, flow: str = "brief", stage: int = 0, status: str = "") -> dict:
+    """Classify a task's current lifecycle phase bucket for stage-aware integration routing."""
+    clean_status = str(status or "").strip().lower()
+    clean_flow = str(flow or "brief").strip().lower() or "brief"
+    phases = task_phases(db, tid, clean_flow)
+    specs = task_stage_specs(db, tid)
+    total = max(1, len(phases))
+    cur_idx = max(0, min(total - 1, int(stage or 0)))
+    cur_name = phases[cur_idx] if cur_idx < len(phases) else f"阶段 {cur_idx + 1}"
+    cur_role = str(specs[cur_idx].get("role") or "") if cur_idx < len(specs) else ""
+    next_idx = cur_idx + 1
+    next_name = phases[next_idx] if next_idx < len(phases) else "后续续跑"
+    next_role = str(specs[next_idx].get("role") or "") if next_idx < len(specs) else ""
+    next_is_review = bool(
+        next_idx < len(phases)
+        and (next_role == "review" or phases[next_idx] in REVIEW_PHASES)
+    )
+
+    if clean_status == "done":
+        bucket = "done"
+    elif clean_status == "publishing":
+        bucket = "reviewing"
+    elif clean_status in ("queued", "waiting", "paused", "blocked") and cur_idx == 0:
+        bucket = "not_started"
+    elif cur_role == "review" or cur_name in REVIEW_PHASES:
+        bucket = "reviewing"
+    elif cur_role == "plan" or cur_name in PLANNING_PHASES:
+        bucket = "planning"
+    else:
+        bucket = "executing"
+
+    return {
+        "phase_bucket": bucket,
+        "stage_idx": cur_idx,
+        "stage_name": cur_name,
+        "total_stages": total,
+        "next_stage_idx": next_idx,
+        "next_stage_name": next_name,
+        "next_is_review": next_is_review,
+        "phases": phases,
+    }
+
+
+def set_collab_parent(
+    db,
+    child_tid: str,
+    parent_tid: str,
+    *,
+    integration_mode: str = "parallel_branch",
+    anchor_stage_idx: int = 0,
+    reason: str = "",
+) -> dict:
+    """Attach a collaborative child task (parallel_branch / sequence_wait) to its host task's Matter."""
+    cid = str(child_tid or "").strip()
+    pid = str(parent_tid or "").strip()
+    if not cid or not pid or cid == pid:
+        return {}
+    payload = {
+        "parent_task_id": pid,
+        "integration_mode": str(integration_mode or "parallel_branch").strip().lower(),
+        "anchor_stage_idx": max(0, int(anchor_stage_idx or 0)),
+        "reason": str(reason or "").strip()[:240],
+        "created_at": now(),
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (COLLAB_PARENT_META_PREFIX + cid, pack(payload)),
+    )
+    return payload
+
+
+def get_collab_parent(db, child_tid: str) -> dict | None:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (COLLAB_PARENT_META_PREFIX + str(child_tid or ""),)).fetchone()
+    if not row or not row["value"]:
+        return None
+    try:
+        parsed = json.loads(row["value"])
+        if isinstance(parsed, dict) and str(parsed.get("parent_task_id") or "").strip():
+            return parsed
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def collab_parent_map(db) -> dict[str, dict]:
+    """Batch-load all child_tid -> parent metadata mappings."""
+    out: dict[str, dict] = {}
+    for row in meta_prefix_rows(db, COLLAB_PARENT_META_PREFIX):
+        key = str(row["key"] or "")
+        cid = key[len(COLLAB_PARENT_META_PREFIX):].strip()
+        if not cid or not row["value"]:
+            continue
+        try:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict) and str(parsed.get("parent_task_id") or "").strip():
+                out[cid] = parsed
+        except (ValueError, TypeError):
+            continue
+    return out
+
+
+def list_collab_children(db, parent_tid: str) -> list[dict]:
+    """List child tasks attached to `parent_tid` ordered by creation time."""
+    pid = str(parent_tid or "").strip()
+    if not pid:
+        return []
+    pmap = collab_parent_map(db)
+    kids = []
+    for cid, info in pmap.items():
+        if str(info.get("parent_task_id") or "") == pid:
+            kids.append({"child_task_id": cid, **info})
+    kids.sort(key=lambda x: (int(x.get("created_at") or 0), str(x.get("child_task_id") or "")))
+    return kids
 
 _DOMAIN_RE = re.compile(r"(?:https?://)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::\d+)?(?:/[^\s`\"')\]>]+)?")
 _FILE_RE = re.compile(
-    r"(?<![A-Za-z0-9_])([A-Za-z0-9_./-]+\.(?:csv|tsv|md|markdown|json|jsonl|py|js|mjs|cjs|ts|tsx|jsx|css|html|htm|xml|yaml|yml|toml|sql|sh|zsh|swift|rs|go|c|h|cpp|xlsx|pdf|png|jpg|jpeg|webp|gif|txt|svg))(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])([A-Za-z0-9_./-]+\.(?:csv|tsv|md|markdown|json|jsonl|py|js|mjs|cjs|ts|tsx|jsx|vue|svelte|css|scss|sass|less|html|htm|xml|yaml|yml|toml|sql|sh|zsh|swift|rs|go|c|h|cpp|java|kt|kts|rb|php|dart|xlsx|pdf|png|jpg|jpeg|webp|gif|txt|svg))(?![A-Za-z0-9_])",
     re.I,
 )
 _ASCII_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,}|[0-9]{2,}[A-Za-z0-9_-]*")
@@ -59,8 +192,80 @@ _STOPWORDS = frozenset({
 })
 _REFINEMENT_CUES = (
     "基于", "继续", "刚才", "上面", "前面", "此前", "上一步", "延续", "接着",
-    "顺便", "再查", "进一步", "整理成", "转成", "合并到", "并入", "补一列", "补充一下", "补充一",
+    "顺便", "顺手", "再查", "进一步", "整理成", "转成", "合并到", "并入", "补一列", "补充一下", "补充一",
 )
+_SYSTEM_CONTEXT_FOOTER_RE = re.compile(r"\n\n---\n(?:延续参考对话|延续参考任务|当前聚焦上下文)：[\s\S]*$")
+_WRITE_ACTION_RE = re.compile(
+    r"修改|改一下|改下|改成|改为|改掉|改代码|写代码|改样式|修一下|修下|修复|修\s*bug|重构|实现|新增|加上|加个|加一个|补上|补个|补全|补充|补一列|"
+    r"一起设计|设计好|一并设计|顺便设计|适配|接入|删掉|去掉|移除|隐藏|替换|换成|统一成|统一改|统一一下|调整一下|调整下|优化一下|优化下|处理一下|处理下|更新一下|重写|"
+    r"合并到|并入|帮我把|顺便把|顺手把|顺便改|顺手改|顺便修|顺手修|把.{1,24}(?:改|修|调|删|去|换|统一|挪|移|加|补|设计)|"
+    r"\b(?:fix|change|modify|update|edit|refactor|implement|remove|delete|replace|unify|adjust|add)\b",
+    re.I,
+)
+_ADVICE_ONLY_RE = re.compile(
+    r"先别(?:改|动)|暂不(?:改|动)|不要(?:实际)?(?:改|动)|(?:只|仅)(?:需|想)?(?:分析|评估|讨论|建议|看看)|(?:给|提)(?:点|些|个)?建议"
+)
+_QUESTION_ONLY_RE = re.compile(
+    r"(?:是不是|是否|为什么|为啥|怎么回事|什么原因|对不对|有没有|一样吗|一致吗|正常吗|哪里不同|哪里不对|啥区别|什么区别|吗[？?]?$|呢[？?]?$|[？?]$)"
+)
+_INSPECT_QUERY_RE = re.compile(r"^(?:帮我|请)?(?:看看|看下|查一下|查查|确认一下|核对一下|对比一下|问一下|问下)")
+_DEICTIC_FOLLOWUP_RE = re.compile(
+    r"这里|这处|这个页面|这个下拉|这个按钮|这个地方|截图里|顺便|顺手|一起改|也改|再改|刚才|刚刚|上一步|继续|接着"
+)
+_NEW_TOPIC_RE = re.compile(r"另外(?:建|做|写|开|新|帮我新)|新开一个|独立(?:开|建|做)|顺便新开|另开一个|单独(?:开|做|建)")
+_GENERIC_UI_ASCII = frozenset({
+    "ui", "ux", "css", "scss", "less", "rgb", "rgba", "hsl", "hex", "px", "rem", "em",
+    "bug", "fix", "todo", "ok", "png", "jpg", "jpeg", "webp", "svg", "gif",
+})
+_HEX_COLOR_RE = re.compile(r"^[0-9a-f]{3,8}$", re.I)
+_DISTINCT_DOMAIN_NOUN_RE = re.compile(
+    r"账单|发票|支付|结算|退款|登录|注册|鉴权|权限|设置页|个人中心|报表|导出|导入|通知|邮件|日历|搜索|看板|首页|导航栏|侧边栏|页脚|定价|套餐|会员|工单|监控|日志|埋点|部署|迁移|数据库"
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_DELIVERABLE_EXTS = frozenset({"md", "markdown", "csv", "tsv", "xlsx", "pdf", "txt", "html", "htm", "json"})
+_DELIVERABLE_CREATE_RE = re.compile(
+    r"(?:并?写|生成|导出|输出|保存为?|创建|新建|整理成|写成)\s*[`'\"]?([A-Za-z0-9_./-]+\.(?:md|markdown|csv|tsv|xlsx|pdf|txt|html|htm|json))",
+    re.I,
+)
+
+
+def strip_context_footer(text: str) -> str:
+    return _SYSTEM_CONTEXT_FOOTER_RE.sub("", str(text or "")).strip()
+
+
+def is_readonly_inspection(title: str, body: str, *, flow: str = "") -> bool:
+    """Return True when the message is a read-only acceptance check / question rather than a modification."""
+    clean_flow = str(flow or "").strip().lower()
+    if clean_flow == "archive":
+        return False
+    clean_body = strip_context_footer(body)
+    clean_title = str(title or "").strip()
+    combined = f"{clean_title}\n{clean_body}".strip() if clean_title and clean_body and clean_title != clean_body else (clean_body or clean_title)
+    if not combined:
+        return False
+    if _ADVICE_ONLY_RE.search(combined):
+        return True
+    if _WRITE_ACTION_RE.search(combined):
+        return False
+    if clean_flow == "build":
+        return False
+    return bool(_QUESTION_ONLY_RE.search(combined) or _INSPECT_QUERY_RE.search(combined))
+
+
+def _has_distinct_new_deliverable(body: str, peer_files: dict[str, str]) -> bool:
+    """Return True when the prompt asks to create a new non-code deliverable absent from the peer task."""
+    for m in _DELIVERABLE_CREATE_RE.finditer(str(body or "")):
+        raw = str(m.group(1) or "").strip().strip("`'\"").lstrip("./")
+        if not raw:
+            continue
+        ext = raw.rsplit(".", 1)[-1].lower() if "." in raw else ""
+        if ext not in _DELIVERABLE_EXTS:
+            continue
+        low = raw.lower()
+        base = low.rsplit("/", 1)[-1]
+        if low not in peer_files and base not in peer_files:
+            return True
+    return False
 
 
 def _json_list(raw) -> list[str]:
@@ -73,6 +278,19 @@ def _json_list(raw) -> list[str]:
         return []
 
 
+def _split_identifier_parts(raw: str) -> list[str]:
+    """Split snake_case, kebab-case, dot-separated, and CamelCase identifiers into lowercase parts."""
+    out: list[str] = []
+    for seg in re.split(r"[_.\-/]+", str(raw or "")):
+        if not seg:
+            continue
+        for sub in _CAMEL_BOUNDARY_RE.split(seg):
+            low = sub.lower()
+            if len(low) >= 2 and low not in _STOPWORDS:
+                out.append(low)
+    return out
+
+
 def extract_signals(title: str, body: str, extra_files: list[str] | None = None) -> dict:
     """Extract normalized domains, file paths, lexical tokens, and display entities."""
     text = f"{title or ''}\n{body or ''}"
@@ -81,7 +299,7 @@ def extract_signals(title: str, body: str, extra_files: list[str] | None = None)
     for m in _DOMAIN_RE.finditer(text):
         host = m.group(1).lower().removeprefix("www.")
         # Avoid confusing filenames like foo.csv with web domains unless multi-part/tld is non-file
-        if re.search(r"\.(csv|tsv|md|py|js|ts|css|html|json|txt|png|jpg|webp|gif|pdf|xlsx|swift|sql|sh)$", host):
+        if re.search(r"\.(csv|tsv|md|py|js|ts|tsx|jsx|vue|svelte|css|scss|less|html|json|txt|png|jpg|webp|gif|pdf|xlsx|swift|sql|sh)$", host):
             continue
         if host and host not in seen_dom:
             seen_dom.add(host)
@@ -116,21 +334,19 @@ def extract_signals(title: str, body: str, extra_files: list[str] | None = None)
         _add_entity(d)
 
     for f in files:
-        base = f.rsplit("/", 1)[-1].lower()
-        tokens.add(base)
-        for seg in re.split(r"[_.\-/]+", base):
-            if len(seg) >= 2 and seg not in _STOPWORDS:
-                tokens.add(seg)
+        base = f.rsplit("/", 1)[-1]
+        tokens.add(base.lower())
+        for seg in _split_identifier_parts(base):
+            tokens.add(seg)
         _add_entity(f)
 
     for m in _ASCII_RE.finditer(text):
-        tok = m.group(0).lower()
+        raw_tok = m.group(0)
+        tok = raw_tok.lower()
         if len(tok) >= 2 and tok not in _STOPWORDS:
             tokens.add(tok)
-            if "-" in tok or "_" in tok:
-                for sub in re.split(r"[-_]+", tok):
-                    if len(sub) >= 2 and sub not in _STOPWORDS:
-                        tokens.add(sub)
+            for sub in _split_identifier_parts(raw_tok):
+                tokens.add(sub)
             _add_entity(tok)
 
     for run in _HAN_RE.findall(text):
@@ -183,6 +399,30 @@ def extract_findings(text: str, live_summary: str = "") -> tuple[str, str]:
     return findings, open_q
 
 
+def _recent_turn_snippets(db, tid: str, *, limit: int = 2) -> str:
+    """Pull latest user turns/materials so long multi-round tasks keep their current focus in context cards."""
+    evs = rows(
+        db,
+        "SELECT kind, body FROM events WHERE task=? AND kind IN ('turn_user','material') ORDER BY id DESC LIMIT ?",
+        (tid, limit),
+    )
+    parts: list[str] = []
+    for ev in reversed(evs):
+        raw = str(ev.get("body") or "").strip()
+        if not raw:
+            continue
+        if ev.get("kind") == "turn_user":
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    raw = str(parsed.get("prompt") or "").strip()
+            except (ValueError, TypeError):
+                pass
+        if raw:
+            parts.append(strip_context_footer(raw)[:320])
+    return "\n".join(parts)
+
+
 def _compute_card_payload(db, tid: str, *, live_summary: str = "") -> dict | None:
     row = db.execute(
         """SELECT t.id,t.line,t.status,t.stage,t.updated,c.title,c.body,c.goal,c.flow,c.agent
@@ -193,11 +433,13 @@ def _compute_card_payload(db, tid: str, *, live_summary: str = "") -> dict | Non
         return None
     art_rows = rows(db, "SELECT rel_path, name, kind FROM task_artifacts WHERE task=? ORDER BY updated DESC LIMIT 20", (tid,))
     extra_files = [a["rel_path"] for a in art_rows]
-    sigs = extract_signals(row["title"], row["body"], extra_files=extra_files)
+    recent_turns = _recent_turn_snippets(db, tid, limit=2)
     deliv = db.execute("SELECT body FROM deliveries WHERE task=?", (tid,)).fetchone()
     step = db.execute("SELECT output FROM steps WHERE task=? ORDER BY stage DESC LIMIT 1", (tid,)).fetchone()
     body_text = (deliv["body"] if deliv else "") or (step["output"] if step else "")
     findings, open_q = extract_findings(body_text, live_summary=live_summary)
+    sig_body = "\n".join(x for x in (row["body"], recent_turns, findings, live_summary) if x)
+    sigs = extract_signals(row["title"], sig_body, extra_files=extra_files)
     card_status = "done" if row["status"] == "done" else "active"
     return {
         "task": tid,
@@ -217,6 +459,15 @@ def upsert_context_card(db, tid: str, *, live_summary: str = "") -> dict | None:
     card = _compute_card_payload(db, tid, live_summary=live_summary)
     if not card:
         return None
+    existing = db.execute("SELECT touched_files_json FROM task_context_cards WHERE task=?", (tid,)).fetchone()
+    merged_files: list[str] = []
+    seen_f: set[str] = set()
+    for fp in [*(card.get("touched_files") or []), *(_json_list(existing["touched_files_json"]) if existing else [])]:
+        low = str(fp or "").strip().lower()
+        if low and low not in seen_f:
+            seen_f.add(low)
+            merged_files.append(str(fp).strip())
+    card["touched_files"] = merged_files[:24]
     stamp = now()
     db.execute(
         """INSERT INTO task_context_cards(task,line,goal,intent,entities_json,touched_files_json,findings,open_questions,status,updated)
@@ -333,18 +584,21 @@ def analyze_routing(
         (clean_line, clean_excl, clean_excl, stamp - 86400),
     )
     peers = [p for p in peers if not is_quick_request(p.get("title") or "", p.get("body") or "", target=p.get("target") or "")]
-    sigs_b = extract_signals(title, body)
+    clean_body = strip_context_footer(body)
+    sigs_b = extract_signals(title, clean_body)
     b_tok = sigs_b["tokens"]
     b_files = _norm_file_keys(sigs_b["files"])
-    low_text = f"{title or ''}\n{body or ''}".lower()
+    low_text = f"{title or ''}\n{clean_body}".lower()
     refinement_cue = any(cue in low_text for cue in _REFINEMENT_CUES)
 
     from . import line_context
     line_ctx = line_context.get_line_context(db, clean_line)
-    serial_root_guard = bool(
-        line_ctx.get("root_path")
-        and line_ctx.get("path_exists")
-        and line_ctx.get("git_mode") == "serial"
+    has_local_repo = bool(line_ctx.get("root_path") and line_ctx.get("path_exists"))
+    serial_root_guard = bool(has_local_repo and line_ctx.get("git_mode") == "serial")
+    b_readonly = is_readonly_inspection(title, clean_body, flow=flow)
+    b_is_write = (not b_readonly) and (
+        str(flow or "").strip().lower() == "build"
+        or bool(_WRITE_ACTION_RE.search(f"{title or ''}\n{clean_body}"))
     )
 
     b_project_target = ""
@@ -358,7 +612,9 @@ def analyze_routing(
         card = get_context_card(db, p["id"])
         findings = (card.get("findings") if card else "") or ""
         p_files_raw = (card["touched_files"] if card else [])
-        sigs_a = extract_signals(p["title"], f"{p['body'] or ''}\n{findings}", extra_files=p_files_raw)
+        recent_turns = _recent_turn_snippets(db, p["id"], limit=2)
+        peer_body_all = "\n".join(x for x in (p.get("body") or "", recent_turns, findings) if x)
+        sigs_a = extract_signals(p["title"], peer_body_all, extra_files=p_files_raw)
         a_tok = sigs_a["tokens"]
         shared = sorted(a_tok & b_tok)
         shared_display = [x for x in sigs_b["entities"] if x.lower() in (a_tok & b_tok)][:6]
@@ -378,6 +634,23 @@ def analyze_routing(
         elif ascii_shared and len(shared) >= 2:
             entity_score = min(1.0, entity_score + 0.08)
 
+        # Feature/title anchor match prevents long-body Chinese n-grams from diluting exact topic hits.
+        title_clean = str(p.get("title") or "").strip().lower()
+        title_bonus = 0.0
+        if len(title_clean) >= 4 and title_clean in low_text:
+            title_bonus = 0.34
+        else:
+            a_title_tok = extract_signals(p.get("title") or "", "")["tokens"]
+            if a_title_tok:
+                t_shared = a_title_tok & b_tok
+                t_hit = len(t_shared) / len(a_title_tok)
+                if t_hit >= 0.7 and len(t_shared) >= 2:
+                    title_bonus = 0.28
+                elif t_hit >= 0.5 and len(t_shared) >= 2:
+                    title_bonus = 0.16
+        if title_bonus > 0:
+            entity_score = min(1.0, entity_score + title_bonus)
+
         a_files = _norm_file_keys(sigs_a["files"] + p_files_raw)
         file_overlap_keys = set(a_files.keys()) & set(b_files.keys())
         if file_overlap_keys:
@@ -393,21 +666,49 @@ def analyze_routing(
         cue_bonus = (0.20 if (refinement_cue and (shared or goal_bonus > 0)) else 0.0)
         score = round(min(1.0, entity_score + goal_bonus + cue_bonus), 3)
 
+        # Separate write-conflict probability (0.0 for readonly/done, high for shared files/module/serial lock).
+        a_is_write = (p.get("flow") == "build") or bool(_WRITE_ACTION_RE.search(f"{p.get('title') or ''}\n{peer_body_all}"))
+        distinct_deliverable = _has_distinct_new_deliverable(clean_body, a_files)
+        explicit_disjoint_files = bool(b_files and a_files and not file_overlap_keys and not serial_root_guard)
+        conflict_score = 0.0
+        if is_peer_active and not b_readonly:
+            if file_overlap_keys:
+                conflict_score = max(conflict_score, 0.90)
+            if b_project_target and p["target"] == b_project_target:
+                conflict_score = max(conflict_score, 0.85)
+            if serial_root_guard and (p.get("flow") == "build" or flow == "build"):
+                conflict_score = max(conflict_score, 0.78)
+            if b_is_write and a_is_write and score >= 0.48 and not distinct_deliverable:
+                if explicit_disjoint_files:
+                    # Both tasks explicitly name non-overlapping files in a non-serial repo -> low write conflict.
+                    conflict_score = max(conflict_score, 0.22)
+                else:
+                    conflict_score = max(conflict_score, round(min(0.84, 0.42 + 0.48 * score), 3))
+            elif b_is_write and a_is_write and has_local_repo:
+                conflict_score = max(conflict_score, 0.08)
+        conflict_score = round(conflict_score, 3)
+
         if score < 0.16 and not conflicts and not goal_bonus:
             continue
 
+        stage_info = classify_task_stage(db, p["id"], str(p.get("flow") or "brief"), int(p.get("stage") or 0), str(p.get("status") or ""))
         matches.append({
             "id": p["id"],
             "title": p["title"],
             "status": p["status"],
+            "flow": p.get("flow") or "brief",
             "agent": p["agent"],
             "stage": int(p["stage"] or 0),
+            "stage_info": stage_info,
             "updated": int(p["updated"] or 0),
             "findings": findings[:220],
             "touched_files": (card["touched_files"] if card else sigs_a["files"])[:8],
             "shared_entities": shared_display,
             "conflicts": conflicts,
+            "explicit_disjoint_files": explicit_disjoint_files,
             "score": score,
+            "relevance_score": score,
+            "conflict_score": conflict_score,
             "entity_score": round(entity_score, 3),
         })
 
@@ -425,6 +726,8 @@ def analyze_routing(
         return {
             "decision": "independent",
             "score": top["score"] if top else 0.0,
+            "relevance_score": top["relevance_score"] if top else 0.0,
+            "conflict_score": top["conflict_score"] if top else 0.0,
             "explanation": "未检测到高关联或文件冲突，可独立新建工位并行执行。",
             "recommended_agent": "",
             "top_match": None,
@@ -454,11 +757,331 @@ def analyze_routing(
     return {
         "decision": decision,
         "score": top["score"],
+        "relevance_score": top["relevance_score"],
+        "conflict_score": top["conflict_score"],
         "explanation": explanation,
         "recommended_agent": rec_agent,
         "top_match": top,
         "matches": matches[:3],
         "conflicts": top["conflicts"],
+    }
+
+
+def _has_unrelated_scope_anchor(
+    clean_title: str,
+    clean_body: str,
+    peer_text: str,
+    peer_tokens: set[str],
+    peer_files: dict[str, str],
+) -> bool:
+    """Return True when the incoming prompt names a distinct module/file/page absent from the peer task.
+
+    Prevents blunt same-project merging when an elliptical cue like "顺手/这里" is used on an unrelated feature.
+    """
+    combined = f"{clean_title}\n{clean_body}".strip()
+    b_sigs = extract_signals(clean_title, clean_body)
+    for f in b_sigs["files"]:
+        low = f.lower()
+        base = low.rsplit("/", 1)[-1]
+        if low not in peer_files and base not in peer_files:
+            return True
+    for m in _ASCII_RE.finditer(combined):
+        raw = m.group(0)
+        low = raw.lower()
+        if len(low) < 3 or low in _STOPWORDS or low in _GENERIC_UI_ASCII or _HEX_COLOR_RE.fullmatch(low) or low.isdigit():
+            continue
+        parts = _split_identifier_parts(raw) or [low]
+        if low not in peer_tokens and not any(part in peer_tokens for part in parts):
+            return True
+    peer_low = str(peer_text or "").lower()
+    for m in _DISTINCT_DOMAIN_NOUN_RE.finditer(combined):
+        noun = m.group(0)
+        if noun not in peer_low:
+            return True
+    return False
+
+
+def decide_silent_routing(
+    db,
+    line: str,
+    title: str,
+    body: str,
+    *,
+    goal: str = "",
+    flow: str = "brief",
+    agent: str = "auto",
+    target: str = "",
+    available_agents: set[str] | None = None,
+) -> dict:
+    """Decide silent routing action using two explicit dimensions: relevance_score x conflict_score.
+
+    1. Read-only acceptance questions (conflict_score = 0) NEVER merge or block; they run fast
+       independently with automatic `context_ref` injection when related.
+    2. High relevance + high write-conflict probability on an in-flight task silently merges into
+       its next-round queue/context instead of spawning concurrent writers.
+    3. Distinct tasks/deliverables with high write-conflict probability (shared file / serial repo)
+       never merge contexts; they auto-sequence (`waiting`, `dep:<peer_id>`).
+    4. Same-project tasks on different modules with low relevance & low conflict run independently.
+    """
+    clean_flow = str(flow or "").strip().lower() or "brief"
+    clean_body = strip_context_footer(body)
+    clean_title = str(title or "").strip()
+    if clean_flow in ("quick", "archive") or str(target or "").strip() or is_quick_request(clean_title, clean_body, target=target):
+        return {
+            "action": "independent",
+            "preview": None,
+            "target": None,
+            "relevance_score": 0.0,
+            "conflict_score": 0.0,
+            "reason": "",
+        }
+
+    preview = analyze_routing(
+        db,
+        line,
+        clean_title,
+        clean_body,
+        goal=goal,
+        flow=clean_flow,
+        agent=agent,
+        target=target,
+        available_agents=available_agents,
+    )
+    top = preview.get("top_match")
+    readonly = is_readonly_inspection(clean_title, clean_body, flow=clean_flow)
+    combined_text = f"{clean_title}\n{clean_body}".strip()
+    b_is_write = (not readonly) and (clean_flow == "build" or bool(_WRITE_ACTION_RE.search(combined_text)))
+    in_flight_statuses = ("running", "queued", "publishing")
+    explicit_new_topic = bool(_NEW_TOPIC_RE.search(combined_text))
+
+    if readonly:
+        if top and float(top.get("relevance_score") or 0.0) >= 0.24:
+            return {
+                "action": "parallel_shared",
+                "preview": preview,
+                "target": top,
+                "relevance_score": float(top.get("relevance_score") or 0.0),
+                "conflict_score": 0.0,
+                "reason": "只读验收/提问独立快跑，并自动注入关联任务上下文",
+            }
+        if _DEICTIC_FOLLOWUP_RE.search(combined_text) and not explicit_new_topic:
+            active_rows = rows(
+                db,
+                """SELECT t.id, t.status, c.title, c.body, c.flow, c.agent
+                   FROM tasks t JOIN candidates c ON c.id=t.id
+                   WHERE t.line=? AND t.status IN ('running','publishing')
+                     AND c.flow != 'quick'
+                     AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:task:'||t.id)
+                     AND t.updated >= ?
+                   ORDER BY t.updated DESC LIMIT 2""",
+                (str(line or "").strip() or "personal", now() - 1800),
+            )
+            if len(active_rows) == 1:
+                p0 = active_rows[0]
+                card0 = get_context_card(db, p0["id"])
+                p0_files = _norm_file_keys((card0.get("touched_files") if card0 else []) or [])
+                p0_text = "\n".join(x for x in (p0["title"], p0["body"], _recent_turn_snippets(db, p0["id"], limit=2)) if x)
+                p0_tok = extract_signals(p0["title"], p0_text, extra_files=list(p0_files.values()))["tokens"]
+                if not _has_unrelated_scope_anchor(clean_title, clean_body, p0_text, p0_tok, p0_files):
+                    return {
+                        "action": "parallel_shared",
+                        "preview": preview,
+                        "target": {
+                            "id": p0["id"],
+                            "title": p0["title"],
+                            "status": p0["status"],
+                            "flow": p0["flow"],
+                            "agent": p0["agent"],
+                            "shared_entities": [],
+                            "conflicts": [],
+                        },
+                        "relevance_score": 0.45,
+                        "conflict_score": 0.0,
+                        "reason": "只读验收/提问独立快跑，并自动注入进行中任务上下文",
+                    }
+        return {
+            "action": "independent",
+            "preview": preview,
+            "target": None,
+            "relevance_score": float(preview.get("relevance_score") or 0.0),
+            "conflict_score": 0.0,
+            "reason": "",
+        }
+
+    def _stage_merge_mode(peer_dict: dict) -> tuple[str, dict, str]:
+        st_info = peer_dict.get("stage_info") or classify_task_stage(
+            db,
+            str(peer_dict.get("id") or ""),
+            str(peer_dict.get("flow") or "brief"),
+            int(peer_dict.get("stage") or 0),
+            str(peer_dict.get("status") or ""),
+        )
+        bkt = str(st_info.get("phase_bucket") or "executing")
+        sname = str(st_info.get("stage_name") or "当前阶段")
+        nname = str(st_info.get("next_stage_name") or "后续阶段")
+        title_p = str(peer_dict.get("title") or peer_dict.get("id") or "")
+        if bkt in ("not_started", "planning"):
+            return (
+                "co_design",
+                st_info,
+                f"主任务「{title_p}」尚在「{sname}」阶段（未开始写代码），已协同汇入「{nname if peer_dict.get('status') == 'running' else sname}」一起设计研发",
+            )
+        if bkt == "executing":
+            return (
+                "mid_exec",
+                st_info,
+                f"主任务「{title_p}」正在「{sname}」阶段，已作为研发中段插话同步，将在收尾前合并补改后再统一进验收",
+            )
+        return (
+            "tail_followup",
+            st_info,
+            f"主任务「{title_p}」已进入「{sname}」阶段，为避免打断验收已排在验收后续跑队列，本轮通过后自动续跑",
+        )
+
+    if top and top.get("status") in in_flight_statuses and not explicit_new_topic:
+        peer_files = _norm_file_keys(top.get("touched_files") or [])
+        distinct_deliverable = _has_distinct_new_deliverable(clean_body, peer_files)
+        rel_score = float(top.get("relevance_score") or top.get("score") or 0.0)
+        conf_score = float(top.get("conflict_score") or 0.0)
+        disjoint = bool(top.get("explicit_disjoint_files"))
+        st_info = top.get("stage_info") or classify_task_stage(
+            db, str(top["id"]), str(top.get("flow") or "brief"), int(top.get("stage") or 0), str(top.get("status") or "")
+        )
+        phase_bucket = str(st_info.get("phase_bucket") or "executing")
+
+        if not distinct_deliverable and b_is_write:
+            # Smart non-conflicting parallel branch: host already coding/reviewing AND incoming task explicitly edits disjoint files
+            if disjoint and conf_score < 0.40 and rel_score >= 0.48 and phase_bucket in ("executing", "reviewing"):
+                return {
+                    "action": "parallel_shared",
+                    "integration_mode": "parallel_branch",
+                    "attach_to_parent": True,
+                    "anchor_stage_idx": int(st_info.get("stage_idx") or 0),
+                    "stage_info": st_info,
+                    "preview": preview,
+                    "target": top,
+                    "relevance_score": rel_score,
+                    "conflict_score": conf_score,
+                    "reason": f"与进行中任务「{top['title']}」同主题但改动文件无交集（低写冲突），已开并行分支独立推进与自验收",
+                }
+            should_merge = False
+            if phase_bucket in ("not_started", "planning") and rel_score >= 0.52 and conf_score < 0.55 and disjoint:
+                # Host hasn't started coding yet -> co-design together even if files are disjoint!
+                should_merge = True
+            elif preview.get("decision") == "merge_into" and rel_score >= 0.58 and (conf_score >= 0.45 or not disjoint):
+                should_merge = True
+            elif rel_score >= 0.52 and conf_score >= 0.55:
+                should_merge = True
+            if should_merge:
+                imode, st_meta, imode_reason = _stage_merge_mode(top)
+                return {
+                    "action": "merge_into",
+                    "integration_mode": imode,
+                    "stage_info": st_meta,
+                    "preview": preview,
+                    "target": top,
+                    "relevance_score": rel_score,
+                    "conflict_score": conf_score,
+                    "reason": imode_reason,
+                }
+
+    # Strictly guarded elliptical deictic follow-up (e.g. screenshot + "这里主题色不对，顺手一起改一下")
+    # Never triggers if the prompt names an unrelated module, file, or page absent from the running task.
+    if (
+        b_is_write
+        and _DEICTIC_FOLLOWUP_RE.search(combined_text)
+        and not explicit_new_topic
+    ):
+        clean_line = str(line or "").strip() or "personal"
+        active_builds = rows(
+            db,
+            """SELECT t.id, t.status, t.stage, c.title, c.body, c.flow, c.agent
+               FROM tasks t JOIN candidates c ON c.id=t.id
+               WHERE t.line=? AND t.status IN ('running','publishing')
+                 AND c.flow = 'build'
+                 AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:task:'||t.id)
+                 AND t.updated >= ?
+               ORDER BY t.updated DESC LIMIT 2""",
+            (clean_line, now() - 1800),
+        )
+        if len(active_builds) == 1:
+            p0 = active_builds[0]
+            card0 = get_context_card(db, p0["id"])
+            peer_files0 = _norm_file_keys((card0.get("touched_files") if card0 else []) or [])
+            p0_text = "\n".join(x for x in (p0["title"], p0["body"], _recent_turn_snippets(db, p0["id"], limit=2), (card0.get("findings") if card0 else "")) if x)
+            p0_tok = extract_signals(p0["title"], p0_text, extra_files=list(peer_files0.values()))["tokens"]
+            if (
+                not _has_distinct_new_deliverable(clean_body, peer_files0)
+                and not _has_unrelated_scope_anchor(clean_title, clean_body, p0_text, p0_tok, peer_files0)
+            ):
+                p0_dict = {
+                    "id": p0["id"],
+                    "title": p0["title"],
+                    "status": p0["status"],
+                    "flow": p0["flow"],
+                    "agent": p0["agent"],
+                    "stage": int(p0.get("stage") or 0),
+                    "shared_entities": [],
+                    "conflicts": [],
+                }
+                imode, st_meta, imode_reason = _stage_merge_mode(p0_dict)
+                return {
+                    "action": "merge_into",
+                    "integration_mode": imode,
+                    "stage_info": st_meta,
+                    "preview": preview,
+                    "target": p0_dict,
+                    "relevance_score": 0.62,
+                    "conflict_score": 0.68,
+                    "reason": imode_reason,
+                }
+
+    if (
+        top
+        and top.get("status") in ("running", "queued", "publishing", "waiting")
+        and (
+            preview.get("decision") == "sequence_conflict"
+            or (bool(top.get("conflicts")) and float(top.get("conflict_score") or 0.0) >= 0.70)
+        )
+    ):
+        rel_seq = float(top.get("relevance_score") or top.get("score") or 0.0)
+        return {
+            "action": "sequence_conflict",
+            "integration_mode": "sequence_wait",
+            "attach_to_parent": bool(rel_seq >= 0.30),
+            "anchor_stage_idx": int((top.get("stage_info") or {}).get("total_stages") or 4),
+            "stage_info": top.get("stage_info"),
+            "preview": preview,
+            "target": top,
+            "relevance_score": rel_seq,
+            "conflict_score": float(top.get("conflict_score") or 0.0),
+            "reason": preview.get("explanation") or "存在文件或目录冲突，自动排在前置任务完成后接续",
+        }
+
+    if top and float(top.get("relevance_score") or preview.get("score") or 0.0) >= 0.30 and preview.get("decision") in ("parallel_shared", "merge_into"):
+        rel_par = float(top.get("relevance_score") or preview.get("score") or 0.0)
+        st_info_p = top.get("stage_info") or {}
+        attach_par = bool(b_is_write and top.get("status") in in_flight_statuses and rel_par >= 0.45 and float(top.get("conflict_score") or 0.0) < 0.45)
+        return {
+            "action": "parallel_shared",
+            "integration_mode": "parallel_branch" if attach_par else "context_ref",
+            "attach_to_parent": attach_par,
+            "anchor_stage_idx": int(st_info_p.get("stage_idx") or 0),
+            "stage_info": st_info_p,
+            "preview": preview,
+            "target": top,
+            "relevance_score": rel_par,
+            "conflict_score": float(top.get("conflict_score") or 0.0),
+            "reason": "与主任务同主题且无写冲突，已并行推进并自动共享上下文" if attach_par else "自动关联同线相关上下文",
+        }
+
+    return {
+        "action": "independent",
+        "preview": preview,
+        "target": None,
+        "relevance_score": float(preview.get("relevance_score") or 0.0),
+        "conflict_score": float(preview.get("conflict_score") or 0.0),
+        "reason": "",
     }
 
 
@@ -515,18 +1138,51 @@ def merge_into_task(
     line: str,
     body: str,
     *,
+    title: str = "",
     attachments=None,
     exec_mode: str = "",
     agent: str = "",
+    source: str = "",
+    integration_mode: str = "",
+    reason: str = "",
 ) -> dict:
-    """Merge a follow-up request directly into an active or done same-line task."""
+    """Merge a follow-up request directly into an active or done same-line task with stage-aware placement."""
+    from . import task_queue
+
     t = one(db, "SELECT * FROM tasks WHERE id=?", (target_id,))
     c = one(db, "SELECT * FROM candidates WHERE id=?", (target_id,))
     if t["line"] != line or c["line"] != line:
         raise Problem("默认按组织线隔离，不可并入其他组织线的任务", 403)
     clean_body = str(body or "").strip()
+    if not clean_body and attachments:
+        clean_body = "结合附带文件与图片继续处理"
     if not clean_body:
         raise Problem("补充指令不能为空")
+
+    stage_info = classify_task_stage(db, target_id, str(c.get("flow") or "brief"), int(t.get("stage") or 0), str(t.get("status") or ""))
+    phase_bucket = stage_info["phase_bucket"]
+    eff_imode = str(integration_mode or "").strip().lower()
+    if eff_imode not in ("co_design", "mid_exec", "tail_followup"):
+        if phase_bucket in ("not_started", "planning"):
+            eff_imode = "co_design"
+        elif phase_bucket == "executing":
+            eff_imode = "mid_exec"
+        else:
+            eff_imode = "tail_followup"
+
+    clean_title = str(title or "").strip()
+    if not clean_title:
+        first_ln = next((ln.strip() for ln in clean_body.splitlines() if ln.strip()), "")
+        clean_title = first_ln[:64] or "补充协同要求"
+    eff_reason = str(reason or "").strip()
+    if not eff_reason:
+        if eff_imode == "co_design":
+            eff_reason = f"主任务尚在「{stage_info['stage_name']}」阶段，已提前协同汇入同一轮设计研发"
+        elif eff_imode == "mid_exec":
+            eff_reason = f"主任务正在「{stage_info['stage_name']}」阶段，将在收尾前先合并补改再统一验收"
+        else:
+            eff_reason = f"主任务已进入「{stage_info['stage_name']}」，排在验收通过后自动续跑"
+
     if t["status"] == "done":
         res = continue_task(
             db,
@@ -539,8 +1195,87 @@ def merge_into_task(
                 "revision": t["revision"],
             },
         )
+        m_item = task_queue.record_merged_item(
+            db,
+            target_id,
+            title=clean_title,
+            body=clean_body,
+            integration_mode="tail_followup",
+            target_stage_idx=stage_info["total_stages"],
+            target_stage_name=f"第 {res['round']} 轮续跑",
+            status="running",
+            source=source or "merge",
+            reason=eff_reason,
+            attachment_ids=attachments if isinstance(attachments, list) else None,
+            round_num=res["round"],
+        )
         upsert_context_card(db, target_id)
-        return {"id": target_id, "merged": True, "mode": "followup", "round": res["round"]}
+        return {
+            "id": target_id,
+            "merged": True,
+            "mode": "followup",
+            "integration_mode": "tail_followup",
+            "stage_bucket": phase_bucket,
+            "target_stage_idx": m_item["target_stage_idx"],
+            "target_stage_name": m_item["target_stage_name"],
+            "merged_item_id": m_item["id"],
+            "round": res["round"],
+            "target_title": c["title"],
+            "target_status": "done",
+        }
+
+    if t["status"] in ("running", "publishing"):
+        if eff_imode == "co_design":
+            t_sidx = min(stage_info["stage_idx"] + 1, max(0, stage_info["total_stages"] - 1))
+            t_sname = stage_info["phases"][t_sidx] if t_sidx < len(stage_info["phases"]) else stage_info["next_stage_name"]
+        elif eff_imode == "mid_exec":
+            t_sidx = stage_info["stage_idx"]
+            t_sname = stage_info["stage_name"]
+        else:
+            t_sidx = stage_info["total_stages"]
+            t_sname = "验收后续跑"
+
+        q_items = task_queue.enqueue_message(
+            db,
+            target_id,
+            clean_body,
+            attachment_ids=attachments if isinstance(attachments, list) else None,
+            source=source or "merge",
+            integration_mode=eff_imode,
+            title=clean_title,
+            target_stage_idx=t_sidx,
+            reason=eff_reason,
+        )
+        q_last_id = str(q_items[-1].get("id") or "") if q_items else ""
+        m_item = task_queue.record_merged_item(
+            db,
+            target_id,
+            title=clean_title,
+            body=clean_body,
+            integration_mode=eff_imode,
+            target_stage_idx=t_sidx,
+            target_stage_name=t_sname,
+            status="waiting",
+            queue_item_id=q_last_id,
+            source=source or "merge",
+            reason=eff_reason,
+            attachment_ids=attachments if isinstance(attachments, list) else None,
+        )
+        db.execute("DELETE FROM meta WHERE key=?", ("archive:task:" + target_id,))
+        upsert_context_card(db, target_id)
+        return {
+            "id": target_id,
+            "merged": True,
+            "mode": "queued",
+            "integration_mode": eff_imode,
+            "stage_bucket": phase_bucket,
+            "target_stage_idx": t_sidx,
+            "target_stage_name": t_sname,
+            "merged_item_id": m_item["id"],
+            "queue_size": len(q_items),
+            "target_title": c["title"],
+            "target_status": t["status"],
+        }
 
     added_atts = []
     if attachments:
@@ -550,17 +1285,47 @@ def merge_into_task(
     if added_atts and ev_id:
         from . import uploads
         uploads.bind_message_attachments(db, "event_attachments", ev_id, added_atts)
+    m_item = task_queue.record_merged_item(
+        db,
+        target_id,
+        title=clean_title,
+        body=clean_body,
+        integration_mode=eff_imode,
+        target_stage_idx=stage_info["stage_idx"],
+        target_stage_name=stage_info["stage_name"],
+        status="running" if t["status"] == "queued" else "waiting",
+        source=source or "merge",
+        reason=eff_reason,
+        attachment_ids=attachments if isinstance(attachments, list) else None,
+    )
     db.execute("DELETE FROM meta WHERE key=?", ("archive:task:" + target_id,))
     stamp = now()
     if t["status"] in ("paused", "waiting", "blocked"):
+        db.execute("DELETE FROM meta WHERE key IN (?, ?)", ("task_question:" + target_id, "takeover:" + target_id))
         db.execute(
             "UPDATE tasks SET status='queued',reason='',wake=0,lease='',expires=0,tries=0,updated=? WHERE id=?",
             (stamp, target_id),
         )
+        try:
+            from . import work_tracks
+            work_tracks.auto_sync_entity(db, "task", target_id)
+        except Exception:
+            pass
     else:
         db.execute("UPDATE tasks SET updated=? WHERE id=?", (stamp, target_id))
     upsert_context_card(db, target_id)
-    return {"id": target_id, "merged": True, "mode": "supplement"}
+    return {
+        "id": target_id,
+        "merged": True,
+        "mode": "supplement",
+        "integration_mode": eff_imode,
+        "stage_bucket": phase_bucket,
+        "target_stage_idx": stage_info["stage_idx"],
+        "target_stage_name": stage_info["stage_name"],
+        "merged_item_id": m_item["id"],
+        "target_title": c["title"],
+        "target_status": t["status"],
+    }
 
 
 def build_peer_contexts(db, tid: str) -> list[dict]:
@@ -659,6 +1424,11 @@ def on_task_finished(db, tid: str) -> list[str]:
         if changed:
             create_link(db, line, wid, tid, "context_ref", score=1.0, reason="前置依赖已完成，自动注入工作上下文")
             event(db, wid, "collab_wake", f"前置任务 {tid} 已完成，自动唤醒并注入其工作产物")
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", wid)
+            except Exception:
+                pass
             woken.append(wid)
     return woken
 

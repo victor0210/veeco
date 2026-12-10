@@ -137,7 +137,7 @@ function _dbgWaterfallSvg(stage, maxMs) {
 
 function _dbgRenderDetailPane(rep) {
   if (debugPanelState.loadingTask && !rep) {
-    return `<div class="dbg-empty-pane"><p class="hint">正在加载任务耗时与路由明细…</p></div>`;
+    return `<div class="dbg-empty-pane"><p class="hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载任务耗时与路由明细…</span></p></div>`;
   }
   if (!rep) {
     return `<div class="dbg-empty-pane"><h3>选择一个任务查看耗时拆解</h3><p class="hint">左侧列表展示了最近执行任务；点击任意一条可查看阶段瀑布图、冷启动等待、知识库相关性命中/跳过原因与瓶颈诊断。</p></div>`;
@@ -393,7 +393,7 @@ function debugPanelView() {
           ${it.top_issue ? `<div class="dbg-task-issue is-${esc(sev || 'info')}"><span class="dbg-sev-dot is-${esc(sev || 'info')}" aria-hidden="true"></span><span class="truncate">${esc(it.top_issue)}</span></div>` : ''}
         </button>`;
       }).join('')
-    : `<div class="dbg-empty-list"><p class="hint">${debugPanelState.loading ? '正在采集流水线数据…' : '当前筛选下暂无任务记录'}</p></div>`;
+    : `<div class="dbg-empty-list"><p class="hint${debugPanelState.loading ? ' ap-loading-inline' : ''}">${debugPanelState.loading ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在采集流水线数据…</span>' : '当前筛选下暂无任务记录'}</p></div>`;
 
   return `<section class="page-pad dbg-shell">
     <div class="dbg-mobile-head mobile-only">

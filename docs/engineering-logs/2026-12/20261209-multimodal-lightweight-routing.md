@@ -1,0 +1,34 @@
+# 2026-12-09 · 轻量化图文多模态智能调度层（项目上下文 + 最低思考同引擎直跑）
+
+- **背景与设计目标**：
+  - 既有调度由「分配前项目路由（`workbench/line_routing.py`）+ 流程推断（`infer_flow`）+ 自适应档位（`smart_routing.classify_dispatch_tier`）+ 静默协作合并（`collab.decide_silent_routing`）」组成，但在模糊描述或带截图输入下过度依赖关键词/正则匹配，且未把已录入的项目上下文（指令、仓库文档摘要、目标、知识库、近期任务）与图文信息交给当前选中引擎统一判别。
+  - 按「硬信号秒过 + 模糊/含图走图文模型调度」与「严格复用当前选中同一引擎（CLI 亦禁工具 + 最低思考直跑）」策略升级轻量化调度层。
+- **核心改动**：
+  - **富项目上下文与轻量化图文调度**（`workbench/line_routing.py`）：
+    - 在 `_build_project_profiles()` 与 `_build_project_catalog_for_llm()` 中汇总各项目线已录入的 `instructions`、仓库文档摘要（`README.md` / `AGENTS.md` / `CLAUDE.md` / `package.json`）、`goals`、`knowledge_sources`（修正为真实表字段 `name`/`locator`/`substr(content, 1, 240)` 且仅纳 `enabled=1`，消除原先查询不存在列 `title`/`uri` 导致的静默缺失）、项目绑定 `bot_habits` 习惯说明与近期任务标题；知识源/目标/习惯变更时同步调用 `line_routing.invalidate_cache()`；
+    - 保留硬信号 0ms 短路（项目名、唯一标识段、仓库目录/文件路径、文本工作习惯；含图输入仅对强显式项目/路径/文件短路，避免关键词习惯劫持跨项目截图）；采用最长优先字符区间占位的精确项目名与标识段匹配，避免前缀重名项目（如 `veeco-operations` 与 `veeco`、`demo-core` 与 `demo-ops`）互相误撞导致硬信号退化；
+    - 新增 `_resolve_routing_engine()` 与 `_run_cli_line_routing()`，严格沿用当前选中引擎（`model:*` / `codex` / `claude` / `antigravity` / `gemini` / `cli:*` / `route:*`）并在最低思考级别直跑：
+      - API 提供方：Anthropic / Gemini 强制 `_effort="none"` + `_thinking_budget=0`（400 时阶梯回退至 `128`），OpenAI 协议强制 `_effort="minimal"` + `_thinking_budget=0`（400 时阶梯回退至 `"low"`）；
+      - Antigravity CLI：走常驻 ACP `quick` 通道，强制 `no_tools=True`、`effort="low"`、`prefer_fast_model=False`（保持当前所选模型本身并下探至 `-low` 档位）并透传原生 `image_blocks`；
+      - Codex CLI：使用 `disable_tools=True` 隔离 `CODEX_HOME`（关闭 `shell_tool` 与 MCP）+ `effort="low"` + 原生 `localImage`；
+      - Claude Code CLI：强制 `--tools ""`、`--effort low`（不支持 `--effort` 时自动无感回退一次）、`--strict-mcp-config`、`--no-session-persistence`，并传入紧凑 `--system-prompt` 跳过默认巨型系统提示词（实测耗时从 11.6s 降至 4.8s）；
+    - 多模态/语义模型高置信度判断（`>= 0.75`，含 `personal`）压制非硬信号的词项/聚焦噪声（含图输入时亦同步压制纯文本习惯+词频叠加噪声，防跨项目截图被文本习惯劫持）；模型明确返回 `uncertain` 且缺乏硬信号/改派记忆时，即使存在词法/聚焦软分也强制降级触发 10s 倒计时候选确认条，防静默误派；
+    - 单次轻量化调度同时输出 `line`、`suggested_flow`（含 `debug`/`chat` 等常见同义词规范化）、`suggested_tier` 与 `suggested_domain`，并具备 30s 短缓存、CLI 22s 冷启动预算；原生识图超时/失败，或原生识图失败降级为盲态纯文本 `uncertain` 时，均自动触发本地 OCR 兜底。
+  - **三端链路贯通**（`workbench/acp_client.py`、`workbench/codex_client.py`、`workbench/providers.py`、`workbench/server.py`、`workbench/bot_hub.py`、`workbench/agent_core.py`、`workbench/smart_routing.py`、`workbench/store.py`、`static/app.js`）：
+    - `acp_client.py` 支持 `no_tools`、`image_blocks`、`-max`/`-xhigh`/`-high`/`-medium` -> `-low` 模型档位回落，以及无后缀模型仍下发 `thought_level="low"`；
+    - `codex_client.py` 支持 `disable_tools=True` 隔离配置；`line_routing.py` 为 Codex CLI 补充 `_prepare_image_path_for_cli` 缓存缩放（大图 `<=1280px` JPEG）；
+    - `providers.py` 支持 `_effort="none"` / `_thinking_budget=0` 透传及阶梯降级；
+    - `static/app.js` 在 `/api/line/route-preview` 透传当前选中的 `agent` 与 `model_params`，且当主 Bot 仅设置了看板软筛选（非子 Bot 硬绑定）却附带跨项目截图时放行多模态路由；
+    - `server.py`（含 `/api/line/route-preview`、`/api/candidate/run` 与 `/api/bot/dispatch` 纯图/图文事务外前置路由）、`bot_hub.py`（采纳语义 `suggested_flow` 识别研发/调研任务、支持纯图直发、附件工作线重对齐与绑定）、`agent_core.py`（确定性回退链路透传 `attachment_ids` 供 OCR 路由）、`smart_routing.py` 与 `store.py` 贯通 `suggested_flow` / `suggested_tier` / `suggested_domain`，避免重复调用模型并杜绝路由期间占用 SQLite 写锁。
+  - **CLI 路由常驻预热优化**（`app.py`、`workbench/codex_client.py`）：
+    - 在服务启动阶段后台预热 Antigravity `sandbox/quick`（`full_local=False`）ACP 路由通道与 Codex `router-sandbox-notools`（`shell_tool=false` + `effort=low`）常驻 `app-server`，消除首次多模态/语义调度冷启动（实测 Antigravity `session/new` 由 `4896ms` 降至 `4ms`，整体从 `19.2s` 降至 `8.2–13.0s`；Codex 由 `13.1s` 降至 `7.0s`）。
+- **验证结果**：
+  - **离线/合成回归**：
+    - `tests/test_line_routing.py` 27/27 通过（覆盖硬信号 0ms 短路、前缀重名项目区间占位防撞与双项目并提不盲目短路、富项目上下文含 `knowledge_sources` 真实字段与 `bot_habits` 注入、API 三协议最低思考载荷与阶梯降级、CLI 同引擎禁工具 + 最低思考 + Claude `--effort` 兼容回退、原生识图降级盲态纯文本 `uncertain` 自动触发本地 OCR 兜底、模型高置信度压制噪声含跨项目截图压制纯文本习惯、`uncertain` 触发确认条、`/api/candidate/run` 与 `/api/bot/dispatch` 采纳 `suggested_flow` / `suggested_tier` / `suggested_domain` 及纯图直发、附件重对齐绑定、CLI 图像缩放与 Codex 路由槽位预热）；
+    - `tests/verify_bot_route_choice_ui.py` Playwright 亮/暗/移动端 UI 回归通过；
+    - `bash scripts/verify.sh --ci` 静态卫生/CSP/三端白名单/Python(91)/JS(39)语法与 Node 套件全绿；全量 Python 567 项测试在补修 `workbench/server.py` 缺失 `typing.Any` 导入、修复 `store.read()` 下 `_maybe_renew_session` 误判 `db.in_transaction` 导致会话滑动续期被回滚（新增 `Store.is_write_connection(db)`）及复跑 `test_relay_tunnel` + `test_line_routing` + `test_perf_optimizations`（35/35 通过）后全绿。
+  - **真机实测（本机已录入 5 个真实项目线）**：
+    - 硬信号短路：`router_ms=0`，`veeco`（9ms）与前缀重名项 `veeco-operations`（168ms 含首建索引）均精准命中（`hard_signal`，`conf=0.98`）；
+    - Claude Code（`--tools "" --effort low --system-prompt`）：9.4s 精准命中 `demo-core`（`semantic_model`, `flow=build, tier=L2, domain=code, effort=low`）；
+    - Codex（`disable_tools=True, effort=low`）：合成真实截图 7.4s 精准命中 `demo-core`（`multimodal_model`, `vision_used=True, ocr_used=False, flow=build, tier=L1, domain=code`）；
+    - Antigravity（ACP `no_tools=True, effort=low`）：自动由 `gemini-4-neon-high` 下探至 `gemini-4-neon-low`，合成真实截图 15.1s 精准命中 `demo-core`（`multimodal_model`, `vision_used=True, ocr_used=False, flow=build, tier=L1, domain=code`）。

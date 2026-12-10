@@ -8,18 +8,21 @@ Before reading or editing any code in this repository, **load and follow [.agent
    ```bash
    bash scripts/setup-dev.sh
    ```
-2. **Default isolated `git worktree` per new change**: Never edit or commit directly on `master` (blocked by `.githooks/pre-commit` & `pre-push`). For every new feature, fix, UI tweak, or refactor, create a persistent sibling worktree & short-lived branch via:
-   ```bash
-   make wt-new BRANCH=<type>/<scope>-<slug>
-   # Creates ../veeco-worktrees/<type>-<scope>-<slug> with isolated port, data dir & CDP offset
-   ```
-   Clean up merged worktrees with `make wt-clean` (preview) / `make wt-clean APPLY=1`.
+2. **Protected `master`, local `dev/pc` PC integration branch & Worktree isolation**: Never edit, commit, or push directly on `master` (blocked by `.githooks/pre-commit` & `pre-push`).
+   - **Local PC unified dev/test branch (`dev/pc`)**: The main repo may stay checked out on local-only `dev/pc` for unified real-data testing on `127.0.0.1:8765` & `Veeco.app` (never auto-pushed; manually merged into `master` only at release time). When the user explicitly specifies developing directly on `dev/pc`, commit small atomic Conventional Commits on `dev/pc`; otherwise use isolated worktrees and merge verified branches into `dev/pc` via `make wt-land BRANCH=<branch>` (preserves existing worktrees).
+   - **Parallel / multi-agent isolated `git worktree`**: For parallel tasks or default isolated work, create a persistent sibling worktree & short-lived branch via:
+     ```bash
+     make wt-new BRANCH=<type>/<scope>-<slug>
+     # Creates ../veeco-worktrees/<type>-<scope>-<slug> (bases off dev/pc when present, else origin/master)
+     ```
+     Optionally clean merged worktrees only when desired via `make wt-clean` (preview) / `make wt-clean APPLY=1`.
 3. **Follow Veeco invariants**:
    - Manual button confirmation & revision idempotency for new tasks.
    - Org-line isolation & no secrets / `.runtime/` / personal `/Users/<name>/` paths in code, tests, or docs.
    - Zero bare `<select>` (`richPicker` + `#apPopover`), strict CSP (zero inline `style="..."` or `data:`/`blob:` URLs), light/dark/`390x844` visual verification.
    - Additive-only SQLite migrations; keep `workbench/server.py`, `remote_access.py`, and `cf_tunnel.py` static whitelists in sync; never touch `website/assets/`.
    - Write new engineering logs as standalone per-PR fragments in `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` (never append to the read-only historical archive).
+   - **Auto-restart without asking (`VEECO-OPS-004`)**: For any Veeco change that requires restarting a local service, desktop app, or background component (backend daemon `local.apliot.server` / `veeco.service`, Electron `Veeco.app`, native shell, browser pool, tunnels, etc.), automatically restart and verify health once checks pass — never stop to ask the user unless explicitly told not to restart (use a detached delayed restart script if running inside a Veeco-hosted task to avoid `SIGTERM` interrupting the active reply).
 4. **Verify before commit / PR**:
    ```bash
    bash scripts/verify.sh --ci

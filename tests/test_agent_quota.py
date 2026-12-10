@@ -206,6 +206,101 @@ class AgentQuotaUnitTests(unittest.TestCase):
                     loaded = agent_quota.get_agent_quotas(db, Path(td), trigger_bg_refresh=False)
             self.assertEqual(loaded["by_agent"]["codex"]["summary_text"], "88%")
 
+    def test_codex_exhausted_pct_falls_back_to_credits(self):
+        # 0% weekly limit + positive credits -> displays credits and status ok
+        rl_with_credits = {
+            "limitId": "codex",
+            "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1796887625},
+            "credits": {"hasCredits": True, "unlimited": False, "balance": "29298.4"},
+            "planType": "pro",
+        }
+        parsed = agent_quota._parse_codex_rate_limits_obj(rl_with_credits, now_ts=1796286000)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["min_remaining_pct"], 0)
+        self.assertEqual(parsed["summary_text"], "29,298 credits")
+        self.assertEqual(parsed["status"], "ok")
+
+        # 0% weekly limit + unlimited credits -> displays unlimited credits and status ok
+        rl_unlimited = {
+            "limitId": "codex",
+            "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1796887625},
+            "credits": {"hasCredits": True, "unlimited": True, "balance": None},
+            "planType": "enterprise",
+        }
+        parsed_unlim = agent_quota._parse_codex_rate_limits_obj(rl_unlimited, now_ts=1796286000)
+        self.assertEqual(parsed_unlim["summary_text"], "无限 credits")
+        self.assertEqual(parsed_unlim["status"], "ok")
+
+        # 0% weekly limit + zero credits -> stays 0% and exhausted
+        rl_zero_credits = {
+            "limitId": "codex",
+            "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1796887625},
+            "credits": {"hasCredits": True, "unlimited": False, "balance": "0"},
+            "planType": "pro",
+        }
+        parsed_zero = agent_quota._parse_codex_rate_limits_obj(rl_zero_credits, now_ts=1796286000)
+        self.assertEqual(parsed_zero["summary_text"], "0%")
+        self.assertEqual(parsed_zero["status"], "exhausted")
+
+        # 0% weekly limit + no credits -> stays 0% and exhausted
+        rl_no_credits = {
+            "limitId": "codex",
+            "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1796887625},
+            "credits": {"hasCredits": False, "unlimited": False, "balance": None},
+            "planType": "pro",
+        }
+        parsed_none = agent_quota._parse_codex_rate_limits_obj(rl_no_credits, now_ts=1796286000)
+        self.assertEqual(parsed_none["summary_text"], "0%")
+        self.assertEqual(parsed_none["status"], "exhausted")
+
+    def test_persisted_legacy_codex_zero_pct_normalizes_to_credits(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = store.Store(Path(td))
+            legacy_snap = {
+                "items": [],
+                "by_agent": {
+                    "codex": {
+                        "agent_id": "codex",
+                        "label": "Codex",
+                        "kind": "cli",
+                        "supported": True,
+                        "status": "exhausted",
+                        "plan": "Pro",
+                        "summary_text": "0%",
+                        "min_remaining_pct": 0,
+                        "groups": [
+                            {
+                                "name": "Codex 额度",
+                                "windows": [{"id": "codex:primary", "label": "周限额", "remaining_pct": 0, "used_pct": 100}],
+                            }
+                        ],
+                        "credits": {
+                            "label": "Credits",
+                            "display": "29,298 credits",
+                            "amount": 29298.4,
+                            "unit": "credits",
+                            "unlimited": False,
+                        },
+                        "manage_url": "https://chatgpt.com/codex/settings/usage",
+                        "source": "codex_app_server",
+                        "note": "",
+                        "updated_at": int(time.time()),
+                        "error": "",
+                    }
+                },
+                "updated_at": int(time.time()),
+                "ttl_seconds": 300,
+                "refreshing": False,
+            }
+            with st.tx() as db:
+                agent_quota._save_persisted_snapshot(db, legacy_snap)
+            with mock.patch.dict(os.environ, {"APLIOT_QUOTA_DISABLE_PROBE": "1"}):
+                with st.tx() as db:
+                    loaded = agent_quota.get_agent_quotas(db, Path(td), trigger_bg_refresh=False)
+            codex = loaded["by_agent"]["codex"]
+            self.assertEqual(codex["summary_text"], "29,298 credits")
+            self.assertEqual(codex["status"], "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

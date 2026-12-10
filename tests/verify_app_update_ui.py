@@ -17,6 +17,9 @@ from workbench.store import Store, digest, now
 
 
 def run() -> None:
+    major, minor, patch_version = map(int, app_update.current_version().split("-", 1)[0].split("."))
+    next_version = f"{major}.{minor}.{patch_version + 1}"
+    next_tag = f"v{next_version}"
     out_dir = Path(os.environ.get("VEECO_UPDATE_SHOTS", "/tmp/veeco-update-ui-shots"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -37,16 +40,16 @@ def run() -> None:
                 app_update._save_cached_release(
                     db,
                     {
-                        "latest_version": "0.2.0",
-                        "latest_tag": "v0.2.0",
-                        "name": "Veeco v0.2.0",
+                        "latest_version": next_version,
+                        "latest_tag": next_tag,
+                        "name": f"Veeco {next_tag}",
                         "body": "- Added lightning-fast China mirror auto-failover\n- Improved Pixel Office DPR crispness\n- Polished macOS Notch Pet animations",
                         "published_at": "2026-12-06T09:00:00Z",
-                        "release_url": "https://github.com/victor0210/veeco/releases/tag/v0.2.0",
+                        "release_url": f"https://github.com/victor0210/veeco/releases/tag/{next_tag}",
                         "assets": [
                             {
-                                "name": "Veeco-0.2.0-arm64.dmg",
-                                "url": "https://github.com/victor0210/veeco/releases/download/v0.2.0/Veeco-0.2.0-arm64.dmg",
+                                "name": f"Veeco-{next_version}-arm64.dmg",
+                                "url": f"https://github.com/victor0210/veeco/releases/download/{next_tag}/Veeco-{next_version}-arm64.dmg",
                                 "size": 94_500_000,
                                 "sha256": "e" * 64,
                                 "platform": "macos",
@@ -96,7 +99,7 @@ def run() -> None:
                     page.goto(base + "/#pair=update-desk-code", wait_until="domcontentloaded")
                     page.wait_for_selector("#vuTitlebarPill", timeout=8000)
                     page.wait_for_selector("#vuToastCard:not([hidden])", timeout=8000)
-                    assert page.locator("#vuTitlebarPill").inner_text().strip() == "v0.2.0"
+                    assert page.locator("#vuTitlebarPill").inner_text().strip() == next_tag
 
                     # Zero bare visible <select> and zero inline style= inside update UI
                     bare_selects = page.evaluate("""() => Array.from(document.querySelectorAll('select')).filter(s => {

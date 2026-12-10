@@ -1233,18 +1233,25 @@ final class NotchPetView: NSView {
             height: max(56, headerY - (rect.minY + footerH + 8))
         )
 
-        let visibleTasks = Array(payload.tasks.prefix(4))
+        let orderedTasks = Self.sortedTasksForDisplay(payload.tasks)
+        let visibleTasks = Array(orderedTasks.prefix(Self.maxVisibleTasks))
+        var renderedCount = 0
         if visibleTasks.isEmpty {
             drawEmptyIdleCard(in: trayRect, alpha: alpha)
         } else {
+            let hasPriority = visibleTasks.contains { Self.isPriorityTask($0) }
+            let bucketCount = Set(visibleTasks.map { $0.bucket }).count
+            let showHeaders = bucketCount >= 2
             var curTopY = trayRect.maxY
             var curBucket = ""
-            let rowH: CGFloat = 42.0
-            let rowGap: CGFloat = 5.0
             let secH: CGFloat = 16.0
 
             for (idx, item) in visibleTasks.enumerated() {
-                if item.bucket != curBucket {
+                let isPri = Self.isPriorityTask(item)
+                let isCompactBg = !isPri && hasPriority
+                let rowH: CGFloat = isPri ? 44.0 : (isCompactBg ? 28.0 : 36.0)
+                let rowGap: CGFloat = isCompactBg ? 3.0 : 5.0
+                if showHeaders && item.bucket != curBucket {
                     curBucket = item.bucket
                     if curTopY - secH < trayRect.minY { break }
                     let secRect = NSRect(x: trayRect.minX, y: curTopY - secH, width: trayRect.width, height: secH)
@@ -1254,14 +1261,15 @@ final class NotchPetView: NSView {
                 if curTopY - rowH < trayRect.minY - 2.0 { break }
                 let rRect = NSRect(x: trayRect.minX, y: curTopY - rowH, width: trayRect.width, height: rowH)
                 taskHitRects.append((rRect, item))
-                drawTaskRow(item, in: rRect, index: idx, hovered: hoveredCardIndex == idx, alpha: alpha)
+                drawTaskRow(item, in: rRect, index: idx, hovered: hoveredCardIndex == idx, isPriority: isPri, isCompact: isCompactBg, alpha: alpha)
+                renderedCount += 1
                 curTopY -= rowH + rowGap
             }
         }
 
         // Bottom micro-footer
         let footRect = NSRect(x: rect.minX + 16, y: rect.minY + 5, width: rect.width - 32, height: 15)
-        let extraCount = max(0, payload.tasks.count - visibleTasks.count)
+        let extraCount = max(0, max(payload.tasks.count, runC + attC + revC) - renderedCount)
         let leftFoot: String
         if extraCount > 0 {
             leftFoot = "还有 \(extraCount) 项 · 点任务直达或打开工作台"
@@ -1281,83 +1289,147 @@ final class NotchPetView: NSView {
         rfStr.draw(at: NSPoint(x: footRect.maxX - rfSz.width, y: footRect.minY), withAttributes: footAttrs)
     }
 
+    static let maxVisibleTasks: Int = 8
+
+    static func isPriorityTask(_ item: NotchTaskItem) -> Bool {
+        let st = NotchStatus(item)
+        return st == .blocked || st == .pending || st == .attention || st == .review
+    }
+
+    static func taskPriorityRank(_ item: NotchTaskItem) -> Int {
+        switch NotchStatus(item) {
+        case .blocked: return 0
+        case .pending, .attention: return 1
+        case .review: return 2
+        case .running, .active: return 3
+        case .queued: return 4
+        default: return 5
+        }
+    }
+
+    static func sortedTasksForDisplay(_ tasks: [NotchTaskItem]) -> [NotchTaskItem] {
+        tasks.enumerated().sorted { a, b in
+            let ra = taskPriorityRank(a.element)
+            let rb = taskPriorityRank(b.element)
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
+    }
+
     private func drawSectionHeader(bucket: String, in rect: NSRect, alpha: CGFloat) {
         let title: String
         let status: NotchStatus
         switch bucket {
         case "running": (title, status) = ("进行中", .running)
-        case "attention": (title, status) = ("待处理", .idle)
+        case "attention": (title, status) = ("待接管 / 审批", .pending)
         default: (title, status) = ("新交付", .review)
         }
-        let dotCol = status.colors.ink.withAlphaComponent(alpha)
+        let isBg = bucket == "running"
+        let dotCol = status.colors.ink.withAlphaComponent((isBg ? 0.65 : 1.0) * alpha)
         dotCol.setFill()
         NSBezierPath(ovalIn: NSRect(x: rect.minX + 3, y: rect.midY - 2.5, width: 5.0, height: 5.0)).fill()
 
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
-            .foregroundColor: NSColor(calibratedWhite: 0.68, alpha: alpha),
+            .font: NSFont.systemFont(ofSize: 9.5, weight: isBg ? .medium : .semibold),
+            .foregroundColor: NSColor(calibratedWhite: isBg ? 0.50 : 0.76, alpha: alpha),
         ]
         let s = NSString(string: title)
         let sz = s.size(withAttributes: attrs)
         s.draw(at: NSPoint(x: rect.minX + 12, y: rect.midY - sz.height / 2.0), withAttributes: attrs)
     }
 
-    private func drawTaskRow(_ item: NotchTaskItem, in rect: NSRect, index: Int, hovered: Bool, alpha: CGFloat) {
-        let cardPath = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
-        NSColor(calibratedRed: hovered ? 0.13 : 0.085, green: hovered ? 0.145 : 0.095, blue: hovered ? 0.19 : 0.125, alpha: alpha).setFill()
-        cardPath.fill()
-        NSColor(calibratedWhite: 1.0, alpha: (hovered ? 0.22 : 0.085) * alpha).setStroke()
-        cardPath.lineWidth = 0.8
-        cardPath.stroke()
-
+    private func drawTaskRow(
+        _ item: NotchTaskItem,
+        in rect: NSRect,
+        index: Int,
+        hovered: Bool,
+        isPriority: Bool,
+        isCompact: Bool,
+        alpha: CGFloat
+    ) {
         let status = NotchStatus(item)
         let colors = status.colors
         let accentCol = colors.ink.withAlphaComponent(alpha)
+        let cornerR: CGFloat = isCompact ? 8 : 10
+        let cardPath = NSBezierPath(roundedRect: rect, xRadius: cornerR, yRadius: cornerR)
+        if isPriority {
+            colors.ink.withAlphaComponent((hovered ? 0.17 : 0.10) * alpha).setFill()
+            cardPath.fill()
+            colors.ink.withAlphaComponent((hovered ? 0.42 : 0.26) * alpha).setStroke()
+            cardPath.lineWidth = 0.9
+            cardPath.stroke()
+        } else {
+            NSColor(calibratedWhite: 1.0, alpha: (hovered ? 0.08 : (isCompact ? 0.025 : 0.035)) * alpha).setFill()
+            cardPath.fill()
+            NSColor(calibratedWhite: 1.0, alpha: (hovered ? 0.12 : 0.045) * alpha).setStroke()
+            cardPath.lineWidth = 0.7
+            cardPath.stroke()
+        }
+
         let duration = status == .running ? formatElapsed(item.elapsedSec) : ""
         let pillLabel = duration.isEmpty ? status.rawValue : "\(status.rawValue) \(duration)"
 
-        // Left 3px accent strip inside card
-        accentCol.setFill()
-        let barRect = NSRect(x: rect.minX + 4, y: rect.minY + 8, width: 3.0, height: rect.height - 16)
-        NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5).fill()
-
-        // 26x26 Office character sprite
-        let avatarSz: CGFloat = 26
-        let avatarRect = NSRect(x: barRect.maxX + 6, y: rect.midY - avatarSz / 2.0, width: avatarSz, height: avatarSz)
-        NotchPixelArt.draw(avatar: item.avatarSpec, status: item.status, frameIndex: frameTick + index, in: avatarRect, alpha: alpha, showShadow: true)
-
-        // Right pill + chevron
-        let pillFont = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
-        let pillTextAttrs: [NSAttributedString.Key: Any] = [.font: pillFont, .foregroundColor: accentCol]
+        let pillFont = NSFont.systemFont(ofSize: isPriority ? 9.5 : 9.0, weight: isPriority ? .semibold : .medium)
+        let pillInk = isPriority ? accentCol : colors.ink.withAlphaComponent(0.70 * alpha)
+        let pillTextAttrs: [NSAttributedString.Key: Any] = [.font: pillFont, .foregroundColor: pillInk]
         let pillTxtSz = NSString(string: pillLabel).size(withAttributes: pillTextAttrs)
-        let pillW = pillTxtSz.width + 12.0
-        let pillH: CGFloat = 18.0
-        let chevW: CGFloat = 10.0
-        let pillRect = NSRect(x: rect.maxX - 8 - chevW - 4 - pillW, y: rect.midY - pillH / 2.0, width: pillW, height: pillH)
-        colors.fill.withAlphaComponent(alpha).setFill()
+        let pillW = pillTxtSz.width + (isPriority ? 12.0 : 10.0)
+        let pillH: CGFloat = isPriority ? 18.0 : 16.0
+        let chevW: CGFloat = isPriority ? 10.0 : 0.0
+        let pillRect = NSRect(x: rect.maxX - 8 - chevW - (isPriority ? 4 : 0) - pillW, y: rect.midY - pillH / 2.0, width: pillW, height: pillH)
+        colors.fill.withAlphaComponent((isPriority ? 1.0 : 0.55) * alpha).setFill()
         NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6).fill()
         NSString(string: pillLabel).draw(
             at: NSPoint(x: pillRect.midX - pillTxtSz.width / 2.0, y: pillRect.midY - pillTxtSz.height / 2.0),
             withAttributes: pillTextAttrs
         )
 
-        let chevAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12.0, weight: .semibold),
-            .foregroundColor: NSColor(calibratedWhite: hovered ? 0.90 : 0.48, alpha: alpha),
-        ]
-        let chevStr = NSString(string: "›")
-        let chevSz = chevStr.size(withAttributes: chevAttrs)
-        chevStr.draw(at: NSPoint(x: rect.maxX - 13, y: rect.midY - chevSz.height / 2.0), withAttributes: chevAttrs)
+        if isPriority {
+            let chevAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12.0, weight: .semibold),
+                .foregroundColor: NSColor(calibratedWhite: hovered ? 0.92 : 0.54, alpha: alpha),
+            ]
+            let chevStr = NSString(string: "›")
+            let chevSz = chevStr.size(withAttributes: chevAttrs)
+            chevStr.draw(at: NSPoint(x: rect.maxX - 13, y: rect.midY - chevSz.height / 2.0), withAttributes: chevAttrs)
+        }
 
-        // Title + meta/activity lines
-        let textX = avatarRect.maxX + 8
+        let textX: CGFloat
+        if isPriority {
+            // Left 3px accent strip inside priority card
+            accentCol.setFill()
+            let barRect = NSRect(x: rect.minX + 4, y: rect.minY + 8, width: 3.0, height: rect.height - 16)
+            NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5).fill()
+            let avatarSz: CGFloat = 26
+            let avatarRect = NSRect(x: barRect.maxX + 6, y: rect.midY - avatarSz / 2.0, width: avatarSz, height: avatarSz)
+            NotchPixelArt.draw(avatar: item.avatarSpec, status: item.status, frameIndex: frameTick + index, in: avatarRect, alpha: alpha, showShadow: true)
+            textX = avatarRect.maxX + 8
+        } else {
+            let dotR: CGFloat = 2.5
+            colors.ink.withAlphaComponent(0.62 * alpha).setFill()
+            NSBezierPath(ovalIn: NSRect(x: rect.minX + 9, y: rect.midY - dotR, width: dotR * 2, height: dotR * 2)).fill()
+            textX = rect.minX + 20
+        }
+
         let textW = max(40, pillRect.minX - 8 - textX)
+        if isCompact {
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
+                .foregroundColor: NSColor(calibratedWhite: hovered ? 0.92 : 0.68, alpha: alpha),
+            ]
+            NSString(string: item.title).draw(
+                with: NSRect(x: textX, y: rect.midY - 7, width: textW, height: 14),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: titleAttrs
+            )
+            return
+        }
+
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11.0, weight: .semibold),
-            .foregroundColor: NSColor(calibratedWhite: 0.96, alpha: alpha),
+            .font: NSFont.systemFont(ofSize: isPriority ? 11.5 : 10.8, weight: isPriority ? .semibold : .medium),
+            .foregroundColor: NSColor(calibratedWhite: isPriority ? 0.98 : 0.80, alpha: alpha),
         ]
         NSString(string: item.title).draw(
-            with: NSRect(x: textX, y: rect.midY + 2, width: textW, height: 14),
+            with: NSRect(x: textX, y: rect.midY + 1.5, width: textW, height: 14),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
             attributes: titleAttrs
         )
@@ -1366,10 +1438,10 @@ final class NotchPetView: NSView {
         let subLine = item.activity.isEmpty ? metaPrefix : "\(metaPrefix) · \(item.activity)"
         let subAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 9.5, weight: .regular),
-            .foregroundColor: NSColor(calibratedWhite: 0.62, alpha: alpha),
+            .foregroundColor: NSColor(calibratedWhite: isPriority ? 0.76 : 0.50, alpha: alpha),
         ]
         NSString(string: subLine).draw(
-            with: NSRect(x: textX, y: rect.midY - 14, width: textW, height: 13),
+            with: NSRect(x: textX, y: rect.midY - 13.5, width: textW, height: 13),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
             attributes: subAttrs
         )
@@ -1498,10 +1570,11 @@ final class NotchPetController {
         agentCount: Int,
         expanded: Bool,
         taskRowCount: Int = 0,
-        bucketCount: Int = 0
+        bucketCount: Int = 0,
+        priorityRowCount: Int = -1
     ) -> NotchGeometry {
         let stageW: CGFloat = min(520, max(360, screenFrame.width - 16))
-        let stageH: CGFloat = 330
+        let stageH: CGFloat = 460
         let hasNotch = safeTopInset >= 20
 
         let rawHwW = (!auxLeft.isEmpty && !auxRight.isEmpty && auxRight.minX > auxLeft.maxX)
@@ -1527,13 +1600,21 @@ final class NotchPetController {
             height: colH
         )
 
-        let visRows = min(4, max(0, taskRowCount))
+        let visRows = min(NotchPetView.maxVisibleTasks, max(0, taskRowCount))
         let visBuckets = min(3, max(0, bucketCount))
+        let headerCount = visBuckets >= 2 ? visBuckets : 0
         let bodyH: CGFloat
         if visRows == 0 {
             bodyH = 122.0
         } else {
-            bodyH = CGFloat(visBuckets) * 18.0 + CGFloat(visRows) * 42.0 + CGFloat(max(0, visRows - 1)) * 5.0 + 30.0
+            let priRows = priorityRowCount >= 0 ? min(visRows, priorityRowCount) : visRows
+            let bgRows = max(0, visRows - priRows)
+            let bgRowH: CGFloat = priRows > 0 ? 28.0 : 36.0
+            let bgGap: CGFloat = priRows > 0 ? 3.0 : 5.0
+            let rowsH = CGFloat(priRows) * 44.0 + CGFloat(max(0, priRows - 1)) * 5.0
+                + CGFloat(bgRows) * bgRowH + CGFloat(max(0, bgRows - 1)) * bgGap
+                + (priRows > 0 && bgRows > 0 ? 5.0 : 0.0)
+            bodyH = CGFloat(headerCount) * 18.0 + rowsH + 30.0
         }
         let expW: CGFloat = min(468, stageW - 36)
         let baseHeader: CGFloat = hasNotch ? max(32, safeTopInset) : 32.0
@@ -1827,9 +1908,10 @@ final class NotchPetController {
         let safeTop = screen?.safeAreaInsets.top ?? 0
         let auxL = screen?.auxiliaryTopLeftArea ?? .zero
         let auxR = screen?.auxiliaryTopRightArea ?? .zero
-        let tasks = contentView?.payload.tasks ?? []
-        let vis = Array(tasks.prefix(4))
+        let tasks = NotchPetView.sortedTasksForDisplay(contentView?.payload.tasks ?? [])
+        let vis = Array(tasks.prefix(NotchPetView.maxVisibleTasks))
         let buckets = Set(vis.map { $0.bucket }).count
+        let priCount = vis.filter { NotchPetView.isPriorityTask($0) }.count
         return Self.computeGeometry(
             screenFrame: frame,
             safeTopInset: safeTop,
@@ -1838,7 +1920,8 @@ final class NotchPetController {
             agentCount: contentView?.payload.agents.count ?? 0,
             expanded: isHoverExpanded || isPinned || hasAutoBubble,
             taskRowCount: vis.count,
-            bucketCount: buckets
+            bucketCount: buckets,
+            priorityRowCount: priCount
         )
     }
 

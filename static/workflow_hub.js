@@ -1327,7 +1327,7 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
       <div class="wf-insp-skill-list" role="listbox" aria-multiselectable="true" aria-label="全部可挂载 Skills">
         ${rowsHtml}
         <p class="hint wf-insp-skill-empty"${visCount > 0 ? ' hidden' : ''}>没有匹配的 Skill，换个关键词试试。</p>
-      </div>` : (workflowHubState.skillsLoading ? '<p class="hint wf-skill-mode-hint">正在加载全部本机 Skills…</p>' : '<p class="hint wf-skill-mode-hint">暂无可挂载 Skill（可在第一步扫描本机 Skills 或在 Skills 页创建）。</p>')}`;
+      </div>` : (workflowHubState.skillsLoading ? '<p class="hint wf-skill-mode-hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载全部本机 Skills…</span></p>' : '<p class="hint wf-skill-mode-hint">暂无可挂载 Skill（可在第一步扫描本机 Skills 或在 Skills 页创建）。</p>')}`;
   }
 
   const dispatchRulesHtml = rules.map((r, rIdx) => {
@@ -1488,7 +1488,7 @@ function _wfRenderInspectorHtml(draft, selectedId, catalog, baseHub, opts = {}) 
       </div>
       <div class="wf-insp-save-acts">
         <button type="button" class="btn-sm subtle" data-cmd="wfresethub">恢复极简 3 环</button>
-        <button type="submit" class="btn-sm primary" ${workflowHubState.busy ? 'disabled' : ''}>${workflowHubState.busy ? '保存中…' : '保存画布配置'}</button>
+        <button type="submit" class="btn-sm primary" ${workflowHubState.busy ? 'disabled' : ''}>${workflowHubState.busy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>保存中…</span>' : '保存画布配置'}</button>
       </div>
     </div>` : ''}
   </form>`;
@@ -1715,8 +1715,12 @@ function _wfBindInspectorEvents(scopeEl, isOb) {
   const archIn = scopeEl.querySelector(isOb ? '#wfObArchInput' : '#wfArchitectInput');
   const syncArchHeight = el => {
     if (!el) return;
+    if (typeof syncComposerTextareaHeight === 'function') {
+      syncComposerTextareaHeight(el, { keepScrollPinned: false });
+      return;
+    }
     el.style.height = 'auto';
-    el.style.height = `${Math.min(170, Math.max(46, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(170, Math.max(51, el.scrollHeight))}px`;
   };
   if (archIn) {
     syncArchHeight(archIn);

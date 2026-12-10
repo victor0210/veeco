@@ -13,7 +13,10 @@ bash scripts/setup-dev.sh
 
 ## 2. 多人协作与产品硬红线
 
-- **默认独立 Worktree 隔离（硬规则）**：每一次新改动（无论主工作区是否干净、无论单人或多人/多 Agent 并行）默认使用 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 中开发（`/tmp/veeco-*` 仅用于自动化测试与一次性实验）。`.githooks/pre-commit` 与 `.githooks/pre-push` 默认拦截直接提交/推送 `master`；开发过程中每次有意义的修改都记录清晰 Conventional Commit，验毕经 PR 合入 `master` 后用 `make wt-clean APPLY=1` 清理。
+- **PC 端统一本地开发测试分支（`dev/pc`）与 Worktree 隔离双模式（硬规则）**：`master` 永远受保护且随时可发版（`.githooks/pre-commit` 与 `.githooks/pre-push` 默认拦截直接提交/推送 `master`）。日常 PC 端开发支持两种模式：
+  1. **PC 统一本地测试分支 `dev/pc`（纯本地，不直推远端）**：主仓日常可常驻 `dev/pc` 运行 `127.0.0.1:8765` 与 `Veeco.app` 做真实数据联测；当用户明确指定「统一在 `dev/pc` 开发」或单线连续迭代时，可直接在主仓 `dev/pc` 分支上开发并记录原子 Conventional Commit；各功能 Worktree 验毕后也可用 `make wt-land BRANCH=<branch>` 汇入 `dev/pc` 统一体验（**不强制删除 Worktree**，按需保留或手动 `make wt-clean APPLY=1` 清理）；仅在准备发版时由用户手动将 `dev/pc` 审查合入 `master` 并打 Tag 发布（`.githooks/pre-push` 默认拦截误推 `dev/pc`，仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）。
+  2. **多 Agent / 并行任务默认独立 Worktree 隔离**：多人或多 Agent 并行开发、或未显式指定直接改 `dev/pc` 时，仍默认使用 `make wt-new BRANCH=<type>/<scope>-<slug>` 在主仓同级持久化目录 `../veeco-worktrees/<branch-slug>` 中开发（存在本地 `dev/pc` 时自动基于 `dev/pc` 切出，否则基于 `origin/master`；`/tmp/veeco-*` 仅用于自动化测试与一次性实验），避免多 Agent 并发改写同一目录互相踩踏。
+  3. **真实库安全护栏**：主仓在 `dev/pc` 运行时共用真实 `.runtime/workbench.sqlite3`，因此所有改动必须严格遵守 `VEECO-COLLAB-003`（SQLite 仅增量向后兼容迁移），确保随时切回 `master` 也能无损启动。
 - **多 Worktree 并行运行时隔离**：非主仓调试必须避开 `8765`/`8766`、`.runtime/` 与默认浏览器池端口（`9300–9304`），使用 `make wt-env` 生成的独立 `--port`、`--data` 与 `APLIOT_BROWSER_PORT_OFFSET`。
 - **按商业产品维护与零冲突工程日志**：产品范围或业务流程变更更新《产品与技术设计》；关键取舍、真实踩坑、恢复办法和发布证据以独立碎片文件记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`（[docs/产品工程记录.md](docs/产品工程记录.md) 为索引，历史全文归档于 `docs/engineering-logs/archive-2026-11-12.md` 只读）；双向学习策略改动同步更新 `docs/双向学习.md`。
 - **从手机视角验收**：新任务录入须由用户手动确认；重复确认幂等，旧版本或失效执行者不能覆盖新状态；用户确认后，已授权的任务内步骤可自动推进。
@@ -21,4 +24,5 @@ bash scripts/setup-dev.sh
 - **向后兼容与三端同步**：SQLite 与 `/api/*` 演进坚持只增不破，兼容旧版本与移动端客户端（后端至少兼容最近 2 个次版本移动/扩展端）；新增顶层静态资源须同步更新 `workbench/server.py`、`remote_access.py`、`cf_tunnel.py` 白名单；外部调用移出 SQLite 事务外。
 - **外部接入与脱敏**：外部接入分别记录发现入口、已授权、调用成功、完整业务验通；合成数据、模拟浏览器和真实生产结果分别注明；生产凭证、客户资料、配对码、本机 `/Users/<non-demo>/` 路径与 `.runtime/` 严禁入 Git。
 - **研发与界面强制规范**：动手改 UI/交互前先对照 [docs/设计规范.md](docs/设计规范.md)（全站下拉统一 `richPicker` + `#apPopover`、禁裸原生 `<select>`、严格 CSP 禁内联样式/`data:`/`blob:` URL、克制中性配色、内容/输入区像素对齐、极简实时流）；开发完成后按 [docs/研发规范.md](docs/研发规范.md) 与 `bash scripts/verify.sh --ci` 完成语法、单测、E2E 与真图视觉自检后再提交，除非用户明确说明「改了我来 review」。
+- **需要重启的改动默认自动重启（硬规则，`VEECO-OPS-004`）**：在 Veeco 中完成**任何需要重启才能生效的改动**（包括但不限于 Python 后端常驻服务 `local.apliot.server` / Linux `veeco.service`、Electron 桌面端 `Veeco.app` / `./scripts/veeco-electron`、macOS 原生壳、隔离浏览器池、隧道/转发守护进程等），验证通过后**一律直接自动重启并核验健康状态，不需要询问用户或等待确认**（仅当用户当轮明确说明「暂不重启」时例外；服务端自带会话恢复，无需因其他运行中会话暂停等待）。若当前 Agent 正运行在 Veeco 托管任务内部，改用脱离父进程的后台延迟重启脚本，待当前回复落盘后再自动触发 `launchctl kickstart -k`，避免同步 `SIGTERM` 中断当轮输出。
 - **单源版本号与多人实名小步提交规范**：桌面核心组版本真源为根目录 `VERSION`（通过 `scripts/bump-version.py` 同步，移动端/扩展遵循分层版本策略并支持 `--sync-all` 显式对齐）；在独立 worktree 分支开发中，每一次有意义的独立修改验收通过后及时记录 1 个清晰的本地 Git commit（Conventional Commits，**必须使用协作者本人真实 Git `user.name`/`user.email`，严禁冒用或硬编码他人作者身份**，AI 协助可附加 `Co-authored-by:`；仅暂存本次改动文件，严禁夹带 `.runtime/`、临时缓存或未授权他处改动；未经用户要求不主动 `git push`）。

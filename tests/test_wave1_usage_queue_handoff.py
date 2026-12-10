@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from workbench import agents, handoff, task_queue, usage
-from workbench.store import Problem, Store, claim, confirm, create_candidate, finish
+from workbench.store import Problem, Store, claim, confirm, continue_task, create_candidate, event, finish, task_turns
 
 
 class Wave1UsageQueueHandoffTests(unittest.TestCase):
@@ -132,6 +132,37 @@ class Wave1UsageQueueHandoffTests(unittest.TestCase):
             resumed = task_queue.answer_pending_question(db, tid, "", option_index=0, revision=t_row["revision"])
             self.assertEqual(resumed["status"], "queued")
             self.assertIsNone(task_queue.get_pending_question(db, tid))
+
+    def test_agent_question_answer_injected_into_prompt_and_next_round_history(self):
+        tid = self._create_confirmed_task(flow="brief", agent="codex", body="需要确认方向")
+        with self.store.tx() as db:
+            job = claim(db, {"codex"})
+            finish(db, job, {
+                "output": '先暂停，请确认：\n[VEECO_QUESTION]{"question":"导出格式选哪种？","options":[{"label":"CSV","recommended":true},{"label":"JSON"}]}[/VEECO_QUESTION]'
+            })
+            t_row = db.execute("SELECT revision FROM tasks WHERE id=?", (tid,)).fetchone()
+            task_queue.answer_pending_question(db, tid, "", option_index=0, revision=t_row["revision"])
+            event(db, tid, "material", "顺便带表头")
+            job_resumed = claim(db, {"codex"})
+            self.assertEqual(
+                [m["body"] for m in job_resumed["materials"]],
+                ["用户针对提问「导出格式选哪种？」答复：CSV", "顺便带表头"],
+            )
+            prompt_resumed = agents._build_prompt(job_resumed, True, False, [])
+            self.assertIn("【本轮提问已获用户答复（必读）】", prompt_resumed)
+            self.assertIn("严禁对已答复的同一问题再次输出 [VEECO_QUESTION]", prompt_resumed)
+
+            finish(db, job_resumed, {"output": "已按 CSV 导出并带表头"})
+            job_rev = claim(db, {"codex"})
+            if job_rev:
+                finish(db, job_rev, {"pass": True, "output": "ok"})
+
+            continue_task(db, tid, {"prompt": "继续加上汇总行并导出详细报表", "agent": "codex"})
+            job_r2 = claim(db, {"codex"})
+            self.assertEqual(job_r2["materials"], [])
+            self.assertIn("用户针对提问「导出格式选哪种？」答复：CSV", job_r2["conversation"][0]["text"])
+            self.assertIn("顺便带表头", job_r2["conversation"][0]["text"])
+            self.assertEqual(task_turns(db, tid)[0]["text"], "需要确认方向")
 
     def test_cross_engine_handoff_isolation_and_context_meter(self):
         # Create secret task in another line ("other_line") to prove zero cross-line leakage

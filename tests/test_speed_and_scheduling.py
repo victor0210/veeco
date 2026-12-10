@@ -600,6 +600,159 @@ class SpeedAndSchedulingTests(unittest.TestCase):
         self.assertIsNone(det.first_fail_ts)
         self.assertFalse(det.observe('ERR Connection terminated error="TLS handshake with edge error: EOF"', now_ts=130.0))
 
+    def test_dynamic_dispatcher_runs_many_tasks_concurrently_without_total_cap(self):
+        from unittest.mock import patch
+
+        old_workers = os.environ.get("APLIOT_WORKERS")
+        try:
+            os.environ.pop("APLIOT_WORKERS", None)
+            self.assertIsNone(agents.configured_max_workers())
+            with tempfile.TemporaryDirectory() as folder:
+                s = Store(folder)
+                total_tasks = 12
+                cids = []
+                with s.tx() as db:
+                    for i in range(total_tasks):
+                        cid = create_candidate(
+                            db,
+                            {
+                                "line": "personal",
+                                "title": f"并发任务 {i}",
+                                "body": f"并发执行内容 {i}",
+                                "flow": "quick",
+                                "agent": "local",
+                            },
+                        )
+                        cids.append(cid)
+                    confirm(db, [{"id": cid, "version": 1} for cid in cids])
+
+                lock = threading.Lock()
+                state = {"cur": 0, "peak": 0, "done": 0}
+                all_started = threading.Event()
+                all_done = threading.Event()
+
+                def _fake_run_agent(job, heartbeat, **_kw):
+                    with lock:
+                        state["cur"] += 1
+                        state["peak"] = max(state["peak"], state["cur"])
+                        if state["cur"] >= total_tasks:
+                            all_started.set()
+                    all_started.wait(timeout=3.0)
+                    time.sleep(0.05)
+                    with lock:
+                        state["cur"] -= 1
+                        state["done"] += 1
+                        if state["done"] >= total_tasks:
+                            all_done.set()
+                    return {"output": f"ok-{job['id']}"}
+
+                stop = threading.Event()
+                with patch.object(agents, "run_agent", side_effect=_fake_run_agent):
+                    th = threading.Thread(
+                        target=agents.loop,
+                        args=(s, stop),
+                        kwargs={"handle_release": False, "capabilities": {"local"}},
+                        daemon=True,
+                    )
+                    th.start()
+                    agents.wake_workers()
+                    try:
+                        self.assertTrue(all_started.wait(timeout=4.0), f"Expected all {total_tasks} tasks running concurrently, peak={state['peak']}")
+                        self.assertTrue(all_done.wait(timeout=4.0))
+                        # Wait briefly for finish() DB commits to settle
+                        deadline = time.monotonic() + 3.0
+                        while time.monotonic() < deadline:
+                            with s.read() as db:
+                                done_cnt = db.execute("SELECT count(*) FROM tasks WHERE status='done'").fetchone()[0]
+                            if done_cnt == total_tasks:
+                                break
+                            time.sleep(0.05)
+                        self.assertEqual(done_cnt, total_tasks)
+                        self.assertEqual(state["peak"], total_tasks)
+                    finally:
+                        stop.set()
+                        agents.wake_workers()
+                        th.join(timeout=2.0)
+        finally:
+            if old_workers is None:
+                os.environ.pop("APLIOT_WORKERS", None)
+            else:
+                os.environ["APLIOT_WORKERS"] = old_workers
+
+    def test_dynamic_dispatcher_respects_optional_apliot_workers_cap(self):
+        from unittest.mock import patch
+
+        old_workers = os.environ.get("APLIOT_WORKERS")
+        try:
+            os.environ["APLIOT_WORKERS"] = "2"
+            self.assertEqual(agents.configured_max_workers(), 2)
+            with tempfile.TemporaryDirectory() as folder:
+                s = Store(folder)
+                total_tasks = 6
+                cids = []
+                with s.tx() as db:
+                    for i in range(total_tasks):
+                        cid = create_candidate(
+                            db,
+                            {
+                                "line": "personal",
+                                "title": f"限流任务 {i}",
+                                "body": f"测试可选上限 {i}",
+                                "flow": "quick",
+                                "agent": "local",
+                            },
+                        )
+                        cids.append(cid)
+                    confirm(db, [{"id": cid, "version": 1} for cid in cids])
+
+                lock = threading.Lock()
+                state = {"cur": 0, "peak": 0, "done": 0}
+                all_done = threading.Event()
+
+                def _fake_run_agent(job, heartbeat, **_kw):
+                    with lock:
+                        state["cur"] += 1
+                        state["peak"] = max(state["peak"], state["cur"])
+                    time.sleep(0.08)
+                    with lock:
+                        state["cur"] -= 1
+                        state["done"] += 1
+                        if state["done"] >= total_tasks:
+                            all_done.set()
+                    return {"output": f"cap-{job['id']}"}
+
+                stop = threading.Event()
+                with patch.object(agents, "run_agent", side_effect=_fake_run_agent):
+                    th = threading.Thread(
+                        target=agents.loop,
+                        args=(s, stop),
+                        kwargs={"handle_release": False, "capabilities": {"local"}},
+                        daemon=True,
+                    )
+                    th.start()
+                    agents.wake_workers()
+                    try:
+                        self.assertTrue(all_done.wait(timeout=5.0))
+                        deadline = time.monotonic() + 3.0
+                        while time.monotonic() < deadline:
+                            with s.read() as db:
+                                done_cnt = db.execute("SELECT count(*) FROM tasks WHERE status='done'").fetchone()[0]
+                            if done_cnt == total_tasks:
+                                break
+                            time.sleep(0.05)
+                        self.assertEqual(done_cnt, total_tasks)
+                        self.assertLessEqual(state["peak"], 2)
+                        self.assertEqual(state["peak"], 2)
+                    finally:
+                        stop.set()
+                        agents.wake_workers()
+                        th.join(timeout=2.0)
+        finally:
+            if old_workers is None:
+                os.environ.pop("APLIOT_WORKERS", None)
+            else:
+                os.environ["APLIOT_WORKERS"] = old_workers
+
 
 if __name__ == "__main__":
     unittest.main()

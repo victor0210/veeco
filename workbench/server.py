@@ -17,18 +17,21 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
-from . import (agent_core, agent_quota, agy_core, app_update, artifacts, browser_pool, ceo_channels, code_changes, collab, custom_agents, desktop, ext_bridge,
-               followup_hints, goals_plans, handoff, knowledge, line_context, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_client, relay_push,
-               remote_screen, schedules, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, uploads, usage,
-               workflow_hub, workflows, ws_proto)
+from . import (agent_core, agent_quota, agy_core, app_update, artifacts, bot_hub, browser_pool, ceo_channels, chat_search, code_changes, collab, custom_agents, desktop, ext_bridge,
+               feishu_kb, feishu_proxy, followup_hints, goals_plans, handoff, knowledge, line_context, line_routing, mcp_hub, mcp_server, my_workflows, office, office_skins, platform_os, providers, relay_client, relay_push,
+               remote_screen, schedules, secretary_autonomy, secretary_graph, secretary_prep, secretary_store, bot_group, skills, ssh_nodes, tab_bridge, task_queue, task_todolist, team, team_client, uploads, usage,
+               work_tracks, workflow_hub, workflows, ws_proto)
 from .application.im import weekly
+from .bot_avatar_assets import CLOSEUP_ASSET_PATHS
 from .agents import (available, cancel_task_process, computer_use_capabilities, get_live_activity, live_activity_brief,
+                     live_activity_version,
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
-from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,get_last_exec_global,infer_flow,ingest,
-                    is_valid_agent_spec,line_last_exec_map,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,run_started_map,save_line_last_exec,save_task_params,set_archived,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
+from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,get_browser_slot_scope,get_last_exec_global,infer_flow,ingest,
+                    is_valid_agent_spec,line_last_exec_map,meta_prefix_rows,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,run_started_map,save_line_last_exec,save_task_params,set_archived,set_browser_slot_scope,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
 STATIC = Path(__file__).resolve().parent.parent/"static"
 _STATIC_CACHE_LOCK = threading.Lock()
@@ -266,10 +269,11 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     acks = ack_map(db)
     art_counts = artifacts.artifacts_count_map(db)
     col = collab.snapshot_collab(db)
-    mode_map = {r["key"].split(":", 1)[1]: r["value"] for r in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_mode:%'")}
+    mode_map = {r["key"].split(":", 1)[1]: r["value"] for r in meta_prefix_rows(db, "task_mode:")}
+    routing_map = line_routing.routing_decisions_map(db)
     params_map = task_params_map(db)
     phases_map = {}
-    for r in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_phases:%'"):
+    for r in meta_prefix_rows(db, "task_phases:"):
         tid_k = r["key"].split(":", 1)[1]
         try:
             parsed_ph = json.loads(r["value"] or "[]")
@@ -282,6 +286,24 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     todo_map = task_todolist.todolists_map(db)
     queues_map = task_queue.list_queues_map(db)
     questions_map = task_queue.pending_questions_map(db)
+    tracks_map = work_tracks.tracks_summary_map(db)
+    peer_inq_map = team.active_task_inquiries_map(db)
+    takeover_map: dict[str, dict] = {}
+    for tr in meta_prefix_rows(db, "takeover:"):
+        tid_k = str(tr["key"] or "").split(":", 1)[-1]
+        if not tid_k:
+            continue
+        try:
+            parsed_to = json.loads(tr["value"] or "{}")
+            if isinstance(parsed_to, dict) and parsed_to.get("slot"):
+                takeover_map[tid_k] = {
+                    "slot": str(parsed_to.get("slot") or "").strip().lower(),
+                    "blocked_url": str(parsed_to.get("blocked_url") or ""),
+                    "blocked_at": int(parsed_to.get("blocked_at") or 0),
+                    "reason": str(parsed_to.get("reason") or "")[:300],
+                }
+        except (ValueError, TypeError):
+            continue
     cand_rows = rows(db,"SELECT c.*,COALESCE(s.name,w.name,sc.title,c.source) AS origin FROM candidates c LEFT JOIN sources s ON c.source=s.id LEFT JOIN workflows w ON c.source='workflow:'||w.id LEFT JOIN schedules sc ON c.source='schedule:'||sc.id WHERE c.status='pending' ORDER BY c.created DESC,c.rowid DESC")
     for c in cand_rows:
         c["attachments"] = att_map.get(c["id"], [])
@@ -289,6 +311,8 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         c["model_params"] = params_map.get(c["id"], {})
         c["archived_at"] = arch.get(("candidate", c["id"]), 0)
         c["pinned_at"] = pins.get(("candidate", c["id"]), 0)
+        if c["id"] in routing_map:
+            c["line_routing"] = routing_map[c["id"]]
     task_rows = rows(db,"""SELECT t.rowid AS seq,t.id,t.status,t.stage,t.tries,t.revision,t.priority,t.created,t.updated,t.line,t.reason,t.wake,
                         (SELECT e.body FROM events e WHERE e.task=t.id AND e.kind='start' ORDER BY e.id DESC LIMIT 1) AS last_start,
                         COALESCE((SELECT s.agent FROM steps s WHERE s.task=t.id
@@ -296,10 +320,15 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
                                                      AND (SELECT count(*) FROM steps s3 WHERE s3.task=s.task) > 1
                                                 THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
                         (SELECT substr(d.body, 1, 500) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
+                        (SELECT substr(d.body, 1, 1600) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS _delivery_head,
                         (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
                         substr(c.body, 1, 400) AS body_excerpt,
-                        c.title,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON c.id=t.id
+                        c.title,c.criteria,c.flow,c.goal,c.agent,c.reviewer,COALESCE(c.target, '') AS target FROM tasks t JOIN candidates c ON c.id=t.id
                         ORDER BY t.priority DESC,t.created DESC,t.rowid DESC""")
+    changes_count_map = {
+        str(r["task"]): int(r["fc"] or 0)
+        for r in rows(db, "SELECT task, MAX(files_count) AS fc FROM task_turn_changes GROUP BY task")
+    }
     title_map = resolve_task_titles(db, task_rows)
     run_start_map = run_started_map(db, task_rows)
     for t in task_rows:
@@ -324,12 +353,33 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
             t["todolist"] = todo_info
         t["turns_count"] = max(1, turn_counts.get(t["id"], 1))
         t["artifacts_count"] = art_counts.get(t["id"], 0)
+        t["changed_files_count"] = changes_count_map.get(t["id"], 0)
+        t["has_target"] = bool(str(t.pop("target", "") or "").strip())
+        deliv_head = str(t.pop("_delivery_head", "") or "")
+        t["semantic_kind"] = bot_hub.classify_task_semantic_kind(
+            str(t.get("flow") or ""),
+            changed_files_count=t["changed_files_count"],
+            artifacts_count=t["artifacts_count"],
+            has_target=t["has_target"],
+            title=str(t.get("title") or ""),
+            body=str(t.get("body_excerpt") or ""),
+        )
+        if t["status"] == "done" and deliv_head:
+            t["delivery_summary"] = bot_hub.extract_task_inline_summary(deliv_head)
+        else:
+            t["delivery_summary"] = None
+        if t["id"] in routing_map:
+            t["line_routing"] = routing_map[t["id"]]
         t["collab_count"] = col["counts"].get(t["id"], 0)
         t["archived_at"] = arch.get(("task", t["id"]), 0)
         t["pinned_at"] = pins.get(("task", t["id"]), 0)
         t["acked_at"] = acks.get(t["id"], 0)
         t["queued_messages"] = queues_map.get(t["id"], [])
         t["pending_question"] = questions_map.get(t["id"])
+        t["track"] = tracks_map.get(("task", t["id"]))
+        if t["id"] in peer_inq_map:
+            t["peer_inquiry"] = peer_inq_map[t["id"]]
+        t["takeover"] = takeover_map.get(t["id"]) if t["status"] == "blocked" else None
         t["run_started_at"] = run_start_map.get(t["id"], 0)
         if t["status"] == "running":
             summary, seq = live_activity_brief(t["id"])
@@ -346,11 +396,11 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
     ]
     prov_state = providers.list_providers(db, store_root)
     avail_agents = sorted(available())
-    cu_caps = computer_use_capabilities()
     bp_root = browser_pool.pool_root_for_store(store_root)
     bp_summary = browser_pool.fast_slots_summary(root=bp_root)
-    if isinstance(cu_caps, dict):
-        cu_caps = {**cu_caps, "browser_pool": bp_summary}
+    if isinstance(bp_summary, dict):
+        bp_summary = {**bp_summary, "slot_scope": get_browser_slot_scope(db)}
+    cu_caps = computer_use_capabilities(browser_pool_summary=bp_summary)
     out = {
         "weekly_packets":rows(db,"SELECT p.candidate,p.week,p.included,p.skipped,p.start,p.cutoff,b.workflow FROM weekly_packets p JOIN weekly_bindings b ON b.source=p.source WHERE p.candidate IS NOT NULL"),
         "workflows":workflows.listing(db),
@@ -379,24 +429,26 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         "collab_links":col["links"],
         "context_cards":col["cards"],
         "sources":rows(db,"SELECT id,line,name,kind,scope,health,enabled FROM sources"),
-        "notes":rows(db,"SELECT * FROM notes ORDER BY created DESC"),
-        "shared":[CATALOG[k["key"].split(":")[-1]] for k in rows(db,"SELECT DISTINCT key FROM meta WHERE key LIKE 'shared:%'")],
+        "notes":rows(db,"SELECT id,line,substr(body,1,200) AS body,created FROM notes ORDER BY created DESC LIMIT 120") if lite else rows(db,"SELECT * FROM notes ORDER BY created DESC"),
+        "shared":[CATALOG[k["key"].split(":")[-1]] for k in meta_prefix_rows(db, "shared:", columns="key")],
         "grok_lines":list(routines()),
         "targets":rows(db,"SELECT id,line,name,kind FROM targets"),"agents":avail_agents,
         "computer_use":cu_caps,"flows":FLOWS,
         "browser_pool":bp_summary,
-        "agent_core":agent_core.agent_status(db, store_root),
-        "agent_threads":agent_core.list_threads(db),
+        "agent_core":agent_core.agent_status(db, store_root, prov_state=prov_state),
+        "agent_threads":[{**th, "track": tracks_map.get(("thread", th["id"]))} for th in agent_core.list_threads(db)],
+        "work_tracks_radar": work_tracks.get_radar_status(db),
         "agent_proposals":mcp_server.list_proposals(db),
-        "mcp_hub":mcp_hub.list_servers(db, store_root, include_audit=True),
+        "mcp_hub":mcp_hub.list_servers(db, store_root, include_audit=not lite),
         "providers":prov_state,
-        "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True),
+        "workflow_hub":workflow_hub.get_workflow_hub(db, store_root, fast=True, prov_state=prov_state),
         "autopilot_digest":workflow_hub.get_autopilot_digest(db, store_root),
         "my_workflows":my_workflows.list_my_workflows(db),
         "pending_workflow_gates":my_workflows.list_pending_workflow_gates(db),
-        "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop),
+        "onboarding":providers.get_onboarding_state(db, store_root, local_desktop=local_desktop, prov_state=prov_state),
         "subsystem_health":get_subsystem_health(),
         "notch_pet":get_notch_config(db),
+        "notch_seen":{k:str(v.get("sig") or "") for k,v in get_notch_seen_map(db).items()},
         "ui_prefs":get_ui_prefs(db),
         "office_layouts":office.listing(db),
         "usage_summary":usage.usage_summary(db, days=30),
@@ -404,6 +456,8 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         "tab_grants":tab_bridge.list_grants(db),
         "ssh_nodes":ssh_nodes.list_nodes(db),
         "remote_relay":relay_push.get_relay_config(db),
+        "team":team.snapshot_summary(db),
+        "bot":bot_hub.snapshot_summary(db),
         "remote_screen_sessions":remote_screen.MANAGER.list_sessions(),
         "platform_os":platform_os.platform_capabilities(),
         "terminal":_terminal_info(agents=avail_agents, cu_enabled=bool(cu_caps.get("enabled"))),
@@ -428,7 +482,7 @@ def mobile_snapshot(db, store_root=None) -> dict:
     art_counts = artifacts.artifacts_count_map(db)
     mode_map = {
         r["key"].split(":", 1)[1]: r["value"]
-        for r in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'task_mode:%'")
+        for r in meta_prefix_rows(db, "task_mode:")
     }
     turn_counts = {
         r["task"]: int(r["cnt"] or 0)
@@ -437,6 +491,24 @@ def mobile_snapshot(db, store_root=None) -> dict:
     plan_map = goals_plans.task_plans_map(db)
     queues_map = task_queue.list_queues_map(db)
     questions_map = task_queue.pending_questions_map(db)
+    tracks_map = work_tracks.tracks_summary_map(db)
+    peer_inq_map = team.active_task_inquiries_map(db)
+    takeover_map: dict[str, dict] = {}
+    for tr in meta_prefix_rows(db, "takeover:"):
+        tid_k = str(tr["key"] or "").split(":", 1)[-1]
+        if not tid_k:
+            continue
+        try:
+            parsed_to = json.loads(tr["value"] or "{}")
+            if isinstance(parsed_to, dict) and parsed_to.get("slot"):
+                takeover_map[tid_k] = {
+                    "slot": str(parsed_to.get("slot") or "").strip().lower(),
+                    "blocked_url": str(parsed_to.get("blocked_url") or ""),
+                    "blocked_at": int(parsed_to.get("blocked_at") or 0),
+                    "reason": str(parsed_to.get("reason") or "")[:300],
+                }
+        except (ValueError, TypeError):
+            continue
 
     cand_rows = rows(
         db,
@@ -480,12 +552,17 @@ def mobile_snapshot(db, store_root=None) -> dict:
                                                AND (SELECT count(*) FROM steps s3 WHERE s3.task=s.task) > 1
                                           THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
                   (SELECT substr(d.body, 1, 280) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
+                  (SELECT substr(d.body, 1, 1600) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS _delivery_head,
                   (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
                   substr(c.body, 1, 200) AS body_excerpt,
-                  c.title, c.flow, c.agent
+                  c.title, c.flow, c.agent, COALESCE(c.target, '') AS target
            FROM tasks t JOIN candidates c ON c.id=t.id
            ORDER BY t.priority DESC, t.created DESC, t.rowid DESC""",
     )
+    changes_count_map = {
+        str(r["task"]): int(r["fc"] or 0)
+        for r in rows(db, "SELECT task, MAX(files_count) AS fc FROM task_turn_changes GROUP BY task")
+    }
     title_map = resolve_task_titles(db, task_rows)
     run_start_map = run_started_map(db, task_rows)
     params_map = task_params_map(db)
@@ -500,6 +577,19 @@ def mobile_snapshot(db, store_root=None) -> dict:
             summary, seq = live_activity_brief(tid)
         else:
             summary, seq = "", 0
+        changed_fc = changes_count_map.get(tid, 0)
+        art_cnt = art_counts.get(tid, 0)
+        has_tgt = bool(str(t.get("target") or "").strip())
+        sem_kind = bot_hub.classify_task_semantic_kind(
+            str(t.get("flow") or ""),
+            changed_files_count=changed_fc,
+            artifacts_count=art_cnt,
+            has_target=has_tgt,
+            title=str(title or ""),
+            body=str(t.get("body_excerpt") or ""),
+        )
+        deliv_head = str(t.get("_delivery_head") or "")
+        deliv_sum = bot_hub.extract_task_inline_summary(deliv_head) if (t["status"] == "done" and deliv_head) else None
         entry: dict = {
             "id": tid,
             "title": title,
@@ -520,15 +610,20 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "agent": t["agent"],
             "delivery_agent": t["delivery_agent"] or "",
             "delivery_excerpt": t["delivery_excerpt"] or "",
+            "delivery_summary": deliv_sum,
             "body_excerpt": t["body_excerpt"] or "",
             "exec_mode": mode_map.get(tid, "full"),
-            "artifacts_count": art_counts.get(tid, 0),
+            "artifacts_count": art_cnt,
+            "changed_files_count": changed_fc,
+            "has_target": has_tgt,
+            "semantic_kind": sem_kind,
             "turns_count": max(1, turn_counts.get(tid, 1)),
             "live_summary": summary,
             "live_seq": seq,
             "plan_status": plan_info["status"] if plan_info else "",
             "plan_revision": plan_info["revision"] if plan_info else 0,
             "queued_messages": queues_map.get(tid, []),
+            "track": tracks_map.get(("task", tid)),
         }
         t_params = params_map.get(tid)
         if t_params:
@@ -538,6 +633,8 @@ def mobile_snapshot(db, store_root=None) -> dict:
         q_item = questions_map.get(tid)
         if q_item:
             entry["pending_question"] = q_item
+        if tid in peer_inq_map:
+            entry["peer_inquiry"] = peer_inq_map[tid]
         compact_tasks.append(entry)
 
     ctx_map = line_context.all_line_contexts(db, store_root=store_root)
@@ -548,6 +645,7 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "name": l["name"],
             "pinned_at": pins.get(("line", l["id"]), 0),
             "default_agent": str((ctx_map.get(l["id"]) or {}).get("default_agent") or ""),
+            "default_model_params": dict((ctx_map.get(l["id"]) or {}).get("default_model_params") or {}),
         }
         for l in rows(db, "SELECT id, name FROM lines ORDER BY name")
     ]
@@ -688,6 +786,7 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "enabled": True,
             "model": ma_model,
             "local_default_model": ma_model,
+            "agent_core": bool(p_item.get("agent_core", False)),
             "effort": str(p_item.get("effort") or ""),
             "local_default_effort": "",
             "speed": str(p_item.get("speed") or ""),
@@ -710,7 +809,8 @@ def mobile_snapshot(db, store_root=None) -> dict:
         "tasks": compact_tasks,
         "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db),
         "my_workflows": compact_wfs,
-        "agent_threads": agent_core.list_threads(db),
+        "agent_threads": [{**th, "track": tracks_map.get(("thread", th["id"]))} for th in agent_core.list_threads(db)],
+        "work_tracks_radar": work_tracks.get_radar_status(db),
         "agent_proposals": mcp_server.list_proposals(db),
         "goals": goals_plans.list_enriched_goals(db),
         "schedules": schedules.listing(db),
@@ -732,8 +832,41 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "agent_models": agent_models,
         },
         "ui_prefs": ui_prefs,
+        "team": team.snapshot_summary(db),
+        "bot": bot_hub.snapshot_summary(db),
         "terminal": _terminal_info(agents=avail_agents, cu_enabled=False),
     }
+
+
+_STATE_SNAPSHOT_CACHE_LOCK = threading.Lock()
+_STATE_SNAPSHOT_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_STATE_SNAPSHOT_CACHE_TTL = 2.0
+_STATE_SNAPSHOT_CACHE_MAX = 12
+
+_BOT_WORKSPACE_CACHE_LOCK = threading.Lock()
+_BOT_WORKSPACE_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_BOT_WORKSPACE_CACHE_TTL = 2.5
+_BOT_WORKSPACE_CACHE_MAX = 16
+
+
+def _store_cache_version(store):
+    fp_fn = getattr(store, "db_fingerprint", None)
+    if callable(fp_fn):
+        return fp_fn()
+    return getattr(store, "write_version", 0)
+
+
+def clear_state_snapshot_cache() -> None:
+    """Clear in-memory /api/state and /api/bot/v4/workspace response caches."""
+    with _STATE_SNAPSHOT_CACHE_LOCK:
+        _STATE_SNAPSHOT_CACHE.clear()
+    with _BOT_WORKSPACE_CACHE_LOCK:
+        _BOT_WORKSPACE_CACHE.clear()
+
+
+_ORIG_SNAPSHOT_FN = snapshot
+_ORIG_MOBILE_SNAPSHOT_FN = mobile_snapshot
+_ORIG_BUILD_WORKSPACE_FN = secretary_prep.build_workspace
 
 
 UI_PREFS_KEY = "ui:prefs"
@@ -766,6 +899,7 @@ def get_ui_prefs(db) -> dict:
         "locale": locale,
         "supported_locales": ["zh-CN", "en"],
         "preferred_exec_agent": preferred_exec_agent,
+        "browser_slot_scope": get_browser_slot_scope(db),
     }
 
 
@@ -780,6 +914,24 @@ def set_ui_prefs(db, data: dict) -> dict:
         if cand not in SUPPORTED_LOCALES:
             raise Problem("不支持的语言设置", 400)
         locale = cand
+    if "browser_slot_scope" in data:
+        set_browser_slot_scope(db, str(data.get("browser_slot_scope") or ""))
+    if "line_exec_agent" in data:
+        raw_line_agent = str(data.get("line_exec_agent") or "").strip()
+        target_line = str(data.get("line") or "").strip()
+        if target_line and raw_line_agent:
+            norm_line_agent = providers.normalize_agent_spec(raw_line_agent)
+            if norm_line_agent not in ("local", "chat"):
+                if not is_valid_agent_spec(norm_line_agent):
+                    raise Problem("无效的默认执行引擎", 400)
+                save_line_last_exec(
+                    db,
+                    target_line,
+                    norm_line_agent,
+                    data.get("line_exec_params") if isinstance(data.get("line_exec_params"), dict) else None,
+                    update_global=False,
+                    skip_if_project_default=True,
+                )
     if "preferred_exec_agent" in data:
         raw_agent = str(data.get("preferred_exec_agent") or "").strip()
         if not raw_agent:
@@ -792,7 +944,13 @@ def set_ui_prefs(db, data: dict) -> dict:
                 raise Problem("无效的默认执行引擎", 400)
             else:
                 preferred_exec_agent = norm_agent
-                save_line_last_exec(db, str(data.get("line") or ""), norm_agent)
+                save_line_last_exec(
+                    db,
+                    str(data.get("line") or ""),
+                    norm_agent,
+                    data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
+                    update_global=(not str(data.get("line") or "").strip()),
+                )
     payload = {"locale": locale}
     if preferred_exec_agent:
         payload["preferred_exec_agent"] = preferred_exec_agent
@@ -1122,7 +1280,9 @@ def build_notch_status(db, store_root) -> dict:
     task_rows = rows(
         db,
         """SELECT t.id, t.status, t.revision, t.stage, t.created, t.updated, t.line, t.reason,
-                  c.title, substr(c.body, 1, 400) AS body_excerpt, c.flow, c.agent,
+                  c.title, substr(c.body, 1, 400) AS body_excerpt, c.flow, c.agent, COALESCE(c.target, '') AS target,
+                  COALESCE((SELECT MAX(tc.files_count) FROM task_turn_changes tc WHERE tc.task=t.id), 0) AS changed_files_count,
+                  COALESCE((SELECT COUNT(*) FROM task_artifacts a WHERE a.task=t.id), 0) AS artifacts_count,
                   (SELECT s.agent FROM steps s WHERE s.task=t.id ORDER BY s.stage DESC LIMIT 1) AS step_agent,
                   (SELECT e.body FROM events e WHERE e.task=t.id AND e.kind NOT IN ('turn_user','turn_assistant') ORDER BY e.id DESC LIMIT 1) AS last_event
            FROM tasks t JOIN candidates c ON c.id=t.id
@@ -1174,7 +1334,8 @@ def build_notch_status(db, store_root) -> dict:
         if t["status"] in ("running", "queued") or (t["status"] == "waiting" and not _is_waiting_approval(t))
     ]
     notch_run_starts = run_started_map(db, active_tasks)
-    pending_count = len(pending_cands) + len(waiting_approval_tasks) + len(pending_gates)
+    team_pending_in = team.list_pending_inbound(db, limit=25)
+    pending_count = len(pending_cands) + len(waiting_approval_tasks) + len(pending_gates) + len(team_pending_in)
     blocked_count = len(blocked_tasks)
     running_count = len(running_tasks)
     review_count = len(unacked_done_tasks)
@@ -1288,15 +1449,15 @@ def build_notch_status(db, store_root) -> dict:
         return entry
 
     tasks_out: list[dict] = []
-    # 1) Attention / Approval items first (plan confirmation, agent questions, blocked tasks, pending candidates, workflow gates)
-    for t in waiting_approval_tasks:
-        is_plan = str(t.get("reason") or "").strip() == "plan_confirm"
-        act = "执行方案待批准 · 点击审批" if is_plan else "等待你的答复 · 点击回复"
-        tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="pending", activity_txt=act, default_ag="codex"))
+    # 1) Attention / Takeover & Approval items first (blocked takeover, plan confirmation, agent questions, pending candidates, workflow gates)
     for t in blocked_tasks:
         raw_act = t.get("reason") or t.get("last_event") or "等待你的确认或补充信息"
         act = _humanize_notch_activity(raw_act, status="blocked")
         tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="blocked", activity_txt=act, default_ag="codex"))
+    for t in waiting_approval_tasks:
+        is_plan = str(t.get("reason") or "").strip() == "plan_confirm"
+        act = "执行方案待批准 · 点击审批" if is_plan else "等待你的答复 · 点击回复"
+        tasks_out.append(_task_entry(t, kind="task", bucket="attention", status="pending", activity_txt=act, default_ag="codex"))
     for c in pending_cands:
         tasks_out.append(_task_entry(c, kind="candidate", bucket="attention", status="pending", activity_txt="待审批 · 点击拍板派工", default_ag="ceo"))
     for g in pending_gates:
@@ -1325,8 +1486,22 @@ def build_notch_status(db, store_root) -> dict:
             "attention_sig": _notch_attention_sig("workflow_gate", g),
         })
 
-    # 2) Running / Queued tasks
-    for t in running_tasks:
+    # 2) Completed unread delivery notices before background work so new deliveries are never crowded out
+    for t in unacked_done_tasks:
+        n_sem = bot_hub.classify_task_semantic_kind(
+            str(t.get("flow") or ""),
+            changed_files_count=int(t.get("changed_files_count") or 0),
+            artifacts_count=int(t.get("artifacts_count") or 0),
+            has_target=bool(str(t.get("target") or "").strip()),
+            title=str(t.get("title") or ""),
+            body=str(t.get("body_excerpt") or ""),
+        )
+        n_done_lbl = bot_hub.semantic_done_label(n_sem)
+        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt=f"{n_done_lbl} · 点击查看", default_ag="codex"))
+
+    # 3) Running / Queued background tasks (active running first, queued after)
+    ordered_running = sorted(running_tasks, key=lambda row: 1 if row.get("status") == "queued" else 0)
+    for t in ordered_running:
         tid = str(t["id"])
         live_brief, _ = live_activity_brief(tid)
         stage_names = task_phases(db, tid, t.get("flow") or "")
@@ -1339,10 +1514,6 @@ def build_notch_status(db, store_root) -> dict:
             act = _humanize_notch_activity(raw_act, stage_label=st_label, status="running")
             st_code = "running"
         tasks_out.append(_task_entry(t, kind="task", bucket="running", status=st_code, activity_txt=act, default_ag="codex"))
-
-    # 3) Completed unread delivery notices
-    for t in unacked_done_tasks:
-        tasks_out.append(_task_entry(t, kind="task", bucket="review", status="review", activity_txt="已交付 · 点击查看", default_ag="codex"))
 
     ceo_avatar = _resolve_notch_avatar("ceo", "all", layouts_map, default_agent="ceo", agent_labels=agent_labels)
 
@@ -1357,7 +1528,7 @@ def build_notch_status(db, store_root) -> dict:
         "review_count": review_count,
         "attention_count": blocked_count + pending_count,
         "ceo_avatar": ceo_avatar,
-        "tasks": tasks_out[:12],
+        "tasks": tasks_out[:20],
         "agents": agents_out,
     }
 
@@ -1386,7 +1557,9 @@ def mutate(db,path,data,store_root=None):
             ids = knowledge.bind_sources(db, sk, sid, [src_id])
         return {"scope_kind": sk, "scope_id": sid, "source_ids": ids}
     if path.startswith("/api/knowledge/"):
-        return knowledge.configure(db,path.removeprefix("/api/knowledge/"),data)
+        res_kb = knowledge.configure(db,path.removeprefix("/api/knowledge/"),data)
+        line_routing.invalidate_cache()
+        return res_kb
     if path == "/api/office/layout":
         return office.save_layout(db,data)
     if path == "/api/office/skins/publish":
@@ -1418,23 +1591,26 @@ def mutate(db,path,data,store_root=None):
             raw_name = Path(canonical_root).name[:60]
         name = field({"name": raw_name}, "name", 60)
         has_ctx_fields = any(
-            k in data for k in ("root_path", "git_mode", "instructions", "auto_docs", "default_flow", "default_agent")
+            k in data for k in ("root_path", "git_mode", "instructions", "auto_docs", "default_flow", "default_agent", "default_model_params")
         )
         existing = db.execute("SELECT id FROM lines WHERE name=?", (name,)).fetchone()
         if existing:
             lid = existing[0]
             if has_ctx_fields:
                 ctx = line_context.save_line_context(db, {**data, "line": lid, "name": name})
+                line_routing.invalidate_cache()
                 return {"id": lid, "context": ctx}
             return {"id": lid}
         lid = uid()
         db.execute("INSERT INTO lines(id,name) VALUES(?,?)",(lid,name))
+        line_routing.invalidate_cache()
         if has_ctx_fields:
             ctx = line_context.save_line_context(db, {**data, "line": lid, "name": name})
             return {"id": lid, "context": ctx}
         return {"id":lid}
     if path == "/api/line/context":
         ctx = line_context.save_line_context(db, data)
+        line_routing.invalidate_cache()
         return {"ok": True, "line": ctx["line"], "context": ctx}
     if path == "/api/share":
         old = int(data["previous"])
@@ -1462,11 +1638,14 @@ def mutate(db,path,data,store_root=None):
         g_due = data.get("due","")[:20]
         db.execute("INSERT INTO goals VALUES(?,?,?,?,?)",(gid,g_line,g_title,g_metric,g_due))
         goals_plans.ensure_default_goal_spec(db, gid, g_title, g_metric)
+        line_routing.invalidate_cache()
         return {"id":gid}
     if path == "/api/goal/launch":
         return goals_plans.launch_goal(db, data)
     if path == "/api/goal/update":
-        return goals_plans.update_goal(db, data)
+        res_gu = goals_plans.update_goal(db, data)
+        line_routing.invalidate_cache()
+        return res_gu
     if path == "/api/goal/action":
         return goals_plans.goal_action(db, data)
     if path == "/api/task/plan/confirm":
@@ -1531,11 +1710,69 @@ def mutate(db,path,data,store_root=None):
         exec_mode = str(data.get("exec_mode") or "full").strip().lower()
         if exec_mode not in ("full", "sandbox", "computer_use"):
             raise Problem("无效的执行审批模式")
+        # Pre-dispatch project (`line`) analysis BEFORE flow inference & silent collab routing
+        orig_line = str(data.get("_orig_line") or line or "").strip()
+        auto_line_req = bool(data.get("auto_line")) or not orig_line
+        routing_decision = None
+        if auto_line_req:
+            provided_rt = data.get("routing_decision") if isinstance(data.get("routing_decision"), dict) else None
+            if provided_rt and str(provided_rt.get("line") or "").strip() and str(provided_rt.get("line") or "").strip() == str(line or "").strip():
+                if db.execute("SELECT 1 FROM lines WHERE id=?", (str(line),)).fetchone():
+                    routing_decision = provided_rt
+            if routing_decision is None:
+                raw_ctx_paths = data.get("ctx_paths") if isinstance(data.get("ctx_paths"), list) else []
+                raw_att_names = data.get("attachment_names") if isinstance(data.get("attachment_names"), list) else []
+                raw_att_ids = data.get("attachments") if isinstance(data.get("attachments"), list) else []
+                routing_decision = line_routing.analyze_line_routing(
+                    db,
+                    str(data.get("body") or ""),
+                    title=str(data.get("title") or ""),
+                    explicit_line=str(line or ""),
+                    line_locked=False,
+                    focused_line=str(data.get("focused_line") or ""),
+                    thread_id=str(data.get("thread_id") or ""),
+                    ctx_paths=[str(p) for p in raw_ctx_paths if str(p or "").strip()],
+                    has_attachments=bool(raw_att_ids),
+                    attachment_names=[str(n) for n in raw_att_names if str(n or "").strip()],
+                    attachment_ids=[str(a) for a in raw_att_ids if str(a or "").strip()],
+                    store_root=store_root,
+                    allow_ocr=True,
+                    allow_llm=False,
+                )
+            resolved_line = str(routing_decision.get("line") or "").strip()
+            if resolved_line:
+                line = resolved_line
+                data = {**data, "line": resolved_line}
+                # Realign fallback-scoped attachments BEFORE collab.merge_into_task / bind_attachments
+                if isinstance(data.get("attachments"), list):
+                    for raw_aid in data.get("attachments"):
+                        aid = str(raw_aid or "").strip()
+                        if not aid:
+                            continue
+                        up_r = db.execute("SELECT value FROM meta WHERE key=?", (f"upload:{aid}",)).fetchone()
+                        if up_r and up_r["value"]:
+                            try:
+                                um = json.loads(up_r["value"])
+                                if isinstance(um, dict) and um.get("line") != line and um.get("line") in (orig_line, "personal", ""):
+                                    um["line"] = line
+                                    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"upload:{aid}", pack(um)))
+                            except ValueError:
+                                pass
         collab_strategy = str(data.get("collab_strategy") or "").strip().lower()
         collab_raw = data.get("collab_target")
         collab_targets = ([str(x).strip() for x in collab_raw if str(x).strip()]
                           if isinstance(collab_raw, list)
                           else ([str(collab_raw).strip()] if collab_raw else []))
+        merge_idem_key = f"auto_merge_req:{line}:{key}"
+        if path.endswith("/run"):
+            cached_merge_row = db.execute("SELECT value FROM meta WHERE key=?", (merge_idem_key,)).fetchone()
+            if cached_merge_row and cached_merge_row["value"]:
+                try:
+                    cached_merge = json.loads(cached_merge_row["value"])
+                    if isinstance(cached_merge, dict) and cached_merge.get("id"):
+                        return cached_merge
+                except ValueError:
+                    pass
         old = db.execute("SELECT id FROM candidates WHERE line=? AND source='手动' AND external=?", (line,key)).fetchone()
         if not old and path.endswith("/run") and collab_strategy == "merge_into" and collab_targets:
             merged = collab.merge_into_task(
@@ -1546,7 +1783,9 @@ def mutate(db,path,data,store_root=None):
                 attachments=data.get("attachments"),
                 exec_mode=exec_mode,
                 agent=str(data.get("agent") or ""),
+                source="manual_merge",
             )
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (merge_idem_key, pack(merged)))
             return merged
         raw_flow = str(data.get("flow") or "").strip().lower()
         agent_val = str(data.get("agent") or "auto")
@@ -1561,32 +1800,136 @@ def mutate(db,path,data,store_root=None):
                 exec_mode=exec_mode,
                 target=str(data.get("target") or ""),
             )
+            # Adopt multimodal/semantic router's flow judgment when present (respecting archive/target/attachment invariants)
+            if (
+                isinstance(routing_decision, dict)
+                and (routing_decision.get("vision_used") or routing_decision.get("semantic_used"))
+                and flow_val != "archive"
+                and agent_val.strip().lower() != "local"
+            ):
+                rt_flow = str(routing_decision.get("suggested_flow") or "").strip().lower()
+                if rt_flow in ("quick", "brief", "build", "research"):
+                    # Keep deterministic read-only/quick requests lightweight; never inflate them into brief/research.
+                    if flow_val == "quick" and rt_flow in ("brief", "research"):
+                        rt_flow = "quick"
+                    if rt_flow == "quick" and (
+                        bool(data.get("attachments"))
+                        or exec_mode == "computer_use"
+                        or bool(str(data.get("target") or "").strip())
+                    ):
+                        rt_flow = "brief"
+                    flow_val = rt_flow
+            if (
+                agent_val.strip().lower().startswith("model:")
+                and not bool(data.get("plan_mode"))
+                and not str(data.get("target") or "").strip()
+                and providers.is_direct_model_agent(
+                    db,
+                    agent_val,
+                    data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
+                )
+            ):
+                flow_val = "quick"
         else:
             flow_val = raw_flow
         plan_mode_on = bool(data.get("plan_mode")) and path.endswith("/run")
         if plan_mode_on and flow_val in ("quick", "archive"):
             flow_val = "brief"
+        silent_plan = None
+        if (
+            not old
+            and path.endswith("/run")
+            and collab_strategy == "auto"
+            and not plan_mode_on
+            and flow_val not in ("archive", "quick")
+            and not str(data.get("target") or "").strip()
+        ):
+            silent_plan = collab.decide_silent_routing(
+                db,
+                line,
+                str(data.get("title") or ""),
+                str(data.get("body") or ""),
+                goal=str(data.get("goal") or ""),
+                flow=flow_val,
+                agent=agent_val,
+                target=str(data.get("target") or ""),
+                available_agents=available(),
+            )
+            if silent_plan.get("action") == "merge_into" and silent_plan.get("target"):
+                peer = silent_plan["target"]
+                merge_body = collab.strip_context_footer(str(data.get("body") or data.get("title") or ""))
+                try:
+                    merged = collab.merge_into_task(
+                        db,
+                        peer["id"],
+                        line,
+                        merge_body or str(data.get("title") or ""),
+                        title=str(data.get("title") or ""),
+                        attachments=data.get("attachments"),
+                        exec_mode=exec_mode,
+                        agent=agent_val,
+                        source="auto_merge",
+                        integration_mode=str(silent_plan.get("integration_mode") or ""),
+                        reason=str(silent_plan.get("reason") or ""),
+                    )
+                    merged["auto_merged"] = True
+                    merged["merge_reason"] = str(silent_plan.get("reason") or "")
+                    merged["relevance_score"] = float(silent_plan.get("relevance_score") or 0.0)
+                    merged["conflict_score"] = float(silent_plan.get("conflict_score") or 0.0)
+                    merged["shared_entities"] = list(peer.get("shared_entities") or [])[:4]
+                    merged["conflicts"] = list(peer.get("conflicts") or [])[:4]
+                    merged["line"] = line
+                    if routing_decision:
+                        merged["line_routing"] = routing_decision
+                    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (merge_idem_key, pack(merged)))
+                    return merged
+                except Problem:
+                    silent_plan = {
+                        **silent_plan,
+                        "action": "sequence_conflict",
+                        "integration_mode": "sequence_wait",
+                        "attach_to_parent": True,
+                        "reason": f"任务「{peer.get('title') or peer['id']}」队列已满，已自动排在其完成后接续",
+                    }
         if not old and exec_mode == "computer_use":
             validate_computer_use_assignment(agent_val, flow_val)
             rev_val = data.get("reviewer")
             if rev_val is not None and str(rev_val).strip():
                 validate_computer_use_assignment(str(rev_val), flow_val)
-        cand_data = {**data, "flow": flow_val, "_auto_flow_inferred": raw_flow in ("", "auto")}
+        cand_data = {**data, "line": line, "flow": flow_val, "_auto_flow_inferred": raw_flow in ("", "auto")}
         cid=old[0] if old else create_candidate(db,cand_data,external=key)
         if not old:
+            if routing_decision:
+                line_routing.save_task_routing_decision(db, cid, routing_decision)
+                sel_from = str(routing_decision.get("user_selected_from") or "").strip()
+                if sel_from and sel_from != line:
+                    learn_text = " ".join(
+                        x for x in (
+                            str(data.get("title") or "").strip(),
+                            str(data.get("body") or "").strip(),
+                            str(routing_decision.get("ocr_snippet") or "").strip(),
+                        ) if x
+                    )
+                    if learn_text:
+                        line_routing.record_routing_correction(db, learn_text, sel_from, line, item_id=cid)
             if data.get("attachments"):
                 uploads.bind_attachments(db, cid, line, data.get("attachments"))
             if exec_mode in ("sandbox", "computer_use"):
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:"+cid, exec_mode))
             if data.get("model_params") is not None:
                 save_task_params(db, cid, data.get("model_params"), strict=True)
-            save_line_last_exec(
-                db,
-                line,
-                agent_val,
-                data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
-                flow=flow_val,
-            )
+            if data.get("remember_selection") is False:
+                db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ("candidate:skip_last_exec:" + cid, "1"))
+            else:
+                save_line_last_exec(
+                    db,
+                    line,
+                    agent_val,
+                    data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
+                    flow=flow_val,
+                    update_global=False,
+                    skip_if_project_default=True,
+                )
         if path.endswith("/run"):
             if old and one(db,"SELECT status FROM candidates WHERE id=?",(cid,))["status"]!="confirmed":
                 raise Problem("该请求已存为候选，请从待确认中核对",409)
@@ -1602,6 +1945,7 @@ def mutate(db,path,data,store_root=None):
                     db.execute("UPDATE tasks SET priority=? WHERE id=?", (prio_val, cid))
             if not old and plan_mode_on:
                 goals_plans.init_task_plan(db, cid, flow_val, autonomy=str(data.get("plan_autonomy") or "auto"))
+            run_extra: dict = {}
             if not old and flow_val not in ("archive", "quick"):
                 if collab_strategy == "sequence_conflict" and collab_targets:
                     peer_id = collab_targets[0]
@@ -1613,6 +1957,75 @@ def mutate(db,path,data,store_root=None):
                 elif collab_strategy == "parallel_shared" and collab_targets:
                     for peer_id in collab_targets[:3]:
                         collab.create_link(db, line, cid, peer_id, "context_ref", score=0.75, reason="并行共享关联任务工作上下文")
+                elif collab_strategy == "auto" and silent_plan:
+                    s_act = silent_plan.get("action")
+                    s_peer = silent_plan.get("target")
+                    if s_act == "sequence_conflict" and s_peer and s_peer["id"] != cid:
+                        peer_id = s_peer["id"]
+                        collab.create_link(
+                            db,
+                            line,
+                            cid,
+                            peer_id,
+                            "depends_on",
+                            score=float((silent_plan.get("preview") or {}).get("score") or 1.0),
+                            reason=str(silent_plan.get("reason") or "存在文件或目录冲突，自动排在前置任务完成后接续"),
+                            conflict_items=s_peer.get("conflicts") or [],
+                        )
+                        if silent_plan.get("attach_to_parent"):
+                            collab.set_collab_parent(
+                                db,
+                                cid,
+                                peer_id,
+                                integration_mode="sequence_wait",
+                                anchor_stage_idx=int(silent_plan.get("anchor_stage_idx") or 4),
+                                reason=str(silent_plan.get("reason") or "存在文件冲突，等待前置任务完成后自动接续"),
+                            )
+                        peer_row = db.execute("SELECT status FROM tasks WHERE id=? AND line=?", (peer_id, line)).fetchone()
+                        if peer_row and peer_row["status"] != "done":
+                            db.execute("UPDATE tasks SET status='waiting',reason=?,updated=? WHERE id=?", ("dep:" + peer_id, now(), cid))
+                            event(db, cid, "collab_wait", str(silent_plan.get("reason") or "存在文件或目录冲突，等待前置任务完成后自动开工"))
+                            run_extra.update({
+                                "sequenced": True,
+                                "integration_mode": "sequence_wait",
+                                "attached_parent_id": peer_id if silent_plan.get("attach_to_parent") else "",
+                                "wait_for_id": peer_id,
+                                "wait_for_title": str(s_peer.get("title") or ""),
+                                "conflicts": list(s_peer.get("conflicts") or []),
+                                "relevance_score": float(silent_plan.get("relevance_score") or 0.0),
+                                "conflict_score": float(silent_plan.get("conflict_score") or 0.0),
+                            })
+                    elif s_act == "parallel_shared" and s_peer and s_peer["id"] != cid:
+                        p_imode = str(silent_plan.get("integration_mode") or "context_ref")
+                        collab.create_link(
+                            db,
+                            line,
+                            cid,
+                            s_peer["id"],
+                            "context_ref",
+                            score=float((silent_plan.get("preview") or {}).get("score") or 0.5),
+                            reason=str(silent_plan.get("reason") or "自动关联同线相关上下文"),
+                            shared_entities=s_peer.get("shared_entities") or [],
+                        )
+                        if silent_plan.get("attach_to_parent") and p_imode == "parallel_branch":
+                            collab.set_collab_parent(
+                                db,
+                                cid,
+                                s_peer["id"],
+                                integration_mode="parallel_branch",
+                                anchor_stage_idx=int(silent_plan.get("anchor_stage_idx") or 0),
+                                reason=str(silent_plan.get("reason") or "同主题无文件冲突，已开并行分支独立推进与验收"),
+                            )
+                        run_extra.update({
+                            "linked_peer_id": s_peer["id"],
+                            "linked_peer_title": str(s_peer.get("title") or ""),
+                            "integration_mode": p_imode,
+                            "parallel_branch": bool(silent_plan.get("attach_to_parent") and p_imode == "parallel_branch"),
+                            "attached_parent_id": s_peer["id"] if (silent_plan.get("attach_to_parent") and p_imode == "parallel_branch") else "",
+                            "collab_reason": str(silent_plan.get("reason") or ""),
+                            "relevance_score": float(silent_plan.get("relevance_score") or 0.0),
+                            "conflict_score": float(silent_plan.get("conflict_score") or 0.0),
+                        })
                 elif not collab_strategy:
                     preview = collab.analyze_routing(
                         db,
@@ -1638,7 +2051,13 @@ def mutate(db,path,data,store_root=None):
                             reason="自动关联同线相关上下文",
                             shared_entities=top.get("shared_entities") or [],
                         )
-        return {"id":cid}
+            if routing_decision:
+                run_extra["line_routing"] = routing_decision
+            return {"id": cid, "line": line, **run_extra}
+        cand_out = {"id": cid, "line": line}
+        if routing_decision:
+            cand_out["line_routing"] = routing_decision
+        return cand_out
     if path in ("/api/candidate/edit","/api/candidate/ignore"):
         c = one(db,"SELECT * FROM candidates WHERE id=?",(data["id"],))
         if path.endswith("edit") and db.execute("SELECT 1 FROM weekly_packets WHERE candidate=?",(c["id"],)).fetchone():
@@ -1692,12 +2111,71 @@ def mutate(db,path,data,store_root=None):
         return fork_task(db, tid, int(data.get("round") or 0), title=str(data.get("title") or ""))
     if path == "/api/task/ack":
         ids = data.get("ids") if isinstance(data.get("ids"), list) else ([data.get("id")] if data.get("id") else [])
-        return ack_tasks(db, ids, bool(data.get("acked", True)))
+        acked_flag = bool(data.get("acked", True))
+        explicit_verify = bool(data.get("verify"))
+        res = ack_tasks(db, ids, acked_flag)
+        if acked_flag and ids:
+            try:
+                stamp = now()
+                if explicit_verify:
+                    verify_src = secretary_prep.normalize_verify_source(str(data.get("verify_source") or ""))
+                    for tid in ids:
+                        stid = str(tid or "").strip()
+                        if not stid:
+                            continue
+                        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{stid}", str(stamp)))
+                        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{stid}", verify_src))
+                        db.execute("DELETE FROM meta WHERE key=?", (f"verify:explicit:{stid}",))
+                        linked_mids = [
+                            str(r["matter_id"])
+                            for r in db.execute(
+                                "SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?",
+                                (stid,),
+                            ).fetchall()
+                        ]
+                        for lmid in linked_mids:
+                            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:matter:{lmid}", verify_src))
+                            db.execute("DELETE FROM meta WHERE key=?", (f"verify:explicit:matter:{lmid}",))
+                        db.execute(
+                            """UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', updated_at=?
+                               WHERE sub_bucket IN ('verify','recent_done') AND bucket!='archived'
+                                 AND id IN (SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?)""",
+                            (stamp, stid),
+                        )
+                else:
+                    # Passive read NEVER clears strict `verify`, but smoothly auto-archives routine `recent_done` deliveries as implicit_pass
+                    imp_src = secretary_prep.VERIFY_SOURCE_IMPLICIT_PASS
+                    for tid in ids:
+                        stid = str(tid or "").strip()
+                        if not stid:
+                            continue
+                        rd_mids = [
+                            str(r["id"])
+                            for r in db.execute(
+                                """SELECT id FROM bot_matters
+                                   WHERE bucket='todo' AND sub_bucket='recent_done'
+                                     AND id IN (SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?)""",
+                                (stid,),
+                            ).fetchall()
+                        ]
+                        if rd_mids:
+                            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{stid}", str(stamp)))
+                            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{stid}", imp_src))
+                            for rmid in rd_mids:
+                                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:matter:{rmid}", imp_src))
+                                db.execute(
+                                    "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', updated_at=? WHERE id=?",
+                                    (stamp, rmid),
+                                )
+            except Exception:
+                pass
+        return res
     if path == "/api/usage/pricing":
         return {"pricing": usage.save_pricing(db, data.get("overrides") or data)}
     if path == "/api/task/queue/add":
         tid = field(data, "id", 120)
-        items = task_queue.enqueue_message(db, tid, str(data.get("text") or ""))
+        raw_atts = data.get("attachment_ids") if isinstance(data.get("attachment_ids"), list) else None
+        items = task_queue.enqueue_message(db, tid, str(data.get("text") or ""), attachment_ids=raw_atts)
         return {"id": tid, "queued_messages": items}
     if path == "/api/task/queue/edit":
         tid = field(data, "id", 120)
@@ -1719,6 +2197,8 @@ def mutate(db,path,data,store_root=None):
             str(data.get("answer") or ""),
             option_index=int(opt_idx) if opt_idx is not None and str(opt_idx).strip() != "" else None,
             revision=int(rev) if rev is not None and str(rev).strip() != "" else None,
+            answers=data.get("answers") if isinstance(data.get("answers"), list) else None,
+            dismissed=bool(data.get("dismissed")),
         )
         from . import stream_bus
         stream_bus.reset(tid)
@@ -1812,7 +2292,15 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.send_header(k,v)
                 self.end_headers()
                 return
-            raw = payload if isinstance(payload,bytes) else pack(payload).encode()
+            pre = getattr(self, "_preencoded_payload", None)
+            if pre is not None:
+                self._preencoded_payload = None
+            if isinstance(payload, bytes):
+                raw = payload
+            elif pre is not None and pre[0] == id(payload):
+                raw = pre[1]
+            else:
+                raw = pack(payload).encode()
             can_gzip = (
                 len(raw) >= 2048
                 and "Content-Encoding" not in hdrs
@@ -1850,7 +2338,7 @@ def handler(store, secure=False, *, local_desktop=False):
             if (until_ts - cur) >= 25 * 86400:
                 return
             next_until = cur + 30 * 86400
-            if getattr(db, "in_transaction", False):
+            if store.is_write_connection(db):
                 try:
                     db.execute(
                         "UPDATE sessions SET until=? WHERE token=? AND until<?",
@@ -1896,6 +2384,9 @@ def handler(store, secure=False, *, local_desktop=False):
 
         def request_data(self, limit=300000):
             n = int(self.headers.get("Content-Length",0))
+            if str(getattr(self, "command", "") or "").upper() == "DELETE" and n == 0:
+                self._body_consumed = True
+                return {}
             if not 0 < n <= limit or self.headers.get_content_type() != "application/json":
                 raise Problem("需要 JSON 请求",415)
             data = json.loads(self.rfile.read(n))
@@ -2021,6 +2512,13 @@ def handler(store, secure=False, *, local_desktop=False):
             local_desktop = eff_local_desktop
             parsed_url = urlsplit(self.path)
             path = parsed_url.path
+            if not post and path in CLOSEUP_ASSET_PATHS:
+                file = STATIC / path.lstrip("/")
+                if not file.is_file():
+                    self.reply(404, {"error": "未找到头像"})
+                    return
+                self._reply_static(file, "image/webp")
+                return
             if not post and path.startswith("/icons/vendors/") and path.endswith(".svg"):
                 slug = path[len("/icons/vendors/"):-4]
                 if not slug or not all(c in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in slug):
@@ -2032,7 +2530,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self._reply_static(svg_file, "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 inject_desktop = bool(path == "/" and eff_local_desktop and not eff_secure and sys.platform == "darwin")
                 mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
@@ -2112,7 +2610,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     ws.send_close()
                 return
             if not post and path.startswith("/api/browser/ws/"):
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 if not ws_proto.is_ws_upgrade(self.headers):
                     self.reply(426, {"error": "需要 WebSocket Upgrade 协议"}, headers={"Upgrade": "websocket"})
@@ -2278,7 +2776,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     ws.send_close()
                 return
             if not post and path.startswith("/api/browser/stream/"):
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 slot = path.removeprefix("/api/browser/stream/")
                 qs = parse_qs(parsed_url.query)
@@ -2338,6 +2836,41 @@ def handler(store, secure=False, *, local_desktop=False):
                     except (BrokenPipeError, ConnectionResetError, OSError):
                         pass
                 return
+            if not post and path.startswith("/api/bot/matters/") and path.endswith("/graph-stream"):
+                mid = path.removeprefix("/api/bot/matters/").removesuffix("/graph-stream").strip("/")
+                with store.read() as db:
+                    self.session(db)
+                    init_graph = secretary_graph.get_graph(db, mid)
+                import queue as _q_mod
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+
+                def _write_gsse(ev_name: str, payload_obj: dict) -> None:
+                    raw = f"event: {ev_name}\ndata: {json.dumps(payload_obj, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(raw)
+                    self.wfile.flush()
+
+                try:
+                    _write_gsse("snapshot", init_graph)
+                    with secretary_graph.subscribe_graph(mid) as sub_q:
+                        started_mono = time.monotonic()
+                        while time.monotonic() - started_mono < 600.0:
+                            try:
+                                ev = sub_q.get(timeout=15.0)
+                                _write_gsse(str(ev.get("type") or "update"), ev)
+                            except _q_mod.Empty:
+                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
             if not post and path.startswith("/api/task/") and path.endswith("/stream"):
                 tid = path.removeprefix("/api/task/").removesuffix("/stream").strip("/")
                 with store.read() as db:
@@ -2360,8 +2893,9 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.wfile.write(raw)
                     self.wfile.flush()
 
+                _sse_terminal_statuses = ("done", "blocked", "paused", "waiting")
                 try:
-                    if t_row["status"] in ("done", "blocked", "paused"):
+                    if t_row["status"] in _sse_terminal_statuses:
                         _write_sse("done", {"tid": tid, "status": t_row["status"], "revision": int(t_row["revision"] or 0)})
                         return
                     with stream_bus.subscribe(tid) as (snap, sub_q):
@@ -2371,7 +2905,7 @@ def handler(store, secure=False, *, local_desktop=False):
                                     chk_row = db.execute("SELECT status,revision FROM tasks WHERE id=?", (tid,)).fetchone()
                             except sqlite3.Error:
                                 chk_row = None
-                            if chk_row and chk_row["status"] not in ("done", "blocked", "paused"):
+                            if chk_row and chk_row["status"] not in _sse_terminal_statuses:
                                 stream_bus.reset(tid)
                                 snap = None
                         if snap is not None:
@@ -2391,7 +2925,7 @@ def handler(store, secure=False, *, local_desktop=False):
                                         cur_row = db.execute("SELECT status,revision FROM tasks WHERE id=?", (tid,)).fetchone()
                                 except sqlite3.Error:
                                     return
-                                if not cur_row or cur_row["status"] in ("done", "blocked", "paused"):
+                                if not cur_row or cur_row["status"] in _sse_terminal_statuses:
                                     _write_sse("done", {
                                         "tid": tid,
                                         "status": cur_row["status"] if cur_row else "deleted",
@@ -2472,8 +3006,1331 @@ def handler(store, secure=False, *, local_desktop=False):
                 )
                 self.reply(200, rec, headers=headers)
                 return
-            if not post and path == "/api/browser/ext/status":
+            if not post and path == "/api/team/overview":
+                with store.read() as db:
+                    self.session(db)
+                    ov = team.overview(db, store_root=store.root)
+                    ov["feishu_proxy"] = feishu_proxy.overview(db, store.root, include_feishu=False)
+                    ov["kb"] = feishu_kb.overview(db, store.root)
+                feishu_st = ceo_channels.feishu_auth_status(store.root)
+                ov["feishu_proxy"]["feishu"] = feishu_st
+                ov["connections"] = team_client.get_connection_status()
+                ov["feishu"] = feishu_st
+                self.reply(200, ov, headers=headers)
+                return
+            if not post and path == "/api/team/feishu/contacts":
+                qs = parse_qs(parsed_url.query)
+                q_str = str((qs.get("q") or [""])[0] or "").strip()
+                org_id = str((qs.get("org_id") or [""])[0] or "").strip()
+                existing_open_ids: set[str] = set()
+                with store.read() as db:
+                    self.session(db)
+                    if org_id:
+                        d = team.list_directory(db, org_id)
+                        for m in d.get("members") or []:
+                            oid = str((m.get("external_identity") or {}).get("feishu_open_id") or "").strip()
+                            if oid:
+                                existing_open_ids.add(oid)
+                res = ceo_channels.search_feishu_contacts(store.root, query=q_str, limit=25)
+                for c in res.get("contacts") or []:
+                    c["already_added"] = c.get("open_id") in existing_open_ids
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/team/connect/feishu":
+                with store.read() as db:
+                    self.session(db)
+                conn_res = team_client.connect_feishu_team(store, data)
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                ov["feishu"] = conn_res.get("feishu") or ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**conn_res, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/team/hub/ensure":
+                with store.read() as db:
+                    self.session(db)
+                hub_url = team_client.ensure_local_org_hub(store.root)
+                self.reply(200, {"ok": True, "hub_url": hub_url}, headers=headers)
+                return
+            if post and path == "/api/team/hub/health":
+                with store.read() as db:
+                    self.session(db)
+                res = team_client.hub_health_check(str(data.get("hub_url") or ""))
+                self.reply(200, {"ok": True, "hub": res}, headers=headers)
+                return
+            if post and path == "/api/team/orgs/create":
+                with store.read() as db:
+                    self.session(db)
+                created = team_client.hub_create_org(
+                    store,
+                    hub_url=str(data.get("hub_url") or ""),
+                    name=str(data.get("name") or ""),
+                    owner_handle=str(data.get("owner_handle") or ""),
+                    owner_display_name=str(data.get("owner_display_name") or ""),
+                    owner_feishu_open_id=str(data.get("owner_feishu_open_id") or ""),
+                    default_shared_line_name=str(data.get("default_shared_line_name") or "团队协作线"),
+                )
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                ov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**created, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/team/orgs/join":
+                with store.read() as db:
+                    self.session(db)
+                joined = team_client.hub_join_org(
+                    store,
+                    hub_url=str(data.get("hub_url") or ""),
+                    invite_code=str(data.get("invite_code") or ""),
+                    user_handle=str(data.get("user_handle") or ""),
+                    display_name=str(data.get("display_name") or ""),
+                    feishu_open_id=str(data.get("feishu_open_id") or ""),
+                )
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                ov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**joined, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/team/orgs/sync":
+                with store.read() as db:
+                    self.session(db)
+                org_id = field(data, "org_id", 120)
+                sync_res = team_client.sync_org_once(store, org_id, force_directory=True)
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                ov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"sync": sync_res, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/team/orgs/invite":
+                with store.read() as db:
+                    self.session(db)
+                org_id = field(data, "org_id", 120)
+                inv = team_client.hub_create_invite(
+                    store,
+                    org_id,
+                    {
+                        "preset_role": str(data.get("preset_role") or "member"),
+                        "max_uses": int(data.get("max_uses") or 5),
+                        "ttl_sec": int(data.get("ttl_sec") or 7 * 24 * 3600),
+                    },
+                )
+                self.reply(200, inv, headers=headers)
+                return
+            if post and path == "/api/team/orgs/capabilities":
+                with store.read() as db:
+                    self.session(db)
+                org_id = field(data, "org_id", 120)
+                dir_res = team_client.hub_upsert_capabilities(
+                    store,
+                    org_id,
+                    {
+                        "capabilities": data.get("capabilities") or [],
+                        "assignments": data.get("assignments") or [],
+                        "availability": data.get("availability"),
+                    },
+                )
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                self.reply(200, {"directory": dir_res, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/team/orgs/shared-lines":
+                with store.read() as db:
+                    self.session(db)
+                org_id = field(data, "org_id", 120)
+                sl_res = team_client.hub_create_shared_line(
+                    store,
+                    org_id,
+                    {
+                        "name": str(data.get("name") or ""),
+                        "description": str(data.get("description") or ""),
+                        "visibility": str(data.get("visibility") or "org_all"),
+                    },
+                )
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                self.reply(200, {**sl_res, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/team/orgs/members/virtual":
+                with store.read() as db:
+                    self.session(db)
+                org_id = field(data, "org_id", 120)
+                vm_res = team_client.hub_add_virtual_member(
+                    store,
+                    org_id,
+                    {
+                        "display_name": str(data.get("display_name") or ""),
+                        "user_handle": str(data.get("user_handle") or ""),
+                        "feishu_open_id": str(data.get("feishu_open_id") or ""),
+                        "capability_slugs": data.get("capability_slugs") or [],
+                    },
+                )
+                with store.read() as db:
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                self.reply(200, {**vm_res, "overview": ov}, headers=headers)
+                return
+            if post and path in (
+                "/api/team/orgs/prefs",
+                "/api/team/lines/bind",
+                "/api/team/inquiries/create",
+                "/api/team/inquiries/send",
+                "/api/team/inquiries/answer",
+                "/api/team/inquiries/reject",
+                "/api/team/inquiries/cancel",
+                "/api/team/inquiries/demo",
+            ):
                 with store.tx() as db:
+                    self.session(db)
+                    if path == "/api/team/orgs/prefs":
+                        org_rec = team.update_org_prefs(
+                            db,
+                            field(data, "org_id", 120),
+                            auto_send_inquiry=(bool(data["auto_send_inquiry"]) if "auto_send_inquiry" in data else None),
+                            status=(str(data["status"]) if "status" in data else None),
+                        )
+                        out_res = {"org": org_rec}
+                    elif path == "/api/team/lines/bind":
+                        line_rec = team.bind_line_to_shared_line(
+                            db,
+                            field(data, "line_id", 120),
+                            org_id=str(data.get("org_id") or ""),
+                            shared_line_id=str(data.get("shared_line_id") or ""),
+                        )
+                        out_res = {"line": line_rec}
+                    elif path == "/api/team/inquiries/create":
+                        src_tid = str(data.get("source_task_id") or data.get("task_id") or "").strip()
+                        line_id = str(data.get("line_id") or "").strip()
+                        title_str = str(data.get("source_task_title") or "").strip()
+                        if src_tid and not line_id:
+                            trow = one(db, "SELECT t.line, c.title FROM tasks t JOIN candidates c ON c.id=t.id WHERE t.id=?", (src_tid,))
+                            line_id = trow["line"]
+                            if not title_str:
+                                title_str = trow["title"]
+                        inq = team.create_outbound_inquiry(
+                            db,
+                            line_id=line_id or "personal",
+                            source_task_id=src_tid,
+                            source_task_title=title_str,
+                            target_capability=str(data.get("target_capability") or ""),
+                            target_member_id=str(data.get("target_member_id") or ""),
+                            question=str(data.get("question") or ""),
+                            context_summary=str(data.get("context_summary") or ""),
+                            suggested_options=data.get("suggested_options") if isinstance(data.get("suggested_options"), list) else [],
+                            urgency=str(data.get("urgency") or "blocking"),
+                            timeout_sec=int(data.get("timeout_sec") or 3600),
+                            auto_send=(bool(data["auto_send"]) if "auto_send" in data else None),
+                        )
+                        if src_tid:
+                            task_queue.clear_pending_question(db, src_tid)
+                        out_res = {"inquiry": inq}
+                    elif path == "/api/team/inquiries/send":
+                        rev = data.get("revision")
+                        inq = team.confirm_send_inquiry(
+                            db,
+                            field(data, "id", 120),
+                            question=(str(data["question"]) if "question" in data else None),
+                            context_summary=(str(data["context_summary"]) if "context_summary" in data else None),
+                            target_capability=(str(data["target_capability"]) if "target_capability" in data else None),
+                            target_member_id=(str(data["target_member_id"]) if "target_member_id" in data else None),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"inquiry": inq}
+                    elif path == "/api/team/inquiries/answer":
+                        opt_idx = data.get("option_index")
+                        rev = data.get("revision")
+                        inq = team.answer_inbound_inquiry(
+                            db,
+                            field(data, "id", 120),
+                            option_index=(int(opt_idx) if opt_idx is not None and str(opt_idx).strip() != "" else None),
+                            answer_text=str(data.get("answer_text") or data.get("answer") or ""),
+                            rationale_summary=str(data.get("rationale_summary") or ""),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"inquiry": inq}
+                    elif path == "/api/team/inquiries/reject":
+                        rev = data.get("revision")
+                        inq = team.reject_inbound_inquiry(
+                            db,
+                            field(data, "id", 120),
+                            reject_code=str(data.get("reject_code") or "owner_declined"),
+                            reason_text=str(data.get("reason_text") or ""),
+                            suggested_capability=str(data.get("suggested_capability") or ""),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"inquiry": inq}
+                    elif path == "/api/team/inquiries/demo":
+                        inq = team.create_demo_inbound_inquiry(db, field(data, "org_id", 120))
+                        out_res = {"inquiry": inq}
+                    else:
+                        inq = team.cancel_outbound_inquiry(
+                            db,
+                            field(data, "id", 120),
+                            reason=str(data.get("reason") or "owner_took_over"),
+                        )
+                        out_res = {"inquiry": inq}
+                    ov = team.overview(db, store_root=store.root)
+                ov["connections"] = team_client.get_connection_status()
+                team_client.wake_team_sync()
+                self.reply(200, {**out_res, "overview": ov}, headers=headers)
+                return
+            if not post and path == "/api/im/feishu/status":
+                with store.read() as db:
+                    self.session(db)
+                self.reply(200, ceo_channels.feishu_auth_status(store.root), headers=headers)
+                return
+            if post and path == "/api/im/feishu/auth":
+                with store.read() as db:
+                    self.session(db)
+                self.reply(200, ceo_channels.configure_feishu_auth(store.root, data), headers=headers)
+                return
+            if not post and path == "/api/feishu/proxy/overview":
+                since = parse_qs(parsed_url.query, keep_blank_values=True).get("since")
+                with store.read() as db:
+                    self.session(db)
+                    if since is None:
+                        pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                    else:
+                        scan_at = feishu_proxy.get_config(db)["last_scan_at"]
+                        revisions = db.execute("SELECT COALESCE(SUM(revision),0), COUNT(*) FROM feishu_proxy_items").fetchone()
+                        version = f"{scan_at}.{revisions[0]}.{revisions[1]}"
+                        pov = {} if since == [version] else feishu_proxy.overview(db, include_feishu=False)
+                        pov["inbox_version"] = version
+                if since is None:
+                    pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, pov, headers=headers)
+                return
+            if path == "/api/feishu/proxy/image":
+                with store.read() as db:
+                    self.session(db)
+                params = data if post else {k: v[0] for k, v in parse_qs(parsed_url.query).items()}
+                mime, raw = feishu_proxy.issue_image(store, field(params, "item", 120), field(params, "message", 120),
+                    field(params, "key", 200), save=post, revision=params.get("revision"))
+                if post:
+                    with store.read() as db:
+                        pov = feishu_proxy.overview(db, include_feishu=False)
+                    self.reply(200, {"proxy": pov}, headers=headers)
+                else:
+                    self.reply(200, raw, mime=mime, headers=headers)
+                return
+            if not post and path == "/api/feishu/proxy/thread":
+                with store.read() as db:
+                    self.session(db)
+                item_id = parse_qs(parsed_url.query).get("item", [""])[0]
+                self.reply(200, feishu_proxy.recent_chat_messages(store, item_id), headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/config":
+                with store.tx() as db:
+                    self.session(db)
+                    cfg = feishu_proxy.update_config(db, data if isinstance(data, dict) else {})
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                feishu_proxy.wake_proxy_poll()
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"config": cfg, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/chats/sync":
+                with store.read() as db:
+                    self.session(db)
+                sync_res = feishu_proxy.sync_chats_from_feishu(
+                    store,
+                    import_shortcuts=bool(data.get("import_shortcuts")),
+                )
+                with store.read() as db:
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"sync": sync_res, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/chats/watch":
+                with store.tx() as db:
+                    self.session(db)
+                    chat_rec = feishu_proxy.update_chat_watch(
+                        db,
+                        field(data, "chat_id", 120),
+                        watch_mode=(str(data["watch_mode"]) if "watch_mode" in data else None),
+                        bound_line_id=(str(data["bound_line_id"]) if "bound_line_id" in data else None),
+                    )
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"chat": chat_rec, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/scan":
+                with store.read() as db:
+                    self.session(db)
+                cids = data.get("chat_ids") if isinstance(data.get("chat_ids"), list) else None
+                scan_res = feishu_proxy.scan_feishu_once(
+                    store,
+                    force=bool(data.get("force", True)),
+                    sync_chats=bool(data.get("sync_chats", True)),
+                    chat_ids=[str(x) for x in cids] if cids else None,
+                )
+                with store.read() as db:
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"scan": scan_res, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/demo":
+                with store.tx() as db:
+                    self.session(db)
+                    items = feishu_proxy.create_demo_proxy_items(db)
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"items": items, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/policies":
+                with store.tx() as db:
+                    self.session(db)
+                    pol = feishu_proxy.upsert_policy(
+                        db,
+                        scope_type=str(data.get("scope_type") or "global"),
+                        scope_id=str(data.get("scope_id") or ""),
+                        max_level=str(data.get("max_level") or "research_draft"),
+                        auto_reply_intents=data.get("auto_reply_intents") if isinstance(data.get("auto_reply_intents"), list) else None,
+                        budget=data.get("budget") if isinstance(data.get("budget"), dict) else None,
+                        require_self_review=data.get("require_self_review") if isinstance(data.get("require_self_review"), dict) else None,
+                        cooldown_seconds=int(data.get("cooldown_seconds") or 15),
+                        enabled=bool(data.get("enabled", True)),
+                    )
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"policy": pol, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/policies/delete":
+                with store.tx() as db:
+                    self.session(db)
+                    res = feishu_proxy.delete_policy(db, field(data, "id", 120))
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**res, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/reply":
+                with store.read() as db:
+                    self.session(db)
+                rev = data.get("revision")
+                item_rec = feishu_proxy.send_item_reply(
+                    store,
+                    field(data, "id", 120),
+                    reply_text=(str(data["reply_text"]) if "reply_text" in data else None),
+                    reply_in_thread=bool(data.get("reply_in_thread")),
+                    revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                )
+                with store.read() as db:
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"item": item_rec, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/to-task":
+                with store.tx() as db:
+                    self.session(db)
+                    rev = data.get("revision")
+                    res = feishu_proxy.promote_item_to_task(
+                        db,
+                        field(data, "id", 120),
+                        line_id=(str(data["line_id"]) if "line_id" in data else None),
+                        title=(str(data["title"]) if "title" in data else None),
+                        body=(str(data["body"]) if "body" in data else None),
+                        confirm_now=bool(data.get("confirm_now", True)),
+                        revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                    )
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                if res.get("confirmed"):
+                    wake_workers()
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**res, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/to-kb":
+                with store.read() as db:
+                    self.session(db)
+                rev = data.get("revision")
+                res = feishu_proxy.save_item_to_kb(
+                    store,
+                    field(data, "id", 120),
+                    tier=str(data.get("tier") or "local_private"),
+                    line_id=(str(data["line_id"]) if "line_id" in data else None),
+                    revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                )
+                with store.read() as db:
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                    kb_ov = feishu_kb.overview(db, store.root)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**res, "proxy": pov, "kb": kb_ov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/context":
+                with store.read() as db:
+                    self.session(db)
+                item = feishu_proxy.supplement_issue(store, field(data, "id", 120),
+                    data.get("context", ""), data.get("revision"), document=data.get("document"))
+                with store.read() as db:
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                self.reply(200, {"item": item, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/dismiss":
+                with store.tx() as db:
+                    self.session(db)
+                    rev = data.get("revision")
+                    item_rec = feishu_proxy.dismiss_item(
+                        db,
+                        field(data, "id", 120),
+                        revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                    )
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"item": item_rec, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/dismiss-batch":
+                with store.tx() as db:
+                    self.session(db)
+                    raw_ids = data.get("item_ids") if isinstance(data.get("item_ids"), list) else None
+                    res = feishu_proxy.dismiss_items_batch(
+                        db,
+                        scope=str(data.get("scope") or "all_actionable"),
+                        item_ids=[str(x) for x in raw_ids] if raw_ids else None,
+                    )
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {**res, "proxy": pov}, headers=headers)
+                return
+            if post and path == "/api/feishu/proxy/items/restore":
+                with store.tx() as db:
+                    self.session(db)
+                    item_rec = feishu_proxy.restore_item(db, field(data, "id", 120))
+                    pov = feishu_proxy.overview(db, store.root, include_feishu=False)
+                pov["feishu"] = ceo_channels.feishu_auth_status(store.root)
+                self.reply(200, {"item": item_rec, "proxy": pov}, headers=headers)
+                return
+            if not post and path == "/api/team/kb/overview":
+                qs = parse_qs(parsed_url.query)
+                tier_q = str((qs.get("tier") or [""])[0] or "").strip()
+                line_q = str((qs.get("line_id") or [""])[0] or "").strip()
+                with store.read() as db:
+                    self.session(db)
+                    kb_ov = feishu_kb.overview(db, store.root, tier=tier_q, line_id=line_q)
+                self.reply(200, kb_ov, headers=headers)
+                return
+            if not post and path == "/api/team/kb/wiki-spaces":
+                with store.read() as db:
+                    self.session(db)
+                spaces = feishu_kb.list_feishu_wiki_spaces()
+                self.reply(200, {"spaces": spaces}, headers=headers)
+                return
+            if post and path == "/api/team/kb/spaces/init":
+                with store.read() as db:
+                    self.session(db)
+                sp = feishu_kb.bind_or_init_feishu_space(
+                    store,
+                    tier=str(data.get("tier") or "feishu_team"),
+                    org_id=str(data.get("org_id") or ""),
+                    line_id=str(data.get("line_id") or ""),
+                    name=str(data.get("name") or ""),
+                    root_kind=str(data.get("root_kind") or "wiki"),
+                    wiki_space_id=str(data.get("wiki_space_id") or ""),
+                    existing_token_or_url=str(data.get("existing_token_or_url") or ""),
+                )
+                with store.read() as db:
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {"space": sp, "kb": kb_ov}, headers=headers)
+                return
+            if post and path == "/api/team/kb/entries/create":
+                with store.read() as db:
+                    self.session(db)
+                entry = feishu_kb.create_entry(
+                    store,
+                    title=str(data.get("title") or ""),
+                    content_md=str(data.get("content_md") or ""),
+                    tier=str(data.get("tier") or "local_private"),
+                    kind=str(data.get("kind") or "pitfall"),
+                    line_id=str(data.get("line_id") or "personal"),
+                    org_id=str(data.get("org_id") or ""),
+                    space_id=str(data.get("space_id") or ""),
+                    source_ref=str(data.get("source_ref") or "manual"),
+                    sync_remote=bool(data.get("sync_remote")),
+                )
+                with store.read() as db:
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {"entry": entry, "kb": kb_ov}, headers=headers)
+                return
+            if post and path == "/api/team/kb/entries/sync":
+                with store.read() as db:
+                    self.session(db)
+                entry = feishu_kb.sync_entry_to_feishu(
+                    store,
+                    field(data, "id", 120),
+                    target_token_override=str(data.get("target_token") or ""),
+                )
+                with store.read() as db:
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {"entry": entry, "kb": kb_ov}, headers=headers)
+                return
+            if post and path == "/api/team/kb/entries/promote-preview":
+                with store.read() as db:
+                    self.session(db)
+                    prev = feishu_kb.preview_promote(
+                        db,
+                        field(data, "id", 120),
+                        target_tier=str(data.get("target_tier") or "feishu_team"),
+                    )
+                self.reply(200, prev, headers=headers)
+                return
+            if post and path == "/api/team/kb/entries/promote":
+                with store.read() as db:
+                    self.session(db)
+                res = feishu_kb.promote_entry(
+                    store,
+                    field(data, "id", 120),
+                    target_tier=str(data.get("target_tier") or "feishu_team"),
+                    target_space_id=str(data.get("target_space_id") or ""),
+                    edited_title=(str(data["edited_title"]) if "edited_title" in data else None),
+                    edited_content=(str(data["edited_content"]) if "edited_content" in data else None),
+                    sync_remote=bool(data.get("sync_remote", True)),
+                )
+                with store.read() as db:
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {**res, "kb": kb_ov}, headers=headers)
+                return
+            if not post and path == "/api/bot/v4/workspace":
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                b_tab = (qsp.get("tab") or ["todo"])[0]
+                b_sub = (qsp.get("sub") or [""])[0]
+                b_query = (qsp.get("q") or [""])[0]
+                b_sync = (qsp.get("sync") or ["1"])[0] != "0"
+                with store.read() as db:
+                    self.session(db)
+                if b_sync:
+                    secretary_prep.sync_matters_if_needed(store, store_root=store.root)
+                can_ws_cache = (
+                    not b_query
+                    and secretary_prep.build_workspace is _ORIG_BUILD_WORKSPACE_FN
+                )
+                ws_cache_key = None
+                if can_ws_cache:
+                    ws_wv = _store_cache_version(store)
+                    ws_cache_key = (str(store.path), ws_wv, b_line, b_tab, b_sub)
+                    now_m = time.monotonic()
+                    with _BOT_WORKSPACE_CACHE_LOCK:
+                        ws_hit = _BOT_WORKSPACE_CACHE.get(ws_cache_key)
+                    if ws_hit is not None and (now_m - ws_hit[0]) < _BOT_WORKSPACE_CACHE_TTL:
+                        ws_bytes, ws_etag = ws_hit[1], ws_hit[2]
+                        headers["ETag"] = ws_etag
+                        if str(self.headers.get("If-None-Match") or "").strip() == ws_etag:
+                            self.reply(304, b"", headers=headers)
+                            return
+                        self.reply(200, ws_bytes, headers=headers)
+                        return
+                with store.read() as db:
+                    res = secretary_prep.build_workspace(
+                        db, store_root=store.root, line=b_line, tab=b_tab, sub=b_sub, query=b_query, sync=False
+                    )
+                if can_ws_cache and ws_cache_key is not None:
+                    ws_bytes = pack(res).encode("utf-8")
+                    ws_etag = '"' + hashlib.sha256(ws_bytes).hexdigest()[:20] + '"'
+                    with _BOT_WORKSPACE_CACHE_LOCK:
+                        if len(_BOT_WORKSPACE_CACHE) >= _BOT_WORKSPACE_CACHE_MAX:
+                            _BOT_WORKSPACE_CACHE.clear()
+                        _BOT_WORKSPACE_CACHE[ws_cache_key] = (time.monotonic(), ws_bytes, ws_etag)
+                    headers["ETag"] = ws_etag
+                    if str(self.headers.get("If-None-Match") or "").strip() == ws_etag:
+                        self.reply(304, b"", headers=headers)
+                        return
+                    self.reply(200, ws_bytes, headers=headers)
+                    return
+                self.reply(200, res, headers=headers)
+                return
+            if not post and path == "/api/bot/group":
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                res = None
+                with store.read() as db:
+                    self.session(db)
+                    if bot_group.has_ready_master_member(db):
+                        res = bot_group.build_group_payload(
+                            db, line=b_line, store_root=store.root, ensure_master=False
+                        )
+                if res is None:
+                    with store.tx() as db:
+                        res = bot_group.build_group_payload(db, line=b_line, store_root=store.root)
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/bot/group/members":
+                with store.tx() as db:
+                    self.session(db)
+                    member = bot_group.create_member(db, data if isinstance(data, dict) else {}, store_root=store.root)
+                    th = bot_group.ensure_member_thread(db, str(member.get("id") or ""), store_root=store.root)
+                    grp = bot_group.build_group_payload(db, store_root=store.root)
+                self.reply(200, {"member": member, "thread": th, "bot_group": grp}, headers=headers)
+                return
+            if path.startswith("/api/bot/group/members/"):
+                parts = [p for p in path.removeprefix("/api/bot/group/members/").split("/") if p]
+                verb = str(getattr(self, "command", "POST") or "POST").upper()
+                if len(parts) == 1:
+                    mid = parts[0]
+                    if verb == "PATCH":
+                        with store.tx() as db:
+                            self.session(db)
+                            member = bot_group.update_member(db, mid, data if isinstance(data, dict) else {}, store_root=store.root)
+                            grp = bot_group.build_group_payload(db, store_root=store.root)
+                        self.reply(200, {"member": member, "bot_group": grp}, headers=headers)
+                        return
+                    if verb == "DELETE":
+                        with store.tx() as db:
+                            self.session(db)
+                            res = bot_group.delete_member(db, mid)
+                            grp = bot_group.build_group_payload(db, store_root=store.root)
+                        self.reply(200, {**res, "bot_group": grp}, headers=headers)
+                        return
+                elif len(parts) == 2 and parts[1] == "thread" and not post:
+                    mid = parts[0]
+                    pair = None
+                    history_meta = {"has_more": False, "total_sessions": 0}
+                    with store.read() as db:
+                        self.session(db)
+                        pair = bot_group.read_member_thread(db, mid, store_root=store.root)
+                        if pair is not None:
+                            history_meta = bot_hub.read_bot_thread_history_meta(
+                                db, member_id=mid, active_thread_id=str(pair[1].get("id") or "")
+                            )
+                    if pair is not None:
+                        member, th = pair
+                    else:
+                        with store.tx() as db:
+                            th = bot_group.ensure_member_thread(db, mid, store_root=store.root)
+                            member = bot_group.get_member(db, mid, store_root=store.root)
+                            history_meta = bot_hub.read_bot_thread_history_meta(
+                                db, member_id=mid, active_thread_id=str(th.get("id") or "")
+                            )
+                    self.reply(200, {"member": member, "thread": th, "history_meta": history_meta}, headers=headers)
+                    return
+                elif len(parts) == 3 and parts[1] == "thread" and parts[2] == "history" and not post:
+                    mid = parts[0]
+                    qs = parse_qs(parsed_url.query, keep_blank_values=True)
+                    before_tid = str((qs.get("before_thread_id") or [""])[0] or "").strip()
+                    active_tid = str((qs.get("active_thread_id") or [""])[0] or "").strip()
+                    try:
+                        before_created = int((qs.get("before_msg_created") or ["0"])[0] or 0)
+                    except ValueError:
+                        before_created = 0
+                    try:
+                        before_rowid = int((qs.get("before_msg_rowid") or ["0"])[0] or 0)
+                    except ValueError:
+                        before_rowid = 0
+                    try:
+                        lim = int((qs.get("limit") or ["24"])[0] or 24)
+                    except ValueError:
+                        lim = 24
+                    with store.read() as db:
+                        self.session(db)
+                        if not active_tid:
+                            pair = bot_group.read_member_thread(db, mid, store_root=store.root)
+                            if pair is not None:
+                                active_tid = str(pair[1].get("id") or "")
+                        hist = bot_hub.read_bot_thread_history(
+                            db,
+                            member_id=mid,
+                            active_thread_id=active_tid,
+                            before_thread_id=before_tid,
+                            before_msg_created=before_created,
+                            before_msg_rowid=before_rowid,
+                            limit=lim,
+                        )
+                    self.reply(200, hist, headers=headers)
+                    return
+                elif len(parts) == 3 and parts[1] == "thread" and parts[2] == "new" and post:
+                    mid = parts[0]
+                    with store.tx() as db:
+                        self.session(db)
+                        th = bot_group.new_member_thread(db, mid, store_root=store.root)
+                        member = bot_group.get_member(db, mid, store_root=store.root)
+                        grp = bot_group.build_group_payload(db, store_root=store.root)
+                        history_meta = bot_hub.read_bot_thread_history_meta(
+                            db, member_id=mid, active_thread_id=str(th.get("id") or "")
+                        )
+                    self.reply(200, {"member": member, "thread": th, "bot_group": grp, "history_meta": history_meta}, headers=headers)
+                    return
+                elif len(parts) == 2 and parts[1] == "private-context" and post:
+                    mid = parts[0]
+                    payload = data if isinstance(data, dict) else {}
+                    with store.tx() as db:
+                        self.session(db)
+                        member = bot_group.add_private_context(
+                            db,
+                            mid,
+                            str(payload.get("text") or ""),
+                            kind=str(payload.get("kind") or "manual"),
+                            update_focus=bool(payload.get("update_focus")),
+                        )
+                        grp = bot_group.build_group_payload(db, store_root=store.root)
+                    self.reply(200, {"member": member, "bot_group": grp}, headers=headers)
+                    return
+                elif len(parts) == 3 and parts[1] == "private-context" and verb == "DELETE":
+                    mid, eid = parts[0], parts[2]
+                    with store.tx() as db:
+                        self.session(db)
+                        member = bot_group.remove_private_context(db, mid, eid)
+                        grp = bot_group.build_group_payload(db, store_root=store.root)
+                    self.reply(200, {"member": member, "bot_group": grp}, headers=headers)
+                    return
+            if post and path == "/api/bot/group/shared-memory":
+                payload = data if isinstance(data, dict) else {}
+                with store.tx() as db:
+                    self.session(db)
+                    mem = bot_group.add_shared_memory(
+                        db,
+                        bot_id=str(payload.get("bot_id") or "master"),
+                        line=str(payload.get("line") or ""),
+                        summary=str(payload.get("summary") or payload.get("text") or ""),
+                        kind=str(payload.get("kind") or "manual_pin"),
+                        pinned=bool(payload.get("pinned", True)),
+                        source_thread_id=str(payload.get("source_thread_id") or ""),
+                    )
+                    grp = bot_group.build_group_payload(db, store_root=store.root)
+                self.reply(200, {"memory": mem, "bot_group": grp}, headers=headers)
+                return
+            if path.startswith("/api/bot/group/shared-memory/") and str(getattr(self, "command", "GET") or "GET").upper() == "DELETE":
+                sm_id = path.removeprefix("/api/bot/group/shared-memory/").strip("/")
+                with store.tx() as db:
+                    self.session(db)
+                    res = bot_group.delete_shared_memory(db, sm_id)
+                    grp = bot_group.build_group_payload(db, store_root=store.root)
+                self.reply(200, {**res, "bot_group": grp}, headers=headers)
+                return
+            if post and path == "/api/bot/v4/verify/ack-all":
+                b_line = str(data.get("line") or "") if isinstance(data, dict) else ""
+                b_scope = str(data.get("scope") or "verify") if isinstance(data, dict) else "verify"
+                with store.tx() as db:
+                    self.session(db)
+                    res = secretary_prep.ack_all_verify_matters(db, line=b_line, scope=b_scope)
+                self.reply(200, res, headers=headers)
+                return
+            if not post and path == "/api/bot/briefing":
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                with store.read() as db:
+                    self.session(db)
+                secretary_prep.sync_matters_if_needed(store, store_root=store.root)
+                with store.read() as db:
+                    res = secretary_prep.build_on_demand_briefing(db, line=b_line)
+                self.reply(200, res, headers=headers)
+                return
+            if not post and path == "/api/bot/cooldown":
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                inc_hist = (qsp.get("all") or ["0"])[0] == "1"
+                with store.read() as db:
+                    self.session(db)
+                    res = secretary_autonomy.list_cooldown(db, line=b_line, include_history=inc_hist)
+                self.reply(200, res, headers=headers)
+                return
+            if post and path.startswith("/api/bot/cooldown/"):
+                parts = [p for p in path.removeprefix("/api/bot/cooldown/").split("/") if p]
+                if len(parts) == 2:
+                    cd_id, cd_op = parts[0], parts[1]
+                    with store.tx() as db:
+                        self.session(db)
+                        exp_rev = data.get("revision") if isinstance(data, dict) else None
+                        reason = str(data.get("reason") or "") if isinstance(data, dict) else ""
+                        item = secretary_autonomy.mutate_cooldown(db, cd_id, cd_op, expected_revision=exp_rev, reason=reason)
+                        cd_list = secretary_autonomy.list_cooldown(db)
+                    self.reply(200, {"item": item, "cooldown": cd_list}, headers=headers)
+                    return
+            if path == "/api/bot/habits":
+                if not post:
+                    qsp = parse_qs(parsed_url.query)
+                    b_line = (qsp.get("line") or [""])[0]
+                    b_kind = (qsp.get("kind") or [""])[0]
+                    with_revs = (qsp.get("with_revisions") or ["1"])[0] != "0"
+                    with store.read() as db:
+                        self.session(db)
+                        items = secretary_store.list_habits(db, line=b_line, kind=b_kind, with_revisions=with_revs)
+                        lessons = secretary_store.list_habit_lessons(db, line=b_line, limit=50)
+                    self.reply(200, {"habits": items, "lessons": lessons}, headers=headers)
+                    return
+                else:
+                    payload = data if isinstance(data, dict) else {}
+                    with store.tx() as db:
+                        self.session(db)
+                        rec_rev = bool(payload.get("record_revision", True))
+                        hab = secretary_store.create_habit(db, payload, record_revision=rec_rev)
+                        line_routing.invalidate_cache()
+                        if hab["kind"] == "filter":
+                            secretary_prep.apply_filter_habits_to_existing_matters(db)
+                        items = secretary_store.list_habits(db, with_revisions=True)
+                        lessons = secretary_store.list_habit_lessons(db, limit=50)
+                    self.reply(200, {"habit": hab, "habits": items, "lessons": lessons}, headers=headers)
+                    return
+            if post and path == "/api/bot/habits/parse":
+                payload = data if isinstance(data, dict) else {}
+                raw_text = str(payload.get("text") or "").strip()
+                b_line = str(payload.get("line") or "").strip()
+                with store.read() as db:
+                    self.session(db)
+                    parsed = secretary_autonomy.parse_natural_habit_input(db, raw_text, line=b_line)
+                self.reply(200, parsed, headers=headers)
+                return
+            if path.startswith("/api/bot/habits/"):
+                parts = [p for p in path.removeprefix("/api/bot/habits/").split("/") if p]
+                if parts:
+                    hid = parts[0]
+                    sub_op = parts[1] if len(parts) > 1 else ""
+                    verb = str(getattr(self, "command", "POST") or "POST").upper()
+                    if not post and sub_op == "revisions":
+                        with store.read() as db:
+                            self.session(db)
+                            revs = secretary_store.list_habit_revisions(db, hid)
+                        self.reply(200, {"revisions": revs}, headers=headers)
+                        return
+                    if verb == "DELETE" or sub_op == "delete":
+                        payload = data if isinstance(data, dict) else {}
+                        qsp = parse_qs(parsed_url.query)
+                        reason = str(payload.get("reason") or (qsp.get("reason") or [""])[0] or "").strip()
+                        if "prevent_recurrence" in payload:
+                            prev_rec = bool(payload.get("prevent_recurrence"))
+                        elif "prevent_recurrence" in qsp:
+                            prev_rec = (qsp.get("prevent_recurrence") or ["1"])[0] != "0"
+                        else:
+                            prev_rec = True
+                        with store.tx() as db:
+                            self.session(db)
+                            res = secretary_store.delete_habit(db, hid, reason=reason, prevent_recurrence=prev_rec)
+                            line_routing.invalidate_cache()
+                            items = secretary_store.list_habits(db, with_revisions=True)
+                            lessons = secretary_store.list_habit_lessons(db, limit=50)
+                        self.reply(200, {**res, "habits": items, "lessons": lessons}, headers=headers)
+                        return
+                    if verb in ("PATCH", "POST") and sub_op in ("", "update"):
+                        payload = data if isinstance(data, dict) else {}
+                        with store.tx() as db:
+                            self.session(db)
+                            prev_hab = secretary_store.get_habit(db, hid)
+                            hab, rev = secretary_store.update_habit(db, hid, payload, return_revision=True)
+                            line_routing.invalidate_cache()
+                            if hab["kind"] == "filter" or (prev_hab and prev_hab.get("kind") == "filter"):
+                                secretary_prep.apply_filter_habits_to_existing_matters(db)
+                            items = secretary_store.list_habits(db, with_revisions=True)
+                            lessons = secretary_store.list_habit_lessons(db, limit=50)
+                        self.reply(200, {"habit": hab, "revision": rev, "habits": items, "lessons": lessons}, headers=headers)
+                        return
+            if path == "/api/bot/habit-lessons" and not post:
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                enabled_only = (qsp.get("enabled_only") or ["0"])[0] == "1"
+                with store.read() as db:
+                    self.session(db)
+                    lessons = secretary_store.list_habit_lessons(db, line=b_line, enabled_only=enabled_only, limit=60)
+                self.reply(200, {"lessons": lessons}, headers=headers)
+                return
+            if path.startswith("/api/bot/habit-lessons/"):
+                parts = [p for p in path.removeprefix("/api/bot/habit-lessons/").split("/") if p]
+                if parts:
+                    rid = parts[0]
+                    sub_op = parts[1] if len(parts) > 1 else ""
+                    verb = str(getattr(self, "command", "POST") or "POST").upper()
+                    if post and sub_op == "restore":
+                        with store.tx() as db:
+                            self.session(db)
+                            res = secretary_store.restore_revoked_habit(db, rid)
+                            if res["habit"]["kind"] == "filter":
+                                secretary_prep.apply_filter_habits_to_existing_matters(db)
+                            items = secretary_store.list_habits(db, with_revisions=True)
+                            lessons = secretary_store.list_habit_lessons(db, limit=50)
+                        self.reply(200, {**res, "habits": items, "lessons": lessons}, headers=headers)
+                        return
+                    if verb == "DELETE" or sub_op == "delete":
+                        with store.tx() as db:
+                            self.session(db)
+                            res = secretary_store.delete_habit_lesson(db, rid)
+                            lessons = secretary_store.list_habit_lessons(db, limit=50)
+                        self.reply(200, {**res, "lessons": lessons}, headers=headers)
+                        return
+                    if verb in ("PATCH", "POST") and sub_op in ("", "update"):
+                        payload = data if isinstance(data, dict) else {}
+                        with store.tx() as db:
+                            self.session(db)
+                            les = secretary_store.update_habit_lesson(db, rid, payload)
+                            lessons = secretary_store.list_habit_lessons(db, limit=50)
+                        self.reply(200, {"lesson": les, "lessons": lessons}, headers=headers)
+                        return
+            if not post and path == "/api/bot/proposals":
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                with store.read() as db:
+                    self.session(db)
+                    props = secretary_store.list_proposals(db, line=b_line)
+                self.reply(200, {"proposals": props}, headers=headers)
+                return
+            if post and path.startswith("/api/bot/proposals/"):
+                parts = [p for p in path.removeprefix("/api/bot/proposals/").split("/") if p]
+                if len(parts) == 2:
+                    pid, p_op = parts[0], parts[1]
+                    payload = data if isinstance(data, dict) else {}
+                    with store.tx() as db:
+                        self.session(db)
+                        exp_rev = payload.get("revision")
+                        reason = str(payload.get("reason") or "").strip()
+                        prop = secretary_autonomy.mutate_proposal(db, pid, p_op, expected_revision=exp_rev, reason=reason)
+                        props = secretary_store.list_proposals(db)
+                        lessons = secretary_store.list_habit_lessons(db, limit=50)
+                    self.reply(200, {"proposal": prop, "proposals": props, "lessons": lessons}, headers=headers)
+                    return
+            if path.startswith("/api/bot/matters/"):
+                parts = [p for p in path.removeprefix("/api/bot/matters/").split("/") if p]
+                if len(parts) == 1 and not post:
+                    qsp = parse_qs(parsed_url.query)
+                    fnode = (qsp.get("node") or [""])[0]
+                    with store.tx() as db:
+                        self.session(db)
+                        det = secretary_prep.get_matter_detail(db, parts[0], store_root=store.root, focus_node_id=fnode)
+                    self.reply(200, det, headers=headers)
+                    return
+                if len(parts) == 2 and parts[1] == "action" and post:
+                    with store.tx() as db:
+                        self.session(db)
+                        res = secretary_prep.execute_matter_action(db, parts[0], data if isinstance(data, dict) else {}, store_root=store.root)
+                    if res.get("task_id"):
+                        wake_workers()
+                    self.reply(200, res, headers=headers)
+                    return
+                if len(parts) == 2 and parts[1] == "graph":
+                    if not post:
+                        qsp = parse_qs(parsed_url.query)
+                        fnode = (qsp.get("node") or [""])[0]
+                        with store.tx() as db:
+                            self.session(db)
+                            g = secretary_graph.get_graph(db, parts[0], sync_external=True, focus_node_id=fnode)
+                        self.reply(200, g, headers=headers)
+                        return
+                    else:
+                        with store.tx() as db:
+                            self.session(db)
+                            g = secretary_graph.upsert_matter_graph(
+                                db,
+                                parts[0],
+                                nodes=data.get("nodes") if isinstance(data, dict) and isinstance(data.get("nodes"), list) else [],
+                                edges=data.get("edges") if isinstance(data, dict) and isinstance(data.get("edges"), list) else [],
+                                replace=bool(data.get("replace")) if isinstance(data, dict) else False,
+                            )
+                        self.reply(200, g, headers=headers)
+                        return
+                if len(parts) == 4 and parts[1] == "nodes" and parts[3] == "live" and not post:
+                    with store.read() as db:
+                        self.session(db)
+                        snap = secretary_graph.get_node_live_snapshot(db, parts[0], parts[2], store_root=store.root)
+                    self.reply(200, snap, headers=headers)
+                    return
+                if len(parts) == 4 and parts[1] == "nodes" and parts[3] == "control" and post:
+                    with store.tx() as db:
+                        self.session(db)
+                        op = str(data.get("op") or data.get("action") or "") if isinstance(data, dict) else ""
+                        note = str(data.get("note") or "") if isinstance(data, dict) else ""
+                        res = secretary_graph.control_node(db, parts[0], parts[2], op, note=note)
+                    op_norm = op.strip().lower()
+                    if op_norm in ("resume", "retry", "unblock"):
+                        wake_workers()
+                    elif op_norm == "pause":
+                        cancel_tid = str((res.get("node") or {}).get("linked_task_id") or "").strip() if isinstance(res, dict) else ""
+                        if cancel_tid:
+                            cancel_task_process(cancel_tid)
+                    self.reply(200, res, headers=headers)
+                    return
+            if not post and path == "/api/bot/overview":
+                qsp = parse_qs(parsed_url.query)
+                b_line = (qsp.get("line") or [""])[0]
+                b_source = (qsp.get("source") or [""])[0]
+                b_query = (qsp.get("q") or [""])[0]
+                with store.read() as db:
+                    self.session(db)
+                    res = bot_hub.overview(db, store_root=store.root, line=b_line, source=b_source, query=b_query)
+                self.reply(200, res, headers=headers)
+                return
+            if post and path == "/api/bot/config":
+                with store.tx() as db:
+                    self.session(db)
+                    cfg = bot_hub.update_config(db, data if isinstance(data, dict) else {})
+                    ov = bot_hub.overview(db, store_root=store.root)
+                self.reply(200, {"config": cfg, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/bot/dispatch":
+                payload_d = data if isinstance(data, dict) else {}
+                pre_rt = None
+                raw_att_ids = (
+                    payload_d.get("attachment_ids")
+                    if isinstance(payload_d.get("attachment_ids"), list)
+                    else (payload_d.get("attachments") if isinstance(payload_d.get("attachments"), list) else [])
+                )
+                clean_att_ids = [str(a) for a in raw_att_ids if str(a or "").strip()]
+                if (str(payload_d.get("text") or "").strip() or clean_att_ids) and not str(payload_d.get("line") or "").strip():
+                    with store.read() as db:
+                        self.session(db)
+                    req_agent = str(payload_d.get("agent") or "").strip()
+                    req_mp = payload_d.get("model_params") if isinstance(payload_d.get("model_params"), dict) else None
+                    pre_rt = line_routing.analyze_line_routing_outside_tx(
+                        store,
+                        str(payload_d.get("text") or ""),
+                        explicit_line="",
+                        line_locked=False,
+                        focused_line=str(payload_d.get("focused_line") or "").strip(),
+                        thread_id=str(payload_d.get("thread_id") or "").strip(),
+                        has_attachments=bool(clean_att_ids),
+                        attachment_ids=clean_att_ids,
+                        allow_ocr=True,
+                        allow_llm=True,
+                        agent=req_agent,
+                        model_params=req_mp,
+                    )
+                with store.tx() as db:
+                    self.session(db)
+                    res = bot_hub.dispatch_message(
+                        db,
+                        payload_d,
+                        store_root=store.root,
+                        routing_decision=pre_rt,
+                    )
+                    ov = bot_hub.overview(db, store_root=store.root)
+                self.reply(200, {**res, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/bot/ack-all":
+                with store.tx() as db:
+                    self.session(db)
+                    res = bot_hub.ack_all(db, str(data.get("scope") or "done"), line=str(data.get("line") or ""))
+                    ov = bot_hub.overview(db, store_root=store.root)
+                self.reply(200, {**res, "overview": ov}, headers=headers)
+                return
+            if post and path == "/api/bot/policy/rule":
+                with store.tx() as db:
+                    self.session(db)
+                    cfg = bot_hub.mutate_policy_rule(db, data if isinstance(data, dict) else {})
+                    ov = bot_hub.overview(db, store_root=store.root)
+                self.reply(200, {"config": cfg, "overview": ov}, headers=headers)
+                return
+            if not post and path == "/api/bot/thread":
+                th = None
+                ov = None
+                history_meta = {"has_more": False, "total_sessions": 0}
+                with store.read() as db:
+                    self.session(db)
+                    th = bot_hub.read_bot_thread(db)
+                    if th is not None:
+                        ov = bot_hub.overview(db, store_root=store.root)
+                        history_meta = bot_hub.read_bot_thread_history_meta(
+                            db, member_id="master", active_thread_id=str(th.get("id") or "")
+                        )
+                if th is None:
+                    with store.tx() as db:
+                        th = bot_hub.ensure_bot_thread(db, store_root=store.root)
+                        ov = bot_hub.overview(db, store_root=store.root)
+                        history_meta = bot_hub.read_bot_thread_history_meta(
+                            db, member_id="master", active_thread_id=str(th.get("id") or "")
+                        )
+                self.reply(200, {"thread": th, "overview": ov, "history_meta": history_meta}, headers=headers)
+                return
+            if not post and path == "/api/bot/thread/history":
+                qs = parse_qs(parsed_url.query, keep_blank_values=True)
+                mid = str((qs.get("member_id") or ["master"])[0] or "master").strip() or "master"
+                before_tid = str((qs.get("before_thread_id") or [""])[0] or "").strip()
+                active_tid = str((qs.get("active_thread_id") or [""])[0] or "").strip()
+                try:
+                    before_created = int((qs.get("before_msg_created") or ["0"])[0] or 0)
+                except ValueError:
+                    before_created = 0
+                try:
+                    before_rowid = int((qs.get("before_msg_rowid") or ["0"])[0] or 0)
+                except ValueError:
+                    before_rowid = 0
+                try:
+                    lim = int((qs.get("limit") or ["24"])[0] or 24)
+                except ValueError:
+                    lim = 24
+                with store.read() as db:
+                    self.session(db)
+                    if not active_tid:
+                        cur_th = bot_hub.read_bot_thread(db) if mid == "master" else None
+                        if cur_th is not None:
+                            active_tid = str(cur_th.get("id") or "")
+                        elif mid != "master":
+                            pair = bot_group.read_member_thread(db, mid, store_root=store.root)
+                            if pair is not None:
+                                active_tid = str(pair[1].get("id") or "")
+                    hist = bot_hub.read_bot_thread_history(
+                        db,
+                        member_id=mid,
+                        active_thread_id=active_tid,
+                        before_thread_id=before_tid,
+                        before_msg_created=before_created,
+                        before_msg_rowid=before_rowid,
+                        limit=lim,
+                    )
+                self.reply(200, hist, headers=headers)
+                return
+            if post and path == "/api/bot/thread/new":
+                with store.tx() as db:
+                    self.session(db)
+                    th = bot_hub.new_bot_thread(db, store_root=store.root)
+                    ov = bot_hub.overview(db, store_root=store.root)
+                    history_meta = bot_hub.read_bot_thread_history_meta(
+                        db, member_id="master", active_thread_id=str(th.get("id") or "")
+                    )
+                self.reply(200, {"thread": th, "overview": ov, "history_meta": history_meta}, headers=headers)
+                return
+            if post and path == "/api/line/route-preview":
+                with store.read() as db:
+                    self.session(db)
+                raw_ctx_paths = data.get("ctx_paths") if isinstance(data.get("ctx_paths"), list) else []
+                raw_att_names = data.get("attachment_names") if isinstance(data.get("attachment_names"), list) else []
+                raw_att_ids = (
+                    data.get("attachment_ids")
+                    if isinstance(data.get("attachment_ids"), list)
+                    else (data.get("attachments") if isinstance(data.get("attachments"), list) else [])
+                )
+                req_agent = str(data.get("agent") or "").strip()
+                req_mp = data.get("model_params") if isinstance(data.get("model_params"), dict) else None
+                decision = line_routing.analyze_line_routing_outside_tx(
+                    store,
+                    str(data.get("text") or data.get("body") or ""),
+                    title=str(data.get("title") or ""),
+                    explicit_line=str(data.get("line") or ""),
+                    line_locked=bool(data.get("line_locked")),
+                    focused_line=str(data.get("focused_line") or ""),
+                    thread_id=str(data.get("thread_id") or ""),
+                    ctx_paths=[str(p) for p in raw_ctx_paths if str(p or "").strip()],
+                    has_attachments=bool(data.get("has_attachments") or raw_att_ids),
+                    attachment_names=[str(n) for n in raw_att_names if str(n or "").strip()],
+                    attachment_ids=[str(a) for a in raw_att_ids if str(a or "").strip()],
+                    allow_ocr=True,
+                    allow_llm=True,
+                    agent=req_agent,
+                    model_params=req_mp,
+                )
+                self.reply(200, decision, headers=headers)
+                return
+            if (
+                post
+                and path in ("/api/candidate", "/api/candidate/run")
+                and (bool(data.get("auto_line")) or not str(data.get("line") or "").strip())
+                and not (isinstance(data.get("routing_decision"), dict) and str(data["routing_decision"].get("line") or "").strip())
+            ):
+                with store.read() as db:
+                    self.session(db)
+                raw_ctx_paths = data.get("ctx_paths") if isinstance(data.get("ctx_paths"), list) else []
+                raw_att_names = data.get("attachment_names") if isinstance(data.get("attachment_names"), list) else []
+                raw_att_ids = data.get("attachments") if isinstance(data.get("attachments"), list) else []
+                req_agent = str(data.get("agent") or "").strip()
+                req_mp = data.get("model_params") if isinstance(data.get("model_params"), dict) else None
+                preview_attempted = bool(data.get("route_preview_attempted"))
+                pre_rt = line_routing.analyze_line_routing_outside_tx(
+                    store,
+                    str(data.get("body") or ""),
+                    title=str(data.get("title") or ""),
+                    explicit_line=str(data.get("line") or ""),
+                    line_locked=False,
+                    focused_line=str(data.get("focused_line") or ""),
+                    thread_id=str(data.get("thread_id") or ""),
+                    ctx_paths=[str(p) for p in raw_ctx_paths if str(p or "").strip()],
+                    has_attachments=bool(raw_att_ids),
+                    attachment_names=[str(n) for n in raw_att_names if str(n or "").strip()],
+                    attachment_ids=[str(a) for a in raw_att_ids if str(a or "").strip()],
+                    allow_ocr=True,
+                    allow_llm=not preview_attempted,
+                    agent=req_agent,
+                    model_params=req_mp,
+                )
+                if pre_rt and str(pre_rt.get("line") or "").strip():
+                    data = {**data, "_orig_line": str(data.get("line") or ""), "line": str(pre_rt["line"]), "routing_decision": pre_rt}
+            if post and path == "/api/task/reassign-line":
+                with store.tx() as db:
+                    session = self.session(db)
+                    item_id = field(data, "id", 120)
+                    target_line = field(data, "line", 64)
+                    res = line_routing.reassign_task_line(
+                        db,
+                        item_id,
+                        target_line,
+                        record_learning=bool(data.get("record_learning", True)),
+                    )
+                    secretary_prep.sync_matters_from_sources(db, store_root=store.root)
+                    ov = bot_hub.overview(db, store_root=store.root)
+                    st_obj = snapshot(db, store.root, local_desktop=eff_local_desktop)
+                    st_payload = {**st_obj, "devices": devices(db, session)}
+                    req_tid = str(data.get("thread_id") or "").strip()
+                    refreshed_thread = (
+                        agent_core.get_thread(db, req_tid)
+                        if req_tid and db.execute("SELECT 1 FROM agent_threads WHERE id=?", (req_tid,)).fetchone()
+                        else None
+                    )
+                out_payload = {**res, "overview": ov, "state": st_payload}
+                if refreshed_thread is not None:
+                    out_payload["thread"] = refreshed_thread
+                self.reply(200, out_payload, headers=headers)
+                return
+            if post and path == "/api/bot/thread/record-task":
+                with store.tx() as db:
+                    session = self.session(db)
+                    raw_att_ids = data.get("attachment_ids") if isinstance(data.get("attachment_ids"), list) else []
+                    cand_id = str(data.get("candidate_id") or "")
+                    task_id = str(data.get("task_id") or "")
+                    confirmed = bool(data.get("confirmed"))
+                    th = bot_hub.record_task_in_bot_thread(
+                        db,
+                        thread_id=str(data.get("thread_id") or ""),
+                        user_text=str(data.get("user_text") or ""),
+                        target_line=str(data.get("line") or ""),
+                        candidate_id=cand_id,
+                        task_id=task_id,
+                        confirmed=confirmed,
+                        attachment_ids=raw_att_ids or None,
+                        preserve_active_thread=bool(data.get("preserve_active_thread")),
+                        merge_info=data.get("merge_info") if isinstance(data.get("merge_info"), dict) else None,
+                        followup_info=data.get("followup_info") if isinstance(data.get("followup_info"), dict) else None,
+                        sequence_info=data.get("sequence_info") if isinstance(data.get("sequence_info"), dict) else None,
+                        parallel_info=data.get("parallel_info") if isinstance(data.get("parallel_info"), dict) else None,
+                        routing_info=data.get("routing_info") if isinstance(data.get("routing_info"), dict) else None,
+                        store_root=store.root,
+                    )
+                    secretary_prep.sync_matters_from_sources(db, store_root=store.root)
+                    item_id = task_id or cand_id
+                    synced_matter = (
+                        secretary_store.find_matter_by_link(db, "task" if confirmed else "candidate", item_id)
+                        or secretary_store.find_matter_by_link(db, "candidate" if confirmed else "task", item_id)
+                    ) if item_id else None
+                    ov = bot_hub.overview(db, store_root=store.root)
+                    st_obj = snapshot(db, store.root, local_desktop=eff_local_desktop)
+                    st_payload = {**st_obj, "devices": devices(db, session)}
+                self.reply(
+                    200,
+                    {"thread": th, "overview": ov, "matter": synced_matter, "state": st_payload},
+                    headers=headers,
+                )
+                return
+            if post and path == "/api/team/kb/entries/validate":
+                with store.tx() as db:
+                    self.session(db)
+                    entry = feishu_kb.record_validation(db, field(data, "id", 120))
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {"entry": entry, "kb": kb_ov}, headers=headers)
+                return
+            if post and path == "/api/team/kb/entries/compile-skill":
+                with store.read() as db:
+                    self.session(db)
+                skill_entry = feishu_kb.compile_skill_draft(
+                    store,
+                    field(data, "id", 120),
+                    sync_remote=bool(data.get("sync_remote")),
+                )
+                with store.read() as db:
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {"entry": skill_entry, "kb": kb_ov}, headers=headers)
+                return
+            if post and path == "/api/team/kb/entries/delete":
+                with store.read() as db:
+                    self.session(db)
+                res = feishu_kb.delete_entry(store, field(data, "id", 120))
+                with store.read() as db:
+                    kb_ov = feishu_kb.overview(db, store.root)
+                self.reply(200, {**res, "kb": kb_ov}, headers=headers)
+                return
+            if not post and path == "/api/browser/ext/status":
+                with store.read() as db:
                     self.session(db)
                 self.reply(200, ext_bridge.status_snapshot(), headers=headers)
                 return
@@ -2663,9 +4520,10 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {"slot": res, "slots": browser_pool.list_slots(), **extra_out}, headers=headers)
                 return
             if not post and path == "/api/browser/slots":
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                     line_rows = rows(db, "SELECT id, name FROM lines ORDER BY id")
+                    slot_scope = get_browser_slot_scope(db)
                 browser_pool.prune_orphan_line_slots([lr["id"] for lr in line_rows], root=bp_root)
                 line_slots = {}
                 for lr in line_rows:
@@ -2679,12 +4537,13 @@ def handler(store, secure=False, *, local_desktop=False):
                     "slots": browser_pool.list_slots(root=bp_root),
                     "line_slots": line_slots,
                     "shared_slot": browser_pool.SHARED_PRIMARY_SLOT,
+                    "slot_scope": slot_scope,
                     "default_bg_mode": browser_pool.default_bg_mode(),
                     "ext_bridge": ext_bridge.status_snapshot(),
                 }, headers=headers)
                 return
             if not post and path.startswith("/api/browser/frame/"):
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 slot = path.removeprefix("/api/browser/frame/")
                 passive = parse_qs(parsed_url.query).get("passive") == ["1"]
@@ -2737,8 +4596,80 @@ def handler(store, secure=False, *, local_desktop=False):
                 items = uploads.read_local_clipboard_paths()
                 self.reply(200, {"ok": True, "items": items}, headers=headers)
                 return
-            if not post and path == "/api/remote-screen/status":
+            if post and path == "/api/composer/import-local-files":
                 with store.tx() as db:
+                    self.session(db)
+                peer_host = str((self.client_address or ("", 0))[0] or "")
+                if not eff_local_desktop or eff_secure or peer_host not in ("127.0.0.1", "::1", "localhost"):
+                    self.reply(200, {"ok": False, "local_only": True, "attachments": []}, headers=headers)
+                    return
+                target_line = field(data, "line", 64) if isinstance(data, dict) else ""
+                raw_paths = data.get("paths") if isinstance(data, dict) and isinstance(data.get("paths"), list) else []
+                payloads = uploads.read_local_files_for_upload(raw_paths)
+                saved = []
+                if payloads:
+                    with store.tx() as db:
+                        for item in payloads:
+                            try:
+                                saved.append(uploads.save_upload_bytes(
+                                    db,
+                                    store.root,
+                                    target_line,
+                                    item["raw"],
+                                    item["filename"],
+                                    allow_file=bool(item.get("allow_file")),
+                                    allow_video=bool(item.get("allow_video")),
+                                ))
+                            except Problem:
+                                continue
+                self.reply(200, {"ok": True, "attachments": saved}, headers=headers)
+                return
+            if post and path == "/api/composer/clipboard-media":
+                with store.tx() as db:
+                    self.session(db)
+                peer_host = str((self.client_address or ("", 0))[0] or "")
+                if not eff_local_desktop or eff_secure or peer_host not in ("127.0.0.1", "::1", "localhost"):
+                    self.reply(200, {"ok": False, "local_only": True, "attachments": [], "source": "none"}, headers=headers)
+                    return
+                target_line = field(data, "line", 64) if isinstance(data, dict) else ""
+                clip_items = uploads.read_local_clipboard_paths()
+                file_paths = [
+                    str(it.get("path") or "")
+                    for it in clip_items
+                    if it.get("exists") and it.get("is_file") and not it.get("is_dir") and it.get("path")
+                ]
+                payloads = uploads.read_local_files_for_upload(file_paths) if file_paths else []
+                source = "files" if payloads else "none"
+                if not payloads:
+                    clip_img = uploads.read_local_clipboard_image()
+                    if clip_img:
+                        raw_img, img_name = clip_img
+                        if not uploads.detect_image_magic(raw_img):
+                            converted = uploads._maybe_convert_image_bytes_to_png(raw_img, img_name)
+                            if converted:
+                                raw_img, img_name = converted
+                        payloads = [{"raw": raw_img, "filename": img_name, "allow_file": False, "allow_video": False}]
+                        source = "image"
+                saved = []
+                if payloads:
+                    with store.tx() as db:
+                        for item in payloads:
+                            try:
+                                saved.append(uploads.save_upload_bytes(
+                                    db,
+                                    store.root,
+                                    target_line,
+                                    item["raw"],
+                                    item["filename"],
+                                    allow_file=bool(item.get("allow_file")),
+                                    allow_video=bool(item.get("allow_video")),
+                                ))
+                            except Problem:
+                                continue
+                self.reply(200, {"ok": True, "attachments": saved, "source": source if saved else "none"}, headers=headers)
+                return
+            if not post and path == "/api/remote-screen/status":
+                with store.read() as db:
                     self.session(db)
                 self.reply(200, {"sessions": remote_screen.MANAGER.list_sessions(), "platform": platform_os.platform_capabilities()}, headers=headers)
                 return
@@ -2761,7 +4692,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {**res, "sessions": remote_screen.MANAGER.list_sessions()}, headers=headers)
                 return
             if not post and path.startswith("/api/remote-screen/frame/"):
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                 sid = path.removeprefix("/api/remote-screen/frame/").strip("/")
                 png = remote_screen.MANAGER.capture_frame(sid)
@@ -2816,9 +4747,12 @@ def handler(store, secure=False, *, local_desktop=False):
                         raise Problem("请输入消息内容")
                     effective_msg = clean_msg or "请分析附带内容"
                     tid = str(data.get("thread_id") or "").strip()
+                    req_page_ctx = str(data.get("page_context") or "agent").strip().lower()
                     if not tid:
                         target_line = str(data.get("line") or "")
-                        if data.get("create_new"):
+                        if req_page_ctx == "bot":
+                            tid = bot_hub.ensure_bot_thread(db, store_root=store.root)["id"]
+                        elif data.get("create_new"):
                             snippet = effective_msg.splitlines()[0][:24].strip() or "新会话"
                             tid = agent_core.create_thread(
                                 db,
@@ -2836,14 +4770,20 @@ def handler(store, secure=False, *, local_desktop=False):
                     tid,
                     data.get("message", ""),
                     model=data.get("model"),
+                    model_override=data.get("model_override"),
                     runtime_override=data.get("runtime"),
                     line_override=line_override,
                     provider_id=data.get("provider_id"),
                     model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
                     page_context=str(data.get("page_context") or "agent"),
                     attachment_ids=raw_att_ids or None,
+                    focused_context=data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None,
+                    remember_selection=data.get("remember_selection") is not False,
                     include_state=False,
                 )
+                fc_payload = data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None
+                if fc_payload and str(fc_payload.get("focus_kind") or "").strip().lower() == "node":
+                    wake_workers()
                 state_scope = str(data.get("state_scope") or "").strip().lower()
                 with store.read() as db:
                     st_obj = (
@@ -2974,7 +4914,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             if not post and path.startswith("/api/task/") and path.endswith("/followup-hint"):
                 tid = path.removeprefix("/api/task/").removesuffix("/followup-hint").strip("/")
-                with store.tx() as db:
+                with store.read() as db:
                     self.session(db)
                     one(db, "SELECT id FROM tasks WHERE id=?", (tid,))
                 qs = parse_qs(parsed_url.query)
@@ -2987,14 +4927,14 @@ def handler(store, secure=False, *, local_desktop=False):
                 do_refresh = str((qs.get("refresh") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
                 aid = str((qs.get("agent") or [""])[0] or "").strip().lower() or None
                 if do_refresh and not agent_quota._probe_disabled():
-                    with store.tx() as db:
+                    with store.read() as db:
                         self.session(db)
                         plan = agent_quota.prepare_quota_probe_plan(db, store.root, only_agent=aid)
                     fresh = agent_quota.run_quota_probe_unlocked(plan)
                     with store.tx() as db:
                         quotas_res = agent_quota.commit_quota_snapshot(db, store.root, plan, fresh)
                 else:
-                    with store.tx() as db:
+                    with store.read() as db:
                         self.session(db)
                         quotas_res = agent_quota.get_agent_quotas(db, store.root)
                 self.reply(200, quotas_res, headers=headers)
@@ -3144,6 +5084,130 @@ def handler(store, secure=False, *, local_desktop=False):
                     state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                 self.reply(200, {"ok": True, "item": item, "state": state}, headers=headers)
                 return
+            if not post and path == "/api/line/git":
+                qsp = parse_qs(parsed_url.query)
+                lid = str((qsp.get("line") or [""])[0] or "").strip()
+                inc_br = str((qsp.get("branches") or ["1"])[0]).lower() not in ("0", "false", "no")
+                req_subrepo = str((qsp.get("subrepo") or [""])[0] or "").strip()
+                with store.read() as db:
+                    self.session(db)
+                    lctx = line_context.get_line_context(db, lid, include_excerpts=False, store_root=store.root) if lid else line_context.empty_context("", store_root=store.root)
+                root_path = str(lctx.get("root_path") or "")
+                subrepo_fallback = False
+                if root_path and lctx.get("path_exists"):
+                    try:
+                        git_info = line_context.inspect_git_repo(
+                            root_path,
+                            include_branches=inc_br,
+                            subrepo=req_subrepo,
+                        )
+                    except Problem:
+                        if req_subrepo:
+                            subrepo_fallback = True
+                            git_info = line_context.inspect_git_repo(root_path, include_branches=inc_br)
+                        else:
+                            raise
+                else:
+                    git_info = line_context._empty_git_info(is_git=False)
+                self.reply(
+                    200,
+                    {
+                        "ok": True,
+                        "line": lid,
+                        "path_exists": bool(lctx.get("path_exists")),
+                        "has_root": bool(root_path),
+                        "root_name": str(lctx.get("root_name") or ""),
+                        "git_mode": str(lctx.get("git_mode") or "direct"),
+                        "subrepo_fallback": subrepo_fallback,
+                        **git_info,
+                    },
+                    headers=headers,
+                )
+                return
+            if not post and path == "/api/line/git/diff":
+                qsp = parse_qs(parsed_url.query)
+                lid = str((qsp.get("line") or [""])[0] or "").strip()
+                req_subrepo = str((qsp.get("subrepo") or [""])[0] or "").strip()
+                if not lid:
+                    raise Problem("请指定关联项目", 400)
+                with store.read() as db:
+                    self.session(db)
+                    lctx = line_context.get_line_context(db, lid, include_excerpts=False, store_root=store.root)
+                root_path = str(lctx.get("root_path") or "")
+                if not root_path or not lctx.get("path_exists"):
+                    raise Problem("项目目录不存在或未绑定本地目录", 404)
+                target_path: Path | str = root_path
+                clean_subrepo = ""
+                subrepo_label = ""
+                if req_subrepo:
+                    target_path, clean_subrepo = line_context.resolve_nested_git_path(root_path, req_subrepo)
+                    subrepo_label = line_context.nested_repo_label(clean_subrepo)
+                review_payload = code_changes.get_working_tree_change_review(
+                    target_path,
+                    line_id=lid,
+                    local_desktop=local_desktop,
+                    subrepo=clean_subrepo,
+                    subrepo_label=subrepo_label,
+                )
+                self.reply(200, review_payload, headers=headers)
+                return
+            if post and path == "/api/line/git/checkout":
+                lid = str(data.get("line") or "").strip()
+                target_branch = str(data.get("branch") or "").strip()
+                create_branch = bool(data.get("create"))
+                start_point = str(data.get("start_point") or "").strip()
+                req_subrepo = str(data.get("subrepo") or "").strip()
+                if not lid:
+                    raise Problem("请指定关联项目", 400)
+                with store.tx() as db:
+                    session = self.session(db)
+                    lctx = line_context.get_line_context(db, lid, include_excerpts=False, store_root=store.root)
+                if not lctx.get("root_path"):
+                    raise Problem("当前项目未绑定本地目录", 400)
+                if not lctx.get("path_exists"):
+                    raise Problem("项目目录不存在或不可达", 404)
+                if str(lctx.get("git_mode") or "direct") == "readonly":
+                    raise Problem("当前项目处于仅只读模式，禁止切换或新建分支", 403)
+                target_path: Path | str = lctx["root_path"]
+                clean_subrepo = ""
+                if req_subrepo:
+                    target_path, clean_subrepo = line_context.resolve_nested_git_path(lctx["root_path"], req_subrepo)
+                line_context.checkout_git_branch(
+                    target_path,
+                    target_branch,
+                    create=create_branch,
+                    start_point=start_point,
+                )
+                git_info = line_context.inspect_git_repo(
+                    lctx["root_path"],
+                    include_branches=True,
+                    subrepo=clean_subrepo,
+                )
+                with store.tx() as db:
+                    refreshed_ctx = line_context.get_line_context(db, lid, include_excerpts=False, store_root=store.root)
+                    state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
+                self.reply(
+                    200,
+                    {
+                        "ok": True,
+                        "line": lid,
+                        "subrepo": clean_subrepo,
+                        "branch": git_info.get("branch") or "",
+                        "git": {
+                            "ok": True,
+                            "line": lid,
+                            "path_exists": bool(refreshed_ctx.get("path_exists")),
+                            "has_root": bool(refreshed_ctx.get("root_path")),
+                            "root_name": str(refreshed_ctx.get("root_name") or ""),
+                            "git_mode": str(refreshed_ctx.get("git_mode") or "direct"),
+                            **git_info,
+                        },
+                        "context": refreshed_ctx,
+                        "state": state,
+                    },
+                    headers=headers,
+                )
+                return
             if post and path == "/api/goal/propose":
                 with store.tx() as db:
                     self.session(db)
@@ -3266,16 +5330,71 @@ def handler(store, secure=False, *, local_desktop=False):
                         qs = parse_qs(parsed_url.query)
                         scope = str((qs.get("scope") or [""])[0]).strip().lower()
                         is_lite = str((qs.get("lite") or [""])[0]).lower() in ("1", "true", "yes")
+                        can_state_cache = (
+                            snapshot is _ORIG_SNAPSHOT_FN
+                            and mobile_snapshot is _ORIG_MOBILE_SNAPSHOT_FN
+                        )
+                        state_cache_key = None
+                        if can_state_cache:
+                            st_wv = _store_cache_version(store)
+                            sess_key = str(session.get("id") or "") if isinstance(session, dict) else str(session or "")
+                            state_cache_key = (
+                                str(store.path),
+                                st_wv,
+                                live_activity_version(),
+                                scope,
+                                is_lite,
+                                bool(eff_local_desktop),
+                                sess_key,
+                            )
+                            now_m = time.monotonic()
+                            with _STATE_SNAPSHOT_CACHE_LOCK:
+                                st_hit = _STATE_SNAPSHOT_CACHE.get(state_cache_key)
+                            if st_hit is not None and (now_m - st_hit[0]) < _STATE_SNAPSHOT_CACHE_TTL:
+                                state_bytes, etag = st_hit[1], st_hit[2]
+                                headers["ETag"] = etag
+                                if str(self.headers.get("If-None-Match") or "").strip() == etag:
+                                    self.reply(304, b"", headers=headers)
+                                    return
+                                self.reply(200, state_bytes, headers=headers)
+                                return
                         if scope == "mobile":
                             result = mobile_snapshot(db, store.root)
                         else:
                             result = snapshot(db, store.root, local_desktop=eff_local_desktop, lite=is_lite)
                         result["devices"]=devices(db,session)
-                        etag = '"' + hashlib.sha256(pack(result).encode("utf-8")).hexdigest()[:20] + '"'
+                        state_bytes = pack(result).encode("utf-8")
+                        etag = '"' + hashlib.sha256(state_bytes).hexdigest()[:20] + '"'
+                        if can_state_cache and state_cache_key is not None:
+                            with _STATE_SNAPSHOT_CACHE_LOCK:
+                                if len(_STATE_SNAPSHOT_CACHE) >= _STATE_SNAPSHOT_CACHE_MAX:
+                                    _STATE_SNAPSHOT_CACHE.clear()
+                                _STATE_SNAPSHOT_CACHE[state_cache_key] = (time.monotonic(), state_bytes, etag)
                         headers["ETag"] = etag
                         if str(self.headers.get("If-None-Match") or "").strip() == etag:
                             self.reply(304, b"", headers=headers)
                             return
+                        self._preencoded_payload = (id(result), state_bytes)
+                        self.reply(200, result, headers=headers)
+                        return
+                    elif not post and path == "/api/search/chats":
+                        qs = parse_qs(parsed_url.query)
+                        q = str((qs.get("q") or [""])[0])
+                        q_line = str((qs.get("line") or [""])[0]).strip()
+                        raw_limit = str((qs.get("limit") or ["20"])[0]).strip()
+                        raw_arch = str((qs.get("include_archived") or ["1"])[0]).strip().lower()
+                        try:
+                            lim = int(raw_limit)
+                        except ValueError:
+                            lim = 20
+                        inc_arch = raw_arch not in ("0", "false", "no")
+                        result = chat_search.search_chats(
+                            db,
+                            q,
+                            line=q_line,
+                            limit=lim,
+                            include_archived=inc_arch,
+                        )
                     elif not post and path.startswith("/api/candidate/"):
                         cid = path.removeprefix("/api/candidate/").strip("/")
                         row_c = one(
@@ -3616,10 +5735,6 @@ def handler(store, secure=False, *, local_desktop=False):
                             raw_hdrs["Cache-Control"] = "private, max-age=300"
                         self.reply(200, raw_bytes, mime, headers=raw_hdrs)
                         return
-                    elif not post and path == "/api/im/feishu/status":
-                        result = ceo_channels.feishu_auth_status(store.root)
-                    elif post and path == "/api/im/feishu/auth":
-                        result = ceo_channels.configure_feishu_auth(store.root, data)
                     elif post and path == "/api/ceo/channel-plan":
                         result = ceo_channels.plan_ceo_channels(
                             db,
@@ -3633,12 +5748,52 @@ def handler(store, secure=False, *, local_desktop=False):
                             data.get("actions") or [],
                             default_line=str(data.get("line") or "personal"),
                         )
+                    elif not post and path == "/api/tracks":
+                        qs = parse_qs(parsed_url.query)
+                        q_line = str((qs.get("line") or [""])[0] or "")
+                        q_state = str((qs.get("state") or [""])[0] or "")
+                        q_done = str((qs.get("include_done") or ["0"])[0] or "0").lower() in ("1", "true", "yes")
+                        result = work_tracks.list_tracks(db, line=q_line, state=q_state, include_done=q_done)
+                    elif post and path == "/api/tracks/enable":
+                        result = work_tracks.enable_track(db, data, store_root=store.root)
+                    elif post and path == "/api/tracks/update":
+                        result = work_tracks.update_track(db, data)
+                    elif post and path == "/api/tracks/disable":
+                        result = work_tracks.disable_track(db, data)
+                    elif post and path == "/api/tracks/suggest":
+                        result = {"draft": work_tracks.suggest_track_draft(
+                            db,
+                            str(data.get("entity_kind") or ""),
+                            str(data.get("entity_id") or ""),
+                            store_root=store.root,
+                        )}
+                    elif post and path == "/api/tracks/item/upsert":
+                        result = work_tracks.upsert_track_item(db, data)
+                    elif post and path == "/api/tracks/item/delete":
+                        result = work_tracks.delete_track_item(db, data)
+                    elif post and path == "/api/tracks/item/link":
+                        result = work_tracks.link_track_item(db, data)
+                    elif post and path == "/api/tracks/item/split":
+                        result = work_tracks.split_track_item(db, data)
+                    elif post and path == "/api/tracks/review":
+                        result = work_tracks.trigger_track_self_review(
+                            db,
+                            str(data.get("track_id") or ""),
+                            store_root=store.root,
+                        )
+                    elif not post and path == "/api/tracks/radar/status":
+                        result = work_tracks.get_radar_status(db)
+                    elif post and path == "/api/tracks/radar/sweep":
+                        result = work_tracks.sweep_new_sessions_in_db(db, store_root=store.root)
                     elif not post and path == "/api/agent/status":
                         result = agent_core.agent_status(db, store.root)
                     elif not post and path == "/api/agent/threads":
                         result = {"threads": agent_core.list_threads(db), "status": agent_core.agent_status(db, store.root)}
                     elif not post and path.startswith("/api/agent/thread/"):
-                        result = agent_core.get_thread(db, path.split("/")[-1])
+                        th_id = path.split("/")[-1]
+                        result = agent_core.get_thread(db, th_id)
+                        if isinstance(result, dict):
+                            result["track_detail"] = work_tracks.get_track_detail_for_entity(db, "thread", th_id)
                     elif post and path == "/api/agent/thread":
                         if data.get("ensure"):
                             thread = agent_core.ensure_thread(db, line=str(data.get("line") or ""), store_root=store.root)
@@ -3777,7 +5932,24 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["plan"] = goals_plans.get_task_plan(db, tid)
                         result["todolist"] = task_todolist.get_todolist(db, tid)
                         result["queued_messages"] = task_queue.list_queue(db, tid)
-                        result["pending_question"] = task_queue.get_pending_question(db, tid)
+                        result["pending_question"] = task_queue.get_effective_pending_question(db, tid, task_row=result)
+                        result["track_detail"] = work_tracks.get_track_detail_for_entity(db, "task", tid)
+                        if result.get("status") == "done" and result.get("delivery") and result.get("flow") != "archive":
+                            from . import turn_distill
+                            latest_asst_turn = next(
+                                (tr for tr in reversed(result.get("turns") or []) if isinstance(tr, dict) and tr.get("role") == "assistant"),
+                                None,
+                            )
+                            stored_distill = latest_asst_turn.get("distill") if isinstance(latest_asst_turn, dict) else None
+                            result["delivery_distill"] = turn_distill.ensure_fresh_distill(
+                                stored_distill,
+                                str((result.get("delivery") or {}).get("body") or ""),
+                                flow=str(result.get("flow") or "brief"),
+                                has_changes=bool(result.get("turn_changes")),
+                                artifacts_count=len(result.get("artifacts") or []),
+                            )
+                        else:
+                            result["delivery_distill"] = None
                         result["context_meter"] = handoff.estimate_context_meter(
                             db,
                             tid,
@@ -3904,7 +6076,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     "/api/candidate/run", "/api/confirm", "/api/task/followup",
                     "/api/task/action", "/api/task/plan/confirm", "/api/task/question/answer",
                     "/api/goal/launch", "/api/goal/action", "/api/my-workflows/run",
-                    "/api/my-workflows/run/decide", "/api/collab/synthesize",
+                    "/api/my-workflows/run/decide", "/api/collab/synthesize", "/api/tracks/item/split", "/api/tracks/review",
                 )
                 or path.startswith("/in/")
             ):
@@ -3915,7 +6087,10 @@ def handler(store, secure=False, *, local_desktop=False):
             try:
                 self.dispatch(post)
             except Problem as exc:
-                self.reply(exc.status,{"error":str(exc)})
+                payload = {"error": str(exc)}
+                if isinstance(getattr(exc, "extra", None), dict):
+                    payload.update(exc.extra)
+                self.reply(exc.status, payload)
             except (ValueError,KeyError,TypeError) as exc:
                 self.reply(400,{"error":"请求参数不完整或格式错误"})
             except Exception as exc:
@@ -3973,5 +6148,11 @@ def handler(store, secure=False, *, local_desktop=False):
             self.safe(False)
 
         def do_POST(self):
+            self.safe(True)
+
+        def do_PATCH(self):
+            self.safe(True)
+
+        def do_DELETE(self):
             self.safe(True)
     return Handler

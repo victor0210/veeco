@@ -154,6 +154,192 @@ class CodeChangesTests(unittest.TestCase):
             self.assertEqual([f["path"] for f in rev_all["files"]], ["app.py", "notes.md"])
             self.assertEqual(rev_all["files"][0]["abs_path"], "")
 
+    def test_unborn_repo_ignores_untracked_and_tracks_only_staged(self) -> None:
+        empty_repo = self.root / "unborn-container"
+        empty_repo.mkdir()
+        _git(empty_repo, "init", "-b", "master")
+        _git(empty_repo, "config", "user.name", "Test User")
+        _git(empty_repo, "config", "user.email", "test@example.com")
+
+        # Populate bulk untracked cache/output directories like a container workspace
+        for d_name, count in ((".pnpm-store", 20), ("worktrees", 10), ("outputs", 120)):
+            d = empty_repo / d_name
+            d.mkdir()
+            for i in range(count):
+                (d / f"f_{i:03d}.txt").write_text("line1\nline2\n", encoding="utf-8")
+        (empty_repo / "README.md").write_text("# Unborn\n", encoding="utf-8")
+
+        info = line_context.inspect_git_repo(empty_repo, include_branches=True)
+        self.assertTrue(info["is_git"])
+        self.assertTrue(info["unborn"])
+        self.assertEqual(info["branch"], "master")
+        self.assertFalse(info["dirty"])
+        self.assertEqual(info["dirty_count"], 0)
+        self.assertEqual(info["diff_files"], 0)
+        self.assertEqual(info["diff_added"], 0)
+        self.assertEqual(info["diff_removed"], 0)
+        self.assertFalse(info["diff_truncated"])
+        # .pnpm-store/ and worktrees/ are ignored; outputs/ and README.md remain counted as untracked info
+        self.assertEqual(info["untracked_count"], 2)
+
+        rev = code_changes.get_working_tree_change_review(empty_repo)
+        self.assertTrue(rev["unborn"])
+        self.assertEqual(rev["files_count"], 0)
+        self.assertEqual(rev["files"], [])
+
+        # Turn snapshot on unborn repo must not sweep untracked container files
+        snap = code_changes.capture_before_snapshot(empty_repo)
+        self.assertIsNotNone(snap)
+        self.assertTrue(snap["unborn"])
+        self.assertIsNone(code_changes.compute_turn_changes(snap))
+
+        # Explicitly staging a file (`git add`) IS reported cleanly
+        (empty_repo / "staged_init.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+        _git(empty_repo, "add", "staged_init.py")
+        info_staged = line_context.inspect_git_repo(empty_repo, include_branches=False)
+        self.assertTrue(info_staged["unborn"])
+        self.assertTrue(info_staged["dirty"])
+        self.assertEqual(info_staged["staged_count"], 1)
+        self.assertEqual(info_staged["diff_files"], 1)
+        self.assertEqual(info_staged["diff_added"], 3)
+        self.assertEqual(info_staged["diff_removed"], 0)
+
+        rev_staged = code_changes.get_working_tree_change_review(empty_repo)
+        self.assertEqual(rev_staged["files_count"], 1)
+        self.assertEqual(rev_staged["added"], 3)
+        self.assertEqual(rev_staged["files"][0]["path"], "staged_init.py")
+
+    def test_bounded_untracked_scan_consistency_and_no_starvation(self) -> None:
+        # Ignored cache/build/worktree directories must be excluded
+        for d_name in (".pnpm-store", "worktrees", "dist", "build"):
+            d = self.repo / d_name
+            d.mkdir()
+            for i in range(15):
+                (d / f"ign_{i}.txt").write_text("ignore\n", encoding="utf-8")
+
+        # Oversized untracked directory sorting alphabetically BEFORE a real new source directory
+        bulk = self.repo / "aaa_bulk"
+        bulk.mkdir()
+        for i in range(120):
+            (bulk / f"item_{i:03d}.txt").write_text("bulk1\nbulk2\n", encoding="utf-8")
+
+        real_src = self.repo / "zzz_src"
+        real_src.mkdir()
+        (real_src / "feature.py").write_text("x = 1\ny = 2\nz = 3\n", encoding="utf-8")
+
+        # Modify a tracked file (+2 / -1)
+        (self.repo / "app.py").write_text(
+            "def greet(name):\n"
+            "    return f'hello {name}'\n\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+            "# tail\n",
+            encoding="utf-8",
+        )
+
+        # 1) Diff summary must stay bounded, keep file & line counts 1:1 consistent, and never starve zzz_src
+        dsum = code_changes.inspect_working_tree_diff_summary(self.repo, unborn=False)
+        self.assertTrue(dsum["diff_truncated"])
+        # 1 tracked (app.py) + 80 bounded untracked (1 from zzz_src + 79 from aaa_bulk)
+        self.assertEqual(dsum["diff_files"], 81)
+        self.assertEqual(dsum["diff_added"], 2 + 3 + 79 * 2)
+        self.assertEqual(dsum["diff_removed"], 1)
+
+        # 2) Working-tree Review prioritizes tracked & small dirs over oversized bulk dir
+        rev = code_changes.get_working_tree_change_review(self.repo)
+        self.assertTrue(rev["truncated"])
+        self.assertEqual(rev["files_count"], code_changes.MAX_FILES_PER_TURN)
+        rev_paths = {f["path"] for f in rev["files"]}
+        self.assertIn("app.py", rev_paths)
+        self.assertIn("zzz_src/feature.py", rev_paths)
+        self.assertFalse(any(p.startswith((".pnpm-store/", "worktrees/", "dist/", "build/")) for p in rev_paths))
+
+        # 3) Turn capture with >80 pre-existing untracked files must NOT falsely blame untouched files
+        before = code_changes.capture_before_snapshot(self.repo)
+        self.assertIsNotNone(before)
+        self.assertIsNone(code_changes.compute_turn_changes(before))
+
+        # Editing only app.py attributes strictly app.py
+        (self.repo / "app.py").write_text(
+            "def greet(name):\n"
+            "    return f'hey {name}'\n\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+            "# tail\n",
+            encoding="utf-8",
+        )
+        chg = code_changes.compute_turn_changes(before)
+        self.assertIsNotNone(chg)
+        self.assertEqual([f["path"] for f in chg["files"]], ["app.py"])
+
+    def test_stored_turn_review_filters_legacy_ignored_paths_consistently(self) -> None:
+        with self.store.tx() as db:
+            line_context.save_line_context(db, {"line": "personal", "root_path": str(self.repo)})
+            tid = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="历史脏数据过滤一致性测试",
+                    body="验证 list_task_turn_changes 与 get_task_change_review 过滤一致",
+                    flow="build",
+                    agent="codex",
+                    reviewer="codex",
+                ),
+            )
+            confirm(db, [dict(id=tid, version=1)])
+            # Round 1: legacy row containing ONLY newly-ignored cache files
+            code_changes.save_turn_changes(
+                db,
+                tid,
+                "personal",
+                1,
+                {
+                    "repo_root": str(self.repo),
+                    "branch": "master",
+                    "base_head": "",
+                    "after_head": "",
+                    "files": [
+                        code_changes._file_meta(".pnpm-store/v10/files/a", "A", 100, 0),
+                        code_changes._file_meta("worktrees/tmp/b.py", "A", 50, 0),
+                    ],
+                    "patches": {},
+                    "truncated": True,
+                },
+            )
+            # Round 2: mixed ignored + real file
+            code_changes.save_turn_changes(
+                db,
+                tid,
+                "personal",
+                2,
+                {
+                    "repo_root": str(self.repo),
+                    "branch": "master",
+                    "base_head": "",
+                    "after_head": "",
+                    "files": [
+                        code_changes._file_meta(".pnpm-store/v10/files/a", "A", 100, 0),
+                        code_changes._file_meta("app.py", "M", 4, 1),
+                    ],
+                    "patches": {"app.py": "@@ -1,1 +1,4 @@\n-a\n+b\n+c\n+d\n+e"},
+                    "truncated": False,
+                },
+            )
+
+            listed = code_changes.list_task_turn_changes(db, tid)
+            self.assertEqual([s["round"] for s in listed], [2])
+            self.assertEqual(listed[0]["files_count"], 1)
+            self.assertEqual(listed[0]["added"], 4)
+            self.assertEqual(listed[0]["removed"], 1)
+
+            rev = code_changes.get_task_change_review(db, tid)
+            self.assertEqual([r["round"] for r in rev["rounds"]], [2])
+            self.assertEqual(rev["rounds"][0]["files_count"], 1)
+            self.assertEqual(rev["rounds"][0]["added"], 4)
+            self.assertEqual(rev["rounds"][0]["removed"], 1)
+            self.assertEqual(rev["files_count"], 1)
+            self.assertEqual([f["path"] for f in rev["files"]], ["app.py"])
+
 
 if __name__ == "__main__":
     unittest.main()

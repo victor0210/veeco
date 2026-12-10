@@ -68,8 +68,21 @@ def grok_loop(store,stop):
     while not stop.is_set():
         try:
             with store.tx() as db:
+                expired_ids = [
+                    r["id"]
+                    for r in db.execute(
+                        "SELECT id FROM tasks WHERE status='remote' AND expires<=?",
+                        (now(),),
+                    ).fetchall()
+                ]
                 db.execute("""UPDATE tasks SET status='blocked',lease='',reason='Grok Bot 回执已超时，请先核对云端结果'
                               WHERE status='remote' AND expires<=?""",(now(),))
+                for gid in expired_ids:
+                    try:
+                        from . import work_tracks
+                        work_tracks.auto_sync_entity(db, "task", gid)
+                    except Exception:
+                        pass
             if not dispatch_once(store):
                 stop.wait(4)
         except Exception:

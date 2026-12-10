@@ -151,29 +151,53 @@ def main():
     if not args.no_worker:
         providers.warmup_cli_models_async(store)
         try:
-            from workbench import acp_client, agents as agents_mod
-            if "antigravity" in agents_mod.available() and acp_client.is_agy_acp_enabled():
+            from workbench import acp_client, agents as agents_mod, codex_client
+            avail_agents = agents_mod.available()
+            router_cwd = store.root / ".veeco_router_cwd"
+            if "antigravity" in avail_agents and acp_client.is_agy_acp_enabled():
                 agy_raw = (os.getenv("APLIOT_AGY_BIN") or providers.cli_override_bin("antigravity") or "agy").strip() or "agy"
                 agy_bin = agents_mod._resolve_binary(agy_raw)
                 if agy_bin:
+                    is_full = agents_mod.exec_mode() != "sandbox"
                     acp_client.warmup_pool_async(
                         agy_bin,
-                        full_local=(agents_mod.exec_mode() != "sandbox"),
+                        full_local=is_full,
                         work_dir=str(store.root),
+                    )
+                    if is_full:
+                        router_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        acp_client.warmup_pool_async(
+                            agy_bin,
+                            full_local=False,
+                            work_dir=str(router_cwd),
+                            lanes=("quick",),
+                        )
+            if "codex" in avail_agents and codex_client.is_enabled():
+                cdx_raw = (os.getenv("APLIOT_CODEX_BIN") or providers.cli_override_bin("codex") or "codex").strip() or "codex"
+                cdx_bin = agents_mod._resolve_binary(cdx_raw)
+                if cdx_bin:
+                    codex_client.warmup_router_async(
+                        cdx_bin,
+                        base_dir=store.root,
+                        work_dir=str(router_cwd),
                     )
         except Exception:
             pass
-        workers = max(1, min(12, int(os.getenv("APLIOT_WORKERS", "8") or 8)))
         _start_daemon("knowledge_sync", "workbench.knowledge", "sync_loop")
-        for worker_idx in range(workers):
-            _start_daemon(f"worker_{worker_idx}", "workbench.agents", "loop", kwargs_dict={"handle_release": worker_idx == 0})
+        _start_daemon("worker_dispatcher", "workbench.agents", "loop", kwargs_dict={"handle_release": True})
         _start_daemon("weekly_im", "workbench.application.im.weekly", "poll_loop")
         _start_daemon("schedules", "workbench.schedules", "poll_loop")
+        _start_daemon("work_tracks_radar", "workbench.work_tracks", "poll_loop")
         _start_daemon("feishu_notify", "workbench.application.im.feishu", "notify_loop")
         _start_daemon("grok", "workbench.grok", "grok_loop")
         _start_daemon("triage", "workbench.triage", "triage_loop")
         _start_daemon("source_poll", "workbench.sources", "poll_loop")
         _start_daemon("app_update", "workbench.app_update", "update_loop")
+        _start_daemon("browser_idle_reap", "workbench.browser_pool", "idle_reap_loop")
+        _start_daemon("secretary_autonomy", "workbench.secretary_autonomy", "autonomy_loop")
+        if os.getenv("APLIOT_DISABLE_TEAM_SYNC", "").strip() != "1":
+            _start_daemon("team_sync", "workbench.team_client", "team_sync_loop")
+            _start_daemon("feishu_proxy", "workbench.feishu_proxy", "proxy_poll_loop")
     lan_state = {"server": None, "bonjour": None, "ip": ""}
 
     def _stop_lan_listener():

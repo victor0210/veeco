@@ -64,28 +64,66 @@ PYTHONPATH=. python3 tests/flow_review_parallel.py run --workers 6 --out /tmp/ve
 
 核查项：对齐、对比度、按钮与背景融洽度、文字截断/叠印、弹层定位与遮挡、热区大小。发现观感瑕疵当场修正并重截复核。
 
-## 4. 本机常驻服务与桌面打包健康检查
+## 4. 本机常驻服务与桌面端自动重启及健康检查（`VEECO-OPS-004`）
+
+**默认规则（免询问）**：在 Veeco 中完成**任何需要重启才能生效的改动**（Python 后端、Electron 桌面壳、原生壳、隔离浏览器池、隧道/转发守护进程等），验收通过后**一律直接自动重启对应组件，不要停下来询问用户**（仅当用户显式说明「暂不重启」时例外）。
 
 ```bash
-# 健康检查（含版本号）
+# 1. 重启 Python 后端常驻服务（服务端自带会话恢复）
+# macOS：
+launchctl kickstart -k "gui/$(id -u)/local.apliot.server"
+# Linux：
+systemctl --user restart veeco.service
+
+# 2. 重启 Electron 桌面端（desktop/electron/ 改动时 scripts/veeco-electron 自动增量重打包）
+pkill -f "Veeco.app/Contents/MacOS/Veeco" || true
+nohup ./scripts/veeco-electron >/dev/null 2>&1 &
+
+# 3. 健康检查（含版本号）
 curl -sf http://127.0.0.1:8765/health
 
-# 只读数据库完整性检查
+# 4. 只读数据库完整性检查
 python3 -c "import sqlite3; c=sqlite3.connect('file:.runtime/workbench.sqlite3?mode=ro', uri=True); print(c.execute('PRAGMA integrity_check').fetchone())"
 
-# macOS Electron 独立安装包构建校验
+# 5. macOS Electron 独立安装包构建校验
 npm --prefix desktop/electron run dist:mac
 ```
 
-- 修改 Python 后端代码后，重启本机独立守护进程并确认 `/health` 返回 `{"ok":true}`。
-- 修改 Electron 打包配置后，确认 `desktop/electron/dist/mac-arm64/Veeco.app/Contents/Resources/backend/app.py` 存在且可独立运行。
+- **Veeco 托管任务内的防自杀重启**：若当前 Agent 本身由本机 `local.apliot.server` 托管执行，同步 `kickstart` 会向宿主父进程发送 `SIGTERM` 中断当轮回复；必须改用脱离会话的后台脚本（`nohup` / `start_new_session=True`）在当前任务落盘并宽限 `1.5s` 后自动触发 `launchctl kickstart -k` 与 `/health` 核验。
+- 修改 Python 后端代码后，自动重启常驻守护进程并确认 `/health` 返回 `{"ok":true}` 及 `.runtime/workbench.sqlite3` `PRAGMA integrity_check = ok`。
+- 修改 Electron 源码或打包配置后，自动重启 `Veeco.app` 确认新进程存活无崩溃；涉及打包配置时额外确认 `desktop/electron/dist/mac-arm64/Veeco.app/Contents/Resources/backend/app.py` 存在且可独立运行。
+- 修改隔离浏览器池、隧道或原生壳等其他需要重启的组件时，同样直接自动重启对应进程并在交付中简明回报重启对象与核验结果。
 
 ## 5. 官网（`website/`）专项检查
 
 - 确认 `git diff website/assets/` 为空（严禁修改原始套件）。
 - 在桌面与移动端多断点检查布局、图片/图标加载与控制台零报错。
 
-## 6. 交付汇报与留档要求
+## 6. 性能与资源消耗回归检查（`VEECO-ENG-006` / `VEECO-DESK-004`）
+
+```bash
+# 1. 性能与直连切换单元测试
+PYTHONPATH=. python3 -m unittest tests/test_perf_optimizations.py tests/test_model_agent_core_toggle.py tests/test_browser_pool.py
+
+# 2. 只读核对 snapshot(lite=True) 耗时、体积与 SQLite EXPLAIN QUERY PLAN
+python3 -c "
+import sqlite3, time, json
+from pathlib import Path
+from workbench.store import Store, meta_prefix_bounds
+from workbench import server
+s = Store(Path('.runtime'))
+with s.read() as db:
+    server.snapshot(db, s.root, lite=True)
+    t0 = time.perf_counter()
+    st = server.snapshot(db, s.root, lite=True)
+    dt = (time.perf_counter() - t0) * 1000
+    lo, hi = meta_prefix_bounds('task_mode:')
+    plan = db.execute('EXPLAIN QUERY PLAN SELECT key, value FROM meta WHERE key >= ? AND key < ?', (lo, hi)).fetchall()
+    print(f'lite={dt:.1f}ms size={len(json.dumps(st, ensure_ascii=False)):,}B plan={plan}')
+"
+```
+
+## 7. 交付汇报与留档要求
 
 1. **区分证据类型**：明确列出「离线/合成回归」与「真机/常驻服务实测」结果；未做真机实测的外部能力如实标明。
 2. **更新工程记录**：将关键取舍、踩坑、恢复办法与验证证据以独立碎片文件记录至 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md`（勿向历史只读归档追加）。

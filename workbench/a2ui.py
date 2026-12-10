@@ -32,6 +32,7 @@ _LEGACY_CARD_TO_COMPONENT: dict[str, str] = {
     "mcp_tool_proposal": "veeco.proposal",
     "candidate": "veeco.task_candidate",
     "task": "veeco.task_status",
+    "bot_task": "veeco.task_status",
     "exception": "veeco.task_status",
     "deliverable": "veeco.task_status",
     "engine_status": "veeco.engine_status",

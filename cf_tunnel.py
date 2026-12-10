@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from app import DEFAULT_DATA, make_pair
 from workbench import gateway_proxy
+from workbench.bot_avatar_assets import CLOSEUP_ASSET_PATHS
 from workbench.server import handler
 from workbench.store import Store
 
@@ -56,6 +57,9 @@ ALLOWED_STATIC = frozenset(
         "/schema_form.js",
         "/my_workflows.js",
         "/workflow_hub.js",
+        "/team.js",
+        "/bot_graph.js",
+        "/bot.js",
         "/debug_panel.js",
         "/app_update.js",
         "/app_update.css",
@@ -66,7 +70,7 @@ ALLOWED_STATIC = frozenset(
         "/icon-192.png",
         "/icon-512.png",
     )
-)
+) | CLOSEUP_ASSET_PATHS
 
 
 class _PairRateLimiter:

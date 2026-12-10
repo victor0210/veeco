@@ -577,7 +577,29 @@ class ArtifactsAndCollabTests(unittest.TestCase):
             computer_use=True,
         )
         self.assertIn("浏览器强隔离规则", web_brief_prompt)
-        self.assertIn("本机电脑操作模式（Computer-Use）", web_brief_prompt)
+        self.assertNotIn("本机电脑操作模式（Computer-Use）", web_brief_prompt)
+
+        desktop_brief_prompt = agents._build_prompt(
+            {
+                "title": "检查桌面窗口",
+                "body": "操控桌面 Finder 窗口查看当前目录",
+                "criteria": "完整回应",
+                "flow": "brief",
+                "phase": "交付草稿",
+                "runner": "codex",
+                "exec_mode": "full",
+                "workspace_dir": "/tmp/ws-desk",
+                "previous": [],
+                "materials": [],
+                "notes": [],
+                "shared": [],
+            },
+            True,
+            False,
+            [],
+            computer_use=True,
+        )
+        self.assertIn("本机电脑操作模式（Computer-Use）", desktop_brief_prompt)
 
     def test_followup_greeting_downgrades_to_quick_and_filters_token_live_noise(self):
         with self.store.tx() as db:

@@ -1,0 +1,23 @@
+# 2026-12-09 · Bot 事项支持「忽略 / 备注忽略 / 恢复」并重塑三层交互按钮栏
+
+- **背景问题**：
+  - Bot 事项（如飞书归并消息、告警、低优先通知等）原有操作仅有「发送回复 / 转任务跟进 / 暂时挂起」，缺少「忽略」与「忽略 + 备注」能力；用户在外部（飞书私聊、线下或转交同事）已处理完后，无法直接归档并留存上下文备注，也无法从「已完成」一键恢复。
+  - 事项底部原有操作按钮偏大、圆角与留白笨重，主/次/弱操作层级不清，暗色下亮白硬块与实底按钮混排观感较生硬。
+- **核心改动**：
+  - **后端忽略、备注留档与一键恢复**（`workbench/secretary_prep.py`）：
+    - 事项 `actions` 补齐 `ignore`（`supports_note: True`），在 `handle_matter_action` 新增 `ignore` / `dismiss` 与 `restore_matter` 分支；
+    - 忽略时联动收敛关联 `feishu_proxy_items`（`dismiss_item`）、待确认 `candidates`、`work_tracks` 与 `team_inquiries`，写入 `verify_source='ignored'`（「已忽略」）与 `meta` 键 `matter:dismiss_note:<matter_id>`（最多 300 字），同时将备注同步写入该事项专属对话流，方便 Bot 后续上下文记忆外部处理结论；
+    - 忽略事项归档至「已完成」并带「已忽略」标签与备注检索支持，支持通过 `restore_matter` 一键恢复回「待处理 → 待拍板」并还原关联飞书/草案/追踪项。
+  - **三层克制操作栏与就地备注忽略条**（`static/bot.js`、`static/app.css`）：
+    - 统一收敛 `_renderBotMatterActionBarHtml()`，将事项操作重构为 **28px 紧凑三层视觉层级**：主 CTA（柔白/深墨 + 线框图标，兼容将历史库中的 `1 键发送回复` / `1键发送回复` 规范化为 `发送回复`）→ 次操作（轻底细描边）→ `14px` 细竖分割线 → 无边框幽灵弱操作（`挂起`、`忽略`、`备注忽略`）；
+    - 新增零弹窗就地展开的「备注忽略」条（`.bot-ignore-note-bar`），内置快捷备注胶囊（`已在外部处理` / `已转他人处理` / `无需跟进`）与无外框输入态（`Clean Focus Contract`），支持 `Enter` 提交、`Esc` 收起；
+    - 归档后的已忽略事项展示 `.bot-dismiss-banner` 备注横幅与 `恢复待处理` 按钮；悬停摘要卡与右侧列表同步显示 `已忽略` 标签及备注摘要。
+  - **顺手修复 Bot DOM 就地补丁文本节点残留**（`static/bot.js`）：
+    - 为事项消息节点补齐按 `matter.id` 隔离的 `data-bot-key`，并在 `_botPatchElInPlace()` 中处理纯文本元素与含子元素节点互切时的 `innerHTML` 替换，消除跨事项切换偶发残留上条正文片段的问题。
+- **验证结果**：
+  - **离线/合成回归**：
+    - `tests/test_secretary_v4.py`（含 `test_ignore_with_note_snooze_persistence_and_restore`）16/16 通过；
+    - 无头 Playwright E2E `tests/verify_bot_ignore_and_actions_ui.py` 通过，真图复核暗色 / Codex / 浅色 / `390×844` 窄屏下按钮高度（`28px`）、无边框幽灵态、聚焦零外圈、备注忽略提交、归档横幅、恢复待处理与跨事项切换无文本串台；
+    - `bash scripts/verify.sh --ci` 全量门禁通过。
+  - **运行态确认**：
+    - 本机 `127.0.0.1:8765` 常驻后端已在 `21:20` 加载最新 `workbench/secretary_prep.py` 并通过 `/health` 检查；本次补丁仅涉及静态前端与测试文件，刷新页面即可即时生效。

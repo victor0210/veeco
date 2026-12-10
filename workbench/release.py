@@ -72,6 +72,11 @@ def release_once(store):
             db.execute("UPDATE tasks SET status=?,reason=?,updated=? WHERE id=?",
                        ("blocked" if blocked else "publishing",error,now(),item["task"]))
             event(db,item["task"],"verify",error)
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", item["task"])
+            except Exception:
+                pass
         else:
             verdict = one(db,"SELECT output FROM steps WHERE task=? ORDER BY stage DESC LIMIT 1",(item["task"],))["output"]
             archive(db,item["task"],item["body"],verdict,dest["name"])
@@ -82,4 +87,9 @@ def release_once(store):
             if cand and cand["goal"]:
                 from . import goals_plans
                 goals_plans.on_goal_task_finished(db, item["task"])
+            try:
+                from . import work_tracks
+                work_tracks.auto_sync_entity(db, "task", item["task"])
+            except Exception:
+                pass
     return True

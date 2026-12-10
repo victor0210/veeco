@@ -17,7 +17,7 @@ const {
   session,
   shell,
 } = require('electron');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
@@ -32,6 +32,32 @@ const {
   classifyMainWindowNavigation,
   buildMainContextMenuSpec,
 } = require('./link_policy');
+const {
+  DEFAULT_MAX_LIVE_TABS,
+  DEFAULT_IDLE_TAB_RECLAIM_MS,
+  DEFAULT_STALE_BLANK_RECLAIM_MS,
+  getLiveWebContents,
+  inferLineFromTab,
+  pruneDestroyedTabs,
+  findReusableBlankTab,
+  buildBrowserStateSnapshot,
+  pickNextActiveTabId,
+  resolveMenuCloseAction,
+  resolveCloseShortcutAction,
+  selectIdleTabsToReclaim,
+} = require('./tab_state');
+const {
+  DEFAULT_FULLSCREEN_REVEAL_EDGE_PX,
+  normalizeFullscreenMode,
+  normalizeFullscreenRevealEdgePx,
+  resolveNativeFullscreenEdgeAddonPath,
+  readFullscreenPrefs,
+  writeFullscreenPrefs,
+  resolveWindowFullscreenConfig,
+  planFullscreenToggle,
+  planFullscreenModeSwitch,
+  planHideWindowFullscreen,
+} = require('./fullscreen_policy');
 
 function resolveRepoRoot() {
   const candidates = [
@@ -85,6 +111,7 @@ const POOL_ROOT = process.env.APLIOT_BROWSER_POOL_DIR
 const PROFILE_DIR = path.join(POOL_ROOT, 'electron-profile');
 const STATE_DIR = path.join(POOL_ROOT, 'state');
 const SHARED_STATE_FILE = path.join(STATE_DIR, 'shared.json');
+const WINDOW_PREFS_FILE = path.join(PROFILE_DIR, 'veeco-window-prefs.json');
 
 fs.mkdirSync(PROFILE_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
@@ -140,24 +167,72 @@ let notchAutoExpand = true;
 let notchExpanded = false;
 let notchPollTimer = null;
 let lastNotchData = null;
+let lastNotchPayloadSig = '';
+let isPowerPaused = false;
+let mainWinVisible = true;
+let tabThrottleSweepTimer = null;
 let mainLoadRetryTimer = null;
 let activeMainViewKeys = new Set();
 let hideAfterExitFullScreen = false;
+let fullscreenMode = normalizeFullscreenMode(readFullscreenPrefs(WINDOW_PREFS_FILE).fullscreenMode);
+let pendingFullScreenableAfterLeave = null;
+let macFullscreenEdgeAddon = null;
+let macFullscreenEdgeLoadAttempted = false;
+const MAC_FULLSCREEN_REVEAL_EDGE_PX = normalizeFullscreenRevealEdgePx(
+  process.env.VEECO_FULLSCREEN_EDGE_PX || DEFAULT_FULLSCREEN_REVEAL_EDGE_PX,
+);
 
 let sharedSession = null;
 let cleanChromeUA = '';
 let tabSeq = 0;
 let activeTabId = '';
-let lastBounds = { visible: false, x: 0, y: 0, width: 0, height: 0 };
-/** @type {Map<string, { id: string, view: WebContentsView, target_id: string, pendingUrl: string, group_id: string, group_name: string, group_color: string, annCssKey?: string }>} */
+let lastBounds = { visible: false, paneVisible: false, x: 0, y: 0, width: 0, height: 0 };
+/** @type {Map<string, { id: string, view: WebContentsView, target_id: string, pendingUrl: string, line: string, group_id: string, group_name: string, group_color: string, annCssKey?: string }>} */
 const tabs = new Map();
 const ANN_TOKEN = crypto.randomBytes(12).toString('hex');
 const ANN_PREFIX = `__VEECO_ANN_${ANN_TOKEN}__:`;
 let browserAnnotateActive = false;
 
+function removeTabViewFromWindow(entry) {
+  if (!entry || !entry.view) return;
+  try {
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.contentView.removeChildView(entry.view);
+    }
+  } catch {}
+}
+
+function pruneDeadTabs() {
+  const { removed, activeTabId: nextActiveId } = pruneDestroyedTabs(tabs, activeTabId, removeTabViewFromWindow);
+  activeTabId = nextActiveId;
+  return removed;
+}
+
+function handleTabDestroyed(tabId, entry) {
+  const existed = tabs.get(tabId) === entry;
+  if (existed) tabs.delete(tabId);
+  removeTabViewFromWindow(entry);
+  if (!existed) return;
+  if (activeTabId === tabId) {
+    activeTabId = tabs.keys().next().value || '';
+    if (browserAnnotateActive) {
+      browserAnnotateActive = false;
+      if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+        try {
+          mainWin.webContents.send('veeco:browser-annotate', { type: 'state', active: false });
+        } catch {}
+      }
+    }
+  }
+  if (!isQuitting && mainWin && !mainWin.isDestroyed()) {
+    applyVisibleBounds();
+    emitBrowserState();
+  }
+}
+
 async function disableTabAnnotator(entry) {
-  if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return;
-  const wc = entry.view.webContents;
+  const wc = getLiveWebContents(entry);
+  if (!wc) return;
   try { await wc.executeJavaScript(buildDestroyScript(), true); } catch {}
   if (entry.annCssKey) {
     const k = entry.annCssKey;
@@ -167,8 +242,8 @@ async function disableTabAnnotator(entry) {
 }
 
 async function enableTabAnnotator(entry) {
-  if (!entry || !entry.view || entry.view.webContents.isDestroyed()) return false;
-  const wc = entry.view.webContents;
+  const wc = getLiveWebContents(entry);
+  if (!wc) return false;
   const url = String(wc.getURL() || '').trim();
   if (!url || url === 'about:blank') return false;
   await disableTabAnnotator(entry);
@@ -350,9 +425,9 @@ async function ensureBackendServer() {
 }
 
 async function resolveTargetId(entry) {
-  if (!entry || entry.view.webContents.isDestroyed()) return '';
+  const wc = getLiveWebContents(entry);
+  if (!wc) return '';
   if (entry.target_id) return entry.target_id;
-  const wc = entry.view.webContents;
   try {
     const wasAttached = wc.debugger.isAttached();
     if (!wasAttached) wc.debugger.attach('1.3');
@@ -380,62 +455,61 @@ async function resolveTargetId(entry) {
   return '';
 }
 
-function findTabByAnyId(idOrTarget) {
+function findTabByAnyId(idOrTarget, opts = {}) {
   const key = String(idOrTarget || '').trim();
   if (!key) return null;
-  if (tabs.has(key)) return tabs.get(key);
+  const includeDestroyed = Boolean(opts && opts.includeDestroyed);
+  if (!includeDestroyed) pruneDeadTabs();
+  if (tabs.has(key)) {
+    const direct = tabs.get(key);
+    return (includeDestroyed || getLiveWebContents(direct)) ? direct : null;
+  }
   for (const entry of tabs.values()) {
-    if (entry.target_id && entry.target_id === key) return entry;
+    if (entry.target_id && entry.target_id === key) {
+      if (includeDestroyed || getLiveWebContents(entry)) return entry;
+    }
   }
   return null;
 }
 
 function buildBrowserState() {
-  const list = [];
-  for (const entry of tabs.values()) {
-    const wc = entry.view.webContents;
-    if (wc.isDestroyed()) continue;
-    const rawUrl = wc.getURL();
-    const url = (rawUrl && rawUrl !== 'about:blank') ? rawUrl : (entry.pendingUrl || 'about:blank');
-    const title = wc.getTitle() || (url === 'about:blank' ? '新标签页' : url);
-    list.push({
-      id: entry.id,
-      target_id: entry.target_id || '',
-      title,
-      url,
-      group_id: entry.group_id || '',
-      group_name: entry.group_name || '',
-      group_color: entry.group_color || '',
-      isLoading: wc.isLoading(),
-    });
-  }
-  const activeEntry = tabs.get(activeTabId) || tabs.values().next().value || null;
-  if (activeEntry) activeTabId = activeEntry.id;
-  const activeWc = activeEntry && !activeEntry.view.webContents.isDestroyed()
-    ? activeEntry.view.webContents
-    : null;
-  return {
-    mode: 'native',
-    engine: 'electron_chromium',
+  const snap = buildBrowserStateSnapshot({
+    tabsMap: tabs,
+    activeTabId,
     cdpPort: CDP_PORT,
-    cdpUrl: `http://127.0.0.1:${CDP_PORT}`,
-    tabs: list,
-    active_tab_id: activeEntry ? activeEntry.id : '',
-    canGoBack: activeWc ? activeWc.navigationHistory.canGoBack() : false,
-    canGoForward: activeWc ? activeWc.navigationHistory.canGoForward() : false,
-    isLoading: activeWc ? activeWc.isLoading() : false,
-  };
+    onRemove: removeTabViewFromWindow,
+  });
+  activeTabId = snap.activeTabId;
+  return snap.state;
 }
 
 function emitBrowserState() {
-  if (!mainWin || mainWin.isDestroyed()) return;
+  if (!mainWin || mainWin.isDestroyed() || !mainWin.webContents || mainWin.webContents.isDestroyed()) return;
   try {
     mainWin.webContents.send('veeco:browser-event', buildBrowserState());
-  } catch {}
+  } catch (err) {
+    console.error('[veeco-electron] emitBrowserState failed:', err && err.message ? err.message : err);
+  }
+}
+
+const DEFAULT_HIDDEN_TAB_BOUNDS = { x: 0, y: 0, width: 1280, height: 820 };
+
+function resolveInitialEmbeddedBounds() {
+  if (mainWin && !mainWin.isDestroyed() && lastBounds.width >= 40 && lastBounds.height >= 40) {
+    const zoom = getMainZoomState().factor || 1;
+    const [contentW, contentH] = mainWin.getContentSize();
+    const x = Math.max(0, Math.round(lastBounds.x * zoom));
+    const y = Math.max(0, Math.round(lastBounds.y * zoom));
+    const width = Math.max(40, Math.min(Math.max(40, contentW - x), Math.round(lastBounds.width * zoom)));
+    const height = Math.max(40, Math.min(Math.max(40, contentH - y), Math.round(lastBounds.height * zoom)));
+    return { x, y, width, height };
+  }
+  return { ...DEFAULT_HIDDEN_TAB_BOUNDS };
 }
 
 function applyVisibleBounds() {
   if (!mainWin || mainWin.isDestroyed()) return;
+  pruneDeadTabs();
   const show = Boolean(lastBounds.visible && lastBounds.width >= 40 && lastBounds.height >= 40);
   const zoom = getMainZoomState().factor || 1;
   const [contentW, contentH] = mainWin.getContentSize();
@@ -444,6 +518,7 @@ function applyVisibleBounds() {
   const width = Math.max(40, Math.min(Math.max(40, contentW - x), Math.round(lastBounds.width * zoom)));
   const height = Math.max(40, Math.min(Math.max(40, contentH - y), Math.round(lastBounds.height * zoom)));
   const bKey = `${x},${y},${width},${height}`;
+  const fallbackKey = `${DEFAULT_HIDDEN_TAB_BOUNDS.x},${DEFAULT_HIDDEN_TAB_BOUNDS.y},${DEFAULT_HIDDEN_TAB_BOUNDS.width},${DEFAULT_HIDDEN_TAB_BOUNDS.height}`;
   for (const [tid, entry] of tabs.entries()) {
     const isCurrent = show && tid === activeTabId;
     try {
@@ -454,12 +529,81 @@ function applyVisibleBounds() {
       if (isCurrent && entry._lastBoundsKey !== bKey) {
         entry.view.setBounds({ x, y, width, height });
         entry._lastBoundsKey = bKey;
+      } else if (!isCurrent && !entry._lastBoundsKey) {
+        entry.view.setBounds({ ...DEFAULT_HIDDEN_TAB_BOUNDS });
+        entry._lastBoundsKey = fallbackKey;
       }
     } catch {}
   }
+  syncEmbeddedTabThrottling();
 }
 
-function attachContextMenu(wc) {
+const MAX_LIVE_EMBEDDED_TABS = Math.max(
+  2,
+  Number(process.env.VEECO_MAX_EMBEDDED_TABS || DEFAULT_MAX_LIVE_TABS) || DEFAULT_MAX_LIVE_TABS,
+);
+const IDLE_TAB_RECLAIM_MS = Math.max(
+  60 * 1000,
+  Number(process.env.VEECO_IDLE_TAB_RECLAIM_MS || DEFAULT_IDLE_TAB_RECLAIM_MS) || DEFAULT_IDLE_TAB_RECLAIM_MS,
+);
+const STALE_BLANK_RECLAIM_MS = Math.max(
+  30 * 1000,
+  Number(process.env.VEECO_STALE_BLANK_RECLAIM_MS || DEFAULT_STALE_BLANK_RECLAIM_MS) || DEFAULT_STALE_BLANK_RECLAIM_MS,
+);
+
+function reclaimIdleEmbeddedTabs(opts = {}) {
+  if (tabs.size <= 1) return 0;
+  pruneDeadTabs();
+  const { tabIds } = selectIdleTabsToReclaim(tabs, activeTabId, {
+    nowMs: Date.now(),
+    maxLiveTabs: MAX_LIVE_EMBEDDED_TABS,
+    idleMs: IDLE_TAB_RECLAIM_MS,
+    staleBlankMs: STALE_BLANK_RECLAIM_MS,
+    protectedTabIds: opts.protectedTabIds,
+  });
+  if (!tabIds.length) return 0;
+  let closed = 0;
+  for (const tid of tabIds) {
+    if (tid === activeTabId) continue;
+    const res = destroyTab(tid);
+    if (res && res.closed) closed += 1;
+  }
+  return closed;
+}
+
+function syncEmbeddedTabThrottling() {
+  const nowMs = Date.now();
+  const show = Boolean(
+    mainWinVisible
+    && mainWin
+    && !mainWin.isDestroyed()
+    && lastBounds.visible
+    && lastBounds.width >= 40
+    && lastBounds.height >= 40
+  );
+  for (const [tid, entry] of tabs.entries()) {
+    const wc = getLiveWebContents(entry);
+    if (!wc) continue;
+    const isCurrent = show && tid === activeTabId;
+    const keepHot = isCurrent || (nowMs - Number(entry.lastAgentTouchAt || 0) < 120000);
+    const shouldThrottle = !keepHot;
+    if (entry._lastThrottled !== shouldThrottle) {
+      entry._lastThrottled = shouldThrottle;
+      try { wc.setBackgroundThrottling(shouldThrottle); } catch {}
+    }
+  }
+}
+
+function emitMainWindowVisibility(visible) {
+  mainWinVisible = Boolean(visible);
+  syncEmbeddedTabThrottling();
+  if (!mainWin || mainWin.isDestroyed() || !mainWin.webContents || mainWin.webContents.isDestroyed()) return;
+  try {
+    mainWin.webContents.send('veeco:window-visibility', { visible: mainWinVisible });
+  } catch {}
+}
+
+function attachContextMenu(wc, entry = null) {
   wc.on('context-menu', (_ev, params) => {
     if (!mainWin || mainWin.isDestroyed()) return;
     const tpl = [
@@ -474,7 +618,16 @@ function attachContextMenu(wc) {
       const linkUrl = String(params.linkURL).trim();
       tpl.push({ type: 'separator' });
       if (isSafeEmbeddedBrowserUrl(linkUrl)) {
-        tpl.push({ label: '在新标签页打开链接', click: () => createEmbeddedTab(linkUrl, { activate: true }) });
+        tpl.push({
+          label: '在新标签页打开链接',
+          click: () => createEmbeddedTab(linkUrl, {
+            activate: true,
+            line: entry?.line || '',
+            group_id: entry?.group_id || '',
+            group_name: entry?.group_name || '',
+            group_color: entry?.group_color || '',
+          }),
+        });
       }
       tpl.push(
         { label: '在系统默认浏览器打开', click: () => shell.openExternal(linkUrl).catch(() => {}) },
@@ -508,7 +661,11 @@ function attachMainWindowLinkHandlers(win) {
 
   wc.setWindowOpenHandler(({ url }) => {
     const action = classifyMainWindowOpen(url, VEECO_BASE);
-    if (action === 'external') {
+    if (action === 'embedded') {
+      openLinkInEmbeddedBrowser(url);
+    } else if (action === 'download') {
+      try { wc.downloadURL(String(url)); } catch {}
+    } else if (action === 'external') {
       shell.openExternal(String(url)).catch(() => {});
     } else if (action === 'workbench') {
       try {
@@ -522,7 +679,9 @@ function attachMainWindowLinkHandlers(win) {
     const action = classifyMainWindowNavigation(url, VEECO_BASE);
     if (action === 'allow') return;
     ev.preventDefault();
-    if (action === 'external') {
+    if (action === 'embedded') {
+      openLinkInEmbeddedBrowser(url);
+    } else if (action === 'external') {
       shell.openExternal(String(url)).catch(() => {});
     }
   });
@@ -555,6 +714,7 @@ function attachMainWindowLinkHandlers(win) {
 function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
   if (!mainWin || mainWin.isDestroyed()) return null;
   const id = `etab-${++tabSeq}`;
+  const startHot = Boolean(opts.activate !== false || opts.agentTouch);
   const view = new WebContentsView({
     webPreferences: {
       session: sharedSession,
@@ -562,49 +722,70 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true,
+      backgroundThrottling: !startHot,
     },
   });
   const wc = view.webContents;
   if (cleanChromeUA) wc.setUserAgent(cleanChromeUA);
 
-  wc.setWindowOpenHandler(({ url }) => {
-    if (url && /^https?:\/\//i.test(url)) {
-      createEmbeddedTab(url, {
-        activate: true,
-        group_id: opts.group_id,
-        group_name: opts.group_name,
-        group_color: opts.group_color,
-      });
-    }
-    return { action: 'deny' };
-  });
-
-  attachContextMenu(wc);
-  wc.on('before-input-event', (event, input) => {
-    handleCloseWindowShortcut(event, input);
-  });
-
-  const onUpdate = () => emitBrowserState();
-  wc.on('did-start-loading', onUpdate);
-  wc.on('page-title-updated', onUpdate);
-  wc.on('did-fail-load', onUpdate);
-
   const targetUrl = normalizeUrl(initialUrl);
   mainWin.contentView.addChildView(view);
   view.setVisible(false);
+  const initBounds = resolveInitialEmbeddedBounds();
+  try { view.setBounds(initBounds); } catch {}
 
   const gName = String(opts.group_name || '').trim();
+  const resolvedLine = inferLineFromTab({ line: opts.line, group_name: gName });
+  const createdAt = Date.now();
   const entry = {
     id,
     view,
     target_id: '',
     pendingUrl: targetUrl !== 'about:blank' ? targetUrl : '',
+    line: resolvedLine,
     group_id: String(opts.group_id || (gName ? slugGroupId(gName) : '')),
     group_name: gName,
     group_color: String(opts.group_color || (gName ? 'blue' : '')),
     annCssKey: '',
+    _lastVisible: false,
+    _lastBoundsKey: `${initBounds.x},${initBounds.y},${initBounds.width},${initBounds.height}`,
+    createdAt,
+    lastActiveAt: createdAt,
+    lastAgentTouchAt: opts.agentTouch ? createdAt : 0,
+    _lastThrottled: !startHot,
   };
   tabs.set(id, entry);
+
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    if (isSafeEmbeddedBrowserUrl(url)) {
+      createEmbeddedTab(url, {
+        activate: disposition !== 'background-tab',
+        line: entry.line,
+        group_id: entry.group_id,
+        group_name: entry.group_name,
+        group_color: entry.group_color,
+      });
+    } else if (isSafeExternalUrl(url)) {
+      shell.openExternal(String(url)).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+
+  attachContextMenu(wc, entry);
+  wc.on('before-input-event', (event, input) => {
+    handleCloseWindowShortcut(event, input, { source: 'embedded-browser', tabId: id });
+  });
+
+  const onUpdate = () => {
+    if (!getLiveWebContents(entry)) return;
+    emitBrowserState();
+  };
+  wc.on('did-start-loading', onUpdate);
+  wc.on('page-title-updated', onUpdate);
+  wc.on('did-fail-load', onUpdate);
+  wc.once('destroyed', () => {
+    handleTabDestroyed(id, entry);
+  });
 
   wc.on('console-message', async (ev, level, message) => {
     const raw = typeof message === 'string'
@@ -622,8 +803,9 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
       let screenshotBase64 = '';
       try {
         await new Promise(r => setTimeout(r, 70));
-        if (!wc.isDestroyed()) {
-          const img = await wc.capturePage();
+        const liveWc = getLiveWebContents(entry);
+        if (liveWc) {
+          const img = await liveWc.capturePage();
           if (img && !img.isEmpty()) screenshotBase64 = img.toPNG().toString('base64');
         }
       } catch {}
@@ -641,7 +823,10 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
   });
 
   const onNavDone = () => {
-    const u = wc.getURL();
+    const liveWc = getLiveWebContents(entry);
+    if (!liveWc) return;
+    entry.lastActiveAt = Date.now();
+    const u = liveWc.getURL();
     if (u && u !== 'about:blank') entry.pendingUrl = '';
     emitBrowserState();
     if (browserAnnotateActive && entry.id === activeTabId && u && u !== 'about:blank') {
@@ -657,6 +842,10 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
 
   if (opts.activate !== false || !activeTabId) {
     activeTabId = id;
+    entry.lastActiveAt = Date.now();
+  }
+  if (tabs.size > MAX_LIVE_EMBEDDED_TABS) {
+    reclaimIdleEmbeddedTabs({ protectedTabIds: new Set([id]) });
   }
   applyVisibleBounds();
   emitBrowserState();
@@ -664,37 +853,99 @@ function createEmbeddedTab(initialUrl = 'about:blank', opts = {}) {
 }
 
 function ensureAtLeastOneTab() {
+  pruneDeadTabs();
   if (tabs.size === 0) {
     createEmbeddedTab('about:blank', { activate: true });
   }
 }
 
-function destroyTab(idOrTarget) {
-  const entry = findTabByAnyId(idOrTarget);
-  if (!entry) return;
-  const tabId = entry.id;
-  if (tabs.size <= 1) {
-    if (!entry.view.webContents.isDestroyed()) {
-      entry.pendingUrl = '';
-      entry.view.webContents.loadURL('about:blank').catch(() => {});
-    }
-    emitBrowserState();
-    return;
+function isEmbeddedBrowserVisible() {
+  return Boolean(lastBounds.visible && lastBounds.width >= 40 && lastBounds.height >= 40);
+}
+
+function isEmbeddedBrowserFocused() {
+  for (const entry of tabs.values()) {
+    const wc = getLiveWebContents(entry);
+    if (!wc) continue;
+    try {
+      if (typeof wc.isFocused === 'function' && wc.isFocused()) return true;
+    } catch {}
   }
+  return false;
+}
+
+function destroyTab(idOrTarget, opts = {}) {
+  const entry = findTabByAnyId(idOrTarget, { includeDestroyed: true });
+  if (!entry) return { closed: false, wasLastTab: false };
+  const tabId = entry.id;
+  const wc = getLiveWebContents(entry);
+  if (!wc) {
+    handleTabDestroyed(tabId, entry);
+    return { closed: true, wasLastTab: tabs.size === 0 };
+  }
+  pruneDeadTabs();
+  if (tabs.size <= 1) {
+    entry.pendingUrl = '';
+    entry.line = '';
+    entry.group_id = '';
+    entry.group_name = '';
+    entry.group_color = '';
+    if (browserAnnotateActive) {
+      setBrowserAnnotateMode(false).catch(() => {});
+    }
+    wc.loadURL('about:blank').catch(() => {});
+    emitBrowserState();
+    return { closed: true, wasLastTab: true };
+  }
+  const tabIdsBefore = Array.from(tabs.keys());
   tabs.delete(tabId);
+  removeTabViewFromWindow(entry);
   try {
-    if (mainWin && !mainWin.isDestroyed()) {
-      mainWin.contentView.removeChildView(entry.view);
-    }
-    if (!entry.view.webContents.isDestroyed()) {
-      entry.view.webContents.close();
-    }
+    wc.close();
   } catch {}
   if (activeTabId === tabId) {
-    activeTabId = tabs.keys().next().value || '';
+    const prefNext = String(opts?.preferredNextTabId || '').trim();
+    activeTabId = (prefNext && tabs.has(prefNext)) ? prefNext : pickNextActiveTabId(tabIdsBefore, tabId);
+    if (browserAnnotateActive) {
+      setBrowserAnnotateMode(false).catch(() => {});
+    }
   }
   applyVisibleBounds();
   emitBrowserState();
+  return { closed: true, wasLastTab: false };
+}
+
+function closeActiveEmbeddedTabOrPanel(preferredTabId = '') {
+  pruneDeadTabs();
+  const targetId = (preferredTabId && tabs.has(preferredTabId)) ? preferredTabId : activeTabId;
+  if (!targetId || !tabs.has(targetId)) {
+    lastBounds.visible = false;
+    lastBounds.paneVisible = false;
+    applyVisibleBounds();
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+      try { mainWin.webContents.send('veeco:browser-close-panel', { reason: 'shortcut-empty' }); } catch {}
+      try { mainWin.webContents.focus(); } catch {}
+    }
+    return;
+  }
+  const res = destroyTab(targetId);
+  if (res.wasLastTab) {
+    lastBounds.visible = false;
+    lastBounds.paneVisible = false;
+    applyVisibleBounds();
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+      try { mainWin.webContents.send('veeco:browser-close-panel', { reason: 'shortcut-last-tab' }); } catch {}
+      try { mainWin.webContents.focus(); } catch {}
+    }
+    return;
+  }
+  if (isEmbeddedBrowserVisible()) {
+    const nextEntry = tabs.get(activeTabId);
+    const nextWc = getLiveWebContents(nextEntry);
+    if (nextWc) {
+      try { nextWc.focus(); } catch {}
+    }
+  }
 }
 
 // Localhost-only Control Server so Python/Agent `group-open` spawns live 120Hz tabs inside Veeco!
@@ -702,8 +953,11 @@ function startControlServer() {
   return new Promise(resolve => {
     controlServer = http.createServer((req, res) => {
       const send = (code, obj) => {
+        if (res.writableEnded) return;
         const raw = JSON.stringify(obj);
-        res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+        if (!res.headersSent) {
+          res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+        }
         res.end(raw);
       };
       if (String(req.headers['x-veeco-control-token'] || '') !== CONTROL_TOKEN) {
@@ -711,7 +965,11 @@ function startControlServer() {
       }
       const urlPath = (req.url || '/').split('?', 1)[0];
       if (req.method === 'GET' && urlPath === '/tabs') {
-        return send(200, { ok: true, ...buildBrowserState() });
+        try {
+          return send(200, { ok: true, ...buildBrowserState() });
+        } catch (err) {
+          return send(500, { ok: false, error: err && err.message ? err.message : String(err) });
+        }
       }
       let body = '';
       req.on('data', chunk => { body += chunk; if (body.length > 256 * 1024) req.destroy(); });
@@ -721,42 +979,48 @@ function startControlServer() {
         try {
           if (req.method === 'POST' && urlPath === '/tabs/open') {
             if (!mainWin || mainWin.isDestroyed()) return send(503, { ok: false, error: 'window closed' });
+            pruneDeadTabs();
             const gName = String(data.group_name || data.agent || '').trim();
             const gId = String(data.group_id || (gName ? slugGroupId(gName) : ''));
             const gColor = String(data.color || data.group_color || (gName ? 'blue' : ''));
+            const gLine = inferLineFromTab({ line: data.line, group_name: gName });
             const targetUrl = normalizeUrl(data.url || 'about:blank');
             // Optionally reuse blank tab in same group
             let entry = null;
             if (data.reuse_blank !== false && gId) {
-              for (const cur of tabs.values()) {
-                const u = cur.view.webContents.getURL() || cur.pendingUrl || '';
-                if (cur.group_id === gId && (!u || u === 'about:blank')) {
-                  entry = cur;
-                  if (targetUrl !== 'about:blank') {
-                    entry.pendingUrl = targetUrl;
-                    entry.view.webContents.loadURL(targetUrl).catch(() => {});
-                  }
-                  if (data.activate) activeTabId = entry.id;
-                  applyVisibleBounds();
-                  emitBrowserState();
-                  break;
+              const reusable = findReusableBlankTab(tabs, activeTabId, { groupId: gId });
+              const reusableWc = getLiveWebContents(reusable);
+              if (reusable && reusableWc) {
+                entry = reusable;
+                entry.lastAgentTouchAt = Date.now();
+                if (gLine) entry.line = gLine;
+                if (targetUrl !== 'about:blank') {
+                  entry.pendingUrl = targetUrl;
+                  reusableWc.loadURL(targetUrl).catch(() => {});
                 }
+                if (data.activate) activeTabId = entry.id;
+                applyVisibleBounds();
+                emitBrowserState();
               }
             }
             if (!entry) {
               entry = createEmbeddedTab(targetUrl, {
                 activate: Boolean(data.activate),
+                line: gLine,
                 group_id: gId,
                 group_name: gName,
                 group_color: gColor,
+                agentTouch: true,
               });
             }
+            if (!entry) return send(503, { ok: false, error: 'window closed' });
             const tid = await resolveTargetId(entry);
             emitBrowserState();
             return send(200, {
               ok: true,
               id: entry.id,
               target_id: tid,
+              line: entry.line,
               group_id: entry.group_id,
               group_name: entry.group_name,
               group_color: entry.group_color,
@@ -766,6 +1030,9 @@ function startControlServer() {
           if (req.method === 'POST' && urlPath === '/tabs/activate') {
             const entry = findTabByAnyId(data.target_id || data.id);
             if (!entry) return send(404, { ok: false, error: 'tab not found' });
+            const nowTouch = Date.now();
+            entry.lastAgentTouchAt = nowTouch;
+            entry.lastActiveAt = nowTouch;
             activeTabId = entry.id;
             applyVisibleBounds();
             emitBrowserState();
@@ -778,12 +1045,16 @@ function startControlServer() {
           if (req.method === 'POST' && urlPath === '/tabs/group') {
             const entry = findTabByAnyId(data.target_id || data.id);
             if (!entry) return send(404, { ok: false, error: 'tab not found' });
+            entry.lastAgentTouchAt = Date.now();
+            syncEmbeddedTabThrottling();
             const gName = String(data.group_name || '').trim();
             entry.group_name = gName;
             entry.group_id = String(data.group_id || (gName ? slugGroupId(gName) : ''));
             entry.group_color = String(data.color || data.group_color || entry.group_color || 'blue');
+            const gLine = inferLineFromTab({ line: data.line, group_name: gName });
+            if (gLine) entry.line = gLine;
             emitBrowserState();
-            return send(200, { ok: true, id: entry.id, group_id: entry.group_id });
+            return send(200, { ok: true, id: entry.id, group_id: entry.group_id, line: entry.line });
           }
           return send(404, { ok: false, error: 'not found' });
         } catch (err) {
@@ -805,7 +1076,7 @@ function startControlServer() {
 const USE_FIXED_NOTCH_STAGE = process.platform === 'darwin' || process.platform === 'win32';
 const NOTCH_STAGE_PAD_X = 28;
 const NOTCH_STAGE_PAD_BOTTOM = 38;
-const NOTCH_STAGE_MAX_CONTENT_H = 380;
+const NOTCH_STAGE_MAX_CONTENT_H = 480;
 
 let cachedNotchGeo = null;
 let notchContentHeight = 0;
@@ -815,18 +1086,33 @@ let notchLastIslandRect = null;
 let notchPointerWatchdog = null;
 let notchCollapseResizeTimer = null;
 
+let cachedSwiftNotchRunning = false;
+let swiftNotchCheckedAt = 0;
+let swiftNotchCheckInFlight = false;
+const SWIFT_NOTCH_TTL_MS = 20000;
+const SWIFT_NOTCH_BIN = path.join(REPO_ROOT, 'macos', 'build', 'Veeco.app', 'Contents', 'MacOS', 'Veeco');
+
 function hasNativeSwiftNotchHost() {
   if (process.platform !== 'darwin') return false;
-  try {
-    const out = execFileSync('pgrep', ['-f', 'macos/build/Veeco\\.app/Contents/MacOS/Veeco'], {
-      encoding: 'utf8',
-      timeout: 800,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return Boolean(String(out || '').trim());
-  } catch {
+  if (!fs.existsSync(SWIFT_NOTCH_BIN)) {
+    cachedSwiftNotchRunning = false;
     return false;
   }
+  const nowMs = Date.now();
+  if (!swiftNotchCheckInFlight && (nowMs - swiftNotchCheckedAt) >= SWIFT_NOTCH_TTL_MS) {
+    swiftNotchCheckInFlight = true;
+    execFile(
+      'pgrep',
+      ['-f', 'macos/build/Veeco\\.app/Contents/MacOS/Veeco'],
+      { encoding: 'utf8', timeout: 800 },
+      (err, stdout) => {
+        swiftNotchCheckInFlight = false;
+        swiftNotchCheckedAt = Date.now();
+        cachedSwiftNotchRunning = !err && Boolean(String(stdout || '').trim());
+      }
+    );
+  }
+  return cachedSwiftNotchRunning;
 }
 
 function queryMacScreensNotchInfo() {
@@ -915,8 +1201,9 @@ function computeNotchGeometry(forceRefresh = false) {
     ? Math.min(Math.max(384, hardwareNotchWidth + 204), b.width - 48)
     : 356;
   const barHeight = hasPhysicalNotch ? Math.max(30, Math.round(safeTop) + 2) : 32;
+  const maxContentHeight = Math.max(240, Math.min(NOTCH_STAGE_MAX_CONTENT_H, b.height - NOTCH_STAGE_PAD_BOTTOM - 24));
   const stageWidth = Math.min(b.width, expandedWidth + NOTCH_STAGE_PAD_X * 2);
-  const stageHeight = Math.min(b.height, NOTCH_STAGE_MAX_CONTENT_H + NOTCH_STAGE_PAD_BOTTOM);
+  const stageHeight = Math.min(b.height, maxContentHeight + NOTCH_STAGE_PAD_BOTTOM);
   const stageX = Math.max(b.x, Math.min(b.x + b.width - stageWidth, Math.round(centerScreenX - stageWidth / 2)));
   const stageY = b.y;
 
@@ -930,6 +1217,7 @@ function computeNotchGeometry(forceRefresh = false) {
     collapsedBadgeWidth,
     expandedWidth,
     barHeight,
+    maxContentHeight,
     stageWidth,
     stageHeight,
     stageX,
@@ -957,6 +1245,7 @@ function sendNotchGeometry() {
       collapsedBadgeWidth: geo.collapsedBadgeWidth,
       expandedWidth: geo.expandedWidth,
       barHeight: geo.barHeight,
+      maxContentHeight: geo.maxContentHeight,
       fixedStage: USE_FIXED_NOTCH_STAGE,
     });
   } catch {}
@@ -1058,7 +1347,8 @@ function applyNotchBoundsNow(expanded, forceRefresh = false) {
   const padBottom = expanded ? NOTCH_STAGE_PAD_BOTTOM : 0;
   const w = islandW + padX * 2;
   const rawExpH = notchContentHeight > geo.barHeight ? notchContentHeight : 230;
-  const h = expanded ? Math.min(NOTCH_STAGE_MAX_CONTENT_H, Math.max(geo.barHeight + 92, rawExpH + padBottom)) : geo.barHeight;
+  const maxWinH = (geo.maxContentHeight || NOTCH_STAGE_MAX_CONTENT_H) + padBottom;
+  const h = expanded ? Math.min(maxWinH, Math.max(geo.barHeight + 92, rawExpH + padBottom)) : geo.barHeight;
   const minX = b.x;
   const maxX = b.x + b.width - w;
   const x = Math.max(minX, Math.min(maxX, Math.round(geo.centerScreenX - w / 2)));
@@ -1128,10 +1418,11 @@ function createNotchWindow() {
   }
   positionNotchWindow(false, true);
   notchWin.webContents.on('did-finish-load', () => {
+    lastNotchPayloadSig = '';
     sendNotchGeometry();
     positionNotchWindow(notchExpanded, true);
-    if (lastNotchData && notchWin && !notchWin.isDestroyed()) {
-      try { notchWin.webContents.send('veeco:notch-data', lastNotchData); } catch {}
+    if (lastNotchData) {
+      sendNotchDataToWindow(lastNotchData, { force: true });
     }
     if (notchEnabled && !hasNativeSwiftNotchHost() && notchWin && !notchWin.isDestroyed() && !notchWin.isVisible()) {
       notchWin.showInactive();
@@ -1235,8 +1526,9 @@ async function updateNotchConfig(patch = {}, { syncBackend = true, notifyMain = 
         notchAutoExpand = res.auto_expand;
         refreshTrayMenu();
       }
-      if (res?.notch && notchWin && !notchWin.isDestroyed() && notchEnabled && !hasNativeSwiftNotchHost()) {
-        notchWin.webContents.send('veeco:notch-data', res.notch);
+      if (res?.notch) {
+        lastNotchData = res.notch;
+        sendNotchDataToWindow(res.notch, { force: true });
       }
     } catch {}
   }
@@ -1244,8 +1536,27 @@ async function updateNotchConfig(patch = {}, { syncBackend = true, notifyMain = 
   return { ok: true, enabled: notchEnabled, auto_expand: notchAutoExpand };
 }
 
+function isMainWindowFocused() {
+  return Boolean(mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized() && mainWin.isFocused());
+}
+
+function sendNotchDataToWindow(raw, { force = false } = {}) {
+  if (!raw || typeof raw !== 'object') return;
+  if (!notchWin || notchWin.isDestroyed() || !notchEnabled || hasNativeSwiftNotchHost()) return;
+  const payload = {
+    ...raw,
+    suppress_auto_expand: isMainWindowFocused(),
+  };
+  const nextSig = JSON.stringify(payload);
+  if (!force && nextSig === lastNotchPayloadSig) return;
+  lastNotchPayloadSig = nextSig;
+  try {
+    notchWin.webContents.send('veeco:notch-data', payload);
+  } catch {}
+}
+
 function isMainWindowActivelyViewing(kind, id) {
-  if (!mainWin || mainWin.isDestroyed() || !mainWin.isVisible() || !mainWin.isFocused()) return false;
+  if (!isMainWindowFocused()) return false;
   const k = `${String(kind || 'task').trim()}:${String(id || '').trim()}`;
   return activeMainViewKeys.has(k);
 }
@@ -1283,12 +1594,27 @@ function filterOutViewedNotchItems(raw, viewedKeys) {
   };
 }
 
+function scheduleNextNotchPoll(delayMs = 2500) {
+  if (notchPollTimer) {
+    clearTimeout(notchPollTimer);
+    notchPollTimer = null;
+  }
+  if (isQuitting || isPowerPaused) return;
+  notchPollTimer = setTimeout(() => {
+    notchPollTimer = null;
+    pollNotchStatusOnce();
+  }, Math.max(1000, Number(delayMs || 2500)));
+}
+
 async function pollNotchStatusOnce() {
+  if (isQuitting || isPowerPaused) return;
+  let nextDelay = 8000;
   try {
     let data = await httpGetJson(`${VEECO_BASE}/api/notch/status`, 1800);
     const yieldToSwift = hasNativeSwiftNotchHost();
     if (yieldToSwift) {
       if (notchWin && !notchWin.isDestroyed() && notchWin.isVisible()) notchWin.hide();
+      scheduleNextNotchPoll(8000);
       return;
     }
     if (data && Array.isArray(data.tasks) && activeMainViewKeys.size > 0) {
@@ -1318,21 +1644,33 @@ async function pollNotchStatusOnce() {
     }
     if (data && typeof data === 'object') {
       lastNotchData = data;
+      const isBusy = Boolean(
+        notchExpanded
+        || Number(data.running_count || 0) > 0
+        || Number(data.attention_count || 0) > 0
+        || Number(data.review_count || 0) > 0
+      );
+      nextDelay = notchEnabled ? (isBusy ? 2500 : 8000) : 15000;
     }
     if (notchEnabled) {
       ensureNotchWindowReady();
     }
     if (notchWin && !notchWin.isDestroyed() && notchEnabled) {
       if (!notchWin.isVisible()) notchWin.showInactive();
-      notchWin.webContents.send('veeco:notch-data', data);
+      sendNotchDataToWindow(data || {});
     }
-  } catch {}
+  } catch {
+    nextDelay = 5000;
+  }
+  scheduleNextNotchPoll(nextDelay);
 }
 
 function startNotchPolling() {
-  if (notchPollTimer) clearInterval(notchPollTimer);
+  if (notchPollTimer) {
+    clearTimeout(notchPollTimer);
+    notchPollTimer = null;
+  }
   pollNotchStatusOnce();
-  notchPollTimer = setInterval(pollNotchStatusOnce, 2500);
 }
 
 // --- System Tray & Global Hotkey ---
@@ -1411,6 +1749,192 @@ function openUpdateDialogInRenderer() {
   }, 120);
 }
 
+function triggerNewSessionInRenderer() {
+  if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized()) {
+    try { mainWin.webContents.focus(); } catch {}
+    mainWin.webContents.send('veeco:new-session', { source: 'menu' });
+    return;
+  }
+  showMainWindow();
+  setTimeout(() => {
+    if (mainWin && !mainWin.isDestroyed()) {
+      try { mainWin.webContents.focus(); } catch {}
+      mainWin.webContents.send('veeco:new-session', { source: 'menu' });
+    }
+  }, 120);
+}
+
+function isMainWindowSimpleFullScreen() {
+  if (process.platform !== 'darwin' || !mainWin || mainWin.isDestroyed()) return false;
+  try {
+    return typeof mainWin.isSimpleFullScreen === 'function' && Boolean(mainWin.isSimpleFullScreen());
+  } catch {
+    return false;
+  }
+}
+
+function isMainWindowNativeFullScreen() {
+  if (!mainWin || mainWin.isDestroyed()) return false;
+  try {
+    return Boolean(mainWin.isFullScreen());
+  } catch {
+    return false;
+  }
+}
+
+function isMainWindowFullScreen() {
+  return isMainWindowSimpleFullScreen() || isMainWindowNativeFullScreen();
+}
+
+function getActiveFullScreenMode() {
+  if (isMainWindowSimpleFullScreen()) return 'simple';
+  if (isMainWindowNativeFullScreen()) return 'native';
+  return '';
+}
+
+function emitFullscreenState() {
+  if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+    try {
+      mainWin.webContents.send('veeco:fullscreen', {
+        active: isMainWindowFullScreen(),
+        mode: getActiveFullScreenMode(),
+      });
+    } catch {}
+  }
+  if (process.platform === 'darwin') {
+    setupApplicationMenu();
+  }
+}
+
+/**
+ * Load optional macOS native addon that clamps _NSFullScreenMouseDetectionWindow to the top edge
+ * so hovering the upper half of #appTitlebar does not prematurely drop down NSToolbarFullScreenWindow.
+ */
+function loadMacFullscreenEdgeAddon() {
+  if (process.platform !== 'darwin') return null;
+  if (macFullscreenEdgeLoadAttempted) return macFullscreenEdgeAddon;
+  macFullscreenEdgeLoadAttempted = true;
+  const candidates = [
+    resolveNativeFullscreenEdgeAddonPath(__dirname),
+    path.join(REPO_ROOT, 'desktop', 'electron', 'native', 'macos_fullscreen_edge.node'),
+  ].filter(Boolean);
+  for (const cand of candidates) {
+    try {
+      if (!fs.existsSync(cand)) continue;
+      const loaded = require(cand);
+      if (loaded && typeof loaded.install === 'function') {
+        macFullscreenEdgeAddon = loaded;
+        return macFullscreenEdgeAddon;
+      }
+    } catch (err) {
+      console.warn('[veeco-electron] macos_fullscreen_edge load failed:', err && err.message ? err.message : err);
+    }
+  }
+  return null;
+}
+
+function installMacFullscreenEdgeClamp() {
+  const addon = loadMacFullscreenEdgeAddon();
+  if (!addon) return null;
+  try {
+    const res = addon.install({ edgeHeight: MAC_FULLSCREEN_REVEAL_EDGE_PX });
+    console.log('[veeco-electron] macos_fullscreen_edge:', JSON.stringify(res));
+    return res;
+  } catch (err) {
+    console.warn('[veeco-electron] macos_fullscreen_edge install failed:', err && err.message ? err.message : err);
+    return null;
+  }
+}
+
+function refreshMacFullscreenEdgeClamp() {
+  const addon = loadMacFullscreenEdgeAddon();
+  if (!addon || typeof addon.refresh !== 'function') return null;
+  try {
+    return addon.refresh({ edgeHeight: MAC_FULLSCREEN_REVEAL_EDGE_PX });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Apply macOS window chrome positioning (sheet offset + traffic-light placement) after BrowserWindow creation.
+ */
+function applyMacWindowChrome(win, cfg) {
+  if (process.platform !== 'darwin' || !win || win.isDestroyed() || !cfg) return;
+  if (typeof cfg.sheetOffset === 'number' && typeof win.setSheetOffset === 'function') {
+    try { win.setSheetOffset(cfg.sheetOffset); } catch {}
+  }
+  if (cfg.trafficLightPosition && typeof win.setWindowButtonPosition === 'function') {
+    try { win.setWindowButtonPosition({ ...cfg.trafficLightPosition }); } catch {}
+  }
+}
+
+function applyMainSimpleFullScreen(active) {
+  if (process.platform !== 'darwin' || !mainWin || mainWin.isDestroyed()) return;
+  if (active) {
+    try { mainWin.setWindowButtonVisibility(false); } catch {}
+    try { mainWin.setMovable(false); } catch {}
+    try { mainWin.setSimpleFullScreen(true); } catch {}
+  } else {
+    try { mainWin.setSimpleFullScreen(false); } catch {}
+    try { mainWin.setMovable(true); } catch {}
+    try { mainWin.setWindowButtonVisibility(true); } catch {}
+    applyMacWindowChrome(mainWin, resolveWindowFullscreenConfig(process.platform, fullscreenMode));
+  }
+  emitFullscreenState();
+  applyVisibleBounds();
+  setTimeout(() => {
+    if (mainWin && !mainWin.isDestroyed()) applyVisibleBounds();
+  }, 80);
+}
+
+function toggleMainFullScreen() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  const plan = planFullscreenToggle({
+    platform: process.platform,
+    mode: fullscreenMode,
+    isSimpleFullScreen: isMainWindowSimpleFullScreen(),
+    isNativeFullScreen: isMainWindowNativeFullScreen(),
+  });
+  if (plan.action === 'enter-simple') {
+    applyMainSimpleFullScreen(true);
+  } else if (plan.action === 'exit-simple') {
+    applyMainSimpleFullScreen(false);
+  } else if (plan.action === 'enter-native') {
+    if (process.platform === 'darwin' && typeof mainWin.setFullScreenable === 'function') {
+      try { mainWin.setFullScreenable(true); } catch {}
+    }
+    try { mainWin.setFullScreen(true); } catch {}
+  } else if (plan.action === 'exit-native') {
+    try { mainWin.setFullScreen(false); } catch {}
+  }
+}
+
+function setFullscreenModePreference(nextMode) {
+  const plan = planFullscreenModeSwitch({
+    platform: process.platform,
+    nextMode,
+    isSimpleFullScreen: isMainWindowSimpleFullScreen(),
+    isNativeFullScreen: isMainWindowNativeFullScreen(),
+  });
+  fullscreenMode = plan.targetMode;
+  writeFullscreenPrefs(WINDOW_PREFS_FILE, { fullscreenMode });
+  if (mainWin && !mainWin.isDestroyed()) {
+    if (plan.exitSimple) {
+      applyMainSimpleFullScreen(false);
+    }
+    if (plan.exitNative) {
+      pendingFullScreenableAfterLeave = plan.setFullScreenable;
+      try { mainWin.setFullScreen(false); } catch {}
+    } else if (process.platform === 'darwin' && typeof mainWin.setFullScreenable === 'function') {
+      try { mainWin.setFullScreenable(plan.setFullScreenable); } catch {}
+    }
+  }
+  if (process.platform === 'darwin') {
+    setupApplicationMenu();
+  }
+}
+
 function setupApplicationMenu() {
   const isMac = process.platform === 'darwin';
   const updLabel = (cachedUpdateInfo && cachedUpdateInfo.has_update)
@@ -1444,6 +1968,16 @@ function setupApplicationMenu() {
         ]
       : []),
     {
+      label: '文件',
+      submenu: [
+        {
+          label: '新建会话',
+          accelerator: 'CommandOrControl+N',
+          click: () => triggerNewSessionInRenderer(),
+        },
+      ],
+    },
+    {
       label: '编辑',
       submenu: [
         { label: '撤销', role: 'undo' },
@@ -1466,7 +2000,21 @@ function setupApplicationMenu() {
         { label: '放大', accelerator: 'CommandOrControl+Plus', click: () => applyMainZoom('in') },
         { label: '缩小', accelerator: 'CommandOrControl+-', click: () => applyMainZoom('out') },
         { type: 'separator' },
-        { label: '切换全屏', role: 'togglefullscreen' },
+        ...(isMac
+          ? [
+              {
+                label: isMainWindowFullScreen() ? '退出全屏' : '进入全屏',
+                accelerator: 'Control+Command+F',
+                click: () => toggleMainFullScreen(),
+              },
+              {
+                label: '使用无框全屏（不切换独立桌面空间）',
+                type: 'checkbox',
+                checked: fullscreenMode === 'simple',
+                click: item => setFullscreenModePreference(item.checked ? 'simple' : 'native'),
+              },
+            ]
+          : [{ label: '切换全屏', role: 'togglefullscreen' }]),
       ],
     },
     {
@@ -1475,8 +2023,13 @@ function setupApplicationMenu() {
         { label: '最小化', role: 'minimize' },
         { label: '缩放', role: 'zoom' },
         {
-          label: '关闭窗口',
+          label: '关闭面板 / 标签页',
           accelerator: 'CommandOrControl+W',
+          click: () => handleMenuCloseCommand(),
+        },
+        {
+          label: '关闭窗口',
+          accelerator: 'CommandOrControl+Shift+W',
           click: () => hideMainWindow(),
         },
         ...(isMac
@@ -1517,12 +2070,23 @@ function applyAppBranding() {
 
 function hideMainWindow() {
   if (!mainWin || mainWin.isDestroyed()) return;
-  if (process.platform === 'darwin') {
-    if (mainWin.isFullScreen()) {
-      hideAfterExitFullScreen = true;
-      mainWin.setFullScreen(false);
-      return;
-    }
+  const action = planHideWindowFullscreen({
+    platform: process.platform,
+    isSimpleFullScreen: isMainWindowSimpleFullScreen(),
+    isNativeFullScreen: isMainWindowNativeFullScreen(),
+  });
+  if (action === 'exit-simple-then-hide') {
+    hideAfterExitFullScreen = false;
+    applyMainSimpleFullScreen(false);
+    mainWin.hide();
+    return;
+  }
+  if (action === 'exit-native-then-hide') {
+    hideAfterExitFullScreen = true;
+    mainWin.setFullScreen(false);
+    return;
+  }
+  if (action === 'hide-now') {
     hideAfterExitFullScreen = false;
     mainWin.hide();
     return;
@@ -1530,17 +2094,99 @@ function hideMainWindow() {
   mainWin.close();
 }
 
-function handleCloseWindowShortcut(event, input) {
-  if (!input || input.type !== 'keyDown' || input.alt || input.shift) return false;
-  const mod = process.platform === 'darwin'
-    ? (input.meta && !input.control)
-    : (input.control && !input.meta);
-  if (mod && String(input.key || '').toLowerCase() === 'w') {
-    event.preventDefault();
+let closeSurfaceReqSeq = 0;
+const pendingCloseSurfaceReqs = new Map();
+
+function isMainRendererCloseCapable() {
+  return Boolean(mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed());
+}
+
+function settleCloseSurfaceRequest(reqId, handled = false) {
+  const key = String(reqId || '');
+  const entry = pendingCloseSurfaceReqs.get(key);
+  if (!entry) return;
+  pendingCloseSurfaceReqs.delete(key);
+  clearTimeout(entry.timer);
+  if (!handled && entry.allowHide) {
     hideMainWindow();
+  }
+}
+
+function requestRendererCloseSurface({ source = 'shortcut', allowHide = true } = {}) {
+  if (!isMainRendererCloseCapable()) {
+    if (allowHide) hideMainWindow();
+    return;
+  }
+  const reqId = `close-${++closeSurfaceReqSeq}-${Date.now()}`;
+  const timer = setTimeout(() => {
+    settleCloseSurfaceRequest(reqId, false);
+  }, 300);
+  pendingCloseSurfaceReqs.set(reqId, { timer, allowHide: Boolean(allowHide) });
+  try {
+    mainWin.webContents.send('veeco:close-surface', { reqId, source });
+  } catch {
+    settleCloseSurfaceRequest(reqId, false);
+  }
+}
+
+function executeCloseAction(action, opts = {}) {
+  const preferredTabId = typeof opts === 'string' ? opts : String(opts?.tabId || '');
+  const source = typeof opts === 'object' ? String(opts?.source || 'shortcut') : 'shortcut';
+  const allowHide = typeof opts === 'object' && opts?.allowHide !== undefined ? Boolean(opts.allowHide) : true;
+  if (action === 'ignore') return true;
+  if (action === 'close-embedded-tab') {
+    closeActiveEmbeddedTabOrPanel(preferredTabId);
+    return true;
+  }
+  if (action === 'close-renderer-surface') {
+    requestRendererCloseSurface({ source, allowHide });
+    return true;
+  }
+  if (action === 'close-renderer-browser-tab') {
+    if (isMainRendererCloseCapable()) {
+      try { mainWin.webContents.send('veeco:browser-close-tab', { source: 'shortcut' }); } catch {}
+      return true;
+    }
+  }
+  if (action === 'hide-window') {
+    if (allowHide) hideMainWindow();
     return true;
   }
   return false;
+}
+
+function handleMenuCloseCommand() {
+  const focusedWin = BrowserWindow.getFocusedWindow();
+  if (focusedWin && mainWin && !mainWin.isDestroyed() && focusedWin !== mainWin && !focusedWin.isDestroyed()) {
+    focusedWin.close();
+    return;
+  }
+  const action = resolveMenuCloseAction({
+    browserVisible: isEmbeddedBrowserVisible(),
+    browserPaneVisible: Boolean(lastBounds.paneVisible),
+    embeddedFocused: isEmbeddedBrowserFocused(),
+    rendererCloseCapable: isMainRendererCloseCapable(),
+  });
+  executeCloseAction(action, { source: 'menu', allowHide: true });
+}
+
+function handleCloseWindowShortcut(event, input, opts = {}) {
+  const action = resolveCloseShortcutAction({
+    input,
+    platform: process.platform,
+    source: opts.source || 'main',
+    browserVisible: isEmbeddedBrowserVisible(),
+    browserPaneVisible: Boolean(lastBounds.paneVisible),
+    rendererCloseCapable: isMainRendererCloseCapable(),
+  });
+  if (action === 'none') return false;
+  event.preventDefault();
+  executeCloseAction(action, {
+    tabId: opts.tabId || '',
+    source: opts.source || 'shortcut',
+    allowHide: !Boolean(input && input.isAutoRepeat),
+  });
+  return true;
 }
 
 function showMainWindow() {
@@ -1666,9 +2312,15 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.on('veeco:close-surface-result', (_ev, payload = {}) => {
+    settleCloseSurfaceRequest(payload?.reqId, Boolean(payload?.handled));
+  });
+
   ipcMain.on('veeco:browser-sync', (_ev, params = {}) => {
+    const visible = Boolean(params.visible);
     lastBounds = {
-      visible: Boolean(params.visible),
+      visible,
+      paneVisible: params.paneVisible !== undefined ? Boolean(params.paneVisible) : visible,
       x: Number(params.x || 0),
       y: Number(params.y || 0),
       width: Number(params.width || 0),
@@ -1847,13 +2499,16 @@ function readClipboardPathsMain() {
   ipcMain.handle('veeco:native-invoke', async (_ev, action, params = {}) => {
     switch (action) {
       case 'browserSync': {
+        const visible = Boolean(params.visible);
         lastBounds = {
-          visible: Boolean(params.visible),
+          visible,
+          paneVisible: params.paneVisible !== undefined ? Boolean(params.paneVisible) : visible,
           x: Number(params.x || 0),
           y: Number(params.y || 0),
           width: Number(params.width || 0),
           height: Number(params.height || 0),
         };
+        pruneDeadTabs();
         if (lastBounds.visible) ensureAtLeastOneTab();
         else if (browserAnnotateActive) setBrowserAnnotateMode(false).catch(() => {});
         applyVisibleBounds();
@@ -1866,36 +2521,38 @@ function readClipboardPathsMain() {
       case 'browserNavigate': {
         ensureAtLeastOneTab();
         const tid = params.tabId && tabs.has(params.tabId) ? params.tabId : activeTabId;
-        const entry = tabs.get(tid);
+        let entry = tabs.get(tid);
+        let wc = getLiveWebContents(entry);
+        if (!wc) {
+          ensureAtLeastOneTab();
+          entry = tabs.get(activeTabId);
+          wc = getLiveWebContents(entry);
+        }
         const url = normalizeUrl(params.url);
-        if (entry && !entry.view.webContents.isDestroyed()) {
+        const reqLine = String(params.line || '').trim();
+        if (entry && wc) {
           activeTabId = entry.id;
+          if (reqLine && !entry.line && !entry.group_id && !entry.group_name) {
+            entry.line = reqLine;
+          }
           entry.pendingUrl = url !== 'about:blank' ? url : '';
-          entry.view.webContents.loadURL(url).catch(() => {});
+          wc.loadURL(url).catch(() => {});
         }
         applyVisibleBounds();
         return buildBrowserState();
       }
       case 'browserNewTab': {
+        pruneDeadTabs();
         const targetUrl = normalizeUrl(params.url || 'about:blank');
+        const reqLine = inferLineFromTab({ line: params.line, group_name: params.group_name });
         if (params.reuseBlank && targetUrl !== 'about:blank') {
-          let blankEntry = null;
-          const activeEntry = tabs.get(activeTabId);
-          if (activeEntry && !activeEntry.view.webContents.isDestroyed()) {
-            const curU = activeEntry.view.webContents.getURL() || activeEntry.pendingUrl || '';
-            if (!curU || curU === 'about:blank') blankEntry = activeEntry;
-          }
-          if (!blankEntry && tabs.size === 1) {
-            const onlyEntry = tabs.values().next().value;
-            if (onlyEntry && !onlyEntry.view.webContents.isDestroyed()) {
-              const curU = onlyEntry.view.webContents.getURL() || onlyEntry.pendingUrl || '';
-              if (!curU || curU === 'about:blank') blankEntry = onlyEntry;
-            }
-          }
-          if (blankEntry) {
+          const blankEntry = findReusableBlankTab(tabs, activeTabId, { line: reqLine });
+          const blankWc = getLiveWebContents(blankEntry);
+          if (blankEntry && blankWc) {
             activeTabId = blankEntry.id;
+            if (reqLine && !blankEntry.line) blankEntry.line = reqLine;
             blankEntry.pendingUrl = targetUrl;
-            blankEntry.view.webContents.loadURL(targetUrl).catch(() => {});
+            blankWc.loadURL(targetUrl).catch(() => {});
             applyVisibleBounds();
             emitBrowserState();
             return buildBrowserState();
@@ -1903,6 +2560,7 @@ function readClipboardPathsMain() {
         }
         createEmbeddedTab(params.url || 'about:blank', {
           activate: params.activate !== false,
+          line: reqLine,
           group_id: params.group_id || '',
           group_name: params.group_name || '',
           group_color: params.group_color || '',
@@ -1914,6 +2572,7 @@ function readClipboardPathsMain() {
         const entry = findTabByAnyId(params.tabId);
         if (entry) {
           activeTabId = entry.id;
+          entry.lastActiveAt = Date.now();
           applyVisibleBounds();
           if (browserAnnotateActive) {
             if (prev && prev.id !== entry.id) await disableTabAnnotator(prev);
@@ -1931,12 +2590,15 @@ function readClipboardPathsMain() {
         return { ok: true, active: browserAnnotateActive };
       }
       case 'browserCloseTab': {
-        destroyTab(String(params.tabId || ''));
+        destroyTab(String(params.tabId || ''), {
+          preferredNextTabId: String(params.preferredNextTabId || ''),
+        });
         return buildBrowserState();
       }
       case 'browserNav': {
+        pruneDeadTabs();
         const entry = tabs.get(activeTabId);
-        const wc = entry && !entry.view.webContents.isDestroyed() ? entry.view.webContents : null;
+        const wc = getLiveWebContents(entry);
         if (wc) {
           if (params.op === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
           else if (params.op === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
@@ -2084,10 +2746,19 @@ function readClipboardPathsMain() {
         return applyMainZoom(String(params.op || 'set'), params.factor, { notify: true });
       case 'windowZoom': {
         if (mainWin && !mainWin.isDestroyed()) {
+          if (isMainWindowFullScreen()) return { ok: true, skipped: 'fullscreen' };
           if (mainWin.isMaximized()) mainWin.unmaximize();
           else mainWin.maximize();
         }
         return { ok: true };
+      }
+      case 'toggleFullScreen': {
+        toggleMainFullScreen();
+        return {
+          ok: true,
+          fullScreen: isMainWindowFullScreen(),
+          mode: getActiveFullScreenMode(),
+        };
       }
       case 'windowDrag':
       case 'quickLook':
@@ -2112,6 +2783,7 @@ async function createMainWindow() {
   if (cleanChromeUA) sharedSession.setUserAgent(cleanChromeUA);
 
   const appIcon = loadAppIcon();
+  const winFsCfg = resolveWindowFullscreenConfig(process.platform, fullscreenMode);
   mainWin = new BrowserWindow({
     width: 1460,
     height: 920,
@@ -2120,8 +2792,9 @@ async function createMainWindow() {
     backgroundColor: '#181818',
     title: APP_NAME,
     ...(appIcon && !appIcon.isEmpty() ? { icon: appIcon } : {}),
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 14, y: 12 } } : {}),
+    titleBarStyle: winFsCfg.titleBarStyle,
+    ...(winFsCfg.titleBarOverlay ? { titleBarOverlay: true } : {}),
+    fullscreenable: winFsCfg.fullscreenable,
     autoHideMenuBar: process.platform !== 'darwin',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -2131,11 +2804,45 @@ async function createMainWindow() {
     },
   });
 
+  // Apply post-creation sheet offset and button position (avoids constructor titleBarOverlay + trafficLightPosition bug)
+  applyMacWindowChrome(mainWin, winFsCfg);
+  installMacFullscreenEdgeClamp();
+
   attachMainWindowLinkHandlers(mainWin);
 
-  mainWin.on('enter-full-screen', () => mainWin.webContents.send('veeco:fullscreen', true));
+  mainWin.on('enter-full-screen', () => {
+    emitFullscreenState();
+    applyVisibleBounds();
+    refreshMacFullscreenEdgeClamp();
+    setTimeout(() => {
+      if (mainWin && !mainWin.isDestroyed()) {
+        applyVisibleBounds();
+        refreshMacFullscreenEdgeClamp();
+      }
+    }, 120);
+    setTimeout(() => {
+      if (mainWin && !mainWin.isDestroyed() && isMainWindowNativeFullScreen()) {
+        refreshMacFullscreenEdgeClamp();
+      }
+    }, 450);
+  });
   mainWin.on('leave-full-screen', () => {
-    mainWin.webContents.send('veeco:fullscreen', false);
+    if (pendingFullScreenableAfterLeave !== null) {
+      const nextFullScreenable = Boolean(pendingFullScreenableAfterLeave);
+      pendingFullScreenableAfterLeave = null;
+      if (process.platform === 'darwin' && mainWin && !mainWin.isDestroyed() && typeof mainWin.setFullScreenable === 'function') {
+        try { mainWin.setFullScreenable(nextFullScreenable); } catch {}
+      }
+    }
+    applyMacWindowChrome(mainWin, resolveWindowFullscreenConfig(process.platform, fullscreenMode));
+    emitFullscreenState();
+    applyVisibleBounds();
+    setTimeout(() => {
+      if (mainWin && !mainWin.isDestroyed()) {
+        applyVisibleBounds();
+        refreshMacFullscreenEdgeClamp();
+      }
+    }, 120);
     if (hideAfterExitFullScreen) {
       hideAfterExitFullScreen = false;
       if (mainWin && !mainWin.isDestroyed()) {
@@ -2144,6 +2851,17 @@ async function createMainWindow() {
     }
   });
   mainWin.on('resize', () => applyVisibleBounds());
+  mainWin.on('hide', () => emitMainWindowVisibility(false));
+  mainWin.on('minimize', () => emitMainWindowVisibility(false));
+  mainWin.on('show', () => emitMainWindowVisibility(true));
+  mainWin.on('restore', () => emitMainWindowVisibility(true));
+  mainWin.on('focus', () => {
+    if (lastNotchData) sendNotchDataToWindow(lastNotchData);
+  });
+  mainWin.on('blur', () => {
+    if (lastNotchData) sendNotchDataToWindow(lastNotchData);
+  });
+  mainWinVisible = Boolean(mainWin.isVisible());
   mainWin.webContents.on('before-input-event', (event, input) => {
     if (handleCloseWindowShortcut(event, input)) return;
     if (input.type !== 'keyDown' || input.alt) return;
@@ -2171,6 +2889,7 @@ async function createMainWindow() {
     }
     const st = getMainZoomState();
     sendMainZoomState(st.percent === 100);
+    emitFullscreenState();
     emitNotchConfigToMain();
     if (!notchPollTimer) startNotchPolling();
     else pollNotchStatusOnce();
@@ -2249,13 +2968,33 @@ app.whenReady().then(async () => {
     sendNotchGeometry();
     positionNotchWindow(notchExpanded, true);
     ensureNotchWindowReady();
+    if (isMainWindowNativeFullScreen()) {
+      refreshMacFullscreenEdgeClamp();
+    }
   };
   screen.on('display-metrics-changed', refreshNotchLayout);
   screen.on('display-added', refreshNotchLayout);
   screen.on('display-removed', refreshNotchLayout);
+  const emitNotchPower = paused => {
+    isPowerPaused = Boolean(paused);
+    if (notchWin && !notchWin.isDestroyed()) {
+      try { notchWin.webContents.send('veeco:notch-power', { paused: isPowerPaused }); } catch {}
+    }
+    if (isPowerPaused) {
+      if (notchPollTimer) {
+        clearTimeout(notchPollTimer);
+        notchPollTimer = null;
+      }
+    } else {
+      refreshNotchLayout();
+      startNotchPolling();
+    }
+  };
   if (powerMonitor && typeof powerMonitor.on === 'function') {
-    powerMonitor.on('resume', refreshNotchLayout);
-    powerMonitor.on('unlock-screen', refreshNotchLayout);
+    powerMonitor.on('suspend', () => emitNotchPower(true));
+    powerMonitor.on('lock-screen', () => emitNotchPower(true));
+    powerMonitor.on('resume', () => emitNotchPower(false));
+    powerMonitor.on('unlock-screen', () => emitNotchPower(false));
   }
 
   app.on('activate', async () => {
@@ -2269,15 +3008,30 @@ app.whenReady().then(async () => {
   ensureNotchWindowReady();
   startNotchPolling();
   startDesktopUpdateMonitor();
+  if (tabThrottleSweepTimer) clearInterval(tabThrottleSweepTimer);
+  tabThrottleSweepTimer = setInterval(() => {
+    if (tabs.size > 0) {
+      reclaimIdleEmbeddedTabs();
+      syncEmbeddedTabThrottling();
+    }
+  }, 30000);
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
+  if (isMainWindowSimpleFullScreen()) {
+    try { mainWin.setSimpleFullScreen(false); } catch {}
+    try { mainWin.setMovable(true); } catch {}
+  }
   if (mainLoadRetryTimer) {
     clearTimeout(mainLoadRetryTimer);
     mainLoadRetryTimer = null;
   }
-  if (notchPollTimer) clearInterval(notchPollTimer);
+  if (notchPollTimer) clearTimeout(notchPollTimer);
+  if (tabThrottleSweepTimer) {
+    clearInterval(tabThrottleSweepTimer);
+    tabThrottleSweepTimer = null;
+  }
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   stopNotchPointerWatchdog();
   if (notchCollapseResizeTimer) clearTimeout(notchCollapseResizeTimer);

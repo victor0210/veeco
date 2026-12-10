@@ -137,6 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         mainMenu.addItem(fileItem)
         let fileMenu = NSMenu(title: "文件")
         fileItem.submenu = fileMenu
+        fileMenu.addItem(withTitle: "新建会话", action: #selector(handleNewSessionShortcut), keyEquivalent: "n")
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "打开产物目录…", action: #selector(openArtifactsFolder), keyEquivalent: "o")
         fileMenu.addItem(withTitle: "返回上一页", action: #selector(goBackWebView), keyEquivalent: "[")
         let homeItem = NSMenuItem(title: "返回工作台首页", action: #selector(goHomeWebView), keyEquivalent: "H")
@@ -144,7 +146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         fileMenu.addItem(homeItem)
         fileMenu.addItem(withTitle: "重新加载工作台", action: #selector(reloadWorkbench), keyEquivalent: "r")
         fileMenu.addItem(.separator())
-        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(hideMainWindow), keyEquivalent: "w")
+        fileMenu.addItem(withTitle: "关闭面板 / 标签页", action: #selector(handleCloseShortcut), keyEquivalent: "w")
+        let closeWinItem = NSMenuItem(title: "关闭窗口", action: #selector(hideMainWindow), keyEquivalent: "W")
+        closeWinItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(closeWinItem)
 
         // Critical for WKWebView: programmatic AppKit apps need an Edit menu for Cmd+C/V/X/A/Z.
         let editItem = NSMenuItem()
@@ -380,6 +385,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         </div>
         """
         webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    @objc private func handleNewSessionShortcut() {
+        if window == nil || !window.isVisible {
+            showMainWindow()
+        }
+        let js = "window.__apliotOnNewSession && window.__apliotOnNewSession({source:'menu'});"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @objc private func handleCloseShortcut() {
+        if embeddedBrowser.closeActiveTabFromShortcut() {
+            return
+        }
+        let isRepeat = (NSApp.currentEvent?.type == .keyDown) && (NSApp.currentEvent?.isARepeat == true)
+        guard let wv = webView else {
+            if !isRepeat { hideMainWindow() }
+            return
+        }
+        let js = "Boolean(window.__apliotNativeCloseSurface && window.__apliotNativeCloseSurface({source:'shortcut'})?.handled)"
+        wv.evaluateJavaScript(js) { [weak self] result, _ in
+            let handled = (result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false)
+            if !handled && !isRepeat {
+                self?.hideMainWindow()
+            }
+        }
     }
 
     @objc private func hideMainWindow() {

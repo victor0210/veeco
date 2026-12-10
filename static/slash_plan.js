@@ -427,7 +427,7 @@
     }).join('');
 
     const loadingRow = isSkillsLoading
-      ? `<div class="ap-slash-loading">正在加载本地 Skill 列表…</div>`
+      ? `<div class="ap-slash-loading"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载本地 Skill 列表…</span></div>`
       : '';
 
     pop.innerHTML = `<div class="ap-slash-head"><span>${qHint}</span><span class="ap-slash-head-key">↑↓ · Enter</span></div>` +
@@ -618,7 +618,26 @@
     const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
     if (el) {
       el.value = '';
-      el.style.height = '';
+      if (typeof syncComposerTextareaHeight === 'function') {
+        syncComposerTextareaHeight(el, { keepScrollPinned: false });
+      } else {
+        el.style.height = '';
+        el.style.overflowY = 'hidden';
+      }
+    }
+    if (ctx?.taskId && typeof clearTaskComposerDraft === 'function') {
+      clearTaskComposerDraft(ctx.taskId);
+    }
+    if (ctx?.inputId === 'agentInput') {
+      const ds = String(el?.dataset?.draftScope || '').trim();
+      if ((ds.startsWith('thread:') || ds.startsWith('bot:')) && typeof clearAgentScopeDraft === 'function') {
+        clearAgentScopeDraft(ds);
+        if (ds === 'bot:global' && typeof botState !== 'undefined') botState.draftInput = '';
+      } else if (ds.startsWith('draft:') && typeof clearNewChatDraftText === 'function') {
+        const dLine = ds.slice(6);
+        clearNewChatDraftText(dLine === '__global__' ? '' : dLine);
+        if (typeof activeThread !== 'undefined' && activeThread?.isDraft) activeThread.draftText = '';
+      }
     }
     if (ctx?.source === 'officeOmni' && typeof officeState !== 'undefined') {
       officeState.omniDraft = '';
@@ -636,7 +655,9 @@
       el.value = '/plan ';
       el.focus();
       el.setSelectionRange?.(el.value.length, el.value.length);
-      if (typeof autoGrowTextarea === 'function') autoGrowTextarea(el);
+      if (typeof syncComposerTextareaHeight === 'function') {
+        syncComposerTextareaHeight(el, { keepScrollPinned: false });
+      }
     }
     if (typeof toast === 'function') toast('请输入任务需求，例如：/plan 重构审批流');
   }
@@ -661,8 +682,11 @@
         officeState.taskDetail = null;
       }
       if (typeof render === 'function') render();
+    } else if (typeof page !== 'undefined' && (page === 'bot' || page === 'today')) {
+      if (typeof render === 'function') render();
+      if (typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
     } else if (typeof openSession === 'function') {
-      await openSession('task', submitted.id);
+      await openSession('task', submitted.id, { traceReason: 'slashDispatch' });
     }
     if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
     toast(toastMsg);
@@ -749,9 +773,10 @@
           _clearComposerInput(ctx);
           data = await api('/api/state');
           const fresh = await api('/api/task/' + qTid);
-          if (typeof sessionTaskDetail !== 'undefined' && sessionTarget?.id === qTid) sessionTaskDetail = fresh;
+          if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === qTid || sessionTaskDetail?.id === qTid || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === qTid))) sessionTaskDetail = fresh;
           if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === qTid) officeState.taskDetail = fresh;
           if (typeof editingTask !== 'undefined' && editingTask?.id === qTid) editingTask = fresh;
+          if ((typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
           if (typeof render === 'function') render();
           toast('已加入排队，当前回合结束后自动接续');
         } catch (err) {
@@ -832,10 +857,11 @@
           officeState.taskDetail = fresh;
           officeState.briefingTaskId = ctx.followupTaskId;
         }
-        if (typeof sessionTaskDetail !== 'undefined' && sessionTarget?.id === ctx.followupTaskId) {
+        if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === ctx.followupTaskId || sessionTaskDetail?.id === ctx.followupTaskId || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === ctx.followupTaskId))) {
           sessionTaskDetail = fresh;
           if (typeof sessionTab !== 'undefined') sessionTab = 'process';
         }
+        if ((typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
         if (typeof render === 'function') render();
         if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
         toast(`第 ${res.round} 轮已进入 Plan 只读调研`);
@@ -968,19 +994,32 @@
     }).join('')}</div>`;
   }
 
-  function renderTaskTodolistCard(t, detail) {
-    if (!t || t.flow === 'archive' || t.flow === 'quick') return '';
-    if (t.status === 'waiting' && t.reason === 'plan_confirm') return '';
-    const todo = detail?.todolist || t.todolist;
-    const items = Array.isArray(todo?.items) ? todo.items : [];
-    if (!items.length) return '';
-    if (todo?.source === 'heuristic' && items.length <= 3 && items.every(x => Number(x?.stage || 0) === 0)) {
-      const steps = typeof taskPhases === 'function' ? taskPhases(t) : (typeof data !== 'undefined' && data?.flows?.[t.flow] ? data.flows[t.flow] : []);
-      if (steps.length <= 1) return '';
+  function resolveTaskTodolist(t, detail) {
+    if (!t || t.flow === 'archive' || t.flow === 'quick') return null;
+    if (t.status === 'waiting' && t.reason === 'plan_confirm') return null;
+    const dTodo = detail?.todolist;
+    const tTodo = t.todolist;
+    let todo = null;
+    if (dTodo && tTodo) {
+      const dVer = Number(dTodo.version || 0);
+      const tVer = Number(tTodo.version || 0);
+      const dAt = Number(dTodo.updated_at || 0);
+      const tAt = Number(tTodo.updated_at || 0);
+      todo = (tVer > dVer || (tVer === dVer && tAt > dAt)) ? tTodo : dTodo;
+    } else {
+      todo = dTodo || tTodo || null;
     }
-
+    const items = Array.isArray(todo?.items) ? todo.items : [];
+    if (!items.length) return null;
     const doneCount = items.filter(x => x.status === 'done' || x.status === 'skipped').length;
-    const total = items.length;
+    const activeItem = items.find(x => x.status === 'in_progress') || null;
+    return { todo, items, doneCount, total: items.length, activeItem };
+  }
+
+  function renderTaskTodolistCard(t, detail) {
+    const resolved = resolveTaskTodolist(t, detail);
+    if (!resolved) return '';
+    const { todo, items, doneCount, total } = resolved;
     const brainLabel = String(todo.brain_label || '调度大脑').trim();
     const summaryText = String(todo.summary || '').trim();
     const isComplete = t.status === 'done';
@@ -1141,10 +1180,13 @@
           ${draft.questions.map((q, qi) => `<div class="ap-plan-q-item">
             <div class="ap-plan-q-title">${qi + 1}. ${_esc(q.question)}</div>
             <div class="ap-plan-q-opts">
-              ${(q.options || []).map((opt, oi) => `<button type="button" class="ap-mcq-opt ${q.answer === opt.label ? 'is-selected' : ''}" data-plan-q="${qi}" data-plan-opt="${oi}">
-                <span>${_esc(opt.label)}</span>
-                ${opt.recommended ? '<span class="ap-rec-tag">推荐</span>' : ''}
-              </button>`).join('')}
+              ${(q.options || []).map((opt, oi) => {
+                const { cleanLabel, isRec } = _qaFormatOption(opt);
+                return `<button type="button" class="ap-mcq-opt ${q.answer === opt.label ? 'is-selected' : ''}" data-plan-q="${qi}" data-plan-opt="${oi}">
+                  ${isRec ? '<span class="ap-rec-tag">推荐</span>' : ''}
+                  <span>${_esc(cleanLabel)}</span>
+                </button>`;
+              }).join('')}
             </div>
             <input type="text" class="ap-plan-custom-inp" data-plan-q-custom="${qi}" value="${_esc(q.custom || '')}" placeholder="或补充自定义要求（可选）" maxlength="240">
           </div>`).join('')}
@@ -1464,7 +1506,7 @@
       openGoalNewModal(cleanLine);
       return;
     }
-    show('正在生成目标立项卡', `<div class="goal-loading-box"><span class="hint">正在结合「${_esc(lineName(cleanLine))}」上下文反推成功标准、权限边界与里程碑…</span></div>`, { compact: true });
+    show('正在生成目标立项卡', `<div class="goal-loading-box"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="hint">正在结合「${_esc(lineName(cleanLine))}」上下文反推成功标准、权限边界与里程碑…</span></div>`, { compact: true });
     try {
       const proposal = await api('/api/goal/propose', {
         line: cleanLine,
@@ -1523,10 +1565,13 @@
           ${draft.questions.map((q, qi) => `<div class="ap-plan-q-item">
             <div class="ap-plan-q-title">${qi + 1}. ${_esc(q.question)}</div>
             <div class="ap-plan-q-opts">
-              ${(q.options || []).map((opt, oi) => `<button type="button" class="ap-mcq-opt ${q.answer === opt.label ? 'is-selected' : ''}" data-gp-q="${qi}" data-gp-opt="${oi}">
-                <span>${_esc(opt.label)}</span>
-                ${opt.recommended ? '<span class="ap-rec-tag">推荐</span>' : ''}
-              </button>`).join('')}
+              ${(q.options || []).map((opt, oi) => {
+                const { cleanLabel, isRec } = _qaFormatOption(opt);
+                return `<button type="button" class="ap-mcq-opt ${q.answer === opt.label ? 'is-selected' : ''}" data-gp-q="${qi}" data-gp-opt="${oi}">
+                  ${isRec ? '<span class="ap-rec-tag">推荐</span>' : ''}
+                  <span>${_esc(cleanLabel)}</span>
+                </button>`;
+              }).join('')}
             </div>
           </div>`).join('')}
         </div>
@@ -1760,43 +1805,177 @@
         </div>
       </div>
       <div class="ap-queue-list">
-        ${items.map((it) => `<div class="ap-queue-item" data-queue-id="${_esc(it.id)}">
+        ${items.map((it) => {
+          const attCnt = Array.isArray(it.attachment_ids) ? it.attachment_ids.length : 0;
+          const attBadge = attCnt > 0 ? `<span class="ap-queue-att-badge" title="附带 ${attCnt} 个附件">${attCnt} 附件</span>` : '';
+          return `<div class="ap-queue-item" data-queue-id="${_esc(it.id)}">
           <span class="ap-queue-txt" title="${_esc(it.text)}">${_esc(it.text)}</span>
+          ${attBadge}
           <div class="ap-queue-acts">
             <button type="button" class="ap-queue-steer-btn" data-cmd="queuesteer" data-key="${_esc(t.id)}:${_esc(it.id)}" title="立即插话执行，不再排队等待">立即插话</button>
             <button type="button" class="ap-queue-icon-btn" data-cmd="queueedit" data-key="${_esc(t.id)}:${_esc(it.id)}" title="编辑排队指令" aria-label="编辑排队指令">${editIco}</button>
             <button type="button" class="ap-queue-icon-btn is-danger" data-cmd="queuedel" data-key="${_esc(t.id)}:${_esc(it.id)}" title="删除排队指令" aria-label="删除排队指令">${delIco}</button>
           </div>
-        </div>`).join('')}
+        </div>`;
+        }).join('')}
       </div>
     </section>`;
   }
 
-  function renderAgentQuestionCard(t, detail) {
+  const _qaWizardStore = new Map();
+
+  function _qaNormalizeItems(q) {
+    if (!q || typeof q !== 'object') return [];
+    const rawList = Array.isArray(q.questions) && q.questions.length ? q.questions : [
+      {
+        id: q.id || 'q1',
+        question: q.question || '',
+        context: q.context || '',
+        options: Array.isArray(q.options) ? q.options : [],
+        allow_freeform: q.allow_freeform !== false,
+      },
+    ];
+    return rawList
+      .filter(it => it && String(it.question || '').trim())
+      .slice(0, 8)
+      .map((it, idx) => ({
+        id: String(it.id || `q${idx + 1}`),
+        question: String(it.question || '').trim(),
+        context: String(it.context || '').trim(),
+        options: Array.isArray(it.options) ? it.options.filter(o => o && String(o.label || '').trim()) : [],
+        allow_freeform: it.allow_freeform !== false,
+      }));
+  }
+
+  function _getQaWizardState(tid, q, rev) {
+    const items = _qaNormalizeItems(q);
+    const key = `${tid}:${q?.id || rev}`;
+    let st = _qaWizardStore.get(key);
+    if (!st || st.items.length !== items.length) {
+      st = {
+        key,
+        index: 0,
+        items: items.map(it => ({
+          question: it.question,
+          answer: '',
+          custom: '',
+          skipped: false,
+        })),
+      };
+      _qaWizardStore.set(key, st);
+      if (_qaWizardStore.size > 40) {
+        const oldest = _qaWizardStore.keys().next().value;
+        if (oldest) _qaWizardStore.delete(oldest);
+      }
+    }
+    if (st.index < 0) st.index = 0;
+    if (st.index >= items.length) st.index = Math.max(0, items.length - 1);
+    return { st, items };
+  }
+
+  function renderAgentQuestionProseHtml(t, detail) {
     const q = detail?.pending_question || t?.pending_question;
     if (!q || !q.question) return '';
     if (t.status !== 'waiting' || (t.reason && t.reason !== 'agent_question')) return '';
-    const opts = Array.isArray(q.options) ? q.options : [];
+    const detailBody = String(q.detail_body || '').trim();
+    const fallbackCtx = !detailBody ? String(q.context || '').trim() : '';
+    const proseSrc = detailBody || fallbackCtx;
+    if (!proseSrc) return '';
+    const rendered = typeof renderOfficeRichText === 'function'
+      ? renderOfficeRichText(t.flow || 'brief', proseSrc)
+      : `<p>${_esc(proseSrc)}</p>`;
+    return `<div class="cf-agent a2ui-turn-flow ap-qa-lead-prose"><div class="cf-prose reading">${rendered}</div></div>`;
+  }
+
+  function _qaFormatOption(opt) {
+    const rawLabel = String(opt?.label || '').trim();
+    const recRe = /\s*[（(]\s*(?:推荐|Recommended)\s*[)）]\s*/gi;
+    const hasRecText = recRe.test(rawLabel);
+    const isRec = Boolean(opt?.recommended || hasRecText);
+    const cleanLabel = rawLabel.replace(recRe, '').trim() || rawLabel;
+    const rawDetail = String(opt?.detail || '').trim();
+    const detail = rawDetail && rawDetail !== cleanLabel && rawDetail !== rawLabel ? rawDetail : '';
+    return { rawLabel, cleanLabel, detail, isRec };
+  }
+
+  function renderAgentQuestionCard(t, detail) {
+    if (t && t.status === 'waiting' && String(t.reason || '').startsWith('peer_inquiry:') && typeof window.renderTaskPeerInquiryCard === 'function') {
+      return window.renderTaskPeerInquiryCard(detail?.peer_inquiry ? { ...t, peer_inquiry: detail.peer_inquiry } : t);
+    }
+    const q = detail?.pending_question || t?.pending_question;
+    if (!q || !q.question) return '';
+    const isWaitingQa = t.status === 'waiting' && (!t.reason || t.reason === 'agent_question');
+    const isBlockedQa = t.status === 'blocked' && !detail?.takeover && !t?.takeover;
+    if (!isWaitingQa && !isBlockedQa) return '';
     const rev = Number(detail?.revision ?? t?.revision ?? 1);
-    return `<section class="ap-qa-card" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}">
-      <header class="ap-plan-head">
-        <div class="ap-plan-head-l">
-          <span class="ap-plan-pill is-ready">子代理请求确认</span>
-          ${q.asked_by ? `<span class="chip">${_esc(q.asked_by)}</span>` : ''}
+    const { st, items } = _getQaWizardState(t.id, q, rev);
+    if (!items.length) return '';
+    const total = items.length;
+    const curIdx = st.index;
+    const curQ = items[curIdx];
+    const curAns = st.items[curIdx] || { question: curQ.question, answer: '', custom: '', skipped: false };
+    const opts = curQ.options || [];
+    const triage = (q.triage && typeof q.triage === 'object') ? q.triage : {};
+    const cat = String(triage.category || q.category || '').toLowerCase();
+    const isHighRisk = cat === 'high_risk' || q.kind === 'guard_block' || triage.risk === 'high';
+    const cardTone = isHighRisk ? ' is-high-risk' : '';
+    const qMarkIco = isHighRisk
+      ? '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><line x1="12" y1="9.5" x2="12" y2="13.5"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+      : '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.5a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 3.7"/><line x1="12" y1="17.2" x2="12.01" y2="17.2"/></svg>';
+    const arrowIco = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>';
+    const pencilIco = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+    const chevL = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>';
+    const chevR = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>';
+    const closeIco = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    const isLast = curIdx >= total - 1;
+    const subCtx = (curQ.context && curQ.context !== String(q.detail_body || '').trim())
+      ? curQ.context
+      : (total === 1 && !q.detail_body && q.context ? q.context : '');
+    const activeVal = String(curAns.custom || curAns.answer || '').trim();
+    const anyAnswered = st.items.some(it => Boolean(String(it.custom || it.answer || '').trim()));
+    const canPrimary = isLast ? (Boolean(activeVal) || anyAnswered) : true;
+    const pagerHtml = total > 1
+      ? `<div class="ap-qa-pager" aria-label="问题翻页">
+          <button type="button" class="ap-qa-nav-btn" data-qa-step="-1" ${curIdx <= 0 ? 'disabled' : ''} aria-label="上一题">${chevL}</button>
+          <span class="ap-qa-pager-cnt">${curIdx + 1} / ${total}</span>
+          <button type="button" class="ap-qa-nav-btn" data-qa-step="1" ${curIdx >= total - 1 ? 'disabled' : ''} aria-label="下一题">${chevR}</button>
+        </div>`
+      : '';
+    const riskBadgeHtml = isHighRisk
+      ? `<span class="ap-qa-risk-tag">${_esc(triage.badge || (q.kind === 'guard_block' ? '安全确认' : '高风险确认'))}</span>`
+      : '';
+    return `<section class="ap-qa-card ap-qa-dock${cardTone}" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}">
+      <header class="ap-qa-dock-head">
+        <div class="ap-qa-dock-head-l">
+          <span class="ap-qa-dock-ico-wrap" aria-hidden="true">${qMarkIco}</span>
+          <p class="ap-qa-question">${riskBadgeHtml}<span>${_esc(curQ.question)}</span></p>
         </div>
-        <span class="hint">回答后自动恢复执行</span>
+        <div class="ap-qa-dock-head-r">
+          ${pagerHtml}
+          <button type="button" class="ap-qa-close-btn" data-qa-dismiss="1" title="跳过并按推荐继续" aria-label="关闭提问卡">${closeIco}</button>
+        </div>
       </header>
-      <p class="ap-qa-question">${_esc(q.question)}</p>
-      <form class="ap-qa-form" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}">
-        ${opts.length ? `<div class="ap-plan-q-opts">
-          ${opts.map((opt, idx) => `<button type="button" class="ap-mcq-opt ${idx === 0 ? 'is-selected' : ''}" data-qa-opt="${idx}" data-qa-label="${_esc(opt.label)}">
-            <span>${_esc(opt.label)}</span>
-            ${opt.recommended ? '<span class="ap-rec-tag">推荐</span>' : ''}
-          </button>`).join('')}
+      ${subCtx ? `<p class="ap-qa-subctx">${_esc(subCtx)}</p>` : ''}
+      <form id="apQaDockForm" class="ap-qa-form" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}">
+        ${opts.length ? `<div class="ap-qa-opt-list">
+          ${opts.map((opt, idx) => {
+            const { cleanLabel, detail, isRec } = _qaFormatOption(opt);
+            const isSel = !curAns.custom && curAns.answer === opt.label;
+            return `<button type="button" class="ap-qa-opt-row${isSel ? ' is-selected' : ''}${isRec ? ' is-rec' : ''}" data-qa-opt="${idx}" data-qa-label="${_esc(opt.label)}">
+              <span class="ap-qa-opt-num" aria-hidden="true">${idx + 1}</span>
+              <span class="ap-qa-opt-main">${isRec ? '<span class="ap-qa-opt-rec">推荐</span>' : ''}<span class="ap-qa-opt-lbl">${_esc(cleanLabel)}</span>${detail ? `<span class="ap-qa-opt-sep" aria-hidden="true">·</span><span class="ap-qa-opt-detail">${_esc(detail)}</span>` : ''}</span>
+              <span class="ap-qa-opt-arrow" aria-hidden="true">${arrowIco}</span>
+            </button>`;
+          }).join('')}
         </div>` : ''}
         <div class="ap-qa-input-row">
-          <input type="text" class="ap-plan-inline-inp" name="answer" maxlength="2000" value="${opts.length ? _esc(opts[0].label) : ''}" placeholder="${opts.length ? '可直接点击上方选项，或在此输入自定义答复…' : '输入给执行节点的答复内容…'}">
-          <button type="submit" class="primary btn-sm">提交并继续</button>
+          <span class="ap-qa-inp-ico" aria-hidden="true">${pencilIco}</span>
+          <input type="text" class="ap-qa-custom-inp" name="answer" maxlength="2000" value="${_esc(curAns.custom || '')}" placeholder="输入自定义回复…" autocomplete="off">
+          ${(typeof data !== 'undefined' && data?.team?.line_bindings?.[t.line]) ? `<button type="button" class="ap-qa-skip-btn" data-cmd="teamescalate" data-key="${_esc(t.id)}">转问同事…</button>` : ''}
+          <button type="button" class="ap-qa-skip-btn" data-qa-skip="1">跳过</button>
+          ${isLast
+            ? `<button type="submit" class="ap-qa-send-btn${canPrimary ? ' is-ready' : ''}">发送</button>`
+            : `<button type="button" class="ap-qa-send-btn is-ready" data-qa-next="1">下一步</button>`}
         </div>
       </form>
     </section>`;
@@ -1836,6 +2015,58 @@
       : '';
     return `<span class="ap-ctx-pill ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
       <span>${_esc(usedDisp)} / ${_esc(_formatTokCount(maxNum))} · ${_esc(meter.pct)}%</span>
+      ${compactBtn}
+    </span>`;
+  }
+
+  function _formatTokUpper(n) {
+    const raw = _formatTokCount(n);
+    return String(raw || '0').replace(/k$/i, 'K').replace(/m$/i, 'M');
+  }
+
+  function renderFootbarContextRing(t, detail) {
+    const meter = detail?.context_meter || t?.context_meter;
+    if (!meter || !meter.max_tokens) return '';
+    const toneCls = meter.status === 'high' ? 'is-high' : (meter.status === 'warn' ? 'is-warn' : '');
+    const isActual = meter.source === 'actual';
+    const srcLabel = isActual ? '实测' : '估算';
+    const _engLbl = x => (typeof agentDisplayLabel === 'function' ? agentDisplayLabel(x) : x);
+    const modelTip = meter.model ? ` · 模型 ${meter.model}` : '';
+    const handoffTip = meter.engine_switched
+      ? ` · 已从 ${_engLbl(meter.prev_engine)} 无损交接至 ${_engLbl(meter.current_engine)}`
+      : '';
+    const usedNum = Number(meter.used_tokens || 0);
+    const maxNum = Number(meter.max_tokens || 0);
+    const pct = Math.max(0, Math.min(100, Number(meter.pct || 0)));
+    const tipLines = [
+      `当前上下文占用（${srcLabel}）：${usedNum.toLocaleString()} / ${maxNum.toLocaleString()} tokens（${meter.pct}%）${modelTip}${handoffTip}`,
+    ];
+    const taskTot = Number(meter.task_total_tokens || 0);
+    if (taskTot > 0) {
+      const cachePart = Number(meter.task_cache_read_tokens || 0) > 0
+        ? ` / 缓存读取 ${_formatTokCount(meter.task_cache_read_tokens)}`
+        : '';
+      const costPart = Number(meter.task_estimated_cost || 0) > 0
+        ? ` · 约 $${Number(meter.task_estimated_cost).toFixed(4)}`
+        : '';
+      tipLines.push(
+        `本任务累计消耗：${_formatTokCount(taskTot)} tokens（输入 ${_formatTokCount(meter.task_input_tokens)} / 输出 ${_formatTokCount(meter.task_output_tokens)}${cachePart}）${costPart}`
+      );
+    }
+    const circ = 34.56;
+    const visualPct = usedNum > 0 ? Math.max(4, pct) : 0;
+    const dashOffset = (circ * (1 - visualPct / 100)).toFixed(2);
+    const usedDisp = `${isActual ? '' : '~'}${_formatTokUpper(usedNum)}`;
+    const maxDisp = _formatTokUpper(maxNum);
+    const compactBtn = Number(meter.pct || 0) >= 60
+      ? `<button type="button" class="ap-ctx-compact-btn" data-cmd="ctxcompact" data-key="${_esc(t.id)}" title="压缩历史对话节省上下文">压缩</button>`
+      : '';
+    return `<span class="ap-footbar-ctx ${toneCls}" data-ctx-source="${isActual ? 'actual' : 'estimated'}" title="${_esc(tipLines.join('\n'))}">
+      <svg class="ap-ctx-ring" viewBox="0 0 16 16" aria-hidden="true">
+        <circle class="ap-ctx-ring-track" cx="8" cy="8" r="5.5"/>
+        <circle class="ap-ctx-ring-fill" cx="8" cy="8" r="5.5" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}"/>
+      </svg>
+      <span class="ap-footbar-ctx-txt">${_esc(usedDisp)} / ${_esc(maxDisp)}</span>
       ${compactBtn}
     </span>`;
   }
@@ -1886,18 +2117,126 @@
         gpAuto.closest('.ap-seg-group')?.querySelectorAll('[data-gp-auto]').forEach(b => b.classList.toggle('is-active', b === gpAuto));
         return;
       }
+      const qaStepBtn = e.target.closest?.('[data-qa-step]');
+      if (qaStepBtn) {
+        const card = qaStepBtn.closest('.ap-qa-card');
+        const st = card ? _qaWizardStore.get(card.dataset.qaKey || '') : null;
+        if (st) {
+          const delta = Number(qaStepBtn.dataset.qaStep || 0);
+          const nextIdx = Math.max(0, Math.min(st.items.length - 1, st.index + delta));
+          if (nextIdx !== st.index) {
+            st.index = nextIdx;
+            if (typeof render === 'function') render();
+          }
+        }
+        return;
+      }
+      const qaNextBtn = e.target.closest?.('[data-qa-next]');
+      if (qaNextBtn) {
+        const card = qaNextBtn.closest('.ap-qa-card');
+        const st = card ? _qaWizardStore.get(card.dataset.qaKey || '') : null;
+        if (st && st.index < st.items.length - 1) {
+          st.index += 1;
+          if (typeof render === 'function') render();
+        }
+        return;
+      }
+      const qaSkipBtn = e.target.closest?.('[data-qa-skip]');
+      if (qaSkipBtn) {
+        const form = qaSkipBtn.closest('.ap-qa-form');
+        const st = form ? _qaWizardStore.get(form.dataset.qaKey || '') : null;
+        if (st) {
+          const cur = st.items[st.index];
+          if (cur) { cur.skipped = true; cur.answer = ''; cur.custom = ''; }
+          if (st.index < st.items.length - 1) {
+            st.index += 1;
+            if (typeof render === 'function') render();
+            return;
+          }
+          form.dataset.qaForceSubmit = '1';
+          form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+        return;
+      }
+      const qaDismissBtn = e.target.closest?.('[data-qa-dismiss]');
+      if (qaDismissBtn) {
+        const card = qaDismissBtn.closest('.ap-qa-card');
+        const form = card?.querySelector('.ap-qa-form');
+        if (form) {
+          form.dataset.qaDismissed = '1';
+          form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+        return;
+      }
       const qaOptBtn = e.target.closest?.('[data-qa-opt]');
       if (qaOptBtn) {
         const form = qaOptBtn.closest('.ap-qa-form');
         if (form) {
-          form.querySelectorAll('[data-qa-opt]').forEach(b => b.classList.toggle('is-selected', b === qaOptBtn));
-          const inp = form.querySelector('input[name="answer"]');
-          if (inp) inp.value = qaOptBtn.dataset.qaLabel || '';
+          const key = form.dataset.qaKey || '';
+          const st = _qaWizardStore.get(key);
+          const lbl = qaOptBtn.dataset.qaLabel || '';
+          const idx = Number(form.dataset.qaIdx || 0);
+          const total = Number(form.dataset.qaTotal || 1);
+          if (st && st.items[idx]) {
+            st.items[idx].answer = lbl;
+            st.items[idx].custom = '';
+            st.items[idx].skipped = false;
+            if (idx < total - 1) {
+              st.index = idx + 1;
+              if (typeof render === 'function') render();
+              return;
+            }
+          }
+          form.querySelectorAll('[data-qa-opt]').forEach(b => {
+            b.classList.toggle('is-selected', b === qaOptBtn);
+          });
+          const inp = form.querySelector('.ap-qa-custom-inp');
+          if (inp) inp.value = '';
+          const sendBtn = form.querySelector('.ap-qa-send-btn');
+          if (sendBtn) sendBtn.classList.add('is-ready');
+        }
+      }
+    });
+
+    document.addEventListener('dblclick', e => {
+      const qaOptBtn = e.target.closest?.('[data-qa-opt]');
+      if (qaOptBtn) {
+        const form = qaOptBtn.closest('.ap-qa-form');
+        if (form) {
+          const key = form.dataset.qaKey || '';
+          const st = _qaWizardStore.get(key);
+          const idx = Number(form.dataset.qaIdx || 0);
+          const total = Number(form.dataset.qaTotal || 1);
+          const lbl = qaOptBtn.dataset.qaLabel || '';
+          if (st && st.items[idx]) {
+            st.items[idx].answer = lbl;
+            st.items[idx].custom = '';
+            st.items[idx].skipped = false;
+          }
+          if (idx >= total - 1) {
+            form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          }
         }
       }
     });
 
     document.addEventListener('input', e => {
+      if (e.target?.classList?.contains('ap-qa-custom-inp')) {
+        const form = e.target.closest('.ap-qa-form');
+        const st = form ? _qaWizardStore.get(form.dataset.qaKey || '') : null;
+        const idx = Number(form?.dataset?.qaIdx || 0);
+        if (st && st.items[idx]) {
+          st.items[idx].custom = e.target.value;
+          st.items[idx].skipped = false;
+          if (e.target.value.trim()) {
+            form.querySelectorAll('[data-qa-opt].is-selected').forEach(b => b.classList.remove('is-selected'));
+          }
+          const anyAns = st.items.some(it => Boolean(String(it.custom || it.answer || '').trim()));
+          const sendBtn = form.querySelector('.ap-qa-send-btn');
+          if (sendBtn && idx >= st.items.length - 1) sendBtn.classList.toggle('is-ready', anyAns);
+        }
+        return;
+      }
       const d = window._apGoalProposalDraft;
       if (!d || !e.target.closest?.('#goalLaunchForm')) return;
       if (e.target.dataset.gpCritTxt !== undefined) {
@@ -1912,6 +2251,24 @@
       }
     });
 
+    document.addEventListener('keydown', e => {
+      if (!e.target?.classList?.contains('ap-qa-custom-inp')) return;
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      if (typeof window.isImeEnter === 'function' && window.isImeEnter(e)) return;
+      const form = e.target.closest('.ap-qa-form');
+      if (!form) return;
+      const idx = Number(form.dataset.qaIdx || 0);
+      const total = Number(form.dataset.qaTotal || 1);
+      if (idx < total - 1) {
+        e.preventDefault();
+        const st = _qaWizardStore.get(form.dataset.qaKey || '');
+        if (st) {
+          st.index = idx + 1;
+          if (typeof render === 'function') render();
+        }
+      }
+    });
+
     document.addEventListener('submit', async e => {
       const f = e.target;
       if (f?.classList?.contains('ap-qa-form')) {
@@ -1920,20 +2277,72 @@
         if (f.dataset.busy === '1') return;
         const tid = f.dataset.qaTask || '';
         const rev = Number(f.dataset.qaRev || 1);
-        const ans = String(f.elements.answer?.value || '').trim();
-        if (!ans) { toast('请输入或选择有效答复'); return; }
+        const key = f.dataset.qaKey || '';
+        const st = _qaWizardStore.get(key);
+        const isDismissed = f.dataset.qaDismissed === '1';
+        const isForceSubmit = f.dataset.qaForceSubmit === '1';
+        delete f.dataset.qaDismissed;
+        delete f.dataset.qaForceSubmit;
+
+        const payload = { id: tid, revision: rev };
+        if (isDismissed) {
+          payload.dismissed = true;
+          payload.answer = '';
+        } else if (st && st.items.length > 1) {
+          const curIdx = Number(f.dataset.qaIdx || 0);
+          const curCustom = String(f.elements.answer?.value || '').trim();
+          if (st.items[curIdx] && curCustom) st.items[curIdx].custom = curCustom;
+          const answersList = st.items.map(it => {
+            const val = String(it.custom || it.answer || '').trim();
+            return { question: it.question, answer: val, skipped: !val || Boolean(it.skipped) };
+          });
+          const hasAny = answersList.some(a => Boolean(a.answer));
+          if (!hasAny && !isForceSubmit) {
+            toast('请先选择选项或输入答复，或点「跳过」');
+            f.querySelector('.ap-qa-custom-inp')?.focus();
+            return;
+          }
+          payload.answers = answersList;
+          payload.answer = answersList.filter(a => a.answer).map(a => `${a.question}\n${a.answer}`).join('\n\n');
+          if (!hasAny) payload.dismissed = true;
+        } else {
+          const customTxt = String(f.elements.answer?.value || '').trim();
+          const picked = st?.items?.[0]?.answer || '';
+          const ans = customTxt || picked;
+          if (!ans && !isForceSubmit) {
+            toast('请选择一个选项或输入回复，或点「跳过」');
+            f.querySelector('.ap-qa-custom-inp')?.focus();
+            return;
+          }
+          payload.answer = ans;
+          if (!ans) payload.dismissed = true;
+        }
+
         f.dataset.busy = '1';
         f.querySelectorAll('button').forEach(b => { b.disabled = true; });
         try {
-          await api('/api/task/question/answer', { id: tid, answer: ans, revision: rev });
+          const ansRes = await api('/api/task/question/answer', payload);
+          if (key) _qaWizardStore.delete(key);
           data = await api('/api/state');
           const fresh = await api('/api/task/' + tid);
-          if (typeof sessionTaskDetail !== 'undefined' && sessionTarget?.id === tid) sessionTaskDetail = fresh;
+          if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === tid || sessionTaskDetail?.id === tid || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === tid))) sessionTaskDetail = fresh;
           if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === tid) officeState.taskDetail = fresh;
           if (typeof editingTask !== 'undefined' && editingTask?.id === tid) editingTask = fresh;
+          if ((typeof page !== 'undefined' && (page === 'bot' || page === 'today')) && typeof loadBotWorkspace === 'function') loadBotWorkspace(true, { keepSelection: true, quiet: true });
           if (typeof render === 'function') render();
           if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
-          toast('已提交答复，任务恢复执行');
+          const nextStatus = String(ansRes?.task?.status || fresh?.status || '');
+          toast(
+            payload.dismissed
+              ? '已跳过提问，按默认方案继续推进'
+              : nextStatus === 'done'
+                ? '已保留当前结果并完成交付'
+                : nextStatus === 'publishing'
+                  ? '已保留当前结果，等待授权目标交付'
+                  : nextStatus === 'blocked'
+                    ? '已记录答复，任务保持暂停'
+                    : '已提交答复，任务恢复执行'
+          );
         } catch (err) {
           toast(err?.message || '提交答复失败');
         } finally {
@@ -2031,11 +2440,14 @@
   window.recordRecentSkillsFromText = recordRecentSkillsFromText;
   window.dispatchSlashCommand = dispatchSlashCommand;
   window.renderPlanConfirmCard = renderPlanConfirmCard;
+  window.resolveTaskTodolist = resolveTaskTodolist;
   window.renderTaskTodolistCard = renderTaskTodolistCard;
   window.renderTaskQueueBar = renderTaskQueueBar;
   window.toggleTaskQueueCollapsed = toggleTaskQueueCollapsed;
   window.renderAgentQuestionCard = renderAgentQuestionCard;
+  window.renderAgentQuestionProseHtml = renderAgentQuestionProseHtml;
   window.renderContextMeterPill = renderContextMeterPill;
+  window.renderFootbarContextRing = renderFootbarContextRing;
   window.goalsView = goalsView;
   window.openGoalNewModal = openGoalNewModal;
   window.openGoalProposeFlow = openGoalProposeFlow;

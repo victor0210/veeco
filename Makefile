@@ -1,4 +1,4 @@
-.PHONY: setup dev verify verify-quick verify-staged test ui-smoke dist-mac bump-version wt-new wt-list wt-env wt-clean release-check
+.PHONY: setup dev verify verify-quick verify-staged test ui-smoke dist-mac bump-version wt-new wt-list wt-env wt-land wt-clean release-check
 
 setup:
 	bash scripts/setup-dev.sh
@@ -37,8 +37,12 @@ wt-list:
 wt-env:
 	bash scripts/wt.sh env $(BRANCH)
 
+wt-land:
+	@if [ -z "$(BRANCH)" ]; then echo "Usage: make wt-land BRANCH=<type>/<scope>-<slug>"; exit 1; fi
+	bash scripts/wt.sh land "$(BRANCH)"
+
 wt-clean:
-	@if [ "$(APPLY)" = "1" ]; then bash scripts/wt.sh clean --apply; else bash scripts/wt.sh clean; fi
+	@if [ "$(APPLY)" = "1" ]; then bash scripts/wt.sh clean --apply $(if $(INCLUDE_DEV),--include-dev,); else bash scripts/wt.sh clean $(if $(INCLUDE_DEV),--include-dev,); fi
 
 release-check:
 	python3 scripts/release-prepare.py check $(if $(TAG),--tag "$(TAG)",)

@@ -254,6 +254,61 @@ def _safe_file_type(filename: str) -> tuple[str, str] | None:
     return (mime, ext)
 
 
+_CONVERTIBLE_IMAGE_EXTS = frozenset({".tif", ".tiff", ".bmp", ".heic", ".avif"})
+
+
+def _is_convertible_image_bytes(raw: bytes, filename: str = "") -> bool:
+    if len(raw) < 12:
+        return False
+    if raw[:4] in (b"II*\x00", b"MM\x00*"):
+        return True
+    if raw[:2] == b"BM":
+        return True
+    if raw[4:8] == b"ftyp" and raw[8:12] in _IMAGE_FTYP_BRANDS:
+        return True
+    return Path(str(filename or "")).suffix.lower() in _CONVERTIBLE_IMAGE_EXTS
+
+
+def _maybe_convert_image_bytes_to_png(raw: bytes, filename: str = "") -> tuple[bytes, str] | None:
+    """Convert macOS TIFF/BMP/HEIC/AVIF clipboard images to PNG via sips when available."""
+    if not isinstance(raw, (bytes, bytearray)) or not raw or detect_image_magic(bytes(raw)):
+        return None
+    if not _is_convertible_image_bytes(bytes(raw), filename):
+        return None
+    if sys.platform != "darwin":
+        return None
+    sips_bin = shutil.which("sips")
+    if not sips_bin:
+        return None
+    src_ext = Path(str(filename or "")).suffix.lower()
+    if src_ext not in _CONVERTIBLE_IMAGE_EXTS:
+        if raw[:4] in (b"II*\x00", b"MM\x00*"):
+            src_ext = ".tiff"
+        elif raw[:2] == b"BM":
+            src_ext = ".bmp"
+        else:
+            src_ext = ".heic"
+    try:
+        with tempfile.TemporaryDirectory(prefix="veeco-img-") as td:
+            src_path = Path(td) / f"in{src_ext}"
+            dst_path = Path(td) / "out.png"
+            src_path.write_bytes(bytes(raw))
+            proc = subprocess.run(
+                [sips_bin, "-s", "format", "png", str(src_path), "--out", str(dst_path)],
+                capture_output=True,
+                timeout=4.0,
+                check=False,
+            )
+            if proc.returncode == 0 and dst_path.is_file():
+                out = dst_path.read_bytes()
+                if 0 < len(out) <= MAX_IMAGE_BYTES and detect_image_magic(out) == ("image/png", ".png"):
+                    stem = Path(str(filename or "pasted-image")).stem.strip()[:72] or "pasted-image"
+                    return (out, f"{stem}.png")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 def save_upload_bytes(
     db,
     root: Path,
@@ -276,6 +331,11 @@ def save_upload_bytes(
         raise Problem(f"{label}大小须在 1B 到 {limit_mb}MB 之间")
     raw_bytes = bytes(raw)
     img_kind = detect_image_magic(raw_bytes)
+    if not img_kind:
+        converted = _maybe_convert_image_bytes_to_png(raw_bytes, filename)
+        if converted:
+            raw_bytes, filename = converted
+            img_kind = detect_image_magic(raw_bytes)
     vid_kind = None if img_kind else detect_video_magic(raw_bytes, filename)
     att_kind = "image"
     if img_kind:
@@ -371,11 +431,11 @@ def save_upload(db, root: Path, data: dict) -> dict:
     raw_b64 = str(data.get("data_base64") or "").strip()
     if raw_b64.lower().startswith("data:") and "," in raw_b64:
         raw_b64 = raw_b64.split(",", 1)[1].strip()
-    b64_limit = 28_000_000 if allow_video else (14_000_000 if allow_file else 7_200_000)
+    b64_limit = 28_000_000 if allow_video else 35_000_000
     if not raw_b64 or len(raw_b64) > b64_limit:
         if allow_video:
             raise Problem("请提供有效的视频内容（Base64 上限 20MB，更大视频请走二进制上传）")
-        raise Problem("请提供有效的文件内容（最大 10MB）" if allow_file else "请提供有效的图片内容（最大 5MB）")
+        raise Problem("请提供有效的文件内容（最大 25MB）" if allow_file else "请提供有效的图片内容（最大 25MB）")
     try:
         raw = base64.b64decode(raw_b64, validate=True)
     except (ValueError, binascii.Error):
@@ -548,8 +608,10 @@ def append_attachments(db, cid: str, line: str, attachment_ids) -> list[dict]:
 
 def attachments_map(db) -> dict[str, list[dict]]:
     """Return {task_or_candidate_id: [public_attachment_dicts]} for snapshot/task APIs."""
+    from .store import meta_prefix_rows
+
     out = {}
-    for row in rows(db, "SELECT key, value FROM meta WHERE key LIKE 'cand_attachments:%'"):
+    for row in meta_prefix_rows(db, "cand_attachments:"):
         cid = row["key"].split(":", 1)[1]
         try:
             items = json.loads(row["value"] or "[]")
@@ -750,3 +812,129 @@ def read_local_clipboard_paths() -> list[dict]:
     if not raw_paths:
         return []
     return [it for it in inspect_local_paths(raw_paths) if it.get("exists")]
+
+
+_MAC_CLIPBOARD_IMAGE_JXA = """
+ObjC.import("AppKit");
+ObjC.import("Foundation");
+function run(argv) {
+  var outPath = argv && argv.length ? String(argv[0]) : "";
+  if (!outPath) return JSON.stringify({ok: false});
+  var pb = $.NSPasteboard.generalPasteboard;
+  var data = pb.dataForType("public.png");
+  if (data && !data.isNil() && Number(data.length) > 0) {
+    data.writeToFileAtomically(outPath, true);
+    return JSON.stringify({ok: true, ext: ".png"});
+  }
+  data = pb.dataForType("public.jpeg");
+  if (data && !data.isNil() && Number(data.length) > 0) {
+    data.writeToFileAtomically(outPath, true);
+    return JSON.stringify({ok: true, ext: ".jpg"});
+  }
+  var img = $.NSImage.alloc.initWithPasteboard(pb);
+  if (img && !img.isNil()) {
+    var tiff = img.TIFFRepresentation;
+    if (tiff && !tiff.isNil()) {
+      var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+      if (rep && !rep.isNil()) {
+        var png = rep.representationUsingTypeProperties(4, $.NSDictionary.dictionary);
+        if (png && !png.isNil() && Number(png.length) > 0) {
+          png.writeToFileAtomically(outPath, true);
+          return JSON.stringify({ok: true, ext: ".png"});
+        }
+      }
+    }
+  }
+  return JSON.stringify({ok: false});
+}
+""".strip()
+
+_LOCAL_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".jfif"})
+
+
+def read_local_clipboard_image() -> tuple[bytes, str] | None:
+    """Read raw image bytes from the local OS clipboard (handles PNG/JPEG/TIFF/WeChat/Feishu native images)."""
+    if sys.platform == "darwin":
+        try:
+            with tempfile.TemporaryDirectory(prefix="veeco-clip-") as td:
+                out_path = Path(td) / "clip.bin"
+                proc = subprocess.run(
+                    ["osascript", "-l", "JavaScript", "-e", _MAC_CLIPBOARD_IMAGE_JXA, str(out_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip() and out_path.is_file():
+                    parsed = json.loads(proc.stdout.strip())
+                    if isinstance(parsed, dict) and parsed.get("ok"):
+                        raw = out_path.read_bytes()
+                        if 1 <= len(raw) <= MAX_IMAGE_BYTES:
+                            ext = str(parsed.get("ext") or ".png")
+                            if ext not in (".png", ".jpg"):
+                                ext = ".png"
+                            return (raw, f"pasted-image{ext}")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        return None
+    if sys.platform.startswith("linux"):
+        cmds = []
+        if shutil.which("wl-paste"):
+            cmds.append(["wl-paste", "--type", "image/png"])
+        if shutil.which("xclip"):
+            cmds.append(["xclip", "-o", "-selection", "clipboard", "-t", "image/png"])
+        for cmd in cmds:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=2.0, check=False)
+                if proc.returncode == 0 and proc.stdout and 1 <= len(proc.stdout) <= MAX_IMAGE_BYTES:
+                    if detect_image_magic(proc.stdout):
+                        return (proc.stdout, "pasted-image.png")
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return None
+
+
+def read_local_files_for_upload(raw_paths) -> list[dict]:
+    """Read existing local image/video/supported files outside DB transactions for composer paste import."""
+    inspected = inspect_local_paths(raw_paths if isinstance(raw_paths, list) else [])
+    out: list[dict] = []
+    for item in inspected:
+        if len(out) >= MAX_ATTACHMENTS:
+            break
+        if not item.get("exists") or not item.get("is_file") or item.get("is_dir"):
+            continue
+        fpath = Path(str(item.get("path") or ""))
+        size = int(item.get("size") or 0)
+        if size <= 0:
+            continue
+        ext = fpath.suffix.lower()
+        is_img_ext = ext in _LOCAL_IMAGE_EXTS
+        is_vid_ext = ext in ALLOWED_VIDEO_EXTS
+        is_doc_ext = ext in ALLOWED_FILE_EXTS
+        max_lim = MAX_VIDEO_BYTES if is_vid_ext else MAX_IMAGE_BYTES
+        if size > max_lim:
+            continue
+        try:
+            if not (is_img_ext or is_vid_ext or is_doc_ext):
+                with fpath.open("rb") as fp:
+                    head = fp.read(64)
+                if not (detect_image_magic(head) or _is_convertible_image_bytes(head, fpath.name)):
+                    continue
+                is_img_ext = True
+            raw = fpath.read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        fname = fpath.name or "pasted-file"
+        if is_img_ext and not detect_image_magic(raw):
+            converted = _maybe_convert_image_bytes_to_png(raw, fname)
+            if converted:
+                raw, fname = converted
+        out.append({
+            "raw": raw,
+            "filename": fname,
+            "allow_file": bool(is_doc_ext and not is_img_ext and not is_vid_ext),
+            "allow_video": bool(is_vid_ext),
+        })
+    return out

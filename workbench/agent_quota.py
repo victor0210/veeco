@@ -151,6 +151,64 @@ def _format_credits_amount(raw_balance: Any, unlimited: bool = False) -> dict[st
     }
 
 
+def _has_usable_credits(credits: Any) -> bool:
+    if not isinstance(credits, dict):
+        return False
+    if credits.get("unlimited"):
+        return True
+    amt = credits.get("amount")
+    if amt is None:
+        return False
+    try:
+        return float(amt) > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def _credits_summary_text(credits: dict[str, Any] | None) -> str:
+    if not isinstance(credits, dict):
+        return ""
+    disp = str(credits.get("display") or "").strip()
+    if credits.get("unlimited"):
+        if not disp:
+            return "无限 credits"
+        return disp if "credits" in disp.lower() else f"{disp} credits"
+    return disp
+
+
+def _codex_summary_and_status(min_pct: int | None, credits: dict[str, Any] | None) -> tuple[str, str]:
+    has_credits = _has_usable_credits(credits)
+    if min_pct is not None and min_pct > 0:
+        return f"{min_pct}%", _status_from_pct(min_pct, supported=True)
+    if has_credits:
+        return _credits_summary_text(credits), "ok"
+    if min_pct is not None:
+        return f"{min_pct}%", _status_from_pct(min_pct, supported=True)
+    if credits:
+        return _credits_summary_text(credits), "exhausted"
+    return "", "ok"
+
+
+def _normalize_quota_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(entry, dict) or not entry.get("supported"):
+        return entry
+    min_pct = entry.get("min_remaining_pct")
+    credits = entry.get("credits")
+    if min_pct is not None:
+        try:
+            pct_val = int(min_pct)
+        except (TypeError, ValueError):
+            return entry
+        if pct_val <= 0 and _has_usable_credits(credits):
+            summary = _credits_summary_text(credits)
+            if summary and (entry.get("summary_text") != summary or entry.get("status") != "ok"):
+                fixed = dict(entry)
+                fixed["summary_text"] = summary
+                fixed["status"] = "ok"
+                return fixed
+    return entry
+
+
 def _currency_symbol(currency: str) -> str:
     c = str(currency or "").strip().upper()
     if c == "CNY" or c == "RMB":
@@ -321,14 +379,14 @@ def _parse_codex_rate_limits_obj(
         return None
 
     min_pct = min(pcts) if pcts else None
-    summary = f"{min_pct}%" if min_pct is not None else (credits["display"] if credits else "")
+    summary, status = _codex_summary_and_status(min_pct, credits)
     stamp = int(now_ts or time.time())
     return {
         "agent_id": "codex",
         "label": "Codex",
         "kind": "cli",
         "supported": True,
-        "status": _status_from_pct(min_pct, supported=True),
+        "status": status,
         "plan": plan,
         "summary_text": summary,
         "min_remaining_pct": min_pct,
@@ -942,7 +1000,7 @@ ALLOWED_QUOTA_AGENTS = ("codex", "claude", "antigravity", "cli:cursor_agent")
 
 
 def _build_snapshot_payload(items_map: dict[str, dict[str, Any]], *, updated_at: int, refreshing: bool = False) -> dict[str, Any]:
-    items = [items_map[k] for k in ALLOWED_QUOTA_AGENTS if k in items_map and isinstance(items_map[k], dict)]
+    items = [_normalize_quota_entry(items_map[k]) for k in ALLOWED_QUOTA_AGENTS if k in items_map and isinstance(items_map[k], dict)]
     return {
         "items": items,
         "by_agent": {it["agent_id"]: it for it in items},
@@ -960,7 +1018,11 @@ def _load_persisted_snapshot(db) -> dict[str, Any] | None:
         if row and row["value"]:
             obj = json.loads(row["value"])
             if isinstance(obj, dict) and isinstance(obj.get("by_agent"), dict):
-                return obj
+                return _build_snapshot_payload(
+                    obj["by_agent"],
+                    updated_at=int(obj.get("updated_at") or 0),
+                    refreshing=bool(obj.get("refreshing")),
+                )
     except Exception:
         pass
     return None

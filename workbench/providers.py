@@ -643,6 +643,23 @@ _CODEX_APP_BUNDLE_BINS: tuple[Path, ...] = (
     Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
     Path("/Applications/Codex.app/Contents/Resources/codex"),
 )
+_CLI_BIN_CACHE: dict[tuple[str, str, str, str], tuple[float, str | None]] = {}
+_CLI_BIN_CACHE_TTL = 120.0
+_CODEX_DEFAULTS_CACHE: dict[tuple[str, bool, bool], tuple[float, tuple[int, int] | None, dict[str, str]]] = {}
+_ORIG_SHUTIL_WHICH = shutil.which
+_ORIG_CLI_FALLBACK_DIRS = _cli_fallback_dirs
+_ORIG_CODEX_APP_BUNDLE_BINS = _CODEX_APP_BUNDLE_BINS
+
+
+def clear_runtime_caches() -> None:
+    """Clear short-lived binary/config discovery caches (called on settings mutations or tests)."""
+    _CLI_BIN_CACHE.clear()
+    _CODEX_DEFAULTS_CACHE.clear()
+    try:
+        from . import custom_agents
+        custom_agents.clear_runtime_caches()
+    except Exception:
+        pass
 
 
 def _cli_semver_key(bin_path: str) -> tuple[int, int, int, int, tuple[int, ...]]:
@@ -679,7 +696,7 @@ def _cli_semver_key(bin_path: str) -> tuple[int, int, int, int, tuple[int, ...]]
     return key
 
 
-def _find_cli_binary(executable: str, custom_override: str = "") -> str | None:
+def _find_cli_binary_uncached(executable: str, custom_override: str = "") -> str | None:
     cand = (custom_override or "").strip()
     if cand:
         if shutil.which(cand):
@@ -739,6 +756,26 @@ def _find_cli_binary(executable: str, custom_override: str = "") -> str | None:
     return None
 
 
+def _find_cli_binary(executable: str, custom_override: str = "") -> str | None:
+    # Bypass cache automatically when unit tests patch binary lookup primitives
+    if (
+        shutil.which is not _ORIG_SHUTIL_WHICH
+        or _cli_fallback_dirs is not _ORIG_CLI_FALLBACK_DIRS
+        or _CODEX_APP_BUNDLE_BINS is not _ORIG_CODEX_APP_BUNDLE_BINS
+    ):
+        return _find_cli_binary_uncached(executable, custom_override)
+    key = (str(executable or "").strip(), str(custom_override or "").strip(), os.getenv("PATH", ""), str(Path.home()))
+    now_m = time.monotonic()
+    hit = _CLI_BIN_CACHE.get(key)
+    if hit is not None and (now_m - hit[0]) < _CLI_BIN_CACHE_TTL:
+        res_path = hit[1]
+        if res_path is None or Path(res_path).exists():
+            return res_path
+    res = _find_cli_binary_uncached(executable, custom_override)
+    _CLI_BIN_CACHE[key] = (now_m, res)
+    return res
+
+
 def _validate_model_name(raw_val) -> str:
     val = str(raw_val or "").strip()
     if not val:
@@ -789,8 +826,23 @@ def normalize_context_window(raw: str | int | None, *, strict: bool = False) -> 
     return ""
 
 
+def _normalize_agent_core_flag(raw, *, strict: bool = False) -> str:
+    if raw is None or raw == "":
+        return ""
+    if isinstance(raw, bool):
+        return "on" if raw else "off"
+    s = str(raw).strip().lower()
+    if s in ("on", "1", "true", "yes", "core"):
+        return "on"
+    if s in ("off", "0", "false", "no", "direct"):
+        return "off"
+    if strict:
+        raise Problem("无效的 Agent Core 选项", 400)
+    return ""
+
+
 def normalize_model_params(raw: dict | None = None, *, strict: bool = False) -> dict[str, str]:
-    """Normalize model, effort, speed, and context_window parameters."""
+    """Normalize model, effort, speed, context_window, and optional agent_core parameters."""
     if raw is None:
         return {"model": "", "effort": "", "speed": "", "context_window": ""}
     if not isinstance(raw, dict):
@@ -816,8 +868,12 @@ def normalize_model_params(raw: dict | None = None, *, strict: bool = False) -> 
         speed = ""
 
     ctx = normalize_context_window(raw.get("context_window"), strict=strict)
+    ac_flag = _normalize_agent_core_flag(raw.get("agent_core"), strict=strict)
 
-    return {"model": model, "effort": effort, "speed": speed, "context_window": ctx}
+    out = {"model": model, "effort": effort, "speed": speed, "context_window": ctx}
+    if ac_flag:
+        out["agent_core"] = ac_flag
+    return out
 
 
 def _normalize_http_header_name(raw) -> str:
@@ -949,6 +1005,31 @@ def compact_model_params(raw: dict | None = None) -> dict[str, str]:
     return {k: v for k, v in norm.items() if v}
 
 
+def is_model_agent_core_enabled(prov_cfg: dict | None = None, model_params: dict | None = None) -> bool:
+    """Return True only when Agent Core orchestration is explicitly enabled for a standalone model."""
+    mp_val = _normalize_agent_core_flag((model_params or {}).get("agent_core") if isinstance(model_params, dict) else None, strict=False)
+    if mp_val == "on":
+        return True
+    if mp_val == "off":
+        return False
+    return bool((prov_cfg or {}).get("agent_core", False))
+
+
+def is_direct_model_agent(db, agent: str, model_params: dict | None = None) -> bool:
+    """Return True when *agent* targets `model:*` and Agent Core is disabled (default direct I/O)."""
+    pid, _ = parse_model_agent_id(agent)
+    if not pid:
+        return False
+    mp_val = _normalize_agent_core_flag((model_params or {}).get("agent_core") if isinstance(model_params, dict) else None, strict=False)
+    if mp_val == "on":
+        return False
+    if mp_val == "off":
+        return True
+    cfg = _load_config(db) if db is not None else {}
+    stored = (cfg.get("providers") or {}).get(pid)
+    return not bool(isinstance(stored, dict) and stored.get("agent_core", False))
+
+
 def _normalize_model_efforts(raw) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
@@ -1056,14 +1137,29 @@ def _host_codex_scan_disabled() -> bool:
 
 def _codex_local_defaults() -> dict[str, str]:
     out = {"model": "", "effort": "", "speed": ""}
-    if _host_codex_scan_disabled():
+    scan_disabled = _host_codex_scan_disabled()
+    if scan_disabled:
         return out
     config = _codex_home() / "config.toml"
-    if not config.is_file():
-        return out
     allow_runtime_params = bool((os.getenv("CODEX_HOME") or "").strip()) or (
         (os.getenv("APLIOT_AGENT_MODE") or "").strip().lower() != "local"
     )
+    cache_key = (str(config), allow_runtime_params, scan_disabled)
+    now_m = time.monotonic()
+    try:
+        st = config.stat() if config.is_file() else None
+    except OSError:
+        st = None
+    sig = (int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))), int(st.st_size)) if st is not None else None
+    cached = _CODEX_DEFAULTS_CACHE.get(cache_key)
+    if cached is not None:
+        if sig is not None and cached[1] == sig:
+            return dict(cached[2])
+        if sig is None and cached[1] is None and (now_m - cached[0]) < 3.0:
+            return dict(cached[2])
+    if st is None:
+        _CODEX_DEFAULTS_CACHE[cache_key] = (now_m, None, dict(out))
+        return out
     try:
         if tomllib is not None:
             with config.open("rb") as fp:
@@ -1082,6 +1178,7 @@ def _codex_local_defaults() -> dict[str, str]:
                         out["speed"] = "fast"
                     elif tier == "standard":
                         out["speed"] = "standard"
+            _CODEX_DEFAULTS_CACHE[cache_key] = (now_m, sig, dict(out))
             return out
         raw_txt = config.read_text("utf-8", "replace")
         m_cfg = re.search(r'^model\s*=\s*["\']([^"\']+)["\']', raw_txt, re.M)
@@ -1099,6 +1196,7 @@ def _codex_local_defaults() -> dict[str, str]:
                 out["speed"] = "fast"
             elif tier == "standard":
                 out["speed"] = "standard"
+        _CODEX_DEFAULTS_CACHE[cache_key] = (now_m, sig, dict(out))
         return out
     except (OSError, ValueError):
         return out
@@ -1440,7 +1538,12 @@ def enabled_model_agents(db=None, store_root: Path | str | None = None) -> list[
     return list(cached) if isinstance(cached, list) else []
 
 
-def _apply_process_overrides(cfg: dict, secrets_map: dict[str, str] | None = None) -> None:
+def _apply_process_overrides(
+    cfg: dict,
+    secrets_map: dict[str, str] | None = None,
+    *,
+    custom_agents_list: list[dict] | None = None,
+) -> None:
     overrides = cfg.get("cli_overrides") or {}
     enabled_agents = overrides.get("enabled_agents")
     if isinstance(enabled_agents, dict):
@@ -1477,10 +1580,30 @@ def _apply_process_overrides(cfg: dict, secrets_map: dict[str, str] | None = Non
         _CLI_PROCESS_OVERRIDES.pop("deepseek_worker", None)
     if secrets_map is not None:
         _CLI_PROCESS_OVERRIDES["enabled_model_agents"] = _compute_enabled_model_agents(cfg, secrets_map)
-    from . import custom_agents
+    model_cua_pids: set[str] = set()
+    raw_provs = cfg.get("providers") or {}
+    if isinstance(raw_provs, dict):
+        for pid, pdata in raw_provs.items():
+            if isinstance(pdata, dict) and bool(pdata.get("agent_core", False)) and bool(pdata.get("use_cua", True)):
+                model_cua_pids.add(str(pid).strip().lower())
+    _CLI_PROCESS_OVERRIDES["model_cua_pids"] = sorted(model_cua_pids)
+    if custom_agents_list is None:
+        from . import custom_agents
+        custom_agents_list = custom_agents.list_custom_agents(cfg=cfg)
     _CLI_PROCESS_OVERRIDES["custom_agents"] = [
-        c["id"] for c in custom_agents.list_custom_agents(cfg=cfg) if c.get("healthy_for_auto")
+        c["id"] for c in custom_agents_list if c.get("healthy_for_auto")
     ]
+
+
+def is_model_cua_ready(agent_id: str, db=None, store_root: Path | str | None = None) -> bool:
+    pid, _ = parse_model_agent_id(agent_id)
+    if not pid:
+        return False
+    if db is not None:
+        prov = resolve_active_provider(db, store_root, pid)
+        return bool(prov and bool(prov.get("agent_core", False)) and bool(prov.get("use_cua", True)))
+    cached = _CLI_PROCESS_OVERRIDES.get("model_cua_pids")
+    return pid in cached if isinstance(cached, list) else False
 
 
 def cached_custom_agent_ids() -> list[str]:
@@ -1842,12 +1965,14 @@ def _resolved_provider_entry(
 
     enabled = bool(stored.get("enabled", True))
     key_optional = bool(stored.get("key_optional")) if "key_optional" in stored else (bool(preset.get("key_optional")) or _is_loopback_base_str(base_url))
-    custom_configured = (pid == "custom" or is_custom_connection_id(pid) or key_optional) and bool(
-        has_stored and stored.get("enabled", True) and (key_val or (key_optional and (stored.get("base_url") or stored.get("model"))))
+    has_custom_endpoint = (pid == "custom" or is_custom_connection_id(pid) or key_optional) and bool(
+        has_stored and (key_val or (key_optional and (stored.get("base_url") or stored.get("model"))))
     )
+    custom_configured = bool(enabled and has_custom_endpoint)
     ready = bool(enabled and (key_val or custom_configured))
-    manually_configured = bool(has_stored and ready)
+    manually_configured = bool(has_stored and (key_val or has_custom_endpoint))
     worker_enabled = bool(stored.get("worker_enabled", False)) and ready
+    agent_core = bool(stored.get("agent_core", False))
     use_cua = bool(stored.get("use_cua", True))
     stored_params = normalize_model_params(stored, strict=False)
     resolved_proto = str(stored.get("protocol") or preset["protocol"] or "openai").strip().lower()
@@ -1885,6 +2010,7 @@ def _resolved_provider_entry(
         "enabled": enabled,
         "manually_configured": manually_configured,
         "worker_enabled": worker_enabled,
+        "agent_core": agent_core,
         "use_cua": use_cua,
         "ready": ready,
         "verified_at": int(stored.get("verified_at") or 0),
@@ -2008,7 +2134,7 @@ def resolve_default_engine(
         aid, lbl, _ = agent_candidates[0]
         return {"agent": aid, "label": lbl, "kind": "agent", "is_local": False, "reason": "默认使用列表首个已启用 Agent"}
 
-    ready_models = [p for p in items if isinstance(p, dict) and p.get("ready")]
+    ready_models = [p for p in items if isinstance(p, dict) and p.get("ready") and p.get("worker_enabled")]
     cloud_models = [p for p in ready_models if not is_local_provider(p)]
     local_models = [p for p in ready_models if is_local_provider(p)]
 
@@ -2051,6 +2177,7 @@ def list_model_agents(items: list[dict]) -> list[dict]:
                 "is_pinned": False,
                 "is_local": local_flag,
                 "worker_enabled": bool(p.get("worker_enabled")),
+                "agent_core": bool(p.get("agent_core", False)),
             })
         for pm in p.get("pinned_models") or []:
             if not pm or pm == p["model"]:
@@ -2067,6 +2194,7 @@ def list_model_agents(items: list[dict]) -> list[dict]:
                     "is_pinned": True,
                     "is_local": local_flag,
                     "worker_enabled": bool(p.get("worker_enabled")),
+                    "agent_core": bool(p.get("agent_core", False)),
                 })
     return out
 
@@ -2074,14 +2202,14 @@ def list_model_agents(items: list[dict]) -> list[dict]:
 def _determine_active_id(cfg: dict, entries: list[dict]) -> str:
     by_id = {e["id"]: e for e in entries}
     explicit = cfg.get("active") or ""
-    if explicit in by_id and by_id[explicit]["ready"]:
+    if explicit in by_id and by_id[explicit]["ready"] and by_id[explicit].get("worker_enabled"):
         return explicit
-    # Prefer cloud ready providers before local loopback providers (Ollama/oMLX/LM Studio)
+    # Prefer cloud enabled providers before local loopback providers (Ollama/oMLX/LM Studio)
     for pid in all_provider_ids(cfg):
-        if pid in by_id and by_id[pid]["ready"] and not is_local_provider(by_id[pid]):
+        if pid in by_id and by_id[pid]["ready"] and by_id[pid].get("worker_enabled") and not is_local_provider(by_id[pid]):
             return pid
     for pid in all_provider_ids(cfg):
-        if pid in by_id and by_id[pid]["ready"]:
+        if pid in by_id and by_id[pid]["ready"] and by_id[pid].get("worker_enabled"):
             return pid
     return explicit if explicit in by_id else "openai"
 
@@ -2091,17 +2219,17 @@ def list_providers(db, store_root: Path | str | None = None) -> dict:
 
     cfg = _load_config(db)
     secrets_map = _read_secrets(store_root)
-    _apply_process_overrides(cfg, secrets_map)
+    c_agents = custom_agents.list_custom_agents(db, cfg)
+    _apply_process_overrides(cfg, secrets_map, custom_agents_list=c_agents)
     raw_entries = [ent for pid in all_provider_ids(cfg) if (ent := _resolved_provider_entry(pid, cfg, secrets_map)) is not None]
     active_id = _determine_active_id(cfg, raw_entries)
     items = []
     for ent in raw_entries:
         clean = {k: v for k, v in ent.items() if not k.startswith("_")}
-        clean["is_active"] = ent["id"] == active_id and ent["ready"]
+        clean["is_active"] = ent["id"] == active_id and ent["ready"] and bool(ent.get("worker_enabled"))
         clean["is_local"] = is_local_provider(ent)
         items.append(clean)
     cli_agents = list_cli_agents(db, cfg)
-    c_agents = custom_agents.list_custom_agents(db, cfg)
     order = agent_priority_order(cfg)
     order_idx = {aid: i for i, aid in enumerate(order)}
     cli_agents = sorted(cli_agents, key=lambda c: (order_idx.get(c["id"], 999), c["id"]))
@@ -2119,7 +2247,7 @@ def list_providers(db, store_root: Path | str | None = None) -> dict:
         custom_agents_list=c_agents,
     )
     return {
-        "active": active_id if any(it["ready"] for it in items) else "",
+        "active": active_id if any(it["ready"] and it.get("worker_enabled") for it in items) else "",
         "selected": active_id,
         "items": items,
         "model_agents": model_agents,
@@ -2133,7 +2261,13 @@ def list_providers(db, store_root: Path | str | None = None) -> dict:
         "agent_order": order,
         "default_engine": default_engine,
         "deepseek_worker_enabled": deepseek_worker_enabled(db),
-        "routing": get_routing_policy(db, cfg, enabled_cli=enabled_cli, secrets_map=secrets_map),
+        "routing": get_routing_policy(
+            db,
+            cfg,
+            enabled_cli=enabled_cli,
+            secrets_map=secrets_map,
+            custom_agents_list=c_agents,
+        ),
         "any_ai_ready": bool(enabled_cli or enabled_custom or enabled_models),
         "agent_core": agy_core.core_status(),
     }
@@ -2166,10 +2300,57 @@ def resolve_active_provider(db, store_root: Path | str | None = None, preferred_
         return None
     active_id = _determine_active_id(cfg, list(entries.values()))
     ent = entries.get(active_id)
-    if ent and ent["ready"]:
+    if ent and ent["ready"] and ent.get("worker_enabled"):
         return ent
     ds_env = _resolved_provider_entry("deepseek", cfg, secrets_map, allow_env_unconfigured=True)
-    return ds_env if ds_env and ds_env["ready"] else None
+    return ds_env if ds_env and ds_env["ready"] and ds_env.get("worker_enabled") else None
+
+
+def _has_enabled_cli_or_custom_agents(db, cfg: dict | None = None) -> bool:
+    from . import custom_agents as ca_mod
+
+    loaded = cfg if isinstance(cfg, dict) else _load_config(db)
+    if any(c.get("enabled") for c in list_cli_agents(db, loaded)):
+        return True
+    return any(c.get("enabled") for c in ca_mod.list_custom_agents(db, loaded))
+
+
+def resolve_background_provider(
+    db,
+    store_root: Path | str | None = None,
+    preferred_id: str | None = None,
+    *,
+    allow_local_with_agents: bool = False,
+) -> dict | None:
+    """Resolve an enabled, manually configured provider for background helpers
+    (Todolist brain, follow-up hints, Feishu distillation, CEO/goal refine).
+
+    Delegates to `resolve_active_provider` so monkeypatches remain compatible,
+    rejects disabled/switch-off entries, and avoids silently using a local loopback
+    server (oMLX/Ollama/LM Studio) when CLI/custom agents are enabled unless
+    explicitly targeted via `preferred_id`.
+    """
+    if preferred_id:
+        ent = resolve_active_provider(db, store_root, preferred_id)
+        if not ent:
+            return None
+        if ent.get("ready") is False or ent.get("worker_enabled") is False:
+            return None
+        if not ent.get("manually_configured", True):
+            return None
+        return ent
+    ent = resolve_active_provider(db, store_root)
+    if not ent:
+        return None
+    if ent.get("ready") is False or ent.get("worker_enabled") is False:
+        return None
+    if not ent.get("manually_configured", True):
+        return None
+    if is_local_provider(ent) and not allow_local_with_agents:
+        cfg = _load_config(db)
+        if _has_enabled_cli_or_custom_agents(db, cfg):
+            return None
+    return ent
 
 
 def save_provider(db, store_root: Path | str | None, data: dict) -> dict:
@@ -2206,8 +2387,9 @@ def save_provider(db, store_root: Path | str | None, data: dict) -> dict:
     if not 1 <= len(model) <= 120:
         raise Problem("模型名称须为 1–120 字")
 
-    enabled = bool(data.get("enabled", True))
+    enabled = bool(data.get("enabled", cur.get("enabled", True)))
     worker_enabled = bool(data.get("worker_enabled", cur.get("worker_enabled", True))) if enabled else False
+    agent_core = bool(data.get("agent_core", cur.get("agent_core", False)))
     use_cua = bool(data.get("use_cua", cur.get("use_cua", True)))
     api_key = str(data.get("api_key") or "").strip()
     clear_key = bool(data.get("clear_key"))
@@ -2225,6 +2407,7 @@ def save_provider(db, store_root: Path | str | None, data: dict) -> dict:
         "model": model,
         "enabled": enabled,
         "worker_enabled": worker_enabled,
+        "agent_core": agent_core,
         "use_cua": use_cua,
         "last_error": "",
     })
@@ -2314,11 +2497,17 @@ def save_provider(db, store_root: Path | str | None, data: dict) -> dict:
     elif is_custom_connection_id(pid) and not cur.get("label"):
         cur["label"] = pid
     cfg["providers"][pid] = cur
-    if data.get("set_active", True) and enabled:
+    is_local_cur = is_local_provider({"id": pid, **cur})
+    if not enabled or not worker_enabled:
+        if cfg.get("active") == pid:
+            cfg["active"] = ""
+    elif data.get("set_active", not is_local_cur):
         cfg["active"] = pid
     _save_config(db, cfg)
     _apply_process_overrides(cfg, secrets_map)
-    return list_providers(db, store_root)
+    res = list_providers(db, store_root)
+    res["saved_id"] = pid
+    return res
 
 
 def prepare_fetch_provider_models(db, store_root: Path | str | None, data: dict) -> dict:
@@ -2545,6 +2734,7 @@ def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
                 overrides.pop(cli_id, None)
     cfg["cli_overrides"] = overrides
     _save_config(db, cfg)
+    clear_runtime_caches()
     secrets_map = _read_secrets(store_root)
     _apply_process_overrides(cfg, secrets_map)
     return list_providers(db, store_root)
@@ -2755,11 +2945,13 @@ def default_thinking_model_and_pool(
     secrets_map: dict[str, str] | None = None,
     *,
     enabled_cli: list[str] | None = None,
+    custom_agents_list: list[dict] | None = None,
+    display_map: tuple[dict[str, str], dict[str, str]] | None = None,
 ) -> tuple[str, list[dict]]:
     """Return a sensible default Thinking model and starter model pool from available engines."""
     loaded = cfg if cfg is not None else (_load_config(db) if db is not None else {})
     smap = secrets_map if secrets_map is not None else {}
-    disp_full, disp_short = _routing_agent_display_map(loaded, smap)
+    disp_full, disp_short = display_map if display_map is not None else _routing_agent_display_map(loaded, smap, custom_agents_list=custom_agents_list)
 
     if enabled_cli is None:
         cli_list = [c["id"] for c in list_cli_agents(db, loaded) if c.get("enabled")] if db is not None else []
@@ -2768,10 +2960,12 @@ def default_thinking_model_and_pool(
     order = agent_priority_order(loaded)
     ordered_cli = [a for a in order if a in cli_list] + [a for a in cli_list if a not in order]
 
-    from . import custom_agents
+    if custom_agents_list is None:
+        from . import custom_agents
+        custom_agents_list = custom_agents.list_custom_agents(db=db, cfg=loaded)
     c_agents = [
         ca["id"]
-        for ca in custom_agents.list_custom_agents(db=db, cfg=loaded)
+        for ca in custom_agents_list
         if ca.get("enabled") and ca.get("installed") and ca.get("health_status") not in ("auth_required", "config_error", "missing", "error")
     ]
 
@@ -2815,10 +3009,18 @@ def default_thinking_model_and_pool(
     return resolved_think or think, pool_entries
 
 
-def _normalize_routing_profiles(raw_profiles, cfg: dict, secrets_map: dict[str, str], *, strict: bool = False) -> list[dict]:
+def _normalize_routing_profiles(
+    raw_profiles,
+    cfg: dict,
+    secrets_map: dict[str, str],
+    *,
+    strict: bool = False,
+    custom_agents_list: list[dict] | None = None,
+    display_map: tuple[dict[str, str], dict[str, str]] | None = None,
+) -> list[dict]:
     if not isinstance(raw_profiles, list) or not raw_profiles:
         return []
-    disp_full, disp_short = _routing_agent_display_map(cfg, secrets_map)
+    disp_full, disp_short = display_map if display_map is not None else _routing_agent_display_map(cfg, secrets_map, custom_agents_list=custom_agents_list)
     profiles: list[dict] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(raw_profiles[:24]):
@@ -3259,6 +3461,8 @@ def get_routing_policy(
     cfg: dict | None = None,
     enabled_cli: list[str] | None = None,
     secrets_map: dict[str, str] | None = None,
+    *,
+    custom_agents_list: list[dict] | None = None,
 ) -> dict:
     from . import smart_routing
 
@@ -3302,17 +3506,24 @@ def get_routing_policy(
         planner, executor, reviewer = _sync_slots_from_stages(stages)
     custom_roles = _normalize_custom_roles(raw.get("custom_roles"))
     smap = secrets_map if isinstance(secrets_map, dict) else {}
-    profiles = _normalize_routing_profiles(raw.get("profiles"), loaded, smap, strict=False)
+    disp_map = _routing_agent_display_map(loaded, smap, custom_agents_list=custom_agents_list)
+    profiles = _normalize_routing_profiles(
+        raw.get("profiles"), loaded, smap, strict=False,
+        custom_agents_list=custom_agents_list, display_map=disp_map,
+    )
 
     parsed_rules = smart_routing.parse_nl_preference(nl_preference).get("matched_rules", [])
     effective, summary, short_badge = _build_routing_summary(
         mode, strategy, nl_preference, lane_overrides, planner, executor, executor_fallback, reviewer,
-        stages, custom_stages, *_routing_agent_display_map(loaded, smap),
+        stages, custom_stages, *disp_map,
     )
     brief_plan_effective = (mode == "role") and brief_plan and (
         (custom_stages and len(stages) > 1) or (planner != "auto" and planner != executor)
     )
-    def_think, def_pool = default_thinking_model_and_pool(db, loaded, smap, enabled_cli=enabled_cli)
+    def_think, def_pool = default_thinking_model_and_pool(
+        db, loaded, smap, enabled_cli=enabled_cli,
+        custom_agents_list=custom_agents_list, display_map=disp_map,
+    )
 
     return {
         "mode": mode,
@@ -3343,7 +3554,12 @@ def get_routing_policy(
     }
 
 
-def _routing_agent_display_map(cfg: dict, secrets_map: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+def _routing_agent_display_map(
+    cfg: dict,
+    secrets_map: dict[str, str],
+    *,
+    custom_agents_list: list[dict] | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
     """Return full and short display names for routing summary (custom roles / models / cli:)."""
     full = dict(_ROUTING_LABELS)
     short = dict(_ROUTING_SHORT)
@@ -3356,8 +3572,10 @@ def _routing_agent_display_map(cfg: dict, secrets_map: dict[str, str]) -> tuple[
         for pm in ent.get("pinned_models") or []:
             full[f"model:{cid}:{pm}"] = f"{ent['label']}·{pm}"
             short[f"model:{cid}:{pm}"] = pm[:16]
-    from . import custom_agents
-    for ca in custom_agents.list_custom_agents(cfg=cfg):
+    if custom_agents_list is None:
+        from . import custom_agents
+        custom_agents_list = custom_agents.list_custom_agents(cfg=cfg)
+    for ca in custom_agents_list:
         full[ca["id"]] = ca["name"]
         short[ca["id"]] = ca["name"][:14]
     raw_profiles = (cfg.get("routing") or {}).get("profiles") or []
@@ -3691,6 +3909,50 @@ def save_routing_policy(db, store_root: Path | str | None, data: dict) -> dict:
     return list_providers(db, store_root)
 
 
+_NON_VISION_MODEL_RE = re.compile(
+    r"(?:deepseek-(?:chat|reasoner|r1|v2|v3|coder)|gpt-3\.5|o1-mini|text-embedding|bge-|whisper|tts-|dall-e|"
+    r"qwen-(?:turbo|plus|max|long|coder)|qwen2\.5-coder|yi-lightning|doubao-pro-\d+k)",
+    re.I,
+)
+_VISION_MODEL_RE = re.compile(
+    r"(?:gemini-(?:1\.5|2|3)|claude-(?:3|4|sonnet|opus|haiku)|"
+    r"gpt-4(?:o|\.1|\.5|-vision|-turbo)|gpt-5|\bo[134](?:[-_]|$)|"
+    r"grok-(?:2-vision|3|4)|qwen[0-9.]*[-_]?vl|\bqvq\b|glm-4(?:\.\d+)?v|"
+    r"llava|pixtral|minicpm-v|internvl|gemma-3|llama-4|step-1v|doubao-vision|vision|\bvl\b)",
+    re.I,
+)
+_DATA_IMAGE_URL_RE = re.compile(r"^data:(image/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$", re.I)
+
+
+def provider_supports_vision(provider_cfg: dict | None, model_override: str = "") -> bool:
+    """Return True when the configured model/provider supports multimodal image inputs."""
+    if not isinstance(provider_cfg, dict):
+        return False
+    explicit = provider_cfg.get("supports_vision")
+    if isinstance(explicit, bool):
+        return explicit
+    model = str(model_override or provider_cfg.get("model") or "").strip()
+    protocol = str(provider_cfg.get("protocol") or "openai").strip().lower()
+    pid = str(provider_cfg.get("id") or "").strip().lower()
+    if model and _NON_VISION_MODEL_RE.search(model):
+        if not re.search(r"(?:vision|[-_]vl\b)", model, re.I):
+            return False
+    if model and _VISION_MODEL_RE.search(model):
+        return True
+    if protocol in ("gemini", "anthropic") or pid in ("gemini", "anthropic"):
+        return True
+    return False
+
+
+def _parse_data_image_url(url: str) -> tuple[str, str] | None:
+    m = _DATA_IMAGE_URL_RE.match(str(url or "").strip())
+    if not m:
+        return None
+    mime = m.group(1).lower()
+    b64 = re.sub(r"\s+", "", m.group(2))
+    return (mime, b64) if b64 else None
+
+
 def _anthropic_request_from_openai(payload: dict) -> dict:
     raw_msgs = payload.get("messages") or []
     system_parts = []
@@ -3733,6 +3995,26 @@ def _anthropic_request_from_openai(payload: dict) -> dict:
                 out_msgs[-1]["content"].append(block)
             else:
                 out_msgs.append({"role": "user", "content": [block]})
+            continue
+        if isinstance(content, list):
+            blocks = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "").lower()
+                if ptype == "text" and isinstance(part.get("text"), str):
+                    blocks.append({"type": "text", "text": part["text"]})
+                elif ptype == "image_url":
+                    img_obj = part.get("image_url")
+                    raw_url = img_obj.get("url") if isinstance(img_obj, dict) else (img_obj if isinstance(img_obj, str) else "")
+                    parsed_img = _parse_data_image_url(raw_url)
+                    if parsed_img:
+                        mime, b64 = parsed_img
+                        blocks.append({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": mime, "data": b64},
+                        })
+            out_msgs.append({"role": "assistant" if role == "assistant" else "user", "content": blocks or ""})
             continue
         text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
         out_msgs.append({"role": "assistant" if role == "assistant" else "user", "content": text or ""})
@@ -3814,11 +4096,30 @@ def _openai_responses_request_from_openai(payload: dict) -> dict:
             continue
         role = str(msg.get("role") or "user").lower()
         content = msg.get("content")
-        text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
         if role in ("system", "developer"):
+            text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
             if text.strip():
                 system_parts.append(text.strip())
             continue
+        if isinstance(content, list):
+            parts_out = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "").lower()
+                if ptype == "text" and isinstance(part.get("text"), str):
+                    parts_out.append({"type": "input_text", "text": part["text"]})
+                elif ptype == "image_url":
+                    img_obj = part.get("image_url")
+                    raw_url = img_obj.get("url") if isinstance(img_obj, dict) else (img_obj if isinstance(img_obj, str) else "")
+                    if raw_url:
+                        parts_out.append({"type": "input_image", "image_url": raw_url})
+            input_msgs.append({
+                "role": "assistant" if role == "assistant" else "user",
+                "content": parts_out or "",
+            })
+            continue
+        text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
         input_msgs.append({
             "role": "assistant" if role == "assistant" else "user",
             "content": text or "",
@@ -3878,11 +4179,32 @@ def _gemini_request_from_openai(payload: dict) -> dict:
             continue
         role = str(msg.get("role") or "user").lower()
         content = msg.get("content")
-        text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
         if role in ("system", "developer"):
+            text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
             if text.strip():
                 system_parts.append({"text": text.strip()})
             continue
+        if isinstance(content, list):
+            gem_parts: list[dict] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "").lower()
+                if ptype == "text" and isinstance(part.get("text"), str):
+                    gem_parts.append({"text": part["text"]})
+                elif ptype == "image_url":
+                    img_obj = part.get("image_url")
+                    raw_url = img_obj.get("url") if isinstance(img_obj, dict) else (img_obj if isinstance(img_obj, str) else "")
+                    parsed_img = _parse_data_image_url(raw_url)
+                    if parsed_img:
+                        mime, b64 = parsed_img
+                        gem_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+            contents.append({
+                "role": "model" if role == "assistant" else "user",
+                "parts": gem_parts or [{"text": ""}],
+            })
+            continue
+        text = content if isinstance(content, str) else json.dumps(content or "", ensure_ascii=False)
         contents.append({
             "role": "model" if role == "assistant" else "user",
             "parts": [{"text": text or ""}],
@@ -3939,7 +4261,13 @@ def _gemini_response_to_openai(resp: dict) -> dict:
     return out_obj
 
 
-def call_provider_chat(provider_cfg: dict, payload: dict, *, timeout: int = 90) -> dict:
+def call_provider_chat(
+    provider_cfg: dict,
+    payload: dict,
+    *,
+    timeout: int = 90,
+    hard_timeout: bool = False,
+) -> dict:
     """Call OpenAI (Chat/Responses), Anthropic Messages, or Gemini native API cleanly with full secret redaction."""
     if not isinstance(provider_cfg, dict):
         raise Problem("未选择有效的 AI 提供方", 400)
@@ -3955,7 +4283,10 @@ def call_provider_chat(provider_cfg: dict, payload: dict, *, timeout: int = 90) 
     eff = str(payload.get("_effort") or provider_cfg.get("effort") or "").strip().lower()
     spd = str(payload.get("_speed") or provider_cfg.get("speed") or "").strip().lower()
     eff_timeout = provider_cfg.get("timeout_sec")
-    req_timeout = max(10, min(900, int(eff_timeout))) if isinstance(eff_timeout, (int, float)) and int(eff_timeout) >= 10 else timeout
+    if hard_timeout:
+        req_timeout = max(3, min(900, int(timeout)))
+    else:
+        req_timeout = max(10, min(900, int(eff_timeout))) if isinstance(eff_timeout, (int, float)) and int(eff_timeout) >= 10 else timeout
     custom_key_hdr = str(provider_cfg.get("api_key_header") or "").strip()
     extra_hdrs = _normalize_extra_headers(provider_cfg.get("extra_headers"), strict=False)
     extra_body = _normalize_extra_body(provider_cfg.get("extra_body"), strict=False)
@@ -4041,7 +4372,57 @@ def call_provider_chat(provider_cfg: dict, payload: dict, *, timeout: int = 90) 
             optional_keys = ()
         else:
             optional_keys = ("reasoning_effort", "service_tier", "temperature", "top_p")
-        if exc.code == 400 and any(k in req_payload for k in optional_keys):
+        if protocol == "gemini" and exc.code == 400 and isinstance(req_payload.get("generationConfig"), dict) and "thinkingConfig" in req_payload["generationConfig"]:
+            tc_cur = req_payload["generationConfig"].get("thinkingConfig")
+            # Models like gemini-2.5-pro reject thinkingBudget=0 (min 128); try 128 before dropping thinkingConfig
+            if isinstance(tc_cur, dict) and tc_cur.get("thinkingBudget") == 0:
+                min_tb_payload = {
+                    **req_payload,
+                    "generationConfig": {**req_payload["generationConfig"], "thinkingConfig": {"thinkingBudget": 128}},
+                }
+                try:
+                    raw = _post_once(min_tb_payload)
+                    exc = None
+                except urllib.error.HTTPError as exc_min:
+                    exc = exc_min
+                except (urllib.error.URLError, TimeoutError, OSError) as exc_min:
+                    raise Problem(f"{label} 网络请求失败：{type(exc_min).__name__}", 502) from None
+            if exc is not None and exc.code == 400:
+                gen_fb = {k: v for k, v in req_payload["generationConfig"].items() if k != "thinkingConfig"}
+                fallback_payload = {**req_payload}
+                if gen_fb:
+                    fallback_payload["generationConfig"] = gen_fb
+                else:
+                    fallback_payload.pop("generationConfig", None)
+                try:
+                    raw = _post_once(fallback_payload)
+                except urllib.error.HTTPError as exc2:
+                    exc = exc2
+                except (urllib.error.URLError, TimeoutError, OSError) as exc2:
+                    raise Problem(f"{label} 网络请求失败：{type(exc2).__name__}", 502) from None
+                else:
+                    exc = None
+        elif protocol == "openai_responses" and exc.code == 400 and isinstance(req_payload.get("reasoning"), dict) and req_payload["reasoning"].get("effort") == "minimal":
+            # Models like o3/o4-mini reject reasoning.effort="minimal"; step up to "low" before stripping reasoning
+            low_resp_payload = {**req_payload, "reasoning": {"effort": "low"}}
+            try:
+                raw = _post_once(low_resp_payload)
+                exc = None
+            except urllib.error.HTTPError as exc_low:
+                exc = exc_low
+            except (urllib.error.URLError, TimeoutError, OSError) as exc_low:
+                raise Problem(f"{label} 网络请求失败：{type(exc_low).__name__}", 502) from None
+            if exc is not None and exc.code == 400:
+                fallback_payload = {k: v for k, v in req_payload.items() if k not in optional_keys}
+                try:
+                    raw = _post_once(fallback_payload)
+                except urllib.error.HTTPError as exc2:
+                    exc = exc2
+                except (urllib.error.URLError, TimeoutError, OSError) as exc2:
+                    raise Problem(f"{label} 网络请求失败：{type(exc2).__name__}", 502) from None
+                else:
+                    exc = None
+        elif exc.code == 400 and any(k in req_payload for k in optional_keys):
             fallback_payload = {k: v for k, v in req_payload.items() if k not in optional_keys}
             try:
                 raw = _post_once(fallback_payload)
@@ -4116,7 +4497,8 @@ def test_provider(store, provider_id: str = "", *, chat_fn=None) -> dict:
         cur["verified_at"] = stamp
         cur["last_error"] = ""
         cfg["providers"][ent["id"]] = cur
-        cfg["active"] = ent["id"]
+        if not is_local_provider(ent) and ent.get("worker_enabled"):
+            cfg["active"] = ent["id"]
         _save_config(db, cfg)
         if ent["id"] == "deepseek":
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("agent_verified:deepseek-api", str(stamp)))
@@ -4126,7 +4508,13 @@ def test_provider(store, provider_id: str = "", *, chat_fn=None) -> dict:
     return {"ok": True, "provider": ent["id"], "model": ent["model"], "ms": ms, "providers": prov_state}
 
 
-def get_onboarding_state(db, store_root: Path | str | None = None, *, local_desktop: bool = False) -> dict:
+def get_onboarding_state(
+    db,
+    store_root: Path | str | None = None,
+    *,
+    local_desktop: bool = False,
+    prov_state: dict | None = None,
+) -> dict:
     row = db.execute("SELECT value FROM meta WHERE key=?", (ONBOARDING_KEY,)).fetchone()
     stored = {}
     if row and row["value"]:
@@ -4148,7 +4536,7 @@ def get_onboarding_state(db, store_root: Path | str | None = None, *, local_desk
     kb_n = db.execute("SELECT count(*) FROM knowledge_sources").fetchone()[0]
     custom_lines_n = db.execute("SELECT count(*) FROM lines WHERE id != 'personal'").fetchone()[0]
 
-    prov = list_providers(db, store_root)
+    prov = prov_state if isinstance(prov_state, dict) else list_providers(db, store_root)
     enabled_cli = prov.get("enabled_cli_agents") or []
     enabled_models = prov.get("enabled_model_agents") or []
     any_ai = bool(enabled_cli or enabled_models)

@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import tempfile
@@ -28,6 +29,12 @@ def run():
     ), sync_playwright() as p:
         s = Store(folder)
         ts_now = int(time.time())
+        today_start = int(datetime.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        ts_today_1 = max(today_start + 120, ts_now - 1200)
+        ts_today_2 = max(today_start + 60, ts_now - 2400)
+        ts_yesterday = today_start - 43200
+        ts_day3 = today_start - 86400 * 3 + 43200
+        ts_earlier = today_start - 86400 * 12
         with s.tx() as db:
             db.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
@@ -91,7 +98,7 @@ def run():
                 "t_today_1", "acme_svc",
                 "部署到 Dev 环境测试",
                 "验证飞书群消息读取与同步",
-                "done", ts_now - 2400,
+                "done", ts_today_1,
                 delivery="「Acme AI Premium Members」的消息能读到，飞书也已有对应群。历史上成功同步过 125 条群消息。",
                 acked=True,
             )
@@ -99,30 +106,30 @@ def run():
                 "t_today_2", "acme_web",
                 "排查 tongbu03 同步账号停用",
                 "检查飞书授权与 TikTok 邮箱验证码状态",
-                "done", ts_now - 5400,
+                "done", ts_today_2,
                 delivery="飞书授权已生效，但 tongbu03 仍停用。我向 TikTok 请求了一次邮箱验证码，等了 5 分钟。",
                 acked=True,
             )
             th_yest = agent_core.create_thread(db, "acme_core", title="查找 Admin 后台代码位置")
             db.execute(
                 "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
-                ("m_yest_1", th_yest["id"], "user", "帮我找一下旧版 Admin 后台代码在哪", "", "", "[]", "[]", ts_now - 86400 - 4000),
+                ("m_yest_1", th_yest["id"], "user", "帮我找一下旧版 Admin 后台代码在哪", "", "", "[]", "[]", ts_yesterday - 400),
             )
             db.execute(
                 "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     "m_yest_2", th_yest["id"], "assistant",
                     "本机 `acme-skill` 已拉到最新 **main (57048bc)**，并补齐旧版 Admin 的前后端仓库、后台入口与部署说明。",
-                    "codex", "gpt-5", "[]", "[]", ts_now - 86400 - 3600,
+                    "codex", "gpt-5", "[]", "[]", ts_yesterday,
                 ),
             )
-            db.execute("UPDATE agent_threads SET updated=?, created=? WHERE id=?", (ts_now - 86400 - 3600, ts_now - 86400 - 4000, th_yest["id"]))
+            db.execute("UPDATE agent_threads SET updated=?, created=? WHERE id=?", (ts_yesterday, ts_yesterday - 400, th_yest["id"]))
 
             add_task(
                 "t_week_1", "apliot_proj",
                 "调研 xxx skill 搜索情况",
                 "核对 Google Ads MCP 关键词历史量接口",
-                "done", ts_now - 86400 * 3,
+                "done", ts_day3,
                 delivery="能用 Keyword Planner 查。当前配置的 Google Ads MCP 没有开放关键词历史量接口，网页端可直接导出。",
                 acked=True,
             )
@@ -130,7 +137,7 @@ def run():
                 "t_earlier_1", "personal",
                 "整理月度个人复盘模板",
                 "沉淀核心交付与下月优先级",
-                "done", ts_now - 86400 * 12,
+                "done", ts_earlier,
                 delivery="已完成月度复盘模板，包含目标达成率、关键卡点复盘与下月重点事项三段结构。",
                 acked=True,
             )
@@ -155,14 +162,61 @@ def run():
                 title: g.querySelector('.sb-feed-group-title')?.textContent?.trim(),
                 rows: g.querySelectorAll('.sb-feed-row').length,
             }))""")
-            assert [g["key"] for g in groups] == ["priority", "today", "yesterday", "week", "earlier"], groups
+            assert [g["key"] for g in groups] == ["priority", "today", "yesterday", "day-3", "earlier"], groups
+            assert groups[3]["title"] in {"周日", "周一", "周二", "周三", "周四", "周五", "周六"}, groups[3]
             assert page.locator("#sbPinned .sb-sec-toggle").count() == 0
             assert page.locator("#sbThreads .sb-nav").count() == 0
 
+            # Single-line Codex compactness & flush-left title alignment
+            feed_geo = page.evaluate("""() => {
+              const rows = [...document.querySelectorAll('#orgs .sb-feed-row')];
+              const heights = rows.map(r => Math.round(r.getBoundingClientRect().height));
+              const newChatBtn = document.querySelector('.sb-newchat');
+              const newChatIco = document.querySelector('.sb-newchat-ico');
+              const prioHeadTitle = document.querySelector('#orgs .sb-feed-group[data-feed-group="priority"] .sb-feed-group-title');
+              const prioTitle = document.querySelector('#orgs .sb-feed-group[data-feed-group="priority"] .sb-feed-title');
+              const normTitle = document.querySelector('#orgs .sb-feed-group[data-feed-group="today"] .sb-feed-title');
+              const runItem = document.querySelector('#orgs .sb-feed-item[data-key="task:t_prio_3"]');
+              const runTitle = runItem?.querySelector('.sb-feed-title');
+              const runTrail = runItem?.querySelector('.sb-feed-trail .sb-st-spin');
+              const runDots = runTrail ? [...runTrail.querySelectorAll('i')] : [];
+              const rTitle = runTitle?.getBoundingClientRect();
+              const rTrail = runTrail?.getBoundingClientRect();
+              return {
+                heights,
+                snippetCount: document.querySelectorAll('#orgs .sb-feed-snippet').length,
+                projCount: document.querySelectorAll('#orgs .sb-feed-proj').length,
+                newChatIcoX: newChatIco ? newChatIco.getBoundingClientRect().left : -1,
+                prioHeadX: prioHeadTitle ? prioHeadTitle.getBoundingClientRect().left : -1,
+                prioTitleX: prioTitle ? prioTitle.getBoundingClientRect().left : -1,
+                normTitleX: normTitle ? normTitle.getBoundingClientRect().left : -1,
+                newChatWeight: newChatBtn ? parseFloat(getComputedStyle(newChatBtn).fontWeight || '0') : 0,
+                prioHeadWeight: prioHeadTitle ? parseFloat(getComputedStyle(prioHeadTitle).fontWeight || '0') : 0,
+                feedTitleWeight: prioTitle ? parseFloat(getComputedStyle(prioTitle).fontWeight || '0') : 0,
+                trailDisplay: runTrail ? getComputedStyle(runTrail).display : '',
+                trailRadius: runTrail ? getComputedStyle(runTrail).borderRadius : '',
+                trailW: runTrail ? runTrail.getBoundingClientRect().width : 0,
+                trailBorderW: runTrail ? parseFloat(getComputedStyle(runTrail).borderTopWidth || '0') : 0,
+                trailDotCount: runDots.length,
+                trailDotAnim: runDots[0] ? getComputedStyle(runDots[0]).animationName : '',
+                trailOnRight: Boolean(rTitle && rTrail && rTrail.left > rTitle.left),
+              };
+            }""")
+            assert all(28 <= h <= 34 for h in feed_geo["heights"]), feed_geo
+            assert feed_geo["newChatWeight"] <= 400 and feed_geo["prioHeadWeight"] <= 400 and feed_geo["feedTitleWeight"] <= 400, feed_geo
+            assert feed_geo["snippetCount"] == 0 and feed_geo["projCount"] == 0, feed_geo
+            assert abs(feed_geo["newChatIcoX"] - feed_geo["prioTitleX"]) <= 1.5, feed_geo
+            assert abs(feed_geo["prioHeadX"] - feed_geo["prioTitleX"]) <= 1.5, feed_geo
+            assert abs(feed_geo["prioTitleX"] - feed_geo["normTitleX"]) <= 1.0, feed_geo
+            assert feed_geo["trailDisplay"] == "grid" and feed_geo["trailRadius"] == "0px" and feed_geo["trailOnRight"], feed_geo
+            assert feed_geo["trailW"] >= 11.5 and feed_geo["trailBorderW"] == 0 and feed_geo["trailDotCount"] == 4 and "sb-dot-matrix" in feed_geo["trailDotAnim"], feed_geo
+
             thread_card = page.locator('#orgs .sb-feed-row', has_text="查找 Admin 后台代码位置")
-            assert "acme-core" in thread_card.locator(".sb-feed-proj").inner_text()
-            snip = thread_card.locator(".sb-feed-snippet").inner_text()
-            assert "57048bc" in snip and "**" not in snip and "`" not in snip, snip
+            thread_card.hover()
+            page.locator("#apPreviewCard.is-card.is-open").wait_for(state="visible")
+            card_txt = page.locator("#apPreviewCard").inner_text()
+            assert "acme-core" in card_txt, card_txt
+            assert "57048bc" in card_txt and "**" not in card_txt and "`" not in card_txt, card_txt
 
             # Verify clicking sidebar sessions updates active highlight IN PLACE (same DOM node, zero flash)
             page.evaluate("window.__sbRowNode = document.querySelector('#orgs .sb-feed-item[data-key=\"task:t_today_1\"]');")
@@ -178,20 +232,49 @@ def run():
 
             page.locator('#orgs .sb-feed-item', has_text="排查 tongbu01 解锁隔离恢复失败").click()
             page.locator(".session-workspace").wait_for(state="visible")
-            page.evaluate("applyTheme('dark'); render();")
+            page.evaluate("applyTheme('dark'); render(); document.activeElement?.blur?.();")
+            page.mouse.move(760, 420)
             page.wait_for_timeout(180)
+            active_weights = page.evaluate("""() => {
+              const item = document.querySelector('#orgs .sb-feed-item.active');
+              const title = item?.querySelector('.sb-feed-title');
+              return {
+                itemWeight: item ? parseFloat(getComputedStyle(item).fontWeight || '0') : 0,
+                titleWeight: title ? parseFloat(getComputedStyle(title).fontWeight || '0') : 0,
+              };
+            }""")
+            assert 0 < active_weights["itemWeight"] <= 400 and 0 < active_weights["titleWeight"] <= 400, active_weights
             page.screenshot(path=str(OUT_DIR / "01-codex-sidebar-dark.png"))
 
             card2 = page.locator('#orgs .sb-feed-row', has_text="核查用户取消订阅反馈")
             before_h = card2.bounding_box()["height"]
+            rest_color = card2.locator(".sb-feed-item").evaluate("el => getComputedStyle(el).color")
             card2.hover()
+            page.locator("#apPreviewCard.is-card.is-open").wait_for(state="visible")
             page.wait_for_timeout(140)
             after_h = card2.bounding_box()["height"]
+            hover_color = card2.locator(".sb-feed-item").evaluate("el => getComputedStyle(el).color")
+            trail_display = card2.locator(".sb-feed-trail").evaluate("el => getComputedStyle(el).display")
             assert abs(before_h - after_h) <= 1.5, f"Hover height jumped: {before_h} -> {after_h}"
+            assert hover_color != rest_color, f"Hover text color should brighten: rest={rest_color} hover={hover_color}"
+            assert trail_display == "none", f"Hover should hide trail icon, got {trail_display}"
             page.screenshot(path=str(OUT_DIR / "02-codex-sidebar-hover-dark.png"))
 
+            # Regression: .is-menu-open keeps action clearance & hides trail even after mouse leaves row
+            card2.locator('[data-cmd="itemmenu"]').click()
+            page.locator("#apItemMenu").wait_for(state="visible")
+            page.mouse.move(760, 420)
+            page.wait_for_timeout(120)
+            menu_pad_right = card2.locator(".sb-feed-item").evaluate("el => parseFloat(getComputedStyle(el).paddingRight || '0')")
+            menu_trail_display = card2.locator(".sb-feed-trail").evaluate("el => getComputedStyle(el).display")
+            assert menu_pad_right >= 80, f"Open menu row lost padding-right clearance: {menu_pad_right}"
+            assert menu_trail_display == "none", f"Open menu row should hide trail icon, got {menu_trail_display}"
+            page.keyboard.press("Escape")
+            page.locator("#apItemMenu").wait_for(state="detached")
+
             assert page.locator('#orgs [data-cmd="orgviewmenu"]').count() == 0
-            page.evaluate("applyTheme('light'); render();")
+            page.evaluate("applyTheme('light'); render(); document.activeElement?.blur?.();")
+            page.mouse.move(760, 420)
             page.wait_for_timeout(180)
             page.screenshot(path=str(OUT_DIR / "05-codex-sidebar-light.png"))
 

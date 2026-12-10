@@ -24,9 +24,18 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     openExternal: true,
     notchPet: true,
     pageZoom: true,
+    simpleFullScreen: process.platform === 'darwin',
   },
   invoke: (action, params) => ipcRenderer.invoke('veeco:native-invoke', String(action || ''), params || {}),
   browserSyncFast: params => ipcRenderer.send('veeco:browser-sync', params || {}),
+  replyCloseSurface: (reqId, result) => {
+    try {
+      const payload = (result && typeof result === 'object')
+        ? { handled: Boolean(result.handled), closed: String(result.closed || '') }
+        : { handled: Boolean(result), closed: '' };
+      ipcRenderer.send('veeco:close-surface-result', { reqId: String(reqId || ''), ...payload });
+    } catch {}
+  },
   getClipboardPathsSync: () => {
     try {
       return ipcRenderer.sendSync('veeco:clipboard-paths') || { ok: false, items: [] };
@@ -59,8 +68,22 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     ipcRenderer.on('veeco:browser-annotate', (_ev, payload) => {
       try { cb('browser-annotate', payload); } catch {}
     });
-    ipcRenderer.on('veeco:fullscreen', (_ev, active) => {
-      try { cb('fullscreen', Boolean(active)); } catch {}
+    ipcRenderer.on('veeco:browser-close-panel', (_ev, payload) => {
+      try { cb('browser-close-panel', payload); } catch {}
+    });
+    ipcRenderer.on('veeco:browser-close-tab', (_ev, payload) => {
+      try { cb('browser-close-tab', payload); } catch {}
+    });
+    ipcRenderer.on('veeco:close-surface', (_ev, payload) => {
+      try { cb('close-surface', payload); } catch {}
+    });
+    ipcRenderer.on('veeco:fullscreen', (_ev, payload) => {
+      try {
+        const normalized = (payload && typeof payload === 'object')
+          ? { active: Boolean(payload.active), mode: String(payload.mode || '') }
+          : Boolean(payload);
+        cb('fullscreen', normalized);
+      } catch {}
     });
     ipcRenderer.on('veeco:navigate-task', (_ev, payload) => {
       try { cb('navigate-task', payload); } catch {}
@@ -76,6 +99,12 @@ contextBridge.exposeInMainWorld('__APLIOT_NATIVE_HOST__', {
     });
     ipcRenderer.on('veeco:open-update', (_ev, payload) => {
       try { cb('open-update', payload); } catch {}
+    });
+    ipcRenderer.on('veeco:new-session', (_ev, payload) => {
+      try { cb('new-session', payload); } catch {}
+    });
+    ipcRenderer.on('veeco:window-visibility', (_ev, payload) => {
+      try { cb('window-visibility', payload); } catch {}
     });
   },
 });

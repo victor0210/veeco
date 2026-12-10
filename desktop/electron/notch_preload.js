@@ -21,6 +21,12 @@ contextBridge.exposeInMainWorld('veecoNotch', {
       try { cb(); } catch {}
     });
   },
+  onPowerState: cb => {
+    if (typeof cb !== 'function') return;
+    ipcRenderer.on('veeco:notch-power', (_ev, payload) => {
+      try { cb(payload); } catch {}
+    });
+  },
   setExpanded: (expanded, height) => {
     const h = Number(height || 0);
     ipcRenderer.send('veeco:notch-expand', h > 0 ? { expanded: Boolean(expanded), height: h } : Boolean(expanded));

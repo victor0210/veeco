@@ -497,15 +497,18 @@ struct OrgLine: Codable, Identifiable, Equatable, Hashable, Sendable {
     var name: String
     var pinnedAt: Int
     var defaultAgent: String
+    var defaultModelParams: ModelParams
 
     private struct LineContextStub: Codable {
         var default_agent: String?
+        var default_model_params: ModelParams?
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, context
         case pinnedAt = "pinned_at"
         case defaultAgent = "default_agent"
+        case defaultModelParams = "default_model_params"
     }
 
     init(from decoder: Decoder) throws {
@@ -514,12 +517,20 @@ struct OrgLine: Codable, Identifiable, Equatable, Hashable, Sendable {
         name = (try? c.decode(String.self, forKey: .name)) ?? id
         pinnedAt = (try? c.decode(Int.self, forKey: .pinnedAt)) ?? 0
         let direct = (try? c.decode(String.self, forKey: .defaultAgent)) ?? ""
+        let ctxStub = try? c.decode(LineContextStub.self, forKey: .context)
         if !direct.isEmpty {
             defaultAgent = direct
-        } else if let ctx = try? c.decode(LineContextStub.self, forKey: .context), let ctxAgent = ctx.default_agent {
+        } else if let ctxAgent = ctxStub?.default_agent {
             defaultAgent = ctxAgent
         } else {
             defaultAgent = ""
+        }
+        if let directParams = try? c.decode(ModelParams.self, forKey: .defaultModelParams), !directParams.isEmpty {
+            defaultModelParams = directParams
+        } else if let ctxParams = ctxStub?.default_model_params {
+            defaultModelParams = ctxParams
+        } else {
+            defaultModelParams = ModelParams()
         }
     }
 
@@ -529,13 +540,23 @@ struct OrgLine: Codable, Identifiable, Equatable, Hashable, Sendable {
         try c.encode(name, forKey: .name)
         try c.encode(pinnedAt, forKey: .pinnedAt)
         try c.encode(defaultAgent, forKey: .defaultAgent)
+        if !defaultModelParams.isEmpty {
+            try c.encode(defaultModelParams, forKey: .defaultModelParams)
+        }
     }
 
-    init(id: String, name: String, pinnedAt: Int = 0, defaultAgent: String = "") {
+    init(
+        id: String,
+        name: String,
+        pinnedAt: Int = 0,
+        defaultAgent: String = "",
+        defaultModelParams: ModelParams = ModelParams()
+    ) {
         self.id = id
         self.name = name
         self.pinnedAt = pinnedAt
         self.defaultAgent = defaultAgent
+        self.defaultModelParams = defaultModelParams
     }
 }
 
@@ -584,14 +605,114 @@ struct CandidateItem: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+struct QuestionOptionItem: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String { label }
+    var label: String
+    var detail: String
+    var recommended: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case label, title, detail, desc, description, recommended
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let rawStr = try? single.decode(String.self) {
+            label = rawStr
+            detail = ""
+            recommended = false
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        label = (try? c.decode(String.self, forKey: .label))
+            ?? (try? c.decode(String.self, forKey: .title))
+            ?? ""
+        detail = (try? c.decode(String.self, forKey: .detail))
+            ?? (try? c.decode(String.self, forKey: .desc))
+            ?? (try? c.decode(String.self, forKey: .description))
+            ?? ""
+        recommended = (try? c.decode(Bool.self, forKey: .recommended)) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(label, forKey: .label)
+        try c.encode(detail, forKey: .detail)
+        try c.encode(recommended, forKey: .recommended)
+    }
+
+    init(label: String, detail: String = "", recommended: Bool = false) {
+        self.label = label
+        self.detail = detail
+        self.recommended = recommended
+    }
+}
+
+struct QuestionPromptItem: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var question: String
+    var context: String
+    var options: [QuestionOptionItem]
+    var allowFreeform: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, question, prompt, title, context, summary, options
+        case allowFreeform = "allow_freeform"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        question = (try? c.decode(String.self, forKey: .question))
+            ?? (try? c.decode(String.self, forKey: .prompt))
+            ?? (try? c.decode(String.self, forKey: .title))
+            ?? ""
+        context = (try? c.decode(String.self, forKey: .context))
+            ?? (try? c.decode(String.self, forKey: .summary))
+            ?? ""
+        options = ((try? c.decode([QuestionOptionItem].self, forKey: .options)) ?? [])
+            .filter { !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        allowFreeform = (try? c.decode(Bool.self, forKey: .allowFreeform)) ?? true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(question, forKey: .question)
+        try c.encode(context, forKey: .context)
+        try c.encode(options, forKey: .options)
+        try c.encode(allowFreeform, forKey: .allowFreeform)
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        question: String,
+        context: String = "",
+        options: [QuestionOptionItem] = [],
+        allowFreeform: Bool = true
+    ) {
+        self.id = id
+        self.question = question
+        self.context = context
+        self.options = options
+        self.allowFreeform = allowFreeform
+    }
+}
+
 struct PendingQuestion: Codable, Equatable, Hashable, Sendable {
     var id: String
     var prompt: String
+    var context: String
+    var optionItems: [QuestionOptionItem]
     var options: [String]
+    var questions: [QuestionPromptItem]
+    var allowFreeform: Bool
+    var category: String
+    var risk: String
     var created: Int
 
     enum CodingKeys: String, CodingKey {
-        case id, prompt, question, options, created
+        case id, prompt, question, context, summary, options, questions, category, risk, created
+        case allowFreeform = "allow_freeform"
     }
 
     init(from decoder: Decoder) throws {
@@ -600,7 +721,33 @@ struct PendingQuestion: Codable, Equatable, Hashable, Sendable {
         prompt = (try? c.decode(String.self, forKey: .prompt))
             ?? (try? c.decode(String.self, forKey: .question))
             ?? ""
-        options = (try? c.decode([String].self, forKey: .options)) ?? []
+        context = (try? c.decode(String.self, forKey: .context))
+            ?? (try? c.decode(String.self, forKey: .summary))
+            ?? ""
+        let decodedOpts = ((try? c.decode([QuestionOptionItem].self, forKey: .options)) ?? [])
+            .filter { !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        optionItems = decodedOpts
+        options = decodedOpts.map(\.label)
+        let decodedQs = ((try? c.decode([QuestionPromptItem].self, forKey: .questions)) ?? [])
+            .filter { !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !decodedQs.isEmpty {
+            questions = decodedQs
+        } else if !prompt.isEmpty {
+            questions = [
+                QuestionPromptItem(
+                    id: "q1",
+                    question: prompt,
+                    context: context,
+                    options: decodedOpts,
+                    allowFreeform: (try? c.decode(Bool.self, forKey: .allowFreeform)) ?? true
+                )
+            ]
+        } else {
+            questions = []
+        }
+        allowFreeform = (try? c.decode(Bool.self, forKey: .allowFreeform)) ?? true
+        category = (try? c.decode(String.self, forKey: .category)) ?? ""
+        risk = (try? c.decode(String.self, forKey: .risk)) ?? ""
         created = (try? c.decode(Int.self, forKey: .created)) ?? 0
     }
 
@@ -608,8 +755,368 @@ struct PendingQuestion: Codable, Equatable, Hashable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(prompt, forKey: .prompt)
-        try c.encode(options, forKey: .options)
+        try c.encode(context, forKey: .context)
+        try c.encode(optionItems, forKey: .options)
+        try c.encode(questions, forKey: .questions)
+        try c.encode(allowFreeform, forKey: .allowFreeform)
+        try c.encode(category, forKey: .category)
+        try c.encode(risk, forKey: .risk)
         try c.encode(created, forKey: .created)
+    }
+}
+
+// MARK: - Smart Work Tracks & Code Changes
+
+enum WorkTrackStateHelper {
+    static func isOpen(_ state: String) -> Bool {
+        state != "done" && state != "cancelled"
+    }
+
+    static func sortOrder(_ state: String) -> Int {
+        switch state {
+        case "waiting_me": return 0
+        case "active": return 1
+        case "hold": return 2
+        case "waiting_ext": return 3
+        case "done": return 4
+        case "cancelled": return 5
+        default: return 9
+        }
+    }
+
+    static func displayLabel(state: String, hostStatus: String) -> String {
+        switch state {
+        case "waiting_me": return "待我处理"
+        case "active":
+            let hs = hostStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return (hs == "running" || hs == "queued") ? "推进中" : "待续做"
+        case "hold": return "已暂缓"
+        case "waiting_ext": return "等待外部"
+        case "done": return "已完成"
+        case "cancelled": return "已取消"
+        default: return "跟进中"
+        }
+    }
+
+    static func tone(state: String) -> SemanticTone {
+        switch state {
+        case "waiting_me": return .warn
+        case "active": return .info
+        case "done": return .ok
+        default: return .neutral
+        }
+    }
+}
+
+struct WorkTrackSummary: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var state: String
+    var hostStatus: String
+    var progressSummary: String
+    var nextAction: String
+    var subtasksTotal: Int
+    var subtasksDone: Int
+    var canAiSelfReview: Bool
+    var snoozeUntil: Int
+    var origin: String
+    var autoReason: String
+    var isForgotten: Bool
+    var revision: Int
+    var updated: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, state, origin, revision, updated
+        case hostStatus = "host_status"
+        case progressSummary = "progress_summary"
+        case nextAction = "next_action"
+        case subtasksTotal = "subtasks_total"
+        case subtasksDone = "subtasks_done"
+        case canAiSelfReview = "can_ai_self_review"
+        case snoozeUntil = "snooze_until"
+        case autoReason = "auto_reason"
+        case isForgotten = "is_forgotten"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        state = (try? c.decode(String.self, forKey: .state)) ?? "active"
+        hostStatus = (try? c.decode(String.self, forKey: .hostStatus)) ?? ""
+        progressSummary = (try? c.decode(String.self, forKey: .progressSummary)) ?? ""
+        nextAction = (try? c.decode(String.self, forKey: .nextAction)) ?? ""
+        subtasksTotal = (try? c.decode(Int.self, forKey: .subtasksTotal)) ?? 0
+        subtasksDone = (try? c.decode(Int.self, forKey: .subtasksDone)) ?? 0
+        canAiSelfReview = (try? c.decode(Bool.self, forKey: .canAiSelfReview)) ?? false
+        snoozeUntil = (try? c.decode(Int.self, forKey: .snoozeUntil)) ?? 0
+        origin = (try? c.decode(String.self, forKey: .origin)) ?? "manual"
+        autoReason = (try? c.decode(String.self, forKey: .autoReason)) ?? ""
+        isForgotten = (try? c.decode(Bool.self, forKey: .isForgotten)) ?? false
+        revision = (try? c.decode(Int.self, forKey: .revision)) ?? 1
+        updated = (try? c.decode(Int.self, forKey: .updated)) ?? 0
+    }
+
+    var isOpen: Bool { WorkTrackStateHelper.isOpen(state) }
+    var isLive: Bool {
+        state == "active" && ["running", "queued"].contains(hostStatus.lowercased())
+    }
+    var displayLabel: String { WorkTrackStateHelper.displayLabel(state: state, hostStatus: hostStatus) }
+    var tone: SemanticTone { WorkTrackStateHelper.tone(state: state) }
+    var shortPreview: String {
+        if !nextAction.isEmpty { return "下一步：\(nextAction)" }
+        return progressSummary
+    }
+}
+
+struct WorkTrackItem: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var title: String
+    var note: String
+    var status: String
+    var linkedKind: String
+    var linkedId: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, note, status
+        case linkedKind = "linked_kind"
+        case linkedId = "linked_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        note = (try? c.decode(String.self, forKey: .note)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? "todo"
+        linkedKind = (try? c.decode(String.self, forKey: .linkedKind)) ?? ""
+        linkedId = (try? c.decode(String.self, forKey: .linkedId)) ?? ""
+    }
+
+    var isDone: Bool { status == "done" }
+}
+
+struct WorkTrackDetail: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var entityKind: String
+    var entityId: String
+    var state: String
+    var hostStatus: String
+    var progressSummary: String
+    var nextAction: String
+    var autoReason: String
+    var origin: String
+    var snoozeUntil: Int
+    var revision: Int
+    var subtasksTotal: Int
+    var subtasksDone: Int
+    var canAiSelfReview: Bool
+    var items: [WorkTrackItem]
+
+    enum CodingKeys: String, CodingKey {
+        case id, state, origin, revision, items
+        case entityKind = "entity_kind"
+        case entityId = "entity_id"
+        case hostStatus = "host_status"
+        case progressSummary = "progress_summary"
+        case nextAction = "next_action"
+        case autoReason = "auto_reason"
+        case snoozeUntil = "snooze_until"
+        case subtasksTotal = "subtasks_total"
+        case subtasksDone = "subtasks_done"
+        case canAiSelfReview = "can_ai_self_review"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        entityKind = (try? c.decode(String.self, forKey: .entityKind)) ?? "task"
+        entityId = (try? c.decode(String.self, forKey: .entityId)) ?? ""
+        state = (try? c.decode(String.self, forKey: .state)) ?? "active"
+        hostStatus = (try? c.decode(String.self, forKey: .hostStatus)) ?? ""
+        progressSummary = (try? c.decode(String.self, forKey: .progressSummary)) ?? ""
+        nextAction = (try? c.decode(String.self, forKey: .nextAction)) ?? ""
+        autoReason = (try? c.decode(String.self, forKey: .autoReason)) ?? ""
+        origin = (try? c.decode(String.self, forKey: .origin)) ?? "manual"
+        snoozeUntil = (try? c.decode(Int.self, forKey: .snoozeUntil)) ?? 0
+        revision = (try? c.decode(Int.self, forKey: .revision)) ?? 1
+        subtasksTotal = (try? c.decode(Int.self, forKey: .subtasksTotal)) ?? 0
+        subtasksDone = (try? c.decode(Int.self, forKey: .subtasksDone)) ?? 0
+        canAiSelfReview = (try? c.decode(Bool.self, forKey: .canAiSelfReview)) ?? false
+        items = (try? c.decode([WorkTrackItem].self, forKey: .items)) ?? []
+    }
+
+    var isOpen: Bool { WorkTrackStateHelper.isOpen(state) }
+    var isLive: Bool {
+        state == "active" && ["running", "queued"].contains(hostStatus.lowercased())
+    }
+    var displayLabel: String { WorkTrackStateHelper.displayLabel(state: state, hostStatus: hostStatus) }
+    var tone: SemanticTone { WorkTrackStateHelper.tone(state: state) }
+    var canShowAiSelfReviewButton: Bool {
+        entityKind == "task" && state == "active" && !isLive
+    }
+}
+
+struct TaskTurnChangeSummary: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var round: Int
+    var branch: String
+    var filesCount: Int
+    var added: Int
+    var removed: Int
+    var truncated: Bool
+    var updated: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, round, branch, added, removed, truncated, updated
+        case filesCount = "files_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        round = (try? c.decode(Int.self, forKey: .round)) ?? 1
+        id = (try? c.decode(String.self, forKey: .id)) ?? "r-\(round)"
+        branch = (try? c.decode(String.self, forKey: .branch)) ?? ""
+        filesCount = (try? c.decode(Int.self, forKey: .filesCount)) ?? 0
+        added = (try? c.decode(Int.self, forKey: .added)) ?? 0
+        removed = (try? c.decode(Int.self, forKey: .removed)) ?? 0
+        truncated = (try? c.decode(Bool.self, forKey: .truncated)) ?? false
+        updated = (try? c.decode(Int.self, forKey: .updated)) ?? 0
+    }
+}
+
+struct CodeDiffLine: Codable, Equatable, Sendable {
+    var type: String
+    var oldNo: Int?
+    var newNo: Int?
+    var text: String
+
+    enum CodingKeys: String, CodingKey {
+        case type, text
+        case oldNo = "old_no"
+        case newNo = "new_no"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = (try? c.decode(String.self, forKey: .type)) ?? "ctx"
+        oldNo = try? c.decodeIfPresent(Int.self, forKey: .oldNo)
+        newNo = try? c.decodeIfPresent(Int.self, forKey: .newNo)
+        text = (try? c.decode(String.self, forKey: .text)) ?? ""
+    }
+}
+
+struct CodeDiffHunk: Codable, Equatable, Sendable {
+    var header: String
+    var heading: String
+    var oldStart: Int
+    var newStart: Int
+    var lines: [CodeDiffLine]
+
+    enum CodingKeys: String, CodingKey {
+        case header, heading, lines
+        case oldStart = "old_start"
+        case newStart = "new_start"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        header = (try? c.decode(String.self, forKey: .header)) ?? ""
+        heading = (try? c.decode(String.self, forKey: .heading)) ?? ""
+        oldStart = (try? c.decode(Int.self, forKey: .oldStart)) ?? 1
+        newStart = (try? c.decode(Int.self, forKey: .newStart)) ?? 1
+        lines = (try? c.decode([CodeDiffLine].self, forKey: .lines)) ?? []
+    }
+}
+
+struct CodeChangeFile: Codable, Identifiable, Equatable, Sendable {
+    var id: String { path }
+    var path: String
+    var name: String
+    var dir: String
+    var status: String
+    var added: Int
+    var removed: Int
+    var binary: Bool
+    var oldPath: String
+    var truncated: Bool
+    var hunks: [CodeDiffHunk]
+
+    enum CodingKeys: String, CodingKey {
+        case path, name, dir, status, added, removed, binary, truncated, hunks
+        case oldPath = "old_path"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = (try? c.decode(String.self, forKey: .path)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? path
+        dir = (try? c.decode(String.self, forKey: .dir)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? "M"
+        added = (try? c.decode(Int.self, forKey: .added)) ?? 0
+        removed = (try? c.decode(Int.self, forKey: .removed)) ?? 0
+        binary = (try? c.decode(Bool.self, forKey: .binary)) ?? false
+        oldPath = (try? c.decode(String.self, forKey: .oldPath)) ?? ""
+        truncated = (try? c.decode(Bool.self, forKey: .truncated)) ?? false
+        hunks = (try? c.decode([CodeDiffHunk].self, forKey: .hunks)) ?? []
+    }
+}
+
+struct CodeChangeReview: Codable, Sendable {
+    var branch: String
+    var filesCount: Int
+    var added: Int
+    var removed: Int
+    var truncated: Bool
+    var rounds: [TaskTurnChangeSummary]
+    var files: [CodeChangeFile]
+
+    enum CodingKeys: String, CodingKey {
+        case branch, added, removed, truncated, rounds, files
+        case filesCount = "files_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        branch = (try? c.decode(String.self, forKey: .branch)) ?? ""
+        filesCount = (try? c.decode(Int.self, forKey: .filesCount)) ?? 0
+        added = (try? c.decode(Int.self, forKey: .added)) ?? 0
+        removed = (try? c.decode(Int.self, forKey: .removed)) ?? 0
+        truncated = (try? c.decode(Bool.self, forKey: .truncated)) ?? false
+        rounds = (try? c.decode([TaskTurnChangeSummary].self, forKey: .rounds)) ?? []
+        files = (try? c.decode([CodeChangeFile].self, forKey: .files)) ?? []
+    }
+}
+
+struct LineGitStatus: Codable, Equatable, Sendable {
+    var isGit: Bool
+    var branch: String
+    var dirty: Bool
+    var dirtyCount: Int
+    var diffFiles: Int
+    var diffAdded: Int
+    var diffRemoved: Int
+    var ahead: Int
+    var behind: Int
+
+    enum CodingKeys: String, CodingKey {
+        case branch, dirty, ahead, behind
+        case isGit = "is_git"
+        case dirtyCount = "dirty_count"
+        case diffFiles = "diff_files"
+        case diffAdded = "diff_added"
+        case diffRemoved = "diff_removed"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isGit = (try? c.decode(Bool.self, forKey: .isGit)) ?? false
+        branch = (try? c.decode(String.self, forKey: .branch)) ?? ""
+        dirty = (try? c.decode(Bool.self, forKey: .dirty)) ?? false
+        dirtyCount = (try? c.decode(Int.self, forKey: .dirtyCount)) ?? 0
+        diffFiles = (try? c.decode(Int.self, forKey: .diffFiles)) ?? 0
+        diffAdded = (try? c.decode(Int.self, forKey: .diffAdded)) ?? 0
+        diffRemoved = (try? c.decode(Int.self, forKey: .diffRemoved)) ?? 0
+        ahead = (try? c.decode(Int.self, forKey: .ahead)) ?? 0
+        behind = (try? c.decode(Int.self, forKey: .behind)) ?? 0
     }
 }
 
@@ -703,9 +1210,10 @@ struct TaskSummary: Codable, Identifiable, Equatable, Hashable, Sendable {
     var plan: TaskPlan?
     var pendingQuestion: PendingQuestion?
     var queuedMessages: [QueuedMessage]
+    var track: WorkTrackSummary?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, line, status, reason, priority, revision, created, updated, flow, agent, plan
+        case id, title, line, status, reason, priority, revision, created, updated, flow, agent, plan, track
         case currentTitle = "current_title"
         case runStartedAt = "run_started_at"
         case deliveredAt = "delivered_at"
@@ -756,6 +1264,7 @@ struct TaskSummary: Codable, Identifiable, Equatable, Hashable, Sendable {
         plan = try? c.decode(TaskPlan.self, forKey: .plan)
         pendingQuestion = try? c.decode(PendingQuestion.self, forKey: .pendingQuestion)
         queuedMessages = (try? c.decode([QueuedMessage].self, forKey: .queuedMessages)) ?? []
+        track = try? c.decode(WorkTrackSummary.self, forKey: .track)
     }
 
     var isArchived: Bool { archivedAt > 0 }
@@ -919,6 +1428,8 @@ struct TaskDetail: Codable, Identifiable, Sendable {
     var pendingQuestion: PendingQuestion?
     var queuedMessages: [QueuedMessage]
     var liveActivity: LiveActivity?
+    var trackDetail: WorkTrackDetail?
+    var turnChanges: [TaskTurnChangeSummary]
 
     enum CodingKeys: String, CodingKey {
         case id, title, body, criteria, line, status, reason, priority, revision, flow, agent
@@ -932,6 +1443,8 @@ struct TaskDetail: Codable, Identifiable, Sendable {
         case pendingQuestion = "pending_question"
         case queuedMessages = "queued_messages"
         case liveActivity = "live_activity"
+        case trackDetail = "track_detail"
+        case turnChanges = "turn_changes"
     }
 
     init(from decoder: Decoder) throws {
@@ -965,6 +1478,8 @@ struct TaskDetail: Codable, Identifiable, Sendable {
         pendingQuestion = try? c.decode(PendingQuestion.self, forKey: .pendingQuestion)
         queuedMessages = (try? c.decode([QueuedMessage].self, forKey: .queuedMessages)) ?? []
         liveActivity = try? c.decode(LiveActivity.self, forKey: .liveActivity)
+        trackDetail = try? c.decode(WorkTrackDetail.self, forKey: .trackDetail)
+        turnChanges = (try? c.decode([TaskTurnChangeSummary].self, forKey: .turnChanges)) ?? []
     }
 
     var isRunning: Bool { ["queued", "running", "publishing"].contains(status) }
@@ -1161,9 +1676,10 @@ struct AgentThreadSummary: Codable, Identifiable, Equatable, Hashable, Sendable 
     var pinnedAt: Int
     var msgCount: Int
     var lastExcerpt: String
+    var track: WorkTrackSummary?
 
     enum CodingKeys: String, CodingKey {
-        case id, line, title, model, updated, created
+        case id, line, title, model, updated, created, track
         case execAgent = "exec_agent"
         case archivedAt = "archived_at"
         case pinnedAt = "pinned_at"
@@ -1184,6 +1700,7 @@ struct AgentThreadSummary: Codable, Identifiable, Equatable, Hashable, Sendable 
         pinnedAt = (try? c.decode(Int.self, forKey: .pinnedAt)) ?? 0
         msgCount = (try? c.decode(Int.self, forKey: .msgCount)) ?? 0
         lastExcerpt = (try? c.decode(String.self, forKey: .lastExcerpt)) ?? ""
+        track = try? c.decode(WorkTrackSummary.self, forKey: .track)
     }
 }
 
@@ -1194,10 +1711,12 @@ struct AgentThreadDetail: Codable, Identifiable, Sendable {
     var model: String
     var execAgent: String
     var messages: [AgentMessage]
+    var trackDetail: WorkTrackDetail?
 
     enum CodingKeys: String, CodingKey {
         case id, line, title, model, messages
         case execAgent = "exec_agent"
+        case trackDetail = "track_detail"
     }
 
     init(from decoder: Decoder) throws {
@@ -1208,15 +1727,25 @@ struct AgentThreadDetail: Codable, Identifiable, Sendable {
         model = (try? c.decode(String.self, forKey: .model)) ?? ""
         execAgent = (try? c.decode(String.self, forKey: .execAgent)) ?? ""
         messages = (try? c.decode([AgentMessage].self, forKey: .messages)) ?? []
+        trackDetail = try? c.decode(WorkTrackDetail.self, forKey: .trackDetail)
     }
 
-    init(id: String = "", line: String = "", title: String = "新会话", model: String = "", execAgent: String = "", messages: [AgentMessage] = []) {
+    init(
+        id: String = "",
+        line: String = "",
+        title: String = "新会话",
+        model: String = "",
+        execAgent: String = "",
+        messages: [AgentMessage] = [],
+        trackDetail: WorkTrackDetail? = nil
+    ) {
         self.id = id
         self.line = line
         self.title = title
         self.model = model
         self.execAgent = execAgent
         self.messages = messages
+        self.trackDetail = trackDetail
     }
 }
 

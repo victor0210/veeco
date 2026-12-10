@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.metadata
 import importlib.util
@@ -27,6 +28,7 @@ def sdk_available() -> bool:
         return False
 
 
+@functools.lru_cache(maxsize=1)
 def sdk_version() -> str:
     """Return the installed `google-antigravity` package version or empty string."""
     try:

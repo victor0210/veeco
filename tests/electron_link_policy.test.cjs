@@ -44,9 +44,10 @@ test('Main workbench URL vs artifact/external URL classification', () => {
   assert.equal(isWorkbenchDownloadUrl('https://evil.example/api?download=1', BASE), false);
 });
 
-test('Main window open & navigation handlers route external links outside and block popups', () => {
-  assert.equal(classifyMainWindowOpen('https://docs.anthropic.com/', BASE), 'external');
-  assert.equal(classifyMainWindowOpen('http://127.0.0.1:8765/api/tasks/t1/artifacts/out.html', BASE), 'external');
+test('Main window open & navigation handlers default http(s) links to right-side embedded browser and exempt downloads/mailto', () => {
+  assert.equal(classifyMainWindowOpen('https://docs.anthropic.com/', BASE), 'embedded');
+  assert.equal(classifyMainWindowOpen('http://127.0.0.1:8765/api/tasks/t1/artifacts/out.html', BASE), 'embedded');
+  assert.equal(classifyMainWindowOpen('http://127.0.0.1:8765/api/attachments/a1?download=1', BASE), 'download');
   assert.equal(classifyMainWindowOpen('mailto:hi@example.com', BASE), 'external');
   assert.equal(classifyMainWindowOpen('http://127.0.0.1:8765/?veeco_shell=1', BASE), 'workbench');
   assert.equal(classifyMainWindowOpen('javascript:alert(1)', BASE), 'deny');
@@ -54,24 +55,29 @@ test('Main window open & navigation handlers route external links outside and bl
 
   assert.equal(classifyMainWindowNavigation('http://127.0.0.1:8765/?veeco_shell=1', BASE), 'allow');
   assert.equal(classifyMainWindowNavigation('http://127.0.0.1:8765/api/attachments/x?download=1', BASE), 'allow');
-  assert.equal(classifyMainWindowNavigation('https://github.com/victor0210/veeco', BASE), 'external');
+  assert.equal(classifyMainWindowNavigation('https://github.com/victor0210/veeco', BASE), 'embedded');
+  assert.equal(classifyMainWindowNavigation('mailto:hi@example.com', BASE), 'external');
   assert.equal(classifyMainWindowNavigation('file:///tmp/x.html', BASE), 'deny');
 });
 
-test('Context menu spec offers default external + right-side embedded browser + copy for links', () => {
+test('Context menu spec prioritizes right-side embedded browser, then external browser + copy', () => {
   const extMenu = buildMainContextMenuSpec({ linkURL: 'https://docs.anthropic.com/en/docs' }, BASE);
   assert.deepEqual(
     extMenu.map(i => [i.id, i.label]),
     [
-      ['open-external', '在系统默认浏览器打开'],
       ['open-embedded', '在右侧内置浏览器打开'],
+      ['open-external', '在系统默认浏览器打开'],
       ['copy-link', '复制链接地址'],
     ],
   );
 
-  // Local artifact HTML links should also allow opening in right-side embedded browser
+  // Local artifact HTML links should also allow opening in right-side embedded browser first
   const artMenu = buildMainContextMenuSpec({ linkURL: 'http://127.0.0.1:8765/api/tasks/t1/artifacts/a.html' }, BASE);
-  assert.equal(artMenu.some(i => i.id === 'open-embedded'), true);
+  assert.equal(artMenu[0]?.id, 'open-embedded');
+
+  // Download links should NOT offer embedded browser preview
+  const dlMenu = buildMainContextMenuSpec({ linkURL: 'http://127.0.0.1:8765/api/attachments/a1?download=1' }, BASE);
+  assert.deepEqual(dlMenu.map(i => i.id), ['open-external', 'copy-link']);
 
   // mailto: links open externally or copy, never in embedded browser
   const mailMenu = buildMainContextMenuSpec({ linkURL: 'mailto:hello@veeco.ai' }, BASE);
@@ -97,7 +103,7 @@ test('Context menu spec offers default external + right-side embedded browser + 
   assert.deepEqual(buildMainContextMenuSpec({}, BASE), []);
 });
 
-test('Electron packaging and wiring contract includes link_policy and open-in-browser IPC', () => {
+test('Electron packaging and wiring contract includes link_policy, embedded routing, and open-in-browser IPC', () => {
   const root = path.resolve(__dirname, '..');
   const mainJs = fs.readFileSync(path.join(root, 'desktop/electron/main.js'), 'utf8');
   const preloadJs = fs.readFileSync(path.join(root, 'desktop/electron/preload.js'), 'utf8');
@@ -107,6 +113,9 @@ test('Electron packaging and wiring contract includes link_policy and open-in-br
   assert.match(mainJs, /require\(['"]\.\/link_policy['"]\)/);
   assert.match(mainJs, /attachMainWindowLinkHandlers\(mainWin\)/);
   assert.match(mainJs, /setWindowOpenHandler/);
+  assert.match(mainJs, /action === 'embedded'/);
+  assert.match(mainJs, /action === 'download'/);
+  assert.match(mainJs, /disposition !== 'background-tab'/);
   assert.match(mainJs, /veeco:open-in-browser/);
   assert.match(mainJs, /params\.reuseBlank/);
   assert.match(preloadJs, /veeco:open-in-browser/);

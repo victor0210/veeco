@@ -27,8 +27,9 @@ make setup
 
 | 分支类型 | 命名正则 / 规范 | 生命周期 | 切出基准 | 合入去向与合并方式 |
 | --- | --- | --- | --- | --- |
-| **受保护主干** | `master` | 永久 | — | 仅接受 PR 合入；永远可编译、全测试通过、可发布；本地 `pre-commit` / `pre-push` 默认拦截直改与直推 |
-| **日常功能 / 修复** | `<type>/<scope>-<slug>`（`feat`/`fix`/`ui`/`perf`/`refactor`/`test`/`docs`/`chore`/`ci`） | 1–3 天 | `origin/master` | **Squash and merge** -> `master`，合后自动删分支 |
+| **受保护主干** | `master` | 永久 | — | 仅接受发版前人工审查合入或 PR 合入；永远可编译、全测试通过、可发布；本地 `pre-commit` / `pre-push` 默认拦截直改与直推 |
+| **PC 统一本地集测** | `dev/pc` | 本地长期 | `master` | 纯本地 PC 端（Web/后端/Electron）统一开发与真实数据联测分支；主仓日常运行于此分支；`pre-push` 默认拦截误推远端（仅 `VEECO_ALLOW_DEV_PUSH=1` 放行备份）；发版前由用户手动审查合入 `master` |
+| **日常功能 / 修复** | `<type>/<scope>-<slug>`（`feat`/`fix`/`ui`/`perf`/`refactor`/`test`/`docs`/`chore`/`ci`） | 1–3 天 | `dev/pc`（若存在）或 `origin/master` | 本地可通过 `make wt-land` 汇入 `dev/pc` 联测（保留 Worktree）；正式合入 `master` 走 **Squash and merge** |
 | **发版稳定（可选）** | `release/vX.Y.Z` | 1–2 天 | `origin/master` | 仅收发版前 Bugfix、`bump-version`、`CHANGELOG`；**Merge commit** 回合 `master` 后打 Tag |
 | **线上紧急热修** | `hotfix/vX.Y.Z-<slug>` | 数小时 | 线上故障 Tag（如 `v0.1.2`） | 验证后打补丁 Tag（`v0.1.3`），发布后开 PR **Merge commit** 回合 `master` |
 
@@ -43,7 +44,7 @@ make setup
    make wt-new BRANCH=feat/<scope>-<slug>
    # 等价于 bash scripts/wt.sh new feat/<scope>-<slug>
    ```
-   自动拉齐 `origin/master`、校验分支名、确认 `.githooks` 激活，并输出该 Worktree 的确定性隔离运行参数。
+   自动拉齐 `origin/master`、校验分支名、确认 `.githooks` 激活（若本地存在 `dev/pc` 且未显式指定 `BASE`，默认基于 `dev/pc` 切出，否则基于 `origin/master`），并输出该 Worktree 的确定性隔离运行参数。
 2. **多 Worktree 并行运行时与浏览器池隔离**：
    非主仓调试必须避开默认 `8765`/`8766`、`.runtime/` 与默认浏览器池端口（`9300–9304`），直接运行 `make wt-env` 给出的隔离命令（注入 `APLIOT_BROWSER_PORT_OFFSET`、独立 `--port` 与 `../veeco-worktrees/.data/<slug>`）：
    ```bash
@@ -53,16 +54,28 @@ make setup
    APLIOT_BROWSER_PORT_OFFSET=100 \
      python3 app.py serve --port 8772 --data ../veeco-worktrees/.data/feat-ui-picker-fix
    ```
-3. **巡检与安全清理**：
+3. **汇入本地 `dev/pc`、巡检与按需清理**：
    ```bash
-   make wt-list              # 查看所有 Worktree 的脏净、领先/落后与合入状态
-   make wt-clean             # 默认 dry-run 预览可清理项
-   make wt-clean APPLY=1     # 仅安全清理干净且已合入的 Worktree 与分支（绝不强删未合入分支）
+   make wt-land BRANCH=ui/artifact-thumb-lightbox   # 合并到主仓本地 dev/pc（默认保留原 Worktree 不删除）
+   make wt-list                                     # 查看所有 Worktree 的脏净、领先/落后、merged / in-dev/pc 状态
+   make wt-clean                                    # 默认 dry-run 预览已合入 master 的可清理项（不删 dev/pc 及仅合入 dev/pc 的 Worktree）
+   make wt-clean APPLY=1                            # 仅在需要时显式清理干净且已合入 master 的 Worktree（绝不强删未合入分支）
    ```
 4. **防误覆盖与热点源码协调**：
    - 禁止在未确认归属时执行 `git checkout -- .`、`git reset --hard` 或全量 `git add -A`。
    - 涉及高频冲突源码（`workbench/store.py`、`workbench/server.py`、`static/views.js`、`static/app.js`、`static/app.css`）的跨层需求，按「Schema/后端契约（向后兼容） -> 前端消费」拆分为小 PR，尽量 24 小时内评审合入。
    - **零冲突工程日志**：严禁向只读归档 `docs/engineering-logs/archive-2026-11-12.md` 追加内容；每个 PR 的关键取舍与踩坑在 `docs/engineering-logs/YYYY-MM/YYYYMMDD-<slug>.md` 新建独立碎片文件。
+
+### 2.3 PC 端统一本地开发测试分支（`dev/pc`）与发版手工回合
+
+为兼顾「用本机真实 `.runtime/` 会话与 Electron 桌面端一体化狗粮测试」与「`master` 始终洁净可发布」，PC 端引入纯本地集测分支 `dev/pc`：
+
+1. **主仓常驻 `dev/pc`**：本地主目录可常驻 `dev/pc` 运行 `python3 app.py serve`（`127.0.0.1:8765`）与 `Veeco.app`，所有已通过 `verify.sh --ci` 的 PC 端改动汇入 `dev/pc` 后即可在同一窗口用真实历史数据叠加验证。
+2. **双模式开发**：
+   - **多 Agent / 并行任务（默认）**：各任务仍在独立 Worktree 开发并跑绿，再经 `make wt-land BRANCH=<branch>` 合并到 `dev/pc`（不强制删除 Worktree），避免并发改写同一目录互相踩踏。
+   - **单线指定统一开发**：当用户明确指定「统一在本地 `dev/pc` 开发」时，允许直接在主仓 `dev/pc` 上开展单线开发与小步实名 Conventional Commit（`.githooks/pre-commit` 已放行 `dev/pc`，继续严拦截 `master`/`main`）。
+3. **真实库安全护栏**：主仓跑 `dev/pc` 时直接读写生产 `.runtime/workbench.sqlite3`，任何改动都必须严守 `VEECO-COLLAB-003`（SQLite 仅增量向后兼容迁移），保证随时切回 `master` 无损启动。
+4. **纯本地与手工发版回合**：`.githooks/pre-push` 默认拦截推送 `dev/pc` 到远端（防止未整理测试历史污染远端；确需远端备份时使用 `VEECO_ALLOW_DEV_PUSH=1` 显式放行）。准备发版时由用户通过 `git log master..dev/pc` 审查待发清单（不想要的单点改动直接 `git revert`），再手动合入 `master`、执行 `make release-check` 并打 Tag 发布。
 
 ---
 
@@ -107,7 +120,7 @@ make setup
 | --- | --- | --- | --- |
 | `pre-commit` | 每次 `git commit` | 禁主干提交 + `scripts/verify.sh --staged` | 拦截直接提交 `master`/`main`（仅 `VEECO_ALLOW_MASTER_COMMIT=1` 应急放行）、禁止文件/密钥/个人路径、暂存 `.py`/`.js`/`.mjs` 语法、diff 内联 `style=` / `data:` / `blob:` / 裸 `<select>`、版本与白名单一致性 |
 | `commit-msg` | 每次 `git commit` | `.githooks/commit-msg` | 强制 Conventional Commits 格式 |
-| `pre-push` | 每次 `git push` | 禁推主干 + 分支名校验 + `scripts/verify.sh --quick` | 拦截直推 `master`/`main`（仅 `VEECO_ALLOW_MASTER_PUSH=1` 应急放行）、分支名正则校验、全仓递归 Python 语法 + 前端/Electron/扩展/云中继 JS/MJS 语法 + 全仓卫生/白名单/Skill 软链 + `weekly_preview.test.cjs` & `relay.test.mjs` |
+| `pre-push` | 每次 `git push` | 禁推主干 + 禁误推本地 `dev/pc` + 分支名校验 + `scripts/verify.sh --quick` | 拦截直推 `master`/`main`（仅 `VEECO_ALLOW_MASTER_PUSH=1` 应急放行）、拦截误推纯本地 `dev/pc`（仅 `VEECO_ALLOW_DEV_PUSH=1` 备份放行）、分支名正则校验、全仓递归 Python 语法 + 前端/Electron/扩展/云中继 JS/MJS 语法 + 全仓卫生/白名单/Skill 软链 + `weekly_preview.test.cjs` & `relay.test.mjs` |
 | GitHub Actions `CI` | `push` & `pull_request` | `concurrency` + `verify` + `pr-title` + `pr-governance` | 上述全部 + diff 级 CSP/裸 `<select>` 检查 + 全量 Python `unittest` + PR 标题格式 + PR `L0–L3` 风险分级与高危路径护栏 |
 
 > 严禁常规开发中使用 `--no-verify` 绕过本地钩子；所有钩子均保留显式应急环境变量用于紧急 `git revert` 或维护者发布。

@@ -196,7 +196,7 @@ function renderSkillRowHtml(it) {
 
 function renderSkillsListHtml() {
   if (skillsState.loading && !skillsState.loaded) {
-    return `<div class="sk-state-card"><span>正在扫描本机与项目 Skill 目录…</span></div>`;
+    return `<div class="sk-state-card is-loading"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在扫描本机与项目 Skill 目录…</span></div>`;
   }
   if (skillsState.error && !skillsState.loaded) {
     return `<div class="sk-state-card is-error"><span>${esc(skillsState.error)}</span>${button('重试', 'skillrefresh', '', 'btn-sm')}</div>`;

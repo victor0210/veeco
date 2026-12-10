@@ -21,6 +21,7 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
     pid = os.getpid()
     sess_counter = 0
     selected_model = "gemini-4-neon-high"
+    bad_thought_calls = 0
 
     def send(obj):
         sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
@@ -54,6 +55,7 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
                             {{"modelId": "gemini-4-neon-high", "name": "Neon High"}},
                             {{"modelId": "gemini-4-neon-low", "name": "Neon Low"}},
                             {{"modelId": "gemini-4-hydrogen-low", "name": "Hydrogen Low"}},
+                            {{"modelId": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"}},
                         ],
                     }},
                 }},
@@ -62,19 +64,68 @@ FAKE_ACP_SCRIPT = textwrap.dedent(f"""\
             selected_model = params.get("modelId") or selected_model
             send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
         elif method == "session/set_config_option":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+            if params.get("configId") == "thought_level" and "orchestrator" in selected_model:
+                bad_thought_calls += 1
+                send({{
+                    "jsonrpc": "2.0", "id": mid,
+                    "error": {{"code": -32602, "message": "Thinking level not offered for Orchestrator"}},
+                }})
+            else:
+                send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
         elif method == "session/close":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
         elif method == "session/prompt":
             sid = params.get("sessionId", "")
             prompt_txt = ((params.get("prompt") or [{{}}])[0]).get("text", "")
+            if "CHECK_ORCH" in prompt_txt:
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"PID={{pid}} MODEL={{selected_model}} BAD_THOUGHT={{bad_thought_calls}}"}}}}}},
+                }})
+                send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+                continue
+            if "STALE_EXECUTOR_ONCE " in prompt_txt:
+                flag_path = prompt_txt.split("STALE_EXECUTOR_ONCE ", 1)[1].strip()
+                if not os.path.exists(flag_path):
+                    with open(flag_path, "w", encoding="utf-8") as fh:
+                        fh.write(str(pid))
+                    send({{
+                        "jsonrpc": "2.0", "method": "session/update",
+                        "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "⚠ failed to construct executor: plan model not specified; you must specify a valid model"}}}}}},
+                    }})
+                    send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+                else:
+                    send({{
+                        "jsonrpc": "2.0", "method": "session/update",
+                        "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"RECOVERED PID={{pid}}"}}}}}},
+                    }})
+                    send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+                continue
+            if "MID_TURN_NET_DROP" in prompt_txt:
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "tool_call", "toolCallId": "c_net", "title": "edit_file", "status": "in_progress"}}}},
+                }})
+                send({{
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "⚠ There was a network issue connecting to the server, please try again."}}}}}},
+                }})
+                send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+                continue
             if "SLOW_CANCEL" in prompt_txt:
                 time.sleep(2.5)
                 send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "cancelled"}}}})
                 continue
             if "PARALLEL_HOLD" in prompt_txt:
+                hold_sec = 0.55
+                for tok in prompt_txt.split():
+                    if tok.startswith("SEC="):
+                        try:
+                            hold_sec = float(tok.split("=", 1)[1])
+                        except ValueError:
+                            pass
                 t_start = time.time()
-                time.sleep(0.55)
+                time.sleep(hold_sec)
                 t_end = time.time()
                 send({{
                     "jsonrpc": "2.0", "method": "session/update",
@@ -294,6 +345,355 @@ class AcpClientTests(unittest.TestCase):
         s2, e2 = _span(r2["text"])
         self.assertLess(max(s1, s2), min(e1, e2), f"Expected overlapping parallel execution: {(s1, e1)} vs {(s2, e2)}")
         self.assertLess(elapsed, 4.5)
+
+    def test_pool_cap_is_unlimited_by_default_and_respects_explicit_override(self):
+        old_workers = os.environ.get("APLIOT_WORKERS")
+        old_override = os.environ.get("APLIOT_AGY_ACP_MAX_WORKERS")
+        try:
+            os.environ.pop("APLIOT_WORKERS", None)
+            os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
+            self.assertIsNone(acp_client._max_pool_workers())
+
+            os.environ["APLIOT_WORKERS"] = "8"
+            self.assertIsNone(acp_client._max_pool_workers())
+
+            os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = "0"
+            self.assertIsNone(acp_client._max_pool_workers())
+
+            os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = "unlimited"
+            self.assertIsNone(acp_client._max_pool_workers())
+
+            os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = "5"
+            self.assertEqual(acp_client._max_pool_workers(), 5)
+
+            os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = "40"
+            self.assertEqual(acp_client._max_pool_workers(), 40)
+        finally:
+            if old_workers is None:
+                os.environ.pop("APLIOT_WORKERS", None)
+            else:
+                os.environ["APLIOT_WORKERS"] = old_workers
+            if old_override is None:
+                os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
+            else:
+                os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = old_override
+
+    def test_twelve_concurrent_main_turns_all_run_in_parallel_without_cap(self):
+        import concurrent.futures, time
+
+        old_workers = os.environ.get("APLIOT_WORKERS")
+        old_override = os.environ.get("APLIOT_AGY_ACP_MAX_WORKERS")
+        try:
+            os.environ.pop("APLIOT_WORKERS", None)
+            os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
+            t0 = time.monotonic()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                futs = [
+                    pool.submit(
+                        acp_client.run_agy_acp_turn,
+                        agy_bin=str(self.bin_path),
+                        tid=f"par12_{i}",
+                        prompt=f"PARALLEL_HOLD SEC=0.60 N={i}",
+                        work_dir=self.tmp.name,
+                        full_local=True,
+                        env=dict(os.environ),
+                    )
+                    for i in range(12)
+                ]
+                results = [f.result(timeout=10) for f in futs]
+            elapsed = time.monotonic() - t0
+            pids = {r["text"].split()[0] for r in results}
+            self.assertEqual(len(pids), 12, f"Expected 12 distinct parallel ACP processes, got {len(pids)}")
+            self.assertLess(elapsed, 6.0)
+        finally:
+            if old_workers is None:
+                os.environ.pop("APLIOT_WORKERS", None)
+            else:
+                os.environ["APLIOT_WORKERS"] = old_workers
+            if old_override is None:
+                os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
+            else:
+                os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = old_override
+
+    def test_reap_expired_workers_closes_idle_and_preserves_fresh(self):
+        import concurrent.futures, time
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(
+                acp_client.run_agy_acp_turn,
+                agy_bin=str(self.bin_path),
+                tid="reap_1",
+                prompt="PARALLEL_HOLD SEC=0.30 A",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+            f2 = pool.submit(
+                acp_client.run_agy_acp_turn,
+                agy_bin=str(self.bin_path),
+                tid="reap_2",
+                prompt="PARALLEL_HOLD SEC=0.30 B",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+            f1.result(timeout=5)
+            f2.result(timeout=5)
+
+        with acp_client._POOL_LOCK:
+            all_workers = [w for bucket in acp_client._POOL.values() for w in bucket]
+            self.assertEqual(len(all_workers), 2)
+            all_workers[0]._last_used = time.monotonic() - (acp_client._idle_ttl_sec() + 60.0)
+            victim = all_workers[0]
+            survivor = all_workers[1]
+
+        reaped = acp_client.reap_expired_workers()
+        self.assertEqual(reaped, 1)
+        self.assertFalse(victim.is_alive())
+        self.assertTrue(survivor.is_alive())
+        self.assertEqual(len(acp_client.pool_status()), 1)
+
+    def test_pool_wait_heartbeats_lease_and_aborts_when_unowned(self):
+        import concurrent.futures, threading, time
+
+        old_override = os.environ.get("APLIOT_AGY_ACP_MAX_WORKERS")
+        try:
+            os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = "1"
+            # Pre-warm 1 worker so timing is deterministic
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path),
+                tid="warm_1",
+                prompt="hello warm",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+            started_a = threading.Event()
+            finished_a = threading.Event()
+
+            def _run_a():
+                started_a.set()
+                try:
+                    return acp_client.run_agy_acp_turn(
+                        agy_bin=str(self.bin_path),
+                        tid="hold_a",
+                        prompt="PARALLEL_HOLD SEC=1.80 A",
+                        work_dir=self.tmp.name,
+                        full_local=True,
+                        env=dict(os.environ),
+                    )
+                finally:
+                    finished_a.set()
+
+            hb_b = []
+            hb_c = []
+            live_c = []
+
+            def _owned_b():
+                hb_b.append(time.monotonic())
+                return len(hb_b) < 2
+
+            def _owned_c():
+                hb_c.append(time.monotonic())
+                return True
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                fa = pool.submit(_run_a)
+                started_a.wait(timeout=2)
+                time.sleep(0.15)
+
+                fb = pool.submit(
+                    acp_client.run_agy_acp_turn,
+                    agy_bin=str(self.bin_path),
+                    tid="wait_abort_b",
+                    prompt="hello B",
+                    work_dir=self.tmp.name,
+                    full_local=True,
+                    env=dict(os.environ),
+                    still_owned=_owned_b,
+                )
+                fc = pool.submit(
+                    acp_client.run_agy_acp_turn,
+                    agy_bin=str(self.bin_path),
+                    tid="wait_ok_c",
+                    prompt="hello C",
+                    work_dir=self.tmp.name,
+                    full_local=True,
+                    env=dict(os.environ),
+                    still_owned=_owned_c,
+                    on_live_update=lambda cur, _buf: live_c.append(cur),
+                )
+
+                with self.assertRaises(Problem) as ctx_b:
+                    fb.result(timeout=4)
+                self.assertEqual(ctx_b.exception.status, 409)
+                # B must exit cleanly while A is still holding the sole worker (after ~1s poll, before 1.8s end)
+                self.assertGreaterEqual(len(hb_b), 2)
+
+                res_a = fa.result(timeout=5)
+                res_c = fc.result(timeout=5)
+            self.assertIn("ECHO=PARALLEL_HOLD SEC=1.80 A", res_a["text"])
+            self.assertIn("ECHO=hello C", res_c["text"])
+            self.assertTrue(res_c["acp_warm"])
+            self.assertGreaterEqual(len(hb_c), 2)
+            self.assertTrue(any("等待空闲 ACP 常驻通道" in ln for ln in live_c))
+        finally:
+            if old_override is None:
+                os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
+            else:
+                os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = old_override
+
+    def test_pool_waiter_takes_first_freed_worker_not_slow_one(self):
+        import concurrent.futures, time
+
+        old_override = os.environ.get("APLIOT_AGY_ACP_MAX_WORKERS")
+        try:
+            os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = "2"
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                f_slow = pool.submit(
+                    acp_client.run_agy_acp_turn,
+                    agy_bin=str(self.bin_path),
+                    tid="slow_1",
+                    prompt="PARALLEL_HOLD SEC=1.80 SLOW",
+                    work_dir=self.tmp.name,
+                    full_local=True,
+                    env=dict(os.environ),
+                )
+                f_fast = pool.submit(
+                    acp_client.run_agy_acp_turn,
+                    agy_bin=str(self.bin_path),
+                    tid="fast_2",
+                    prompt="PARALLEL_HOLD SEC=0.25 FAST",
+                    work_dir=self.tmp.name,
+                    full_local=True,
+                    env=dict(os.environ),
+                )
+                time.sleep(0.10)
+                t_third0 = time.monotonic()
+                f_third = pool.submit(
+                    acp_client.run_agy_acp_turn,
+                    agy_bin=str(self.bin_path),
+                    tid="third_3",
+                    prompt="hello THIRD",
+                    work_dir=self.tmp.name,
+                    full_local=True,
+                    env=dict(os.environ),
+                )
+                r_third = f_third.result(timeout=3)
+                third_elapsed = time.monotonic() - t_third0
+                self.assertFalse(f_slow.done(), "Third task should complete on freed fast worker before slow worker finishes")
+                r_fast = f_fast.result(timeout=3)
+                r_slow = f_slow.result(timeout=5)
+            self.assertEqual(r_third["text"].split()[0], r_fast["text"].split()[0])
+            self.assertNotEqual(r_third["text"].split()[0], r_slow["text"].split()[0])
+            self.assertLess(third_elapsed, 1.75)
+        finally:
+            if old_override is None:
+                os.environ.pop("APLIOT_AGY_ACP_MAX_WORKERS", None)
+            else:
+                os.environ["APLIOT_AGY_ACP_MAX_WORKERS"] = old_override
+
+    def test_codex_checkout_aborts_on_lease_loss_instead_of_deadlocking(self):
+        from workbench import codex_client
+
+        codex_client.shutdown_all()
+        try:
+            primary, _ = codex_client._checkout_client(
+                codex_bin="codex",
+                codex_home="",
+                full_local=True,
+                env={},
+                tid="same_tid",
+                prefer_quick=False,
+            )
+            alt, _ = codex_client._checkout_client(
+                codex_bin="codex",
+                codex_home="",
+                full_local=True,
+                env={},
+                tid="same_tid",
+                prefer_quick=False,
+            )
+            ticks = []
+            try:
+                def _owned():
+                    ticks.append(1)
+                    return len(ticks) < 2
+
+                with self.assertRaises(Problem) as ctx:
+                    codex_client._checkout_client(
+                        codex_bin="codex",
+                        codex_home="",
+                        full_local=True,
+                        env={},
+                        tid="same_tid",
+                        prefer_quick=False,
+                        still_owned=_owned,
+                    )
+                self.assertEqual(ctx.exception.status, 409)
+                self.assertGreaterEqual(len(ticks), 2)
+            finally:
+                alt._turn_lock.release()
+                primary._turn_lock.release()
+        finally:
+            codex_client.shutdown_all()
+
+    def test_orchestrator_repeat_turns_and_inline_fatal_self_heal(self):
+        r1 = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="orch_1",
+            prompt="CHECK_ORCH",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            model="gemini-pro-orchestrator",
+            effort="high",
+        )
+        r2 = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="orch_2",
+            prompt="CHECK_ORCH",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            model="gemini-pro-orchestrator",
+            effort="high",
+        )
+        self.assertIn("MODEL=gemini-pro-orchestrator", r1["text"])
+        self.assertIn("BAD_THOUGHT=0", r1["text"])
+        self.assertIn("MODEL=gemini-pro-orchestrator", r2["text"])
+        self.assertIn("BAD_THOUGHT=0", r2["text"])
+        self.assertEqual(r1["text"].split()[0], r2["text"].split()[0])
+
+        flag_path = Path(self.tmp.name) / "stale_once.flag"
+        stream_evs = []
+        rec = acp_client.run_agy_acp_turn(
+            agy_bin=str(self.bin_path),
+            tid="heal_1",
+            prompt=f"STALE_EXECUTOR_ONCE {flag_path}",
+            work_dir=self.tmp.name,
+            full_local=True,
+            env=dict(os.environ),
+            model="gemini-pro-orchestrator",
+            effort="high",
+            on_stream_event=lambda et, pl: stream_evs.append((et, pl)),
+        )
+        old_pid = flag_path.read_text(encoding="utf-8").strip()
+        self.assertTrue(rec["text"].startswith("RECOVERED PID="))
+        new_pid = rec["text"].split("=", 1)[1].strip()
+        self.assertNotEqual(new_pid, old_pid)
+        self.assertTrue(any(et == "text_reset" for et, _ in stream_evs))
+
+        with self.assertRaises(Problem) as ctx:
+            acp_client.run_agy_acp_turn(
+                agy_bin=str(self.bin_path),
+                tid="net_drop_1",
+                prompt="MID_TURN_NET_DROP",
+                work_dir=self.tmp.name,
+                full_local=True,
+                env=dict(os.environ),
+            )
+        self.assertIn("连接中断", str(ctx.exception))
 
 
 if __name__ == "__main__":

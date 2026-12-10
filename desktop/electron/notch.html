@@ -19,6 +19,7 @@
       --collapsed-badge-w: 126px;
       --expanded-w: 356px;
       --bar-h: 32px;
+      --list-max-h: 368px;
       --run-ink: #9DB3CA;
       --notch-gap: 0px;
       --drawer-h: 0px;
@@ -48,7 +49,6 @@
       cursor: pointer;
       pointer-events: auto;
       transition: width var(--dur-collapse) var(--ease-collapse);
-      will-change: width;
     }
     .island.has-badge:not(.is-expanded) {
       width: var(--collapsed-badge-w);
@@ -187,26 +187,17 @@
       transform-box: fill-box;
       transform-origin: 50% 82%;
     }
-    .island[data-state="idle"] .pet-ambient {
-      animation: qIdle 3.8s ease-in-out infinite;
-    }
     .island[data-state="running"] .pet-ambient {
       animation: qRunFloat 1.5s ease-in-out infinite;
     }
     .island[data-state="attention"] .pet-ambient {
       animation: qAlertTilt 2.3s ease-in-out infinite;
     }
-    .island[data-state="review"] .pet-ambient {
-      animation: qIdle 3.0s ease-in-out infinite;
-    }
     .pet-eyes-normal {
       transform-box: fill-box;
       transform-origin: center;
       opacity: 1;
       transition: opacity 180ms ease;
-    }
-    .island[data-state="idle"] .pet-eyes-normal {
-      animation: qBlink 4.8s ease-in-out infinite;
     }
     .pet-eyes-happy {
       opacity: 0;
@@ -239,8 +230,8 @@
       opacity: 1;
       transform: scale(1) translateY(0px);
     }
-    .pet-acc-tip {
-      animation: qAntennaPulse 1.3s ease-in-out infinite;
+    .pet-acc.is-shown .pet-acc-tip {
+      animation: qAntennaPulse 1.8s ease-in-out infinite;
     }
     @keyframes qIdle {
       0%, 100% { transform: translateY(0px) scale(1, 1); }
@@ -288,8 +279,7 @@
       width: 15px;
       height: 15px;
       border-radius: 50%;
-      border: 1.2px solid rgba(226, 232, 240, 0.22);
-      animation: dialIdleBreathe 3.8s ease-in-out infinite;
+      border: 1.2px solid rgba(226, 232, 240, 0.24);
     }
     .dial-idle-pearl {
       width: 5px;
@@ -320,7 +310,8 @@
     }
     .dial-run-arc {
       transform-origin: 10px 10px;
-      animation: cometOrbit 1.08s cubic-bezier(0.42, 0.14, 0.58, 0.86) infinite;
+      will-change: transform;
+      animation: cometOrbit 1.45s linear infinite;
     }
     .dial-run-core {
       position: absolute;
@@ -329,7 +320,13 @@
       border-radius: 50%;
       background: var(--run-ink);
       box-shadow: 0 0 4px #516173;
-      animation: runCorePulse 1.5s ease-in-out infinite;
+      animation: runCorePulse 2.2s ease-in-out infinite;
+    }
+    .island:not(.is-expanded)[data-state="running"] .pet-ambient {
+      animation-duration: 2.6s;
+    }
+    .island:not(.is-expanded) .dial-run-core {
+      animation: none;
     }
     .dial-run-num {
       position: absolute;
@@ -356,7 +353,6 @@
       justify-content: center;
       align-items: flex-start;
       transition: height var(--dur-collapse) var(--ease-collapse);
-      will-change: height;
     }
     .island.is-expanded .drawer {
       height: var(--drawer-h);
@@ -370,25 +366,20 @@
       flex-direction: column;
       gap: 7px;
       opacity: 0;
-      transform: translateY(-12px) scale(0.96);
+      transform: translateY(-10px) scale(0.97);
       transform-origin: top center;
-      filter: blur(4px);
       pointer-events: none;
       transition:
         opacity 100ms var(--ease-content-out) 0ms,
-        transform 155ms var(--ease-content-out) 0ms,
-        filter 110ms ease-out 0ms;
-      will-change: opacity, transform, filter;
+        transform 155ms var(--ease-content-out) 0ms;
     }
     .island.is-expanded .drawer-inner {
       opacity: 1;
       transform: translateY(0) scale(1);
-      filter: blur(0px);
       pointer-events: auto;
       transition:
         opacity 210ms var(--ease-content-in) 80ms,
-        transform 320ms var(--ease-content-in) 55ms,
-        filter 210ms var(--ease-content-in) 65ms;
+        transform 320ms var(--ease-content-in) 55ms;
     }
     .drawer-sep {
       height: 1px;
@@ -406,8 +397,80 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      max-height: var(--list-max-h);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-right: 1px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+    }
+    .task-list::-webkit-scrollbar {
+      width: 4px;
+    }
+    .task-list::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .task-list::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 99px;
+    }
+    .task-list::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.28);
+    }
+    .task-list.has-scroll-bottom {
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), transparent 100%);
+      mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 18px), transparent 100%);
+    }
+    .task-sec {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .task-sec.is-compact-sec {
+      gap: 3px;
+    }
+    .task-sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 1px 2px 0;
+      font-size: 10px;
+      font-weight: 600;
+      color: #B4B4BC;
+      letter-spacing: 0.01em;
+    }
+    .task-sec-head.is-background-sec {
+      margin-top: 2px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      color: #71717A;
+      font-weight: 500;
+    }
+    .task-sec-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+    .sec-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #71717A;
+    }
+    .sec-dot.is-blocked { background: #EEA29F; }
+    .sec-dot.is-pending { background: #EDC57E; }
+    .sec-dot.is-review { background: #80DDB0; }
+    .sec-dot.is-running { background: #6C7E91; }
+    .sec-count {
+      font-variant-numeric: tabular-nums;
+      color: #71717A;
+      font-weight: 500;
     }
     .task {
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -432,6 +495,92 @@
     .task:active {
       transform: scale(0.985);
     }
+    /* High-priority actionable cards: Takeover / Approval / New Delivery */
+    .task.is-priority {
+      padding: 9px 10px 9px 13px;
+      border-radius: 11px;
+    }
+    .task.is-priority::before {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 99px;
+    }
+    .task.is-blocked {
+      background: rgba(238, 162, 159, 0.11);
+      border-color: rgba(238, 162, 159, 0.28);
+    }
+    .task.is-blocked::before { background: #EEA29F; }
+    .task.is-blocked:hover {
+      background: rgba(238, 162, 159, 0.17);
+      border-color: rgba(238, 162, 159, 0.44);
+    }
+    .task.is-pending {
+      background: rgba(237, 197, 126, 0.10);
+      border-color: rgba(237, 197, 126, 0.25);
+    }
+    .task.is-pending::before { background: #EDC57E; }
+    .task.is-pending:hover {
+      background: rgba(237, 197, 126, 0.16);
+      border-color: rgba(237, 197, 126, 0.42);
+    }
+    .task.is-review {
+      background: rgba(128, 221, 176, 0.10);
+      border-color: rgba(128, 221, 176, 0.26);
+    }
+    .task.is-review::before { background: #80DDB0; }
+    .task.is-review:hover {
+      background: rgba(128, 221, 176, 0.16);
+      border-color: rgba(128, 221, 176, 0.42);
+    }
+    /* Subdued background rows: Running / Queued */
+    .task.is-background {
+      padding: 6px 9px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.028);
+      border-color: rgba(255, 255, 255, 0.045);
+      gap: 7px;
+    }
+    .task.is-background:hover {
+      background: rgba(255, 255, 255, 0.075);
+      border-color: rgba(255, 255, 255, 0.10);
+    }
+    .task.is-background.is-compact {
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.022);
+      border-color: rgba(255, 255, 255, 0.036);
+    }
+    .task.is-background.is-compact:hover {
+      background: rgba(255, 255, 255, 0.07);
+      border-color: rgba(255, 255, 255, 0.09);
+    }
+    .run-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #7C90A6;
+      flex-shrink: 0;
+      animation: runDotPulse 2.2s ease-in-out infinite;
+    }
+    .island:not(.is-expanded) .run-dot {
+      animation: none;
+    }
+    html.is-power-paused * {
+      animation-play-state: paused !important;
+    }
+    .run-dot.is-queued {
+      background: transparent;
+      border: 1.2px solid #71717A;
+      animation: none;
+    }
+    @keyframes runDotPulse {
+      0%, 100% { opacity: 0.42; }
+      50% { opacity: 0.92; }
+    }
     .task-main {
       min-width: 0;
       flex: 1;
@@ -444,6 +593,25 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .task.is-priority .task-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #FAFAFA;
+      letter-spacing: -0.01em;
+    }
+    .task.is-background .task-title {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #D4D4D8;
+    }
+    .task.is-background.is-compact .task-title {
+      font-size: 11px;
+      font-weight: 460;
+      color: #A1A1AA;
+    }
+    .task.is-background:hover .task-title {
+      color: #F4F4F5;
+    }
     .task-sub {
       font-size: 10.5px;
       color: #A1A1AA;
@@ -451,6 +619,31 @@
       text-overflow: ellipsis;
       white-space: nowrap;
       margin-top: 2px;
+    }
+    .task.is-priority .task-sub {
+      color: #D4D4D8;
+      margin-top: 2.5px;
+    }
+    .task.is-background .task-sub {
+      font-size: 10px;
+      color: #71717A;
+      margin-top: 1.5px;
+    }
+    .task-tail {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .task-chev {
+      font-size: 12px;
+      line-height: 1;
+      color: rgba(255, 255, 255, 0.42);
+      transition: transform 140ms ease, color 140ms ease;
+    }
+    .task.is-priority:hover .task-chev {
+      transform: translateX(1.5px);
+      color: rgba(255, 255, 255, 0.85);
     }
     .badge {
       font-size: 10px;
@@ -462,10 +655,41 @@
       font-variant-numeric: tabular-nums;
       flex-shrink: 0;
     }
+    .task.is-priority .badge {
+      font-weight: 600;
+      padding: 2.5px 7px;
+    }
+    .task.is-background .badge {
+      font-size: 9.5px;
+      padding: 1.5px 5.5px;
+      background: rgba(157, 179, 202, 0.08);
+      color: #7C90A6;
+    }
+    .task.is-background .badge.queued {
+      background: rgba(255, 255, 255, 0.05);
+      color: #71717A;
+    }
     .badge.running { color: var(--run-ink); background: #202831; }
     .badge.review { color: #80DDB0; background: #173329; }
     .badge.pending { color: #EDC57E; background: #352A1B; }
     .badge.blocked { color: #EEA29F; background: #382327; }
+    .task-more {
+      width: 100%;
+      border: 1px dashed rgba(255, 255, 255, 0.10);
+      background: rgba(255, 255, 255, 0.025);
+      color: #A1A1AA;
+      font-size: 10.5px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      cursor: pointer;
+      text-align: center;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .task-more:hover {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #F4F4F5;
+    }
     .status-ind .badge {
       font-size: 10.5px;
       font-weight: 600;
@@ -578,7 +802,8 @@
       .pet-acc-tip,
       .dial-idle-ring,
       .dial-run-arc,
-      .dial-run-core {
+      .dial-run-core,
+      .run-dot {
         animation: none;
       }
     }
@@ -691,8 +916,9 @@
     const HOVER_DWELL_MS = 55;
     const COLLAPSE_GRACE_MS = 220;
     const COLLAPSE_ANIM_MS = 250;
-    const MORPH_INTERVAL_MS = 3200;
+    const MORPH_INTERVAL_MS = 14000;
     const MORPH_DURATION_MS = 680;
+    const MORPH_FRAME_MIN_MS = 50;
     const REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     // 8 distinct Q-cute forms sharing exact 24-vertex clockwise topology (12 o'clock start)
@@ -834,7 +1060,9 @@
     }
 
     let latest = { auto_expand: true, running_count: 0, attention_count: 0, pending_count: 0, blocked_count: 0, review_count: 0, tasks: [] };
+    const MAX_VISIBLE_TASKS = 12;
     let barHeightPx = 32;
+    let maxContentHeightPx = 480;
     let collapsedWidthPx = 96;
     let collapsedBadgeWidthPx = 126;
     let expandedWidthPx = 356;
@@ -850,6 +1078,9 @@
     let lastAutoExpandAt = 0;
     let suppressHoverExpandUntil = 0;
     let collapseAnimUntil = 0;
+    let expandAnimUntil = 0;
+    let powerPaused = false;
+    let lastTaskListSig = '';
     let hoverTimer = null;
     let collapseTimer = null;
     let morphTimer = null;
@@ -944,10 +1175,16 @@
       const startPts = renderedPts.map(p => [p[0], p[1]]);
       const startEyes = { ...renderedEyes };
       const t0 = performance.now();
+      let lastStepTs = 0;
       triggerMorphAura();
 
       function step(now) {
         const raw = Math.min(1, Math.max(0, (now - t0) / MORPH_DURATION_MS));
+        if (raw < 1 && lastStepTs && (now - lastStepTs) < MORPH_FRAME_MIN_MS) {
+          morphRaf = requestAnimationFrame(step);
+          return;
+        }
+        lastStepTs = now;
         const u = springMorphEase(raw);
 
         const nextPts = startPts.map((p, i) => [
@@ -998,10 +1235,10 @@
     }
 
     function syncMorphTimer(state) {
-      if (state === 'running') {
+      if (state === 'running' && !powerPaused && !document.hidden) {
         if (!morphTimer) {
           morphTimer = setInterval(() => {
-            if (currentState !== 'running') return;
+            if (currentState !== 'running' || powerPaused || document.hidden) return;
             runningFormIdx = (runningFormIdx + 1) % RUNNING_FORMS.length;
             morphToForm(RUNNING_FORMS[runningFormIdx], false);
           }, MORPH_INTERVAL_MS);
@@ -1028,6 +1265,23 @@
       if (t.status === 'queued') return 'queued';
       if (t.bucket === 'running' || t.status === 'running') return 'running';
       return t.status === 'seen' ? 'seen' : 'other';
+    }
+
+    function taskPriorityRank(t) {
+      const st = taskStatus(t);
+      if (st === 'blocked') return 0;
+      if (st === 'pending') return 1;
+      if (st === 'review') return 2;
+      if (st === 'running') return 3;
+      if (st === 'queued') return 4;
+      return 5;
+    }
+
+    function sortNotchTasks(list) {
+      return list
+        .map((item, idx) => ({ item, idx, rank: taskPriorityRank(item) }))
+        .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx))
+        .map(x => x.item);
     }
 
     function renderStatusVisual(kind, count) {
@@ -1125,10 +1379,22 @@
         : '已关闭自动展开（点击开启）';
     }
 
+    function syncListMaxHeight() {
+      const listMax = Math.max(160, Math.round(maxContentHeightPx - barHeightPx - 64));
+      document.documentElement.style.setProperty('--list-max-h', `${listMax}px`);
+    }
+
+    function syncTaskListScrollState() {
+      const canScrollDown = (taskList.scrollHeight - taskList.clientHeight - taskList.scrollTop) > 2;
+      taskList.classList.toggle('has-scroll-bottom', canScrollDown);
+    }
+
     function measureDrawerHeight() {
-      const h = Math.ceil(drawerInner.scrollHeight || 0);
-      drawerHeightPx = Math.max(76, h);
+      const rawH = Math.ceil(drawerInner.scrollHeight || 0);
+      const maxDrawerH = Math.max(120, Math.round(maxContentHeightPx - barHeightPx));
+      drawerHeightPx = Math.max(76, Math.min(maxDrawerH, rawH));
       document.documentElement.style.setProperty('--drawer-h', `${drawerHeightPx}px`);
+      syncTaskListScrollState();
       return drawerHeightPx;
     }
 
@@ -1141,6 +1407,10 @@
     }
 
     function getLiveIslandHitRect() {
+      const nowMs = Date.now();
+      if (!expanded && nowMs >= collapseAnimUntil && nowMs >= expandAnimUntil) {
+        return getTargetIslandRect();
+      }
       const r = island.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return getTargetIslandRect();
       return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
@@ -1191,6 +1461,7 @@
       }
       expanded = flag;
       if (expanded) {
+        expandAnimUntil = Date.now() + 450;
         const dh = measureDrawerHeight();
         const totalH = Math.ceil(barHeightPx + dh);
         drawer.setAttribute('aria-hidden', 'false');
@@ -1219,6 +1490,7 @@
     }
 
     function handlePointerInside(immediate = false) {
+      if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150 && !isPointerInside) return;
       reportInteractive(true);
       if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 150) return;
       if (Date.now() < suppressHoverExpandUntil) return;
@@ -1304,30 +1576,114 @@
       else if (queued > 0) renderStatusVisual('queued', queued);
       else renderStatusVisual('idle', 0);
 
-      const items = allTasks.slice(0, 4);
-      if (!items.length) {
-        taskList.innerHTML = '<div class="empty">当前没有进行中或待处理任务</div>';
-      } else {
-        taskList.innerHTML = items.map(t => {
-          const status = taskStatus(t);
-          const sessTip = (t.session_title && t.session_title !== t.title) ? ` title="${esc(`${t.title}（会话：${t.session_title}）`)}"` : '';
-          return `<button type="button" class="task" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}"${sessTip}>
-            <div class="task-main">
-              <div class="task-title">${esc(t.title || '未命名任务')}</div>
-              <div class="task-sub">${esc(t.agent_label || t.agent || 'Agent')}${t.activity ? ' · ' + esc(t.activity) : ''}</div>
-            </div>
-            <span class="badge ${status}">${statusLabels[status]}</span>
-          </button>`;
-        }).join('');
-      }
-      footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 新交付 ${rev}`;
-      measureDrawerHeight();
+      const sortedTasks = sortNotchTasks(allTasks);
+      const items = sortedTasks.slice(0, MAX_VISIBLE_TASKS);
+      const taskSig = JSON.stringify([
+        items.map(t => [t.id, t.kind || 'task', taskStatus(t), t.title || '', t.agent_label || t.agent || '', t.activity || '', t.session_title || '']),
+        allTasks.length, attn, rev, run,
+      ]);
+      const taskListChanged = taskSig !== lastTaskListSig;
+      if (taskListChanged) {
+        lastTaskListSig = taskSig;
+        if (!items.length) {
+          taskList.innerHTML = '<div class="empty">当前没有进行中或待处理任务</div>';
+        } else {
+          const attnItems = [];
+          const reviewItems = [];
+          const bgItems = [];
+          for (const t of items) {
+            const st = taskStatus(t);
+            if (st === 'blocked' || st === 'pending') attnItems.push(t);
+            else if (st === 'review') reviewItems.push(t);
+            else bgItems.push(t);
+          }
+          const hasPriority = attnItems.length > 0 || reviewItems.length > 0;
+          const groupCount = (attnItems.length > 0 ? 1 : 0) + (reviewItems.length > 0 ? 1 : 0) + (bgItems.length > 0 ? 1 : 0);
+          const showHeaders = groupCount >= 2;
 
-      if (hasNewNotice && autoExpandEnabled) {
+          const renderTaskCard = (t, isPriority, isCompact) => {
+            const status = taskStatus(t);
+            const agentTxt = t.agent_label || t.agent || 'Agent';
+            const subTxt = `${agentTxt}${t.activity ? ' · ' + t.activity : ''}`;
+            const tipParts = [];
+            if (t.title) tipParts.push(t.title);
+            if (t.session_title && t.session_title !== t.title) tipParts.push(`会话：${t.session_title}`);
+            if (isCompact && subTxt) tipParts.push(subTxt);
+            const tipAttr = tipParts.length > 1 || (isCompact && subTxt)
+              ? ` title="${esc(tipParts.join(' · '))}"`
+              : '';
+            if (isPriority) {
+              return `<button type="button" class="task is-priority is-${status}" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}" data-tier="priority"${tipAttr}>
+                <div class="task-main">
+                  <div class="task-title">${esc(t.title || '未命名任务')}</div>
+                  <div class="task-sub">${esc(subTxt)}</div>
+                </div>
+                <span class="task-tail">
+                  <span class="badge ${status}">${statusLabels[status]}</span>
+                  <span class="task-chev" aria-hidden="true">›</span>
+                </span>
+              </button>`;
+            }
+            const dotCls = status === 'queued' ? 'run-dot is-queued' : 'run-dot';
+            const compactCls = isCompact ? ' is-compact' : '';
+            const subHtml = isCompact ? '' : `<div class="task-sub">${esc(subTxt)}</div>`;
+            return `<button type="button" class="task is-background${compactCls}" data-tid="${esc(t.id)}" data-kind="${esc(t.kind || 'task')}" data-tier="background"${tipAttr}>
+              <i class="${dotCls}" aria-hidden="true"></i>
+              <div class="task-main">
+                <div class="task-title">${esc(t.title || '未命名任务')}</div>
+                ${subHtml}
+              </div>
+              <span class="badge ${status}">${statusLabels[status]}</span>
+            </button>`;
+          };
+
+          const sections = [];
+          if (attnItems.length) {
+            const hasBlocked = attnItems.some(t => taskStatus(t) === 'blocked');
+            const hasPending = attnItems.some(t => taskStatus(t) === 'pending');
+            const secTitle = hasBlocked && !hasPending ? '需接管' : (!hasBlocked && hasPending ? '待审批' : '待接管 / 审批');
+            const dotKind = hasBlocked ? 'is-blocked' : 'is-pending';
+            const secCnt = Math.max(attnItems.length, attn);
+            const headHtml = showHeaders
+              ? `<div class="task-sec-head"><span class="task-sec-label"><i class="sec-dot ${dotKind}" aria-hidden="true"></i><span>${secTitle}</span></span><span class="sec-count">${secCnt}</span></div>`
+              : '';
+            sections.push(`<div class="task-sec" data-section="attention">${headHtml}${attnItems.map(t => renderTaskCard(t, true, false)).join('')}</div>`);
+          }
+          if (reviewItems.length) {
+            const secCnt = Math.max(reviewItems.length, rev);
+            const headHtml = showHeaders
+              ? `<div class="task-sec-head"><span class="task-sec-label"><i class="sec-dot is-review" aria-hidden="true"></i><span>新交付</span></span><span class="sec-count">${secCnt}</span></div>`
+              : '';
+            sections.push(`<div class="task-sec" data-section="review">${headHtml}${reviewItems.map(t => renderTaskCard(t, true, false)).join('')}</div>`);
+          }
+          if (bgItems.length) {
+            const secCnt = Math.max(bgItems.length, run);
+            const headHtml = showHeaders
+              ? `<div class="task-sec-head is-background-sec"><span class="task-sec-label"><i class="sec-dot is-running" aria-hidden="true"></i><span>进行中</span></span><span class="sec-count">${secCnt}</span></div>`
+              : '';
+            const secCls = hasPriority ? 'task-sec is-compact-sec' : 'task-sec';
+            sections.push(`<div class="${secCls}" data-section="running">${headHtml}${bgItems.map(t => renderTaskCard(t, false, hasPriority)).join('')}</div>`);
+          }
+
+          const totalKnown = Math.max(allTasks.length, attn + rev + run);
+          const hiddenCount = Math.max(0, totalKnown - items.length);
+          if (hiddenCount > 0) {
+            sections.push(`<button type="button" class="task-more" data-open-main="1">还有 ${hiddenCount} 项未展开 · 打开工作台查看全部 ›</button>`);
+          }
+          taskList.innerHTML = sections.join('');
+        }
+        footSummary.textContent = `运行 ${run} · 待处理 ${attn} · 新交付 ${rev}`;
+      }
+      if (expanded || taskListChanged) {
+        measureDrawerHeight();
+      }
+
+      const suppressAutoExpand = Boolean(latest.suppress_auto_expand);
+      if (hasNewNotice && autoExpandEnabled && !suppressAutoExpand) {
         autoExpandedByAttention = true;
         lastAutoExpandAt = Date.now();
         setOpen(true);
-      } else if (autoExpandedByAttention && nextExpandable.size === 0 && !isPointerInside) {
+      } else if (autoExpandedByAttention && (suppressAutoExpand || nextExpandable.size === 0) && !isPointerInside) {
         autoExpandedByAttention = false;
         setOpen(false);
       } else if (expanded) {
@@ -1360,6 +1716,10 @@
         barHeightPx = Math.round(geo.barHeight);
         root.setProperty('--bar-h', `${barHeightPx}px`);
       }
+      if (Number(geo.maxContentHeight) > 0) {
+        maxContentHeightPx = Math.round(geo.maxContentHeight);
+      }
+      syncListMaxHeight();
       const gap = geo.hasPhysicalNotch && Number(geo.hardwareNotchWidth) > 0 ? Math.round(geo.hardwareNotchWidth) : 0;
       root.setProperty('--notch-gap', `${gap}px`);
       island.classList.toggle('has-notch', Boolean(geo.hasPhysicalNotch));
@@ -1437,7 +1797,18 @@
       window.veecoNotch?.openMain();
       collapseFromAction(750);
     });
+    taskList.addEventListener('scroll', syncTaskListScrollState, { passive: true });
     taskList.addEventListener('click', e => {
+      if (autoExpandedByAttention && (Date.now() - lastAutoExpandAt) < 450) {
+        e.stopPropagation();
+        return;
+      }
+      if (e.target.closest('[data-open-main]')) {
+        e.stopPropagation();
+        window.veecoNotch?.openMain();
+        collapseFromAction(750);
+        return;
+      }
       const btn = e.target.closest('[data-tid]');
       if (!btn) return;
       e.stopPropagation();
@@ -1469,10 +1840,17 @@
     morphToForm('mochi', true);
     renderStatusVisual('idle', 0);
     syncAutoExpandButton();
+    syncListMaxHeight();
     measureDrawerHeight();
     window.veecoNotch?.onGeometry(applyGeometry);
     window.veecoNotch?.onStatus(render);
     window.veecoNotch?.onPointerLeave?.(() => handlePointerOutside(140));
+    window.veecoNotch?.onPowerState?.(st => {
+      powerPaused = Boolean(st?.paused);
+      document.documentElement.classList.toggle('is-power-paused', powerPaused);
+      syncMorphTimer(currentState);
+    });
+    document.addEventListener('visibilitychange', () => syncMorphTimer(currentState));
   </script>
 </body>
 </html>

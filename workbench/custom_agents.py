@@ -275,6 +275,16 @@ CUSTOM_CLI_MODEL_CAPABILITIES: dict[str, dict] = {
 _CUSTOM_HELP_CAP_CACHE: dict[str, dict] = {}
 _CUSTOM_CLI_MODELS_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _CUSTOM_CLI_MODELS_TTL = 1800.0
+_CUSTOM_CMD_CACHE: dict[tuple[str, str, str], tuple[float, str]] = {}
+_CUSTOM_CMD_CACHE_TTL = 15.0
+_LOCAL_CLI_CFG_CACHE: dict[tuple[str, str], tuple[float, tuple[int, int] | None, Any]] = {}
+_ORIG_SHUTIL_WHICH = shutil.which
+
+
+def clear_runtime_caches() -> None:
+    """Clear short-lived custom CLI binary & config scan caches."""
+    _CUSTOM_CMD_CACHE.clear()
+    _LOCAL_CLI_CFG_CACHE.clear()
 
 
 def _infer_help_model_capabilities(exe: str) -> dict:
@@ -325,7 +335,21 @@ def detect_custom_cli_model_capabilities(manifest: dict, *, resolved_bin: str = 
 
 def _hermes_local_models_and_default() -> tuple[list[dict], str]:
     cfg_path = Path.home() / ".hermes" / "config.yaml"
-    if not cfg_path.is_file():
+    cache_key = ("hermes", str(cfg_path))
+    now_m = time.monotonic()
+    try:
+        st = cfg_path.stat() if cfg_path.is_file() else None
+    except OSError:
+        st = None
+    sig = (int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))), int(st.st_size)) if st is not None else None
+    cached = _LOCAL_CLI_CFG_CACHE.get(cache_key)
+    if cached is not None:
+        if sig is not None and cached[1] == sig:
+            return ([dict(x) for x in cached[2][0]], cached[2][1])
+        if sig is None and cached[1] is None and (now_m - cached[0]) < 3.0:
+            return ([], "")
+    if st is None:
+        _LOCAL_CLI_CFG_CACHE[cache_key] = (now_m, None, ([], ""))
         return ([], "")
     try:
         txt = cfg_path.read_text("utf-8", errors="ignore")
@@ -375,37 +399,71 @@ def _hermes_local_models_and_default() -> tuple[list[dict], str]:
         if len(models) >= 32:
             break
 
+    _LOCAL_CLI_CFG_CACHE[cache_key] = (now_m, sig, ([dict(x) for x in models], default_model))
     return (models, default_model)
 
 
 def _opencode_local_default_model() -> str:
+    now_m = time.monotonic()
     for p in (Path.home() / ".config" / "opencode" / "opencode.json", Path.home() / ".opencode" / "config.json"):
-        if not p.is_file():
+        cache_key = ("opencode", str(p))
+        try:
+            st = p.stat() if p.is_file() else None
+        except OSError:
+            st = None
+        sig = (int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))), int(st.st_size)) if st is not None else None
+        cached = _LOCAL_CLI_CFG_CACHE.get(cache_key)
+        if cached is not None:
+            if sig is not None and cached[1] == sig:
+                if cached[2]:
+                    return str(cached[2])
+                continue
+            if sig is None and cached[1] is None and (now_m - cached[0]) < 3.0:
+                continue
+        if st is None:
+            _LOCAL_CLI_CFG_CACHE[cache_key] = (now_m, None, "")
             continue
         try:
             obj = json.loads(p.read_text("utf-8", errors="ignore"))
-            if isinstance(obj, dict):
-                m = str(obj.get("model") or "").strip()
-                if m:
-                    return m
+            m = str(obj.get("model") or "").strip() if isinstance(obj, dict) else ""
+            _LOCAL_CLI_CFG_CACHE[cache_key] = (now_m, sig, m)
+            if m:
+                return m
         except Exception:
             continue
     return ""
 
 
 def _pi_local_default_model() -> str:
+    now_m = time.monotonic()
     for p in (Path.home() / ".pi" / "agent" / "settings.json", Path.home() / ".pi" / "settings.json"):
-        if not p.is_file():
+        cache_key = ("pi", str(p))
+        try:
+            st = p.stat() if p.is_file() else None
+        except OSError:
+            st = None
+        sig = (int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))), int(st.st_size)) if st is not None else None
+        cached = _LOCAL_CLI_CFG_CACHE.get(cache_key)
+        if cached is not None:
+            if sig is not None and cached[1] == sig:
+                if cached[2]:
+                    return str(cached[2])
+                continue
+            if sig is None and cached[1] is None and (now_m - cached[0]) < 3.0:
+                continue
+        if st is None:
+            _LOCAL_CLI_CFG_CACHE[cache_key] = (now_m, None, "")
             continue
         try:
             obj = json.loads(p.read_text("utf-8", errors="ignore"))
+            m = ""
             if isinstance(obj, dict):
                 prov = str(obj.get("defaultProvider") or "").strip()
                 mod = str(obj.get("defaultModel") or "").strip()
-                if prov and mod:
-                    return f"{prov}/{mod}"
-                if mod:
-                    return mod
+                m = f"{prov}/{mod}" if (prov and mod) else mod
+            _LOCAL_CLI_CFG_CACHE[cache_key] = (now_m, sig, m)
+            if m:
+                return m
         except Exception:
             continue
     return ""
@@ -672,7 +730,7 @@ def _cli_fallback_dirs() -> list[Path]:
     return dirs
 
 
-def _resolve_command(cmd: str) -> str:
+def _resolve_command_uncached(cmd: str) -> str:
     raw = str(cmd or "").strip()
     if not raw or SHELL_META_RE.search(raw):
         return ""
@@ -689,6 +747,23 @@ def _resolve_command(cmd: str) -> str:
         except OSError:
             continue
     return ""
+
+
+def _resolve_command(cmd: str) -> str:
+    if shutil.which is not _ORIG_SHUTIL_WHICH:
+        return _resolve_command_uncached(cmd)
+    raw = str(cmd or "").strip()
+    if not raw or SHELL_META_RE.search(raw):
+        return ""
+    key = (raw, os.getenv("PATH", ""), str(Path.home()))
+    now_m = time.monotonic()
+    hit = _CUSTOM_CMD_CACHE.get(key)
+    if hit is not None and (now_m - hit[0]) < _CUSTOM_CMD_CACHE_TTL:
+        if not hit[1] or os.path.isfile(hit[1]):
+            return hit[1]
+    res = _resolve_command_uncached(raw)
+    _CUSTOM_CMD_CACHE[key] = (now_m, res)
+    return res
 
 
 def strip_ansi_text(raw: str) -> str:
@@ -1100,6 +1175,7 @@ def save_custom_agent(db, data: dict, *, force_pending: bool = False) -> dict:
     raw_map[norm["id"]] = norm
     cfg["custom_agents"] = raw_map
     providers._save_config(db, cfg)
+    clear_runtime_caches()
     return norm
 
 
@@ -1122,6 +1198,7 @@ def approve_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = N
     raw_map[aid] = norm
     cfg["custom_agents"] = raw_map
     providers._save_config(db, cfg)
+    clear_runtime_caches()
     return {**norm, "resolved_bin": resolved, "installed": True}
 
 
@@ -1141,6 +1218,7 @@ def toggle_custom_agent(db, agent_id: str, enabled: bool) -> dict:
     raw_map[aid] = norm
     cfg["custom_agents"] = raw_map
     providers._save_config(db, cfg)
+    clear_runtime_caches()
     return norm
 
 
@@ -1153,6 +1231,7 @@ def delete_custom_agent(db, agent_id: str, *, dropin_dir: Path | str | None = No
     raw_map.pop(aid, None)
     cfg["custom_agents"] = raw_map
     providers._save_config(db, cfg)
+    clear_runtime_caches()
     for dm in _read_dropin_manifests(dropin_dir):
         if dm["id"] == aid and dm.get("dropin_file"):
             try:

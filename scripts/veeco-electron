@@ -47,17 +47,26 @@ if [ "$(uname -s)" = "Darwin" ] && [ "$DEV_MODE" -eq 0 ]; then
   if [ ! -x "$APP_BIN" ] || [ ! -f "$APP_ASAR" ]; then
     NEEDS_PACK=1
   else
-    for src in main.js link_policy.js annotator_inject.js preload.js notch_preload.js notch.html package.json assets/icon.icns assets/icon.png assets/trayTemplate.png assets/trayTemplate@2x.png; do
+    for src in main.js link_policy.js tab_state.js fullscreen_policy.js annotator_inject.js preload.js notch_preload.js notch.html native/macos_fullscreen_edge.mm scripts/build-macos-fullscreen-edge.sh package.json assets/icon.icns assets/icon.png assets/trayTemplate.png assets/trayTemplate@2x.png; do
       if [ -f "$src" ] && [ "$src" -nt "$APP_ASAR" ]; then
         NEEDS_PACK=1
         break
       fi
     done
+    if [ ! -f "$APP_BUNDLE/Contents/Resources/app.asar.unpacked/native/macos_fullscreen_edge.node" ]; then
+      NEEDS_PACK=1
+    fi
   fi
   if [ "$NEEDS_PACK" -eq 1 ]; then
     npm run "$PACK_SCRIPT"
   fi
   exec "$APP_BIN" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+fi
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  if [ ! -f native/macos_fullscreen_edge.node ] || [ native/macos_fullscreen_edge.mm -nt native/macos_fullscreen_edge.node ]; then
+    npm run build:native:mac || true
+  fi
 fi
 
 exec ./node_modules/.bin/electron . ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

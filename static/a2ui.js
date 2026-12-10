@@ -10,6 +10,64 @@ const A2UI_COLLAPSED_LIVE_TAILS = new Set();
 const A2UI_OPEN_LIVE_TOOL_ITEMS = new Set();
 const A2UI_OPEN_WORKED_FOLDS = new Set();
 const A2UI_EXPANDED_PROSE = new Set();
+const A2UI_TODO_DONE_KEY = 'veeco_distill_todo_done_v1';
+const A2UI_TODO_DONE = (() => {
+  const s = new Set();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = JSON.parse(localStorage.getItem(A2UI_TODO_DONE_KEY) || '[]');
+      if (Array.isArray(raw)) raw.slice(-240).forEach(k => { if (typeof k === 'string' && k) s.add(k); });
+    }
+  } catch (_) {}
+  return s;
+})();
+const A2UI_TODO_SELECTED = new Map();
+const A2UI_TODO_DRAFTS = new Map();
+
+function _a2uiPersistTodoDone() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(A2UI_TODO_DONE_KEY, JSON.stringify([...A2UI_TODO_DONE].slice(-240)));
+    }
+  } catch (_) {}
+}
+
+async function _a2uiDispatchFollowup(tid, promptTxt, triggerEl, toastOk) {
+  const cleanId = String(tid || '').trim();
+  const cleanPrompt = String(promptTxt || '').trim();
+  if (!cleanId || !cleanPrompt || typeof api !== 'function') return false;
+  if (triggerEl && triggerEl.dataset.busy === '1') return false;
+  if (triggerEl) {
+    triggerEl.dataset.busy = '1';
+    if ('disabled' in triggerEl) triggerEl.disabled = true;
+  }
+  try {
+    await api('/api/task/followup', { id: cleanId, prompt: cleanPrompt });
+    if (typeof data !== 'undefined') data = await api('/api/state');
+    const fresh = await api('/api/task/' + encodeURIComponent(cleanId));
+    if (typeof sessionTaskDetail !== 'undefined' && typeof sessionTarget !== 'undefined' && sessionTarget?.id === cleanId) {
+      sessionTaskDetail = fresh;
+    }
+    if (typeof officeState !== 'undefined' && officeState.taskDetail?.id === cleanId) {
+      officeState.taskDetail = fresh;
+    }
+    if (typeof editingTask !== 'undefined' && editingTask?.id === cleanId) {
+      editingTask = fresh;
+    }
+    if (typeof render === 'function') render();
+    if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
+    if (typeof toast === 'function') toast(toastOk || '已按所选待办继续推进');
+    return true;
+  } catch (err) {
+    if (typeof toast === 'function') toast(err?.message || '触发追问失败');
+    return false;
+  } finally {
+    if (triggerEl) {
+      delete triggerEl.dataset.busy;
+      if ('disabled' in triggerEl) triggerEl.disabled = false;
+    }
+  }
+}
 
 const A2UI_ICONS = {
   wrench: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>',
@@ -21,7 +79,21 @@ const A2UI_ICONS = {
   codeProto: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>',
   doc: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
   check: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+  checkCircle: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.4 2.3 2.3 4.8-5"/></svg>',
   alert: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+  alertTri: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><line x1="12" y1="9.5" x2="12" y2="13.5"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+  xCircle: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+  info: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+  sparkles: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z"/></svg>',
+  listChecks: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m3.5 7 1.8 1.8 3.5-3.6"/><path d="m3.5 16.5 1.8 1.8 3.5-3.6"/><path d="M12.5 7H20.5"/><path d="M12.5 12H20.5"/><path d="M12.5 17H20.5"/></svg>',
+  arrowRight: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>',
+  star: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 3 14.8 8.7 21 9.6 16.5 14 17.6 20.2 12 17.3 6.4 20.2 7.5 14 3 9.6 9.2 8.7 12 3"/></svg>',
+  send: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.5 2.5-6.8 19-3.9-8.3-8.3-3.9Z"/><path d="M21.5 2.5 10.8 13.2"/></svg>',
+  zap: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 3.5 14 12 14 11 22 20.5 10 12 10 13 2"/></svg>',
+  circleOpt: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/></svg>',
+  switchAlt: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>',
+  chevRight: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>',
+  chevUp: '<svg class="icon a2ui-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>',
 };
 
 const A2UI_MCP_TOOL_MAP = {
@@ -97,7 +169,121 @@ if (typeof document !== 'undefined') {
           if (typeof toast === 'function') toast('已复制回复内容');
         }).catch(() => {});
       }
+      return;
     }
+    const stepToggleBtn = e.target?.closest?.('[data-a2ui-step-toggle]');
+    if (stepToggleBtn) {
+      const skey = stepToggleBtn.dataset.a2uiStepToggle || '';
+      if (skey) {
+        const initDone = stepToggleBtn.dataset.a2uiStepDefault === '1';
+        const curDone = A2UI_TODO_DONE.has(skey) ? !initDone : initDone;
+        if (curDone === initDone) A2UI_TODO_DONE.add(skey);
+        else A2UI_TODO_DONE.delete(skey);
+        _a2uiPersistTodoDone();
+        if (typeof render === 'function') render();
+      }
+      return;
+    }
+    const todoOptBtn = e.target?.closest?.('[data-a2ui-todo-opt]');
+    if (todoOptBtn) {
+      if (todoOptBtn.disabled) return;
+      const pkey = todoOptBtn.dataset.a2uiProseKey || '';
+      const optId = todoOptBtn.dataset.a2uiTodoOpt || '';
+      const optPrompt = todoOptBtn.dataset.a2uiOptPrompt || '';
+      const card = todoOptBtn.closest('.a2ui-distill-todo');
+      if (pkey) A2UI_TODO_SELECTED.set(pkey, optId);
+      if (card) {
+        card.querySelectorAll('[data-a2ui-todo-opt]').forEach(btn => {
+          const on = btn === todoOptBtn;
+          btn.classList.toggle('is-selected', on);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+          const icoWrap = btn.querySelector('.a2ui-todo-opt-ico');
+          if (icoWrap) {
+            icoWrap.innerHTML = on
+              ? A2UI_ICONS.checkCircle
+              : (btn.classList.contains('is-rec') ? A2UI_ICONS.star : A2UI_ICONS.circleOpt);
+          }
+        });
+        const inp = card.querySelector('[data-a2ui-todo-input]');
+        if (inp) {
+          inp.value = optPrompt;
+          if (pkey) A2UI_TODO_DRAFTS.set(pkey, optPrompt);
+          inp.focus();
+        } else if (todoOptBtn.dataset.a2uiTask && optPrompt) {
+          _a2uiDispatchFollowup(todoOptBtn.dataset.a2uiTask, optPrompt, todoOptBtn, '已按所选方案继续推进');
+        }
+      }
+      return;
+    }
+    const quickBtn = e.target?.closest?.('[data-a2ui-quick-followup]');
+    if (quickBtn) {
+      const tid = quickBtn.dataset.a2uiTask || '';
+      const promptTxt = String(quickBtn.dataset.a2uiQuickFollowup || '').trim();
+      if (!tid || !promptTxt) return;
+      // Prompts ending with a colon expect user input — prefill the main composer instead of firing an unfinished sentence
+      if (/[：:]$/.test(promptTxt)) {
+        const composer = document.getElementById('sessionFollowupInput') || document.getElementById('officeComposerInput');
+        if (composer) {
+          composer.value = promptTxt;
+          composer.dispatchEvent(new Event('input', { bubbles: true }));
+          composer.focus();
+          if (typeof toast === 'function') toast('已填入下方输入框，补充后发送');
+          return;
+        }
+      }
+      _a2uiDispatchFollowup(tid, promptTxt, quickBtn, '已按所选方案继续推进');
+    }
+  });
+
+  document.addEventListener('dblclick', e => {
+    const todoOptBtn = e.target?.closest?.('[data-a2ui-todo-opt]');
+    if (!todoOptBtn || todoOptBtn.disabled) return;
+    const tid = todoOptBtn.dataset.a2uiTask || '';
+    const promptTxt = todoOptBtn.dataset.a2uiOptPrompt || '';
+    const pkey = todoOptBtn.dataset.a2uiProseKey || '';
+    if (!tid || !promptTxt) return;
+    if (pkey) {
+      A2UI_TODO_DRAFTS.delete(pkey);
+      A2UI_TODO_SELECTED.delete(pkey);
+    }
+    _a2uiDispatchFollowup(tid, promptTxt, todoOptBtn, '已按所选方案继续推进');
+  });
+
+  document.addEventListener('input', e => {
+    const inp = e.target?.closest?.('[data-a2ui-todo-input]');
+    if (!inp) return;
+    const pkey = inp.dataset.a2uiProseKey || '';
+    if (pkey) A2UI_TODO_DRAFTS.set(pkey, inp.value);
+  });
+
+  document.addEventListener('submit', e => {
+    const form = e.target?.closest?.('[data-a2ui-todo-form]');
+    if (!form) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const tid = form.dataset.a2uiTask || '';
+    const pkey = form.dataset.a2uiProseKey || '';
+    const inp = form.querySelector('[data-a2ui-todo-input]');
+    const sendBtn = form.querySelector('[data-a2ui-todo-send]');
+    let text = String(inp?.value || '').trim();
+    if (!text) {
+      const sel = form.closest('.a2ui-distill-todo')?.querySelector('[data-a2ui-todo-opt].is-selected');
+      text = String(sel?.dataset?.a2uiOptPrompt || '').trim();
+    }
+    if (!tid || !text) {
+      if (inp) inp.focus();
+      return;
+    }
+    if (pkey) A2UI_TODO_DRAFTS.set(pkey, text);
+    _a2uiDispatchFollowup(tid, text, sendBtn || form, '已发送待办指令并继续推进').then(ok => {
+      if (ok && pkey) {
+        A2UI_TODO_DRAFTS.delete(pkey);
+        A2UI_TODO_SELECTED.delete(pkey);
+      } else if (!ok && inp && !inp.value) {
+        inp.value = text;
+        inp.focus();
+      }
+    });
   });
 }
 
@@ -499,6 +685,19 @@ const A2UI_LIVE_ORGANIZE_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-organize
   </g>
 </svg>`;
 
+const A2UI_LIVE_VERIFY_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-verify-glyph" data-glyph="verify" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="vf-shield" d="M12 2.8 4.4 6v5.4c0 4.6 3.2 8.2 7.6 9.8 4.4-1.6 7.6-5.2 7.6-9.8V6Z"/>
+  <path class="vf-scan" d="M7.4 9.2h9.2"/>
+  <path class="vf-check" d="M8.4 12.2 10.9 14.7 15.8 9.5"/>
+</svg>`;
+
+const A2UI_LIVE_REPLY_GLYPH = `<svg class="icon a2ui-live-glyph a2ui-reply-glyph" data-glyph="reply" viewBox="0 0 24 24" aria-hidden="true">
+  <path class="rp-bubble" d="M4 6.2A2.8 2.8 0 0 1 6.8 3.4h10.4A2.8 2.8 0 0 1 20 6.2v7.2a2.8 2.8 0 0 1-2.8 2.8H9.8l-4 3.2c-.45.36-1.12.04-1.12-.54V16A2.6 2.6 0 0 1 4 13.4Z"/>
+  <circle class="rp-d1" cx="8.6" cy="9.8" r="1.2"/>
+  <circle class="rp-d2" cx="12" cy="9.8" r="1.2"/>
+  <circle class="rp-d3" cx="15.4" cy="9.8" r="1.2"/>
+</svg>`;
+
 const A2UI_LIVE_GLYPH_MAP = {
   think: A2UI_LIVE_THINK_GLYPH,
   book: A2UI_LIVE_BOOK_GLYPH,
@@ -508,6 +707,8 @@ const A2UI_LIVE_GLYPH_MAP = {
   code: A2UI_LIVE_CODE_GLYPH,
   browser: A2UI_LIVE_BROWSER_GLYPH,
   organize: A2UI_LIVE_ORGANIZE_GLYPH,
+  verify: A2UI_LIVE_VERIFY_GLYPH,
+  reply: A2UI_LIVE_REPLY_GLYPH,
 };
 
 const A2UI_ALL_LIVE_GLYPHS_HTML = [
@@ -682,6 +883,9 @@ function renderA2uiProseHtml(text, flow = 'brief', opts = {}) {
   if (!raw.trim()) return '';
   if (opts.isStreaming && typeof stabilizeStreamingMarkdown === 'function') {
     raw = stabilizeStreamingMarkdown(raw);
+    if (!raw.trim()) return '';
+  } else if (opts.stripProtocol && typeof stripStreamingProtocolTags === 'function') {
+    raw = stripStreamingProtocolTags(raw);
     if (!raw.trim()) return '';
   }
   const suppressDiff = opts?.suppressDiff !== false;
@@ -1043,7 +1247,11 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
     phase = 'responding';
     phaseLabel = '回复中';
     mode = 'working';
-    label = '正在输出回复';
+    const rawStreamTxt = String(st?.text || '');
+    const outsideFenceTxt = rawStreamTxt.includes('[VEECO_QUESTION')
+      ? rawStreamTxt.split(/(```[\s\S]*?(?:```|$))/g).filter((_, idx) => idx % 2 === 0).join('\n')
+      : '';
+    label = /\[VEECO_QUESTION\]/i.test(outsideFenceTxt) ? '正在生成交互式选项…' : '正在输出回复';
     liveKind = 'organize';
   } else if (effectiveDoneCount > 0) {
     phase = 'advancing';
@@ -1206,7 +1414,7 @@ function renderLiveInterleavedStreamHtml(tid, flow, streamState, opts = {}) {
   const bodyHtml = parts.map((item, pIdx) => {
     if (!item.isText) return item.html.replace(/^<([a-z0-9-]+)/i, `<$1 data-live-key="${esc(item.key)}"`);
     const isActiveSeg = isLive && pIdx === parts.length - 1 && !trailingToolBlocks.length && !st._textClosed;
-    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(item.key)}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true, isStreaming: isActiveSeg })}</div>`;
+    return `<div class="a2ui-prose-seg reading${item.role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(item.key)}">${renderA2uiProseHtml(item.text, flow, { renderRichText: true, isStreaming: isActiveSeg, stripProtocol: isLive })}</div>`;
   }).join('');
 
   if (isLive && (parts.length || trailingToolBlocks.length)) {
@@ -1313,8 +1521,8 @@ function patchLiveInterleavedStreamDom(draftEl, tid, flow, streamState, opts = {
           kind: 'text',
           role,
           sig: `t:${role}:${isActiveSeg ? 1 : 0}:${take.length}:${take.slice(0, 24)}:${take.slice(-24)}`,
-          renderInner: () => renderA2uiProseHtml(take, flow, { renderRichText: true, isStreaming: isActiveSeg }),
-          render: () => `<div class="a2ui-prose-seg reading${role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(key)}">${renderA2uiProseHtml(take, flow, { renderRichText: true, isStreaming: isActiveSeg })}</div>`,
+          renderInner: () => renderA2uiProseHtml(take, flow, { renderRichText: true, isStreaming: isActiveSeg, stripProtocol: isLive }),
+          render: () => `<div class="a2ui-prose-seg reading${role === 'commentary' ? ' is-commentary' : ''}" data-live-key="${esc(key)}">${renderA2uiProseHtml(take, flow, { renderRichText: true, isStreaming: isActiveSeg, stripProtocol: isLive })}</div>`,
         });
         return;
       }
@@ -1627,4 +1835,236 @@ function a2uiApplyToolEvent(st, d, isEnd = false) {
     updatedGroup.status = meta.status;
     updatedGroup.icon = meta.icon;
   }
+}
+
+function _a2uiClassifyBulletTone(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return 'info';
+  const unquoted = s.replace(/[「“"][^」”"]*[」”"]/g, '');
+  const colonIdx = s.search(/[：:]/);
+  const head = (colonIdx > 0 && colonIdx <= 34) ? s.slice(0, colonIdx) : unquoted.slice(0, 36);
+  if (/(?:卡点|必查|注意|风险|待处理|先修|必须先|前提|警告|待验证|待核实|待确认|断连|打不开|未配置|尚未|阻塞|blocker|warning|caveat|caution)/i.test(head)) {
+    return 'warn';
+  }
+  if (/(?:失败|报错|异常|错误|高危|漏洞|崩溃|不可逆|严禁|error|failed|fatal|critical)/i.test(head)) {
+    return 'danger';
+  }
+  if (/(?:接下来|下一步|核心主线|主线|后续|待办|计划|路线|建议|推进|步骤|next\s*step|roadmap|todo)/i.test(head)) {
+    return 'next';
+  }
+  if (/(?:已完成|已通过|全部通过|测试通过|验证通过|已修复|已解决|已接入|已上线|已开启|成果|亮点|优势|兼容|零依赖|无损|结论|done|passed|fixed|verified)/i.test(head)) {
+    return 'ok';
+  }
+  if (/(?:卡点|必查|必须先|无法公开访问|断连|会被卡|待验证|注意|风险)/.test(unquoted)) return 'warn';
+  if (/(?:报错|失败|异常|崩溃)/.test(unquoted)) return 'danger';
+  if (/(?:接下来|下一步|核心主线|后续建议|步骤)/.test(unquoted)) return 'next';
+  if (/(?:已通过|全部通过|测试通过|验证通过|已完成|已修复|已解决|无损兼容)/.test(unquoted)) return 'ok';
+  return 'info';
+}
+
+function _a2uiBulletToneIcon(tone) {
+  if (tone === 'warn') return A2UI_ICONS.alertTri;
+  if (tone === 'danger') return A2UI_ICONS.xCircle;
+  if (tone === 'ok') return A2UI_ICONS.checkCircle;
+  if (tone === 'next') return A2UI_ICONS.arrowRight;
+  return A2UI_ICONS.info;
+}
+
+function _a2uiFormatBulletHtml(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return '';
+  const m = s.match(/^([^：:]{2,34})([：:])\s*(.+)$/);
+  if (m && m[1] && m[3] && !/^https?$/i.test(m[1].trim())) {
+    return `<strong class="a2ui-distill-bkey">${esc(m[1].trim())}${esc(m[2])}</strong><span class="a2ui-distill-bval">${esc(m[3].trim())}</span>`;
+  }
+  return `<span class="a2ui-distill-bval">${esc(s)}</span>`;
+}
+
+function _a2uiRenderDistillBulletItem(rawText) {
+  const tone = _a2uiClassifyBulletTone(rawText);
+  const markerHtml = tone === 'info'
+    ? '<span class="a2ui-distill-bdot" aria-hidden="true"></span>'
+    : `<span class="a2ui-distill-bico" aria-hidden="true">${_a2uiBulletToneIcon(tone)}</span>`;
+  return `<li class="a2ui-distill-bullet is-${tone}">
+    ${markerHtml}
+    <span class="a2ui-distill-btxt">${_a2uiFormatBulletHtml(rawText)}</span>
+  </li>`;
+}
+
+const _A2UI_TRIVIAL_STEP_RE = /(?:按\s*[⌘cmdctrl]+\s*r|硬?刷新(?:页面|原会话|工作台|浏览器|当前页|查看)|重新加载页面|验收(?:视觉|样式|效果|UI)|核对(?:顶栏|卡片|字号|样式|玻璃质感|原会话的新版)|launchctl\s+kickstart[^\n]{0,60}local\.apliot\.server|(?:重载|重启)(?:本地)?(?:服务|守护进程|后端)(?:以加载|启用|生效|让历史|使\s*[0-9a-f]{6,})|^(?:查看|核对)(?:截图|产物|对比图|原文|效果)|^(?:反馈(?:微调)?意见|反馈调整|告知微调|继续微调|如有(?:问题|需要).*?(?:告知|告诉我|联系))$)/i;
+const _A2UI_TRIVIAL_STEP_ACT_RE = /(?:^(?:反馈(?:微调)?意见|反馈调整|帮我(?:重载|重启)(?:服务)?)$|(?:刷新看了|看过新版).{0,24}(?:微调|调整))/i;
+const _A2UI_TRIVIAL_OPT_RE = /(?:保持当前|保持现状|维持现状|维持当前|满意(?:保持|即可)|无需(?:调整|修改)|就这样(?:吧|即可)?|^(?:字号或布局再微调|样式再微调|继续微调|反馈(?:微调)?意见|反馈调整|微调(?:样式|字号|布局))$)/i;
+
+function _a2uiIsTrivialStep(st) {
+  if (!st || !st.title) return true;
+  const t = String(st.title || '').trim();
+  const d = String(st.detail || '').trim();
+  const lbl = String(st.action_label || '').trim();
+  const prm = String(st.action_prompt || '').trim();
+  return _A2UI_TRIVIAL_STEP_RE.test(t)
+    || (d && _A2UI_TRIVIAL_STEP_RE.test(d))
+    || (lbl && _A2UI_TRIVIAL_STEP_ACT_RE.test(lbl))
+    || (prm && _A2UI_TRIVIAL_STEP_ACT_RE.test(prm));
+}
+
+function _a2uiIsTrivialOption(opt) {
+  if (!opt || !opt.label) return true;
+  if (String(opt.kind || '') === 'switch') return false;
+  const lbl = String(opt.label || '').trim();
+  const prm = String(opt.prompt || '').trim();
+  return _A2UI_TRIVIAL_OPT_RE.test(lbl)
+    || (prm && /(?:保持现状即可|满意，?保持|继续微调.{0,20}[：:]$)/.test(prm));
+}
+
+function _a2uiRenderDistillTodoBlock(todo, opts = {}) {
+  if (!todo || typeof todo !== 'object') return '';
+  const steps = Array.isArray(todo.steps) ? todo.steps.filter(s => !_a2uiIsTrivialStep(s)).slice(0, 6) : [];
+  const options = Array.isArray(todo.options) ? todo.options.filter(o => !_a2uiIsTrivialOption(o)).slice(0, 4) : [];
+  // Inline input only accompanies selectable options (options/hybrid) or explicit need_input;
+  // pure step-action checklists sit right above Veeco's main chat composer.
+  const allowInput = options.length
+    ? (todo.allow_input !== false)
+    : Boolean(todo.need_input);
+  if (!steps.length && !options.length) return '';
+
+  const proseKey = String(opts.proseKey || '');
+  const taskId = String(opts.taskId || '').trim();
+  const canFollowup = Boolean(taskId && opts.allowQuickFollowup !== false);
+  const title = String(todo.title || (steps.length && options.length ? '待办与选择' : (options.length ? '下一步选择' : '下一步 TODO'))).trim();
+  const hint = String(todo.prompt || '').trim();
+  const placeholder = String(todo.input_placeholder || '输入你的选择、已完成进度或下一步指令…').trim();
+
+  // Compute checked progress & highlight the first pending step as active next action
+  let doneCount = 0;
+  let firstPendingIdx = -1;
+  const resolvedSteps = steps.map((st, idx) => {
+    const sid = String(st.id || `step-${idx + 1}`);
+    const stepKey = `${proseKey}:step:${sid}`;
+    const initDone = Boolean(st.done);
+    const isDone = A2UI_TODO_DONE.has(stepKey) ? !initDone : initDone;
+    if (isDone) doneCount++;
+    else if (firstPendingIdx < 0) firstPendingIdx = idx;
+    return { st, idx, sid, stepKey, initDone, isDone };
+  });
+
+  const stepsHtml = resolvedSteps.length
+    ? `<ol class="a2ui-todo-steps" aria-label="行动步骤清单">${resolvedSteps.map(({ st, idx, stepKey, initDone, isDone }) => {
+        const isNext = !isDone && idx === firstPendingIdx;
+        const stepNo = Number(st.index || (idx + 1));
+        const actLabel = String(st.action_label || '推进').trim() || '推进';
+        const actPrompt = String(st.action_prompt || `请协助推进第 ${stepNo} 步：${st.title}`).trim();
+        return `<li class="a2ui-todo-step${isDone ? ' is-done' : ''}${isNext ? ' is-next' : ''}">
+          <button type="button" class="a2ui-step-check${isDone ? ' is-checked' : ''}" data-a2ui-step-toggle="${esc(stepKey)}" data-a2ui-step-default="${initDone ? '1' : '0'}" aria-pressed="${isDone ? 'true' : 'false'}" aria-label="标记第 ${stepNo} 步${isDone ? '未完成' : '已完成'}">
+            ${isDone ? A2UI_ICONS.check : `<span class="a2ui-step-num">${stepNo}</span>`}
+          </button>
+          <div class="a2ui-step-body">
+            <div class="a2ui-step-title"><span class="a2ui-step-name">${esc(st.title)}</span></div>
+            ${st.detail ? `<div class="a2ui-step-detail">${esc(st.detail)}</div>` : ''}
+          </div>
+          ${canFollowup ? `<button type="button" class="a2ui-step-act-btn${isNext ? ' is-next' : ''}" data-a2ui-task="${esc(taskId)}" data-a2ui-quick-followup="${esc(actPrompt)}" title="让工作台协助推进这一步"><span>${esc(actLabel)}</span>${A2UI_ICONS.arrowRight}</button>` : ''}
+        </li>`;
+      }).join('')}</ol>`
+    : '';
+
+  const selectedOptId = proseKey ? (A2UI_TODO_SELECTED.get(proseKey) || '') : '';
+  const optionsHtml = options.length
+    ? `<div class="a2ui-todo-opts" role="group" aria-label="可选方案">${options.map((opt, idx) => {
+        const oid = String(opt.id || `opt-${idx + 1}`);
+        const isSel = Boolean(selectedOptId && selectedOptId === oid);
+        const optPrompt = String(opt.prompt || opt.label).trim();
+        const leadIcon = isSel
+          ? A2UI_ICONS.checkCircle
+          : (opt.recommended ? A2UI_ICONS.star : A2UI_ICONS.circleOpt);
+        return `<button type="button" class="a2ui-todo-opt${isSel ? ' is-selected' : ''}${opt.recommended ? ' is-rec' : ''}" data-a2ui-todo-opt="${esc(oid)}" data-a2ui-prose-key="${esc(proseKey)}" data-a2ui-task="${esc(taskId)}" data-a2ui-opt-prompt="${esc(optPrompt)}" aria-pressed="${isSel ? 'true' : 'false'}"${canFollowup ? ' title="单击选中并填入输入框，双击直接发送"' : ' disabled'}>
+          <span class="a2ui-todo-opt-top">
+            <span class="a2ui-todo-opt-ico" aria-hidden="true">${leadIcon}</span>
+            <span class="a2ui-todo-opt-lbl">${esc(opt.label)}</span>
+            ${opt.recommended ? `<span class="a2ui-todo-rec">${A2UI_ICONS.star}<span>推荐</span></span>` : ''}
+          </span>
+          ${opt.detail ? `<span class="a2ui-todo-opt-detail">${esc(opt.detail)}</span>` : ''}
+        </button>`;
+      }).join('')}</div>`
+    : '';
+
+  const draftVal = proseKey ? (A2UI_TODO_DRAFTS.get(proseKey) || '') : '';
+  const inputFormHtml = (canFollowup && allowInput)
+    ? `<form class="a2ui-todo-form" data-a2ui-todo-form="1" data-a2ui-task="${esc(taskId)}" data-a2ui-prose-key="${esc(proseKey)}">
+        <input type="text" class="a2ui-todo-input" data-a2ui-todo-input="1" data-a2ui-prose-key="${esc(proseKey)}" value="${esc(draftVal)}" placeholder="${esc(placeholder)}" maxlength="2000" autocomplete="off">
+        <button type="submit" class="a2ui-todo-send-btn" data-a2ui-todo-send="1"><span>发送</span>${A2UI_ICONS.arrowRight}</button>
+      </form>`
+    : '';
+
+  const progTone = !steps.length
+    ? ''
+    : (doneCount >= steps.length ? ' is-all-done' : (doneCount > 0 ? ' is-active' : ''));
+  const progressText = doneCount > 0
+    ? `已完成 ${doneCount}/${steps.length}`
+    : `0/${steps.length}`;
+  const progressHtml = steps.length
+    ? `<span class="a2ui-todo-progress${progTone}">${doneCount >= steps.length ? A2UI_ICONS.checkCircle : ''}<span>${progressText}</span></span>`
+    : '';
+
+  return `<div class="a2ui-distill-todo" data-todo-mode="${esc(todo.mode || 'steps')}">
+    <div class="a2ui-todo-head">
+      <span class="a2ui-todo-ico" aria-hidden="true">${A2UI_ICONS.listChecks}</span>
+      <span class="a2ui-todo-title">${esc(title)}</span>
+      ${progressHtml}
+    </div>
+    ${hint ? `<p class="a2ui-todo-hint">${esc(hint)}</p>` : ''}
+    ${stepsHtml}
+    ${optionsHtml}
+    ${inputFormHtml}
+  </div>`;
+}
+
+/**
+ * Direct model prose renderer for completed turns.
+ * Always renders the model's direct Markdown output cleanly without collapsing
+ * or re-packaging prose into heuristic summary/TODO cards. Only surfaces a
+ * subtle preflight auto-decision notice (and optional alternative-switch chips)
+ * when the central preflight actually auto-resolved a low-risk choice.
+ * Strictly CSP-compliant (zero inline styles).
+ */
+function renderDistilledProseBlock(rawText, flow = 'brief', opts = {}) {
+  const src = String(rawText || '');
+  const renderFull = () => renderA2uiProseHtml(src, flow, {
+    renderRichText: opts.renderRichText !== false,
+    suppressDiff: opts.suppressDiff,
+  });
+  if (!src.trim() || flow === 'archive') return renderFull();
+
+  const distill = (opts.distill && typeof opts.distill === 'object') ? opts.distill : null;
+  if (!distill) return renderFull();
+
+  const autoDecs = Array.isArray(distill.auto_decisions) ? distill.auto_decisions.filter(d => d && d.chosen) : [];
+  const switchChips = Array.isArray(distill.quick_options)
+    ? distill.quick_options.filter(q => q && q.kind === 'switch' && q.label && q.prompt && !_a2uiIsTrivialOption(q))
+    : [];
+  const taskId = String(opts.taskId || '').trim();
+  const canQuickFollowup = Boolean(taskId && opts.allowQuickFollowup !== false);
+
+  const trackAutoDecs = autoDecs.filter(d => String(d.kind || '') === 'track_auto_review');
+  const pfAutoDecs = autoDecs.filter(d => String(d.kind || '') !== 'track_auto_review');
+  const stripParts = [];
+  if (pfAutoDecs.length) {
+    stripParts.push(`中枢预检已自动按最优方案推进：${pfAutoDecs.map(d => `<strong>${esc(d.chosen)}</strong>`).join(' · ')}（低风险可逆）`);
+  }
+  if (trackAutoDecs.length) {
+    stripParts.push(`未竟项自审已免审批自动续做：${trackAutoDecs.map(d => `<strong>${esc(d.chosen)}</strong>`).join(' · ')}`);
+  }
+  const preflightStripHtml = stripParts.length
+    ? `<div class="a2ui-preflight-strip" role="note">
+        <span class="a2ui-preflight-ico" aria-hidden="true">${A2UI_ICONS.zap}</span>
+        <span class="a2ui-preflight-text">${stripParts.join(' ｜ ')}</span>
+      </div>`
+    : '';
+
+  const quickOptsHtml = (canQuickFollowup && switchChips.length)
+    ? `<div class="a2ui-quick-opts" aria-label="切换备选方案">
+        ${switchChips.slice(0, 3).map(q => `<button type="button" class="a2ui-quick-opt-btn${q.recommended ? ' is-rec' : ''}" data-a2ui-task="${esc(taskId)}" data-a2ui-quick-followup="${esc(q.prompt)}">${A2UI_ICONS.switchAlt}<span>${esc(q.label)}</span></button>`).join('')}
+      </div>`
+    : '';
+
+  if (!preflightStripHtml && !quickOptsHtml) return renderFull();
+  return `${preflightStripHtml}${renderFull()}${quickOptsHtml}`;
 }

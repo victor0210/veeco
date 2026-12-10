@@ -1,0 +1,22 @@
+# 2026-12-09 · Bot 追问消息精简与高亮「去回答 →」胶囊 + 全局 `Command + 数字` 切 Bot 快捷键
+
+- **背景问题**：
+  - Bot 对话流在任务触发追问（`agent_question`）、方案确认（`plan_confirm`）、浏览器接管或受阻提醒时，原先文案重复回显紧邻下方胶囊里已展示的长任务标题，且带有较长模板引导语（如 `「...」这边有个地方想请你拿个主意：「...」～ 点下面卡片直接回一下，我马上接着推进。`），而下方任务胶囊本身缺少醒目的动作高亮。
+  - 同时，多 Bot 协同场景下需要在 Veeco Bot 窗口内通过键盘快速切换左侧 Bot 列表（修正首轮 `# + 数字` 误述，统一改为 macOS `⌘ + 1..9` / 非 macOS `Ctrl + 1..9`）。
+- **核心改动**：
+  - **方案 B 落地：精简追问/需确认提醒文案**（`workbench/bot_hub.py`）：
+    - 重构 `notify_bot_thread_task_attention()`：去掉冗余的任务标题复述与模板套话，直接以单行高亮问题本身（单题：`需要你确认：**{问题}**`；多题：`有 N 个问题待确认：**{首题}** 等`；方案确认：`执行方案已就绪，确认后即可开跑。`；接管：`遇到浏览器验证或登录，需要你接管一下。`；受阻：`执行卡了一下：{原因}`），并支持多轮前缀与 `question_count` 元数据。
+  - **高亮状态胶囊与「去回答 →」CTA**（`static/bot.js`、`static/app.css`）：
+    - `_renderBotTaskFollowupHtml()` 根据任务实时状态为 `agent_question`（`去回答 →`）、`plan_confirm`（`去确认 →`）、`takeover`（`去接管 →`）与 `blocked`（`去处理 →`）挂载 `.is-attention-active` / `.is-attention-reply` / `.is-attention-plan` / `.is-attention-blocked` 及胶囊内主色圆角 CTA；任务恢复执行或完成后自动回落为常规静默胶囊与箭头。
+    - 全量复用 `.bot-v4-shell` 的 `--bot-sig-amber*` / `--bot-sig-red*` / `--bot-ink` / `--bot-bg` Token，保证浅色、暗色与 Codex 皮肤一致；移动端 `<= 760px` 在高亮态隐藏次级快捷追问图标并收紧项目标签宽度，确保标题可读且零横向溢出。
+  - **全局 `Command + 数字` 切 Bot 快捷键**（`static/bot.js`、`static/app.css`）：
+    - 移除原 `# + 数字` 两段触发逻辑；改为在 Veeco Bot 窗口内直接按 `⌘ + 1..9`（非 macOS 为 `Ctrl + 1..9`）按左侧 Bot 轨顺序即时切换对应 Bot（主 Bot 为 `⌘1`，子 Bot 依次 `⌘2..⌘9`），同步关闭旧任务 SSE 流与轻量浮层。
+    - 长按 `⌘`（180ms 延迟防 `⌘C`/`⌘V`/`⌘K` 闪烁）在左侧 Bot 头像角标浮现 `1..9` 序号，松开 `⌘`、按非数字键或窗口失焦立即隐藏；悬停名片与越界提示同步更新为 `⌘ + N`（非 macOS `Ctrl + N`）。
+    - 输入框焦点内按下 `⌘ + 1..9` 直接切换并自动保存草稿与保持输入框焦点，同时严格忽略 IME 组合输入态、`⌘⇧`/`⌘⌥` 组合键、设置遮罩与阻塞弹窗（`dialog[open]` / `.bot-create-modal` / `#apImageLightbox`）。
+- **验证结果**：
+  - **离线/合成单测**：`tests/test_bot_hub.py` 与 `tests/test_bot_semantic_summary.py` 共 17 项全通（覆盖单题/多题、方案确认、受阻提醒与幂等校验）。
+  - **Playwright E2E 与真图视觉复核**：
+    - `tests/verify_bot_attention_capsule_ui.py` 全通，真图复核暗色 / 浅色 / `390×844` 移动端高亮胶囊、`去回答 →` / `去处理 →` CTA、点击进入内嵌详情及恢复运行后自动退高亮；
+    - `tests/verify_bot_shortcut_ui.py` 全通，真图复核悬停名片 `⌘ 2`、长按 `⌘` 浅/暗色 `1..3` 序号徽标、连切、输入框内切换草稿保留、`# + 数字` 不再误触发、IME/弹窗/设置/组合键屏蔽与越界 `⌘1–⌘3` 轻提示。
+  - **全量门禁与本地运行核验**：
+    - `node --check static/bot.js`、`scripts/verify.sh` 静态卫生/语法/单测校验通过，`127.0.0.1:8765/bot.js` 已实时返回最新前端代码。

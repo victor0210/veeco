@@ -77,6 +77,7 @@ function readProviderFormPayload(pid) {
   const extraHdrEl = document.getElementById('standaloneExtraHeaders');
   const extraBodyEl = document.getElementById('standaloneExtraBody');
   const keyOptEl = document.getElementById('standaloneKeyOptional');
+  const agentCoreEl = document.getElementById('standaloneAgentCore');
   const useCuaEl = document.getElementById('standaloneUseCua');
   const priceInEl = document.getElementById('standalonePriceIn');
   const priceOutEl = document.getElementById('standalonePriceOut');
@@ -95,6 +96,7 @@ function readProviderFormPayload(pid) {
     if (protoEl && String(protoEl.value || '').trim()) payload.protocol = String(protoEl.value).trim().toLowerCase();
     if (keyOptEl) payload.key_optional = Boolean(keyOptEl.checked);
   }
+  if (agentCoreEl) payload.agent_core = Boolean(agentCoreEl.checked);
   if (useCuaEl) payload.use_cua = Boolean(useCuaEl.checked);
   if (baseEl) payload.base_url = String(baseEl.value || '').trim();
   if (modelEl && String(modelEl.value || '').trim()) payload.model = String(modelEl.value || '').trim();
@@ -2053,7 +2055,7 @@ function renderProviderHubSection(opts = {}) {
   const renderHealthBadgeBtn = (aid, item, { isPending = false } = {}) => {
     if (isPending) return `<span class="lw-health-badge is-muted">待确认</span>`;
     if (isAgentChecking(aid)) {
-      return `<button type="button" class="lw-health-badge is-loading" disabled aria-label="健康检查中"><span class="lw-health-spin" aria-hidden="true"></span><span>检查中…</span></button>`;
+      return `<button type="button" class="lw-health-badge is-loading" disabled aria-label="健康检查中"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>检查中…</span></button>`;
     }
     const hs = item.health_status || (item.verified_at ? 'healthy' : 'untested');
     const msNote = item.last_latency_ms ? `（${(item.last_latency_ms / 1000).toFixed(1)}s）` : '';
@@ -2461,7 +2463,7 @@ function renderAgentOnboardModal() {
           <button type="button" class="btn-sm primary" data-cmd="copyonboardprompt">复制接入 Prompt</button>
           <small class="hint">外部 Agent 提交后仍需你在本页面点击「确认启用」，不会绕过人工审批。</small>
         </div>
-      </div>` : '<div class="hint">正在生成一次性接入凭证…</div>'}
+      </div>` : '<div class="hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在生成一次性接入凭证…</span></div>'}
     </div>`;
   } else {
     const pickerFn = typeof richPicker === 'function' ? richPicker : null;
@@ -2675,7 +2677,7 @@ function renderStandaloneModelsSection(opts = {}) {
       </div>
     </div>
     <div class="lw-model-head-acts">
-      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${ICONS.refresh}<span>${scanBusy ? '扫描中…' : '重新扫描'}</span></button>
+      <button type="button" class="btn-sm" data-cmd="scanlocalmodels" ${scanBusy ? 'disabled' : ''}>${scanBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ICONS.refresh}<span>${scanBusy ? '扫描中…' : '重新扫描'}</span></button>
       ${formOpen
         ? `<button type="button" class="btn-sm subtle" data-cmd="closemodelform">收起表单</button>`
         : `<button type="button" class="btn-sm" data-cmd="openmodelform">+ 手动配置</button>`}
@@ -2686,10 +2688,10 @@ function renderStandaloneModelsSection(opts = {}) {
     ? `<div class="lw-model-sec">
         <div class="lw-subsec-head">
           <strong>已接入模型 (${configuredItems.length})</strong>
-          <small>打开开关即可直接派工</small>
+          <small>打开开关可派工，关闭后同步停用派工与后台调度</small>
         </div>
         <div class="lw-model-active-list">${configuredItems.map(p => {
-          const wOn = Boolean(p.worker_enabled);
+          const wOn = Boolean(p.enabled && p.worker_enabled);
           const nextFlag = wOn ? '0' : '1';
           const pPinnedCount = Array.isArray(p.pinned_models) ? p.pinned_models.filter(x => x && x !== p.model).length : 0;
           const pProto = protoLabelMap[p.protocol || 'openai'] || 'OpenAI Chat';
@@ -2702,7 +2704,7 @@ function renderStandaloneModelsSection(opts = {}) {
                     <strong>${esc(p.label)}</strong>
                     <span class="chip">${esc(pProto)}</span>
                     ${pPinnedCount ? `<span class="chip">+${pPinnedCount} 模型</span>` : ''}
-                    <span class="lw-agent-state ${wOn ? 'is-on' : ''}">${wOn ? '可派工' : '未派工'}</span>
+                    <span class="lw-agent-state ${wOn ? 'is-on' : ''}">${wOn ? '已启用' : '已停用'}</span>
                   </div>
                   <small>${esc(p.model)}${p.context_window ? ` · ${esc(String(p.context_window).toUpperCase())}` : ''}${p.key_masked ? ` · Key ${esc(p.key_masked)}` : ''}${p.verified_at ? ' · 已验通' : ''}</small>
                 </div>
@@ -2710,7 +2712,7 @@ function renderStandaloneModelsSection(opts = {}) {
               <div class="lw-agent-ctrl lw-model-row-ctrl">
                 <button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(p.id)}">编辑</button>
                 <button type="button" class="icon-btn-xs lw-agent-rm-btn" data-cmd="deleteprovider" data-key="${esc(p.id)}" title="移除 ${esc(p.label)}" aria-label="移除 ${esc(p.label)}">×</button>
-                <button type="button" role="switch" aria-checked="${wOn ? 'true' : 'false'}" aria-label="独立派工开关 ${esc(p.label)}" class="ap-switch ${wOn ? 'is-on' : ''}" data-cmd="togglemodelworker" data-key="${esc(p.id)}:${nextFlag}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
+                <button type="button" role="switch" aria-checked="${wOn ? 'true' : 'false'}" aria-label="启用开关 ${esc(p.label)}" class="ap-switch ${wOn ? 'is-on' : ''}" data-cmd="togglemodelworker" data-key="${esc(p.id)}:${nextFlag}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>
               </div>
             </div>
           </div>`;
@@ -2783,12 +2785,12 @@ function renderStandaloneModelsSection(opts = {}) {
             let actionHtml = '';
             if (matched) {
               if (missingModels.length > 0 && lm.running) {
-                actionHtml = `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '同步中…' : `一键同步 +${missingModels.length} 模型`}</button>`;
+                actionHtml = `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>同步中…</span>' : `一键同步 +${missingModels.length} 模型`}</button>`;
               } else {
                 actionHtml = `<span class="lw-smart-done-tag">✓ 已接入</span><button type="button" class="btn-sm subtle" data-cmd="editmodelprovider" data-key="${esc(matched.id)}">调整</button>`;
               }
             } else if (lm.running && models.length > 0) {
-              actionHtml = `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '接入中…' : '一键智能接入'}</button>`;
+              actionHtml = `<button type="button" class="btn-sm primary" data-cmd="quickconnectlocalmodel" data-key="${esc(preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>接入中…</span>' : '一键智能接入'}</button>`;
             } else if (lm.running) {
               actionHtml = `<button type="button" class="btn-sm" data-cmd="connectlocalruntime" data-key="${esc(preset)}">填入模型名</button>`;
             } else {
@@ -2846,7 +2848,7 @@ function renderStandaloneModelsSection(opts = {}) {
       value: p.id,
       label: p.label,
       shortLabel: p.label,
-      badge: p.ready ? (p.worker_enabled ? '已启用' : '已配置') : (p.custom_connection ? '自定义连接' : ''),
+      badge: p.ready ? (p.worker_enabled ? '已启用' : '已停用') : (p.manually_configured ? '已停用' : (p.custom_connection ? '自定义连接' : '')),
       dot: p.ready ? 'ok' : 'off',
       selected: p.id === cur.id,
     })),
@@ -3021,6 +3023,7 @@ function renderStandaloneModelsSection(opts = {}) {
         </label>
         <div class="lw-field lw-field-span lw-adv-toggles">
           <label class="lw-check-opt"><input id="standaloneKeyOptional" type="checkbox" ${cur.key_optional ? 'checked' : ''}><span>允许免填 API Key（本机或内网无鉴权端点）</span></label>
+          <label class="lw-check-opt"><input id="standaloneAgentCore" type="checkbox" ${cur.agent_core ? 'checked' : ''}><span>默认开启 Agent Core 调度（允许本地工具 / MCP / 电脑操控；关闭则默认模型直连对话）</span></label>
           <label class="lw-check-opt"><input id="standaloneUseCua" type="checkbox" ${cur.use_cua === false ? '' : 'checked'}><span>允许参与电脑操控与专属浏览器任务 (CUA)</span></label>
         </div>
         <label class="lw-field">

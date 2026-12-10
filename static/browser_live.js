@@ -4,6 +4,11 @@ let _apLiveSlot = 'shared';
 let _apLiveMode = 'cdp';
 let _apLiveEngine = 'pool';
 let _apLiveGroupFilter = '';
+let _apLiveProjectScope = 'project';
+let _apLiveLastProjectLine = '';
+let _apLiveAutoActivatingTabId = '';
+const _apLiveClientTabLines = new Map();
+const _apLiveProjectLastTab = new Map();
 let _apLiveFrameIsPng = false;
 let _apExtState = { connected: false, client_count: 0, clients: [], groups: [], tabs: [], recent_actions: [], extension_dir: '' };
 let _apExtActiveGroup = '个人';
@@ -11,7 +16,7 @@ let _apExtPreview = null;
 let _apLiveNativeState = { mode: 'native', tabs: [], active_tab_id: '', canGoBack: false, canGoForward: false, isLoading: false };
 let _apLiveOverlayObs = null;
 let _apLiveHostMode = 'inline';
-let _apLiveMeta = { available: true, slots: [], line_slots: {}, shared_slot: 'shared', default_bg_mode: 'headed_bg', ext_bridge: null };
+let _apLiveMeta = { available: true, slots: [], line_slots: {}, shared_slot: 'shared', slot_scope: 'shared', default_bg_mode: 'headless', ext_bridge: null };
 let _apLiveTaskCtx = null;
 let _apLivePointer = null;
 let _apLiveTouch = null;
@@ -21,6 +26,7 @@ let _apLiveInputQueue = Promise.resolve();
 let _apLiveSyncTimer = null;
 let _apLiveStarting = false;
 let _apLiveError = '';
+let _apLivePendingRetryUrl = '';
 let _apLiveOpenSeq = 0;
 let _apLiveOpening = false;
 let _apLiveShowImeBar = false;
@@ -107,13 +113,47 @@ function resolveLineSlotId(lineId) {
   return `line_${(slug || 'personal').slice(0, 26)}`;
 }
 
+function _currentBrowserSlotScope() {
+  const raw = String(
+    _apLiveMeta?.slot_scope
+    || (typeof data !== 'undefined' ? (data?.browser_pool?.slot_scope || data?.ui_prefs?.browser_slot_scope) : '')
+    || 'shared'
+  ).trim().toLowerCase();
+  return ['shared', 'line', 'agent'].includes(raw) ? raw : 'shared';
+}
+
+function _slotHasNonBlankTab(slotObj) {
+  if (!slotObj || !slotObj.running) return false;
+  if (Array.isArray(slotObj.tabs) && slotObj.tabs.length) {
+    return slotObj.tabs.some(tb => {
+      const u = String(tb?.url || '').trim();
+      return Boolean(u && u !== 'about:blank');
+    });
+  }
+  return Number(slotObj.tabs_count || 0) > 0;
+}
+
 function resolveDefaultBrowserSlot() {
   if (_apLiveTaskCtx?.slot) return String(_apLiveTaskCtx.slot).trim().toLowerCase();
   const poolSlots = Array.isArray(_apLiveMeta?.slots) && _apLiveMeta.slots.length
     ? _apLiveMeta.slots
     : (Array.isArray(typeof data !== 'undefined' ? data?.browser_pool?.slots : null) ? data.browser_pool.slots : []);
-  const sharedRunning = poolSlots.find(s => s.slot === 'shared' && s.running);
-  if (sharedRunning) return 'shared';
+  const scope = _currentBrowserSlotScope();
+  const activeLine = typeof resolveActiveProjectLine === 'function'
+    ? resolveActiveProjectLine()
+    : (typeof line !== 'undefined' ? String(line || '') : '');
+  const lineSlotId = activeLine ? resolveLineSlotId(activeLine) : '';
+  const lineSlotObj = lineSlotId ? poolSlots.find(s => s.slot === lineSlotId) : null;
+  const sharedSlotObj = poolSlots.find(s => s.slot === 'shared');
+  if (scope === 'line' && lineSlotId) {
+    if (lineSlotObj?.running) return lineSlotId;
+    if (sharedSlotObj && _slotHasNonBlankTab(sharedSlotObj)) return 'shared';
+    return lineSlotId;
+  }
+  if (lineSlotObj && _slotHasNonBlankTab(lineSlotObj) && !(sharedSlotObj && _slotHasNonBlankTab(sharedSlotObj))) {
+    return lineSlotId;
+  }
+  if (sharedSlotObj?.running) return 'shared';
   return _apLiveMeta?.shared_slot || 'shared';
 }
 
@@ -138,6 +178,7 @@ function _isNativeOverlayBlocked() {
   const sm = document.getElementById('settingsModalRoot');
   if (sm && !sm.hidden) return true;
   if (document.getElementById('apOverviewPopover')) return true;
+  if (document.getElementById('apTaskIslandPopover')) return true;
   if (document.getElementById('apBrowserOverlay')) return true;
   if (document.getElementById('apLiveMenu') || document.getElementById('apItemMenu') || document.getElementById('apOrgMenu') || document.getElementById('apSessionMenu') || document.getElementById('apMsgActionsMenu')) return true;
   if (document.getElementById('apPopover')?.classList?.contains('is-open')) return true;
@@ -145,18 +186,254 @@ function _isNativeOverlayBlocked() {
   return false;
 }
 
+function _isBrowserPaneVisiblyActive() {
+  if (typeof document === 'undefined') return false;
+  if (document.getElementById('apBrowserOverlay')) return true;
+  if (_isNativeOverlayBlocked()) return false;
+  return Boolean(
+    typeof ctxPanelMode !== 'undefined'
+    && ctxPanelMode === 'browser'
+    && typeof isCtxPanelOpen === 'function'
+    && isCtxPanelOpen()
+  );
+}
+
 let _apLiveLastNativeSyncKey = '';
 let _apLiveLastNativeSyncAt = 0;
 let _apLiveNativeSyncTimer = 0;
 
 function _flushNativeBrowserSync(payload) {
-  const key = payload.visible
-    ? `1:${Math.round(payload.x)},${Math.round(payload.y)},${Math.round(payload.width)},${Math.round(payload.height)}`
-    : '0';
+  const paneVisible = payload.paneVisible !== undefined
+    ? Boolean(payload.paneVisible)
+    : (Boolean(payload.visible) || _isBrowserPaneVisiblyActive());
+  const nextPayload = { ...payload, paneVisible };
+  const key = nextPayload.visible
+    ? `1:${Math.round(nextPayload.x)},${Math.round(nextPayload.y)},${Math.round(nextPayload.width)},${Math.round(nextPayload.height)}`
+    : `0:${paneVisible ? 1 : 0}`;
   if (key === _apLiveLastNativeSyncKey) return;
   _apLiveLastNativeSyncKey = key;
   _apLiveLastNativeSyncAt = Date.now();
-  window.apliotNative.browserSync(payload).catch(() => {});
+  window.apliotNative.browserSync(nextPayload).catch(() => {});
+}
+
+function _currentBrowserProjectLine() {
+  if (_apLiveTaskCtx?.line) return String(_apLiveTaskCtx.line).trim();
+  if (typeof resolveActiveProjectLine === 'function') {
+    return String(resolveActiveProjectLine() || '').trim();
+  }
+  return typeof line === 'string' ? line.trim() : '';
+}
+
+function _browserProjectDisplayName(lineId) {
+  const lid = String(lineId || '').trim();
+  if (!lid) return '';
+  if (typeof data !== 'undefined' && Array.isArray(data?.lines)) {
+    const found = data.lines.find(l => l && (l.id === lid || (lid.length >= 12 && String(l.id || '').startsWith(lid))));
+    if (found?.name) return String(found.name);
+  }
+  if (lid === 'personal') return '个人工作';
+  return lid.length > 14 ? lid.slice(0, 12) : lid;
+}
+
+function _canonicalizeLineId(rawId) {
+  const s = String(rawId || '').trim();
+  if (!s) return '';
+  if (typeof data !== 'undefined' && Array.isArray(data?.lines)) {
+    const exact = data.lines.find(l => l && l.id === s);
+    if (exact) return exact.id;
+    if (s.length >= 12) {
+      const pref = data.lines.find(l => l && String(l.id || '').startsWith(s));
+      if (pref) return pref.id;
+    }
+  }
+  return s;
+}
+
+function _resolveTabProjectLine(tab) {
+  if (!tab || typeof tab !== 'object') return '';
+  const explicit = String(tab.line || '').trim();
+  if (explicit) return _canonicalizeLineId(explicit);
+  const tid = String(tab.id || '').trim();
+  const targetId = String(tab.target_id || '').trim();
+  if (tid && _apLiveClientTabLines.has(tid)) return _canonicalizeLineId(_apLiveClientTabLines.get(tid));
+  if (targetId && _apLiveClientTabLines.has(targetId)) return _canonicalizeLineId(_apLiveClientTabLines.get(targetId));
+
+  const gName = String(tab.group_name || '').trim();
+  const colonIdx = gName.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = gName.slice(0, colonIdx).trim().toLowerCase();
+    const suffix = gName.slice(colonIdx + 1).trim();
+    if (suffix) {
+      if (suffix.toLowerCase() === 'personal') return 'personal';
+      if (prefix === 'line' || prefix === 'project') return _canonicalizeLineId(suffix);
+      if (/^[0-9a-f]{12,32}$/i.test(suffix)) return _canonicalizeLineId(suffix);
+      if (typeof data !== 'undefined' && Array.isArray(data?.lines)) {
+        const hit = data.lines.find(l => l && (l.id === suffix || (suffix.length >= 12 && String(l.id || '').startsWith(suffix))));
+        if (hit) return hit.id;
+      }
+    }
+  }
+
+  const gId = String(tab.group_id || '').trim().toLowerCase();
+  if (gId && typeof data !== 'undefined' && Array.isArray(data?.lines)) {
+    for (const l of data.lines) {
+      const lid = String(l?.id || '').trim().toLowerCase();
+      if (!lid) continue;
+      if (lid === 'personal') {
+        if (gId.endsWith('_personal') || gId === 'grp_personal') return 'personal';
+        continue;
+      }
+      const probe = lid.length >= 16 ? lid.slice(0, 16) : lid;
+      if (probe.length >= 6 && gId.includes(probe)) return l.id;
+    }
+  }
+  return '';
+}
+
+function _linesMatch(a, b) {
+  const x = String(a || '').trim();
+  const y = String(b || '').trim();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (x.length >= 12 && y.startsWith(x)) return true;
+  if (y.length >= 12 && x.startsWith(y)) return true;
+  return false;
+}
+
+function _tabBelongsToProject(tab, activeLine) {
+  const cleanLine = String(activeLine || '').trim();
+  if (!cleanLine) return true;
+  const ownerLine = _resolveTabProjectLine(tab);
+  if (ownerLine) return _linesMatch(ownerLine, cleanLine);
+  if (tab && (tab.group_id || tab.group_name)) return false;
+  return true;
+}
+
+function _recordClientTabLine(tabOrState, lineId, prevTabIds = null) {
+  const cleanLine = String(lineId || '').trim();
+  if (!cleanLine || !tabOrState) return;
+  if (Array.isArray(tabOrState.tabs)) {
+    const tabsArr = tabOrState.tabs;
+    let target = null;
+    if (prevTabIds instanceof Set) {
+      target = tabsArr.find(tb => tb && tb.id && !prevTabIds.has(tb.id)) || null;
+    }
+    if (!target && tabOrState.active_tab_id) {
+      target = tabsArr.find(tb => tb && tb.id === tabOrState.active_tab_id) || null;
+    }
+    if (target) _recordClientTabLine(target, cleanLine);
+    return;
+  }
+  if (tabOrState.id) {
+    _apLiveClientTabLines.set(String(tabOrState.id), cleanLine);
+    _apLiveProjectLastTab.set(cleanLine, String(tabOrState.id));
+  }
+  if (tabOrState.target_id) {
+    _apLiveClientTabLines.set(String(tabOrState.target_id), cleanLine);
+  }
+}
+
+function _resolveVisibleBrowserTabs(allTabs, rawActiveTabId, opts = {}) {
+  const list = Array.isArray(allTabs) ? allTabs : [];
+  const activeLine = opts.activeLine !== undefined
+    ? String(opts.activeLine || '').trim()
+    : _currentBrowserProjectLine();
+  const scope = opts.scope || _apLiveProjectScope;
+  const filterByProject = Boolean(scope === 'project' && activeLine && _apLiveEngine === 'pool');
+
+  const projectTabs = activeLine ? list.filter(tb => _tabBelongsToProject(tb, activeLine)) : list;
+  const otherTabs = activeLine ? list.filter(tb => !_tabBelongsToProject(tb, activeLine)) : [];
+  let visibleTabs = filterByProject ? projectTabs : list;
+  if (_apLiveEngine === 'pool' && _apLiveGroupFilter) {
+    visibleTabs = visibleTabs.filter(tb => tb.group_id === _apLiveGroupFilter);
+  }
+
+  let visibleActiveTab = null;
+  if (rawActiveTabId) {
+    visibleActiveTab = visibleTabs.find(tb => tb.id === rawActiveTabId) || null;
+  }
+  if (!visibleActiveTab && activeLine) {
+    const remembered = _apLiveProjectLastTab.get(activeLine);
+    if (remembered) visibleActiveTab = visibleTabs.find(tb => tb.id === remembered) || null;
+  }
+  if (!visibleActiveTab) {
+    visibleActiveTab = visibleTabs.find(tb => tb.url && tb.url !== 'about:blank') || visibleTabs[0] || null;
+  }
+  if (visibleActiveTab && activeLine && _tabBelongsToProject(visibleActiveTab, activeLine)) {
+    _apLiveProjectLastTab.set(activeLine, visibleActiveTab.id);
+  }
+  const activeBelongsToVisible = Boolean(visibleActiveTab && rawActiveTabId && visibleActiveTab.id === rawActiveTabId);
+  return {
+    activeLine,
+    scope: filterByProject ? 'project' : 'all',
+    filterByProject,
+    allTabs: list,
+    visibleTabs,
+    visibleActiveTab,
+    activeBelongsToVisible,
+    otherTabsCount: otherTabs.length,
+    totalTabsCount: list.length,
+  };
+}
+
+function _buildStartCardContent(viewState, slotShort, cur) {
+  if (_apLiveTaskCtx?.taskId) {
+    return {
+      title: `当前任务尚未在「${slotShort}」打开网页`,
+      hint: `当前槽位（${cur?.slot || _apLiveSlot}${cur?.port ? ` :${cur.port}` : ''}）暂无活动页面。可在上方输入网址或切换槽位；若非登录/验证阻塞，点右上角交回继续即可。`,
+      showAllBtn: false,
+      totalTabsCount: viewState.totalTabsCount,
+    };
+  }
+  const projName = _browserProjectDisplayName(viewState.activeLine);
+  if (viewState.filterByProject && viewState.otherTabsCount > 0) {
+    return {
+      title: projName ? `「${projName}」暂无打开的网页` : '当前项目暂无打开的网页',
+      hint: `其他项目有 ${viewState.otherTabsCount} 个标签页正在后台运行，已按项目隔离防串台。`,
+      showAllBtn: true,
+      totalTabsCount: viewState.totalTabsCount,
+    };
+  }
+  return {
+    title: '在上方输入网址开始浏览',
+    hint: '在此登录的网页状态可直接供 Agent 协助处理任务。',
+    showAllBtn: false,
+    totalTabsCount: viewState.totalTabsCount,
+  };
+}
+
+function _updateStartCardDom(root, viewState, slotShort, cur) {
+  const startCard = root?.querySelector('.ap-live-start-card');
+  if (!startCard) return;
+  const activeTab = viewState.visibleActiveTab;
+  const isBlank = !activeTab?.url || activeTab.url === 'about:blank';
+  startCard.hidden = !isBlank;
+  const copy = _buildStartCardContent(viewState, slotShort, cur);
+  const titleEl = startCard.querySelector('strong');
+  if (titleEl && titleEl.textContent !== copy.title) titleEl.textContent = copy.title;
+  const hintEl = startCard.querySelector('.hint');
+  if (hintEl && hintEl.textContent !== copy.hint) hintEl.textContent = copy.hint;
+  let allWrap = startCard.querySelector('.ap-live-start-scope-act');
+  if (copy.showAllBtn) {
+    if (!allWrap) {
+      allWrap = document.createElement('div');
+      allWrap.className = 'ap-live-start-scope-act';
+      startCard.appendChild(allWrap);
+    }
+    const label = `查看全部标签页 (${copy.totalTabsCount})`;
+    let btn = allWrap.querySelector('[data-live-scope-view="all"]');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ap-live-quick-chip is-scope-all';
+      btn.dataset.liveScopeView = 'all';
+      allWrap.appendChild(btn);
+    }
+    if (btn.textContent !== label) btn.textContent = label;
+    allWrap.hidden = false;
+  } else if (allWrap) {
+    allWrap.hidden = true;
+  }
 }
 
 function syncNativeEmbeddedBrowserFrame(opts = {}) {
@@ -164,6 +441,13 @@ function syncNativeEmbeddedBrowserFrame(opts = {}) {
   const immediate = Boolean(opts && opts.immediate);
   const host = document.getElementById('apLiveNativeHost');
   const startCard = host?.querySelector?.('.ap-live-start-card');
+  const viewState = _resolveVisibleBrowserTabs(_apLiveNativeState.tabs || [], _apLiveNativeState.active_tab_id);
+  const hasVisiblePage = Boolean(
+    viewState.visibleActiveTab
+    && viewState.visibleActiveTab.url
+    && viewState.visibleActiveTab.url !== 'about:blank'
+    && (!viewState.filterByProject || viewState.activeBelongsToVisible)
+  );
   const shouldShow = Boolean(
     _apLiveMode === 'native'
     && _apLiveHostMode === 'inline'
@@ -175,6 +459,7 @@ function syncNativeEmbeddedBrowserFrame(opts = {}) {
     && !_apLiveError
     && !_isNativeOverlayBlocked()
     && host
+    && hasVisiblePage
     && (!startCard || startCard.hidden)
   );
   if (!shouldShow) {
@@ -232,6 +517,23 @@ function ensureNativeOverlayObserver() {
   });
 }
 
+function _ensureAlignedNativeActiveTab(viewState) {
+  if (_apLiveMode !== 'native' || !isNativeBrowserCapable()) return false;
+  if (!viewState?.filterByProject || !viewState.visibleActiveTab || viewState.activeBelongsToVisible) return false;
+  const wantId = String(viewState.visibleActiveTab.id || '');
+  if (!wantId || _apLiveAutoActivatingTabId === wantId) return true;
+  _apLiveAutoActivatingTabId = wantId;
+  window.apliotNative.browserActivateTab(wantId)
+    .then(st => {
+      if (_apLiveAutoActivatingTabId === wantId) _apLiveAutoActivatingTabId = '';
+      if (st) _applyNativeBrowserState(st);
+    })
+    .catch(() => {
+      if (_apLiveAutoActivatingTabId === wantId) _apLiveAutoActivatingTabId = '';
+    });
+  return true;
+}
+
 function _applyNativeBrowserState(state) {
   if (!state || typeof state !== 'object') return;
   _apLiveNativeState = {
@@ -243,31 +545,43 @@ function _applyNativeBrowserState(state) {
     isLoading: Boolean(state.isLoading),
   };
   if (_apLiveMode !== 'native') return;
-  const root = liveHostRoot();
-  const activeTab = _apLiveNativeState.tabs.find(t => t.id === _apLiveNativeState.active_tab_id) || _apLiveNativeState.tabs[0] || null;
-  const tabsList = liveTabsListEl();
-  if (tabsList) {
-    tabsList.innerHTML = _buildBrowserTabsListHtml(_apLiveNativeState.tabs, activeTab);
+  if (_apLiveError) {
+    _apLiveError = '';
+    _apLivePendingRetryUrl = '';
+    renderBrowserLiveView();
+    syncNativeEmbeddedBrowserFrame({ immediate: true });
+    return;
   }
+  const viewState = _resolveVisibleBrowserTabs(_apLiveNativeState.tabs, _apLiveNativeState.active_tab_id);
+  const activeTab = viewState.visibleActiveTab;
+  const isInline = _apLiveHostMode === 'inline';
+  if (isInline) {
+    renderBrowserTitlebarTabs();
+  } else {
+    const tabsWrap = document.querySelector('#apBrowserOverlay .ap-live-tabs');
+    if (tabsWrap) tabsWrap.innerHTML = _buildBrowserTabsInnerHtml(false, _apLiveNativeState.tabs, activeTab, viewState);
+  }
+  const root = liveHostRoot();
   if (!root) return;
   const urlInp = root.querySelector('#apLiveUrlInput');
   if (urlInp && document.activeElement !== urlInp) {
     const nextUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
     if (urlInp.value !== nextUrl) urlInp.value = nextUrl;
   }
+  const canOperate = Boolean(activeTab);
   const backBtn = root.querySelector('[data-live-act="back"]');
-  if (backBtn) backBtn.disabled = !_apLiveNativeState.canGoBack;
+  if (backBtn) backBtn.disabled = !canOperate || !_apLiveNativeState.canGoBack;
   const fwdBtn = root.querySelector('[data-live-act="forward"]');
-  if (fwdBtn) fwdBtn.disabled = !_apLiveNativeState.canGoForward;
-  const startCard = root.querySelector('.ap-live-start-card');
-  if (startCard) {
-    const isBlank = !activeTab?.url || activeTab.url === 'about:blank';
-    startCard.hidden = !isBlank;
-  }
+  if (fwdBtn) fwdBtn.disabled = !canOperate || !_apLiveNativeState.canGoForward;
+  const reloadBtn = root.querySelector('[data-live-act="reload"]');
+  if (reloadBtn) reloadBtn.disabled = !canOperate;
+  const isElectronCdp = isElectronChromiumCapable();
+  _updateStartCardDom(root, viewState, isElectronCdp ? '内置 Chromium' : '原生极速', currentLiveSlotMeta());
   _syncAnnotateButtonUi();
   if (_apLiveHostMode === 'inline' && typeof refreshContextSideHead === 'function') {
     refreshContextSideHead();
   }
+  _ensureAlignedNativeActiveTab(viewState);
   syncNativeEmbeddedBrowserFrame();
 }
 
@@ -490,7 +804,7 @@ function detachBrowserLiveStream() {
   if (isNativeBrowserCapable()) {
     if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
     _apLiveLastNativeSyncKey = '';
-    window.apliotNative.browserSync({ visible: false }).catch(() => {});
+    window.apliotNative.browserSync({ visible: false, paneVisible: false }).catch(() => {});
   }
 }
 
@@ -649,10 +963,13 @@ function syncBrowserLiveChrome(updatedSlot) {
   else slots.push(updatedSlot);
 
   const root = liveHostRoot();
-  const activeTab = updatedSlot.tabs?.find(t => t.id === updatedSlot.active_tab_id) || updatedSlot.tabs?.[0] || null;
-  const tabsList = liveTabsListEl();
-  if (tabsList) {
-    tabsList.innerHTML = _buildBrowserTabsListHtml(updatedSlot.tabs || [], activeTab);
+  const viewState = _resolveVisibleBrowserTabs(updatedSlot.tabs || [], updatedSlot.active_tab_id);
+  const activeTab = viewState.visibleActiveTab;
+  if (_apLiveHostMode === 'inline') {
+    renderBrowserTitlebarTabs();
+  } else {
+    const tabsWrap = document.querySelector('#apBrowserOverlay .ap-live-tabs');
+    if (tabsWrap) tabsWrap.innerHTML = _buildBrowserTabsInnerHtml(false, updatedSlot.tabs || [], activeTab, viewState);
   }
   if (!root) return;
   const urlInp = root.querySelector('#apLiveUrlInput');
@@ -660,11 +977,7 @@ function syncBrowserLiveChrome(updatedSlot) {
     const nextUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
     if (urlInp.value !== nextUrl) urlInp.value = nextUrl;
   }
-  const startCard = root.querySelector('.ap-live-start-card');
-  if (startCard) {
-    const isBlank = !activeTab?.url || activeTab.url === 'about:blank';
-    startCard.hidden = !isBlank;
-  }
+  _updateStartCardDom(root, viewState, liveSlotDisplayName(updatedSlot.slot, true), updatedSlot);
   _syncAnnotateButtonUi();
   if (_apLiveHostMode === 'inline' && typeof refreshContextSideHead === 'function') {
     refreshContextSideHead();
@@ -711,8 +1024,9 @@ function _resolveLiveTabsState(isInline) {
   if (cur?.slot) _apLiveSlot = cur.slot;
   const tabsSource = isNativeMode ? (_apLiveNativeState.tabs || []) : (cur.tabs || []);
   const activeTabId = isNativeMode ? _apLiveNativeState.active_tab_id : cur.active_tab_id;
-  const activeTab = tabsSource.find(t => t.id === activeTabId) || tabsSource[0] || null;
-  return { isNativeMode, cur, tabsSource, activeTab };
+  const viewState = _resolveVisibleBrowserTabs(tabsSource, activeTabId);
+  const activeTab = viewState.visibleActiveTab;
+  return { isNativeMode, cur, tabsSource, activeTab, viewState };
 }
 
 function _grpColorClass(color) {
@@ -723,19 +1037,41 @@ function _grpColorClass(color) {
   return 'is-blue';
 }
 
-function _buildBrowserTabsListHtml(tabsSource, activeTab) {
-  const filtered = (_apLiveEngine === 'pool' && _apLiveGroupFilter)
-    ? (tabsSource || []).filter(tb => tb.group_id === _apLiveGroupFilter)
-    : (tabsSource || []);
+function _buildBrowserScopeToggleHtml(viewState) {
+  if (_apLiveEngine !== 'pool' || !viewState?.activeLine) return '';
+  const isAll = viewState.scope === 'all';
+  const projName = _browserProjectDisplayName(viewState.activeLine) || '当前项目';
+  const projCount = viewState.totalTabsCount - viewState.otherTabsCount;
+  const allBadge = !isAll && viewState.otherTabsCount > 0
+    ? `<span class="ap-live-scope-cnt is-has-other">${viewState.otherTabsCount}</span>`
+    : (isAll && viewState.totalTabsCount > 0 ? `<span class="ap-live-scope-cnt">${viewState.totalTabsCount}</span>` : '');
+  return `<div class="ap-live-scope-seg" role="tablist" aria-label="标签页过滤范围">
+      <button type="button" class="ap-live-scope-btn ${!isAll ? 'is-active' : ''}" role="tab" aria-selected="${!isAll ? 'true' : 'false'}" data-live-scope-view="project" title="仅显示「${esc(projName)}」项目的标签页（${projCount} 页）">当前</button>
+      <button type="button" class="ap-live-scope-btn ${isAll ? 'is-active' : ''}" role="tab" aria-selected="${isAll ? 'true' : 'false'}" data-live-scope-view="all" title="显示全部项目的浏览器标签页（共 ${viewState.totalTabsCount} 页${viewState.otherTabsCount > 0 ? `，含其他项目 ${viewState.otherTabsCount} 页` : ''}）">全部${allBadge}</button>
+    </div>`;
+}
+
+function _buildBrowserTabsListHtml(tabsSource, activeTab, viewStateOverride = null) {
+  const viewState = viewStateOverride || _resolveVisibleBrowserTabs(tabsSource, activeTab?.id || '');
+  const filtered = viewState.visibleTabs;
+  const showProjTag = viewState.scope === 'all' && Boolean(viewState.activeLine);
   return filtered.map(tb => {
     const gDot = tb.group_color ? `<i class="ap-grp-dot ${_grpColorClass(tb.group_color)}" title="${esc(tb.group_name || '')}"></i>` : '';
+    const ownerLine = _resolveTabProjectLine(tb);
+    const ownerName = ownerLine ? _browserProjectDisplayName(ownerLine) : '';
+    const isOtherProj = Boolean(ownerLine && viewState.activeLine && !_linesMatch(ownerLine, viewState.activeLine));
+    const projBadge = showProjTag && ownerName
+      ? `<span class="ap-tab-proj ${isOtherProj ? 'is-other' : ''}" title="所属项目：${esc(ownerName)}">${esc(ownerName)}</span>`
+      : '';
     const lease = tb.lease;
     const leaseTag = lease?.state === 'paused_captcha'
       ? '<span class="ap-tab-badge is-warn" title="命中验证码/登录拦截，等待人工接管">验证</span>'
       : (lease?.active ? `<span class="ap-tab-badge" title="租约持有者 ${esc(lease.owner || '')} · gen ${esc(lease.generation || 1)}">锁</span>` : '');
+    const tabTitle = (ownerName ? `[${ownerName}] ` : '') + (tb.title || tb.url || '新标签页');
     return `<div class="ap-live-tab ${tb.id === activeTab?.id ? 'is-active' : ''}">
         ${gDot}
-        <button type="button" class="ap-live-tab-btn truncate" data-live-tab="${esc(tb.id)}" title="${esc(tb.title || tb.url)}">${esc(tb.title || tb.url || '新标签页')}</button>
+        ${projBadge}
+        <button type="button" class="ap-live-tab-btn truncate" data-live-tab="${esc(tb.id)}" title="${esc(tabTitle)}">${esc(tb.title || tb.url || '新标签页')}</button>
         ${leaseTag}
         <button type="button" class="ap-live-tab-x" data-live-closetab="${esc(tb.id)}" aria-label="关闭标签页">×</button>
       </div>`;
@@ -743,13 +1079,15 @@ function _buildBrowserTabsListHtml(tabsSource, activeTab) {
     + `<button type="button" class="ap-live-newtab" data-live-act="new_tab" title="新建标签页" aria-label="新建标签页">＋</button>`;
 }
 
-function _buildBrowserTabsInnerHtml(isInline, tabsSource, activeTab) {
+function _buildBrowserTabsInnerHtml(isInline, tabsSource, activeTab, viewStateOverride = null) {
+  const viewState = viewStateOverride || _resolveVisibleBrowserTabs(tabsSource, activeTab?.id || '');
+  const scopeSegHtml = _buildBrowserScopeToggleHtml(viewState);
   const inlineHeaderActs = isInline ? `<div class="ap-live-tabs-acts">
       <button type="button" class="tb-btn" data-ctx-tab="home" data-tip="返回项目概览与文件" data-tip-pos="bottom" aria-label="返回项目概览与文件">${ICONS.folder}</button>
       <button type="button" class="tb-btn" data-live-cmd="popout" data-tip="弹出独立大窗口" data-tip-pos="bottom" aria-label="弹出独立大窗口">${ICONS.expand}</button>
       <button type="button" class="tb-btn is-active" data-cmd="tbrightpanel" data-tip="收起右侧面板 (⇧⌘B)" data-tip-pos="bottom" aria-label="收起右侧面板" aria-pressed="true">${ICONS.sidebar}</button>
     </div>` : '';
-  return `<div class="ap-live-tabs-list">${_buildBrowserTabsListHtml(tabsSource, activeTab)}</div>${inlineHeaderActs}`;
+  return `${scopeSegHtml}<div class="ap-live-tabs-list">${_buildBrowserTabsListHtml(tabsSource, activeTab, viewState)}</div>${inlineHeaderActs}`;
 }
 
 function renderBrowserTitlebarTabs() {
@@ -767,9 +1105,9 @@ function renderBrowserTitlebarTabs() {
     slotEl.innerHTML = '';
     return;
   }
-  const { tabsSource, activeTab } = _resolveLiveTabsState(true);
+  const { tabsSource, activeTab, viewState } = _resolveLiveTabsState(true);
   slotEl.hidden = false;
-  slotEl.innerHTML = _buildBrowserTabsInnerHtml(true, tabsSource, activeTab);
+  slotEl.innerHTML = _buildBrowserTabsInnerHtml(true, tabsSource, activeTab, viewState);
 }
 
 function _buildExtConsoleHtml() {
@@ -849,16 +1187,17 @@ function _buildExtConsoleHtml() {
 
 function _buildLiveBodyHtml(isInline) {
   const isExtEngine = _apLiveEngine === 'ext';
-  const { isNativeMode, cur, tabsSource, activeTab } = _resolveLiveTabsState(isInline);
+  const { isNativeMode, cur, tabsSource, activeTab, viewState } = _resolveLiveTabsState(isInline);
   const isElectronCdp = isNativeMode && isElectronChromiumCapable();
   const curUrl = activeTab?.url && activeTab.url !== 'about:blank' ? activeTab.url : '';
   const isBlank = !curUrl;
+  const hasVisibleTab = Boolean(activeTab);
   const slotShort = isExtEngine
     ? '本机 Chrome'
     : (isElectronCdp ? '内置 Chromium' : (isNativeMode ? '原生极速' : liveSlotDisplayName(cur.slot, true)));
-  const canBack = !isExtEngine && (isNativeMode ? Boolean(_apLiveNativeState.canGoBack) : Boolean(cur.running));
-  const canForward = !isExtEngine && (isNativeMode ? Boolean(_apLiveNativeState.canGoForward) : Boolean(cur.running));
-  const canReload = isExtEngine ? Boolean(_apExtState?.connected) : (isNativeMode ? true : Boolean(cur.running));
+  const canBack = !isExtEngine && hasVisibleTab && (isNativeMode ? Boolean(_apLiveNativeState.canGoBack) : Boolean(cur.running));
+  const canForward = !isExtEngine && hasVisibleTab && (isNativeMode ? Boolean(_apLiveNativeState.canGoForward) : Boolean(cur.running));
+  const canReload = isExtEngine ? Boolean(_apExtState?.connected) : (hasVisibleTab && (isNativeMode ? true : Boolean(cur.running)));
   const canAnnotate = !isExtEngine && !isBlank && (isNativeMode || Boolean(cur.running));
 
   const taskbarHtml = _apLiveTaskCtx?.taskId ? `<div class="ap-live-taskbar">
@@ -872,7 +1211,7 @@ function _buildLiveBodyHtml(isInline) {
       </div>
     </div>` : '';
 
-  const tabsHtml = isInline ? '' : `<div class="ap-live-tabs">${_buildBrowserTabsInnerHtml(false, tabsSource, activeTab)}</div>`;
+  const tabsHtml = isInline ? '' : `<div class="ap-live-tabs">${_buildBrowserTabsInnerHtml(false, tabsSource, activeTab, viewState)}</div>`;
 
   const toolbarHtml = `<div class="ap-live-toolbar ${isInline ? 'is-inline' : ''}">
       ${!isExtEngine ? `<div class="ap-live-nav">
@@ -893,12 +1232,17 @@ function _buildLiveBodyHtml(isInline) {
       </div>
     </div>`;
 
+  const startCopy = _buildStartCardContent(viewState, slotShort, cur);
+  const startScopeActHtml = startCopy.showAllBtn
+    ? `<div class="ap-live-start-scope-act"><button type="button" class="ap-live-quick-chip is-scope-all" data-live-scope-view="all">查看全部标签页 (${startCopy.totalTabsCount})</button></div>`
+    : '';
+
   let stageHtml = '';
   if (isExtEngine) {
     stageHtml = _buildExtConsoleHtml();
   } else if (_apLiveStarting) {
     stageHtml = `<div class="ap-live-empty is-loading">
-      <span class="ap-live-spinner" aria-hidden="true"></span>
+      <span class="ap-live-spinner" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <strong>正在启动浏览器…</strong>
       <p class="hint">请稍候，正在准备页面环境。</p>
     </div>`;
@@ -913,11 +1257,12 @@ function _buildLiveBodyHtml(isInline) {
   } else if (isNativeMode) {
     stageHtml = `<div id="apLiveNativeHost" class="ap-live-native-host">
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
-          <strong>在上方输入网址开始浏览</strong>
-          <p class="hint">在此登录的网页状态可直接供 Agent 协助处理任务。</p>
+          <strong>${esc(startCopy.title)}</strong>
+          <p class="hint">${esc(startCopy.hint)}</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
+          ${startScopeActHtml}
         </div>
       </div>`;
   } else if (cur?.running) {
@@ -950,11 +1295,12 @@ function _buildLiveBodyHtml(isInline) {
           </div>
         </div>
         <div class="ap-live-start-card" ${isBlank ? '' : 'hidden'}>
-          <strong>在上方输入网址开始浏览</strong>
-          <p class="hint">在此登录的网页状态可直接供 Agent 协助处理任务。</p>
+          <strong>${esc(startCopy.title)}</strong>
+          <p class="hint">${esc(startCopy.hint)}</p>
           <div class="ap-live-quick-links">
             ${_AP_LIVE_QUICK_LINKS.map(q => `<button type="button" class="ap-live-quick-chip" data-live-goto="${esc(q.url)}">${esc(q.label)}</button>`).join('')}
           </div>
+          ${startScopeActHtml}
         </div>
       </div>`;
   } else {
@@ -1461,16 +1807,38 @@ async function _dispatchBrowserAnnotationsToComposer({ annotations, page, screen
         data_base64: screenshotBase64,
       });
     }
-    if (target.switchToAgent && typeof switchMainMode === 'function') {
-      await switchMainMode('agent');
+    if (target.ensureBotChat && typeof botState !== 'undefined') {
+      botState.rightMode = 'chat';
+      botState.selectedMatterId = '';
+      botState.selectedNodeId = '';
+      botState.activeDetail = null;
+    } else if (target.switchToAgent) {
+      if (target.formId === 'agentForm' && typeof page !== 'undefined') {
+        if (typeof leaveDetail === 'function') leaveDetail();
+        if (typeof canvasTask !== 'undefined') canvasTask = null;
+        if (typeof sessionTarget !== 'undefined') sessionTarget = null;
+        page = 'agent';
+        if (typeof ensureActiveThread === 'function') await ensureActiveThread(false, false);
+        if (typeof activeThread !== 'undefined' && !activeThread && typeof makeDraftThread === 'function') {
+          activeThread = makeDraftThread(target.line || (typeof line !== 'undefined' ? line : ''));
+        }
+        window.__veecoRecordNavTrace?.('browserAnnotateToComposer', { toPage: 'agent' });
+      } else if (typeof switchMainMode === 'function') {
+        await switchMainMode('agent');
+      }
     }
-    if (uploaded && typeof getComposerAttBucket === 'function') {
-      const bucket = getComposerAttBucket(target.scope, target.taskId);
-      if (bucket) {
-        bucket.items = bucket.items || [];
-        if (target.scope === 'agent') bucket.line = target.line;
-        if (target.scope === 'followup' || target.scope === 'supplement') bucket.taskId = target.taskId || bucket.taskId || '';
-        bucket.items.push(uploaded);
+    const targetScopeKey = target.scopeKey || target.taskId || '';
+    if (uploaded) {
+      if (typeof addComposerAttachment === 'function') {
+        addComposerAttachment(target.scope, uploaded, targetScopeKey, target.line);
+      } else if (typeof getComposerAttBucket === 'function') {
+        const bucket = getComposerAttBucket(target.scope, targetScopeKey);
+        if (bucket) {
+          bucket.items = bucket.items || [];
+          if (target.scope === 'agent') bucket.line = target.line;
+          if (target.scope === 'followup' || target.scope === 'supplement') bucket.taskId = target.taskId || bucket.taskId || '';
+          bucket.items.push(uploaded);
+        }
       }
     }
     if (_apLiveHostMode === 'modal') closeBrowserLiveModal();
@@ -1485,7 +1853,7 @@ async function _dispatchBrowserAnnotationsToComposer({ annotations, page, screen
           : `${payload.items.length} 条页面批注 · ${payload.page?.host || payload.page?.title || '网页'}`,
         host: payload.page?.host || '',
         payload,
-      }, target.taskId || '');
+      }, targetScopeKey);
     }
     if (typeof render === 'function') render();
     const inputEl = document.getElementById(target.inputId);
@@ -1705,10 +2073,16 @@ function resumeInlineBrowserView() {
   renderBrowserLiveView();
   if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
     ensureNativeOverlayObserver();
-    window.apliotNative.browserState().then(_applyNativeBrowserState).catch(() => {});
+    window.apliotNative.browserState().then(_applyNativeBrowserState).catch(err => {
+      console.error('[veeco-browser] resumeInlineBrowserView browserState failed:', err);
+      _apLiveError = (err && err.message) ? String(err.message) : '无法同步内置浏览器状态';
+      renderBrowserLiveView();
+      syncNativeEmbeddedBrowserFrame({ immediate: true });
+    });
     return;
   }
   startBrowserLiveSyncLoop();
+  if (isNativeBrowserCapable()) _flushNativeBrowserSync({ visible: false, paneVisible: _isBrowserPaneVisiblyActive() });
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => syncLiveViewportNow(false));
   } else {
@@ -1745,7 +2119,11 @@ async function openBrowserLiveMenu(kind, triggerEl) {
         })),
       ];
     } else {
+      const curScope = _currentBrowserSlotScope();
       items = [
+        { id: 'scope:shared', label: '任务默认走右栏内置共享（标签组隔离）', checked: curScope === 'shared' },
+        { id: 'scope:line', label: '任务按项目隔离独立无头浏览器', checked: curScope === 'line' },
+        { type: 'separator' },
         { id: 'cmd:popout', label: '弹出独立大窗口' },
         ...(!isElectronCdp ? [{ id: 'act:visible', label: '在桌面 Chrome 窗口打开当前页' }] : []),
         { type: 'separator' },
@@ -1755,12 +2133,26 @@ async function openBrowserLiveMenu(kind, triggerEl) {
     const sel = await window.apliotNative.browserPopupMenu(items, r.left, r.bottom + 4).catch(() => null);
     const pick = String(sel?.selectedId || '');
     if (!pick) return;
+    if (pick === 'scope:shared' || pick === 'scope:line') {
+      const nextScope = pick.slice(6);
+      try {
+        await api('/api/ui/prefs', { browser_slot_scope: nextScope });
+        _apLiveMeta.slot_scope = nextScope;
+        if (typeof data !== 'undefined' && data?.browser_pool) data.browser_pool.slot_scope = nextScope;
+        if (typeof data !== 'undefined' && data?.ui_prefs) data.ui_prefs.browser_slot_scope = nextScope;
+        toast(nextScope === 'shared' ? '已切换：任务默认运行在右栏内置浏览器（按标签组隔离）' : '已切换：任务按项目隔离独立无头浏览器');
+      } catch (err) {
+        toast(err?.message || '切换浏览器模式失败');
+      }
+      return;
+    }
     const activeNative = (_apLiveNativeState.tabs || []).find(t => t.id === _apLiveNativeState.active_tab_id) || _apLiveNativeState.tabs?.[0];
     const nativeUrl = activeNative?.url && activeNative.url !== 'about:blank' ? activeNative.url : '';
     if (pick === 'slot:__native__') return;
     if (pick === 'engine:ext') {
       _apLiveEngine = 'ext';
-      window.apliotNative.browserSync({ visible: false }).catch(() => {});
+      _apLiveLastNativeSyncKey = '';
+      _flushNativeBrowserSync({ visible: false });
       fetchExtBridgeStatus().then(() => renderBrowserLiveView()).catch(() => renderBrowserLiveView());
       return;
     }
@@ -1821,12 +2213,16 @@ async function openBrowserLiveMenu(kind, triggerEl) {
   } else {
     const inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
     const canDock = _apLiveHostMode === 'modal' && !document.fullscreenElement && !inOfficeFullStage && !(typeof isMobileViewport === 'function' && isMobileViewport());
-    html = `${cur?.running
+    const curScope = _currentBrowserSlotScope();
+    const nextScope = curScope === 'shared' ? 'line' : 'shared';
+    html = `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-scope="${nextScope}">${ICONS.globe}<span>${curScope === 'shared' ? '改用按项目独立无头隔离' : '改用右栏内置共享（推荐）'}</span></button>
+      <div class="ap-org-menu-sep" role="separator"></div>
+      ${cur?.running
         ? (cur.mode === 'visible'
           ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="park">${ICONS.external}<span>收回后台（零重启不丢态）</span></button>`
           : `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="front">${ICONS.external}<span>拉到前台接管（零重启）</span></button>`)
         : `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="visible">${ICONS.external}<span>打开桌面真窗口</span></button>`}
-      ${cur?.running ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="${cur.mode === 'headed_bg' ? 'headless' : 'headed_bg'}">${ICONS.bolt}<span>${cur.mode === 'headed_bg' ? '切 Headless 轻量兜底' : '切真有头后台（抗风控推荐）'}</span></button>` : ''}
+      ${cur?.running ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="${cur.mode === 'headed_bg' ? 'headless' : 'headed_bg'}">${ICONS.bolt}<span>${cur.mode === 'headed_bg' ? '切 Headless 无弹窗模式' : '切真有头后台（抗风控）'}</span></button>` : ''}
       ${cur?.running ? `<button type="button" class="ap-org-menu-item" role="menuitem" data-live-act="png_refresh">${ICONS.refresh}<span>立即刷新无损高清帧 (PNG)</span></button>` : ''}
       <button type="button" class="ap-org-menu-item" role="menuitem" data-live-quality="${_apLiveQuality === 'hd' ? 'smooth' : 'hd'}">${ICONS.bolt}<span>${_apLiveQuality === 'hd' ? '切换流畅优先 (推荐高帧率)' : '切换高清 Retina 画质'}</span></button>
       ${_apLiveHostMode === 'inline'
@@ -1853,20 +2249,141 @@ async function openBrowserLiveMenu(kind, triggerEl) {
   menu.style.top = `${Math.round(top)}px`;
 }
 
+function _dismissNativeOverlaysForInline() {
+  if (typeof document === 'undefined') return;
+  if (typeof settingsOpen !== 'undefined' && settingsOpen) {
+    settingsOpen = false;
+  }
+  const sm = document.getElementById('settingsModalRoot');
+  if (sm && !sm.hidden) {
+    sm.hidden = true;
+    sm.innerHTML = '';
+  }
+  const mainModal = document.getElementById('modal');
+  if (mainModal?.open && typeof close === 'function') {
+    try { close(); } catch {}
+  }
+  for (const dlg of document.querySelectorAll('dialog[open]')) {
+    try { dlg.close(); } catch { dlg.removeAttribute('open'); }
+  }
+  if (typeof closeApPicker === 'function') {
+    try { closeApPicker(); } catch {}
+  }
+  document.getElementById('apPopover')?.remove();
+  if (typeof closeOverviewPopover === 'function') {
+    try { closeOverviewPopover(); } catch {}
+  }
+  document.getElementById('apOverviewPopover')?.remove();
+  if (typeof hideApPreviewCard === 'function') {
+    try { hideApPreviewCard(); } catch {}
+  }
+  document.getElementById('apPreviewCard')?.classList?.remove('is-open');
+  if (typeof closeBrowserLiveMenu === 'function') {
+    try { closeBrowserLiveMenu(); } catch {}
+  }
+  if (typeof closeItemMenu === 'function') {
+    try { closeItemMenu(); } catch {}
+  }
+  if (typeof closeOrgMenu === 'function') {
+    try { closeOrgMenu(); } catch {}
+  }
+  if (typeof closeSessionMenu === 'function') {
+    try { closeSessionMenu(); } catch {}
+  }
+  if (typeof closeMsgActionsMenu === 'function') {
+    try { closeMsgActionsMenu(); } catch {}
+  }
+  for (const menuId of ['apLiveMenu', 'apItemMenu', 'apOrgMenu', 'apSessionMenu', 'apMsgActionsMenu']) {
+    document.getElementById(menuId)?.remove();
+  }
+  document.getElementById('apBrowserOverlay')?.remove();
+}
+
+function _isSameWorkbenchOriginUrl(u) {
+  if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) return false;
+  if (typeof window === 'undefined' || !window.location?.href) return false;
+  let base;
+  try {
+    base = new URL(window.location.href);
+  } catch {
+    return false;
+  }
+  const targetPort = u.port || (u.protocol === 'https:' ? '443' : '80');
+  const basePort = base.port || (base.protocol === 'https:' ? '443' : '80');
+  if (targetPort !== basePort) return false;
+  const targetHost = u.hostname.toLowerCase();
+  const baseHost = base.hostname.toLowerCase();
+  if (targetHost === baseHost) return true;
+  const localHosts = new Set(['127.0.0.1', 'localhost']);
+  return localHosts.has(targetHost) && localHosts.has(baseHost);
+}
+
+function isWorkbenchSameOriginRoot(rawOrUrl) {
+  let u = rawOrUrl;
+  if (typeof u === 'string') {
+    try {
+      u = new URL(u, typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:8765');
+    } catch {
+      return false;
+    }
+  }
+  if (!_isSameWorkbenchOriginUrl(u)) return false;
+  const p = u.pathname || '/';
+  return p === '' || p === '/' || p === '/index.html';
+}
+
+function isWorkbenchDownloadHref(rawOrUrl) {
+  let u = rawOrUrl;
+  if (typeof u === 'string') {
+    try {
+      u = new URL(u, typeof window !== 'undefined' ? window.location.href : 'http://127.0.0.1:8765');
+    } catch {
+      return false;
+    }
+  }
+  if (!_isSameWorkbenchOriginUrl(u)) return false;
+  return u.searchParams.get('download') === '1';
+}
+
+async function openWorkbenchLink(rawUrl, opts = {}) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw, typeof window !== 'undefined' ? window.location.href : undefined);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const href = parsed.href;
+  const mob = typeof isMobileViewport === 'function' && isMobileViewport();
+  if (opts.external || (!opts.forceEmbedded && mob)) {
+    if (typeof window !== 'undefined' && window.apliotNative?.isNative && typeof window.apliotNative.openExternal === 'function') {
+      await window.apliotNative.openExternal(href).catch(() => {});
+    } else if (typeof window !== 'undefined') {
+      window.open(href, '_blank', 'noopener,noreferrer');
+    }
+    return true;
+  }
+  const nativeCapable = isNativeBrowserCapable();
+  await openBrowserLive(nativeCapable ? '__native__' : '', {
+    url: href,
+    newTab: opts.newTab !== false,
+    reuseBlank: opts.reuseBlank !== false,
+    forceInline: true,
+    preferNative: true,
+    fallbackExternalOnError: !nativeCapable,
+  });
+  return true;
+}
+
 async function openBrowserLive(slotId = '', opts = {}) {
   const seq = ++_apLiveOpenSeq;
   const mob = typeof isMobileViewport === 'function' && isMobileViewport();
   const forceInline = Boolean(opts.forceInline && !mob);
   let inOfficeFullStage = typeof page !== 'undefined' && page === 'office' && typeof officeState !== 'undefined' && Boolean(officeState.fullStage);
   if (forceInline) {
-    if (typeof settingsOpen !== 'undefined' && settingsOpen) {
-      settingsOpen = false;
-      const sm = document.getElementById('settingsModalRoot');
-      if (sm) { sm.hidden = true; sm.innerHTML = ''; }
-    }
-    if (typeof document !== 'undefined' && document.querySelector('dialog[open]') && typeof close === 'function') {
-      try { close(); } catch {}
-    }
+    _dismissNativeOverlaysForInline();
     if (inOfficeFullStage && typeof officeState !== 'undefined') {
       officeState.fullStage = false;
       officeState.floatDrawerOpen = false;
@@ -1878,11 +2395,21 @@ async function openBrowserLive(slotId = '', opts = {}) {
     }
   }
   const useModal = forceInline ? false : Boolean(opts.forceModal || document.fullscreenElement || inOfficeFullStage || mob);
+  const forceNativeSlot = Boolean(
+    opts.preferNative
+    && isNativeBrowserCapable()
+    && !useModal
+    && !opts.forceCdp
+    && !(opts.taskCtx && opts.taskCtx.taskId)
+  );
+  const resolvedTargetSlot = forceNativeSlot
+    ? '__native__'
+    : ((slotId && slotId !== '__native__') ? slotId : (slotId === '__native__' ? '__native__' : resolveDefaultBrowserSlot()));
   const electronAutoNative = Boolean(
     isElectronChromiumCapable()
     && !useModal
     && !opts.forceCdp
-    && (!slotId || slotId === 'shared' || slotId === '__native__')
+    && (resolvedTargetSlot === 'shared' || resolvedTargetSlot === '__native__')
   );
   const wantNative = Boolean(
     electronAutoNative
@@ -1891,14 +2418,14 @@ async function openBrowserLive(slotId = '', opts = {}) {
       && !useModal
       && !opts.forceCdp
       && !(opts.taskCtx && opts.taskCtx.taskId)
-      && slotId === '__native__'
+      && resolvedTargetSlot === '__native__'
     )
   );
   _apLiveEngine = 'pool';
   _apLiveMode = wantNative ? 'native' : 'cdp';
   stopBrowserWs();
-  if (slotId && slotId !== '__native__') _apLiveSlot = slotId;
-  else _apLiveSlot = resolveDefaultBrowserSlot();
+  if (resolvedTargetSlot && resolvedTargetSlot !== '__native__') _apLiveSlot = resolvedTargetSlot;
+  else _apLiveSlot = 'shared';
   _apLiveTaskCtx = opts.taskCtx && opts.taskCtx.taskId ? opts.taskCtx : (_apLiveTaskCtx && opts.keepTaskCtx ? _apLiveTaskCtx : null);
   _apLiveError = '';
   _apLiveStarting = !wantNative;
@@ -1937,24 +2464,91 @@ async function openBrowserLive(slotId = '', opts = {}) {
     stopBrowserLiveSync();
     stopBrowserResizeObserver();
     const targetUrl = String(opts.url || '').trim();
+    const activeLine = String(opts.line || _currentBrowserProjectLine() || '').trim();
+    _apLiveLastProjectLine = activeLine;
     try {
-      const st = targetUrl
-        ? (opts.newTab
-          ? await window.apliotNative.browserNewTab(targetUrl, { reuseBlank: opts.reuseBlank !== false })
-          : await window.apliotNative.browserNavigate(targetUrl))
-        : await window.apliotNative.browserState();
-      if (seq !== _apLiveOpenSeq) return;
-      if (st && Array.isArray(st.tabs)) {
-        _apLiveNativeState = {
-          mode: 'native',
-          tabs: st.tabs,
-          active_tab_id: String(st.active_tab_id || ''),
-          canGoBack: Boolean(st.canGoBack),
-          canGoForward: Boolean(st.canGoForward),
-          isLoading: Boolean(st.isLoading),
-        };
+      const prevIds = new Set((_apLiveNativeState.tabs || []).map(tb => tb.id));
+      let st = null;
+      if (targetUrl) {
+        let useNewTab = Boolean(opts.newTab);
+        if (!useNewTab && activeLine) {
+          const curActive = (_apLiveNativeState.tabs || []).find(tb => tb.id === _apLiveNativeState.active_tab_id);
+          if (!curActive || !_tabBelongsToProject(curActive, activeLine)) {
+            useNewTab = true;
+          }
+        }
+        st = useNewTab
+          ? await window.apliotNative.browserNewTab(targetUrl, {
+              reuseBlank: opts.reuseBlank !== false,
+              ...(activeLine ? { line: activeLine } : {}),
+            })
+          : await window.apliotNative.browserNavigate(targetUrl, '', activeLine ? { line: activeLine } : {});
+        if (st && activeLine) _recordClientTabLine(st, activeLine, prevIds);
+      } else {
+        st = await window.apliotNative.browserState();
       }
-    } catch {}
+      if (seq !== _apLiveOpenSeq) return;
+      if (!st || !Array.isArray(st.tabs)) {
+        throw new Error('内置浏览器未返回有效标签状态');
+      }
+      let nextActiveId = String(st.active_tab_id || '');
+      const viewState = _resolveVisibleBrowserTabs(st.tabs, nextActiveId, { activeLine });
+      if (!targetUrl) {
+        let pickTab = null;
+        if (viewState.filterByProject) {
+          if (viewState.visibleActiveTab && viewState.visibleActiveTab.id !== nextActiveId) {
+            pickTab = viewState.visibleActiveTab;
+          }
+        } else {
+          const activeRec = st.tabs.find(tb => tb.id === nextActiveId);
+          const activeIsBlank = !activeRec || !activeRec.url || activeRec.url === 'about:blank';
+          if (activeIsBlank) {
+            const nonBlankTabs = st.tabs.filter(tb => tb.url && tb.url !== 'about:blank');
+            const lineMatch = activeLine ? nonBlankTabs.find(tb => _tabBelongsToProject(tb, activeLine)) : null;
+            pickTab = lineMatch || nonBlankTabs[nonBlankTabs.length - 1] || null;
+          }
+        }
+        if (pickTab && pickTab.id && pickTab.id !== nextActiveId) {
+          try {
+            const actSt = await window.apliotNative.browserActivateTab(pickTab.id);
+            if (actSt && Array.isArray(actSt.tabs)) {
+              st.tabs = actSt.tabs;
+              nextActiveId = String(actSt.active_tab_id || pickTab.id);
+            } else {
+              nextActiveId = pickTab.id;
+            }
+          } catch {}
+        }
+      }
+      _apLiveError = '';
+      _apLivePendingRetryUrl = '';
+      _apLiveNativeState = {
+        mode: 'native',
+        tabs: st.tabs,
+        active_tab_id: nextActiveId,
+        canGoBack: Boolean(st.canGoBack),
+        canGoForward: Boolean(st.canGoForward),
+        isLoading: Boolean(st.isLoading),
+      };
+    } catch (err) {
+      if (seq !== _apLiveOpenSeq) return;
+      console.error('[veeco-browser] native browser IPC failed:', err);
+      _apLiveError = (err && err.message) ? String(err.message) : '无法连接内置浏览器';
+      _apLivePendingRetryUrl = targetUrl;
+      renderBrowserLiveView();
+      syncNativeEmbeddedBrowserFrame({ immediate: true });
+      if (opts.fallbackExternalOnError && targetUrl && /^https?:\/\//i.test(targetUrl)) {
+        if (typeof toast === 'function') toast('内置浏览器打开失败，已改为外部打开');
+        if (window.apliotNative?.isNative && typeof window.apliotNative.openExternal === 'function') {
+          window.apliotNative.openExternal(targetUrl).catch(() => {});
+        } else {
+          try { window.open(targetUrl, '_blank', 'noopener,noreferrer'); } catch {}
+        }
+      } else if (typeof toast === 'function') {
+        toast(`内置浏览器同步失败：${_apLiveError}`);
+      }
+      return;
+    }
     renderBrowserLiveView();
     ensureNativeOverlayObserver();
     if (typeof requestAnimationFrame === 'function') {
@@ -1969,7 +2563,7 @@ async function openBrowserLive(slotId = '', opts = {}) {
   if (isNativeBrowserCapable()) {
     if (_apLiveNativeSyncTimer) { clearTimeout(_apLiveNativeSyncTimer); _apLiveNativeSyncTimer = 0; }
     _apLiveLastNativeSyncKey = '';
-    window.apliotNative.browserSync({ visible: false }).catch(() => {});
+    _flushNativeBrowserSync({ visible: false });
   }
   if (slotId === '') _apLiveSlot = resolveDefaultBrowserSlot();
   renderBrowserLiveView();
@@ -1981,6 +2575,8 @@ async function openBrowserLive(slotId = '', opts = {}) {
     if (seq !== _apLiveOpenSeq) return;
     const cur = currentLiveSlotMeta();
     const targetUrl = String(opts.url || '').trim();
+    const activeLine = String(opts.line || _currentBrowserProjectLine() || '').trim();
+    _apLiveLastProjectLine = activeLine;
     if (!cur?.running && opts.autoStart !== false) {
       const action = targetUrl ? 'navigate' : 'start';
       const res = await api('/api/browser/action', {
@@ -1994,7 +2590,23 @@ async function openBrowserLive(slotId = '', opts = {}) {
       if (Array.isArray(res?.slots)) _apLiveMeta = { available: true, slots: res.slots };
     } else if (cur?.running) {
       if (targetUrl) {
-        const res = await api('/api/browser/action', { slot: _apLiveSlot, action: 'navigate', url: targetUrl, ...vp });
+        const tabs = Array.isArray(cur.tabs) ? cur.tabs : [];
+        const curActive = tabs.find(t => t.id === cur.active_tab_id) || tabs[0] || null;
+        const activeOwned = !activeLine || !curActive || _tabBelongsToProject(curActive, activeLine);
+        const canReuseBlank = opts.reuseBlank !== false
+          && tabs.length === 1
+          && activeOwned
+          && (!tabs[0]?.url || tabs[0].url === 'about:blank');
+        const navAction = ((opts.newTab && !canReuseBlank) || !activeOwned) ? 'new_tab' : 'navigate';
+        const res = await api('/api/browser/action', {
+          slot: _apLiveSlot,
+          action: navAction,
+          url: targetUrl,
+          ...(navAction === 'new_tab'
+            ? { activate: true, ...(activeLine ? { line: activeLine, group_name: `project:${activeLine}` } : {}) }
+            : {}),
+          ...vp,
+        });
         if (seq !== _apLiveOpenSeq) return;
         if (Array.isArray(res?.slots)) _apLiveMeta = { available: true, slots: res.slots };
       } else if (cur.mode !== 'visible') {
@@ -2009,6 +2621,7 @@ async function openBrowserLive(slotId = '', opts = {}) {
     _apLiveError = '';
     renderBrowserLiveView();
     startBrowserLiveSyncLoop();
+    if (isNativeBrowserCapable()) _flushNativeBrowserSync({ visible: false, paneVisible: _isBrowserPaneVisiblyActive() });
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => syncLiveViewportNow(false));
     } else {
@@ -2019,7 +2632,94 @@ async function openBrowserLive(slotId = '', opts = {}) {
     _apLiveStarting = false;
     _apLiveError = err?.message || '无法连接浏览器池';
     renderBrowserLiveView();
-    toast(_apLiveError);
+    const targetUrl = String(opts.url || '').trim();
+    if (opts.fallbackExternalOnError && targetUrl && /^https?:\/\//i.test(targetUrl)) {
+      if (typeof toast === 'function') toast('内置浏览器池未就绪，已在新标签页打开');
+      try { window.open(targetUrl, '_blank', 'noopener,noreferrer'); } catch {}
+    } else if (typeof toast === 'function') {
+      toast(_apLiveError);
+    }
+  }
+}
+
+async function _navigateCurrentBrowserProject(targetUrl) {
+  const cleanUrl = String(targetUrl || '').trim();
+  if (!cleanUrl) return;
+  const activeLine = _currentBrowserProjectLine();
+  const isInline = _apLiveHostMode === 'inline';
+  const { viewState } = _resolveLiveTabsState(isInline);
+  const visActive = viewState.visibleActiveTab;
+  if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
+    const prevIds = new Set((_apLiveNativeState.tabs || []).map(tb => tb.id));
+    let st;
+    if (visActive && (!viewState.filterByProject || _tabBelongsToProject(visActive, activeLine))) {
+      st = await window.apliotNative.browserNavigate(cleanUrl, visActive.id, activeLine ? { line: activeLine } : {});
+    } else {
+      st = await window.apliotNative.browserNewTab(cleanUrl, {
+        activate: true,
+        reuseBlank: true,
+        ...(activeLine ? { line: activeLine } : {}),
+      });
+    }
+    if (st && activeLine) _recordClientTabLine(st, activeLine, prevIds);
+    if (st) _applyNativeBrowserState(st);
+    return;
+  }
+  if (visActive && (!viewState.filterByProject || _tabBelongsToProject(visActive, activeLine))) {
+    await runBrowserPoolAction('navigate', { url: cleanUrl, target_id: visActive.id });
+    if (activeLine) _recordClientTabLine(visActive, activeLine);
+  } else {
+    await runBrowserPoolAction('new_tab', {
+      url: cleanUrl,
+      activate: true,
+      ...(activeLine ? { line: activeLine, group_name: `project:${activeLine}` } : {}),
+    });
+    const curAfter = currentLiveSlotMeta();
+    if (curAfter && activeLine) _recordClientTabLine(curAfter, activeLine);
+  }
+}
+
+function setBrowserLiveProjectScope(nextScope) {
+  const clean = nextScope === 'all' ? 'all' : 'project';
+  if (_apLiveProjectScope === clean) return;
+  _apLiveProjectScope = clean;
+  _apLiveAutoActivatingTabId = '';
+  const isInline = _apLiveHostMode === 'inline';
+  const { isNativeMode, viewState } = _resolveLiveTabsState(isInline);
+  renderBrowserLiveView();
+  if (isNativeMode) {
+    if (viewState.filterByProject && viewState.visibleActiveTab && !viewState.activeBelongsToVisible) {
+      _ensureAlignedNativeActiveTab(viewState);
+    }
+    syncNativeEmbeddedBrowserFrame({ immediate: true });
+  } else if (viewState.filterByProject && viewState.visibleActiveTab && !viewState.activeBelongsToVisible) {
+    runBrowserPoolAction('activate_tab', { target_id: viewState.visibleActiveTab.id }).catch(() => {});
+  }
+}
+
+function syncBrowserLiveProjectScope(nextLine) {
+  const cleanLine = String(nextLine !== undefined ? nextLine : _currentBrowserProjectLine()).trim();
+  const changed = cleanLine !== _apLiveLastProjectLine;
+  _apLiveLastProjectLine = cleanLine;
+  if (!changed) return;
+  const inlineActive = Boolean(
+    _apLiveHostMode === 'inline'
+    && typeof ctxPanelMode !== 'undefined'
+    && ctxPanelMode === 'browser'
+    && typeof isCtxPanelOpen === 'function'
+    && isCtxPanelOpen()
+  );
+  if (!inlineActive || _apLiveEngine !== 'pool') return;
+  _apLiveAutoActivatingTabId = '';
+  const { isNativeMode, viewState } = _resolveLiveTabsState(true);
+  renderBrowserLiveView();
+  if (isNativeMode) {
+    if (viewState.filterByProject && viewState.visibleActiveTab && !viewState.activeBelongsToVisible) {
+      _ensureAlignedNativeActiveTab(viewState);
+    }
+    syncNativeEmbeddedBrowserFrame({ immediate: true });
+  } else if (viewState.filterByProject && viewState.visibleActiveTab && !viewState.activeBelongsToVisible) {
+    runBrowserPoolAction('activate_tab', { target_id: viewState.visibleActiveTab.id }).catch(() => {});
   }
 }
 
@@ -2072,7 +2772,8 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
         if (nextEng === 'ext') {
           stopBrowserWs();
           if (isNativeBrowserCapable()) {
-            window.apliotNative.browserSync({ visible: false }).catch(() => {});
+            _apLiveLastNativeSyncKey = '';
+            _flushNativeBrowserSync({ visible: false });
           }
           fetchExtBridgeStatus().then(() => renderBrowserLiveView()).catch(() => renderBrowserLiveView());
         } else {
@@ -2141,6 +2842,11 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       }
       return;
     }
+    const scopeViewBtn = e.target.closest?.('[data-live-scope-view]');
+    if (scopeViewBtn) {
+      setBrowserLiveProjectScope(scopeViewBtn.dataset.liveScopeView || 'project');
+      return;
+    }
     const grpFilterBtn = e.target.closest?.('[data-live-group-filter]');
     if (grpFilterBtn) {
       _apLiveGroupFilter = grpFilterBtn.dataset.liveGroupFilter || '';
@@ -2168,11 +2874,7 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       const targetUrl = gotoBtn.dataset.liveGoto || '';
       if (targetUrl) {
         try {
-          if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
-            _applyNativeBrowserState(await window.apliotNative.browserNavigate(targetUrl));
-          } else {
-            await runBrowserPoolAction('navigate', { url: targetUrl });
-          }
+          await _navigateCurrentBrowserProject(targetUrl);
         } catch (err) { toast(err?.message || '跳转失败'); }
       }
       return;
@@ -2254,7 +2956,12 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
         return;
       }
       if (cmd === 'retry') {
-        await openBrowserLive(_apLiveSlot, { forceModal: _apLiveHostMode === 'modal', keepTaskCtx: true });
+        const retryUrl = _apLivePendingRetryUrl;
+        await openBrowserLive(_apLiveMode === 'native' ? '__native__' : _apLiveSlot, {
+          forceModal: _apLiveHostMode === 'modal',
+          keepTaskCtx: true,
+          ...(retryUrl ? { url: retryUrl, newTab: true, reuseBlank: true } : {}),
+        });
         return;
       }
     }
@@ -2269,10 +2976,25 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       toast(nextQ === 'hd' ? '已切换高清 Retina 画质' : '已切换流畅优先高帧率模式');
       return;
     }
+    const scopeBtn = e.target.closest?.('[data-live-scope]');
+    if (scopeBtn) {
+      closeBrowserLiveMenu();
+      const nextScope = scopeBtn.dataset.liveScope === 'line' ? 'line' : 'shared';
+      try {
+        await api('/api/ui/prefs', { browser_slot_scope: nextScope });
+        _apLiveMeta.slot_scope = nextScope;
+        if (typeof data !== 'undefined' && data?.browser_pool) data.browser_pool.slot_scope = nextScope;
+        if (typeof data !== 'undefined' && data?.ui_prefs) data.ui_prefs.browser_slot_scope = nextScope;
+        toast(nextScope === 'shared' ? '已切换：任务默认运行在右栏内置浏览器（按标签组隔离）' : '已切换：任务按项目隔离独立无头浏览器');
+      } catch (err) {
+        toast(err?.message || '切换浏览器模式失败');
+      }
+      return;
+    }
     const slotBtn = e.target.closest?.('[data-live-slot]');
     if (slotBtn) {
       closeBrowserLiveMenu();
-      const nextSlot = slotBtn.dataset.liveSlot || 'antigravity';
+      const nextSlot = slotBtn.dataset.liveSlot || 'shared';
       await openBrowserLive(nextSlot, {
         forceModal: _apLiveHostMode === 'modal',
         forceCdp: nextSlot !== '__native__',
@@ -2282,19 +3004,37 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
     }
     const tabBtn = e.target.closest?.('[data-live-tab]');
     if (tabBtn) {
-      if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
-        _applyNativeBrowserState(await window.apliotNative.browserActivateTab(tabBtn.dataset.liveTab));
-      } else {
-        await runBrowserPoolAction('activate_tab', { target_id: tabBtn.dataset.liveTab });
+      try {
+        if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
+          _applyNativeBrowserState(await window.apliotNative.browserActivateTab(tabBtn.dataset.liveTab));
+        } else {
+          await runBrowserPoolAction('activate_tab', { target_id: tabBtn.dataset.liveTab });
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast(err?.message || '切换标签页失败');
       }
       return;
     }
     const closeTabBtn = e.target.closest?.('[data-live-closetab]');
     if (closeTabBtn) {
-      if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
-        _applyNativeBrowserState(await window.apliotNative.browserCloseTab(closeTabBtn.dataset.liveClosetab));
-      } else {
-        await runBrowserPoolAction('close_tab', { target_id: closeTabBtn.dataset.liveClosetab });
+      try {
+        const closingId = String(closeTabBtn.dataset.liveClosetab || '');
+        const { viewState } = _resolveLiveTabsState(_apLiveHostMode === 'inline');
+        const visIds = (viewState.visibleTabs || []).map(tb => tb.id);
+        const closeIdx = visIds.indexOf(closingId);
+        const remVis = visIds.filter(id => id !== closingId);
+        const preferredNextTabId = remVis.length ? remVis[Math.min(Math.max(0, closeIdx), remVis.length - 1)] : '';
+        _apLiveClientTabLines.delete(closingId);
+        if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
+          _applyNativeBrowserState(await window.apliotNative.browserCloseTab(closingId, preferredNextTabId ? { preferredNextTabId } : {}));
+        } else {
+          await runBrowserPoolAction('close_tab', { target_id: closingId });
+          if (preferredNextTabId) {
+            await runBrowserPoolAction('activate_tab', { target_id: preferredNextTabId }).catch(() => {});
+          }
+        }
+      } catch (err) {
+        if (typeof toast === 'function') toast(err?.message || '关闭标签页失败');
       }
       return;
     }
@@ -2309,20 +3049,37 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
       closeBrowserLiveMenu();
       actBtn.disabled = true;
       try {
+        const activeLine = _currentBrowserProjectLine();
         if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
-          if (act === 'new_tab') _applyNativeBrowserState(await window.apliotNative.browserNewTab(''));
-          else if (['back', 'forward', 'reload'].includes(act)) _applyNativeBrowserState(await window.apliotNative.browserNav(act));
+          if (act === 'new_tab') {
+            const prevIds = new Set((_apLiveNativeState.tabs || []).map(tb => tb.id));
+            const st = await window.apliotNative.browserNewTab('', activeLine ? { line: activeLine } : {});
+            if (st && activeLine) _recordClientTabLine(st, activeLine, prevIds);
+            if (st) _applyNativeBrowserState(st);
+          } else if (['back', 'forward', 'reload'].includes(act)) {
+            _applyNativeBrowserState(await window.apliotNative.browserNav(act));
+          }
         } else {
           const extraAct = {};
-          if (act === 'new_tab' && _apLiveGroupFilter) {
-            const gObj = (currentLiveSlotMeta()?.groups || []).find(g => g.group_id === _apLiveGroupFilter);
-            if (gObj?.name) {
-              extraAct.group_name = gObj.name;
-              extraAct.color = gObj.color || '';
-              extraAct.agent = gObj.agent || '';
+          if (act === 'new_tab') {
+            if (_apLiveGroupFilter) {
+              const gObj = (currentLiveSlotMeta()?.groups || []).find(g => g.group_id === _apLiveGroupFilter);
+              if (gObj?.name) {
+                extraAct.group_name = gObj.name;
+                extraAct.color = gObj.color || '';
+                extraAct.agent = gObj.agent || '';
+              }
+            }
+            if (activeLine) {
+              extraAct.line = activeLine;
+              if (!extraAct.group_name) extraAct.group_name = `project:${activeLine}`;
             }
           }
           await runBrowserPoolAction(act, extraAct);
+          if (act === 'new_tab' && activeLine) {
+            const curAfter = currentLiveSlotMeta();
+            if (curAfter) _recordClientTabLine(curAfter, activeLine);
+          }
         }
       } catch (err) {
         toast(err?.message || '操作失败');
@@ -2346,10 +3103,8 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
           if (inp) inp.value = '';
           renderBrowserLiveView();
           toast(`已在 Chrome 后台静默打开至「Veeco · ${_apExtActiveGroup}」`);
-        } else if (_apLiveMode === 'native' && isNativeBrowserCapable()) {
-          _applyNativeBrowserState(await window.apliotNative.browserNavigate(val));
         } else {
-          await runBrowserPoolAction('navigate', { url: val });
+          await _navigateCurrentBrowserProject(val);
         }
       } catch (err) { toast(err?.message || '跳转失败'); }
       return;
@@ -2748,10 +3503,94 @@ if (typeof document !== 'undefined' && !globalThis.__apBrowserLiveBound) {
   }, true);
 }
 
+function onNativeBrowserClosePanel() {
+  _apLiveLastNativeSyncKey = '';
+  if (document.getElementById('apBrowserOverlay') || _apLiveHostMode === 'modal') {
+    closeBrowserLiveModal();
+    return;
+  }
+  if (typeof closeCtxPaneTab === 'function') {
+    closeCtxPaneTab('browser');
+  } else {
+    detachBrowserLiveStream();
+  }
+  if (
+    typeof ctxPanelMode !== 'undefined'
+    && ctxPanelMode === 'home'
+    && typeof setCtxPanelOpen === 'function'
+    && typeof isCtxPanelOpen === 'function'
+    && isCtxPanelOpen()
+  ) {
+    setCtxPanelOpen(false);
+    if (typeof render === 'function') render();
+  }
+}
+
+async function onNativeBrowserCloseTab() {
+  const isModal = Boolean(document.getElementById('apBrowserOverlay') || _apLiveHostMode === 'modal');
+  if (!isModal && !(typeof ctxPanelMode !== 'undefined' && ctxPanelMode === 'browser' && typeof isCtxPanelOpen === 'function' && isCtxPanelOpen())) {
+    if (isNativeBrowserCapable()) _flushNativeBrowserSync({ visible: false, paneVisible: false });
+    return;
+  }
+  if (_apLiveEngine === 'ext') {
+    onNativeBrowserClosePanel();
+    return;
+  }
+  if (_apLiveMode === 'native' && isNativeBrowserCapable() && !isModal) {
+    const viewState = _resolveVisibleBrowserTabs(_apLiveNativeState.tabs || [], _apLiveNativeState.active_tab_id);
+    const visibleTabs = viewState.visibleTabs || [];
+    const activeTab = viewState.visibleActiveTab;
+    const activeId = activeTab?.id || '';
+    if (!activeId) {
+      onNativeBrowserClosePanel();
+      return;
+    }
+    const visIds = visibleTabs.map(tb => tb.id);
+    const idx = visIds.indexOf(activeId);
+    const remVis = visIds.filter(id => id !== activeId);
+    const preferredNextTabId = remVis.length ? remVis[Math.min(Math.max(0, idx), remVis.length - 1)] : '';
+    _apLiveClientTabLines.delete(activeId);
+    if (visibleTabs.length > 1 && typeof window.apliotNative?.browserCloseTab === 'function') {
+      try {
+        _applyNativeBrowserState(await window.apliotNative.browserCloseTab(activeId, preferredNextTabId ? { preferredNextTabId } : {}));
+      } catch {}
+      return;
+    }
+    if (typeof window.apliotNative?.browserCloseTab === 'function') {
+      try {
+        _applyNativeBrowserState(await window.apliotNative.browserCloseTab(activeId));
+      } catch {}
+    }
+    onNativeBrowserClosePanel();
+    return;
+  }
+  const { activeTab, viewState } = _resolveLiveTabsState(!isModal);
+  const visibleTabs = viewState.visibleTabs || [];
+  if (!activeTab?.id) {
+    onNativeBrowserClosePanel();
+    return;
+  }
+  if (visibleTabs.length > 1) {
+    try {
+      await runBrowserPoolAction('close_tab', { target_id: activeTab.id });
+    } catch {}
+    return;
+  }
+  if (activeTab.url && activeTab.url !== 'about:blank') {
+    try {
+      await runBrowserPoolAction('close_tab', { target_id: activeTab.id });
+    } catch {}
+  }
+  onNativeBrowserClosePanel();
+}
+
 if (typeof window !== 'undefined') {
   window.browserLivePoint = browserLivePoint;
   window.browserLiveRenderedRect = browserLiveRenderedRect;
   window.openBrowserLive = openBrowserLive;
+  window.openWorkbenchLink = openWorkbenchLink;
+  window.isWorkbenchSameOriginRoot = isWorkbenchSameOriginRoot;
+  window.isWorkbenchDownloadHref = isWorkbenchDownloadHref;
   window.detachBrowserLiveStream = detachBrowserLiveStream;
   window.resumeInlineBrowserView = resumeInlineBrowserView;
   window.syncLiveViewportNow = syncLiveViewportNow;
@@ -2759,9 +3598,15 @@ if (typeof window !== 'undefined') {
   window.renderBrowserTitlebarTabs = renderBrowserTitlebarTabs;
   window.onNativeEmbeddedBrowserEvent = _applyNativeBrowserState;
   window.onNativeBrowserAnnotateEvent = onNativeBrowserAnnotateEvent;
+  window.onNativeBrowserClosePanel = onNativeBrowserClosePanel;
+  window.onNativeBrowserCloseTab = onNativeBrowserCloseTab;
   window.toggleBrowserAnnotate = toggleBrowserAnnotate;
   window.formatBrowserAnnotationsText = formatBrowserAnnotationsText;
   window.closeBrowserLiveMenu = closeBrowserLiveMenu;
   window.currentLiveSlotMeta = currentLiveSlotMeta;
   window.resolveDefaultBrowserSlot = resolveDefaultBrowserSlot;
+  window.setBrowserLiveProjectScope = setBrowserLiveProjectScope;
+  window.syncBrowserLiveProjectScope = syncBrowserLiveProjectScope;
+  window._resolveVisibleBrowserTabs = _resolveVisibleBrowserTabs;
+  window._resolveTabProjectLine = _resolveTabProjectLine;
 }

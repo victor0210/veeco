@@ -188,17 +188,18 @@ def main() -> None:
             assert "gemini-4-neon-high" in u_txt and "deepseek-chat" in u_txt, u_txt
             b.screenshot(path=str(OUT_DIR / "01-usage-dashboard-dark.png"))
 
-            # 2. Actual measured context meter pill (dark & light)
+            # 2. Actual measured context meter in above-composer bar (dark & light, no duplicate in message footer)
             b.evaluate(f"openSession('task', '{tid_actual}')")
-            b.locator(".session-answer-footer .ap-ctx-pill").wait_for()
+            b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").wait_for()
             _assert_no_bare_selects(b)
-            pill = b.locator(".session-answer-footer .ap-ctx-pill")
+            assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 0
+            pill = b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx")
             ptxt = pill.inner_text()
             ptitle = pill.get_attribute("title") or ""
             assert pill.get_attribute("data-ctx-source") == "actual", ptxt
-            assert "88.5k / 1M · 8.4%" in ptxt and not ptxt.startswith("~"), ptxt
+            assert "88.5K / 1M" in ptxt and not ptxt.startswith("~"), ptxt
             assert "tokens" not in ptxt, ptxt
-            assert "当前上下文占用（实测）" in ptitle and "本任务累计消耗" in ptitle and "缓存读取 4.4M" in ptitle, ptitle
+            assert "当前上下文占用（实测）" in ptitle and "8.4%" in ptitle and "本任务累计消耗" in ptitle and "缓存读取 4.4M" in ptitle, ptitle
             align = b.evaluate("""() => {
               const st = document.querySelector('.session-workspace .session-stream')?.getBoundingClientRect();
               const comp = document.querySelector('#sessionFollowupForm')?.getBoundingClientRect();
@@ -233,32 +234,34 @@ def main() -> None:
 
             # 3. Estimated fallback context meter (~ prefix)
             b.evaluate(f"openSession('task', '{tid_est}')")
-            b.locator(".session-answer-footer .ap-ctx-pill").wait_for()
-            epill = b.locator(".session-answer-footer .ap-ctx-pill")
+            b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").wait_for()
+            assert b.locator(".session-answer-footer .ap-ctx-pill").count() == 0
+            epill = b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx")
             etxt = epill.inner_text()
             etitle = epill.get_attribute("title") or ""
             assert epill.get_attribute("data-ctx-source") == "estimated", etxt
-            assert etxt.startswith("~") and "/ 1M ·" in etxt and "tokens" not in etxt, etxt
+            assert etxt.startswith("~") and "/ 1M" in etxt and "tokens" not in etxt, etxt
             assert "当前上下文占用（估算）" in etitle, etitle
 
             # 4. High occupancy (>=60%) warn badge + compact drops meter
             b.evaluate(f"openSession('task', '{tid_high}')")
-            b.locator(".session-answer-footer .ap-ctx-pill.is-warn .ap-ctx-compact-btn").wait_for()
-            htxt = b.locator(".session-answer-footer .ap-ctx-pill").inner_text()
-            assert "280k / 400k · 70%" in htxt, htxt
+            b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx.is-warn .ap-ctx-compact-btn").wait_for()
+            htxt = b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").inner_text()
+            assert "280K / 400K" in htxt, htxt
             b.screenshot(path=str(OUT_DIR / "04-ctx-warn-compact-dark.png"))
-            b.locator(".session-answer-footer .ap-ctx-compact-btn").click()
-            b.wait_for_function("() => !document.querySelector('.session-answer-footer .ap-ctx-compact-btn')")
-            after_src = b.locator(".session-answer-footer .ap-ctx-pill").get_attribute("data-ctx-source")
+            b.locator(".session-composer .ap-chat-footbar .ap-ctx-compact-btn").click()
+            b.wait_for_function("() => !document.querySelector('.session-composer .ap-chat-footbar .ap-ctx-compact-btn')")
+            after_src = b.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").get_attribute("data-ctx-source")
             assert after_src == "estimated", after_src
 
             # 5. Mobile 390x844 responsive check
             m = open_paired_page(390, 844, "tok-mobile")
             m.evaluate(f"openSession('task', '{tid_actual}')")
-            m.locator(".session-answer-footer .ap-ctx-pill").wait_for()
+            m.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").wait_for()
+            assert m.locator(".session-answer-footer .ap-ctx-pill").count() == 0
             assert m.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            m_txt = m.locator(".session-answer-footer .ap-ctx-pill").inner_text()
-            assert "88.5k / 1M · 8.4%" in m_txt, m_txt
+            m_txt = m.locator(".session-composer .ap-chat-footbar .ap-footbar-ctx").inner_text()
+            assert "88.5K / 1M" in m_txt, m_txt
             m.screenshot(path=str(OUT_DIR / "05-ctx-actual-mobile-390.png"))
 
             browser.close()

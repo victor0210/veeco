@@ -210,9 +210,11 @@ def _read_skill_head(skill_dir: Path, slug: str) -> tuple[str, str, bool]:
 
 
 def _disabled_skill_ids(db) -> set[str]:
+    from .store import meta_prefix_rows
+
     prefix = "skill_disabled:"
     found: set[str] = set()
-    for row in rows(db, "SELECT key FROM meta WHERE key LIKE 'skill_disabled:%'"):
+    for row in meta_prefix_rows(db, prefix, columns="key"):
         key = str(row.get("key") or "")
         if key.startswith(prefix):
             found.add(key[len(prefix):])

@@ -505,6 +505,7 @@ def _checkout_client(
     env: dict[str, str],
     tid: str,
     prefer_quick: bool,
+    still_owned: Callable[[], bool] | None = None,
 ) -> tuple[_CodexAppServerClient, str]:
     base_lane = "quick" if prefer_quick else "main"
     primary_key = (codex_bin, codex_home, base_lane, full_local)
@@ -545,8 +546,11 @@ def _checkout_client(
                 lane=alt_lane,
             )
             _POOL[alt_key] = alt_client
-    alt_client._turn_lock.acquire()
-    return alt_client, alt_lane
+    while True:
+        if still_owned is not None and not still_owned():
+            raise Problem("任务已暂停或领取失效", 409)
+        if alt_client._turn_lock.acquire(timeout=1.0):
+            return alt_client, alt_lane
 
 
 def cancel_task(tid: str) -> bool:
@@ -577,6 +581,71 @@ def shutdown_all() -> None:
             pass
 
 
+def warmup_router_async(
+    codex_bin: str,
+    *,
+    base_dir: Path | str,
+    src_codex_home: str = "",
+    work_dir: str = "",
+    env: dict[str, str] | None = None,
+) -> None:
+    """Pre-start the tool-disabled sandbox `quick` app-server worker used by lightweight multimodal routing."""
+    clean_bin = str(codex_bin or "").strip()
+    if not clean_bin or not is_enabled():
+        return
+    clean_env = dict(env) if env is not None else {k: v for k, v in os.environ.items() if k != "DEEPSEEK_API_KEY"}
+    base_path = Path(base_dir)
+    router_cwd = Path(work_dir) if str(work_dir or "").strip() else (base_path / ".veeco_router_cwd")
+
+    def _run() -> None:
+        try:
+            if not supports_app_server(clean_bin):
+                return
+            router_cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+            src_home = str(src_codex_home or "").strip() or (os.getenv("CODEX_HOME") or "").strip() or str(Path.home() / ".codex")
+            iso_home = prepare_persistent_codex_home(
+                base_path,
+                src_codex_home=src_home,
+                store_root="",
+                line="router",
+                exec_mode="sandbox",
+                explicit_model="",
+                full_local=False,
+                include_mcp=False,
+                disable_tools=True,
+                work_dir=str(router_cwd),
+            )
+            primary_key = (clean_bin, iso_home, "quick", False)
+            with _POOL_LOCK:
+                client = _POOL.get(primary_key)
+                if client is not None and client.is_alive() and not client.is_expired():
+                    return
+                if client is None:
+                    client = _CodexAppServerClient(
+                        codex_bin=clean_bin,
+                        codex_home=iso_home,
+                        full_local=False,
+                        env={**clean_env, "CODEX_HOME": iso_home},
+                        lane="quick",
+                    )
+                    _POOL[primary_key] = client
+                if not client._turn_lock.acquire(blocking=False):
+                    return
+            try:
+                if not (client.is_alive() and not client.is_expired()):
+                    client.ensure_started(init_timeout=15.0)
+                    client._last_used = time.monotonic()
+            finally:
+                try:
+                    client._turn_lock.release()
+                except RuntimeError:
+                    pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="veeco-codex-router-warmup").start()
+
+
 atexit.register(shutdown_all)
 
 
@@ -590,6 +659,7 @@ def prepare_persistent_codex_home(
     explicit_model: str = "",
     full_local: bool = True,
     include_mcp: bool = True,
+    disable_tools: bool = False,
     cua_bin: str = "",
     work_dir: str = "",
 ) -> str:
@@ -610,13 +680,13 @@ def prepare_persistent_codex_home(
         return json.dumps(str(v), ensure_ascii=False)
 
     scope_slug = re.sub(r"[^a-zA-Z0-9_-]", "", str(line or "global"))[:36] or "global"
-    mcp_tag = "mcp" if (full_local and include_mcp) else "lean"
+    mcp_tag = "notools" if disable_tools else ("mcp" if (full_local and include_mcp) else "lean")
     iso_home = Path(base_dir) / ".veeco_codex_homes" / f"{scope_slug}-{exec_mode}-{mcp_tag}"
     iso_home.mkdir(mode=0o700, parents=True, exist_ok=True)
     src_home = Path(src_codex_home).expanduser() if src_codex_home else (Path.home() / ".codex")
     shared_entries = (
         ("auth.json", "models_cache.json", "skills", "AGENTS.md", "instructions.md")
-        if (full_local and include_mcp)
+        if (full_local and include_mcp and not disable_tools)
         else ("auth.json", "models_cache.json")
     )
     for name in shared_entries:
@@ -646,7 +716,7 @@ def prepare_persistent_codex_home(
     cfg_model = str(parsed.get("model") or "").strip()
     if not explicit_model and cfg_model:
         toml_lines.append(f"model = {_tv(cfg_model)}")
-    cfg_eff = str(parsed.get("model_reasoning_effort") or "").strip()
+    cfg_eff = "low" if disable_tools else str(parsed.get("model_reasoning_effort") or "").strip()
     if cfg_eff:
         toml_lines.append(f"model_reasoning_effort = {_tv(cfg_eff)}")
     cfg_tier = str(parsed.get("service_tier") or "").strip()
@@ -665,17 +735,21 @@ def prepare_persistent_codex_home(
                     if re.fullmatch(r"[A-Za-z0-9_-]+", str(k)) and isinstance(v, (bool, int, float, str)):
                         toml_lines.append(f"{k} = {_tv(v)}")
     feats = parsed.get("features")
+    feat_lines: list[str] = []
     if isinstance(feats, dict) and feats:
+        skip_feats = ("hooks", "memories", "chronicle", "shell_tool") if disable_tools else ("hooks", "memories", "chronicle")
         feat_lines = [
             f"{k} = {_tv(v)}"
             for k, v in feats.items()
-            if re.fullmatch(r"[A-Za-z0-9_-]+", str(k)) and isinstance(v, bool) and k not in ("hooks", "memories", "chronicle")
+            if re.fullmatch(r"[A-Za-z0-9_-]+", str(k)) and isinstance(v, bool) and k not in skip_feats
         ]
-        if feat_lines:
-            toml_lines.append("\n[features]")
-            toml_lines.extend(feat_lines)
+    if disable_tools:
+        feat_lines.append("shell_tool = false")
+    if feat_lines:
+        toml_lines.append("\n[features]")
+        toml_lines.extend(feat_lines)
 
-    if full_local and include_mcp and store_root:
+    if full_local and include_mcp and not disable_tools and store_root:
         cmd, cmd_args, cmd_env = mcp_hub.build_hub_stdio_command(
             store_root,
             line=line,
@@ -749,6 +823,7 @@ def run_codex_app_server_turn(
         env=env,
         tid=tid,
         prefer_quick=prefer_quick,
+        still_owned=still_owned,
     )
     thread_id = ""
     turn_id = ""
@@ -767,7 +842,39 @@ def run_codex_app_server_turn(
     turn_completed = False
     turn_failed = False
     turn_error_msg = ""
+    requested_questions: list[dict[str, Any]] = []
     last_activity = time.monotonic()
+
+    def _capture_codex_user_input(params: Any) -> None:
+        if not isinstance(params, dict):
+            return
+        raw_qs = params.get("questions") if isinstance(params.get("questions"), list) else []
+        for idx_q, raw_q in enumerate(raw_qs[:8]):
+            if not isinstance(raw_q, dict):
+                continue
+            q_txt = str(raw_q.get("question") or raw_q.get("prompt") or raw_q.get("header") or "").strip()
+            if not q_txt:
+                continue
+            raw_opts = raw_q.get("options") if isinstance(raw_q.get("options"), list) else []
+            norm_opts: list[dict[str, Any]] = []
+            for idx_o, opt in enumerate(raw_opts[:6]):
+                if isinstance(opt, str) and opt.strip():
+                    norm_opts.append({"label": opt.strip()[:120], "detail": "", "recommended": idx_o == 0})
+                elif isinstance(opt, dict):
+                    lbl = str(opt.get("label") or opt.get("title") or "").strip()[:120]
+                    if lbl:
+                        norm_opts.append({
+                            "label": lbl,
+                            "detail": str(opt.get("description") or opt.get("detail") or "").strip()[:160],
+                            "recommended": bool(opt.get("recommended")) or (idx_o == 0 and "(recommended)" in lbl.lower()),
+                        })
+            requested_questions.append({
+                "id": str(raw_q.get("id") or f"cdxq{len(requested_questions) + 1}")[:40],
+                "question": q_txt[:1500],
+                "context": str(raw_q.get("header") or "").strip()[:200] if raw_q.get("header") and str(raw_q.get("header")).strip() != q_txt else "",
+                "options": norm_opts,
+                "allow_freeform": True,
+            })
 
     def _push_live(line_text: str) -> None:
         clean_ln = " ".join(str(line_text or "").split()).strip()[:130]
@@ -1005,6 +1112,8 @@ def run_codex_app_server_turn(
             if not isinstance(payload, dict):
                 continue
             if "id" in payload and "method" in payload:
+                if str(payload.get("method") or "") == "item/tool/requestUserInput":
+                    _capture_codex_user_input(payload.get("params"))
                 client._handle_server_request(payload)
                 continue
             if "method" in payload:
@@ -1039,4 +1148,5 @@ def run_codex_app_server_turn(
         "app_server_init_ms": init_ms,
         "app_server_warm": was_warm,
         "runner_wall_ms": max(0, wall_ms),
+        **({"requested_questions": requested_questions} if requested_questions else {}),
     }

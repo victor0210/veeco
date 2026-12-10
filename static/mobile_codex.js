@@ -553,7 +553,7 @@ function renderMobileRowRight(it) {
   else if (it.isPlanConfirm) parts.push('<span class="mc-row-badge is-cand">待批计划</span>');
   else if (it.isBlocked) parts.push('<span class="mc-row-badge is-warn">需接管</span>');
   else if (it.isReview) parts.push('<span class="mc-row-badge is-ok">新交付</span>');
-  else if (it.isRunning) parts.push('<span class="mc-row-badge is-run">进行中</span>');
+  else if (it.isRunning) parts.push('<span class="mc-row-badge is-run"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>进行中</span></span>');
   if (it.collabCount > 0) parts.push(`<span class="mc-row-branch" title="存在协作关联">${ICONS.branch}</span>`);
   return parts.length ? `<span class="mc-row-meta">${parts.join('')}</span>` : '';
 }
@@ -771,16 +771,23 @@ function mobileDeliveriesView() {
   const cardsHtml = items.length
     ? items.map(t => {
         const isNew = !t.acked_at;
-        const snippet = String(t.delivery_summary || t.summary || t.body || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+        const rawSum = (t.delivery_summary && typeof t.delivery_summary === 'object')
+          ? [t.delivery_summary.headline, ...(Array.isArray(t.delivery_summary.bullets) ? t.delivery_summary.bullets : [])].filter(Boolean).join(' · ')
+          : (t.delivery_summary || t.delivery_excerpt || t.summary || t.body || '');
+        const snippet = String(rawSum).replace(/\s+/g, ' ').trim().slice(0, 110);
         const tsTxt = typeof relativeTime === 'function' ? relativeTime(t.delivered_at || t.updated) : '';
         const artCount = Number(t.artifacts_count || 0);
+        const isInfo = typeof isInfoSummaryTask === 'function' && isInfoSummaryTask(t);
+        const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : '已交付';
+        const newBadgeLbl = isInfo ? doneSemLbl : '新交付';
+        const ackedBadgeLbl = isInfo ? doneSemLbl : '已验收';
         return `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
           `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
             `<div class="mc-deliv-meta">`+
               `<span class="mc-deliv-org truncate">${esc(lineName(t.line))}</span>`+
               `<span class="mc-deliv-right">`+
                 (artCount > 0 ? `<span class="mc-row-badge">${artCount} 个产物</span>` : '')+
-                (isNew ? '<span class="mc-row-badge is-ok">新交付</span>' : '<span class="mc-row-tag">已验收</span>')+
+                (isNew ? `<span class="mc-row-badge is-ok">${esc(newBadgeLbl)}</span>` : `<span class="mc-row-tag">${esc(ackedBadgeLbl)}</span>`)+
               `</span>`+
             `</div>`+
             `<strong class="mc-deliv-title">${esc(t.title)}</strong>`+
@@ -788,8 +795,8 @@ function mobileDeliveriesView() {
             (tsTxt ? `<span class="mc-deliv-time">${esc(tsTxt)}</span>` : '')+
           `</button>`+
           (isNew ? `<div class="mc-deliv-foot">`+
-            `<button type="button" class="mc-action-btn is-secondary" data-cmd="session" data-key="task:${esc(t.id)}">阅读交付</button>`+
-            `<button type="button" class="mc-action-btn is-primary" data-cmd="mackdelivery" data-key="${esc(t.id)}">${ICONS.check} 验收通过</button>`+
+            `<button type="button" class="mc-action-btn is-secondary" data-cmd="session" data-key="task:${esc(t.id)}">${isInfo ? '查看结果' : '阅读交付'}</button>`+
+            `<button type="button" class="mc-action-btn is-primary" data-cmd="mackdelivery" data-key="${esc(t.id)}">${ICONS.check} ${isInfo ? '标为已读' : '验收通过'}</button>`+
           `</div>` : '')+
         `</article>`;
       }).join('')
@@ -823,10 +830,8 @@ function mobileTerminalView() {
   const isDark = currentTheme() === 'dark';
   const tools = [
     { label: '像素办公室', desc: activeRunCount ? `${activeRunCount} 项进行中` : '查看工位实时状态', cmd: 'page', key: 'office', icon: ICONS.office },
-    { label: '我的工作流', desc: '审核门禁与自动流程', cmd: 'page', key: 'workflow', icon: ICONS.branch },
-    { label: '我的待办', desc: '全局待办与决策清单', cmd: 'page', key: 'today', icon: ICONS.inbox },
+    { label: 'Veeco Bot', desc: '统一消息总代理与 4 桶状态台', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.inbox },
     { label: '定时任务', desc: '周期巡检与提醒', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
-    { label: '长期目标', desc: '里程碑与任务拆解', cmd: 'page', key: 'projects', icon: ICONS.target },
     { label: 'Skills 技能', desc: '已装技能与模板', cmd: 'page', key: 'skills', icon: ICONS.skills },
     { label: '知识库', desc: '组织线资料与同步', cmd: 'page', key: 'knowledge', icon: ICONS.book },
     { label: '产物文件库', desc: '浏览交付与原型', cmd: 'artifacts', key: '', icon: ICONS.folder },
@@ -947,14 +952,28 @@ function ensureComposeDefaults() {
     cmp.line = line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal');
   }
   if (!cmp._agentTouched) {
-    const curLineObj = lines.find(x => x.id === cmp.line);
-    const lineDef = String(curLineObj?.context?.default_agent || '').trim().toLowerCase();
-    const last = typeof readLastExecSelection === 'function' ? readLastExecSelection(cmp.line) : null;
-    const defEng = String(data?.providers?.default_engine?.agent || '').trim().toLowerCase();
-    const resolved = (lineDef && lineDef !== 'auto')
-      ? lineDef
-      : (last?.agent || (defEng && defEng !== 'auto' ? defEng : 'auto'));
-    if (resolved) cmp.agent = resolved;
+    const resolvedObj = typeof resolveDefaultExecForLine === 'function' ? resolveDefaultExecForLine(cmp.line) : null;
+    if (resolvedObj && resolvedObj.agent) {
+      cmp.agent = resolvedObj.agent;
+      cmp.modelParams = { ...(resolvedObj.params || {}) };
+    } else {
+      const curLineObj = lines.find(x => x.id === cmp.line);
+      const lineDef = String(curLineObj?.context?.default_agent || curLineObj?.default_agent || '').trim().toLowerCase();
+      const lineDefParams = curLineObj?.context?.default_model_params || curLineObj?.default_model_params || {};
+      const last = typeof readLastExecSelection === 'function' ? readLastExecSelection(cmp.line) : null;
+      const defEng = String(data?.providers?.default_engine?.agent || data?.providers?.default_engine || '').trim().toLowerCase();
+      if (lineDef && lineDef !== 'auto') {
+        cmp.agent = lineDef;
+        cmp.modelParams = { ...lineDefParams };
+      } else if (last?.agent) {
+        cmp.agent = last.agent;
+        cmp.modelParams = { ...(last.params || {}) };
+      } else if (defEng && defEng !== 'auto') {
+        cmp.agent = defEng;
+      } else {
+        cmp.agent = 'auto';
+      }
+    }
   }
   if (!cmp.draftKey) cmp.draftKey = crypto.randomUUID();
   return cmp;
@@ -1022,7 +1041,11 @@ function mobileComposeView() {
         `<div class="mc-ctx-row">${richPicker({ id: 'mcCtxTerminal', title: '连接终端', ariaLabel: '选择连接终端', layout: 'detailed', extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', options: termOpts })}</div>`+
         `<div class="mc-ctx-row">${richPicker({ id: 'mcCtxLine', title: '项目上下文', ariaLabel: '项目上下文', layout: 'compact', extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', options: lineOpts })}</div>`+
         `<div class="mc-ctx-row">${typeof renderExecCascadePicker === 'function'
-          ? renderExecCascadePicker({ id: 'mcCtxAgent', scope: 'mobile', agentId: cmp.agent || 'auto', modelParams: cmp.modelParams, useLogos: true, extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', includeLocal: true })
+          ? (() => {
+            const mProjDef = cmp.line && typeof getProjectDefaultExec === 'function' ? getProjectDefaultExec(cmp.line) : null;
+            const mTemp = Boolean(mProjDef && typeof isSameExecConfig === 'function' && !isSameExecConfig(cmp.agent || 'auto', cmp.modelParams, mProjDef.agent, mProjDef.params));
+            return renderExecCascadePicker({ id: 'mcCtxAgent', scope: 'mobile', lineId: cmp.line || '', isTempOverride: mTemp, agentId: cmp.agent || 'auto', modelParams: cmp.modelParams, useLogos: true, extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', includeLocal: true });
+          })()
           : richPicker({ id: 'mcCtxAgent', title: '执行引擎', ariaLabel: '选择执行引擎', layout: 'detailed', extraClass: 'select-pill-mc-ctx', btnClass: 'mc-ctx-btn', options: agentOpts })}</div>`+
       `</div>`+
       `<form id="mcComposeForm" class="mc-compose-card">`+
@@ -1040,7 +1063,7 @@ function mobileComposeView() {
             }
             return `<div class="mc-att-item"><img src="${esc(a.url)}" alt="${esc(a.filename || '图片')}"><button type="button" class="mc-att-rm" data-cmd="mremovepic" data-key="${esc(a.id)}" aria-label="移除图片">×</button></div>`;
           }).join('')+
-          (cmp.uploading ? '<span class="mc-att-loading">上传中…</span>' : '')+
+          (cmp.uploading ? '<span class="mc-att-loading ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>上传中…</span></span>' : '')+
         `</div>` : '')+
         `<textarea id="mcComposeInput" name="body" rows="2" data-slash-input="1" placeholder="向 ${esc(term.display_addr)} 提问、输入 / 用快捷模式，或下达任务…" ${cmp.busy ? 'disabled' : ''}>${esc(cmp.body)}</textarea>`+
         `<div class="mc-compose-bar">`+
@@ -1058,20 +1081,21 @@ function mobileComposeView() {
 }
 
 function renderMobileDrawerHtml() {
-  const g = groups();
+  const tdLine = typeof todayScopeLine === 'function' ? todayScopeLine() : '';
+  const g = groups(tdLine);
   const activeCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
-  const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
-  const waitingAppr = (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question'));
-  const todoCount = g.candidates.length + pendingGates.length + g.blocked.length + waitingAppr.length;
+  const pendingGates = (data?.pending_workflow_gates || []).filter(x => !tdLine || !x.line || x.line === tdLine);
+  const waitingAppr = (data?.tasks || []).filter(t => !t.archived_at && (!tdLine || t.line === tdLine) && t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question'));
+  const teamPending = Number(data?.team?.pending_count || 0);
+  const todoCount = g.candidates.length + pendingGates.length + g.blocked.length + waitingAppr.length + teamPending;
   const isDark = currentTheme() === 'dark';
   const navItems = [
     { label: '任务列表', cmd: 'mhome', key: '', icon: ICONS.list, active: page === 'mhome' && !mobileCodexState.showArchived },
     { label: '像素办公室', cmd: 'page', key: 'office', icon: ICONS.office, active: page === 'office', dot: activeCount > 0 },
-    { label: '我的工作流', cmd: 'page', key: 'workflow', icon: ICONS.branch, active: page === 'workflow' },
     { label: '皮肤市场', cmd: 'page', key: 'skins', icon: ICONS.palette, active: page === 'skins' },
     { label: '对话助手', cmd: 'page', key: 'agent', icon: ICONS.chat, active: page === 'agent' },
-    { label: '我的待办', cmd: 'page', key: 'today', icon: ICONS.inbox, active: page === 'today', count: todoCount },
-    { label: '长期目标', cmd: 'page', key: 'projects', icon: ICONS.target, active: page === 'projects', count: (data?.goals || []).filter(gl => gl.status === 'blocked' || gl.status === 'review').length },
+    { label: 'Veeco Bot', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.inbox, active: page === 'bot' || page === 'today', count: Number(data?.bot?.counts?.action_required ?? todoCount) },
+    { label: '团队配置', cmd: 'page', key: 'team', icon: ICONS.users, active: page === 'team', count: 0 },
     { label: '产物文件库', cmd: 'artifacts', key: '', icon: ICONS.folder, active: false },
     { label: '定时任务', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
     { label: '知识库', cmd: 'page', key: 'knowledge', icon: ICONS.book, active: page === 'knowledge' },
@@ -1434,11 +1458,14 @@ async function submitMobileCompose() {
       priority: prio,
       model_params: typeof compactClientModelParams === 'function' ? compactClientModelParams(cmp.modelParams) : {},
       attachments: atts.map(a => a.id),
+      ...(run ? { collab_strategy: 'auto' } : {}),
       target: '',
       request_id: reqId,
     });
     cmp.body = '';
     cmp.attachments = [];
+    cmp._agentTouched = false;
+    cmp.modelParams = {};
     cmp.draftKey = crypto.randomUUID();
     const statePromise = (typeof fetchAppState === 'function'
       ? fetchAppState({ lite: true, useEtag: false })
@@ -1454,7 +1481,17 @@ async function submitMobileCompose() {
       page = 'mhome';
       render();
     }
-    toast(run ? (submitted?.merged ? '已并入进行中任务' : '已下发到桌面终端执行') : '已存入待我确认清单');
+    toast(
+      run
+        ? (submitted?.merged
+          ? (submitted.mode === 'queued'
+            ? `已静默并入「${submitted.target_title || '进行中任务'}」下一轮队列`
+            : `已静默并入「${submitted.target_title || '进行中任务'}」`)
+          : (submitted?.sequenced
+            ? `已排在「${submitted.wait_for_title || '前置任务'}」完成后自动接续`
+            : '已下发到桌面终端执行'))
+        : '已存入待我确认清单',
+    );
     if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
   } catch (err) {
     toast(err?.message || '下发任务失败');
@@ -1493,7 +1530,7 @@ async function handleMobileCommand(cmd, key) {
       return true;
     case 'mackdelivery': {
       if (!key) return true;
-      await api('/api/task/ack', { id: key, acked: true });
+      await api('/api/task/ack', { id: key, acked: true, verify: true, verify_source: 'manual' });
       window.apliotNative?.haptic?.('success')?.catch?.(() => {});
       if (typeof refresh === 'function') await refresh(true);
       else render();
@@ -1686,6 +1723,25 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
   document.addEventListener('paste', e => {
     if (page !== 'mcompose') return;
     if (e.target?.id !== 'mcComposeInput' && !e.target?.closest?.('#mcComposeForm')) return;
+    if (typeof handleComposerPasteEvent === 'function') {
+      handleComposerPasteEvent(e, {
+        scope: 'mcompose',
+        line: mobileCodexState.compose.line || line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal'),
+        focusId: 'mcComposeInput',
+        targetEl: e.target instanceof Element ? e.target : null,
+        uploadFilesFn: files => uploadMobileComposeImages(files),
+        onUploadedAttachments: items => {
+          const maxAtts = typeof CHAT_MAX_ATTACHMENTS === 'number' ? CHAT_MAX_ATTACHMENTS : 12;
+          mobileCodexState.compose.attachments = mobileCodexState.compose.attachments || [];
+          const left = Math.max(0, maxAtts - mobileCodexState.compose.attachments.length);
+          const next = items.slice(0, left);
+          mobileCodexState.compose.attachments.push(...next);
+          render();
+          return next.length;
+        },
+      });
+      return;
+    }
     const files = typeof extractClipboardImageFiles === 'function'
       ? extractClipboardImageFiles(e.clipboardData)
       : [];
@@ -1725,6 +1781,10 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     }
     if (t.id === 'mcCtxLine') {
       mobileCodexState.compose.line = t.value || 'personal';
+      if (!mobileCodexState.compose._agentTouched) {
+        ensureComposeDefaults();
+        render();
+      }
       return;
     }
     if (t.id === 'mcCtxAgent') {
@@ -1785,9 +1845,13 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
     }
   };
 
+  let _lastMobViewport = isMobileViewport();
   window.addEventListener('resize', () => {
+    const nowMob = isMobileViewport();
+    const crossedBreakpoint = nowMob !== _lastMobViewport;
+    _lastMobViewport = nowMob;
     const isMobPage = page === 'mhome' || page === 'mcompose' || page === 'mdeliveries' || page === 'mterminal';
-    if (!isMobileViewport() && (isMobPage || mobileCodexState.drawerOpen || mobileCodexState.activePopover)) {
+    if (!nowMob && (isMobPage || mobileCodexState.drawerOpen || mobileCodexState.activePopover)) {
       mobileCodexState.drawerOpen = false;
       mobileCodexState.activePopover = '';
       if (isMobPage) {
@@ -1801,6 +1865,9 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       }
       if (typeof renderMobileTabbar === 'function') renderMobileTabbar();
       if (typeof render === 'function' && data) render();
+    } else if (crossedBreakpoint && typeof render === 'function' && typeof data !== 'undefined' && data && (page === 'session' || page === 'agent')) {
+      if (typeof renderMobileTabbar === 'function') renderMobileTabbar();
+      render();
     } else if (typeof renderMobileTabbar === 'function' && typeof data !== 'undefined' && data) {
       renderMobileTabbar();
     }

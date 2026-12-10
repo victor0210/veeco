@@ -1,0 +1,16 @@
+# 2026-12-09 · 修复对话页上翻查看历史消息时每 2~3 秒自动滚回底部
+
+- **问题根因**：
+  1. **Bot 对话页 `oldSc` 探测漏掉 `.bot-v4-stream-scroll`（主因）**：`static/views.js` 中 `render()` 仅通过 `document.getElementById('chatScroll')` 判断旧滚动容器是否贴底，而在 Veeco Bot 对话页（`page === 'bot'` / `'today'`）滚动容器是 `.bot-v4-stream-scroll`（不含 `#chatScroll`），导致 `oldSc` 恒为 `null`、`!oldSc` 恒为 `true`，每 2~3 秒由后台轮询（`scheduleNextRefresh` 在存在运行中任务时为 `2000~3000ms`）触发 `render()` 后，都会调用 `scrollChatBottom()` 将 `.bot-v4-stream-scroll` 强制拉回最底部；同时「习惯与规则」「全组 Bot 进度总览」等非对话 `.bot-v4-stream-scroll` 视图也会被误匹配。
+  2. **后台静默轮询新消息强行置位 `pinChatBottom = true`**：`static/app.js` 的 `refresh()` 在收到新消息或非静默刷新时无条件写入 `pinChatBottom = true`，即使用户已上翻看历史也会被强行拉回底部。
+  3. **异步 `rAF` / 历史图片 `load` 回调未检查用户上翻意图**：`scrollChatBottom()` 绑定的双帧 `requestAnimationFrame` 与未加载图片 `load` 回调在用户已主动上翻后仍会执行回底。
+  4. **直接对话页 `#chatScroll` 未纳入 `savedScrolls`**：`page === 'agent'` 重绘时会重建 `#chatScroll`，未保存 `scrollTop` 导致上翻阅读历史时后台轮询会重置回顶部。
+- **核心改动**：
+  - `static/bot.js` / `static/agent.js`：为真实对话滚动容器显式标注 `data-chat-scroll="1"`、`data-chat-scroll-key` 与 `data-scroll-scope`（区分主 Bot、子 Bot、事项对话、Agent 直接对话以及「习惯与规则」「总览」「节点实时流」等非对话滚动区），并在 `_botElKey()` 中按 `data-scroll-scope` 隔离 DOM 复用，避免跨视图串用旧 `scrollTop`；历史分页前置加载调整 `scrollTop` 时传入 `suppressChatAutoFollow: true`、取消未决滚底并传入目标感知的 `_markChatProgrammaticScroll` 参数，避免短会话前置加载历史触发 `sameChatNeedsFollow` 反拉到底；`botbacktochat` 延迟聚焦时亦尊重 `_chatUserScrolledUp`。
+  - `static/app.js` / `static/app.css`：新增 `getChatScrollEl()`、`cancelChatBottomPin()`（同步清零 `pinChatBottom` 防延迟重绘残留置位反拉回底）、`_chatUserScrolledUp` 与目标感知的 `_chatProgrammaticScrollUntil`/`_chatProgrammaticTarget`（仅放行命中的程序化目标位置，消除 `24~28px` 拖拽回弹死区并将精准触控板向上滚轮判定放宽至 `deltaY < 0`，用户在 160ms 窗口内拖动滚动条、轻划触控板或触控上翻也能立刻中止自动滚底并取消未执行的异步 `rAF` / 图片 `load` 回底）；`scrollChatBottom()` / `scrollSessionPane()` 跳过视口上方未加载的 `loading="lazy"` 历史图片以免重复挂监听或加载后拉底；`syncComposerTextareaHeight()` 增高时若 `_chatUserScrolledUp`/`_streamUserScrolledUp` 为真则不推移消息区 `scrollTop`；发送中/派发完成回调尊重 `_chatUserScrolledUp`；移除 `refresh()` 中无条件 `pinChatBottom = true`，并在 Bot 页跳过 `ensureActiveThread` 对 `activeThread.isBotThread` 的误覆盖；为 `.bot-v4-stream-scroll` 与 `.chat-scroll` 补充 `overflow-anchor: none`，与 `.session-scroll` 一致避免浏览器原生滚动锚点干扰程序化滚动恢复。
+  - `static/views.js`：`render()` 改为基于 `getChatScrollEl()`、`chatScrollKey` 与内容增量判定同会话贴底状态（收紧 `oldScNearBottom` 至 `<= 32px`、同会话且 `_chatUserScrolledUp` 为真时拒绝残留 `pinChatBottom` 并主动清零，支持 `opts.suppressChatAutoFollow`，仅在首次进入、切换会话/Bot、显式发送，或原本就在底部且 DOM 重建/内容增高时自动滚底，移除静止轮询下 `nextScDist > 4` / `sesDist > 4` 的误拉底）；将 `#chatScroll` 纳入带 `data-scroll-scope` 校验的 `savedScrolls` 恢复；同步修复 `#sessionScroll` 无 `data-task-id` 时同会话误判与 `jumpToChatMessage` / `jumpToTurnAnchor` 跳转取消未决回底。
+  - `tests/verify_chat_history_scroll_ui.py`：新增 Playwright E2E 回归脚本，覆盖存在运行中任务触发 2~3 秒轮询与后台新消息到达时的 Bot 对话上翻稳定（含 `scrollChatBottom()` 后 160ms 内直接拖滚动条上翻、`scrollTop = 0` 顶部停留、距底 ~26px 小幅拖拽不回弹、`deltaY = -1` 精准触控板轻划即时中止回底、Bot 页轮询不覆盖 `activeThread.isBotThread`、滚轮上翻）、规则页保持置顶、切回对话自动滚底、底部态自动跟随新消息及 Agent 直接对话上翻稳定。
+- **验证结果**：
+  - `python3 tests/verify_chat_history_scroll_ui.py` 通过，2× 实渲图核验 Bot 对话与 Agent 直接对话在持续后台轮询及新消息到达时均稳停在历史阅读位置；
+  - `bash scripts/verify.sh --ci` 通过；
+  - 改动仅涉及静态前端 JS（`static/app.js` / `static/views.js` / `static/bot.js` / `static/agent.js`），本机常驻服务实时读取磁盘文件，刷新页面即生效。

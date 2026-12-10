@@ -50,7 +50,7 @@ class TaskTodolistTests(unittest.TestCase):
             self.assertEqual(todo["items"][0]["status"], "in_progress")
             self.assertTrue(any(it["status"] == "pending" for it in todo["items"][1:]))
 
-            # 2. Direct agent must NOT create a routing todolist
+            # 2. Direct CLI agent (non-quick/non-archive) gets zero-blocking shadow todolist (mode='shadow')
             cid_direct = create_candidate(
                 db,
                 dict(
@@ -63,7 +63,10 @@ class TaskTodolistTests(unittest.TestCase):
                 ),
             )
             confirm(db, [dict(id=cid_direct, version=1)])
-            self.assertIsNone(task_todolist.get_todolist(db, cid_direct))
+            todo_direct = task_todolist.get_todolist(db, cid_direct)
+            self.assertIsNotNone(todo_direct)
+            self.assertEqual(todo_direct["mode"], "shadow")
+            self.assertEqual(todo_direct["source"], "heuristic")
 
             # 3. Archive flow must NOT create a todolist even if agent='auto'
             cid_arch = create_candidate(
@@ -114,14 +117,17 @@ class TaskTodolistTests(unittest.TestCase):
             self.assertTrue(all(it["status"] == "done" for it in todo_done["items"]))
             self.assertEqual(todo_done["summary"], "全部环节已完成并交付")
 
-            # Followup round 2 with direct agent clears todolist; switching back to auto re-seeds round 2
+            # Followup round 2 with direct CLI agent switches todolist to shadow mode; switching back to auto restores routing mode
             t_done = db.execute("SELECT revision FROM tasks WHERE id=?", (cid_auto,)).fetchone()
             continue_task(db, cid_auto, {"prompt": "用 Codex 再看下", "agent": "codex", "revision": t_done["revision"]})
-            self.assertIsNone(task_todolist.get_todolist(db, cid_auto))
+            todo_r2 = task_todolist.get_todolist(db, cid_auto)
+            self.assertIsNotNone(todo_r2)
+            self.assertEqual(todo_r2["mode"], "shadow")
             t_r2 = db.execute("SELECT revision FROM tasks WHERE id=?", (cid_auto,)).fetchone()
             continue_task(db, cid_auto, {"prompt": "切回自动调度", "agent": "auto", "revision": t_r2["revision"]})
             todo_r3 = task_todolist.get_todolist(db, cid_auto)
             self.assertIsNotNone(todo_r3)
+            self.assertEqual(todo_r3["mode"], "routing")
             self.assertEqual(todo_r3["round"], 3)
 
             # Delete task cleans up task_todolist meta
@@ -358,6 +364,211 @@ class TaskTodolistTests(unittest.TestCase):
             c_after = db.execute("SELECT flow FROM candidates WHERE id=?", (cid_multi,)).fetchone()
             self.assertEqual(c_after["flow"], "quick")
             self.assertIsNone(task_todolist.get_todolist(db, cid_multi))
+
+    def test_brain_caller_respects_disabled_toggle_and_local_loopback_guard(self) -> None:
+        from unittest.mock import patch
+        from workbench import followup_hints, providers
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "", "APLIOT_AGENT_MODE": "auto"}, clear=False), \
+             patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}"):
+            with self.store.tx() as db:
+                providers.save_cli_settings(db, self.store.root, {"agent": "antigravity", "enabled": True})
+                saved = providers.save_provider(
+                    db,
+                    self.store.root,
+                    {
+                        "create_custom": True,
+                        "slug": "omlx",
+                        "label": "本机 oMLX",
+                        "protocol": "openai",
+                        "base_url": "http://127.0.0.1:8001/v1",
+                        "model": "MiniCPM5-15B-A2.5B-MLX",
+                        "key_optional": True,
+                        "enabled": True,
+                        "worker_enabled": True,
+                        "set_active": False,
+                    },
+                )
+                self.assertEqual(saved["saved_id"], "conn_omlx")
+                # 1) Even when enabled, local loopback model must NOT silently hijack background brain while CLI agents are enabled
+                self.assertIsNone(providers.resolve_background_provider(db, self.store.root))
+                self.assertIsNone(task_todolist._resolve_brain_caller(db, self.store.root, agent_spec="antigravity"))
+                self.assertIsNone(followup_hints._resolve_hint_caller(db, self.store.root))
+
+                # 2) Turning switch off via toggle (enabled=False, worker_enabled=False) keeps it visible in UI but clears active
+                toggled_off = providers.save_provider(
+                    db,
+                    self.store.root,
+                    {"id": "conn_omlx", "enabled": False, "worker_enabled": False, "set_active": False},
+                )
+                omlx_off = next(p for p in toggled_off["items"] if p["id"] == "conn_omlx")
+                self.assertTrue(omlx_off["manually_configured"])
+                self.assertFalse(omlx_off["enabled"])
+                self.assertFalse(omlx_off["worker_enabled"])
+                self.assertFalse(omlx_off["ready"])
+                self.assertEqual(toggled_off["active"], "")
+                self.assertIsNone(providers.resolve_active_provider(db, self.store.root))
+
+                # 2b) Partial save (e.g. pinned_models) on a disabled provider must NOT silently re-enable it
+                partial_res = providers.save_provider(
+                    db,
+                    self.store.root,
+                    {"id": "conn_omlx", "pinned_models": ["MiniCPM5-15B-A2.5B-MLX"], "set_active": False},
+                )
+                omlx_partial = next(p for p in partial_res["items"] if p["id"] == "conn_omlx")
+                self.assertFalse(omlx_partial["enabled"])
+                self.assertFalse(omlx_partial["worker_enabled"])
+                self.assertFalse(omlx_partial["ready"])
+
+                # 3) Legacy DB state: enabled=True, worker_enabled=False, active="conn_omlx" must STILL never be selected
+                cfg = providers._load_config(db)
+                cfg["active"] = "conn_omlx"
+                cfg["providers"]["conn_omlx"]["enabled"] = True
+                cfg["providers"]["conn_omlx"]["worker_enabled"] = False
+                providers._save_config(db, cfg)
+                self.assertIsNone(providers.resolve_active_provider(db, self.store.root))
+                self.assertIsNone(providers.resolve_background_provider(db, self.store.root))
+                self.assertIsNone(task_todolist._resolve_brain_caller(db, self.store.root))
+
+                # 4) Re-enable oMLX + disable all CLI agents -> local model works as offline fallback
+                providers.save_provider(db, self.store.root, {"id": "conn_omlx", "enabled": True, "worker_enabled": True, "set_active": False})
+                for aid in ("codex", "claude", "antigravity", "gemini", "grokbot"):
+                    providers.save_cli_settings(db, self.store.root, {"agent": aid, "enabled": False})
+                brain_offline = task_todolist._resolve_brain_caller(db, self.store.root)
+                self.assertIsNotNone(brain_offline)
+                self.assertEqual(brain_offline["provider"]["id"], "conn_omlx")
+
+                # 5) Re-enable CLI agent + add enabled cloud provider -> cloud provider IS used as brain,
+                #    and testing local oMLX never hijacks cfg["active"] away from cloud provider
+                providers.save_cli_settings(db, self.store.root, {"agent": "antigravity", "enabled": True})
+                providers.save_provider(
+                    db,
+                    self.store.root,
+                    {
+                        "id": "gemini",
+                        "model": "gemini-2.5-flash",
+                        "api_key": "AIza-cloud-brain-test",
+                        "enabled": True,
+                        "worker_enabled": True,
+                        "set_active": True,
+                    },
+                )
+            providers.test_provider(
+                self.store,
+                "conn_omlx",
+                chat_fn=lambda ent, payload: {"choices": [{"message": {"content": "pong"}}]},
+            )
+            with self.store.read() as db:
+                brain_cloud = task_todolist._resolve_brain_caller(db, self.store.root, agent_spec="antigravity")
+                self.assertIsNotNone(brain_cloud)
+                self.assertEqual(brain_cloud["provider"]["id"], "gemini")
+
+    def test_monitor_resets_stale_brain_label_when_brain_disabled(self) -> None:
+        from unittest.mock import patch
+        from workbench import providers
+
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": "", "APLIOT_AGENT_MODE": "auto"}, clear=False), \
+             patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}"):
+            with self.store.tx() as db:
+                providers.save_cli_settings(db, self.store.root, {"agent": "antigravity", "enabled": True})
+                cid = create_candidate(
+                    db,
+                    dict(
+                        line="personal",
+                        title="排查本地模型",
+                        body="核对本机模型关闭后的旁路进度标签",
+                        flow="research",
+                        agent="antigravity",
+                        reviewer="auto",
+                    ),
+                )
+                confirm(db, [dict(id=cid, version=1)])
+                todo = task_todolist.get_todolist(db, cid)
+                self.assertIsNotNone(todo)
+                todo["source"] = "heuristic"
+                todo["mode"] = "shadow"
+                todo["brain_label"] = "本机 oMLX 大脑"
+                task_todolist.save_todolist(db, cid, todo, bump_version=True)
+
+            task_todolist.monitor_progress_async(
+                self.store,
+                cid,
+                stage=0,
+                phase="调研",
+                runner="antigravity",
+                live_lines=["正在核对配置"],
+                force=True,
+                sync=True,
+            )
+            with self.store.read() as db:
+                updated = task_todolist.get_todolist(db, cid)
+                self.assertIsNotNone(updated)
+                self.assertEqual(updated["brain_label"], "旁路追踪")
+
+    def test_single_stage_todolist_parity_across_workspace_and_task_live(self) -> None:
+        from workbench import secretary_graph, secretary_prep, stream_bus
+
+        with self.store.tx() as db:
+            cid = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="定位页面滚动卡死问题",
+                    body="新建会话后历史会话滚不动，排查具体样式与事件监听",
+                    flow="auto",
+                    agent="codex",
+                    reviewer="codex",
+                ),
+            )
+            confirm(db, [dict(id=cid, version=1)])
+            job = claim(db, {"codex", "claude", "antigravity"})
+            self.assertIsNotNone(job)
+            stream_bus.start_stage(cid, phase="直接回复", runner="codex")
+            stream_bus.publish(cid, "tool_start", {"call_id": "c1", "name": "read_file", "label": "读取 static/app.css", "path": "static/app.css"})
+            stream_bus.publish(cid, "tool_end", {"call_id": "c1", "name": "read_file", "label": "读取 static/app.css"})
+            stream_bus.publish(cid, "tool_start", {"call_id": "c2", "name": "edit_file", "label": "修复滚动容器高度", "path": "static/app.css", "added": 6, "removed": 2})
+            task_todolist.sync_from_stream_signals(db, cid, stage=0, runner="codex")
+
+            # Also seed a quick task with a stale todolist row to verify both sides ignore quick/archive
+            cid_quick = create_candidate(
+                db,
+                dict(
+                    line="personal",
+                    title="hello",
+                    body="hello",
+                    flow="quick",
+                    agent="codex",
+                    reviewer="codex",
+                ),
+            )
+            confirm(db, [dict(id=cid_quick, version=1)])
+            task_todolist.save_todolist(db, cid_quick, {
+                "source": "heuristic",
+                "mode": "shadow",
+                "brain_label": "旁路追踪",
+                "items": [{"id": "q1", "title": "stale", "status": "in_progress", "stage": 0}],
+            }, bump_version=False)
+
+            ws = secretary_prep.build_workspace(db, store_root=self.store.root, line="", tab="tracking")
+            by_fp = {str(m.get("source_fingerprint") or ""): m for m in ws.get("matters", [])}
+            mat = by_fp.get(f"task:{cid}")
+            self.assertIsNotNone(mat)
+            self.assertEqual(mat.get("shadow_progress"), {"done": 1, "total": 3})
+            self.assertEqual(mat.get("one_line_meta"), "1/3")
+
+            tl = secretary_graph.get_task_live_snapshot(db, mat["id"], cid, store_root=self.store.root)
+            self.assertIsNotNone(tl)
+            self.assertIsInstance(tl.get("todolist"), dict)
+            self.assertEqual(len(tl["todolist"]["items"]), 3)
+            self.assertEqual(sum(1 for it in tl["todolist"]["items"] if it["status"] == "done"), 1)
+
+            mat_quick = by_fp.get(f"task:{cid_quick}")
+            if mat_quick:
+                self.assertNotIn("shadow_progress", mat_quick)
+            tl_quick = secretary_graph.get_task_live_snapshot(db, (mat_quick or {}).get("id") or "m_q", cid_quick, store_root=self.store.root)
+            self.assertIsNotNone(tl_quick)
+            self.assertIsNone(tl_quick.get("todolist"))
+        stream_bus.reset(cid)
 
 
 if __name__ == "__main__":

@@ -211,15 +211,47 @@ def main() -> int:
 
                     page.goto(f"{base_url}/?veeco_shell=1#pair=desk-embed", wait_until="domcontentloaded")
                     page.locator("#agentInput").wait_for(state="visible", timeout=10000)
-                    page.wait_for_function("() => Boolean(typeof data !== 'undefined' && data && window.openBrowserLive)", timeout=10000)
+                    page.wait_for_function("() => Boolean(typeof data !== 'undefined' && data && window.openBrowserLive && window.openWorkbenchLink)", timeout=10000)
 
                     # Ensure right-side panel starts closed
                     page.evaluate("() => { if (typeof setCtxPanelOpen === 'function') setCtxPanelOpen(false); }")
                     page.wait_for_timeout(150)
 
-                    # 1. Right-click -> "在右侧内置浏览器打开" first link
-                    url1 = "https://docs.anthropic.com/en/docs/overview"
-                    page.evaluate("(u) => window.__VEECO_MOCK_ELECTRON__.emit('open-in-browser', { url: u, newTab: true, reuseBlank: true })", url1)
+                    # Inject test link fixture inside main content area (mirrors real Markdown .md-link / .md-code-link + exemptions)
+                    url1 = "https://account.apple.com/"
+                    url2 = "https://docs.example.com/"
+                    page.evaluate(
+                        """([u1, u2]) => {
+                            const host = document.createElement('div');
+                            host.id = 'testLinkFixture';
+                            host.className = 'md-content';
+                            const mk = (id, cls, href, text, attrs = {}) => {
+                                const a = document.createElement('a');
+                                a.id = id;
+                                if (cls) a.className = cls;
+                                a.href = href;
+                                a.target = '_blank';
+                                a.rel = 'noopener noreferrer';
+                                a.textContent = text;
+                                for (const [k, v] of Object.entries(attrs)) a.setAttribute(k, v);
+                                host.appendChild(a);
+                                host.appendChild(document.createTextNode(' '));
+                            };
+                            mk('tMdLink', 'md-link', u1, 'account.apple.com');
+                            mk('tMdCodeLink', 'md-code-link', u2, 'https://docs.example.com/');
+                            mk('tDlAttrLink', 'md-link', 'https://example.com/file.zip', 'download-attr', { download: 'file.zip' });
+                            mk('tDlQueryLink', 'md-link', '/api/attachments/a1?download=1', 'download-query');
+                            mk('tMailtoLink', 'md-link', 'mailto:hello@veeco.ai', 'mailto');
+                            mk('tRootLink', 'md-link', '/', 'root');
+                            mk('tHashLink', 'md-link', '#section-1', 'hash');
+                            const target = document.getElementById('main') || document.body;
+                            target.prepend(host);
+                        }""",
+                        [url1, url2],
+                    )
+
+                    # 1. Plain left-click on .md-link -> opens in right-side embedded browser, reuses initial blank tab
+                    page.locator("#tMdLink").click()
                     page.wait_for_function(
                         "(u) => document.querySelector('#ctxPaneBrowser') && !document.querySelector('#ctxPaneBrowser').hidden && document.querySelector('#apLiveUrlInput')?.value === u",
                         arg=url1,
@@ -244,6 +276,7 @@ def main() -> int:
                             paneHidden: pane.hidden,
                             modalExists: Boolean(modalOverlay),
                             tabs: window.__VEECO_MOCK_ELECTRON__.state.tabs,
+                            externalCalls: window.__VEECO_MOCK_ELECTRON__.state.externalCalls,
                             activeTabId: window.__VEECO_MOCK_ELECTRON__.state.active_tab_id,
                             urlVal: document.querySelector('#apLiveUrlInput')?.value || '',
                             startCardHidden: Boolean(startCard && startCard.hidden),
@@ -258,13 +291,13 @@ def main() -> int:
                     assert not res1["modalExists"], f"Must NOT open a separate modal popup: {res1}"
                     assert len(res1["tabs"]) == 1, f"Initial blank tab must be reused (no stray about:blank): {res1['tabs']}"
                     assert res1["tabs"][0]["url"] == url1, f"Unexpected tab URL: {res1['tabs']}"
+                    assert res1["externalCalls"] == [], f"Plain left-click must NOT call openExternal: {res1['externalCalls']}"
                     assert res1["startCardHidden"], f"Start card should hide once URL loaded: {res1}"
                     assert res1["panelLeft"] > res1["viewportWidth"] * 0.45, f"Browser pane must be on right side: {res1}"
                     assert res1["lastSync"] and res1["lastSync"].get("visible") is True and res1["lastSync"].get("width", 0) >= 300, f"Native WebContentsView not synced visible: {res1['lastSync']}"
 
-                    # 2. Open second link -> adds 2nd tab inside the SAME right-side browser pane (preserves 1st tab)
-                    url2 = "https://github.com/victor0210/veeco"
-                    page.evaluate("(u) => window.__VEECO_MOCK_ELECTRON__.emit('open-in-browser', { url: u, newTab: true, reuseBlank: true })", url2)
+                    # 2. Plain left-click on 2nd link (.md-code-link) -> adds 2nd tab inside the SAME right-side browser pane
+                    page.locator("#tMdCodeLink").click()
                     page.wait_for_function(
                         "(u) => document.querySelector('#apLiveUrlInput')?.value === u && window.__VEECO_MOCK_ELECTRON__.state.tabs.length === 2",
                         arg=url2,
@@ -277,23 +310,140 @@ def main() -> int:
                     assert tabs_after_2[0]["url"] == url1 and tabs_after_2[1]["url"] == url2, f"Tabs mismatch: {tabs_after_2}"
                     assert page.locator("#apBrowserOverlay").count() == 0, "Modal overlay must not exist after 2nd link"
 
-                    # Capture dark mode screenshot
-                    page.evaluate("() => { if (typeof applyTheme === 'function') applyTheme('dark'); }")
+                    # 3. Cmd+Click (Meta on macOS) and Ctrl+Click (Windows/Linux click with ctrlKey=true) -> openExternal only, embedded tabs unchanged
+                    page.locator("#tMdLink").click(modifiers=["Meta"])
+                    page.evaluate("""() => {
+                        const el = document.getElementById('tMdCodeLink');
+                        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+                    }""")
+                    page.wait_for_timeout(150)
+                    mod_res = page.evaluate("""() => ({
+                        tabs: window.__VEECO_MOCK_ELECTRON__.state.tabs.length,
+                        externalCalls: window.__VEECO_MOCK_ELECTRON__.state.externalCalls.slice(),
+                    })""")
+                    assert mod_res["tabs"] == 2, f"Modifier clicks must NOT add embedded tabs: {mod_res}"
+                    assert mod_res["externalCalls"] == [url1, url2], f"Cmd/Ctrl+Click must invoke openExternal: {mod_res}"
+
+                    # 4. Capture dark & light mode screenshots with 2 tabs open in right pane
+                    page.evaluate("() => { const f = document.getElementById('testLinkFixture'); if (f) f.hidden = true; if (typeof applyTheme === 'function') applyTheme('dark'); }")
                     page.wait_for_timeout(200)
                     page.screenshot(path=str(shot_dir / "embedded_right_pane_dark.png"))
 
-                    # Capture light mode screenshot
                     page.evaluate("() => { if (typeof applyTheme === 'function') applyTheme('light'); }")
                     page.wait_for_timeout(200)
                     page.screenshot(path=str(shot_dir / "embedded_right_pane_light.png"))
+                    page.evaluate("() => { const f = document.getElementById('testLinkFixture'); if (f) f.hidden = false; }")
 
-                    # 3. Settings overlay hides native WebContentsView; opening link from Settings closes Settings & docks inline
+                    # 5. #apPopover overlay link click dismisses #apPopover and reveals native WebContentsView
+                    url_pop = "https://claude.ai/settings/usage"
+                    page.evaluate(
+                        """(u) => {
+                            const pop = document.createElement('div');
+                            pop.id = 'apPopover';
+                            pop.className = 'ap-popover is-open';
+                            pop.style.left = '240px';
+                            pop.style.top = '180px';
+                            const a = document.createElement('a');
+                            a.id = 'tPopManageLink';
+                            a.className = 'ap-quota-foot-link';
+                            a.href = u;
+                            a.target = '_blank';
+                            a.textContent = '管理';
+                            pop.appendChild(a);
+                            document.body.appendChild(pop);
+                            window.syncNativeEmbeddedBrowserFrame?.({ immediate: true });
+                        }""",
+                        url_pop,
+                    )
+                    page.wait_for_timeout(150)
+                    hidden_for_pop = page.evaluate("() => window.__VEECO_MOCK_ELECTRON__.state.syncCalls.at(-1)")
+                    assert hidden_for_pop and hidden_for_pop.get("visible") is False, f"Native view should hide while #apPopover is open: {hidden_for_pop}"
+
+                    page.locator("#tPopManageLink").click()
+                    page.wait_for_function(
+                        "(u) => !document.getElementById('apPopover') && document.querySelector('#apLiveUrlInput')?.value === u",
+                        arg=url_pop,
+                        timeout=8000,
+                    )
+                    page.wait_for_timeout(150)
+                    pop_res = page.evaluate("""() => ({
+                        popExists: Boolean(document.getElementById('apPopover')),
+                        tabCount: window.__VEECO_MOCK_ELECTRON__.state.tabs.length,
+                        lastSync: window.__VEECO_MOCK_ELECTRON__.state.syncCalls.at(-1),
+                    })""")
+                    assert not pop_res["popExists"] and pop_res["tabCount"] == 3, f"#apPopover dismissal failed: {pop_res}"
+                    assert pop_res["lastSync"] and pop_res["lastSync"].get("visible") is True, f"Native view stayed hidden after #apPopover link click: {pop_res}"
+
+                    # 6. #veecoUpdateModal open-release click closes update dialog and opens release page in right pane
+                    url_rel = "https://github.com/victor0210/veeco/releases"
+                    page.evaluate("""() => {
+                        let dlg = document.getElementById('veecoUpdateModal');
+                        if (!dlg) {
+                            dlg = document.createElement('dialog');
+                            dlg.id = 'veecoUpdateModal';
+                            const btn = document.createElement('button');
+                            btn.type = 'button';
+                            btn.id = 'tUpdateRelBtn';
+                            btn.dataset.vuAction = 'open-release';
+                            btn.textContent = 'GitHub Releases';
+                            dlg.appendChild(btn);
+                            document.body.appendChild(dlg);
+                        }
+                        if (!dlg.open) dlg.showModal();
+                        window.syncNativeEmbeddedBrowserFrame?.({ immediate: true });
+                    }""")
+                    page.wait_for_timeout(150)
+                    page.locator("#tUpdateRelBtn").click()
+                    page.wait_for_function(
+                        "(u) => !document.getElementById('veecoUpdateModal')?.open && document.querySelector('#apLiveUrlInput')?.value === u",
+                        arg=url_rel,
+                        timeout=8000,
+                    )
+                    page.wait_for_timeout(150)
+                    upd_res = page.evaluate("""() => ({
+                        dlgOpen: Boolean(document.getElementById('veecoUpdateModal')?.open),
+                        tabCount: window.__VEECO_MOCK_ELECTRON__.state.tabs.length,
+                        lastSync: window.__VEECO_MOCK_ELECTRON__.state.syncCalls.at(-1),
+                    })""")
+                    assert not upd_res["dlgOpen"] and upd_res["tabCount"] == 4, f"#veecoUpdateModal link click failed: {upd_res}"
+                    assert upd_res["lastSync"] and upd_res["lastSync"].get("visible") is True, f"Native view stayed hidden after update modal release click: {upd_res}"
+
+                    # 7. Active Agent line_* CDP slot must NOT hijack user link opens away from native Electron browser
+                    url_iso = "https://developer.apple.com/programs/enroll/"
+                    page.evaluate(
+                        """(u) => {
+                            data.settings = Object.assign({}, data.settings, { browser_slot_scope: 'line' });
+                            data.browser_pool = {
+                                available: true,
+                                slots: [
+                                    { slot: 'line_personal', running: true, tabs_count: 1, tabs: [{ id: 'cdp1', url: 'https://agent-task.example/' }] },
+                                    { slot: 'shared', running: false, tabs_count: 0, tabs: [] },
+                                ],
+                            };
+                            const a = document.createElement('a');
+                            a.id = 'tIsoLink';
+                            a.className = 'md-link';
+                            a.href = u;
+                            a.target = '_blank';
+                            a.textContent = 'enroll';
+                            document.getElementById('testLinkFixture').appendChild(a);
+                        }""",
+                        url_iso,
+                    )
+                    page.locator("#tIsoLink").click()
+                    page.wait_for_function(
+                        "(u) => document.querySelector('#apLiveUrlInput')?.value === u && window.__VEECO_MOCK_ELECTRON__.state.tabs.length === 5",
+                        arg=url_iso,
+                        timeout=8000,
+                    )
+                    page.wait_for_timeout(150)
+                    iso_mode = page.evaluate("() => typeof _apLiveMode !== 'undefined' ? _apLiveMode : ''")
+                    assert iso_mode == "native", f"Active line_* slot hijacked link open into mode={iso_mode!r}"
+
+                    # 8. Settings overlay hides native WebContentsView; opening link from Settings (via IPC) closes Settings & docks inline
                     page.evaluate("() => { settingsOpen = true; if (typeof renderSettingsModal === 'function') renderSettingsModal(); }")
                     page.wait_for_timeout(200)
-                    hidden_during_settings = page.evaluate("""() => {
-                        const syncs = window.__VEECO_MOCK_ELECTRON__.state.syncCalls;
-                        return syncs[syncs.length - 1];
-                    }""")
+                    hidden_during_settings = page.evaluate("() => window.__VEECO_MOCK_ELECTRON__.state.syncCalls.at(-1)")
                     assert hidden_during_settings and hidden_during_settings.get("visible") is False, f"Native view should hide behind Settings modal: {hidden_during_settings}"
 
                     url3 = "https://platform.claude.com/docs"
@@ -304,19 +454,71 @@ def main() -> int:
                         timeout=8000,
                     )
                     page.wait_for_timeout(200)
-                    res3 = page.evaluate("""() => {
-                        const syncs = window.__VEECO_MOCK_ELECTRON__.state.syncCalls;
+                    res3 = page.evaluate("""() => ({
+                        settingsHidden: document.getElementById('settingsModalRoot')?.hidden,
+                        modalExists: Boolean(document.getElementById('apBrowserOverlay')),
+                        tabCount: window.__VEECO_MOCK_ELECTRON__.state.tabs.length,
+                        lastSync: window.__VEECO_MOCK_ELECTRON__.state.syncCalls.at(-1),
+                    })""")
+                    assert res3["settingsHidden"] is True and not res3["modalExists"], f"Failed to dismiss Settings and open inline: {res3}"
+                    assert res3["tabCount"] == 6 and res3["lastSync"].get("visible") is True, f"6th tab sync failed: {res3}"
+
+                    # 9. Exemptions: download attr, ?download=1, mailto:, root /, #hash, Alt+Click must NOT open embedded tabs
+                    exempt_res = page.evaluate("""() => {
+                        const beforeTabs = window.__VEECO_MOCK_ELECTRON__.state.tabs.length;
+                        const beforeExt = window.__VEECO_MOCK_ELECTRON__.state.externalCalls.length;
+                        const results = {};
+                        const ids = ['tDlAttrLink', 'tDlQueryLink', 'tMailtoLink', 'tRootLink', 'tHashLink'];
+                        for (const id of ids) {
+                            const el = document.getElementById(id);
+                            const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+                            // Prevent actual navigation in headless test after checking our delegate did NOT preventDefault
+                            let preventedByApp = false;
+                            const probe = e => { preventedByApp = e.defaultPrevented; e.preventDefault(); };
+                            document.addEventListener('click', probe);
+                            el.dispatchEvent(ev);
+                            document.removeEventListener('click', probe);
+                            results[id] = preventedByApp;
+                        }
+                        // Alt+Click on normal .md-link must also be exempted
+                        const altEv = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, altKey: true });
+                        let altPrevented = false;
+                        const probeAlt = e => { altPrevented = e.defaultPrevented; e.preventDefault(); };
+                        document.addEventListener('click', probeAlt);
+                        document.getElementById('tMdLink').dispatchEvent(altEv);
+                        document.removeEventListener('click', probeAlt);
+                        results.altClick = altPrevented;
                         return {
-                            settingsHidden: document.getElementById('settingsModalRoot')?.hidden,
-                            modalExists: Boolean(document.getElementById('apBrowserOverlay')),
-                            tabCount: window.__VEECO_MOCK_ELECTRON__.state.tabs.length,
-                            lastSync: syncs[syncs.length - 1],
+                            results,
+                            afterTabs: window.__VEECO_MOCK_ELECTRON__.state.tabs.length,
+                            beforeTabs,
+                            afterExt: window.__VEECO_MOCK_ELECTRON__.state.externalCalls.length,
+                            beforeExt,
                         };
                     }""")
-                    assert res3["settingsHidden"] is True and not res3["modalExists"], f"Failed to dismiss Settings and open inline: {res3}"
-                    assert res3["tabCount"] == 3 and res3["lastSync"].get("visible") is True, f"3rd tab sync failed: {res3}"
+                    assert exempt_res["afterTabs"] == exempt_res["beforeTabs"], f"Exempt links opened embedded tabs: {exempt_res}"
+                    assert exempt_res["afterExt"] == exempt_res["beforeExt"], f"Exempt links called openExternal: {exempt_res}"
+                    for k, prevented in exempt_res["results"].items():
+                        assert prevented is False, f"Exempt link {k} was unexpectedly preventDefault'd: {exempt_res}"
 
-                    # 4. Zero visible bare <select> & zero console/page errors
+                    # 10. Mobile viewport (390x844): normal link click must be exempted (no forced modal overlay), capture screenshot
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    page.evaluate("() => { if (typeof setCtxPanelOpen === 'function') setCtxPanelOpen(false); }")
+                    page.wait_for_timeout(200)
+                    mob_prevented = page.evaluate("""() => {
+                        let prevented = false;
+                        const probe = e => { prevented = e.defaultPrevented; e.preventDefault(); };
+                        document.addEventListener('click', probe);
+                        document.getElementById('tMdLink').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+                        document.removeEventListener('click', probe);
+                        return { prevented, modalExists: Boolean(document.getElementById('apBrowserOverlay')) };
+                    }""")
+                    assert mob_prevented["prevented"] is False and not mob_prevented["modalExists"], f"Mobile viewport must pass through native links: {mob_prevented}"
+                    page.evaluate("() => { const f = document.getElementById('testLinkFixture'); if (f) f.hidden = true; }")
+                    page.wait_for_timeout(100)
+                    page.screenshot(path=str(shot_dir / "embedded_mobile_390x844.png"))
+
+                    # 11. Zero visible bare <select> & zero console/page errors
                     bare_selects = page.evaluate("""() => {
                         return Array.from(document.querySelectorAll('select')).filter(s => {
                             if (s.classList.contains('sr-only')) return false;

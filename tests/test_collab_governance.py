@@ -45,6 +45,7 @@ def _create_mini_repo(tmp: Path, *, branch: str = "master") -> Path:
         (repo / ".githooks" / hook).chmod(0o755)
 
     # Minimal files required by verify.sh
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
     (repo / "static").mkdir()
     (repo / "static" / "index.html").write_text('<!doctype html><script src="/app.js"></script>\n', encoding="utf-8")
     (repo / "static" / "app.js").write_text(
@@ -158,6 +159,24 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             )
             self.assertEqual(res_ok.returncode, 0, f"{res_ok.stdout}\n{res_ok.stderr}")
 
+            # Direct push to dev/pc blocked by default (local-only PC integration branch)
+            res_dev = _run(
+                ["bash", hook, "origin", "https://example.com/repo.git"],
+                cwd=repo,
+                input_text=f"refs/heads/dev/pc {head_sha} refs/heads/dev/pc 0000000000000000000000000000000000000000\n",
+            )
+            self.assertNotEqual(res_dev.returncode, 0)
+            self.assertIn("local-only PC development & integration branch", res_dev.stderr)
+
+            # Explicit backup override allows pushing dev/pc
+            res_dev_ok = _run(
+                ["bash", hook, "origin", "https://example.com/repo.git"],
+                cwd=repo,
+                env={"VEECO_ALLOW_DEV_PUSH": "1"},
+                input_text=f"refs/heads/dev/pc {head_sha} refs/heads/dev/pc 0000000000000000000000000000000000000000\n",
+            )
+            self.assertEqual(res_dev_ok.returncode, 0, f"{res_dev_ok.stdout}\n{res_dev_ok.stderr}")
+
             # Tag push allowed
             res_tag = _run(
                 ["bash", hook, "origin", "https://example.com/repo.git"],
@@ -270,6 +289,12 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             repo = _create_mini_repo(tmp_path, branch="master")
             shutil.copy2(REPO_ROOT / "scripts" / "wt.sh", repo / "scripts" / "wt.sh")
             (repo / "scripts" / "wt.sh").chmod(0o755)
+            _run(["git", "add", "scripts/wt.sh"], cwd=repo)
+            _run(
+                ["git", "commit", "-m", "chore(wt): add wt.sh helper"],
+                cwd=repo,
+                env={"VEECO_ALLOW_MASTER_COMMIT": "1"},
+            )
             wt_root = tmp_path / "worktrees"
             wt_env = {"VEECO_WT_ROOT": str(wt_root)}
 
@@ -315,6 +340,60 @@ class CollabHooksAndVerifyTests(unittest.TestCase):
             self.assertEqual(applied.returncode, 0, applied.stderr)
             self.assertIn("removed worktree", applied.stdout)
             self.assertFalse(wt_dir.exists())
+
+    def test_dev_pc_branch_land_preserves_worktree_and_allows_direct_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _create_mini_repo(tmp_path, branch="master")
+            shutil.copy2(REPO_ROOT / "scripts" / "wt.sh", repo / "scripts" / "wt.sh")
+            (repo / "scripts" / "wt.sh").chmod(0o755)
+            _run(["git", "add", "scripts/wt.sh"], cwd=repo)
+            _run(
+                ["git", "commit", "-m", "chore(wt): add wt.sh helper"],
+                cwd=repo,
+                env={"VEECO_ALLOW_MASTER_COMMIT": "1"},
+            )
+            wt_root = tmp_path / "worktrees"
+            wt_env = {"VEECO_WT_ROOT": str(wt_root)}
+
+            # Create feature worktree with a new commit
+            created = _run(["bash", "scripts/wt.sh", "new", "feat/demo-pc", "--no-fetch"], cwd=repo, env=wt_env)
+            self.assertEqual(created.returncode, 0, f"{created.stdout}\n{created.stderr}")
+            wt_dir = wt_root / "feat-demo-pc"
+            (wt_dir / "app.py").write_text("print('pc-feature')\n", encoding="utf-8")
+            _run(["git", "add", "app.py"], cwd=wt_dir)
+            c_res = _run(["git", "commit", "-m", "feat(app): add pc feature"], cwd=wt_dir)
+            self.assertEqual(c_res.returncode, 0, c_res.stderr)
+
+            # Land into local dev/pc without deleting worktree
+            landed = _run(["bash", "scripts/wt.sh", "land", "feat/demo-pc"], cwd=repo, env=wt_env)
+            self.assertEqual(landed.returncode, 0, f"{landed.stdout}\n{landed.stderr}")
+            self.assertIn("worktree preserved", landed.stdout)
+            self.assertTrue(wt_dir.exists())
+            cur_branch = _run(["git", "symbolic-ref", "--short", "HEAD"], cwd=repo).stdout.strip()
+            self.assertEqual(cur_branch, "dev/pc")
+
+            # Direct commit on dev/pc is allowed by pre-commit
+            (repo / "mobile.py").write_text("print('dev-pc-direct')\n", encoding="utf-8")
+            _run(["git", "add", "mobile.py"], cwd=repo)
+            direct_ok = _run(["git", "commit", "-m", "chore(dev): direct commit on dev/pc"], cwd=repo)
+            self.assertEqual(direct_ok.returncode, 0, direct_ok.stderr)
+
+            # wt list reports dev-local on main and in-dev/pc on landed worktree
+            listed = _run(["bash", "scripts/wt.sh", "list"], cwd=repo, env=wt_env)
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            self.assertIn("dev-local", listed.stdout)
+            self.assertIn("in-dev/pc", listed.stdout)
+
+            # Default wt clean preserves worktrees only merged into dev/pc
+            clean_default = _run(["bash", "scripts/wt.sh", "clean", "--apply"], cwd=repo, env=wt_env)
+            self.assertEqual(clean_default.returncode, 0, clean_default.stderr)
+            self.assertTrue(wt_dir.exists())
+
+            # New worktree defaults base to dev/pc when dev/pc exists
+            wt2 = _run(["bash", "scripts/wt.sh", "new", "fix/demo-follow", "--no-fetch"], cwd=repo, env=wt_env)
+            self.assertEqual(wt2.returncode, 0, f"{wt2.stdout}\n{wt2.stderr}")
+            self.assertIn("(base: dev/pc)", wt2.stdout)
 
     def test_release_prepare_classify_extract_and_check(self) -> None:
         script = str(REPO_ROOT / "scripts" / "release-prepare.py")

@@ -201,11 +201,33 @@ class AgyCoreTests(unittest.TestCase):
                 st = agent_core.agent_status(db, self.store.root)
                 self.assertEqual(st["agent_core"]["engine"], "google-antigravity")
 
+                # Default: standalone model runs direct I/O without Agent Core unless opted in
+                cid_direct = create_candidate(
+                    db,
+                    {
+                        "line": "personal",
+                        "title": "默认直连测试",
+                        "flow": "brief",
+                        "agent": "model:openai",
+                        "reviewer": "model:openai",
+                    },
+                )
+                confirm(db, [{"id": cid_direct, "version": 1}])
+
+            with patch("workbench.agy_core.run_model_task_stage") as mock_agy_off, \
+                 patch("workbench.native_agent.run_direct_model_stage", return_value={"pass": True, "output": "直连完成"}) as mock_direct:
+                self.assertTrue(agents.work_once(self.store))
+                self.assertTrue(agents.work_once(self.store))
+            mock_agy_off.assert_not_called()
+            self.assertEqual(mock_direct.call_count, 2)
+
+            with self.store.tx() as db:
+                providers.save_provider(db, self.store.root, {"id": "openai", "agent_core": True})
                 cid = create_candidate(
                     db,
                     {
                         "line": "personal",
-                        "title": "AGY Core 默认派工",
+                        "title": "AGY Core 启用派工",
                         "flow": "brief",
                         "agent": "model:openai",
                         "reviewer": "model:openai",

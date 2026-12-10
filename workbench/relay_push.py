@@ -67,7 +67,7 @@ def save_relay_config(db, payload: dict) -> dict:
     relay_url = _validate_endpoint_url(payload.get("relay_url", cur["relay_url"]))
     push_url = _validate_endpoint_url(payload.get("push_webhook_url", cur["push_webhook_url"]))
     events_raw = payload.get("push_events", cur["push_events"])
-    allowed_events = {"blocked", "done", "takeover", "agent_question", "app_update"}
+    allowed_events = {"blocked", "done", "takeover", "agent_question", "peer_inquiry", "app_update"}
     clean_events = [str(e) for e in (events_raw if isinstance(events_raw, list) else []) if str(e) in allowed_events]
     next_cfg = {
         "enabled": bool(payload.get("enabled", cur["enabled"])),

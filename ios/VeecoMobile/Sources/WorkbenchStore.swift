@@ -332,6 +332,14 @@ final class WorkbenchStore {
         let cleanLine = lineID.trimmingCharacters(in: .whitespacesAndNewlines)
         let normAgent = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !cleanLine.isEmpty,
+           let org = state.lines.first(where: { $0.id == cleanLine }),
+           !org.defaultModelParams.isEmpty {
+            let lineAgent = org.defaultAgent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lineAgent.isEmpty || lineAgent == normAgent || normAgent.isEmpty || normAgent == "auto" {
+                return org.defaultModelParams
+            }
+        }
+        if !cleanLine.isEmpty,
            let last = state.lineLastExec[cleanLine],
            last.agent.lowercased() == normAgent,
            !last.modelParams.isEmpty {

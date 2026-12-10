@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS my_workflow_node_runs(
 
 
 def ensure_schema(db) -> None:
+    # Fast read-only check avoids executing DDL (and implicit sqlite3 commits/write locks) on GET requests.
+    existing = {
+        str(r[0])
+        for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('my_workflows','my_workflow_runs','my_workflow_node_runs')"
+        ).fetchall()
+    }
+    if len(existing) == 3:
+        return
     db.executescript(SCHEMA)
 
 
