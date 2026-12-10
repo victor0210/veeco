@@ -88,6 +88,14 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "../../org-hub",
+        "to": "backend/org-hub",
+        "filter": [
+          "*.mjs",
+          "!*.test.mjs"
+        ]
       }
     ],
     "directories": {
