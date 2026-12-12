@@ -34,9 +34,9 @@ import com.veeco.mobile.ui.theme.VeecoTheme
 import kotlinx.coroutines.launch
 
 enum class MainTab(val label: String, val icon: ImageVector) {
-    CHAT("对话", Icons.Rounded.Forum),
-    TASKS("任务", Icons.Rounded.Checklist),
-    TERMINAL("终端", Icons.Rounded.LaptopMac)
+    TASKS("看板", Icons.Rounded.Checklist),
+    CHAT("Bot", Icons.Rounded.AutoAwesome),
+    TERMINAL("工作台", Icons.Rounded.Tune)
 }
 
 data class GalleryPresentation(val items: List<GalleryImageItem>, val initialID: String)
@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var connection: ConnectionManager
     private lateinit var store: WorkbenchStore
 
-    private val initialTabState = mutableStateOf(MainTab.CHAT)
+    private val initialTabState = mutableStateOf(MainTab.TASKS)
     private val initialChatRouteState = mutableStateOf<ChatRoute?>(null)
     private val initialShowSwitcherState = mutableStateOf(false)
 
@@ -118,13 +118,13 @@ class MainActivity : ComponentActivity() {
                 "system" -> connection.setAppearance(AppAppearance.SYSTEM)
             }
             when (intent.getStringExtra("veeco_tab")?.lowercase()) {
-                "chat" -> initialTabState.value = MainTab.CHAT
-                "tasks" -> initialTabState.value = MainTab.TASKS
-                "terminal" -> initialTabState.value = MainTab.TERMINAL
+                "tasks", "board" -> initialTabState.value = MainTab.TASKS
+                "chat", "bot" -> initialTabState.value = MainTab.CHAT
+                "terminal", "workbench" -> initialTabState.value = MainTab.TERMINAL
             }
             if (intent.getBooleanExtra("veeco_newchat", false)) {
                 initialTabState.value = MainTab.CHAT
-                initialChatRouteState.value = ChatRoute.NewChat
+                initialChatRouteState.value = null
             }
             intent.getStringExtra("veeco_task")?.takeIf { it.isNotBlank() }?.let { tid ->
                 initialTabState.value = MainTab.CHAT
@@ -132,7 +132,6 @@ class MainActivity : ComponentActivity() {
             }
             if (intent.getBooleanExtra("veeco_switcher", false)) {
                 initialTabState.value = MainTab.CHAT
-                if (initialChatRouteState.value == null) initialChatRouteState.value = ChatRoute.NewChat
                 initialShowSwitcherState.value = true
             }
         }
@@ -156,6 +155,7 @@ private fun VeecoAppRoot(
     var pushedChatRoute by remember(initialChatRoute) { mutableStateOf<ChatRoute?>(initialChatRoute) }
     var pushedTaskFromTasksTab by remember { mutableStateOf<String?>(null) }
     var pushedTerminalSub by remember { mutableStateOf<TerminalSubPage?>(null) }
+    var boardRequestedSegment by remember { mutableStateOf<TaskSegment?>(null) }
 
     var showManualSheet by remember { mutableStateOf(false) }
     var manualPrefillLan by remember { mutableStateOf("") }
@@ -164,13 +164,14 @@ private fun VeecoAppRoot(
     var showSessionSwitcher by remember(initialShowSwitcher) { mutableStateOf(initialShowSwitcher) }
     var gallery by remember { mutableStateOf<GalleryPresentation?>(null) }
 
-    // System back button handling for pushed full-screen routes
+    // System back button handling for pushed full-screen routes & Grok Full-Screen Bot tab
     val hasPushedDetail = pushedChatRoute != null || pushedTaskFromTasksTab != null || pushedTerminalSub != null
-    BackHandler(enabled = hasPushedDetail) {
+    BackHandler(enabled = hasPushedDetail || selectedTab == MainTab.CHAT) {
         when {
             pushedChatRoute != null -> pushedChatRoute = null
             pushedTaskFromTasksTab != null -> pushedTaskFromTasksTab = null
             pushedTerminalSub != null -> pushedTerminalSub = null
+            selectedTab == MainTab.CHAT -> selectedTab = MainTab.TASKS
         }
     }
 
@@ -201,12 +202,21 @@ private fun VeecoAppRoot(
             // Full-screen pushed screens (NavigationBar cleanly hidden — zero bottom stacking!)
             pushedChatRoute != null -> {
                 when (val route = pushedChatRoute!!) {
-                    ChatRoute.NewChat -> ChatConversationScreen(
-                        threadID = null,
+                    ChatRoute.NewChat -> GrokBotScreen(
                         store = store,
-                        onBack = { pushedChatRoute = null },
-                        onSwitchRoute = { pushedChatRoute = it },
-                        onOpenSwitcher = { showSessionSwitcher = true },
+                        onBackToBoard = {
+                            pushedChatRoute = null
+                            selectedTab = MainTab.TASKS
+                        },
+                        onGoToPendingBoard = {
+                            pushedChatRoute = null
+                            boardRequestedSegment = TaskSegment.PENDING
+                            selectedTab = MainTab.TASKS
+                        },
+                        onOpenRoute = { next ->
+                            pushedChatRoute = if (next == ChatRoute.NewChat) null else next
+                        },
+                        onOpenBotSwitcher = { showSessionSwitcher = true },
                         onOpenComposeSheet = { showComposeSheet = true },
                         onOpenGallery = { items, id -> gallery = GalleryPresentation(items, id) }
                     )
@@ -214,7 +224,9 @@ private fun VeecoAppRoot(
                         threadID = route.id,
                         store = store,
                         onBack = { pushedChatRoute = null },
-                        onSwitchRoute = { pushedChatRoute = it },
+                        onSwitchRoute = { next ->
+                            pushedChatRoute = if (next == ChatRoute.NewChat) null else next
+                        },
                         onOpenSwitcher = { showSessionSwitcher = true },
                         onOpenComposeSheet = { showComposeSheet = true },
                         onOpenGallery = { items, id -> gallery = GalleryPresentation(items, id) }
@@ -249,7 +261,25 @@ private fun VeecoAppRoot(
                 )
             }
 
-            // 3-Tab Root Shell (对话 | 任务 | 终端)
+            // Grok Full-Screen Bot Mode (NavigationBar auto-hidden whenever selectedTab == MainTab.CHAT)
+            selectedTab == MainTab.CHAT -> {
+                GrokBotScreen(
+                    store = store,
+                    onBackToBoard = { selectedTab = MainTab.TASKS },
+                    onGoToPendingBoard = {
+                        boardRequestedSegment = TaskSegment.PENDING
+                        selectedTab = MainTab.TASKS
+                    },
+                    onOpenRoute = { next ->
+                        pushedChatRoute = if (next == ChatRoute.NewChat) null else next
+                    },
+                    onOpenBotSwitcher = { showSessionSwitcher = true },
+                    onOpenComposeSheet = { showComposeSheet = true },
+                    onOpenGallery = { items, id -> gallery = GalleryPresentation(items, id) }
+                )
+            }
+
+            // 3-Tab Root Shell (看板 | Bot | 工作台)
             else -> {
                 Scaffold(
                     containerColor = c.canvas,
@@ -321,13 +351,10 @@ private fun VeecoAppRoot(
 
                         Box(modifier = Modifier.weight(1f)) {
                             when (selectedTab) {
-                                MainTab.CHAT -> ChatHubScreen(
-                                    store = store,
-                                    onOpenRoute = { pushedChatRoute = it },
-                                    onOpenComposeSheet = { showComposeSheet = true }
-                                )
                                 MainTab.TASKS -> TasksScreen(
                                     store = store,
+                                    requestedSegment = boardRequestedSegment,
+                                    onConsumedRequestedSegment = { boardRequestedSegment = null },
                                     onOpenTask = { pushedTaskFromTasksTab = it },
                                     onOpenComposeSheet = { showComposeSheet = true },
                                     onOpenArtifactsBrowser = { pushedTerminalSub = TerminalSubPage.ARTIFACTS }
@@ -341,6 +368,7 @@ private fun VeecoAppRoot(
                                     },
                                     onOpenSubPage = { pushedTerminalSub = it }
                                 )
+                                MainTab.CHAT -> Unit
                             }
                         }
                     }
@@ -386,9 +414,16 @@ private fun VeecoAppRoot(
         SessionSwitcherBottomSheet(
             activeRoute = pushedChatRoute,
             store = store,
+            onSelectBot = { memberId ->
+                showSessionSwitcher = false
+                pushedChatRoute = null
+                selectedTab = MainTab.CHAT
+                store.selectBotMember(memberId)
+            },
             onSelect = { next ->
                 showSessionSwitcher = false
-                pushedChatRoute = next
+                selectedTab = MainTab.CHAT
+                pushedChatRoute = if (next == ChatRoute.NewChat) null else next
             },
             onDismiss = { showSessionSwitcher = false }
         )

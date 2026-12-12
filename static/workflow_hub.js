@@ -2475,15 +2475,16 @@ function _wfObStep1ScanHtml(ob) {
         ${_wfRenderRadarGraphicHtml(isScan)}
         <div class="wf-ob-radar-copy">
           ${isScan ? `
-            <h2>正在扫描本机环境</h2>
+            <h2>正在检测已装 AI 工具</h2>
             <p class="wf-radar-live-msg" role="status" aria-live="polite">${esc(_WF_RADAR_PHASES[Math.min(phase, _WF_RADAR_PHASES.length - 1)])}</p>
           ` : `
             <h2>连接你的本机 Agent 与模型</h2>
-            <p class="hint">自动发现已安装的终端 Agent、本地推理服务与 Skills</p>
+            <p class="hint">仅检查常用 AI 命令行、本地推理端口与 Skills，不读取任何个人文件</p>
             ${ob.scanError ? `<p class="feedback error">${esc(ob.scanError)}</p>` : ''}
             <div class="wf-card-acts wf-radar-acts">
-              <button type="button" class="btn-sm primary wf-radar-cta" data-cmd="wfobscan">扫描本机环境</button>
+              <button type="button" class="btn-sm primary wf-radar-cta" data-cmd="wfobscan">检测已装 AI 工具</button>
               <button type="button" class="btn-sm subtle" data-cmd="wfobmanualsetup">手动添加</button>
+              ${ob.mode === 'sandbox' ? '' : '<button type="button" class="btn-sm subtle" data-cmd="wfobskip">先逛逛</button>'}
             </div>
           `}
         </div>
@@ -3792,7 +3793,7 @@ async function handleWorkflowHubCommand(cmd, key) {
         workflowHubState.dirty = false;
         workflowHubState.vpInited = false;
         closeWorkflowOnboarding();
-        page = 'agent';
+        page = (typeof isMobileViewport === 'function' && isMobileViewport()) ? 'mhome' : 'bot';
         render();
         toast('✓ 已应用所选引擎与默认配置，开始使用 Veeco');
       } catch (err) {
@@ -3809,9 +3810,9 @@ async function handleWorkflowHubCommand(cmd, key) {
         workflowHubState.dirty = false;
         workflowHubState.vpInited = false;
         closeWorkflowOnboarding();
-        page = 'agent';
+        page = (typeof isMobileViewport === 'function' && isMobileViewport()) ? 'mhome' : 'bot';
         render();
-        toast('✓ 初始化完成，已就绪！工作流可随时在「我的工作流」中编排');
+        toast('✓ 初始化完成，现在可以直接向 Vixi 交办任务');
       } catch (err) {
         toast(err?.message || '保存配置失败');
       }

@@ -30,6 +30,7 @@ from .agents import (available, cancel_task_process, computer_use_capabilities, 
                      live_activity_version,
                      validate_computer_use_assignment, wake_workers)
 from .grok import routines
+from . import composer_models
 from .store import (AGENTS,CATALOG,FLOWS,Problem,ack_map,ack_tasks,archive_map,confirm,continue_task,create_candidate,delete_item,digest,event,field,fork_task,get_browser_slot_scope,get_last_exec_global,infer_flow,ingest,
                     is_valid_agent_spec,line_last_exec_map,meta_prefix_rows,now,one,pack,pin_map,rename_item,resolve_task_titles,rows,run_started_map,save_line_last_exec,save_task_params,set_archived,set_browser_slot_scope,set_pinned,stop_line_tasks,task_action,task_params_map,task_phases,task_turns,uid)
 
@@ -409,6 +410,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
         "knowledge_bindings":knowledge.list_all_bindings(db),
         "lines":line_rows,
         "line_last_exec":last_exec_map,
+        "project_model_rules": composer_models.all_project_rules(db),
         "tips":rows(db,"""SELECT p.*,count(t.first_pass) AS evaluated,coalesce(sum(t.first_pass),0) AS first_pass
                       FROM tips p LEFT JOIN trials t ON t.lesson=p.id GROUP BY p.id ORDER BY p.created DESC"""),
         "patterns":rows(db,"""SELECT t.line,c.flow,count(*) AS total,
@@ -474,7 +476,7 @@ def snapshot(db, store_root=None, *, local_desktop: bool = False, lite: bool = F
 _MOBILE_CAND_BODY_LIMIT = 2400
 
 
-def mobile_snapshot(db, store_root=None) -> dict:
+def mobile_snapshot(db, store_root=None, *, lite: bool = False) -> dict:
     """Compact state payload tailored for native mobile clients (10x smaller & faster)."""
     arch = archive_map(db)
     pins = pin_map(db)
@@ -544,29 +546,40 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "pinned_at": pins.get(("candidate", c["id"]), 0),
         })
 
+    delivery_head_sql = (
+        "'' AS _delivery_head,"
+        if lite
+        else "(SELECT substr(d.body, 1, 1600) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS _delivery_head,"
+    )
+    delivery_excerpt_len = 220 if lite else 280
     task_rows = rows(
         db,
-        """SELECT t.id, t.status, t.revision, t.priority, t.created, t.updated, t.line, t.reason,
+        f"""SELECT t.id, t.status, t.revision, t.priority, t.created, t.updated, t.line, t.reason,
                   COALESCE((SELECT s.agent FROM steps s WHERE s.task=t.id
                             ORDER BY CASE WHEN s.stage = (SELECT MAX(s2.stage) FROM steps s2 WHERE s2.task=s.task)
                                                AND (SELECT count(*) FROM steps s3 WHERE s3.task=s.task) > 1
                                           THEN 0 ELSE 1 END DESC, s.stage DESC LIMIT 1), '') AS delivery_agent,
-                  (SELECT substr(d.body, 1, 280) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
-                  (SELECT substr(d.body, 1, 1600) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS _delivery_head,
+                  (SELECT substr(d.body, 1, {delivery_excerpt_len}) FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivery_excerpt,
+                  {delivery_head_sql}
                   (SELECT d.created FROM deliveries d WHERE d.task=t.id LIMIT 1) AS delivered_at,
                   substr(c.body, 1, 200) AS body_excerpt,
                   c.title, c.flow, c.agent, COALESCE(c.target, '') AS target
            FROM tasks t JOIN candidates c ON c.id=t.id
            ORDER BY t.priority DESC, t.created DESC, t.rowid DESC""",
     )
-    changes_count_map = {
-        str(r["task"]): int(r["fc"] or 0)
-        for r in rows(db, "SELECT task, MAX(files_count) AS fc FROM task_turn_changes GROUP BY task")
-    }
+    changes_count_map = (
+        {}
+        if lite
+        else {
+            str(r["task"]): int(r["fc"] or 0)
+            for r in rows(db, "SELECT task, MAX(files_count) AS fc FROM task_turn_changes GROUP BY task")
+        }
+    )
     title_map = resolve_task_titles(db, task_rows)
     run_start_map = run_started_map(db, task_rows)
     params_map = task_params_map(db)
     compact_tasks: list[dict] = []
+    acked_done_seen = 0
     for t in task_rows:
         tid = t["id"]
         tinfo = title_map.get(tid)
@@ -577,57 +590,132 @@ def mobile_snapshot(db, store_root=None) -> dict:
             summary, seq = live_activity_brief(tid)
         else:
             summary, seq = "", 0
-        changed_fc = changes_count_map.get(tid, 0)
         art_cnt = art_counts.get(tid, 0)
-        has_tgt = bool(str(t.get("target") or "").strip())
-        sem_kind = bot_hub.classify_task_semantic_kind(
-            str(t.get("flow") or ""),
-            changed_files_count=changed_fc,
-            artifacts_count=art_cnt,
-            has_target=has_tgt,
-            title=str(title or ""),
-            body=str(t.get("body_excerpt") or ""),
-        )
-        deliv_head = str(t.get("_delivery_head") or "")
-        deliv_sum = bot_hub.extract_task_inline_summary(deliv_head) if (t["status"] == "done" and deliv_head) else None
-        entry: dict = {
-            "id": tid,
-            "title": title,
-            "current_title": current_title,
-            "line": t["line"],
-            "status": t["status"],
-            "reason": t["reason"],
-            "priority": t["priority"],
-            "revision": t["revision"],
-            "created": t["created"],
-            "updated": t["updated"],
-            "run_started_at": run_start_map.get(tid, 0),
-            "delivered_at": t["delivered_at"] or 0,
-            "acked_at": acks.get(tid, 0),
-            "archived_at": arch.get(("task", tid), 0),
-            "pinned_at": pins.get(("task", tid), 0),
-            "flow": t["flow"],
-            "agent": t["agent"],
-            "delivery_agent": t["delivery_agent"] or "",
-            "delivery_excerpt": t["delivery_excerpt"] or "",
-            "delivery_summary": deliv_sum,
-            "body_excerpt": t["body_excerpt"] or "",
-            "exec_mode": mode_map.get(tid, "full"),
-            "artifacts_count": art_cnt,
-            "changed_files_count": changed_fc,
-            "has_target": has_tgt,
-            "semantic_kind": sem_kind,
-            "turns_count": max(1, turn_counts.get(tid, 1)),
-            "live_summary": summary,
-            "live_seq": seq,
-            "plan_status": plan_info["status"] if plan_info else "",
-            "plan_revision": plan_info["revision"] if plan_info else 0,
-            "queued_messages": queues_map.get(tid, []),
-            "track": tracks_map.get(("task", tid)),
-        }
-        t_params = params_map.get(tid)
-        if t_params:
-            entry["model_params"] = t_params
+        archived_at = arch.get(("task", tid), 0)
+        acked_at = acks.get(tid, 0)
+        track_val = tracks_map.get(("task", tid))
+        if lite:
+            is_acked_done = (archived_at == 0 and t["status"] == "done" and acked_at > 0)
+            if is_acked_done:
+                acked_done_seen += 1
+            is_old_acked = is_acked_done and acked_done_seen > 50
+            if archived_at > 0 or is_old_acked:
+                delivery_excerpt = ""
+                body_excerpt = ""
+                if archived_at > 0:
+                    track_val = None
+            else:
+                delivery_excerpt = str(t["delivery_excerpt"] or "")[:150]
+                if t["status"] == "done" and delivery_excerpt:
+                    body_excerpt = ""
+                else:
+                    body_excerpt = str(t["body_excerpt"] or "")[:140]
+            if is_acked_done and (not isinstance(track_val, dict) or track_val.get("state") in ("done", "cancelled")):
+                track_val = None
+            entry = {
+                "id": tid,
+                "title": title,
+                "line": t["line"],
+                "status": t["status"],
+                "priority": t["priority"],
+                "revision": t["revision"],
+                "created": t["created"],
+                "updated": t["updated"],
+                "flow": t["flow"],
+                "agent": t["agent"],
+                "delivery_excerpt": delivery_excerpt,
+                "body_excerpt": body_excerpt,
+                "track": track_val,
+            }
+            if current_title and current_title != title:
+                entry["current_title"] = current_title
+            if t["reason"]:
+                entry["reason"] = t["reason"]
+            run_started_val = run_start_map.get(tid, 0)
+            if run_started_val > 0:
+                entry["run_started_at"] = run_started_val
+            delivered_at_val = t["delivered_at"] or 0
+            if delivered_at_val > 0:
+                entry["delivered_at"] = delivered_at_val
+            if acked_at > 0:
+                entry["acked_at"] = acked_at
+            if archived_at > 0:
+                entry["archived_at"] = archived_at
+            pinned_at_val = pins.get(("task", tid), 0)
+            if pinned_at_val > 0:
+                entry["pinned_at"] = pinned_at_val
+            if t["delivery_agent"]:
+                entry["delivery_agent"] = t["delivery_agent"]
+            exec_mode_val = mode_map.get(tid, "full")
+            if exec_mode_val != "full":
+                entry["exec_mode"] = exec_mode_val
+            if art_cnt > 0:
+                entry["artifacts_count"] = art_cnt
+            turns_cnt = max(1, turn_counts.get(tid, 1))
+            if turns_cnt > 1:
+                entry["turns_count"] = turns_cnt
+            if summary:
+                entry["live_summary"] = summary
+            if plan_info:
+                if plan_info.get("status"):
+                    entry["plan_status"] = plan_info["status"]
+                if (plan_info.get("revision") or 0) > 0:
+                    entry["plan_revision"] = plan_info["revision"]
+            q_msgs = queues_map.get(tid)
+            if q_msgs:
+                entry["queued_messages"] = q_msgs
+        else:
+            changed_fc = changes_count_map.get(tid, 0)
+            has_tgt = bool(str(t.get("target") or "").strip())
+            sem_kind = bot_hub.classify_task_semantic_kind(
+                str(t.get("flow") or ""),
+                changed_files_count=changed_fc,
+                artifacts_count=art_cnt,
+                has_target=has_tgt,
+                title=str(title or ""),
+                body=str(t.get("body_excerpt") or ""),
+            )
+            deliv_head = str(t.get("_delivery_head") or "")
+            deliv_sum = bot_hub.extract_task_inline_summary(deliv_head) if (t["status"] == "done" and deliv_head) else None
+            entry = {
+                "id": tid,
+                "title": title,
+                "current_title": current_title,
+                "line": t["line"],
+                "status": t["status"],
+                "reason": t["reason"],
+                "priority": t["priority"],
+                "revision": t["revision"],
+                "created": t["created"],
+                "updated": t["updated"],
+                "run_started_at": run_start_map.get(tid, 0),
+                "delivered_at": t["delivered_at"] or 0,
+                "acked_at": acked_at,
+                "archived_at": archived_at,
+                "pinned_at": pins.get(("task", tid), 0),
+                "flow": t["flow"],
+                "agent": t["agent"],
+                "delivery_agent": t["delivery_agent"] or "",
+                "delivery_excerpt": t["delivery_excerpt"] or "",
+                "delivery_summary": deliv_sum,
+                "body_excerpt": t["body_excerpt"] or "",
+                "exec_mode": mode_map.get(tid, "full"),
+                "artifacts_count": art_cnt,
+                "changed_files_count": changed_fc,
+                "has_target": has_tgt,
+                "semantic_kind": sem_kind,
+                "turns_count": max(1, turn_counts.get(tid, 1)),
+                "live_summary": summary,
+                "live_seq": seq,
+                "plan_status": plan_info["status"] if plan_info else "",
+                "plan_revision": plan_info["revision"] if plan_info else 0,
+                "queued_messages": queues_map.get(tid, []),
+                "track": track_val,
+            }
+        if not lite:
+            t_params = params_map.get(tid)
+            if t_params:
+                entry["model_params"] = t_params
         if plan_info and t["status"] == "waiting" and t["reason"] == "plan_confirm":
             entry["plan"] = plan_info
         q_item = questions_map.get(tid)
@@ -801,7 +889,36 @@ def mobile_snapshot(db, store_root=None) -> dict:
             },
             "models": models_out,
         })
-    return {
+    bot_group_members: list[dict] = []
+    try:
+        if bot_group.has_ready_master_member(db):
+            raw_members = bot_group.list_members(
+                db,
+                include_archived=False,
+                store_root=store_root,
+                ensure_master=False,
+            )
+            if lite:
+                _lite_member_keys = (
+                    "id", "name", "role", "shape", "color", "line", "line_name",
+                    "is_master", "status", "status_label", "progress_text",
+                    "focus_title", "thread_id", "sort_order",
+                )
+                bot_group_members = [
+                    {k: m[k] for k in _lite_member_keys if k in m}
+                    for m in raw_members
+                    if isinstance(m, dict)
+                ]
+            else:
+                bot_group_members = raw_members
+    except Exception:
+        bot_group_members = []
+    tips_sql = (
+        "SELECT id, line, advice AS body, 1 AS enabled, created FROM tips WHERE state IN ('active', 'trial') ORDER BY created DESC LIMIT 120"
+        if lite
+        else "SELECT id, line, advice AS body, advice, state, CASE WHEN state IN ('active', 'trial') THEN 1 ELSE 0 END AS enabled, created FROM tips ORDER BY created DESC LIMIT 120"
+    )
+    out: dict = {
         "_scope": "mobile",
         "lines": line_rows,
         "line_last_exec": compact_last_exec,
@@ -810,15 +927,11 @@ def mobile_snapshot(db, store_root=None) -> dict:
         "pending_workflow_gates": my_workflows.list_pending_workflow_gates(db),
         "my_workflows": compact_wfs,
         "agent_threads": [{**th, "track": tracks_map.get(("thread", th["id"]))} for th in agent_core.list_threads(db)],
-        "work_tracks_radar": work_tracks.get_radar_status(db),
         "agent_proposals": mcp_server.list_proposals(db),
         "goals": goals_plans.list_enriched_goals(db),
         "schedules": schedules.listing(db),
         "knowledge_sources": knowledge.listing(db),
-        "tips": rows(
-            db,
-            "SELECT id, line, advice AS body, advice, state, CASE WHEN state IN ('active', 'trial') THEN 1 ELSE 0 END AS enabled, created FROM tips ORDER BY created DESC LIMIT 120",
-        ),
+        "tips": rows(db, tips_sql),
         "agents": avail_agents,
         "providers": {
             "default_engine": str(default_eng.get("agent") or "auto"),
@@ -832,15 +945,20 @@ def mobile_snapshot(db, store_root=None) -> dict:
             "agent_models": agent_models,
         },
         "ui_prefs": ui_prefs,
-        "team": team.snapshot_summary(db),
-        "bot": bot_hub.snapshot_summary(db),
+        "bot_group": {"members": bot_group_members},
         "terminal": _terminal_info(agents=avail_agents, cu_enabled=False),
     }
+    if not lite:
+        out["project_model_rules"] = composer_models.all_project_rules(db)
+        out["work_tracks_radar"] = work_tracks.get_radar_status(db)
+        out["team"] = team.snapshot_summary(db)
+        out["bot"] = bot_hub.snapshot_summary(db)
+    return out
 
 
 _STATE_SNAPSHOT_CACHE_LOCK = threading.Lock()
-_STATE_SNAPSHOT_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
-_STATE_SNAPSHOT_CACHE_TTL = 2.0
+_STATE_SNAPSHOT_CACHE: dict[tuple, tuple[float, bytes, bytes | None, str]] = {}
+_STATE_SNAPSHOT_CACHE_TTL = 15.0
 _STATE_SNAPSHOT_CACHE_MAX = 12
 
 _BOT_WORKSPACE_CACHE_LOCK = threading.Lock()
@@ -1267,11 +1385,12 @@ def build_notch_status(db, store_root) -> dict:
     acks = ack_map(db)
     layouts_map = office.listing(db)
     line_names = {r["id"]: str(r["name"] or r["id"]) for r in rows(db, "SELECT id, name FROM lines")}
+    goal_titles = {str(r["id"]): str(r["title"] or "").strip() for r in rows(db, "SELECT id, title FROM goals")}
 
     pending_cands = [
         c for c in rows(
             db,
-            "SELECT id, title, line, agent, status, version, created FROM candidates WHERE status='pending' ORDER BY created DESC, rowid DESC",
+            "SELECT id, goal, title, line, agent, status, version, created FROM candidates WHERE status='pending' ORDER BY created DESC, rowid DESC",
         )
         if ("candidate", c["id"]) not in arch
         and not _is_notch_attention_seen(seen_map, "candidate", str(c["id"]), c)
@@ -1280,7 +1399,7 @@ def build_notch_status(db, store_root) -> dict:
     task_rows = rows(
         db,
         """SELECT t.id, t.status, t.revision, t.stage, t.created, t.updated, t.line, t.reason,
-                  c.title, substr(c.body, 1, 400) AS body_excerpt, c.flow, c.agent, COALESCE(c.target, '') AS target,
+                  c.goal, c.title, substr(c.body, 1, 400) AS body_excerpt, c.flow, c.agent, COALESCE(c.target, '') AS target,
                   COALESCE((SELECT MAX(tc.files_count) FROM task_turn_changes tc WHERE tc.task=t.id), 0) AS changed_files_count,
                   COALESCE((SELECT COUNT(*) FROM task_artifacts a WHERE a.task=t.id), 0) AS artifacts_count,
                   (SELECT s.agent FROM steps s WHERE s.task=t.id ORDER BY s.stage DESC LIMIT 1) AS step_agent,
@@ -1381,7 +1500,11 @@ def build_notch_status(db, store_root) -> dict:
         elapsed_sec = 0
         if best:
             task_id = str(best["id"])
-            title = _clip_notch_text(best.get("current_title") or best.get("title") or "", 26)
+            best_title = best.get("current_title") or best.get("title") or ""
+            best_g = goal_titles.get(str(best.get("goal") or "").strip(), "")
+            if best_g:
+                best_title = goals_plans.strip_goal_title_prefix(best_title, best_g)
+            title = _clip_notch_text(best_title, 26)
             base_ts = (
                 notch_run_starts.get(task_id) or int(best.get("updated") or best.get("created") or cur_ts)
                 if best.get("status") in ("running", "publishing")
@@ -1426,6 +1549,10 @@ def build_notch_status(db, store_root) -> dict:
         )
         display_title = row_obj.get("current_title") or row_obj.get("title") or "未命名任务"
         sess_title = row_obj.get("session_title") or row_obj.get("title") or display_title
+        g_title = goal_titles.get(str(row_obj.get("goal") or "").strip(), "")
+        if g_title:
+            display_title = goals_plans.strip_goal_title_prefix(display_title, g_title)
+            sess_title = goals_plans.strip_goal_title_prefix(sess_title, g_title)
         entry = {
             "id": str(row_obj["id"]),
             "kind": kind,
@@ -1609,6 +1736,10 @@ def mutate(db,path,data,store_root=None):
             return {"id": lid, "context": ctx}
         return {"id":lid}
     if path == "/api/line/context":
+        if "model_scene" in data:
+            one(db, "SELECT id FROM lines WHERE id=?", (line,))
+            composer_models.save_project(db, line, data["model_scene"], data["scene_config"])
+            return {"line": line, "scene_models": composer_models.project_rules(db, line)}
         ctx = line_context.save_line_context(db, data)
         line_routing.invalidate_cache()
         return {"ok": True, "line": ctx["line"], "context": ctx}
@@ -1623,6 +1754,8 @@ def mutate(db,path,data,store_root=None):
     if path == "/api/goal/plan":
         from .triage import schedule
         goal=one(db,"SELECT * FROM goals WHERE id=?",(data["id"],))
+        if db.execute("SELECT 1 FROM goal_specs WHERE goal=? AND weekly_target>0", (goal["id"],)).fetchone():
+            raise Problem("此目标按本人打卡跟踪")
         existing=db.execute("SELECT id FROM candidates WHERE goal=? AND external='plan'",(goal["id"],)).fetchone()
         if existing:
             return {"id":existing[0]}
@@ -1636,8 +1769,9 @@ def mutate(db,path,data,store_root=None):
         g_title = field(data,"title",180)
         g_metric = field(data,"metric",1000)
         g_due = data.get("due","")[:20]
+        g_scope = str(data.get("scope") or "").strip().lower()
         db.execute("INSERT INTO goals VALUES(?,?,?,?,?)",(gid,g_line,g_title,g_metric,g_due))
-        goals_plans.ensure_default_goal_spec(db, gid, g_title, g_metric)
+        goals_plans.ensure_default_goal_spec(db, gid, g_title, g_metric, scope=g_scope)
         line_routing.invalidate_cache()
         return {"id":gid}
     if path == "/api/goal/launch":
@@ -1648,6 +1782,14 @@ def mutate(db,path,data,store_root=None):
         return res_gu
     if path == "/api/goal/action":
         return goals_plans.goal_action(db, data)
+    if path == "/api/goal/approval":
+        return goals_plans.handle_goal_approval(db, data)
+    if path == "/api/goal/pm-chat":
+        return goals_plans.goal_pm_chat(db, data)
+    if path == "/api/goal/node/create":
+        return goals_plans.add_goal_node(db, data)
+    if path == "/api/goal/node/update":
+        return goals_plans.update_goal_node(db, data)
     if path == "/api/task/plan/confirm":
         return goals_plans.confirm_task_plan(db, data)
     if path == "/api/session/compact":
@@ -1758,6 +1900,10 @@ def mutate(db,path,data,store_root=None):
                                     db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"upload:{aid}", pack(um)))
                             except ValueError:
                                 pass
+        if data.get("inherit_project_exec") is True:
+            rule = composer_models.project_rules(db, line).get("execute")
+            if rule:
+                data = {**data, "agent": rule["agent"], "model_params": rule["params"]}
         collab_strategy = str(data.get("collab_strategy") or "").strip().lower()
         collab_raw = data.get("collab_target")
         collab_targets = ([str(x).strip() for x in collab_raw if str(x).strip()]
@@ -2071,6 +2217,10 @@ def mutate(db,path,data,store_root=None):
             flow = data.get("flow",c["flow"])
             agent = providers.normalize_agent_spec(data.get("agent", c["agent"]))
             reviewer = providers.normalize_agent_spec(data.get("reviewer", c["reviewer"]))
+            for scene, changed in (("execute", agent != c["agent"] or "model_params" in data),
+                                   ("review", reviewer != c["reviewer"])):
+                if changed:
+                    db.execute("DELETE FROM composer_task_models WHERE candidate=? AND scene=?", (c["id"], scene))
             target = data.get("target") or None
             if target:
                 one(db,"SELECT id FROM targets WHERE id=? AND line=?",(target,c["line"]))
@@ -2127,10 +2277,14 @@ def mutate(db,path,data,store_root=None):
                         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{stid}", verify_src))
                         db.execute("DELETE FROM meta WHERE key=?", (f"verify:explicit:{stid}",))
                         linked_mids = [
-                            str(r["matter_id"])
+                            str(r["id"])
                             for r in db.execute(
-                                "SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?",
-                                (stid,),
+                                """SELECT DISTINCT m.id
+                                   FROM bot_matters m
+                                   LEFT JOIN bot_matter_links l ON l.matter_id = m.id
+                                   WHERE m.source_fingerprint = ?
+                                      OR (l.source_kind='task' AND l.source_id=?)""",
+                                (f"task:{stid}", stid),
                             ).fetchall()
                         ]
                         for lmid in linked_mids:
@@ -2139,11 +2293,16 @@ def mutate(db,path,data,store_root=None):
                         db.execute(
                             """UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', updated_at=?
                                WHERE sub_bucket IN ('verify','recent_done') AND bucket!='archived'
-                                 AND id IN (SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?)""",
-                            (stamp, stid),
+                                 AND (source_fingerprint=? OR id IN (SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?))""",
+                            (stamp, f"task:{stid}", stid),
                         )
+                        try:
+                            goals_plans.on_goal_task_verified(db, stid, verify_source=verify_src)
+                        except Exception:
+                            pass
                 else:
-                    # Passive read NEVER clears strict `verify`, but smoothly auto-archives routine `recent_done` deliveries as implicit_pass
+                    # Passive read consumes unread reminder (`ack:task:` via `ack_tasks` above) WITHOUT evicting
+                    # `verify` or `recent_done` from the right rail; provenance defaults to `implicit_pass` unless already set (e.g. `direct_qa`).
                     imp_src = secretary_prep.VERIFY_SOURCE_IMPLICIT_PASS
                     for tid in ids:
                         stid = str(tid or "").strip()
@@ -2152,21 +2311,20 @@ def mutate(db,path,data,store_root=None):
                         rd_mids = [
                             str(r["id"])
                             for r in db.execute(
-                                """SELECT id FROM bot_matters
-                                   WHERE bucket='todo' AND sub_bucket='recent_done'
-                                     AND id IN (SELECT matter_id FROM bot_matter_links WHERE source_kind='task' AND source_id=?)""",
-                                (stid,),
+                                """SELECT DISTINCT m.id
+                                   FROM bot_matters m
+                                   LEFT JOIN bot_matter_links l ON l.matter_id = m.id
+                                   WHERE m.bucket='todo' AND m.sub_bucket='recent_done'
+                                     AND (m.source_fingerprint = ? OR (l.source_kind='task' AND l.source_id=?))""",
+                                (f"task:{stid}", stid),
                             ).fetchall()
                         ]
                         if rd_mids:
-                            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{stid}", str(stamp)))
-                            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{stid}", imp_src))
+                            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{stid}", imp_src))
+                            cur_src_row = db.execute("SELECT value FROM meta WHERE key=?", (f"verify:source:{stid}",)).fetchone()
+                            eff_src = str((cur_src_row["value"] if cur_src_row else "") or imp_src).strip() or imp_src
                             for rmid in rd_mids:
-                                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:matter:{rmid}", imp_src))
-                                db.execute(
-                                    "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', updated_at=? WHERE id=?",
-                                    (stamp, rmid),
-                                )
+                                db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"verify:matter:{rmid}", eff_src))
             except Exception:
                 pass
         return res
@@ -2530,7 +2688,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     return
                 self._reply_static(svg_file, "image/svg+xml; charset=utf-8")
                 return
-            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
+            if not post and path in ("/","/i18n.js","/app.js","/views.js","/a2ui.js","/slash_plan.js","/skills.js","/agent.js","/sprites.js","/office_skins.js","/office.js","/browser_live.js","/native_bridge.js","/mobile_codex.js","/onboarding.js","/schema_form.js","/my_workflows.js","/workflow_hub.js","/team.js","/bot_graph.js","/bot_goals.js","/bot.js","/debug_panel.js","/app_update.js","/app_update.css","/app.css","/manifest.json","/favicon.png","/icon-180.png","/icon-192.png","/icon-512.png"):
                 file = STATIC / (path[1:] or "index.html")
                 inject_desktop = bool(path == "/" and eff_local_desktop and not eff_secure and sys.platform == "darwin")
                 mime = "application/manifest+json" if path == "/manifest.json" else (mimetypes.guess_type(file)[0] or "application/octet-stream")
@@ -3016,6 +3174,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 ov["feishu_proxy"]["feishu"] = feishu_st
                 ov["connections"] = team_client.get_connection_status()
                 ov["feishu"] = feishu_st
+                ov["hub_health"] = team_client._quick_hub_healthy(team_client.local_hub_default_url(), timeout=0.4) or {}
                 self.reply(200, ov, headers=headers)
                 return
             if not post and path == "/api/team/feishu/contacts":
@@ -3183,7 +3342,16 @@ def handler(store, secure=False, *, local_desktop=False):
                 "/api/team/inquiries/reject",
                 "/api/team/inquiries/cancel",
                 "/api/team/inquiries/demo",
+                "/api/team/delegations/create",
+                "/api/team/delegations/send",
+                "/api/team/delegations/accept",
+                "/api/team/delegations/reject",
+                "/api/team/delegations/deliver",
+                "/api/team/delegations/verify",
+                "/api/team/delegations/cancel",
+                "/api/team/delegations/nudge",
             ):
+                should_wake_workers = False
                 with store.tx() as db:
                     self.session(db)
                     if path == "/api/team/orgs/prefs":
@@ -3266,16 +3434,98 @@ def handler(store, secure=False, *, local_desktop=False):
                     elif path == "/api/team/inquiries/demo":
                         inq = team.create_demo_inbound_inquiry(db, field(data, "org_id", 120))
                         out_res = {"inquiry": inq}
-                    else:
+                    elif path == "/api/team/inquiries/cancel":
                         inq = team.cancel_outbound_inquiry(
                             db,
                             field(data, "id", 120),
                             reason=str(data.get("reason") or "owner_took_over"),
                         )
                         out_res = {"inquiry": inq}
+                    elif path == "/api/team/delegations/create":
+                        dl = team.create_outbound_delegation(
+                            db,
+                            line_id=str(data.get("line_id") or "personal"),
+                            title=str(data.get("title") or ""),
+                            brief=str(data.get("brief") or ""),
+                            criteria=str(data.get("criteria") or ""),
+                            due=str(data.get("due") or ""),
+                            target_member_id=str(data.get("target_member_id") or ""),
+                            target_capability_slug=str(data.get("target_capability_slug") or data.get("target_capability") or ""),
+                            peer_label_hint=str(data.get("peer_label_hint") or ""),
+                            goal_id=str(data.get("goal_id") or ""),
+                            goal_node_id=str(data.get("goal_node_id") or ""),
+                            source_task_id=str(data.get("source_task_id") or ""),
+                            auto_send=bool(data.get("auto_send", False)),
+                        )
+                        out_res = {"delegation": dl}
+                    elif path == "/api/team/delegations/send":
+                        rev = data.get("revision")
+                        dl = team.confirm_send_delegation(
+                            db,
+                            field(data, "id", 120),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"delegation": dl}
+                    elif path == "/api/team/delegations/accept":
+                        rev = data.get("revision")
+                        dl = team.accept_inbound_delegation(
+                            db,
+                            field(data, "id", 120),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                            local_line_id=str(data.get("local_line_id") or ""),
+                        )
+                        should_wake_workers = True
+                        out_res = {"delegation": dl}
+                    elif path == "/api/team/delegations/reject":
+                        rev = data.get("revision")
+                        dl = team.reject_inbound_delegation(
+                            db,
+                            field(data, "id", 120),
+                            reason=str(data.get("reason") or data.get("reject_reason") or ""),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"delegation": dl}
+                    elif path == "/api/team/delegations/deliver":
+                        rev = data.get("revision")
+                        dl = team.deliver_inbound_delegation(
+                            db,
+                            field(data, "id", 120),
+                            delivery_summary=str(data.get("delivery_summary") or data.get("summary") or ""),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"delegation": dl}
+                    elif path == "/api/team/delegations/verify":
+                        rev = data.get("revision")
+                        dl = team.verify_outbound_delegation(
+                            db,
+                            field(data, "id", 120),
+                            decision=str(data.get("decision") or "complete"),
+                            note=str(data.get("note") or ""),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        should_wake_workers = True
+                        out_res = {"delegation": dl}
+                    elif path == "/api/team/delegations/nudge":
+                        dl = team.nudge_outbound_delegation(
+                            db,
+                            field(data, "id", 120),
+                            message=str(data.get("message") or ""),
+                        )
+                        out_res = {"delegation": dl}
+                    else:
+                        rev = data.get("revision")
+                        dl = team.cancel_outbound_delegation(
+                            db,
+                            field(data, "id", 120),
+                            reason=str(data.get("reason") or ""),
+                            revision=(int(rev) if rev is not None and str(rev).strip() != "" else None),
+                        )
+                        out_res = {"delegation": dl}
                     ov = team.overview(db, store_root=store.root)
                 ov["connections"] = team_client.get_connection_status()
                 team_client.wake_team_sync()
+                if should_wake_workers:
+                    wake_workers()
                 self.reply(200, {**out_res, "overview": ov}, headers=headers)
                 return
             if not post and path == "/api/im/feishu/status":
@@ -3597,6 +3847,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 b_sub = (qsp.get("sub") or [""])[0]
                 b_query = (qsp.get("q") or [""])[0]
                 b_sync = (qsp.get("sync") or ["1"])[0] != "0"
+                b_rules = (qsp.get("rules") or [""])[0] == "1"
                 with store.read() as db:
                     self.session(db)
                 if b_sync:
@@ -3608,7 +3859,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 ws_cache_key = None
                 if can_ws_cache:
                     ws_wv = _store_cache_version(store)
-                    ws_cache_key = (str(store.path), ws_wv, b_line, b_tab, b_sub)
+                    ws_cache_key = (str(store.path), ws_wv, b_line, b_tab, b_sub, b_rules)
                     now_m = time.monotonic()
                     with _BOT_WORKSPACE_CACHE_LOCK:
                         ws_hit = _BOT_WORKSPACE_CACHE.get(ws_cache_key)
@@ -3621,8 +3872,10 @@ def handler(store, secure=False, *, local_desktop=False):
                         self.reply(200, ws_bytes, headers=headers)
                         return
                 with store.read() as db:
+                    rules_options = {"include_all_rules": True} if b_rules else {}
                     res = secretary_prep.build_workspace(
-                        db, store_root=store.root, line=b_line, tab=b_tab, sub=b_sub, query=b_query, sync=False
+                        db, store_root=store.root, line=b_line, tab=b_tab, sub=b_sub, query=b_query, sync=False,
+                        **rules_options,
                     )
                 if can_ws_cache and ws_cache_key is not None:
                     ws_bytes = pack(res).encode("utf-8")
@@ -3652,6 +3905,13 @@ def handler(store, secure=False, *, local_desktop=False):
                 if res is None:
                     with store.tx() as db:
                         res = bot_group.build_group_payload(db, line=b_line, store_root=store.root)
+                bg_bytes = pack(res).encode("utf-8")
+                bg_etag = '"' + hashlib.sha256(bg_bytes).hexdigest()[:20] + '"'
+                headers["ETag"] = bg_etag
+                if str(self.headers.get("If-None-Match") or "").strip() == bg_etag:
+                    self.reply(304, b"", headers=headers)
+                    return
+                self._preencoded_payload = (id(res), bg_bytes)
                 self.reply(200, res, headers=headers)
                 return
             if post and path == "/api/bot/group/members":
@@ -3661,6 +3921,13 @@ def handler(store, secure=False, *, local_desktop=False):
                     th = bot_group.ensure_member_thread(db, str(member.get("id") or ""), store_root=store.root)
                     grp = bot_group.build_group_payload(db, store_root=store.root)
                 self.reply(200, {"member": member, "thread": th, "bot_group": grp}, headers=headers)
+                return
+            if post and path == "/api/bot/group/reorder":
+                with store.tx() as db:
+                    self.session(db)
+                    bot_group.reorder_members(db, data, store_root=store.root)
+                    grp = bot_group.build_group_payload(db, store_root=store.root, ensure_master=False)
+                self.reply(200, {"ok": True, "bot_group": grp}, headers=headers)
                 return
             if path.startswith("/api/bot/group/members/"):
                 parts = [p for p in path.removeprefix("/api/bot/group/members/").split("/") if p]
@@ -3683,11 +3950,18 @@ def handler(store, secure=False, *, local_desktop=False):
                         return
                 elif len(parts) == 2 and parts[1] == "thread" and not post:
                     mid = parts[0]
+                    qs = parse_qs(parsed_url.query)
+                    is_lite = str((qs.get("lite") or [""])[0]).lower() in ("1", "true", "yes")
                     pair = None
                     history_meta = {"has_more": False, "total_sessions": 0}
                     with store.read() as db:
                         self.session(db)
-                        pair = bot_group.read_member_thread(db, mid, store_root=store.root)
+                        pair = bot_group.read_member_thread(
+                            db,
+                            mid,
+                            store_root=store.root,
+                            include_member=not is_lite,
+                        )
                         if pair is not None:
                             history_meta = bot_hub.read_bot_thread_history_meta(
                                 db, member_id=mid, active_thread_id=str(pair[1].get("id") or "")
@@ -3697,11 +3971,25 @@ def handler(store, secure=False, *, local_desktop=False):
                     else:
                         with store.tx() as db:
                             th = bot_group.ensure_member_thread(db, mid, store_root=store.root)
-                            member = bot_group.get_member(db, mid, store_root=store.root)
+                            member = (
+                                None
+                                if is_lite
+                                else bot_group.get_member(db, mid, store_root=store.root)
+                            )
                             history_meta = bot_hub.read_bot_thread_history_meta(
                                 db, member_id=mid, active_thread_id=str(th.get("id") or "")
                             )
-                    self.reply(200, {"member": member, "thread": th, "history_meta": history_meta}, headers=headers)
+                    mt_res = {"thread": th, "history_meta": history_meta}
+                    if not is_lite:
+                        mt_res["member"] = member
+                    mt_bytes = pack(mt_res).encode("utf-8")
+                    mt_etag = '"' + hashlib.sha256(mt_bytes).hexdigest()[:20] + '"'
+                    headers["ETag"] = mt_etag
+                    if str(self.headers.get("If-None-Match") or "").strip() == mt_etag:
+                        self.reply(304, b"", headers=headers)
+                        return
+                    self._preencoded_payload = (id(mt_res), mt_bytes)
+                    self.reply(200, mt_res, headers=headers)
                     return
                 elif len(parts) == 3 and parts[1] == "thread" and parts[2] == "history" and not post:
                     mid = parts[0]
@@ -3797,11 +4085,14 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {**res, "bot_group": grp}, headers=headers)
                 return
             if post and path == "/api/bot/v4/verify/ack-all":
-                b_line = str(data.get("line") or "") if isinstance(data, dict) else ""
-                b_scope = str(data.get("scope") or "verify") if isinstance(data, dict) else "verify"
                 with store.tx() as db:
                     self.session(db)
-                    res = secretary_prep.ack_all_verify_matters(db, line=b_line, scope=b_scope)
+                    if not isinstance(data, dict) or ("revisions" in data and data["revisions"] is None):
+                        raise Problem("批量操作参数无效，请刷新后重试")
+                    res = secretary_prep.ack_all_verify_matters(
+                        db, line=data.get("line", ""), scope=data.get("scope", "verify"),
+                        revisions=data.get("revisions"),
+                    )
                 self.reply(200, res, headers=headers)
                 return
             if not post and path == "/api/bot/briefing":
@@ -3839,12 +4130,13 @@ def handler(store, secure=False, *, local_desktop=False):
                 if not post:
                     qsp = parse_qs(parsed_url.query)
                     b_line = (qsp.get("line") or [""])[0]
+                    b_bot_id = (qsp.get("bot_id") or [""])[0]
                     b_kind = (qsp.get("kind") or [""])[0]
                     with_revs = (qsp.get("with_revisions") or ["1"])[0] != "0"
                     with store.read() as db:
                         self.session(db)
-                        items = secretary_store.list_habits(db, line=b_line, kind=b_kind, with_revisions=with_revs)
-                        lessons = secretary_store.list_habit_lessons(db, line=b_line, limit=50)
+                        items = secretary_store.list_habits(db, line=b_line, bot_id=b_bot_id, kind=b_kind, with_revisions=with_revs)
+                        lessons = secretary_store.list_habit_lessons(db, line=b_line, bot_id=b_bot_id, limit=50)
                     self.reply(200, {"habits": items, "lessons": lessons}, headers=headers)
                     return
                 else:
@@ -3864,11 +4156,43 @@ def handler(store, secure=False, *, local_desktop=False):
                 payload = data if isinstance(data, dict) else {}
                 raw_text = str(payload.get("text") or "").strip()
                 b_line = str(payload.get("line") or "").strip()
+                b_bot_id = str(payload.get("bot_id") or "").strip()
                 with store.read() as db:
                     self.session(db)
-                    parsed = secretary_autonomy.parse_natural_habit_input(db, raw_text, line=b_line)
+                    parsed = secretary_autonomy.parse_natural_habit_input(db, raw_text, line=b_line, bot_id=b_bot_id)
                 self.reply(200, parsed, headers=headers)
                 return
+            if path.startswith("/api/bot/routing-corrections/"):
+                parts = [p for p in path.removeprefix("/api/bot/routing-corrections/").split("/") if p]
+                verb = str(getattr(self, "command", "POST") or "POST").upper()
+                if len(parts) == 1 and verb == "PATCH":
+                    payload = data if isinstance(data, dict) else {}
+                    with store.tx() as db:
+                        self.session(db)
+                        line_routing.update_routing_correction(
+                            db, parts[0], to_line=str(payload.get("to_line") or "").strip(),
+                            terms=payload.get("terms"), revision=payload.get("revision"),
+                        )
+                        corrs = line_routing.list_routing_corrections(db, limit=20)
+                    self.reply(200, {"routing_corrections": corrs}, headers=headers)
+                    return
+                if parts and (verb == "DELETE" or (len(parts) > 1 and parts[1] == "delete") or post):
+                    cid = parts[0]
+                    with store.tx() as db:
+                        self.session(db)
+                        res = line_routing.delete_routing_correction(db, cid)
+                        corrs = line_routing.list_routing_corrections(db, limit=20)
+                    self.reply(200, {**res, "routing_corrections": corrs}, headers=headers)
+                    return
+            if post and path.startswith("/api/bot/task-tips/"):
+                parts = [p for p in path.removeprefix("/api/bot/task-tips/").split("/") if p]
+                if len(parts) == 2 and parts[1] == "disable":
+                    tid = parts[0]
+                    with store.tx() as db:
+                        self.session(db)
+                        db.execute("UPDATE tips SET state='disabled' WHERE id=?", (tid,))
+                    self.reply(200, {"ok": True, "id": tid}, headers=headers)
+                    return
             if path.startswith("/api/bot/habits/"):
                 parts = [p for p in path.removeprefix("/api/bot/habits/").split("/") if p]
                 if parts:
@@ -4105,6 +4429,8 @@ def handler(store, secure=False, *, local_desktop=False):
                 self.reply(200, {"config": cfg, "overview": ov}, headers=headers)
                 return
             if not post and path == "/api/bot/thread":
+                qs = parse_qs(parsed_url.query)
+                is_lite = str((qs.get("lite") or [""])[0]).lower() in ("1", "true", "yes")
                 th = None
                 ov = None
                 history_meta = {"has_more": False, "total_sessions": 0}
@@ -4112,18 +4438,30 @@ def handler(store, secure=False, *, local_desktop=False):
                     self.session(db)
                     th = bot_hub.read_bot_thread(db)
                     if th is not None:
-                        ov = bot_hub.overview(db, store_root=store.root)
+                        if not is_lite:
+                            ov = bot_hub.overview(db, store_root=store.root)
                         history_meta = bot_hub.read_bot_thread_history_meta(
                             db, member_id="master", active_thread_id=str(th.get("id") or "")
                         )
                 if th is None:
                     with store.tx() as db:
                         th = bot_hub.ensure_bot_thread(db, store_root=store.root)
-                        ov = bot_hub.overview(db, store_root=store.root)
+                        if not is_lite:
+                            ov = bot_hub.overview(db, store_root=store.root)
                         history_meta = bot_hub.read_bot_thread_history_meta(
                             db, member_id="master", active_thread_id=str(th.get("id") or "")
                         )
-                self.reply(200, {"thread": th, "overview": ov, "history_meta": history_meta}, headers=headers)
+                bt_res = {"thread": th, "history_meta": history_meta}
+                if not is_lite:
+                    bt_res["overview"] = ov
+                bt_bytes = pack(bt_res).encode("utf-8")
+                bt_etag = '"' + hashlib.sha256(bt_bytes).hexdigest()[:20] + '"'
+                headers["ETag"] = bt_etag
+                if str(self.headers.get("If-None-Match") or "").strip() == bt_etag:
+                    self.reply(304, b"", headers=headers)
+                    return
+                self._preencoded_payload = (id(bt_res), bt_bytes)
+                self.reply(200, bt_res, headers=headers)
                 return
             if not post and path == "/api/bot/thread/history":
                 qs = parse_qs(parsed_url.query, keep_blank_values=True)
@@ -4294,11 +4632,12 @@ def handler(store, secure=False, *, local_desktop=False):
                         or secretary_store.find_matter_by_link(db, "candidate" if confirmed else "task", item_id)
                     ) if item_id else None
                     ov = bot_hub.overview(db, store_root=store.root)
+                    grp = bot_group.build_group_payload(db, store_root=store.root)
                     st_obj = snapshot(db, store.root, local_desktop=eff_local_desktop)
                     st_payload = {**st_obj, "devices": devices(db, session)}
                 self.reply(
                     200,
-                    {"thread": th, "overview": ov, "matter": synced_matter, "state": st_payload},
+                    {"thread": th, "overview": ov, "matter": synced_matter, "bot_group": grp, "state": st_payload},
                     headers=headers,
                 )
                 return
@@ -4774,10 +5113,12 @@ def handler(store, secure=False, *, local_desktop=False):
                     runtime_override=data.get("runtime"),
                     line_override=line_override,
                     provider_id=data.get("provider_id"),
+                    cli_agent=str(data.get("cli_agent") or "").strip() or None,
                     model_params=data.get("model_params") if isinstance(data.get("model_params"), dict) else None,
                     page_context=str(data.get("page_context") or "agent"),
                     attachment_ids=raw_att_ids or None,
                     focused_context=data.get("focused_context") if isinstance(data.get("focused_context"), dict) else None,
+                    referenced_task_ids=data.get("referenced_task_ids") if isinstance(data.get("referenced_task_ids"), list) else None,
                     remember_selection=data.get("remember_selection") is not False,
                     include_state=False,
                 )
@@ -4785,9 +5126,10 @@ def handler(store, secure=False, *, local_desktop=False):
                 if fc_payload and str(fc_payload.get("focus_kind") or "").strip().lower() == "node":
                     wake_workers()
                 state_scope = str(data.get("state_scope") or "").strip().lower()
+                state_lite = bool(data.get("state_lite"))
                 with store.read() as db:
                     st_obj = (
-                        mobile_snapshot(db, store.root)
+                        mobile_snapshot(db, store.root, lite=state_lite)
                         if state_scope == "mobile"
                         else snapshot(db, store.root, local_desktop=eff_local_desktop)
                     )
@@ -4796,6 +5138,7 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             if post and path == "/api/agent/proposal/confirm":
                 state_scope = str(data.get("state_scope") or "").strip().lower()
+                state_lite = bool(data.get("state_lite"))
                 with store.tx() as db:
                     session = self.session(db)
                     pid = str(data.get("id") or "").strip()
@@ -4805,7 +5148,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     if not is_mcp_prop:
                         res = mcp_server.confirm_proposal(db, pid, overrides)
                         st_obj = (
-                            mobile_snapshot(db, store.root)
+                            mobile_snapshot(db, store.root, lite=state_lite)
                             if state_scope == "mobile"
                             else snapshot(db, store.root, local_desktop=eff_local_desktop)
                         )
@@ -4814,7 +5157,7 @@ def handler(store, secure=False, *, local_desktop=False):
                     res = mcp_server.confirm_mcp_tool_proposal(store, pid, overrides)
                     with store.read() as db:
                         st_obj = (
-                            mobile_snapshot(db, store.root)
+                            mobile_snapshot(db, store.root, lite=state_lite)
                             if state_scope == "mobile"
                             else snapshot(db, store.root, local_desktop=eff_local_desktop)
                         )
@@ -4852,12 +5195,13 @@ def handler(store, secure=False, *, local_desktop=False):
                 return
             if post and path == "/api/agent/proposal/dismiss":
                 state_scope = str(data.get("state_scope") or "").strip().lower()
+                state_lite = bool(data.get("state_lite"))
                 with store.tx() as db:
                     session = self.session(db)
                     pid = str(data.get("id") or "").strip()
                     prop = mcp_server.dismiss_proposal(db, pid)
                     st_obj = (
-                        mobile_snapshot(db, store.root)
+                        mobile_snapshot(db, store.root, lite=state_lite)
                         if state_scope == "mobile"
                         else snapshot(db, store.root, local_desktop=eff_local_desktop)
                     )
@@ -4950,6 +5294,29 @@ def handler(store, secure=False, *, local_desktop=False):
                     ref = providers.commit_refresh_cli_models(db, store.root, plan, models)
                     state = {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)}
                 self.reply(200, {**ref, "state": state}, headers=headers)
+                return
+            if post and path == "/api/onboarding" and isinstance(data, dict) and data.get("auto_bootstrap") and data.get("probe_local_models"):
+                with store.tx() as db:
+                    session = self.session(db)
+                    ob_pre = providers.get_onboarding_state(db, store.root, local_desktop=local_desktop)
+                    prov_pre = providers.list_providers(db, store.root)
+                probed_models: list[dict] = []
+                if not ob_pre.get("cli_bootstrapped") and not ob_pre.get("completed") and not prov_pre.get("any_ai_ready") and not prov_pre.get("detected_cli_agents"):
+                    probed_models = custom_agents.scan_local_model_runtimes_unlocked()
+                with store.tx() as db:
+                    session = self.session(db)
+                    ob = providers.update_onboarding_state(
+                        db,
+                        store.root,
+                        {**data, "probed_local_models": probed_models, "probe_local_models": False},
+                        local_desktop=local_desktop,
+                    )
+                    result = {
+                        "onboarding": ob,
+                        "local_models": probed_models,
+                        "state": {**snapshot(db, store.root, local_desktop=local_desktop), "devices": devices(db, session)},
+                    }
+                self.reply(200, result, headers=headers)
                 return
             if post and path == "/api/workflow/hub/discover":
                 with store.tx() as db:
@@ -5351,28 +5718,42 @@ def handler(store, secure=False, *, local_desktop=False):
                             with _STATE_SNAPSHOT_CACHE_LOCK:
                                 st_hit = _STATE_SNAPSHOT_CACHE.get(state_cache_key)
                             if st_hit is not None and (now_m - st_hit[0]) < _STATE_SNAPSHOT_CACHE_TTL:
-                                state_bytes, etag = st_hit[1], st_hit[2]
+                                state_bytes, gz_bytes, etag = st_hit[1], st_hit[2], st_hit[3]
                                 headers["ETag"] = etag
                                 if str(self.headers.get("If-None-Match") or "").strip() == etag:
                                     self.reply(304, b"", headers=headers)
                                     return
+                                accept_enc = str(self.headers.get("Accept-Encoding") or "").lower()
+                                if gz_bytes is not None and "gzip" in accept_enc:
+                                    headers["Content-Encoding"] = "gzip"
+                                    prev_vary = headers.get("Vary", "")
+                                    headers["Vary"] = (prev_vary + ", Accept-Encoding") if prev_vary else "Accept-Encoding"
+                                    self.reply(200, gz_bytes, headers=headers)
+                                    return
                                 self.reply(200, state_bytes, headers=headers)
                                 return
                         if scope == "mobile":
-                            result = mobile_snapshot(db, store.root)
+                            result = mobile_snapshot(db, store.root, lite=is_lite)
                         else:
                             result = snapshot(db, store.root, local_desktop=eff_local_desktop, lite=is_lite)
                         result["devices"]=devices(db,session)
                         state_bytes = pack(result).encode("utf-8")
                         etag = '"' + hashlib.sha256(state_bytes).hexdigest()[:20] + '"'
+                        gz_bytes = gzip.compress(state_bytes, compresslevel=5) if len(state_bytes) >= 2048 else None
                         if can_state_cache and state_cache_key is not None:
                             with _STATE_SNAPSHOT_CACHE_LOCK:
                                 if len(_STATE_SNAPSHOT_CACHE) >= _STATE_SNAPSHOT_CACHE_MAX:
                                     _STATE_SNAPSHOT_CACHE.clear()
-                                _STATE_SNAPSHOT_CACHE[state_cache_key] = (time.monotonic(), state_bytes, etag)
+                                _STATE_SNAPSHOT_CACHE[state_cache_key] = (time.monotonic(), state_bytes, gz_bytes, etag)
                         headers["ETag"] = etag
                         if str(self.headers.get("If-None-Match") or "").strip() == etag:
                             self.reply(304, b"", headers=headers)
+                            return
+                        if gz_bytes is not None and "gzip" in str(self.headers.get("Accept-Encoding") or "").lower():
+                            headers["Content-Encoding"] = "gzip"
+                            prev_vary = headers.get("Vary", "")
+                            headers["Vary"] = (prev_vary + ", Accept-Encoding") if prev_vary else "Accept-Encoding"
+                            self.reply(200, gz_bytes, headers=headers)
                             return
                         self._preencoded_payload = (id(result), state_bytes)
                         self.reply(200, result, headers=headers)
@@ -5559,6 +5940,10 @@ def handler(store, secure=False, *, local_desktop=False):
                         result = skills.sync_skill(db, data)
                     elif post and path == "/api/skills/sync-all":
                         result = skills.sync_all_skills(db, data)
+                    elif not post and path == "/api/skills/migration":
+                        result = skills.inspect_skill_migration(db)
+                    elif post and path == "/api/skills/migrate":
+                        result = skills.migrate_ecosystem_skills(db, data)
                     elif post and path == "/api/skills/delete":
                         result = skills.delete_skill(db, data)
                     elif post and path == "/api/skills/recent":
@@ -5870,7 +6255,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         )
                     elif not post and path.startswith("/api/task/"):
                         tid = path.split("/")[-1]
-                        result = one(db,"SELECT t.*,c.title,c.body,c.criteria,c.flow,c.agent,c.reviewer FROM tasks t JOIN candidates c ON t.id=c.id WHERE t.id=?",(tid,))
+                        result = one(db,"SELECT t.*,c.title,c.body,c.criteria,c.flow,c.goal,c.agent,c.reviewer FROM tasks t JOIN candidates c ON t.id=c.id WHERE t.id=?",(tid,))
                         from .learning import compare
                         result["comparison"] = compare(db,tid)
                         result["feedback"] = next(iter(rows(db,"SELECT * FROM feedback WHERE task=?",(tid,))),None)
@@ -5884,7 +6269,7 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["events"] = ev_rows
                         result["release"] = next(iter(rows(db,"SELECT r.state,r.receipt,g.name AS destination FROM releases r JOIN targets g ON r.target=g.id WHERE r.task=?",(tid,))),None)
                         result["delivery"] = next(iter(rows(db,"SELECT * FROM deliveries WHERE task=?",(tid,))),None)
-                        result["attachments"] = uploads.attachments_map(db).get(tid, [])
+                        result["attachments"] = uploads.task_attachments(db, tid)
                         result["artifacts"] = artifacts.list_task_artifacts(db, store.root, tid, include_abs=local_desktop)
                         result["turn_changes"] = code_changes.list_task_turn_changes(db, tid)
                         result["workspace_dir"] = str(artifacts.task_workspace(store.root, result["line"], tid, create=False)) if local_desktop else ""
@@ -5892,8 +6277,20 @@ def handler(store, secure=False, *, local_desktop=False):
                         result["collab_links"] = collab.task_links_for(db, tid)
                         mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
                         result["exec_mode"] = mode_row["value"] if mode_row else "full"
-                        result["model_params"] = task_params_map(db).get(tid, {})
+                        tp_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_params:" + tid,)).fetchone()
+                        tp_val = {}
+                        if tp_row and tp_row["value"]:
+                            try:
+                                parsed_tp = json.loads(tp_row["value"])
+                                if isinstance(parsed_tp, dict):
+                                    tp_val = parsed_tp
+                            except (ValueError, TypeError):
+                                tp_val = {}
+                        result["model_params"] = tp_val
                         result["phases"] = task_phases(db, tid, result["flow"])
+                        result["composer_models"] = composer_models.task_rules(db, tid)
+                        from .store import task_stage_specs
+                        result["stage_specs"] = task_stage_specs(db, tid)
                         result["turns"] = task_turns(db, tid, task_row=result, candidate_row=result)
                         fork_row = db.execute("SELECT value FROM meta WHERE key=?", ("fork_origin:" + tid,)).fetchone()
                         if fork_row and fork_row["value"]:
@@ -5972,6 +6369,15 @@ def handler(store, secure=False, *, local_desktop=False):
                             if result.get("status") == "done"
                             else None
                         )
+                        td_bytes = pack(result).encode("utf-8")
+                        td_etag = '"' + hashlib.sha256(td_bytes).hexdigest()[:20] + '"'
+                        headers["ETag"] = td_etag
+                        if str(self.headers.get("If-None-Match") or "").strip() == td_etag:
+                            self.reply(304, b"", headers=headers)
+                            return
+                        self._preencoded_payload = (id(result), td_bytes)
+                        self.reply(200, result, headers=headers)
+                        return
                     elif not post and path == "/api/usage/summary":
                         qs = parse_qs(parsed_url.query)
                         days = int((qs.get("days") or ["30"])[0] or 30)
@@ -6071,11 +6477,22 @@ def handler(store, secure=False, *, local_desktop=False):
                     if isinstance(result, dict) and result.get("interrupted"):
                         from . import stream_bus
                         stream_bus.start_stage(tid, phase="重新执行")
+            if isinstance(result, dict):
+                if result.pop("wake_team_sync", False):
+                    team_client.wake_team_sync()
+                direct_nudge = result.pop("direct_feishu_nudge", None)
+                if isinstance(direct_nudge, dict) and direct_nudge.get("open_id"):
+                    result["feishu_delivery"] = team_client.send_feishu_direct_text(
+                        store.root,
+                        open_id=str(direct_nudge.get("open_id") or ""),
+                        text=str(direct_nudge.get("text") or ""),
+                        idempotency_key=str(direct_nudge.get("idempotency_key") or ""),
+                    )
             if post and (
                 path in (
                     "/api/candidate/run", "/api/confirm", "/api/task/followup",
                     "/api/task/action", "/api/task/plan/confirm", "/api/task/question/answer",
-                    "/api/goal/launch", "/api/goal/action", "/api/my-workflows/run",
+                    "/api/goal/launch", "/api/goal/action", "/api/goal/approval", "/api/goal/node/create", "/api/goal/node/update", "/api/my-workflows/run",
                     "/api/my-workflows/run/decide", "/api/collab/synthesize", "/api/tracks/item/split", "/api/tracks/review",
                 )
                 or path.startswith("/in/")

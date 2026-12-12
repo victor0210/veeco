@@ -34,5 +34,5 @@
   - `PYTHONPATH=. python3 tests/verify_work_tracks_ui.py`：Playwright 桌面亮/暗、我的待办与 `390×844` 移动端真图验证通过（零裸 `<select>`、零内联 `style`、无溢出/裁切）。
   - `bash scripts/verify.sh --ci`：全仓语法、CSP、白名单一致性、5 组 Node 测试及 375 项 Python 单元测试全绿通过。
 - **真机 SQLite 现场修复与服务重启（`VEECO-OPS-004`）**：
-  - 对 `.runtime/workbench.sqlite3` 执行存量巡检与清理：清理 2 条已完成任务的孤立 `task_question:*` 脏键，并对 `示例记录`（脱敏记录）完成同步，`track_state` 已从 `waiting_me` 恢复为 `active`（`auto_reason='任务正在后台推进中'`，`revision=3`）；`PRAGMA integrity_check = ok`。
+  - 对 `.runtime/workbench.sqlite3` 执行存量巡检与清理：清理 2 条已完成任务的孤立 `task_question:*` 脏键，并对 `trk_6140b5bd397b`（`92f89913056b014f1ab6d6c5`「寄样升级」）完成同步，`track_state` 已从 `waiting_me` 恢复为 `active`（`auto_reason='任务正在后台推进中'`，`revision=3`）；`PRAGMA integrity_check = ok`。
   - 因当前 Agent 运行在 Veeco 托管任务内，已派发脱离父进程的后台延迟重启脚本，待当前任务结束落盘 1.5s 后自动执行 `launchctl kickstart -k gui/$(id -u)/local.apliot.server` 并核验 `/health`。

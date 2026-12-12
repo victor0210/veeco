@@ -552,15 +552,15 @@ class AgentCoreTests(unittest.TestCase):
             # 5) Verify @-mention binding + session & project sharing (zero global pollution by default)
             with self.store.tx() as db:
                 src_at = knowledge.configure(db, "add", {
-                    "line": "personal", "provider": "local", "name": "Demo Workspace Wiki", "locator": "wiki.md",
+                    "line": "personal", "provider": "local", "name": "PixRipple Wiki", "locator": "wiki.md",
                     "writable": False, "trigger_mode": "explicit_only",
                 })["id"]
-                db.execute("UPDATE knowledge_sources SET fingerprint='h-wiki', content='Demo Workspace 退款风控规范与发布检查项' WHERE id=?", (src_at,))
+                db.execute("UPDATE knowledge_sources SET fingerprint='h-wiki', content='PixRipple 退款风控规范与发布检查项' WHERE id=?", (src_at,))
                 # Before any @mention, unrelated tasks/threads receive ZERO global injection
                 self.assertEqual(knowledge.context(db, "personal", query="退款风控规范", thread_id=th_agent["id"]), [])
-                # Mention @Demo Workspace Wiki once in thread -> binds to thread AND shares to personal project/line
+                # Mention @PixRipple Wiki once in thread -> binds to thread AND shares to personal project/line
                 mentioned = knowledge.record_mentions_from_text(
-                    db, "请按 @Demo Workspace Wiki 核对退款风控规范", line="personal", thread_id=th_agent["id"], share_to_line=True
+                    db, "请按 @PixRipple Wiki 核对退款风控规范", line="personal", thread_id=th_agent["id"], share_to_line=True
                 )
                 self.assertEqual([m["id"] for m in mentioned], [src_at])
                 # Next turn in same thread WITHOUT @ still receives it automatically!

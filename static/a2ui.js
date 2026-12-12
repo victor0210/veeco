@@ -100,16 +100,18 @@ const A2UI_MCP_TOOL_MAP = {
   get_workspace_overview: ['核对', '工作台全局进展'],
   list_tasks: ['核对', '当前任务队列'],
   get_task_detail: ['查看', '任务详情与上下文'],
-  list_candidates: ['查看', '待确认事项'],
+  list_candidates: ['查看', '待确认任务'],
   list_knowledge_sources: ['检索', '已挂载知识源'],
   search_knowledge: ['检索', '项目知识库'],
   read_knowledge_source: ['阅读', '知识库文档'],
   draft_candidate_task: ['起草', '待确认任务提案'],
   draft_knowledge_proposal: ['起草', '知识源接入提案'],
-  draft_goal_proposal: ['起草', '长期目标提案'],
+  draft_goal_proposal: ['起草', '专项立项提案'],
   draft_schedule_proposal: ['起草', '定时任务提案'],
   list_schedules: ['查看', '定时任务计划'],
   get_engine_status: ['检查', '本机 Agent 引擎状态'],
+  list_goals: ['核对', '专项进展与风险状态'],
+  get_today_focus: ['核对', '今日行动与优先级'],
 };
 
 if (typeof document !== 'undefined') {
@@ -875,6 +877,202 @@ function renderA2uiSurface(block, opts = {}) {
     </div>`;
   }
 
+  if (comp === 'veeco.goal_pulse') {
+    const items = Array.isArray(p.items) ? p.items.slice(0, 12) : [];
+    const scopeLbl = String(p.scope_label || '全部工作线').trim();
+    const riskCnt = Number(p.risk_count || 0);
+    const inProgCnt = Number(p.in_progress_count || 0);
+    const notStartedCnt = Number(p.not_started_count || 0);
+    const verifyCnt = Number(p.verify_count || 0);
+    const doneCnt = Number(p.done_count || 0);
+    const escalatePrompt = String(p.escalate_prompt || '').trim();
+    const statPills = [];
+    if (riskCnt > 0) statPills.push(`<span class="a2ui-pv-pill is-risk">${riskCnt} 风险</span>`);
+    if (inProgCnt > 0) statPills.push(`<span class="a2ui-pv-pill is-run">${inProgCnt} 进行中</span>`);
+    if (notStartedCnt > 0) statPills.push(`<span class="a2ui-pv-pill is-idle">${notStartedCnt} 未开始</span>`);
+    if (verifyCnt > 0) statPills.push(`<span class="a2ui-pv-pill is-warn">${verifyCnt} 待验收</span>`);
+    if (doneCnt > 0) statPills.push(`<span class="a2ui-pv-pill is-muted">已完成 ${doneCnt}</span>`);
+
+    const rowsHtml = items.length
+      ? items.map(it => {
+          const gid = String(it?.goal_id || '').trim();
+          const st = ['risk', 'verify', 'in_progress', 'not_started'].includes(it?.state) ? it.state : 'in_progress';
+          const pct = Math.max(0, Math.min(100, Number(it?.pct || 0)));
+          const tPct = Number(it?.time_pct);
+          const showTick = Number.isFinite(tPct) && tPct >= 2 && tPct <= 99;
+          const focusNode = String(it?.focus_node_id || '').trim();
+          const launchNode = String(it?.launch_node_id || '').trim();
+          const lineName = String(it?.line_name || '').trim();
+          const detailTxt = String(it?.detail_text || '').trim();
+          const nodeSum = String(it?.node_summary || '').trim();
+          let primaryBtn = '';
+          if (st === 'not_started' && gid && launchNode) {
+            primaryBtn = `<button type="button" class="a2ui-pv-btn is-primary" data-cmd="botgoalnodelaunch" data-goal="${esc(gid)}" data-node="${esc(launchNode)}">启动首节点</button>`;
+          } else if (st === 'verify' && gid) {
+            primaryBtn = `<button type="button" class="a2ui-pv-btn is-primary" data-cmd="botgoalact" data-key="${esc(gid)}" data-act="complete">验收达成</button>`;
+          } else if (gid) {
+            primaryBtn = `<button type="button" class="a2ui-pv-btn" data-cmd="botgoalact" data-key="${esc(gid)}" data-act="complete" title="直接标记专项验收达成">验收</button>`;
+          }
+          const openBtn = gid
+            ? `<button type="button" class="a2ui-pv-btn" data-cmd="botgoalopen" data-key="${esc(gid)}" data-node="${esc(focusNode)}">${st === 'risk' ? '排查卡点 ↗' : '专项树 ↗'}</button>`
+            : '';
+          return `<div class="a2ui-gp-row is-${st}" data-goal-id="${esc(gid)}">
+            <div class="a2ui-gp-top">
+              <div class="a2ui-gp-title-wrap">
+                <span class="a2ui-pv-dot is-${st}" aria-hidden="true"></span>
+                <span class="a2ui-gp-badge is-${st}">${esc(it?.state_label || '')}</span>
+                <button type="button" class="a2ui-gp-title-btn" ${gid ? `data-cmd="botgoalopen" data-key="${esc(gid)}" data-node="${esc(focusNode)}"` : ''}>${esc(it?.title || '')}</button>
+              </div>
+              <div class="a2ui-gp-meta-r">
+                ${lineName ? `<span class="a2ui-pv-proj">${esc(lineName)}</span>` : ''}
+                <strong class="a2ui-gp-pct is-${st}">${pct}%</strong>
+              </div>
+            </div>
+            <div class="a2ui-gp-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
+              <div class="a2ui-gp-fill is-${st}" data-bgt-width="${pct}%"></div>
+              ${showTick ? `<div class="a2ui-gp-tick" data-bgt-left="${Math.round(tPct)}%" title="时间已消耗 ${Math.round(tPct)}%"></div>` : ''}
+            </div>
+            <div class="a2ui-gp-foot">
+              <div class="a2ui-gp-sub">
+                ${nodeSum ? `<span class="a2ui-gp-nodes">${esc(nodeSum)}</span>` : ''}
+                ${detailTxt ? `<span class="a2ui-gp-detail${st === 'risk' ? ' is-risk' : ''}">${esc(detailTxt)}</span>` : ''}
+              </div>
+              <div class="a2ui-pv-acts">${primaryBtn}${openBtn}</div>
+            </div>
+          </div>`;
+        }).join('')
+      : `<div class="a2ui-pv-empty">
+          <span>当前范围内暂无进行中专项${doneCnt > 0 ? `（已有 ${doneCnt} 个专项达成）` : ''}。</span>
+          <button type="button" class="a2ui-pv-btn is-primary" data-cmd="botgoalopencreate">+ 发起专项</button>
+        </div>`;
+
+    const escalateHtml = escalatePrompt
+      ? `<div class="a2ui-pv-foot-bar">
+          <button type="button" class="a2ui-pv-escalate" data-cmd="botpulseescalate" data-prompt="${esc(escalatePrompt)}">
+            <span>交由执行工位生成滞后专项排雷与赶工方案</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+        </div>`
+      : '';
+
+    if (typeof requestAnimationFrame === 'function' && typeof syncBotGoalsDom === 'function') {
+      requestAnimationFrame(() => { if (typeof document !== 'undefined') syncBotGoalsDom(document); });
+    }
+    return `<section class="a2ui-card a2ui-pulse-card a2ui-goal-pulse" aria-label="专项与进展速览">
+      <header class="a2ui-pv-head">
+        <div class="a2ui-pv-head-l">
+          <span class="a2ui-pv-kicker">专项与进展速览</span>
+          <span class="a2ui-pv-scope">${esc(scopeLbl)}</span>
+        </div>
+        <div class="a2ui-pv-head-r">${statPills.join('')}</div>
+      </header>
+      <div class="a2ui-pv-list">${rowsHtml}</div>
+      ${escalateHtml}
+    </section>`;
+  }
+
+  if (comp === 'veeco.today_agenda') {
+    const items = Array.isArray(p.items) ? p.items.slice(0, 10) : [];
+    const scopeLbl = String(p.scope_label || '全部工作线').trim();
+    const blkCnt = Number(p.blocker_count || 0);
+    const verCnt = Number(p.verify_count || 0);
+    const focCnt = Number(p.focus_count || 0);
+    const pills = [];
+    if (blkCnt > 0) pills.push(`<span class="a2ui-pv-pill is-risk">${blkCnt} 需清障</span>`);
+    if (verCnt > 0) pills.push(`<span class="a2ui-pv-pill is-warn">${verCnt} 待验收/拍板</span>`);
+    if (focCnt > 0) pills.push(`<span class="a2ui-pv-pill is-run">${focCnt} 待启动/推进</span>`);
+
+    const rowsHtml = items.length
+      ? items.map(it => {
+          const lane = ['blocker', 'verify', 'launch', 'running'].includes(it?.lane) ? it.lane : 'running';
+          const kind = String(it?.kind || 'matter').trim();
+          const mid = String(it?.matter_id || '').trim();
+          const gid = String(it?.goal_id || '').trim();
+          const nid = String(it?.node_id || '').trim();
+          const rev = Number(it?.revision || 1);
+          const lineName = String(it?.line_name || '').trim();
+          let actBtn = '';
+          if (kind === 'matter_verify' && mid) {
+            actBtn = `<button type="button" class="a2ui-pv-btn is-primary" data-cmd="botmatteract" data-matter="${esc(mid)}" data-action="accept" data-rev="${rev}">验收通过</button>`;
+          } else if (kind === 'goal_node' && gid && nid) {
+            actBtn = `<button type="button" class="a2ui-pv-btn is-primary" data-cmd="botgoalnodelaunch" data-goal="${esc(gid)}" data-node="${esc(nid)}">立即启动</button>`;
+          } else if (kind === 'goal_risk' && gid) {
+            actBtn = `<button type="button" class="a2ui-pv-btn" data-cmd="botgoalopen" data-key="${esc(gid)}" data-node="${esc(nid)}">查看风险 ↗</button>`;
+          } else if (mid) {
+            actBtn = `<button type="button" class="a2ui-pv-btn" data-cmd="botselectmatter" data-key="${esc(mid)}">${lane === 'blocker' ? '去处理' : '查看进度'}</button>`;
+          }
+          return `<div class="a2ui-ta-row is-${lane}">
+            <div class="a2ui-ta-main">
+              <div class="a2ui-ta-line1">
+                <span class="a2ui-gp-badge is-lane-${lane}">${esc(it?.lane_label || '')}</span>
+                <span class="a2ui-ta-title">${esc(it?.title || '')}</span>
+              </div>
+              ${it?.sub_text ? `<div class="a2ui-ta-sub">${esc(it.sub_text)}</div>` : ''}
+            </div>
+            <div class="a2ui-ta-right">
+              ${lineName ? `<span class="a2ui-pv-proj">${esc(lineName)}</span>` : ''}
+              ${actBtn}
+            </div>
+          </div>`;
+        }).join('')
+      : `<div class="a2ui-pv-empty"><span>今日暂无阻塞、待验收或急需启动的积压任务。</span></div>`;
+
+    return `<section class="a2ui-card a2ui-pulse-card a2ui-today-agenda" aria-label="今日行动清单">
+      <header class="a2ui-pv-head">
+        <div class="a2ui-pv-head-l">
+          <span class="a2ui-pv-kicker">今日优先行动清单</span>
+          <span class="a2ui-pv-scope">${esc(scopeLbl)}</span>
+        </div>
+        <div class="a2ui-pv-head-r">${pills.join('')}</div>
+      </header>
+      <div class="a2ui-pv-list">${rowsHtml}</div>
+    </section>`;
+  }
+
+  if (comp === 'veeco.project_radar') {
+    const items = Array.isArray(p.items) ? p.items.slice(0, 8) : [];
+    if (!items.length) return '';
+    const riskP = Number(p.risk_projects || 0);
+    const actP = Number(p.active_projects || 0);
+    const unsP = Number(p.unstarted_projects || 0);
+    const pills = [];
+    if (riskP > 0) pills.push(`<span class="a2ui-pv-pill is-risk">${riskP} 风险</span>`);
+    if (actP > 0) pills.push(`<span class="a2ui-pv-pill is-run">${actP} 推进中</span>`);
+    if (unsP > 0) pills.push(`<span class="a2ui-pv-pill is-idle">${unsP} 未开始/待启动</span>`);
+
+    const rowsHtml = items.map(it => {
+      const lid = String(it?.line || '').trim();
+      const topGid = String(it?.top_goal_id || '').trim();
+      const st = ['risk', 'running', 'not_started', 'idle'].includes(it?.state) ? it.state : 'idle';
+      const dotSt = st === 'running' ? 'in_progress' : st;
+      return `<div class="a2ui-pr-row is-${st}">
+        <div class="a2ui-pr-main">
+          <div class="a2ui-ta-line1">
+            <span class="a2ui-pv-dot is-${dotSt}" aria-hidden="true"></span>
+            <strong class="a2ui-pr-name">${esc(it?.line_name || lid)}</strong>
+            <span class="a2ui-gp-badge is-${dotSt}">${esc(it?.state_label || '')}</span>
+          </div>
+          <div class="a2ui-ta-sub">${esc(it?.summary_text || '')}</div>
+          ${it?.risk_text ? `<div class="a2ui-gp-detail is-risk">${esc(it.risk_text)}</div>` : ''}
+        </div>
+        <div class="a2ui-pv-acts">
+          ${topGid ? `<button type="button" class="a2ui-pv-btn" data-cmd="botgoalopen" data-key="${esc(topGid)}">专项树 ↗</button>` : ''}
+          ${lid ? `<button type="button" class="a2ui-pv-btn" data-cmd="botpulseline" data-line="${esc(lid)}">聚焦项目</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    return `<section class="a2ui-card a2ui-pulse-card a2ui-project-radar" aria-label="项目推进盘点">
+      <header class="a2ui-pv-head">
+        <div class="a2ui-pv-head-l">
+          <span class="a2ui-pv-kicker">项目进展与未开始盘点</span>
+        </div>
+        <div class="a2ui-pv-head-r">${pills.join('')}</div>
+      </header>
+      <div class="a2ui-pv-list">${rowsHtml}</div>
+    </section>`;
+  }
+
   return '';
 }
 
@@ -1248,10 +1446,12 @@ function a2uiBuildLiveTailSpec(tid, st, trailingToolBlocks, isStreamingFinal, op
     phaseLabel = '回复中';
     mode = 'working';
     const rawStreamTxt = String(st?.text || '');
-    const outsideFenceTxt = rawStreamTxt.includes('[VEECO_QUESTION')
-      ? rawStreamTxt.split(/(```[\s\S]*?(?:```|$))/g).filter((_, idx) => idx % 2 === 0).join('\n')
-      : '';
-    label = /\[VEECO_QUESTION\]/i.test(outsideFenceTxt) ? '正在生成交互式选项…' : '正在输出回复';
+    const isGeneratingQa = typeof hasStreamingQuestionTag === 'function'
+      ? hasStreamingQuestionTag(rawStreamTxt)
+      : (rawStreamTxt.includes('[VEECO_QUESTION') && /\[VEECO_QUESTION\]/i.test(
+        rawStreamTxt.split(/(```[\s\S]*?(?:```|$))/g).filter((_, idx) => idx % 2 === 0).join('\n')
+      ));
+    label = isGeneratingQa ? '正在生成交互式选项…' : '正在输出回复';
     liveKind = 'organize';
   } else if (effectiveDoneCount > 0) {
     phase = 'advancing';

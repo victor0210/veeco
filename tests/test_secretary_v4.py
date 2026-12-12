@@ -40,7 +40,7 @@ def _http_json(url: str, *, method: str = "GET", payload: dict | None = None, he
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
-def _seed_20_node_dag(db, matter_id: str, line: str = "demo") -> dict:
+def _seed_20_node_dag(db, matter_id: str, line: str = "vmeg") -> dict:
     """Create a realistic 20-node, 4-stage DAG matching the finalized v10 spec."""
     nodes = [
         # Stage 0: 01 调研与契约 (6/6 done)
@@ -115,13 +115,13 @@ class SecretaryV4Tests(unittest.TestCase):
 
     def test_alert_flood_52_dedupe_no_split_and_verify_isolation(self):
         with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
             stamp = now()
 
             # 1. Insert 52 identical 500 alert items from Feishu -> MUST collapse into 1 matter with source_count=52
             batch = [
                 (
-                    f"fp_500_{i}", "chat_alerts", "邮箱助手", "demo", "muted_digest", "pending",
+                    f"fp_500_{i}", "chat_alerts", "邮箱助手", "vmeg", "muted_digest", "pending",
                     "邮箱助手：错误码 500 /v2/pay/callback 接口异常", "", "HTTP 500 timeout", "{}", "[]",
                     stamp - i, stamp - i,
                 )
@@ -136,24 +136,24 @@ class SecretaryV4Tests(unittest.TestCase):
             )
 
             # 2. Local task + attached work_track -> MUST NOT split into 2 matters
-            tid_run = create_candidate(db, {"line": "demo", "title": "寄样升级同步", "body": "并行联调"})
+            tid_run = create_candidate(db, {"line": "vmeg", "title": "寄样升级同步", "body": "并行联调"})
             confirm(db, [{"id": tid_run, "version": 1}])
             db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (stamp, tid_run))
             work_tracks.enable_track(db, {"entity_kind": "task", "entity_id": tid_run, "track_state": "active", "auto_prefill": False})
 
             # 3. Completed task -> MUST appear in todo/verify («待验收»), NOT archived until accepted
-            tid_done = create_candidate(db, {"line": "demo", "title": "支付接口单测补齐", "body": "补齐单测"})
+            tid_done = create_candidate(db, {"line": "vmeg", "title": "支付接口单测补齐", "body": "补齐单测"})
             confirm(db, [{"id": tid_done, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 5, tid_done))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (tid_done, "24/24 测试通过", stamp - 5))
 
             # Historical (>72h old) done task must NOT flood todo/verify
-            tid_ancient = create_candidate(db, {"line": "demo", "title": "一周前的历史任务", "body": "旧归档"})
+            tid_ancient = create_candidate(db, {"line": "vmeg", "title": "一周前的历史任务", "body": "旧归档"})
             confirm(db, [{"id": tid_ancient, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 96 * 3600, tid_ancient))
 
-            ws = sp.build_workspace(db, line="demo", tab="todo")
-            all_matters = ss.list_matters(db, line="demo", include_archived=False)
+            ws = sp.build_workspace(db, line="vmeg", tab="todo")
+            all_matters = ss.list_matters(db, line="vmeg", include_archived=False)
 
             alert_matters = [m for m in all_matters if m["source_count"] == 52]
             self.assertEqual(len(alert_matters), 1)
@@ -175,14 +175,269 @@ class SecretaryV4Tests(unittest.TestCase):
             res = sp.execute_matter_action(db, vmat["id"], {"action": "accept", "revision": vmat["revision"]})
             self.assertEqual(res["matter"]["bucket"], "archived")
             self.assertEqual(ws["counts"]["todo_verify"], 1)
-            ws2 = sp.build_workspace(db, line="demo", tab="todo")
+            ws2 = sp.build_workspace(db, line="vmeg", tab="todo")
             self.assertEqual(ws2["counts"]["todo_verify"], 0)
+
+    def test_mail_alert_research_keeps_origin_and_uses_confirmed_project(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
+            db.execute("INSERT INTO lines(id,name) VALUES('video','Video')")
+            db.execute("INSERT INTO line_contexts(line,root_path) VALUES('video',?)", (tmp,))
+            for n in range(3):
+                db.execute("""INSERT INTO feishu_proxy_items
+                    (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                    VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                           '接口异常，状态码500','POST /api/ppt-to-video/?token=sample', ?, ?)""", (str(n), now(), now()))
+            sp.sync_matters_from_sources(db)
+            matter = ss.find_matter_by_link(db, "feishu_item", "1")
+            request = {"action": "assign_research", "revision": matter["revision"]}
+            with self.assertRaisesRegex(Problem, "请选择"):
+                sp.execute_matter_action(db, matter["id"], {**request, "research_line": "absent"})
+            res = sp.execute_matter_action(db, matter["id"], {**request, "research_line": "video"})
+            cid = res["candidate_id"]
+            retry = sp.execute_matter_action(db, matter["id"], {**request, "research_line": "video"})
+            self.assertEqual(retry["candidate_id"], cid)
+            cand = db.execute("SELECT * FROM candidates WHERE id=?", (cid,)).fetchone()
+            self.assertEqual((cand["line"], cand["flow"], cand["status"]), ("video", "quick", "pending"))
+            self.assertIn("POST /api/ppt-to-video/", cand["body"])
+            self.assertNotIn("token=sample", cand["body"])
+            sp.sync_matters_from_sources(db)
+            refreshed = ss.get_matter(db, matter["id"])
+            self.assertEqual(refreshed["line"], "personal")
+            self.assertIn("Video", refreshed["actions"][0]["label"])
+            confirm_action = {"action": "confirm_task", "candidate_id": cid}
+            sp.execute_matter_action(db, matter["id"], confirm_action)
+            self.assertEqual(sp.execute_matter_action(db, matter["id"], confirm_action)["task_id"], cid)
+            sp.sync_matters_from_sources(db)
+            self.assertEqual(ss.get_matter(db, matter["id"])["line"], "personal")
+            self.assertEqual(ss.find_matter_by_link(db, "task", cid)["line"], "video")
+            from workbench.store import claim
+            job = claim(db, {"codex"})
+            self.assertEqual(job["project_context"]["root_path"], tmp)
+            self.assertEqual(job["id"], cid)
+            # An unbound account can still investigate the message itself.
+            db.execute("UPDATE feishu_proxy_items SET chat_id='second' WHERE id='1'")
+            sp.sync_matters_from_sources(db)
+            second = ss.find_matter_by_link(db, "feishu_item", "1")
+            result = sp.execute_matter_action(db, second["id"], {"action": "assign_research"})
+            evidence_id = result["candidate_id"]
+            mode = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + evidence_id,)).fetchone()
+            self.assertEqual(mode["value"], "sandbox")
+            self.assertIn("仅根据本事项", db.execute("SELECT body FROM candidates WHERE id=?", (evidence_id,)).fetchone()["body"])
+
+    def test_alert_research_dedup_single_row_and_only_new_alerts_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
+            db.execute("INSERT INTO lines(id,name) VALUES('video','Video')")
+            db.execute("INSERT INTO line_contexts(line,root_path) VALUES('video',?)", (tmp,))
+            base = now() - 600
+            t0 = base
+            for n in range(3):
+                db.execute(
+                    """INSERT INTO feishu_proxy_items
+                       (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                       VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                              '接口异常，状态码500','POST /api/ppt-to-video/?token=sample', ?, ?)""",
+                    (f"a0_{n}", t0, t0),
+                )
+            sp.sync_matters_from_sources(db)
+            ws0 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws0["counts"]["todo_urgent"], 1)
+            matter = ss.find_matter_by_link(db, "feishu_item", "a0_0")
+
+            res = sp.execute_matter_action(
+                db,
+                matter["id"],
+                {"action": "assign_research", "revision": matter["revision"], "research_line": "video"},
+            )
+            cid = res["candidate_id"]
+            sp.sync_matters_from_sources(db)
+            ws1 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws1["counts"]["todo_urgent"], 0)
+            self.assertEqual(ws1["counts"]["todo_decision"], 1)
+            self.assertEqual(ws1["counts"]["tracking_running"], 0)
+
+            sp.execute_matter_action(db, matter["id"], {"action": "confirm_task", "candidate_id": cid})
+            sp.sync_matters_from_sources(db)
+            ws2 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws2["counts"]["todo_urgent"], 0)
+            self.assertEqual(ws2["counts"]["todo_decision"], 0)
+            self.assertEqual(ws2["counts"]["tracking_running"], 1)
+            self.assertEqual(ws2["counts"]["archived"], 0)
+            running_items = [m for m in ws2["matters"] if m["sub_bucket"] == "running"]
+            self.assertEqual(len(running_items), 1)
+            self.assertEqual(running_items[0]["line"], "video")
+
+            # Incoming duplicate 500 alerts while research is running are absorbed without recreating urgent
+            for n in range(3):
+                db.execute(
+                    """INSERT INTO feishu_proxy_items
+                       (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                       VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                              '接口异常，状态码500','POST /api/ppt-to-video/', ?, ?)""",
+                    (f"a1_{n}", t0 + 30, t0 + 30),
+                )
+            sp.sync_matters_from_sources(db)
+            ws3 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws3["counts"]["todo_urgent"], 0)
+            self.assertEqual(ws3["counts"]["tracking_running"], 1)
+
+            # Stopping the task retires it from 执行中 and covered old alerts do not bounce back
+            t_stop = t0 + 60
+            db.execute(
+                "UPDATE tasks SET status='paused', reason='已手动停止', lease='', expires=0, tries=0, updated=? WHERE id=?",
+                (t_stop, cid),
+            )
+            sp.sync_matters_from_sources(db)
+            ws4 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws4["counts"]["tracking_running"], 0)
+            self.assertEqual(ws4["counts"]["todo_urgent"], 0)
+
+            # Resuming returns the investigation task to 执行中 cleanly without reviving old alerts
+            db.execute("UPDATE tasks SET status='running', reason='', updated=? WHERE id=?", (t0 + 70, cid))
+            sp.sync_matters_from_sources(db)
+            ws5 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws5["counts"]["tracking_running"], 1)
+            self.assertEqual(ws5["counts"]["todo_urgent"], 0)
+
+            # Completing the task keeps old covered alerts quiet
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (t0 + 90, cid))
+            db.execute("INSERT OR REPLACE INTO deliveries(task,body,hash,created) VALUES(?,?,?,?)", (cid, "只读排查完成。", "h_done", t0 + 90))
+            sp.sync_matters_from_sources(db)
+            ws6 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws6["counts"]["tracking_running"], 0)
+            self.assertEqual(ws6["counts"]["todo_urgent"], 0)
+
+            # Brand-new alerts arriving after completion (and after confirm watermark) reopen 急件 with ONLY the new wave count
+            t_new_wave = now() + 5
+            for n in range(3):
+                db.execute(
+                    """INSERT INTO feishu_proxy_items
+                       (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                       VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                              '接口异常，状态码500','POST /api/ppt-to-video/', ?, ?)""",
+                    (f"a2_{n}", t_new_wave, t_new_wave),
+                )
+            sp.sync_matters_from_sources(db)
+            ws7 = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws7["counts"]["todo_urgent"], 1)
+            urgent_items = [m for m in ws7["matters"] if m["sub_bucket"] == "urgent"]
+            self.assertEqual(len(urgent_items), 1)
+            self.assertEqual(urgent_items[0]["source_count"], 3)
+            self.assertEqual(urgent_items[0]["one_line_meta"], "3条")
+
+    def test_legacy_alert_task_split_self_heals_on_sync(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
+            t_base = now() - 600
+            t_stop = now() - 200
+            t_new = now() - 30
+            # Seed pre-fbc6d4e split: paused task matter whose source_fingerprint was overwritten to task:<cid>
+            for n in range(4):
+                db.execute(
+                    """INSERT INTO feishu_proxy_items
+                       (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                       VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                              '接口异常，状态码500','POST /api/v1/test', ?, ?)""",
+                    (f"leg_old_{n}", t_base, t_base + n),
+                )
+            sample_item = dict(db.execute("SELECT * FROM feishu_proxy_items WHERE id='leg_old_0'").fetchone())
+            fp, is_alert = sp._compute_feishu_fingerprint(sample_item)
+            self.assertTrue(is_alert)
+
+            legacy_mat = ss.upsert_matter(
+                db,
+                line="personal",
+                bucket="tracking",
+                sub_bucket="running",
+                title="排查：邮箱助手 500 报错告警",
+                one_line_meta="2/3",
+                source_fingerprint="task:temp",
+                updated_at=t_stop - 10,
+            )
+            cid = create_candidate(
+                db,
+                {"line": "personal", "title": "排查：邮箱助手 500 报错告警", "body": "排查500", "flow": "build"},
+                "veeco-secretary",
+                f"sec:{legacy_mat['id']}:{t_stop - 15}",
+            )
+            confirm(db, [{"id": cid, "version": 1}])
+            db.execute(
+                "UPDATE tasks SET status='paused', reason='已手动停止', lease='', expires=0, tries=0, created=?, updated=? WHERE id=?",
+                (t_stop - 10, t_stop, cid),
+            )
+            db.execute("UPDATE bot_matters SET source_fingerprint=? WHERE id=?", (f"task:{cid}", legacy_mat["id"]))
+            ss.link_source_to_matter(db, legacy_mat["id"], "task", cid, role="primary")
+            ss.link_source_to_matter(db, legacy_mat["id"], "feishu_item", "leg_old_0", role="primary")
+
+            dup_mat = ss.upsert_matter(
+                db,
+                line="personal",
+                bucket="todo",
+                sub_bucket="urgent",
+                title="邮箱助手 500 报错告警",
+                one_line_meta="7条",
+                source_count=7,
+                source_fingerprint=fp,
+                updated_at=t_new,
+            )
+            for n in range(4):
+                ss.link_source_to_matter(db, dup_mat["id"], "feishu_item", f"leg_old_{n}", role="evidence")
+            for n in range(3):
+                iid = f"leg_new_{n}"
+                db.execute(
+                    """INSERT INTO feishu_proxy_items
+                       (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                       VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                              '接口异常，状态码500','POST /api/v1/test', ?, ?)""",
+                    (iid, t_new, t_new),
+                )
+                ss.link_source_to_matter(db, dup_mat["id"], "feishu_item", iid, role="evidence")
+
+            sp.sync_matters_from_sources(db)
+            ws = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws["counts"]["tracking_running"], 0)
+            self.assertEqual(ss.get_matter(db, legacy_mat["id"])["bucket"], "archived")
+            self.assertEqual(ws["counts"]["todo_urgent"], 1)
+            urgent_items = [m for m in ws["matters"] if m["sub_bucket"] == "urgent"]
+            self.assertEqual(urgent_items[0]["source_count"], 3)
+            self.assertEqual(urgent_items[0]["one_line_meta"], "3条")
+
+            # Removing the 3 post-stop alerts leaves only <= t_stop alerts -> urgent disappears cleanly
+            db.execute("DELETE FROM feishu_proxy_items WHERE id LIKE 'leg_new_%'")
+            sp.sync_matters_from_sources(db)
+            ws_after = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws_after["counts"]["todo_urgent"], 0)
+
+    def test_ignore_alert_closes_pending_research_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
+            db.execute("INSERT INTO lines(id,name) VALUES('video','Video')")
+            db.execute("INSERT INTO line_contexts(line,root_path) VALUES('video',?)", (tmp,))
+            for n in range(3):
+                db.execute(
+                    """INSERT INTO feishu_proxy_items
+                       (id,chat_id,chat_name,target_line_id,item_kind,status,summary,source_excerpt,created_at,updated_at)
+                       VALUES(?, 'mail', '邮箱助手','personal','muted_digest','pending',
+                              '接口异常，状态码500','POST /api/ppt-to-video/', ?, ?)""",
+                    (f"ign_{n}", now(), now()),
+                )
+            sp.sync_matters_from_sources(db)
+            matter = ss.find_matter_by_link(db, "feishu_item", "ign_0")
+            res = sp.execute_matter_action(
+                db,
+                matter["id"],
+                {"action": "assign_research", "revision": matter["revision"], "research_line": "video"},
+            )
+            cid = res["candidate_id"]
+            refreshed = ss.get_matter(db, matter["id"])
+            sp.execute_matter_action(db, refreshed["id"], {"action": "ignore", "revision": refreshed["revision"]})
+            sp.sync_matters_from_sources(db)
+            self.assertEqual(db.execute("SELECT status FROM candidates WHERE id=?", (cid,)).fetchone()["status"], "ignored")
+            ws = sp.build_workspace(db, line="", tab="all")
+            self.assertEqual(ws["counts"]["todo_decision"], 0)
 
     def test_20_node_dag_lineage_and_unblock_downstream_wakeup(self):
         with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
-            mat = ss.upsert_matter(db, line="demo", bucket="tracking", sub_bucket="blocked", title="墨西哥站退款挽留全链路重构")
-            graph = _seed_20_node_dag(db, mat["id"], line="demo")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
+            mat = ss.upsert_matter(db, line="vmeg", bucket="tracking", sub_bucket="blocked", title="墨西哥站退款挽留全链路重构")
+            graph = _seed_20_node_dag(db, mat["id"], line="vmeg")
 
             self.assertTrue(graph["is_multi_task"])
             self.assertEqual(graph["stats"]["total"], 20)
@@ -220,7 +475,7 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('other', 'Other')")
                 # Track B starts empty (0 approved proposals)
                 self.assertEqual(ss.list_proposals(db, status="approved"), [])
@@ -228,11 +483,11 @@ class SecretaryV4Tests(unittest.TestCase):
                 # Creating a pending proposal MUST NOT allow cooldown enqueue
                 prop = ss.create_proposal(
                     db,
-                    {"line": "demo", "action_kind": "feishu_reply", "title": "常规排期自动回复", "status": "pending"},
+                    {"line": "vmeg", "action_kind": "feishu_reply", "title": "常规排期自动回复", "status": "pending"},
                 )
                 with self.assertRaises(Problem) as ctx:
                     sa.enqueue_cooldown(
-                        db, matter_id="m1", line="demo", proposal_id=prop["id"],
+                        db, matter_id="m1", line="vmeg", proposal_id=prop["id"],
                         action_kind="feishu_reply", target_ref="chat_1", title="回复排期",
                     )
                 self.assertEqual(ctx.exception.status, 403)
@@ -251,14 +506,14 @@ class SecretaryV4Tests(unittest.TestCase):
 
                 # 1. Normal due item -> executes cleanly
                 cd_ok = sa.enqueue_cooldown(
-                    db, matter_id="m1", line="demo", proposal_id=prop["id"],
+                    db, matter_id="m1", line="vmeg", proposal_id=prop["id"],
                     action_kind="feishu_reply", target_ref="chat_ok", title="正常到期回复",
                     payload={"chat_id": "chat_ok", "reply_text": "周四下午 3 点可以"},
                     cooldown_seconds=10,
                 )
                 # 2. Stale item (>600s overdue after restart/sleep) -> paused, never fired
                 cd_stale = sa.enqueue_cooldown(
-                    db, matter_id="m1", line="demo", proposal_id=prop["id"],
+                    db, matter_id="m1", line="vmeg", proposal_id=prop["id"],
                     action_kind="feishu_reply", target_ref="chat_stale", title="休眠过期回复",
                     payload={"chat_id": "chat_stale", "reply_text": "过期消息"},
                     cooldown_seconds=10,
@@ -267,7 +522,7 @@ class SecretaryV4Tests(unittest.TestCase):
 
                 # 3. Echo-loop duplicate -> cancelled
                 cd_echo = sa.enqueue_cooldown(
-                    db, matter_id="m1", line="demo", proposal_id=prop["id"],
+                    db, matter_id="m1", line="vmeg", proposal_id=prop["id"],
                     action_kind="feishu_reply", target_ref="chat_echo", title="重复回声回复",
                     payload={"chat_id": "chat_echo", "reply_text": "已经发过的内容"},
                     cooldown_seconds=10,
@@ -281,7 +536,7 @@ class SecretaryV4Tests(unittest.TestCase):
 
                 # Optimistic revision lock on cancel
                 cd_cancel = sa.enqueue_cooldown(
-                    db, matter_id="m1", line="demo", proposal_id=prop["id"],
+                    db, matter_id="m1", line="vmeg", proposal_id=prop["id"],
                     action_kind="feishu_reply", target_ref="chat_c", title="撤回测试",
                     cooldown_seconds=60,
                 )
@@ -303,9 +558,9 @@ class SecretaryV4Tests(unittest.TestCase):
 
     def test_self_iteration_track_a_and_track_b(self):
         with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
             # Track A: rescue learns filter habit
-            mat = ss.upsert_matter(db, line="demo", bucket="info", sub_bucket="muted", title="Staging 压测告警")
+            mat = ss.upsert_matter(db, line="vmeg", bucket="info", sub_bucket="muted", title="Staging 压测告警")
             r_res = sp.execute_matter_action(db, mat["id"], {"action": "rescue", "revision": mat["revision"]})
             self.assertEqual(r_res["matter"]["bucket"], "todo")
             self.assertIsNotNone(r_res["learned_habit"])
@@ -314,12 +569,12 @@ class SecretaryV4Tests(unittest.TestCase):
             # Track A: tone learning from draft edit + bounded <= 5 prompt injection
             learned = sa.learn_tone_from_edit(
                 db,
-                line="demo",
+                line="vmeg",
                 draft_body="你好！非常感谢你的反馈！我已经帮你仔细看过了所有相关文档，我们建议明天下午安排一次详细讨论会议来同步结论！",
                 sent_body="结论：按方案 A 执行，明早发版。",
             )
             self.assertGreaterEqual(len(learned), 2)
-            tone_list = sa.get_active_tone_instructions(db, line="demo", limit=5)
+            tone_list = sa.get_active_tone_instructions(db, line="vmeg", limit=5)
             self.assertLessEqual(len(tone_list), 5)
             self.assertGreaterEqual(len(tone_list), 2)
 
@@ -331,7 +586,7 @@ class SecretaryV4Tests(unittest.TestCase):
             # Track B: 5 consecutive zero-edit approvals -> creates pending proposal (never auto-approved)
             for idx in range(5):
                 tr = sa.record_zero_edit_approval(
-                    db, line="demo", action_kind="feishu_reply",
+                    db, line="vmeg", action_kind="feishu_reply",
                     scope_fingerprint="colleague_schedule",
                     title="常规排期询问 → 自动回复",
                     scope_desc="飞书私聊 · 仅内部同事",
@@ -349,11 +604,11 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("sec-v4-test"), now() + 900))
-                mat = ss.upsert_matter(db, line="demo", bucket="tracking", sub_bucket="blocked", title="墨西哥站退款挽留全链路重构")
-                _seed_20_node_dag(db, mat["id"], line="demo")
-                prop = ss.create_proposal(db, {"line": "demo", "action_kind": "feishu_reply", "title": "测试提案", "status": "pending"})
+                mat = ss.upsert_matter(db, line="vmeg", bucket="tracking", sub_bucket="blocked", title="墨西哥站退款挽留全链路重构")
+                _seed_20_node_dag(db, mat["id"], line="vmeg")
+                prop = ss.create_proposal(db, {"line": "vmeg", "action_kind": "feishu_reply", "title": "测试提案", "status": "pending"})
 
             srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
             port = srv.server_address[1]
@@ -426,7 +681,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertIn("buckets", leg)
                 # Batch verify ack-all POST
-                st, ack = _http_json(f"{base}/api/bot/v4/verify/ack-all", method="POST", payload={"line": "demo"}, headers=auth_headers)
+                st, ack = _http_json(f"{base}/api/bot/v4/verify/ack-all", method="POST", payload={"line": "vmeg"}, headers=auth_headers)
                 self.assertEqual(st, 200)
                 self.assertTrue(ack["ok"])
             finally:
@@ -531,7 +786,7 @@ class SecretaryV4Tests(unittest.TestCase):
     def test_clean_human_title_and_zero_error_bot_filtering(self):
         # 1. Strip bare URL query params & card action links
         self.assertEqual(
-            sp.clean_human_title("邮箱助手：account_id=111111111111111111&thread_id=demo-thread…", chat_name="邮箱助手"),
+            sp.clean_human_title("邮箱助手：account_id=7404699897330515972&thread_id=hfu%2BXd883Bw…", chat_name="邮箱助手"),
             "邮箱助手通知汇总",
         )
         # 2. Collapse duplicated Feishu card title+body and strip '--- 用户上下文 ---'
@@ -544,7 +799,7 @@ class SecretaryV4Tests(unittest.TestCase):
         self.assertIsNotNone(sp._extract_real_err_code("接口异常，状态码500"))
         # 4. Real cluster with query-param noise rows prefers substantive row as lead
         with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
             stamp = now()
             for idx, sm in enumerate([
                 "邮箱助手：account_id=123456&thread_id=abc%3D&message_id=xyz",
@@ -556,7 +811,7 @@ class SecretaryV4Tests(unittest.TestCase):
                        (id, chat_id, chat_name, chat_type, target_line_id, item_kind, status,
                         summary, draft_body, source_excerpt, self_review_json, source_msg_ids_json, created_at, updated_at)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (f"fpi_mail_{idx}", "oc_mail_bot", "邮箱助手", "p2p", "demo", "muted_digest", "pending",
+                    (f"fpi_mail_{idx}", "oc_mail_bot", "邮箱助手", "p2p", "vmeg", "muted_digest", "pending",
                      sm, "", sm, json.dumps({"is_bot_source": True}), "[]", stamp - 30 + idx, stamp - 30 + idx),
                 )
             ws = sp.build_workspace(db, tab="info", sync=True)
@@ -570,7 +825,7 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-rec-test"), now() + 900))
 
             srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
@@ -596,7 +851,7 @@ class SecretaryV4Tests(unittest.TestCase):
                         f"{base}/api/candidate/run",
                         method="POST",
                         payload={
-                            "line": "demo",
+                            "line": "vmeg",
                             "title": "排查 Bot 提交同步",
                             "body": "排查 Bot 直接提交任务后同步展示",
                             "flow": "auto",
@@ -612,7 +867,7 @@ class SecretaryV4Tests(unittest.TestCase):
                         method="POST",
                         payload={
                             "user_text": "排查 Bot 直接提交任务后同步展示",
-                            "line": "demo",
+                            "line": "vmeg",
                             "candidate_id": tid,
                             "task_id": tid,
                             "confirmed": True,
@@ -632,7 +887,7 @@ class SecretaryV4Tests(unittest.TestCase):
                         f"{base}/api/candidate",
                         method="POST",
                         payload={
-                            "line": "demo",
+                            "line": "vmeg",
                             "title": "待确认任务草案",
                             "body": "等我确认再跑",
                             "request_id": "req-bot-record-cand-1",
@@ -646,7 +901,7 @@ class SecretaryV4Tests(unittest.TestCase):
                         method="POST",
                         payload={
                             "user_text": "等我确认再跑",
-                            "line": "demo",
+                            "line": "vmeg",
                             "candidate_id": cid,
                             "task_id": "",
                             "confirmed": False,
@@ -668,13 +923,13 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("hab-rev-test"), now() + 900))
 
                 # 1. Secretary auto-learns a filter habit -> user corrects it -> anti-recurrence blocks re-learning old pattern
                 sec_hab = sa.learn_filter_habit(
                     db,
-                    line="demo",
+                    line="vmeg",
                     keywords=["Staging"],
                     action="mute",
                     title="Staging 压测告警 → 自动静默",
@@ -698,50 +953,50 @@ class SecretaryV4Tests(unittest.TestCase):
                 self.assertEqual(rev["op"], "correct")
                 self.assertTrue(rev["lesson_enabled"])
                 self.assertIn("Staging", rev["lesson_text"])
-                self.assertIn("filter:demo:mute:staging", rev["prevent_pattern"])
+                self.assertIn("filter:vmeg:mute:staging", rev["prevent_pattern"])
 
                 # Auto-learning the old muted pattern again must be blocked
                 re_learned = sa.learn_filter_habit(
-                    db, line="demo", keywords=["Staging"], action="mute", origin="auto_learned"
+                    db, line="vmeg", keywords=["Staging"], action="mute", origin="auto_learned"
                 )
                 self.assertIsNone(re_learned)
                 self.assertEqual(ss.get_habit(db, sec_hab["id"])["match"]["action"], "digest")
 
                 # 2. Natural-language quick parser: create, correction clause, and tone boundary
-                p_create = sa.parse_natural_habit_input(db, "以后把周报通知静默", line="demo")
+                p_create = sa.parse_natural_habit_input(db, "以后把周报通知静默", line="vmeg")
                 self.assertEqual(p_create["mode"], "create")
                 self.assertEqual(p_create["draft"]["kind"], "filter")
                 self.assertEqual(p_create["draft"]["match"]["action"], "mute")
                 self.assertEqual(p_create["draft"]["match"]["keywords"], ["周报"])
 
-                p_corr = sa.parse_natural_habit_input(db, "别把 Staging 静默，改成折叠摘要", line="demo")
+                p_corr = sa.parse_natural_habit_input(db, "别把 Staging 静默，改成折叠摘要", line="vmeg")
                 self.assertEqual(p_corr["mode"], "correct")
                 self.assertIsNotNone(p_corr["matched_existing"])
                 self.assertEqual(p_corr["matched_existing"]["id"], sec_hab["id"])
                 self.assertEqual(p_corr["draft"]["match"]["action"], "digest")
 
-                p_tone1 = sa.parse_natural_habit_input(db, "回同事直接给结论", line="demo")
+                p_tone1 = sa.parse_natural_habit_input(db, "回同事直接给结论", line="vmeg")
                 self.assertEqual(p_tone1["draft"]["kind"], "tone")
                 self.assertEqual(p_tone1["draft"]["title"], "对同事：直接给结论")
 
-                p_tone2 = sa.parse_natural_habit_input(db, "对外部客户保留礼貌开场，不要太生硬", line="demo")
+                p_tone2 = sa.parse_natural_habit_input(db, "对外部客户保留礼貌开场，不要太生硬", line="vmeg")
                 self.assertEqual(p_tone2["draft"]["kind"], "tone")
                 self.assertEqual(p_tone2["draft"]["title"], "对外部客户：保留礼貌开场，不要太生硬")
 
                 # 3. On-demand lesson recall read-gate & prompt injection
-                rel_lessons = sa.get_active_lesson_instructions(db, line="demo", query_text="Staging 压测异常", limit=5)
+                rel_lessons = sa.get_active_lesson_instructions(db, line="vmeg", query_text="Staging 压测异常", limit=5)
                 self.assertTrue(any("Staging" in x for x in rel_lessons))
-                unrel_lessons = sa.get_active_lesson_instructions(db, line="demo", query_text="墨西哥站退款率", limit=5)
+                unrel_lessons = sa.get_active_lesson_instructions(db, line="vmeg", query_text="墨西哥站退款率", limit=5)
                 self.assertFalse(any("Staging" in x for x in unrel_lessons))
 
-                prompt_block = bot_hub.build_bot_prompt_summary(db, store.root, line="demo", user_text="Staging 压测异常")
+                prompt_block = bot_hub.build_bot_prompt_summary(db, store.root, line="vmeg", user_text="Staging 压测异常")
                 self.assertIn("历史修正与避坑经验", prompt_block)
                 self.assertIn("Staging", prompt_block)
 
                 # 4. Revoke secretary-learned tone habit -> blocks re-learning; restore re-enables habit & clears guard
                 tone_learned = sa.learn_tone_from_edit(
                     db,
-                    line="demo",
+                    line="vmeg",
                     draft_body="你好！非常感谢你的反馈！我已经帮你仔细看过了所有相关文档，我们建议明天下午安排一次详细讨论会议来同步结论！",
                     sent_body="结论：按方案 A 执行。",
                 )
@@ -751,7 +1006,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 self.assertTrue(del_res["ok"])
                 tone_retry = sa.learn_tone_from_edit(
                     db,
-                    line="demo",
+                    line="vmeg",
                     draft_body="你好！非常感谢你的反馈！我已经帮你仔细看过了所有相关文档，我们建议明天下午安排一次详细讨论会议来同步结论！",
                     sent_body="结论：按方案 A 执行。",
                 )
@@ -764,10 +1019,10 @@ class SecretaryV4Tests(unittest.TestCase):
                 # 5. Proposal ignore sediments into habit_lessons
                 prop = ss.create_proposal(
                     db,
-                    {"line": "demo", "action_kind": "feishu_reply", "title": "自动回复客户报价", "status": "pending"},
+                    {"line": "vmeg", "action_kind": "feishu_reply", "title": "自动回复客户报价", "status": "pending"},
                 )
                 sa.mutate_proposal(db, prop["id"], "ignore", expected_revision=1, reason="报价必须人工确认")
-                lessons_all = ss.list_habit_lessons(db, line="demo")
+                lessons_all = ss.list_habit_lessons(db, line="vmeg")
                 self.assertTrue(any(l["op"] == "proposal_ignore" and "报价必须人工确认" in l["lesson_text"] for l in lessons_all))
 
             # 6. HTTP routes for parse / revisions / lessons / restore / delete
@@ -790,7 +1045,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 st, parsed = _http_json(
                     f"{base}/api/bot/habits/parse",
                     method="POST",
-                    payload={"text": "以后把日报提醒静默", "line": "demo"},
+                    payload={"text": "以后把日报提醒静默", "line": "vmeg"},
                     headers=auth_headers,
                 )
                 self.assertEqual(st, 200)
@@ -914,14 +1169,14 @@ class SecretaryV4Tests(unittest.TestCase):
         from workbench import stream_bus, task_todolist
 
         with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
             stamp = now()
 
             # 1. Real build-flow task with 4 stages + 2 recorded turn_changes -> auto-projects multi-node DAG
             tid_build = create_candidate(
                 db,
                 {
-                    "line": "demo",
+                    "line": "vmeg",
                     "title": "重构支付回调与回归测试",
                     "body": "补齐回调埋点与 Playwright 校验",
                     "flow": "build",
@@ -941,18 +1196,18 @@ class SecretaryV4Tests(unittest.TestCase):
             db.execute(
                 """INSERT INTO task_turn_changes(id, task, line, round, files_count, added, removed, summary_json, diff_json, created, updated)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                ("tc_1", tid_build, "demo", 1, 2, 110, 6, json.dumps({"headline": "cancel-modal-ui"}), "[]", stamp - 90, stamp - 90),
+                ("tc_1", tid_build, "vmeg", 1, 2, 110, 6, json.dumps({"headline": "cancel-modal-ui"}), "[]", stamp - 90, stamp - 90),
             )
             db.execute(
                 """INSERT INTO task_turn_changes(id, task, line, round, files_count, added, removed, summary_json, diff_json, created, updated)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                ("tc_2", tid_build, "demo", 2, 1, 42, 4, json.dumps({"headline": "cancel-modal-e2e"}), "[]", stamp - 20, stamp - 20),
+                ("tc_2", tid_build, "vmeg", 2, 1, 42, 4, json.dumps({"headline": "cancel-modal-e2e"}), "[]", stamp - 20, stamp - 20),
             )
 
             # 2. Real task with brain-planned task_todolist -> auto-projects todolist DAG
             tid_todo = create_candidate(
                 db,
-                {"line": "demo", "title": "竞品 Q3 定价页抓取与对比", "body": "自动拆解任务", "flow": "research", "agent": "claude"},
+                {"line": "vmeg", "title": "竞品 Q3 定价页抓取与对比", "body": "自动拆解任务", "flow": "research", "agent": "claude"},
             )
             confirm(db, [{"id": tid_todo, "version": 1}])
             db.execute("UPDATE tasks SET status='running', stage=1, updated=? WHERE id=?", (stamp, tid_todo))
@@ -968,7 +1223,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 },
             )
 
-            ws = sp.build_workspace(db, line="demo", tab="tracking")
+            ws = sp.build_workspace(db, line="vmeg", tab="tracking")
             m_build = next(m for m in ws["matters"] if "重构支付回调" in m["title"])
             m_todo = next(m for m in ws["matters"] if "竞品 Q3 定价" in m["title"])
 
@@ -1052,7 +1307,7 @@ class SecretaryV4Tests(unittest.TestCase):
             tid_clean = create_candidate(
                 db,
                 {
-                    "line": "demo",
+                    "line": "vmeg",
                     "title": "游客任务绑定逻辑排查",
                     "body": "之前其他landing页的产品都会有游客任务绑定的逻辑，实时翻译也要",
                     "flow": "build",
@@ -1060,7 +1315,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 },
             )
             confirm(db, [{"id": tid_clean, "version": 1}])
-            ws_clean = sp.build_workspace(db, line="demo", tab="tracking")
+            ws_clean = sp.build_workspace(db, line="vmeg", tab="tracking")
             m_clean = next(m for m in ws_clean["matters"] if "游客任务绑定逻辑排查" in m["title"])
             g_clean = sg.get_graph(db, m_clean["id"])
             st0_clean = next(n for n in g_clean["nodes"] if n["stage_idx"] == 0)
@@ -1117,7 +1372,7 @@ class SecretaryV4Tests(unittest.TestCase):
             # Verify Markdown cleanup on blocked error_summary, brief_text, preview_nodes & task_plans fallback
             tid_blk = create_candidate(
                 db,
-                {"line": "demo", "title": "实时翻译离线补偿", "body": "排查离线补偿", "flow": "build", "agent": "codex"},
+                {"line": "vmeg", "title": "实时翻译离线补偿", "body": "排查离线补偿", "flow": "build", "agent": "codex"},
             )
             confirm(db, [{"id": tid_blk, "version": 1}])
             raw_md_reason = "**本地录音与短时断点续传通过。整场离线补偿待返工。**\n\n- **构建与改动。** 135 项回归通过 [改动"
@@ -1136,7 +1391,7 @@ class SecretaryV4Tests(unittest.TestCase):
                     stamp,
                 ),
             )
-            ws_blk = sp.build_workspace(db, line="demo", tab="tracking")
+            ws_blk = sp.build_workspace(db, line="vmeg", tab="tracking")
             m_blk = next(m for m in ws_blk["matters"] if "实时翻译离线补偿" in m["title"])
             self.assertEqual(m_blk["sub_bucket"], "blocked")
             self.assertIn("/", m_blk["one_line_meta"])
@@ -1171,7 +1426,7 @@ class SecretaryV4Tests(unittest.TestCase):
 
             tid_stale = create_candidate(
                 db,
-                {"line": "demo", "title": "寄样升级回归", "body": "检查多轮次噪声过滤与计时", "flow": "build", "agent": "antigravity"},
+                {"line": "vmeg", "title": "寄样升级回归", "body": "检查多轮次噪声过滤与计时", "flow": "build", "agent": "antigravity"},
             )
             confirm(db, [{"id": tid_stale, "version": 1}])
             db.execute("UPDATE tasks SET status='running', stage=1, updated=? WHERE id=?", (stamp, tid_stale))
@@ -1183,7 +1438,7 @@ class SecretaryV4Tests(unittest.TestCase):
                     (
                         f"tc_stale_{rnd_n}",
                         tid_stale,
-                        "demo",
+                        "vmeg",
                         rnd_n,
                         ".",
                         "dev/pc",
@@ -1199,7 +1454,7 @@ class SecretaryV4Tests(unittest.TestCase):
                         stamp - age,
                     ),
                 )
-            ws_stale = sp.build_workspace(db, line="demo", tab="tracking")
+            ws_stale = sp.build_workspace(db, line="vmeg", tab="tracking")
             m_stale = next(m for m in ws_stale["matters"] if "寄样升级回归" in m["title"])
             det_stale = sp.get_matter_detail(db, m_stale["id"])
             run_nd = next(n for n in det_stale["graph"]["nodes"] if n["status"] == "running")
@@ -1231,7 +1486,7 @@ class SecretaryV4Tests(unittest.TestCase):
             # Verify tracking/running order is stable (multi-task before single-task; updated_at ticks never cause leapfrogging)
             m_single = ss.upsert_matter(
                 db,
-                line="demo",
+                line="vmeg",
                 bucket="tracking",
                 sub_bucket="running",
                 title="单任务排障",
@@ -1239,7 +1494,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 priority_score=75,
                 updated_at=stamp + 500,
             )
-            ws_ord1 = sp.build_workspace(db, line="demo", tab="tracking", sync=False)
+            ws_ord1 = sp.build_workspace(db, line="vmeg", tab="tracking", sync=False)
             run_grp1 = next(g for g in ws_ord1["groups"] if g["id"] == "running")["items"]
             ids_ord1 = [x["id"] for x in run_grp1]
             # Multi-task matters sit cleanly before single-task matters
@@ -1248,7 +1503,7 @@ class SecretaryV4Tests(unittest.TestCase):
             last_multi_id = ids_ord1[-2]
             db.execute("UPDATE bot_matters SET updated_at=? WHERE id=?", (stamp + 9999, last_multi_id))
             sp.ensure_matter_thread(db, ss.get_matter(db, last_multi_id))
-            ws_ord2 = sp.build_workspace(db, line="demo", tab="tracking", sync=False)
+            ws_ord2 = sp.build_workspace(db, line="vmeg", tab="tracking", sync=False)
             run_grp2 = next(g for g in ws_ord2["groups"] if g["id"] == "running")["items"]
             self.assertEqual([x["id"] for x in run_grp2], ids_ord1)
 
@@ -1327,6 +1582,25 @@ class SecretaryV4Tests(unittest.TestCase):
             self.assertEqual(snap_slow_hr["health"]["code"], "slow")
             self.assertIn("小时", snap_slow_hr["health"]["detail"])
 
+    def test_batch_verify_only_accepts_visible_matching_revisions_in_scope(self):
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp).tx() as db:
+            def seed(title, sub="verify", line="personal"):
+                return ss.upsert_matter(db, title=title, bucket="todo", sub_bucket=sub, line=line)
+
+            target = seed("待签收")
+            stale = seed("已更新")
+            hidden = seed("已置顶")
+            other = seed("另一工作线", line="other")
+            recent = seed("常规完成", sub="recent_done")
+            revisions = {m["id"]: m["revision"] for m in (target, stale, other, recent)}
+            ss.bump_matter_state(db, stale["id"], expected_revision=stale["revision"])
+            for expected in ([target["id"]], []):
+                result = sp.ack_all_verify_matters(db, line="personal", revisions=revisions)
+                self.assertEqual(result["acked_ids"], expected)
+            for m in (stale, hidden, other, recent):
+                self.assertEqual(ss.get_matter(db, m["id"])["bucket"], "todo")
+            self.assertEqual(sp.ack_all_verify_matters(db, revisions={})["acked"], 0)
+
     def test_passive_ack_preserves_verify_and_explicit_verify_archives_with_tag(self):
         from workbench.store import digest
         with tempfile.TemporaryDirectory() as tmp:
@@ -1373,16 +1647,33 @@ class SecretaryV4Tests(unittest.TestCase):
                 self.assertEqual(ws1["counts"]["todo"], 1)
                 self.assertEqual(ws1["counts"]["archived"], 0)
 
-                # 1b. Passive /api/task/ack on routine implicit-pass task DOES auto-archive it with 默许通过
+                # 1b. Passive /api/task/ack on routine implicit-pass task consumes unread reminder (`is_seen=True`)
+                # WITHOUT evicting it from «近期完成» (`todo_recent_done` stays 1); explicit archive moves it to `archived_matters`
                 st, _ = _http_json(f"{base}/api/task/ack", method="POST", payload={"id": tid_routine, "acked": True}, headers=auth_headers)
                 self.assertEqual(st, 200)
                 st, ws1b = _http_json(f"{base}/api/bot/v4/workspace?tab=todo", headers=auth_headers)
                 self.assertEqual(st, 200)
                 self.assertEqual(ws1b["counts"]["todo_verify"], 1)
-                self.assertEqual(ws1b["counts"]["todo_recent_done"], 0)
-                self.assertEqual(ws1b["counts"]["archived"], 1)
-                self.assertEqual(ws1b["archived_matters"][0]["verify_source"], "implicit_pass")
-                self.assertEqual(ws1b["archived_matters"][0]["verify_label"], "默许通过")
+                self.assertEqual(ws1b["counts"]["todo_recent_done"], 1)
+                self.assertEqual(ws1b["counts"]["todo_recent_done_unread"], 0)
+                self.assertEqual(ws1b["counts"]["archived"], 0)
+                routine_mat = next(m for m in ws1b["matters"] if m["source_fingerprint"] == f"task:{tid_routine}")
+                self.assertTrue(routine_mat["is_seen"])
+                self.assertEqual(routine_mat["verify_source"], "implicit_pass")
+
+                st, _ = _http_json(
+                    f"{base}/api/bot/v4/verify/ack-all",
+                    method="POST",
+                    payload={"scope": "recent_done"},
+                    headers=auth_headers,
+                )
+                self.assertEqual(st, 200)
+                st, ws1c = _http_json(f"{base}/api/bot/v4/workspace?tab=todo", headers=auth_headers)
+                self.assertEqual(st, 200)
+                self.assertEqual(ws1c["counts"]["todo_recent_done"], 0)
+                self.assertEqual(ws1c["counts"]["archived"], 1)
+                self.assertEqual(ws1c["archived_matters"][0]["verify_source"], "implicit_pass")
+                self.assertEqual(ws1c["archived_matters"][0]["verify_label"], "默许通过")
 
                 # 2. Explicit /api/task/ack with verify=True DOES archive strict task into archived_matters with 手动验收
                 st, _ = _http_json(
@@ -1408,23 +1699,23 @@ class SecretaryV4Tests(unittest.TestCase):
             db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', '个人工作')")
             stamp = now()
 
-            # 1. Pure Q&A -> immediate archive («问答直出»), never in todo/verify or recent_done
+            # 1. Pure Q&A (<24h) -> stays in «近期完成» (`todo/recent_done`) with `问答直出` provenance, never inflating counts.todo
             tid_qa = create_candidate(db, {"line": "personal", "title": "如何判断是不是单任务的呢？", "body": "请问单任务和DAG怎么区分", "flow": "brief"})
             confirm(db, [{"id": tid_qa, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 60, tid_qa))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (tid_qa, "依据节点数量判断。\n### 依据与待验证事项\n- 待验证事项：本轮仅澄清定义、未改代码。", "", stamp - 60))
 
-            # 2. Routine fresh local UI tweak (<2h, unseen) -> todo/recent_done (NOT counted in counts.todo!)
+            # 2. Routine fresh local UI tweak (<24h, unseen) -> todo/recent_done (NOT counted in counts.todo!)
             tid_fresh = create_candidate(db, {"line": "personal", "title": "右边面板支持调宽", "body": "给右侧面板加拖拽宽度调节", "flow": "build"})
             confirm(db, [{"id": tid_fresh, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 300, tid_fresh))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (tid_fresh, "已完成右侧面板调宽并通过回归测试，无待验证事项。", "", stamp - 300))
 
-            # 3. Routine older local iteration (>2h, unseen) -> auto-archived («默许通过»)
+            # 3. Routine older local iteration (>24h default window) -> auto-archived («默许通过»)
             tid_aged = create_candidate(db, {"line": "personal", "title": "把秘书文案统一换成 Bot", "body": "统一按钮和提示文案", "flow": "build"})
             confirm(db, [{"id": tid_aged, "version": 1}])
-            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 3 * 3600, tid_aged))
-            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (tid_aged, "已统一全部文案。", "", stamp - 3 * 3600))
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 25 * 3600, tid_aged))
+            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (tid_aged, "已统一全部文案。", "", stamp - 25 * 3600))
 
             # 4. High-risk task (production release) -> strict todo/verify with «高风险»
             tid_hr = create_candidate(db, {"line": "personal", "title": "正式上线发布 v2.4 版本", "body": "推送生产环境并对外发布", "flow": "build"})
@@ -1446,34 +1737,50 @@ class SecretaryV4Tests(unittest.TestCase):
 
             ws = sp.build_workspace(db, line="personal", tab="todo", sync=True)
             self.assertEqual(ws["counts"]["todo_verify"], 3)
-            self.assertEqual(ws["counts"]["todo_recent_done"], 1)
+            self.assertEqual(ws["counts"]["todo_recent_done"], 2)
+            self.assertEqual(ws["counts"]["todo_recent_done_unread"], 2)
             # Crucial: recent_done does NOT inflate actionable todo count!
             self.assertEqual(ws["counts"]["todo"], 3)
-            self.assertEqual(ws["counts"]["archived"], 2)
+            self.assertEqual(ws["counts"]["archived"], 1)
 
             snap = bot_hub.snapshot_summary(db)
             self.assertEqual(snap["counts"]["todo"], 3)
             self.assertEqual(snap["counts"]["todo_verify"], 3)
-            self.assertEqual(snap["counts"]["todo_recent_done"], 1)
+            self.assertEqual(snap["counts"]["todo_recent_done"], 2)
 
             verify_by_fp = {m["source_fingerprint"]: m for m in ws["matters"] if m["sub_bucket"] == "verify"}
             self.assertEqual(verify_by_fp[f"task:{tid_hr}"]["one_line_meta"], "高风险")
             self.assertEqual(verify_by_fp[f"task:{tid_pv}"]["one_line_meta"], "待核验")
             self.assertEqual(verify_by_fp[f"task:{tid_exp}"]["one_line_meta"], "要求验收")
 
+            rd_by_fp = {m["source_fingerprint"]: m for m in ws["matters"] if m["sub_bucket"] == "recent_done"}
+            self.assertEqual(rd_by_fp[f"task:{tid_qa}"]["verify_source"], "direct_qa")
+            self.assertEqual(rd_by_fp[f"task:{tid_qa}"]["verify_label"], "问答直出")
+            self.assertFalse(rd_by_fp[f"task:{tid_qa}"]["is_seen"])
+            self.assertEqual(rd_by_fp[f"task:{tid_fresh}"]["verify_source"], "implicit_pass")
+            self.assertFalse(rd_by_fp[f"task:{tid_fresh}"]["is_seen"])
+
             arch_by_fp = {m["source_fingerprint"]: m for m in ws["archived_matters"]}
-            self.assertEqual(arch_by_fp[f"task:{tid_qa}"]["verify_source"], "direct_qa")
-            self.assertEqual(arch_by_fp[f"task:{tid_qa}"]["verify_label"], "问答直出")
             self.assertEqual(arch_by_fp[f"task:{tid_aged}"]["verify_source"], "implicit_pass")
             self.assertEqual(arch_by_fp[f"task:{tid_aged}"]["verify_label"], "默许通过")
 
-            # Opening a recent_done matter in Bot marks it passively seen -> next sync auto-archives with 默许通过
-            fresh_mat = next(m for m in ws["matters"] if m["source_fingerprint"] == f"task:{tid_fresh}")
-            sp.get_matter_detail(db, fresh_mat["id"])
+            # Opening a recent_done matter in Bot consumes its unread reminder (`is_seen=True`) WITHOUT evicting it from recent_done
+            fresh_mat = rd_by_fp[f"task:{tid_fresh}"]
+            det_fresh = sp.get_matter_detail(db, fresh_mat["id"])
+            self.assertTrue(det_fresh["matter"]["is_seen"])
             ws_after_view = sp.build_workspace(db, line="personal", tab="todo", sync=True)
-            self.assertEqual(ws_after_view["counts"]["todo_recent_done"], 0)
-            self.assertEqual(ws_after_view["counts"]["archived"], 3)
-            fresh_arch = next(m for m in ws_after_view["archived_matters"] if m["id"] == fresh_mat["id"])
+            self.assertEqual(ws_after_view["counts"]["todo_recent_done"], 2)
+            self.assertEqual(ws_after_view["counts"]["todo_recent_done_unread"], 1)
+            self.assertEqual(ws_after_view["counts"]["archived"], 1)
+            fresh_after_view = next(m for m in ws_after_view["matters"] if m["id"] == fresh_mat["id"])
+            self.assertTrue(fresh_after_view["is_seen"])
+
+            # Explicit single-item archive moves it into archived_matters with 默许通过
+            sp.execute_matter_action(db, fresh_mat["id"], {"action": "archive", "revision": fresh_after_view["revision"]})
+            ws_after_arch = sp.build_workspace(db, line="personal", tab="todo", sync=True)
+            self.assertEqual(ws_after_arch["counts"]["todo_recent_done"], 1)
+            self.assertEqual(ws_after_arch["counts"]["archived"], 2)
+            fresh_arch = next(m for m in ws_after_arch["archived_matters"] if m["id"] == fresh_mat["id"])
             self.assertEqual(fresh_arch["verify_source"], "implicit_pass")
 
             # Pinning an archived item back via reopen_verify locks it in todo/verify even across re-syncs
@@ -1481,20 +1788,40 @@ class SecretaryV4Tests(unittest.TestCase):
             ws_pinned = sp.build_workspace(db, line="personal", tab="todo", sync=True)
             self.assertEqual(ws_pinned["counts"]["todo_verify"], 4)
 
-            # Switching verify_policy to Tier B drops high-risk task out of strict verify into recent_done
+            # Switching verify_policy to Tier B drops high-risk task out of strict verify into recent_done (alongside tid_qa)
             bot_hub.update_config(db, {"verify_policy": {"mode": "tier_b", "auto_archive_hours": 4}})
             ws_b = sp.build_workspace(db, line="personal", tab="todo", sync=True)
             self.assertEqual(ws_b["counts"]["todo_verify"], 3)
-            self.assertEqual(ws_b["counts"]["todo_recent_done"], 1)
+            self.assertEqual(ws_b["counts"]["todo_recent_done"], 2)
             self.assertEqual(ws_b["config"]["verify_policy"]["mode"], "tier_b")
             self.assertEqual(ws_b["config"]["verify_policy"]["auto_archive_hours"], 4)
 
-            # Batch sweeping recent_done archives it as implicit_pass
+            # Batch sweeping recent_done archives all items while preserving per-item provenance (direct_qa vs implicit_pass)
             sweep_res = sp.ack_all_verify_matters(db, line="personal", scope="recent_done")
-            self.assertEqual(sweep_res["acked"], 1)
+            self.assertEqual(sweep_res["acked"], 2)
             self.assertEqual(sweep_res["verify_source"], "implicit_pass")
             ws_b2 = sp.build_workspace(db, line="personal", tab="todo", sync=True)
             self.assertEqual(ws_b2["counts"]["todo_recent_done"], 0)
+            arch2_by_fp = {m["source_fingerprint"]: m for m in ws_b2["archived_matters"]}
+            self.assertEqual(arch2_by_fp[f"task:{tid_qa}"]["verify_source"], "direct_qa")
+            self.assertEqual(arch2_by_fp[f"task:{tid_hr}"]["verify_source"], "implicit_pass")
+
+            # Quota cap test: creating 22 fresh routine completed tasks keeps newest 20 in recent_done and overflows oldest 2 to archived
+            overflow_ids: list[str] = []
+            for idx in range(22):
+                tid_ov = create_candidate(db, {"line": "personal", "title": f"微调近期完成缓冲项 {idx}", "body": "局部样式微调", "flow": "build"})
+                confirm(db, [{"id": tid_ov, "version": 1}])
+                t_ts = stamp - (220 - idx * 5)
+                db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (t_ts, tid_ov))
+                db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (tid_ov, f"已完成第 {idx} 项。", "", t_ts))
+                overflow_ids.append(tid_ov)
+            ws_cap = sp.build_workspace(db, line="personal", tab="todo", sync=True)
+            self.assertEqual(ws_cap["counts"]["todo_recent_done"], 20)
+            rd_fps_cap = {m["source_fingerprint"] for m in ws_cap["matters"] if m["sub_bucket"] == "recent_done"}
+            self.assertNotIn(f"task:{overflow_ids[0]}", rd_fps_cap)
+            self.assertNotIn(f"task:{overflow_ids[1]}", rd_fps_cap)
+            self.assertIn(f"task:{overflow_ids[2]}", rd_fps_cap)
+            self.assertIn(f"task:{overflow_ids[-1]}", rd_fps_cap)
 
     def test_tracking_dedup_followup_bucket_and_line_reassignment_sync(self):
         from workbench import line_routing
@@ -1502,7 +1829,7 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', '个人工作'), ('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', '个人工作'), ('vmeg', 'VMEG')")
                 ts = now()
                 # 1. Running task with a dedicated matter thread (reproduces smart-scheduling twin card)
                 tid = create_candidate(
@@ -1581,9 +1908,9 @@ class SecretaryV4Tests(unittest.TestCase):
                 )
 
                 # 3. Genuine standalone user threads (active, hold, waiting_ext) -> separated from Agent 执行中
-                th_active = agent_core.create_thread(db, line="demo", title="墨西哥站大促复盘讨论", include_briefing=False)["id"]
-                th_hold = agent_core.create_thread(db, line="demo", title="Q4 定价策略暂缓项", include_briefing=False)["id"]
-                th_ext = agent_core.create_thread(db, line="demo", title="等法务回传隐私协议", include_briefing=False)["id"]
+                th_active = agent_core.create_thread(db, line="vmeg", title="墨西哥站大促复盘讨论", include_briefing=False)["id"]
+                th_hold = agent_core.create_thread(db, line="vmeg", title="Q4 定价策略暂缓项", include_briefing=False)["id"]
+                th_ext = agent_core.create_thread(db, line="vmeg", title="等法务回传隐私协议", include_briefing=False)["id"]
                 trk_active = work_tracks.enable_track(
                     db, {"entity_kind": "thread", "entity_id": th_active, "track_state": "active", "auto_prefill": False}
                 )["track"]
@@ -1625,23 +1952,23 @@ class SecretaryV4Tests(unittest.TestCase):
                 self.assertGreater(int(tr_closed["closed_at"] or 0), 0)
 
                 # 5. Smart scheduling line reassignment cascades cleanly to work_tracks, work_track_items, matter & thread
-                re_res = line_routing.reassign_task_line(db, tid, "demo", record_learning=False)
+                re_res = line_routing.reassign_task_line(db, tid, "vmeg", record_learning=False)
                 self.assertTrue(re_res["changed"])
                 self.assertEqual(
                     db.execute("SELECT line FROM work_tracks WHERE id=?", (task_trk["id"],)).fetchone()["line"],
-                    "demo",
+                    "vmeg",
                 )
                 self.assertEqual(
                     db.execute("SELECT line FROM work_track_items WHERE track_id=?", (task_trk["id"],)).fetchone()["line"],
-                    "demo",
+                    "vmeg",
                 )
                 self.assertEqual(
                     db.execute("SELECT line FROM bot_matters WHERE id=?", (task_mat["id"],)).fetchone()["line"],
-                    "demo",
+                    "vmeg",
                 )
                 self.assertEqual(
                     db.execute("SELECT line FROM agent_threads WHERE id=?", (mat_tid,)).fetchone()["line"],
-                    "demo",
+                    "vmeg",
                 )
                 # Global Veeco Bot main thread must stay unscoped (line='')
                 self.assertEqual(
@@ -1649,10 +1976,10 @@ class SecretaryV4Tests(unittest.TestCase):
                     "",
                 )
                 # Workspace payload exposes line_routing metadata on the task matter
-                ws_after = sp.build_workspace(db, line="demo", tab="tracking", sync=True)
+                ws_after = sp.build_workspace(db, line="vmeg", tab="tracking", sync=True)
                 reassigned_mat = next(m for m in ws_after["matters"] if m["source_fingerprint"] == f"task:{tid}")
-                self.assertEqual(reassigned_mat["line"], "demo")
-                self.assertEqual(reassigned_mat["line_routing"]["line"], "demo")
+                self.assertEqual(reassigned_mat["line"], "vmeg")
+                self.assertEqual(reassigned_mat["line_routing"]["line"], "vmeg")
                 self.assertEqual(reassigned_mat["line_routing"]["reassigned_from"], "personal")
 
     def test_ignore_with_note_snooze_persistence_and_restore(self):
@@ -1688,10 +2015,11 @@ class SecretaryV4Tests(unittest.TestCase):
                 zhou = next(m for m in active if "周夕航" in m["title"])
                 nancy = next(m for m in active if "Nancy" in m["title"])
 
-                # Both human Feishu matters expose refined send_feishu + assign_research + snooze + ignore actions
+                # Both human Feishu matters expose refined send_feishu + assign_research + mark_done + snooze + ignore actions
                 act_ids = [a["id"] for a in zhou["actions"]]
-                self.assertEqual(act_ids, ["send_feishu", "assign_research", "snooze", "ignore"])
+                self.assertEqual(act_ids, ["send_feishu", "assign_research", "mark_done", "snooze", "ignore"])
                 self.assertEqual(zhou["actions"][0]["label"], "发送回复")
+                self.assertEqual(zhou["actions"][2]["label"], "已完成")
                 self.assertTrue(zhou["actions"][-1].get("supports_note"))
 
                 # 1. Snooze stays in info/digest across re-sync (no snap-back to todo)
@@ -1746,6 +2074,37 @@ class SecretaryV4Tests(unittest.TestCase):
                 self.assertEqual(rst["matter"]["dismiss_note"], "")
                 fp_row2 = db.execute("SELECT status FROM feishu_proxy_items WHERE id='fp_ign_1'").fetchone()
                 self.assertEqual(fp_row2["status"], "pending")
+
+                # 4. Mark done resolves underlying feishu_item, archives with distinct 'manual_done' («已完成») tag,
+                #    persists across re-sync, and supports 1-click restore_matter back to todo/decision
+                done_res = sp.execute_matter_action(
+                    db,
+                    zhou["id"],
+                    {"action": "mark_done", "revision": rst["matter"]["revision"]},
+                    store_root=store.root,
+                )
+                self.assertEqual(done_res["matter"]["bucket"], "archived")
+                self.assertEqual(done_res["verify_source"], sp.VERIFY_SOURCE_MANUAL_DONE)
+                self.assertEqual(done_res["matter"]["verify_label"], "已完成")
+                fp_row3 = db.execute("SELECT status FROM feishu_proxy_items WHERE id='fp_ign_1'").fetchone()
+                self.assertEqual(fp_row3["status"], "resolved")
+
+                ws_done = sp.build_workspace(db, line="personal", tab="todo", sync=True)
+                self.assertFalse(any(m["id"] == zhou["id"] for m in ws_done["matters"]))
+                arch_done = next(m for m in ws_done["archived_matters"] if m["id"] == zhou["id"])
+                self.assertEqual(arch_done["verify_source"], "manual_done")
+                self.assertEqual(arch_done["verify_label"], "已完成")
+
+                rst_done = sp.execute_matter_action(
+                    db,
+                    zhou["id"],
+                    {"action": "restore_matter", "revision": arch_done["revision"]},
+                )
+                self.assertEqual(rst_done["matter"]["bucket"], "todo")
+                self.assertEqual(rst_done["matter"]["sub_bucket"], "decision")
+                self.assertEqual(rst_done["matter"]["verify_source"], "")
+                fp_row4 = db.execute("SELECT status FROM feishu_proxy_items WHERE id='fp_ign_1'").fetchone()
+                self.assertEqual(fp_row4["status"], "pending")
 
     def test_workspace_unified_all_tab_priority_order_and_sub_filter(self):
         """tab='all' merges todo + tracking in urgency order, excludes info, and supports sub filters."""
@@ -1823,10 +2182,10 @@ class SecretaryV4Tests(unittest.TestCase):
             store = Store(tmp)
             with store.tx() as db:
                 ts = now()
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 tid1 = create_candidate(
                     db,
-                    {"line": "demo", "title": long_prompt[:80], "body": long_prompt},
+                    {"line": "vmeg", "title": long_prompt[:80], "body": long_prompt},
                     "手动",
                     "seed-preview-title-1",
                 )
@@ -1835,7 +2194,7 @@ class SecretaryV4Tests(unittest.TestCase):
 
                 tid2 = create_candidate(
                     db,
-                    {"line": "demo", "title": long_prompt[:80], "body": long_prompt},
+                    {"line": "vmeg", "title": long_prompt[:80], "body": long_prompt},
                     "手动",
                     "seed-preview-title-2",
                 )
@@ -1848,7 +2207,7 @@ class SecretaryV4Tests(unittest.TestCase):
                     "UPDATE bot_matters SET title=? WHERE source_fingerprint=?",
                     ("自定义短标题…", f"task:{tid2}"),
                 )
-                ws = sp.build_workspace(db, line="demo", tab="all", sync=False)
+                ws = sp.build_workspace(db, line="vmeg", tab="all", sync=False)
                 by_fp = {m.get("source_fingerprint"): m for m in ws["matters"]}
                 m1 = by_fp.get(f"task:{tid1}")
                 m2 = by_fp.get(f"task:{tid2}")
@@ -1863,10 +2222,10 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 tid = create_candidate(
                     db,
-                    {"line": "demo", "title": "多阶段节点暂停一致性测试", "body": "验证节点暂停与任务停止对齐", "flow": "build"},
+                    {"line": "vmeg", "title": "多阶段节点暂停一致性测试", "body": "验证节点暂停与任务停止对齐", "flow": "build"},
                     "手动",
                     "seed-node-pause-sync",
                 )
@@ -1877,7 +2236,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 )
                 mat = ss.upsert_matter(
                     db,
-                    line="demo",
+                    line="vmeg",
                     bucket="tracking",
                     sub_bucket="running",
                     title="多阶段节点暂停一致性测试",
@@ -1935,10 +2294,10 @@ class SecretaryV4Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(tmp)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 tid = create_candidate(
                     db,
-                    {"line": "demo", "title": "底部停止同步DAG暂停标签", "body": "验证 stoptask 后节点状态与进度标签为已暂停", "flow": "build"},
+                    {"line": "vmeg", "title": "底部停止同步DAG暂停标签", "body": "验证 stoptask 后节点状态与进度标签为已暂停", "flow": "build"},
                     "手动",
                     "seed-stoptask-dag-paused",
                 )
@@ -1949,7 +2308,7 @@ class SecretaryV4Tests(unittest.TestCase):
                 )
                 mat = ss.upsert_matter(
                     db,
-                    line="demo",
+                    line="vmeg",
                     bucket="tracking",
                     sub_bucket="running",
                     title="底部停止同步DAG暂停标签",
@@ -1978,60 +2337,62 @@ class SecretaryV4Tests(unittest.TestCase):
             stamp = now()
             with store.tx() as db:
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', '个人工作')")
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
 
-                # Older (>24h) completed tasks on demo-core (one direct_qa, one routine implicit, one strict high-risk, one pre-acked)
-                t_old_qa = create_candidate(db, {"line": "demo-core", "title": "老问答：国旗资源在哪里", "body": "请问国旗图标放哪", "flow": "quick"})
+                # Older (>24h) completed tasks on vmeg-core (one direct_qa, one routine implicit, one strict high-risk, one pre-acked)
+                t_old_qa = create_candidate(db, {"line": "vmeg-core", "title": "老问答：国旗资源在哪里", "body": "请问国旗图标放哪", "flow": "quick"})
                 confirm(db, [{"id": t_old_qa, "version": 1}])
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 48 * 3600, t_old_qa))
                 db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_old_qa, "位于 public/flags 目录。", "", stamp - 48 * 3600))
 
-                t_old_impl = create_candidate(db, {"line": "demo-core", "title": "白名单配置调整", "body": "给韩国用户配置年包白名单", "flow": "build"})
+                t_old_impl = create_candidate(db, {"line": "vmeg-core", "title": "白名单配置调整", "body": "给韩国用户配置年包白名单", "flow": "build"})
                 confirm(db, [{"id": t_old_impl, "version": 1}])
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 72 * 3600, t_old_impl))
                 db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_old_impl, "已完成白名单配置。", "", stamp - 72 * 3600))
 
-                t_old_hr = create_candidate(db, {"line": "demo-core", "title": "旧版正式上线发布", "body": "发布生产环境", "flow": "build"})
+                t_old_hr = create_candidate(db, {"line": "vmeg-core", "title": "旧版正式上线发布", "body": "发布生产环境", "flow": "build"})
                 confirm(db, [{"id": t_old_hr, "version": 1}])
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 96 * 3600, t_old_hr))
                 db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_old_hr, "已完成生产发布。", "", stamp - 96 * 3600))
 
-                t_acked = create_candidate(db, {"line": "demo-core", "title": "主工作台已确认的历史任务", "body": "修复导出编码", "flow": "build"})
+                t_acked = create_candidate(db, {"line": "vmeg-core", "title": "主工作台已确认的历史任务", "body": "修复导出编码", "flow": "build"})
                 confirm(db, [{"id": t_acked, "version": 1}])
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 30 * 3600, t_acked))
                 db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_acked, "已修复导出编码。", "", stamp - 30 * 3600))
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{t_acked}", str(stamp - 29 * 3600)))
 
                 # Hidden/archived task must stay excluded
-                t_hidden = create_candidate(db, {"line": "demo-core", "title": "已手动归档隐藏的任务", "body": "无需展示", "flow": "build"})
+                t_hidden = create_candidate(db, {"line": "vmeg-core", "title": "已手动归档隐藏的任务", "body": "无需展示", "flow": "build"})
                 confirm(db, [{"id": t_hidden, "version": 1}])
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 12 * 3600, t_hidden))
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"archive:task:{t_hidden}", str(stamp - 10 * 3600)))
 
-                # Pure chat thread on demo-core must NOT appear in archived_matters
-                agent_core.create_thread(db, line="demo-core", title="纯闲聊会话不应进任务历史", store_root=store.root, include_briefing=False)
+                # Pure chat thread on vmeg-core must NOT appear in archived_matters
+                agent_core.create_thread(db, line="vmeg-core", title="纯闲聊会话不应进任务历史", store_root=store.root, include_briefing=False)
 
-                # Busy sibling line with 65 done tasks to verify per-line ranking does not crowd out demo-core
+                # Busy sibling line with 65 done tasks to verify per-line ranking does not crowd out vmeg-core
                 for idx in range(65):
                     bt = create_candidate(db, {"line": "veeco", "title": f"veeco 迭代任务 {idx}", "body": "局部优化", "flow": "build"})
                     confirm(db, [{"id": bt, "version": 1}])
                     db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 4 * 3600 - idx * 60, bt))
                     db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (bt, "已完成。", "", stamp - 4 * 3600 - idx * 60))
 
-                ws_vmeg = sp.build_workspace(db, line="demo-core", tab="all", sync=True)
+                ws_vmeg = sp.build_workspace(db, line="vmeg-core", tab="all", sync=True)
                 ws_all = sp.build_workspace(db, line="", tab="all", sync=False)
 
-            # Older strict high-risk task (>24h) must NOT inflate 待验收; all 4 visible demo-core done tasks appear in history
+            # Older strict high-risk task (>24h) must NOT inflate 待验收; all 4 visible vmeg-core done tasks appear in history
             self.assertEqual(ws_vmeg["counts"]["todo_verify"], 0)
-            demo_fps = {m["source_fingerprint"] for m in ws_vmeg["archived_matters"]}
-            self.assertEqual(demo_fps, {f"task:{t_old_qa}", f"task:{t_old_impl}", f"task:{t_old_hr}", f"task:{t_acked}"})
-            self.assertNotIn(f"task:{t_hidden}", demo_fps)
-            demo_titles = [m["title"] for m in ws_vmeg["archived_matters"]]
-            self.assertFalse(any("纯闲聊会话" in t for t in demo_titles))
-            # All-lines payload caps cleanly at 80 and includes demo-core's backfilled items as well
-            self.assertGreaterEqual(len(ws_all["archived_matters"]), 60)
-            self.assertLessEqual(len(ws_all["archived_matters"]), 80)
+            vmeg_fps = {m["source_fingerprint"] for m in ws_vmeg["archived_matters"]}
+            self.assertEqual(vmeg_fps, {f"task:{t_old_qa}", f"task:{t_old_impl}", f"task:{t_old_hr}", f"task:{t_acked}"})
+            self.assertNotIn(f"task:{t_hidden}", vmeg_fps)
+            vmeg_titles = [m["title"] for m in ws_vmeg["archived_matters"]]
+            self.assertFalse(any("纯闲聊会话" in t for t in vmeg_titles))
+            # All-lines payload keeps newest 20 (<24h) in «近期完成» and overflows the remaining 40+4 items into archived_matters
+            self.assertEqual(ws_all["counts"]["todo_recent_done"], 20)
+            self.assertGreaterEqual(len(ws_all["archived_matters"]), 40)
+            self.assertGreaterEqual(len(ws_all["archived_matters"]) + ws_all["counts"]["todo_recent_done"], 60)
+            self.assertLessEqual(len(ws_all["archived_matters"]), 120)
 
 
 if __name__ == "__main__":

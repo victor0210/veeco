@@ -4453,7 +4453,7 @@ def main():
               return res.id;
             }""")
             long_table_md = (
-                "**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、Demo）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`（结束标记验证）。\n\n"
+                "**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、VMEG）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`（结束标记验证）。\n\n"
                 "### 前两页产品全量清单\n\n"
                 "| 页/位次 | 产品名称 | 展示域名与路径 (`<cite>`) | 类型 | 核心定位（据页面摘要/评分） |\n"
                 "|---|---|---|---|---|\n"

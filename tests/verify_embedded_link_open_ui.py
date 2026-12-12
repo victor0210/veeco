@@ -219,7 +219,7 @@ def main() -> int:
 
                     # Inject test link fixture inside main content area (mirrors real Markdown .md-link / .md-code-link + exemptions)
                     url1 = "https://account.apple.com/"
-                    url2 = "https://docs.example.com/"
+                    url2 = "https://www.vmeg.ai/"
                     page.evaluate(
                         """([u1, u2]) => {
                             const host = document.createElement('div');
@@ -238,7 +238,7 @@ def main() -> int:
                                 host.appendChild(document.createTextNode(' '));
                             };
                             mk('tMdLink', 'md-link', u1, 'account.apple.com');
-                            mk('tMdCodeLink', 'md-code-link', u2, 'https://docs.example.com/');
+                            mk('tMdCodeLink', 'md-code-link', u2, 'https://www.vmeg.ai/');
                             mk('tDlAttrLink', 'md-link', 'https://example.com/file.zip', 'download-attr', { download: 'file.zip' });
                             mk('tDlQueryLink', 'md-link', '/api/attachments/a1?download=1', 'download-query');
                             mk('tMailtoLink', 'md-link', 'mailto:hello@veeco.ai', 'mailto');

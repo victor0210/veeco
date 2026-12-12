@@ -114,37 +114,49 @@ struct GoalsView: View {
 
     var body: some View {
         List {
-            if store.state.goals.isEmpty {
+            if store.scopedGoals.isEmpty {
                 ContentUnavailableView {
-                    Label("暂无长期目标", systemImage: "flag")
+                    Label("暂无专项与里程碑", systemImage: "flag")
                 } description: {
-                    Text("将跨阶段项目设为长期目标后，可在此随时追踪里程碑进度。")
+                    Text("将跨阶段工作立为专项后，可在此随时追踪里程碑进度与验收状态。")
                 }
                 .listRowBackground(Color.clear)
             } else {
-                ForEach(store.state.goals) { goal in
+                ForEach(store.scopedGoals) { goal in
+                    let pct = goal.effectiveProgress
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(goal.title)
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             StatusPill(
-                                text: goalStatusLabel(goal.status),
-                                tone: goal.status == "blocked" ? .danger : (goal.status == "done" ? .ok : .info)
+                                text: goal.statusDisplayLabel,
+                                tone: goal.statusTone
                             )
                         }
                         if !goal.summary.isEmpty {
-                            Text(goal.summary)
+                            Text(TextClean.markdownPreview(goal.summary, maxLength: 140))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
                         }
                         HStack(spacing: 10) {
-                            ProgressView(value: Double(min(100, max(0, goal.progress))), total: 100)
-                                .tint(.primary)
-                            Text(goal.totalTasks > 0 ? "\(goal.doneTasks)/\(goal.totalTasks)" : "\(goal.progress)%")
+                            ProgressView(value: Double(pct), total: 100)
+                                .tint(pct >= 100 ? VeecoPalette.ok : .primary)
+                            Text(goal.totalTasks > 0 ? "\(goal.doneTasks)/\(goal.totalTasks) · \(pct)%" : "\(pct)%")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text(store.lineName(for: goal.line))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                            if goal.updated > 0 {
+                                Text(TextClean.relativeTime(from: goal.updated))
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                     }
                     .padding(.vertical, 4)
@@ -152,19 +164,9 @@ struct GoalsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("长期目标")
+        .navigationTitle("专项与里程碑")
         .navigationBarTitleDisplayMode(.inline)
         .veecoRefreshable { await store.pullToRefresh() }
-    }
-
-    private func goalStatusLabel(_ status: String) -> String {
-        switch status {
-        case "active", "running": return "推进中"
-        case "blocked": return "受阻"
-        case "review": return "待审阅"
-        case "done": return "已完成"
-        default: return status
-        }
     }
 }
 
@@ -263,7 +265,7 @@ struct KnowledgeView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("知识库与经验")
+        .navigationTitle("上下文与知识库")
         .navigationBarTitleDisplayMode(.inline)
         .veecoRefreshable { await store.pullToRefresh() }
     }

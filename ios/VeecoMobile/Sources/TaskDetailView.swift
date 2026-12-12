@@ -313,11 +313,20 @@ struct TaskDetailView: View {
         }
         .task(id: taskID) {
             if detail?.id != taskID {
-                detail = nil
-                isLoading = true
                 errorMessage = ""
                 followupAgent = ""
                 followupModelParams = ModelParams()
+                if let cached = store.cachedTaskDetail(for: taskID) {
+                    detail = cached
+                    isLoading = false
+                    if !cached.agent.isEmpty {
+                        followupAgent = cached.agent
+                        followupModelParams = cached.modelParams
+                    }
+                } else {
+                    detail = nil
+                    isLoading = true
+                }
             }
             hasScrolledInitially = false
             visibleHistoryLimit = 40
@@ -1381,8 +1390,19 @@ struct TaskDetailView: View {
 
     private func loadDetail() async {
         do {
-            let loaded = try await store.api.fetchTaskDetail(id: taskID)
+            let condETag = (detail?.id == taskID) ? store.cachedTaskDetailETag(for: taskID) : nil
+            let res = try await store.api.fetchTaskDetailResult(id: taskID, etag: condETag)
+            if res.notModified {
+                errorMessage = ""
+                isLoading = false
+                return
+            }
+            guard let loaded = res.detail else {
+                isLoading = false
+                return
+            }
             detail = loaded
+            store.cacheTaskDetail(loaded, etag: res.etag)
             errorMessage = ""
             if followupAgent.isEmpty && !loaded.agent.isEmpty {
                 followupAgent = loaded.agent

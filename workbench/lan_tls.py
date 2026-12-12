@@ -27,6 +27,20 @@ class _ReuseThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def process_request_thread(self, request, client_address):
+        if isinstance(request, ssl.SSLSocket):
+            try:
+                request.settimeout(10.0)
+                request.do_handshake()
+                request.settimeout(None)
+            except (ssl.SSLError, OSError):
+                try:
+                    self.shutdown_request(request)
+                except OSError:
+                    pass
+                return
+        super().process_request_thread(request, client_address)
+
 
 def is_valid_lan_ip(addr: str) -> bool:
     try:
@@ -197,7 +211,7 @@ def start_lan_https_thread(
         return None, "", "无可用局域网 IP"
     try:
         server = _ReuseThreadingHTTPServer(("0.0.0.0", int(port)), handler_cls)
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     except OSError as exc:
         return None, "", f"端口 {port} 启动失败：{exc}"
     url = f"https://{ip}:{int(port)}"

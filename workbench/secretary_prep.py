@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import agent_core, feishu_proxy, my_workflows, secretary_autonomy as sa, secretary_graph as sg, secretary_store as ss, team, work_tracks
+from . import agent_core, feishu_proxy, goals_plans, my_workflows, secretary_autonomy as sa, secretary_graph as sg, secretary_store as ss, team, work_tracks
 from .secretary_store import maybe_one as one
 from .store import Problem, confirm, create_candidate, meta_prefix_rows, now, pack, rows, uid
 
@@ -83,7 +83,7 @@ def _strip_raw_noise(raw: str) -> str:
             return " "
         return lbl
 
-    s = re.sub(r"^\s*(?:邮箱助手|系统通知|飞书机器人|告警助手|(?:[A-Za-z][A-Za-z0-9_-]*\s*)?项目总管)[:：·]+\s*", "", s, flags=re.I)
+    s = re.sub(r"^\s*(?:邮箱助手|系统通知|飞书机器人|告警助手|Vmeg\s*项目总管)[:：·]+\s*", "", s, flags=re.I)
     s = _MD_LINK_RE.sub(_md_repl, s)
     s = _BROKEN_LINK_PREFIX_RE.sub(" ", s)
     s = _URL_RE.sub(" ", s)
@@ -169,10 +169,16 @@ def _resolve_matter_preview_title(
     candidates: list[str] = []
     if src_id and src_id in cand_map:
         c = cand_map[src_id]
+        goal_title = str(m.get("goal_title") or "").strip()
         if c.get("body"):
             candidates.append(str(c["body"]))
         if c.get("title"):
-            candidates.append(str(c["title"]))
+            raw_ct = str(c["title"])
+            if goal_title:
+                stripped_ct = goals_plans.strip_goal_title_prefix(raw_ct, goal_title)
+                if stripped_ct and stripped_ct != raw_ct:
+                    candidates.append(stripped_ct)
+            candidates.append(raw_ct)
     digest = str(m.get("digest_md") or "").strip()
     if digest:
         digest_lead = re.sub(r"^(?:正在由\s+\S+\s+推进中|新任务草案待确认)[:：]\s*", "", digest)
@@ -277,12 +283,14 @@ def _line_name_map(db) -> dict[str, str]:
 
 
 VERIFY_SOURCE_MANUAL = "manual"
+VERIFY_SOURCE_MANUAL_DONE = "manual_done"
 VERIFY_SOURCE_SECRETARY_AUTO = "secretary_auto"
 VERIFY_SOURCE_IMPLICIT_PASS = "implicit_pass"
 VERIFY_SOURCE_DIRECT_QA = "direct_qa"
 VERIFY_SOURCE_IGNORED = "ignored"
 VERIFY_SOURCE_LABELS = {
     VERIFY_SOURCE_MANUAL: "手动验收",
+    VERIFY_SOURCE_MANUAL_DONE: "已完成",
     VERIFY_SOURCE_SECRETARY_AUTO: "智能验收",
     VERIFY_SOURCE_IMPLICIT_PASS: "默许通过",
     VERIFY_SOURCE_DIRECT_QA: "问答直出",
@@ -339,6 +347,8 @@ def normalize_verify_source(raw: str) -> str:
         return VERIFY_SOURCE_IMPLICIT_PASS
     if val in ("direct_qa", "qa", "quick_qa"):
         return VERIFY_SOURCE_DIRECT_QA
+    if val in ("manual_done", "mark_done", "done", "complete", "completed"):
+        return VERIFY_SOURCE_MANUAL_DONE
     if val in ("ignored", "ignore", "dismiss", "dismissed"):
         return VERIFY_SOURCE_IGNORED
     return VERIFY_SOURCE_MANUAL
@@ -438,15 +448,19 @@ def classify_done_task_verification(
     explicit_pinned: bool = False,
     policy_mode: str = "tier_a",
     changed_files_count: int = 0,
+    external: str = "",
 ) -> tuple[str, str, str]:
     """Classify a completed task under Veeco Bot verification policy (default Tier A).
 
     Returns `(disposition, reason_code, reason_label)`:
     - `strict_verify`: high-risk (Tier A) / pending manual verification / explicit request -> `todo/verify`
-    - `direct_qa`: pure Q&A / consultation / read-only progress lookup -> immediate `archived` (`问答直出`)
-    - `implicit_pass`: routine local task -> quiet `todo/recent_done` (unbadged), auto-archives on view or timeout (`默许通过`)
+    - `direct_qa`: pure Q&A / consultation / read-only progress lookup -> `todo/recent_done` buffer (`问答直出`), auto-archives on quota/timeout
+    - `implicit_pass`: routine local task -> quiet `todo/recent_done` buffer (`默许通过`), consumes unread reminder on view without vanishing, auto-archives on quota/timeout
     """
     mode = str(policy_mode or "tier_a").strip().lower()
+    ext = str(external or "").strip()
+    if ext.startswith("goal:") and ext.endswith(":final_review"):
+        return ("strict_verify", "goal_final_review", "目标终验")
     req_text = f"{title}\n{body}\n{criteria}"
     if explicit_pinned or has_explicit_verify_request(req_text):
         return ("strict_verify", "explicit", "要求验收")
@@ -622,6 +636,138 @@ def _explicit_verify_sets(db) -> tuple[set[str], set[str]]:
     return t_ids, m_ids
 
 
+_ACTIVE_RESEARCH_TASK_STATUSES = frozenset({"queued", "running", "waiting", "blocked", "publishing", "remote"})
+_ALERT_COVERAGE_META_PREFIX = "alert_research_covered:"
+
+
+def _alert_coverage_key(line_id: str, fp: str) -> str:
+    clean_fp = str(fp or "").strip()
+    if not clean_fp:
+        return ""
+    return f"{_ALERT_COVERAGE_META_PREFIX}{str(line_id or '').strip()}:{clean_fp}"
+
+
+def _write_alert_research_coverage(
+    db,
+    line_id: str,
+    fp: str,
+    *,
+    task_id: str,
+    matter_id: str = "",
+    covered_until: int = 0,
+) -> dict[str, Any]:
+    key = _alert_coverage_key(line_id, fp)
+    prev_row = one(db, "SELECT value FROM meta WHERE key=?", (key,)) if key else None
+    prev = ss.json_loads(prev_row["value"], {}) if prev_row else {}
+    if not isinstance(prev, dict):
+        prev = {}
+    next_ts = max(int(covered_until or 0), int(prev.get("covered_until") or 0))
+    record = {
+        "task_id": str(task_id or ""),
+        "matter_id": str(matter_id or prev.get("matter_id") or ""),
+        "covered_until": next_ts,
+    }
+    if key:
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, pack(record)))
+    return record
+
+
+def _record_alert_research_coverage(
+    db,
+    mat: dict[str, Any],
+    task_id: str,
+    stamp: int,
+) -> dict[str, Any] | None:
+    line_id = str(mat.get("line") or "").strip()
+    fp = str(mat.get("source_fingerprint") or "").strip()
+    if not fp or fp.startswith(("task:", "cand:", "track:", "team:")):
+        item = one(
+            db,
+            """SELECT i.* FROM bot_matter_links l
+               JOIN feishu_proxy_items i ON i.id = l.source_id
+               WHERE l.matter_id = ? AND l.source_kind = 'feishu_item'
+               ORDER BY i.updated_at DESC LIMIT 1""",
+            (mat["id"],),
+        )
+        if not item:
+            return None
+        fp_i, is_alert = _compute_feishu_fingerprint(dict(item))
+        if not is_alert or not fp_i:
+            return None
+        fp = fp_i
+        line_id = str(item.get("target_line_id") or line_id).strip()
+    mx_row = one(
+        db,
+        """SELECT MAX(i.updated_at) AS mx FROM bot_matter_links l
+           JOIN feishu_proxy_items i ON i.id = l.source_id
+           WHERE l.matter_id = ? AND l.source_kind = 'feishu_item'""",
+        (mat["id"],),
+    )
+    covered_until = max(int(stamp or 0), int((mx_row or {}).get("mx") or 0))
+    return _write_alert_research_coverage(
+        db,
+        line_id,
+        fp,
+        task_id=task_id,
+        matter_id=str(mat["id"]),
+        covered_until=covered_until,
+    )
+
+
+def _load_alert_research_coverage_map(db) -> dict[tuple[str, str], dict[str, Any]]:
+    cov_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in meta_prefix_rows(db, _ALERT_COVERAGE_META_PREFIX):
+        key = str(r.get("key") or "")
+        rest = key[len(_ALERT_COVERAGE_META_PREFIX):]
+        line_id, sep, fp = rest.rpartition(":")
+        if not sep or not fp:
+            continue
+        parsed = ss.json_loads(r.get("value"), {})
+        if isinstance(parsed, dict) and parsed.get("task_id"):
+            cov_map[(line_id, fp)] = parsed
+    # Backfill legacy & unrecorded alert-research tasks (pre-fbc6d4e `task` links and `research_task` links).
+    try:
+        legacy_rows = rows(
+            db,
+            """SELECT l.matter_id, l.source_kind, t.id AS task_id, t.status, t.created, t.updated
+               FROM bot_matter_links l
+               JOIN tasks t ON t.id = l.source_id
+               JOIN candidates c ON c.id = t.id
+               WHERE l.source_kind = 'research_task'
+                  OR (l.source_kind = 'task' AND c.source = 'veeco-secretary' AND c.external LIKE 'sec:%')
+               ORDER BY t.created DESC""",
+        )
+    except Exception:
+        legacy_rows = []
+    for row in legacy_rows:
+        item = one(
+            db,
+            """SELECT i.* FROM bot_matter_links lf
+               JOIN feishu_proxy_items i ON i.id = lf.source_id
+               WHERE lf.matter_id = ? AND lf.source_kind = 'feishu_item'
+               ORDER BY i.updated_at DESC LIMIT 1""",
+            (row["matter_id"],),
+        )
+        if not item:
+            continue
+        fp_i, is_alert_i = _compute_feishu_fingerprint(dict(item))
+        if not is_alert_i or not fp_i:
+            continue
+        lid_i = str(item.get("target_line_id") or "").strip()
+        if (lid_i, fp_i) in cov_map:
+            continue
+        cov_ts = max(int(row.get("updated") or 0), int(row.get("created") or 0), int(item.get("updated_at") or 0))
+        cov_map[(lid_i, fp_i)] = _write_alert_research_coverage(
+            db,
+            lid_i,
+            fp_i,
+            task_id=str(row["task_id"]),
+            matter_id=str(row["matter_id"]),
+            covered_until=cov_ts,
+        )
+    return cov_map
+
+
 def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> None:
     try:
         human_rows = rows(
@@ -648,8 +794,49 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
         cluster_flags[key] = is_alert
 
     _QUESTION_REQ_RE = re.compile(r"[?？]|(?:请问|能不能|有没有|帮忙|有空|确认一下|帮我|合了没|合并了没|看一下|看下)", re.I)
+    alert_cov_map = _load_alert_research_coverage_map(db)
 
     for (line_id, fp), group in clusters.items():
+        is_alert = cluster_flags[(line_id, fp)]
+        cov_cutoff = 0
+        if is_alert:
+            cov = alert_cov_map.get((line_id, fp))
+            if cov and cov.get("task_id"):
+                cov_tid = str(cov["task_id"])
+                t_cov = one(db, "SELECT id, status, created, updated FROM tasks WHERE id=?", (cov_tid,))
+                t_cov_st = str((t_cov or {}).get("status") or "")
+                if t_cov and t_cov_st in _ACTIVE_RESEARCH_TASK_STATUSES:
+                    newest_cov_ts = max(int(x.get("updated_at") or 0) for x in group)
+                    _write_alert_research_coverage(
+                        db,
+                        line_id,
+                        fp,
+                        task_id=cov_tid,
+                        matter_id=str(cov.get("matter_id") or ""),
+                        covered_until=max(int(cov.get("covered_until") or 0), newest_cov_ts),
+                    )
+                    stale_alert = ss.find_matter_by_fingerprint(db, line_id, fp)
+                    if stale_alert and stale_alert.get("bucket") != "archived":
+                        db.execute(
+                            "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', actions_json=?, revision=revision+1, updated_at=? WHERE id=?",
+                            (pack([{"id": "open_task", "label": "查看排查任务", "style": "primary", "task_id": cov_tid}]), cur_ts, stale_alert["id"]),
+                        )
+                    continue
+                cov_cutoff = max(
+                    int(cov.get("covered_until") or 0),
+                    int((t_cov or {}).get("updated") or 0),
+                    int((t_cov or {}).get("created") or 0),
+                )
+                group = [x for x in group if int(x.get("updated_at") or 0) > cov_cutoff]
+                if not group:
+                    stale_alert = ss.find_matter_by_fingerprint(db, line_id, fp)
+                    if stale_alert and stale_alert.get("bucket") != "archived":
+                        db.execute(
+                            "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
+                            (cur_ts, stale_alert["id"]),
+                        )
+                    continue
+
         # Pick the richest lead item (prefer explicit reply draft / key points / direct question over casual side-comments)
         def _lead_rank(x: dict[str, Any]) -> tuple[int, int, int, int, int]:
             x_sr = ss.json_loads(x.get("self_review_json"), {})
@@ -664,7 +851,6 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
 
         lead = max(group, key=_lead_rank)
         newest_ts = max(int(x.get("updated_at") or cur_ts) for x in group)
-        is_alert = cluster_flags[(line_id, fp)]
         is_bot = _is_alert_or_bot_item(lead)
         sr = ss.json_loads(lead.get("self_review_json"), {})
         sender = _extract_feishu_sender(lead, sr)
@@ -742,7 +928,8 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
             )
             actions = [
                 {"id": "assign_research", "label": "派 Agent 只读排查", "style": "primary"},
-                {"id": "snooze", "label": "暂时挂起", "style": "secondary"},
+                {"id": "mark_done", "label": "已完成", "style": "secondary"},
+                {"id": "snooze", "label": "暂时挂起", "style": "ghost"},
                 {"id": "ignore", "label": "忽略", "style": "ghost", "supports_note": True},
                 {"id": "mute_similar", "label": "静默此类", "style": "ghost"},
             ]
@@ -753,7 +940,8 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
             )
             actions = [
                 {"id": "assign_research", "label": "先只读查上下文", "style": "primary"},
-                {"id": "snooze", "label": "暂时挂起", "style": "secondary"},
+                {"id": "mark_done", "label": "已完成", "style": "secondary"},
+                {"id": "snooze", "label": "暂时挂起", "style": "ghost"},
                 {"id": "ignore", "label": "忽略", "style": "ghost", "supports_note": True},
             ]
         elif bucket == "info":
@@ -767,6 +955,7 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
                 )
             actions = [
                 {"id": "rescue", "label": "捞回待处理", "style": "secondary"},
+                {"id": "mark_done", "label": "已完成", "style": "secondary"},
                 {"id": "ignore", "label": "忽略", "style": "ghost", "supports_note": True},
             ]
         else:
@@ -793,8 +982,14 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
             if draft_body:
                 actions.append({"id": "send_feishu", "label": "发送回复", "style": "primary", "proxy_item_id": str(lead["id"]), "draft_body": draft_body})
             actions.append({"id": "assign_research", "label": "转任务跟进", "style": "primary" if (task_brief and not draft_body) else "secondary"})
+            actions.append({"id": "mark_done", "label": "已完成", "style": "secondary"})
             actions.append({"id": "snooze", "label": "暂时挂起", "style": "ghost"})
             actions.append({"id": "ignore", "label": "忽略", "style": "ghost", "supports_note": True})
+
+        if is_alert:
+            for action in actions:
+                if action["id"] == "assign_research":
+                    action["research_project"] = True
 
         chronological_group = sorted(group, key=lambda r: int(r.get("updated_at") or 0))
         evidence = [
@@ -812,9 +1007,19 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
         if not existing:
             for x in group:
                 cand_ex = ss.find_matter_by_link(db, "feishu_item", str(x["id"]))
+                if is_alert and cov_cutoff > 0 and cand_ex and cand_ex.get("bucket") == "archived":
+                    continue
                 if cand_ex and (not cand_ex.get("source_fingerprint") or cand_ex.get("source_fingerprint") == fp or not is_bot):
                     existing = cand_ex
                     break
+
+        if existing and is_alert:
+            # A workspace refresh must preserve the user's pending dispatch decision.
+            pending = next((a for a in existing["actions"] if a["id"] == "confirm_task"), None)
+            if pending and one(db, "SELECT id FROM candidates WHERE id=? AND status='pending'",
+                               (pending.get("candidate_id"),)):
+                actions = existing["actions"]
+                bucket, sub_bucket, meta = "todo", "decision", existing["one_line_meta"]
 
         mat = ss.upsert_matter(
             db,
@@ -833,6 +1038,13 @@ def _sync_feishu_items(db, filter_habits: list[dict[str, Any]], cur_ts: int) -> 
             updated_at=newest_ts,
             preserve_manual_bucket=True,
         )
+        if is_alert and cov_cutoff > 0:
+            db.execute(
+                """DELETE FROM bot_matter_links
+                   WHERE matter_id = ? AND source_kind = 'feishu_item'
+                     AND source_id IN (SELECT id FROM feishu_proxy_items WHERE updated_at <= ?)""",
+                (mat["id"], cov_cutoff),
+            )
         # Consolidate any stale split matters previously linked to individual feishu_items in this cluster
         group_ids = [str(x["id"]) for x in group]
         if group_ids:
@@ -865,15 +1077,31 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
     archived_tasks = _archived_set(db, "task")
     archived_cands = _archived_set(db, "candidate")
     acked_done = _acked_done_set(db)
+    goal_titles = {str(r["id"]): str(r["title"] or "").strip() for r in rows(db, "SELECT id, title FROM goals")}
 
     # 1. Pending candidates -> todo / decision
     for c in rows(db, "SELECT * FROM candidates WHERE status='pending' ORDER BY created DESC LIMIT 80"):
         cid = str(c["id"])
         if cid in archived_cands:
             continue
+        research_owner = ss.find_matter_by_link(db, "research_candidate", cid)
+        if research_owner and research_owner.get("bucket") != "archived":
+            stale_cand_mat = ss.find_matter_by_link(db, "candidate", cid) or ss.find_matter_by_fingerprint(
+                db, str(c.get("line") or ""), f"cand:{cid}"
+            )
+            if stale_cand_mat and stale_cand_mat["id"] != research_owner["id"] and stale_cand_mat.get("bucket") != "archived":
+                db.execute(
+                    "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
+                    (cur_ts, stale_cand_mat["id"]),
+                )
+            continue
         existing = ss.find_matter_by_link(db, "candidate", cid)
         c_line = str(c.get("line") or "")
-        title = clean_human_title(str(c.get("title") or "待确认任务"), max_len=44)
+        raw_c_title = str(c.get("title") or "待确认任务")
+        c_goal_title = goal_titles.get(str(c.get("goal") or "").strip(), "")
+        if c_goal_title:
+            raw_c_title = goals_plans.strip_goal_title_prefix(raw_c_title, c_goal_title)
+        title = clean_human_title(raw_c_title, max_len=44)
         body = str(c.get("body") or c.get("criteria") or "等待你确认后启动执行").strip()
         pri = 82 if str(c.get("priority") or "").lower() in ("urgent", "high") else 72
         sub = "urgent" if str(c.get("priority") or "").lower() == "urgent" else "decision"
@@ -889,7 +1117,8 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             evidence=[{"label": "任务草案", "detail": body[:240], "source_kind": "candidate", "source_id": cid}],
             actions=[
                 {"id": "confirm_task", "label": "确认并启动", "style": "primary", "candidate_id": cid, "version": int(c.get("version") or 1)},
-                {"id": "snooze", "label": "暂时挂起", "style": "secondary"},
+                {"id": "mark_done", "label": "已完成", "style": "secondary"},
+                {"id": "snooze", "label": "暂时挂起", "style": "ghost"},
                 {"id": "ignore", "label": "忽略", "style": "ghost", "supports_note": True},
             ],
             source_fingerprint=f"cand:{cid}",
@@ -915,7 +1144,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
     t_rows = rows(
         db,
         """WITH ranked_tasks AS (
-               SELECT t.id, t.line, c.title, c.body, c.criteria, c.flow, c.target, t.status, t.reason, c.agent, t.revision,
+               SELECT t.id, t.line, c.goal, c.external, c.title, c.body, c.criteria, c.flow, c.target, t.status, t.reason, c.agent, t.revision,
                       d.body AS delivery, t.created, t.updated,
                       COALESCE((SELECT MAX(tc.files_count) FROM task_turn_changes tc WHERE tc.task=t.id), 0) AS changed_files_count,
                       CASE WHEN t.status = 'done'
@@ -931,7 +1160,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                FROM tasks t JOIN candidates c ON c.id=t.id
                LEFT JOIN deliveries d ON d.task=t.id
            )
-           SELECT id, line, title, body, criteria, flow, target, status, reason, agent, revision,
+           SELECT id, line, goal, external, title, body, criteria, flow, target, status, reason, agent, revision,
                   delivery, created, updated, changed_files_count
            FROM ranked_tasks
            WHERE status != 'done'
@@ -939,13 +1168,56 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
            ORDER BY CASE WHEN status != 'done' THEN 0 ELSE 1 END ASC, done_rn ASC, updated DESC
            LIMIT 500""",
     )
+    goal_statuses: dict[str, str] = {}
+    goal_updated_at: dict[str, int] = {}
+    try:
+        from . import goals_plans as _gp_reconcile
+        _gp_reconcile.reconcile_verified_review_goals(db, stamp=cur_ts)
+    except Exception:
+        pass
+    try:
+        for gr in rows(db, "SELECT goal, status, updated FROM goal_specs"):
+            gid_k = str(gr["goal"])
+            goal_statuses[gid_k] = str(gr.get("status") or "")
+            goal_updated_at[gid_k] = int(gr.get("updated") or 0)
+    except Exception:
+        pass
     seen_tasks = _seen_task_map(db)
     explicit_tasks, explicit_matters = _explicit_verify_sets(db)
+    # Auto-clean leftover verify / recent_done task matters belonging to already-done or archived goals
+    # (even if older than the top-60 done_rn window), unless explicitly reopened after goal completion.
+    try:
+        stale_goal_mats = rows(
+            db,
+            """SELECT m.id, m.updated_at AS mat_updated, c.id AS task_id, gs.status AS goal_status, gs.updated AS goal_updated
+               FROM bot_matters m
+               JOIN candidates c ON m.source_fingerprint = ('task:' || c.id)
+               JOIN goal_specs gs ON gs.goal = c.goal
+               WHERE m.bucket != 'archived'
+                 AND m.sub_bucket IN ('verify', 'recent_done')
+                 AND gs.status IN ('done', 'archived')""",
+        )
+        for sm in stale_goal_mats:
+            sm_id = str(sm["id"])
+            sm_tid = str(sm["task_id"])
+            reopened_after_goal = (
+                (sm_tid in explicit_tasks or sm_id in explicit_matters)
+                and int(sm.get("mat_updated") or 0) > int(sm.get("goal_updated") or 0)
+            )
+            if not reopened_after_goal:
+                db.execute(
+                    "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
+                    (cur_ts, sm_id),
+                )
+                record_matter_verification(db, sm_id, source=VERIFY_SOURCE_MANUAL, task_ids=[sm_tid], stamp=cur_ts)
+    except Exception:
+        pass
     from . import bot_hub, smart_routing
     disp_map = smart_routing.task_dispatch_map(db)
     vp_cfg = (bot_hub.get_config(db).get("verify_policy") or {})
     vp_mode = str(vp_cfg.get("mode") or "tier_a").strip().lower()
-    vp_hours = int(vp_cfg.get("auto_archive_hours") or 2)
+    vp_hours = int(vp_cfg.get("auto_archive_hours") or 24)
+    max_recent_items = max(1, min(50, int(vp_cfg.get("max_recent_items") or 20)))
     auto_archive_secs = max(3600, vp_hours * 3600)
     # Tasks already nested as child nodes inside another active multi-node DAG matter
     # OR explicitly attached via `task_collab_parent` to an active parent task should not duplicate as standalone rows.
@@ -1004,7 +1276,11 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
 
         t_line = str(t.get("line") or "")
         reason = str(t.get("reason") or "")
-        title = clean_human_title(str(t.get("title") or "未命名任务"), max_len=44)
+        raw_t_title = str(t.get("title") or "未命名任务")
+        t_goal_title = goal_titles.get(str(t.get("goal") or "").strip(), "")
+        if t_goal_title:
+            raw_t_title = goals_plans.strip_goal_title_prefix(raw_t_title, t_goal_title)
+        title = clean_human_title(raw_t_title, max_len=44)
         ts = int(t.get("updated") or t.get("created") or cur_ts)
         delivery = str(t.get("delivery") or "").strip()
 
@@ -1013,8 +1289,11 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             deliv_clean = re.sub(r"\s+", " ", deliv_clean).strip()
             if tid in acked_done:
                 if existing:
-                    if existing["bucket"] != "archived":
-                        db.execute("UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', updated_at=? WHERE id=?", (ts, existing["id"]))
+                    if existing["bucket"] != "archived" or (t_goal_title and existing.get("title") != title):
+                        db.execute(
+                            "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', title=?, one_line_meta='', updated_at=? WHERE id=?",
+                            (title, ts, existing["id"]),
+                        )
                 else:
                     mat = ss.upsert_matter(
                         db,
@@ -1040,6 +1319,15 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             if existing and existing["bucket"] == "archived" and int(existing.get("updated_at") or 0) >= ts:
                 continue
             is_explicit_pinned = (tid in explicit_tasks) or bool(existing and str(existing.get("id") or "") in explicit_matters)
+            t_goal_id = str(t.get("goal") or "").strip()
+            if not is_explicit_pinned and t_goal_id and goal_statuses.get(t_goal_id) in ("done", "archived"):
+                if existing and existing["bucket"] != "archived":
+                    db.execute(
+                        "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', title=?, one_line_meta='', updated_at=? WHERE id=?",
+                        (title, cur_ts, existing["id"]),
+                    )
+                    record_matter_verification(db, existing["id"], source=VERIFY_SOURCE_MANUAL, task_ids=[tid], stamp=cur_ts)
+                continue
             disp_info = disp_map.get(tid) if isinstance(disp_map, dict) else None
             disposition, reason_code, reason_label = classify_done_task_verification(
                 title=str(t.get("title") or ""),
@@ -1052,38 +1340,19 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                 explicit_pinned=is_explicit_pinned,
                 policy_mode=vp_mode,
                 changed_files_count=int(t.get("changed_files_count") or 0),
+                external=str(t.get("external") or ""),
             )
 
-            # Class 1: Pure Q&A -> immediate archive («已完成 · 问答直出»), never inflates 待验收
-            if disposition == "direct_qa":
-                mat = ss.upsert_matter(
-                    db,
-                    matter_id=existing["id"] if existing else "",
-                    line=t_line,
-                    bucket="archived",
-                    sub_bucket="archived",
-                    title=title,
-                    one_line_meta="",
-                    digest_md=deliv_clean[:260] or "问答已直接回复。",
-                    evidence=[{"label": f"问答结果 · {t.get('agent') or 'Agent'}", "detail": deliv_clean[:280] or "已完成", "source_kind": "task", "source_id": tid}],
-                    actions=[
-                        {"id": "reject_rework", "label": "打回继续改", "style": "secondary", "task_id": tid},
-                    ],
-                    source_fingerprint=f"task:{tid}",
-                    priority_score=30,
-                    updated_at=ts,
-                    preserve_manual_bucket=False,
-                )
-                ss.link_source_to_matter(db, mat["id"], "task", tid)
-                record_matter_verification(db, mat["id"], source=VERIFY_SOURCE_DIRECT_QA, task_ids=[tid], stamp=ts)
-                continue
-
-            # Class 2: Routine local iteration -> implicit pass (unbadged «近期交付», auto-archives on view or after N hours)
-            if disposition == "implicit_pass":
-                seen_ts = seen_tasks.get(tid, 0)
-                is_seen = seen_ts > 0 and seen_ts >= ts
+            # Class 1 & 2: Pure Q&A («问答直出») & Routine local delivery («默许通过»)
+            # Both enter the unbadged «近期完成» (`todo/recent_done`) quota buffer (up to `max_recent_items` within `vp_hours`),
+            # so consuming an unread notification on view dims the unread dot WITHOUT evicting the task from the right rail.
+            if disposition in ("direct_qa", "implicit_pass"):
+                is_qa = disposition == "direct_qa"
+                v_src = VERIFY_SOURCE_DIRECT_QA if is_qa else VERIFY_SOURCE_IMPLICIT_PASS
+                ev_prefix = "问答结果" if is_qa else "交付结果"
                 is_expired = (cur_ts - ts) >= auto_archive_secs
-                if is_seen or is_expired:
+                if is_expired:
+                    arch_fallback = "问答已直接回复。" if is_qa else "常规交付已默许通过并自动归档。"
                     mat = ss.upsert_matter(
                         db,
                         matter_id=existing["id"] if existing else "",
@@ -1092,20 +1361,21 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                         sub_bucket="archived",
                         title=title,
                         one_line_meta="",
-                        digest_md=deliv_clean[:260] or "常规交付已默许通过并自动归档。",
-                        evidence=[{"label": f"交付结果 · {t.get('agent') or 'Agent'}", "detail": deliv_clean[:280] or "已完成", "source_kind": "task", "source_id": tid}],
+                        digest_md=deliv_clean[:260] or arch_fallback,
+                        evidence=[{"label": f"{ev_prefix} · {t.get('agent') or 'Agent'}", "detail": deliv_clean[:280] or "已完成", "source_kind": "task", "source_id": tid}],
                         actions=[
                             {"id": "reject_rework", "label": "打回继续改", "style": "secondary", "task_id": tid},
                         ],
                         source_fingerprint=f"task:{tid}",
-                        priority_score=40,
+                        priority_score=30 if is_qa else 40,
                         updated_at=ts,
                         preserve_manual_bucket=False,
                     )
                     ss.link_source_to_matter(db, mat["id"], "task", tid)
                     verify_stamp = ts if (cur_ts - ts) > 24 * 3600 else cur_ts
-                    record_matter_verification(db, mat["id"], source=VERIFY_SOURCE_IMPLICIT_PASS, task_ids=[tid], stamp=verify_stamp)
+                    record_matter_verification(db, mat["id"], source=v_src, task_ids=[tid], stamp=verify_stamp)
                     continue
+                rd_tag = "问答直出" if is_qa else "默许通过"
                 mat = ss.upsert_matter(
                     db,
                     matter_id=existing["id"] if existing else "",
@@ -1114,19 +1384,21 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                     sub_bucket="recent_done",
                     title=title,
                     one_line_meta=_fmt_short_age(ts, cur_ts),
-                    digest_md=f"已完成交付（默许通过 · 看过或 {vp_hours}h 无追问自动归档）：\n\n{deliv_clean[:260] or '已完成交付，点击查看完整正文。'}",
-                    evidence=[{"label": f"交付结果 · {t.get('agent') or 'Agent'}", "detail": deliv_clean[:280] or "已完成", "source_kind": "task", "source_id": tid}],
+                    digest_md=f"已完成交付（{rd_tag} · 保留最近 {max_recent_items} 条 / {vp_hours}h 后自动归档）：\n\n{deliv_clean[:260] or '已完成交付，点击查看完整正文。'}",
+                    evidence=[{"label": f"{ev_prefix} · {t.get('agent') or 'Agent'}", "detail": deliv_clean[:280] or "已完成", "source_kind": "task", "source_id": tid}],
                     actions=[
                         {"id": "archive", "label": "立即归档", "style": "secondary", "task_id": tid},
                         {"id": "reopen_verify", "label": "移入待验收", "style": "secondary", "task_id": tid},
                         {"id": "reject_rework", "label": "打回继续改", "style": "secondary", "task_id": tid},
                     ],
                     source_fingerprint=f"task:{tid}",
-                    priority_score=40,
+                    priority_score=35 if is_qa else 40,
                     updated_at=ts,
                     preserve_manual_bucket=False,
                 )
                 ss.link_source_to_matter(db, mat["id"], "task", tid)
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{tid}", v_src))
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:matter:{mat['id']}", v_src))
                 continue
 
             # Class 3: Strict «待验收» (high_risk / pending_verify / explicit / policy_all)
@@ -1160,6 +1432,7 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
                 "high_risk": "【高风险】任务已完成交付，待你验收签字：",
                 "pending_verify": "【留尾待核验】交付中仍含待人工核验项，待你验收签字：",
                 "explicit": "【显式要求验收】任务已完成交付，待你验收签字：",
+                "goal_final_review": "【目标终验】终验核对已完成，验收通过后将自动标记目标达成：",
             }.get(reason_code, "任务已完成交付，待你验收签字：")
             mat = ss.upsert_matter(
                 db,
@@ -1208,6 +1481,13 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             actions = [
                 {"id": "open_task", "label": "打开完整会话", "style": "secondary", "task_id": tid},
             ]
+        elif st == "paused":
+            if existing and existing.get("bucket") != "archived":
+                db.execute(
+                    "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
+                    (ts, existing["id"]),
+                )
+            continue
         else:
             continue
 
@@ -1228,6 +1508,39 @@ def _sync_local_tasks_and_candidates(db, filter_habits: list[dict[str, Any]], cu
             preserve_manual_bucket=False,
         )
         ss.link_source_to_matter(db, mat["id"], "task", tid)
+
+    # Enforce «近期完成» (`todo/recent_done`) quota & window: keep up to `max_recent_items` (default 20)
+    # unpinned items within `auto_archive_secs` (default 24h); overflow/expired items slide into `archived`.
+    active_rd_rows = rows(
+        db,
+        """SELECT id, line, source_fingerprint, updated_at, created_at
+           FROM bot_matters
+           WHERE bucket='todo' AND sub_bucket='recent_done'
+           ORDER BY updated_at DESC, created_at DESC, id DESC""",
+    )
+    if active_rd_rows:
+        from . import store as _st_pins
+        pins_map = _st_pins.pin_map(db)
+        matter_vs, task_vs = _verify_source_maps(db)
+        kept_unpinned = 0
+        for om in active_rd_rows:
+            om_ts = int(om.get("updated_at") or om.get("created_at") or cur_ts)
+            is_pinned_rd = _resolve_matter_pinned_at(om, pins_map) > 0
+            if is_pinned_rd:
+                continue
+            is_expired_rd = (cur_ts - om_ts) >= auto_archive_secs
+            if not is_expired_rd and kept_unpinned < max_recent_items:
+                kept_unpinned += 1
+                continue
+            om_id = str(om["id"])
+            om_fp = str(om.get("source_fingerprint") or "")
+            om_tid = om_fp[5:].strip() if om_fp.startswith("task:") else ""
+            om_src = _resolve_matter_verify_source(om, matter_vs, task_vs) or VERIFY_SOURCE_IMPLICIT_PASS
+            db.execute(
+                "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
+                (om_ts, om_id),
+            )
+            record_matter_verification(db, om_id, source=om_src, task_ids=[om_tid] if om_tid else [], stamp=om_ts)
 
 
 def _archive_stale_track_matter(db, trk_id: str, cur_ts: int) -> None:
@@ -1834,7 +2147,7 @@ def _matter_search_status(m: dict[str, Any]) -> tuple[str, str]:
         if sub == "verify":
             return ("待验收", "ok")
         if sub == "recent_done":
-            return ("近期交付", "ok")
+            return ("近期完成", "ok")
         return ("待处理", "warn")
     if bucket == "tracking":
         if sub == "blocked":
@@ -1885,6 +2198,7 @@ def _evaluate_matter_search(
     digest_clean = _clean_search_prose(digest_raw, strip_boilerplate=False)
     digest_body = _clean_search_prose(digest_raw, strip_boilerplate=True)
     line_name = str(m.get("line_name") or "").strip()
+    goal_title = str(m.get("goal_title") or "").strip()
     verify_label = str(m.get("verify_label") or "").strip()
     dismiss_note = str(m.get("dismiss_note") or "").strip()
     node_texts = _matter_node_texts(m)
@@ -1893,6 +2207,7 @@ def _evaluate_matter_search(
     digest_l = digest_clean.lower()
     digest_body_l = digest_body.lower()
     line_l = line_name.lower()
+    goal_l = goal_title.lower()
     verify_l = f"{verify_label} {dismiss_note}".strip().lower()
     nodes_l = [x.lower() for x in node_texts]
 
@@ -1902,6 +2217,7 @@ def _evaluate_matter_search(
     digest_hits = 0
     node_hits = 0
     line_hits = 0
+    goal_hits = 0
     verify_hits = 0
     matched_node = ""
     title_hit_index = -1
@@ -1917,8 +2233,9 @@ def _evaluate_matter_search(
                     matched_node = node_texts[idx]
                 break
         in_line = tl in line_l
+        in_goal = bool(goal_l) and (tl in goal_l)
         in_verify = tl in verify_l
-        if not (in_title or in_digest or in_node or in_line or in_verify):
+        if not (in_title or in_digest or in_node or in_line or in_goal or in_verify):
             return None
         if in_title:
             title_hits += 1
@@ -1931,6 +2248,8 @@ def _evaluate_matter_search(
             node_hits += 1
         if in_line:
             line_hits += 1
+        if in_goal:
+            goal_hits += 1
         if in_verify:
             verify_hits += 1
 
@@ -1941,6 +2260,8 @@ def _evaluate_matter_search(
         fields.append("digest")
     if node_hits:
         fields.append("node")
+    if goal_hits:
+        fields.append("goal")
     if line_hits:
         fields.append("line")
     if verify_hits:
@@ -1959,6 +2280,8 @@ def _evaluate_matter_search(
         score += 15
     if node_hits > 0:
         score += 18
+    if goal_hits > 0:
+        score += 14
     if line_hits > 0 or verify_hits > 0:
         score += 8
     bucket = str(m.get("bucket") or "").strip().lower()
@@ -1976,9 +2299,15 @@ def _evaluate_matter_search(
     elif node_hits > 0 and matched_node:
         snippet = _extract_match_snippet(matched_node, terms, max_len=84, lead=20)
         snippet_source = "node"
+    elif goal_hits > 0 and goal_title and title_hits == 0:
+        snippet = goal_title
+        snippet_source = "goal"
     elif title_hits > 0 and digest_body and digest_body not in _SEARCH_GENERIC_DIGESTS and digest_body != title:
         snippet = _extract_match_snippet(digest_body, [], max_len=78)
         snippet_source = "preview"
+    elif goal_hits > 0 and goal_title:
+        snippet = goal_title
+        snippet_source = "goal"
     elif line_hits > 0 and line_name:
         snippet = f"工作线：{line_name}"
         snippet_source = "line"
@@ -2001,6 +2330,21 @@ def _evaluate_matter_search(
     return (score, match_info)
 
 
+def _resolve_matter_pinned_at(m: dict[str, Any], pins: dict[tuple[str, str], int]) -> int:
+    mid = str(m.get("id") or "").strip()
+    p_ts = int(pins.get(("matter", mid), 0) or 0) if mid else 0
+    fp = str(m.get("source_fingerprint") or "").strip()
+    if fp.startswith(("task:", "cand:")):
+        src_id = fp[5:].strip()
+        if src_id:
+            p_ts = max(
+                p_ts,
+                int(pins.get(("task", src_id), 0) or 0),
+                int(pins.get(("candidate", src_id), 0) or 0),
+            )
+    return p_ts
+
+
 def build_workspace(
     db,
     *,
@@ -2010,6 +2354,7 @@ def build_workspace(
     sub: str = "",
     query: str = "",
     sync: bool = True,
+    include_all_rules: bool = False,
 ) -> dict[str, Any]:
     """Build full Veeco Bot v4 left-rail + summary workspace payload."""
     if sync:
@@ -2028,10 +2373,12 @@ def build_workspace(
     line_names = _line_name_map(db)
     line_projects = _line_projects_map(db)
     matter_verify_sources, task_verify_sources = _verify_source_maps(db)
+    seen_tasks = _seen_task_map(db)
     dismiss_notes = _dismiss_note_map(db)
     hidden_tasks = _archived_set(db, "task")
     hidden_cands = _archived_set(db, "candidate")
     from . import line_routing, smart_routing, store as _st, task_todolist
+    pins = _st.pin_map(db)
     disp_map = smart_routing.task_dispatch_map(db)
     todo_map = task_todolist.todolists_map(db)
     routing_map = line_routing.routing_decisions_map(db)
@@ -2047,7 +2394,7 @@ def build_workspace(
         t_ph = ",".join("?" for _ in active_task_ids)
         for tr in rows(
             db,
-            f"SELECT t.id, c.flow, t.stage FROM tasks t LEFT JOIN candidates c ON c.id = t.id WHERE t.id IN ({t_ph})",
+            f"SELECT t.id, c.flow, t.stage, t.updated FROM tasks t LEFT JOIN candidates c ON c.id = t.id WHERE t.id IN ({t_ph})",
             tuple(active_task_ids),
         ):
             task_meta_map[str(tr["id"])] = dict(tr)
@@ -2066,6 +2413,7 @@ def build_workspace(
                 pass
     for m in all_active:
         lid = str(m.get("line") or "")
+        m["pinned_at"] = _resolve_matter_pinned_at(m, pins)
         m["line_name"] = line_names.get(lid, lid or "全局")
         proj = line_projects.get(lid) or {}
         m["line_root_path"] = proj.get("root_path") or ""
@@ -2107,6 +2455,14 @@ def build_workspace(
                     m["one_line_meta"] = f"{d_cnt}/{t_cnt}"
             elif not m.get("is_multi_task") and m.get("bucket") == "tracking" and m.get("one_line_meta") == "单任务":
                 m["one_line_meta"] = ""
+            if m.get("sub_bucket") == "recent_done":
+                ref_ts = int((tinfo or {}).get("updated") or m.get("updated_at") or m.get("created_at") or 0)
+                seen_ts = seen_tasks.get(tid_fp, 0)
+                m["is_seen"] = bool(seen_ts > 0 and seen_ts >= ref_ts)
+                v_src_rd = _resolve_matter_verify_source(m, matter_verify_sources, task_verify_sources) or VERIFY_SOURCE_IMPLICIT_PASS
+                m["verify_source"] = v_src_rd
+                m["verify_label"] = _verify_source_label(v_src_rd)
+                m["one_line_meta"] = _fmt_short_age(int(m.get("updated_at") or m.get("created_at") or cur_ts), cur_ts)
         elif fp.startswith("cand:"):
             cid_fp = fp[5:].strip()
             if cid_fp in routing_map:
@@ -2120,6 +2476,37 @@ def build_workspace(
         order_by_updated=True,
         limit=300 if clean_query else 120,
     )
+    if pins:
+        seen_arch_ids = {str(m["id"]) for m in raw_archived}
+        pinned_mids = [pid for (pkind, pid), pts in pins.items() if pkind == "matter" and pts > 0 and pid not in seen_arch_ids]
+        pinned_fps = [
+            f"{'task' if pkind == 'task' else 'cand'}:{pid}"
+            for (pkind, pid), pts in pins.items()
+            if pkind in ("task", "candidate") and pts > 0
+        ]
+        extra_clauses: list[str] = []
+        extra_params: list[Any] = []
+        if pinned_mids:
+            extra_clauses.append(f"id IN ({','.join('?' for _ in pinned_mids)})")
+            extra_params.extend(pinned_mids)
+        if pinned_fps:
+            extra_clauses.append(f"source_fingerprint IN ({','.join('?' for _ in pinned_fps)})")
+            extra_params.extend(pinned_fps)
+        if extra_clauses:
+            line_clause = " AND line=?" if clean_line else ""
+            if clean_line:
+                extra_params.append(clean_line)
+            for er in rows(
+                db,
+                f"SELECT * FROM bot_matters WHERE bucket='archived' AND ({' OR '.join(extra_clauses)}){line_clause} ORDER BY updated_at DESC",
+                tuple(extra_params),
+            ):
+                eid = str(er.get("id") or "")
+                if eid and eid not in seen_arch_ids:
+                    seen_arch_ids.add(eid)
+                    hydrated_er = ss.hydrate_matter(er)
+                    if hydrated_er:
+                        raw_archived.append(hydrated_er)
     archived_all: list[dict[str, Any]] = []
     if raw_archived:
         arch_ids = [str(m["id"]) for m in raw_archived]
@@ -2144,7 +2531,17 @@ def build_workspace(
             )
             if r.get("linked_task_id")
         }
+        handed_off_alert_ids = {
+            str(r["matter_id"])
+            for r in rows(
+                db,
+                f"SELECT DISTINCT matter_id FROM bot_matter_links WHERE matter_id IN ({ph}) AND source_kind = 'research_task'",
+                tuple(arch_ids),
+            )
+        }
         for m in raw_archived:
+            if str(m["id"]) in handed_off_alert_ids:
+                continue
             fp = str(m.get("source_fingerprint") or "")
             if fp.startswith("task:"):
                 fp_tid = fp[5:].strip()
@@ -2155,6 +2552,7 @@ def build_workspace(
             if fp.startswith("feishu:") and linked_counts.get(str(m["id"]), 0) == 0:
                 continue
             lid = str(m.get("line") or "")
+            m["pinned_at"] = _resolve_matter_pinned_at(m, pins)
             m["line_name"] = line_names.get(lid, lid or "全局")
             proj = line_projects.get(lid) or {}
             m["line_root_path"] = proj.get("root_path") or ""
@@ -2172,6 +2570,47 @@ def build_workspace(
             m["dismiss_at"] = int(dn.get("ts") or 0)
             m["one_line_meta"] = _fmt_short_age(int(m.get("updated_at") or m.get("created_at") or cur_ts), cur_ts)
             archived_all.append(m)
+        if any(int(m.get("pinned_at") or 0) > 0 for m in archived_all):
+            archived_all.sort(
+                key=lambda m: (
+                    0 if int(m.get("pinned_at") or 0) > 0 else 1,
+                    -int(m.get("pinned_at") or 0) if int(m.get("pinned_at") or 0) > 0 else 0,
+                    -int(m.get("updated_at") or m.get("created_at") or 0),
+                )
+            )
+
+    # Attach goal_id & goal_title and strip redundant goal prefix from display titles
+    all_src_ids = [
+        str(m.get("source_fingerprint") or "")[5:].strip()
+        for m in (*all_active, *archived_all)
+        if str(m.get("source_fingerprint") or "").startswith(("task:", "cand:"))
+    ]
+    all_src_ids = [sid for sid in dict.fromkeys(all_src_ids) if sid]
+    src_goal_map: dict[str, tuple[str, str]] = {}
+    if all_src_ids:
+        for idx in range(0, len(all_src_ids), 200):
+            chunk = all_src_ids[idx : idx + 200]
+            g_ph = ",".join("?" for _ in chunk)
+            for gr in rows(
+                db,
+                f"""SELECT c.id, c.goal, g.title AS goal_title
+                    FROM candidates c
+                    JOIN goals g ON g.id = c.goal
+                    WHERE c.id IN ({g_ph}) AND c.goal IS NOT NULL AND c.goal != ''""",
+                tuple(chunk),
+            ):
+                src_goal_map[str(gr["id"])] = (str(gr["goal"]), str(gr["goal_title"] or "").strip())
+    for m in (*all_active, *archived_all):
+        fp = str(m.get("source_fingerprint") or "")
+        if fp.startswith(("task:", "cand:")):
+            g_info = src_goal_map.get(fp[5:].strip())
+            if g_info:
+                gid_m, gtitle_m = g_info
+                m["goal_id"] = gid_m
+                m["goal_title"] = gtitle_m
+                stripped_m = goals_plans.strip_goal_title_prefix(str(m.get("title") or ""), gtitle_m)
+                if stripped_m and stripped_m != m.get("title"):
+                    m["title"] = stripped_m
 
     # Hydrate richer preview_title (up to 180 chars) for truncated task/candidate matters in one batch
     trunc_src_ids = [
@@ -2246,6 +2685,7 @@ def build_workspace(
         "todo_decision": sum(1 for m in todo_all if m["sub_bucket"] == "decision"),
         "todo_verify": sum(1 for m in todo_all if m["sub_bucket"] == "verify"),
         "todo_recent_done": len(todo_recent_done),
+        "todo_recent_done_unread": sum(1 for m in todo_recent_done if not m.get("is_seen")),
         "tracking": len(tracking_all),
         "tracking_blocked": tracking_blocked_count,
         "tracking_running": sum(1 for m in tracking_all if m["sub_bucket"] == "running"),
@@ -2256,6 +2696,7 @@ def build_workspace(
         "info_muted": sum(1 for m in info_all if m["sub_bucket"] == "muted"),
         "archived": len(archived_all),
         "archived_matched": len(archived_pool),
+        "pinned": sum(1 for m in (*todo_all, *tracking_all, *archived_all) if int(m.get("pinned_at") or 0) > 0),
     }
 
     # Filter for active tab + optional sub filter + search query
@@ -2295,7 +2736,10 @@ def build_workspace(
             [m for m in tab_pool if m["bucket"] == "tracking" and m["sub_bucket"] == "waiting_ext"],
             key=lambda m: (-int(m.get("created_at") or 0), str(m.get("id") or "")),
         )
-        recent_done_items = [m for m in tab_pool if m["bucket"] == "todo" and m["sub_bucket"] == "recent_done"]
+        recent_done_items = sorted(
+            [m for m in tab_pool if m["bucket"] == "todo" and m["sub_bucket"] == "recent_done"],
+            key=lambda m: (-int(m.get("updated_at") or m.get("created_at") or 0), str(m.get("id") or "")),
+        )
         tab_pool = (
             urgent_items
             + blocked_items
@@ -2314,14 +2758,18 @@ def build_workspace(
             {"id": "running", "label": "执行中", "tone": "active", "items": running_items},
             {"id": "followup", "label": "未竟追踪", "tone": "neutral", "items": followup_items},
             {"id": "waiting_ext", "label": "等外部回复", "tone": "muted", "items": waiting_items},
-            {"id": "recent_done", "label": "近期交付", "tone": "muted", "items": recent_done_items},
+            {"id": "recent_done", "label": "近期完成", "tone": "muted", "items": recent_done_items},
         ]
     elif clean_tab == "todo":
+        recent_done_todo = sorted(
+            [m for m in tab_pool if m["sub_bucket"] == "recent_done"],
+            key=lambda m: (-int(m.get("updated_at") or m.get("created_at") or 0), str(m.get("id") or "")),
+        )
         groups_out = [
             {"id": "urgent", "label": "急件", "tone": "danger", "items": [m for m in tab_pool if m["sub_bucket"] == "urgent"]},
             {"id": "decision", "label": "待拍板", "tone": "warn", "items": [m for m in tab_pool if m["sub_bucket"] == "decision"]},
             {"id": "verify", "label": "待验收", "tone": "done", "items": [m for m in tab_pool if m["sub_bucket"] == "verify"]},
-            {"id": "recent_done", "label": "近期交付", "tone": "muted", "items": [m for m in tab_pool if m["sub_bucket"] == "recent_done"]},
+            {"id": "recent_done", "label": "近期完成", "tone": "muted", "items": recent_done_todo},
         ]
     elif clean_tab == "tracking":
         blocked_items = sorted(
@@ -2371,16 +2819,49 @@ def build_workspace(
     ]
 
     cooldown = sa.list_cooldown(db, line=clean_line)
-    proposals = ss.list_proposals(db, line=clean_line)
-    habits = ss.list_habits(db, line=clean_line, with_revisions=True)
-    habit_lessons = ss.list_habit_lessons(db, line=clean_line, limit=50)
+    rules_line = "" if include_all_rules else clean_line
+    proposals = ss.list_proposals(db, line=rules_line)
+    habits = ss.list_habits(db, line=rules_line, with_revisions=True)
+    habit_lessons = ss.list_habit_lessons(db, line=rules_line, limit=50)
     pending_proposals_count = sum(1 for p in proposals if p["status"] == "pending")
     approved_proposals_count = sum(1 for p in proposals if p["status"] == "approved")
     active_lessons_count = sum(1 for l in habit_lessons if l.get("lesson_enabled"))
 
-    from . import bot_group, bot_hub
+    from . import bot_group, bot_hub, line_routing
     cfg = bot_hub.get_config(db)
     group_data = bot_group.build_group_payload(db, line=clean_line, store_root=store_root)
+    routing_corrections = line_routing.list_routing_corrections(
+        db, line=rules_line, limit=60 if include_all_rules else 20,
+    )
+    task_tips: list[dict[str, Any]] = []
+    try:
+        line_name_map = {it["id"]: it["name"] for it in lines_out}
+        tip_where = ["state IN ('active', 'trial')"]
+        tip_params: list[Any] = []
+        if rules_line:
+            tip_where.append("line=?")
+            tip_params.append(rules_line)
+        tip_rows = rows(
+            db,
+            "SELECT id, line, flow, advice, state, created FROM tips WHERE "
+            + " AND ".join(tip_where)
+            + " ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, created DESC, id"
+            + ("" if include_all_rules else " LIMIT 20"),
+            tuple(tip_params),
+        )
+        for tr in tip_rows:
+            lid = str(tr["line"] or "")
+            task_tips.append({
+                "id": str(tr["id"] or ""),
+                "line": lid,
+                "line_name": line_name_map.get(lid, lid or "全部工作线"),
+                "flow": str(tr["flow"] or ""),
+                "advice": str(tr["advice"] or ""),
+                "state": str(tr["state"] or "trial"),
+                "created": int(tr["created"] or 0),
+            })
+    except Exception:
+        task_tips = []
 
     return {
         "line": clean_line,
@@ -2408,6 +2889,8 @@ def build_workspace(
         "habits": habits,
         "habit_lessons": habit_lessons,
         "active_lessons_count": active_lessons_count,
+        "routing_corrections": routing_corrections,
+        "task_tips": task_tips,
         "config": cfg,
         "bot_group": group_data,
         "generated_at": now(),
@@ -2482,6 +2965,26 @@ def get_matter_detail(
     dn = _get_dismiss_note(db, mat["id"])
     mat["dismiss_note"] = dn["note"]
     mat["dismiss_at"] = dn["ts"]
+    from . import store as _st_pin
+    mat["pinned_at"] = _resolve_matter_pinned_at(mat, _st_pin.pin_map(db))
+    fp = str(mat.get("source_fingerprint") or "")
+    src_id_g = fp[5:].strip() if fp.startswith(("task:", "cand:")) else ""
+    if src_id_g:
+        gr = one(
+            db,
+            """SELECT c.goal, g.title AS goal_title
+               FROM candidates c
+               JOIN goals g ON g.id = c.goal
+               WHERE c.id=? AND c.goal IS NOT NULL AND c.goal != ''""",
+            (src_id_g,),
+        )
+        if gr:
+            gtitle_m = str(gr["goal_title"] or "").strip()
+            mat["goal_id"] = str(gr["goal"])
+            mat["goal_title"] = gtitle_m
+            stripped_m = goals_plans.strip_goal_title_prefix(str(mat.get("title") or ""), gtitle_m)
+            if stripped_m and stripped_m != mat.get("title"):
+                mat["title"] = stripped_m
     thread = ensure_matter_thread(db, mat, store_root=store_root)
     mat["thread_id"] = str(thread["id"])
     graph = sg.get_graph(db, mat["id"], sync_external=True, focus_node_id=focus_node_id)
@@ -2495,8 +2998,13 @@ def get_matter_detail(
     if not primary_tid:
         primary_tid = next((str(lk["source_id"]) for lk in links if lk.get("source_kind") == "task" and lk.get("source_id")), "")
     if primary_tid and mat.get("sub_bucket") == "recent_done":
-        # Viewing a routine «近期交付» matter passively marks it seen so it auto-archives cleanly on next sync
+        # Viewing a «近期完成» matter consumes its unread reminder (`ack:task:`) while keeping it in the recent buffer
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:task:{primary_tid}", str(now())))
+        mat["is_seen"] = True
+        m_vs, t_vs = _verify_source_maps(db)
+        v_src_det = _resolve_matter_verify_source(mat, m_vs, t_vs) or VERIFY_SOURCE_IMPLICIT_PASS
+        mat["verify_source"] = v_src_det
+        mat["verify_label"] = _verify_source_label(v_src_det)
     task_live = sg.get_task_live_snapshot(db, mat["id"], primary_tid, store_root=store_root) if primary_tid else None
     if task_live and task_live.get("dispatch"):
         mat["dispatch"] = task_live["dispatch"]
@@ -2545,7 +3053,8 @@ def execute_matter_action(
     if op in ("accept", "archive", "mark_read"):
         raw_src = str(payload.get("verify_source") or "").strip()
         if not raw_src and op == "archive" and mat.get("sub_bucket") == "recent_done":
-            raw_src = VERIFY_SOURCE_IMPLICIT_PASS
+            m_vs, t_vs = _verify_source_maps(db)
+            raw_src = _resolve_matter_verify_source(mat, m_vs, t_vs) or VERIFY_SOURCE_IMPLICIT_PASS
         verify_source = normalize_verify_source(raw_src or VERIFY_SOURCE_MANUAL)
         linked_task_ids: list[str] = []
         linked_track_ids: list[str] = []
@@ -2586,9 +3095,117 @@ def execute_matter_action(
             sub_bucket="archived",
             one_line_meta="",
         )
+        goal_sync_ids: list[str] = []
+        if linked_task_ids and (op == "accept" or mat.get("sub_bucket") in ("verify", "recent_done")):
+            try:
+                from . import goals_plans
+                for ltid in linked_task_ids:
+                    gsync = goals_plans.on_goal_task_verified(db, ltid, verify_source=verify_source)
+                    if gsync.get("updated") and gsync.get("goal_id"):
+                        goal_sync_ids.append(str(gsync["goal_id"]))
+            except Exception:
+                pass
         updated["verify_source"] = verify_source
         updated["verify_label"] = _verify_source_label(verify_source)
-        return {"ok": True, "action": op, "matter": updated, "verify_source": verify_source}
+        return {"ok": True, "action": op, "matter": updated, "verify_source": verify_source, "goal_sync_ids": goal_sync_ids}
+
+    if op in ("mark_done", "complete", "done"):
+        note = str(payload.get("note") or "").strip()[:300]
+        linked_task_ids: list[str] = []
+        linked_track_ids: list[str] = []
+        linked_cand_ids: list[str] = []
+        linked_inq_ids: list[str] = []
+        fp = str(mat.get("source_fingerprint") or "")
+        if fp.startswith("task:") and fp[5:].strip():
+            linked_task_ids.append(fp[5:].strip())
+        elif fp.startswith("track:") and fp[6:].strip():
+            linked_track_ids.append(fp[6:].strip())
+        elif fp.startswith("cand:") and fp[5:].strip():
+            linked_cand_ids.append(fp[5:].strip())
+        elif fp.startswith("team:") and fp[5:].strip():
+            linked_inq_ids.append(fp[5:].strip())
+        for lk in links:
+            sk = str(lk.get("source_kind") or "")
+            sid = str(lk.get("source_id") or "").strip()
+            if not sid:
+                continue
+            if sk == "feishu_item":
+                try:
+                    feishu_proxy.resolve_item(db, sid)
+                except Exception:
+                    pass
+            elif sk in ("candidate", "research_candidate") and sid not in linked_cand_ids:
+                linked_cand_ids.append(sid)
+            elif sk == "work_track" and sid not in linked_track_ids:
+                linked_track_ids.append(sid)
+            elif sk == "task" and sid not in linked_task_ids:
+                linked_task_ids.append(sid)
+            elif sk == "team_inquiry" and sid not in linked_inq_ids:
+                linked_inq_ids.append(sid)
+        for cid in linked_cand_ids:
+            try:
+                db.execute("UPDATE candidates SET status='done' WHERE id=? AND status='pending'", (cid,))
+            except Exception:
+                pass
+        for tid_done in linked_task_ids:
+            try:
+                db.execute("UPDATE tasks SET status='done', updated=? WHERE id=? AND status='blocked'", (stamp, tid_done))
+            except Exception:
+                pass
+        for trk_id in linked_track_ids:
+            try:
+                reason_txt = f"已完成：{note}" if note else "用户已标记完成"
+                db.execute(
+                    """UPDATE work_tracks
+                       SET track_state='done', next_action='', auto_reason=?, user_override=1,
+                           closed_at=?, revision=revision+1, updated=?
+                       WHERE id=?""",
+                    (reason_txt[:240], stamp, stamp, trk_id),
+                )
+            except Exception:
+                pass
+        for iid in linked_inq_ids:
+            try:
+                db.execute(
+                    "UPDATE team_inquiries SET status='closed', updated_at=? WHERE id=? AND status NOT IN ('closed','archived')",
+                    (stamp, iid),
+                )
+            except Exception:
+                pass
+        record_matter_verification(db, mat["id"], source=VERIFY_SOURCE_MANUAL_DONE, task_ids=linked_task_ids, stamp=stamp)
+        if note:
+            db.execute(
+                "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+                (f"matter:dismiss_note:{mat['id']}", pack({"note": note, "ts": stamp})),
+            )
+        else:
+            db.execute("DELETE FROM meta WHERE key=?", (f"matter:dismiss_note:{mat['id']}",))
+        updated = ss.bump_matter_state(
+            db,
+            mat["id"],
+            expected_revision=exp_rev,
+            bucket="archived",
+            sub_bucket="archived",
+            one_line_meta="",
+        )
+        if linked_task_ids:
+            try:
+                from . import goals_plans
+                for ltid in linked_task_ids:
+                    goals_plans.on_goal_task_verified(db, ltid, verify_source=VERIFY_SOURCE_MANUAL_DONE)
+            except Exception:
+                pass
+        updated["verify_source"] = VERIFY_SOURCE_MANUAL_DONE
+        updated["verify_label"] = _verify_source_label(VERIFY_SOURCE_MANUAL_DONE)
+        updated["dismiss_note"] = note
+        updated["dismiss_at"] = stamp if note else 0
+        return {
+            "ok": True,
+            "action": "mark_done",
+            "matter": updated,
+            "verify_source": VERIFY_SOURCE_MANUAL_DONE,
+            "dismiss_note": note,
+        }
 
     if op in ("ignore", "dismiss"):
         note = str(payload.get("note") or "").strip()[:300]
@@ -2615,7 +3232,7 @@ def execute_matter_action(
                     feishu_proxy.dismiss_item(db, sid)
                 except Exception:
                     pass
-            elif sk == "candidate" and sid not in linked_cand_ids:
+            elif sk in ("candidate", "research_candidate") and sid not in linked_cand_ids:
                 linked_cand_ids.append(sid)
             elif sk == "work_track" and sid not in linked_track_ids:
                 linked_track_ids.append(sid)
@@ -2714,14 +3331,14 @@ def execute_matter_action(
                     feishu_proxy.restore_item(db, sid)
                 except Exception:
                     pass
-            elif sk == "candidate" and sid not in cand_ids:
+            elif sk in ("candidate", "research_candidate") and sid not in cand_ids:
                 cand_ids.append(sid)
             elif sk == "work_track" and sid not in track_ids:
                 track_ids.append(sid)
         for cid in cand_ids:
             try:
                 db.execute("DELETE FROM meta WHERE key=?", (f"archive:candidate:{cid}",))
-                db.execute("UPDATE candidates SET status='pending' WHERE id=? AND status='ignored'", (cid,))
+                db.execute("UPDATE candidates SET status='pending' WHERE id=? AND status IN ('ignored','done')", (cid,))
             except Exception:
                 pass
         for trk_id in track_ids:
@@ -2729,7 +3346,7 @@ def execute_matter_action(
                 db.execute(
                     """UPDATE work_tracks
                        SET track_state='waiting_me', user_override=0, closed_at=0, revision=revision+1, updated=?
-                       WHERE id=? AND track_state='cancelled'""",
+                       WHERE id=? AND track_state IN ('cancelled','done')""",
                     (stamp, trk_id),
                 )
             except Exception:
@@ -2796,13 +3413,30 @@ def execute_matter_action(
     if op == "confirm_task":
         cand_id = str(payload.get("candidate_id") or "").strip()
         if not cand_id:
-            cand_id = next((lk["source_id"] for lk in links if lk["source_kind"] == "candidate"), "")
+            cand_id = next((lk["source_id"] for lk in links if lk["source_kind"] in ("candidate", "research_candidate")), "")
         if not cand_id:
             raise Problem("缺少待确认任务 ID")
-        crow = one(db, "SELECT version FROM candidates WHERE id=?", (cand_id,))
+        if not any(lk["source_id"] == cand_id and lk["source_kind"] in ("candidate", "research_candidate") for lk in links):
+            raise Problem("待确认任务与当前事项不匹配", 409)
+        crow = one(db, "SELECT version, status FROM candidates WHERE id=?", (cand_id,))
         ver = int(payload.get("version") or (crow["version"] if crow else 1))
         confirm(db, [{"id": cand_id, "version": ver}])
-        ss.link_source_to_matter(db, mat["id"], "task", cand_id, role="primary")
+        if crow["status"] == "confirmed" and any(lk["source_id"] == cand_id and lk["source_kind"] in ("task", "research_task") for lk in links):
+            return {"ok": True, "action": op, "matter": mat, "task_id": cand_id}
+        is_research = any(lk["source_kind"] == "research_candidate" and lk["source_id"] == cand_id for lk in links)
+        ss.link_source_to_matter(db, mat["id"], "research_task" if is_research else "task", cand_id, role="primary")
+        if is_research:
+            _record_alert_research_coverage(db, mat, cand_id, stamp)
+            updated = ss.bump_matter_state(
+                db,
+                mat["id"],
+                expected_revision=exp_rev,
+                bucket="archived",
+                sub_bucket="archived",
+                one_line_meta="",
+                actions=[{"id": "open_task", "label": "查看排查任务", "style": "primary", "task_id": cand_id}],
+            )
+            return {"ok": True, "action": op, "matter": updated, "task_id": cand_id}
         updated = ss.bump_matter_state(
             db,
             mat["id"],
@@ -2869,28 +3503,74 @@ def execute_matter_action(
     if op == "assign_research":
         # Respect VEECO-PROD-001: creates pending candidate for explicit confirmation (or links existing)
         body = str(payload.get("body") or f"围绕事项「{mat['title']}」执行只读预研并回报结论：\n{mat['digest_md']}").strip()
+        source_line = mat["line"] or "personal"
+        task_line = source_line
+        project_name = ""
+        evidence_only = False
+        research_options = {}
+        linked_items = rows(db, """SELECT i.* FROM feishu_proxy_items i JOIN bot_matter_links l
+            ON l.source_kind='feishu_item' AND l.source_id=i.id
+            WHERE l.matter_id=? AND i.target_line_id=? ORDER BY i.updated_at DESC""",
+            (mat["id"], source_line))
+        alerts = [i for i in linked_items if _compute_feishu_fingerprint(i)[1]]
+        if alerts:
+            projects = _line_projects_map(db)
+            requested_line = str(payload.get("research_line") or "").strip()
+            evidence_only = not requested_line and source_line not in projects
+            task_line = requested_line or source_line
+            if task_line != source_line and source_line in projects:
+                raise Problem("该告警已绑定项目，请在所属项目排查", 409)
+            pending = one(db, """SELECT c.id,c.line FROM bot_matter_links l JOIN candidates c ON c.id=l.source_id
+                WHERE l.matter_id=? AND l.source_kind='research_candidate' AND c.status='pending'
+                ORDER BY c.created DESC LIMIT 1""", (mat["id"],))
+            if pending:
+                if pending["line"] != task_line:
+                    raise Problem("该事项已有待确认的排查任务，请刷新后查看", 409)
+                return {"ok": True, "action": op, "matter": mat, "candidate_id": pending["id"]}
+            project = projects.get(task_line)
+            if not evidence_only and (not project or not Path(project["root_path"]).is_dir()):
+                raise Problem("请选择已绑定本机代码目录的排查项目，或先在工作线设置中绑定目录", 409)
+            if evidence_only:
+                scope = "仅根据本事项的告警证据分析。项目尚未指定，禁止查找本机仓库；需要代码或日志时指出缺失材料。"
+            else:
+                project_name = one(db, "SELECT name FROM lines WHERE id=?", (task_line,))["name"]
+                scope = f"只读排查项目「{project_name}」的告警。仅在本项目核对接口和日志，回报依据及待核实项。"
+            routes = dict.fromkeys(route for item in alerts for route in re.findall(
+                r"\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) +/[A-Za-z0-9_./~-]*",
+                str(item.get("source_excerpt") or "")))
+            evidence = "、".join(list(routes)[:8])
+            body = (f"{scope}\n{body[:1200]}"
+                    + (f"\n告警原文中的请求：{evidence[:800]}" if evidence else ""))
+            research_options = {"flow": "quick", "criteria": "回报故障证据、影响和待核实项，仅做只读排查"}
+        elif payload.get("research_line"):
+            raise Problem("只有告警排查支持指定项目")
         cid = create_candidate(
             db,
             {
-                "line": mat["line"] or "personal",
+                **research_options,
+                "line": task_line,
                 "title": f"排查：{mat['title']}"[:80],
-                "body": body[:1200],
+                "body": body[:2400] if alerts else body[:1200],
                 "priority": "high" if mat["sub_bucket"] == "urgent" else "normal",
             },
             "veeco-secretary",
             f"sec:{mat['id']}:{stamp}",
         )
-        ss.link_source_to_matter(db, mat["id"], "candidate", cid, role="child")
+        if evidence_only:
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_mode:" + cid, "sandbox"))
+        link_kind = "research_candidate" if alerts else "candidate"
+        ss.link_source_to_matter(db, mat["id"], link_kind, cid, role="child")
         updated = ss.bump_matter_state(
             db,
             mat["id"],
             expected_revision=exp_rev,
             bucket="todo",
             sub_bucket="decision",
-            one_line_meta="待确认启动",
+            one_line_meta=f"待确认 · {project_name}" if project_name else "待确认启动",
             actions=[
-                {"id": "confirm_task", "label": "确认启动排查", "style": "primary", "candidate_id": cid, "version": 1},
-                {"id": "snooze", "label": "暂时挂起", "style": "secondary"},
+                {"id": "confirm_task", "label": f"确认排查 {project_name}" if project_name else "确认启动排查", "style": "primary", "candidate_id": cid, "version": 1},
+                {"id": "mark_done", "label": "已完成", "style": "secondary"},
+                {"id": "snooze", "label": "暂时挂起", "style": "ghost"},
                 {"id": "ignore", "label": "忽略", "style": "ghost", "supports_note": True},
             ],
         )
@@ -3000,12 +3680,15 @@ def ack_all_verify_matters(
     line: str = "",
     verify_source: str = VERIFY_SOURCE_MANUAL,
     scope: str = "verify",
+    revisions: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Batch-accept all active «待验收» (or sweep «近期交付») matters (optionally scoped to a line)."""
     clean_line = str(line or "").strip()
     clean_scope = str(scope or "verify").strip().lower()
     if clean_scope not in ("verify", "recent_done"):
         clean_scope = "verify"
+    if revisions is not None and (not isinstance(revisions, dict) or any(type(v) is not int for v in revisions.values())):
+        raise Problem("事项版本无效，请刷新后重试")
     eff_src = verify_source
     if clean_scope == "recent_done" and verify_source == VERIFY_SOURCE_MANUAL:
         eff_src = VERIFY_SOURCE_IMPLICIT_PASS
@@ -3014,19 +3697,27 @@ def ack_all_verify_matters(
     if clean_line:
         verify_rows = rows(
             db,
-            "SELECT id, source_fingerprint FROM bot_matters WHERE bucket='todo' AND sub_bucket=? AND line=?",
+            "SELECT id, revision, source_fingerprint FROM bot_matters WHERE bucket='todo' AND sub_bucket=? AND line=?",
             (clean_scope, clean_line),
         )
     else:
         verify_rows = rows(
             db,
-            "SELECT id, source_fingerprint FROM bot_matters WHERE bucket='todo' AND sub_bucket=?",
+            "SELECT id, revision, source_fingerprint FROM bot_matters WHERE bucket='todo' AND sub_bucket=?",
             (clean_scope,),
         )
-    acked = 0
+    acked_ids = []
+    matter_vs, task_vs = _verify_source_maps(db) if clean_scope == "recent_done" else ({}, {})
     for vr in verify_rows:
         mid = str(vr["id"])
+        if revisions is not None and revisions.get(mid) != vr["revision"]:
+            continue
         fp = str(vr.get("source_fingerprint") or "")
+        item_src = (
+            _resolve_matter_verify_source(vr, matter_vs, task_vs) or clean_src
+            if clean_scope == "recent_done"
+            else clean_src
+        )
         tids: list[str] = [fp[5:].strip()] if fp.startswith("task:") and fp[5:].strip() else []
         for lk in ss.list_matter_links(db, mid):
             if lk["source_kind"] == "task":
@@ -3043,13 +3734,20 @@ def ack_all_verify_matters(
                     )
                 except Exception:
                     pass
-        record_matter_verification(db, mid, source=clean_src, task_ids=tids, stamp=stamp)
+        record_matter_verification(db, mid, source=item_src, task_ids=tids, stamp=stamp)
         db.execute(
             "UPDATE bot_matters SET bucket='archived', sub_bucket='archived', one_line_meta='', revision=revision+1, updated_at=? WHERE id=?",
             (stamp, mid),
         )
-        acked += 1
-    return {"ok": True, "acked": acked, "line": clean_line, "scope": clean_scope, "verify_source": clean_src}
+        if tids and clean_scope in ("verify", "recent_done"):
+            try:
+                from . import goals_plans
+                for ltid in tids:
+                    goals_plans.on_goal_task_verified(db, ltid, verify_source=item_src)
+            except Exception:
+                pass
+        acked_ids.append(mid)
+    return {"ok": True, "acked": len(acked_ids), "acked_ids": acked_ids, "line": clean_line, "scope": clean_scope, "verify_source": clean_src}
 
 
 def auto_verify_matter(

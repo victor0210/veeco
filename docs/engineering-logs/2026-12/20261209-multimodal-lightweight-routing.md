@@ -6,7 +6,7 @@
 - **核心改动**：
   - **富项目上下文与轻量化图文调度**（`workbench/line_routing.py`）：
     - 在 `_build_project_profiles()` 与 `_build_project_catalog_for_llm()` 中汇总各项目线已录入的 `instructions`、仓库文档摘要（`README.md` / `AGENTS.md` / `CLAUDE.md` / `package.json`）、`goals`、`knowledge_sources`（修正为真实表字段 `name`/`locator`/`substr(content, 1, 240)` 且仅纳 `enabled=1`，消除原先查询不存在列 `title`/`uri` 导致的静默缺失）、项目绑定 `bot_habits` 习惯说明与近期任务标题；知识源/目标/习惯变更时同步调用 `line_routing.invalidate_cache()`；
-    - 保留硬信号 0ms 短路（项目名、唯一标识段、仓库目录/文件路径、文本工作习惯；含图输入仅对强显式项目/路径/文件短路，避免关键词习惯劫持跨项目截图）；采用最长优先字符区间占位的精确项目名与标识段匹配，避免前缀重名项目（如 `veeco-operations` 与 `veeco`、`demo-core` 与 `demo-ops`）互相误撞导致硬信号退化；
+    - 保留硬信号 0ms 短路（项目名、唯一标识段、仓库目录/文件路径、文本工作习惯；含图输入仅对强显式项目/路径/文件短路，避免关键词习惯劫持跨项目截图）；采用最长优先字符区间占位的精确项目名与标识段匹配，避免前缀重名项目（如 `veeco-operations` 与 `veeco`、`vmeg-core` 与 `vmeg-tkp`）互相误撞导致硬信号退化；
     - 新增 `_resolve_routing_engine()` 与 `_run_cli_line_routing()`，严格沿用当前选中引擎（`model:*` / `codex` / `claude` / `antigravity` / `gemini` / `cli:*` / `route:*`）并在最低思考级别直跑：
       - API 提供方：Anthropic / Gemini 强制 `_effort="none"` + `_thinking_budget=0`（400 时阶梯回退至 `128`），OpenAI 协议强制 `_effort="minimal"` + `_thinking_budget=0`（400 时阶梯回退至 `"low"`）；
       - Antigravity CLI：走常驻 ACP `quick` 通道，强制 `no_tools=True`、`effort="low"`、`prefer_fast_model=False`（保持当前所选模型本身并下探至 `-low` 档位）并透传原生 `image_blocks`；
@@ -29,6 +29,6 @@
     - `bash scripts/verify.sh --ci` 静态卫生/CSP/三端白名单/Python(91)/JS(39)语法与 Node 套件全绿；全量 Python 567 项测试在补修 `workbench/server.py` 缺失 `typing.Any` 导入、修复 `store.read()` 下 `_maybe_renew_session` 误判 `db.in_transaction` 导致会话滑动续期被回滚（新增 `Store.is_write_connection(db)`）及复跑 `test_relay_tunnel` + `test_line_routing` + `test_perf_optimizations`（35/35 通过）后全绿。
   - **真机实测（本机已录入 5 个真实项目线）**：
     - 硬信号短路：`router_ms=0`，`veeco`（9ms）与前缀重名项 `veeco-operations`（168ms 含首建索引）均精准命中（`hard_signal`，`conf=0.98`）；
-    - Claude Code（`--tools "" --effort low --system-prompt`）：9.4s 精准命中 `demo-core`（`semantic_model`, `flow=build, tier=L2, domain=code, effort=low`）；
-    - Codex（`disable_tools=True, effort=low`）：合成真实截图 7.4s 精准命中 `demo-core`（`multimodal_model`, `vision_used=True, ocr_used=False, flow=build, tier=L1, domain=code`）；
-    - Antigravity（ACP `no_tools=True, effort=low`）：自动由 `gemini-4-neon-high` 下探至 `gemini-4-neon-low`，合成真实截图 15.1s 精准命中 `demo-core`（`multimodal_model`, `vision_used=True, ocr_used=False, flow=build, tier=L1, domain=code`）。
+    - Claude Code（`--tools "" --effort low --system-prompt`）：9.4s 精准命中 `vmeg-core`（`semantic_model`, `flow=build, tier=L2, domain=code, effort=low`）；
+    - Codex（`disable_tools=True, effort=low`）：合成真实截图 7.4s 精准命中 `vmeg-core`（`multimodal_model`, `vision_used=True, ocr_used=False, flow=build, tier=L1, domain=code`）；
+    - Antigravity（ACP `no_tools=True, effort=low`）：自动由 `gemini-4-neon-high` 下探至 `gemini-4-neon-low`，合成真实截图 15.1s 精准命中 `vmeg-core`（`multimodal_model`, `vision_used=True, ocr_used=False, flow=build, tier=L1, domain=code`）。

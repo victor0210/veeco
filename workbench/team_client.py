@@ -592,6 +592,33 @@ def _flush_outbox_for_org(store, org: dict[str, Any], node_id: str, node_secret:
                     node_id=node_id,
                     node_secret=node_secret,
                 )
+            elif msg_type == "a2a.delegation.create":
+                status, res = hub_request(
+                    org["hub_url"],
+                    "POST",
+                    f"/_org/api/v1/orgs/{org_id}/delegations",
+                    body=payload,
+                    node_id=node_id,
+                    node_secret=node_secret,
+                )
+            elif msg_type == "a2a.delegation.respond":
+                status, res = hub_request(
+                    org["hub_url"],
+                    "POST",
+                    f"/_org/api/v1/orgs/{org_id}/delegations/{inq_id}/respond",
+                    body=payload,
+                    node_id=node_id,
+                    node_secret=node_secret,
+                )
+            elif msg_type == "a2a.delegation.nudge":
+                status, res = hub_request(
+                    org["hub_url"],
+                    "POST",
+                    f"/_org/api/v1/orgs/{org_id}/delegations/{inq_id}/nudge",
+                    body=payload,
+                    node_id=node_id,
+                    node_secret=node_secret,
+                )
             else:
                 status, res = 200, {}
         except Problem as exc:
@@ -628,6 +655,103 @@ def _flush_outbox_for_org(store, org: dict[str, Any], node_id: str, node_secret:
                             inq_id,
                         ),
                     )
+                elif msg_type == "a2a.delegation.create" and inq_id:
+                    db.execute(
+                        """UPDATE team_delegations
+                           SET status=CASE WHEN status='queued_outbox' THEN 'pending_accept' ELSE status END,
+                               peer_member_id=COALESCE(NULLIF(?,''), peer_member_id),
+                               peer_display_name=COALESCE(NULLIF(?,''), peer_display_name),
+                               updated_at=?
+                           WHERE id=?""",
+                        (
+                            str(res.get("resolved_member_id") or ""),
+                            str(res.get("resolved_member_name") or ""),
+                            now(),
+                            inq_id,
+                        ),
+                    )
+            if msg_type in ("a2a.delegation.create", "a2a.delegation.nudge") and inq_id:
+                delivery = res.get("delivery") if isinstance(res.get("delivery"), dict) else {}
+                feishu_info = delivery.get("feishu") if isinstance(delivery.get("feishu"), dict) else {}
+                via_lbl = "feishu_card" if feishu_info.get("delivered") else "veeco"
+                sent_msg_id = str(feishu_info.get("message_id") or "")
+                sent_chat_id = ""
+                target_open_id = ""
+                target_mem_id = str(res.get("resolved_member_id") or payload.get("target_member_id") or "").strip()
+                deleg_title = str(payload.get("title") or "").strip()
+                deleg_brief = str(payload.get("brief") or "").strip()
+                deleg_due = str(payload.get("due") or "").strip()
+                with store.read() as db:
+                    if not target_mem_id or not deleg_title:
+                        drow = db.execute(
+                            "SELECT peer_member_id, title, brief, due FROM team_delegations WHERE id=?",
+                            (inq_id,),
+                        ).fetchone()
+                        if drow:
+                            target_mem_id = target_mem_id or str(drow["peer_member_id"] or "")
+                            deleg_title = deleg_title or str(drow["title"] or "")
+                            deleg_brief = deleg_brief or str(drow["brief"] or "")
+                            deleg_due = deleg_due or str(drow["due"] or "")
+                    if target_mem_id:
+                        mrow = db.execute(
+                            "SELECT data_json FROM team_directory_cache WHERE org_id=? AND kind='member' AND item_id=?",
+                            (org_id, target_mem_id),
+                        ).fetchone()
+                        if mrow and mrow["data_json"]:
+                            minfo = team._json_loads(mrow["data_json"], {})
+                            ext = minfo.get("external_identity") if isinstance(minfo.get("external_identity"), dict) else {}
+                            target_open_id = str(ext.get("feishu_open_id") or "").strip()
+                if not feishu_info.get("delivered") and feishu_info.get("reason") in ("feishu_not_configured", ""):
+                    should_cli_fallback = bool(target_open_id) and (
+                        msg_type == "a2a.delegation.nudge"
+                        or str(res.get("resolved_member_kind") or "") == "feishu_virtual"
+                        or not bool(res.get("peer_online"))
+                    )
+                    if should_cli_fallback:
+                        if msg_type == "a2a.delegation.nudge":
+                            cli_txt = str(payload.get("message") or f"辛苦跟进「{deleg_title}」的最新进展～").strip()
+                        else:
+                            parts = [f"【Veeco 跨人委派】{deleg_title}"]
+                            if deleg_brief and deleg_brief != deleg_title:
+                                parts.append(deleg_brief[:360])
+                            if deleg_due:
+                                parts.append(f"期望截止：{deleg_due}")
+                            parts.append("（通过个人飞书发送；可直接引用本条回复进展或完成结论，系统将自动同步至目标树）")
+                            cli_txt = "\n".join(parts)
+                        fb_res = send_feishu_direct_text(
+                            store.root,
+                            open_id=target_open_id,
+                            text=cli_txt,
+                            idempotency_key=f"veeco_{item['id'][:36]}",
+                        )
+                        if fb_res.get("delivered"):
+                            via_lbl = str(fb_res.get("channel") or "lark_cli_user")
+                            sent_msg_id = str(fb_res.get("message_id") or sent_msg_id)
+                            sent_chat_id = str(fb_res.get("chat_id") or "")
+                if msg_type == "a2a.delegation.create":
+                    with store.tx() as db:
+                        team.ensure_team_delegation_columns(db)
+                        if target_open_id or sent_msg_id or sent_chat_id:
+                            db.execute(
+                                """UPDATE team_delegations
+                                   SET feishu_peer_open_id=COALESCE(NULLIF(?,''), feishu_peer_open_id),
+                                       feishu_message_id=COALESCE(NULLIF(?,''), feishu_message_id),
+                                       feishu_chat_id=COALESCE(NULLIF(?,''), feishu_chat_id)
+                                   WHERE id=?""",
+                                (target_open_id, sent_msg_id, sent_chat_id, inq_id),
+                            )
+                        del_row = db.execute("SELECT * FROM team_delegations WHERE id=?", (inq_id,)).fetchone()
+                        if del_row and del_row["goal_id"]:
+                            try:
+                                from . import goals_plans
+                                goals_plans.on_goal_delegation_updated(
+                                    db,
+                                    dict(del_row),
+                                    actor_name=str(res.get("resolved_member_name") or del_row["peer_display_name"] or "协作方"),
+                                    via=via_lbl,
+                                )
+                            except Exception:
+                                pass
         else:
             code = str(res.get("code") or "")
             err_msg = str(res.get("error") or f"HTTP {status}")
@@ -646,6 +770,17 @@ def _flush_outbox_for_org(store, org: dict[str, Any], node_id: str, node_secret:
                                 "inquiry_id": inq_id,
                                 "reject_code": code or "NO_ELIGIBLE_PEER",
                                 "reason_text": err_msg,
+                            },
+                        )
+                    elif msg_type == "a2a.delegation.create" and inq_id:
+                        team.apply_remote_delegation_event(
+                            db,
+                            org_id,
+                            "a2a.delegation.status",
+                            {
+                                "delegation_id": inq_id,
+                                "status": "rejected",
+                                "reject_reason": err_msg,
                             },
                         )
                 else:
@@ -729,6 +864,24 @@ def sync_org_once(store, org_id: str, *, force_directory: bool = False) -> dict[
                         r = team.apply_remote_cancel(db, org_id, payload)
                         if r.get("applied"):
                             applied_count += 1
+                    elif etype == "a2a.delegation.deliver":
+                        before = db.execute("SELECT 1 FROM team_delegations WHERE id=?", (str(payload.get("delegation_id") or ""),)).fetchone()
+                        rec = team.receive_inbound_delegation(db, org_id, env)
+                        if rec:
+                            applied_count += 1
+                            if not before:
+                                new_blocking_inbound.append({
+                                    "id": rec["id"],
+                                    "peer_display_name": rec.get("peer_display_name") or "同事",
+                                    "local_line_id": rec.get("local_line_id") or "",
+                                    "kind": "delegation",
+                                })
+                    elif etype in ("a2a.delegation.status", "a2a.delegation.nudge"):
+                        r = team.apply_remote_delegation_event(db, org_id, etype, payload)
+                        if r.get("applied"):
+                            applied_count += 1
+                        if r.get("woke_task"):
+                            woke_any = True
                 if max_seq > after_seq:
                     db.execute(
                         "UPDATE team_orgs SET last_mailbox_cursor=?, updated_at=? WHERE org_id=?",
@@ -778,10 +931,110 @@ def sync_org_once(store, org_id: str, *, force_directory: bool = False) -> dict[
     return {"flushed": flushed, "applied": applied_count, "woke_any": woke_any, "last_seq": max_seq}
 
 
+def _send_feishu_via_lark_cli(*, open_id: str, text: str, idempotency_key: str = "") -> dict[str, Any]:
+    """Fallback direct Feishu DM via locally authenticated personal `lark-cli` (user identity)."""
+    cli_bin = ceo_channels._find_lark_cli()
+    if not cli_bin:
+        return {"delivered": False, "channel": "lark_cli_user", "reason": "lark_cli_not_installed"}
+    args = [
+        cli_bin,
+        "im",
+        "+messages-send",
+        "--as",
+        "user",
+        "--user-id",
+        open_id,
+        "--text",
+        text,
+        "--format",
+        "json",
+    ]
+    clean_idem = str(idempotency_key or "").strip()[:48]
+    if clean_idem:
+        args.extend(["--idempotency-key", clean_idem])
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+            env=ceo_channels._lark_cli_env(),
+        )
+    except Exception as exc:
+        return {"delivered": False, "channel": "lark_cli_user", "reason": str(exc)[:180]}
+    parsed = ceo_channels._parse_lark_cli_json(proc.stdout) or ceo_channels._parse_lark_cli_json(proc.stderr)
+    data_obj = parsed.get("data") if isinstance(parsed.get("data"), dict) else {}
+    msg_id = str(data_obj.get("message_id") or parsed.get("message_id") or "")
+    chat_id = str(data_obj.get("chat_id") or parsed.get("chat_id") or "")
+    ok = proc.returncode == 0 and (parsed.get("ok") is True or parsed.get("code") == 0 or bool(msg_id))
+    if ok:
+        return {"delivered": True, "channel": "lark_cli_user", "message_id": msg_id, "chat_id": chat_id, "reason": ""}
+    err_detail = str(parsed.get("msg") or parsed.get("error") or proc.stderr or proc.stdout or f"exit_{proc.returncode}").strip()[:180]
+    return {"delivered": False, "channel": "lark_cli_user", "reason": err_detail}
+
+
+def send_feishu_direct_text(
+    store_root: Path | str,
+    *,
+    open_id: str,
+    text: str,
+    idempotency_key: str = "",
+) -> dict[str, Any]:
+    """Send a direct Feishu text message: prefers enterprise Bot App, falls back to personal `lark-cli`."""
+    clean_oid = str(open_id or "").strip()
+    clean_txt = str(text or "").strip()[:1200]
+    if not clean_oid or not clean_txt:
+        return {"delivered": False, "channel": "none", "reason": "missing_target_or_text"}
+    creds = ceo_channels._read_app_creds(store_root)
+    app_id = str((creds or {}).get("app_id") or "").strip()
+    app_secret = str((creds or {}).get("app_secret") or "").strip()
+    if app_id and app_secret:
+        try:
+            tok_req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                data=json.dumps({"app_id": app_id, "app_secret": app_secret}).encode("utf-8"),
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                method="POST",
+            )
+            with urllib.request.urlopen(tok_req, timeout=8) as resp:
+                tok_data = json.loads(resp.read().decode("utf-8", "replace"))
+            token = str(tok_data.get("tenant_access_token") or "").strip()
+            if tok_data.get("code") != 0 or not token:
+                return {"delivered": False, "channel": "feishu_bot", "reason": str(tok_data.get("msg") or "feishu_token_failed")}
+            msg_req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id",
+                data=json.dumps({
+                    "receive_id": clean_oid,
+                    "msg_type": "text",
+                    "content": json.dumps({"text": clean_txt}, ensure_ascii=False),
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Authorization": f"Bearer {token}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(msg_req, timeout=8) as resp:
+                msg_data = json.loads(resp.read().decode("utf-8", "replace"))
+            ok = msg_data.get("code") == 0
+            return {
+                "delivered": ok,
+                "channel": "feishu_bot",
+                "message_id": str((msg_data.get("data") or {}).get("message_id") or ""),
+                "reason": "" if ok else str(msg_data.get("msg") or "feishu_send_failed"),
+            }
+        except Exception as exc:
+            return {"delivered": False, "channel": "feishu_bot", "reason": str(exc)[:180]}
+    return _send_feishu_via_lark_cli(open_id=clean_oid, text=clean_txt, idempotency_key=idempotency_key)
+
+
 def team_sync_loop(store, stop: threading.Event) -> None:
     """Background sync daemon. Completely zero-overhead when no orgs are joined."""
     global _LAST_AUTO_ENSURE_AT
     poll_sec = max(1.0, min(30.0, float(os.getenv("VEECO_TEAM_POLL_SEC", "2.5") or 2.5)))
+    reply_poll_sec = max(10.0, min(120.0, float(os.getenv("VEECO_TEAM_REPLY_POLL_SEC", "20") or 20)))
+    last_reply_poll_at = 0.0
     while not stop.is_set():
         _WAKE_EVENT.clear()
         try:
@@ -807,4 +1060,12 @@ def team_sync_loop(store, stop: threading.Event) -> None:
                     except Exception:
                         pass
                 _set_org_conn(org["org_id"], False, str(exc))
+        now_mono = time.monotonic()
+        if not stop.is_set() and now_mono - last_reply_poll_at >= reply_poll_sec:
+            last_reply_poll_at = now_mono
+            try:
+                from . import team_feishu_reply
+                team_feishu_reply.poll_cli_delegation_replies(store)
+            except Exception:
+                pass
         _WAKE_EVENT.wait(timeout=poll_sec)

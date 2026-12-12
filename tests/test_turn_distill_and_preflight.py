@@ -33,6 +33,34 @@ class TurnDistillAndPreflightTests(unittest.TestCase):
             confirm(db, [{"id": cid, "version": int(row["version"])}])
         return cid
 
+    def test_incomplete_batch_wrapper_and_legacy_pending_card(self):
+        title = "最倾向哪种设计？"
+        options = [{"label": label, "recommended": idx == 0} for idx, label in enumerate(
+            ["组合", "战报", "沙盘", "实况"])]
+        inner = '{"questions":[' + json.dumps({
+            "question": title, "options": options, "category": "preference", "context": "选择方向",
+        }, ensure_ascii=False)
+        fresh = task_queue.detect_agent_question(f"[VEECO_QUESTION]{inner}[/VEECO_QUESTION]")
+        self.assertEqual(fresh["question"], title)
+        self.assertEqual([o["label"] for o in fresh["options"]], [o["label"] for o in options])
+        self.assertTrue(fresh["options"][0]["recommended"])
+        self.assertEqual(fresh["triage"]["category"], "preference")
+        tid = self._create_confirmed_task()
+        legacy = dict(fresh, question=inner, options=[], questions=[{"question": inner, "options": []}])
+        with self.store.tx() as db:
+            task_queue.set_pending_question(db, tid, legacy)
+            card = task_queue.get_pending_question(db, tid)
+            self.assertEqual(card, task_queue.pending_questions_map(db)[tid])
+            self.assertEqual(card["id"], legacy["id"])
+            self.assertEqual(card["questions"], fresh["questions"])
+            task_queue.answer_pending_question(db, tid, "", option_index=2)
+            event = db.execute("SELECT body FROM events WHERE task=? AND kind='agent_answer'", (tid,)).fetchone()
+            self.assertEqual(json.loads(event["body"]), {"question": title, "answer": "沙盘"})
+
+        broken = turn_distill.parse_veeco_question_payload(inner[:35])
+        self.assertNotIn('"questions"', broken["question"])
+        self.assertEqual(broken["options"], [])
+
     def test_zero_api_distill_short_vs_long_and_archive(self):
         short_out = "已完成修复，单测全部通过。"
         d_short = turn_distill.distill_turn_output(short_out, flow="brief")
@@ -776,6 +804,114 @@ class TurnDistillAndPreflightTests(unittest.TestCase):
             t_fin = task_queue.answer_pending_question(db, tid_q, "保留当前结果，暂不继续修改", revision=t_w["revision"])
             self.assertEqual(t_fin["status"], "done")
             self.assertIsNone(claim(db, {"codex"}))
+
+    def test_plain_text_and_fenced_veeco_question_blocks_pause_and_strip_cleanly(self):
+        # 1. Exact Codex plain-text open-ended [VEECO_QUESTION] blocks from real VPS troubleshooting session
+        vps_out_turn2 = (
+            "22:52 EST 复测，`vps-001`、`vps-002`、`vps-004` 的 SSH 22 端口仍全部超时，Ping 也都无回复。"
+            "同一台 Mac 能连通 GitHub 的 22 端口，说明本机出站 22 没有被全局封锁。\n\n"
+            "有机会恢复。下一步需要从云控制台确认实例电源状态，再通过网页终端检查网络和 SSH 服务。\n\n"
+            "[VEECO_QUESTION]\n\n"
+            "这三台 VPS 是哪家供应商的？发我控制台入口或实例列表截图，我可以继续定位。\n\n"
+            "[/VEECO_QUESTION]"
+        )
+        tid = self._create_confirmed_task(flow="quick", agent="codex", body="看看 001, 002, 004 啥情况")
+        with self.store.tx() as db:
+            job = claim(db, {"codex"})
+            finish(db, job, {"output": vps_out_turn2})
+            t_row = db.execute("SELECT status, reason FROM tasks WHERE id=?", (tid,)).fetchone()
+            self.assertEqual(t_row["status"], "waiting")
+            self.assertEqual(t_row["reason"], "agent_question")
+            deliv = db.execute("SELECT 1 FROM deliveries WHERE task=?", (tid,)).fetchone()
+            self.assertIsNone(deliv)
+            pq = task_queue.get_pending_question(db, tid)
+            self.assertIsNotNone(pq)
+            self.assertEqual(
+                pq["question"],
+                "这三台 VPS 是哪家供应商的？发我控制台入口或实例列表截图，我可以继续定位。",
+            )
+            self.assertEqual(pq["options"], [])
+            self.assertTrue(pq["allow_freeform"])
+            self.assertEqual(pq["triage"]["action"], "ask_user")
+            self.assertEqual(pq["triage"]["category"], "missing_info")
+            self.assertIn("22:52 EST 复测", pq["detail_body"])
+            self.assertNotIn("VEECO_QUESTION", pq["detail_body"])
+
+            # Answering the freeform question re-queues cleanly
+            t_resumed = task_queue.answer_pending_question(db, tid, "均在阿里云轻量应用服务器，端口 22")
+            self.assertEqual(t_resumed["status"], "queued")
+            j_done = claim(db, {"codex"})
+            finish(db, j_done, {"output": "已结合阿里云轻量防火墙规则定位完毕。"})
+
+        # 2. Plain-text [VEECO_QUESTION] with Markdown bullet options
+        bullet_q = (
+            "已完成日志扫描。\n\n"
+            "[VEECO_QUESTION]\n"
+            "这三台 VPS 是哪家供应商的？\n"
+            "- 阿里云（推荐）\n"
+            "- 腾讯云\n"
+            "- AWS / 其他\n"
+            "[/VEECO_QUESTION]"
+        )
+        q_bul = task_queue.detect_agent_question(bullet_q, asked_by="codex")
+        self.assertIsNotNone(q_bul)
+        self.assertEqual(q_bul["question"], "这三台 VPS 是哪家供应商的？")
+        self.assertEqual([o["label"] for o in q_bul["options"]], ["阿里云", "腾讯云", "AWS / 其他"])
+        self.assertTrue(q_bul["options"][0]["recommended"])
+
+        # 3. Plain-text [VEECO_QUESTION] with multiple numbered open-ended questions
+        multi_plain_q = (
+            "需要先补齐两项连接参数：\n\n"
+            "[VEECO_QUESTION]\n"
+            "1. `vps-003` 的公网 IP 或域名是什么？\n"
+            "2. SSH 实际监听的是不是非 22 端口？\n"
+            "[/VEECO_QUESTION]"
+        )
+        q_mp = task_queue.detect_agent_question(multi_plain_q, asked_by="codex")
+        self.assertIsNotNone(q_mp)
+        self.assertEqual(len(q_mp["questions"]), 2)
+        self.assertIn("vps-003", q_mp["questions"][0]["question"])
+        self.assertEqual(q_mp["questions"][0]["options"], [])
+
+        # 4. Code-fenced JSON & trailing-comma loose JSON inside [VEECO_QUESTION]
+        fenced_json_q = (
+            "请确认导出格式：\n"
+            "[VEECO_QUESTION]\n"
+            "```json\n"
+            '{"question": "导出格式选哪种？", "options": [{"label": "CSV", "recommended": true}, {"label": "JSON",}], "category": "preference",}\n'
+            "```\n"
+            "[/VEECO_QUESTION]"
+        )
+        q_fj = task_queue.detect_agent_question(fenced_json_q, asked_by="codex")
+        self.assertIsNotNone(q_fj)
+        self.assertEqual(q_fj["question"], "导出格式选哪种？")
+        self.assertEqual(len(q_fj["options"]), 2)
+        self.assertEqual(turn_distill.strip_protocol_blocks(fenced_json_q), "请确认导出格式：")
+
+        # 5. Inline backticks and fenced code block examples MUST NOT trigger false questions or lose bytes
+        doc_prose = (
+            "修复说明：当子代理输出 `[VEECO_QUESTION]{\"question\":\"示例\"}[/VEECO_QUESTION]` 或无 JSON 的 "
+            "`[VEECO_QUESTION]...[/VEECO_QUESTION]` 时，工作台会自动解析。\n\n"
+            "```text\n"
+            "[VEECO_QUESTION]\n"
+            "这三台 VPS 是哪家供应商的？\n"
+            "[/VEECO_QUESTION]\n"
+            "```\n"
+        )
+        self.assertIsNone(task_queue.detect_agent_question(doc_prose))
+        self.assertEqual(turn_distill.strip_protocol_blocks(doc_prose), doc_prose)
+
+        # 6. Continuation prompt explicitly specifies JSON schema inside [VEECO_QUESTION]
+        from workbench import agents
+        cont_prompt = agents._build_continuation_prompt(
+            {"phase": "研发与实现", "body": "继续排查"},
+            True,
+            False,
+            [],
+            session_plan={"resume_reason": "followup_round"},
+        )
+        self.assertIn('[VEECO_QUESTION]{"question":', cont_prompt)
+        self.assertIn('"options":[]', cont_prompt)
 
 
 if __name__ == "__main__":

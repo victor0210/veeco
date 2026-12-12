@@ -40,14 +40,14 @@ def run_verify(out_dir: Path | None = None) -> None:
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-panel-ux"), ts + 900))
             db.execute(
                 "INSERT OR REPLACE INTO lines(id,name,share,learn) VALUES(?,?,0,1)",
-                ("demo", "demo-core"),
+                ("vmeg", "vmeg-core"),
             )
-            proj_dir = Path(td) / "projects" / "demo-core"
+            proj_dir = Path(td) / "projects" / "vmeg-core"
             proj_dir.mkdir(parents=True, exist_ok=True)
-            line_context.save_line_context(db, {"line": "demo", "root_path": str(proj_dir), "name": "demo-core"})
+            line_context.save_line_context(db, {"line": "vmeg", "root_path": str(proj_dir), "name": "vmeg-core"})
 
             # Seed an active running L1 single-stage task with shadow todolist (2/3)
-            t_run = create_candidate(db, {"line": "demo", "title": "修一下右侧任务列表的层级徽标和路径显示", "body": "删除列表红框里的冗余信息并放到 hover 详情卡", "flow": "auto", "agent": "codex"})
+            t_run = create_candidate(db, {"line": "vmeg", "title": "修一下右侧任务列表的层级徽标和路径显示", "body": "删除列表红框里的冗余信息并放到 hover 详情卡", "flow": "auto", "agent": "codex"})
             confirm(db, [{"id": t_run, "version": 1}])
             db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (ts - 30, t_run))
             smart_routing.save_task_dispatch(db, t_run, {"tier": "L1", "label": "单体直出", "short_label": "L1 单体", "reason": "单步直出"})
@@ -60,24 +60,24 @@ def run_verify(out_dir: Path | None = None) -> None:
                 ],
             })
             # Seed a multi-stage L3 build task (tree row) to verify both tree and non-tree hover preview cards
-            t_tree = create_candidate(db, {"line": "demo", "title": "live translation", "body": "重构实时翻译链路并补齐回归验收", "flow": "build", "agent": "codex"})
+            t_tree = create_candidate(db, {"line": "vmeg", "title": "live translation", "body": "重构实时翻译链路并补齐回归验收", "flow": "build", "agent": "codex"})
             confirm(db, [{"id": t_tree, "version": 1}])
             db.execute("UPDATE tasks SET status='running', stage=2, updated=? WHERE id=?", (ts - 15, t_tree))
             smart_routing.save_task_dispatch(db, t_tree, {"tier": "L3", "label": "多阶段编排", "short_label": "L3 编排", "reason": "多阶段研发"})
 
             # Seed additional single running tasks of distinct types (design vs UI styling) to verify semantic icon differentiation
-            t_design = create_candidate(db, {"line": "demo", "title": "融合 Bot 与 Agent 工作台的方案设计", "body": "先给出一版融合架构方案设计", "flow": "quick", "agent": "codex"})
+            t_design = create_candidate(db, {"line": "vmeg", "title": "融合 Bot 与 Agent 工作台的方案设计", "body": "先给出一版融合架构方案设计", "flow": "quick", "agent": "codex"})
             confirm(db, [{"id": t_design, "version": 1}])
             db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (ts - 22, t_design))
             smart_routing.save_task_dispatch(db, t_design, {"tier": "L1", "label": "单体直出", "short_label": "L1 单体", "reason": "方案设计"})
 
-            t_ui = create_candidate(db, {"line": "demo", "title": "调整 Bot 相关页面的配色与图标细节", "body": "优化页面配色对比度与图标", "flow": "quick", "agent": "codex"})
+            t_ui = create_candidate(db, {"line": "vmeg", "title": "调整 Bot 相关页面的配色与图标细节", "body": "优化页面配色对比度与图标", "flow": "quick", "agent": "codex"})
             confirm(db, [{"id": t_ui, "version": 1}])
             db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (ts - 20, t_ui))
             smart_routing.save_task_dispatch(db, t_ui, {"tier": "L1", "label": "单体直出", "short_label": "L1 单体", "reason": "界面调整"})
 
             # Seed a quick task with a mid-execution patch ([补改]) child node (matching real multi-item stage tree)
-            t_patch = create_candidate(db, {"line": "demo", "title": "感觉推进中的单任务还是可以有一个icon", "body": "参考通用消息流里的动效 icon 优化任务列表", "flow": "quick", "agent": "antigravity"})
+            t_patch = create_candidate(db, {"line": "vmeg", "title": "感觉推进中的单任务还是可以有一个icon", "body": "参考通用消息流里的动效 icon 优化任务列表", "flow": "quick", "agent": "antigravity"})
             confirm(db, [{"id": t_patch, "version": 1}])
             db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (ts - 10, t_patch))
             task_queue.record_merged_item(
@@ -126,7 +126,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                     {"id": "v3", "title": "步骤三", "status": "done", "stage": 0},
                 ],
             })
-            t_v2 = create_candidate(db, {"line": "demo", "title": "demo-core live translation 这里的参数校验", "body": "生产环境校验参数", "agent": "codex"})
+            t_v2 = create_candidate(db, {"line": "vmeg", "title": "vmeg-core live translation 这里的参数校验", "body": "生产环境校验参数", "agent": "codex"})
             confirm(db, [{"id": t_v2, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts - 120, t_v2))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_v2, "已修复参数校验逻辑", "", ts - 120))
@@ -135,9 +135,9 @@ def run_verify(out_dir: Path | None = None) -> None:
             bot_group.create_member(
                 db,
                 {
-                    "name": "Demo 研发",
-                    "role": "负责 demo-core 翻译链路与回归检查",
-                    "line": "demo",
+                    "name": "VMEG 研发",
+                    "role": "负责 vmeg-core 翻译链路与回归检查",
+                    "line": "vmeg",
                     "shape": "orbit",
                     "color": "#3B82F6",
                 },
@@ -173,7 +173,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const decisionGlyph = decisionHead?.querySelector('.bot-grp-glyph');
                   const decisionLbl = decisionHead?.querySelector('.bot-v4-grp-lbl');
                   const decisionCnt = decisionHead?.querySelector('.bot-v4-grp-cnt');
-                  const verifyGrp = document.querySelector('[data-bot-key="grp:verify"]');
+                  const verifyGrp = document.querySelector('[data-bot-key="grp:recent_done"]');
                   const rows = Array.from(document.querySelectorAll('#botTaskPanel .bot-matter-row'));
                   const metas = Array.from(document.querySelectorAll('#botTaskPanel .bot-matter-row .bot-row-meta')).map(el => el.textContent.trim());
                   const decisionRows = Array.from(decisionGrp?.querySelectorAll('.bot-matter-row') || []);
@@ -225,7 +225,7 @@ def run_verify(out_dir: Path | None = None) -> None:
 
                 # ── Check 4: Tracking filter stays in Bot chat (Plan A), strips L1/L2/L3 + project sub-line from rows and differentiates semantic icons by stage & task type ──
                 page.locator("#botTaskPanel .bot-v4-filter-btn").click()
-                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"][data-filter-sub="all"]').click()
+                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"]').first.click()
                 page.wait_for_function("() => botState.tab === 'tracking' && !botState.loading", timeout=5000)
                 page.locator('#botTaskPanel .bot-matter-row', has_text='修一下右侧任务列表').first.wait_for(state="visible", timeout=5000)
                 assert page.evaluate("() => botState.rightMode === 'chat' && !botState.selectedMatterId"), "Switching to 仅进行中 filter must preserve Bot chat"
@@ -239,6 +239,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(180)
                 track_audit = page.evaluate("""() => {
                   const filterBar = document.querySelector('#botTaskPanel .bot-v4-filter-bar');
+                  const filterBtn = document.querySelector('#botTaskPanel .bot-v4-filter-btn');
+                  const pulseGrp = document.querySelector('#botTaskPanel .bot-rp-pulse-grp');
                   const runGrpSec = document.querySelector('#botTaskPanel [data-bot-key="grp:running"]');
                   const runGrpHead = runGrpSec?.querySelector('.bot-v4-grp-head');
                   const rows = Array.from(document.querySelectorAll('#botTaskPanel .bot-matter-row'));
@@ -274,7 +276,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                   window.__botStageLiveGlyphRef = stageGlyph || null;
                   window.__botChildLiveGlyphRef = runningChildGlyph || null;
                   return {
-                    filterText: (filterBar?.textContent || '').replace(/\\s+/g, ' ').trim(),
+                    filterBarCount: filterBar ? 1 : 0,
+                    pulseGrpCount: pulseGrp ? 1 : 0,
+                    activeFilter: filterBtn?.dataset?.activeFilter || '',
                     runGrpExists: Boolean(runGrpSec),
                     runGrpHasHead: Boolean(runGrpHead),
                     runGrpHeadText: (runGrpHead?.textContent || '').replace(/\\s+/g, ' ').trim(),
@@ -298,7 +302,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                     icoCenterDelta: (icoRect && caretRect) ? Math.abs((icoRect.left + icoRect.width / 2) - (caretRect.left + caretRect.width / 2)) : 999,
                   };
                 }""")
-                assert "仅进行中" in track_audit["filterText"], f"Tracking filter strip should show '仅进行中': {track_audit}"
+                assert track_audit["filterBarCount"] == 0 and track_audit["pulseGrpCount"] == 0, f"Tracking filter must stay flat without level-2 bar or pulse strip: {track_audit}"
+                assert track_audit["activeFilter"] in ("仅进行中", "执行中"), f"Filter button should expose active tracking filter: {track_audit}"
                 assert track_audit["runGrpExists"] and track_audit["runGrpHasHead"], f"Running group section should render explicit '执行中' header: {track_audit}"
                 assert "执行中" in track_audit["runGrpHeadText"], f"Running group header must label '执行中': {track_audit}"
                 assert track_audit["count"] >= 4, f"Expected running matters in tracking tab: {track_audit}"
@@ -366,7 +371,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert 11.5 <= card_audit["titleFontSize"] <= 12.5, f"Hover preview card title font size should be compact (~12px): {card_audit}"
                 assert 11.0 <= card_audit["rowFontSize"] <= 12.0, f"Hover preview card meta font size should be compact (~11.5px): {card_audit}"
                 assert card_audit["card"]["right"] <= card_audit["panel"]["left"] - 4, f"Hover preview card must anchor left of right task panel: {card_audit}"
-                assert "demo-core" in card_audit["text"] and "projects/demo-core" in card_audit["text"], f"Preview card missing workspace path: {card_audit}"
+                assert "vmeg-core" in card_audit["text"] and "projects/vmeg-core" in card_audit["text"], f"Preview card missing workspace path: {card_audit}"
                 assert "进行中 · 2/3 步" in card_audit["text"], f"Running preview card should fold concise progress inline in status row: {card_audit}"
                 assert "L1" not in card_audit["text"] and "单体" not in card_audit["text"] and "进展" not in card_audit["text"], f"Preview card must not show tier jargon or separate progress row: {card_audit}"
                 assert card_audit["rowCount"] == 3 and card_audit["resumeCount"] == 0, f"Expected clean 3-row preview card: {card_audit}"
@@ -378,12 +383,13 @@ def run_verify(out_dir: Path | None = None) -> None:
                 tree_main.hover()
                 page.wait_for_selector('#apPreviewCard.is-card.is-open', timeout=3000)
                 tree_card_text = page.locator('#apPreviewCard').inner_text()
-                assert "live translation" in tree_card_text and "demo-core" in tree_card_text and "阶段" in tree_card_text, f"Tree row preview card missing details: {tree_card_text}"
+                assert "live translation" in tree_card_text and "vmeg-core" in tree_card_text and "阶段" in tree_card_text, f"Tree row preview card missing details: {tree_card_text}"
                 assert "L3" not in tree_card_text and "编排" not in tree_card_text and "进展" not in tree_card_text, f"Tree row preview card must not show L3 jargon or progress row: {tree_card_text}"
                 page.mouse.move(700, 450)
                 page.wait_for_timeout(150)
                 assert page.locator('#apPreviewCard.is-card.is-open').count() == 0, "Hover preview card should close when pointer leaves row"
-                page.locator('#botTaskPanel [data-cmd="botv4filterreset"]').click()
+                page.locator('#botTaskPanel .bot-v4-filter-btn').click()
+                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="all"][data-filter-sub="all"]').click()
                 page.wait_for_function("() => botState.tab === 'all' && !botState.loading", timeout=5000)
                 page.wait_for_selector('#botTaskPanel .bot-matter-row', timeout=5000)
 
@@ -491,7 +497,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const tip = card?.getBoundingClientRect();
                   return { btn, tip, text: card?.innerText?.trim() || '' };
                 }""")
-                assert "Demo 研发" in sub_tip["text"], f"Expected sub-bot panel text: {sub_tip}"
+                assert "VMEG 研发" in sub_tip["text"], f"Expected sub-bot panel text: {sub_tip}"
                 assert sub_tip["tip"]["left"] >= sub_tip["btn"]["right"] + 4, f"Sub-bot panel must appear to the right: {sub_tip}"
 
                 # Move mouse away to dismiss panel before resizing
@@ -571,7 +577,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 if out_dir is not None:
                     page.screenshot(path=str(out_dir / "bot-panel-ux-light-todo.png"))
                 page.locator("#botTaskPanel .bot-v4-filter-btn").click()
-                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"][data-filter-sub="all"]').click()
+                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"][data-filter-sub="running"]').click()
                 page.wait_for_function("() => botState.tab === 'tracking' && !botState.loading", timeout=5000)
                 page.locator('#botTaskPanel .bot-matter-row.has-tree .bot-tree-caret-btn').first.wait_for(state="visible", timeout=5000)
                 page.locator('#botTaskPanel .bot-matter-row.has-tree .bot-tree-caret-btn').first.click()

@@ -4,7 +4,7 @@ Verifies:
 1. 4-zone desktop layout: Left narrow Bot Group rail (64px) -> Center stage -> Right task panel (304px).
 2. Wide screen (>1120px) right panel default OPEN; narrow desktop (<=1120px) auto COLLAPSED; mobile (390x844) slide-over from right.
 3. Create Bot with flat and sketch avatars, live custom color preview, and the default shared context policy.
-4. Dual-Layer Context Drawer (P0 private context + P1 shared memories + live mutations).
+4. Compact Bot settings and the shortcut to the current Bot's habits.
 5. Bot Group Overview grid & cross-bot progress pulse strip.
 6. Centered chat title, persistent Bot rename, zero bare visible <select>, pixel alignment <= 1.5px, zero console/page errors, Light/Dark/Mobile screenshots.
 """
@@ -31,8 +31,8 @@ from workbench.store import Store, digest, now
 def _seed_store(store: Store) -> None:
     with store.tx() as db:
         providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
-        providers.update_onboarding_state(db, store.root, {"completed": True, "line": "demo"}, local_desktop=True)
-        db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+        providers.update_onboarding_state(db, store.root, {"completed": True, "line": "vmeg"}, local_desktop=True)
+        db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('heardraft', 'HearDraft')")
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vcrib', 'vcrib')")
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
@@ -43,7 +43,7 @@ def _seed_store(store: Store) -> None:
         db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-group-ui"), now() + 3600))
         ss.upsert_matter(
             db,
-            line="demo",
+            line="vmeg",
             bucket="todo",
             sub_bucket="urgent",
             title="Airwallex 预拒付争议处理（658.35 BRL）",
@@ -51,7 +51,7 @@ def _seed_store(store: Store) -> None:
         )
         ss.upsert_matter(
             db,
-            line="demo",
+            line="vmeg",
             bucket="tracking",
             sub_bucket="running",
             title="墨西哥站退款挽留全链路回归",
@@ -68,10 +68,10 @@ def _seed_store(store: Store) -> None:
         b1 = bot_group.create_member(
             db,
             {
-                "name": "Demo 客诉",
+                "name": "VMEG 客诉",
                 "shape": "cloud",
                 "color": "green",
-                "line": "demo",
+                "line": "vmeg",
                 "ctx_mode": "rw",
                 "role": "跟进退款、争议与客户回复",
             },
@@ -93,7 +93,7 @@ def _seed_store(store: Store) -> None:
         bot_group.add_shared_memory(
             db,
             bot_id=b1["id"],
-            line="demo",
+            line="vmeg",
             summary="已核对 2 笔预拒付订单，建议对 658.35 BRL 提交使用日志申诉",
             kind="auto_turn",
         )
@@ -381,19 +381,21 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
                 page.wait_for_timeout(120)
 
-                # Switch to Tracking filter + sub-bot "Demo 客诉" and verify scope toggle filters matters live
+                # Switch to Tracking filter + sub-bot "VMEG 客诉" and verify scope toggle filters matters live (stays flat, no level-2 filter bar or pulse strip)
                 page.locator("#botTaskPanel .bot-v4-filter-btn").click()
-                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"][data-filter-sub="all"]').click()
+                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="tracking"]').first.click()
                 page.wait_for_function("() => botState.tab === 'tracking' && !botState.loading", timeout=5000)
-                page.get_by_role("button", name="Demo 客诉", exact=True).click()
-                page.wait_for_selector(".bot-rp-pulse-grp", timeout=5000)
+                page.get_by_role("button", name="VMEG 客诉", exact=True).click()
+                expect(page.locator("#botTaskPanel .bot-v4-filter-bar")).to_have_count(0)
+                expect(page.locator("#botTaskPanel .bot-rp-pulse-grp")).to_have_count(0)
+                assert page.locator("#botTaskPanel .bot-v4-filter-btn").get_attribute("data-active-filter") in ("仅进行中", "执行中")
                 expect(page.locator("#botTaskPanel")).to_contain_text("墨西哥站退款挽留全链路回归")
                 expect(page.locator("#botTaskPanel")).to_contain_text("iOS 音频转写流式延迟优化")
                 line_trig.click()
                 line_pop.wait_for(state="visible", timeout=5000)
                 line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]').click()
                 expect(line_pop.locator('[data-cmd="botgroupscope"][data-key="current"]')).to_have_attribute("aria-selected", "true")
-                expect(line_pop.locator(".ap-popover-scope-hint")).to_have_text("仅 Demo 客诉")
+                expect(line_pop.locator(".ap-popover-scope-hint")).to_have_text("仅 VMEG 客诉")
                 expect(line_trig).to_contain_text("仅当前")
                 expect(page.locator(".bot-rp-pulse-grp")).to_have_count(0)
                 expect(page.locator("#botTaskPanel")).to_contain_text("墨西哥站退款挽留全链路回归")
@@ -402,11 +404,12 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(line_pop.locator('[data-cmd="botgroupscope"][data-key="all"]')).to_have_attribute("aria-selected", "true")
                 expect(line_pop.locator(".ap-popover-scope-hint")).to_have_text("全组视角")
                 expect(line_trig).not_to_contain_text("仅当前")
-                expect(page.locator(".bot-rp-pulse-grp")).to_have_count(1)
+                expect(page.locator(".bot-rp-pulse-grp")).to_have_count(0)
                 expect(page.locator("#botTaskPanel")).to_contain_text("iOS 音频转写流式延迟优化")
                 page.keyboard.press("Escape")
                 line_pop.wait_for(state="detached", timeout=5000)
-                page.locator('#botTaskPanel [data-cmd="botv4filterreset"]').click()
+                page.locator("#botTaskPanel .bot-v4-filter-btn").click()
+                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="all"][data-filter-sub="all"]').click()
                 page.wait_for_function("() => botState.tab === 'all' && !botState.loading", timeout=5000)
                 page.click('[data-cmd="botselectmember"][data-key="master"]')
                 page.wait_for_timeout(200)
@@ -424,21 +427,21 @@ def run_verify(out_dir: Path | None = None) -> None:
                     picW: pic?.getBoundingClientRect().width || 0,
                   };
                 }""")
-                assert 34 <= avatar_btn_geom["btnW"] <= 38 and 34 <= avatar_btn_geom["picW"] <= 38, f"Profile avatar button should be full-bleed: {avatar_btn_geom}"
+                assert avatar_btn_geom["btnW"] > avatar_btn_geom["picW"] >= 64, f"Profile card should contain a large avatar: {avatar_btn_geom}"
                 expect(dialog.locator('[name="title"]')).to_be_focused(timeout=3000)
                 page.keyboard.press("Shift+Tab")
                 page.wait_for_function("""() => {
                   const btn = document.querySelector('#modal .bot-profile-avatar-btn');
-                  return Boolean(btn && btn.matches(':focus-visible') && getComputedStyle(btn).boxShadow.includes('3px'));
+                  return Boolean(btn && btn.matches(':focus-visible') && getComputedStyle(btn).outlineStyle === 'solid');
                 }""", timeout=2000)
                 profile_fv = page.evaluate("""() => {
                   const btn = document.querySelector('#modal .bot-profile-avatar-btn');
                   return {
                     matched: Boolean(btn && btn.matches(':focus-visible')),
-                    shadow: btn ? getComputedStyle(btn).boxShadow : '',
+                    outline: btn ? getComputedStyle(btn).outlineStyle : '',
                   };
                 }""")
-                assert profile_fv["matched"] and "3px" in profile_fv["shadow"], f"Profile avatar button missing focus-visible ring: {profile_fv}"
+                assert profile_fv["matched"] and profile_fv["outline"] == "solid", f"Profile avatar button missing focus-visible ring: {profile_fv}"
                 dialog.locator('[name="title"]').fill("统筹助手")
                 dialog.locator('[type="submit"]').click()
                 dialog.wait_for(state="hidden", timeout=5000)
@@ -662,7 +665,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                   return {
                     idle: info('发布盯盘'),
                     running: info('音频架构'),
-                    urgent: info('Demo 客诉'),
+                    urgent: info('VMEG 客诉'),
                   };
                 }""")
                 assert pip_signals["idle"]["exists"] and not pip_signals["idle"]["hasPip"], (
@@ -751,9 +754,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(edit_modal.get_by_text("共享上下文策略")).to_be_visible()
                 expect(edit_modal.locator('[data-cmd="botgroupcolor"][data-key="#14c6e0"]')).to_have_attribute("aria-pressed", "true")
                 edit_modal.get_by_role("button", name="取消").click()
-                demo_btn = page.get_by_role("button", name="Demo 客诉", exact=True)
-                demo_btn.click()
-                expect(demo_btn).to_have_attribute("aria-current", "page", timeout=3000)
+                vmeg_btn = page.get_by_role("button", name="VMEG 客诉", exact=True)
+                vmeg_btn.click()
+                expect(vmeg_btn).to_have_attribute("aria-current", "page", timeout=3000)
                 legacy_rail = page.evaluate("""() => {
                   const btn = document.querySelector('.bot-group-list .bot-avatar-btn.is-active');
                   const svg = btn?.querySelector('.bot-mascot-svg');
@@ -772,18 +775,17 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.keyboard.press("Shift+Tab")
                 page.wait_for_function("""() => {
                   const btn = document.querySelector('#modal .bot-profile-avatar-btn');
-                  return Boolean(btn && btn.matches(':focus-visible') && getComputedStyle(btn).boxShadow.includes('3px'));
+                  return Boolean(btn && btn.matches(':focus-visible') && getComputedStyle(btn).outlineStyle === 'solid');
                 }""", timeout=2000)
                 legacy_profile_fv = page.evaluate("""() => {
                   const btn = document.querySelector('#modal .bot-profile-avatar-btn');
                   return {
                     matched: Boolean(btn && btn.matches(':focus-visible')),
-                    shadow: btn ? getComputedStyle(btn).boxShadow : '',
-                    pad: btn ? getComputedStyle(btn).paddingTop : '',
+                    outline: btn ? getComputedStyle(btn).outlineStyle : '',
                   };
                 }""")
-                assert legacy_profile_fv["matched"] and "3px" in legacy_profile_fv["shadow"] and legacy_profile_fv["pad"] == "2px", (
-                    f"Legacy profile avatar button missing focus-visible ring or fallback padding: {legacy_profile_fv}"
+                assert legacy_profile_fv["matched"] and legacy_profile_fv["outline"] == "solid", (
+                    f"Legacy profile avatar button missing focus-visible ring: {legacy_profile_fv}"
                 )
                 page.locator('#modal .bot-profile-avatar-btn').click()
                 page.wait_for_selector(".bot-create-modal", timeout=5000)
@@ -851,10 +853,10 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(120)
                 line_trig.click()
                 line_pop.wait_for(state="visible", timeout=5000)
-                line_pop.get_by_role("option", name="Demo", exact=False).click()
+                line_pop.get_by_role("option", name="VMEG", exact=False).click()
                 line_pop.wait_for(state="detached", timeout=5000)
-                expect(line_trig).to_contain_text("Demo")
-                expect(page.locator(".bot-soft-line-chip")).to_contain_text("默认项目：Demo")
+                expect(line_trig).to_contain_text("VMEG")
+                expect(page.locator(".bot-soft-line-chip")).to_contain_text("默认项目：VMEG")
                 page.click('[data-cmd="botselectmember"][data-key="master"]')
                 page.wait_for_timeout(260)
                 master_draft = page.locator("#agentInput").input_value()
@@ -866,8 +868,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(260)
                 restored_draft = page.locator("#agentInput").input_value()
                 assert "仅发布盯盘可见的未发送草稿" in restored_draft, f"Sub-bot draft not restored: {restored_draft!r}"
-                expect(line_trig).to_contain_text("Demo")
-                expect(page.locator(".bot-soft-line-chip")).to_contain_text("默认项目：Demo")
+                expect(line_trig).to_contain_text("VMEG")
+                expect(page.locator(".bot-soft-line-chip")).to_contain_text("默认项目：VMEG")
                 page.click('[data-cmd="botdismisssoftline"]')
                 expect(page.locator(".bot-soft-line-chip")).to_have_count(0)
                 page.click('[data-cmd="botselectmember"][data-key="master"]')
@@ -875,7 +877,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(line_trig).to_contain_text("全部工作线")
                 sub_btn.click()
                 page.wait_for_timeout(220)
-                expect(line_trig).to_contain_text("Demo")
+                expect(line_trig).to_contain_text("VMEG")
                 expect(page.locator(".bot-soft-line-chip")).to_have_count(0)
                 line_trig.click()
                 line_pop.wait_for(state="visible", timeout=5000)
@@ -885,27 +887,24 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.fill("#agentInput", "")
                 page.wait_for_timeout(80)
 
-                # 3. Test Dual-Layer Context inside the top name edit modal (Dark & Light themes)
+                # 3. Open compact Bot settings, then follow the habits shortcut.
                 page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
                 page.locator(".bot-tb-pill").first.click()
-                page.wait_for_selector("#modal.dialog-bot-profile .bot-ctx-drawer", timeout=5000)
-                assert page.locator(".bot-ctx-panel").count() == 0
+                expect(dialog.locator(".bot-profile-habits")).to_be_visible()
+                expect(dialog.locator("#botModalContextHost")).to_have_count(0)
                 if out_dir:
-                    page.screenshot(path=str(out_dir / "bot_group_dark_ctx_modal.png"), scale="css")
+                    page.screenshot(path=str(out_dir / "bot_group_dark_settings.png"), scale="css")
+                dialog.locator(".bot-profile-habits").click()
+                expect(dialog).to_be_hidden()
+                expect(page.locator('.bot-rules-tab[data-key="bot"]')).to_contain_text("发布观察")
+                page.locator(".bot-back-chat-btn:visible").first.click()
                 page.evaluate("document.documentElement.setAttribute('data-theme', 'light')")
-                page.fill("#botPrivateCtxInput", "P0 必须确认零控制台报错后再发布")
-                page.click('#modal [data-cmd="botgroupaddprivate"]')
-                page.wait_for_timeout(350)
-                assert "零控制台报错" in page.locator("#modal .bot-ctx-drawer").inner_text()
-                page.fill("#botSharedCtxInput", "P1 全组共享结论：发布前统一跑回归")
-                page.click('#modal [data-cmd="botgroupaddshared"]')
-                page.wait_for_timeout(350)
-                assert "发布前统一跑回归" in page.locator("#modal .bot-ctx-drawer").inner_text()
+                page.locator(".bot-tb-pill").first.click()
                 if out_dir:
-                    page.screenshot(path=str(out_dir / "bot_group_light_ctx_modal.png"), scale="css")
+                    page.screenshot(path=str(out_dir / "bot_group_light_settings.png"), scale="css")
                 expect(page.locator('#modal #renameform [data-close-modal]')).to_have_count(0)
                 page.click("#modal #close")
-                page.wait_for_selector("#modal.dialog-bot-profile .bot-ctx-drawer", state="hidden", timeout=5000)
+                expect(dialog).to_be_hidden()
                 light_rail_style = page.evaluate("""() => {
                   const activeBtn = document.querySelector('.bot-group-list .bot-avatar-btn.is-active');
                   const activePic = activeBtn?.querySelector('.bot-mascot-svg');
@@ -975,9 +974,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                     page.get_by_role("button", name="发布盯盘", exact=True).hover()
                     page.wait_for_selector("#apBotHoverCard.is-open", timeout=3000)
                     page.screenshot(path=str(out_dir / "bot_group_light_idle_hover_card.png"), scale="css")
-                    page.get_by_role("button", name="Demo 客诉", exact=True).hover()
+                    page.get_by_role("button", name="VMEG 客诉", exact=True).hover()
                     page.wait_for_function(
-                        "() => document.querySelector('#apBotHoverCard.is-open .bot-hc-name')?.textContent?.trim() === 'Demo 客诉'",
+                        "() => document.querySelector('#apBotHoverCard.is-open .bot-hc-name')?.textContent?.trim() === 'VMEG 客诉'",
                         timeout=3000,
                     )
                     urgent_hc = page.evaluate("""() => {
@@ -1096,16 +1095,17 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert page.locator(".bot-ctx-panel, .is-bot-chat-topbar .bot-top-pill").count() == 0
                 expect(page.locator(".is-bot-chat-topbar").get_by_role("button", name="今日简报")).to_have_count(0)
                 expect(page.locator(".is-bot-chat-topbar").get_by_role("button", name="编辑 Bot", exact=True)).to_have_count(0)
-                page.locator(".is-bot-chat-topbar .bot-tb-pill").click()
-                page.wait_for_selector("#modal.dialog-bot-profile .bot-ctx-drawer", timeout=5000)
+                page.locator('[data-cmd="botmobmore"]').click()
+                page.locator('.bot-mob-sheet [data-cmd="botgrouprename"]').click()
+                expect(dialog.locator(".bot-profile-habits")).to_be_visible()
                 expect(dialog.locator('[data-close-modal]')).to_have_count(0)
                 mob_modal_ok = page.evaluate("""() => {
                   const dlg = document.getElementById('modal');
                   return dlg ? dlg.scrollWidth <= dlg.clientWidth + 2 : false;
                 }""")
-                assert mob_modal_ok, "Mobile Bot name & context modal overflowed horizontally"
+                assert mob_modal_ok, "Mobile Bot settings overflowed horizontally"
                 if out_dir:
-                    page.screenshot(path=str(out_dir / "bot_group_mobile_ctx_modal.png"), scale="css")
+                    page.screenshot(path=str(out_dir / "bot_group_mobile_settings.png"), scale="css")
                 dialog.locator('[name="title"]').fill("不保存的名称")
                 page.locator("#modal #close").click()
                 dialog.wait_for(state="hidden", timeout=5000)

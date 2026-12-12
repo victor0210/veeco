@@ -17,9 +17,6 @@ from workbench.store import Store, digest, now
 
 
 def run() -> None:
-    major, minor, patch_version = map(int, app_update.current_version().split("-", 1)[0].split("."))
-    next_version = f"{major}.{minor}.{patch_version + 1}"
-    next_tag = f"v{next_version}"
     out_dir = Path(os.environ.get("VEECO_UPDATE_SHOTS", "/tmp/veeco-update-ui-shots"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -40,16 +37,32 @@ def run() -> None:
                 app_update._save_cached_release(
                     db,
                     {
-                        "latest_version": next_version,
-                        "latest_tag": next_tag,
-                        "name": f"Veeco {next_tag}",
-                        "body": "- Added lightning-fast China mirror auto-failover\n- Improved Pixel Office DPR crispness\n- Polished macOS Notch Pet animations",
+                        "latest_version": "0.2.0",
+                        "latest_tag": "v0.2.0",
+                        "name": "Veeco v0.2.0",
+                        "body": (
+                            "## Veeco v0.2.0\n\n"
+                            "### Fast Download Mirrors / 高速下载通道\n\n"
+                            "| Package | Platform | Global Direct | China Mirror (`gh-proxy`) |\n"
+                            "| --- | --- | --- | --- |\n"
+                            "| `Veeco-0.2.0-arm64.dmg` | macos (arm64) | [GitHub](https://github.com/victor0210/veeco/releases/download/v0.2.0/Veeco-0.2.0-arm64.dmg) | [gh-proxy](https://gh-proxy.com/example.dmg) |\n\n"
+                            "### Checksums & Manifest\n"
+                            "- Verify downloads with `SHA256SUMS.txt` (automatic in Veeco's built-in updater).\n"
+                            "- Machine-readable update manifest: `latest.json`.\n\n"
+                            "---\n\n"
+                            "### Highlights (English)\n"
+                            "- **Lightning-Fast China Mirror Auto-Failover**: Added concurrent mirror latency probes.\n"
+                            "- **Pixel Office DPR Crispness**: Improved crisp rendering on Retina displays.\n\n"
+                            "### 更新摘要（简体中文）\n"
+                            "- **国内镜像自动测速与故障切换**：新增并发节点测速、一键高速下载与 `SHA-256` 自动校验。\n"
+                            "- **像素办公室高清适配**：优化 Retina 屏清晰度与刘海屏桌宠动画。\n"
+                        ),
                         "published_at": "2026-12-06T09:00:00Z",
-                        "release_url": f"https://github.com/victor0210/veeco/releases/tag/{next_tag}",
+                        "release_url": "https://github.com/victor0210/veeco/releases/tag/v0.2.0",
                         "assets": [
                             {
-                                "name": f"Veeco-{next_version}-arm64.dmg",
-                                "url": f"https://github.com/victor0210/veeco/releases/download/{next_tag}/Veeco-{next_version}-arm64.dmg",
+                                "name": "Veeco-0.2.0-arm64.dmg",
+                                "url": "https://github.com/victor0210/veeco/releases/download/v0.2.0/Veeco-0.2.0-arm64.dmg",
                                 "size": 94_500_000,
                                 "sha256": "e" * 64,
                                 "platform": "macos",
@@ -98,8 +111,35 @@ def run() -> None:
 
                     page.goto(base + "/#pair=update-desk-code", wait_until="domcontentloaded")
                     page.wait_for_selector("#vuTitlebarPill", timeout=8000)
+                    page.wait_for_selector("#vuRailUpdateBtn:not([hidden])", timeout=8000)
                     page.wait_for_selector("#vuToastCard:not([hidden])", timeout=8000)
-                    assert page.locator("#vuTitlebarPill").inner_text().strip() == next_tag
+                    assert page.locator("#officeNav").count() == 0, "Office rail entry must be removed"
+                    assert page.locator("#vuTitlebarPill").inner_text().strip() == "v0.2.0"
+                    rail_tip = page.locator("#vuRailUpdateBtn").get_attribute("data-tip") or ""
+                    assert "v0.2.0" in rail_tip, f"Expected version in rail update tooltip, got: {rail_tip!r}"
+                    rail_pos = page.evaluate("""() => {
+                      const vu = document.getElementById('vuRailUpdateBtn').getBoundingClientRect();
+                      const foot = document.querySelector('#sidebar .bot-group-foot').getBoundingClientRect();
+                      const ov = document.querySelector('#sidebar [data-cmd="botgrouptoggleoverview"]').getBoundingClientRect();
+                      const sch = document.getElementById('railSchedulesBtn').getBoundingClientRect();
+                      const set = document.getElementById('settingsTriggerBtn').getBoundingClientRect();
+                      return {
+                        vuBottom: vu.bottom,
+                        footTop: foot.top,
+                        ovTop: ov.top,
+                        schTop: sch.top,
+                        setTop: set.top,
+                        vuInFoot: Boolean(document.querySelector('.bot-group-foot #vuRailUpdateBtn')),
+                      };
+                    }""")
+                    assert not rail_pos["vuInFoot"], f"vuRailUpdateBtn must sit above .bot-group-foot, got: {rail_pos}"
+                    assert rail_pos["vuBottom"] <= rail_pos["footTop"] + 1, f"vuRailUpdateBtn must sit above .bot-group-foot divider, got: {rail_pos}"
+                    assert rail_pos["footTop"] < rail_pos["ovTop"] < rail_pos["schTop"] < rail_pos["setTop"], f"Unexpected bottom tool order: {rail_pos}"
+
+                    toast_desc = page.locator("#vuToastCard .vu-toast-desc").inner_text().strip()
+                    assert "| Package |" not in toast_desc and "SHA256SUMS" not in toast_desc, f"Raw markdown leaked into toast: {toast_desc}"
+                    assert "**" not in toast_desc and "`" not in toast_desc, f"Inline markdown syntax leaked into toast: {toast_desc}"
+                    assert "国内镜像自动测速与故障切换" in toast_desc, f"Expected zh highlight in toast desc, got: {toast_desc}"
 
                     # Zero bare visible <select> and zero inline style= inside update UI
                     bare_selects = page.evaluate("""() => Array.from(document.querySelectorAll('select')).filter(s => {
@@ -109,14 +149,25 @@ def run() -> None:
                       return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 2 && r.height > 2;
                     }).length""")
                     assert bare_selects == 0, f"Found bare selects: {bare_selects}"
-                    inline_styles = page.evaluate("""() => document.querySelectorAll('#vuTitlebarPill [style], #vuToastCard [style], #vuSettingsCard [style], #veecoUpdateModal [style]').length""")
+                    inline_styles = page.evaluate("""() => document.querySelectorAll('#vuTitlebarPill [style], #vuRailUpdateBtn [style], #vuToastCard [style], #vuSettingsCard [style], #veecoUpdateModal [style]').length""")
                     assert inline_styles == 0, f"Found inline styles in update UI: {inline_styles}"
 
+                    page.wait_for_timeout(260)
                     page.screenshot(path=str(out_dir / "01-light-push-banner.png"))
+
+                    # Dark mode floating push card screenshot (verify elevated contrast over dark rail)
+                    page.evaluate("() => { document.documentElement.dataset.theme = 'dark'; }")
+                    page.wait_for_timeout(120)
+                    page.screenshot(path=str(out_dir / "01b-dark-push-banner.png"))
+                    page.evaluate("() => { document.documentElement.dataset.theme = 'light'; }")
+                    page.wait_for_timeout(120)
 
                     # Open modal, probe mirrors, screenshot light modal
                     page.click("#vuTitlebarPill")
                     page.wait_for_selector("#veecoUpdateModal[open]", timeout=5000)
+                    modal_notes = page.locator("#veecoUpdateModal .vu-notes-pre").inner_text().strip()
+                    assert "| Package |" not in modal_notes and "SHA256SUMS" not in modal_notes, f"Raw table leaked into modal notes: {modal_notes}"
+                    assert modal_notes.startswith("更新摘要") or "国内镜像自动测速与故障切换" in modal_notes.splitlines()[0], f"Expected zh highlights prioritized in modal notes: {modal_notes}"
                     page.click('[data-vu-action="probe-mirrors"]')
                     page.wait_for_function("() => document.body.innerText.includes('64ms')", timeout=5000)
                     # Close button must NOT hold initial focus (VEECO-UI-003)
@@ -124,9 +175,11 @@ def run() -> None:
                     assert "vu-icon-close" not in focused_cls, f"Close button autofocused: {focused_cls}"
                     page.screenshot(path=str(out_dir / "02-light-update-modal.png"))
 
-                    # Open Settings -> Devices & Security card
+                    # Open Level-1 Quick Settings Menu -> Level-2 Settings -> Devices & Security card
                     page.click('[data-vu-action="close-modal"]')
-                    page.click('#settingsNav .sb-rail-btn')
+                    page.click('#settingsTriggerBtn')
+                    page.wait_for_selector('#apSettingsQuickMenu .ap-sqm-card', timeout=5000)
+                    page.click('#apSettingsQuickMenu [data-cmd="opensettings"][data-key=""]')
                     page.wait_for_selector('#settingsModalRoot .settings-dialog', timeout=5000)
                     page.click('#settingsModalRoot [data-cmd="settingsjump"][data-key="set-sec-devices"]')
                     page.wait_for_selector('#settingsModalRoot #vuSettingsCard', timeout=5000)
@@ -140,12 +193,45 @@ def run() -> None:
                     page.wait_for_selector("#veecoUpdateModal[open]", timeout=5000)
                     page.screenshot(path=str(out_dir / "04-dark-update-modal.png"))
 
+                    # 2b. Desktop: Skip this version -> banner & titlebar pill hide,
+                    #     but bottom-left rail button stays visible across reload and reopens update modal
+                    page.click('[data-vu-action="close-modal"]')
+                    page.wait_for_selector("#vuToastCard:not([hidden])", timeout=5000)
+                    page.click('#vuToastCard [data-vu-action="dismiss-persist"]')
+                    page.wait_for_timeout(350)
+                    assert page.locator("#vuToastCard:not([hidden])").count() == 0, "Toast card should hide after skipping version"
+                    assert page.locator("#vuTitlebarPill").count() == 0, "Titlebar pill should hide after skipping version"
+                    assert page.locator("#vuRailUpdateBtn:not([hidden])").count() == 1, "Bottom-left rail update button must stay visible after skipping version"
+                    page.reload(wait_until="domcontentloaded")
+                    page.wait_for_selector("#vuRailUpdateBtn:not([hidden])", timeout=8000)
+                    page.wait_for_timeout(400)
+                    assert page.locator("#vuToastCard:not([hidden])").count() == 0, "Skipped toast must stay hidden after reload"
+                    assert page.locator("#vuTitlebarPill").count() == 0, "Skipped titlebar pill must stay hidden after reload"
+                    # Capture hovered dark & light screenshots showing the bottom-left update button + right tooltip
+                    page.evaluate("() => { document.documentElement.dataset.theme = 'dark'; }")
+                    page.locator("#vuRailUpdateBtn").hover()
+                    page.wait_for_timeout(240)
+                    page.screenshot(path=str(out_dir / "07-dark-rail-after-skip.png"))
+                    page.evaluate("() => { document.documentElement.dataset.theme = 'light'; }")
+                    page.locator("#vuRailUpdateBtn").hover()
+                    page.wait_for_timeout(240)
+                    page.screenshot(path=str(out_dir / "08-light-rail-after-skip.png"))
+                    # Clicking bottom-left rail button after skip must reopen update modal
+                    page.click("#vuRailUpdateBtn")
+                    page.wait_for_selector("#veecoUpdateModal[open]", timeout=5000)
+                    page.click('[data-vu-action="close-modal"]')
+
+                    # Reset dismissed_version so mobile test verifies fresh push banner + dismiss flow
+                    with store.tx() as db:
+                        app_update.save_update_prefs(db, {"dismissed_version": ""})
+
                     # 3. Mobile 390x844 viewport check (zero horizontal overflow)
                     mob_ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
                     mp = mob_ctx.new_page()
                     mp.on("pageerror", lambda e: errors.append(f"mob pageerror: {e}"))
                     mp.goto(base + "/#pair=update-mob-code", wait_until="domcontentloaded")
                     mp.wait_for_selector("#vuToastCard:not([hidden])", timeout=8000)
+                    mp.wait_for_timeout(260)
                     mp.screenshot(path=str(out_dir / "05-mobile-push-banner.png"))
                     mp.click('#vuToastCard [data-vu-action="open-modal"]')
                     mp.wait_for_selector("#veecoUpdateModal[open]", timeout=5000)

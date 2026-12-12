@@ -138,7 +138,7 @@ KNOWN_CLI_PROBES: tuple[dict, ...] = (
     {
         "slug": "kiro",
         "name": "Kiro",
-        "command": "kiro",
+        "command": "kiro-cli",
         "args": ["chat", "--no-interactive", "{prompt}"],
         "prompt_mode": "arg",
         "capabilities": ["code", "analysis"],
@@ -1539,42 +1539,44 @@ def scan_local_model_runtimes_unlocked() -> list[dict]:
     return local_models
 
 
-def scan_local_agent_candidates_unlocked(existing: dict[str, dict] | None = None) -> dict:
-    """Safe read-only discovery of installed external CLI agents and local model services without holding DB locks."""
+def resolve_preset_command(spec: dict) -> tuple[str, str]:
+    command = spec["command"]
+    if spec["slug"] == "cursor_agent":
+        # Several tools install a generic "agent"; only attribute branded targets to Cursor.
+        agent = _resolve_command("agent")
+        if agent and "cursor-agent" in Path(os.path.realpath(agent)).parts:
+            return "agent", agent
+    return command, _resolve_command(command)
+
+
+def discover_cli_presets(existing: dict[str, dict] | None = None) -> list[dict]:
+    """Look up supported executables without invoking them."""
     if (os.getenv("APLIOT_DISABLE_HOST_AGENT_SCAN") or "").strip().lower() in ("1", "true", "yes", "on"):
-        return {"agents": [], "local_models": [], "env_hints": []}
+        return []
     existing_map = existing if isinstance(existing, dict) else {}
     found_agents: list[dict] = []
     for spec in KNOWN_CLI_PROBES:
         aid = f"{CUSTOM_AGENT_PREFIX}{spec['slug']}"
-        resolved = _resolve_command(spec["command"])
-        version = ""
-        if resolved:
-            try:
-                res = subprocess.run(
-                    [resolved, "--version"],
-                    capture_output=True,
-                    text=True,
-                    timeout=2,
-                    check=False,
-                    shell=False,
-                )
-                line = ((res.stdout or "") or (res.stderr or "")).strip().splitlines()
-                if line:
-                    version = line[0][:80]
-            except Exception:
-                version = ""
+        command, resolved = resolve_preset_command(spec)
         found_agents.append({
             **spec,
+            "command": command,
             "id": aid,
             "installed": bool(resolved),
             "resolved_bin": resolved,
-            "version": version,
+            "version": "",
             "already_added": aid in existing_map,
             "enabled": bool(existing_map.get(aid, {}).get("enabled")),
             "status": existing_map.get(aid, {}).get("status", "discovered"),
         })
 
+    return found_agents
+
+
+def scan_local_agent_candidates_unlocked(existing: dict[str, dict] | None = None) -> dict:
+    if (os.getenv("APLIOT_DISABLE_HOST_AGENT_SCAN") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return {"agents": [], "local_models": [], "env_hints": []}
+    found_agents = discover_cli_presets(existing)
     local_models = scan_local_model_runtimes_unlocked()
     return {"agents": found_agents, "local_models": local_models, "env_hints": []}
 
@@ -1744,11 +1746,59 @@ def infer_custom_cli_unlocked(keyword: str, existing: dict[str, dict] | None = N
     low_tok = cmd_token.lower()
     existing_map = existing if isinstance(existing, dict) else {}
 
+    # 0. Recognize Veeco's first-class built-in CLIs first so users never wrap Codex/Claude/AGY/Gemini in a generic `-p` stub
+    stripped_raw = re.sub(r"\s+(?:agent\s+cli|cli\s+agent|agent|cli|code)$", "", low_raw).strip()
+    builtin_specs = (
+        ("codex", "Codex", "codex", ("codex", "openai codex"), "Veeco 原生一级支持引擎（内置流式对话、模型/思考深度切换与工作区联动），直接开启即可。"),
+        ("claude", "Claude Code", "claude", ("claude", "claude-code", "claudecode"), "Veeco 原生一级支持引擎（复用本机 Claude Code 登录态与流式输出），直接开启即可。"),
+        ("antigravity", "Antigravity", "agy", ("agy", "antigravity", "google antigravity"), "Veeco 原生一级支持引擎（支持桌面操控与专属浏览器任务），直接开启即可。"),
+        ("gemini", "Gemini", "gemini", ("gemini", "gemini-cli", "@google/gemini-cli"), "Veeco 原生一级支持引擎（复用本机 Gemini CLI），直接开启即可。"),
+    )
+    base_tok = os.path.basename(low_tok)
+    for bid, bname, bexe, aliases, bdesc in builtin_specs:
+        if low_tok in aliases or base_tok in aliases or low_raw in aliases or stripped_raw in aliases:
+            from . import providers
+
+            resolved_bin = providers._find_cli_binary(bexe) or ""
+            version = ""
+            if resolved_bin:
+                try:
+                    vres = subprocess.run([resolved_bin, "--version"], capture_output=True, text=True, timeout=2, check=False, shell=False)
+                    vlines = strip_ansi_text((vres.stdout or "") or (vres.stderr or "")).splitlines()
+                    if vlines:
+                        version = vlines[0][:80]
+                except Exception:
+                    version = ""
+            return {
+                "ok": True,
+                "keyword": raw,
+                "matched_source": "builtin_native",
+                "is_builtin": True,
+                "builtin_id": bid,
+                "installed": bool(resolved_bin),
+                "resolved_bin": resolved_bin,
+                "version": version,
+                "already_added": True,
+                "candidates": [],
+                "draft": {
+                    "id": bid,
+                    "slug": bid,
+                    "name": bname,
+                    "command": bexe,
+                    "args": [],
+                    "prompt_mode": "native",
+                    "capabilities": ["code", "analysis"],
+                    "description": bdesc,
+                    "source": "builtin",
+                },
+                "hint": bdesc if resolved_bin else f"「{bname}」是 Veeco 原生支持引擎，但本机 PATH 暂未检测到 `{bexe}`，安装后即可一键开启。",
+            }
+
     # 1. Check built-in ecosystem presets (exact match first, then fuzzy name/slug/command match)
     preset = None
-    stripped_raw = re.sub(r"\s+(?:agent\s+cli|cli\s+agent|agent|cli)$", "", low_raw).strip()
     for spec in KNOWN_CLI_PROBES:
-        if low_tok in (spec["slug"].lower(), spec["command"].lower()) or low_raw == spec["name"].lower() or stripped_raw == spec["name"].lower():
+        cursor_alias = low_tok == "agent" and spec["slug"] == "cursor_agent" and resolve_preset_command(spec)[0] == "agent"
+        if cursor_alias or low_tok in (spec["slug"], spec["command"]) or spec["name"].lower() in (low_raw, stripped_raw):
             preset = spec
             break
     if preset is None and len(low_raw) >= 2 and os.sep not in raw:
@@ -1763,7 +1813,7 @@ def infer_custom_cli_unlocked(keyword: str, existing: dict[str, dict] | None = N
                 break
 
     if preset is not None:
-        resolved = _resolve_command(preset["command"])
+        command, resolved = resolve_preset_command(preset)
         version = ""
         if resolved:
             try:
@@ -1787,7 +1837,7 @@ def infer_custom_cli_unlocked(keyword: str, existing: dict[str, dict] | None = N
                 "id": aid,
                 "slug": preset["slug"],
                 "name": preset["name"],
-                "command": preset["command"],
+                "command": command,
                 "args": list(preset["args"]),
                 "prompt_mode": preset["prompt_mode"],
                 "capabilities": list(preset["capabilities"]),

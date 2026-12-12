@@ -6,7 +6,7 @@
 
 ## 根因定位
 
-核查实际任务事件流（`示例记录` 在 `02:52:32`–`02:57:01`）：
+核查实际任务事件流（`d6eafeba10938902f86cb58f` 在 `02:52:32`–`02:57:01`）：
 
 1. **答复提问卡无条件重入队列（核心根因）**：旧版 `workbench/task_queue.py:answer_pending_question()` 对除 `guard_block` 拒绝之外的所有答复，一律写入 `material` 并执行 `UPDATE tasks SET status='queued'`，随后 `server.py` 唤醒 worker。即便用户明确选择了「保留当前结果，暂不继续修改」，调度器仍把任务重新派回当前阶段（`测试与验收`）完整重跑。
 2. **系统格式错误被误提炼为业务验收提问卡**：当 `测试与验收` 阶段触发 `验收结果格式错误，保留上一阶段产物` 时，`get_effective_pending_question()` 仅凭 `reason` 含「验收」命中 `_REVIEW_REASON_HINT_RE`，且 `turn_distill._REVIEW_SYSTEM_ERR_RE` 未排除 `验收结果格式错误` / `缺少验收结论`，从而伪造出带「保留当前结果，暂不继续修改」选项的 `review_block` 提问卡。

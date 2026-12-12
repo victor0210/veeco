@@ -54,6 +54,18 @@ struct StateFetchResult: Sendable {
     var state: WorkbenchState?
 }
 
+struct BotThreadFetchResult: Sendable {
+    var notModified: Bool
+    var etag: String?
+    var thread: AgentThreadDetail?
+}
+
+struct TaskDetailFetchResult: Sendable {
+    var notModified: Bool
+    var etag: String?
+    var detail: TaskDetail?
+}
+
 struct TaskSSEEvent: Sendable {
     var event: String
     var data: [String: String]
@@ -210,13 +222,15 @@ final class VeecoAPIClient: @unchecked Sendable {
         return (data, http)
     }
 
-    private func performJSON<T: Decodable>(_ type: T.Type, path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 30) async throws -> T {
+    private func performJSON<T: Decodable & Sendable>(_ type: T.Type, path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 30) async throws -> T {
         let (data, _) = try await performRaw(path: path, method: method, body: body, timeout: timeout)
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            throw VeecoAPIError.decodingFailed(error.localizedDescription)
-        }
+        return try await Task.detached(priority: .userInitiated) {
+            do {
+                return try JSONDecoder().decode(T.self, from: data)
+            } catch {
+                throw VeecoAPIError.decodingFailed(error.localizedDescription)
+            }
+        }.value
     }
 
     // MARK: - Auth & State
@@ -225,17 +239,44 @@ final class VeecoAPIClient: @unchecked Sendable {
         _ = try await performRaw(path: "/api/pair", method: "POST", body: ["code": code], timeout: 12)
     }
 
+    /// Probes `/health` using the shared `apiSession` so the warmed TCP+TLS Keep-Alive connection
+    /// is immediately reused by `fetchState` and `loadActiveBotThread` without a second handshake.
+    func probeHealth(baseURLString: String, pinnedSHA256: String) async -> Bool {
+        pinBox.update(pinnedSHA256)
+        var clean = baseURLString
+        while clean.hasSuffix("/") { clean.removeLast() }
+        guard let url = URL(string: "\(clean)/health") else { return false }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.8)
+        request.setValue("Veeco-iOS/1.0 (iPhone; Native SwiftUI)", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await apiSession.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return false
+            }
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let ok = obj["ok"] as? Bool {
+                return ok
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func fetchState(etag: String? = nil, timeout: TimeInterval = 18) async throws -> StateFetchResult {
         var headers: [String: String] = [:]
         if let etag, !etag.isEmpty {
             headers["If-None-Match"] = etag
         }
-        let (data, http) = try await performRaw(path: "/api/state?scope=mobile", method: "GET", extraHeaders: headers, timeout: timeout)
+        let (data, http) = try await performRaw(path: "/api/state?scope=mobile&lite=1", method: "GET", extraHeaders: headers, timeout: timeout)
         let newEtag = http.value(forHTTPHeaderField: "ETag")
         if http.statusCode == 304 {
             return StateFetchResult(notModified: true, etag: newEtag ?? etag, state: nil)
         }
-        let state = try JSONDecoder().decode(WorkbenchState.self, from: data)
+        let state = try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(WorkbenchState.self, from: data)
+        }.value
         return StateFetchResult(notModified: false, etag: newEtag, state: state)
     }
 
@@ -245,8 +286,32 @@ final class VeecoAPIClient: @unchecked Sendable {
         try await performJSON(CandidateItem.self, path: "/api/candidate/\(id)")
     }
 
+    func fetchTaskDetailResult(id: String, etag: String? = nil) async throws -> TaskDetailFetchResult {
+        var extraHeaders: [String: String] = [:]
+        if let etag, !etag.isEmpty {
+            extraHeaders["If-None-Match"] = etag
+        }
+        let (data, http) = try await performRaw(path: "/api/task/\(id)", method: "GET", extraHeaders: extraHeaders)
+        let newEtag = http.value(forHTTPHeaderField: "ETag")
+        if http.statusCode == 304 {
+            return TaskDetailFetchResult(notModified: true, etag: newEtag ?? etag, detail: nil)
+        }
+        let detail = try await Task.detached(priority: .userInitiated) {
+            do {
+                return try JSONDecoder().decode(TaskDetail.self, from: data)
+            } catch {
+                throw VeecoAPIError.decodingFailed(error.localizedDescription)
+            }
+        }.value
+        return TaskDetailFetchResult(notModified: false, etag: newEtag, detail: detail)
+    }
+
     func fetchTaskDetail(id: String) async throws -> TaskDetail {
-        try await performJSON(TaskDetail.self, path: "/api/task/\(id)")
+        let res = try await fetchTaskDetailResult(id: id, etag: nil)
+        guard let detail = res.detail else {
+            throw VeecoAPIError.decodingFailed("空任务详情响应")
+        }
+        return detail
     }
 
     func confirmCandidate(id: String, version: Int) async throws {
@@ -728,6 +793,56 @@ final class VeecoAPIClient: @unchecked Sendable {
         return attachment
     }
 
+    func uploadFile(line: String, fileURL: URL) async throws -> UploadedAttachment {
+        let maxFileBytes = 64 * 1024 * 1024
+        let accessed = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { fileURL.stopAccessingSecurityScopedResource() }
+        }
+        let filename = fileURL.lastPathComponent.isEmpty ? "document.dat" : fileURL.lastPathComponent
+        let ext = fileURL.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext) {
+            let imgData = try Data(contentsOf: fileURL)
+            return try await uploadImage(line: line, filename: filename, data: imgData)
+        }
+        if ["mp4", "mov", "m4v", "webm"].contains(ext) {
+            return try await uploadVideo(line: line, filename: filename, fileURL: fileURL)
+        }
+        let payload = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
+        guard payload.count > 0 && payload.count <= maxFileBytes else {
+            throw VeecoAPIError.serverError(status: 400, message: "文件为空或超过 64MB 上限")
+        }
+        let mime: String = {
+            if let ut = UTType(filenameExtension: ext), let preferred = ut.preferredMIMEType {
+                return preferred
+            }
+            return "application/octet-stream"
+        }()
+        let respData = try await performBinaryUpload(
+            line: line,
+            filename: filename,
+            mime: mime,
+            payload: payload,
+            kind: "file",
+            timeout: 180
+        )
+        if let decoded = try? JSONDecoder().decode(UploadedAttachment.self, from: respData), !decoded.id.isEmpty {
+            return decoded
+        }
+        let obj = (try? JSONSerialization.jsonObject(with: respData) as? [String: Any]) ?? [:]
+        guard let aid = obj["id"] as? String, !aid.isEmpty else {
+            throw VeecoAPIError.serverError(status: 500, message: "上传未返回文件 ID")
+        }
+        return UploadedAttachment(
+            id: aid,
+            filename: (obj["filename"] as? String) ?? filename,
+            mime: (obj["mime"] as? String) ?? mime,
+            kind: "file",
+            size: payload.count,
+            url: (obj["url"] as? String) ?? "/api/office/upload/\(aid)"
+        )
+    }
+
     func downloadAuthenticatedFile(path: String, filename: String) async throws -> URL {
         let ext = (filename as NSString).pathExtension
         let safeExt = ext.isEmpty ? "mp4" : ext
@@ -918,15 +1033,36 @@ final class VeecoAPIClient: @unchecked Sendable {
         agent: String,
         createNew: Bool,
         attachmentIDs: [String] = [],
-        modelParams: ModelParams = ModelParams()
+        modelParams: ModelParams = ModelParams(),
+        pageContext: String? = nil,
+        botMemberID: String? = nil
     ) async throws -> AgentChatResponse {
+        let resolvedContext = (pageContext?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? pageContext!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "agent"
         var payload: [String: Any] = [
             "message": message,
             "line": line,
-            "page_context": "agent",
+            "page_context": resolvedContext,
             "create_new": createNew,
             "state_scope": "mobile",
+            "state_lite": true,
         ]
+        if resolvedContext == "bot" {
+            payload["remember_selection"] = false
+            if let botMemberID, !botMemberID.isEmpty {
+                payload["bot_member_id"] = botMemberID
+            }
+            let cleanAgent = agent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanAgent.isEmpty,
+               cleanAgent != "auto",
+               cleanAgent != "local",
+               cleanAgent != "chat",
+               !cleanAgent.hasPrefix("model:") {
+                payload["exec_agent"] = cleanAgent
+                payload["agent"] = cleanAgent
+            }
+        }
         if let threadId, !threadId.isEmpty {
             payload["thread_id"] = threadId
         }
@@ -959,11 +1095,112 @@ final class VeecoAPIClient: @unchecked Sendable {
         return AgentChatResponse(threadID: tid, thread: nil, state: nil)
     }
 
+    // MARK: - Bot Group & Multi-Bot Threads
+
+    func fetchBotGroup(line: String = "") async throws -> [BotGroupMember] {
+        var comps = URLComponents()
+        comps.path = "/api/bot/group"
+        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedLine.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "line", value: trimmedLine)]
+        }
+        let payload = try await performJSON(BotGroupPayload.self, path: comps.string ?? "/api/bot/group", timeout: 15)
+        return payload.members
+    }
+
+    func fetchBotMemberThreadResult(memberID: String, etag: String? = nil) async throws -> BotThreadFetchResult {
+        let cleanID = memberID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path: String
+        if cleanID.isEmpty || cleanID == "master" {
+            path = "/api/bot/thread?lite=1"
+        } else {
+            let encoded = cleanID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanID
+            path = "/api/bot/group/members/\(encoded)/thread?lite=1"
+        }
+        var extraHeaders: [String: String] = [:]
+        if let etag, !etag.isEmpty {
+            extraHeaders["If-None-Match"] = etag
+        }
+        let (data, http) = try await performRaw(path: path, method: "GET", extraHeaders: extraHeaders, timeout: 20)
+        let newEtag = http.value(forHTTPHeaderField: "ETag")
+        if http.statusCode == 304 {
+            return BotThreadFetchResult(notModified: true, etag: newEtag ?? etag, thread: nil)
+        }
+        let thread = await Task.detached(priority: .userInitiated) {
+            Self.decodeBotThreadEnvelope(from: data)
+        }.value
+        return BotThreadFetchResult(notModified: false, etag: newEtag, thread: thread)
+    }
+
+    func fetchBotMemberThread(memberID: String) async throws -> AgentThreadDetail? {
+        try await fetchBotMemberThreadResult(memberID: memberID, etag: nil).thread
+    }
+
+    func startNewBotMemberThread(memberID: String) async throws -> AgentThreadDetail? {
+        let cleanID = memberID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path: String
+        if cleanID.isEmpty || cleanID == "master" {
+            path = "/api/bot/thread/new"
+        } else {
+            let encoded = cleanID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanID
+            path = "/api/bot/group/members/\(encoded)/thread/new"
+        }
+        let (data, _) = try await performRaw(path: path, method: "POST", body: [:], timeout: 20)
+        return Self.decodeBotThreadEnvelope(from: data)
+    }
+
+    func createBotGroupMember(
+        name: String,
+        role: String,
+        line: String,
+        shape: String,
+        color: String
+    ) async throws -> (member: BotGroupMember?, members: [BotGroupMember]) {
+        let body: [String: Any] = [
+            "name": name,
+            "role": role,
+            "line": line,
+            "shape": shape,
+            "color": color,
+            "ctx_mode": "rw",
+        ]
+        let (data, _) = try await performRaw(path: "/api/bot/group/members", method: "POST", body: body, timeout: 20)
+        struct CreateResp: Decodable {
+            var member: BotGroupMember?
+            var members: [BotGroupMember]?
+        }
+        let decoded = try? JSONDecoder().decode(CreateResp.self, from: data)
+        let payloadMembers = (try? JSONDecoder().decode(BotGroupPayload.self, from: data))?.members ?? []
+        let list = decoded?.members ?? payloadMembers
+        return (decoded?.member, list)
+    }
+
+    private nonisolated static func decodeBotThreadEnvelope(from data: Data) -> AgentThreadDetail? {
+        struct Envelope: Decodable {
+            var thread: AgentThreadDetail?
+        }
+        if let env = try? JSONDecoder().decode(Envelope.self, from: data), let th = env.thread {
+            return th
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let threadDict = obj["thread"] as? [String: Any],
+               let threadData = try? JSONSerialization.data(withJSONObject: threadDict),
+               let decoded = try? JSONDecoder().decode(AgentThreadDetail.self, from: threadData) {
+                return decoded
+            }
+            if obj["messages"] != nil,
+               let direct = try? JSONDecoder().decode(AgentThreadDetail.self, from: data) {
+                return direct
+            }
+        }
+        return nil
+    }
+
     func confirmProposal(id: String) async throws -> WorkbenchState? {
         let (data, _) = try await performRaw(
             path: "/api/agent/proposal/confirm",
             method: "POST",
-            body: ["id": id, "state_scope": "mobile"]
+            body: ["id": id, "state_scope": "mobile", "state_lite": true]
         )
         struct Resp: Codable { var state: WorkbenchState? }
         return (try? JSONDecoder().decode(Resp.self, from: data))?.state
@@ -973,7 +1210,7 @@ final class VeecoAPIClient: @unchecked Sendable {
         let (data, _) = try await performRaw(
             path: "/api/agent/proposal/dismiss",
             method: "POST",
-            body: ["id": id, "state_scope": "mobile"]
+            body: ["id": id, "state_scope": "mobile", "state_lite": true]
         )
         struct Resp: Codable { var state: WorkbenchState? }
         return (try? JSONDecoder().decode(Resp.self, from: data))?.state

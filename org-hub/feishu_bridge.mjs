@@ -117,6 +117,179 @@ export function buildFeishuInquiryCard({
   };
 }
 
+export function buildFeishuDelegationCard({
+  orgName,
+  delegationId,
+  orgId,
+  fromMemberName,
+  sharedLineName,
+  title,
+  brief = '',
+  criteria = '',
+  due = '',
+  actionSecret = '',
+}) {
+  const signAction = (act) => {
+    if (!actionSecret) return '';
+    return crypto
+      .createHmac('sha256', actionSecret)
+      .update(`${orgId}:${delegationId}:deleg:${act}`)
+      .digest('hex')
+      .slice(0, 32);
+  };
+
+  const buttons = [
+    {
+      tag: 'button',
+      type: 'primary',
+      text: { tag: 'plain_text', content: '确认接单' },
+      value: {
+        veeco_action: 'delegation_accept',
+        org_id: orgId,
+        delegation_id: delegationId,
+        sig: signAction('accept'),
+      },
+    },
+    {
+      tag: 'button',
+      type: 'default',
+      text: { tag: 'plain_text', content: '已完成并交付' },
+      value: {
+        veeco_action: 'delegation_complete',
+        org_id: orgId,
+        delegation_id: delegationId,
+        sig: signAction('complete'),
+      },
+    },
+    {
+      tag: 'button',
+      type: 'danger',
+      text: { tag: 'plain_text', content: '暂无法承接 / 退回' },
+      value: {
+        veeco_action: 'delegation_reject',
+        org_id: orgId,
+        delegation_id: delegationId,
+        sig: signAction('reject'),
+      },
+    },
+  ];
+
+  const metaBits = [
+    `**发起人**：${fromMemberName || '同事'} · ${sharedLineName || '共享线'}`,
+    `**委派事项**：${title || '协作任务'}`,
+  ];
+  if (due) metaBits.push(`**期望截止**：${due}`);
+  const elements = [{ tag: 'markdown', content: metaBits.join('\n') }];
+  if (brief && brief !== title) {
+    elements.push({ tag: 'markdown', content: `**任务说明**：${brief.slice(0, 600)}` });
+  }
+  if (criteria) {
+    elements.push({ tag: 'markdown', content: `**验收口径**：${criteria.slice(0, 400)}` });
+  }
+  elements.push({ tag: 'action', actions: buttons });
+  elements.push({
+    tag: 'note',
+    elements: [
+      {
+        tag: 'plain_text',
+        content: `Veeco Team · 确认接单或交付后将自动回传刷新同事目标进度树（ID: ${String(delegationId || '').slice(0, 16)}）`,
+      },
+    ],
+  });
+
+  return {
+    schema: '2.0',
+    config: { wide_screen_mode: true },
+    header: {
+      template: 'blue',
+      title: {
+        tag: 'plain_text',
+        content: `[${orgName || 'Veeco Team'}] 跨人任务委派 · 待你确认接单`,
+      },
+    },
+    body: { elements },
+  };
+}
+
+export function buildFeishuDelegationResolvedCard({ title, statusLabel, detailText, actorName, template = 'green' }) {
+  return {
+    schema: '2.0',
+    config: { wide_screen_mode: true },
+    header: {
+      template,
+      title: {
+        tag: 'plain_text',
+        content: statusLabel || '已更新委派状态',
+      },
+    },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content: `**委派事项**：${title || ''}\n**处理结果**：${detailText || ''}\n**操作人**：${actorName || ''}`,
+        },
+      ],
+    },
+  };
+}
+
+export function buildFeishuNudgeCard({ orgName, delegationId, orgId, fromMemberName, title, message, actionSecret = '' }) {
+  const signAction = (act) => {
+    if (!actionSecret) return '';
+    return crypto
+      .createHmac('sha256', actionSecret)
+      .update(`${orgId}:${delegationId}:deleg:${act}`)
+      .digest('hex')
+      .slice(0, 32);
+  };
+  return {
+    schema: '2.0',
+    config: { wide_screen_mode: true },
+    header: {
+      template: 'orange',
+      title: {
+        tag: 'plain_text',
+        content: `[${orgName || 'Veeco Team'}] 进度提醒 · ${String(title || '').slice(0, 28)}`,
+      },
+    },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content: `**提醒人**：${fromMemberName || '同事'}\n**说明**：${String(message || '辛苦看下最新进展～').slice(0, 500)}`,
+        },
+        {
+          tag: 'action',
+          actions: [
+            {
+              tag: 'button',
+              type: 'primary',
+              text: { tag: 'plain_text', content: '已完成并交付' },
+              value: {
+                veeco_action: 'delegation_complete',
+                org_id: orgId,
+                delegation_id: delegationId,
+                sig: signAction('complete'),
+              },
+            },
+            {
+              tag: 'button',
+              type: 'default',
+              text: { tag: 'plain_text', content: '确认推进中' },
+              value: {
+                veeco_action: 'delegation_accept',
+                org_id: orgId,
+                delegation_id: delegationId,
+                sig: signAction('accept'),
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
 export function buildFeishuResolvedCard({ question, decisionText, actorName, rejected = false }) {
   return {
     schema: '2.0',
@@ -181,6 +354,80 @@ export class FeishuBridge {
     return this._tenantToken;
   }
 
+  async _deliverCard(openId, card) {
+    if (!openId) {
+      return { delivered: false, reason: 'missing_feishu_open_id' };
+    }
+    if (this.transport) {
+      return await this.transport({
+        receive_id: openId,
+        receive_id_type: 'open_id',
+        msg_type: 'interactive',
+        card,
+      });
+    }
+    if (!this.appId || !this.appSecret) {
+      return { delivered: false, reason: 'feishu_not_configured', card };
+    }
+    const token = await this._getTenantAccessToken();
+    const resp = await fetch(`${this.apiBase}/im/v1/messages?receive_id_type=open_id`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        receive_id: openId,
+        msg_type: 'interactive',
+        content: JSON.stringify(card),
+      }),
+    });
+    const data = await resp.json();
+    return {
+      delivered: resp.ok && data.code === 0,
+      message_id: data?.data?.message_id || '',
+      error: data.code === 0 ? '' : (data.msg || `http_${resp.status}`),
+    };
+  }
+
+  async sendDelegationCard({ orgName, targetMember, delegationEnvelope }) {
+    const openId = targetMember?.external_identity?.feishu_open_id || '';
+    if (!openId) {
+      return { delivered: false, reason: 'missing_feishu_open_id' };
+    }
+    const p = delegationEnvelope?.payload || {};
+    const card = buildFeishuDelegationCard({
+      orgName,
+      delegationId: p.delegation_id,
+      orgId: p.org_id,
+      fromMemberName: p.from_member_name,
+      sharedLineName: p.shared_line_name,
+      title: p.title,
+      brief: p.brief,
+      criteria: p.criteria,
+      due: p.due,
+      actionSecret: this.actionSecret,
+    });
+    return await this._deliverCard(openId, card);
+  }
+
+  async sendNudgeCard({ orgName, targetMember, delegation, fromMemberName, message }) {
+    const openId = targetMember?.external_identity?.feishu_open_id || '';
+    if (!openId) {
+      return { delivered: false, reason: 'missing_feishu_open_id' };
+    }
+    const card = buildFeishuNudgeCard({
+      orgName,
+      delegationId: delegation?.id,
+      orgId: delegation?.org_id,
+      fromMemberName,
+      title: delegation?.title,
+      message,
+      actionSecret: this.actionSecret,
+    });
+    return await this._deliverCard(openId, card);
+  }
+
   async sendInquiryCard({ orgName, targetMember, inquiryEnvelope }) {
     const openId = targetMember?.external_identity?.feishu_open_id || '';
     if (!openId) {
@@ -232,19 +479,19 @@ export class FeishuBridge {
     };
   }
 
-  parseCardCallback(body) {
+  parseCardCallback(body, { skipVerificationToken = false } = {}) {
     if (!body || typeof body !== 'object') {
       throw new HubError('无效的飞书回调报文', { status: 400, code: 'INVALID_FEISHU_CALLBACK' });
     }
     // URL verification handshake
     if (body.type === 'url_verification' && body.challenge) {
-      if (this.verificationToken && body.token !== this.verificationToken) {
+      if (!skipVerificationToken && this.verificationToken && body.token !== this.verificationToken) {
         throw new HubError('飞书回调验证令牌不匹配', { status: 401, code: 'INVALID_FEISHU_TOKEN' });
       }
       return { kind: 'challenge', challenge: String(body.challenge) };
     }
     const headerToken = body.header?.token || body.token || '';
-    if (this.verificationToken && headerToken !== this.verificationToken) {
+    if (!skipVerificationToken && this.verificationToken && headerToken !== this.verificationToken) {
       throw new HubError('飞书回调令牌校验失败', { status: 401, code: 'INVALID_FEISHU_TOKEN' });
     }
 
@@ -254,8 +501,35 @@ export class FeishuBridge {
     const actionVal = ev.action?.value || {};
     const formVal = ev.action?.form_value || {};
     const veecoAction = String(actionVal.veeco_action || '').trim();
-    const inquiryId = String(actionVal.inquiry_id || '').trim();
     const orgId = String(actionVal.org_id || '').trim();
+    const noteText = String(formVal.note || formVal.reply_note || actionVal.note || '').trim();
+
+    if (veecoAction.startsWith('delegation_')) {
+      const delegationId = String(actionVal.delegation_id || '').trim();
+      const delegAct = veecoAction.slice('delegation_'.length);
+      if (!openId || !delegationId || !orgId || !['accept', 'complete', 'reject'].includes(delegAct)) {
+        throw new HubError('飞书委派卡片回调缺少必要字段', { status: 400, code: 'INCOMPLETE_FEISHU_CALLBACK' });
+      }
+      const expectedDelegSig = crypto
+        .createHmac('sha256', this.actionSecret)
+        .update(`${orgId}:${delegationId}:deleg:${delegAct}`)
+        .digest('hex')
+        .slice(0, 32);
+      if (actionVal.sig && actionVal.sig !== expectedDelegSig) {
+        throw new HubError('飞书卡片动作签名无效', { status: 403, code: 'INVALID_CARD_SIGNATURE' });
+      }
+      return {
+        kind: 'delegation_respond',
+        org_id: orgId,
+        delegation_id: delegationId,
+        open_id: openId,
+        action: delegAct,
+        delivery_summary: delegAct === 'complete' ? (noteText || '已在飞书卡片确认完成并交付') : '',
+        reason: delegAct === 'reject' ? (noteText || '受托方在飞书卡片中退回了该委派') : '',
+      };
+    }
+
+    const inquiryId = String(actionVal.inquiry_id || '').trim();
     if (!openId || !inquiryId || !orgId || !veecoAction) {
       throw new HubError('飞书卡片回调缺少必要字段', { status: 400, code: 'INCOMPLETE_FEISHU_CALLBACK' });
     }
@@ -274,7 +548,6 @@ export class FeishuBridge {
       throw new HubError('飞书卡片动作签名无效', { status: 403, code: 'INVALID_CARD_SIGNATURE' });
     }
 
-    const noteText = String(formVal.note || formVal.reply_note || actionVal.note || '').trim();
     if (veecoAction === 'peer_inquiry_reject') {
       return {
         kind: 'respond',

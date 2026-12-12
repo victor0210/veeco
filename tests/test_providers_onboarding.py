@@ -1316,3 +1316,75 @@ class ProvidersAndOnboardingTests(unittest.TestCase):
             self.assertEqual(out_o["choices"][0]["message"]["content"], "openai-chat-ok")
             self.assertEqual(captured[-1]["body"]["temperature"], 0.45)
             self.assertEqual(captured[-1]["body"]["top_p"], 0.9)
+
+    def test_progressive_onboarding_auto_bootstrap_cli_and_local_runtime(self) -> None:
+        # 1) Installed built-in CLIs auto-enable idempotently on first progressive bootstrap.
+        def _fake_find(exe):
+            s = str(exe)
+            if s in ("codex", "claude"):
+                return f"/opt/homebrew/bin/{s}"
+            return None
+
+        with patch("workbench.providers._find_cli_binary", side_effect=_fake_find), patch(
+            "workbench.custom_agents._resolve_command", side_effect=lambda cmd: "/fixture/hermes" if cmd == "hermes" else ""
+        ):
+            with self.store.tx() as db:
+                ob0 = providers.get_onboarding_state(db, self.store.root, local_desktop=True)
+                self.assertFalse(ob0["cli_bootstrapped"])
+                self.assertTrue(ob0["requires_agent_setup"])
+
+                ob1 = providers.update_onboarding_state(
+                    db,
+                    self.store.root,
+                    {"auto_bootstrap": True},
+                    local_desktop=True,
+                )
+                self.assertTrue(ob1["cli_bootstrapped"])
+                self.assertFalse(ob1["requires_agent_setup"])
+                self.assertEqual(ob1["auto_enabled_clis"], ["codex", "claude", "cli:hermes"])
+                self.assertFalse(ob1["inline_ready_dismissed"])
+                prov1 = providers.list_providers(db, self.store.root)
+                self.assertEqual(prov1["enabled_cli_agents"], ["codex", "claude"])
+
+                # If user later manually disables all CLIs, subsequent auto_bootstrap calls MUST respect manual choice.
+                providers.save_cli_settings(db, self.store.root, {"agent": "codex", "enabled": False})
+                providers.save_cli_settings(db, self.store.root, {"agent": "claude", "enabled": False})
+                self.assertFalse(providers.get_onboarding_state(db, self.store.root)["requires_agent_setup"])
+                self.assertEqual(providers.list_providers(db, self.store.root)["custom_agents"][0]["health_status"], "untested")
+                ob2 = providers.update_onboarding_state(
+                    db,
+                    self.store.root,
+                    {"auto_bootstrap": True, "inline_ready_dismissed": True},
+                    local_desktop=True,
+                )
+                self.assertTrue(ob2["inline_ready_dismissed"])
+                self.assertEqual(providers.list_providers(db, self.store.root)["enabled_cli_agents"], [])
+
+        # 2) Fresh store with 0 CLIs but a running keyless local runtime auto-connects the runtime.
+        tmp2 = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp2.cleanup)
+        store2 = Store(tmp2.name)
+        probed = [{
+            "preset": "ollama",
+            "label": "本机 Ollama",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "protocol": "openai",
+            "models": ["qwen2.5:14b", "llama3.3"],
+            "installed": True,
+            "running": True,
+            "auth_required": False,
+            "key_optional": True,
+        }]
+        with patch("workbench.providers._find_cli_binary", return_value=None), patch("workbench.custom_agents._resolve_command", return_value=""):
+            with store2.tx() as db:
+                ob_loc = providers.update_onboarding_state(
+                    db,
+                    store2.root,
+                    {"auto_bootstrap": True, "probed_local_models": probed},
+                    local_desktop=True,
+                )
+                self.assertTrue(ob_loc["cli_bootstrapped"])
+                self.assertFalse(ob_loc["requires_agent_setup"])
+                self.assertTrue(any(x.startswith("model:") for x in ob_loc["auto_enabled_clis"]))
+                prov_loc = providers.list_providers(db, store2.root)
+                self.assertTrue(prov_loc["any_ai_ready"])

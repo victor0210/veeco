@@ -538,6 +538,110 @@ class BotGroupHttpApiTests(unittest.TestCase):
         st, _, _ = self._req("DELETE", f"/api/bot/group/members/{bid}")
         self.assertEqual(st, 200)
 
+    def test_master_and_subbot_running_pip_persists_when_focused(self):
+        import subprocess
+        from workbench.store import confirm, create_candidate
+
+        # 1. Idle state: snapshot_summary aligns master status to 'done' (no false blue dot)
+        with self.store.tx() as db:
+            bot_group.ensure_master_member(db, store_root=self.store.root)
+            snap_idle = bot_hub.snapshot_summary(db)
+        master_idle = next(m for m in snap_idle["members"] if m["is_master"])
+        self.assertEqual(master_idle["status"], "done")
+
+        # 2. Unbound sub-bot dispatches a running task via /api/bot/thread/record-task:
+        #    response immediately includes bot_group with BOTH master and sub-bot in 'running'
+        st, created, _ = self._req(
+            "POST",
+            "/api/bot/group/members",
+            {"name": "Tiki", "shape": "closeup-otter", "color": "mist", "line": "", "ctx_mode": "rw"},
+        )
+        self.assertEqual(st, 200)
+        sub_id = created["member"]["id"]
+        sub_tid = created["thread"]["id"]
+
+        with self.store.tx() as db:
+            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('line_a','A业务线')")
+            cid = create_candidate(
+                db,
+                {"line": "line_a", "title": "新寄样白名单巡检", "body": "打开新寄样白名单", "flow": "quick", "agent": "codex"},
+            )
+            confirm(db, [{"id": cid, "version": 1}])
+            db.execute("UPDATE tasks SET status='running' WHERE id=?", (cid,))
+
+        st, rec, _ = self._req(
+            "POST",
+            "/api/bot/thread/record-task",
+            {
+                "thread_id": sub_tid,
+                "user_text": "帮我把新寄样白名单都开开吧",
+                "line": "line_a",
+                "candidate_id": cid,
+                "task_id": cid,
+                "confirmed": True,
+                "preserve_active_thread": True,
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertIn("bot_group", rec)
+        members_by_id = {m["id"]: m for m in rec["bot_group"]["members"]}
+        self.assertEqual(members_by_id["master"]["status"], "running")
+        self.assertEqual(members_by_id[sub_id]["status"], "running")
+
+        # 3. JS _renderBotGroupRailButtonHtml: focusing master bot MUST keep .bot-status-pip.is-running,
+        #    while idle master bot (0 in_progress, 0 action_required) renders no pip even before workspace hydration.
+        root_dir = Path(__file__).resolve().parent.parent
+        node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync('static/bot.js', 'utf8');
+const ctx = {
+  console,
+  page: 'bot',
+  data: { bot: { counts: { action_required: 0, in_progress: 1 } }, tasks: [] },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+};
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+
+// Focused master bot with running tasks -> keeps is-running blue dot!
+ctx.botState.activeBotId = 'master';
+ctx.botState.rightMode = 'chat';
+ctx.botState.loaded = true;
+ctx.botState.workspace = {
+  counts: { action_required: 0, in_progress: 1 },
+  bot_group: { members: [{ id: 'master', name: 'Vixi', is_master: true, status: 'running', shape: 'closeup-calico', color: 'coral' }] },
+};
+const focusedRunningHtml = ctx.renderUnifiedBotRailHtml({ inSidebar: true });
+
+// Unfocused master bot (viewing sub-bot) with running tasks -> also keeps is-running blue dot!
+ctx.botState.activeBotId = 'sub_1';
+const unfocusedRunningHtml = ctx.renderUnifiedBotRailHtml({ inSidebar: true });
+
+// Cold first-paint idle master bot (stale cached status 'running', but real counts are 0) -> no false blue dot!
+ctx.botState.activeBotId = 'master';
+ctx.botState.loaded = false;
+ctx.botState.workspace = null;
+ctx.data = {
+  bot: {
+    counts: { action_required: 0, in_progress: 0, todo: 0, tracking: 0 },
+    members: [{ id: 'master', name: 'Vixi', is_master: true, status: 'running', shape: 'closeup-calico', color: 'coral' }],
+  },
+  tasks: [],
+};
+const coldIdleHtml = ctx.renderUnifiedBotRailHtml({ inSidebar: true });
+
+console.log(JSON.stringify({ focusedRunningHtml, unfocusedRunningHtml, coldIdleHtml }));
+"""
+        out = json.loads(
+            subprocess.check_output(["node", "-e", node_script], cwd=str(root_dir), text=True)
+        )
+        self.assertIn("is-master is-active", out["focusedRunningHtml"])
+        self.assertIn("bot-status-pip is-running", out["focusedRunningHtml"])
+        self.assertIn("bot-status-pip is-running", out["unfocusedRunningHtml"])
+        self.assertNotIn("bot-status-pip", out["coldIdleHtml"])
+
 
 if __name__ == "__main__":
     unittest.main()

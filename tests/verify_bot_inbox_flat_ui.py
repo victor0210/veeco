@@ -23,7 +23,7 @@ def _seed_base(store: Store, *, include_digest: bool = True, include_muted: bool
         providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
         providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', '个人工作')")
-        db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo 业务')")
+        db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG 业务')")
         db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("inbox-ui"), now() + 1800))
         ss.upsert_matter(
             db,
@@ -38,7 +38,7 @@ def _seed_base(store: Store, *, include_digest: bool = True, include_muted: bool
             for idx, (title, meta) in enumerate([
                 ("RequestHeaders...", "232条"),
                 ("邮箱助手 异常 报错告警", "12条"),
-                ("漆鑫 · 发来文件：Demo-Live-语言清单.md", "5条"),
+                ("漆鑫 · 发来文件：VMEG-Live-语言清单.md", "5条"),
                 ("接口异常，状态码405", "23h"),
             ]):
                 ss.upsert_matter(
@@ -53,7 +53,7 @@ def _seed_base(store: Store, *, include_digest: bool = True, include_muted: bool
         if include_muted:
             ss.upsert_matter(
                 db,
-                line="demo",
+                line="vmeg",
                 bucket="info",
                 sub_bucket="muted",
                 title="已静默：日常构建成功通知（18条）",

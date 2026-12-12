@@ -41,5 +41,5 @@
   - `providers.list_providers` 热调用从冷态 `309.33ms`（早期基线 `340.5ms`）降至 `1.14ms`。
   - `server.snapshot(lite=True)` 从 `48.6ms / 599,470 B` 优化至冷 `36.29ms`、热 `15.95ms / 523,745 B`（连续调用 ETag SHA-256 一致），较全量 `943,635 B` 减少 44.5%；`server.snapshot(lite=False)` 从 `303.7ms` 降至热 `25.71ms`（**11.8× 提速**）。
   - 实库 `EXPLAIN QUERY PLAN` 命中 `SEARCH meta USING INDEX sqlite_autoindex_meta_1 (key>? AND key<?)`、`SCAN events USING COVERING INDEX idx_events_turn_user_task` 及 `SEARCH events USING COVERING INDEX idx_events_task_kind_id (task=? AND kind=?)`；`PRAGMA synchronous=1`、`cache_size=-16000`、`temp_store=2`、`integrity_check=ok`。
-  - 无头浏览器池实机检查：`line_bbbbbbbbbbbbbbbbbbbbbbbb` 旧无头进程已退出，`browser_pool.cleanup_idle_slots(max_idle_sec=900)` 返回 `[]` 且未误杀正在活跃租约中运行的嵌入式 `shared` 浏览器；`--headless=new --disable-gpu --mute-audio --force-device-scale-factor=1` 实机启动 CDP 探活通过（`Chrome/158.0.8127.108`）。
+  - 无头浏览器池实机检查：`line_73ab2236585a577df86e04e8` 旧无头进程已退出，`browser_pool.cleanup_idle_slots(max_idle_sec=900)` 返回 `[]` 且未误杀正在活跃租约中运行的嵌入式 `shared` 浏览器；`--headless=new --disable-gpu --mute-audio --force-device-scale-factor=1` 实机启动 CDP 探活通过（`Chrome/158.0.8127.108`）。
   - 按 `VEECO-OPS-004` 重新打包 Electron（如需）并重启 `Veeco.app` 及通过脱离父进程的后台延迟脚本重启 `local.apliot.server`。

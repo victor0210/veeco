@@ -1565,6 +1565,90 @@ suspend fun uploadPickedVisualMedia(
     }
 }
 
+suspend fun uploadPickedDocuments(
+    context: Context,
+    store: WorkbenchStore,
+    line: String,
+    uris: List<Uri>,
+    currentCount: Int,
+    prefix: String = "doc",
+    onUploaded: (UploadedAttachment) -> Unit
+) {
+    val slotsLeft = (TextClean.MAX_ATTACHMENTS - currentCount).coerceAtLeast(0)
+    val imageExts = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp")
+    val videoExts = setOf("mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp", "ts", "flv")
+    for ((idx, uri) in uris.take(slotsLeft).withIndex()) {
+        val (mime, displayName) = withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val m = resolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+            var n = ""
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) n = c.getString(0).orEmpty()
+                }
+            }
+            m to n
+        }
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val isImg = mime.startsWith("image/") || ext in imageExts
+        val isVid = mime.startsWith("video/") || ext in videoExts
+        if (isImg || isVid) {
+            uploadPickedVisualMedia(
+                context = context,
+                store = store,
+                line = line,
+                uris = listOf(uri),
+                currentCount = currentCount + idx,
+                prefix = prefix,
+                onUploaded = onUploaded
+            )
+            continue
+        }
+        val fallbackIdx = currentCount + idx + 1
+        val safeName = displayName.ifBlank { "${prefix}_$fallbackIdx.bin" }
+        val safeExt = safeName.substringAfterLast('.', "bin").take(8).ifBlank { "bin" }
+        val copyResult = withContext(Dispatchers.IO) {
+            runCatching {
+                val tmpFile = File.createTempFile("veeco_doc_up_", ".$safeExt", context.cacheDir)
+                var total = 0L
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tmpFile).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                total += n
+                                if (total > VeecoAPIClient.MAX_FILE_BYTES) {
+                                    throw IllegalArgumentException("文件超过 64MB 上限")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    } ?: throw IllegalStateException("无法读取所选文件")
+                    tmpFile
+                } catch (e: Throwable) {
+                    tmpFile.delete()
+                    throw e
+                }
+            }
+        }
+        copyResult.fold(
+            onSuccess = { tmpFile ->
+                try {
+                    runCatching {
+                        store.api.uploadFile(line, safeName, mime.ifBlank { "application/octet-stream" }, tmpFile)
+                    }.onSuccess(onUploaded)
+                        .onFailure { store.showToast(it.message ?: "文件上传失败", isError = true) }
+                } finally {
+                    tmpFile.delete()
+                }
+            },
+            onFailure = { store.showToast(it.message ?: "读取文件失败", isError = true) }
+        )
+    }
+}
+
 // MARK: - Native Zoomable Image Gallery Lightbox (Pinch + Double-Tap + HorizontalPager + Thumbnails + Share)
 
 @Composable

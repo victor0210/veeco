@@ -34,13 +34,13 @@ MOD_LABEL = "⌘" if sys.platform == "darwin" else "Ctrl"
 def _seed_store(store: Store) -> tuple[str, str]:
     with store.tx() as db:
         providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
-        providers.update_onboarding_state(db, store.root, {"completed": True, "line": "demo"}, local_desktop=True)
-        db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+        providers.update_onboarding_state(db, store.root, {"completed": True, "line": "vmeg"}, local_desktop=True)
+        db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
         db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('heardraft', 'HearDraft')")
         db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-shortcut-ui"), now() + 3600))
         ss.upsert_matter(
             db,
-            line="demo",
+            line="vmeg",
             bucket="tracking",
             sub_bucket="running",
             title="主线灰度回归检查",
@@ -49,10 +49,10 @@ def _seed_store(store: Store) -> tuple[str, str]:
         b1 = bot_group.create_member(
             db,
             {
-                "name": "Demo 客诉",
+                "name": "VMEG 客诉",
                 "shape": "cloud",
                 "color": "green",
-                "line": "demo",
+                "line": "vmeg",
                 "ctx_mode": "rw",
                 "role": "跟进退款与争议",
             },
@@ -274,6 +274,111 @@ def run_verify(out_dir: Path | None = None) -> None:
                 toast_text = page.evaluate("() => document.querySelector('#toast')?.textContent || ''")
                 assert MOD_LABEL in toast_text and "3" in toast_text, f"Expected out-of-range toast with {MOD_LABEL}, got: {toast_text!r}"
 
+                # 10b. Works seamlessly after entering 定时任务 (schedules) — including same-bot re-entry,
+                #      cross-bot switch, schedules composer focus/draft preservation, dialog guard, and cold /#schedules load
+                page.keyboard.press(f"{MOD_KEY}+Digit1")
+                page.wait_for_function("() => page === 'bot' && botState.activeBotId === 'master'", timeout=3000)
+
+                page.locator("#railSchedulesBtn").click()
+                page.wait_for_selector(".sched-shell", timeout=5000)
+                assert page.evaluate("() => page") == "schedules"
+
+                # Hovering Bot 1 while on 定时任务 shows both shortcut hint AND "切换会话" action
+                page.locator(".bot-group-pinned .bot-avatar-btn").first.hover()
+                page.wait_for_selector("#apBotHoverCard.is-open", timeout=3000)
+                sched_hc_text = page.locator("#apBotHoverCard").inner_text()
+                assert MOD_LABEL in sched_hc_text and "切换会话" in sched_hc_text, (
+                    f"Hover card on schedules should offer 切换会话 for master bot, got: {sched_hc_text!r}"
+                )
+                page.mouse.move(500, 300)
+                page.wait_for_function("() => !document.querySelector('#apBotHoverCard.is-open')", timeout=3000)
+
+                # Holding Cmd on 定时任务 reveals 1..3 shortcut badges
+                page.keyboard.down(MOD_KEY)
+                page.wait_for_function("() => document.querySelector('.bot-group-rail')?.classList.contains('is-shortcut-armed')", timeout=2000)
+                page.keyboard.up(MOD_KEY)
+                page.wait_for_function("() => !document.querySelector('.bot-group-rail')?.classList.contains('is-shortcut-armed')", timeout=2000)
+
+                # Open "新建定时任务" dialog -> Cmd+2 must be blocked while modal is open
+                page.locator('.sched-new-row[data-cmd="schednew"]').click()
+                page.wait_for_selector("dialog#modal[open]", timeout=3000)
+                page.keyboard.press(f"{MOD_KEY}+Digit2")
+                page.wait_for_timeout(100)
+                assert page.evaluate("() => page") == "schedules", "Cmd+2 must be blocked while schedule modal is open"
+                page.locator("dialog#modal #close").click()
+                page.wait_for_function("() => !document.querySelector('dialog#modal[open]')", timeout=3000)
+
+                # Same-bot re-entry: Bot 1 ('master') was active before entering 定时任务 -> Cmd+1 must return to Bot 1
+                page.keyboard.press(f"{MOD_KEY}+Digit1")
+                page.wait_for_function(
+                    "() => page === 'bot' && botState.rightMode === 'chat' && botState.activeBotId === 'master'",
+                    timeout=3000,
+                )
+
+                # Cross-bot switch from 定时任务 -> Cmd+3 jumps directly to Bot 3
+                page.locator("#railSchedulesBtn").click()
+                page.wait_for_selector(".sched-shell", timeout=5000)
+                page.keyboard.press(f"{MOD_KEY}+Digit3")
+                page.wait_for_function(
+                    f"() => page === 'bot' && botState.rightMode === 'chat' && botState.activeBotId === {slot3_id!r}",
+                    timeout=3000,
+                )
+
+                # Composer focus & draft preservation from 定时任务 bottom composer (#ctxAgentInput_schedules) -> Cmd+2
+                page.locator("#railSchedulesBtn").click()
+                page.wait_for_selector("#ctxAgentInput_schedules", timeout=5000)
+                sched_inp = page.locator("#ctxAgentInput_schedules")
+                sched_inp.click()
+                page.keyboard.type("每天早 9 点巡检")
+                assert sched_inp.input_value() == "每天早 9 点巡检"
+                page.keyboard.press(f"{MOD_KEY}+Digit2")
+                page.wait_for_function(
+                    f"() => page === 'bot' && botState.rightMode === 'chat' && botState.activeBotId === {slot2_id!r}",
+                    timeout=3000,
+                )
+                page.wait_for_timeout(60)
+                assert page.evaluate("() => document.activeElement?.id") == "agentInput", (
+                    "Cmd+digit from schedules composer should transfer focus to Bot #agentInput"
+                )
+                page.locator("#railSchedulesBtn").click()
+                page.wait_for_selector("#ctxAgentInput_schedules", timeout=5000)
+                assert page.locator("#ctxAgentInput_schedules").input_value() == "每天早 9 点巡检", (
+                    "Schedules composer draft should remain intact when returning to schedules"
+                )
+
+                # Cold reload directly onto persisted schedules view (without ever visiting #bot in that page lifecycle)
+                cold_page = ctx.new_page()
+                cold_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                cold_page.on("pageerror", lambda err: page_errors.append(str(err)))
+                cold_page.goto(base, wait_until="networkidle")
+                cold_page.wait_for_selector(".sched-shell", timeout=10000)
+                cold_page.wait_for_function(
+                    "() => document.querySelectorAll('.bot-group-rail .bot-avatar-btn').length === 3",
+                    timeout=8000,
+                )
+                cold_page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+                cold_page.wait_for_timeout(160)
+                cold_page.keyboard.down(MOD_KEY)
+                cold_page.wait_for_function(
+                    "() => document.querySelector('.bot-group-rail')?.classList.contains('is-shortcut-armed')",
+                    timeout=2000,
+                )
+                if out_dir:
+                    cold_page.wait_for_timeout(180)
+                    cold_page.screenshot(path=str(out_dir / "bot-shortcut-schedules-dark.png"))
+                cold_page.keyboard.press("Digit2")
+                cold_page.wait_for_function(
+                    f"() => page === 'bot' && botState.activeBotId === {slot2_id!r}",
+                    timeout=4000,
+                )
+                cold_page.keyboard.up(MOD_KEY)
+                cold_page.close()
+
+                # Return main page back to Bot 2 for subsequent visual assertions
+                page.evaluate("() => document.activeElement?.blur?.()")
+                page.keyboard.press(f"{MOD_KEY}+Digit2")
+                page.wait_for_function(f"() => page === 'bot' && botState.activeBotId === {slot2_id!r}", timeout=3000)
+
                 # 11. Visual & geometry assertions across Light / Dark / Codex / Mobile
                 def _assert_badge_geometry(label: str, *, expect_dark: bool) -> None:
                     info = page.evaluate("""() => {
@@ -349,21 +454,21 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.keyboard.up(MOD_KEY)
                 page.wait_for_function("() => !document.querySelector('.bot-group-rail')?.classList.contains('is-shortcut-armed')", timeout=2000)
 
-                # Mobile viewport (390x844) geometry & visual check
+                # Mobile viewport (390x844): Grok full-screen Bot hides left rail; Cmd+digit safely no-ops
                 page.evaluate("""() => {
                     document.documentElement.removeAttribute('data-bubble-skin');
                     document.querySelectorAll('.skin-codex').forEach(el => el.classList.remove('skin-codex'));
                     document.documentElement.setAttribute('data-theme', 'dark');
                 }""")
                 page.set_viewport_size({"width": 390, "height": 844})
-                page.wait_for_timeout(220)
-                page.keyboard.down(MOD_KEY)
-                page.wait_for_function("() => document.querySelector('.bot-group-rail')?.classList.contains('is-shortcut-armed')", timeout=2000)
-                page.wait_for_timeout(180)
-                _assert_badge_geometry("mobile-dark", expect_dark=True)
+                page.wait_for_function("() => !document.querySelector('.bot-group-rail')", timeout=3000)
+                page.keyboard.press(f"{MOD_KEY}+Digit2")
+                page.wait_for_timeout(120)
+                assert page.evaluate("() => botState.activeBotId") == "master", (
+                    "Mobile full-screen view without left rail must not switch bots via desktop rail shortcut"
+                )
                 if out_dir:
-                    page.screenshot(path=str(out_dir / "bot-shortcut-hold-mobile.png"))
-                page.keyboard.up(MOD_KEY)
+                    page.screenshot(path=str(out_dir / "bot-shortcut-mobile-grok.png"))
 
                 browser.close()
         finally:

@@ -33,24 +33,179 @@ final class WorkbenchStore {
     var isLoadingThread: Bool = false
     var isSendingChat: Bool = false
 
+    // Multi-Bot Collaboration Group state (v0.3 Grok Bot Mode)
+    var botMembers: [BotGroupMember] = [.defaultMaster]
+    var activeBotID: String = "master"
+    var botThreads: [String: AgentThreadDetail] = [:]
+    var isLoadingBotThread: Bool = false
+
     // Locally remembered fallback execution engine (stays synced with Mac server)
     var localPreferredAgent: String = UserDefaults.standard.string(forKey: "veeco.ios.last_exec_agent") ?? ""
 
     private var lastETag: String?
+    private var botThreadETags: [String: String] = [:]
+    private var inFlightBotThreadIDs: Set<String> = []
+    private var hasFetchedLegacyBotGroup = false
+    private var hasPrefetchedInitialBotThread = false
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var backgroundSyncTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var isManualPullRefreshing: Bool = false
+    private var inFlightRefresh: Task<Void, Never>?
+    private var inFlightRefreshIsForced = false
+
+    private var taskDetailCache: [String: TaskDetail] = [:]
+    private var taskDetailETags: [String: String] = [:]
+    private var taskDetailCacheOrder: [String] = []
+    private let maxCachedTaskDetails = 25
 
     private var consecutiveRefreshFailures: Int = 0
     private var offlineRetrySeconds: UInt64 = 5
 
+    private struct CachedWorkbenchSnapshot: Codable, Sendable {
+        var hostKey: String
+        var etag: String?
+        var state: WorkbenchState
+        var botMembers: [BotGroupMember]
+        var activeBotID: String
+        var botThreads: [String: AgentThreadDetail]
+        var botThreadETags: [String: String]
+        var savedAt: Int
+    }
+
     init(connection: ConnectionManager) {
         self.connection = connection
         self.api = connection.makeAPIClient()
+        let client = self.api
+        self.connection.healthProbeHandler = { baseStr, pin in
+            await client.probeHealth(baseURLString: baseStr, pinnedSHA256: pin)
+        }
+        self.hydrateFromLocalCacheIfMatching()
         self.connection.onReadyForSync = { [weak self] in
-            await self?.refresh(force: true)
+            await self?.refresh(force: false)
+        }
+        self.connection.onProfileUnbound = { [weak self] in
+            self?.clearLocalCacheAndResetState()
+        }
+    }
+
+    private var currentCacheHostKey: String {
+        guard let p = connection.profile else { return "" }
+        return "\(p.hostname)|\(p.lanURL)|\(p.tailscaleURL)|\(p.normalizedFingerprint.prefix(16))"
+    }
+
+    private nonisolated static func snapshotCacheFileURL() -> URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("veeco-workbench-cache-v1.json")
+    }
+
+    private func hydrateFromLocalCacheIfMatching() {
+        let hostKey = currentCacheHostKey
+        guard !hostKey.isEmpty,
+              let url = Self.snapshotCacheFileURL(),
+              let data = try? Data(contentsOf: url),
+              let snap = try? JSONDecoder().decode(CachedWorkbenchSnapshot.self, from: data),
+              snap.hostKey == hostKey else {
+            return
+        }
+        state = snap.state
+        lastETag = snap.etag
+        if !snap.botMembers.isEmpty {
+            botMembers = snap.botMembers
+        } else if let embedded = snap.state.botGroup?.members, !embedded.isEmpty {
+            botMembers = embedded
+        }
+        if botMembers.contains(where: { $0.id == snap.activeBotID }) {
+            activeBotID = snap.activeBotID
+        }
+        botThreads = snap.botThreads
+        botThreadETags = snap.botThreadETags
+        if let activeTh = botThreads[activeBot.id] {
+            activeThread = activeTh
+            activeThreadID = activeTh.id.isEmpty ? nil : activeTh.id
+        }
+        hasLoadedOnce = true
+    }
+
+    private func persistLocalCache() {
+        let hostKey = currentCacheHostKey
+        guard !hostKey.isEmpty, hasLoadedOnce else { return }
+        var trimmedThreads: [String: AgentThreadDetail] = [:]
+        var persistedThreadETags = botThreadETags
+        for (botID, th) in botThreads {
+            var copy = th
+            if copy.messages.count > 40 {
+                copy.messages = Array(copy.messages.suffix(40))
+                persistedThreadETags.removeValue(forKey: botID)
+            }
+            trimmedThreads[botID] = copy
+        }
+        let snap = CachedWorkbenchSnapshot(
+            hostKey: hostKey,
+            etag: lastETag,
+            state: state,
+            botMembers: botMembers,
+            activeBotID: activeBotID,
+            botThreads: trimmedThreads,
+            botThreadETags: persistedThreadETags,
+            savedAt: Int(Date().timeIntervalSince1970)
+        )
+        Task.detached(priority: .utility) {
+            guard let url = Self.snapshotCacheFileURL(),
+                  let encoded = try? JSONEncoder().encode(snap) else { return }
+            try? encoded.write(to: url, options: [.atomic])
+        }
+    }
+
+    func clearLocalCacheAndResetState() {
+        lastETag = nil
+        botThreadETags.removeAll()
+        inFlightBotThreadIDs.removeAll()
+        hasFetchedLegacyBotGroup = false
+        hasPrefetchedInitialBotThread = false
+        taskDetailCache.removeAll()
+        taskDetailETags.removeAll()
+        taskDetailCacheOrder.removeAll()
+        state = .empty
+        hasLoadedOnce = false
+        botMembers = [.defaultMaster]
+        activeBotID = "master"
+        botThreads.removeAll()
+        activeThread = nil
+        activeThreadID = nil
+        activeChatTaskID = nil
+        RemoteImageCache.shared.clearAll()
+        if let url = Self.snapshotCacheFileURL() {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    func cachedTaskDetail(for taskID: String) -> TaskDetail? {
+        taskDetailCache[taskID]
+    }
+
+    func cachedTaskDetailETag(for taskID: String) -> String? {
+        taskDetailETags[taskID]
+    }
+
+    func cacheTaskDetail(_ detail: TaskDetail, etag: String? = nil) {
+        guard !detail.id.isEmpty else { return }
+        taskDetailCache[detail.id] = detail
+        if let etag, !etag.isEmpty {
+            taskDetailETags[detail.id] = etag
+        } else {
+            taskDetailETags.removeValue(forKey: detail.id)
+        }
+        taskDetailCacheOrder.removeAll { $0 == detail.id }
+        taskDetailCacheOrder.append(detail.id)
+        if taskDetailCacheOrder.count > maxCachedTaskDetails {
+            let evictCount = taskDetailCacheOrder.count - maxCachedTaskDetails
+            for _ in 0..<evictCount {
+                let evicted = taskDetailCacheOrder.removeFirst()
+                taskDetailCache.removeValue(forKey: evicted)
+                taskDetailETags.removeValue(forKey: evicted)
+            }
         }
     }
 
@@ -119,6 +274,34 @@ final class WorkbenchStore {
 
     func refresh(force: Bool = false, timeout: TimeInterval = 18) async {
         guard connection.isConnectedAndPaired else { return }
+        if let existing = inFlightRefresh {
+            if !force || inFlightRefreshIsForced {
+                await existing.value
+                return
+            }
+            await existing.value
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefresh(force: force, timeout: timeout)
+        }
+        inFlightRefresh = task
+        inFlightRefreshIsForced = force
+        await task.value
+        if inFlightRefresh == task {
+            inFlightRefresh = nil
+            inFlightRefreshIsForced = false
+        }
+    }
+
+    private func performRefresh(force: Bool, timeout: TimeInterval) async {
+        guard connection.isConnectedAndPaired else { return }
+        if !hasPrefetchedInitialBotThread {
+            hasPrefetchedInitialBotThread = true
+            Task { [weak self] in
+                await self?.loadActiveBotThread()
+            }
+        }
         if force { lastETag = nil }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -130,6 +313,15 @@ final class WorkbenchStore {
                 hasLoadedOnce = true
                 lastError = ""
                 consecutiveRefreshFailures = 0
+                if let embeddedMembers = next.botGroup?.members, !embeddedMembers.isEmpty {
+                    applyFetchedBotMembers(embeddedMembers)
+                } else if !hasFetchedLegacyBotGroup || force {
+                    hasFetchedLegacyBotGroup = true
+                    if let fetchedMembers = try? await api.fetchBotGroup(line: "") {
+                        applyFetchedBotMembers(fetchedMembers)
+                    }
+                }
+                persistLocalCache()
                 // Sync ActivityKit off the critical path so XPC never stalls pull-to-refresh collapse.
                 Task { [weak self] in
                     await self?.syncLiveActivity()
@@ -185,6 +377,31 @@ final class WorkbenchStore {
 
     var scopedThreads: [AgentThreadSummary] {
         state.agentThreads.filter { $0.archivedAt == 0 && (selectedLineID.isEmpty || $0.line.isEmpty || $0.line == selectedLineID) }
+    }
+
+    var scopedGoals: [GoalItem] {
+        state.goals.filter { selectedLineID.isEmpty || $0.line.isEmpty || $0.line == selectedLineID }
+    }
+
+    var activeBot: BotGroupMember {
+        botMembers.first(where: { $0.id == activeBotID })
+            ?? botMembers.first(where: \.isMaster)
+            ?? botMembers.first
+            ?? .defaultMaster
+    }
+
+    var activeBotThread: AgentThreadDetail? {
+        botThreads[activeBot.id]
+    }
+
+    var otherBotsHaveUrgentWork: Bool {
+        let currentID = activeBot.id
+        return botMembers.contains { $0.id != currentID && $0.isUrgentWork }
+    }
+
+    var otherBotsHaveActiveWork: Bool {
+        let currentID = activeBot.id
+        return botMembers.contains { $0.id != currentID && $0.hasActiveOrUrgentWork }
     }
 
     var decisionCount: Int {
@@ -592,6 +809,270 @@ final class WorkbenchStore {
         }
     }
 
+    // MARK: - Bot Group & Multi-Bot Session Actions
+
+    private func applyFetchedBotMembers(_ rawMembers: [BotGroupMember]) {
+        guard !rawMembers.isEmpty else {
+            if botMembers.isEmpty {
+                botMembers = [.defaultMaster]
+            }
+            return
+        }
+        var normalized = rawMembers
+        if !normalized.contains(where: { $0.isMaster || $0.id == "master" }) {
+            normalized.insert(.defaultMaster, at: 0)
+        }
+        botMembers = normalized
+        if !normalized.contains(where: { $0.id == activeBotID }) {
+            activeBotID = normalized.first(where: \.isMaster)?.id ?? normalized.first?.id ?? "master"
+        }
+        let current = activeBot
+        if !isSendingChat, !isLoadingBotThread, botThreads[current.id] == nil, !current.threadId.isEmpty {
+            Task { [weak self] in
+                await self?.loadActiveBotThread()
+            }
+        }
+    }
+
+    func selectBotMember(_ id: String) {
+        activeChatTaskID = nil
+        if botMembers.contains(where: { $0.id == id }) {
+            activeBotID = id
+        } else {
+            activeBotID = botMembers.first(where: \.isMaster)?.id ?? "master"
+        }
+        Task { [weak self] in
+            await self?.loadActiveBotThread()
+        }
+    }
+
+    func loadActiveBotThread() async {
+        guard connection.isConnectedAndPaired else { return }
+        let targetID = activeBot.id
+        guard !inFlightBotThreadIDs.contains(targetID) else { return }
+        inFlightBotThreadIDs.insert(targetID)
+        defer { inFlightBotThreadIDs.remove(targetID) }
+        let hasCached = botThreads[targetID] != nil
+        if !hasCached {
+            isLoadingBotThread = true
+        }
+        defer {
+            if !hasCached {
+                isLoadingBotThread = false
+            }
+        }
+        let condETag = hasCached ? botThreadETags[targetID] : nil
+        if let res = try? await api.fetchBotMemberThreadResult(memberID: targetID, etag: condETag) {
+            if let nextETag = res.etag {
+                botThreadETags[targetID] = nextETag
+            }
+            if !res.notModified, let detail = res.thread {
+                botThreads[targetID] = detail
+                if activeBot.id == targetID {
+                    activeThreadID = detail.id.isEmpty ? nil : detail.id
+                    activeThread = detail
+                }
+                persistLocalCache()
+            } else if res.notModified, let cached = botThreads[targetID], activeBot.id == targetID {
+                activeThreadID = cached.id.isEmpty ? nil : cached.id
+                activeThread = cached
+            }
+        } else if !hasCached,
+                  let fallbackTID = botMembers.first(where: { $0.id == targetID })?.threadId,
+                  !fallbackTID.isEmpty,
+                  let detail = try? await api.fetchThread(id: fallbackTID) {
+            botThreads[targetID] = detail
+            if activeBot.id == targetID {
+                activeThreadID = detail.id
+                activeThread = detail
+            }
+            persistLocalCache()
+        }
+    }
+
+    func resetActiveBotThread() async {
+        let targetID = activeBot.id
+        activeChatTaskID = nil
+        botThreadETags.removeValue(forKey: targetID)
+        isLoadingBotThread = true
+        defer { isLoadingBotThread = false }
+        if let fresh = try? await api.startNewBotMemberThread(memberID: targetID) {
+            botThreads[targetID] = fresh
+            activeThreadID = fresh.id.isEmpty ? nil : fresh.id
+            activeThread = fresh
+        } else {
+            botThreads.removeValue(forKey: targetID)
+            activeThreadID = nil
+            activeThread = nil
+        }
+        if let members = try? await api.fetchBotGroup(line: ""), !members.isEmpty {
+            applyFetchedBotMembers(members)
+        }
+        persistLocalCache()
+    }
+
+    @discardableResult
+    func createSpecialistBot(
+        name: String,
+        role: String,
+        line: String,
+        shape: String,
+        color: String
+    ) async -> BotGroupMember? {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRole = role.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty else {
+            showToast("请填写专职 Bot 名称", isError: true)
+            return nil
+        }
+        let targetLine = line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? defaultLineID : line
+        do {
+            let result = try await api.createBotGroupMember(
+                name: cleanName,
+                role: cleanRole.isEmpty ? "工作线专职协作" : cleanRole,
+                line: targetLine,
+                shape: shape.isEmpty ? "closeup-rabbit" : shape,
+                color: color.isEmpty ? "mist" : color
+            )
+            if !result.members.isEmpty {
+                applyFetchedBotMembers(result.members)
+            } else if let created = result.member {
+                var next = botMembers.filter { $0.id != created.id }
+                next.append(created)
+                botMembers = next
+            }
+            let resolvedMember = result.member ?? botMembers.last(where: { $0.name == cleanName })
+            if let created = resolvedMember {
+                activeChatTaskID = nil
+                activeBotID = created.id
+                botThreads.removeValue(forKey: created.id)
+                await loadActiveBotThread()
+                Haptics.success()
+                showToast("已创建专职 Bot：\(created.name)")
+                return created
+            }
+            Haptics.success()
+            showToast("已创建专职 Bot")
+            return nil
+        } catch {
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+            return nil
+        }
+    }
+
+    func sendBotMessage(
+        text: String,
+        attachments: [UploadedAttachment] = [],
+        agentOverride: String? = nil,
+        modelOverride: String? = nil,
+        effortOverride: String? = nil
+    ) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (!trimmed.isEmpty || !attachments.isEmpty), !isSendingChat else { return }
+        let effectiveMsg = trimmed.isEmpty ? TextClean.defaultAttachmentPrompt(for: attachments, kind: "chat") : trimmed
+
+        let bot = activeBot
+        let botID = bot.id
+        let existingThread = botThreads[botID]
+        let existingThreadID: String? = {
+            if let tid = existingThread?.id, !tid.isEmpty { return tid }
+            if !bot.threadId.isEmpty { return bot.threadId }
+            return nil
+        }()
+        let resolvedLine: String = {
+            if !bot.isMaster && !bot.line.isEmpty { return bot.line }
+            if let tLine = existingThread?.line, !tLine.isEmpty { return tLine }
+            if !selectedLineID.isEmpty { return selectedLineID }
+            return defaultLineID
+        }()
+
+        let cleanAgent = (agentOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAgent = cleanAgent.isEmpty ? "auto" : cleanAgent
+        let modelParams = ModelParams(
+            model: (modelOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            effort: (effortOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        isSendingChat = true
+        defer { isSendingChat = false }
+
+        let optimisticMsg = AgentMessage(role: "user", content: effectiveMsg, attachments: attachments)
+        let previousThread = existingThread
+        if var current = existingThread {
+            current.messages.append(optimisticMsg)
+            botThreads[botID] = current
+            activeThread = current
+        } else {
+            let draft = AgentThreadDetail(
+                id: existingThreadID ?? "",
+                line: resolvedLine,
+                title: bot.name,
+                messages: [optimisticMsg]
+            )
+            botThreads[botID] = draft
+            activeThread = draft
+        }
+
+        do {
+            let resp = try await api.sendAgentChat(
+                threadId: existingThreadID,
+                line: resolvedLine,
+                message: effectiveMsg,
+                agent: resolvedAgent,
+                createNew: existingThreadID == nil,
+                attachmentIDs: attachments.map(\.id),
+                modelParams: modelParams,
+                pageContext: "bot",
+                botMemberID: botID
+            )
+            if let nextThread = resp.thread {
+                botThreads[botID] = nextThread
+                activeThreadID = nextThread.id
+                activeThread = nextThread
+            } else if let tid = resp.threadID, !tid.isEmpty {
+                let fetched = try await api.fetchThread(id: tid)
+                botThreads[botID] = fetched
+                activeThreadID = tid
+                activeThread = fetched
+            } else if let reloaded = try? await api.fetchBotMemberThread(memberID: botID) {
+                botThreads[botID] = reloaded
+                activeThreadID = reloaded.id
+                activeThread = reloaded
+            }
+
+            if let inlineState = resp.state {
+                state = inlineState
+                hasLoadedOnce = true
+                lastError = ""
+                lastETag = nil
+                Task { [weak self] in
+                    await self?.syncLiveActivity()
+                }
+            } else {
+                await refresh(force: true)
+            }
+            if let members = resp.state?.botGroup?.members, !members.isEmpty {
+                applyFetchedBotMembers(members)
+            } else if let members = try? await api.fetchBotGroup(line: ""), !members.isEmpty {
+                applyFetchedBotMembers(members)
+            }
+            botThreadETags.removeValue(forKey: botID)
+            persistLocalCache()
+            Haptics.light()
+        } catch {
+            if let previousThread {
+                botThreads[botID] = previousThread
+                activeThread = previousThread
+            } else {
+                botThreads.removeValue(forKey: botID)
+                activeThread = nil
+            }
+            Haptics.error()
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
     // MARK: - Chat Thread & Unified Session Actions
 
     func loadThread(id: String) async {
@@ -686,19 +1167,29 @@ final class WorkbenchStore {
             let inlineState = try await api.confirmProposal(id: id)
             Haptics.success()
             showToast("已确认并派工")
+            let currentBotID = activeBot.id
+            let targetTID = activeThreadID ?? botThreads[currentBotID]?.id
             if let inlineState {
                 state = inlineState
                 hasLoadedOnce = true
                 lastETag = nil
                 await syncLiveActivity()
-                if let tid = activeThreadID {
-                    activeThread = try? await api.fetchThread(id: tid)
+                if let tid = targetTID, !tid.isEmpty, let refreshed = try? await api.fetchThread(id: tid) {
+                    activeThread = refreshed
+                    if botThreads[currentBotID]?.id == tid || activeThreadID == tid {
+                        botThreads[currentBotID] = refreshed
+                    }
                 }
-            } else if let tid = activeThreadID {
+            } else if let tid = targetTID, !tid.isEmpty {
                 async let th = try? api.fetchThread(id: tid)
                 async let ref: Void = refresh(force: true)
                 let (loadedTh, _) = await (th, ref)
-                if let loadedTh { activeThread = loadedTh }
+                if let loadedTh {
+                    activeThread = loadedTh
+                    if botThreads[currentBotID]?.id == tid || activeThreadID == tid {
+                        botThreads[currentBotID] = loadedTh
+                    }
+                }
             } else {
                 await refresh(force: true)
             }
@@ -713,19 +1204,29 @@ final class WorkbenchStore {
             let inlineState = try await api.dismissProposal(id: id)
             Haptics.light()
             showToast("已忽略提案")
+            let currentBotID = activeBot.id
+            let targetTID = activeThreadID ?? botThreads[currentBotID]?.id
             if let inlineState {
                 state = inlineState
                 hasLoadedOnce = true
                 lastETag = nil
                 await syncLiveActivity()
-                if let tid = activeThreadID {
-                    activeThread = try? await api.fetchThread(id: tid)
+                if let tid = targetTID, !tid.isEmpty, let refreshed = try? await api.fetchThread(id: tid) {
+                    activeThread = refreshed
+                    if botThreads[currentBotID]?.id == tid || activeThreadID == tid {
+                        botThreads[currentBotID] = refreshed
+                    }
                 }
-            } else if let tid = activeThreadID {
+            } else if let tid = targetTID, !tid.isEmpty {
                 async let th = try? api.fetchThread(id: tid)
                 async let ref: Void = refresh(force: true)
                 let (loadedTh, _) = await (th, ref)
-                if let loadedTh { activeThread = loadedTh }
+                if let loadedTh {
+                    activeThread = loadedTh
+                    if botThreads[currentBotID]?.id == tid || activeThreadID == tid {
+                        botThreads[currentBotID] = loadedTh
+                    }
+                }
             } else {
                 await refresh(force: true)
             }

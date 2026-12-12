@@ -470,12 +470,14 @@ def _hydrate_member(
             live_status = "done"
             live_label = "主 Bot 在线"
     else:
+        owned_task_cnt = len((member_owned_task_ids or {}).get(mid) or ())
         if st["urgent"] > 0 or st["blocked"] > 0:
             live_status = "urgent"
             live_label = f"待关注 · {st['urgent'] + st['blocked']}"
-        elif st["tracking"] > 0:
+        elif st["tracking"] > 0 or owned_task_cnt > 0:
+            run_cnt = max(int(st["tracking"] or 0), owned_task_cnt)
             live_status = "running"
-            live_label = f"推进中 · {st['tracking']}"
+            live_label = f"推进中 · {run_cnt}"
         elif st["todo"] > 0:
             live_status = "running"
             live_label = f"待处理 · {st['todo']}"
@@ -1039,7 +1041,8 @@ def read_member_thread(
     member_id: str,
     *,
     store_root: Path | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    include_member: bool = True,
+) -> tuple[dict[str, Any] | None, dict[str, Any]] | None:
     """Fast read-only lookup for a Bot member's existing thread; returns None if lazy creation/migration is needed."""
     from . import agent_core, bot_hub
 
@@ -1053,8 +1056,8 @@ def read_member_thread(
         row = db.execute("SELECT * FROM bot_group_members WHERE id='master'").fetchone()
         if not row or str(row["thread_id"] or "").strip() != str(th["id"]):
             return None
-        member = get_member(db, mid, store_root=store_root, ensure_master=False)
-        return (member, th) if member else None
+        member = get_member(db, mid, store_root=store_root, ensure_master=False) if include_member else None
+        return (member, th) if (member or not include_member) else None
 
     row = db.execute("SELECT * FROM bot_group_members WHERE id=? AND archived=0", (mid,)).fetchone()
     if not row:
@@ -1065,8 +1068,8 @@ def read_member_thread(
     if not db.execute("SELECT 1 FROM meta WHERE key=?", (bot_hub.BOT_THREAD_META_PREFIX + tid,)).fetchone():
         return None
     th = agent_core.get_thread(db, tid)
-    member = get_member(db, mid, store_root=store_root, ensure_master=False)
-    return (member, th) if member else None
+    member = get_member(db, mid, store_root=store_root, ensure_master=False) if include_member else None
+    return (member, th) if (member or not include_member) else None
 
 
 def get_member(db, member_id: str, *, store_root: Path | None = None, ensure_master: bool = True) -> dict[str, Any] | None:
@@ -1128,7 +1131,7 @@ def list_roster_summary(db) -> list[dict[str, Any]]:
     try:
         raw_rows = rows(
             db,
-            "SELECT id, name, role, shape, color, line, ctx_mode, focus_title, status, status_label, is_master "
+            "SELECT id, name, role, shape, color, line, ctx_mode, focus_title, status, status_label, is_master, sort_order "
             "FROM bot_group_members WHERE archived=0 "
             "ORDER BY is_master DESC, sort_order ASC, created_at DESC",
         )
@@ -1161,6 +1164,7 @@ def list_roster_summary(db) -> list[dict[str, Any]]:
             "status_label": status_label,
             "progress_text": status_label,
             "is_master": is_master,
+            "sort_order": 0 if is_master else int(r.get("sort_order") or 0),
         })
     return out
 
@@ -1401,6 +1405,55 @@ def delete_member(db, member_id: str) -> dict[str, Any]:
         raise Problem("未找到对应 Bot", 404)
     db.execute("UPDATE bot_group_members SET archived=1, updated_at=? WHERE id=?", (now(), mid))
     return {"deleted": True, "id": mid}
+
+
+def reorder_members(db, payload: Any, *, store_root: Path | None = None) -> list[dict[str, Any]]:
+    """Persist custom sub-Bot arrangement order while keeping master Bot pinned at index 0."""
+    ensure_master_member(db, store_root=store_root)
+    raw_ids: Any = None
+    if isinstance(payload, list):
+        raw_ids = payload
+    elif isinstance(payload, dict):
+        for k in ("member_ids", "ids", "order"):
+            if k in payload:
+                raw_ids = payload.get(k)
+                break
+    if not isinstance(raw_ids, list):
+        raise Problem("请提供有效的 Bot 顺序列表", 400)
+
+    requested_ids: list[str] = []
+    seen_req: set[str] = set()
+    for item in raw_ids:
+        if not isinstance(item, (str, int)):
+            raise Problem("Bot ID 格式无效", 400)
+        mid = str(item).strip()
+        if not mid or mid == "master" or mid in seen_req:
+            continue
+        seen_req.add(mid)
+        requested_ids.append(mid)
+
+    active_sub_rows = rows(
+        db,
+        "SELECT id FROM bot_group_members WHERE archived=0 AND is_master=0 "
+        "ORDER BY sort_order ASC, created_at DESC",
+    )
+    active_sub_ids = [str(r["id"]) for r in active_sub_rows if str(r.get("id") or "").strip()]
+    active_sub_set = set(active_sub_ids)
+
+    unknown = [mid for mid in requested_ids if mid not in active_sub_set]
+    if unknown:
+        raise Problem("未找到对应 Bot", 404)
+
+    final_sub_ids = list(requested_ids)
+    for sid in active_sub_ids:
+        if sid not in seen_req:
+            final_sub_ids.append(sid)
+
+    db.execute("UPDATE bot_group_members SET sort_order=0 WHERE is_master=1 OR id='master'")
+    for idx, sid in enumerate(final_sub_ids, start=1):
+        db.execute("UPDATE bot_group_members SET sort_order=? WHERE id=?", (idx, sid))
+
+    return list_members(db, include_archived=False, store_root=store_root, ensure_master=False)
 
 
 def ensure_member_thread(db, member_id: str, *, store_root: Path | None = None) -> dict[str, Any]:

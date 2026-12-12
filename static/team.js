@@ -354,7 +354,7 @@ function _renderFeishuAppFormHtml({ compact = false } = {}) {
       <strong>使用飞书企业应用连接</strong>
       <button type="button" class="team-text-btn" data-cmd="teamsetuppanel" data-key="">收起</button>
     </div>
-    <p class="team-inline-form-desc">填入飞书自建应用凭证后，同事可直接在飞书单聊内收到交互式拍板卡片。</p>
+    <p class="team-inline-form-desc">填入飞书自建应用凭证后，内置 Org Hub 会自动建立飞书长连接（免公网域名/回调 URL）：在飞书后台开启「Bot」、开通消息权限并在「Events &amp; Callbacks」勾选长连接订阅 <code>card.action.trigger</code> 发布即可收发交互卡片 2.0。</p>
     <div class="team-field-grid">
       <label class="team-field">
         <span>App ID</span>
@@ -648,25 +648,125 @@ function _renderTeamQuickstartHtml(org, ov, dir) {
   </section>`;
 }
 
+function _teamDelegStatusLabel(st) {
+  const m = {
+    draft_confirm: '待确认发出',
+    queued_outbox: '投递中',
+    pending_accept: '待接单',
+    accepted: '已接单',
+    running: '推进中',
+    waiting_review: '待验收',
+    completed: '已验收完成',
+    rejected: '已退回',
+    canceled: '已撤回',
+  };
+  return m[String(st || '').toLowerCase()] || String(st || '');
+}
+
+function _renderTeamInboundDelegationCardHtml(dl) {
+  const isPending = dl.status === 'pending_accept';
+  const statusLbl = _teamDelegStatusLabel(dl.status);
+  return `<section class="ap-qa-card team-inq-card is-ready" data-team-deleg="${_teamEsc(dl.id)}" data-team-rev="${_teamEsc(dl.revision || 1)}">
+    <header class="ap-plan-head">
+      <div class="ap-plan-head-l">
+        <span class="ap-plan-pill ${isPending ? 'is-ready' : ''}"><span>${_teamEsc(isPending ? '跨人委派 · 待接单' : `承接中 · ${statusLbl}`)}</span></span>
+        <span class="chip">${_teamEsc(dl.org_name || '团队')}</span>
+        <span class="chip">来自 ${_teamEsc(dl.peer_display_name || '同事')}</span>
+        ${dl.due ? `<span class="chip">截止 ${_teamEsc(dl.due)}</span>` : ''}
+      </div>
+      <span class="hint">${_teamFmtTime(dl.updated_at || dl.created_at)}</span>
+    </header>
+    <p class="ap-qa-question">${_teamEsc(dl.title)}</p>
+    ${dl.brief && dl.brief !== dl.title ? `<div class="ap-qa-context"><p class="ap-qa-context-txt">${_teamEsc(dl.brief)}</p></div>` : ''}
+    ${dl.criteria ? `<div class="team-out-ans"><strong>验收口径：</strong>${_teamEsc(dl.criteria)}</div>` : ''}
+    ${isPending
+      ? `<div class="ap-qa-input-row">
+          <span class="hint">点击确认接单后，将在你的本机对应共享工作线创建正式任务（源码与日志不上传）。</span>
+          <button type="button" class="btn-sm subtle" data-cmd="teamdelegreject" data-key="${_teamEsc(dl.id)}" data-rev="${_teamEsc(dl.revision || 1)}">退回</button>
+          <button type="button" class="btn-sm primary" data-cmd="teamdelegaccept" data-key="${_teamEsc(dl.id)}" data-rev="${_teamEsc(dl.revision || 1)}">确认接单并建本机任务</button>
+        </div>`
+      : `<form class="team-deleg-deliver-form" data-team-deleg="${_teamEsc(dl.id)}" data-team-rev="${_teamEsc(dl.revision || 1)}">
+          <div class="ap-qa-input-row">
+            <input type="text" class="ap-plan-inline-inp" name="delivery_summary" maxlength="1600" value="${_teamEsc(dl.delivery_summary || '')}" placeholder="输入脱敏交付摘要后提交给发起人验收…">
+            ${dl.local_task_id ? `<button type="button" class="btn-sm subtle" data-cmd="botopentaskdetail" data-key="${_teamEsc(dl.local_task_id)}" data-kind="task">查看本机任务 ↗</button>` : ''}
+            <button type="submit" class="btn-sm primary">提交脱敏交付</button>
+          </div>
+        </form>`}
+  </section>`;
+}
+
+function _renderTeamOutboundDelegationRowHtml(dl) {
+  const isVerify = dl.status === 'waiting_review';
+  const isDraft = dl.status === 'draft_confirm';
+  const isActive = ['queued_outbox', 'pending_accept', 'accepted', 'running'].includes(dl.status);
+  return `<div class="team-out-card">
+    <div class="team-out-head">
+      <div class="team-out-meta">
+        <span class="chip">${_teamEsc(_teamDelegStatusLabel(dl.status))}</span>
+        <span class="chip">指派给 ${_teamEsc(dl.peer_display_name || dl.target_capability_slug || '同事')}</span>
+        ${dl.due ? `<span class="chip">截止 ${_teamEsc(dl.due)}</span>` : ''}
+      </div>
+      <span class="hint">${_teamFmtTime(dl.updated_at || dl.created_at)}</span>
+    </div>
+    <div class="team-out-q">${_teamEsc(dl.title)}</div>
+    ${dl.delivery_summary ? `<div class="team-out-ans"><strong>交付摘要：</strong>${_teamEsc(dl.delivery_summary)}</div>` : ''}
+    ${dl.reject_reason && dl.status === 'rejected' ? `<div class="team-out-ans"><strong>退回说明：</strong>${_teamEsc(dl.reject_reason)}</div>` : ''}
+    <div class="team-out-acts">
+      ${isDraft ? `<button type="button" class="btn-sm primary" data-cmd="teamdelegsend" data-key="${_teamEsc(dl.id)}" data-rev="${_teamEsc(dl.revision || 1)}">确认发出委派</button>` : ''}
+      ${isVerify ? `<button type="button" class="btn-sm primary" data-cmd="teamdelegverify" data-key="${_teamEsc(dl.id)}" data-dec="complete" data-rev="${_teamEsc(dl.revision || 1)}">验收通过</button>
+        <button type="button" class="btn-sm subtle" data-cmd="teamdelegverify" data-key="${_teamEsc(dl.id)}" data-dec="revision" data-rev="${_teamEsc(dl.revision || 1)}">退回修改</button>` : ''}
+      ${isActive ? `<button type="button" class="btn-sm" data-cmd="teamdelegnudge" data-key="${_teamEsc(dl.id)}">发送催办</button>` : ''}
+      ${(isDraft || isActive) ? `<button type="button" class="btn-sm subtle" data-cmd="teamdelegcancel" data-key="${_teamEsc(dl.id)}" data-rev="${_teamEsc(dl.revision || 1)}">撤回</button>` : ''}
+      ${dl.goal_id ? `<button type="button" class="btn-sm subtle" data-cmd="botgoalopen" data-key="${_teamEsc(dl.goal_id)}" data-node="${_teamEsc(dl.goal_node_id || '')}">查看目标树 ↗</button>` : ''}
+    </div>
+  </div>`;
+}
+
 function _renderTeamInboxSectionHtml(org, ov, dir = {}) {
   const inboundPending = ov.inbound_pending || [];
   const inboundRecent = ov.inbound_recent || [];
   const outboundList = ov.outbound || [];
+  const inboundDelegs = ov.inbound_delegations || [];
+  const outboundDelegs = ov.outbound_delegations || [];
+  const pendingDelegCount = inboundDelegs.filter(d => d.status === 'pending_accept').length;
   const activeOutbound = outboundList.filter(x => ['draft_confirm', 'queued_outbox', 'routed', 'delivered_to_peer', 'awaiting_peer_owner'].includes(x.status));
+  const activeOutboundDelegs = outboundDelegs.filter(d => !['completed', 'rejected', 'canceled'].includes(d.status));
 
   const qsHtml = _renderTeamQuickstartHtml(org, ov, dir);
 
   return `<div class="team-main-stack">
     <div class="team-kpi-bar">
-      <div class="team-kpi-item"><span class="team-kpi-lbl">待我拍板</span><strong class="team-kpi-val">${inboundPending.length}</strong></div>
+      <div class="team-kpi-item"><span class="team-kpi-lbl">待我拍板/接单</span><strong class="team-kpi-val">${inboundPending.length + pendingDelegCount}</strong></div>
       <span class="team-kpi-sep" aria-hidden="true"></span>
-      <div class="team-kpi-item"><span class="team-kpi-lbl">等待同事回复</span><strong class="team-kpi-val">${activeOutbound.length}</strong></div>
+      <div class="team-kpi-item"><span class="team-kpi-lbl">等待同事推进</span><strong class="team-kpi-val">${activeOutbound.length + activeOutboundDelegs.length}</strong></div>
       <span class="team-kpi-sep" aria-hidden="true"></span>
-      <div class="team-kpi-item"><span class="team-kpi-lbl">已完成协同</span><strong class="team-kpi-val">${inboundRecent.length}</strong></div>
+      <div class="team-kpi-item"><span class="team-kpi-lbl">已完成协同</span><strong class="team-kpi-val">${inboundRecent.length + outboundDelegs.filter(d => d.status === 'completed').length}</strong></div>
     </div>
 
     ${_renderTeamInviteBannerHtml(org)}
     ${qsHtml}
+
+    ${inboundDelegs.length ? `<section class="team-group">
+      <div class="team-group-head">
+        <div>
+          <h3>跨人任务委派（待我接单 / 承接中）</h3>
+          <p class="team-group-desc">同事从目标树或共享线发来的任务委派，确认接单后才在本机建任务，交付仅传脱敏摘要</p>
+        </div>
+        <span class="team-count-pill">${inboundDelegs.length}</span>
+      </div>
+      <div class="team-card-stack">${inboundDelegs.map(_renderTeamInboundDelegationCardHtml).join('')}</div>
+    </section>` : ''}
+
+    ${outboundDelegs.length ? `<section class="team-group">
+      <div class="team-group-head">
+        <div>
+          <h3>我发出的任务委派</h3>
+          <p class="team-group-desc">目标树与共享工作线发出的跨人委派，对方接单或飞书卡片交付后自动同步进展</p>
+        </div>
+        <span class="team-count-pill">${outboundDelegs.length}</span>
+      </div>
+      <div class="team-card-stack">${outboundDelegs.slice(0, 20).map(_renderTeamOutboundDelegationRowHtml).join('')}</div>
+    </section>` : ''}
 
     <section class="team-group">
       <div class="team-group-head">
@@ -971,8 +1071,9 @@ function _renderTeamHubSectionHtml(org, ov, conn) {
               <div class="team-row-title-line">
                 <strong>飞书</strong>
                 <span class="chip ${feishuReady ? 'ok' : ''}">${_teamEsc(feishuStatusTxt)}</span>
+                ${feishu.app_configured ? `<span class="chip ${ov?.hub_health?.feishu_ws?.connected ? 'ok' : ''}">${ov?.hub_health?.feishu_ws?.connected ? '长连接在线 · 免公网回调' : (ov?.hub_health?.feishu_ws?.status === 'connecting' ? '长连接建立中…' : '长连接待连')}</span>` : (feishu.user_logged_in ? '<span class="chip ok">CLI 回复语义流转已开启</span>' : '')}
               </div>
-              <span class="hint">${feishu.app_configured ? '支持交互卡片主动推送与回调唤醒' : (feishu.user_logged_in ? '已关联个人飞书身份；如需向未装客户端的同事发交互卡片，可补充企业应用凭证' : '一键授权即可开始飞书协作')}</span>
+              <span class="hint">${feishu.app_configured ? '支持交互卡片 2.0 推送与长连接双向回调唤醒目标树' : (feishu.user_logged_in ? '已支持个人飞书私聊委派/催办与回复语义自动流转（终态经你一键验收）；补充企业应用后可升级为交互卡片 2.0' : '一键授权即可开始飞书协作')}</span>
             </div>
           </div>
           <div class="team-row-right">
@@ -2009,6 +2110,7 @@ function teamView() {
   const feishu = ov.feishu || {};
   const isAdmin = org.role === 'owner' || org.role === 'admin';
   const inboundPending = ov.inbound_pending || [];
+  const inboundDelegPending = (ov.inbound_delegations || []).filter(d => d.status === 'pending_accept');
   const proxyPending = Number(ov.feishu_proxy?.stats?.pending_actionable || 0);
   const kbTotal = Number((ov.kb?.counts?.local_private || 0) + (ov.kb?.counts?.feishu_personal || 0) + (ov.kb?.counts?.feishu_team || 0));
   const localLines = ov.lines || [];
@@ -2023,7 +2125,7 @@ function teamView() {
     members: members.length ? String(members.length) : '',
     capabilities: caps.length ? String(caps.length) : '',
   };
-  const botMsgPending = inboundPending.length + proxyPending;
+  const botMsgPending = inboundPending.length + inboundDelegPending.length + proxyPending;
 
   const orgHeadCtrl = orgs.length > 1 && typeof richPicker === 'function'
     ? richPicker({
@@ -2038,7 +2140,7 @@ function teamView() {
   const renderNavBtn = item => {
     const isAct = item.id === sec;
     const cnt = counts[item.id];
-    const isAlert = (item.id === 'inbox' && inboundPending.length > 0) || (item.id === 'proxy' && proxyPending > 0);
+    const isAlert = (item.id === 'inbox' && (inboundPending.length + inboundDelegPending.length) > 0) || (item.id === 'proxy' && proxyPending > 0);
     const ico = item.id === 'hub' ? _teamIcon('feishu') : _teamIcon(item.icon);
     return `<button type="button" class="team-nav-item${isAct ? ' is-active' : ''}" data-cmd="teamsection" data-key="${_teamEsc(item.id)}" aria-current="${isAct ? 'page' : 'false'}">
       <span class="team-nav-lead">${ico}<span>${_teamEsc(item.label)}</span></span>
@@ -2120,6 +2222,16 @@ function renderTeamSettingsHtml() {
 function renderPeerInquiryTodoCards(teamSummary) {
   if (!teamSummary || !teamSummary.enabled) return [];
   const cards = [];
+  for (const dl of (teamSummary.pending_delegations || [])) {
+    if (dl.status === 'pending_accept') {
+      cards.push(_renderTeamInboundDelegationCardHtml(dl));
+    }
+  }
+  for (const dl of (teamSummary.outbound_delegations || [])) {
+    if (dl.status === 'waiting_review') {
+      cards.push(_renderTeamOutboundDelegationRowHtml(dl));
+    }
+  }
   for (const inq of (teamSummary.pending_inbound || [])) {
     cards.push(_renderTeamInboundCardHtml(inq, { compact: true }));
   }
@@ -3200,8 +3312,7 @@ async function handleTeamCommand(cmd, key, el) {
     return true;
   }
   if (cmd === 'teamquickfeishu') {
-    const navBtn = document.querySelector('#nav [data-key="team"]');
-    if (navBtn) navBtn.click();
+    if (typeof command === 'function') await command('page', 'team');
     await loadTeamOverview(true);
     if (!(teamState.overview?.orgs || []).length) {
       await _runOneClickFeishuConnect({});
@@ -3493,6 +3604,53 @@ async function handleTeamCommand(cmd, key, el) {
     await openEscalateToPeerModal(key);
     return true;
   }
+  if (cmd === 'teamdelegsend') {
+    const rev = el?.dataset?.rev ? Number(el.dataset.rev) : undefined;
+    const res = await api('/api/team/delegations/send', { id: key, revision: rev });
+    _applyTeamOverviewResponse(res);
+    if (typeof refresh === 'function') await refresh();
+    if (typeof toast === 'function') toast('已发出跨人委派');
+    return true;
+  }
+  if (cmd === 'teamdelegaccept') {
+    const rev = el?.dataset?.rev ? Number(el.dataset.rev) : undefined;
+    const res = await api('/api/team/delegations/accept', { id: key, revision: rev });
+    _applyTeamOverviewResponse(res);
+    if (typeof refresh === 'function') await refresh();
+    if (typeof toast === 'function') toast('已确认接单，已在本机共享线创建执行任务');
+    return true;
+  }
+  if (cmd === 'teamdelegreject') {
+    const rev = el?.dataset?.rev ? Number(el.dataset.rev) : undefined;
+    const res = await api('/api/team/delegations/reject', { id: key, revision: rev, reason: '暂无法承接该委派，建议改派或沟通' });
+    _applyTeamOverviewResponse(res);
+    if (typeof refresh === 'function') await refresh();
+    if (typeof toast === 'function') toast('已退回该委派');
+    return true;
+  }
+  if (cmd === 'teamdelegverify') {
+    const rev = el?.dataset?.rev ? Number(el.dataset.rev) : undefined;
+    const decision = String(el?.dataset?.dec || 'complete');
+    const res = await api('/api/team/delegations/verify', { id: key, decision, revision: rev });
+    _applyTeamOverviewResponse(res);
+    if (typeof refresh === 'function') await refresh();
+    if (typeof toast === 'function') toast(decision === 'complete' ? '已验收通过，关联目标树节点已更新' : '已退回修改并通知对方');
+    return true;
+  }
+  if (cmd === 'teamdelegnudge') {
+    const res = await api('/api/team/delegations/nudge', { id: key });
+    _applyTeamOverviewResponse(res);
+    if (typeof toast === 'function') toast('已通过团队/飞书通道发送进度提醒');
+    return true;
+  }
+  if (cmd === 'teamdelegcancel') {
+    const rev = el?.dataset?.rev ? Number(el.dataset.rev) : undefined;
+    const res = await api('/api/team/delegations/cancel', { id: key, revision: rev });
+    _applyTeamOverviewResponse(res);
+    if (typeof refresh === 'function') await refresh();
+    if (typeof toast === 'function') toast('已撤回该委派');
+    return true;
+  }
   return false;
 }
 
@@ -3746,6 +3904,28 @@ if (typeof document !== 'undefined') {
       } finally {
         teamState.busy = false;
         if (typeof render === 'function') render();
+      }
+      return;
+    }
+
+    const delegForm = ev.target?.closest?.('.team-deleg-deliver-form');
+    if (delegForm) {
+      ev.preventDefault();
+      const delegId = delegForm.dataset.teamDeleg || '';
+      const rev = delegForm.dataset.teamRev ? Number(delegForm.dataset.teamRev) : undefined;
+      const fd = new FormData(delegForm);
+      const summary = String(fd.get('delivery_summary') || '').trim();
+      try {
+        const res = await api('/api/team/delegations/deliver', {
+          id: delegId,
+          delivery_summary: summary,
+          revision: rev,
+        });
+        _applyTeamOverviewResponse(res);
+        if (typeof refresh === 'function') await refresh();
+        if (typeof toast === 'function') toast('已提交脱敏交付摘要，等待发起人验收');
+      } catch (err) {
+        if (typeof toast === 'function') toast(String(err?.message || err || '提交失败'));
       }
       return;
     }

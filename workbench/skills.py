@@ -452,6 +452,7 @@ def list_skills(
         "items": filtered,
         "recent": get_recent_skills(db),
         "summary": summary,
+        "migration": inspect_skill_migration(db, home_dir=home_dir, base_items=all_items),
         "roots": {k: {"path": str(v), "exists": v.is_dir()} for k, v in global_roots.items()},
         "projects": [
             {
@@ -1337,4 +1338,232 @@ def discover_ecosystem_skills(db, *, home_dir: Path | str | None = None) -> dict
         "total": len(items),
         "items": items,
         "roots": root_counts,
+    }
+
+
+_MIGRATION_SOURCE_LABELS: dict[str, str] = {
+    "cursor": "Cursor",
+    "hermes": "Hermes",
+    "openclaw": "OpenClaw",
+    "pi": "Pi",
+    "opencode": "OpenCode",
+    "goose": "Goose",
+    "codex": "Codex",
+    "claude": "Claude",
+    "antigravity": "Antigravity",
+    "agents": "通用 (.agents)",
+}
+
+
+def _resolve_active_sync_targets(db, home: Path, requested_targets=None) -> list[str]:
+    if requested_targets:
+        valid = _validate_targets(requested_targets, default_all=False)
+        return valid if valid else ["agents"]
+    targets = ["agents"]
+    installed_clis: set[str] = set()
+    if db is not None:
+        try:
+            from . import providers
+
+            prov = providers.list_providers(db, None)
+            for cid in (prov.get("detected_cli_agents") or []):
+                installed_clis.add(str(cid).strip().lower())
+            for cid in (prov.get("enabled_cli_agents") or []):
+                installed_clis.add(str(cid).strip().lower())
+        except Exception:
+            pass
+    root_markers = {
+        "codex": home / ".codex",
+        "claude": home / ".claude",
+        "antigravity": home / ".gemini" / "config",
+    }
+    for ag in ("codex", "claude", "antigravity"):
+        if ag in installed_clis or root_markers[ag].is_dir():
+            targets.append(ag)
+    return targets
+
+
+def _scan_external_ecosystem_entries(home: Path) -> dict[str, dict]:
+    """Return external ecosystem skill dirs keyed by clean slug (excluding hidden/internal .system dirs)."""
+    found: dict[str, dict] = {}
+
+    def _record(raw_slug: str, src_key: str, entry_dir: Path) -> None:
+        clean = re.sub(r"[^a-z0-9_-]+", "-", str(raw_slug or "").strip().lower()).strip("-")
+        if not clean or not _SLUG_RE.match(clean):
+            return
+        try:
+            if not entry_dir.is_dir() or _find_skill_md(entry_dir) is None:
+                return
+            real_dir = Path(os.path.realpath(entry_dir))
+            if not real_dir.is_dir() or _find_skill_md(real_dir) is None:
+                return
+        except OSError:
+            return
+        rec = found.get(clean)
+        if rec is None:
+            s_name, s_desc, _ = _read_skill_head(real_dir, clean)
+            found[clean] = {
+                "slug": clean,
+                "name": str(s_name or clean)[:48],
+                "description": str(s_desc or "")[:120],
+                "sources": [src_key],
+                "canonical_path": str(real_dir),
+            }
+        elif src_key not in rec["sources"]:
+            rec["sources"].append(src_key)
+
+    for src_key, rel_dir in _ECOSYSTEM_SKILL_ROOTS:
+        for slug, entry in _iter_skill_dirs(home / rel_dir, max_depth=2):
+            _record(slug, src_key, entry)
+
+    plugins_dir = home / ".gemini" / "config" / "plugins"
+    try:
+        if plugins_dir.is_dir():
+            for plug in sorted(plugins_dir.iterdir(), key=lambda p: p.name.lower()):
+                if not plug.name or plug.name.startswith("."):
+                    continue
+                for slug, entry in _iter_skill_dirs(plug / "skills", max_depth=1):
+                    _record(slug, "antigravity", entry)
+    except OSError:
+        pass
+    return found
+
+
+def inspect_skill_migration(db, *, home_dir: Path | str | None = None, base_items: list[dict] | None = None) -> dict:
+    """Read-only summary of external ecosystem skills and unsynced per-CLI skills available for 1-click symlink migration."""
+    home = skills_home(home_dir)
+    if base_items is None:
+        all_items, _, _ = _collect_all(db, home_dir=home)
+    else:
+        all_items = base_items
+
+    global_items = {it["slug"]: it for it in all_items if it.get("scope") == "global" and not it.get("broken")}
+    target_clis = _resolve_active_sync_targets(db, home)
+    ext_map = _scan_external_ecosystem_entries(home)
+
+    source_totals: dict[str, int] = {}
+    source_migratable: dict[str, int] = {}
+    migratable_items: list[dict] = []
+
+    for it in global_items.values():
+        present = list(it.get("present_agents") or [])
+        for ag in present:
+            if ag != "agents":
+                source_totals[ag] = source_totals.get(ag, 0) + 1
+        missing_targets = [t for t in target_clis if t not in present]
+        if missing_targets and it.get("enabled", True):
+            non_agent_srcs = [ag for ag in present if ag != "agents"] or ["agents"]
+            for ag in non_agent_srcs:
+                source_migratable[ag] = source_migratable.get(ag, 0) + 1
+            migratable_items.append({
+                "slug": it["slug"],
+                "name": it["name"],
+                "kind": "unsynced",
+                "sources": _sort_sources(non_agent_srcs),
+                "missing_targets": missing_targets,
+            })
+
+    external_only_count = 0
+    for slug, ext in sorted(ext_map.items()):
+        ext_srcs = _sort_sources(ext["sources"])
+        for s in ext_srcs:
+            source_totals[s] = source_totals.get(s, 0) + 1
+        if slug not in global_items:
+            external_only_count += 1
+            for s in ext_srcs:
+                source_migratable[s] = source_migratable.get(s, 0) + 1
+            migratable_items.append({
+                "slug": slug,
+                "name": ext["name"],
+                "kind": "external",
+                "sources": ext_srcs,
+                "missing_targets": target_clis,
+            })
+
+    unsynced_count = sum(1 for x in migratable_items if x["kind"] == "unsynced")
+    sources_summary = [
+        {
+            "source": src,
+            "label": _MIGRATION_SOURCE_LABELS.get(src, src.capitalize()),
+            "total": source_totals.get(src, 0),
+            "migratable": source_migratable.get(src, 0),
+        }
+        for src in _sort_sources(list(source_totals.keys()))
+        if src != "agents" and source_totals.get(src, 0) > 0
+    ]
+    return {
+        "targets": target_clis,
+        "external_only_count": external_only_count,
+        "unsynced_count": unsynced_count,
+        "migratable_count": external_only_count + unsynced_count,
+        "global_total": len(global_items),
+        "sources": sources_summary,
+        "items": migratable_items[:80],
+    }
+
+
+def migrate_ecosystem_skills(db, data: dict | None = None, *, home_dir: Path | str | None = None) -> dict:
+    """Non-destructively symlink external ecosystem skills into ~/.agents/skills and share across target CLIs."""
+    payload = data if isinstance(data, dict) else {}
+    home = skills_home(home_dir)
+    global_roots = _global_roots(home)
+    targets = _resolve_active_sync_targets(db, home, payload.get("targets"))
+    raw_sources = payload.get("sources")
+    source_filter = {str(s).strip().lower() for s in raw_sources if str(s).strip()} if isinstance(raw_sources, list) and raw_sources else set()
+
+    ext_map = _scan_external_ecosystem_entries(home)
+    agents_root = global_roots["agents"]
+    imported_slugs: list[str] = []
+    conflicts: list[dict] = []
+
+    for slug, ext in sorted(ext_map.items()):
+        if source_filter and not (source_filter & set(ext["sources"])):
+            continue
+        dest = agents_root / slug
+        src_real = ext["canonical_path"]
+        if dest.is_symlink():
+            if not dest.exists():
+                dest.unlink()
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(src_real, str(dest))
+                imported_slugs.append(slug)
+            elif os.path.realpath(dest) != src_real:
+                conflicts.append({"slug": slug, "agent": "agents", "path": str(dest), "reason": "已存在同名软链"})
+        elif dest.exists():
+            if os.path.realpath(dest) != src_real:
+                conflicts.append({"slug": slug, "agent": "agents", "path": str(dest), "reason": "已存在同名目录，跳过覆盖"})
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(src_real, str(dest))
+            imported_slugs.append(slug)
+
+    # Re-collect global skills and symlink-sync across target CLIs
+    all_items, global_roots, _ = _collect_all(db, home_dir=home)
+    linked_count = 0
+    already_synced = 0
+    for it in all_items:
+        if it.get("scope") != "global" or it.get("broken") or not it.get("enabled", True):
+            continue
+        if source_filter and it["slug"] not in imported_slugs:
+            present_set = set(it.get("present_agents") or [])
+            if not (source_filter & present_set):
+                continue
+        sync_targets = [t for t in targets if t in global_roots]
+        res = _sync_item_to_targets(it, global_roots, sync_targets)
+        linked_count += len(res["created"])
+        already_synced += len(res["already_synced"])
+        conflicts.extend(res["conflicts"])
+
+    updated_listing = list_skills(db, home_dir=home)
+    return {
+        "ok": True,
+        "targets": targets,
+        "imported_count": len(imported_slugs),
+        "imported_slugs": imported_slugs[:60],
+        "linked_count": linked_count,
+        "already_synced": already_synced,
+        "conflict_count": len(conflicts),
+        "conflicts": conflicts[:40],
+        "migration": updated_listing["migration"],
+        "summary": updated_listing["summary"],
     }

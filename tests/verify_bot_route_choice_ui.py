@@ -27,8 +27,8 @@ def main() -> None:
         with store.tx() as db:
             db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', '个人工作')")
             db.execute("INSERT INTO lines(id, name) VALUES('line_alpha', 'veeco')")
-            db.execute("INSERT INTO lines(id, name) VALUES('line_beta', 'demo-ops')")
-            db.execute("INSERT INTO lines(id, name) VALUES('line_gamma', 'demo-core')")
+            db.execute("INSERT INTO lines(id, name) VALUES('line_beta', 'vmeg-tkp')")
+            db.execute("INSERT INTO lines(id, name) VALUES('line_gamma', 'vmeg-core')")
             for dname in ("veeco", "tkp", "core"):
                 (root / dname).mkdir(parents=True, exist_ok=True)
             line_context.save_line_context(db, {"line": "line_alpha", "root_path": str(root / "veeco")})
@@ -110,7 +110,7 @@ def main() -> None:
                     expect(dock).to_have_count(0)
                     expect(page.locator("#agentInput")).to_have_value(prompt_text)
 
-                    # 3. Re-submit and click non-default candidate `demo-core` -> dispatches to `line_gamma`
+                    # 3. Re-submit and click non-default candidate `vmeg-core` -> dispatches to `line_gamma`
                     page.locator("#agentSend").click()
                     expect(dock).to_be_visible(timeout=5000)
                     dock.locator('[data-cmd="botroutechoose"][data-key="line_gamma"]').click()
@@ -130,9 +130,9 @@ def main() -> None:
                         t.line_routing = {
                             line: 'line_gamma',
                             level: 'high',
-                            reason: '图中文字命中项目名「demo-core」',
+                            reason: '图中文字命中项目名「vmeg-core」',
                             candidates: [
-                                { line: 'line_gamma', score: 6.0, reason: '图中文字命中项目名「demo-core」' },
+                                { line: 'line_gamma', score: 6.0, reason: '图中文字命中项目名「vmeg-core」' },
                                 { line: 'line_alpha', score: 4.2, reason: '图中文字命中项目名「veeco」' },
                                 { line: 'line_beta', score: 3.5, reason: '图中文字命中仓库文件 `skill.md`' },
                             ],
@@ -157,7 +157,7 @@ def main() -> None:
                     assert pop_check["badges"] == 0, pop_check
                     assert pop_check["descs"] == 0, pop_check
                     assert pop_check["titles"][-1] == "个人工作", pop_check
-                    assert set(pop_check["titles"]) == {"veeco", "demo-core", "demo-ops", "个人工作"}, pop_check
+                    assert set(pop_check["titles"]) == {"veeco", "vmeg-core", "vmeg-tkp", "个人工作"}, pop_check
                     if shots_dir:
                         for w, h, theme, skin, name in (
                             (1440, 900, "dark", "codex", "reassign-picker-dark"),

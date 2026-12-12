@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createOrgHubServer, signRequest, signWsAuth } from './server.mjs';
+import { decodePbbp2Frame, encodePbbp2Frame, FRAME_METHOD_DATA } from './feishu_ws.mjs';
 import { OrgHubStore, nowSec } from './store.mjs';
 
 async function apiReq(baseUrl, method, pathname, body = null, auth = null) {
@@ -361,6 +362,108 @@ test('Org Hub Feishu Virtual Member card delivery, spoofed open_id rejection, an
   }
 });
 
+test('Org Hub Goal Delegation + Feishu Interactive Card 2.0 delivery, nudge & callback lifecycle', async () => {
+  const sentCards = [];
+  const hub = createOrgHubServer({
+    dbPath: ':memory:',
+    feishu: {
+      verificationToken: 'verify-tok-deleg',
+      actionSecret: 'action-sec-deleg',
+      transport: async (msg) => {
+        sentCards.push(msg);
+        return { delivered: true, message_id: `om_deleg_${sentCards.length}` };
+      },
+    },
+  });
+  await new Promise((r) => hub.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${hub.server.address().port}`;
+
+  try {
+    const cRes = await apiReq(base, 'POST', '/_org/api/v1/orgs', {
+      name: 'Goal Deleg Org',
+      owner_handle: 'alice',
+      owner_display_name: 'Alice',
+      node_id: 'node_alice_deleg1',
+    });
+    const orgId = cRes.data.org.id;
+    const sharedLineId = cRes.data.default_shared_line.id;
+    const authA = { nodeId: 'node_alice_deleg1', nodeSecret: cRes.data.node.node_secret };
+
+    const vRes = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/members/virtual`, {
+      display_name: '林川（飞书）',
+      feishu_open_id: 'ou_linchuan_001',
+    }, authA);
+    assert.equal(vRes.status, 201);
+    const vMemberId = vRes.data.member.id;
+
+    // 1. Create delegation from Goal Tree -> Feishu Delegation Card pushed
+    const dRes = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/delegations`, {
+      delegation_id: 'dlg_goal_001',
+      shared_line_id: sharedLineId,
+      goal_id: 'goal_demo_1',
+      goal_node_id: 'm2',
+      target_member_id: vMemberId,
+      title: '确认飞书交互卡权限边界',
+      brief: '核对卡片 2.0 回调签名与发布权限清单',
+      criteria: '给出权限白名单与确认结论',
+      due: '2026-12-20',
+    }, authA);
+    assert.equal(dRes.status, 201);
+    assert.equal(dRes.data.delegation.status, 'pending_accept');
+    assert.equal(dRes.data.delivery.feishu.delivered, true);
+    assert.equal(sentCards.length, 1);
+    assert.equal(sentCards[0].receive_id, 'ou_linchuan_001');
+
+    // 2. Nudge delegation -> Feishu Nudge Card pushed
+    const nRes = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/delegations/dlg_goal_001/nudge`, {
+      message: '辛苦看下权限清单，确认后下游即可联调',
+    }, authA);
+    assert.equal(nRes.status, 200);
+    assert.equal(nRes.data.delivery.feishu.delivered, true);
+    assert.equal(sentCards.length, 2);
+
+    const actions = sentCards[0].card.body.elements.find((e) => e.tag === 'action').actions;
+    const acceptBtn = actions.find((b) => b.value.veeco_action === 'delegation_accept');
+    const completeBtn = actions.find((b) => b.value.veeco_action === 'delegation_complete');
+
+    // 3. Spoofed open_id is blocked
+    const spoof = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/feishu/callback`, {
+      header: { token: 'verify-tok-deleg' },
+      event: { operator: { open_id: 'ou_fake_999' }, action: { value: acceptBtn.value } },
+    });
+    assert.equal(spoof.status, 403);
+
+    // 4. Valid target clicks Accept -> status accepted
+    const cbAccept = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/feishu/callback`, {
+      header: { token: 'verify-tok-deleg' },
+      event: { operator: { open_id: 'ou_linchuan_001' }, action: { value: acceptBtn.value } },
+    });
+    assert.equal(cbAccept.status, 200);
+    assert.equal(cbAccept.data.delegation.status, 'accepted');
+
+    // 5. Valid target clicks Complete -> status completed & mailbox event queued for Alice
+    const cbDone = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/feishu/callback`, {
+      header: { token: 'verify-tok-deleg' },
+      event: {
+        operator: { open_id: 'ou_linchuan_001' },
+        action: { value: completeBtn.value, form_value: { note: '权限清单已复核通过' } },
+      },
+    });
+    assert.equal(cbDone.status, 200);
+    assert.equal(cbDone.data.delegation.status, 'completed');
+
+    const mb = await apiReq(base, 'GET', `/_org/api/v1/orgs/${orgId}/mailbox?after_seq=0`, null, authA);
+    assert.equal(mb.status, 200);
+    const completedEv = mb.data.events.find((e) => e.event_type === 'a2a.delegation.status' && e.envelope.payload.status === 'completed');
+    assert.ok(completedEv);
+    assert.equal(completedEv.envelope.payload.goal_id, 'goal_demo_1');
+    assert.equal(completedEv.envelope.payload.via, 'feishu_card');
+    assert.match(completedEv.envelope.payload.delivery_summary, /权限清单已复核通过/);
+  } finally {
+    await hub.shutdown();
+  }
+});
+
 test('OrgHubStore exclusive lockfile guard & VACUUM INTO safe hot backup', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veeco-orghub-'));
   const dbPath = path.join(tmpDir, 'org-hub.sqlite3');
@@ -379,5 +482,155 @@ test('OrgHubStore exclusive lockfile guard & VACUUM INTO safe hot backup', () =>
   } finally {
     s1.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Feishu Long Connection PBBP2 protobuf roundtrip and card.action.trigger callback via WS', async () => {
+  const samplePayload = Buffer.from(JSON.stringify({ hello: 'feishu' }), 'utf8');
+  const encoded = encodePbbp2Frame({
+    SeqID: 42n,
+    LogID: 990011223344n,
+    service: 33554432,
+    method: FRAME_METHOD_DATA,
+    headers: [{ key: 'type', value: 'card' }, { key: 'message_id', value: 'msg_001' }],
+    payloadEncoding: 'json',
+    payloadType: 'card.action.trigger',
+    payload: samplePayload,
+    LogIDNew: 'log_new_abc',
+  });
+  const decoded = decodePbbp2Frame(encoded);
+  assert.equal(decoded.SeqID, 42n);
+  assert.equal(decoded.LogID, 990011223344n);
+  assert.equal(decoded.service, 33554432);
+  assert.equal(decoded.method, FRAME_METHOD_DATA);
+  assert.equal(decoded.LogIDNew, 'log_new_abc');
+  assert.equal(decoded.headers.find((h) => h.key === 'type')?.value, 'card');
+  assert.equal(decoded.payload.toString('utf8'), samplePayload.toString('utf8'));
+
+  const sentCards = [];
+  const wsSentFrames = [];
+  let mockWsInstance = null;
+  class MockFeishuWs {
+    constructor(url) {
+      this.url = url;
+      this.listeners = new Map();
+      mockWsInstance = this;
+      queueMicrotask(() => this.emit('open', {}));
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    emit(type, ev) {
+      for (const fn of this.listeners.get(type) || []) fn(ev);
+    }
+    send(data) {
+      wsSentFrames.push(Buffer.from(data));
+    }
+    close() {
+      this.emit('close', {});
+    }
+  }
+
+  const hub = createOrgHubServer({
+    dbPath: ':memory:',
+    feishu: {
+      appId: 'cli_ws_demo_app',
+      appSecret: 'sec_ws_demo_secret',
+      actionSecret: 'act_ws_sec',
+      transport: async (msg) => {
+        sentCards.push(msg);
+        return { delivered: true, message_id: 'om_ws_001' };
+      },
+      wsFetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: 0,
+          data: {
+            URL: 'wss://msg-frontier.feishu.cn/ws/v2?service_id=12345',
+            ClientConfig: { PingInterval: 120 },
+          },
+        }),
+      }),
+      wsFactory: (url) => new MockFeishuWs(url),
+    },
+  });
+  await new Promise((r) => hub.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${hub.server.address().port}`;
+  await new Promise((r) => setTimeout(r, 20));
+
+  try {
+    const health = await apiReq(base, 'GET', '/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.feishu_ws.connected, true);
+
+    const cRes = await apiReq(base, 'POST', '/_org/api/v1/orgs', {
+      name: 'WS LongConn Org',
+      owner_handle: 'alice',
+      owner_display_name: 'Alice',
+      node_id: 'node_alice_ws1',
+    });
+    const orgId = cRes.data.org.id;
+    const sharedLineId = cRes.data.default_shared_line.id;
+    const authA = { nodeId: 'node_alice_ws1', nodeSecret: cRes.data.node.node_secret };
+
+    const vRes = await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/members/virtual`, {
+      display_name: '周工（飞书）',
+      feishu_open_id: 'ou_zhou_ws_01',
+    }, authA);
+    const vMemberId = vRes.data.member.id;
+
+    await apiReq(base, 'POST', `/_org/api/v1/orgs/${orgId}/delegations`, {
+      delegation_id: 'dlg_ws_001',
+      shared_line_id: sharedLineId,
+      goal_id: 'goal_ws_1',
+      goal_node_id: 'm_ws',
+      target_member_id: vMemberId,
+      title: '通过长连接验收卡片回调',
+    }, authA);
+    assert.equal(sentCards.length, 1);
+
+    const actions = sentCards[0].card.body.elements.find((e) => e.tag === 'action').actions;
+    const completeBtn = actions.find((b) => b.value.veeco_action === 'delegation_complete');
+
+    const incomingFrame = encodePbbp2Frame({
+      SeqID: 7n,
+      LogID: 888n,
+      service: 12345,
+      method: FRAME_METHOD_DATA,
+      headers: [{ key: 'type', value: 'card' }],
+      payload: Buffer.from(
+        JSON.stringify({
+          schema: '2.0',
+          header: { event_id: 'ev_ws_card_01', event_type: 'card.action.trigger' },
+          event: {
+            operator: { open_id: 'ou_zhou_ws_01' },
+            action: { value: completeBtn.value, form_value: { note: '长连接回调已验证完成' } },
+          },
+        }),
+        'utf8',
+      ),
+    });
+    mockWsInstance.emit('message', { data: incomingFrame });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.ok(wsSentFrames.length >= 1);
+    const ackFrame = decodePbbp2Frame(wsSentFrames[wsSentFrames.length - 1]);
+    assert.equal(ackFrame.SeqID, 7n);
+    assert.ok(ackFrame.headers.some((h) => h.key === 'biz_rt'));
+    const ackJson = JSON.parse(ackFrame.payload.toString('utf8'));
+    assert.equal(ackJson.code, 200);
+    const cardResp = JSON.parse(Buffer.from(ackJson.data, 'base64').toString('utf8'));
+    assert.equal(cardResp.toast.type, 'success');
+    assert.equal(cardResp.card.schema, '2.0');
+
+    const mb = await apiReq(base, 'GET', `/_org/api/v1/orgs/${orgId}/mailbox?after_seq=0`, null, authA);
+    const ev = mb.data.events.find((e) => e.event_type === 'a2a.delegation.status');
+    assert.ok(ev);
+    assert.equal(ev.envelope.payload.status, 'completed');
+    assert.match(ev.envelope.payload.delivery_summary, /长连接回调已验证完成/);
+  } finally {
+    await hub.shutdown();
   }
 });

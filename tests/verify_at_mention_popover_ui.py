@@ -77,7 +77,7 @@ def main() -> None:
                 "add",
                 {
                     "line": "personal",
-                    "name": "Demo Workspace Wiki",
+                    "name": "PixRipple Wiki",
                     "connector": "feishu_doc",
                     "provider": "feishu",
                     "locator": "wiki_demo_token_001",
@@ -209,8 +209,8 @@ def main() -> None:
                 assert metrics["visibleCount"] >= 7, f"Too few visible rows in popover: {metrics['visibleCount']}"
                 assert metrics["leftDelta"] <= 4.0, f"Popover left misaligned: {metrics['leftDelta']}"
                 assert metrics["gapAboveForm"] >= 2.0, f"Popover overlaps composer: {metrics['gapAboveForm']}"
-                assert metrics["byTitle"]["Demo Workspace Wiki"]["hasFeishu"], "Expected Feishu brand icon for Demo Workspace Wiki"
-                assert "is-ok" in metrics["byTitle"]["Demo Workspace Wiki"]["badgeCls"], "Expected green ok badge for 已共享"
+                assert metrics["byTitle"]["PixRipple Wiki"]["hasFeishu"], "Expected Feishu brand icon for PixRipple Wiki"
+                assert "is-ok" in metrics["byTitle"]["PixRipple Wiki"]["badgeCls"], "Expected green ok badge for 已共享"
                 assert metrics["byTitle"]["app.py"]["sub"] == "", f"Root file should not repeat filename: {metrics['byTitle']['app.py']}"
                 assert "is-py" in metrics["byTitle"]["app.py"]["ftCls"], f"Expected Python ft-ico: {metrics['byTitle']['app.py']}"
                 assert metrics["byTitle"]["app.py"]["badge"] == "Python"

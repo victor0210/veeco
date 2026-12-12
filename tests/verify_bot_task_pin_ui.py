@@ -1,0 +1,380 @@
+"""Playwright E2E & multi-skin visual verification for right-panel Task Pin («已置顶» group, inline pin/unpin, context menu, and «最近任务» bidirectional sync)."""
+from __future__ import annotations
+
+import os
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from workbench import providers, secretary_prep, secretary_store, smart_routing, task_todolist
+from workbench.server import handler
+from workbench.store import Store, confirm, create_candidate, digest, now
+
+
+def run_verify(out_dir: Path | None = None) -> None:
+    if out_dir:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as folder, patch.dict(
+        os.environ,
+        {
+            "APLIOT_DISABLE_LAN": "1",
+            "APLIOT_DISABLE_RELAY": "1",
+            "APLIOT_DISABLE_LARK_PROBE": "1",
+            "APLIOT_DISABLE_REMOTE_ACCESS": "1",
+            "APLIOT_DISABLE_UPDATE_CHECK": "1",
+            "APLIOT_BROWSER_POOL_DIR": os.path.join(folder, "browser-pool"),
+        },
+    ):
+        store = Store(folder)
+        stamp = now()
+        with patch.object(
+            providers,
+            "_find_cli_binary",
+            side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe in ("codex", "agy") else None,
+        ), store.tx() as db:
+            providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
+            providers.update_onboarding_state(db, store.root, {"completed": True, "line": "veeco"}, local_desktop=True)
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-pin-ui"), stamp + 900))
+            db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-pin-ui-mob"), stamp + 900))
+            db.executemany(
+                "INSERT OR REPLACE INTO lines(id, name) VALUES(?, ?)",
+                [("veeco", "veeco"), ("vmeg-tkp", "vmeg-tkp")],
+            )
+
+            # 1. Multi-stage running DAG task (matching user's screenshot scenario)
+            t_dag = create_candidate(
+                db,
+                {
+                    "line": "veeco",
+                    "title": "我在想这种东西感觉好像不需要那么复杂的查询链路",
+                    "body": "精简查询与上下文拼接",
+                    "flow": "build",
+                    "agent": "codex",
+                },
+            )
+            confirm(db, [{"id": t_dag, "version": 1}])
+            db.execute("UPDATE tasks SET status='running', stage=2, updated=? WHERE id=?", (stamp - 20, t_dag))
+            smart_routing.save_task_dispatch(
+                db, t_dag, {"tier": "L3", "label": "多阶段编排", "short_label": "L3 编排", "reason": "多阶段研发"}
+            )
+
+            # 2. Single running task with 1/3 shadow steps
+            t_single = create_candidate(
+                db,
+                {
+                    "line": "veeco",
+                    "title": "主bot聚焦以后小蓝点没有了呢？",
+                    "body": "保持主 Bot 运行态蓝点常亮",
+                    "flow": "auto",
+                    "agent": "codex",
+                },
+            )
+            confirm(db, [{"id": t_single, "version": 1}])
+            db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (stamp - 45, t_single))
+            smart_routing.save_task_dispatch(
+                db, t_single, {"tier": "L1", "label": "单体直出", "short_label": "L1 单体", "reason": "单步直出"}
+            )
+            task_todolist.save_todolist(
+                db,
+                t_single,
+                {
+                    "mode": "shadow",
+                    "items": [
+                        {"id": "s1", "title": "排查主 Bot 聚焦蓝点样式", "status": "done", "stage": 0},
+                        {"id": "s2", "title": "修复激活态指示点显示", "status": "in_progress", "stage": 0},
+                        {"id": "s3", "title": "补跑单测与截图验收", "status": "pending", "stage": 0},
+                    ],
+                },
+            )
+
+            # 3. Cross-line running task
+            t_other = create_candidate(
+                db,
+                {
+                    "line": "vmeg-tkp",
+                    "title": "帮我把菲律宾的新寄样白名单都开开吧",
+                    "body": "开启寄样白名单",
+                    "flow": "auto",
+                    "agent": "codex",
+                },
+            )
+            confirm(db, [{"id": t_other, "version": 1}])
+            db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (stamp - 70, t_other))
+            smart_routing.save_task_dispatch(
+                db, t_other, {"tier": "L1", "label": "单体直出", "short_label": "L1 单体", "reason": "单步直出"}
+            )
+            task_todolist.save_todolist(
+                db,
+                t_other,
+                {
+                    "mode": "shadow",
+                    "items": [
+                        {"id": "s1", "title": "核对国家与商户白名单", "status": "done", "stage": 0},
+                        {"id": "s2", "title": "写入配置并校验", "status": "done", "stage": 0},
+                        {"id": "s3", "title": "回传验证结果", "status": "in_progress", "stage": 0},
+                    ],
+                },
+            )
+
+            # 4. Pending verify task (with inline quick-verify button)
+            t_verify = create_candidate(
+                db,
+                {
+                    "line": "veeco",
+                    "title": "右侧面板最近会话快速筛选",
+                    "body": "做完等我验收",
+                    "flow": "build",
+                    "agent": "codex",
+                },
+            )
+            confirm(db, [{"id": t_verify, "version": 1}])
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 120, t_verify))
+            db.execute(
+                "INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)",
+                (t_verify, "已完成右侧最近会话筛选融合。", "", stamp - 120),
+            )
+
+            # 5. Historical completed task
+            t_done = create_candidate(
+                db,
+                {
+                    "line": "veeco",
+                    "title": "统一左栏与两级设置菜单收口",
+                    "body": "生产环境自动巡检",
+                    "flow": "quick",
+                    "agent": "codex",
+                },
+            )
+            confirm(db, [{"id": t_done, "version": 1}])
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 600, t_done))
+            db.execute(
+                "INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)",
+                (t_done, "左栏与两级设置菜单已通过验收。", "", stamp - 600),
+            )
+
+            secretary_prep.sync_matters_from_sources(db, store_root=store.root)
+            m_done = secretary_store.find_matter_by_link(db, "task", t_done)
+            assert m_done is not None
+            secretary_prep.auto_verify_matter(db, m_done["id"], expected_revision=m_done["revision"])
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        url = f"http://127.0.0.1:{port}"
+
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+                page = ctx.new_page()
+                page.set_default_timeout(10000)
+                page.goto(url, wait_until="domcontentloaded")
+                resp = page.request.post(f"{url}/api/pair", data={"code": "bot-pin-ui", "device": "verify-pin"})
+                assert resp.ok, resp.status
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_function("() => Boolean(data)")
+                page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
+                page.wait_for_function("() => botState.threadLoaded && botState.loaded")
+
+                rail = page.locator("#botTaskPanel")
+                expect(rail).to_be_visible()
+                page.wait_for_selector("#botTaskPanel .bot-matter-row", timeout=10000)
+                expect(rail.locator('[data-bot-key="grp:pinned"]')).to_have_count(0)
+
+                # 1) Hover single task row -> pin button reveals cleanly with zero overlap on meta/title
+                single_row = rail.locator(".bot-matter-row", has_text="主bot聚焦以后小蓝点没有了呢").first
+                single_row.hover()
+                page.wait_for_timeout(160)
+                single_pin_btn = single_row.locator(".bot-row-pin-btn")
+                expect(single_pin_btn).to_be_visible()
+                geom = single_row.evaluate(
+                    """row => {
+                        const pin = row.querySelector('.bot-row-pin-btn')?.getBoundingClientRect();
+                        const meta = row.querySelector('.bot-row-meta')?.getBoundingClientRect();
+                        const proj = row.querySelector('.bot-row-proj')?.getBoundingClientRect();
+                        const rightTextEdge = meta ? meta.right : (proj ? proj.right : 0);
+                        return {
+                            pinOpacity: parseFloat(getComputedStyle(row.querySelector('.bot-row-pin-btn')).opacity || '0'),
+                            pinLeft: pin ? pin.left : 0,
+                            rightTextEdge,
+                        };
+                    }"""
+                )
+                assert geom["pinOpacity"] > 0.7, f"Pin button not visible on hover: {geom}"
+                assert geom["rightTextEdge"] <= geom["pinLeft"] - 2, f"Row meta overlaps hover pin button: {geom}"
+
+                # Click pin button -> «已置顶» top group appears and lifts task out of «执行中»
+                single_pin_btn.click()
+                pinned_grp = rail.locator('[data-bot-key="grp:pinned"]')
+                expect(pinned_grp).to_be_visible()
+                expect(pinned_grp.locator(".bot-v4-grp-head")).to_contain_text("已置顶")
+                expect(pinned_grp.locator(".bot-v4-grp-cnt")).to_have_text("1")
+                expect(pinned_grp.locator(".bot-matter-row", has_text="主bot聚焦以后小蓝点没有了呢")).to_have_count(1)
+                expect(
+                    rail.locator('[data-bot-key="grp:running"] .bot-matter-row', has_text="主bot聚焦以后小蓝点没有了呢")
+                ).to_have_count(0)
+
+                # 2) Verify quick-verify + pin button side-by-side non-overlap, and pin multi-stage DAG row
+                verify_row = rail.locator(".bot-matter-row.has-quick-verify", has_text="右侧面板最近会话快速筛选").first
+                verify_row.hover()
+                qv_geom = verify_row.evaluate(
+                    """row => {
+                        const pin = row.querySelector('.bot-row-pin-btn')?.getBoundingClientRect();
+                        const qv = row.querySelector('.bot-row-quick-verify')?.getBoundingClientRect();
+                        return {
+                            pinRight: pin ? pin.right : 0,
+                            qvLeft: qv ? qv.left : 0,
+                        };
+                    }"""
+                )
+                assert qv_geom["pinRight"] <= qv_geom["qvLeft"] - 1, f"Pin button overlaps quick-verify button: {qv_geom}"
+
+                dag_row = rail.locator(".bot-matter-row.has-tree", has_text="我在想这种东西感觉好像不需要那么复杂的查询").first
+                dag_row.hover()
+                dag_row.locator(".bot-row-pin-btn").click()
+                expect(pinned_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")
+                # Expand pinned DAG row's stage tree right inside «已置顶»
+                pinned_dag = pinned_grp.locator(".bot-matter-row.has-tree", has_text="我在想这种东西感觉好像不需要那么复杂的查询").first
+                caret = pinned_dag.locator(".bot-tree-caret-btn")
+                if caret.get_attribute("aria-expanded") != "true":
+                    caret.click()
+                expect(pinned_grp.locator(".bot-tree-children")).to_be_visible()
+
+                # Hover pinned button to show dual-glyph unpin icon state in dark screenshot
+                pinned_single = pinned_grp.locator(".bot-matter-row", has_text="主bot聚焦以后小蓝点没有了呢").first
+                pinned_single.locator(".bot-row-pin-btn").hover()
+                dual_state = pinned_single.locator(".bot-row-pin-btn").evaluate(
+                    """btn => ({
+                        onDisplay: getComputedStyle(btn.querySelector('.is-pin-on')).display,
+                        offDisplay: getComputedStyle(btn.querySelector('.is-pin-off')).display,
+                    })"""
+                )
+                assert dual_state["onDisplay"] == "none" and dual_state["offDisplay"] == "block", f"Expected pin-off icon on hover: {dual_state}"
+
+                # Verify group order: «已置顶» must be the very first group in #botTaskList
+                first_grp_key = rail.locator("#botTaskList > section.bot-v4-grp").first.get_attribute("data-bot-key")
+                assert first_grp_key == "grp:pinned", f"Pinned group must be first, got {first_grp_key}"
+
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "task-pin-dark-pinned-group.png"), animations="disabled")
+
+                # 3) Persistence across page reload
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_function("() => Boolean(data) && botState.loaded")
+                page.wait_for_selector('#botTaskPanel [data-bot-key="grp:pinned"]', timeout=10000)
+                expect(rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("2")
+
+                # 4) Bidirectional sync with «最近任务» tab
+                recent_tab = rail.locator('.bgt-rail-tabs [data-cmd="botrailmode"][data-key="recent"]')
+                recent_tab.click()
+                recent_list = rail.locator("#botRecentTasks")
+                expect(recent_list).to_be_visible()
+                expect(recent_list.locator(".bot-recent-row.is-pinned")).to_have_count(2)
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "task-pin-recent-sync-dark.png"), animations="disabled")
+
+                # Unpin one item directly from «最近任务» and verify «事项» «已置顶» updates to 1
+                recent_list.locator(".bot-recent-row.is-pinned", has_text="主bot聚焦以后小蓝点没有了呢").locator(".bot-recent-pin-btn").click()
+                expect(recent_list.locator(".bot-recent-row.is-pinned")).to_have_count(1)
+                recent_tab.click()
+                expect(rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("1")
+
+                # 5) Search mode pin badge + Light theme right-click context menu
+                page.evaluate("applyTheme('light'); applyBubbleSkin('auto'); render();")
+                rail.locator('[data-cmd="botv4togglesearch"]').click()
+                search_inp = rail.locator("#botV4SearchInput")
+                expect(search_inp).to_be_visible()
+                search_inp.fill("查询")
+                expect(rail.locator(".bot-search-item.is-pinned .bot-search-pin")).to_have_count(1)
+                rail.locator('[data-cmd="botv4searchclear"]').click()
+
+                # Right-click context menu on a task row in Light theme
+                target_row = rail.locator(".bot-matter-row", has_text="菲律宾的新寄样白名单").first
+                target_row.click(button="right")
+                ctx_menu = page.locator("#apItemMenu")
+                expect(ctx_menu).to_be_visible()
+                expect(ctx_menu).to_contain_text("置顶任务")
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "task-pin-light-context-menu.png"), animations="disabled")
+                ctx_menu.locator('[data-cmd="bottogglepin"]').click()
+                expect(rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("2")
+
+                # 6) Collapse «已置顶», then pin a completed task -> auto-expands «已置顶» and lifts completed task out of «已完成»
+                rail.locator('[data-bot-key="grp:pinned"] [data-cmd="bottogglegrp"]').click()
+                expect(rail.locator('[data-bot-key="grp:pinned"]')).to_contain_text("已置顶")
+                expect(rail.locator('[data-bot-key="grp:pinned"] .bot-matter-row')).to_have_count(0)
+                done_grp = rail.locator('[data-bot-key="grp:completed"]')
+                if done_grp.locator('[data-cmd="bottogglecompleted"]').get_attribute("aria-expanded") != "true":
+                    done_grp.locator('[data-cmd="bottogglecompleted"]').click()
+                done_row = done_grp.locator(".bot-matter-row", has_text="统一左栏与两级设置菜单收口").first
+                expect(done_row).to_be_visible()
+                done_row.hover()
+                done_row.locator(".bot-row-pin-btn").click()
+                expect(rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("3")
+                expect(rail.locator('[data-bot-key="grp:pinned"] .bot-matter-row', has_text="统一左栏与两级设置菜单收口")).to_be_visible()
+
+                # Global UI invariants check (zero bare visible <select>, zero inline style in #botTaskPanel, composer alignment <= 1.5px)
+                desktop_invariants = page.evaluate(
+                    """() => {
+                        const bareSelects = Array.from(document.querySelectorAll('select')).filter(s => {
+                            const cs = getComputedStyle(s);
+                            return !s.closest('.sr-only') && !s.classList.contains('sr-only') && cs.display !== 'none' && cs.visibility !== 'hidden' && s.offsetWidth > 2;
+                        }).length;
+                        const inlineStyles = document.querySelectorAll('#botTaskPanel [style]').length;
+                        const streamInner = document.querySelector('.bot-v4-stream-inner');
+                        const pillBox = document.querySelector('#agentForm.bot-pill-box');
+                        let alignDiff = 0;
+                        if (streamInner && pillBox) {
+                            const sr = streamInner.getBoundingClientRect();
+                            const pr = pillBox.getBoundingClientRect();
+                            alignDiff = Math.max(Math.abs(sr.left - pr.left), Math.abs(sr.right - pr.right));
+                        }
+                        return { bareSelects, inlineStyles, alignDiff };
+                    }"""
+                )
+                assert desktop_invariants["bareSelects"] == 0, f"Found bare <select>: {desktop_invariants}"
+                assert desktop_invariants["inlineStyles"] == 0, f"Found inline style in #botTaskPanel: {desktop_invariants}"
+                assert desktop_invariants["alignDiff"] <= 1.5, f"Stream/composer alignment > 1.5px: {desktop_invariants}"
+
+                # 7) Mobile narrow viewport (390x844) drawer verification
+                mob_ctx = browser.new_context(
+                    viewport={"width": 390, "height": 844},
+                    device_scale_factor=2,
+                    is_mobile=True,
+                    has_touch=True,
+                )
+                mob_page = mob_ctx.new_page()
+                mob_page.set_default_timeout(10000)
+                mob_page.goto(url, wait_until="domcontentloaded")
+                m_resp = mob_page.request.post(f"{url}/api/pair", data={"code": "bot-pin-ui-mob", "device": "verify-pin-mob"})
+                assert m_resp.ok, m_resp.status
+                mob_page.reload(wait_until="domcontentloaded")
+                mob_page.wait_for_function("() => Boolean(data)")
+                mob_page.evaluate("() => { command('page', 'bot'); }")
+                mob_page.wait_for_function("() => botState.loaded")
+                mob_page.evaluate("() => { handleBotCommand('botmobrail', ''); }")
+                mob_rail = mob_page.locator("#botTaskPanel")
+                expect(mob_rail).to_be_visible()
+                expect(mob_rail.locator('[data-bot-key="grp:pinned"] .bot-v4-grp-cnt')).to_have_text("3")
+                overflow_px = mob_page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+                assert overflow_px <= 1, f"Mobile horizontal overflow detected: {overflow_px}px"
+                if out_dir:
+                    mob_page.screenshot(path=str(out_dir / "task-pin-mobile-390x844.png"), animations="disabled")
+
+                mob_ctx.close()
+                ctx.close()
+                browser.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    print("PASS: verify_bot_task_pin_ui")
+
+
+if __name__ == "__main__":
+    out = os.environ.get("APLIOT_UI_SCREENSHOTS") or os.environ.get("APLIOT_TASK_WORKSPACE") or ""
+    run_verify(Path(out) if out else None)

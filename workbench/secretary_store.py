@@ -115,6 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_cooldown_status_exec
 CREATE TABLE IF NOT EXISTS bot_habits(
   id TEXT PRIMARY KEY,
   line TEXT NOT NULL DEFAULT '',
+  bot_id TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT 'filter',
   title TEXT NOT NULL DEFAULT '',
   match_json TEXT NOT NULL DEFAULT '{}',
@@ -150,6 +151,7 @@ CREATE TABLE IF NOT EXISTS bot_habit_revisions(
   habit_id TEXT NOT NULL DEFAULT '',
   target_kind TEXT NOT NULL DEFAULT 'habit',
   line TEXT NOT NULL DEFAULT '',
+  bot_id TEXT NOT NULL DEFAULT '',
   op TEXT NOT NULL DEFAULT 'edit',
   source_origin TEXT NOT NULL DEFAULT 'user_explicit',
   before_json TEXT NOT NULL DEFAULT '{}',
@@ -165,6 +167,18 @@ CREATE INDEX IF NOT EXISTS idx_bot_habit_revisions_habit
 CREATE INDEX IF NOT EXISTS idx_bot_habit_revisions_line
   ON bot_habit_revisions(line, lesson_enabled, created_at DESC);
 """
+
+
+def ensure_schema_columns(db) -> None:
+    """Backward-compatible additive columns for per-Bot habit scoping (VEECO-COLLAB-003)."""
+    hab_cols = {r[1] for r in db.execute("PRAGMA table_info(bot_habits)").fetchall()}
+    if hab_cols and "bot_id" not in hab_cols:
+        db.execute("ALTER TABLE bot_habits ADD COLUMN bot_id TEXT NOT NULL DEFAULT ''")
+    rev_cols = {r[1] for r in db.execute("PRAGMA table_info(bot_habit_revisions)").fetchall()}
+    if rev_cols and "bot_id" not in rev_cols:
+        db.execute("ALTER TABLE bot_habit_revisions ADD COLUMN bot_id TEXT NOT NULL DEFAULT ''")
+    if hab_cols:
+        db.execute("CREATE INDEX IF NOT EXISTS idx_bot_habits_bot_scope ON bot_habits(bot_id, kind, enabled, line)")
 
 VALID_BUCKETS = frozenset({"todo", "tracking", "info", "archived"})
 VALID_SUB_BUCKETS = frozenset({
@@ -242,6 +256,7 @@ def hydrate_habit(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if not row:
         return None
     out = dict(row)
+    out["bot_id"] = str(out.get("bot_id") or "")
     out["match"] = json_loads(out.pop("match_json", "{}"), {})
     out["hit_count"] = int(out.get("hit_count") or 0)
     out["enabled"] = bool(out.get("enabled"))
@@ -254,6 +269,7 @@ def hydrate_habit_revision(row: dict[str, Any] | None) -> dict[str, Any] | None:
     if not row:
         return None
     out = dict(row)
+    out["bot_id"] = str(out.get("bot_id") or "")
     out["before"] = json_loads(out.pop("before_json", "{}"), {})
     out["after"] = json_loads(out.pop("after_json", "{}"), {})
     out["lesson_enabled"] = bool(out.get("lesson_enabled"))
@@ -537,6 +553,7 @@ def habit_snapshot(hab: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "id": str(hab.get("id") or ""),
         "line": str(hab.get("line") or ""),
+        "bot_id": str(hab.get("bot_id") or ""),
         "kind": str(hab.get("kind") or "filter"),
         "title": str(hab.get("title") or ""),
         "instruction_text": str(hab.get("instruction_text") or ""),
@@ -619,6 +636,7 @@ def record_habit_revision(
     habit_id: str,
     target_kind: str = "habit",
     line: str = "",
+    bot_id: str = "",
     op: str = "edit",
     source_origin: str = "user_explicit",
     before: dict[str, Any] | None = None,
@@ -639,17 +657,19 @@ def record_habit_revision(
     )
     rid = f"hrev_{uid()[:12]}"
     stamp = now()
+    clean_bot_id = str(bot_id or a_obj.get("bot_id") or b_obj.get("bot_id") or "").strip()[:64]
     db.execute(
         """INSERT INTO bot_habit_revisions(
-             id, habit_id, target_kind, line, op, source_origin,
+             id, habit_id, target_kind, line, bot_id, op, source_origin,
              before_json, after_json, reason, lesson_text,
              prevent_pattern, lesson_enabled, created_at
-           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             rid,
             str(habit_id or "").strip(),
             str(target_kind or "habit").strip(),
             str(line or "").strip()[:80],
+            clean_bot_id,
             clean_op,
             str(source_origin or "user_explicit").strip()[:40],
             pack(b_obj),
@@ -682,6 +702,8 @@ def list_habit_lessons(
     db,
     *,
     line: str = "",
+    bot_id: str = "",
+    include_global_bot: bool = True,
     enabled_only: bool = False,
     limit: int = 60,
 ) -> list[dict[str, Any]]:
@@ -690,6 +712,13 @@ def list_habit_lessons(
     if line:
         where.append("(line='' OR line=?)")
         params.append(str(line).strip())
+    clean_bot_id = str(bot_id or "").strip()
+    if clean_bot_id:
+        if include_global_bot:
+            where.append("(bot_id='' OR bot_id=?)")
+        else:
+            where.append("bot_id=?")
+        params.append(clean_bot_id)
     if enabled_only:
         where.append("lesson_enabled=1")
     sql = "SELECT * FROM bot_habit_revisions WHERE " + " AND ".join(where) + " ORDER BY lesson_enabled DESC, created_at DESC LIMIT ?"
@@ -793,6 +822,7 @@ def restore_revoked_habit(db, rev_id: str) -> dict[str, Any]:
         {
             "id": snap.get("id") or cur.get("habit_id") or "",
             "line": snap.get("line") if "line" in snap else cur.get("line", ""),
+            "bot_id": snap.get("bot_id") if "bot_id" in snap else cur.get("bot_id", ""),
             "kind": snap.get("kind") or "filter",
             "title": snap.get("title") or "",
             "instruction_text": snap.get("instruction_text") or "",
@@ -806,6 +836,7 @@ def restore_revoked_habit(db, rev_id: str) -> dict[str, Any]:
         db,
         habit_id=hab["id"],
         line=hab["line"],
+        bot_id=hab.get("bot_id", ""),
         op="restore",
         source_origin="user_explicit",
         before=snap,
@@ -822,6 +853,8 @@ def list_habits(
     db,
     *,
     line: str = "",
+    bot_id: str = "",
+    include_global_bot: bool = True,
     kind: str = "",
     enabled_only: bool = False,
     with_revisions: bool = False,
@@ -831,6 +864,13 @@ def list_habits(
     if line:
         where.append("(line='' OR line=?)")
         params.append(str(line).strip())
+    clean_bot_id = str(bot_id or "").strip()
+    if clean_bot_id:
+        if include_global_bot:
+            where.append("(bot_id='' OR bot_id=?)")
+        else:
+            where.append("bot_id=?")
+        params.append(clean_bot_id)
     if kind:
         where.append("kind=?")
         params.append(str(kind).strip())
@@ -839,7 +879,10 @@ def list_habits(
     sql = "SELECT * FROM bot_habits"
     if where:
         sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY enabled DESC, hit_count DESC, updated_at DESC"
+    if clean_bot_id and include_global_bot:
+        sql += " ORDER BY enabled DESC, CASE WHEN bot_id != '' THEN 0 ELSE 1 END, hit_count DESC, updated_at DESC"
+    else:
+        sql += " ORDER BY enabled DESC, hit_count DESC, updated_at DESC"
     items = [hydrate_habit(r) for r in rows(db, sql, tuple(params))]  # type: ignore[misc]
     if with_revisions:
         items = attach_revisions_to_habits(db, items)
@@ -863,17 +906,18 @@ def create_habit(db, payload: dict[str, Any], *, record_revision: bool = False) 
         origin = "user_explicit"
     match_obj = payload.get("match") if isinstance(payload.get("match"), dict) else {}
     h_line = str(payload.get("line") or "").strip()[:80]
+    h_bot_id = str(payload.get("bot_id") or "").strip()[:64]
     enabled = 1 if payload.get("enabled", True) else 0
     hid = str(payload.get("id") or "").strip()[:64] or f"hab_{uid()[:10]}"
     existing = maybe_one(db, "SELECT * FROM bot_habits WHERE id=?", (hid,))
     stamp = now()
     db.execute(
         """INSERT OR REPLACE INTO bot_habits(
-             id, line, kind, title, match_json, instruction_text,
+             id, line, bot_id, kind, title, match_json, instruction_text,
              origin, hit_count, enabled, created_at, updated_at
-           ) VALUES(?,?,?,?,?,?,?,COALESCE((SELECT hit_count FROM bot_habits WHERE id=?),0),?,
+           ) VALUES(?,?,?,?,?,?,?,?,COALESCE((SELECT hit_count FROM bot_habits WHERE id=?),0),?,
                     COALESCE((SELECT created_at FROM bot_habits WHERE id=?),?),?)""",
-        (hid, h_line, kind, title, pack(match_obj), instruction, origin, hid, enabled, hid, stamp, stamp),
+        (hid, h_line, h_bot_id, kind, title, pack(match_obj), instruction, origin, hid, enabled, hid, stamp, stamp),
     )
     hab = hydrate_habit(maybe_one(db, "SELECT * FROM bot_habits WHERE id=?", (hid,)))  # type: ignore[return-value]
     if record_revision and hab and not existing:
@@ -882,6 +926,7 @@ def create_habit(db, payload: dict[str, Any], *, record_revision: bool = False) 
             db,
             habit_id=hab["id"],
             line=hab["line"],
+            bot_id=hab.get("bot_id", ""),
             op="create",
             source_origin=origin,
             before={},
@@ -917,6 +962,7 @@ def update_habit(
     next_match = patch["match"] if isinstance(patch.get("match"), dict) else cur["match"]
     enabled = int(bool(patch["enabled"])) if "enabled" in patch else int(bool(cur["enabled"]))
     h_line = str(patch["line"]).strip()[:80] if "line" in patch else str(cur["line"])
+    h_bot_id = str(patch["bot_id"]).strip()[:64] if "bot_id" in patch else str(cur.get("bot_id") or "")
 
     final_title = title or str(cur["title"])
     final_instruction = instruction or final_title
@@ -926,6 +972,7 @@ def update_habit(
         or kind != cur["kind"]
         or next_match != cur["match"]
         or h_line != cur["line"]
+        or h_bot_id != str(cur.get("bot_id") or "")
     )
     enabled_changed = bool(enabled) != bool(cur["enabled"])
     was_secretary_learned = str(cur["origin"]) in ("auto_learned", "rescue_feedback")
@@ -935,9 +982,9 @@ def update_habit(
 
     db.execute(
         """UPDATE bot_habits
-           SET line=?, kind=?, title=?, match_json=?, instruction_text=?, origin=?, enabled=?, updated_at=?
+           SET line=?, bot_id=?, kind=?, title=?, match_json=?, instruction_text=?, origin=?, enabled=?, updated_at=?
            WHERE id=?""",
-        (h_line, kind, final_title, pack(next_match), final_instruction, next_origin, enabled, now(), hid),
+        (h_line, h_bot_id, kind, final_title, pack(next_match), final_instruction, next_origin, enabled, now(), hid),
     )
     updated = hydrate_habit(maybe_one(db, "SELECT * FROM bot_habits WHERE id=?", (hid,)))
     assert updated is not None
@@ -957,6 +1004,7 @@ def update_habit(
             db,
             habit_id=hid,
             line=h_line or str(cur["line"]),
+            bot_id=h_bot_id or str(cur.get("bot_id") or ""),
             op=op,
             source_origin=str(cur["origin"]),
             before=before_snap,
@@ -992,6 +1040,7 @@ def delete_habit(
         db,
         habit_id=hid,
         line=str(cur["line"]),
+        bot_id=str(cur.get("bot_id") or ""),
         op="revoke",
         source_origin=str(cur["origin"]),
         before=before_snap,

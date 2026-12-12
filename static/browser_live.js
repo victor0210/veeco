@@ -179,6 +179,7 @@ function _isNativeOverlayBlocked() {
   if (sm && !sm.hidden) return true;
   if (document.getElementById('apOverviewPopover')) return true;
   if (document.getElementById('apTaskIslandPopover')) return true;
+  if (document.getElementById('apSettingsQuickMenu')) return true;
   if (document.getElementById('apBrowserOverlay')) return true;
   if (document.getElementById('apLiveMenu') || document.getElementById('apItemMenu') || document.getElementById('apOrgMenu') || document.getElementById('apSessionMenu') || document.getElementById('apMsgActionsMenu')) return true;
   if (document.getElementById('apPopover')?.classList?.contains('is-open')) return true;

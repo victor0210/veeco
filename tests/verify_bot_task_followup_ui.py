@@ -235,14 +235,14 @@ def main():
         with patch.object(providers, "_find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe == "codex" else None), store.tx() as db:
             providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
             providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-ops', 'demo-ops')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-tkp', 'vmeg-tkp')")
             title = "会话页附件预览与复制体验优化，覆盖桌面端、窄屏、长标题截断及键盘访问"
-            running = create_candidate(db, {"line": "demo-ops", "title": title, "body": "验证聊天中的任务状态栏", "agent": "codex"})
+            running = create_candidate(db, {"line": "vmeg-tkp", "title": title, "body": "验证聊天中的任务状态栏", "agent": "codex"})
             confirm(db, [{"id": running, "version": 1}])
             db.execute("UPDATE tasks SET status='running' WHERE id=?", (running,))
             delivered_full_body = "整理桌面端截图，把新版寄样的白名单（通过campaign api获取的）打开，管理员也都打开"
             delivered = create_candidate(db, {
-                "line": "demo-ops",
+                "line": "vmeg-tkp",
                 "title": delivered_full_body[:35] + "…",
                 "body": delivered_full_body,
                 "agent": "codex",
@@ -251,8 +251,8 @@ def main():
             db.execute("UPDATE tasks SET status='done' WHERE id=?", (delivered,))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (delivered, "截图已整理", now()))
             draft = create_candidate(db, {"line": "personal", "title": "整理交付说明", "body": "汇总验证记录", "agent": "codex"})
-            bot_hub.record_task_in_bot_thread(db, task_id=running, target_line="demo-ops", confirmed=True, user_text="优化会话里的附件预览和复制体验。", store_root=store.root)
-            bot_hub.record_task_in_bot_thread(db, task_id=delivered, target_line="demo-ops", confirmed=True, user_text=delivered_full_body, store_root=store.root)
+            bot_hub.record_task_in_bot_thread(db, task_id=running, target_line="vmeg-tkp", confirmed=True, user_text="优化会话里的附件预览和复制体验。", store_root=store.root)
+            bot_hub.record_task_in_bot_thread(db, task_id=delivered, target_line="vmeg-tkp", confirmed=True, user_text=delivered_full_body, store_root=store.root)
             bot_hub.record_task_in_bot_thread(db, candidate_id=draft, target_line="personal", user_text="准备一份交付说明草案。", store_root=store.root)
             secretary_prep.sync_matters_from_sources(db, store_root=store.root)
             matter = secretary_store.find_matter_by_link(db, "task", running)

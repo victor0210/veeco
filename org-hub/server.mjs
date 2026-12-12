@@ -14,7 +14,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { acceptWebSocketUpgrade } from '../relay/ws_server.mjs';
-import { FeishuBridge, buildFeishuResolvedCard } from './feishu_bridge.mjs';
+import { FeishuBridge, buildFeishuDelegationResolvedCard, buildFeishuResolvedCard } from './feishu_bridge.mjs';
+import { FeishuLongConnClient } from './feishu_ws.mjs';
 import { HubError, OrgHubStore, nowSec, safeJsonParse, sha256Hex } from './store.mjs';
 
 const MAX_BODY_BYTES = 512 * 1024;
@@ -89,6 +90,135 @@ export function createOrgHubServer({
           transport: feishu?.transport || null,
         });
 
+  const seenFeishuEventIds = new Map();
+
+  function _dedupFeishuEvent(eventId) {
+    const id = String(eventId || '').trim();
+    if (!id) return false;
+    if (seenFeishuEventIds.has(id)) return true;
+    const ts = Date.now();
+    seenFeishuEventIds.set(id, ts);
+    if (seenFeishuEventIds.size > 512) {
+      const cutoff = ts - 10 * 60 * 1000;
+      for (const [k, v] of seenFeishuEventIds) {
+        if (v < cutoff) seenFeishuEventIds.delete(k);
+      }
+    }
+    return false;
+  }
+
+  function processFeishuCallbackPayload(body, { orgIdHint = '', fromLongConn = false } = {}) {
+    const eventId = String(body?.header?.event_id || '').trim();
+    if (eventId && _dedupFeishuEvent(eventId)) {
+      return { ok: true, ignored: true, toast: { type: 'info', content: '已处理，请勿重复点击' } };
+    }
+    const parsed = feishuBridge.parseCardCallback(body, { skipVerificationToken: fromLongConn });
+    if (parsed.kind === 'challenge') {
+      return { challenge: parsed.challenge };
+    }
+    const orgId = String(orgIdHint || parsed.org_id || '').trim();
+    if (orgIdHint && parsed.org_id !== orgIdHint) {
+      throw new HubError('回调组织与路径不匹配', { status: 400, code: 'ORG_MISMATCH' });
+    }
+    const member = store.findMemberByFeishuOpenId(orgId, parsed.open_id);
+    if (!member) {
+      throw new HubError('操作人未绑定本组织成员，拒绝代点卡片', { status: 403, code: 'FEISHU_OPERATOR_FORBIDDEN' });
+    }
+    if (parsed.kind === 'delegation_respond') {
+      const dRes = store.respondDelegation(orgId, member, `feishu:${parsed.open_id}`, parsed.delegation_id, {
+        action: parsed.action,
+        delivery_summary: parsed.delivery_summary,
+        reason: parsed.reason,
+        via: 'feishu_card',
+      });
+      if (dRes.mailbox_event) {
+        pushToMember(orgId, dRes.mailbox_event.recipient_member_id, dRes.mailbox_event.envelope);
+      }
+      const lblMap = {
+        accept: ['已确认接单 · 推进中', '已接单并同步通知发起人目标进度树', 'blue'],
+        complete: ['已完成并交付 · 目标树已更新', parsed.delivery_summary || '已确认完成交付', 'green'],
+        reject: ['已退回该委派', parsed.reason || '受托方暂无法承接', 'grey'],
+      };
+      const [statusLabel, detailText, tpl] = lblMap[parsed.action] || ['已更新状态', '', 'green'];
+      return {
+        ok: true,
+        ignored: dRes.ignored,
+        delegation: dRes.delegation,
+        toast: { type: 'success', content: statusLabel },
+        card: buildFeishuDelegationResolvedCard({
+          title: dRes.delegation?.title || '',
+          statusLabel,
+          detailText,
+          actorName: member.display_name,
+          template: tpl,
+        }),
+      };
+    }
+    const respondRes = store.respondInquiry(orgId, member, `feishu:${parsed.open_id}`, parsed.inquiry_id, {
+      action: parsed.action,
+      selected_option_index: parsed.selected_option_index,
+      selected_option_label: parsed.selected_option_label,
+      answer_text: parsed.answer_text,
+      reject_code: parsed.reject_code,
+      reason_text: parsed.reason_text,
+      answered_via: 'feishu_card',
+    });
+    if (respondRes.mailbox_event) {
+      pushToMember(orgId, respondRes.mailbox_event.recipient_member_id, respondRes.mailbox_event.envelope);
+    }
+    const resolvedCard = buildFeishuResolvedCard({
+      question: respondRes.inquiry?.payload?.question || '',
+      decisionText: parsed.action === 'reject' ? parsed.reason_text : parsed.answer_text,
+      actorName: member.display_name,
+      rejected: parsed.action === 'reject',
+    });
+    return {
+      ok: true,
+      ignored: respondRes.ignored,
+      inquiry: respondRes.inquiry,
+      toast: {
+        type: 'success',
+        content: parsed.action === 'reject' ? '已退回询问' : '已拍板并通知同事任务继续',
+      },
+      card: resolvedCard,
+    };
+  }
+
+  const allowLongConn =
+    feishu?.longConn !== false &&
+    process.env.VEECO_HUB_FEISHU_WS !== '0' &&
+    Boolean(feishuBridge.appId && feishuBridge.appSecret);
+  const feishuWs = new FeishuLongConnClient({
+    appId: allowLongConn ? feishuBridge.appId : '',
+    appSecret: allowLongConn ? feishuBridge.appSecret : '',
+    domain: feishu?.domain || process.env.VEECO_HUB_FEISHU_DOMAIN || 'https://open.feishu.cn',
+    fetchImpl: feishu?.wsFetchImpl || null,
+    wsFactory: feishu?.wsFactory || null,
+    onData: async ({ body }) => {
+      try {
+        const resObj = processFeishuCallbackPayload(body, { fromLongConn: true });
+        return {
+          code: 200,
+          data: {
+            toast: resObj.toast,
+            card: resObj.card,
+          },
+        };
+      } catch (err) {
+        if (err instanceof HubError) {
+          return {
+            code: 200,
+            data: { toast: { type: 'error', content: err.message } },
+          };
+        }
+        return { code: 200 };
+      }
+    },
+  });
+  if (allowLongConn) {
+    feishuWs.start();
+  }
+
   // Active authenticated WebSockets: key = `${orgId}:${nodeId}` -> { ws, orgId, memberId, nodeId }
   const sockets = new Map();
 
@@ -143,6 +273,30 @@ export function createOrgHubServer({
         }
       }
     }
+  }
+
+  async function dispatchPostDelegationCreation(orgId, res) {
+    if (!res || !res.mailbox_event) return { pushed_ws: 0, feishu: null };
+    const { recipient_member_id, envelope } = res.mailbox_event;
+    const pushed = pushToMember(orgId, recipient_member_id, envelope);
+    let feishuResult = null;
+    const hasOpenId = Boolean(res.target_member?.external_identity?.feishu_open_id);
+    if (res.target_member?.member_kind === 'feishu_virtual' || (hasOpenId && pushed === 0)) {
+      const org = store.getOrg(orgId);
+      try {
+        feishuResult = await feishuBridge.sendDelegationCard({
+          orgName: org?.name || 'Veeco Team',
+          targetMember: res.target_member,
+          delegationEnvelope: envelope,
+        });
+        if (feishuResult?.delivered && feishuResult?.message_id && res.delegation?.id) {
+          store.setDelegationFeishuMessage(orgId, res.delegation.id, feishuResult.message_id);
+        }
+      } catch (err) {
+        feishuResult = { delivered: false, error: String(err?.message || err) };
+      }
+    }
+    return { pushed_ws: pushed, feishu: feishuResult };
   }
 
   async function dispatchPostInquiryCreation(orgId, res) {
@@ -204,6 +358,7 @@ export function createOrgHubServer({
           version: 1,
           online_sockets: sockets.size,
           feishu_enabled: feishuBridge.enabled,
+          feishu_ws: feishuWs.getStatus(),
           ts: nowSec(),
         });
       }
@@ -249,45 +404,8 @@ export function createOrgHubServer({
       const feishuCbMatch = pathname.match(/^\/_org\/api\/v1\/orgs\/([^/]+)\/feishu\/callback$/);
       if (method === 'POST' && feishuCbMatch) {
         const orgId = decodeURIComponent(feishuCbMatch[1]);
-        const parsed = feishuBridge.parseCardCallback(body);
-        if (parsed.kind === 'challenge') {
-          return sendJson(res, 200, { challenge: parsed.challenge });
-        }
-        if (parsed.org_id !== orgId) {
-          throw new HubError('回调组织与路径不匹配', { status: 400, code: 'ORG_MISMATCH' });
-        }
-        const member = store.findMemberByFeishuOpenId(orgId, parsed.open_id);
-        if (!member) {
-          throw new HubError('操作人未绑定本组织成员，拒绝代点卡片', { status: 403, code: 'FEISHU_OPERATOR_FORBIDDEN' });
-        }
-        const respondRes = store.respondInquiry(orgId, member, `feishu:${parsed.open_id}`, parsed.inquiry_id, {
-          action: parsed.action,
-          selected_option_index: parsed.selected_option_index,
-          selected_option_label: parsed.selected_option_label,
-          answer_text: parsed.answer_text,
-          reject_code: parsed.reject_code,
-          reason_text: parsed.reason_text,
-          answered_via: 'feishu_card',
-        });
-        if (respondRes.mailbox_event) {
-          pushToMember(orgId, respondRes.mailbox_event.recipient_member_id, respondRes.mailbox_event.envelope);
-        }
-        const resolvedCard = buildFeishuResolvedCard({
-          question: respondRes.inquiry?.payload?.question || '',
-          decisionText: parsed.action === 'reject' ? parsed.reason_text : parsed.answer_text,
-          actorName: member.display_name,
-          rejected: parsed.action === 'reject',
-        });
-        return sendJson(res, 200, {
-          ok: true,
-          ignored: respondRes.ignored,
-          inquiry: respondRes.inquiry,
-          toast: {
-            type: 'success',
-            content: parsed.action === 'reject' ? '已退回询问' : '已拍板并通知同事任务继续',
-          },
-          card: resolvedCard,
-        });
+        const result = processFeishuCallbackPayload(body, { orgIdHint: orgId, fromLongConn: false });
+        return sendJson(res, 200, result);
       }
 
       // Org-scoped authenticated routes
@@ -412,6 +530,62 @@ export function createOrgHubServer({
           pushToMember(orgId, canceled.mailbox_event.recipient_member_id, canceled.mailbox_event.envelope);
         }
         return sendJson(res, 200, { inquiry: canceled.inquiry });
+      }
+
+      if (method === 'POST' && rest === '/delegations') {
+        const created = store.createDelegation(orgId, member, node.node_id, body);
+        const delivery = await dispatchPostDelegationCreation(orgId, created);
+        return sendJson(res, created.idempotent ? 200 : 201, {
+          delegation: created.delegation,
+          resolved_member_id: created.target_member?.id || '',
+          resolved_member_name: created.target_member?.display_name || '',
+          resolved_member_kind: created.target_member?.member_kind || 'veeco_node',
+          peer_online: Boolean(created.peer_online),
+          delivery,
+          idempotent: created.idempotent,
+        });
+      }
+
+      const delegRespMatch = rest.match(/^\/delegations\/([^/]+)\/respond$/);
+      if (method === 'POST' && delegRespMatch) {
+        const delegationId = decodeURIComponent(delegRespMatch[1]);
+        const responded = store.respondDelegation(orgId, member, node.node_id, delegationId, body);
+        if (responded.mailbox_event) {
+          pushToMember(orgId, responded.mailbox_event.recipient_member_id, responded.mailbox_event.envelope);
+        }
+        return sendJson(res, 200, {
+          delegation: responded.delegation,
+          ignored: responded.ignored,
+        });
+      }
+
+      const delegNudgeMatch = rest.match(/^\/delegations\/([^/]+)\/nudge$/);
+      if (method === 'POST' && delegNudgeMatch) {
+        const delegationId = decodeURIComponent(delegNudgeMatch[1]);
+        const nudged = store.nudgeDelegation(orgId, member, node.node_id, delegationId, body);
+        const pushed = nudged.mailbox_event
+          ? pushToMember(orgId, nudged.mailbox_event.recipient_member_id, nudged.mailbox_event.envelope)
+          : 0;
+        let feishuResult = null;
+        if (nudged.target_member?.external_identity?.feishu_open_id) {
+          const org = store.getOrg(orgId);
+          try {
+            feishuResult = await feishuBridge.sendNudgeCard({
+              orgName: org?.name || 'Veeco Team',
+              targetMember: nudged.target_member,
+              delegation: nudged.delegation,
+              fromMemberName: member.display_name,
+              message: nudged.message,
+            });
+          } catch (err) {
+            feishuResult = { delivered: false, error: String(err?.message || err) };
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          delegation: nudged.delegation,
+          delivery: { pushed_ws: pushed, feishu: feishuResult },
+        });
       }
 
       if (method === 'GET' && rest === '/mailbox') {
@@ -666,6 +840,7 @@ export function createOrgHubServer({
 
   async function shutdown() {
     clearInterval(pingTimer);
+    feishuWs.stop();
     for (const conn of sockets.values()) {
       try {
         conn.ws.close(1001, 'server shutting down');
@@ -678,7 +853,7 @@ export function createOrgHubServer({
     store.close();
   }
 
-  return { server, store, feishuBridge, sockets, shutdown };
+  return { server, store, feishuBridge, feishuWs, sockets, shutdown };
 }
 
 function parseCliArgs(argv) {

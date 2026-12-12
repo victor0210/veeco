@@ -27,18 +27,18 @@ MOCK_ELECTRON_SCOPE_SCRIPT = r"""
   const state = {
     tabs: [
       {
-        id: 'etab-demo-1',
-        target_id: 'T-Demo-1',
-        title: 'Demo | Live Translation',
+        id: 'etab-vmeg-1',
+        target_id: 'T-VMEG-1',
+        title: 'VMEG | Live Translation',
         url: 'http://localhost:3000/tools/live-translator/',
         line: '',
-        group_id: 'grp_antigravity_bbbbbbbbbbbbbbbb',
-        group_name: 'antigravity:bbbbbbbbbbbbbbbbbbbb',
+        group_id: 'grp_antigravity_73ab2236585a577d',
+        group_name: 'antigravity:73ab2236585a577df86e',
         group_color: 'blue',
         isLoading: false,
       },
     ],
-    active_tab_id: 'etab-demo-1',
+    active_tab_id: 'etab-vmeg-1',
     seq: 10,
     syncCalls: [],
     activateCalls: [],
@@ -182,8 +182,8 @@ def main() -> int:
     shot_dir = Path(os.environ.get("VEECO_SCOPE_SHOT_DIR", "/tmp/veeco-browser-scope-shots"))
     shot_dir.mkdir(parents=True, exist_ok=True)
 
-    veeco_id = "aaaaaaaaaaaaaaaaaaaaaaaa"
-    demo_id = "bbbbbbbbbbbbbbbbbbbbbbbb"
+    veeco_id = "70edacb010c5205a47ab99a3"
+    vmeg_id = "73ab2236585a577df86e04e8"
 
     with tempfile.TemporaryDirectory(prefix="veeco_browser_scope_") as td:
         tmp = Path(td)
@@ -195,7 +195,7 @@ def main() -> int:
                 providers.update_onboarding_state(db, store.root, {"completed": True, "line": veeco_id}, local_desktop=True)
                 ts = now()
                 db.execute("INSERT OR REPLACE INTO lines(id,name) VALUES(?,?)", (veeco_id, "veeco"))
-                db.execute("INSERT OR REPLACE INTO lines(id,name) VALUES(?,?)", (demo_id, "demo-core"))
+                db.execute("INSERT OR REPLACE INTO lines(id,name) VALUES(?,?)", (vmeg_id, "vmeg-core"))
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("desk-scope"), ts + 900))
             httpd, base_url = start_server(store)
             console_errors: list[str] = []
@@ -226,7 +226,7 @@ def main() -> int:
                     )
                     page.wait_for_timeout(200)
 
-                    # 1. Default '当前' mode on veeco must HIDE demo-core's tab & native WebContentsView (zero cross-talk!)
+                    # 1. Default '当前' mode on veeco must HIDE vmeg-core's tab & native WebContentsView (zero cross-talk!)
                     st1 = page.evaluate("""() => {
                         const tabs = Array.from(document.querySelectorAll('#tbBrowserSlot .ap-live-tab')).map(el => el.textContent.trim());
                         const scopeBtns = Array.from(document.querySelectorAll('#tbBrowserSlot [data-live-scope-view]')).map(el => ({
@@ -245,15 +245,15 @@ def main() -> int:
                             lastSync: window.__VEECO_MOCK_SCOPE__.state.syncCalls.at(-1),
                         };
                     }""")
-                    assert st1["tabs"] == [], f"demo-core tab leaked into veeco view: {st1}"
-                    assert st1["url"] == "", f"demo-core URL leaked into veeco input: {st1}"
+                    assert st1["tabs"] == [], f"vmeg-core tab leaked into veeco view: {st1}"
+                    assert st1["url"] == "", f"vmeg-core URL leaked into veeco input: {st1}"
                     assert st1["startHidden"] is False, f"Start card should show when veeco has 0 tabs: {st1}"
                     assert "veeco" in st1["startTitle"] and "1 个标签页" in st1["startHint"], f"Unexpected start card copy: {st1}"
-                    assert st1["lastSync"] and st1["lastSync"].get("visible") is False, f"Native view leaked demo-core page: {st1}"
+                    assert st1["lastSync"] and st1["lastSync"].get("visible") is False, f"Native view leaked vmeg-core page: {st1}"
                     assert st1["scopeBtns"][0]["active"] is True and "1" in st1["scopeBtns"][1]["text"], f"Scope toggle mismatch: {st1}"
                     page.screenshot(path=str(shot_dir / "01_veeco_isolated_dark.png"))
 
-                    # 2. Submitting URL in veeco must open a NEW tab for veeco, NOT hijack demo-core's tab!
+                    # 2. Submitting URL in veeco must open a NEW tab for veeco, NOT hijack vmeg-core's tab!
                     page.fill("#apLiveUrlInput", "https://github.com/victor0210/veeco")
                     page.press("#apLiveUrlInput", "Enter")
                     page.wait_for_function(
@@ -266,7 +266,7 @@ def main() -> int:
                         visibleTabs: Array.from(document.querySelectorAll('#tbBrowserSlot .ap-live-tab-btn')).map(el => el.textContent.trim()),
                         lastSync: window.__VEECO_MOCK_SCOPE__.state.syncCalls.at(-1),
                     })""")
-                    assert st2["allTabs"][0]["url"] == "http://localhost:3000/tools/live-translator/", f"demo-core tab was hijacked: {st2}"
+                    assert st2["allTabs"][0]["url"] == "http://localhost:3000/tools/live-translator/", f"vmeg-core tab was hijacked: {st2}"
                     assert st2["allTabs"][1]["line"] == veeco_id, f"New veeco tab missing line tag: {st2}"
                     assert len(st2["visibleTabs"]) == 1 and "github.com" in st2["visibleTabs"][0], f"Unexpected veeco tabs: {st2}"
                     assert st2["lastSync"] and st2["lastSync"].get("visible") is True, f"Native view should show veeco tab: {st2}"
@@ -284,23 +284,23 @@ def main() -> int:
                         allActive: document.querySelector('#tbBrowserSlot [data-live-scope-view="all"]')?.classList.contains('is-active'),
                     })""")
                     assert st3["allActive"] is True and len(st3["tabs"]) == 2, f"All mode failed: {st3}"
-                    assert any(t["proj"] == "demo-core" for t in st3["tabs"]), f"Missing demo-core project badge in All mode: {st3}"
+                    assert any(t["proj"] == "vmeg-core" for t in st3["tabs"]), f"Missing vmeg-core project badge in All mode: {st3}"
                     assert any(t["proj"] == "veeco" for t in st3["tabs"]), f"Missing veeco project badge in All mode: {st3}"
                     page.screenshot(path=str(shot_dir / "03_all_tabs_dark.png"))
 
-                    # 4. Switch back to '当前' then switch active project to demo-core -> auto-switches to demo-core's tab!
+                    # 4. Switch back to '当前' then switch active project to vmeg-core -> auto-switches to vmeg-core's tab!
                     page.locator('#tbBrowserSlot [data-live-scope-view="project"]').click()
                     page.wait_for_function("() => document.querySelectorAll('#tbBrowserSlot .ap-live-tab').length === 1", timeout=5000)
                     page.evaluate(
-                        """(demoId) => {
-                            line = demoId;
+                        """(vmegId) => {
+                            line = vmegId;
                             if (typeof applyTheme === 'function') applyTheme('light', false);
                             if (typeof render === 'function') render();
                         }""",
-                        demo_id,
+                        vmeg_id,
                     )
                     page.wait_for_function(
-                        "() => window.__VEECO_MOCK_SCOPE__.state.active_tab_id === 'etab-demo-1' && document.querySelector('#apLiveUrlInput')?.value === 'http://localhost:3000/tools/live-translator/'",
+                        "() => window.__VEECO_MOCK_SCOPE__.state.active_tab_id === 'etab-vmeg-1' && document.querySelector('#apLiveUrlInput')?.value === 'http://localhost:3000/tools/live-translator/'",
                         timeout=8000,
                     )
                     page.wait_for_timeout(150)
@@ -309,11 +309,11 @@ def main() -> int:
                         url: document.querySelector('#apLiveUrlInput')?.value || '',
                         lastSync: window.__VEECO_MOCK_SCOPE__.state.syncCalls.at(-1),
                     })""")
-                    assert st4["visibleTabs"] == ["Demo | Live Translation"], f"Expected only demo-core tab after switch: {st4}"
-                    assert st4["lastSync"] and st4["lastSync"].get("visible") is True, f"Native view should show demo-core tab: {st4}"
-                    page.screenshot(path=str(shot_dir / "04_demo_switched_light.png"))
+                    assert st4["visibleTabs"] == ["VMEG | Live Translation"], f"Expected only vmeg-core tab after switch: {st4}"
+                    assert st4["lastSync"] and st4["lastSync"].get("visible") is True, f"Native view should show vmeg-core tab: {st4}"
+                    page.screenshot(path=str(shot_dir / "04_vmeg_switched_light.png"))
 
-                    # 5. Switch back to veeco & press Cmd+W (onNativeBrowserCloseTab) -> closes only veeco tab, demo-core tab survives!
+                    # 5. Switch back to veeco & press Cmd+W (onNativeBrowserCloseTab) -> closes only veeco tab, vmeg-core tab survives!
                     page.evaluate(
                         """(veecoId) => {
                             line = veecoId;
@@ -328,7 +328,7 @@ def main() -> int:
                     page.evaluate("() => window.onNativeBrowserCloseTab()")
                     page.wait_for_function("() => window.__VEECO_MOCK_SCOPE__.state.tabs.length === 1", timeout=5000)
                     surviving = page.evaluate("() => window.__VEECO_MOCK_SCOPE__.state.tabs.map(t => t.id)")
-                    assert surviving == ["etab-demo-1"], f"Closing veeco tab should not touch demo-core tab: {surviving}"
+                    assert surviving == ["etab-vmeg-1"], f"Closing veeco tab should not touch vmeg-core tab: {surviving}"
 
                     assert not console_errors, f"Console/CSP errors: {console_errors}"
                     assert not page_errors, f"Page errors: {page_errors}"

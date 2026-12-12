@@ -531,6 +531,125 @@ data class WorkflowItem(
 }
 
 @Serializable
+data class BotGroupMember(
+    val id: String = "master",
+    val name: String = "Veeco Bot",
+    val role: String = "",
+    val shape: String = "origami-v",
+    val color: String = "neutral",
+    val line: String = "",
+    @SerialName("line_name") val lineName: String = "",
+    @SerialName("is_master") val isMaster: Boolean = false,
+    val status: String = "idle",
+    @SerialName("status_label") val statusLabel: String = "",
+    @SerialName("progress_text") val progressText: String = "",
+    @SerialName("focus_title") val focusTitle: String = "",
+    @SerialName("thread_id") val threadId: String = ""
+) {
+    val shortName: String
+        get() {
+            val clean = name.trim().ifBlank { if (isMaster || id == "master") "Veeco Bot" else "专职 Bot" }
+            return if (clean.length <= 14) clean else clean.take(13) + "…"
+        }
+
+    val isBusyOrUrgent: Boolean
+        get() = status.lowercase(Locale.ROOT) in setOf(
+            "running", "working", "busy", "active",
+            "waiting", "blocked", "urgent", "needs_decision", "pending"
+        )
+
+    val statusTone: SemanticTone
+        get() = when (status.lowercase(Locale.ROOT)) {
+            "running", "working", "busy", "active" -> SemanticTone.INFO
+            "waiting", "urgent", "needs_decision", "pending" -> SemanticTone.WARN
+            "blocked", "error", "failed" -> SemanticTone.DANGER
+            "done", "ready" -> SemanticTone.OK
+            else -> SemanticTone.NEUTRAL
+        }
+
+    val effectiveStatusLabel: String
+        get() = statusLabel.ifBlank {
+            when (status.lowercase(Locale.ROOT)) {
+                "running", "working", "busy", "active" -> "推进中"
+                "waiting", "urgent", "needs_decision", "pending" -> "待拍板"
+                "blocked" -> "需介入"
+                else -> if (isMaster || id == "master") "全局待命" else "待命"
+            }
+        }
+
+    companion object {
+        val DEFAULT_MASTER = BotGroupMember(
+            id = "master",
+            name = "Veeco Bot",
+            role = "跨工作线全局调度",
+            shape = "origami-v",
+            color = "neutral",
+            isMaster = true,
+            status = "idle",
+            statusLabel = "全局待命"
+        )
+
+        fun fromJsonObject(obj: JsonObject): BotGroupMember {
+            fun str(vararg keys: String, default: String = ""): String {
+                for (k in keys) {
+                    val v = (obj[k] as? JsonPrimitive)?.contentOrNull?.trim()
+                    if (!v.isNullOrEmpty() && v != "null") return v
+                }
+                return default
+            }
+            fun bool(vararg keys: String, default: Boolean = false): Boolean {
+                for (k in keys) {
+                    val p = obj[k] as? JsonPrimitive ?: continue
+                    p.booleanOrNull?.let { return it }
+                    p.intOrNull?.let { return it != 0 }
+                    val c = p.contentOrNull?.trim()?.lowercase(Locale.ROOT)
+                    if (c == "true" || c == "1") return true
+                    if (c == "false" || c == "0") return false
+                }
+                return default
+            }
+            val rawId = str("id", "member_id", default = "master")
+            val master = bool("is_master", "isMaster", default = rawId == "master")
+            return BotGroupMember(
+                id = rawId,
+                name = str("name", "title", default = if (master) "Veeco Bot" else "专职 Bot"),
+                role = str("role", "duty", "description", default = if (master) "跨工作线全局调度" else ""),
+                shape = str("shape", "avatar_shape", default = if (master) "origami-v" else "closeup-fox"),
+                color = str("color", "accent", default = if (master) "neutral" else "amber"),
+                line = str("line", "line_id"),
+                lineName = str("line_name", "lineName"),
+                isMaster = master,
+                status = str("status", default = "idle"),
+                statusLabel = str("status_label", "statusLabel"),
+                progressText = str("progress_text", "progressText"),
+                focusTitle = str("focus_title", "focusTitle"),
+                threadId = str("thread_id", "threadId")
+            )
+        }
+
+        fun parseListFromJson(elem: JsonElement?): List<BotGroupMember> {
+            if (elem == null) return emptyList()
+            if (elem is JsonArray) {
+                return elem.mapNotNull { (it as? JsonObject)?.let(::fromJsonObject) }
+            }
+            if (elem is JsonObject) {
+                for (key in listOf("members", "items", "bots")) {
+                    val arr = elem[key] as? JsonArray
+                    if (arr != null) {
+                        return arr.mapNotNull { (it as? JsonObject)?.let(::fromJsonObject) }
+                    }
+                }
+                val nested = (elem["group"] as? JsonObject)?.get("members") as? JsonArray
+                if (nested != null) {
+                    return nested.mapNotNull { (it as? JsonObject)?.let(::fromJsonObject) }
+                }
+            }
+            return emptyList()
+        }
+    }
+}
+
+@Serializable
 data class AgentThreadSummary(
     val id: String = UUID.randomUUID().toString(),
     val line: String = "",
@@ -629,7 +748,7 @@ data class AgentProposal(
     val kindBadgeTitle: String
         get() = when (kind) {
             "knowledge_proposal" -> "知识库接入"
-            "goal_proposal" -> "长期目标"
+            "goal_proposal" -> "专项"
             "schedule_proposal" -> "定时任务"
             "mcp_tool_proposal" -> "MCP 写操作"
             else -> "待确认提案"
@@ -652,14 +771,40 @@ data class AgentProposal(
 data class GoalItem(
     val id: String = UUID.randomUUID().toString(),
     val line: String = "personal",
-    val title: String = "长期目标",
+    val title: String = "专项",
     val status: String = "active",
     val summary: String = "",
     val progress: Int = 0,
     @SerialName("total_tasks") val totalTasks: Int = 0,
     @SerialName("done_tasks") val doneTasks: Int = 0,
     val updated: Long = 0
-)
+) {
+    val effectiveProgress: Int
+        get() = when {
+            progress > 0 -> progress.coerceIn(0, 100)
+            totalTasks > 0 && doneTasks > 0 -> ((doneTasks * 100) / totalTasks).coerceIn(0, 100)
+            status.lowercase(Locale.ROOT) in setOf("done", "completed", "achieved") -> 100
+            else -> 0
+        }
+
+    val statusDisplayText: String
+        get() = when (status.lowercase(Locale.ROOT)) {
+            "active", "running", "in_progress" -> "推进中"
+            "done", "completed", "achieved" -> "已达成"
+            "paused", "on_hold" -> "已暂停"
+            "archived" -> "已归档"
+            "draft" -> "规划中"
+            else -> status.ifBlank { "推进中" }
+        }
+
+    val statusTone: SemanticTone
+        get() = when (status.lowercase(Locale.ROOT)) {
+            "active", "running", "in_progress" -> SemanticTone.INFO
+            "done", "completed", "achieved" -> SemanticTone.OK
+            "paused", "on_hold" -> SemanticTone.WARN
+            else -> SemanticTone.NEUTRAL
+        }
+}
 
 @Serializable
 data class ScheduleItem(

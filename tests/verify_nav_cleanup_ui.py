@@ -62,17 +62,20 @@ def run() -> None:
                       if (!localStorage.getItem('apliot.navState.v1')) localStorage.setItem('apliot.navState.v1', JSON.stringify({ page: 'workflow' }));
                     }""")
                     page.goto(base_url + "/#pair=nav-desk", wait_until="domcontentloaded")
-                    page.locator("#nav .sb-rail-btn").first.wait_for(state="visible", timeout=15000)
+                    page.locator("#sidebar .bot-group-rail").wait_for(state="visible", timeout=15000)
 
                     # Saved 'workflow' nav state should redirect to 'bot'
                     active_page = page.evaluate("() => page")
                     assert active_page == "bot", f"Expected fallback to 'bot' from persisted 'workflow', got {active_page!r}"
 
-                    # Exact desktop left rail order (workflow & projects removed)
-                    nav_keys = page.evaluate("""() => Array.from(document.querySelectorAll('#nav .sb-rail-btn')).map(el => el.dataset.key)""")
-                    assert nav_keys == ["bot", "agent", "team", "schedules", "knowledge"], f"Unexpected left rail nav keys: {nav_keys}"
-                    assert page.locator('#nav [data-key="workflow"]').count() == 0
-                    assert page.locator('#nav [data-key="projects"]').count() == 0
+                    # Unified single left rail (old .sb-rail / .sb-pane / outer theme & notch pet buttons retired)
+                    assert page.locator(".bot-group-rail").count() == 1
+                    assert page.locator(".sb-rail").count() == 0
+                    assert page.locator(".sb-pane").count() == 0
+                    assert page.locator("#notchPetToggle").count() == 0
+                    assert page.locator("#themeToggle").count() == 0
+                    assert page.locator("#sidebar #railSchedulesBtn").count() == 1
+                    assert page.locator("#sidebar #settingsTriggerBtn").count() == 1
 
                     page.evaluate("() => { if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.setAttribute('data-theme', 'dark'); }")
                     page.wait_for_timeout(150)
@@ -91,29 +94,28 @@ def run() -> None:
                     assert page.evaluate("() => document.documentElement.getAttribute('data-theme')") == "light", "Expected light theme before light screenshot"
                     page.screenshot(path=str(OUT_DIR / "desktop_light_rail.png"))
 
-                    # Verify Office modeSwitcher has no workflow tab
-                    page.locator('#officeNav [data-key="office"]').click()
-                    page.locator('.mode-switch .mode-tab').first.wait_for(state="visible", timeout=10000)
-                    mode_keys = page.evaluate("""() => Array.from(document.querySelectorAll('.mode-switch .mode-tab')).map(el => el.dataset.key)""")
-                    assert mode_keys == ["office", "session"], f"Unexpected modeSwitcher keys: {mode_keys}"
-
-                    # Verify Cmd+K quick jump excludes workflow & projects
+                    # Verify Cmd+K quick jump excludes workflow, projects, office & skins
                     page.evaluate("() => jump()")
                     page.locator("#jumpResults").wait_for(state="visible", timeout=5000)
                     idle_jump_keys = page.evaluate("""() => Array.from(document.querySelectorAll('#jumpResults [data-cmd="page"]')).map(el => el.dataset.key)""")
-                    assert "workflow" not in idle_jump_keys and "projects" not in idle_jump_keys, f"Hidden pages leaked into idle jump list: {idle_jump_keys}"
+                    for hidden_key in ("workflow", "projects", "office", "skins", "agent"):
+                        assert hidden_key not in idle_jump_keys, f"Hidden page {hidden_key!r} leaked into idle jump list: {idle_jump_keys}"
                     page.fill("#jumpQuery", "工作流")
                     page.wait_for_timeout(150)
                     assert page.locator('#jumpResults [data-cmd="page"][data-key="workflow"]').count() == 0
                     page.fill("#jumpQuery", "目标")
                     page.wait_for_timeout(150)
                     assert page.locator('#jumpResults [data-cmd="page"][data-key="projects"]').count() == 0
+                    page.fill("#jumpQuery", "办公室")
+                    page.wait_for_timeout(150)
+                    assert page.locator('#jumpResults [data-cmd="page"][data-key="office"]').count() == 0
 
-                    # Verify persisted 'projects' also falls back to 'bot'
-                    page.evaluate("""() => localStorage.setItem('apliot.navState.v1', JSON.stringify({ page: 'projects' }))""")
-                    page.reload(wait_until="domcontentloaded")
-                    page.locator("#nav .sb-rail-btn").first.wait_for(state="visible", timeout=15000)
-                    assert page.evaluate("() => page") == "bot"
+                    # Verify persisted 'projects', 'office', 'skins', and retired desktop 'agent' fall back to 'bot'
+                    for legacy_page in ("projects", "office", "skins", "agent"):
+                        page.evaluate("""(p) => localStorage.setItem('apliot.navState.v1', JSON.stringify({ page: p }))""", legacy_page)
+                        page.reload(wait_until="domcontentloaded")
+                        page.locator("#sidebar .bot-group-rail").wait_for(state="visible", timeout=15000)
+                        assert page.evaluate("() => page") == "bot", f"Expected fallback to 'bot' from persisted {legacy_page!r}"
 
                     ctx.close()
 
@@ -128,14 +130,16 @@ def run() -> None:
                     mpage.locator('[data-cmd="mopendrawer"]').first.click()
                     mpage.locator(".mc-drawer-nav-item").first.wait_for(state="visible", timeout=5000)
                     drawer_keys = mpage.evaluate("""() => Array.from(document.querySelectorAll('.mc-drawer-nav-item[data-cmd="page"]')).map(el => el.dataset.key)""")
-                    assert "workflow" not in drawer_keys and "projects" not in drawer_keys, f"Hidden pages leaked into mobile drawer: {drawer_keys}"
+                    for hidden_key in ("workflow", "projects", "office", "skins"):
+                        assert hidden_key not in drawer_keys, f"Hidden page {hidden_key!r} leaked into mobile drawer: {drawer_keys}"
                     mpage.screenshot(path=str(OUT_DIR / "mobile_drawer.png"))
 
                     # Mobile terminal tools grid
                     mpage.evaluate("() => { if (typeof closeMobileOverlays === 'function') closeMobileOverlays(true); page = 'mterminal'; render(); }")
                     mpage.locator(".mc-terminal-page").wait_for(state="visible", timeout=5000)
                     term_keys = mpage.evaluate("""() => Array.from(document.querySelectorAll('.mc-terminal-page [data-cmd="page"]')).map(el => el.dataset.key)""")
-                    assert "workflow" not in term_keys and "projects" not in term_keys, f"Hidden pages leaked into mobile terminal tools: {term_keys}"
+                    for hidden_key in ("workflow", "projects", "office", "skins"):
+                        assert hidden_key not in term_keys, f"Hidden page {hidden_key!r} leaked into mobile terminal tools: {term_keys}"
                     overflow = mpage.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
                     assert overflow <= 1, f"Mobile horizontal overflow: {overflow}px"
                     mpage.screenshot(path=str(OUT_DIR / "mobile_terminal.png"))

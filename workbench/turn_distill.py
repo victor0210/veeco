@@ -19,16 +19,30 @@ import re
 from typing import Any
 
 SUMMARY_BLOCK_RE = re.compile(
-    r"\[VEECO_SUMMARY\]\s*(\{.*?\})\s*\[/VEECO_SUMMARY\]",
-    re.S | re.I,
+    r"\[VEECO_SUMMARY\]([\s\S]*?)\[(?:/|\\)VEECO_SUMMARY\]",
+    re.I,
 )
 QUESTION_BLOCK_RE = re.compile(
-    r"\[VEECO_QUESTION\]\s*(\{.*?\})\s*\[/VEECO_QUESTION\]",
-    re.S | re.I,
+    r"\[VEECO_QUESTIONS?\]([\s\S]*?)\[(?:/|\\)VEECO_QUESTIONS?\]",
+    re.I,
+)
+UNCLOSED_QUESTION_TAIL_RE = re.compile(
+    r"(?:^|\n)[ \t]*\[VEECO_QUESTIONS?\][ \t]*(?:\r?\n([\s\S]+)|(\{[\s\S]+))\Z",
+    re.I,
 )
 PEER_INQUIRY_BLOCK_RE = re.compile(
-    r"\[VEECO_PEER_INQUIRY\]\s*(\{.*?\})\s*\[/VEECO_PEER_INQUIRY\]",
-    re.S | re.I,
+    r"\[VEECO_PEER_INQUIRY\]([\s\S]*?)\[(?:/|\\)VEECO_PEER_INQUIRY\]",
+    re.I,
+)
+_FENCED_CODE_SPAN_RE = re.compile(
+    r"(^|\n)([ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\3[ \t]*(?=\n|$)|$))",
+)
+_INLINE_CODE_SPAN_RE = re.compile(
+    r"(`+)(?!`)([^`\n]+?(?:\n(?!\s*\n)[^`\n]+?)*)(?<!`)\1(?!`)",
+)
+_INNER_FENCE_UNWRAP_RE = re.compile(
+    r"^\s*(?:`{3,}|~{3,})[a-z0-9_-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*(?:`{3,}|~{3,})\s*$",
+    re.I,
 )
 
 # Thresholds for collapsing long completed replies into conclusion-first summary cards
@@ -138,9 +152,10 @@ _HIGH_RISK_RE = re.compile(
 
 _MISSING_INFO_RE = re.compile(
     r"(?:"
-    r"请提供.*?(?:密钥|key|token|密码|账号|路径|链接|地址|邮箱|手机号|参数|凭据|配置|域名)|"
-    r"缺[少失].*?(?:密钥|key|token|密码|账号|路径|参数|凭据|信息|权限)|"
+    r"(?:请提供|发我|告诉我|请发).*?(?:密钥|key|token|密码|账号|路径|链接|地址|邮箱|手机号|参数|凭据|配置|域名|ip|端口|控制台|截图|供应商)|"
+    r"缺[少失].*?(?:密钥|key|token|密码|账号|路径|参数|凭据|信息|权限|ip|端口|域名)|"
     r"需要你(?:登录|扫码|输入验证码|完成验证|授权|提供)|"
+    r"(?:公网\s*ip|域名|端口|哪家供应商|控制台入口).*?(?:是什么|多少|哪家|哪个)|"
     r"扫码|验证码|2fa|二步验证|双因素|captcha|人机验证|"
     r"请补充.*?(?:背景|目标|要求|范围|账号|参数)|"
     r"missing\s+(?:api\s*key|token|credentials?|secret|password)"
@@ -198,8 +213,8 @@ _EXPLICIT_HOLD_RE = re.compile(
 _OPTION_LINE_RE = re.compile(
     r"^\s*(?:[-*•]\s+|\d+[.、)]\s+)"
     r"(?:\*{1,2})?"
-    r"(?:(?P<tag>[A-F]|方案\s*[A-F1-4一二三四]|选项\s*[A-F1-4一二三四]|[1-4])\s*"
-    r"(?:[（(]\s*(?P<rec1>推荐|默认|建议|recommended)\s*[)）])?\s*[：:·—–\-\s]*)?"
+    r"(?:(?P<tag>(?:方案|选项)\s*[A-F1-4一二三四]|[A-F1-4])(?![A-Za-z0-9_])"
+    r"(?:\s*[（(]\s*(?P<rec1>推荐|默认|建议|recommended)\s*[)）]\s*[：:.、)）·—–\-\s]*|\s*[：:.、)）·—–\-]\s*|\s+))?"
     r"(?P<body>.+)$",
     re.I,
 )
@@ -221,20 +236,304 @@ def strip_md_inline(text: str) -> str:
     return s.strip()
 
 
-def strip_protocol_blocks(text: str) -> str:
-    """Strip internal `[VEECO_SUMMARY]` and `[VEECO_QUESTION]` protocol tags from prose.
+def _mask_markdown_code_spans(text: str) -> str:
+    """Replace fenced code blocks and inline backtick spans with equal-length spaces (preserving `\\n`).
 
-    Preserves text byte-for-byte when no protocol tags are present (critical for
-    verbatim archive / release SHA-256 integrity).
+    Guarantees 1:1 character offsets with `text` so protocol tag regexes never match
+    documentation examples inside `` `...` `` or ```` ```...``` ````, while inner
+    backticks/fences inside a genuine `[VEECO_QUESTION]...[/VEECO_QUESTION]` remain
+    recoverable by slicing `text[start:end]`.
+    """
+    if not text or ("`" not in text and "~" not in text):
+        return text
+    masked = _FENCED_CODE_SPAN_RE.sub(
+        lambda m: m.group(1) + re.sub(r"[^\n]", " ", m.group(2)),
+        text,
+    )
+    if "`" in masked:
+        masked = _INLINE_CODE_SPAN_RE.sub(
+            lambda m: re.sub(r"[^\n]", " ", m.group(0)),
+            masked,
+        )
+    return masked
+
+
+def _is_placeholder_protocol_body(inner: str) -> bool:
+    s = str(inner or "").strip()
+    if not s:
+        return True
+    if re.fullmatch(r"[.。…\s\-_*]+", s):
+        return True
+    if re.fullmatch(r"<[^>\n]{1,40}>", s):
+        return True
+    return False
+
+
+def _looks_like_real_question_block(src: str, block_start: int, inner_raw: str) -> bool:
+    s = str(inner_raw or "").strip()
+    if _is_placeholder_protocol_body(s):
+        return False
+    unwrapped = _INNER_FENCE_UNWRAP_RE.sub(r"\1", s).strip()
+    if unwrapped.startswith(("{", "[")):
+        return True
+    # Standalone multi-line or line-leading `[VEECO_QUESTION]` block
+    at_line_start = block_start == 0 or src[block_start - 1] == "\n" or not src[:block_start].splitlines()[-1].strip()
+    if ("\n" in inner_raw or at_line_start) and len(unwrapped) >= 4:
+        return True
+    # Inline non-JSON `[VEECO_QUESTION]...?[/VEECO_QUESTION]` must clearly ask a question (not e.g. "修复 [VEECO_QUESTION] 到 [/VEECO_QUESTION]")
+    if len(unwrapped) >= 6 and re.search(r"[?？]|(?:请|哪|什么|是否|确认|选择|提供|补充|发我|告诉我)", unwrapped):
+        return True
+    return False
+
+
+def find_protocol_block_spans(text: str, tag: str | None = None) -> list[tuple[str, int, int, int, int]]:
+    """Find genuine protocol tag spans `(tag_name, block_start, block_end, inner_start, inner_end)` outside code spans."""
+    src = str(text or "")
+    if not src or "[veeco_" not in src.lower():
+        return []
+    masked = _mask_markdown_code_spans(src)
+    if "[veeco_" not in masked.lower():
+        return []
+    want = str(tag or "").strip().upper()
+    spans: list[tuple[str, int, int, int, int]] = []
+    specs = (
+        ("SUMMARY", SUMMARY_BLOCK_RE),
+        ("QUESTION", QUESTION_BLOCK_RE),
+        ("PEER_INQUIRY", PEER_INQUIRY_BLOCK_RE),
+    )
+    for name, pattern in specs:
+        if want and want != name:
+            continue
+        for m in pattern.finditer(masked):
+            b_start, b_end = m.start(), m.end()
+            i_start, i_end = m.start(1), m.end(1)
+            inner_orig = src[i_start:i_end]
+            if name == "QUESTION":
+                if not _looks_like_real_question_block(src, b_start, inner_orig):
+                    continue
+            else:
+                if _is_placeholder_protocol_body(inner_orig):
+                    continue
+            spans.append((name, b_start, b_end, i_start, i_end))
+    # Handle trailing unclosed line-start `[VEECO_QUESTION]` at end of output
+    if (not want or want == "QUESTION") and not any(s[0] == "QUESTION" for s in spans):
+        um = UNCLOSED_QUESTION_TAIL_RE.search(masked)
+        if um:
+            g_idx = 1 if um.group(1) is not None else 2
+            i_start, i_end = um.start(g_idx), um.end(g_idx)
+            b_start = um.start() + (1 if src[um.start():um.start() + 1] == "\n" else 0)
+            b_end = um.end()
+            inner_orig = src[i_start:i_end]
+            if _looks_like_real_question_block(src, b_start, inner_orig):
+                spans.append(("QUESTION", b_start, b_end, i_start, i_end))
+    spans.sort(key=lambda item: item[1])
+    return spans
+
+
+def _escape_control_chars_in_json_strings(raw_json: str) -> str:
+    out: list[str] = []
+    in_str = False
+    esc_next = False
+    for ch in raw_json:
+        if in_str:
+            if esc_next:
+                out.append(ch)
+                esc_next = False
+            elif ch == "\\":
+                out.append(ch)
+                esc_next = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    return "".join(out)
+
+
+def parse_loose_protocol_json(raw: str) -> Any:
+    """Parse JSON object/array inside a protocol tag, tolerating inner code fences, trailing commas, and raw newlines."""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = _INNER_FENCE_UNWRAP_RE.sub(r"\1", s).strip()
+    if not s.startswith(("{", "[")):
+        return None
+    try:
+        return json.loads(s)
+    except (ValueError, TypeError):
+        pass
+    repaired = _escape_control_chars_in_json_strings(s)
+    repaired = re.sub(r",\s*([}\]])", r"\1", repaired)
+    try:
+        return json.loads(repaired)
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_veeco_question_payload(inner_raw: str) -> dict[str, Any] | None:
+    """Parse `[VEECO_QUESTION]...[/VEECO_QUESTION]` body from structured JSON OR plain-text/Markdown fallback."""
+    s = str(inner_raw or "").strip()
+    if _is_placeholder_protocol_body(s):
+        return None
+    clean_body = _INNER_FENCE_UNWRAP_RE.sub(r"\1", s).strip()
+    parsed = parse_loose_protocol_json(clean_body)
+    # Some single-question responses open the batch wrapper but only close the inner object.
+    if parsed is None:
+        wrapper = re.match(r'^\{\s*"questions"\s*:\s*\[\s*(?=\{)', clean_body)
+        if wrapper:
+            parsed = parse_loose_protocol_json(clean_body[wrapper.end():])
+    if isinstance(parsed, list) and parsed:
+        return {"questions": parsed}
+    if isinstance(parsed, dict):
+        obj = dict(parsed)
+        if not obj.get("questions") and not (obj.get("question") or obj.get("prompt")):
+            for alt_k in ("text", "ask", "message", "title", "body"):
+                if isinstance(obj.get(alt_k), str) and obj[alt_k].strip():
+                    obj["question"] = obj[alt_k].strip()
+                    break
+        if obj.get("questions") or obj.get("question") or obj.get("prompt"):
+            return obj
+
+    # Plain-text / Markdown fallback (e.g. open-ended missing-info questions or Markdown bullet options)
+    if re.match(r'^\{\s*"|^\[\s*\{', clean_body):
+        return {"question": "提问数据不完整，请补充答复或让助手重新列出选项。", "options": [], "category": "missing_info"}
+    clean_body = clean_body.replace("\r", "")
+    if _is_placeholder_protocol_body(clean_body):
+        return None
+    raw_lines = [ln for ln in clean_body.split("\n") if ln.strip()]
+    if not raw_lines:
+        return None
+
+    # 1. Multiple numbered distinct questions (`1. 问题一？\n2. 问题二？`) without bullet options
+    num_items: list[str] = []
+    lead_lines: list[str] = []
+    has_bullet_opt = False
+    for ln in raw_lines:
+        t = ln.strip()
+        if re.match(r"^[-*•]\s+", t):
+            has_bullet_opt = True
+        nm = re.match(r"^\d+[.、)]\s+(.+)$", t)
+        if nm:
+            num_items.append(strip_md_inline(nm.group(1)))
+        elif not num_items:
+            lead_lines.append(strip_md_inline(re.sub(r"^#{1,6}\s+", "", t)))
+    question_like_nums = sum(
+        1 for it in num_items
+        if it.endswith(("?", "？")) or bool(re.search(r"(?:什么|哪|是否|多少|如何|怎么|吗|请提供|发我)", it))
+    )
+    if not has_bullet_opt and len(num_items) >= 2 and question_like_nums >= 2:
+        lead_ctx = " ".join(x for x in lead_lines if x).strip()[:400]
+        q_list = [
+            {
+                "id": f"q{idx + 1}",
+                "question": q_txt[:1500],
+                "context": lead_ctx if idx == 0 else "",
+                "options": [],
+                "allow_freeform": True,
+            }
+            for idx, q_txt in enumerate(num_items[:8])
+            if q_txt
+        ]
+        if q_list:
+            cat = "high_risk" if _HIGH_RISK_RE.search(clean_body) else ("preference" if _PREFERENCE_RE.search(clean_body) else "missing_info")
+            return {
+                "questions": q_list,
+                "context": lead_ctx,
+                "allow_freeform": True,
+                "category": cat,
+            }
+
+    # 2. Question + Markdown bullet/letter/numbered options
+    q_line, nl_options = _parse_nl_options_from_tail(raw_lines)
+    if len(nl_options) >= 2:
+        non_opt_lines = [
+            strip_md_inline(re.sub(r"^(?:#{1,6}\s+|>\s+)", "", ln.strip()))
+            for ln in raw_lines
+            if not _OPTION_LINE_RE.match(ln)
+        ]
+        non_opt_lines = [x for x in non_opt_lines if x]
+        chosen_q = q_line
+        if not chosen_q and non_opt_lines:
+            chosen_q = next((x for x in reversed(non_opt_lines) if x.endswith(("?", "？", ":", "："))), non_opt_lines[-1])
+        chosen_q = chosen_q or "请确认以下选项："
+        rem_ctx = " ".join(x for x in non_opt_lines if x != chosen_q).strip()[:400]
+        return {
+            "question": chosen_q[:1500],
+            "context": rem_ctx,
+            "options": nl_options,
+            "allow_freeform": True,
+        }
+
+    # 3. Open-ended freeform question (single or multi-paragraph plain text / Markdown)
+    paras = [
+        strip_md_inline(re.sub(r"^(?:#{1,6}\s+|>\s+)", "", p.strip()))
+        for p in re.split(r"\n\s*\n", clean_body)
+        if p.strip()
+    ]
+    paras = [p for p in paras if p]
+    if not paras:
+        return None
+    if len(paras) == 1:
+        q_txt = paras[0]
+        ctx_txt = ""
+    elif len(" ".join(paras)) <= 180 and any(k in paras[0] for k in ("?", "？")):
+        q_txt = " ".join(paras)
+        ctx_txt = ""
+    else:
+        q_idx = next(
+            (i for i in range(len(paras) - 1, -1, -1) if ("?" in paras[i] or "？" in paras[i] or re.search(r"(?:请|发我|提供|补充|确认|告诉)", paras[i]))),
+            len(paras) - 1,
+        )
+        q_txt = paras[q_idx]
+        ctx_txt = " ".join(p for i, p in enumerate(paras) if i != q_idx).strip()[:400]
+    cat = "high_risk" if _HIGH_RISK_RE.search(clean_body) else ("preference" if _PREFERENCE_RE.search(clean_body) else "missing_info")
+    return {
+        "question": q_txt[:1500],
+        "context": ctx_txt,
+        "options": [],
+        "allow_freeform": True,
+        "category": cat,
+    }
+
+
+def extract_question_block(text: str) -> tuple[dict[str, Any], int, int] | None:
+    """Locate and parse the last valid `[VEECO_QUESTION]...[/VEECO_QUESTION]` block outside code spans."""
+    src = str(text or "")
+    spans = find_protocol_block_spans(src, "QUESTION")
+    if not spans:
+        return None
+    for _, b_start, b_end, i_start, i_end in reversed(spans):
+        parsed = parse_veeco_question_payload(src[i_start:i_end])
+        if parsed:
+            return parsed, b_start, b_end
+    return None
+
+
+def strip_protocol_blocks(text: str) -> str:
+    """Strip internal `[VEECO_SUMMARY]`, `[VEECO_QUESTION]`, and `[VEECO_PEER_INQUIRY]` protocol tags from prose.
+
+    Preserves text byte-for-byte when no genuine protocol tags exist outside code spans
+    (critical for verbatim archive / release SHA-256 integrity and inline/fenced code examples).
     """
     src = str(text or "")
     if not src:
         return ""
-    if not (SUMMARY_BLOCK_RE.search(src) or QUESTION_BLOCK_RE.search(src) or PEER_INQUIRY_BLOCK_RE.search(src)):
+    spans = find_protocol_block_spans(src)
+    if not spans:
         return src
-    cleaned = SUMMARY_BLOCK_RE.sub("", src)
-    cleaned = QUESTION_BLOCK_RE.sub("", cleaned)
-    cleaned = PEER_INQUIRY_BLOCK_RE.sub("", cleaned)
+    cleaned = src
+    for _, b_start, b_end, _, _ in reversed(spans):
+        cleaned = cleaned[:b_start] + cleaned[b_end:]
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
 
@@ -551,13 +850,15 @@ def extract_summary_block(text: str) -> dict[str, Any] | None:
     src = str(text or "")
     if not src:
         return None
-    m = SUMMARY_BLOCK_RE.search(src)
-    if not m:
+    spans = find_protocol_block_spans(src, "SUMMARY")
+    if not spans:
         return None
-    try:
-        obj = json.loads(m.group(1))
-    except (ValueError, TypeError):
-        return None
+    obj = None
+    for _, _, _, i_start, i_end in reversed(spans):
+        cand = parse_loose_protocol_json(src[i_start:i_end])
+        if isinstance(cand, dict):
+            obj = cand
+            break
     if not isinstance(obj, dict):
         return None
     headline = _smart_trim(strip_md_inline(str(obj.get("headline") or obj.get("conclusion") or obj.get("summary") or "")), HEADLINE_MAX_CHARS)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
@@ -15,7 +16,7 @@ from workbench.server import handler
 from workbench.store import Store, confirm, create_candidate, digest, now
 
 
-def run_verify(out_dir: Path | None = None) -> None:
+def run_verify(out_dir: Path | None = None, *, verify_first: bool = False) -> None:
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
@@ -47,13 +48,13 @@ def run_verify(out_dir: Path | None = None) -> None:
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 120, t_manual))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_manual, "移动端交付验收按钮已透传 verify=true，iPhone 弹窗仍待真机实测。", "", stamp - 120))
 
-            # 2b. Routine fresh local UI task -> lands in quiet «近期交付» (默许通过), NOT inflating 待处理 badge!
-            t_recent = create_candidate(db, {"line": "personal", "title": "微调右栏近期交付分割线间距", "body": "调整 CSS 间距", "flow": "build", "agent": "codex"})
+            # 2b. Routine fresh local UI task -> lands in «近期完成» (默许通过), NOT inflating 待处理 badge!
+            t_recent = create_candidate(db, {"line": "personal", "title": "微调右栏近期完成分割线间距", "body": "调整 CSS 间距", "flow": "build", "agent": "codex"})
             confirm(db, [{"id": t_recent, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 90, t_recent))
             db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_recent, "已微调右栏间距并通过自检。", "", stamp - 90))
 
-            # 2c. Pure Q&A -> goes straight to «已完成» with «问答直出» tag
+            # 2c. Pure Q&A (<24h) -> ALSO stays in «近期完成» buffer (问答直出) until archived or >20/24h
             t_qa = create_candidate(db, {"line": "personal", "title": "如何判断是不是单任务的呢？", "body": "解释单任务与多阶段 DAG 区别", "flow": "quick", "agent": "codex"})
             confirm(db, [{"id": t_qa, "version": 1}])
             db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 150, t_qa))
@@ -76,32 +77,36 @@ def run_verify(out_dir: Path | None = None) -> None:
             confirm(db, [{"id": t_run, "version": 1}])
             db.execute("UPDATE tasks SET status='running', updated=? WHERE id=?", (stamp - 15, t_run))
 
-            # 6. Second workline (`demo-core`) with NO active matters + historical completed tasks across 今天 / 昨天 / 更早 + pure chat thread
+            # 6. Second workline (`vmeg-core`) with NO active matters + historical completed tasks across 今天 / 昨天 / 更早 + pure chat thread
             import datetime as _dt
             _now_local = _dt.datetime.now()
             _today_start = int(_dt.datetime(_now_local.year, _now_local.month, _now_local.day).timestamp())
-            ts_demo_today = max(_today_start + 5, stamp - 60)
-            ts_demo_yday = _today_start - 12 * 3600
-            ts_demo_old = _today_start - 3 * 86400
+            ts_vmeg_today = max(_today_start + 5, stamp - 60)
+            ts_vmeg_yday = _today_start - 12 * 3600
+            ts_vmeg_old = _today_start - 3 * 86400
 
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
-            t_demo_today = create_candidate(db, {"line": "demo-core", "title": "移除本地 backup 冗余选项并支持多语言勾选", "body": "调整 live translation 语言选择", "flow": "quick", "agent": "codex"})
-            confirm(db, [{"id": t_demo_today, "version": 1}])
-            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts_demo_today, t_demo_today))
-            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_demo_today, "已清理本地 backup 并放开多语言勾选。", "", ts_demo_today))
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
+            t_vmeg_today = create_candidate(db, {"line": "vmeg-core", "title": "移除本地 backup 冗余选项并支持多语言勾选", "body": "调整 live translation 语言选择", "flow": "quick", "agent": "codex"})
+            confirm(db, [{"id": t_vmeg_today, "version": 1}])
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts_vmeg_today, t_vmeg_today))
+            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_vmeg_today, "已清理本地 backup 并放开多语言勾选。", "", ts_vmeg_today))
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{t_vmeg_today}", str(ts_vmeg_today)))
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{t_vmeg_today}", "direct_qa"))
 
-            t_demo_yday = create_candidate(db, {"line": "demo-core", "title": "补齐语言国旗图标匹配资源", "body": "检查缺失的国旗 SVG", "flow": "build", "agent": "codex"})
-            confirm(db, [{"id": t_demo_yday, "version": 1}])
-            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts_demo_yday, t_demo_yday))
-            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_demo_yday, "已补全 18 种语言国旗映射。", "", ts_demo_yday))
+            t_vmeg_yday = create_candidate(db, {"line": "vmeg-core", "title": "补齐语言国旗图标匹配资源", "body": "检查缺失的国旗 SVG", "flow": "build", "agent": "codex"})
+            confirm(db, [{"id": t_vmeg_yday, "version": 1}])
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts_vmeg_yday, t_vmeg_yday))
+            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_vmeg_yday, "已补全 18 种语言国旗映射。", "", ts_vmeg_yday))
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{t_vmeg_yday}", str(ts_vmeg_yday)))
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{t_vmeg_yday}", "implicit_pass"))
 
-            t_demo_old = create_candidate(db, {"line": "demo-core", "title": "韩国用户年包白名单配置核对", "body": "仅开放前两档年包", "flow": "build", "agent": "codex"})
-            confirm(db, [{"id": t_demo_old, "version": 1}])
-            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts_demo_old, t_demo_old))
-            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_demo_old, "白名单规则已核对并生效。", "", ts_demo_old))
+            t_vmeg_old = create_candidate(db, {"line": "vmeg-core", "title": "韩国用户年包白名单配置核对", "body": "仅开放前两档年包", "flow": "build", "agent": "codex"})
+            confirm(db, [{"id": t_vmeg_old, "version": 1}])
+            db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (ts_vmeg_old, t_vmeg_old))
+            db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (t_vmeg_old, "白名单规则已核对并生效。", "", ts_vmeg_old))
 
-            # Pure chat thread on demo-core (must NOT leak into completed task history)
-            agent_core.create_thread(db, line="demo-core", title="纯闲聊会话不进历史", store_root=store.root, include_briefing=False)
+            # Pure chat thread on vmeg-core (must NOT leak into completed task history)
+            agent_core.create_thread(db, line="vmeg-core", title="纯闲聊会话不进历史", store_root=store.root, include_briefing=False)
 
             bot_hub.record_task_in_bot_thread(db, task_id=t_verify, target_line="personal", confirmed=True, user_text="修复待验收问题", store_root=store.root)
             bot_hub.record_task_in_bot_thread(db, task_id=t_run, target_line="personal", confirmed=True, user_text="联调右栏已完成折叠区", store_root=store.root)
@@ -131,28 +136,99 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
                 page.wait_for_function("() => botState.threadLoaded && botState.loaded")
 
-                # 1. Verify Tier A layout: unified view shows counts.todo == 2 (strict verify only, NOT counting recent_done!), 近期交付 has 1, bottom «已完成» expanded by default with time buckets (今天 / 昨天 / 更早)
+                # 1. Verify Tier A layout: unified view shows counts.todo == 2 (strict verify only, NOT counting recent_done!), «近期完成» has 4 (two strict, routine and Q&A), bottom «已完成» collapsed by default
                 expect(page.locator(".bot-rp-proj-strip")).to_have_count(0)
                 expect(page.locator(".bot-v4-subpills")).to_have_count(0)
                 expect(page.locator(".bot-v4-tabs")).to_have_count(0)
                 assert page.evaluate("() => Number(botState.workspace?.counts?.todo || 0) === 2"), "Strict todo count must be 2 (excluding recent_done)"
                 verify_grp = page.locator('[data-bot-key="grp:verify"]')
-                expect(verify_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")
+                expect(verify_grp.locator('[data-action="accept"]')).to_have_count(2)
                 recent_grp = page.locator('[data-bot-key="grp:recent_done"]')
                 expect(recent_grp).to_be_visible()
-                expect(recent_grp.locator(".bot-v4-grp-cnt")).to_have_text("1")
+                expect(recent_grp.locator(".bot-row-quick-verify")).to_have_count(4)
+                assert recent_grp.locator(".bot-row-quick-verify").evaluate_all(
+                    "els => els.map(el => el.dataset.action)"
+                ) == ["accept", "accept", "archive", "archive"]
+                expect(recent_grp.locator(".bot-v4-grp-head.is-recent-done")).to_be_visible()
+                expect(recent_grp.locator(".bot-grp-sub-hint.is-unread")).to_have_text("2 未读")
+                expect(recent_grp.locator(".bot-v4-grp-cnt")).to_have_text("4")
+                expect(recent_grp.locator(".bot-matter-row.is-recent-done-row .bot-row-ok-dot")).to_have_count(2)
+                expect(recent_grp.locator(".bot-matter-row.is-recent-done-row.is-seen-row")).to_have_count(0)
+                if verify_first:
+                    recent_grp.get_by_role("button", name="全部验收").click()
+                    expect(recent_grp.locator('[data-action="accept"]')).to_have_count(0)
+                    expect(recent_grp.locator('[data-action="archive"]')).to_have_count(2)
+                    expect(recent_grp.get_by_role("button", name="全部归档")).to_be_visible()
+                    expect(recent_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")
+                    with store.read() as db:
+                        for tid in (t_verify, t_manual):
+                            assert secretary_store.find_matter_by_link(db, "task", tid)["bucket"] == "archived"
+                        for tid in (t_recent, t_qa):
+                            assert secretary_store.find_matter_by_link(db, "task", tid)["sub_bucket"] == "recent_done"
+                    browser.close()
+                    return
+                expect(page.locator(".bot-v4-quick-filters")).to_have_count(0)
+                expect(page.locator(".bot-v4-filter-bar")).to_have_count(0)
                 comp_grp = page.locator('[data-bot-key="grp:completed"]')
                 expect(comp_grp).to_be_visible()
                 comp_toggle = comp_grp.locator('[data-cmd="bottogglecompleted"]')
                 expect(comp_toggle).to_have_text("已完成")
-                expect(comp_toggle).to_have_attribute("aria-expanded", "true")
-                expect(comp_grp.locator(".bot-v4-grp-cnt")).to_have_text("6")
-                expect(comp_grp.locator('[data-time-bucket="today"] .bot-completed-bucket-head')).to_have_text("今天")
-                expect(comp_grp.locator('[data-time-bucket="yesterday"] .bot-completed-bucket-head')).to_have_text("昨天")
-                expect(comp_grp.locator('[data-time-bucket="earlier"] .bot-completed-bucket-head')).to_have_text("更早")
-                expect(comp_grp).not_to_contain_text("纯闲聊会话不进历史")
+                # «已完成» starts collapsed by default so completed history does not crowd the rail
+                expect(comp_toggle).to_have_attribute("aria-expanded", "false")
+                expect(comp_grp.locator(".bot-v4-grp-cnt")).to_have_text("5")
+                expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(0)
                 if out_dir:
                     page.screenshot(path=out_dir / "tier-a-recent-done-dark.png")
+                    page.evaluate("() => { applyTheme('light'); applyBubbleSkin('auto'); render(); }")
+                    page.wait_for_timeout(120)
+                    page.screenshot(path=out_dir / "tier-a-recent-done-light.png")
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); botState.mobileRailOpen = true; render(); }")
+                    page.wait_for_timeout(120)
+                    page.screenshot(path=out_dir / "tier-a-recent-done-mobile.png")
+                    page.set_viewport_size({"width": 1440, "height": 900})
+                    page.evaluate("() => { botState.mobileRailOpen = false; render(); }")
+                    page.wait_for_timeout(120)
+
+                # 1a. Collapse «近期完成», reload page, and verify both collapsed states persist across reload
+                verify_toggle = recent_grp.locator('[data-cmd="bottogglegrp"]')
+                expect(verify_toggle).to_have_attribute("aria-expanded", "true")
+                verify_toggle.click()
+                expect(verify_toggle).to_have_attribute("aria-expanded", "false")
+                expect(verify_toggle).to_contain_text("2 项待验收")
+                expect(verify_grp.locator(".bot-matter-row")).to_have_count(0)
+                page.reload(wait_until="networkidle")
+                page.wait_for_function("() => Boolean(data) && typeof botState !== 'undefined'")
+                page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
+                page.wait_for_function("() => botState.loaded")
+                expect(verify_toggle).to_have_attribute("aria-expanded", "false")
+                expect(verify_toggle).to_contain_text("2 项待验收")
+                expect(verify_grp.locator(".bot-matter-row")).to_have_count(0)
+                expect(comp_toggle).to_have_attribute("aria-expanded", "false")
+                expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(0)
+                # Re-expand «近期完成» and verify expanded state persists too
+                verify_toggle.click()
+                expect(verify_toggle).to_have_attribute("aria-expanded", "true")
+                expect(verify_grp.locator(".bot-matter-row")).to_have_count(2)
+
+                # 1b. Filter menu option for «近期完成» filters cleanly and resets to all
+                page.locator("#botTaskPanel .bot-v4-filter-btn").click()
+                fpop = page.locator("#apPopover.bot-v4-filter-pop")
+                expect(fpop).to_be_visible()
+                recent_opt = fpop.locator('.ap-popover-opt.tone-ok[data-filter-tab="todo"][data-filter-sub="recent_done"]')
+                expect(recent_opt).to_be_visible()
+                expect(recent_opt.locator(".ap-opt-badge")).to_have_text("2")
+                if out_dir:
+                    page.wait_for_timeout(180)
+                    page.screenshot(path=out_dir / "tier-a-filter-popover-dark.png")
+                recent_opt.click()
+                expect(page.locator(".bot-v4-filter-bar")).to_have_count(0)
+                expect(page.locator("#botTaskPanel .bot-v4-filter-btn")).to_have_attribute("data-active-filter", "近期完成")
+                expect(recent_grp.locator(".bot-matter-row.is-recent-done-row")).to_have_count(2)
+                page.locator("#botTaskPanel .bot-v4-filter-btn").click()
+                page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="all"][data-filter-sub="all"]').click()
+                expect(page.locator(".bot-v4-filter-bar")).to_have_count(0)
+                expect(page.locator("#botTaskPanel .bot-v4-filter-btn .bot-tool-dot")).to_have_count(0)
 
                 # 2. Passive session view on strict verify task must NOT clear 待验收
                 page.evaluate(f"() => openSession('task', '{t_verify}')")
@@ -162,10 +238,11 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_function("() => page === 'bot'")
                 page.evaluate("() => loadBotWorkspace(true)")
                 page.wait_for_timeout(200)
-                expect(verify_grp.locator(".bot-v4-grp-cnt")).to_have_text("2")
-                expect(recent_grp.locator(".bot-v4-grp-cnt")).to_have_text("1")
+                expect(verify_grp.locator('[data-action="accept"]')).to_have_count(2)
+                expect(recent_grp.locator(".bot-v4-grp-cnt")).to_have_text("4")
 
-                # 2b. Passive session view on routine recent_done task DOES auto-archive it into «已完成» with «默许通过»
+                # 2b. Passive session view on routine recent_done task consumes unread dot (`is-seen-row`) WITHOUT evicting from «近期完成»;
+                # AND even after ALL items in «近期完成» are viewed (`0 未读`, still un-checked-off), the group container keeps its green highlight!
                 page.evaluate(f"() => openSession('task', '{t_recent}')")
                 page.wait_for_function(f"() => page === 'session' && sessionTarget?.id === '{t_recent}'")
                 page.wait_for_timeout(350)
@@ -173,22 +250,69 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_function("() => page === 'bot'")
                 page.evaluate("() => loadBotWorkspace(true)")
                 page.wait_for_timeout(200)
-                expect(recent_grp).to_have_count(0)
+                expect(recent_grp.locator(".bot-v4-grp-cnt")).to_have_text("4")
+                expect(recent_grp.locator(".bot-grp-sub-hint.is-unread")).to_have_text("1 未读")
+                expect(recent_grp.locator(".bot-matter-row.is-recent-done-row.is-seen-row")).to_have_count(1)
+                expect(recent_grp.locator(".bot-row-ok-dot.is-seen")).to_have_count(1)
+                if out_dir:
+                    page.screenshot(path=out_dir / "tier-a-recent-done-seen-dark.png")
+
+                # View the 2nd item (`t_qa`) too so `recentUnreadCnt === 0`, while both remain un-checked-off in «近期完成»
+                page.evaluate(f"() => openSession('task', '{t_qa}')")
+                page.wait_for_function(f"() => page === 'session' && sessionTarget?.id === '{t_qa}'")
+                page.wait_for_timeout(350)
+                page.evaluate("() => command('page', 'bot')")
+                page.wait_for_function("() => page === 'bot'")
+                page.evaluate("() => loadBotWorkspace(true)")
+                page.wait_for_timeout(200)
+                expect(recent_grp).to_have_class(re.compile(r"\bhas-pending-recent\b"))
+                expect(recent_grp.locator(".bot-grp-sub-hint.is-unread")).to_have_count(0)
+                expect(recent_grp.locator(".bot-matter-row.is-recent-done-row.is-seen-row")).to_have_count(2)
+                all_seen_bg = recent_grp.evaluate("el => getComputedStyle(el).backgroundColor")
+                assert all_seen_bg not in ("rgba(0, 0, 0, 0)", "transparent"), f"Expected green card highlight when pending items remain, got {all_seen_bg}"
+                if out_dir:
+                    page.screenshot(path=out_dir / "tier-a-recent-done-all-seen-green-dark.png")
+                    page.evaluate("() => { applyTheme('light'); applyBubbleSkin('auto'); render(); }")
+                    page.wait_for_timeout(120)
+                    light_all_seen_bg = recent_grp.evaluate("el => getComputedStyle(el).backgroundColor")
+                    assert light_all_seen_bg not in ("rgba(0, 0, 0, 0)", "transparent"), f"Expected light green card highlight, got {light_all_seen_bg}"
+                    page.screenshot(path=out_dir / "tier-a-recent-done-all-seen-green-light.png")
+                    page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); render(); }")
+                    page.wait_for_timeout(120)
+
+                # 2c. Active-selection fallback: selecting an older archived task while «已完成» is collapsed surfaces it in «近期完成»
+                page.evaluate(f"() => loadBotMatterDetail('{m_auto['id']}', '', false)")
+                page.wait_for_function(f"() => botState.selectedMatterId === '{m_auto['id']}'")
+                expect(comp_toggle).to_have_attribute("aria-expanded", "false")
+                expect(recent_grp.locator(".bot-matter-row.is-fallback-active.is-active")).to_have_count(1)
+
+                # Archive both routine rows; both strict rows must remain actionable.
+                recent_grp.locator('[data-cmd="botackallrecent"]').click()
+                page.wait_for_function("() => Number(botState.workspace?.counts?.todo_recent_done || 0) === 0")
+                page.evaluate(f"() => loadBotMatterDetail('{m_auto['id']}', '', false)")
+                page.wait_for_function(f"() => botState.selectedMatterId === '{m_auto['id']}'")
+                expect(verify_grp.locator('[data-action="accept"]')).to_have_count(2)
+                expect(recent_grp.locator('[data-cmd="botackallrecent"]')).to_have_count(0)
+                page.evaluate("() => handleBotCommand('botnewchat')")
+                expect(recent_grp.locator(".bot-matter-row")).to_have_count(2)
                 expect(comp_grp.locator(".bot-v4-grp-cnt")).to_have_text("7")
 
                 # 3. Click pending verify item and manually click «验收通过并归档» -> moves into «已完成» with 手动验收
                 page.locator('.bot-matter-row', has_text="补齐移动端验收按钮透传参数").click()
                 page.wait_for_function("() => Boolean(botState.activeDetail?.matter)")
                 page.locator('[data-cmd="botmatteract"][data-action="accept"]').click()
-                expect(verify_grp.locator(".bot-v4-grp-cnt")).to_have_text("1")
+                expect(verify_grp.locator('[data-action="accept"]')).to_have_count(1)
                 expect(comp_grp.locator(".bot-v4-grp-cnt")).to_have_text("8")
 
-                # 4. Verify collapse/re-expand toggle & inspect muted rows + 手动验收 / 智能验收 / 默许通过 / 问答直出 tags
-                comp_toggle.click()
+                # 4. Expand «已完成» (default collapsed), verify buckets/tags, persist across reload, and collapse back across reload
                 expect(comp_toggle).to_have_attribute("aria-expanded", "false")
                 expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(0)
                 comp_toggle.click()
                 expect(comp_toggle).to_have_attribute("aria-expanded", "true")
+                expect(comp_grp.locator('[data-time-bucket="today"] .bot-completed-bucket-head')).to_have_text("今天")
+                expect(comp_grp.locator('[data-time-bucket="yesterday"] .bot-completed-bucket-head')).to_have_text("昨天")
+                expect(comp_grp.locator('[data-time-bucket="earlier"] .bot-completed-bucket-head')).to_have_text("更早")
+                expect(comp_grp).not_to_contain_text("纯闲聊会话不进历史")
                 expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(8)
                 expect(comp_grp.locator(".bot-verify-tag.is-auto")).to_have_text("智能验收")
                 expect(comp_grp.locator(".bot-verify-tag.is-implicit").first).to_have_text("默许通过")
@@ -196,14 +320,33 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(comp_grp.locator(".bot-verify-tag.is-manual").first).to_have_text("手动验收")
                 # Remaining pending verify item must also surface manual verify action button
                 expect(page.locator('[data-cmd="botmatteract"][data-action="accept"]')).to_be_visible()
+                # Reload while expanded -> stays expanded
+                page.reload(wait_until="networkidle")
+                page.wait_for_function("() => Boolean(data) && typeof botState !== 'undefined'")
+                page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
+                page.wait_for_function("() => botState.loaded")
+                expect(comp_toggle).to_have_attribute("aria-expanded", "true")
+                expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(8)
+                # Collapse -> reload -> stays collapsed; then re-expand for timeline & detail checks
+                comp_toggle.click()
+                expect(comp_toggle).to_have_attribute("aria-expanded", "false")
+                page.reload(wait_until="networkidle")
+                page.wait_for_function("() => Boolean(data) && typeof botState !== 'undefined'")
+                page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
+                page.wait_for_function("() => botState.loaded")
+                expect(comp_toggle).to_have_attribute("aria-expanded", "false")
+                expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(0)
+                comp_toggle.click()
+                expect(comp_toggle).to_have_attribute("aria-expanded", "true")
+                expect(comp_grp.locator(".bot-matter-row.is-completed-row")).to_have_count(8)
                 page.wait_for_timeout(200)
 
                 if out_dir:
                     page.screenshot(path=out_dir / "completed-dark-expanded.png")
 
-                # 4b. Switch to single workline (`demo-core`) with 0 active items -> compact empty hint + expanded 今天/昨天/更早 timeline
-                page.evaluate("() => { const s = document.getElementById('botV4LinePicker'); s.value = 'demo-core'; s.dispatchEvent(new Event('change')); }")
-                page.wait_for_function("() => botState.workspace?.line === 'demo-core'")
+                # 4b. Switch to single workline (`vmeg-core`) with 0 active items -> compact empty hint + expanded 今天/昨天/更早 timeline
+                page.evaluate("() => { const s = document.getElementById('botV4LinePicker'); s.value = 'vmeg-core'; s.dispatchEvent(new Event('change')); }")
+                page.wait_for_function("() => botState.workspace?.line === 'vmeg-core'")
                 expect(page.locator(".bot-v4-empty-list.is-compact")).to_be_visible()
                 expect(comp_grp.locator(".bot-v4-grp-cnt")).to_have_text("3")
                 expect(comp_grp.locator('[data-time-bucket="today"] .bot-matter-row.is-completed-row')).to_have_count(1)
@@ -226,8 +369,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 if out_dir:
                     page.screenshot(path=out_dir / "completed-dark-detail.png")
 
-                # 5b. Open Rules panel and verify Verify Policy richPickers render cleanly with zero bare <select>
-                page.locator('[data-cmd="botopenrules"]').click()
+                # 5b. Open Bot Habits topbar entry -> switch to Global Rules tab -> verify Verify Policy richPickers render cleanly with zero bare <select>
+                page.locator('[data-cmd="botopenrules"]').first.click()
+                page.locator('[data-cmd="botrulestab"][data-key="global"]').click()
                 expect(page.locator(".bot-verify-policy-row")).to_be_visible()
                 expect(page.locator(".bot-verify-policy-row .ap-picker-btn")).to_have_count(2)
                 assert page.locator(".bot-verify-policy-row select").evaluate_all("els => els.every(el => Boolean(el.closest('.is-custom-picker')))")
@@ -253,9 +397,11 @@ def run_verify(out_dir: Path | None = None) -> None:
         finally:
             srv.shutdown()
             srv.server_close()
-    print("PASS: verify_bot_completed_verify_ui")
+
 
 
 if __name__ == "__main__":
     out = os.environ.get("VEECO_COMPLETED_UI_SHOTS")
+    run_verify(verify_first=True)
     run_verify(Path(out) if out else None)
+    print("PASS: verify_bot_completed_verify_ui")

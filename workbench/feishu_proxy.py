@@ -2705,6 +2705,17 @@ def dismiss_item(db, item_id: str, *, revision: int | None = None) -> dict[str, 
     return _hydrate_item(dict(one(db, "SELECT * FROM feishu_proxy_items WHERE id=?", (item_id,))))
 
 
+def resolve_item(db, item_id: str, *, revision: int | None = None) -> dict[str, Any]:
+    item = _hydrate_item(dict(one(db, "SELECT * FROM feishu_proxy_items WHERE id=?", (item_id,))))
+    if revision is not None and int(revision) != int(item["revision"]):
+        raise Problem("该卡片已被其他终端更新，请刷新后重试", status=409)
+    db.execute(
+        "UPDATE feishu_proxy_items SET status='resolved', revision=revision+1, updated_at=? WHERE id=?",
+        (now(), item_id),
+    )
+    return _hydrate_item(dict(one(db, "SELECT * FROM feishu_proxy_items WHERE id=?", (item_id,))))
+
+
 def restore_item(db, item_id: str) -> dict[str, Any]:
     """Restore a filtered or dismissed item back to pending (1-click undo / trust safety net)."""
     one(db, "SELECT id FROM feishu_proxy_items WHERE id=?", (item_id,))

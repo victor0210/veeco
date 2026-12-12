@@ -419,7 +419,11 @@ def diagnose_task(report: dict) -> list[dict]:
             flow == "quick"
             and wall >= 15000
             and runner in ("antigravity", "codex", "claude")
-            and str(s.get("transport") or "") not in ("acp_warm", "codex_app_warm", "claude_stream_warm")
+            and str(s.get("transport") or "") not in (
+                "acp_warm", "acp_resumed",
+                "codex_app_warm", "codex_app_resumed",
+                "claude_stream_warm", "claude_stream_resumed",
+            )
         ):
             findings.append({
                 "severity": "warn",
@@ -434,7 +438,7 @@ def diagnose_task(report: dict) -> list[dict]:
             break
 
     # 4. Antigravity MCP isolation gap (only for cold CLI path, not warm ACP)
-    agy_stages = [s for s in cur_stages if str(s.get("runner") or "") == "antigravity" and str(s.get("transport") or "") not in ("acp_warm", "acp_cold")]
+    agy_stages = [s for s in cur_stages if str(s.get("runner") or "") == "antigravity" and str(s.get("transport") or "") not in ("acp_warm", "acp_resumed", "acp_cold")]
     if agy_stages and any(s.get("mcp_isolated") is False for s in agy_stages):
         findings.append({
             "severity": "info",

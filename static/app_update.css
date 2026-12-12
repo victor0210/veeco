@@ -31,20 +31,165 @@
   flex-shrink: 0;
 }
 
+/* Left rail persistent update entry (docked above the fixed bottom tool divider; stays available after skipping toast) */
+.sidebar .vu-rail-btn[hidden],
+.bot-group-rail .vu-rail-btn[hidden] {
+  display: none;
+}
+
+.bot-group-rail > .vu-rail-btn {
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+
+.sidebar .vu-rail-btn,
+.bot-group-rail .vu-rail-btn {
+  padding: 0;
+}
+
+.sidebar .vu-rail-btn:hover,
+.bot-group-rail .vu-rail-btn:hover {
+  background: var(--bot-hover, var(--sb-hover-bg));
+}
+
+.sidebar .vu-rail-btn:focus-visible,
+.bot-group-rail .vu-rail-btn:focus-visible {
+  outline: none;
+  background: var(--bot-hover, var(--sb-hover-bg));
+}
+
+.vu-rail-circle {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--sb-primary-bg);
+  color: var(--sb-primary-ink);
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  transition: background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.vu-rail-circle svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  stroke: currentColor;
+}
+
+.sidebar .vu-rail-btn:hover .vu-rail-circle,
+.bot-group-rail .vu-rail-btn:hover .vu-rail-circle {
+  background: var(--sb-primary-hover);
+  transform: scale(1.06);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+}
+
+.sidebar .vu-rail-btn:active .vu-rail-circle,
+.bot-group-rail .vu-rail-btn:active .vu-rail-circle {
+  transform: scale(0.96);
+}
+
+.sidebar .vu-rail-btn.is-ready .vu-rail-circle::after,
+.bot-group-rail .vu-rail-btn.is-ready .vu-rail-circle::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--bot-sb, var(--bg-sidebar-rail));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vu-rail-circle {
+    transition: none;
+  }
+}
+
+@keyframes vu-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .vu-toast-card {
   position: fixed;
   right: 18px;
   bottom: 18px;
   z-index: 9400;
-  width: min(360px, calc(100vw - 24px));
-  background: var(--bg-card);
+  width: min(352px, calc(100vw - 24px));
+  background:
+    linear-gradient(180deg, rgba(5, 150, 105, 0.055) 0%, rgba(255, 255, 255, 0) 64px),
+    var(--bg-card);
   color: var(--ink);
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  box-shadow: var(--shadow-float);
-  padding: 13px 14px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 14px;
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.14),
+    0 6px 18px rgba(0, 0, 0, 0.07),
+    0 0 0 1px rgba(5, 150, 105, 0.14);
+  padding: 15px 15px 14px;
   display: grid;
-  gap: 10px;
+  gap: 11px;
+  overflow: hidden;
+  isolation: isolate;
+  animation: vu-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.vu-toast-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--ok) 0%, rgba(5, 150, 105, 0.32) 68%, transparent 100%);
+  pointer-events: none;
+}
+
+html[data-theme="dark"] .vu-toast-card,
+body:has(.skin-codex) .vu-toast-card {
+  --bg-card: #2A2A2A;
+  --bg-subtle: #2F2F2F;
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --ink: #F8F8FA;
+  --ink-2: #E6E6EA;
+  --ink-3: #BDBDC4;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --sb-primary-bg: #F4F4F5;
+  --sb-primary-hover: #FFFFFF;
+  --sb-primary-ink: #181818;
+  --ok: #10B981;
+  --ok-soft: rgba(16, 185, 129, 0.16);
+  --ok-ink: #6EE7B7;
+  --ok-border: rgba(52, 211, 153, 0.34);
+  background:
+    linear-gradient(180deg, rgba(16, 185, 129, 0.12) 0%, rgba(255, 255, 255, 0.02) 56px, transparent 100%),
+    #2A2A2A;
+  border-color: rgba(255, 255, 255, 0.20);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.72),
+    0 10px 24px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(52, 211, 153, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="dark"] .vu-toast-card::before,
+body:has(.skin-codex) .vu-toast-card::before {
+  background: linear-gradient(90deg, #34D399 0%, rgba(16, 185, 129, 0.36) 70%, transparent 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vu-toast-card {
+    animation: none;
+  }
 }
 
 .vu-toast-card[hidden] {
@@ -58,32 +203,123 @@
   gap: 10px;
 }
 
+.vu-toast-head .vu-icon-close {
+  margin: -2px -4px 0 0;
+}
+
+.vu-toast-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vu-toast-badge-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-ink);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.vu-toast-heading {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
 .vu-toast-title-row {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.008em;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.vu-toast-title-row .vu-version-pill {
+  padding: 1.5px 7px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.35;
+}
+
+.vu-toast-meta {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vu-toast-summary {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+html[data-theme="dark"] .vu-toast-summary,
+body:has(.skin-codex) .vu-toast-summary {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.09);
 }
 
 .vu-toast-desc {
   margin: 0;
   font-size: 12.5px;
-  color: var(--ink-3);
-  line-height: 1.45;
+  color: var(--ink-2);
+  line-height: 1.5;
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+  word-break: break-word;
 }
 
 .vu-toast-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.vu-toast-actions .vu-btn-ghost {
+  height: 32px;
+  padding: 0 10px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.vu-toast-actions .vu-btn-ghost:hover {
+  color: var(--ink);
+}
+
+.vu-toast-actions .vu-btn-primary {
+  height: 32px;
+  padding: 0 13px;
+  font-weight: 600;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.vu-btn-arrow {
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+
+.vu-toast-actions .vu-btn-primary:hover:not(:disabled) .vu-btn-arrow {
+  transform: translateX(2px);
 }
 
 .vu-icon-close {
@@ -123,6 +359,27 @@ dialog#veecoUpdateModal {
   color: var(--ink);
   box-shadow: var(--shadow-float);
   overflow: hidden;
+}
+
+body:has(.skin-codex) dialog#veecoUpdateModal {
+  --bg-card: #222222;
+  --bg-subtle: #272727;
+  --bg-inset: #2F2F2F;
+  --bg-hover: rgba(255, 255, 255, 0.065);
+  --ink: #F8F8FA;
+  --ink-2: #E6E6EA;
+  --ink-3: #BDBDC4;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --sb-primary-bg: #F4F4F5;
+  --sb-primary-hover: #FFFFFF;
+  --sb-primary-ink: #181818;
+  --ok: #10B981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --ok-ink: #6EE7B7;
+  --ok-border: rgba(52, 211, 153, 0.28);
+  --danger: #F87171;
+  --shadow-float: 0 20px 48px rgba(0, 0, 0, 0.52);
 }
 
 dialog#veecoUpdateModal::backdrop {

@@ -32,7 +32,7 @@ SAMPLE_DELIVERY_MD = """是的，应该统一。当前截图中红框标注的�
 
 ### 统一建议
 
-建议以 Demo 主品牌色 `#7b4dff` 为准，将 `LiveMicrophoneSelect.vue` 与同排 `.lt-tool-circle` 及基类 `LiveSelect.vue` 对齐：
+建议以 VMEG 主品牌色 `#7b4dff` 为准，将 `LiveMicrophoneSelect.vue` 与同排 `.lt-tool-circle` 及基类 `LiveSelect.vue` 对齐：
 
 1. **下拉选中项（`.landing-select__option--selected`）**：移除 `#5f3ac4` / `#f2edff` 覆写，直接复用基类 `color: #7b4dff` + `background: rgba(123, 77, 255, 0.08)`（或 `#f5f2ff`），图标与勾选 `✓` 通过 `currentColor` 保持同色。
 2. **底部触发胶囊（`.landing-select__trigger`）**：
@@ -61,7 +61,7 @@ SAMPLE_DAG_DELIVERY_MD = """截图里的 **实时翻译支持 33 种目标语言
 | 实时字幕翻译 · 双向 | 从同一份 33 种语言名单中选两种互译 | **33 种** |
 | 实时配音 | 33 种，另有自动检测 | **33 种** |
 
-**参考资料**。Demo Dev 页 FAQ 写明单向翻译和配音均可选 33 种目标语言，代码里两个菜单也共用一份名单。Google 公布的 **70+** 是 Gemini 4 Live Translate 的模型覆盖。微软文档列的是实时语音转写的源语言。 [Demo Dev 页面](https://docs.example.com/live-translation/languages) · [Demo 语言名单](/tmp/demo/packages/vue-related/src/components/live-translation/liveTranslationCopy.ts:11) · [Google 官方语言表](https://aistudio.google.com/docs/live-api/live-translate#supported-languages) · [微软官方语言表](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming#language-support)
+**参考资料**。VMEG Dev 页 FAQ 写明单向翻译和配音均可选 33 种目标语言，代码里两个菜单也共用一份名单。Google 公布的 **70+** 是 Gemini 4 Live Translate 的模型覆盖。微软文档列的是实时语音转写的源语言。 [VMEG Dev 页面](https://dev.vmeg.ai/tools/live-translator/?lang=en) · [VMEG 语言名单](/tmp/demo/packages/vue-related/src/components/live-translation/liveTranslationCopy.ts:11) · [Google 官方语言表](https://aistudio.google.com/docs/live-api/live-translate#supported-languages) · [微软官方语言表](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming#language-support)
 
 **验证**。12 月 9 日 05:30 EST，从本机用 Chromium 逐项核对了 Dev、本地页面和现有 Portal 静态构建，三处数量与名单一致。本轮仅核对菜单，未逐语种测试字幕和音频输出，未改代码。 [逐项核对记录](/tmp/demo/live-translate-language-verification.json) · [Portal 构建日志](/tmp/demo/scratch/r28-final-portal-build.log)
 """
@@ -96,7 +96,7 @@ def run_verify() -> None:
         "APLIOT_BROWSER_POOL_DIR": os.path.join(tmp, "browser-pool"),
     }):
         root = Path(tmp)
-        proj_dir = root / "ChatGPT" / "demo-core"
+        proj_dir = root / "ChatGPT" / "vmeg-core"
         proj_dir.mkdir(parents=True)
         store = Store(root / "data")
         stamp = now()
@@ -104,14 +104,14 @@ def run_verify() -> None:
             with store.tx() as db:
                 providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("matter-parity"), stamp + 1800))
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
-                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "demo-core"}, local_desktop=True)
-                line_context.save_line_context(db, {"line": "demo-core", "root_path": str(proj_dir), "name": "demo-core"})
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
+                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "vmeg-core"}, local_desktop=True)
+                line_context.save_line_context(db, {"line": "vmeg-core", "root_path": str(proj_dir), "name": "vmeg-core"})
 
                 tid = create_candidate(db, {
-                    "line": "demo-core",
-                    "title": "demo-core live translation 这里的主题色是不是应该统一一下？",
-                    "body": "demo-core live translation 这里的主题色是不是应该统一一下？麦克风下拉选中项和右侧分栏按钮的紫色看起来不一样。",
+                    "line": "vmeg-core",
+                    "title": "vmeg-core live translation 这里的主题色是不是应该统一一下？",
+                    "body": "vmeg-core live translation 这里的主题色是不是应该统一一下？麦克风下拉选中项和右侧分栏按钮的紫色看起来不一样。",
                     "flow": "quick",
                     "agent": "antigravity",
                     "reviewer": "antigravity",
@@ -134,18 +134,18 @@ def run_verify() -> None:
                 db.execute(
                     "INSERT INTO task_turn_changes(id, task, line, round, repo_root, branch, base_head, after_head, files_count, added, removed, summary_json, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
-                        f"chg_{tid}_1", tid, "demo-core", 1, str(proj_dir), "task/live-translation-landing", "HEAD", "HEAD", 1, 8, 5,
+                        f"chg_{tid}_1", tid, "vmeg-core", 1, str(proj_dir), "task/live-translation-landing", "HEAD", "HEAD", 1, 8, 5,
                         json.dumps([
                             {"path": "src/components/LiveMicrophoneSelect.vue", "name": "LiveMicrophoneSelect.vue", "dir": "src/components", "status": "M", "added": 8, "removed": 5},
                         ], ensure_ascii=False),
                         stamp - 5, stamp - 5,
                     ),
                 )
-                bot_hub.record_task_in_bot_thread(db, task_id=tid, target_line="demo-core", confirmed=True, user_text="核查主题色", store_root=store.root)
+                bot_hub.record_task_in_bot_thread(db, task_id=tid, target_line="vmeg-core", confirmed=True, user_text="核查主题色", store_root=store.root)
 
                 # Seed a 4-stage DAG task (live translation) to verify completed DAG node rich Markdown tables & links
                 tid_dag = create_candidate(db, {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "live translation",
                     "body": "核对实时翻译与实时配音目标语言菜单数量",
                     "flow": "build",
@@ -160,7 +160,7 @@ def run_verify() -> None:
                     )
                 db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?,?,?,?)", (tid_dag, SAMPLE_DAG_DELIVERY_MD, "", stamp - 6))
                 db.execute("UPDATE tasks SET status='done', stage=4, updated=? WHERE id=?", (stamp - 6, tid_dag))
-                bot_hub.record_task_in_bot_thread(db, task_id=tid_dag, target_line="demo-core", confirmed=True, user_text="核对实时翻译语言菜单", store_root=store.root)
+                bot_hub.record_task_in_bot_thread(db, task_id=tid_dag, target_line="vmeg-core", confirmed=True, user_text="核对实时翻译语言菜单", store_root=store.root)
                 secretary_prep.sync_matters_from_sources(db, store_root=store.root)
 
             srv = ThreadingHTTPServer(("127.0.0.1", 0), handler(store, local_desktop=True))
@@ -181,7 +181,7 @@ def run_verify() -> None:
                     page.wait_for_function("() => Boolean(data)")
                     page.evaluate("() => { applyTheme('dark'); applyBubbleSkin('codex'); command('page', 'bot'); }")
                     page.wait_for_function("() => botState.loaded")
-                    single_row = page.locator(".bot-matter-row", has_text="demo-core live translation")
+                    single_row = page.locator(".bot-matter-row", has_text="vmeg-core live translation")
                     if single_row.count() == 0:
                         page.locator('[data-cmd="bottogglecompleted"]').first.click()
                         page.wait_for_timeout(150)

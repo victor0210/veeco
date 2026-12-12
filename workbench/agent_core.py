@@ -64,6 +64,10 @@ _SCHEDULE_INTENT_RE = re.compile(
     r"(?:(?:设置|创建|新建|加一个?|安排).{0,8}(?:定时|定期|周期|循环|提醒))|(?:(?:每天|每日|每周|每星期|每月|每(?:隔)?\s*\d+\s*小时|工作日|周一到周五).{1,36}(?:执行|汇总|发|查|巡检|生成|提醒|同步|跑|报告|复盘))",
     re.I,
 )
+_SCHEDULE_LIST_INTENT_RE = re.compile(
+    r"(?:(?:查看|看看|列出|有哪些|管理|当前|现有|查一下).{0,8}(?:定时任务|定时计划|周期任务))|(?:^(?:定时任务|我的定时任务)[？?]*$)",
+    re.I,
+)
 _PAGE_CONTEXT_HINTS = {
     "knowledge": "当前位于「知识库」视图：优先引导用户以对话方式集成、探测、调整或检索各类异构知识源（调用 propose_knowledge_source / search_knowledge），同时完全支持跨页面直接创建任务、设定目标或安排定时任务。",
     "projects": "当前位于「长期目标」视图：优先引导立项与里程碑拆解（调用 propose_goal），同时完全支持直接接入知识源、创建定时任务或起草待确认任务。",
@@ -429,6 +433,10 @@ def _summarize_tool_result(name: str, result: dict) -> str:
         return f"命中知识源 {len(result.get('knowledge_sources') or [])} · 经验 {len(result.get('notes') or [])}"
     if name == "list_workflows":
         return f"列出 {len(result.get('workflows') or [])} 个固定流程"
+    if name == "list_goals":
+        return f"核对 {len(result.get('goals') or [])} 项长期目标与风险"
+    if name == "get_today_focus":
+        return "汇总今日优先行动清单"
     if name == "draft_candidate":
         return f"已起草待确认候选「{result.get('title','')}」"
     if name == "propose_knowledge_source":
@@ -496,6 +504,7 @@ def _system_prompt(
     page_context: str = "agent",
     thread_id: str = "",
     focused_context: dict | None = None,
+    referenced_tasks: list[dict] | None = None,
 ) -> str:
     brief = ScopedToolbox(store, line=line).call("get_workspace_briefing", {})
     counts = brief["counts"]
@@ -505,6 +514,13 @@ def _system_prompt(
     scope_desc = f"单一组织线 `{line}`（严格隔离，禁止读取或操作其他组织线）" if line else "全部组织线只读总览（起草新任务未指定时默认归入 `personal`）"
     proj_block = _format_project_prompt_block(store, line, user_text=user_text)
     kb_block = _format_bound_knowledge_block(store, line, user_text=user_text, thread_id=thread_id)
+    ref_task_block = ""
+    if referenced_tasks:
+        try:
+            from . import collab
+            ref_task_block = collab.format_referenced_tasks_prompt_block(referenced_tasks)
+        except Exception:
+            ref_task_block = ""
     ctx_hint = _PAGE_CONTEXT_HINTS.get(str(page_context or "agent").strip().lower(), _PAGE_CONTEXT_HINTS["agent"])
     bot_block = ""
     if str(page_context or "").strip().lower() == "bot":
@@ -532,6 +548,7 @@ def _system_prompt(
         + f"当前窗口上下文：{ctx_hint}\n"
         + proj_block
         + kb_block
+        + ref_task_block
         + bot_block +
         f"实时概览：待确认 {counts['pending_candidates']} 项、例外停靠 {counts['blocked']} 项、推进中 {counts['active']} 项、已交付 {counts['done']} 项。\n"
         f"本机 Computer-Use（授权操作电脑）探测：{'已就绪' if cu.get('enabled') else '未就绪'}；仅支持 {cu_supported}；不支持 {cu_unsupported}。\n"
@@ -650,11 +667,56 @@ def run_codex_deepseek_turn(store: Store, line: str, user_text: str, history: li
     return reply_text, traces, cards
 
 
-def run_provider_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, provider_cfg: dict, *, chat_fn=None, effort: str = "", page_context: str = "agent", thread_id: str = "", use_agent_core: bool = False, focused_context: dict | None = None):
+_READONLY_IDEMPOTENT_TOOLS: frozenset[str] = frozenset({
+    "get_workspace_briefing",
+    "list_goals",
+    "get_today_focus",
+    "list_candidates",
+    "inspect_candidate",
+    "list_tasks",
+    "inspect_task",
+    "search_knowledge",
+    "list_workflows",
+    "veeco_org_directory",
+})
+
+
+def _invoke_react_tool_bounded(
+    toolbox: ScopedToolbox,
+    name: str,
+    args: dict,
+    seen_readonly: dict[tuple[str, str], dict],
+) -> tuple[dict, bool, int]:
+    """Pattern 02 (Bounded ReAct Guard): deduplicate repeated identical read-only tool calls within one turn."""
+    t0 = time.monotonic()
+    sig_key: tuple[str, str] | None = None
+    if name in _READONLY_IDEMPOTENT_TOOLS:
+        try:
+            sig_key = (name, json.dumps(args or {}, ensure_ascii=False, sort_keys=True))
+        except (TypeError, ValueError):
+            sig_key = None
+        if sig_key and sig_key in seen_readonly:
+            cached = dict(seen_readonly[sig_key])
+            cached["_cached_duplicate_call"] = True
+            cached["_convergence_hint"] = "已获取完全相同的只读查询结果，请直接基于现有观察收敛并给出最终结论，无需重复调用。"
+            return cached, True, int((time.monotonic() - t0) * 1000)
+    try:
+        result = toolbox.call(name, args)
+        ok = True
+        if sig_key and isinstance(result, dict):
+            seen_readonly[sig_key] = dict(result)
+    except Problem as exc:
+        result = {"error": str(exc)}
+        ok = False
+    return result, ok, int((time.monotonic() - t0) * 1000)
+
+
+def run_provider_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, provider_cfg: dict, *, chat_fn=None, effort: str = "", page_context: str = "agent", thread_id: str = "", use_agent_core: bool = False, focused_context: dict | None = None, referenced_tasks: list[dict] | None = None):
     """Execute pluggable AI provider turn: pure direct I/O by default, or ScopedToolbox Agent Core when enabled."""
     caller = chat_fn or (lambda p: providers.call_provider_chat(provider_cfg, p))
     if not use_agent_core:
         messages = []
+        sys_parts: list[str] = []
         if str(page_context or "").strip().lower() == "bot":
             try:
                 from contextlib import closing
@@ -662,15 +724,22 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
                 with closing(store.connect()) as bdb:
                     bot_ctx = bot_hub.build_bot_prompt_summary(bdb, store.root, line=line, focused_context=focused_context, user_text=user_text, thread_id=thread_id)
                 if bot_ctx:
-                    messages.append({
-                        "role": "system",
-                        "content": (
-                            "你是 Veeco Bot（用户的本地个人总代理），请结合以下实时工作台与消息策略上下文，"
-                            "用简洁、直接的中文帮助用户判断优先级、总结消息或拆解任务；若存在【当前聚焦上下文】，优先围绕用户正在查看的该卡片沟通。\n\n" + bot_ctx
-                        ),
-                    })
+                    sys_parts.append(
+                        "你是 Veeco Bot（用户的本地个人总代理），请结合以下实时工作台与消息策略上下文，"
+                        "用简洁、直接的中文帮助用户判断优先级、总结消息或拆解任务；若存在【当前聚焦上下文】，优先围绕用户正在查看的该卡片沟通。\n\n" + bot_ctx
+                    )
             except Exception:
                 pass
+        if referenced_tasks:
+            try:
+                from . import collab
+                ref_block = collab.format_referenced_tasks_prompt_block(referenced_tasks).strip()
+                if ref_block:
+                    sys_parts.append(ref_block)
+            except Exception:
+                pass
+        if sys_parts:
+            messages.append({"role": "system", "content": "\n\n".join(sys_parts)})
         for m in history[-12:]:
             if (m.get("runtime") or "") == "briefing":
                 continue
@@ -692,13 +761,14 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
 
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
     prov_label = str((provider_cfg or {}).get("label") or (provider_cfg or {}).get("id") or "").strip()
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label=prov_label, model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context, referenced_tasks=referenced_tasks)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
     tools = toolbox.schemas()
     traces = []
     final_text = ""
+    seen_readonly: dict[tuple[str, str], dict] = {}
 
     for _ in range(5):
         payload = {"model": model, "messages": messages, "tools": tools, "stream": False}
@@ -720,14 +790,7 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
                 args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except ValueError:
                 args = {}
-            t0 = time.monotonic()
-            try:
-                result = toolbox.call(name, args)
-                ok = True
-            except Problem as exc:
-                result = {"error": str(exc)}
-                ok = False
-            ms = int((time.monotonic() - t0) * 1000)
+            result, ok, ms = _invoke_react_tool_bounded(toolbox, name, args, seen_readonly)
             traces.append({
                 "name": name,
                 "args": args,
@@ -746,17 +809,18 @@ def run_provider_direct_turn(store: Store, line: str, user_text: str, history: l
     return final_text, traces, toolbox.emitted_cards
 
 
-def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, *, chat_fn=None, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None):
+def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: list[dict], model: str, *, chat_fn=None, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None, referenced_tasks: list[dict] | None = None):
     """Execute multi-round DeepSeek Chat Completions tool calling using ScopedToolbox."""
     caller = chat_fn or call_deepseek_chat
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
-    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context)}]
+    messages = [{"role": "system", "content": _system_prompt(store, line, user_text=user_text, runtime_label="DeepSeek", model_name=model, page_context=page_context, thread_id=thread_id, focused_context=focused_context, referenced_tasks=referenced_tasks)}]
     for m in history[-8:]:
         messages.append({"role": "user" if m["role"] == "user" else "assistant", "content": m["content"]})
     messages.append({"role": "user", "content": user_text})
     tools = toolbox.schemas()
     traces = []
     final_text = ""
+    seen_readonly: dict[tuple[str, str], dict] = {}
 
     for _ in range(5):
         payload = {"model": model, "messages": messages, "tools": tools, "stream": False}
@@ -776,14 +840,7 @@ def run_deepseek_direct_turn(store: Store, line: str, user_text: str, history: l
                 args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except ValueError:
                 args = {}
-            t0 = time.monotonic()
-            try:
-                result = toolbox.call(name, args)
-                ok = True
-            except Problem as exc:
-                result = {"error": str(exc)}
-                ok = False
-            ms = int((time.monotonic() - t0) * 1000)
+            result, ok, ms = _invoke_react_tool_bounded(toolbox, name, args, seen_readonly)
             traces.append({
                 "name": name,
                 "args": args,
@@ -865,7 +922,7 @@ def _infer_draft_fields(user_text: str):
     return title, final_body, flow
 
 
-def run_local_deterministic_turn(store: Store, line: str, user_text: str, history: list[dict], *, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None, attachment_ids: list | None = None):
+def run_local_deterministic_turn(store: Store, line: str, user_text: str, history: list[dict], *, page_context: str = "agent", thread_id: str = "", focused_context: dict | None = None, attachment_ids: list | None = None, referenced_task_ids: list | None = None):
     """Zero-network deterministic orchestrator over ScopedToolbox."""
     toolbox = ScopedToolbox(store, line=line, thread_id=thread_id)
     traces = []
@@ -880,8 +937,11 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
     text = user_text.strip()
     if ctx == "bot":
         from . import bot_hub
+        fc_bot_id = str((focused_context or {}).get("bot_id") or "").strip() if isinstance(focused_context, dict) else ""
         with store.tx() as bdb:
-            nl_res = bot_hub.try_apply_nl_policy_command(bdb, text)
+            nl_res = bot_hub.try_apply_nl_policy_command(
+                bdb, text, line=line, thread_id=thread_id, bot_id=fc_bot_id
+            )
         if nl_res:
             return nl_res["reply"], traces, []
         fc = focused_context if isinstance(focused_context, dict) and str(focused_context.get("title") or focused_context.get("node_slug") or "").strip() else None
@@ -894,15 +954,25 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
             escalated_info = None
             if linked_tid:
                 try:
+                    from . import collab as _collab_ij
                     from .store import continue_task, maybe_escalate_task_to_build, task_phases as _task_phases_ac
                     stamp = now()
                     with store.tx() as ndb:
-                        trow = one(ndb, "SELECT id, status, stage FROM tasks WHERE id=?", (linked_tid,))
+                        trow = one(ndb, "SELECT id, line, status, stage FROM tasks WHERE id=?", (linked_tid,))
                         if trow:
                             t_status = str(trow["status"] or "").strip().lower()
+                            ij_ref_items = _collab_ij.extract_task_ref_items(
+                                text,
+                                referenced_task_ids,
+                                exclude_task_id=linked_tid,
+                            )
+                            ij_ref_ids = [r["id"] for r in ij_ref_items]
                             if t_status == "done":
                                 before_c = one(ndb, "SELECT flow FROM candidates WHERE id=?", (linked_tid,))
-                                continue_task(ndb, linked_tid, {"prompt": f"[节点追问 · {node_slug}] {text[:4000]}"})
+                                cont_payload = {"prompt": f"[节点追问 · {node_slug}] {text[:4000]}"}
+                                if ij_ref_ids:
+                                    cont_payload["referenced_task_ids"] = ij_ref_ids
+                                continue_task(ndb, linked_tid, cont_payload)
                                 after_c = one(ndb, "SELECT flow FROM candidates WHERE id=?", (linked_tid,))
                                 if before_c and after_c and before_c["flow"] != after_c["flow"] and after_c["flow"] == "build":
                                     escalated_info = {
@@ -913,6 +983,8 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
                                     }
                                 task_action = "continued"
                             else:
+                                if ij_ref_items:
+                                    _collab_ij.bind_task_references(ndb, linked_tid, trow["line"], ij_ref_items)
                                 ndb.execute(
                                     "INSERT INTO events(task,kind,body,created) VALUES(?,?,?,?)",
                                     (linked_tid, "material", f"[节点插话 · {node_slug}] {text[:1200]}", stamp),
@@ -1053,6 +1125,7 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
             bool(_CONFIRM_INTENT_RE.search(clean_bot_text))
             or bool(_GOAL_INTENT_RE.search(clean_bot_text))
             or bool(_SCHEDULE_INTENT_RE.search(clean_bot_text))
+            or bool(_SCHEDULE_LIST_INTENT_RE.search(clean_bot_text))
             or bool(_KB_CONNECT_INTENT_RE.search(clean_bot_text))
         )
         if (
@@ -1308,6 +1381,29 @@ def run_local_deterministic_turn(store: Store, line: str, user_text: str, histor
             toolbox.emitted_cards,
         )
 
+    if _SCHEDULE_LIST_INTENT_RE.search(text) and not explicit_sched:
+        from . import schedules as _sched_mod
+        with store.read() as sdb:
+            all_scheds = _sched_mod.listing(sdb)
+        scoped_scheds = [s for s in all_scheds if not line or str(s.get("line") or "") == line]
+        active_scheds = [s for s in scoped_scheds if s.get("status") == "active"]
+        paused_scheds = [s for s in scoped_scheds if s.get("status") == "paused"]
+        if not scoped_scheds:
+            return (
+                "当前还没有配置定时任务。\n\n"
+                "你可以直接对我说：**「每天早上 9 点帮我汇总日报」** 来快速创建，也可以点击左侧栏底部的 **「定时任务」** 图标打开可视化面板。",
+                traces,
+                toolbox.emitted_cards,
+            )
+        lines_out = [
+            f"当前共有 **{len(scoped_scheds)}** 项定时任务（运行中 **{len(active_scheds)}** · 已暂停 **{len(paused_scheds)}**）："
+        ]
+        for s in (active_scheds + paused_scheds)[:6]:
+            st_lbl = "运行中" if s.get("status") == "active" else "已暂停"
+            lines_out.append(f"- **{s.get('title') or '定时任务'}**（{st_lbl} · {s.get('summary') or '周期触发'}）")
+        lines_out.append("\n如需新建，直接告诉我执行时间与内容即可；如需暂停、编辑或立即运行，可点击左侧栏底部的 **「定时任务」** 图标进入管理。")
+        return "\n".join(lines_out), traces, toolbox.emitted_cards
+
     wants_sched = explicit_sched or (
         ctx == "schedules"
         and not explicit_task_draft
@@ -1426,10 +1522,13 @@ def chat_turn(
     runtime_override: str | None = None,
     line_override: str | None = None,
     provider_id: str | None = None,
+    cli_agent: str | None = None,
+    cli_qa_runner_fn=None,
     model_params: dict | None = None,
     page_context: str = "agent",
     attachment_ids: list | None = None,
     focused_context: dict | None = None,
+    referenced_task_ids: list | None = None,
     include_state: bool = True,
     remember_selection: bool = True,
 ) -> dict:
@@ -1598,6 +1697,19 @@ def chat_turn(
         llm_user_text = clean_text + f"\n\n{att_header}\n" + "\n".join(att_lines)
     use_ac = False
     clean_focused = focused_context if isinstance(focused_context, dict) else None
+    referenced_tasks: list[dict] = []
+    try:
+        from . import collab
+        ref_items_chat = collab.extract_task_ref_items(clean_text, referenced_task_ids)
+        if ref_items_chat:
+            with store.read() as rdb:
+                referenced_tasks = collab.build_referenced_task_contexts(
+                    rdb,
+                    ref_items_chat,
+                    current_line=target_line,
+                )
+    except Exception:
+        referenced_tasks = []
     is_bot_node_interject = bool(
         clean_ctx == "bot"
         and clean_focused
@@ -1608,11 +1720,105 @@ def chat_turn(
         is_registered_bot and not attachment_ids and _BOT_DAILY_BRIEFING_RE.fullmatch(clean_text)
         and (use_thread_selection or not explicit_pid or active_prov is None)
     )
+    sched_list_re = globals().get("_SCHEDULE_LIST_INTENT_RE")
+    is_schedule_fastpath = bool(
+        not attachment_ids
+        and ((sched_list_re.search(clean_text) if sched_list_re is not None else False) or _SCHEDULE_INTENT_RE.search(clean_text))
+    )
+    has_non_member_focus = bool(
+        clean_focused
+        and str(clean_focused.get("focus_kind") or "").strip().lower() not in ("", "bot_member")
+    )
+    from . import secretary_pulse
+    pulse_intent = (
+        secretary_pulse.classify_workspace_pulse_intent(
+            clean_text,
+            has_attachments=bool(attachment_ids),
+            has_focused_card=has_non_member_focus,
+        )
+        if (is_bot_th and not is_bot_node_interject and not is_daily_briefing and not is_schedule_fastpath)
+        else {"is_pulse": False, "slots": []}
+    )
+    is_legacy_policy_only = bool(
+        pulse_intent.get("is_pulse")
+        and pulse_intent.get("include_policy_lead")
+        and pulse_intent.get("slots") == ["today"]
+        and preferred == "local-deterministic"
+    )
+    is_workspace_pulse = bool(pulse_intent.get("is_pulse") and not is_legacy_policy_only)
+    is_ephemeral_pulse = False
+    pulse_result: dict | None = None
+    if is_workspace_pulse:
+        from . import bot_group
+        with store.tx() as db:
+            member = bot_group.find_member_by_thread(db, thread_id)
+            is_master_member = bool(not member or member.get("is_master"))
+            pulse_line = ("" if is_master_member else str((member or {}).get("line") or "")) or target_line
+            pulse_result = secretary_pulse.execute_workspace_pulse(
+                db,
+                text=clean_text,
+                line=pulse_line,
+                is_master_bot=is_master_member,
+                store_root=store.root,
+            )
+
+    is_light_qa_turn = False
+    cli_light_result: tuple[str, str, str] | None = None
+    if (
+        is_bot_th
+        and not is_bot_node_interject
+        and pulse_result is None
+        and not is_daily_briefing
+        and not is_schedule_fastpath
+        and not attachment_ids
+        and clean_pid != "chat"
+    ):
+        with store.read() as ldb:
+            all_lines_for_qa = rows(ldb, "SELECT id, name FROM lines")
+        lqa_chk = secretary_pulse.classify_light_qa_intent(
+            clean_text,
+            line_rows=all_lines_for_qa,
+            has_attachments=bool(attachment_ids),
+            has_focused_card=has_non_member_focus,
+        )
+        is_light_qa_turn = bool(lqa_chk.get("is_light_qa"))
+        norm_cli = str(cli_agent or "").strip().lower()
+        has_explicit_cli = bool(norm_cli and norm_cli not in ("auto", "chat") and not norm_cli.startswith("model:"))
+        has_direct_api_model = bool(
+            not has_explicit_cli
+            and (
+                (preferred == "provider-direct" and active_prov)
+                or (preferred in ("deepseek-direct", "codex-deepseek") and status.get("deepseek_key_configured"))
+            )
+        )
+        force_cli_stub = bool(cli_qa_runner_fn is not None or (os.getenv("VEECO_LIGHT_QA_STUB_REPLY") or "").strip())
+        if is_light_qa_turn and (force_cli_stub or not has_direct_api_model):
+            cli_light_result = secretary_pulse.run_cli_light_qa_turn(
+                store,
+                user_text=clean_text,
+                history=history,
+                cli_agent=str(cli_agent or "").strip(),
+                model_params=norm_params,
+                cli_runner_fn=cli_qa_runner_fn,
+            )
+
     if is_bot_node_interject:
         actual_runtime = "local-deterministic"
         reply_text, traces, cards = run_local_deterministic_turn(
-            store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids,
+            store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids, referenced_task_ids=referenced_task_ids,
         )
+    elif pulse_result is not None:
+        reply_text = pulse_result["summary_md"]
+        traces = []
+        cards = pulse_result["cards"]
+        actual_runtime = "local-deterministic"
+        is_ephemeral_pulse = bool(pulse_result.get("ephemeral_pulse", True))
+    elif cli_light_result is not None:
+        reply_text, actual_runtime, eff_lqa_model = cli_light_result
+        if eff_lqa_model:
+            chosen_model = eff_lqa_model[:120]
+        traces, cards = [], [{"kind": "light_qa_escalate", "prompt": clean_text, "label": "转为项目任务深入执行"}]
+        live_verified = True
     elif is_daily_briefing:
         from . import bot_group, secretary_prep
         with store.tx() as db:
@@ -1622,24 +1828,54 @@ def chat_turn(
             briefing = secretary_prep.build_on_demand_briefing(db, line=briefing_line)
         reply_text, traces, cards = briefing["summary_md"], [], []
         actual_runtime = "local-deterministic"
+    elif is_schedule_fastpath:
+        actual_runtime = "local-deterministic"
+        reply_text, traces, cards = run_local_deterministic_turn(
+            store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids, referenced_task_ids=referenced_task_ids,
+        )
     elif preferred == "provider-direct" and active_prov:
-        use_ac = providers.is_model_agent_core_enabled(active_prov, norm_params)
+        use_ac = False if is_light_qa_turn else providers.is_model_agent_core_enabled(active_prov, norm_params)
         try:
             reply_text, traces, cards = run_provider_direct_turn(
                 store, target_line, llm_user_text, history, chosen_model, active_prov,
-                effort=norm_params.get("effort", ""),
+                effort=("low" if is_light_qa_turn else norm_params.get("effort", "")),
                 page_context=clean_ctx,
                 thread_id=thread_id,
                 use_agent_core=use_ac,
                 focused_context=clean_focused,
+                referenced_tasks=referenced_tasks,
             )
+            if is_light_qa_turn:
+                cards = list(cards or []) + [{"kind": "light_qa_escalate", "prompt": clean_text, "label": "转为项目任务深入执行"}]
             live_verified = True
         except Problem as exc:
-            fallback_note = f"{active_prov['label']} 调用未通过（{exc}），已自动降级本地确定性编排。\n\n"
-            actual_runtime = "local-deterministic"
-            reply_text, traces, cards = run_local_deterministic_turn(
-                store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids,
-            )
+            if is_light_qa_turn and str(cli_agent or "").strip():
+                cli_fb = secretary_pulse.run_cli_light_qa_turn(
+                    store,
+                    user_text=clean_text,
+                    history=history,
+                    cli_agent=str(cli_agent or "").strip(),
+                    model_params=norm_params,
+                    cli_runner_fn=cli_qa_runner_fn,
+                )
+                if cli_fb is not None:
+                    reply_text, actual_runtime, eff_lqa_model = cli_fb
+                    if eff_lqa_model:
+                        chosen_model = eff_lqa_model[:120]
+                    traces, cards = [], [{"kind": "light_qa_escalate", "prompt": clean_text, "label": "转为项目任务深入执行"}]
+                    live_verified = True
+                else:
+                    fallback_note = f"{active_prov['label']} 调用未通过（{exc}），已自动降级本地确定性编排。\n\n"
+                    actual_runtime = "local-deterministic"
+                    reply_text, traces, cards = run_local_deterministic_turn(
+                        store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids, referenced_task_ids=referenced_task_ids,
+                    )
+            else:
+                fallback_note = f"{active_prov['label']} 调用未通过（{exc}），已自动降级本地确定性编排。\n\n"
+                actual_runtime = "local-deterministic"
+                reply_text, traces, cards = run_local_deterministic_turn(
+                    store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids, referenced_task_ids=referenced_task_ids,
+                )
     elif preferred == "codex-deepseek":
         codex_text = llm_user_text
         if clean_ctx == "bot":
@@ -1658,8 +1894,18 @@ def chat_turn(
                 fc_prefix = bot_hub.format_focused_context_block(clean_focused)
                 if fc_prefix:
                     prefixes.append(fc_prefix)
+            if referenced_tasks:
+                from . import collab as _collab_cx
+                ref_cx = _collab_cx.format_referenced_tasks_prompt_block(referenced_tasks)
+                if ref_cx:
+                    prefixes.append(ref_cx + "\n")
             if prefixes:
                 codex_text = "".join(prefixes) + llm_user_text
+        elif referenced_tasks:
+            from . import collab as _collab_cx
+            ref_cx = _collab_cx.format_referenced_tasks_prompt_block(referenced_tasks)
+            if ref_cx:
+                codex_text = ref_cx + "\n" + llm_user_text
         try:
             reply_text, traces, cards = run_codex_deepseek_turn(store, target_line, codex_text, history, chosen_model)
             live_verified = True
@@ -1668,19 +1914,19 @@ def chat_turn(
                 fallback_note = f"Codex CLI 调用未通过（{exc}），已自动切换 DeepSeek 直连工具引擎。\n\n"
                 actual_runtime = "deepseek-direct"
                 reply_text, traces, cards = run_deepseek_direct_turn(
-                    store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused,
+                    store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, referenced_tasks=referenced_tasks,
                 )
                 live_verified = True
             else:
                 raise
     elif preferred == "deepseek-direct":
         reply_text, traces, cards = run_deepseek_direct_turn(
-            store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused,
+            store, target_line, llm_user_text, history, chosen_model, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, referenced_tasks=referenced_tasks,
         )
         live_verified = True
     else:
         reply_text, traces, cards = run_local_deterministic_turn(
-            store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids,
+            store, target_line, llm_user_text, history, page_context=clean_ctx, thread_id=thread_id, focused_context=clean_focused, attachment_ids=attachment_ids, referenced_task_ids=referenced_task_ids,
         )
 
     if fallback_note:
@@ -1720,7 +1966,7 @@ def chat_turn(
                 work_tracks.auto_sync_entity(db, "thread", thread_id, store_root=store.root)
             except Exception:
                 pass
-        if is_bot_th and not is_daily_briefing:
+        if is_bot_th and not is_daily_briefing and not is_ephemeral_pulse:
             try:
                 from . import bot_group
                 bot_group.record_turn_context_sync(

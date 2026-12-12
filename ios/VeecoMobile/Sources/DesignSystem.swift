@@ -1,4 +1,5 @@
 import AVKit
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -1030,6 +1031,9 @@ private struct InitialBottomScrollAnchorModifier: ViewModifier {
 final class RemoteImageCache {
     static let shared = RemoteImageCache()
     private let cache = NSCache<NSString, UIImage>()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var generation: UInt64 = 0
+    private nonisolated static let maxDiskBytes: Int = 64 * 1024 * 1024
 
     private init() {
         cache.countLimit = 120
@@ -1043,6 +1047,116 @@ final class RemoteImageCache {
     func set(_ image: UIImage, for key: String) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func loadImage(path: String, api: VeecoAPIClient) async -> UIImage? {
+        if let mem = image(for: path) {
+            return mem
+        }
+        let gen = generation
+        if let existing = inFlight[path] {
+            return await existing.value
+        }
+        let task = Task<UIImage?, Never> {
+            let diskImg = await Task.detached(priority: .userInitiated) {
+                Self.readAndDecodeFromDisk(for: path)
+            }.value
+            if let diskImg {
+                return diskImg
+            }
+            guard let data = try? await api.fetchAuthenticatedData(path: path),
+                  !Task.isCancelled else {
+                return nil
+            }
+            return await Task.detached(priority: .userInitiated) {
+                guard let raw = UIImage(data: data) else { return nil }
+                let decoded = raw.preparingForDisplay() ?? raw
+                Self.writeToDiskAndPrune(data: data, for: path)
+                return decoded
+            }.value
+        }
+        inFlight[path] = task
+        let result = await task.value
+        guard generation == gen else { return nil }
+        inFlight.removeValue(forKey: path)
+        if let result {
+            set(result, for: path)
+        }
+        return result
+    }
+
+    func clearAll() {
+        generation &+= 1
+        cache.removeAllObjects()
+        for task in inFlight.values {
+            task.cancel()
+        }
+        inFlight.removeAll()
+        Task.detached(priority: .utility) {
+            if let dir = Self.diskCacheDirURL {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+    }
+
+    private nonisolated static var diskCacheDirURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("veeco-img-cache", isDirectory: true)
+    }
+
+    private nonisolated static func diskFileURL(for key: String) -> URL? {
+        guard let dir = diskCacheDirURL else { return nil }
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(hex)
+    }
+
+    private nonisolated static func readAndDecodeFromDisk(for key: String) -> UIImage? {
+        guard let fileURL = diskFileURL(for: key),
+              let data = try? Data(contentsOf: fileURL),
+              let raw = UIImage(data: data) else {
+            return nil
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
+        return raw.preparingForDisplay() ?? raw
+    }
+
+    private nonisolated static func writeToDiskAndPrune(data: Data, for key: String) {
+        guard data.count <= 24 * 1024 * 1024,
+              let dir = diskCacheDirURL,
+              let fileURL = diskFileURL(for: key) else {
+            return
+        }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: [.atomic])
+        pruneDiskCacheIfNeeded(in: dir)
+    }
+
+    private nonisolated static func pruneDiskCacheIfNeeded(in dir: URL) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+            return
+        }
+        var items: [(url: URL, size: Int, mtime: Date)] = []
+        var total = 0
+        for url in urls {
+            guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true else { continue }
+            let sz = vals.fileSize ?? 0
+            let mtime = vals.contentModificationDate ?? .distantPast
+            total += sz
+            items.append((url, sz, mtime))
+        }
+        guard total > maxDiskBytes else { return }
+        let target = Int(Double(maxDiskBytes) * 0.75)
+        items.sort { $0.mtime < $1.mtime }
+        for item in items {
+            if total <= target { break }
+            try? fm.removeItem(at: item.url)
+            total -= item.size
+        }
     }
 }
 
@@ -1081,15 +1195,9 @@ struct AuthenticatedRemoteImage: View {
                 return
             }
             failed = false
-            do {
-                let data = try await store.api.fetchAuthenticatedData(path: path)
-                if let img = UIImage(data: data) {
-                    RemoteImageCache.shared.set(img, for: path)
-                    uiImage = img
-                } else {
-                    failed = true
-                }
-            } catch {
+            if let img = await RemoteImageCache.shared.loadImage(path: path, api: store.api) {
+                uiImage = img
+            } else if !Task.isCancelled {
                 failed = true
             }
         }
@@ -1443,16 +1551,10 @@ private struct GalleryPageContentView: View {
                 return
             }
             failed = false
-            do {
-                let data = try await store.api.fetchAuthenticatedData(path: item.path)
-                if let img = UIImage(data: data) {
-                    RemoteImageCache.shared.set(img, for: item.path)
-                    uiImage = img
-                    onImageLoaded(img)
-                } else {
-                    failed = true
-                }
-            } catch {
+            if let img = await RemoteImageCache.shared.loadImage(path: item.path, api: store.api) {
+                uiImage = img
+                onImageLoaded(img)
+            } else if !Task.isCancelled {
                 failed = true
             }
         }
@@ -1783,10 +1885,7 @@ struct ImageGalleryLightbox: View {
             for path in pathsToLoad {
                 guard !Task.isCancelled else { break }
                 if RemoteImageCache.shared.image(for: path) != nil { continue }
-                if let data = try? await api.fetchAuthenticatedData(path: path),
-                   let img = UIImage(data: data) {
-                    RemoteImageCache.shared.set(img, for: path)
-                }
+                _ = await RemoteImageCache.shared.loadImage(path: path, api: api)
             }
         }
     }

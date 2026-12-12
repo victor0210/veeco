@@ -24,11 +24,11 @@ const CTX_AGENT_PRESETS={
     ],
   },
   projects:{
-    label:'目标助手',
-    placeholder:'输入想达成的目标…',
+    label:'专项助手',
+    placeholder:'输入需持续跟进与验收的专项…',
     chips:[
-      {label:'设定长期目标',text:'设定一个目标：本周完成核心页面体验优化并补齐回归测试'},
-      {label:'安排周复盘',text:'每周五下午 5 点汇总本周目标进度'},
+      {label:'发起专项',text:'发起一个专项：本周完成核心页面体验优化并补齐回归测试'},
+      {label:'安排周复盘',text:'每周五下午 5 点汇总本周专项进度'},
     ],
   },
   schedules:{
@@ -49,31 +49,209 @@ const CTX_AGENT_PRESETS={
   },
 };
 
-function formatKbMentionsHtml(rawText, { mode = 'pill' } = {}){
+const _COMPOSER_PULSE_SLASH_CMDS=new Set(['goals','risk','risks','today','agenda','projects','pulse']);
+const _COMPOSER_FALLBACK_SLASH_CMDS=['queue','steer','plan','goal','schedule','ask','review','compact','stop'];
+
+function _resolveComposerBuiltinSlashSet(){
+  const set=new Set(_COMPOSER_PULSE_SLASH_CMDS);
+  const defs=(typeof AP_SLASH_COMMANDS!=='undefined'&&Array.isArray(AP_SLASH_COMMANDS))?AP_SLASH_COMMANDS:null;
+  if(defs){
+    for(const c of defs){
+      const nm=String(c?.name||'').trim().toLowerCase();
+      if(nm)set.add(nm);
+    }
+  }else{
+    for(const nm of _COMPOSER_FALLBACK_SLASH_CMDS)set.add(nm);
+  }
+  return set;
+}
+
+function _resolveComposerSkillSlugSet(lineId,{includeAllLines=false}={}){
+  const set=new Set();
+  const cleanLine=String(lineId||'').trim();
+  if(typeof skillsState!=='undefined'&&skillsState){
+    if(Array.isArray(skillsState.items)){
+      for(const it of skillsState.items){
+        if(!it||it.enabled===false||it.broken)continue;
+        const slug=String(it.slug||'').trim().toLowerCase();
+        if(!slug)continue;
+        if(includeAllLines||it.scope==='global'||(it.scope==='project'&&(!cleanLine||it.line===cleanLine))){
+          set.add(slug);
+        }
+      }
+    }
+    if(Array.isArray(skillsState.recent)){
+      for(const r of skillsState.recent){
+        const slug=String(r?.slug||'').trim().toLowerCase();
+        if(slug)set.add(slug);
+      }
+    }
+  }
+  return set;
+}
+
+function _resolveLineIdForComposerEl(el){
+  if(!el)return (typeof line!=='undefined'&&line)?String(line):'';
+  const id=el.id||'';
+  const form=el.closest?.('form');
+  if(id==='todoDispatchInput'||id==='ceoDispatchInput'){
+    return String(form?.querySelector?.('[name="line"]')?.value||(typeof line!=='undefined'&&line)||'');
+  }
+  if(id==='agentInput'){
+    if(form?.dataset?.botComposer==='1'&&typeof botState!=='undefined'&&botState?.dispatchLine)return String(botState.dispatchLine);
+    if(typeof activeThread!=='undefined'&&activeThread?.line)return String(activeThread.line);
+    return (typeof line!=='undefined'&&line)?String(line):'';
+  }
+  if(id==='sessionFollowupInput')return String(form?.dataset?.originLine||(typeof line!=='undefined'&&line)||'');
+  if(id==='officeBriefingReplyInput'||id==='officeComposerInput')return String(form?.dataset?.taskLine||(typeof line!=='undefined'&&line)||'');
+  if(id==='officeOmniInput'&&typeof selectedOmniLine==='function')return String(selectedOmniLine()||'');
+  if(id==='mcComposeInput'&&typeof mobileCodexState!=='undefined'&&mobileCodexState?.compose?.line)return String(mobileCodexState.compose.line);
+  return (typeof line!=='undefined'&&line)?String(line):'';
+}
+
+function _collectComposerKeywordSpans(rawText, { mode = 'pill', atStart = true, lineId = '' } = {}){
   const text=String(rawText||'');
-  const sources=(data?.knowledge_sources||[])
-    .filter(s=>s&&String(s.name||'').trim()&&(mode==='pill'||s.enabled))
-    .map(s=>String(s.name).trim());
-  const uniqueNames=Array.from(new Set(sources)).sort((a,b)=>b.length-a.length);
-  const trail=mode==='backdrop'&&text.endsWith('\n')?'\u200b':'';
-  if(!text||!uniqueNames.length||!text.includes('@'))return esc(text)+trail;
+  if(!text||(!text.includes('/')&&!text.includes('@')&&!text.includes('#')))return [];
+  const spans=[];
   const escRe=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  const re=new RegExp(`@(?:${uniqueNames.map(escRe).join('|')})(?![A-Za-z0-9_])`,'gi');
+
+  if(text.includes('/')){
+    const builtinSet=_resolveComposerBuiltinSlashSet();
+    if(atStart!==false){
+      const leadM=text.match(/^(\s*)(\/([A-Za-z][A-Za-z0-9_-]*))(?=$|\s|[\u4e00-\u9fa5，,。：:；;！!？?）)\]】])/);
+      if(leadM){
+        const cmdName=leadM[3].toLowerCase();
+        if(builtinSet.has(cmdName)){
+          const start=leadM[1].length;
+          spans.push({start,end:start+leadM[2].length,tone:cmdName==='stop'?'is-slash-danger':'is-slash-cmd'});
+        }
+      }
+    }
+    const skillSet=_resolveComposerSkillSlugSet(lineId,{includeAllLines:mode==='pill'});
+    if(skillSet.size>0){
+      const skRe=/(^|[\s(（\[【])(\/([A-Za-z0-9][A-Za-z0-9_-]{0,63}))(?![A-Za-z0-9_\/-])/g;
+      let m;
+      while((m=skRe.exec(text))!==null){
+        const slug=m[3].toLowerCase();
+        if(!builtinSet.has(slug)&&skillSet.has(slug)){
+          const start=m.index+m[1].length;
+          spans.push({start,end:start+m[2].length,tone:'is-slash-skill'});
+        }
+      }
+    }
+  }
+
+  if(text.includes('@')){
+    const sources=((typeof data!=='undefined'&&data?.knowledge_sources)||[])
+      .filter(s=>s&&String(s.name||'').trim()&&(mode==='pill'||s.enabled))
+      .map(s=>String(s.name).trim());
+    const uniqueNames=Array.from(new Set(sources)).sort((a,b)=>b.length-a.length);
+    if(uniqueNames.length){
+      const kbRe=new RegExp(`@(?:${uniqueNames.map(escRe).join('|')})(?![A-Za-z0-9_])`,'gi');
+      let m;
+      while((m=kbRe.exec(text))!==null){
+        const start=m.index;
+        if(start>0&&/[A-Za-z0-9._%+-]/.test(text[start-1]))continue;
+        spans.push({start,end:start+m[0].length,tone:'is-kb-mention'});
+      }
+    }
+    const atTaskRe=/@任务「[^」\r\n]{1,120}」/g;
+    let tm;
+    while((tm=atTaskRe.exec(text))!==null){
+      const start=tm.index;
+      if(start>0&&/[A-Za-z0-9._%+-]/.test(text[start-1]))continue;
+      spans.push({start,end:start+tm[0].length,tone:'is-task-ref'});
+    }
+    const atFileRe=/(^|[\s(（\[【，,。：:])(@(?:[A-Za-z0-9_.\-\u4e00-\u9fa5]+(?:\/[A-Za-z0-9_.\-\u4e00-\u9fa5]+)+\/?|(?:Makefile|Dockerfile|AGENTS\.md|CLAUDE\.md|README(?:\.[A-Za-z0-9_-]+)?\.md|VERSION|LICENSE)(?![A-Za-z0-9_.-])|[A-Za-z0-9_.\-\u4e00-\u9fa5]+\.(?:py|js|mjs|cjs|ts|tsx|jsx|css|scss|less|html|htm|md|mdx|txt|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|sh|bash|zsh|sql|swift|kt|kts|go|rs|java|c|cc|cpp|h|hpp|rb|php|vue|svelte|astro|xml|svg|pdf|png|jpe?g|webp|gif)(?![A-Za-z0-9_.-])))/g;
+    let fm;
+    while((fm=atFileRe.exec(text))!==null){
+      const start=fm.index+fm[1].length;
+      spans.push({start,end:start+fm[2].length,tone:'is-at-file'});
+    }
+  }
+
+  if(text.includes('#')){
+    const hashTaskRe=/(^|[\s(（\[【，,。：:])(#task\d+)\b/gi;
+    let hm;
+    while((hm=hashTaskRe.exec(text))!==null){
+      const start=hm.index+hm[1].length;
+      spans.push({start,end:start+hm[2].length,tone:'is-task-ref'});
+    }
+  }
+
+  if(!spans.length)return [];
+  spans.sort((a,b)=>a.start-b.start||(b.end-b.start)-(a.end-a.start));
+  const merged=[];
+  let cursor=0;
+  for(const sp of spans){
+    if(sp.start<cursor)continue;
+    merged.push(sp);
+    cursor=sp.end;
+  }
+  return merged;
+}
+
+function formatKbMentionsHtml(rawText, { mode = 'pill', atStart = true, lineId = '' } = {}){
+  const text=String(rawText||'');
+  const trail=mode==='backdrop'&&text.endsWith('\n')?'\u200b':'';
+  const merged=_collectComposerKeywordSpans(text,{mode,atStart,lineId});
+  if(!merged.length)return esc(text)+trail;
+
   const tag=mode==='backdrop'?'mark':'span';
   const cls=mode==='backdrop'?'kb-mention-hl':'kb-mention-pill';
   let out='';
   let last=0;
-  let m;
-  while((m=re.exec(text))!==null){
-    const start=m.index;
-    if(start>0&&/[A-Za-z0-9._%+-]/.test(text[start-1]))continue;
-    const mention=m[0];
-    out+=esc(text.slice(last,start));
-    out+=`<${tag} class="${cls}">${esc(mention)}</${tag}>`;
-    last=start+mention.length;
+  for(let i=0;i<merged.length;i++){
+    const sp=merged[i];
+    const tokText=text.slice(sp.start,sp.end);
+    const escTok=esc(tokText);
+    out+=esc(text.slice(last,sp.start));
+    let extraCls=sp.tone?(' '+sp.tone):'';
+    let dataAttr='';
+    if(mode==='backdrop'){
+      const prev=i>0?merged[i-1]:null;
+      const next=i+1<merged.length?merged[i+1]:null;
+      const chBefore=sp.start>0?text[sp.start-1]:'';
+      const chAfter=sp.end<text.length?text[sp.end]:'';
+      if(!chBefore||chBefore==='\n'||(sp.start>=2&&chBefore===' '&&text[sp.start-2]===' '))extraCls+=' is-open-left';
+      else if(prev&&sp.start-prev.end===1&&text[prev.end]===' ')extraCls+=' is-adj-left';
+      else if(chBefore!==' '&&chBefore!=='\t')extraCls+=' is-tight-left';
+      if(!chAfter||chAfter==='\n')extraCls+=' is-open-right';
+      else if(next&&next.start-sp.end===1&&text[sp.end]===' ')extraCls+=' is-adj-right';
+      else if(chAfter!==' '&&chAfter!=='\t')extraCls+=' is-tight-right';
+      if(tokText.length>40)extraCls+=' is-wrap-long';
+      else dataAttr=` data-hl="${escTok}"`;
+    }
+    out+=`<${tag} class="${cls}${extraCls}"${dataAttr}>${escTok}</${tag}>`;
+    last=sp.end;
   }
   out+=esc(text.slice(last));
   return out+trail;
+}
+
+function _syncComposerCaretSolidState(el,spansOpt){
+  const wrap=el?.closest?.('.kb-mention-wrap');
+  if(!wrap)return;
+  if(!wrap.classList.contains('has-kw-hl')){
+    wrap.classList.remove('is-caret-on-solid');
+    return;
+  }
+  const s=typeof el.selectionStart==='number'?el.selectionStart:-1;
+  const e=typeof el.selectionEnd==='number'?el.selectionEnd:-1;
+  if(s<0||s!==e){
+    wrap.classList.remove('is-caret-on-solid');
+    return;
+  }
+  const spans=Array.isArray(spansOpt)?spansOpt:_collectComposerKeywordSpans(el.value||'',{mode:'backdrop',lineId:_resolveLineIdForComposerEl(el)});
+  const onSolid=spans.some(sp=>{
+    if(!((s>sp.start||sp.start===0)&&s<=sp.end))return false;
+    if(sp.tone==='is-at-file'||sp.tone==='is-task-ref'){
+      const isDark=typeof document!=='undefined'&&(document.documentElement?.dataset?.theme==='dark'||Boolean(el.closest?.('.skin-codex,.theme-atc,.skin-dark,.skin-midnight')));
+      return isDark;
+    }
+    return true;
+  });
+  wrap.classList.toggle('is-caret-on-solid',onSolid);
 }
 
 function syncKbMentionBackdrop(el){
@@ -81,7 +259,18 @@ function syncKbMentionBackdrop(el){
   const wrap=el.closest?.('.kb-mention-wrap');
   const backdrop=wrap?.querySelector?.('.kb-mention-backdrop');
   if(!backdrop)return;
-  backdrop.innerHTML=formatKbMentionsHtml(el.value||'',{mode:'backdrop'});
+  const lineId=_resolveLineIdForComposerEl(el);
+  const val=el.value||'';
+  const html=formatKbMentionsHtml(val,{mode:'backdrop',lineId});
+  backdrop.innerHTML=html;
+  const hasHl=html.includes('kb-mention-hl');
+  wrap.classList.toggle('has-kw-hl',hasHl);
+  _syncComposerCaretSolidState(el);
+  if(el.clientWidth>0&&el.offsetWidth>el.clientWidth+1){
+    backdrop.style.width=`${el.clientWidth}px`;
+  }else if(backdrop.style.width){
+    backdrop.style.width='';
+  }
   backdrop.scrollTop=el.scrollTop||0;
   backdrop.scrollLeft=el.scrollLeft||0;
 }
@@ -176,15 +365,15 @@ function renderProposalCard(kind, pid){
 
   if(kind==='goal_proposal'){
     if(st==='confirmed'){
-      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已立项并启动推进','ok')}</div><div class="row"><h3>${esc(p.title||'新目标')}</h3><div class="actions">${prop.result_id?button('打开目标详情','goaldetail',prop.result_id,'btn-ghost btn-sm'):button('前往目标页','page','projects','btn-ghost btn-sm')}</div></div></article>`;
+      return `<article class="card inline-settled proposal-card"><div class="row">${org(p.line||prop.line)}${pill('✓ 已立项并启动推进','ok')}</div><div class="row"><h3>${esc(p.title||'新专项')}</h3><div class="actions">${prop.result_id?button('打开专项详情','goaldetail',prop.result_id,'btn-ghost btn-sm'):button('前往专项页','page','projects','btn-ghost btn-sm')}</div></div></article>`;
     }
     if(st==='dismissed'){
-      return `<div class="inline-retired">${pill('已取消该目标立项提案','muted')}</div>`;
+      return `<div class="inline-retired">${pill('已取消该专项立项提案','muted')}</div>`;
     }
     const ms=Array.isArray(p.milestones)?p.milestones.slice(0,3):[];
     return `<article class="card proposal-card is-goal" data-proposal-id="${esc(pid)}">
-      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('长期目标','run')}<span class="chip">${ms.length} 个里程碑</span></div></div>
-      <h3>${esc(p.title||'新建目标')}</h3>
+      <div class="row"><div class="marks">${org(p.line||prop.line)}${pill('专项','run')}<span class="chip">${ms.length} 个里程碑</span></div></div>
+      <h3>${esc(p.title||'发起专项')}</h3>
       ${p.summary?`<p class="hint">${esc(p.summary)}</p>`:''}
       ${ms.length?`<ul class="proposal-ms-list">${ms.map((m,i)=>`<li><span class="mono">M${i+1}</span><span>${esc(m.title||'')}</span></li>`).join('')}</ul>`:''}
       <div class="actions">
@@ -328,7 +517,7 @@ function renderBotInlineTaskCard(t, opts = {}){
       <div class="marks">${org(t.line)}${pill(stLabel,tone)}${isActive?'<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>':''}</div>
       <span class="bot-card-time">${t.updated?time(t.updated):''}</span>
     </div>
-    <h3 class="bot-inline-task-title">${esc(t.title)}</h3>
+    <h3 class="bot-inline-task-title">${esc(_agDisplayTaskTitle(t))}</h3>
     ${stepsHtml}
     ${(!isDone&&t.reason&&!['agent_question','plan_confirm'].includes(t.reason))?`<p class="${exc?'warn-note':'hint'}">${esc(t.reason)}</p>`:''}
     ${delivHtml}
@@ -340,6 +529,13 @@ function renderBotInlineTaskCard(t, opts = {}){
           :`${button('右栏查看','canvas',t.id,'desktop-only btn-sm subtle')}${button('打开完整会话','session','task:'+t.id,'btn-sm subtle')}`)}
     </div>
   </article>`;
+}
+
+function _agDisplayTaskTitle(item, fallback = ''){
+  const raw = String(fallback || item?.title || '').trim();
+  if (!raw) return '';
+  if (typeof resolveMatterDisplayTitle === 'function') return resolveMatterDisplayTitle(item, raw);
+  return raw;
 }
 
 function renderInlineCard(card){
@@ -354,7 +550,7 @@ function renderInlineCard(card){
       if(inBot||card.kind==='bot_task'){
         return `<article class="card bot-inline-task-card is-cand" data-inline-candidate="${esc(c.id)}">
           <div class="bot-inline-task-head"><div class="marks">${org(c.line)}${pill('待你 1 键确认','warn')}</div><span class="bot-card-time">${c.created?time(c.created):''}</span></div>
-          <h3 class="bot-inline-task-title">${esc(c.title)}</h3>
+          <h3 class="bot-inline-task-title">${esc(_agDisplayTaskTitle(c))}</h3>
           ${c.body&&c.body!==c.title?`<p class="hint">${esc(String(c.body).slice(0,220))}</p>`:''}
           <div class="bot-card-actions">
             <button type="button" class="btn-sm primary" data-cmd="botconfirmcand" data-key="${esc(c.id)}" data-ver="${esc(c.version||1)}">1 键确认启动</button>
@@ -372,7 +568,7 @@ function renderInlineCard(card){
       }
       const tone=t.status==='done'?'ok':t.status==='blocked'?'warn':'run';
       const doneLbl=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已交付';
-      return `<article class="card inline-settled"><div class="row">${org(t.line)}${pill(t.status==='done'?doneLbl:'✓ 已确认并派工',tone)}</div><div class="row"><h3>${esc(t.title)}</h3><div class="actions">${button(t.status==='done'?'查看详情':'查看进度','session','task:'+t.id,'btn-ghost')}${button('右栏查看','canvas',t.id,'desktop-only textlink')}</div></div></article>`;
+      return `<article class="card inline-settled"><div class="row">${org(t.line)}${pill(t.status==='done'?doneLbl:'✓ 已确认并派工',tone)}</div><div class="row"><h3>${esc(_agDisplayTaskTitle(t))}</h3><div class="actions">${button(t.status==='done'?'查看详情':'查看进度','session','task:'+t.id,'btn-ghost')}${button('右栏查看','canvas',t.id,'desktop-only textlink')}</div></div></article>`;
     }
     return `<div class="inline-retired">${pill('该候选已忽略或已更新','muted')}</div>`;
   }
@@ -385,12 +581,12 @@ function renderInlineCard(card){
       const isInfo=typeof isInfoSummaryTask==='function'&&isInfoSummaryTask(t);
       const sum=isInfo&&typeof extractTaskSummaryFallback==='function'?extractTaskSummaryFallback(t):null;
       const descText=(isInfo&&sum&&sum.headline)?sum.headline:'已归档至当前组织线工作台，附带完整过程记录与 SHA-256 凭证。';
-      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill(doneLbl,'ok')}</div><h3>${esc(t.title)}</h3><p class="hint">${esc(descText)}</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('查看详情','session','task:'+t.id,'primary')}</div></article>`;
+      return `<article class="focus-stage inline-deliverable"><div class="row">${org(t.line)}${pill(doneLbl,'ok')}</div><h3>${esc(_agDisplayTaskTitle(t))}</h3><p class="hint">${esc(descText)}</p><div class="actions">${button('右栏预览','canvas',t.id,'desktop-only')}${button('查看详情','session','task:'+t.id,'primary')}</div></article>`;
     }
     const exc=t.status==='blocked';
     const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
     const curLbl=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t):(statuses[t.status]||t.status);
-    return `<article class="focus-stage inline-task"><div class="row">${org(t.line)}${pill(curLbl,exc?'warn':'run')}</div><h3>${esc(t.title)}</h3>
+    return `<article class="focus-stage inline-task"><div class="row">${org(t.line)}${pill(curLbl,exc?'warn':'run')}</div><h3>${esc(_agDisplayTaskTitle(t))}</h3>
       <div class="pipeline-4">${steps.map((s,i)=>`<div class="pipe-box ${i<t.stage?'done':i===t.stage?(exc?'halt':'current-stage'):''}"><small>阶段 ${i+1}</small><strong>${esc(s)}</strong></div>`).join('')}</div>
       ${t.reason?`<p class="${exc?'warn-note':'hint'}">${esc(t.reason)}</p>`:''}
       <div class="actions">${button('右栏详情','canvas',t.id,'desktop-only')}${button(exc?'查看并处理例外 →':'查看执行与控制','task',t.id,exc?'btn-warn':'')}</div></article>`;
@@ -407,10 +603,13 @@ function renderMessage(msg, idx, latestCardIdx, allMsgs = null){
     const attHtml=userAtts.length?renderCfAttachments(userAtts):'';
     const parsed=typeof parseUiAnnotationsFromText==='function'?parseUiAnnotationsFromText(msg.content||''):{cleanText:msg.content||'',payload:null};
     const annHtml=parsed.payload&&typeof renderUiAnnotationsCardHtml==='function'?renderUiAnnotationsCardHtml(parsed.payload):'';
-    const ctxParsed=typeof parseComposerCtxFromText==='function'?parseComposerCtxFromText(parsed.cleanText):{cleanText:parsed.cleanText,folders:[],browsers:[]};
-    const ctxHtml=typeof renderCfContextCardsHtml==='function'?renderCfContextCardsHtml(ctxParsed.folders,ctxParsed.browsers):'';
+    const ctxParsed=typeof parseComposerCtxFromText==='function'?parseComposerCtxFromText(parsed.cleanText):{cleanText:parsed.cleanText,folders:[],browsers:[],taskRefs:[]};
+    const ctxHtml=typeof renderCfContextCardsHtml==='function'?renderCfContextCardsHtml(ctxParsed.folders,ctxParsed.browsers,ctxParsed.taskRefs):'';
     const visibleText=(typeof isAutoAttachmentPlaceholder==='function'&&isAutoAttachmentPlaceholder(ctxParsed.cleanText,userAtts))?'':ctxParsed.cleanText;
-    const bubbleHtml=visibleText?`<div class="msg-bubble-user">${formatKbMentionsHtml(visibleText,{mode:'pill'})}</div>`:'';
+    const bubbleBody=visibleText
+      ?(typeof formatUserTextWithTaskRefs==='function'?formatUserTextWithTaskRefs(visibleText,ctxParsed.taskRefs):formatKbMentionsHtml(visibleText,{mode:'pill'}))
+      :'';
+    const bubbleHtml=bubbleBody?`<div class="msg-bubble-user">${bubbleBody}</div>`:'';
     return `<div class="msg-row msg-user" data-turn-anchor="chat-u-${idx}" data-msg-id="${esc(msg.id||'')}">${attHtml}${ctxHtml}${annHtml}${bubbleHtml}</div>`;
   }
   const tools=Array.isArray(msg.tools)?msg.tools:[];
@@ -465,7 +664,7 @@ function renderContextualCanvas(){
   const steps=typeof taskPhases==='function'?taskPhases(t):(data.flows[t.flow]||[]);
   return `<aside class="agent-canvas" aria-label="右侧预览画布">
     <div class="canvas-head">
-      <div><div class="marks">${org(t.line)} ${pill(typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t):(statuses[t.status]||t.status),delivery?'ok':exc?'warn':'run')}</div><h3>${esc(t.title)}</h3></div>
+      <div><div class="marks">${org(t.line)} ${pill(typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t):(statuses[t.status]||t.status),delivery?'ok':exc?'warn':'run')}</div><h3>${esc(_agDisplayTaskTitle(t))}</h3></div>
       <button type="button" class="btn-ghost btn-sm" data-cmd="closecanvas" aria-label="收起画布">×</button>
     </div>
     <div class="canvas-body">
@@ -525,7 +724,7 @@ function renderStandardAgentComposerHtml(opts = {}){
   const g=opts.groupsObj||groups();
   const ac=data.agent_core||{};
   const thread=opts.thread||{title:(isBot?'Veeco Bot':(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话')),line:isBot?'':line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
-  const isDraftNew=Boolean(thread.isDraft||!thread.id);
+  const isDraftNew=!isBot&&Boolean(thread.isDraft||!thread.id);
   const draftAgent=thread.execAgent||'auto';
   const draftMode=thread.execMode||'turbo';
   const draftEnv=thread.execEnv||'local';
@@ -601,7 +800,7 @@ function renderStandardAgentComposerHtml(opts = {}){
   const projDef=(curLine&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(curLine):null;
   const isTempOverride=Boolean(projDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curExecAgent,curExecParams,projDef.agent,projDef.params));
   const execPickerTitle=botExecKey
-    ?(resolvedExec.turn?'模型与 Agent · 仅本轮':(resolvedExec.saved?'模型与 Agent · Bot 默认':'模型与 Agent · 跟随工作台'))
+    ?(resolvedExec.turn?'模型 · 当前对话':(resolvedExec.quickRule?'模型 · Bot 快答':(resolvedExec.saved?'模型 · Bot 默认':'模型 · 跟随工作台')))
     :projDef
     ?(isTempOverride
       ?`本次临时切换（${projDef.lineName} 默认：${typeof formatExecCascadeTrigger==='function'?formatExecCascadeTrigger(projDef.agent,projDef.params,{compact:true}).label:projDef.agent}）`
@@ -629,8 +828,8 @@ function renderStandardAgentComposerHtml(opts = {}){
     ?renderChatBranchTrigger({lineId:curLine,inline:true})
     :'';
   const draftScopeKey=typeof resolveActiveAgentDraftScope==='function'
-    ?resolveActiveAgentDraftScope({isBot,thread,isDraft:isDraftNew,line:curLine,matterId:opts.matterId||''})
-    :(isBot?('bot:'+(opts.matterId?('matter:'+opts.matterId):'global')):(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||''))));
+    ?resolveActiveAgentDraftScope({isBot,thread,isDraft:isDraftNew,line:curLine,matterId:opts.matterId||'',mode:opts.composerMode||'',botId:opts.botId||''})
+    :(isBot?(opts.composerMode==='rules'?'bot:rules':('bot:'+(opts.matterId?('matter:'+opts.matterId):'global'))):(isDraftNew?('draft:'+(thread.line||'__global__')):('thread:'+(thread.id||''))));
   const savedScopedDraft=(!isDraftNew&&typeof loadAgentScopeDraft==='function')?loadAgentScopeDraft(draftScopeKey):'';
   const draftVal=isDraftNew
     ?String(thread.draftText||'')
@@ -645,16 +844,17 @@ function renderStandardAgentComposerHtml(opts = {}){
     const inlineChipHtml=opts.inlineFocusChipHtml||'';
     const attStripHtml=typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:false}):'';
     const initMultiline=draftVal.includes('\n');
+    const hasExecOverride=Boolean(botExecKey?(resolvedExec.turn||resolvedExec.saved):isTempOverride);
     return `<div class="composer-shell is-pill-variant">
       ${aboveChipHtml?`<div class="bot-pill-above-row">${aboveChipHtml}</div>`:''}
       <form id="agentForm" class="composer-box bot-pill-box${initMultiline?' is-multiline':''}" data-bot-composer="${isBot?'1':'0'}" data-bot-exec-key="${esc(botExecKey)}">
         ${attStripHtml}
         <div class="bot-pill-row">
           <input id="agentImageFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT==='string'?CHAT_FILE_ACCEPT:'image/*')}" multiple hidden>
-          <button type="button" class="bot-pill-plus-btn" data-cmd="agentplus" data-tip="添加附件或引用" data-tip-pos="top" aria-label="添加上下文" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}</button>
+          <button type="button" class="bot-pill-plus-btn${hasExecOverride?' has-exec-override':''}" data-cmd="agentplus" data-tip="添加附件或引用" data-tip-pos="top" aria-label="添加上下文或切换执行引擎" aria-haspopup="menu" aria-expanded="false">${ICONS.plus}${hasExecOverride?'<i class="bot-plus-override-pip" aria-hidden="true"></i>':''}</button>
           ${inlineChipHtml}
           <div class="kb-mention-wrap bot-pill-input-wrap">
-            <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop'})}</div>
+            <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop',lineId:curLine})}</div>
             <textarea id="agentInput" name="message" rows="1" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="给 Veeco Bot 发消息">${esc(draftVal)}</textarea>
           </div>
           <div class="bot-pill-actions">
@@ -695,7 +895,7 @@ function renderStandardAgentComposerHtml(opts = {}){
     <form id="agentForm" class="composer-box" data-bot-composer="${isBot?'1':'0'}">
       ${typeof renderComposerAttStrip==='function'?renderComposerAttStrip('agent',{scopeKey:draftScopeKey,showVisionHint:willDispatchTask&&curExecAgent==='auto'&&avail.antigravity}):''}
       <div class="kb-mention-wrap">
-        <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop'})}</div>
+        <div class="kb-mention-backdrop" aria-hidden="true">${formatKbMentionsHtml(draftVal,{mode:'backdrop',lineId:curLine})}</div>
         <textarea id="agentInput" name="message" rows="${opts.rows||2}" data-slash-input="1" data-kb-mention="1" data-draft-scope="${esc(draftScopeKey)}" placeholder="${esc(inputPh)}" aria-label="${isBot?'给 Veeco Bot 发消息':'向 Veeco 对话交办'}">${esc(draftVal)}</textarea>
       </div>
       <div class="composer-bar">
@@ -727,7 +927,7 @@ function agentView(opts = {}){
   const baseThread=opts.thread||activeThread;
   const thread=baseThread||{title:(isBot?'Veeco Bot':(typeof tr==='function'?tr('sidebar.newSessionShort',{},'新会话'):'新会话')),line:isBot?'':line,model:ac.default_model||'deepseek-chat',execAgent:'auto',execMode:'turbo',execEnv:'local',messages:[]};
   const msgs=thread.messages||[];
-  const isDraftNew=Boolean(thread.isDraft||!thread.id);
+  const isDraftNew=!isBot&&Boolean(thread.isDraft||!thread.id);
   const isBlank=!isChatSending&&msgs.length===0;
   const curLine=(opts.targetLine!==undefined&&opts.targetLine!==null)
     ?String(opts.targetLine)
@@ -942,7 +1142,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
             <button type="button" class="icon-btn" data-cmd="forkturn" data-key="${esc(t.id)}:${rno}" data-tip="从此节点开新分支（隔离后续轮次）" data-tip-pos="top" aria-label="从此节点分支">${ICONS.fork}</button>
           </div>`;
       return `<div class="turn-pair cf-round"${aid?` data-turn-anchor="${esc(aid)}"`:''} data-turn-round="${rno}">
-        ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:'',u.quotes||[]):''}
+        ${u?renderCfUserTurn(u.text||'',u.attachments||[],execModeChip(u.exec_mode)?`<div class="cf-meta-right">${execModeChip(u.exec_mode)}</div>`:'',u.quotes||[],u.referenced_task_ids||[]):''}
         ${a?`<div class="cf-agent is-prior a2ui-turn-flow" data-turn-round="${rno}">
           ${priorPart.leadHtml}
           <div class="cf-prose reading">${typeof renderDistilledProseBlock==='function'?renderDistilledProseBlock(priorPart.finalText,t.flow,{distill:a.distill,proseKey:`ses-p-${t.id}-${rno}`,taskId:t.id,allowQuickFollowup:false}):renderOfficeRichText(t.flow,priorPart.finalText)}</div>
@@ -991,8 +1191,9 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     customCriteria?`<span class="chip">验收：${esc(customCriteria)}</span>`:'',
     hasExtDest?`<span class="chip">交付：${esc(destLabel)}</span>`:'',
   ].filter(Boolean).join('');
+  const latestRefTaskIds=Array.isArray(latestUser?.referenced_task_ids)?latestUser.referenced_task_ids:[];
   const userPromptCard=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(latestUser?.text||t.body||t.title,latestAtts,
-    runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:'',latestUser?.quotes||[]
+    runMetaChips?`<div class="cf-meta-right">${runMetaChips}</div>`:'',latestUser?.quotes||[],latestRefTaskIds
   )}</div>`;
 
   const engineWarn=!engOk&&!['done','running','publishing'].includes(t.status)
@@ -1004,8 +1205,13 @@ function renderTaskCoreConversation(live, detail, opts = {}){
   if(hasDelivery){
     const isQuick=typeof isQuickTaskDelivery==='function'?isQuickTaskDelivery(t,steps):(t.flow==='quick');
     const bodyContent=detail.delivery.body;
-    const curAsk=(roundCount>1||forkOrigin)?(latestUser?.text||t.body||t.title):t.title;
     const rawPromptText=(latestUser?.text||t.body||t.title||'').trim();
+    const promptFooterIdx=rawPromptText.search(/\n\n---\n(?:延续参考对话|延续参考任务|当前聚焦上下文)：/);
+    const promptBaseText=promptFooterIdx>0?rawPromptText.slice(0,promptFooterIdx).trimEnd():rawPromptText;
+    const promptAnn=typeof parseUiAnnotationsFromText==='function'?parseUiAnnotationsFromText(promptBaseText):{payload:null,cleanText:promptBaseText};
+    const promptCtx=typeof parseComposerCtxFromText==='function'?parseComposerCtxFromText(promptAnn.payload?promptAnn.cleanText:promptBaseText):{cleanText:promptBaseText,folders:[],browsers:[],taskRefs:[]};
+    const hasPromptRichCtx=Boolean(promptCtx.folders.length||promptCtx.browsers.length||promptCtx.taskRefs.length||promptAnn.payload||latestRefTaskIds.length);
+    const curAsk=(roundCount>1||forkOrigin||hasPromptRichCtx)?rawPromptText:t.title;
     const needPromptDetails=rawPromptText!==String(curAsk||'').trim()||Boolean(customCriteria)||hasExtDest;
     const promptMetaChips=[
       execModeChip(t.exec_mode),
@@ -1020,7 +1226,7 @@ function renderTaskCoreConversation(live, detail, opts = {}){
         </div>
       </details>`
       :'';
-    const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(curAsk,latestAtts,promptMeta,latestUser?.quotes||[])}</div>`;
+    const promptStrip=`<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}" data-turn-round="${curRoundNo}">${renderCfUserTurn(curAsk,latestAtts,promptMeta,latestUser?.quotes||[],latestRefTaskIds)}</div>`;
     const latestRoundAt=Number(latestUser?.at||0);
     let supIdx=0;
     const curRoundSupplementsHtml=(detail?.events||[]).filter(ev=>{
@@ -1231,14 +1437,16 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     };
   const curFollowAgent=followExec.agent;
   const curFollowParams=followExec.params;
-  const activeCfgAgent=savedTaskAgent;
-  const activeCfgParams=(typeof normalizeClientModelParams==='function')?normalizeClientModelParams(t.model_params):{};
+  const scene=taskComposerScene(t);
+  const inherited=t.composer_models?.[scene];
+  const activeCfgAgent=inherited?.agent||(scene==='review'&&t.reviewer?t.reviewer:savedTaskAgent);
+  const activeCfgParams=normalizeClientModelParams(inherited?.params||t.model_params);
   const taskProjDef=(t.line&&typeof getProjectDefaultExec==='function')?getProjectDefaultExec(t.line):null;
   const followTempOverride=Boolean(taskProjDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(curFollowAgent,curFollowParams,taskProjDef.agent,taskProjDef.params));
   const activeTempOverride=Boolean(taskProjDef&&typeof isSameExecConfig==='function'&&!isSameExecConfig(activeCfgAgent,activeCfgParams,taskProjDef.agent,taskProjDef.params));
   const followupExecHtml=(typeof renderExecCascadePicker==='function')
     ?renderExecCascadePicker({
-      id:'sessionFollowupAgent',scope:'followup',taskId:t.id,lineId:t.line||'',
+      id:'sessionFollowupAgent',scope:'followup',taskId:t.id,lineId:t.line||'',scene,
       isTempOverride:followTempOverride,
       agentId:curFollowAgent,modelParams:curFollowParams,
       disabled:sessionFollowupBusy,useLogos:true,
@@ -1248,7 +1456,9 @@ function renderTaskCoreConversation(live, detail, opts = {}){
     :'';
   const activeExecHtml=(t.flow!=='archive'&&typeof renderExecCascadePicker==='function')
     ?renderExecCascadePicker({
-      id:'sessionActiveAgent',scope:'session-active',taskId:t.id,lineId:t.line||'',
+      id:'sessionActiveAgent',scope:'session-active',taskId:t.id,lineId:t.line||'',scene,
+      runningParams:t.status==='running'?t.live_activity?.model_params:null,
+      runningAgent:t.status==='running'?(t.live_activity?.runner||t.last_start?.split(' · ')[1]||''):'',
       isTempOverride:activeTempOverride,
       agentId:activeCfgAgent,modelParams:activeCfgParams,
       disabled:t.status==='publishing',useLogos:true,
@@ -1401,7 +1611,7 @@ function sessionView(){
 
   if(!live){
     return `<div class="session-shell skin-${esc(skin)}"><header class="topbar session-topbar mobile-only"><div class="topbar-left"><button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button><div class="mc-ses-titlebox mobile-only"><h1 class="topbar-title truncate">任务会话</h1></div></div></header>`+
-      `<div class="session-workspace"><div class="session-scroll"><div class="session-stream">${empty('该任务或会话已更新或移出当前队列','可以返回像素办公室查看最新调度，或开启新的对话。',button('返回像素办公室','mode','office','primary'))}</div></div></div></div>`;
+      `<div class="session-workspace"><div class="session-scroll"><div class="session-stream">${empty('该任务或会话已更新或移出当前队列','可以返回 Veeco Bot 查看最新调度，或开启新的对话。',button('返回 Veeco Bot','page','bot','primary'))}</div></div></div></div>`;
   }
 
   const rawDetail=sessionTaskDetail?.id===live.id?sessionTaskDetail:null;
@@ -1417,7 +1627,7 @@ function sessionView(){
     <div class="topbar-left">
       <button type="button" class="icon-btn mobile-only mc-circle-btn" data-cmd="mback" title="返回" aria-label="返回">${ICONS.back}</button>
       <div class="mc-ses-titlebox mobile-only">
-        <h1 class="topbar-title truncate">${esc(t.title)}</h1>
+        <h1 class="topbar-title truncate">${esc(_agDisplayTaskTitle(t))}</h1>
         <div class="mc-ses-sub truncate">${esc(lineName(t.line))} · ${esc(termAddr)}${roundCount>1?` · 第 ${roundCount} 轮`:''}</div>
       </div>
     </div>
@@ -1589,23 +1799,56 @@ function sessionView(){
   function filterRecentTasks(query,curLine,excludeTaskId){
     const all=(data?.tasks||[]).filter(t=>t&&!t.archived_at&&t.id!==excludeTaskId);
     const scopedList=curLine?all.filter(t=>t.line===curLine):all;
-    const pool=scopedList.length?scopedList:all;
     const q=String(query||'').trim().toLowerCase();
-    const list=q
-      ?pool.filter(t=>String(t.current_title||t.title||'').toLowerCase().includes(q))
-      :pool;
-    return list.slice(0,5).map(t=>{
-      const label=String(t.current_title||t.title||'任务').replace(/\s+/g,' ').trim();
+    const matchTask=t=>{
+      const rawTtl=String(t.current_title||t.title||'');
+      const dispTtl=_agDisplayTaskTitle(t,rawTtl);
+      const goalTtl=typeof findGoalTitleForItem==='function'?findGoalTitleForItem(t):'';
+      const ttl=`${dispTtl} ${rawTtl} ${goalTtl}`.toLowerCase();
+      const ln=String(lineName(t.line)||t.line||'').toLowerCase();
+      const tid=String(t.id||'').toLowerCase();
+      return ttl.includes(q)||ln.includes(q)||tid.includes(q);
+    };
+    let list;
+    if(q){
+      const primary=scopedList.filter(matchTask);
+      const seen=new Set(primary.map(t=>t.id));
+      const secondary=all.filter(t=>!seen.has(t.id)&&matchTask(t));
+      list=[...primary,...secondary];
+    }else{
+      list=scopedList.length?scopedList:all;
+    }
+    return list.slice(0,8).map(t=>{
+      const rawLabel=String(t.current_title||t.title||'任务').replace(/\s+/g,' ').trim();
+      const label=(_agDisplayTaskTitle(t,rawLabel)||rawLabel).replace(/\s+/g,' ').trim();
       const st=String(t.status||'').toLowerCase();
       let icon=ICONS.bolt,icoTone='is-info',badge='进行中',badgeTone='is-info';
-      if(st==='done'){icon=ICONS.check;icoTone='is-ok';badge=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已交付';badgeTone='is-ok';}
+      if(st==='done'){icon=ICONS.check;icoTone='is-ok';badge=typeof getTaskStatusLabel==='function'?getTaskStatusLabel(t,'done'):'已完成';badgeTone='is-ok';}
       else if(st==='blocked'||st==='failed'){icon=ICONS.alert;icoTone='is-danger';badge='阻塞';badgeTone='is-danger';}
       else if(st==='waiting'||st==='needs_review'||st==='pending_confirm'||st==='candidate'){icon=ICONS.clock;icoTone='is-warn';badge='待处理';badgeTone='is-warn';}
+      const phases=typeof taskPhases==='function'?taskPhases(t):(data?.flows?.[t.flow]||[]);
+      const phase=(st!=='done'&&Array.isArray(phases)&&Number(t.stage)>=0&&Number(t.stage)<phases.length)?String(phases[Number(t.stage)]||''):'';
+      const rawSum=String(t.delivery_excerpt||t.reason||t.body||'').trim();
+      const cleanSum=rawSum
+        ?String(typeof stripSystemContextFooter==='function'?stripSystemContextFooter(rawSum):rawSum).replace(/\s+/g,' ').trim()
+        :'';
+      const summary=(cleanSum&&cleanSum!==label)?cleanSum.slice(0,180):'';
+      const ln=lineName(t.line)||'';
       return {
         kind:'task',
+        taskId:t.id,
+        line:t.line||'',
+        lineName:ln,
+        status:st,
+        statusLabel:badge,
+        statusTone:badgeTone,
+        phase,
+        agent:t.agent||'',
+        updated:Number(t.updated||t.created||0),
+        summary,
         insert:`@任务「${label}」 `,
         title:label,
-        sub:lineName(t.line)||'',
+        sub:ln,
         badge,
         badgeTone,
         icon,
@@ -1678,6 +1921,27 @@ function sessionView(){
     }
     return out.slice(0,8);
   }
+  function resolveComposerScopeForInput(el){
+    if(!el)return null;
+    const form=el.closest?.('form');
+    if(el.id==='agentInput'){
+      const sk=String(el.dataset?.draftScope||(typeof resolveActiveAgentDraftScope==='function'?resolveActiveAgentDraftScope({isBot:form?.dataset?.botComposer==='1'||page==='bot'||page==='today'}):'')).trim();
+      return {scope:'agent',scopeKey:sk};
+    }
+    if(el.id==='sessionFollowupInput'){
+      return {scope:'followup',scopeKey:String(form?.dataset?.originTask||'').trim()};
+    }
+    if(el.id==='officeComposerInput'){
+      return {scope:'supplement',scopeKey:String(form?.dataset?.taskId||'').trim()};
+    }
+    if(el.id==='officeOmniInput'){
+      return {scope:'omni',scopeKey:''};
+    }
+    if(el.id==='officeBriefingReplyInput'){
+      return {scope:'briefing',scopeKey:String(form?.dataset?.taskId||'').trim()};
+    }
+    return null;
+  }
   function commitSelection(item){
     if(!activeEl||!activeToken||!item)return;
     const el=activeEl;
@@ -1704,6 +1968,69 @@ function sessionView(){
       el.dispatchEvent(new Event('input',{bubbles:true}));
       closeAtPopover();
       return;
+    }
+    if(item.kind==='task'&&item.taskId&&typeof addComposerCtxItem==='function'){
+      const target=resolveComposerScopeForInput(el);
+      if(target){
+        const before=val.slice(0,activeToken.start);
+        const after=val.slice(activeToken.end);
+        const added=addComposerCtxItem(target.scope,{
+          kind:'task_ref',
+          taskId:item.taskId,
+          title:item.title,
+          label:item.title,
+          line:item.line||'',
+          lineName:item.lineName||'',
+          status:item.status||'',
+          statusLabel:item.statusLabel||'',
+          statusTone:item.statusTone||'',
+          phase:item.phase||'',
+          agent:item.agent||'',
+          updated:item.updated||0,
+          summary:item.summary||'',
+        },target.scopeKey);
+        const curItem=typeof getComposerCtxItems==='function'
+          ?getComposerCtxItems(target.scope,target.scopeKey).find(x=>x&&x.kind==='task_ref'&&x.taskId===item.taskId)
+          :null;
+        const resolvedTag=String(curItem?.tag||'#task1').trim();
+        const isMidSentence=before.trim().length>0;
+        let nextVal,nextPos;
+        if(isMidSentence){
+          const needTrailSpace=after.length===0||!/^[\s,，。！？；：、)]/.test(after);
+          const inlineTok=resolvedTag+(needTrailSpace?' ':'');
+          nextVal=before+inlineTok+after;
+          nextPos=before.length+inlineTok.length;
+        }else{
+          nextVal=(before.endsWith(' ')&&after.startsWith(' '))
+            ?(before+after.slice(1))
+            :(before+after);
+          nextPos=Math.min(before.length,nextVal.length);
+        }
+        el.value=nextVal;
+        if(target.scope==='omni'&&typeof officeState!=='undefined')officeState.omniDraft=nextVal;
+        if(target.scope==='briefing'&&typeof officeState!=='undefined')officeState.briefingReplyDraft=nextVal;
+        if(!added&&!isMidSentence&&curItem&&typeof toast==='function'){
+          toast(`已引用 ${resolvedTag}`);
+        }
+        const synced=typeof syncComposerAttStripDom==='function'?syncComposerAttStripDom(target.scope,target.scopeKey):false;
+        if(!synced&&typeof render==='function'){
+          render();
+          const freshEl=el.id?document.getElementById(el.id):null;
+          if(freshEl){
+            freshEl.value=nextVal;
+            freshEl.focus();
+            try{freshEl.setSelectionRange(nextPos,nextPos);}catch{}
+            freshEl.dispatchEvent(new Event('input',{bubbles:true}));
+          }
+          closeAtPopover();
+          return;
+        }
+        el.focus();
+        try{el.setSelectionRange(nextPos,nextPos);}catch{}
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+        closeAtPopover();
+        return;
+      }
     }
     const insert=item.insert||`@${item.title} `;
     const nextVal=val.slice(0,activeToken.start)+insert+val.slice(activeToken.end);
@@ -1854,6 +2181,10 @@ function sessionView(){
       backdrop.scrollLeft=t.scrollLeft||0;
     }
   },true);
+  document.addEventListener('selectionchange',()=>{
+    const ae=document.activeElement;
+    if(ae?.matches?.('textarea[data-kb-mention="1"]'))_syncComposerCaretSolidState(ae);
+  });
   document.addEventListener('keydown',e=>{
     if(!isAtPopoverOpen()||!activeEl||e.target!==activeEl)return;
     if(typeof window.isImeEnter==='function'&&window.isImeEnter(e))return;

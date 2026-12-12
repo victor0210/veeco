@@ -181,17 +181,17 @@ struct DiscoveredBonjourHost: Identifiable, Equatable, Sendable {
 // MARK: - App Appearance
 
 enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
-    case system
     case light
     case dark
+    case system
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .system: return "跟随系统"
         case .light: return "浅色"
-        case .dark: return "深色"
+        case .dark: return "暗色"
+        case .system: return "跟随系统"
         }
     }
 }
@@ -404,6 +404,7 @@ struct WorkbenchState: Codable, Sendable {
     var providers: ProvidersSnapshot?
     var uiPrefs: UIPrefsSnapshot?
     var usageSummary: UsageSummary?
+    var botGroup: BotGroupPayload?
 
     enum CodingKeys: String, CodingKey {
         case lines, candidates, tasks, goals, schedules, tips, agents, terminal, devices, providers
@@ -415,6 +416,7 @@ struct WorkbenchState: Codable, Sendable {
         case knowledgeSources = "knowledge_sources"
         case uiPrefs = "ui_prefs"
         case usageSummary = "usage_summary"
+        case botGroup = "bot_group"
     }
 
     init(from decoder: Decoder) throws {
@@ -443,12 +445,13 @@ struct WorkbenchState: Codable, Sendable {
         providers = try? c.decode(ProvidersSnapshot.self, forKey: .providers)
         uiPrefs = try? c.decode(UIPrefsSnapshot.self, forKey: .uiPrefs)
         usageSummary = try? c.decode(UsageSummary.self, forKey: .usageSummary)
+        botGroup = try? c.decode(BotGroupPayload.self, forKey: .botGroup)
     }
 
     static let empty = WorkbenchState(
         lines: [], lineLastExec: [:], candidates: [], tasks: [], pendingWorkflowGates: [], myWorkflows: [],
         agentThreads: [], agentProposals: [:], goals: [], schedules: [], knowledgeSources: [],
-        tips: [], agents: [], terminal: nil, devices: [], providers: nil, uiPrefs: nil, usageSummary: nil
+        tips: [], agents: [], terminal: nil, devices: [], providers: nil, uiPrefs: nil, usageSummary: nil, botGroup: nil
     )
 
     init(
@@ -469,7 +472,8 @@ struct WorkbenchState: Codable, Sendable {
         devices: [DeviceSession],
         providers: ProvidersSnapshot?,
         uiPrefs: UIPrefsSnapshot? = nil,
-        usageSummary: UsageSummary?
+        usageSummary: UsageSummary?,
+        botGroup: BotGroupPayload? = nil
     ) {
         self.lines = lines
         self.lineLastExec = lineLastExec
@@ -489,6 +493,7 @@ struct WorkbenchState: Codable, Sendable {
         self.providers = providers
         self.uiPrefs = uiPrefs
         self.usageSummary = usageSummary
+        self.botGroup = botGroup
     }
 }
 
@@ -1926,7 +1931,7 @@ struct AgentProposal: Codable, Identifiable, Sendable {
     var kindBadgeTitle: String {
         switch kind {
         case "knowledge_proposal": return "知识库接入"
-        case "goal_proposal": return "长期目标"
+        case "goal_proposal": return "专项"
         case "schedule_proposal": return "定时任务"
         case "mcp_tool_proposal": return "MCP 写操作"
         default: return "待确认提案"
@@ -1947,9 +1952,202 @@ struct AgentProposal: Codable, Identifiable, Sendable {
     var isDismissed: Bool { status == "dismissed" || status == "cancelled" }
 }
 
+// MARK: - Bot Group Models (GET /api/bot/group & Multi-Bot Collaboration)
+
+struct BotGroupMember: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var role: String
+    var shape: String
+    var color: String
+    var line: String
+    var lineName: String
+    var isMaster: Bool
+    var status: String
+    var statusLabel: String
+    var progressText: String
+    var focusTitle: String
+    var threadId: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, role, shape, color, line, status
+        case lineName = "line_name"
+        case isMaster = "is_master"
+        case statusLabel = "status_label"
+        case progressText = "progress_text"
+        case focusTitle = "focus_title"
+        case threadId = "thread_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = ((try? c.decode(String.self, forKey: .id)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedId = rawId.isEmpty ? "master" : rawId
+        id = resolvedId
+
+        if let b = try? c.decode(Bool.self, forKey: .isMaster) {
+            isMaster = b
+        } else if let i = try? c.decode(Int.self, forKey: .isMaster) {
+            isMaster = i != 0
+        } else {
+            isMaster = (resolvedId == "master")
+        }
+
+        let decodedName = ((try? c.decode(String.self, forKey: .name)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        name = decodedName.isEmpty ? (isMaster ? "Veeco Bot" : "专职 Bot") : decodedName
+
+        let decodedRole = ((try? c.decode(String.self, forKey: .role)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        role = decodedRole.isEmpty ? (isMaster ? "跨工作线全局调度" : "工作线专职协作") : decodedRole
+
+        let decodedShape = ((try? c.decode(String.self, forKey: .shape)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        shape = decodedShape.isEmpty ? (isMaster ? "closeup-rabbit" : "cloud") : decodedShape
+
+        let decodedColor = ((try? c.decode(String.self, forKey: .color)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        color = decodedColor.isEmpty ? (isMaster ? "berry" : "mist") : decodedColor
+
+        line = (try? c.decode(String.self, forKey: .line)) ?? ""
+        lineName = (try? c.decode(String.self, forKey: .lineName)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? "idle"
+        statusLabel = (try? c.decode(String.self, forKey: .statusLabel)) ?? ""
+        progressText = (try? c.decode(String.self, forKey: .progressText)) ?? ""
+        focusTitle = (try? c.decode(String.self, forKey: .focusTitle)) ?? ""
+        threadId = (try? c.decode(String.self, forKey: .threadId)) ?? ""
+    }
+
+    init(
+        id: String = "master",
+        name: String = "Veeco Bot",
+        role: String = "跨工作线全局调度",
+        shape: String = "closeup-rabbit",
+        color: String = "berry",
+        line: String = "",
+        lineName: String = "",
+        isMaster: Bool = true,
+        status: String = "idle",
+        statusLabel: String = "",
+        progressText: String = "",
+        focusTitle: String = "",
+        threadId: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.shape = shape
+        self.color = color
+        self.line = line
+        self.lineName = lineName
+        self.isMaster = isMaster
+        self.status = status
+        self.statusLabel = statusLabel
+        self.progressText = progressText
+        self.focusTitle = focusTitle
+        self.threadId = threadId
+    }
+
+    static let defaultMaster = BotGroupMember(
+        id: "master",
+        name: "Veeco Bot",
+        role: "跨工作线全局调度",
+        shape: "closeup-rabbit",
+        color: "berry",
+        line: "",
+        lineName: "",
+        isMaster: true,
+        status: "idle",
+        statusLabel: "随时待命",
+        progressText: "",
+        focusTitle: "",
+        threadId: ""
+    )
+
+    var shortDisplayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return isMaster ? "Veeco Bot" : "Bot"
+        }
+        if trimmed.count > 16 {
+            return String(trimmed.prefix(15)) + "…"
+        }
+        return trimmed
+    }
+
+    var effectiveStatusLabel: String {
+        let clean = statusLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty { return clean }
+        switch status.lowercased() {
+        case "running", "working", "busy", "active": return "推进中"
+        case "queued": return "排队中"
+        case "attention", "waiting", "blocked", "question", "urgent": return "待拍板"
+        case "done", "completed": return "已就绪"
+        default: return isMaster ? "随时待命" : "待命中"
+        }
+    }
+
+    var statusTone: SemanticTone {
+        switch status.lowercased() {
+        case "blocked", "error": return .danger
+        case "attention", "waiting", "question", "urgent": return .warn
+        case "running", "working", "busy", "active", "queued": return .info
+        case "done", "completed": return .ok
+        default: return .neutral
+        }
+    }
+
+    var isRunningWork: Bool {
+        ["running", "working", "busy", "active", "queued"].contains(status.lowercased())
+    }
+
+    var isUrgentWork: Bool {
+        ["attention", "waiting", "blocked", "question", "urgent", "error"].contains(status.lowercased())
+    }
+
+    var hasActiveOrUrgentWork: Bool {
+        isRunningWork || isUrgentWork
+    }
+}
+
+struct BotGroupPayload: Codable, Equatable, Sendable {
+    var members: [BotGroupMember]
+
+    enum CodingKeys: String, CodingKey {
+        case members, items, group
+    }
+
+    private struct NestedGroup: Codable {
+        var members: [BotGroupMember] = []
+    }
+
+    init(members: [BotGroupMember] = []) {
+        self.members = members
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let direct = try? single.decode([BotGroupMember].self) {
+            members = direct
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let list = try? c.decode([BotGroupMember].self, forKey: .members) {
+            members = list
+        } else if let items = try? c.decode([BotGroupMember].self, forKey: .items) {
+            members = items
+        } else if let nested = try? c.decode(NestedGroup.self, forKey: .group) {
+            members = nested.members
+        } else {
+            members = []
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(members, forKey: .members)
+    }
+}
+
 // MARK: - Secondary Modules (Goals, Schedules, Knowledge, Artifacts, Terminal)
 
-struct GoalItem: Codable, Identifiable, Equatable, Sendable {
+struct GoalItem: Codable, Identifiable, Equatable, Hashable, Sendable {
     var id: String
     var line: String
     var title: String
@@ -1970,13 +2168,42 @@ struct GoalItem: Codable, Identifiable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
         line = (try? c.decode(String.self, forKey: .line)) ?? "personal"
-        title = (try? c.decode(String.self, forKey: .title)) ?? "长期目标"
+        title = (try? c.decode(String.self, forKey: .title)) ?? "专项"
         status = (try? c.decode(String.self, forKey: .status)) ?? "active"
         summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
         progress = (try? c.decode(Int.self, forKey: .progress)) ?? 0
         totalTasks = (try? c.decode(Int.self, forKey: .totalTasks)) ?? 0
         doneTasks = (try? c.decode(Int.self, forKey: .doneTasks)) ?? 0
         updated = (try? c.decode(Int.self, forKey: .updated)) ?? 0
+    }
+
+    var effectiveProgress: Int {
+        if progress > 0 { return min(100, max(0, progress)) }
+        if totalTasks > 0 {
+            return min(100, max(0, Int((Double(doneTasks) / Double(totalTasks) * 100.0).rounded())))
+        }
+        return status == "done" ? 100 : 0
+    }
+
+    var statusDisplayLabel: String {
+        switch status.lowercased() {
+        case "active", "running": return "推进中"
+        case "blocked": return "受阻"
+        case "review": return "待审阅"
+        case "done", "completed": return "已完成"
+        case "paused", "hold": return "已暂缓"
+        default: return status.isEmpty ? "推进中" : status
+        }
+    }
+
+    var statusTone: SemanticTone {
+        switch status.lowercased() {
+        case "blocked": return .danger
+        case "review": return .warn
+        case "done", "completed": return .ok
+        case "paused", "hold": return .neutral
+        default: return .info
+        }
     }
 }
 
@@ -2503,6 +2730,35 @@ enum TextClean {
         fmt.locale = Locale(identifier: "zh_CN")
         fmt.dateFormat = "M月d日"
         return fmt.string(from: date)
+    }
+
+    static func chatDividerTimestamp(from unixSeconds: Int) -> String {
+        guard unixSeconds > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: TimeInterval(unixSeconds))
+        let cal = Calendar.current
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        if cal.isDateInToday(date) {
+            fmt.dateFormat = "'今天' HH:mm"
+        } else if cal.isDateInYesterday(date) {
+            fmt.dateFormat = "'昨天' HH:mm"
+        } else if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
+            fmt.dateFormat = "M月d日 HH:mm"
+        } else {
+            fmt.dateFormat = "yyyy年M月d日 HH:mm"
+        }
+        return fmt.string(from: date)
+    }
+
+    static func compactTokenCount(_ tokens: Int) -> String {
+        guard tokens > 0 else { return "0" }
+        if tokens >= 1_000_000 {
+            return String(format: "%.1fM", Double(tokens) / 1_000_000.0)
+        }
+        if tokens >= 1_000 {
+            return String(format: "%.1fK", Double(tokens) / 1_000.0)
+        }
+        return "\(tokens)"
     }
 
     static func agentDisplayName(_ raw: String) -> String {

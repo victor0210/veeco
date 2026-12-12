@@ -413,11 +413,54 @@ def _enrich_video_attachments(
     return enriched
 
 
+_INTERNAL_MATERIAL_PREFIXES = (
+    "授权仓库上下文：",
+    "项目测试运行记录：",
+    "【未竟事项自审已自动续做】",
+    "【中枢预检已自动拍板】",
+    "【用户已批准执行方案】",
+    "验收返工：",
+)
+
+
+def _extract_user_materials(job: dict) -> list[str]:
+    """Return non-empty user-supplied supplement/answer strings from `job['materials']`."""
+    raw_mats = [
+        str(m.get("body") if isinstance(m, dict) else m or "").strip()
+        for m in (job.get("materials") or [])
+    ]
+    return [b for b in raw_mats if b and not b.startswith(_INTERNAL_MATERIAL_PREFIXES)]
+
+
+def _has_substantive_user_materials(job: dict) -> bool:
+    """Return True when current round carries any substantive user supplement beyond a minor ack/ping."""
+    user_mats = _extract_user_materials(job)
+    if not user_mats:
+        return False
+    from .store import _clean_supplement_directive, is_minor_followup_prompt
+    for item in user_mats:
+        if item.startswith(("用户针对提问", "用户跳过了当前提问")):
+            return True
+        cleaned = _clean_supplement_directive(item)
+        if cleaned and not is_minor_followup_prompt(cleaned):
+            return True
+    return False
+
+
 def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     proj_ctx = job.get("project_context")
     raw_criteria = str(job.get("criteria") or "").strip()
+    user_mats = _extract_user_materials(job)
+    has_substantive_mats = _has_substantive_user_materials(job)
     is_trivial_body = False
-    if job.get("flow") != "quick" and not last and not job.get("previous") and not job.get("artifacts") and raw_criteria in _BOILERPLATE_CRITERIA:
+    if (
+        not has_substantive_mats
+        and job.get("flow") != "quick"
+        and not last
+        and not job.get("previous")
+        and not job.get("artifacts")
+        and raw_criteria in _BOILERPLATE_CRITERIA
+    ):
         from .store import is_quick_request
         is_trivial_body = is_quick_request(
             "",
@@ -428,6 +471,7 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         )
     if (
         (job.get("flow") == "quick" or is_trivial_body)
+        and not has_substantive_mats
         and not last
         and str(job.get("exec_mode") or "full").strip().lower() != "computer_use"
         and not prompt_atts
@@ -437,14 +481,23 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         b_str = str(job.get("body") or "").strip()
         if t_str and t_str != b_str:
             quick_ctx["title"] = t_str
+        if user_mats:
+            quick_ctx["materials"] = user_mats
         if len(job.get("conversation") or []) > 1:
             quick_ctx["conversation"] = job["conversation"]
         if job.get("quoted_turns"):
             quick_ctx["quoted_turns"] = job["quoted_turns"]
+        if job.get("referenced_tasks"):
+            quick_ctx["referenced_tasks"] = job["referenced_tasks"]
         quote_hint = (
             "注意：用户本轮显式引用了历史节点 quick_ctx.quoted_turns，请直接围绕被引用节点的问题/结论回答，不要被中间无关插话带偏。"
             if job.get("quoted_turns") else ""
         )
+        if job.get("referenced_tasks"):
+            quote_hint += (
+                "【用户显式 @ 引用的前置任务上下文】quick_ctx.referenced_tasks 包含用户通过 #taskN 标签引用的关联任务上下文（原需求、最新交付结论与产物），"
+                "请结合这些任务的既有上下文一起往后推进回复（若标注 cross_line=true 仅作只读背景参考，禁止越权改写其他项目或扩权）。"
+            )
         if isinstance(proj_ctx, dict) and (
             proj_ctx.get("instructions")
             or proj_ctx.get("name")
@@ -458,7 +511,8 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 if k in ("name", "instructions", "selected_skills", "stage_skills", "stage_skill_mode", "stage_skill_label") and v
             }
         from .store import _QUICK_PING_RE
-        is_pure_ping = bool(_QUICK_PING_RE.match(b_str or t_str))
+        eff_ping_text = "\n".join([b_str or t_str, *user_mats]).strip()
+        is_pure_ping = bool(_QUICK_PING_RE.match(eff_ping_text))
         if is_pure_ping or not full_local:
             return (
                 "请直接、自然、简洁地用日常对话口吻回复用户输入。若为问候、测试或占位词，用 1–2 句简短确认就绪并询问具体需求即可；"
@@ -477,10 +531,14 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         context["conversation"] = job["conversation"]
     if job.get("quoted_turns"):
         context["quoted_turns"] = job["quoted_turns"]
+    if job.get("referenced_tasks"):
+        context["referenced_tasks"] = job["referenced_tasks"]
     if job.get("peer_contexts"):
         context["peer_contexts"] = job["peer_contexts"]
     if job.get("handoff_context"):
         context["handoff"] = job["handoff_context"]
+    if job.get("prior_stage_progress"):
+        context["prior_stage_progress"] = job["prior_stage_progress"]
     if isinstance(proj_ctx, dict) and proj_ctx:
         context["project"] = proj_ctx
     todo_ctx = job.get("todolist")
@@ -531,14 +589,6 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     )
     if job.get("quoted_turns"):
         conv_note += "【显式引用历史节点】用户在本轮通过引用卡片指明了焦点历史轮次（context.quoted_turns，含原文与引用片段），请优先围绕被引用节点的问题与结论作答，避免被中间插播的无关轮次带偏。"
-    raw_mats = [
-        str(m.get("body") if isinstance(m, dict) else m or "").strip()
-        for m in (job.get("materials") or [])
-    ]
-    user_mats = [
-        b for b in raw_mats
-        if b and not b.startswith(("授权仓库上下文：", "项目测试运行记录：", "【未竟事项自审已自动续做】", "【中枢预检已自动拍板】", "【用户已批准执行方案】", "验收返工："))
-    ]
     if user_mats:
         if any(b.startswith(("用户针对提问", "用户跳过了当前提问")) for b in user_mats):
             conv_note += (
@@ -547,6 +597,12 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
             )
         else:
             conv_note += "【本轮补充说明】context.materials 按时间顺序记录了用户在当前轮次追加的补充说明或材料，请一并纳入本轮处理。"
+    ref_task_note = (
+        "【用户显式 @ 引用的前置任务上下文（核心推进依据）】context.referenced_tasks 包含用户通过 #taskN 标签显式引入的前置任务上下文（含原需求、最新交付结论、关键轮次与产物清单）。"
+        "用户的意图是结合这些任务的既有上下文、已达成的共识与产物继续往后推进当前工作；请充分吸收其背景与成果直接衔接推进，不要当作毫无上下文的孤立任务重新发问或推翻既有结论。"
+        "（若某条引用任务标记 cross_line=true，仅作只读背景参考，严禁越权修改其他项目目录或扩展发布权限。）"
+        if job.get("referenced_tasks") else ""
+    )
     peer_note = (
         "【同组织线协作上下文】context.peer_contexts 包含关联进行中或刚完成任务的工作摘要与产物文件；请复用其已确认发现、避免重复抓取或覆盖同工位正在处理的文件，并保持输出结构便于最终汇总。"
         if job.get("peer_contexts") else ""
@@ -554,6 +610,10 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
     handoff_note = (
         "【跨引擎无损交接快照】context.handoff 记录了上一执行引擎留下的摘要、触及文件与产物清单，请直接接续推进，勿让用户重复说明背景。"
         if job.get("handoff_context") else ""
+    )
+    prior_qa_note = (
+        "【本阶段提问前已完成的工作进展（必读）】context.prior_stage_progress 记录了当前阶段向用户提问前已经完成的操作、结论与环境状态；请直接承接该进度与用户最新答复推进，避免重复扫描仓库或重复确认已完成事项。"
+        if job.get("prior_stage_progress") else ""
     )
     if effective_project_cwd:
         branch_tag = f"，分支 {proj_ctx['git_branch']}" if proj_ctx.get("git_branch") else ""
@@ -751,9 +811,9 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
         "仅在三类场景才停下询问用户：① 高成本/高风险/不可逆操作（删数据、改生产配置、对外发布/发送、付费、改凭据）；② 纯个人偏好/主观方向（视觉风格、文案口吻、输出格式、产品优先级）；③ 缺失私有信息或需人工登录/扫码。"
         "【未竟与补充项自审】每轮收尾前，若你发现还有未完成步骤或用户未提到但非常应该补充的高价值内容（如关联缺陷修复、明显交互/提示优化、必要回归测试或防错校验），请先对照上述三类边界自审：只要不属于高风险/不可逆、主观偏好或缺失私有/外部信息，就不要停下写「可选改进/下一步」等审批，而是在本轮直接顺手完成并验证，一次性交付完整结果；仅把确实需要人工拍板或等待外部确认的事项留给用户，勿为凑格式写空泛的「可选改进」。"
         "正式回复请直接用清晰、简洁的 Markdown 结论先行输出（无需包装多余结构化摘要标签）。"
-        "若确实属于上述三类必须人工拍板的场景（支持单题或多题批量一次确认），先用简明 Markdown 写清背景与影响，再在回复末尾输出单行 "
+        "若确实属于上述三类必须人工拍板的场景（支持单题或多题批量一次确认），先用简明 Markdown 写清背景与影响，再在回复末尾输出单行 JSON 协议标签 "
         '[VEECO_QUESTION]{"questions":[{"question":"完整问句","options":[{"label":"选项A直说重点","detail":"可选短补充","recommended":true},{"label":"选项B直说重点"}]}],"context":"一句背景与影响","category":"preference|high_risk|missing_info","risk":"low|medium|high","cost":"low|medium|high"}[/VEECO_QUESTION] '
-        "（单题也可直接写 `{\"question\":\"...\",\"options\":[...]}`；选项 `label` 直接说清重点、`detail` 仅在确需补充差异时写极简短语且不重复 `label`；工作台会自动渲染为贴近输入框的 Plan Mode 交互式 Question 选项卡，多题支持逐步点选并一次合并提交）。"
+        "（单题也可直接写 `{\"question\":\"...\",\"options\":[...]}`；无预设选项的开放式补参题传 `\"options\":[]` 即可，切勿在标签内裸写非 JSON 纯文本；选项 `label` 直接说清重点、`detail` 仅在确需补充差异时写极简短语且不重复 `label`；工作台会自动渲染为贴近输入框的 Plan Mode 交互式 Question 选项卡，多题支持逐步点选并一次合并提交）。"
         if (not last and not plan_readonly)
         else ""
     )
@@ -773,8 +833,10 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + cu_note
                 + proj_note
                 + ws_note
+                + ref_task_note
                 + peer_note
                 + handoff_note
+                + prior_qa_note
                 + conv_note
                 + img_note
                 + plan_note
@@ -797,8 +859,10 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 "需要代码时在交付物内提供完整文件内容。区分实际证据和推断；不得声称未执行的测试或上线。"
                 "没有足够证据证明满足验收项时，验收必须失败。"
                 + proj_note
+                + ref_task_note
                 + peer_note
                 + handoff_note
+                + prior_qa_note
                 + conv_note
                 + img_note
                 + plan_note
@@ -807,6 +871,164 @@ def _build_prompt(job, full_local, last, prompt_atts, *, computer_use=False):
                 + autonomy_note
                 + tail_instr)
     return head + "\n" + pack(context)
+
+
+def _resolve_active_session_plan(
+    job: dict,
+    *,
+    work_dir: str | Path | None,
+    effective_mode: str,
+    plan_readonly: bool,
+    runner: str,
+    prompt_atts: list[dict],
+) -> tuple[bool, dict | None, list[dict], list[str]]:
+    """Validate claim-time session_plan against finalized work_dir/mode and split delta attachments."""
+    all_att_ids = [str(a.get("id") or "").strip() for a in (prompt_atts or []) if isinstance(a, dict) and a.get("id")]
+    sp = job.get("session_plan")
+    if not isinstance(sp, dict) or not sp.get("can_resume"):
+        return False, (sp if isinstance(sp, dict) else None), list(prompt_atts or []), all_att_ids
+    if str(sp.get("runner") or "").strip() != str(runner or "").strip():
+        return False, sp, list(prompt_atts or []), all_att_ids
+    if str(sp.get("exec_mode") or "").strip().lower() != str(effective_mode or "full").strip().lower():
+        return False, sp, list(prompt_atts or []), all_att_ids
+    if bool(sp.get("plan_readonly")) != bool(plan_readonly):
+        return False, sp, list(prompt_atts or []), all_att_ids
+    bound_wd = str(sp.get("work_dir") or "").strip()
+    if bound_wd and work_dir:
+        try:
+            cur_wd = str(Path(work_dir).expanduser().resolve())
+        except OSError:
+            cur_wd = str(work_dir).strip()
+        if cur_wd and cur_wd != bound_wd:
+            return False, sp, list(prompt_atts or []), all_att_ids
+    sent_set = {str(x or "").strip() for x in (sp.get("sent_att_ids") or []) if str(x or "").strip()}
+    delta_atts = [
+        a for a in (prompt_atts or [])
+        if isinstance(a, dict) and (not a.get("id") or str(a.get("id")) not in sent_set)
+    ]
+    return True, sp, delta_atts, all_att_ids
+
+
+def _build_continuation_prompt(
+    job: dict,
+    full_local: bool,
+    last: bool,
+    delta_atts: list[dict],
+    *,
+    session_plan: dict,
+) -> str:
+    """Build a compact delta prompt when resuming an active task session (engine-agnostic)."""
+    reason = str(session_plan.get("resume_reason") or "resume")
+    phase_name = str(job.get("phase") or "").strip()
+    plan_readonly = bool(job.get("plan_readonly")) or (phase_name == "制定方案")
+    delta_mats = [
+        str(m.get("body") if isinstance(m, dict) else m or "").strip()
+        for m in (session_plan.get("delta_materials") or [])
+        if str(m.get("body") if isinstance(m, dict) else m or "").strip()
+    ]
+    if not delta_mats and reason in ("question_answer", "preflight_auto", "auto_review", "review_rework", "mid_exec"):
+        # Fallback to latest material if event watermark had none
+        all_mats = [
+            str(m.get("body") if isinstance(m, dict) else m or "").strip()
+            for m in (job.get("materials") or [])
+            if str(m.get("body") if isinstance(m, dict) else m or "").strip()
+        ]
+        if all_mats:
+            delta_mats = all_mats[-3:]
+
+    header_map = {
+        "question_answer": (
+            "【续接当前会话 · 用户已答复提问】请直接基于当前会话中已掌握的代码、环境与执行进度继续推进，"
+            "无需重复扫描已读文件或重新做无关检查；严禁对已答复的同一问题再次输出 `[VEECO_QUESTION]`。"
+        ),
+        "preflight_auto": (
+            "【续接当前会话 · 中枢已自动拍板】请直接基于当前会话进度按下方已确认方案继续执行，无需重新扫描仓库。"
+        ),
+        "auto_review": (
+            "【续接当前会话 · 未竟补充项续做】请直接基于当前会话进度补齐下方低风险高价值项并验证收口。"
+        ),
+        "review_rework": (
+            "【续接当前会话 · 验收返工】上一轮交付未通过验收，请直接基于当前会话中已做的改动针对性修复缺项并补齐验证。"
+        ),
+        "review_recheck": (
+            "【续接独立验收会话 · 复核最新改动】执行阶段已提交新一轮交付结果（见 latest_delivery），"
+            "请基于此前已掌握的检查背景重点核验最新改动与前期未满足项，避免重复做无关扫描。"
+        ),
+        "takeover_resume": (
+            "【续接当前会话 · 人工接管已完成】用户已在隔离浏览器中完成登录/验证操作，请直接基于当前进度继续执行。"
+        ),
+        "mid_exec": (
+            "【续接当前会话 · 运行中追加要求】请将下方追加要求顺手合并到当前进度中一并完成。"
+        ),
+        "followup_round": (
+            "【续接同一任务 · 新一轮指令】请延续当前会话上下文与已确认事实直接处理本轮新需求，"
+            "无需重复读取未变更的历史文件或重看历史旧附件。"
+        ),
+        "stage_continue": (
+            f"【续接同一任务 · 进入阶段「{phase_name or '下一阶段'}」】请直接基于本会话前期方案与发现落地当前阶段目标。"
+        ),
+    }
+    head = header_map.get(reason, "【续接当前会话】请直接基于当前会话进度继续推进。")
+    if last:
+        head += (
+            ' 请独立核验最新改动并仅返回 JSON 对象 '
+            '{"pass":true 或 false,"need_input":true 或 false,"output":"简洁清晰的 Markdown 验收依据与未满足项",'
+            '"questions":[{"question":"可选问句","options":[{"label":"推荐处理方式","recommended":true}]}]}。'
+        )
+    elif not plan_readonly:
+        head += (
+            " 请用清晰简洁的 Markdown 直接输出结论与必要验证结果；仅在遇高风险/不可逆、纯主观偏好或缺失私有信息时"
+            '才在末尾输出单行 JSON 标签 `[VEECO_QUESTION]{"question":"完整问句","options":[],"category":"missing_info|preference|high_risk"}[/VEECO_QUESTION]`（有可选项时填入 `options` 数组，开放式提问传 `[]`）。'
+        )
+
+    payload: dict = {"resume_reason": reason}
+    if phase_name and phase_name != str(session_plan.get("last_phase") or ""):
+        payload["phase"] = phase_name
+        if job.get("stage_duty"):
+            payload["stage_duty"] = job["stage_duty"]
+    if reason == "followup_round" or (not delta_mats and job.get("body")):
+        payload["body"] = str(job.get("body") or "")
+    if last and job.get("previous"):
+        prev_items = [p for p in (job.get("previous") or []) if isinstance(p, dict) and str(p.get("output") or "").strip()]
+        if prev_items:
+            payload["latest_delivery"] = str(prev_items[-1].get("output") or "")
+    if delta_mats:
+        payload["new_materials"] = delta_mats
+    if job.get("quoted_turns"):
+        payload["quoted_turns"] = job["quoted_turns"]
+    if job.get("referenced_tasks"):
+        payload["referenced_tasks"] = job["referenced_tasks"]
+        head += (
+            " 本轮用户通过 #taskN 标签显式 @ 引用了前置任务上下文（见 referenced_tasks），"
+            "请结合这些任务的既有背景、结论与产物一起往后推进当前工作"
+            "（若标注 cross_line=true 仅作只读背景参考，严禁越权修改其他项目或扩展发布权限）。"
+        )
+    if delta_atts:
+        att_ctx = []
+        for a in delta_atts:
+            kind = a.get("kind") or (
+                "video" if str(a.get("mime") or "").startswith("video/")
+                else ("image" if str(a.get("mime") or "").startswith("image/") else "file")
+            )
+            ent = {
+                "filename": a["filename"],
+                "mime": a["mime"],
+                "kind": kind,
+                "size": a["size"],
+                "path": a["path"],
+            }
+            if a.get("keyframes"):
+                ent["keyframes"] = list(a["keyframes"])
+            att_ctx.append(ent)
+        payload["new_attachments"] = att_ctx
+        head += " 本轮新增了本地附件（见 new_attachments），请直接读取新增附件处理。"
+    todo_ctx = job.get("todolist")
+    if isinstance(todo_ctx, dict) and todo_ctx.get("items"):
+        payload["todolist"] = [
+            {"id": it.get("id"), "title": it.get("title"), "status": it.get("status"), "stage": it.get("stage")}
+            for it in todo_ctx["items"]
+        ]
+    return head + "\n" + pack(payload)
 
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -835,7 +1057,7 @@ _LIVE_NOISE_RE = re.compile(
 _PROMPT_ECHO_RE = re.compile(
     r"(?:"
     r"【项目上下文与工作目录】|【只读项目参考】|【浏览器强隔离规则|【已获用户明确授权"
-    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式|【自治预检与输出契约】"
+    r"|【同组织线协作上下文】|【跨引擎无损交接快照】|【调度大脑拆解清单】|【自定义调度模式|【自治预检与输出契约】|【用户显式 @ 引用的前置任务上下文"
     r"|不得声称未执行的测试或上线|你正在用户授权的本机\s*macOS\s*环境中"
     r"|请直接、自然、简洁地(?:用日常对话口吻|回答用户问题)"
     r"|Codex is ignoring \d+ unrecognized configuration"
@@ -964,6 +1186,7 @@ def set_live_activity(
     current: str = "",
     lines: list[str] | None = None,
     append_line: str = "",
+    model_params: dict | None = None,
 ) -> None:
     """Record thread-safe in-memory progress for an actively executing task."""
     if not tid:
@@ -986,11 +1209,13 @@ def set_live_activity(
         cur_val = clean_cur or (next_lines[-1] if next_lines else prev.get("current") or "")
         phase_val = phase or prev.get("phase") or ""
         runner_val = runner or prev.get("runner") or ""
+        params = prev.get("model_params", {}) if model_params is None else providers.compact_model_params(model_params)
         unchanged = (
             prev.get("current") == cur_val
             and prev.get("lines") == next_lines
             and prev.get("phase") == phase_val
             and prev.get("runner") == runner_val
+            and prev.get("model_params") == params
         )
         seq = int(prev.get("seq") or 0) if unchanged else int(prev.get("seq") or 0) + 1
         ts_now = now()
@@ -998,6 +1223,7 @@ def set_live_activity(
             "seq": max(1, seq),
             "phase": phase_val,
             "runner": runner_val,
+            "model_params": params,
             "current": cur_val,
             "lines": next_lines,
             "started_at": int(prev.get("started_at") or ts_now),
@@ -1410,6 +1636,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
     runner = str(job.get("runner") or "")
     if tid:
         stream_bus.start_stage(tid, phase=phase, runner=runner, transport="cli")
+        set_live_activity(tid, phase=phase, runner=runner, model_params=job.get("model_params") or {})
     try:
         if runner.startswith("cli:"):
             if not still_owned():
@@ -1545,8 +1772,22 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 proj_root = str((proj_ctx or {}).get("root_path") or "").strip()
                 proj_ok = bool(proj_root and (proj_ctx or {}).get("path_exists"))
                 work_dir_native = proj_root if (proj_ok and effective_mode != "sandbox") else (ws_dir_raw or None)
+                can_res_nat, sp_nat, delta_atts_nat, all_att_ids_nat = _resolve_active_session_plan(
+                    job,
+                    work_dir=work_dir_native,
+                    effective_mode=effective_mode,
+                    plan_readonly=plan_readonly,
+                    runner=runner,
+                    prompt_atts=job_atts,
+                )
                 prompt = _build_prompt(job, effective_mode in ("full", "computer_use"), last, job_atts, computer_use=use_cua_direct)
-                return native_agent.run_native_agent_stage(
+                nat_msgs = sp_nat.get("messages_snapshot") if (can_res_nat and isinstance(sp_nat, dict)) else None
+                nat_delta = (
+                    _build_continuation_prompt(job, effective_mode in ("full", "computer_use"), last, delta_atts_nat, session_plan=sp_nat)
+                    if (can_res_nat and nat_msgs and isinstance(sp_nat, dict))
+                    else ""
+                )
+                nat_res = native_agent.run_native_agent_stage(
                     job,
                     prompt,
                     last,
@@ -1562,7 +1803,24 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     max_tokens=max_out,
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                     finalize=_finalize_stage_result,
+                    session_messages=nat_msgs,
+                    delta_prompt=nat_delta,
                 )
+                if isinstance(nat_res, dict):
+                    sess_msgs = nat_res.pop("_session_messages", None)
+                    sess_resumed = bool(nat_res.pop("_session_resumed", False))
+                    if isinstance(sess_msgs, list) and sess_msgs:
+                        nat_res["_session"] = {
+                            "lane": "review" if last else "exec",
+                            "runner": runner,
+                            "exec_mode": effective_mode,
+                            "plan_readonly": plan_readonly,
+                            "work_dir": str(work_dir_native or ""),
+                            "messages_snapshot": sess_msgs,
+                            "resumed": sess_resumed,
+                            "sent_att_ids": all_att_ids_nat,
+                        }
+                return nat_res
             if use_cua_direct or has_hub_mcps:
                 set_live_activity(
                     tid,
@@ -1584,7 +1842,23 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                 )
             set_live_activity(tid, phase=phase, runner=runner, current=f"正在调用 {prov_label} ({eff_prov.get('model') or ''})…")
-            prompt = _build_prompt(job, False, last, job_atts)
+            can_res_fb, sp_fb, delta_atts_fb, all_att_ids_fb = _resolve_active_session_plan(
+                job,
+                work_dir="",
+                effective_mode=effective_mode,
+                plan_readonly=plan_readonly,
+                runner=runner,
+                prompt_atts=job_atts,
+            )
+            fb_prev_msgs = sp_fb.get("messages_snapshot") if (can_res_fb and isinstance(sp_fb, dict)) else None
+            if can_res_fb and isinstance(fb_prev_msgs, list) and fb_prev_msgs and isinstance(sp_fb, dict):
+                fb_delta = _build_continuation_prompt(job, False, last, delta_atts_fb, session_plan=sp_fb)
+                fb_messages = [dict(m) for m in fb_prev_msgs if isinstance(m, dict)] + [{"role": "user", "content": fb_delta}]
+                fb_resumed = True
+            else:
+                prompt = _build_prompt(job, False, last, job_atts)
+                fb_messages = [{"role": "user", "content": prompt}]
+                fb_resumed = False
             ctx_toks = providers.context_window_to_tokens(eff_params.get("context_window"))
             max_out = int(eff_prov["max_tokens"]) if isinstance(eff_prov.get("max_tokens"), int) else 4096
             if not isinstance(eff_prov.get("max_tokens"), int):
@@ -1595,7 +1869,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             temp_val = float(eff_prov["temperature"]) if eff_prov.get("temperature") is not None else 0.2
             chat_payload = {
                 "model": eff_prov["model"],
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": fb_messages,
                 "temperature": temp_val,
                 "max_tokens": max_out,
             }
@@ -1616,6 +1890,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
             content = msg.get("content") if isinstance(msg, dict) else ""
             fin = _finalize_stage_result(content, last)
+            if isinstance(fin, dict) and str(content or "").strip():
+                fin["_session"] = {
+                    "lane": "review" if last else "exec",
+                    "runner": runner,
+                    "exec_mode": effective_mode,
+                    "plan_readonly": plan_readonly,
+                    "work_dir": "",
+                    "messages_snapshot": fb_messages + [{"role": "assistant", "content": str(content)}],
+                    "resumed": fb_resumed,
+                    "sent_att_ids": all_att_ids_fb,
+                }
             try:
                 from . import usage as usage_mod
                 u_norm = usage_mod.extract_usage_from_response(resp)
@@ -1646,11 +1931,27 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     on_progress=lambda text: set_live_activity(tid, phase=phase, runner=runner, current=text, append_line=text),
                 )
             set_live_activity(tid, phase=phase, runner=runner, current="正在调用 DeepSeek 推理分析…")
-            prompt = _build_prompt(job, False, last, job_atts)
+            can_res_ds, sp_ds, delta_atts_ds, all_att_ids_ds = _resolve_active_session_plan(
+                job,
+                work_dir="",
+                effective_mode=effective_mode,
+                plan_readonly=plan_readonly,
+                runner=runner,
+                prompt_atts=job_atts,
+            )
+            ds_prev_msgs = sp_ds.get("messages_snapshot") if (can_res_ds and isinstance(sp_ds, dict)) else None
+            if can_res_ds and isinstance(ds_prev_msgs, list) and ds_prev_msgs and isinstance(sp_ds, dict):
+                ds_delta = _build_continuation_prompt(job, False, last, delta_atts_ds, session_plan=sp_ds)
+                ds_messages = [dict(m) for m in ds_prev_msgs if isinstance(m, dict)] + [{"role": "user", "content": ds_delta}]
+                ds_resumed = True
+            else:
+                prompt = _build_prompt(job, False, last, job_atts)
+                ds_messages = [{"role": "user", "content": prompt}]
+                ds_resumed = False
             ds_model = os.getenv("APLIOT_DEEPSEEK_MODEL") or "deepseek-chat"
             resp = deepseek_bridge.call_deepseek_chat({
                 "model": ds_model,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": ds_messages,
                 "temperature": 0.2,
             })
             if not still_owned():
@@ -1659,6 +1960,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
             msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
             content = msg.get("content") if isinstance(msg, dict) else ""
             fin = _finalize_stage_result(content, last)
+            if isinstance(fin, dict) and str(content or "").strip():
+                fin["_session"] = {
+                    "lane": "review" if last else "exec",
+                    "runner": runner,
+                    "exec_mode": effective_mode,
+                    "plan_readonly": plan_readonly,
+                    "work_dir": "",
+                    "messages_snapshot": ds_messages + [{"role": "assistant", "content": str(content)}],
+                    "resumed": ds_resumed,
+                    "sent_att_ids": all_att_ids_ds,
+                }
             try:
                 from . import usage as usage_mod
                 u_norm = usage_mod.extract_usage_from_response(resp)
@@ -1786,14 +2098,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     from .store import _QUICK_PING_RE, is_quick_request
                     b_trim = str(job.get("body") or "").strip()
                     t_trim = str(job.get("title") or "").strip()
+                    has_sub_mats_cdx = _has_substantive_user_materials(job)
                     is_pure_ping = bool(
                         not last
                         and not prompt_atts
+                        and not has_sub_mats_cdx
+                        and len(job.get("conversation") or []) <= 1
                         and effective_mode != "computer_use"
                         and _QUICK_PING_RE.match(b_trim or t_trim)
                     )
-                    is_quick_turn = job.get("flow") == "quick"
-                    if not is_quick_turn and not last and not job.get("previous") and not job.get("artifacts"):
+                    is_quick_turn = (job.get("flow") == "quick") and not has_sub_mats_cdx
+                    if not is_quick_turn and not has_sub_mats_cdx and not last and not job.get("previous") and not job.get("artifacts"):
                         is_quick_turn = is_quick_request(
                             "",
                             b_trim,
@@ -1817,6 +2132,10 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         eff_service_tier = "standard"
                     else:
                         eff_service_tier = cfg_service_tier
+                    set_live_activity(tid, phase=phase, runner=executor, model_params={
+                        **eff_cli_params, "model": model, "effort": mapped_eff,
+                        "speed": "fast" if eff_service_tier == "priority" else codex_spd,
+                    })
                     direct_imgs = [
                         att["path"]
                         for att in prompt_atts
@@ -1850,9 +2169,43 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             pers_home = src_codex_home
                         eff_cdx_cwd = (ws_raw or str(scratch_dir)) if is_pure_ping else str(work_dir)
                         Path(eff_cdx_cwd).mkdir(mode=0o700, parents=True, exist_ok=True)
+                        can_res_cdx, sp_cdx, delta_atts_cdx, all_att_ids_cdx = _resolve_active_session_plan(
+                            job,
+                            work_dir=eff_cdx_cwd,
+                            effective_mode=effective_mode,
+                            plan_readonly=plan_readonly,
+                            runner=executor,
+                            prompt_atts=prompt_atts,
+                        )
+                        cdx_resume_tid = str(sp_cdx.get("session_id") or "") if (can_res_cdx and isinstance(sp_cdx, dict) and not is_pure_ping) else ""
+                        cdx_prompt_eff = (
+                            _build_continuation_prompt(job, full_local, last, delta_atts_cdx, session_plan=sp_cdx)
+                            if (cdx_resume_tid and isinstance(sp_cdx, dict))
+                            else prompt
+                        )
+                        if cdx_resume_tid:
+                            cdx_delta_direct_imgs = [
+                                att["path"]
+                                for att in delta_atts_cdx
+                                if att.get("kind") == "image" or (att.get("kind") != "video" and str(att.get("mime") or "").lower().startswith("image/"))
+                            ]
+                            cdx_delta_vframes: list[str] = []
+                            for att in delta_atts_cdx:
+                                if att.get("kind") == "video" or str(att.get("mime") or "").lower().startswith("video/"):
+                                    for kf in (att.get("keyframes") or []):
+                                        if kf and kf not in cdx_delta_vframes and kf not in cdx_delta_direct_imgs:
+                                            cdx_delta_vframes.append(kf)
+                            cdx_img_paths = cdx_delta_direct_imgs + cdx_delta_vframes[: max(0, 8 - len(cdx_delta_direct_imgs))]
+                        else:
+                            cdx_img_paths = img_paths
                         try:
                             stream_bus.start_stage(tid, phase=phase, runner=executor, model=model, transport="codex_app")
-                            set_live_activity(tid, phase=phase, runner=executor, current="正在通过 Codex 常驻通道执行…")
+                            set_live_activity(
+                                tid,
+                                phase=phase,
+                                runner=executor,
+                                current=("正在续接 Codex 会话继续执行…" if cdx_resume_tid else "正在通过 Codex 常驻通道执行…"),
+                            )
 
                             def _codex_live(cur_line: str, lines_buf: list[str]) -> None:
                                 set_live_activity(tid, phase=phase, runner=executor, current=cur_line, lines=lines_buf)
@@ -1865,7 +2218,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             cdx_res = codex_client.run_codex_app_server_turn(
                                 codex_bin=codex_bin,
                                 tid=tid,
-                                prompt=prompt,
+                                prompt=cdx_prompt_eff,
                                 work_dir=eff_cdx_cwd,
                                 full_local=False if is_pure_ping else full_local,
                                 env=env,
@@ -1873,8 +2226,12 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 model=model,
                                 effort=mapped_eff,
                                 service_tier=eff_service_tier,
-                                image_paths=img_paths,
+                                image_paths=cdx_img_paths,
+                                fallback_image_paths=img_paths if cdx_resume_tid else None,
                                 prefer_quick=is_pure_ping or is_quick_turn,
+                                resume_thread_id=cdx_resume_tid,
+                                fallback_prompt=prompt if cdx_resume_tid else "",
+                                persist_thread=not is_pure_ping,
                                 still_owned=still_owned,
                                 idle_timeout=_stage_idle_timeout_sec(),
                                 max_wall=_stage_max_wall_sec(),
@@ -1908,6 +2265,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     finalized["_generated_images"] = gen_imgs
                                 if cdx_res.get("requested_questions"):
                                     finalized["requested_questions"] = cdx_res["requested_questions"]
+                                if cdx_res.get("session_id") and not is_pure_ping:
+                                    finalized["_session"] = {
+                                        "lane": "review" if last else "exec",
+                                        "runner": executor,
+                                        "exec_mode": effective_mode,
+                                        "plan_readonly": plan_readonly,
+                                        "work_dir": eff_cdx_cwd,
+                                        "session_id": str(cdx_res["session_id"]),
+                                        "resumed": bool(cdx_res.get("session_resumed")),
+                                        "sent_att_ids": all_att_ids_cdx,
+                                    }
                                 ctx_bd = {
                                     "body": len(str(job.get("body") or "")),
                                     "conversation": len(pack(job.get("conversation") or [])) if job.get("conversation") else 0,
@@ -1916,10 +2284,15 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                     "previous": len(pack(job.get("previous") or [])) if job.get("previous") else 0,
                                     "todolist": len(pack(job.get("todolist") or {})) if job.get("todolist") else 0,
                                 }
+                                cdx_tr = (
+                                    "codex_app_resumed"
+                                    if cdx_res.get("session_resumed")
+                                    else ("codex_app_warm" if cdx_res.get("app_server_warm") else "codex_app_cold")
+                                )
                                 finalized["_perf"] = {
-                                    "transport": "codex_app_warm" if cdx_res.get("app_server_warm") else "codex_app_cold",
+                                    "transport": cdx_tr,
                                     "session_new_ms": int(cdx_res.get("session_new_ms") or 0),
-                                    "prompt_chars": len(prompt),
+                                    "prompt_chars": len(cdx_prompt_eff if cdx_res.get("session_resumed") else prompt),
                                     "context_breakdown": ctx_bd,
                                     "ttfo_ms": int(cdx_res.get("ttfo_ms") or 0),
                                     "runner_wall_ms": int(cdx_res.get("runner_wall_ms") or 0),
@@ -1998,8 +2371,27 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         except Exception:
                             ext_prov_cfg = None
                     try:
+                        can_res_cl, sp_cl, delta_atts_cl, all_att_ids_cl = _resolve_active_session_plan(
+                            job,
+                            work_dir=work_dir,
+                            effective_mode=effective_mode,
+                            plan_readonly=plan_readonly,
+                            runner=executor,
+                            prompt_atts=prompt_atts,
+                        )
+                        cl_resume_sid = str(sp_cl.get("session_id") or "") if (can_res_cl and isinstance(sp_cl, dict)) else ""
+                        cl_prompt_eff = (
+                            _build_continuation_prompt(job, full_local, last, delta_atts_cl, session_plan=sp_cl)
+                            if (cl_resume_sid and isinstance(sp_cl, dict))
+                            else prompt
+                        )
                         stream_bus.start_stage(tid, phase=phase, runner=executor, model=claude_model, transport="claude_stream")
-                        set_live_activity(tid, phase=phase, runner=executor, current="正在通过 Claude 流式通道执行…")
+                        set_live_activity(
+                            tid,
+                            phase=phase,
+                            runner=executor,
+                            current=("正在续接 Claude 会话继续执行…" if cl_resume_sid else "正在通过 Claude 流式通道执行…"),
+                        )
 
                         def _claude_live(cur_line: str, lines_buf: list[str]) -> None:
                             set_live_activity(tid, phase=phase, runner=executor, current=cur_line, lines=lines_buf)
@@ -2012,7 +2404,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                         c_res = claude_client.run_claude_stream_turn(
                             claude_bin=claude_bin,
                             tid=tid,
-                            prompt=prompt,
+                            prompt=cl_prompt_eff,
                             work_dir=str(work_dir),
                             full_local=full_local,
                             env=env,
@@ -2021,7 +2413,9 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             context_window=eff_cli_params["context_window"] if providers.context_window_to_tokens(eff_cli_params["context_window"]) > 0 else "",
                             mcp_cfg_file=mcp_cfg_file,
                             external_provider_cfg=ext_prov_cfg,
-                            resume_session=not last,
+                            resume_session=bool(cl_resume_sid),
+                            resume_session_id=cl_resume_sid,
+                            fallback_prompt=prompt if cl_resume_sid else "",
                             still_owned=still_owned,
                             idle_timeout=_stage_idle_timeout_sec(),
                             max_wall=_stage_max_wall_sec(),
@@ -2034,9 +2428,20 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 finalized["usage"] = c_res["usage"]
                             if c_res.get("model"):
                                 finalized["model"] = str(c_res["model"])
+                            if c_res.get("session_id"):
+                                finalized["_session"] = {
+                                    "lane": "review" if last else "exec",
+                                    "runner": executor,
+                                    "exec_mode": effective_mode,
+                                    "plan_readonly": plan_readonly,
+                                    "work_dir": str(work_dir),
+                                    "session_id": str(c_res["session_id"]),
+                                    "resumed": bool(c_res.get("resumed")),
+                                    "sent_att_ids": all_att_ids_cl,
+                                }
                             finalized["_perf"] = {
-                                "transport": "claude_stream_warm" if c_res.get("resumed") else "claude_stream",
-                                "prompt_chars": len(prompt),
+                                "transport": "claude_stream_resumed" if c_res.get("resumed") else "claude_stream",
+                                "prompt_chars": len(cl_prompt_eff if c_res.get("resumed") else prompt),
                                 "ttfo_ms": int(c_res.get("ttfo_ms") or 0),
                                 "runner_wall_ms": int(c_res.get("runner_wall_ms") or 0),
                                 "model": str(c_res.get("model") or claude_model or ""),
@@ -2069,8 +2474,9 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                 task_effort = str(task_mp.get("effort") or "").strip()
                 agy_model = (task_model or os.getenv("APLIOT_AGY_MODEL") or providers.cli_agent_model("antigravity") or "").strip()
                 if acp_client.is_agy_acp_enabled() and subprocess.Popen is _REAL_POPEN:
-                    is_quick_turn = job.get("flow") == "quick"
-                    if not is_quick_turn and not last and not job.get("previous") and not job.get("artifacts"):
+                    has_sub_mats_acp = _has_substantive_user_materials(job)
+                    is_quick_turn = (job.get("flow") == "quick") and not has_sub_mats_acp
+                    if not is_quick_turn and not has_sub_mats_acp and not last and not job.get("previous") and not job.get("artifacts"):
                         from .store import is_quick_request
                         is_quick_turn = is_quick_request(
                             "",
@@ -2084,9 +2490,28 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                     prefer_fast = bool(is_quick_turn and not task_model and not task_effort)
                     acp_model_arg = task_model if prefer_fast else agy_model
                     try:
+                        can_res_acp, sp_acp, delta_atts_acp, all_att_ids_acp = _resolve_active_session_plan(
+                            job,
+                            work_dir=work_dir,
+                            effective_mode=effective_mode,
+                            plan_readonly=plan_readonly,
+                            runner=executor,
+                            prompt_atts=prompt_atts,
+                        )
+                        acp_resume_sid = str(sp_acp.get("session_id") or "") if (can_res_acp and isinstance(sp_acp, dict)) else ""
+                        acp_prompt_eff = (
+                            _build_continuation_prompt(job, full_local, last, delta_atts_acp, session_plan=sp_acp)
+                            if (acp_resume_sid and isinstance(sp_acp, dict))
+                            else prompt
+                        )
                         with antigravity_slot(still_owned, lane=slot_lane):
                             stream_bus.start_stage(tid, phase=phase, runner=executor, model=acp_model_arg, transport="acp")
-                            set_live_activity(tid, phase=phase, runner=executor, current="正在通过 ACP 常驻通道调度执行…")
+                            set_live_activity(
+                                tid,
+                                phase=phase,
+                                runner=executor,
+                                current=("正在续接 ACP 会话继续执行…" if acp_resume_sid else "正在通过 ACP 常驻通道调度执行…"),
+                            )
 
                             def _acp_live(cur_line: str, lines_buf: list[str]) -> None:
                                 set_live_activity(tid, phase=phase, runner=executor, current=cur_line, lines=lines_buf)
@@ -2100,7 +2525,7 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                             acp_res = acp_client.run_agy_acp_turn(
                                 agy_bin=agy_bin,
                                 tid=tid,
-                                prompt=prompt,
+                                prompt=acp_prompt_eff,
                                 work_dir=str(work_dir),
                                 full_local=full_local,
                                 env=env,
@@ -2109,6 +2534,9 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 lane=acp_lane,
                                 prefer_fast_model=prefer_fast,
                                 plan_readonly=plan_readonly,
+                                resume_session_id=acp_resume_sid,
+                                fallback_prompt=prompt if acp_resume_sid else "",
+                                keep_session_open=(not is_quick_turn) or bool(acp_resume_sid),
                                 still_owned=still_owned,
                                 idle_timeout=_stage_idle_timeout_sec(),
                                 max_wall=_stage_max_wall_sec(),
@@ -2140,6 +2568,17 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 finalized["model"] = str(acp_res["model"])
                             if gen_imgs and "output" in finalized:
                                 finalized["_generated_images"] = gen_imgs
+                            if acp_res.get("session_id"):
+                                finalized["_session"] = {
+                                    "lane": "review" if last else "exec",
+                                    "runner": executor,
+                                    "exec_mode": effective_mode,
+                                    "plan_readonly": plan_readonly,
+                                    "work_dir": str(work_dir),
+                                    "session_id": str(acp_res["session_id"]),
+                                    "resumed": bool(acp_res.get("session_resumed")),
+                                    "sent_att_ids": all_att_ids_acp,
+                                }
                             ctx_bd = {
                                 "body": len(str(job.get("body") or "")),
                                 "conversation": len(pack(job.get("conversation") or [])) if job.get("conversation") else 0,
@@ -2148,11 +2587,16 @@ def run_agent(job, still_owned, *, on_live_lines=None):
                                 "previous": len(pack(job.get("previous") or [])) if job.get("previous") else 0,
                                 "todolist": len(pack(job.get("todolist") or {})) if job.get("todolist") else 0,
                             }
+                            acp_tr = (
+                                "acp_resumed"
+                                if acp_res.get("session_resumed")
+                                else ("acp_warm" if acp_res.get("acp_warm") else "acp_cold")
+                            )
                             finalized["_perf"] = {
-                                "transport": "acp_warm" if acp_res.get("acp_warm") else "acp_cold",
+                                "transport": acp_tr,
                                 "acp_init_ms": int(acp_res.get("acp_init_ms") or 0),
                                 "session_new_ms": int(acp_res.get("session_new_ms") or 0),
-                                "prompt_chars": len(prompt),
+                                "prompt_chars": len(acp_prompt_eff if acp_res.get("session_resumed") else prompt),
                                 "context_breakdown": ctx_bd,
                                 "ttfo_ms": int(acp_res.get("ttfo_ms") or 0),
                                 "runner_wall_ms": int(acp_res.get("runner_wall_ms") or 0),
@@ -2398,6 +2842,7 @@ def _execute_claimed_job(store, job):
             ws_dir = artifacts.task_workspace(store.root, job["line"], job["id"])
             job["workspace_dir"] = str(ws_dir)
             job["artifacts"] = artifacts.list_task_artifacts(db, store.root, job["id"], include_abs=False)
+            before_art_paths = {str(a.get("rel_path") or "") for a in (job["artifacts"] or []) if isinstance(a, dict)}
             round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (job["id"],)).fetchone()[0])
             runner_id = str(job.get("runner") or "")
             job["_store_root"] = str(store.root)
@@ -2421,8 +2866,11 @@ def _execute_claimed_job(store, job):
                 job["_mcp_has_hub_tools"] = False
             else:
                 from . import line_context
+                eff_job_text = "\n".join(
+                    [str(job.get("title") or ""), str(job.get("body") or ""), *_extract_user_materials(job)]
+                ).strip()
                 if not job.get("project_context"):
-                    mentioned = line_context.detect_mentioned_project_path(f"{job.get('title','')}\n{job.get('body','')}")
+                    mentioned = line_context.detect_mentioned_project_path(eff_job_text)
                     if mentioned:
                         job["project_context"] = line_context.build_ad_hoc_prompt_context(mentioned, line_id=job["line"])
                     else:
@@ -2433,7 +2881,7 @@ def _execute_claimed_job(store, job):
                     line=str(job.get("line") or ""),
                     exec_mode=str(job.get("exec_mode") or "full"),
                     runner=runner_id,
-                    prompt_text=f"{job.get('title','')}\n{job.get('body','')}",
+                    prompt_text=eff_job_text,
                 )
                 job["_mcp_has_hub_tools"] = bool(direct_mcps or on_demand_mcps)
         from . import task_todolist
@@ -2511,8 +2959,18 @@ def _execute_claimed_job(store, job):
                 round_no=round_no,
                 include_abs=False,
             )
+            after_arts = artifacts.list_task_artifacts(db, store.root, job["id"], include_abs=False)
+            turn_had_new_arts = any(
+                str(a.get("rel_path") or "") not in before_art_paths
+                for a in (after_arts or [])
+                if isinstance(a, dict)
+            )
             if _turn_code_changes:
                 code_changes.save_turn_changes(db, job["id"], job["line"], round_no, _turn_code_changes)
+            if isinstance(result, dict):
+                if _git_before_snap is not None:
+                    result["_turn_had_code_changes"] = bool(_turn_code_changes and _turn_code_changes.get("files"))
+                result["_turn_had_new_artifacts"] = bool(turn_had_new_arts)
             finish(db,job,result)
             try:
                 from . import perf_trace

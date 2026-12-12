@@ -16,7 +16,7 @@
 | 观察 | 根因与防回归措施 |
 | --- | --- |
 | 打开「Bot 名称与上下文」弹窗后若快速用键盘切到头像按钮，焦点会在 20ms 后被强行抢回名称输入框，导致 `tests/verify_bot_group_ui.py` 偶发断言失败 | `_openBotProfileModal` 的 `setTimeout(..., 20)` 无条件调用 `nameInp.focus()`。新增 `shouldAutoFocusModalField()` 守卫，仅当焦点尚未进入弹窗内其他控件时才自动聚焦；同时在 E2E 中等待默认聚焦完成后再 `Shift+Tab` 验证 `:focus-visible`（同时覆盖近景头像与旧版 SVG 头像） |
-| 名称弹窗中旧版非近景 SVG 头像的 `:focus-visible` 曾被全局 `button:focus-visible { outline: none }` 吞掉 | 为通用 `.bot-profile-avatar-btn:focus-visible` 补齐 `1.5px / 3px` 双层聚焦环，并在 `tests/verify_bot_group_ui.py` 中新增旧版头像（`Demo 客诉`）侧栏回退样式与名称弹窗焦点环回归断言 |
+| 名称弹窗中旧版非近景 SVG 头像的 `:focus-visible` 曾被全局 `button:focus-visible { outline: none }` 吞掉 | 为通用 `.bot-profile-avatar-btn:focus-visible` 补齐 `1.5px / 3px` 双层聚焦环，并在 `tests/verify_bot_group_ui.py` 中新增旧版头像（`VMEG 客诉`）侧栏回退样式与名称弹窗焦点环回归断言 |
 
 ## 验证证据
 

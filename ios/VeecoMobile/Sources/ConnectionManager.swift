@@ -26,6 +26,28 @@ final class ConnectionManager {
     private var isOnCellularOnly: Bool = false
 
     var onReadyForSync: (@MainActor () async -> Void)?
+    var onProfileUnbound: (@MainActor () -> Void)?
+    var healthProbeHandler: (@Sendable (String, String) async -> Bool)?
+
+    private var lastWorkingBaseURL: String? {
+        get {
+            guard let key = workingURLDefaultsKey else { return nil }
+            return UserDefaults.standard.string(forKey: key)
+        }
+        set {
+            guard let key = workingURLDefaultsKey else { return }
+            if let newValue, !newValue.isEmpty {
+                UserDefaults.standard.set(newValue, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+
+    private var workingURLDefaultsKey: String? {
+        guard let p = profile else { return nil }
+        return "veeco.ios.last_channel.\(p.hostname).\(p.normalizedFingerprint.prefix(16))"
+    }
 
     init() {
         self.profile = KeychainStore.loadProfile()
@@ -217,6 +239,7 @@ final class ConnectionManager {
     }
 
     func unbindProfile() {
+        lastWorkingBaseURL = nil
         KeychainStore.clearProfile()
         profile = nil
         activeURL = nil
@@ -225,6 +248,7 @@ final class ConnectionManager {
         sessionToken = nil
         requiresPairing = false
         statusMessage = ""
+        onProfileUnbound?()
     }
 
     func resolveEndpoint(forceReconnect: Bool) async {
@@ -254,6 +278,7 @@ final class ConnectionManager {
         if let (channel, url) = winner {
             activeChannel = channel
             activeURL = url
+            lastWorkingBaseURL = url.absoluteString
             statusMessage = ""
 
             if let code = pendingPairCode, !code.isEmpty {
@@ -294,8 +319,9 @@ final class ConnectionManager {
         _ candidates: [(ActiveChannel, String)],
         pinnedSHA256: String
     ) async -> (ActiveChannel, URL)? {
+        let probe = healthProbeHandler ?? Self.probeHealthStatic
         for (channel, baseStr) in candidates {
-            if await probeHealth(baseURLString: baseStr, pinnedSHA256: pinnedSHA256),
+            if await probe(baseStr, pinnedSHA256),
                let url = URL(string: baseStr) {
                 return (channel, url)
             }
@@ -303,21 +329,22 @@ final class ConnectionManager {
         return nil
     }
 
-    /// Happy-Eyeballs race: gives the primary candidate a 220ms head-start, then races fallbacks in parallel
-    /// so cellular/away users connect via Cloudflare/Tailscale in ~300ms instead of waiting for a 2s LAN timeout.
+    /// Happy-Eyeballs race: gives the primary candidate a 140ms head-start, then races fallbacks in parallel
+    /// so cellular/away users connect via Cloudflare/Tailscale in ~250ms instead of waiting for a 2s LAN timeout.
     private func raceCandidates(
         _ candidates: [(ActiveChannel, String)],
         pinnedSHA256: String
     ) async -> (ActiveChannel, URL)? {
-        await withTaskGroup(of: (ActiveChannel, URL)?.self) { group in
+        let probe = healthProbeHandler ?? Self.probeHealthStatic
+        return await withTaskGroup(of: (ActiveChannel, URL)?.self) { group in
             for (index, item) in candidates.enumerated() {
                 let (channel, baseStr) = item
                 group.addTask {
                     if index > 0 {
-                        try? await Task.sleep(nanoseconds: UInt64(index) * 220_000_000)
+                        try? await Task.sleep(nanoseconds: UInt64(index) * 140_000_000)
                         if Task.isCancelled { return nil }
                     }
-                    let ok = await Self.probeHealthStatic(baseURLString: baseStr, pinnedSHA256: pinnedSHA256)
+                    let ok = await probe(baseStr, pinnedSHA256)
                     if ok, let url = URL(string: baseStr) {
                         return (channel, url)
                     }
@@ -368,6 +395,14 @@ final class ConnectionManager {
                 if !lan.isEmpty { list.append((lanKind, lan)) }
                 if let bj = bonjourMatch, bj.httpsURL != lan { list.append((.bonjour, bj.httpsURL)) }
                 if !remote.isEmpty { list.append((remoteKind, remote)) }
+                // Put the last working URL first if it's remote so repeated away-from-home launches win immediately
+                if let lastWorking = lastWorkingBaseURL,
+                   lastWorking == remote,
+                   let idx = list.firstIndex(where: { $0.1 == remote }),
+                   idx > 0 {
+                    let chosen = list.remove(at: idx)
+                    list.insert(chosen, at: 0)
+                }
             }
         }
         return list
@@ -415,8 +450,12 @@ final class ConnectionManager {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isOnCellularOnly = cellularOnly
+                let wasEmptySummary = self.lastPathSummary.isEmpty
                 guard summary != self.lastPathSummary else { return }
                 self.lastPathSummary = summary
+                if wasEmptySummary && (self.isProbing || self.isConnectedAndPaired) {
+                    return
+                }
                 if path.status == .satisfied && self.profile != nil {
                     await self.resolveEndpoint(forceReconnect: false)
                 }

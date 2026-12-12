@@ -1,7 +1,7 @@
 # 2026-12-09 · Bot 成员切换按 Bot 隔离项目筛选与对话任务卡快捷定向追问
 
 - **背景与问题**：
-  - 在左侧 Bot 栏切换不同数字员工（如从 Tiki 切回 Vixi）时，`botState.line` 与 `botState.softLinePrefDismissed` 原先全局共享且未在切换时同步恢复，导致前一个 Bot 选择的右侧看板项目（如 `demo-ops`）与输入框上方的 `默认项目：demo-ops ×` 胶囊残留到新切换的 Bot 视图中。
+  - 在左侧 Bot 栏切换不同数字员工（如从 Tiki 切回 Vixi）时，`botState.line` 与 `botState.softLinePrefDismissed` 原先全局共享且未在切换时同步恢复，导致前一个 Bot 选择的右侧看板项目（如 `vmeg-tkp`）与输入框上方的 `默认项目：vmeg-tkp ×` 胶囊残留到新切换的 Bot 视图中。
   - 在 Bot 对话流内点击任务状态栏会进入任务详情页；用户希望直接在对话页的任务卡上快速指定向某个任务追问，避免依赖智能路由误判或反复跳入详情。
 - **核心改动**：
   - `static/bot.js`：

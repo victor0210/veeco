@@ -162,7 +162,10 @@ def run_verify(out_dir: Path | None = None) -> None:
                     "Single non-empty tracking sub-type must omit redundant 仅进行中 aggregate"
                 )
                 fpop.locator('[data-filter-tab="tracking"][data-filter-sub="running"]').click()
-                page.wait_for_selector("#botTaskPanel .bot-rp-pulse-grp", timeout=8000)
+                page.wait_for_function("() => botState.tab === 'tracking' && botState.sub === 'running' && !botState.loading", timeout=8000)
+                assert page.locator("#botTaskPanel .bot-v4-filter-bar").count() == 0, "Filtered view must stay flat without a level-2 filter bar"
+                assert page.locator("#botTaskPanel .bot-rp-pulse-grp").count() == 0, "Filtered view must not inject a secondary Bot pulse strip"
+                assert page.locator("#botTaskPanel .bot-v4-filter-btn").get_attribute("data-active-filter") == "执行中"
 
                 # Open search bar
                 page.locator('#botTaskPanel [data-cmd="botv4togglesearch"]').click()
@@ -179,7 +182,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert page.locator("#botTaskPanel .bot-v4-filter-bar").count() == 0, "Active filter strip should hide in active search mode"
                 assert page.locator("#botTaskPanel .bot-rp-pulse-grp").count() == 0, "Unrelated bot pulse strip should hide in active search mode"
                 summary_text = page.locator("#botTaskPanel .bot-search-summary").inner_text()
-                assert "找到 7 条相关事项" in summary_text, f"Unexpected summary: {summary_text!r}"
+                assert "找到 7 条相关任务" in summary_text, f"Unexpected summary: {summary_text!r}"
 
                 # Verify filter chips reflect cross-bucket hits (tracking + todo + archived)
                 chips = page.locator("#botTaskPanel .bot-search-chip")
@@ -241,7 +244,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                     page.locator("#botTaskPanel .bot-v4-search-clear-in").click()
                 page.wait_for_function("() => !botState.query && botState.searchOpen", timeout=5000)
                 assert inp.is_visible() and inp.input_value() == ""
-                assert page.locator("#botTaskPanel .bot-v4-filter-bar").count() == 1
+                assert page.locator("#botTaskPanel .bot-v4-filter-bar").count() == 0
+                assert page.locator("#botTaskPanel .bot-v4-filter-btn").get_attribute("data-active-filter") == "执行中"
 
                 # Test empty-state with broaden button when filtered to a single line
                 with page.expect_response(lambda r: "/api/bot/v4/workspace?" in r.url and "q=" in r.url and r.ok):

@@ -38,16 +38,16 @@ def run_verify(out_dir: Path | None = None) -> None:
             providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
             providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-collab-dag"), ts + 900))
-            db.execute("INSERT OR REPLACE INTO lines(id,name,share,learn) VALUES(?,?,0,1)", ("demo", "demo-core"))
-            proj_dir = Path(td) / "projects" / "demo-core"
+            db.execute("INSERT OR REPLACE INTO lines(id,name,share,learn) VALUES(?,?,0,1)", ("vmeg", "vmeg-core"))
+            proj_dir = Path(td) / "projects" / "vmeg-core"
             proj_dir.mkdir(parents=True, exist_ok=True)
-            line_context.save_line_context(db, {"line": "demo", "root_path": str(proj_dir), "name": "demo-core", "git_mode": "direct"})
+            line_context.save_line_context(db, {"line": "vmeg", "root_path": str(proj_dir), "name": "vmeg-core", "git_mode": "direct"})
 
             # 1. Host build task running at stage 2 (03 研发)
             t_host = create_candidate(
                 db,
                 {
-                    "line": "demo",
+                    "line": "vmeg",
                     "title": "live translation",
                     "body": "优化 live translation 麦克风下拉别撑开容器高度",
                     "flow": "build",
@@ -72,7 +72,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo",
+                    "line": "vmeg",
                     "title": "麦克风下拉主题色统一改 #7b4dff",
                     "body": "live translation 顺便把 LiveMicrophoneSelect.vue 麦克风下拉主题色统一改成 #7b4dff",
                     "flow": "auto",
@@ -89,7 +89,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo",
+                    "line": "vmeg",
                     "title": "导出弹窗增加 SRT 导出",
                     "body": "live translation 在 TranscriptExportModal.vue 增加 SRT 导出按钮并自测验收",
                     "flow": "build",
@@ -106,7 +106,7 @@ def run_verify(out_dir: Path | None = None) -> None:
             collab.merge_into_task(
                 db,
                 t_host,
-                "demo",
+                "vmeg",
                 "验收完成后顺便补一个下拉快捷搜索过滤框",
                 title="补下拉快捷搜索框",
                 source="auto_merge",
@@ -196,7 +196,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.locator("#botTaskPanel .bot-matter-main").first.hover()
                 page.wait_for_selector("#apPreviewCard.is-card.is-open", timeout=3000)
                 tip_txt = page.locator("#apPreviewCard").inner_text()
-                assert "demo-core" in tip_txt and "含 " in tip_txt, f"Hover card missing collab summary: {tip_txt!r}"
+                assert "vmeg-core" in tip_txt and "含 " in tip_txt, f"Hover card missing collab summary: {tip_txt!r}"
 
                 browser.close()
         finally:

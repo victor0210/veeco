@@ -202,7 +202,7 @@ def _assert_inbox_visual_prominence(page, label: str) -> None:
     assert metrics["btnActive"] and metrics["btnPressed"] == "true", f"{label}: inbox button not active: {metrics}"
     assert metrics["overflow"] <= 1, f"{label}: horizontal overflow: {metrics}"
     assert metrics["bareSelects"] == 0, f"{label}: bare <select> found: {metrics}"
-    assert metrics["exitBorderW"] >= 1.0 and "返回事项" in metrics["exitText"], f"{label}: exit button lacks clear outline/label: {metrics}"
+    assert metrics["exitBorderW"] >= 1.0 and "返回任务" in metrics["exitText"], f"{label}: exit button lacks clear outline/label: {metrics}"
     assert ("⌘N" in metrics["newChatTip"]) or ("Ctrl+N" in metrics["newChatTip"]), f"{label}: + tooltip missing shortcut: {metrics}"
 
     btn_vs_rail = _contrast_ratio(metrics["btnBg"], metrics["railBg"])
@@ -385,9 +385,14 @@ def run_verify() -> None:
                     mpage.goto(f"{base}/", wait_until="networkidle")
                     mpage.evaluate("() => { if (typeof applyTheme === 'function') applyTheme('dark'); else document.documentElement.dataset.theme = 'dark'; if (typeof command === 'function') command('page', 'bot'); }")
                     mpage.wait_for_selector(".bot-v4-shell", timeout=10000)
-                    mob_btn = mpage.locator('.bot-mob-rail-btn, [data-cmd="botmobrail"]').first
-                    mob_btn.wait_for(state="visible", timeout=5000)
-                    mob_btn.click()
+                    if mpage.locator('[data-cmd="botmobmore"]').first.is_visible():
+                        mpage.locator('[data-cmd="botmobmore"]').first.click()
+                        mpage.wait_for_selector('.bot-mob-sheet [data-cmd="botmobrail"]', timeout=5000)
+                        mpage.locator('.bot-mob-sheet [data-cmd="botmobrail"]').first.click()
+                    else:
+                        mob_btn = mpage.locator('.bot-mob-rail-btn, [data-cmd="botmobrail"]').first
+                        mob_btn.wait_for(state="visible", timeout=5000)
+                        mob_btn.click()
                     mpage.wait_for_selector("#botTaskPanel.is-mobile-open", timeout=5000)
                     mpage.locator(".bot-v4-inbox-btn").click()
                     mpage.wait_for_selector(".bot-v4-inbox-bar", timeout=8000)
