@@ -1034,7 +1034,7 @@ def run_cli_light_qa_turn(
         return None
 
     cli_id = str(engine_spec.get("cli_id") or "").strip().lower()
-    bin_path = str(engine_spec.get("bin_path") or "").strip()
+    bin_path = str(engine_spec.get("bin") or engine_spec.get("bin_path") or "").strip()
     model = str(engine_spec.get("model") or "").strip()
     if not bin_path:
         return None

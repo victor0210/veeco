@@ -454,6 +454,66 @@ class SecretaryPulseKernelTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], before_cands)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], before_tasks)
 
+    def test_cli_light_qa_reads_bin_key_from_routing_engine(self):
+        """Regression: _resolve_routing_engine returns `bin` (not `bin_path`); light Q&A must invoke CLI instead of returning None."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from workbench import acp_client
+
+        fake_bin = "/Users/demo/.local/bin/agy"
+        fake_spec = {
+            "kind": "cli",
+            "cli_id": "antigravity",
+            "agent": "antigravity",
+            "bin": fake_bin,
+            "model": "gemini-4-neon-high",
+            "lowest_effort": "low",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            st = Store(Path(td))
+            acp_calls: list[dict] = []
+
+            def _fake_acp_turn(**kw):
+                acp_calls.append(kw)
+                return {"text": "Tailscale 是基于 WireGuard 的私网组网工具。", "model": "gemini-4-neon-low"}
+
+            with patch.object(line_routing, "_resolve_routing_engine", return_value=fake_spec), \
+                 patch.object(acp_client, "is_agy_acp_enabled", return_value=True), \
+                 patch.object(acp_client, "run_agy_acp_turn", side_effect=_fake_acp_turn):
+                res = secretary_pulse.run_cli_light_qa_turn(
+                    st,
+                    user_text="一句话解释什么是 tailscale",
+                    history=[],
+                    cli_agent="antigravity",
+                )
+            self.assertIsNotNone(res)
+            self.assertEqual(res[1], "cli-light:antigravity")
+            self.assertEqual(res[2], "gemini-4-neon-low")
+            self.assertIn("WireGuard", res[0])
+            self.assertEqual(len(acp_calls), 1)
+            self.assertEqual(acp_calls[0]["agy_bin"], fake_bin)
+
+            # Subprocess fallback when ACP is disabled must also pass `fake_bin` as argv[0]
+            subproc_cmds: list[list[str]] = []
+
+            def _fake_subproc_run(cmd, **_kw):
+                subproc_cmds.append(list(cmd))
+                return SimpleNamespace(returncode=0, stdout="Tailscale 是零配置私网组网工具。", stderr="")
+
+            with patch.object(line_routing, "_resolve_routing_engine", return_value=fake_spec), \
+                 patch.object(acp_client, "is_agy_acp_enabled", return_value=False), \
+                 patch.object(secretary_pulse.subprocess, "run", side_effect=_fake_subproc_run):
+                res_fb = secretary_pulse.run_cli_light_qa_turn(
+                    st,
+                    user_text="一句话解释什么是 tailscale",
+                    history=[],
+                    cli_agent="antigravity",
+                )
+            self.assertIsNotNone(res_fb)
+            self.assertEqual(res_fb[1], "cli-light:antigravity")
+            self.assertEqual(len(subproc_cmds), 1)
+            self.assertEqual(subproc_cmds[0][0], fake_bin)
+
 
 if __name__ == "__main__":
     unittest.main()
