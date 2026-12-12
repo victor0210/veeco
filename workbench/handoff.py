@@ -133,6 +133,7 @@ def build_handoff_context(
     target_agent: str,
     turns: list[dict] | None = None,
     store_root=None,
+    prior_qa: dict | None = None,
 ) -> dict | None:
     """Build an org-line-isolated structured handoff snapshot when switching engines."""
     prev_steps = rows(
@@ -143,6 +144,8 @@ def build_handoff_context(
     prev_engine = ""
     if prev_steps:
         prev_engine = str(prev_steps[0].get("agent") or "").strip()
+    elif isinstance(prior_qa, dict) and str(prior_qa.get("asked_by") or "").strip():
+        prev_engine = str(prior_qa.get("asked_by") or "").strip()
     elif turns:
         for tr in reversed(turns):
             if tr.get("role") == "assistant" and tr.get("agent"):
@@ -175,6 +178,15 @@ def build_handoff_context(
         for s in reversed(prev_steps)
         if str(s.get("output") or "").strip()
     ]
+    if isinstance(prior_qa, dict) and (prior_qa.get("detail_body") or prior_qa.get("context")):
+        qa_excerpt = str(prior_qa.get("detail_body") or prior_qa.get("context") or "").strip()[:2400]
+        if qa_excerpt:
+            step_highlights.append({
+                "stage": int(prior_qa.get("stage") or 0) + 1,
+                "engine": str(prior_qa.get("asked_by") or prev_engine),
+                "excerpt": qa_excerpt,
+                "kind": "pre_question_progress",
+            })
     art_names: list[str] = []
     if store_root is not None:
         try:

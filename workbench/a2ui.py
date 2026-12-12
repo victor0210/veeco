@@ -23,6 +23,9 @@ A2UI_CATALOG: frozenset[str] = frozenset({
     "veeco.metric_grid",
     "veeco.callout",
     "veeco.decision_matrix",
+    "veeco.goal_pulse",
+    "veeco.today_agenda",
+    "veeco.project_radar",
 })
 
 _LEGACY_CARD_TO_COMPONENT: dict[str, str] = {
@@ -53,10 +56,12 @@ _WORKBENCH_MCP_LABELS: dict[str, tuple[str, str]] = {
     "read_knowledge_source": ("阅读", "知识库文档"),
     "draft_candidate_task": ("起草", "待确认任务提案"),
     "draft_knowledge_proposal": ("起草", "知识源接入提案"),
-    "draft_goal_proposal": ("起草", "长期目标提案"),
+    "draft_goal_proposal": ("起草", "专项立项提案"),
     "draft_schedule_proposal": ("起草", "定时任务提案"),
     "list_schedules": ("查看", "定时任务计划"),
     "get_engine_status": ("检查", "本机 Agent 引擎状态"),
+    "list_goals": ("核对", "专项进展与风险状态"),
+    "get_today_focus": ("核对", "今日行动与优先级"),
 }
 
 
@@ -302,7 +307,7 @@ def sanitize_a2ui_surface(raw: Any, *, idx: int = 0) -> dict[str, Any] | None:
                 elif isinstance(item, dict):
                     clean_list.append({
                         str(ik)[:40]: (iv[:400] if isinstance(iv, str) else iv)
-                        for ik, iv in list(item.items())[:12]
+                        for ik, iv in list(item.items())[:16]
                         if isinstance(iv, (str, int, float, bool)) or iv is None
                     })
             clean_props[key] = clean_list

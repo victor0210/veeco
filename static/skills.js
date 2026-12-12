@@ -50,6 +50,9 @@ const skillsState = {
   items: [],
   recent: _normalizeRecentSkillList(_readStoredRecentSkills()),
   summary: { total: 0, enabled: 0, global_count: 0, project_count: 0, agent_counts: {} },
+  migration: null,
+  migrateBusy: false,
+  migrateBannerDismissed: false,
   roots: {},
   projects: [],
   scope: 'all',
@@ -119,6 +122,7 @@ async function loadSkills(force = false) {
       }
     }
     skillsState.summary = res?.summary || {};
+    skillsState.migration = res?.migration || null;
     skillsState.roots = res?.roots || {};
     skillsState.projects = Array.isArray(res?.projects) ? res.projects : [];
     skillsState.loaded = true;
@@ -136,9 +140,14 @@ async function loadSkills(force = false) {
       } else {
         render();
       }
+    } else if (typeof page !== 'undefined' && (page === 'bot' || page === 'today') && typeof render === 'function') {
+      render({ quietPoll: true });
     }
     if (typeof window.refreshOpenSlashPopover === 'function') {
       window.refreshOpenSlashPopover();
+    }
+    if (typeof syncAllKbMentionBackdrops === 'function') {
+      syncAllKbMentionBackdrops();
     }
   }
 }
@@ -243,8 +252,26 @@ function renderSkillsListHtml() {
 
 function renderSkillsActionsHtml() {
   return button('刷新', 'skillrefresh', '', 'btn-sm') +
+    button('一键同步本机 Skill', 'skillblocksynclocal', '', 'btn-sm') +
     button('一键软链同步', 'skillsyncall', '', 'btn-sm') +
     button('＋ 新建 Skill', 'skillnew', '', 'primary btn-sm');
+}
+
+function renderSkillsMigrateBannerHtml() {
+  const mig = skillsState.migration;
+  const cnt = Number(mig?.migratable_count || 0);
+  if (!mig || cnt <= 0 || skillsState.migrateBannerDismissed) return '';
+  const pendingSources = (Array.isArray(mig.sources) ? mig.sources : []).filter(s => Number(s?.migratable || 0) > 0);
+  const srcPills = pendingSources
+    .slice(0, 4)
+    .map(s => `<span class="sk-mig-pill">${esc(s.label)} · ${Number(s.migratable)}</span>`)
+    .join('') + (pendingSources.length > 4 ? `<span class="sk-mig-pill">+${pendingSources.length - 4}</span>` : '');
+  return `<section class="sk-migrate-banner is-compact" role="region" aria-label="本机 Skills 同步">` +
+    `<div class="sk-mig-title-row"><strong>发现 ${cnt} 个本机 Skills 待跨 CLI 同步</strong>${srcPills ? `<div class="sk-mig-pills">${srcPills}</div>` : ''}</div>` +
+    `<div class="sk-mig-acts">` +
+      `<button type="button" class="btn-sm primary" data-cmd="skillblocksynclocal" ${skillsState.migrateBusy ? 'disabled' : ''}>一键同步本机 Skill</button>` +
+    `</div>` +
+  `</section>`;
 }
 
 function renderSkillsPanelHtml(opts = {}) {
@@ -299,6 +326,7 @@ function renderSkillsPanelHtml(opts = {}) {
         ).join('') +
       `</div>` +
     `</section>` +
+    renderSkillsMigrateBannerHtml() +
     `<div id="skillsListRegion" class="sk-list-region">${renderSkillsListHtml()}</div>` +
     `${(!embedded && typeof renderContextualAgentDock === 'function') ? renderContextualAgentDock('skills') : ''}` +
   `</div>`;
@@ -461,6 +489,184 @@ function openBatchSyncModal() {
   if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
 }
 
+async function openSkillMigrateModal() {
+  if (!skillsState.loaded && !skillsState.loading) {
+    await loadSkills(true);
+  } else {
+    try {
+      const mig = await api('/api/skills/migration');
+      if (mig) skillsState.migration = mig;
+    } catch {}
+  }
+  const mig = skillsState.migration || { sources: [], targets: ['agents', 'codex', 'claude'], migratable_count: 0 };
+  const sources = Array.isArray(mig.sources) ? mig.sources : [];
+  const defaultTargets = Array.isArray(mig.targets) && mig.targets.length ? mig.targets : ['agents', 'codex', 'claude'];
+  const srcListHtml = sources.length
+    ? `<div class="sk-mig-src-grid">` + sources.map(s => {
+        const hasPending = Number(s.migratable || 0) > 0;
+        const badge = hasPending ? `可迁移 ${s.migratable} / 共 ${s.total}` : `已同步 (${s.total})`;
+        return `<label class="sk-mig-src-item ${hasPending ? 'has-pending' : ''}">` +
+          `<input type="checkbox" name="sources" value="${esc(s.source)}" checked>` +
+          `<span class="sk-mig-src-name">${esc(s.label)}</span>` +
+          `<small class="sk-mig-src-cnt">${esc(badge)}</small>` +
+        `</label>`;
+      }).join('') + `</div>`
+    : `<div class="oa-empty-note">暂未在 ~/.cursor、~/.claude、~/.codex、~/.hermes、~/.openclaw 等目录发现额外全局 Skills。</div>`;
+
+  const html = `<form id="skillmigrateform" class="sk-modal-form">` +
+    `<p class="oa-lead-desc">自动检索本机各 AI 工具的全局 Skill 目录，以<strong>无损软链</strong>汇总到 <code>~/.agents/skills</code> 并共享给所选 CLI，原目录文件保留不动、不覆盖同名目录。</p>` +
+    `<div class="sk-field-group"><span class="sk-field-label">检测到的本机 Skill 来源</span>${srcListHtml}</div>` +
+    `<div class="sk-field-group"><span class="sk-field-label">同步共享到以下目标</span>${skillTargetCheckboxesHtml('targets', defaultTargets)}</div>` +
+    `<div class="modal-actions"><button type="button" class="btn-ghost" data-close-modal="1">关闭</button><button type="submit" class="primary" ${sources.length ? '' : 'disabled'}>一键无损迁移并同步</button></div>` +
+  `</form>`;
+  show('迁移与共享本机 Skills', html, { compact: true });
+}
+
+function _setSkillSyncModalLock(locked) {
+  if (typeof modal === 'undefined' || !modal) return;
+  if (locked) {
+    modal.dataset.blockingSync = '1';
+    modal.classList.add('is-blocking-sync');
+  } else {
+    delete modal.dataset.blockingSync;
+    modal.classList.remove('is-blocking-sync');
+  }
+  const cBtn = document.getElementById('close');
+  if (cBtn) cBtn.disabled = Boolean(locked);
+}
+
+function renderBlockingSkillSyncModalHtml(st) {
+  const phase = st?.phase || 'scanning';
+  const mig = st?.migration || null;
+  const res = st?.result || null;
+  const sources = Array.isArray(mig?.sources) ? mig.sources : [];
+  const pillsHtml = sources.length
+    ? `<div class="sk-bsync-pills">` + sources.slice(0, 6).map(s => {
+        const cnt = Number(s.total || 0);
+        return `<span class="sk-mig-pill">${esc(s.label)} · ${cnt}</span>`;
+      }).join('') + (sources.length > 6 ? `<span class="sk-mig-pill">+${sources.length - 6}</span>` : '') + `</div>`
+    : '';
+
+  if (phase === 'scanning' || phase === 'syncing') {
+    const isSync = phase === 'syncing';
+    const cnt = Number(mig?.migratable_count || 0);
+    return `<div id="skillBlockingSyncRoot" class="sk-bsync-box is-busy" role="status" aria-live="polite">` +
+      `<div class="sk-bsync-head">` +
+        `<span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>` +
+        `<strong>${isSync ? `正在同步 ${cnt} 个本机 Skills…` : '正在扫描本机 Skill 目录…'}</strong>` +
+      `</div>` +
+      `<div class="sk-bsync-track"><div class="sk-bsync-fill ${isSync ? 'is-step-2' : 'is-step-1'}"></div></div>` +
+      `<p class="sk-bsync-sub">${isSync
+        ? '正在通过无损软链汇总至 ~/.agents/skills 并分发给已启用 CLI，请稍候…'
+        : '检索 ~/.claude · ~/.codex · ~/.cursor · ~/.hermes · ~/.openclaw 等全局目录…'}</p>` +
+      pillsHtml +
+    `</div>`;
+  }
+
+  if (phase === 'error') {
+    return `<div id="skillBlockingSyncRoot" class="sk-bsync-box is-error">` +
+      `<div class="sk-bsync-head"><strong>同步未完成</strong></div>` +
+      `<p class="sk-bsync-sub">${esc(st?.error || '扫描或同步本机 Skills 失败')}</p>` +
+      `<div class="modal-actions">` +
+        `<button type="button" class="btn-ghost" data-close-modal="1">关闭</button>` +
+        `<button type="button" class="primary" data-cmd="skillblocksynclocal">重试</button>` +
+      `</div>` +
+    `</div>`;
+  }
+
+  const totalDiscovered = sources.reduce((acc, s) => acc + Number(s?.total || 0), 0);
+  const migCnt = Number(mig?.migratable_count || 0);
+  const imported = Number(res?.imported_count || 0);
+  const linked = Number(res?.linked_count || 0);
+  const changed = imported + linked;
+  let titleTxt = '本机 Skills 已全部同步就绪';
+  let subTxt = `共核验 ${totalDiscovered || Number(res?.already_synced || 0)} 个全局 Skills，各 CLI 软链均已对齐。`;
+  if (st?.isSim) {
+    titleTxt = migCnt > 0 ? `扫描完成：发现 ${migCnt} 个可同步 Skills` : `扫描完成：共 ${totalDiscovered} 个本机 Skills 已对齐`;
+    subTxt = '当前为新用户预览模式（未写入真实目录），退出预览后点击即可一键完成软链同步。';
+  } else if (changed > 0) {
+    titleTxt = `已完成本机 Skills 同步`;
+    const parts = [];
+    if (imported > 0) parts.push(`新增导入 ${imported} 项`);
+    if (linked > 0) parts.push(`建立跨 CLI 软链 ${linked} 条`);
+    subTxt = parts.join(' · ') + '（原目录文件保留不动）。';
+  }
+
+  return `<div id="skillBlockingSyncRoot" class="sk-bsync-box is-done">` +
+    `<div class="sk-bsync-head">` +
+      `<span class="sk-bsync-ok-dot" aria-hidden="true">✓</span>` +
+      `<strong>${esc(titleTxt)}</strong>` +
+    `</div>` +
+    `<div class="sk-bsync-track"><div class="sk-bsync-fill is-done"></div></div>` +
+    `<p class="sk-bsync-sub">${esc(subTxt)}</p>` +
+    pillsHtml +
+    `<div class="modal-actions"><button type="button" class="primary" data-close-modal="1" autofocus>完成</button></div>` +
+  `</div>`;
+}
+
+async function runBlockingSkillSyncModal(opts = {}) {
+  if (skillsState.migrateBusy) return null;
+  const isSim = Boolean(opts?.isSim);
+  skillsState.migrateBusy = true;
+  const st = { phase: 'scanning', isSim, migration: null, result: null, error: '' };
+  show('一键同步本机 Skill', renderBlockingSkillSyncModalHtml(st), { compact: true });
+  _setSkillSyncModalLock(true);
+
+  const updateModalDom = () => {
+    const root = document.getElementById('skillBlockingSyncRoot');
+    if (root) root.outerHTML = renderBlockingSkillSyncModalHtml(st);
+  };
+
+  try {
+    const [mig] = await Promise.all([
+      api('/api/skills/migration'),
+      new Promise(r => setTimeout(r, 380)),
+    ]);
+    st.migration = mig || { sources: [], migratable_count: 0 };
+    skillsState.migration = st.migration;
+    const pendingCnt = Number(st.migration.migratable_count || 0);
+
+    if (!isSim && pendingCnt > 0) {
+      st.phase = 'syncing';
+      updateModalDom();
+      const [res] = await Promise.all([
+        api('/api/skills/migrate', {}),
+        new Promise(r => setTimeout(r, 280)),
+      ]);
+      st.result = res || {};
+      if (res?.migration) skillsState.migration = res.migration;
+      await loadSkills(true);
+    }
+
+    st.phase = 'done';
+    _setSkillSyncModalLock(false);
+    updateModalDom();
+    document.querySelector('#skillBlockingSyncRoot [data-close-modal="1"]')?.focus({ preventScroll: true });
+
+    const totalSourcesCnt = (Array.isArray(st.migration?.sources) ? st.migration.sources : [])
+      .reduce((acc, s) => acc + Number(s?.total || 0), 0);
+    return {
+      migration: skillsState.migration,
+      result: st.result,
+      syncedCount: totalSourcesCnt || Number(st.result?.imported_count || 0) + Number(st.result?.already_synced || 0),
+      pendingBefore: pendingCnt,
+    };
+  } catch (err) {
+    st.phase = 'error';
+    st.error = String(err?.message || '同步本机 Skills 失败');
+    _setSkillSyncModalLock(false);
+    updateModalDom();
+    return null;
+  } finally {
+    skillsState.migrateBusy = false;
+    if (typeof render === 'function') render();
+  }
+}
+
+async function runQuickSkillMigrate() {
+  return runBlockingSkillSyncModal({ isSim: false });
+}
+
 async function toggleSkillEnabled(skillId) {
   const item = (skillsState.items || []).find(x => x.id === skillId);
   if (!item) return;
@@ -586,6 +792,17 @@ async function handleSkillsFormSubmit(f) {
     const msg = `已创建 ${res.created || 0} 条软链 · 已同步 ${res.already_synced || 0} 条` +
       (res.conflict_count ? ` · 跳过冲突 ${res.conflict_count} 条` : '');
     toast(msg);
+    await loadSkills(true);
+    return true;
+  }
+  if (f.id === 'skillmigrateform') {
+    const fd = new FormData(f);
+    const sources = fd.getAll('sources').map(x => String(x));
+    const targets = fd.getAll('targets').map(x => String(x));
+    const res = await api('/api/skills/migrate', { sources, targets });
+    close();
+    skillsState.migration = res?.migration || skillsState.migration;
+    toast(`✓ 已迁移导入 ${res.imported_count || 0} 个 Skills · 建立 ${res.linked_count || 0} 条共享软链`);
     await loadSkills(true);
     return true;
   }

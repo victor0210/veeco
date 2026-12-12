@@ -20,4 +20,4 @@
 
 - `python3 -m unittest tests/test_secretary_v4.py tests/test_bot_hub.py -v`：13/13 通过（含 `test_record_task_in_bot_thread_syncs_and_returns_matter`）。
 - `PYTHONPATH=. python3 tests/verify_bot_ui.py`：通过（含直接提交任务后自动切「推进中」并高亮新事项的真图自检 `10-bot-v4-direct-dispatch-tracking.png`）。
-- 实库核验：`.runtime/workbench.sqlite3` 中原提交任务 `示例记录` 已同步为 `bot_matters` 记录 `示例记录`（`bucket='tracking'`, `sub_bucket='running'`）。
+- 实库核验：`.runtime/workbench.sqlite3` 中原提交任务 `390c4cfb51d8fc7c843e104e` 已同步为 `bot_matters` 记录 `mat_feee479434ee`（`bucket='tracking'`, `sub_bucket='running'`）。

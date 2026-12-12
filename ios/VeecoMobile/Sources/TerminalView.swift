@@ -8,7 +8,10 @@ struct TerminalView: View {
     private var appearance: Binding<AppAppearance> {
         Binding(
             get: { AppAppearance(rawValue: appearanceRaw) ?? .system },
-            set: { appearanceRaw = $0.rawValue }
+            set: {
+                appearanceRaw = $0.rawValue
+                Haptics.selection()
+            }
         )
     }
 
@@ -23,10 +26,44 @@ struct TerminalView: View {
         store.state.terminal?.hostname ?? store.connection.profile?.hostname ?? "Veeco Mac"
     }
 
+    private var readyAgentsList: [String] {
+        let terminalAgents = store.state.terminal?.agents ?? []
+        if !terminalAgents.isEmpty {
+            return terminalAgents
+        }
+        if !store.state.agents.isEmpty {
+            return store.state.agents
+        }
+        return store.availableEngines.filter { $0 != "auto" && $0 != "local" && $0 != "chat" }
+    }
+
     private var enginesSummary: String {
-        let raw = store.state.terminal?.agents ?? store.state.agents
-        guard !raw.isEmpty else { return "本机默认" }
-        return raw.map { TextClean.agentDisplayName($0) }.joined(separator: " · ")
+        guard !readyAgentsList.isEmpty else { return "本机默认" }
+        return readyAgentsList.map { TextClean.agentDisplayName($0) }.joined(separator: " · ")
+    }
+
+    private var enabledSchedulesCount: Int {
+        store.state.schedules.filter(\.enabled).count
+    }
+
+    private var activeGoalsCount: Int {
+        store.scopedGoals.filter { $0.status.lowercased() != "done" && $0.status.lowercased() != "completed" }.count
+    }
+
+    private var knowledgeSubtitle: String {
+        let srcCount = store.state.knowledgeSources.count
+        let tipCount = store.state.tips.filter(\.enabled).count
+        if srcCount == 0 && tipCount == 0 {
+            return "绑定资料源与双向沉淀经验"
+        }
+        return "\(srcCount) 个知识源 · \(tipCount) 条经验规则"
+    }
+
+    private var usageAndEnginesSummary: String {
+        let totalTokens = store.state.usageSummary?.totalTokens ?? 0
+        let tokensLabel = "\(TextClean.compactTokenCount(totalTokens)) Tokens"
+        let readyCount = readyAgentsList.count
+        return "\(tokensLabel) · \(readyCount) 个引擎就绪"
     }
 
     private var liveActivityEnabledBinding: Binding<Bool> {
@@ -44,7 +81,7 @@ struct TerminalView: View {
 
     private var liveActivityStatusText: String {
         if !store.liveActivity.systemEnabled {
-            return "系统实时活动已关闭"
+            return "系统实时活动权限未开启"
         }
         if !store.liveActivity.isEnabled {
             return "已关闭"
@@ -56,13 +93,13 @@ struct TerminalView: View {
             }
             return "\(phaseLabel) · \(store.liveActivity.activeTitle)"
         }
-        return "待命中 · 有进行中或待拍板任务时自动上岛"
+        return "待命中 · 任务执行或待拍板时自动上岛"
     }
 
     var body: some View {
         NavigationStack {
             List {
-                // Section 1: Mac Terminal Status
+                // Section 1: Mac Terminal Status Hero + Dual-Channel Segmented Picker
                 Section {
                     terminalHeroContent
                         .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
@@ -80,50 +117,76 @@ struct TerminalView: View {
                     Text("所有任务执行与业务数据均保留在你的 Mac 本机，外出回连需保持 Mac 开机联网不休眠。")
                 }
 
-                // Section 2: Schedules (Workflows & Goals entries temporarily hidden from nav)
-                Section("自动化与进度") {
+                // Section 2: Workbench Modules (定时任务 / 目标与里程碑 / 产物文件库)
+                Section("工作台模块") {
                     NavigationLink {
                         SchedulesView()
                     } label: {
                         moduleRow(
                             title: "定时任务",
-                            subtitle: "周期巡检与自动汇总",
+                            subtitle: enabledSchedulesCount > 0
+                                ? "\(enabledSchedulesCount) 项周期巡检已启用"
+                                : "周期巡检与自动汇总",
                             symbol: "calendar.badge.clock",
-                            badgeCount: 0,
+                            badgeCount: enabledSchedulesCount,
                             badgeTone: .neutral
                         )
                     }
-                }
 
-                // Section 3: Knowledge & Artifacts
-                Section("资料与产物") {
+                    NavigationLink {
+                        GoalsView()
+                    } label: {
+                        moduleRow(
+                            title: "专项与里程碑",
+                            subtitle: store.scopedGoals.isEmpty
+                                ? "跨阶段专项立项与任务拆解"
+                                : "共 \(store.scopedGoals.count) 项专项",
+                            symbol: "flag",
+                            badgeCount: activeGoalsCount,
+                            badgeTone: .info
+                        )
+                    }
+
                     NavigationLink {
                         ArtifactsBrowserView()
                     } label: {
                         moduleRow(
                             title: "产物文件库",
-                            subtitle: "浏览报告、图片与原型",
+                            subtitle: "浏览报告、图片与交互原型",
                             symbol: "folder",
-                            badgeCount: 0,
-                            badgeTone: .neutral
-                        )
-                    }
-
-                    NavigationLink {
-                        KnowledgeView()
-                    } label: {
-                        moduleRow(
-                            title: "知识库与经验",
-                            subtitle: "已绑定资料源与沉淀规则",
-                            symbol: "book.closed",
                             badgeCount: 0,
                             badgeTone: .neutral
                         )
                     }
                 }
 
-                // Section 4: Dynamic Island & Live Activities
-                Section {
+                // Section 3: Quick Settings (Codex-Style Two-Level Feel)
+                Section("快捷设置") {
+                    // 1) In-place 外观主题 (浅色 / 暗色 / 跟随系统)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "circle.lefthalf.filled")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24)
+                            Text("外观主题")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(appearance.wrappedValue.label)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Picker("外观主题", selection: appearance) {
+                            ForEach(AppAppearance.allCases) { item in
+                                Text(item.label).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 3)
+
+                    // 2) 灵动岛实时任务 toggle + Live Activity / Dynamic Island controls
                     Toggle(isOn: liveActivityEnabledBinding) {
                         HStack(spacing: 12) {
                             VeecoPorcelainMascotBadge(
@@ -151,7 +214,7 @@ struct TerminalView: View {
                             Label("前往系统设置开启实时活动", systemImage: "gearshape")
                                 .font(.subheadline.weight(.medium))
                         }
-                    } else {
+                    } else if store.liveActivity.isEnabled {
                         Button {
                             Haptics.light()
                             Task {
@@ -183,36 +246,42 @@ struct TerminalView: View {
                             }
                         }
                     }
-                } header: {
-                    Text("灵动岛")
-                } footer: {
-                    Text("任务执行中、待拍板或刚交付时自动在灵动岛与锁屏展示进度与计时，轻点直达任务详情。")
-                }
 
-                // Section 5: Appearance & Security
-                Section("外观与连接") {
-                    Picker("外观模式", selection: appearance) {
-                        ForEach(AppAppearance.allCases) { item in
-                            Text(item.label).tag(item)
-                        }
+                    // 3) 上下文与知识库 -> KnowledgeView
+                    NavigationLink {
+                        KnowledgeView()
+                    } label: {
+                        settingsDetailRow(
+                            title: "上下文与知识库",
+                            subtitle: knowledgeSubtitle,
+                            symbol: "book.closed"
+                        )
                     }
 
+                    // 4) 近 30 天用量与引擎 summary -> two-level detail view
+                    NavigationLink {
+                        UsageAndEnginesDetailView(readyAgents: readyAgentsList)
+                    } label: {
+                        settingsDetailRow(
+                            title: "近 30 天用量与引擎",
+                            subtitle: usageAndEnginesSummary,
+                            symbol: "cpu"
+                        )
+                    }
+                }
+
+                // Section 4: Pair / Device Management & Version
+                Section("设备连接与版本") {
                     NavigationLink {
                         PairedDevicesView()
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "lock.shield")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("配对与设备安全")
-                                    .font(.subheadline.weight(.medium))
-                                Text(store.connection.isCertPinned ? "局域网 TLS 指纹已锁定" : "管理已授权终端与配对码")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        settingsDetailRow(
+                            title: "配对与设备管理",
+                            subtitle: store.connection.isCertPinned
+                                ? "TLS 指纹已锁定 · \(max(1, store.state.devices.count)) 台授权设备"
+                                : "管理已授权终端与一次性配对码",
+                            symbol: "lock.shield"
+                        )
                     }
 
                     Button {
@@ -230,6 +299,20 @@ struct TerminalView: View {
                         Label("编辑通道地址", systemImage: "link")
                             .font(.subheadline.weight(.medium))
                     }
+
+                    HStack(spacing: 12) {
+                        Image(systemName: "info.circle")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24)
+                        Text("版本")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text("v0.1.2")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
                 }
 
                 Section {
@@ -246,7 +329,8 @@ struct TerminalView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("终端")
+            .navigationTitle("工作台")
+            .toolbar(.visible, for: .tabBar)
             .veecoRefreshable {
                 await store.pullToRefresh(reconnectFirst: true)
             }
@@ -371,11 +455,104 @@ struct TerminalView: View {
         .padding(.vertical, 2)
     }
 
+    private func settingsDetailRow(title: String, subtitle: String, symbol: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
     private func cleanHost(_ rawURL: String) -> String {
         guard let comps = URLComponents(string: rawURL), let host = comps.host else { return rawURL }
         if let port = comps.port {
             return "\(host):\(port)"
         }
         return host
+    }
+}
+
+// MARK: - Codex-Style Two-Level Detail: 30-Day Usage & Ready Execution Engines
+
+private struct UsageAndEnginesDetailView: View {
+    let readyAgents: [String]
+    @Environment(WorkbenchStore.self) private var store
+
+    var body: some View {
+        let totalTokens = store.state.usageSummary?.totalTokens ?? 0
+        let totalCost = store.state.usageSummary?.totalCostUSD ?? 0
+
+        List {
+            Section("近 30 天累计用量") {
+                HStack {
+                    Text("Token 消耗总量")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("\(TextClean.compactTokenCount(totalTokens)) (\(totalTokens.formatted()))")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                }
+
+                if totalCost > 0 {
+                    HStack {
+                        Text("估算 API 成本")
+                            .font(.subheadline)
+                        Spacer()
+                        Text(String(format: "$%.2f", totalCost))
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                    }
+                }
+            }
+
+            Section("已就绪执行引擎 (\(readyAgents.count))") {
+                if readyAgents.isEmpty {
+                    Text("Mac 终端暂未上报可用 CLI 或模型引擎")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(readyAgents, id: \.self) { agent in
+                        let displayName = store.agentDisplayName(agent)
+                        let spec = store.agentModelSpec(for: agent)
+                        HStack(spacing: 12) {
+                            AgentVendorIcon(
+                                agent: agent,
+                                hint: displayName,
+                                size: 18,
+                                monochromeTint: .primary
+                            )
+                            .frame(width: 24)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(displayName)
+                                    .font(.subheadline.weight(.medium))
+                                if let spec, !spec.effectiveDefaultModel.isEmpty {
+                                    Text(TextClean.compactModelDisplayName(spec.effectiveDefaultModel, maxLength: 28))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Spacer()
+
+                            StatusPill(text: "就绪", tone: .ok, showDot: true)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("近 30 天用量与引擎")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

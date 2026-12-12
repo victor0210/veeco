@@ -1,15 +1,15 @@
 import SwiftUI
 
 enum MainTab: Hashable {
-    case chat
     case tasks
+    case chat
     case terminal
 }
 
 struct ContentView: View {
     @Environment(WorkbenchStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab: MainTab = .chat
+    @State private var selectedTab: MainTab = .tasks
     @State private var quickPairCode: String = ""
     @State private var isSubmittingCode = false
     @FocusState private var isPairCodeFocused: Bool
@@ -50,10 +50,9 @@ struct ContentView: View {
                 store.endBackgroundLiveSync()
                 store.liveActivity.refreshActivityStatusFromSystem()
                 store.startPolling()
-                if store.connection.profile != nil {
+                if store.connection.profile != nil && !store.connection.isConnectedAndPaired {
                     Task {
                         await store.connection.resolveEndpoint(forceReconnect: false)
-                        await store.refresh(force: false)
                     }
                 }
             } else if phase == .background {
@@ -72,10 +71,10 @@ struct ContentView: View {
             let args = ProcessInfo.processInfo.arguments
             if let idx = args.firstIndex(of: "--veeco-sim-tab"), idx + 1 < args.count {
                 switch args[idx + 1] {
-                case "chat": selectedTab = .chat
-                case "tasks", "inbox", "deliveries": selectedTab = .tasks
-                case "terminal": selectedTab = .terminal
-                default: selectedTab = .chat
+                case "chat", "bot": selectedTab = .chat
+                case "tasks", "board", "inbox", "deliveries": selectedTab = .tasks
+                case "terminal", "workbench": selectedTab = .terminal
+                default: selectedTab = .tasks
                 }
             }
             if args.contains("--veeco-sim-newchat") || args.contains("--veeco-sim-switcher") {
@@ -108,23 +107,26 @@ struct ContentView: View {
             }
 
             TabView(selection: $selectedTab) {
-                ChatTabView()
-                    .tag(MainTab.chat)
-                    .tabItem {
-                        Label("对话", systemImage: "bubble.left.and.bubble.right")
-                    }
-
                 InboxView()
                     .tag(MainTab.tasks)
                     .tabItem {
-                        Label("任务", systemImage: "checklist")
+                        Label("看板", systemImage: "rectangle.stack")
                     }
                     .badge(store.actionableTasksCount)
+
+                ChatTabView(onBackToBoard: {
+                    Haptics.selection()
+                    selectedTab = .tasks
+                })
+                .tag(MainTab.chat)
+                .tabItem {
+                    Label("Bot", systemImage: "sparkles")
+                }
 
                 TerminalView()
                     .tag(MainTab.terminal)
                     .tabItem {
-                        Label("终端", systemImage: "laptopcomputer")
+                        Label("工作台", systemImage: "slider.horizontal.3")
                     }
             }
             .tint(.primary)

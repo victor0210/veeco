@@ -7,13 +7,58 @@
  * - Merged single right task panel (304px, mobile slide-over drawer <= 768px):
  *   project richPicker + topbar tools (搜索 / 筛选 / 信息箱 Inbox / 新会话) + L2 cooldown bar
  *   + unified urgency-ordered cardless one-line matter list (with compact child-node tree under 执行中)
- *   + bottom dual entries (习惯与规则 / 团队与飞书)
+ *   + unified topbar Bot Habits entry (单 Bot 习惯 + 全局规则); 团队与飞书 moved to left unified rail (#railTeamBtn)
  * - Right 3-in-1 workspace:
  *   1. Matter Conversation (pre-digested briefing + collapsible evidence + actions + pure chat)
  *   2. Tracking Multi-Task DAG + Frameless Node Live Stream (compact / panoramic / collapsed)
  *   3. Habits & Rules (global default model + cooldown duration + pause toggle + Track B proposals + Track A habits)
  * - Bottom Dots single-line pill composer (100% reuses #agentForm / #agentInput + single-turn model override in '+')
  */
+
+const _BOT_RAIL_GROUPS_KEY = 'veeco.botRailGroups.v1';
+
+function _readBotRailGroupPrefs() {
+  const fallback = { collapsedGroups: {}, completedOpen: false };
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = JSON.parse(localStorage.getItem(_BOT_RAIL_GROUPS_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return fallback;
+    const collapsedGroups = {};
+    if (raw.collapsedGroups && typeof raw.collapsedGroups === 'object') {
+      for (const [k, v] of Object.entries(raw.collapsedGroups)) {
+        const gid = String(k || '').trim();
+        if (gid && gid !== 'digest' && v === true) {
+          collapsedGroups[gid] = true;
+        }
+      }
+    }
+    return {
+      collapsedGroups,
+      completedOpen: raw.completedOpen === true,
+    };
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function _writeBotRailGroupPrefs() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const collapsedGroups = {};
+    for (const [k, v] of Object.entries(botState.collapsedGroups || {})) {
+      const gid = String(k || '').trim();
+      if (gid && gid !== 'digest' && v === true) {
+        collapsedGroups[gid] = true;
+      }
+    }
+    localStorage.setItem(_BOT_RAIL_GROUPS_KEY, JSON.stringify({
+      collapsedGroups,
+      completedOpen: Boolean(botState.completedOpen),
+    }));
+  } catch (_) {}
+}
+
+const _botRailGroupInit = _readBotRailGroupPrefs();
 
 const botState = {
   loading: false,
@@ -36,6 +81,8 @@ const botState = {
   searchLoading: false,
   rightMode: 'chat',        // 'chat' | 'overview' | 'matter' | 'tracking' | 'task' | 'rules'
   mobileRailOpen: false,
+  mobileSwitcherOpen: false,
+  mobileMoreOpen: false,
   // Bot Group (narrow left rail + right-side task panel + dual-layer context)
   activeBotId: 'master',
   rightPanelOpen: null,     // null = auto (>1120px open, <=1120px collapsed); true/false = explicit
@@ -44,8 +91,6 @@ const botState = {
   softLinePrefDismissed: false, // true when user clicked × to dismiss soft default project hint on Bot composer
   followupTaskId: '',       // explicitly pinned task ID for quick follow-up from Bot chat card
   memberViewPrefs: {},      // botId -> { line, softLinePrefDismissed, followupTaskId }
-  privateCtxInput: '',
-  sharedCtxInput: '',
   createModalOpen: false,
   editingBotId: '',
   createDraft: { name: '', shape: 'heart', color: 'amber', ctxMode: 'rw', line: '', role: '' },
@@ -57,18 +102,27 @@ const botState = {
   selectedTaskKind: 'task', // 'task' | 'candidate'
   dagComposerTarget: 'node',// 'node' (default direct Agent Core) | 'matter' (global Bot scheduling)
   expandedMatterTrees: {},  // matterId -> boolean (explicit expand/collapse in left rail)
-  collapsedGroups: {},      // grpId -> true (collapsed left-rail section groups)
-  completedOpen: true,      // bottom '已完成' time-grouped task history (expanded by default)
+  collapsedGroups: _botRailGroupInit.collapsedGroups, // grpId -> true (persisted collapsed section groups)
+  completedOpen: _botRailGroupInit.completedOpen,     // bottom '已完成' time-grouped task history (collapsed by default, persisted)
   completedShowAll: false,  // expand beyond first 16 items inside '已完成'
   expandedTreeStages: {},   // `${matterId}:${stageIdx}` -> boolean (explicit stage fold override)
   expandedTreeStageAll: {}, // `${matterId}:${stageIdx}` -> true (show all children in stage)
   evidenceOpen: {},         // matterId -> true
+  researchProjectByMatter: {},
   ignoreNoteMatterId: '',   // matterId currently expanding inline ignore-with-note bar
   ignoreNoteText: '',       // live draft text inside inline ignore-with-note input
   ignoreNotePreset: '',     // selected quick preset tag (e.g. '已在外部处理' | '已转他人处理' | '无需跟进')
   upstreamOpen: {},         // `${matterId}:${nodeId}` -> true
   liveLogsOpen: {},         // `${matterId}:${nodeId}` -> true (collapsed by default)
   cooldownPanelOpen: false,
+  rulesTab: 'bot',          // 'bot' (<当前Bot> 习惯) | 'global' (全局规则)
+  botMemoryFoldOpen: false, // secondary weakened collapsible dialogue memory ref in Bot Habits tab
+  taskTipsFoldOpen: false,
+  routingRulesExpanded: false,
+  taskTipsLine: '',
+  expandedTaskTipId: '',
+  routingCorrectionForm: null,
+  rulesQuickInput: null,
   editingHabitId: '',
   editingHabitText: '',
   editingHabitForm: null,   // { kind, line, title, instruction_text, keywords, action, reason, prevent_recurrence, isSecretaryLearned }
@@ -76,15 +130,39 @@ const botState = {
   newHabitForm: null,       // { kind, line, title, instruction_text, keywords, action }
   revokingHabitId: '',      // habitId currently showing inline revoke bar
   expandedHabitRevs: {},    // habitId -> true (single-row revision trajectory)
-  quickHabitDraft: null,    // { rawText, draft, mode, matched_existing }
   lessonsSectionOpen: false,// bottom collapsible '修正与经验' section
   editingLessonId: '',
   editingLessonText: '',
-  turnExecByScope: new Map(),
-  savingExecDefault: false,
+  conversationExec: new Map(),
   draftInput: '',
   dispatchLine: '',
   pendingRouteChoice: null, // { id, rawText, opts, preview, defaultLine, defaultLineName, candidates, reason, totalSec, remainSec, paused, ... }
+  ob: {
+    simMode: '',            // '' | 'ready' | 'empty' (non-destructive new-user preview inside Vixi)
+    simConnectedLabel: '',  // simulated connected feedback inside simMode
+    tab: 'api',             // 'api' | 'local'
+    preset: 'deepseek',     // 'deepseek' | 'openai' | 'anthropic' | 'openrouter' | 'siliconflow' | 'custom_api'
+    apiKey: '',
+    model: 'deepseek-chat',
+    customModelOpen: false,
+    customModel: '',
+    baseUrl: '',
+    busy: false,
+    detectBusy: false,
+    error: '',
+    localModels: null,      // cached local runtime probe list
+    localProbed: false,
+    ecoAgents: null,        // cached ecosystem CLI probe list
+    ecoProbed: false,
+    ecoProbeBusy: false,
+    localShowAll: false,    // expand >8 detected local CLI/model tiles
+    userPickedTab: false,   // true once user manually clicks API vs Local tab
+    skillRowDismissed: false,
+    simSkillMigrated: false,
+    syncedSkillCount: 0,
+    justConnectedLabel: '', // 1-line confirmation strip right after zero-engine setup succeeds
+    pendingAutoSend: null,  // { rawMsg, scopeKey } stashed when user hit Enter before connecting engine
+  },
   thinking: {
     active: false,
     phase: '',
@@ -426,6 +504,34 @@ function _botUserTextHtml(text) {
   return _botEsc(raw).replace(/\n/g, '<br>');
 }
 
+function _renderBotUserMsgInnerHtml(msg) {
+  const attHtml = _renderBotMsgAttachmentsHtml(msg);
+  const rawContent = String(msg?.content || '');
+  const parsedAnn = typeof parseUiAnnotationsFromText === 'function'
+    ? parseUiAnnotationsFromText(rawContent)
+    : { cleanText: rawContent, payload: null };
+  const annHtml = parsedAnn.payload && typeof renderUiAnnotationsCardHtml === 'function'
+    ? renderUiAnnotationsCardHtml(parsedAnn.payload)
+    : '';
+  const ctxParsed = typeof parseComposerCtxFromText === 'function'
+    ? parseComposerCtxFromText(parsedAnn.cleanText)
+    : { cleanText: parsedAnn.cleanText, folders: [], browsers: [], taskRefs: [] };
+  const ctxHtml = typeof renderCfContextCardsHtml === 'function'
+    ? renderCfContextCardsHtml(ctxParsed.folders, ctxParsed.browsers, ctxParsed.taskRefs)
+    : '';
+  const userAtts = Array.isArray(msg?.attachments) ? msg.attachments : [];
+  const visibleText = (typeof isAutoAttachmentPlaceholder === 'function' && isAutoAttachmentPlaceholder(ctxParsed.cleanText, userAtts))
+    ? ''
+    : String(ctxParsed.cleanText || '').trim();
+  const bodyHtml = visibleText
+    ? (typeof formatUserTextWithTaskRefs === 'function'
+      ? formatUserTextWithTaskRefs(visibleText, ctxParsed.taskRefs)
+      : _botUserTextHtml(visibleText))
+    : '';
+  const bubbleHtml = bodyHtml ? `<div class="bot-user-bubble">${bodyHtml}</div>` : '';
+  return `${attHtml}${ctxHtml}${annHtml}${bubbleHtml}`;
+}
+
 function _botFmtClock(ts) {
   const n = Number(ts || 0);
   if (!n) return '';
@@ -739,6 +845,7 @@ function _sanitizeCachedRoster(raw) {
       status_label: String(m.status_label || (isMaster ? '主 Bot 在线' : '就绪')),
       progress_text: String(m.progress_text || m.status_label || (isMaster ? '主 Bot 在线' : '待命')),
       is_master: isMaster,
+      sort_order: isMaster ? 0 : Number(m.sort_order || 0),
     });
   }
   return out.some(m => m.is_master) ? out : [];
@@ -760,7 +867,7 @@ let _botCachedRosterSig = '';
 function _writeBotRosterCache(members) {
   const clean = _sanitizeCachedRoster(members);
   if (!clean.length) return;
-  const sig = clean.map(m => `${m.id}|${m.name}|${m.shape}|${m.color}|${m.line}|${m.is_master ? 1 : 0}`).join(';');
+  const sig = clean.map(m => `${m.id}|${m.name}|${m.shape}|${m.color}|${m.line}|${m.is_master ? 1 : 0}|${m.sort_order}`).join(';');
   _botCachedRoster = clean;
   if (sig === _botCachedRosterSig) return;
   _botCachedRosterSig = sig;
@@ -771,22 +878,62 @@ function _writeBotRosterCache(members) {
   } catch (_) {}
 }
 
+let _botReorderInflightCount = 0;
+let _botOptimisticSubOrder = null;
+
+function _reorderBotMembersBySubIds(members, subIds) {
+  if (!Array.isArray(members) || !members.length || !Array.isArray(subIds) || !subIds.length) return members;
+  const master = members.find(m => m && m.is_master) || members[0];
+  if (!master) return members;
+  const subById = new Map();
+  for (const m of members) {
+    if (m && m.id && m.id !== master.id) subById.set(String(m.id), m);
+  }
+  const orderedSubs = [];
+  const seen = new Set();
+  for (const rawId of subIds) {
+    const sid = String(rawId || '').trim();
+    if (!sid || sid === master.id || seen.has(sid)) continue;
+    const hit = subById.get(sid);
+    if (hit) {
+      seen.add(sid);
+      orderedSubs.push(hit);
+    }
+  }
+  for (const [sid, m] of subById.entries()) {
+    if (!seen.has(sid)) orderedSubs.push(m);
+  }
+  return [
+    { ...master, sort_order: 0 },
+    ...orderedSubs.map((m, idx) => ({ ...m, sort_order: idx + 1 })),
+  ];
+}
+
 function _applyBotGroupUpdate(grp) {
   if (!grp || typeof grp !== 'object') return;
-  if (botState.workspace) botState.workspace.bot_group = grp;
-  if (Array.isArray(grp.members) && grp.members.length) {
-    _writeBotRosterCache(grp.members);
+  const nextMembers = (_botReorderInflightCount > 0 && Array.isArray(_botOptimisticSubOrder) && Array.isArray(grp.members))
+    ? _reorderBotMembersBySubIds(grp.members, _botOptimisticSubOrder)
+    : grp.members;
+  const nextGrp = Array.isArray(nextMembers) ? { ...grp, members: nextMembers } : grp;
+  if (botState.workspace) botState.workspace.bot_group = nextGrp;
+  if (Array.isArray(nextMembers) && nextMembers.length) {
+    _writeBotRosterCache(nextMembers);
     if (typeof data !== 'undefined' && data?.bot) {
-      data.bot.members = _sanitizeCachedRoster(grp.members);
+      data.bot.members = _sanitizeCachedRoster(nextMembers);
     }
   }
 }
 
 function _getBotGroupMembers() {
+  const applyOpt = list => (
+    (_botReorderInflightCount > 0 && Array.isArray(_botOptimisticSubOrder))
+      ? _reorderBotMembersBySubIds(list, _botOptimisticSubOrder)
+      : list
+  );
   const raw = botState.workspace?.bot_group?.members;
-  if (Array.isArray(raw) && raw.length) return raw;
+  if (Array.isArray(raw) && raw.length) return applyOpt(raw);
   const fromState = (typeof data !== 'undefined' && Array.isArray(data?.bot?.members) && data.bot.members.length)
-    ? data.bot.members
+    ? applyOpt(data.bot.members)
     : null;
   if (fromState) {
     _writeBotRosterCache(fromState);
@@ -794,7 +941,7 @@ function _getBotGroupMembers() {
   }
   const stateHasBotSection = typeof data !== 'undefined' && data && data.bot && Array.isArray(data.bot.members);
   if (!botState.loaded && !stateHasBotSection && Array.isArray(_botCachedRoster) && _botCachedRoster.length) {
-    return _botCachedRoster;
+    return applyOpt(_botCachedRoster);
   }
   return [{
     id: 'master',
@@ -823,7 +970,7 @@ const _BOT_WORK_MODE_LABELS = {
   think: '思考整理中',
   dispatch: '多线推进中',
   celebrate: '有新交付',
-  attention: '有事项待处理',
+  attention: '有任务待处理',
 };
 
 let _botWorkMotionCycleIdx = 0;
@@ -1077,11 +1224,20 @@ function _hasBotShortcutBlockingModal() {
     document.querySelector('dialog[open]')
     || document.querySelector('.bot-create-modal')
     || document.getElementById('apImageLightbox')
+    || document.getElementById('apBrowserOverlay')
+    || document.querySelector('#routingCanvasFsRoot:not([hidden])')
+    || document.querySelector('#workflowOnboardRoot:not([hidden])')
   );
 }
 
 function _isBotShortcutContextActive() {
-  if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') return false;
+  if (typeof data !== 'undefined' && !data) return false;
+  if (typeof document !== 'undefined') {
+    const rail = document.querySelector('.bot-group-rail');
+    if (!rail) return false;
+    const sb = rail.closest('#sidebar');
+    if (sb && sb.hidden) return false;
+  }
   if (typeof settingsOpen !== 'undefined' && settingsOpen) return false;
   return !_hasBotShortcutBlockingModal();
 }
@@ -1090,10 +1246,11 @@ function _dismissBotShortcutPopovers() {
   if (typeof closeApPicker === 'function') closeApPicker();
   if (typeof closeModelParamsPopover === 'function') closeModelParamsPopover();
   if (typeof closeOverviewPopover === 'function') closeOverviewPopover();
+  if (typeof closeSettingsQuickMenu === 'function') closeSettingsQuickMenu();
   if (typeof hideBotHoverCard === 'function') hideBotHoverCard(true);
   if (typeof hideApPreviewCard === 'function') hideApPreviewCard();
   if (typeof closeAtPopover === 'function') closeAtPopover();
-  const extraIds = ['apAgentPlusMenu', 'apItemMenu', 'apOrgMenu', 'apSessionMenu', 'apMsgActionsMenu', 'apTaskIslandPopover'];
+  const extraIds = ['apAgentPlusMenu', 'apItemMenu', 'apOrgMenu', 'apSessionMenu', 'apMsgActionsMenu', 'apTaskIslandPopover', 'apSettingsQuickMenu'];
   for (const id of extraIds) {
     document.getElementById(id)?.remove();
   }
@@ -1199,8 +1356,27 @@ function _botSyncDataSummary() {
   };
 }
 
-function resolveBotComposerExec(scope = '') {
-  const turn = botState.turnExecByScope.get(scope);
+function setBotConversationExec(scope, selection) {
+  if (selection) botState.conversationExec.set(scope, selection);
+  else botState.conversationExec.delete(scope);
+  try {
+    const key = 'veeco.bot.composer.' + scope;
+    if (selection) sessionStorage.setItem(key, JSON.stringify(selection));
+    else sessionStorage.removeItem(key);
+  } catch {}
+}
+
+function resolveBotComposerExec(scope = '', { task = false } = {}) {
+  let turn = botState.conversationExec.get(scope);
+  if (!turn && scope) {
+    try {
+      const cached = JSON.parse(sessionStorage.getItem('veeco.bot.composer.' + scope));
+      if (cached?.agent) {
+        turn = {agent: cached.agent, params: normalizeClientModelParams(cached.params)};
+        botState.conversationExec.set(scope, turn);
+      }
+    } catch {}
+  }
   const cfg = botState.workspace?.config || {};
   const fallback = resolveThreadExecState({}, data?.agent_core, true);
   const configuredModel = String(cfg.default_model || '');
@@ -1213,44 +1389,43 @@ function resolveBotComposerExec(scope = '') {
   const defaultAvailable = defaultAgent.startsWith('route:')
     ? (data?.providers?.routing?.profiles || []).some(p => 'route:' + p.id === defaultAgent)
     : isExecAgentSelectable(defaultAgent);
-  const saved = defaultAvailable
+  const member = _getActiveBotMember();
+  const quick = !task && !scope.startsWith('matter:') && cfg.quick_models?.[member?.id || 'master'];
+  const quickRule = quick && isExecAgentSelectable(quick.agent) ? quick : null;
+  const legacy = defaultAvailable
     ? { agent: defaultAgent, params: normalizeClientModelParams({ model: configuredModel, ...cfg.default_model_params }) }
     : null;
-  return { ...(turn || saved || fallback), turn, saved, hasDefault: Boolean(cfg.default_agent || configuredModel), scope };
+  const saved = quickRule || legacy;
+  return { ...(turn || saved || fallback), turn, saved, quickRule, scope };
 }
 
 function renderBotReplyModel(msg) {
-  return msg.model && ['provider-direct', 'deepseek-direct', 'codex-deepseek'].includes(msg.runtime)
+  const rt = String(msg?.runtime || '');
+  return msg.model && (['provider-direct', 'deepseek-direct', 'codex-deepseek'].includes(rt) || rt.startsWith('cli-light:'))
     ? `<span class="bot-msg-ts bot-reply-model">${_botEsc(msg.model)}</span>`
     : '';
 }
 
-function consumeBotComposerExec(selection) {
-  if (selection?.turn && botState.turnExecByScope.get(selection.scope) === selection.turn) {
-    botState.turnExecByScope.delete(selection.scope);
+async function saveBotComposerDefault(config, scope, member) {
+  const current = resolveBotComposerExec(scope);
+  const result = await api('/api/bot/config', {quick_model_member: member, quick_model: config});
+  botState.workspace = {...botState.workspace, config: result.config};
+  if (config) {
+    if ((_getActiveBotMember()?.id || 'master') === member) {
+      setBotConversationExec(scope, null);
+      const next = resolveBotComposerExec(scope);
+      const targetParams = normalizeClientModelParams(config.params);
+      if (!isSameExecConfig(next.agent, next.params, config.agent, targetParams)) {
+        setBotConversationExec(scope, {agent: config.agent, params: targetParams});
+      }
+    }
+  } else if (!current.turn && !botState.conversationExec.has(scope) && (_getActiveBotMember()?.id || 'master') === member) {
+    const next = resolveBotComposerExec(scope);
+    if (!isSameExecConfig(current.agent, current.params, next.agent, next.params)) {
+      setBotConversationExec(scope, {agent: current.agent, params: current.params});
+    }
   }
-}
-
-async function saveBotComposerDefault(agent, params, scope) {
-  if (botState.savingExecDefault) return;
-  botState.savingExecDefault = true;
-  const turn = botState.turnExecByScope.get(scope);
-  try {
-    const saved = await api('/api/bot/config', {
-      default_agent: agent,
-      default_model: agent ? (params.model || '') : '',
-      default_model_params: agent ? compactClientModelParams(params) : {},
-    });
-    botState.workspace = { ...botState.workspace, config: saved.config };
-    if (botState.turnExecByScope.get(scope) === turn) botState.turnExecByScope.delete(scope);
-    render();
-    toast(agent ? '已设为 Bot 默认' : 'Bot 已恢复跟随工作台');
-    loadBotWorkspace(true);
-  } catch (err) {
-    toast(err?.message || '保存 Bot 默认模型失败');
-  } finally {
-    botState.savingExecDefault = false;
-  }
+  render({afterInteraction: true});
 }
 
 // ── Data Loading & SSE Sync ──────────────────────────────────────────────────
@@ -1427,7 +1602,7 @@ async function _fetchBotWorkspacePayload(qsStr, { useEtag = false } = {}) {
 
 async function loadBotWorkspace(force = false, opts = {}) {
   const quiet = Boolean(opts?.quiet);
-  if (_botWsPromise && (!force || quiet)) {
+  if (_botWsPromise && !opts?.fresh && (!force || quiet)) {
     return _botWsPromise;
   }
   if (botState.loaded && !force) return;
@@ -1444,9 +1619,10 @@ async function loadBotWorkspace(force = false, opts = {}) {
   botState.error = '';
   const qs = new URLSearchParams();
   if (reqLine) qs.set('line', reqLine);
-  qs.set('tab', reqTab);
+  qs.set('tab', reqTab === 'goals' ? 'all' : reqTab);
   if (reqSub) qs.set('sub', reqSub);
   if (reqQuery) qs.set('q', reqQuery);
+  if (prevRightMode === 'rules') qs.set('rules', '1');
   const qsStr = qs.toString();
 
   let shouldRender = !quiet || !wasLoaded;
@@ -1479,7 +1655,7 @@ async function loadBotWorkspace(force = false, opts = {}) {
       if (reqQuery === (botState.query || '')) botState.searchLoading = false;
       if (botState.rightMode === 'chat' || botState.rightMode === 'overview') {
         if (!botState.threadLoaded) ensureBotThread(false);
-      } else if (botState.rightMode !== 'rules' && botState.rightMode !== 'task') {
+      } else if (botState.rightMode !== 'rules' && botState.rightMode !== 'task' && botState.rightMode !== 'goal') {
         const activeBucket = String(botState.activeDetail?.matter?.bucket || '').trim();
         const stillExists = botState.selectedMatterId
           && (flat.some(m => m.id === botState.selectedMatterId)
@@ -1535,10 +1711,19 @@ async function loadBotWorkspace(force = false, opts = {}) {
         && ae.closest?.('.bot-habit-editor, .bot-habit-revoke-bar, .bot-lesson-row.is-editing')
       );
       const inGroupModalOrCtx = Boolean(
-        ae && ae.closest?.('.bot-create-modal, .bot-ctx-drawer, .bot-profile-modal')
+        ae && ae.closest?.('.bot-create-modal, .bot-profile-modal')
       );
-      if (!inRulesEditor && !inGroupModalOrCtx && typeof page !== 'undefined' && (page === 'bot' || page === 'today') && typeof render === 'function') {
-        render({ quietPoll: quiet });
+      if (!inRulesEditor && !inGroupModalOrCtx && typeof page !== 'undefined') {
+        if ((page === 'bot' || page === 'today') && typeof render === 'function') {
+          render({ quietPoll: quiet });
+        } else if (typeof document !== 'undefined') {
+          const sbEl = document.getElementById('sidebar');
+          if (sbEl && !sbEl.hidden && sbEl.querySelector('.bot-group-rail') && !_isBotSortDragging() && typeof _patchSidebarContainer === 'function' && typeof window?.renderUnifiedBotRailHtml === 'function') {
+            _patchSidebarContainer(sbEl, window.renderUnifiedBotRailHtml({ inSidebar: true }));
+            _syncBotMascotColors(sbEl);
+            syncBotHoverCardOnRender();
+          }
+        }
       }
     });
   _botWsPromise = p;
@@ -1891,7 +2076,7 @@ async function loadBotMatterDetail(matterId, focusNodeId = '', silent = false, o
     })
     .catch(err => {
       if (seq !== _botDetailSeq) return null;
-      if (!silent && typeof toast === 'function') toast(err?.message || '加载事项详情失败');
+      if (!silent && typeof toast === 'function') toast(err?.message || '加载任务详情失败');
       return null;
     });
   _botDetailPromise = p;
@@ -2122,19 +2307,46 @@ function renderBotSidebarPinHtml() {
 
 // ── Narrow Left Bot Group Rail (64px, Grokbot-Inspired) ──────────────────────
 
-function _renderBotGroupRailButtonHtml(bot, shortcutIndex = 0) {
-  const isActive = botState.rightMode === 'chat' && (botState.activeBotId || 'master') === bot.id;
+function _renderBotGroupRailButtonHtml(bot, shortcutIndex = 0, { sortable = false } = {}) {
+  const onBotPage = typeof page === 'undefined' || page === 'bot' || page === 'today';
+  const isActive = onBotPage && botState.rightMode === 'chat' && (botState.activeBotId || 'master') === bot.id;
   const isMaster = Boolean(bot.is_master);
-  const tone = _botStatusTone(bot.status);
-  const pipHtml = (!isMaster && _botHasActiveStatusSignal(tone))
-    ? `<span class="bot-status-pip is-${tone}" aria-hidden="true"></span>`
+  let effTone = _botStatusTone(bot.status);
+  let showPip = false;
+  if (isMaster) {
+    const hasHydratedWorkspace = Boolean(botState.loaded && Array.isArray(botState.workspace?.bot_group?.members));
+    const hasCounts = Boolean(
+      (hasHydratedWorkspace && botState.workspace?.counts)
+      || (typeof data !== 'undefined' && data?.bot?.counts)
+    );
+    const bCounts = (typeof data !== 'undefined' && data?.bot?.counts)
+      ? data.bot.counts
+      : (botState.workspace?.counts || {});
+    const actReq = Number(bCounts.action_required ?? bCounts.todo ?? 0);
+    const inProg = Number(bCounts.in_progress ?? bCounts.tracking ?? 0);
+    const runningTasksN = (typeof data !== 'undefined' && Array.isArray(data?.tasks))
+      ? data.tasks.filter(t => t && !t.archived_at && t.status === 'running').length
+      : 0;
+    if ((hasHydratedWorkspace && effTone === 'urgent') || actReq > 0) {
+      effTone = 'urgent';
+      showPip = true;
+    } else if ((hasHydratedWorkspace && effTone === 'running') || inProg > 0 || runningTasksN > 0 || (!hasCounts && effTone === 'running')) {
+      effTone = 'running';
+      showPip = true;
+    }
+  } else {
+    showPip = _botHasActiveStatusSignal(effTone);
+  }
+  const pipHtml = showPip
+    ? `<span class="bot-status-pip is-${effTone}" aria-hidden="true"></span>`
     : '';
   const hasShortcut = Number.isInteger(shortcutIndex) && shortcutIndex >= 1 && shortcutIndex <= 9;
   const shortcutAttr = hasShortcut ? ` data-bot-shortcut="${shortcutIndex}"` : '';
+  const sortableAttr = (!isMaster && sortable) ? ' data-bot-sortable="1"' : '';
   const shortcutBadgeHtml = hasShortcut
     ? `<span class="bot-shortcut-badge" aria-hidden="true">${shortcutIndex}</span>`
     : '';
-  return `<button type="button" class="bot-avatar-btn${isMaster ? ' is-master' : ''}${isActive ? ' is-active' : ''}" data-cmd="botselectmember" data-key="${_botEsc(bot.id)}" data-bot-tip-id="${_botEsc(bot.id)}"${shortcutAttr} aria-label="${_botEsc(bot.name)}" aria-current="${isActive ? 'page' : 'false'}">` +
+  return `<button type="button" class="bot-avatar-btn${isMaster ? ' is-master' : ''}${isActive ? ' is-active' : ''}" data-cmd="botselectmember" data-key="${_botEsc(bot.id)}" data-bot-tip-id="${_botEsc(bot.id)}"${shortcutAttr}${sortableAttr} aria-label="${_botEsc(bot.name)}" aria-current="${isActive ? 'page' : 'false'}">` +
     `${_renderBotMascot(bot.shape, bot.color, 'bot-mascot-svg', isMaster)}` +
     pipHtml +
     shortcutBadgeHtml +
@@ -2291,7 +2503,7 @@ function _fallbackBotSummaryPanel(bot) {
       const parts = [];
       if (stats.todo > 0) parts.push(stats.urgent > 0 ? `待处理 ${stats.todo} 项（含 ${stats.urgent} 项急件）` : `待处理 ${stats.todo} 项`);
       if (stats.tracking > 0) parts.push(stats.blocked > 0 ? `进行中 ${stats.tracking} 项（${stats.blocked} 项阻塞）` : `进行中 ${stats.tracking} 项`);
-      headline = parts.length ? `当前 ${parts.join(' · ')}` : '各工作线暂无积压事项，随时待命';
+      headline = parts.length ? `当前 ${parts.join(' · ')}` : '各工作线暂无积压任务，随时待命';
     }
   } else {
     headline = (focus && focus !== role)
@@ -2339,7 +2551,8 @@ function _fallbackBotSummaryPanel(bot) {
 function _renderBotHoverCardInnerHtml(bot) {
   const members = _getBotGroupMembers();
   const sharedAll = _getBotSharedMemories();
-  const isActive = botState.rightMode === 'chat' && (botState.activeBotId || 'master') === bot.id;
+  const onBotPage = typeof page === 'undefined' || page === 'bot' || page === 'today';
+  const isActive = onBotPage && botState.rightMode === 'chat' && (botState.activeBotId || 'master') === bot.id;
   const tone = _botStatusTone(bot.status);
   const statusLabel = bot.status_label || bot.progress_text || '就绪';
   const statusBadgeHtml = _botHasActiveStatusSignal(tone)
@@ -2451,6 +2664,10 @@ function _positionBotHoverCard(el, target) {
 
 function showBotHoverCardFor(target, opts = {}) {
   if (typeof document === 'undefined' || !target || !target.isConnected) return;
+  if (_isBotSortDragging()) {
+    hideBotHoverCard(true);
+    return;
+  }
   if (window.matchMedia && window.matchMedia('(hover: none), (max-width: 760px)').matches) return;
   if (document.getElementById('apPopover') || document.querySelector('dialog[open]') || document.querySelector('.bot-create-modal')) {
     hideBotHoverCard(true);
@@ -2491,7 +2708,7 @@ function showBotHoverCardFor(target, opts = {}) {
 }
 
 function handleBotRailPointerOver(btn, e) {
-  if (!btn || !btn.isConnected) return;
+  if (!btn || !btn.isConnected || _isBotSortDragging()) return;
   const botId = String(btn.dataset?.botTipId || btn.dataset?.key || '').trim();
   if (!botId) return;
   if (e && _botHoverState.suppressedBotId === botId
@@ -2561,7 +2778,7 @@ function suppressBotHoverOnPointerDown(btn, e) {
 function syncBotHoverCardOnRender() {
   if (typeof document === 'undefined') return;
   if (!_isBotHoverCardOpen() || !_botHoverState.botId) return;
-  if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') {
+  if (!document.querySelector('.bot-group-rail') || (typeof settingsOpen !== 'undefined' && settingsOpen)) {
     hideBotHoverCard(true);
     return;
   }
@@ -2589,27 +2806,85 @@ function syncBotHoverCardOnRender() {
   showBotHoverCardFor(trigger, { quiet: true });
 }
 
-function _renderBotGroupRailHtml() {
+function _renderBotGroupRailHtml(opts = {}) {
+  _ensureBotGlobalRailBindings();
+  const inSidebar = Boolean(opts && opts.inSidebar);
+  const tag = inSidebar ? 'div' : 'aside';
   const ordered = _getBotRailOrderedMembers();
   const master = ordered[0] || null;
   const subs = ordered.slice(1);
-  const isOverview = botState.rightMode === 'overview';
+  const curPage = typeof page !== 'undefined' ? String(page || '') : 'bot';
+  const onBotPage = curPage === 'bot' || curPage === 'today';
+  const isOverview = onBotPage && botState.rightMode === 'overview';
+  const isTeam = curPage === 'team';
+  const isSchedules = curPage === 'schedules' || curPage === 'flows';
+  const settingsQuickOpen = typeof document !== 'undefined' && Boolean(document.getElementById('apSettingsQuickMenu'));
+  const isSettingsActive = Boolean(settingsQuickOpen || (typeof settingsOpen !== 'undefined' && settingsOpen) || curPage === 'settings');
 
+  const teamSummary = (typeof data !== 'undefined' && data?.team && typeof data.team === 'object') ? data.team : null;
+  const teamPendingCount = Number(teamSummary?.pending_count || 0);
+  const teamConnected = Boolean(teamSummary?.enabled || teamSummary?.connected || (Array.isArray(teamSummary?.orgs) && teamSummary.orgs.length > 0));
+  const teamTip = teamPendingCount > 0
+    ? `团队与飞书 · ${teamPendingCount} 项待处理`
+    : (teamConnected ? '团队与飞书 · 已连接' : '团队与飞书');
+
+  const allSchedules = (typeof data !== 'undefined' && Array.isArray(data?.schedules)) ? data.schedules : [];
+  const activeSchedulesCount = allSchedules.filter(s => s && s.status === 'active').length;
+  const schedTip = activeSchedulesCount > 0 ? `定时任务 · ${activeSchedulesCount} 项运行中` : '定时任务';
+
+  const vuSt = (typeof window !== 'undefined' && window.VeecoAppUpdate?.getState) ? window.VeecoAppUpdate.getState()?.status : null;
+  const vuDl = vuSt?.download || {};
+  const vuDlBusy = ['probing', 'downloading', 'verifying'].includes(vuDl.status);
+  const vuDlReady = vuDl.status === 'ready' && Boolean(vuDl.file_path);
+  const vuVisible = Boolean(vuSt && (vuSt.has_update || vuDlBusy || vuDlReady));
+  const vuVer = vuSt ? String(vuSt.latest_tag || (vuSt.latest_version ? `v${vuSt.latest_version}` : '')) : '';
+  const vuPct = Number(vuDl.percent || 0);
+  const vuTip = vuDlReady
+    ? `新版本 ${vuVer} 已下载，点击安装`
+    : (vuDlBusy
+      ? (vuDl.status === 'downloading' ? `正在下载 ${vuVer} (${vuPct}%)` : `正在准备更新 ${vuVer}…`)
+      : (vuVer ? `发现新版本 ${vuVer}` : '有新版本可用'));
+  const vuCls = `bot-group-action vu-rail-btn${vuDlReady ? ' is-ready' : ''}${vuDlBusy ? ' is-busy' : ''}${vuSt?.dismissed ? ' is-dismissed' : ''}`;
+
+  const canSortSubs = subs.length >= 2;
   const pinnedHtml = master ? _renderBotGroupRailButtonHtml(master, 1) : '';
-  const subsHtml = subs.map((b, i) => _renderBotGroupRailButtonHtml(b, i + 2 <= 9 ? i + 2 : 0)).join('');
+  const subsHtml = subs.map((b, i) => _renderBotGroupRailButtonHtml(b, i + 2 <= 9 ? i + 2 : 0, { sortable: canSortSubs })).join('');
+  const addBotHtml = `<button type="button" class="bot-avatar-add-btn" data-cmd="botgroupopenmodal" aria-label="新建 Bot" data-tip="新建 Bot" data-tip-pos="right">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+  </button>`;
 
-  return `<aside class="bot-group-rail${_botShortcutHintVisible ? ' is-shortcut-armed' : ''}" aria-label="Bot Group">
+  return `<${tag} class="bot-group-rail${_botShortcutHintVisible ? ' is-shortcut-armed' : ''}" aria-label="Bot 与工具导航">
     <div class="bot-group-pinned">${pinnedHtml}</div>
-    <div class="bot-group-list">${subsHtml}</div>
+    <div class="bot-group-list">${subsHtml}${addBotHtml}</div>
+    <button type="button" id="vuRailUpdateBtn" class="${vuCls}" data-vu-action="open-modal" data-tip="${_botEsc(vuTip)}" data-tip-pos="right" aria-label="${_botEsc(vuTip)}" ${vuVisible ? '' : 'hidden'}>
+      <span class="vu-rail-circle" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2.4v7.1M4.85 6.85 8 10l3.15-3.15M3 11.4v1.1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1.1" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    </button>
     <div class="bot-group-foot">
-      <button type="button" class="bot-group-action" data-cmd="botgroupopenmodal" aria-label="新建 Bot" data-tip="新建 Bot" data-tip-pos="right">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-      </button>
       <button type="button" class="bot-group-action${isOverview ? ' is-active' : ''}" data-cmd="botgrouptoggleoverview" aria-label="全组 Bot 进度总览" data-tip="全组 Bot 进度总览" data-tip-pos="right" aria-pressed="${isOverview}">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="6.8" height="6.8" rx="1.6"/><rect x="13.7" y="3.5" width="6.8" height="6.8" rx="1.6"/><rect x="3.5" y="13.7" width="6.8" height="6.8" rx="1.6"/><rect x="13.7" y="13.7" width="6.8" height="6.8" rx="1.6"/></svg>
+      </button>
+      <button type="button" id="railTeamBtn" class="bot-group-action${isTeam ? ' is-active' : ''}" data-cmd="page" data-key="team" aria-label="${_botEsc(teamTip)}" data-tip="${_botEsc(teamTip)}" data-tip-pos="right" ${isTeam ? 'aria-current="page"' : ''}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        ${teamPendingCount > 0 ? '<i class="bot-foot-dot is-warn" aria-hidden="true"></i>' : ''}
+      </button>
+      <button type="button" id="railSchedulesBtn" class="bot-group-action${isSchedules ? ' is-active' : ''}" data-cmd="page" data-key="schedules" aria-label="${_botEsc(schedTip)}" data-tip="${_botEsc(schedTip)}" data-tip-pos="right" ${isSchedules ? 'aria-current="page"' : ''}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M16 2.8v3.4M8 2.8v3.4M3.5 9.5h17"/><path d="m9.2 14.5 2 2 3.8-3.8"/></svg>
+        ${activeSchedulesCount > 0 ? '<i class="bot-foot-dot is-ok" aria-hidden="true"></i>' : ''}
+      </button>
+      <button type="button" id="settingsTriggerBtn" class="bot-group-action${isSettingsActive ? ' is-active' : ''}" data-cmd="togglesettingsmenu" aria-label="快捷设置与偏好" data-tip="设置 (⌘,)" data-tip-pos="right" aria-haspopup="menu" aria-expanded="${settingsQuickOpen ? 'true' : 'false'}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
       </button>
     </div>
-  </aside>`;
+  </${tag}>`;
+}
+if (typeof window !== 'undefined') {
+  window.renderUnifiedBotRailHtml = _renderBotGroupRailHtml;
+  window.isBotRailReordering = () => _isBotSortDragging();
+  window.ensureBotWorkspaceLoaded = () => {
+    if (!botState.loaded && !botState.loading) {
+      setTimeout(() => loadBotWorkspace(false), 0);
+    }
+  };
 }
 
 // ── Right-Side Unified Task & Progress Panel (304px, Moved from Left) ────────
@@ -2740,11 +3015,12 @@ function _botFallbackSearchItems(ws, query, terms) {
   const lowTerms = terms.map(t => t.toLowerCase());
   const out = [];
   for (const m of pool) {
-    const title = String(m.title || '');
+    const title = _botMatterDisplayTitle(m);
+    const goalTitle = _botMatterGoalTitle(m);
     const digest = String(m.digest_md || '');
     const lineName = String(m.line_name || '');
     const verifyLbl = String(m.verify_label || '');
-    const hay = `${title}\n${digest}\n${lineName}\n${verifyLbl}`.toLowerCase();
+    const hay = `${title}\n${m.title || ''}\n${goalTitle}\n${digest}\n${lineName}\n${verifyLbl}`.toLowerCase();
     if (!lowTerms.every(tl => hay.includes(tl))) continue;
     out.push(m);
   }
@@ -2767,7 +3043,7 @@ function _botSearchStatusMeta(m) {
     if (sb === 'urgent') return { label: '急件', tone: 'danger', time: '' };
     if (sb === 'decision') return { label: '待拍板', tone: 'warn', time: '' };
     if (sb === 'verify') return { label: '待验收', tone: 'ok', time: '' };
-    if (sb === 'recent_done') return { label: '近期交付', tone: 'ok', time: '' };
+    if (sb === 'recent_done') return { label: '近期完成', tone: 'ok', time: '' };
     return { label: '待处理', tone: 'warn', time: '' };
   }
   if (b === 'tracking') {
@@ -2783,9 +3059,29 @@ function _botSearchStatusMeta(m) {
 function _botSearchSnippetSrcLabel(src) {
   if (src === 'digest') return '摘要';
   if (src === 'node') return '子节点';
+  if (src === 'goal') return '所属专项';
   if (src === 'line') return '工作线';
   if (src === 'verify') return '验收';
   return '';
+}
+
+function _botMatterDisplayTitle(m, fallbackRaw = '') {
+  if (typeof resolveMatterDisplayTitle === 'function') {
+    return resolveMatterDisplayTitle(m, fallbackRaw);
+  }
+  return String(fallbackRaw || m?.title || '').trim();
+}
+
+function _botMatterGoalTitle(m) {
+  if (typeof findGoalTitleForItem === 'function') {
+    return findGoalTitleForItem(m);
+  }
+  return String(m?.goal_title || '').trim();
+}
+
+function _botGoalMarkedTitleHtml(titleHtml, goalTitle) {
+  if (!goalTitle) return titleHtml;
+  return `<span class="bot-goal-marked-title">${titleHtml}<span class="bot-row-goal-mark" role="img" aria-label="所属专项：${_botEsc(goalTitle)}">${ICONS.target}</span></span>`;
 }
 
 function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
@@ -2828,8 +3124,8 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
 
   const nonEmptyBuckets = bucketOrder.filter(b => byBucket[b.id].length > 0);
   const summaryTxt = bucketCounts.all > 0
-    ? `找到 ${bucketCounts.all} 条相关事项`
-    : (isPending ? '正在搜索…' : '未找到匹配事项');
+    ? `找到 ${bucketCounts.all} 条相关任务`
+    : (isPending ? '正在搜索…' : '未找到匹配任务');
 
   const lineList = Array.isArray(ws?.lines) ? ws.lines : [];
   const curLineObj = botState.line ? lineList.find(l => l.id === botState.line) : null;
@@ -2857,7 +3153,7 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
   if (bucketCounts.all === 0) {
     const canBroaden = Boolean(botState.line || filterByBotLine);
     const emptyHtml = `<div class="bot-search-empty" data-bot-key="search-empty">
-      <div class="bot-search-empty-title">${isPending ? '正在搜索相关事项…' : `未找到「${_botEsc(cleanQ)}」相关事项`}</div>
+      <div class="bot-search-empty-title">${isPending ? '正在搜索相关任务…' : `未找到「${_botEsc(cleanQ)}」相关任务`}</div>
       <div class="bot-search-empty-hint">${isPending ? '请稍候' : '可尝试更换关键词，或用空格分隔多个词同时匹配标题与摘要'}</div>
       ${(!isPending && canBroaden) ? '<button type="button" class="bot-search-empty-btn" data-cmd="botv4searchalllines">在全部工作线中搜索</button>' : ''}
     </div>`;
@@ -2879,14 +3175,15 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
     const st = _botSearchStatusMeta(m);
     const grpId = isArchived ? 'completed' : (m.sub_bucket || bucketId);
 
-    const focusedTitle = _botFocusTitleForSearch(m.title, terms);
+    const displayTitle = _botMatterDisplayTitle(m);
+    const focusedTitle = _botFocusTitleForSearch(displayTitle, terms);
     const titleHtml = _botHighlightSearchHtml(focusedTitle, terms);
 
     const rawSnippet = String(sm.snippet || '').trim();
     const snippetSource = String(sm.snippet_source || '');
     const titleMatched = sm.title_matched !== undefined
       ? Boolean(sm.title_matched)
-      : terms.some(t => String(m.title || '').toLowerCase().includes(t.toLowerCase()));
+      : terms.some(t => displayTitle.toLowerCase().includes(t.toLowerCase()));
     const srcTag = (!titleMatched && snippetSource) ? _botSearchSnippetSrcLabel(snippetSource) : '';
     const isPreviewSnip = snippetSource === 'preview';
     const snippetHtml = rawSnippet
@@ -2910,12 +3207,18 @@ function _renderBotSearchMode({ ws, query, filterByBotLine, activeBot }) {
       ? `<span class="bot-search-proj">${_botHighlightSearchHtml(m.line_name, terms)}</span>`
       : '';
     const timeHtml = st.time ? `<span class="bot-search-time">${_botEsc(st.time)}</span>` : '';
-    const previewAttrs = _botMatterPreviewAttrs(m, grpId);
+    const isPinnedSearch = Number(m.pinned_at || 0) > 0;
+    const pinBadgeHtml = isPinnedSearch
+      ? `<span class="bot-search-pin" title="已置顶" aria-label="已置顶">${_botPinIcoSvg(false, 'bot-search-pin-ico')}</span>`
+      : '';
+    const goalTitle = _botMatterGoalTitle(m);
+    const previewAttrs = _botMatterPreviewAttrs(m, grpId, goalTitle);
 
-    return `<button type="button" class="bot-search-item${isSel ? ' is-active' : ''}${isCursor ? ' is-cursor' : ''}${isArchived ? ' is-archived' : ''}" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" data-bot-key="sitem:${_botEsc(m.id)}" data-search-idx="${idx}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>
+    return `<button type="button" class="bot-search-item${isSel ? ' is-active' : ''}${isCursor ? ' is-cursor' : ''}${isArchived ? ' is-archived' : ''}${isPinnedSearch ? ' is-pinned' : ''}" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" data-bot-key="sitem:${_botEsc(m.id)}" data-search-idx="${idx}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>
       <span class="bot-search-item-head">
         <span class="bot-search-dot is-${_botEsc(st.tone)}" aria-hidden="true"></span>
-        <span class="bot-search-item-title">${titleHtml}</span>
+        ${_botGoalMarkedTitleHtml(`<span class="bot-search-item-title">${titleHtml}</span>`, goalTitle)}
+        ${pinBadgeHtml}
       </span>
       ${snippetHtml}
       <span class="bot-search-item-meta">
@@ -2962,7 +3265,7 @@ function _buildBotFilterMenuOptions(counts = {}, curTab = 'all', curSub = 'all')
     { tab: 'tracking', sub: 'running', label: '执行中', count: Number(counts.tracking_running || 0), tone: '' },
     { tab: 'tracking', sub: 'followup', label: '未竟追踪', count: Number(counts.tracking_followup || 0), tone: '' },
     { tab: 'tracking', sub: 'waiting_ext', label: '等外部回复', count: Number(counts.tracking_waiting_ext || 0), tone: '' },
-    { tab: 'todo', sub: 'recent_done', label: '近期交付', count: Number(counts.todo_recent_done || 0), tone: '' },
+    { tab: 'todo', sub: 'recent_done', label: '近期完成', count: Number(counts.todo_recent_done || 0), tone: 'ok' },
   ];
   const subCandidates = rawSubs.filter(opt => opt.count > 0 || (curSub && curSub !== 'all' && curSub === opt.sub));
   const nonEmptyTodoSubs = rawSubs.filter(opt => opt.tab === 'todo' && opt.count > 0);
@@ -2970,7 +3273,7 @@ function _buildBotFilterMenuOptions(counts = {}, curTab = 'all', curSub = 'all')
   const isTodoAggSel = curTab === 'todo' && (!curSub || curSub === 'all');
   const isTrackingAggSel = curTab === 'tracking' && (!curSub || curSub === 'all');
   const primaryOpts = [
-    { tab: 'all', sub: 'all', label: '全部事项', count: allN, tone: '' },
+    { tab: 'all', sub: 'all', label: '全部任务', count: allN, tone: '' },
   ];
   const todoDistinctFromAll = allN <= 0 || todoN < allN;
   const trackingDistinctFromAll = allN <= 0 || trackingN < allN;
@@ -2996,16 +3299,59 @@ function _botActiveFilterLabel(tab, sub) {
     running: '执行中',
     followup: '未竟追踪',
     waiting_ext: '等外部回复',
-    recent_done: '近期交付',
+    recent_done: '近期完成',
   };
   if (s && s !== 'all' && subLabels[s]) return subLabels[s];
   if (t === 'todo') return '仅待处理';
   if (t === 'tracking') return '仅进行中';
-  return '全部事项';
+  return '全部任务';
 }
 
 function _botIsFilterActive() {
-  return botState.tab !== 'info' && (botState.tab !== 'all' || (Boolean(botState.sub) && botState.sub !== 'all'));
+  return botState.tab !== 'info' && botState.tab !== 'goals' && (botState.tab !== 'all' || (Boolean(botState.sub) && botState.sub !== 'all'));
+}
+
+function _botWorklineIconKey(lineObj) {
+  if (!lineObj || !String(lineObj.id || '').trim()) return 'layers';
+  const lid = String(lineObj.id || '').trim();
+  const hasRoot = Boolean(String(lineObj.root_path || lineObj?.context?.root_path || '').trim());
+  if (lid === 'personal' && !hasRoot) return 'briefcase';
+  return 'folder';
+}
+
+function _renderBotRecentGroup(verifyItems, recentItems, reserveCaretSlot) {
+  const collapsed = Boolean(botState.collapsedGroups.recent_done);
+  const archivable = recentItems.filter(m => !m._recentFallbackActive);
+  const unread = archivable.filter(m => !_isBotMatterSeen(m)).length;
+  const fallbackOnly = !verifyItems.length && !archivable.length;
+  const pendingHint = verifyItems.length ? `<span class="bot-grp-sub-hint">${verifyItems.length} 项待验收</span>` : '';
+  const unreadHint = unread ? `<span class="bot-grp-sub-hint is-unread">${unread} 未读</span>` : '';
+  const batchButton = (items, cmd, label) => {
+    if (!items.length) return '';
+    const revisions = Object.fromEntries(items.map(m => [m.id, m.revision]));
+    return `<button type="button" class="bot-grp-act-btn" data-cmd="${cmd}" data-revisions="${_botEsc(JSON.stringify(revisions))}">${label}</button>`;
+  };
+  const verifyBtn = batchButton(verifyItems, 'botackallverify', '全部验收');
+  const archiveBtn = batchButton(archivable, 'botackallrecent', '全部归档');
+  const total = verifyItems.length + recentItems.length;
+  const head = `<div class="bot-v4-grp-head is-recent-done${fallbackOnly ? ' is-fallback-only' : ''}">
+    <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="recent_done" aria-expanded="${!collapsed}"><span class="bot-grp-caret${collapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${_botGroupGlyphHtml(verifyItems.length ? 'verify' : 'recent_done')}<span>近期完成</span>${pendingHint || unreadHint}</button>
+    <span class="bot-v4-grp-right">${collapsed ? '' : verifyBtn || archiveBtn}<span class="bot-v4-grp-cnt">${total}</span></span>
+  </div>`;
+  const renderRows = (items, group) => items.map(m => _renderLeftMatterRowHtml(m, group, { reserveCaretSlot })).join('');
+  let body = '';
+  if (!collapsed) {
+    if (verifyItems.length) {
+      body += `<div class="bot-v4-grp-list" data-bot-key="grp:verify">${renderRows(verifyItems, 'verify')}</div>`;
+    }
+    if (verifyItems.length && archivable.length) {
+      body += `<div class="bot-v4-grp-head"><span>可归档${unreadHint}</span>${archiveBtn}</div>`;
+    }
+    if (recentItems.length) {
+      body += `<div class="bot-v4-grp-list" data-bot-key="recent-list">${renderRows(recentItems, 'recent_done')}</div>`;
+    }
+  }
+  return `<section class="bot-v4-grp is-recent-done-grp${fallbackOnly ? ' is-fallback-only' : ' has-pending-recent'}${unread ? ' has-unread-recent' : ''}${collapsed ? ' is-collapsed' : ''}${reserveCaretSlot ? ' has-tree-rows' : ''}" data-bot-key="grp:recent_done">${head}${body}</section>`;
 }
 
 function _renderBotLeftRailHtml() {
@@ -3025,12 +3371,13 @@ function _renderBotLeftRailHtml() {
   const isNarrow = _botIsNarrow();
 
   const lineOpts = [
-    { value: '', label: `全部工作线 (${totalLines})`, shortLabel: `全部工作线 ${totalLines}${scopeTag}`, selected: !botState.line },
+    { value: '', label: `全部工作线 (${totalLines})`, shortLabel: `全部工作线 ${totalLines}${scopeTag}`, icon: 'layers', selected: !botState.line },
     ...lines.map(l => ({
       value: l.id,
       label: l.todo_count > 0 ? `${l.name} (${l.todo_count})` : l.name,
       shortLabel: `${l.name}${scopeTag}`,
       badge: l.todo_count > 0 ? String(l.todo_count) : '',
+      icon: _botWorklineIconKey(l),
       selected: botState.line === l.id,
     })),
   ];
@@ -3080,9 +3427,13 @@ function _renderBotLeftRailHtml() {
   }
 
   const isInbox = botState.tab === 'info';
-  const isFiltered = _botIsFilterActive();
+  const showHistory = Boolean(taskHistoryOpen) && !isInbox;
+  const isGoalsTab = botState.tab === 'goals' && !isInbox && !showHistory;
+  const isMatterFiltered = _botIsFilterActive();
+  const isFiltered = isMatterFiltered || showHistory;
   const infoCount = Number(counts.info || 0);
-  const activeFilterLbl = _botActiveFilterLabel(botState.tab, botState.sub);
+  const activeFilterLbl = showHistory ? '最近会话' : _botActiveFilterLabel(botState.tab, botState.sub);
+  const goalsSummary = typeof getBotGoalsSummary === 'function' ? getBotGoalsSummary(botState.line) : { count: 0, hasWarn: false };
 
   // Optional search bar
   const hasQueryText = Boolean(String(botState.query || '').length);
@@ -3091,104 +3442,152 @@ function _renderBotLeftRailHtml() {
     ? `<div class="bot-v4-search-row">
         <div class="bot-v4-search-box${botState.searchLoading ? ' is-loading' : ''}">
           <span class="bot-v4-search-ico" aria-hidden="true"><svg class="icon icon-xs" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>
-          <input id="botV4SearchInput" type="search" value="${_botEsc(botState.query)}" placeholder="搜索标题、摘要或项目…" aria-label="搜索事项" autocomplete="off" spellcheck="false">
+          <input id="botV4SearchInput" type="search" value="${_botEsc(botState.query)}" placeholder="搜索标题、摘要或项目…" aria-label="搜索任务" autocomplete="off" spellcheck="false">
           ${hasQueryText ? '<button type="button" class="bot-v4-search-clear-in" data-cmd="botv4searchclearinput" aria-label="清空关键词" title="清空关键词"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>' : ''}
         </div>
         <button type="button" class="bot-v4-search-cancel" data-cmd="botv4searchclear" aria-label="关闭搜索">取消</button>
       </div>`
     : '';
 
-  // Compact "各 Bot 实时进度" pulse strip when explicitly viewing tracking + all bots and sub-bots exist
-  let botPulseHtml = '';
-  if (botState.tab === 'tracking' && (!botState.sub || botState.sub === 'all') && effectiveScope === 'all' && hasSubBots) {
-    const visibleBots = subBots.filter(b => !botState.line || !b.line || b.line === botState.line);
-    if (visibleBots.length) {
-      botPulseHtml = `<section class="bot-v4-grp bot-rp-pulse-grp" data-bot-key="grp:botpulse">
-        <div class="bot-v4-grp-head">
-          <span class="bot-v4-grp-lbl">各 Bot 实时进度</span>
-          <span class="bot-v4-grp-cnt">${visibleBots.length}</span>
-        </div>
-        <div class="bot-rp-pulse-list">${visibleBots.map(b => {
-          const active = botState.rightMode === 'chat' && botState.activeBotId === b.id;
-          const tone = _botStatusTone(b.status);
-          return `<button type="button" class="bot-rp-pulse${active ? ' is-active' : ''}" data-cmd="botselectmember" data-key="${_botEsc(b.id)}">
-            ${_renderBotMascot(b.shape, b.color, 'bot-rp-pulse-svg', false)}
-            <span class="bot-rp-pulse-name">${_botEsc(b.name)}</span>
-            <span class="bot-rp-pulse-task">${_botEsc(b.focus_title || b.role || '')}</span>
-            <span class="bot-rp-pulse-stat is-${tone}">${_botEsc(b.progress_text || b.status_label || '就绪')}</span>
-          </button>`;
-        }).join('')}</div>
-      </section>`;
-    }
-  }
-
   // Grouped cardless one-line matter list (with optional 'current Bot' line scope filter)
   const rawGroups = Array.isArray(ws.groups) ? ws.groups : [];
   const filterByBotLine = effectiveScope === 'current' && activeBot && !activeBot.is_master && Boolean(activeBot.line);
-  const groups = filterByBotLine
+  const scopedGroups = filterByBotLine
     ? rawGroups.map(g => ({
       ...g,
       items: (Array.isArray(g.items) ? g.items : []).filter(m => !m.line || m.line === activeBot.line),
     }))
     : rawGroups;
-  const nonEmptyGroups = groups.filter(g => Array.isArray(g.items) && g.items.length > 0);
-  const visibleItemsCount = nonEmptyGroups.reduce((acc, grp) => acc + grp.items.length, 0);
-  const listHasTree = nonEmptyGroups.some(grp => grp.items.some(m => _botMatterHasTree(m)));
   const rawArchived = Array.isArray(ws.archived_matters) ? ws.archived_matters : [];
-  const archivedItems = filterByBotLine
+  const scopedArchived = filterByBotLine
     ? rawArchived.filter(m => !m.line || m.line === activeBot.line)
     : rawArchived;
+
+  const canShowPinnedGrp = !isInbox && !isGoalsTab && !showHistory;
+  const includeArchivedInPinned = canShowPinnedGrp && botState.tab === 'all' && (!botState.sub || botState.sub === 'all');
+  const pinnedMap = new Map();
+  if (canShowPinnedGrp) {
+    for (const grp of scopedGroups) {
+      for (const m of (Array.isArray(grp.items) ? grp.items : [])) {
+        if (m && Number(m.pinned_at || 0) > 0 && !pinnedMap.has(m.id)) pinnedMap.set(m.id, m);
+      }
+    }
+    if (includeArchivedInPinned) {
+      for (const m of scopedArchived) {
+        if (m && Number(m.pinned_at || 0) > 0 && !pinnedMap.has(m.id)) pinnedMap.set(m.id, m);
+      }
+    }
+  }
+  const pinnedItems = Array.from(pinnedMap.values()).sort((a, b) => (
+    (Number(b.pinned_at || 0) - Number(a.pinned_at || 0))
+    || (Number(b.updated_at || b.created_at || 0) - Number(a.updated_at || a.created_at || 0))
+  ));
+  const pinnedIds = new Set(pinnedItems.map(m => m.id));
+  let baseGroups = pinnedIds.size > 0
+    ? [
+      { id: 'pinned', label: '已置顶', tone: 'pinned', items: pinnedItems },
+      ...scopedGroups.map(g => ({
+        ...g,
+        items: (Array.isArray(g.items) ? g.items : []).filter(m => !pinnedIds.has(m.id)),
+      })),
+    ]
+    : scopedGroups.map(g => ({ ...g, items: Array.isArray(g.items) ? [...g.items] : [] }));
+  const archivedItems = (includeArchivedInPinned && pinnedIds.size > 0)
+    ? scopedArchived.filter(m => !pinnedIds.has(m.id))
+    : scopedArchived;
+  const completedOpenNow = Boolean(botState.completedOpen || botState.query);
+  // Active-selection fallback: if the user is viewing an older/archived unpinned completed task while
+  // «已完成» is collapsed, keep that 1 active item visible in «近期完成» so the rail never loses context.
+  if (canShowPinnedGrp && botState.tab === 'all' && (!botState.sub || botState.sub === 'all') && !completedOpenNow) {
+    const activeVisibleIds = new Set();
+    for (const g of baseGroups) {
+      for (const it of (g.items || [])) {
+        if (it?.id) activeVisibleIds.add(it.id);
+      }
+    }
+    let fallbackArchived = archivedItems.find(m => m && !activeVisibleIds.has(m.id) && _isBotMatterSelected(m)) || null;
+    if (!fallbackArchived) {
+      const detMat = botState.activeDetail?.matter;
+      const lineOk = (!botState.line || !detMat?.line || detMat.line === botState.line)
+        && (!filterByBotLine || !detMat?.line || detMat.line === activeBot.line);
+      if (detMat && detMat.bucket === 'archived' && lineOk && !pinnedIds.has(detMat.id) && !activeVisibleIds.has(detMat.id) && _isBotMatterSelected(detMat)) {
+        fallbackArchived = detMat;
+      }
+    }
+    if (fallbackArchived) {
+      const fbItem = { ...fallbackArchived, _recentFallbackActive: true, is_seen: true };
+      const rdIdx = baseGroups.findIndex(g => g.id === 'recent_done');
+      if (rdIdx >= 0) {
+        baseGroups[rdIdx] = { ...baseGroups[rdIdx], items: [fbItem, ...(baseGroups[rdIdx].items || [])] };
+      } else {
+        baseGroups = [...baseGroups, { id: 'recent_done', label: '近期完成', tone: 'muted', items: [fbItem] }];
+      }
+    }
+  }
+  const nonEmptyGroups = baseGroups.filter(g => Array.isArray(g.items) && g.items.length > 0);
+  const visibleItemsCount = nonEmptyGroups.reduce((acc, grp) => acc + grp.items.length, 0);
+  const listHasTree = nonEmptyGroups.some(grp => grp.items.some(m => _botMatterHasTree(m)));
   const showCompletedSec = archivedItems.length > 0
     && !isInbox
+    && botState.tab === 'all'
     && (!botState.sub || botState.sub === 'all');
 
   let listHtml = '';
-  if (!nonEmptyGroups.length) {
+  if (isGoalsTab && typeof renderBotGoalDirectoryHtml === 'function') {
+    listHtml = renderBotGoalDirectoryHtml(botState.line);
+  } else if (showHistory) {
+    listHtml = renderTaskHistory({
+      scopeLine: botState.line,
+      botLine: filterByBotLine ? activeBot.line : '',
+      selectedId: getBotEmbeddedTaskId(),
+      selectedCandidateId: (botState.rightMode === 'task' && botState.selectedTaskKind === 'candidate') ? String(botState.selectedTaskId || '') : '',
+      selectedThreadId: (typeof page !== 'undefined' && page === 'agent' && typeof activeThread !== 'undefined' && activeThread?.id) ? String(activeThread.id) : '',
+    });
+  } else if (!nonEmptyGroups.length) {
     const emptyMsg = filterByBotLine
-      ? `「${_botEsc(activeBot.name)}」所属工作线暂无事项`
+      ? `「${_botEsc(activeBot.name)}」所属工作线暂无任务`
       : (isInbox
         ? '信息箱暂无低优先信息'
         : (botState.sub && botState.sub !== 'all'
-          ? `「${_botEsc(activeFilterLbl)}」暂无事项`
+          ? `「${_botEsc(activeFilterLbl)}」暂无任务`
           : (botState.tab === 'todo'
             ? '待处理已清空'
-            : (botState.tab === 'tracking' ? '暂无进行中事项' : '当前暂无待处理或进行中事项'))));
+            : (botState.tab === 'tracking' ? '暂无进行中任务' : '当前暂无待处理或进行中任务'))));
     const compactEmpty = showCompletedSec && !isInbox && !isFiltered;
-    listHtml = `<div class="bot-v4-empty-list${compactEmpty ? ' is-compact' : ''}"><span>${emptyMsg}</span>${isInbox ? '<button type="button" class="bot-v4-empty-exit" data-cmd="botv4toggleinbox">返回事项列表</button>' : ''}</div>`;
+    const emptyExitHtml = isInbox
+      ? '<button type="button" class="bot-v4-empty-exit" data-cmd="botv4toggleinbox">返回任务列表</button>'
+      : (isFiltered ? '<button type="button" class="bot-v4-empty-exit" data-cmd="botv4filterreset">查看全部任务</button>' : '');
+    listHtml = `<div class="bot-v4-empty-list${compactEmpty ? ' is-compact' : ''}"><span>${emptyMsg}</span>${emptyExitHtml}</div>`;
   } else {
+    const verifyGroup = nonEmptyGroups.find(g => g.id === 'verify');
+    const recentGroup = nonEmptyGroups.find(g => g.id === 'recent_done');
     listHtml = nonEmptyGroups.map(grp => {
+      if (grp === verifyGroup || grp === recentGroup) {
+        if (verifyGroup && grp === recentGroup) return '';
+        return _renderBotRecentGroup(verifyGroup?.items || [], recentGroup?.items || [], listHasTree);
+      }
       const isHeadless = isInbox && grp.id === 'digest';
       const isMutedGrp = isInbox && grp.id === 'muted';
-      const grpTone = grp.tone === 'danger'
-        ? ' is-danger'
-        : ((grp.tone === 'warn' || grp.id === 'decision')
-          ? ' is-warn'
-          : (grp.id === 'recent_done'
-            ? ' is-recent-done'
-            : (isMutedGrp ? ' is-muted' : '')));
+      let grpTone = { running: ' is-running', followup: ' is-followup', waiting_ext: ' is-waiting-ext' }[grp.id] || '';
+      if (grp.id === 'pinned') grpTone = ' is-pinned';
+      else if (grp.tone === 'danger') grpTone = ' is-danger';
+      else if (grp.tone === 'warn' || grp.id === 'decision') grpTone = ' is-warn';
+      else if (isMutedGrp) grpTone = ' is-muted';
       const grpCollapsed = isHeadless ? false : Boolean(botState.collapsedGroups[grp.id]);
       const rowsHtml = grpCollapsed ? '' : grp.items.map(m => _renderLeftMatterRowHtml(m, grp.id, { reserveCaretSlot: listHasTree })).join('');
-      const ackAllBtn = grp.id === 'verify' && grp.items.length > 0
-        ? `<button type="button" class="bot-grp-act-btn" data-cmd="botackallverify" data-tip="将当前全部待验收标记为已通过">全部验收</button>`
-        : (grp.id === 'recent_done' && grp.items.length > 0
-          ? `<button type="button" class="bot-grp-act-btn" data-cmd="botackallrecent" data-tip="将近期交付全部移入已完成（不计入待处理）">全部归档</button>`
-          : '');
-      const grpSubHint = grp.id === 'recent_done'
-        ? '<span class="bot-grp-sub-hint">默许通过</span>'
-        : '';
       const grpGlyphHtml = _botGroupGlyphHtml(grp.id);
       const headHtml = isHeadless ? '' : `
         <div class="bot-v4-grp-head${grpTone}">
-          <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="${_botEsc(grp.id)}" aria-expanded="${!grpCollapsed}"><span class="bot-grp-caret${grpCollapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${grpGlyphHtml}<span>${_botEsc(grp.label)}</span>${grpSubHint}</button>
-          <span class="bot-v4-grp-right">${ackAllBtn}<span class="bot-v4-grp-cnt">${grp.items.length}</span></span>
+          <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglegrp" data-key="${_botEsc(grp.id)}" aria-expanded="${!grpCollapsed}"><span class="bot-grp-caret${grpCollapsed ? '' : ' is-open'}" aria-hidden="true">${_botChevronSvg('bot-chev-ico is-sm')}</span>${grpGlyphHtml}<span>${_botEsc(grp.label)}</span></button>
+          <span class="bot-v4-grp-right"><span class="bot-v4-grp-cnt">${grp.items.length}</span></span>
         </div>`;
-      return `<section class="bot-v4-grp${isHeadless ? ' is-headless' : ''}${isMutedGrp ? ' is-muted-grp' : ''}${grp.id === 'recent_done' ? ' is-recent-done-grp' : ''}${grpCollapsed ? ' is-collapsed' : ''}${listHasTree ? ' has-tree-rows' : ''}" data-bot-key="grp:${_botEsc(grp.id)}">${headHtml}
+      return `<section class="bot-v4-grp${isHeadless ? ' is-headless' : ''}${isMutedGrp ? ' is-muted-grp' : ''}${grp.id === 'pinned' ? ' is-pinned-grp' : ''}${grpCollapsed ? ' is-collapsed' : ''}${listHasTree ? ' has-tree-rows' : ''}" data-bot-key="grp:${_botEsc(grp.id)}">${headHtml}
         ${grpCollapsed ? '' : `<div class="bot-v4-grp-list">${rowsHtml}</div>`}
       </section>`;
     }).join('');
   }
 
-  // Slim contextual bar shown ONLY when Inbox is open or a non-default filter is active (0px in default '全部' view)
+  // Slim contextual bar shown ONLY for Inbox mode; list filters apply in-place via the topbar ≡ button without entering a sub-view
   const modeBarHtml = isInbox
     ? `<div class="bot-v4-inbox-bar" data-bot-key="inbox-bar">
         <span class="bot-v4-mode-title">
@@ -3196,20 +3595,12 @@ function _renderBotLeftRailHtml() {
           <span>信息箱</span>
           <span class="bot-v4-mode-cnt">${filterByBotLine ? visibleItemsCount : infoCount}</span>
         </span>
-        <button type="button" class="bot-v4-mode-reset is-inbox-exit" data-cmd="botv4toggleinbox" aria-label="退出信息箱，返回事项列表"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span>返回事项</span></button>
+        <button type="button" class="bot-v4-mode-reset is-inbox-exit" data-cmd="botv4toggleinbox" aria-label="退出信息箱，返回任务列表"><svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span>返回任务</span></button>
       </div>`
-    : (isFiltered
-      ? `<div class="bot-v4-filter-bar" data-bot-key="filter-bar">
-          <button type="button" class="bot-v4-mode-title is-clickable" data-cmd="botv4filterpopover" aria-label="切换筛选条件">
-            <span>筛选 · ${_botEsc(activeFilterLbl)}</span>
-            <span class="bot-v4-mode-cnt">${visibleItemsCount}</span>
-          </button>
-          <button type="button" class="bot-v4-mode-reset" data-cmd="botv4filterreset" aria-label="重置为全部事项">全部</button>
-        </div>`
-      : '');
+    : '';
 
   let completedHtml = '';
-  if (showCompletedSec) {
+  if (!showHistory && !isGoalsTab && showCompletedSec) {
     const hasSelectedCompleted = Boolean(
       (botState.rightMode === 'matter' || botState.rightMode === 'tracking')
       && botState.selectedMatterId
@@ -3244,8 +3635,8 @@ function _renderBotLeftRailHtml() {
           : ''))
       : '';
     const totalArchivedCnt = filterByBotLine
-      ? archivedItems.length
-      : (botState.query ? archivedItems.length : Math.max(archivedItems.length, Number(counts.archived || 0)));
+      ? scopedArchived.length
+      : (botState.query ? scopedArchived.length : Math.max(scopedArchived.length, Number(counts.archived || 0)));
     completedHtml = `<section class="bot-v4-grp bot-completed-grp${completedOpen ? ' is-open' : ' is-collapsed'}${nonEmptyGroups.length ? '' : ' is-leading'}" data-bot-key="grp:completed">
       <div class="bot-v4-grp-head is-completed">
         <button type="button" class="bot-v4-grp-lbl" data-cmd="bottogglecompleted" aria-expanded="${completedOpen}">
@@ -3263,22 +3654,23 @@ function _renderBotLeftRailHtml() {
   const newChatShortcut = (typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || ''))
     ? '⌘N'
     : 'Ctrl+N';
-  const filterTip = isFiltered ? `筛选事项（当前：${activeFilterLbl}）` : '筛选事项';
+  const filterTip = isFiltered ? `筛选任务（当前：${activeFilterLbl}）` : '筛选任务';
   const inboxTip = isInbox
-    ? '信息箱已开启 · 点击退出并返回事项列表'
+    ? '信息箱已开启 · 点击退出并返回任务列表'
     : (infoCount > 0 ? `信息箱（${infoCount} 条低优先信息）` : '信息箱（暂无低优先信息）');
   const railToolsHtml = `<div class="bot-v4-rail-tools">
-    <button type="button" class="bot-icon-btn${botState.searchOpen ? ' is-active' : ''}" data-cmd="botv4togglesearch" aria-label="搜索事项" title="搜索事项" data-tip="搜索事项"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
-    <button type="button" class="bot-icon-btn bot-v4-filter-btn${isFiltered ? ' is-active is-filtered' : ''}" data-cmd="botv4filterpopover" aria-haspopup="listbox" aria-expanded="false" aria-label="${_botEsc(filterTip)}" title="${_botEsc(filterTip)}" data-tip="${_botEsc(filterTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>${isFiltered ? '<span class="bot-tool-dot" aria-hidden="true"></span>' : ''}</button>
+    <button type="button" class="bot-icon-btn${botState.searchOpen ? ' is-active' : ''}" data-cmd="botv4togglesearch" aria-label="搜索任务" title="搜索任务" data-tip="搜索任务"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></button>
+    <button type="button" class="bot-icon-btn bot-v4-filter-btn${isFiltered ? ' is-active is-filtered' : ''}" data-cmd="botv4filterpopover" data-active-filter="${isFiltered ? _botEsc(activeFilterLbl) : ''}" aria-haspopup="listbox" aria-expanded="false" aria-label="${_botEsc(filterTip)}" title="${_botEsc(filterTip)}" data-tip="${_botEsc(filterTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>${isFiltered ? '<span class="bot-tool-dot" aria-hidden="true"></span>' : ''}</button>
     <button type="button" class="bot-icon-btn bot-v4-inbox-btn${isInbox ? ' is-active' : ''}" data-cmd="botv4toggleinbox" aria-pressed="${isInbox ? 'true' : 'false'}" aria-label="${_botEsc(inboxTip)}" title="${_botEsc(inboxTip)}" data-tip="${_botEsc(inboxTip)}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>${(!isInbox && infoCount > 0) ? `<span class="bot-tool-badge" aria-hidden="true">${infoCount > 99 ? '99+' : infoCount}</span>` : ''}</button>
     <button type="button" class="bot-icon-btn bot-v4-newchat${isFreeChat ? ' is-active' : ''}" data-cmd="botnewchat" aria-label="新会话 (${newChatShortcut})" title="新会话（开启新上下文，历史会话仍可上滑查看，${newChatShortcut}）" data-tip="新会话 (${newChatShortcut})" aria-current="${isFreeChat ? 'page' : 'false'}"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
-    <button type="button" class="bot-icon-btn mobile-only" data-cmd="botmobrailclose" aria-label="收起事项面板" title="收起事项面板"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    <button type="button" class="bot-icon-btn mobile-only" data-cmd="botmobrailclose" aria-label="收起任务面板" title="收起任务面板"><svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
   </div>`;
 
   const railCls = [
     'bot-v4-rail',
     'is-right-panel',
-    isInbox ? 'is-inbox-mode' : '',
+    showHistory ? 'is-task-history' : '',
+    !showHistory && isInbox ? 'is-inbox-mode' : '',
     (!isNarrow && !panelOpen) ? 'is-collapsed' : '',
     botState.mobileRailOpen ? 'is-mobile-open' : '',
   ].filter(Boolean).join(' ');
@@ -3287,30 +3679,35 @@ function _renderBotLeftRailHtml() {
     ? _renderBotSearchMode({ ws, query: botState.query, filterByBotLine, activeBot })
     : null;
 
+  const railModeTabsHtml = (!hasActiveSearch && !isInbox)
+    ? `<div class="bgt-rail-tabs" data-bot-key="rail-mode-tabs" role="tablist" aria-label="右侧视图切换">
+        <button type="button" class="bgt-rail-tab${!isGoalsTab && !showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="matters" role="tab" aria-selected="${!isGoalsTab && !showHistory}">
+          <span>任务</span>
+        </button>
+        <button type="button" class="bgt-rail-tab${isGoalsTab ? ' is-active' : ''}" data-cmd="botrailmode" data-key="goals" role="tab" aria-selected="${isGoalsTab}">
+          <span>专项</span>
+          ${goalsSummary.count > 0 ? `<span class="bgt-rail-tab-cnt">${goalsSummary.count}</span>` : ''}
+          ${goalsSummary.hasWarn ? '<span class="bgt-dot is-warn" aria-hidden="true"></span>' : ''}
+        </button>
+        <button type="button" class="bgt-rail-tab bgt-rail-tab-recent${showHistory ? ' is-active' : ''}" data-cmd="botrailmode" data-key="recent" role="tab" aria-selected="${showHistory}" aria-controls="botTaskList" title="切换最近任务与会话历史">
+          <svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>最近任务</span>
+        </button>
+      </div>`
+    : '';
+
   return `<aside id="botTaskPanel" class="${railCls}" aria-label="任务与进度">
     <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度，双击重置" tabindex="0"></div>
     <div class="bot-v4-rail-top">
       <div class="bot-v4-line-shell">
-        <span class="bot-v4-brand-badge" aria-hidden="true">V</span>
         <div class="bot-v4-line-wrap">${linePickerHtml}</div>
       </div>
       ${railToolsHtml}
     </div>
     ${searchBarHtml}
+    ${railModeTabsHtml}
     ${hasActiveSearch ? searchView.metaHtml : `${cooldownHtml}${modeBarHtml}`}
-    <div class="bot-v4-list-scroll">${hasActiveSearch ? searchView.listHtml : `${botPulseHtml}${listHtml}${completedHtml}`}</div>
-    <div class="bot-v4-rail-foot">
-      <button type="button" class="bot-foot-row${botState.rightMode === 'rules' ? ' is-active' : ''}" data-cmd="botopenrules" data-key="">
-        <span class="bot-foot-ico" aria-hidden="true">✺</span>
-        <span class="bot-foot-lbl">习惯与规则</span>
-        ${pendingProps > 0 ? `<span class="bot-foot-badge">${pendingProps}</span>` : ''}
-      </button>
-      <button type="button" class="bot-foot-row" data-cmd="page" data-key="team">
-        <span class="bot-foot-ico" aria-hidden="true">◎</span>
-        <span class="bot-foot-lbl">团队与飞书</span>
-        <span class="bot-foot-meta">配置</span>
-      </button>
-    </div>
+    <div id="botTaskList" class="bot-v4-list-scroll">${hasActiveSearch ? searchView.listHtml : `${listHtml}${completedHtml}`}</div>
   </aside>`;
 }
 
@@ -3338,6 +3735,18 @@ function _botFolderIcoSvg(cls = 'bot-rp-proj-ico') {
   return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 4.2a1.2 1.2 0 0 1 1.2-1.2h3.1l1.3 1.4h4.8a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2Z"/></svg>`;
 }
 
+function _botPinIcoSvg(off = false, cls = 'bot-pin-ico') {
+  if (off) {
+    return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="M2 2l20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></svg>`;
+  }
+  return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
+}
+
+function _botPinDualGlyphHtml(isPinned) {
+  if (!isPinned) return _botPinIcoSvg(false, 'bot-pin-ico');
+  return `${_botPinIcoSvg(false, 'bot-pin-ico is-pin-on')}${_botPinIcoSvg(true, 'bot-pin-ico is-pin-off')}`;
+}
+
 function _botStatusLabel(st) {
   if (typeof _bgStatusLabel === 'function') return _bgStatusLabel(st);
   if (st === 'done') return '已完成';
@@ -3358,6 +3767,9 @@ function _botStatusGlyphHtml(st) {
 
 function _botGroupGlyphHtml(grpId) {
   const stripSvgTitle = html => String(html || '').replace(/<title>[^<]*<\/title>/g, '');
+  if (grpId === 'pinned') {
+    return `<span class="bot-grp-glyph is-pinned" aria-hidden="true">${_botPinIcoSvg(false, 'bot-grp-pin-ico')}</span>`;
+  }
   if (grpId === 'urgent' || grpId === 'blocked') {
     return `<span class="bot-grp-glyph is-danger" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('blocked'))}</span>`;
   }
@@ -3368,7 +3780,7 @@ function _botGroupGlyphHtml(grpId) {
     return `<span class="bot-grp-glyph is-done" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('done'))}</span>`;
   }
   if (grpId === 'recent_done') {
-    return `<span class="bot-grp-glyph is-muted" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('done'))}</span>`;
+    return `<span class="bot-grp-glyph is-ok" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('done'))}</span>`;
   }
   if (grpId === 'running') {
     return `<span class="bot-grp-glyph is-active" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('running'))}</span>`;
@@ -3377,7 +3789,7 @@ function _botGroupGlyphHtml(grpId) {
     return `<span class="bot-grp-glyph is-ring" aria-hidden="true">${stripSvgTitle(_botStatusGlyphHtml('waiting'))}</span>`;
   }
   if (grpId === 'waiting_ext') {
-    return '<span class="bot-grp-glyph is-muted" aria-hidden="true">—</span>';
+    return '<span class="bot-grp-glyph is-waiting-ext" aria-hidden="true">—</span>';
   }
   if (grpId === 'digest' || grpId === 'muted') {
     return '<span class="bot-grp-glyph is-muted" aria-hidden="true">·</span>';
@@ -3419,11 +3831,22 @@ function _groupBotCompletedByTime(items) {
 }
 
 function _botVisibleRowMeta(m, grpId) {
+  const fallbackPinnedMeta = () => {
+    if (grpId !== 'pinned' || !m || m.bucket === 'archived') return '';
+    const sb = String(m.sub_bucket || '').trim();
+    if (sb === 'urgent') return '急件';
+    if (sb === 'blocked') return '卡住';
+    if (sb === 'decision') return '待拍板';
+    if (sb === 'verify') return '待验收';
+    if (sb === 'followup') return '追踪中';
+    if (sb === 'waiting_ext') return '等回复';
+    return '';
+  };
   let raw = String(m?.one_line_meta || '').trim();
-  if (!raw) return '';
+  if (!raw) return fallbackPinnedMeta();
   // Strip dispatch tier prefixes/labels (L0/L1/L2/L3) so internal scheduler jargon never leaks into UI
   raw = raw.replace(/^L[0-3]\s*[·•]\s*/i, '').trim();
-  if (/^L[0-3](?:\s*(?:极速(?:直出)?|直出|单体(?:追踪|直出)?|双步(?:闭环)?|编排|协同))?$/i.test(raw) || raw === '单任务') return '';
+  if (/^L[0-3](?:\s*(?:极速(?:直出)?|直出|单体(?:追踪|直出)?|双步(?:闭环)?|编排|协同))?$/i.test(raw) || raw === '单任务') return fallbackPinnedMeta();
   const redundantByGrp = {
     urgent: new Set(['急件']),
     decision: new Set(['待拍板']),
@@ -3442,10 +3865,11 @@ function _botVisibleRowMeta(m, grpId) {
   return raw;
 }
 
-function _botMatterPreviewAttrs(m, grpId) {
+function _botMatterPreviewAttrs(m, grpId, goalTitle) {
   if (!m) return '';
-  const rawTitle = String(m.title || '').trim();
-  const title = String(m.preview_title || rawTitle).trim();
+  const rawTitle = _botMatterDisplayTitle(m);
+  const previewRaw = String(m.preview_title || '').trim();
+  const title = (previewRaw ? _botMatterDisplayTitle(m, previewRaw) : rawTitle).trim();
   if (!title) return '';
   const isArchived = m.bucket === 'archived' || grpId === 'completed';
   const sb = String(m.sub_bucket || grpId || '').trim();
@@ -3460,7 +3884,7 @@ function _botMatterPreviewAttrs(m, grpId) {
   if (isArchived) {
     tipStatus = m.verify_source === 'ignored'
       ? '已忽略'
-      : (m.verify_label ? `已完成 · ${m.verify_label}` : '已完成');
+      : (m.verify_label && m.verify_label !== '已完成' ? `已完成 · ${m.verify_label}` : '已完成');
     tipTone = m.verify_source === 'ignored' ? 'archived' : 'ok';
   } else if (sb === 'urgent') {
     tipStatus = '急件 · 需立即处理';
@@ -3473,7 +3897,8 @@ function _botMatterPreviewAttrs(m, grpId) {
     tipStatus = cleanMeta ? `待验收 · ${cleanMeta}` : '待验收';
     tipTone = 'review';
   } else if (sb === 'recent_done') {
-    tipStatus = '近期交付 · 默许通过';
+    const rdTag = m.verify_label || '默许通过';
+    tipStatus = _isBotMatterSeen(m) ? `近期完成 · 已读（${rdTag}）` : `近期完成 · 未读（${rdTag}）`;
     tipTone = 'ok';
   } else if (sb === 'blocked') {
     tipStatus = '执行卡住';
@@ -3514,7 +3939,7 @@ function _botMatterPreviewAttrs(m, grpId) {
     tipSnippet = `备注：${String(m.dismiss_note).trim()}`;
   }
   const isTaskMatter = Boolean(m.is_multi_task || m.shadow_progress || isArchived || sb === 'verify' || sb === 'recent_done' || sb === 'running' || sb === 'blocked');
-  if (!tipSnippet && !isTaskMatter && m.digest_md) {
+  if (!tipSnippet && !goalTitle && !isTaskMatter && m.digest_md) {
     const firstLine = String(m.digest_md)
       .split(/\r?\n/)
       .map(ln => ln.replace(/^[\s#>*\-•]+/, '').replace(/(\*\*|__|`|\[([^\]]+)\]\([^)]+\))/g, (_, __, lbl) => lbl || '').trim())
@@ -3528,6 +3953,7 @@ function _botMatterPreviewAttrs(m, grpId) {
     'data-tip-card="1"',
     'data-tip-pos="left"',
     `data-tip-meta="${_botEsc(tipMeta)}"`,
+    goalTitle ? `data-tip-goal="${_botEsc(goalTitle)}"` : '',
     tipSnippet ? `data-tip-snippet="${_botEsc(tipSnippet)}"` : '',
     tsVal ? `data-tip-ts="${_botEsc(tsVal)}"` : '',
     `data-tip-status="${_botEsc(tipStatus)}"`,
@@ -3728,7 +4154,7 @@ function _botResolveMatterGlyphKind(m) {
   if (stepKind) return stepKind;
   const phaseLbl = String(m.current_phase || '').trim();
   const phaseKind = _botMatchStageKind(phaseLbl);
-  const titleKind = _botMatchTextTaskKind(m.title || '');
+  const titleKind = _botMatchTextTaskKind(_botMatterDisplayTitle(m));
   if (!_botIsGenericStageLabel(phaseLbl) && phaseKind) {
     if (phaseKind === 'code' && titleKind && titleKind !== 'reply') return titleKind;
     return phaseKind;
@@ -3786,9 +4212,38 @@ function _botMatterHasTree(m) {
   return treeStages.length > 0 || flatPreview.length > 0;
 }
 
+function _isBotMatterSelected(m) {
+  if (!m) return false;
+  if ((botState.rightMode === 'matter' || botState.rightMode === 'tracking') && botState.selectedMatterId === m.id) {
+    return true;
+  }
+  if (botState.rightMode === 'task' && botState.selectedTaskId) {
+    const fp = String(m.source_fingerprint || '');
+    if (botState.selectedTaskKind === 'task' && fp === `task:${botState.selectedTaskId}`) return true;
+    if (botState.selectedTaskKind === 'candidate' && fp === `cand:${botState.selectedTaskId}`) return true;
+  }
+  return false;
+}
+
+function _isBotMatterSeen(m) {
+  if (!m) return false;
+  if (m.is_seen || m._recentFallbackActive || m.bucket === 'archived') return true;
+  const fp = String(m.source_fingerprint || '');
+  if (fp.startsWith('task:')) {
+    const tid = fp.slice(5).trim();
+    if (tid && typeof data !== 'undefined' && Array.isArray(data?.tasks)) {
+      const t = data.tasks.find(x => x && x.id === tid);
+      const refTs = Number(t?.updated || m.updated_at || m.created_at || 0);
+      if (t && Number(t.acked_at || 0) > 0 && Number(t.acked_at || 0) >= refTs) return true;
+    }
+  }
+  return false;
+}
+
 function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
-  const isSel = (botState.rightMode === 'matter' || botState.rightMode === 'tracking') && botState.selectedMatterId === m.id;
-  const isArchived = m.bucket === 'archived' || grpId === 'completed';
+  const isSel = _isBotMatterSelected(m);
+  const isFallbackActive = Boolean(m._recentFallbackActive);
+  const isArchived = !isFallbackActive && (m.bucket === 'archived' || grpId === 'completed');
   const isDanger = !isArchived && (m.sub_bucket === 'urgent' || m.sub_bucket === 'blocked');
   const treeStages = Array.isArray(m.tree_stages) ? m.tree_stages : [];
   const flatPreview = Array.isArray(m.preview_nodes) ? m.preview_nodes : [];
@@ -3898,46 +4353,75 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
     }
   }
 
-  const isRecentDone = !isArchived && (m.sub_bucket === 'recent_done' || grpId === 'recent_done');
+  const isPinned = Number(m.pinned_at || 0) > 0;
+  const isRecentDone = !isArchived && (isFallbackActive || m.sub_bucket === 'recent_done' || grpId === 'recent_done');
+  const isRecentSeen = isRecentDone && (isFallbackActive || _isBotMatterSeen(m));
   const hasLiveIco = !isArchived && !hasTree && (grpId === 'running' || m.sub_bucket === 'running');
+  const hasOkDot = isRecentDone && !hasTree && !hasLiveIco;
   const rowCls = [
     'bot-matter-row',
     isSel ? 'is-active' : '',
+    isPinned ? 'is-pinned' : '',
     isArchived ? 'is-completed-row' : '',
     isRecentDone ? 'is-recent-done-row' : '',
+    isRecentSeen ? 'is-seen-row' : '',
+    isFallbackActive ? 'is-fallback-active' : '',
     (isSel && hasActiveChild) ? 'has-active-child' : '',
     (isDanger && !hasTree) ? 'is-danger-row' : '',
     hasTree ? 'has-tree' : '',
     reserveCaretSlot ? 'has-caret-slot' : '',
     hasLiveIco ? 'has-live-ico' : '',
+    hasOkDot ? 'has-ok-dot' : '',
     isExpanded ? 'is-expanded' : '',
   ].filter(Boolean).join(' ');
   const metaDanger = isDanger && !hasTree;
-  const visibleMeta = _botVisibleRowMeta(m, grpId);
-  const verifyTagHtml = (isArchived && m.verify_label)
+  const visibleMeta = grpId === 'verify' ? '' : _botVisibleRowMeta(m, grpId);
+  const metaWarnPill = !metaDanger && !isArchived && visibleMeta === '高风险';
+  const metaCls = metaDanger ? ' is-danger' : (metaWarnPill ? ' is-warn-pill' : '');
+  const verifyTagHtml = ((isArchived || isFallbackActive) && m.verify_label)
     ? `<span class="bot-verify-tag is-${_botVerifyTagClass(m.verify_source)}">${_botEsc(m.verify_label)}</span>`
     : '';
   const showRowProj = !botState.line && Boolean(m.line_name && m.line_name !== '全局');
   const rowProjHtml = showRowProj
     ? `<span class="bot-row-proj" title="所属项目：${_botEsc(m.line_name)}">${_botEsc(m.line_name)}</span>`
     : '';
+  const rowTitleText = _botMatterDisplayTitle(m);
+  const goalTitle = _botMatterGoalTitle(m);
   const rowInnerHtml = `<span class="bot-row-body">
         <span class="bot-row-top-line">
-          <span class="bot-row-title">${_botEsc(m.title)}</span>
+          ${_botGoalMarkedTitleHtml(`<span class="bot-row-title">${_botEsc(rowTitleText)}</span>`, goalTitle)}
           ${verifyTagHtml}
           ${rowProjHtml}
-          ${visibleMeta ? `<span class="bot-row-meta${metaDanger ? ' is-danger' : ''}">${_botEsc(visibleMeta)}</span>` : ''}
+          ${visibleMeta ? `<span class="bot-row-meta${metaCls}">${_botEsc(visibleMeta)}</span>` : ''}
         </span>
       </span>`;
 
-  const previewAttrs = _botMatterPreviewAttrs(m, grpId);
+  const previewAttrs = _botMatterPreviewAttrs(m, grpId, goalTitle);
   const liveIcoHtml = hasLiveIco ? _botSingleRunningGlyphHtml(m) : '';
+  const okDotHtml = hasOkDot ? `<span class="bot-row-ok-slot" aria-hidden="true"><span class="bot-row-ok-dot${isRecentSeen ? ' is-seen' : ''}"></span></span>` : '';
+  const isVerifyRow = !isArchived && (m.sub_bucket === 'verify' || grpId === 'verify');
+  const canQuickVerify = isVerifyRow || (isRecentDone && !isFallbackActive);
+  const quickVerifyAction = isVerifyRow ? 'accept' : 'archive';
+  const quickVerifyTip = isVerifyRow ? '直接验收通过并归档（无需进入任务详情）' : '确认归档';
+  const quickVerifyBtnHtml = canQuickVerify
+    ? `<button type="button" class="bot-row-quick-verify${isVerifyRow ? ' is-verify' : ''}" data-cmd="botrowquickverify" data-matter="${_botEsc(m.id)}" data-action="${quickVerifyAction}" data-rev="${m.revision}" data-inline="1" title="${quickVerifyTip}" aria-label="${quickVerifyTip}"><svg class="bot-qv-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.3 6.6 11.4 12.6 4.8"/></svg></button>`
+    : '';
+  const pinActionLabel = isPinned ? '取消置顶' : '置顶任务';
+  const pinTip = isPinned ? '取消置顶' : '置顶此任务，持续关注';
+  const pinBtnHtml = `<button type="button" class="bot-row-pin-btn${isPinned ? ' is-pinned' : ''}" data-cmd="bottogglepin" data-key="${_botEsc(m.id)}" title="${pinTip}" aria-label="${_botEsc(`${pinActionLabel} ${rowTitleText}`)}" aria-pressed="${isPinned ? 'true' : 'false'}">${_botPinDualGlyphHtml(isPinned)}</button>`;
+  const rowClsFinal = canQuickVerify ? `${rowCls} has-quick-verify` : rowCls;
   const rowElHtml = hasTree
-    ? `<div class="${rowCls}" data-matter="${_botEsc(m.id)}">
+    ? `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
         <button type="button" class="bot-tree-caret-btn${isExpanded ? ' is-open' : ''}" data-cmd="bottogglemattertree" data-key="${_botEsc(m.id)}" aria-expanded="${isExpanded}" aria-label="${isExpanded ? '收起子任务' : '展开子任务'}" title="${isExpanded ? '收起子任务' : '展开子任务'}">${_botChevronSvg()}</button>
         <button type="button" class="bot-matter-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${rowInnerHtml}</button>
+        ${pinBtnHtml}
+        ${quickVerifyBtnHtml}
       </div>`
-    : `<button type="button" class="${rowCls}" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${liveIcoHtml}${rowInnerHtml}</button>`;
+    : `<div class="${rowClsFinal}" data-matter="${_botEsc(m.id)}" data-key="${_botEsc(m.id)}" data-pinned="${isPinned ? '1' : '0'}">
+        <button type="button" class="bot-matter-main is-flat-main" data-cmd="botselectmatter" data-key="${_botEsc(m.id)}" aria-current="${isSel ? 'true' : 'false'}" ${previewAttrs}>${liveIcoHtml}${okDotHtml}${rowInnerHtml}</button>
+        ${pinBtnHtml}
+        ${quickVerifyBtnHtml}
+      </div>`;
 
   return `<div class="bot-matter-wrap${isExpanded ? ' is-expanded' : ''}" data-bot-key="mat:${_botEsc(m.id)}">
     ${rowElHtml}
@@ -3948,9 +4432,28 @@ function _renderLeftMatterRowHtml(m, grpId, opts = {}) {
 function _botVerifyTagClass(source) {
   if (source === 'secretary_auto') return 'auto';
   if (source === 'implicit_pass') return 'implicit';
+  if (source === 'manual_done') return 'done';
   if (source === 'direct_qa') return 'qa';
   if (source === 'ignored') return 'ignored';
   return 'manual';
+}
+
+function _renderBotDetailVerifyBadgeHtml(mat) {
+  if (!mat) return '';
+  if (mat.bucket === 'archived') {
+    return `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || '已完成')}</span>`;
+  }
+  if (mat.sub_bucket === 'recent_done') {
+    return '<span class="bot-verify-tag is-implicit">默许通过</span>';
+  }
+  if (mat.sub_bucket === 'verify') {
+    const reason = _botVisibleRowMeta(mat, 'verify');
+    if (reason) {
+      const cls = reason === '高风险' ? 'is-warn' : 'is-review';
+      return `<span class="bot-verify-tag ${cls}">${_botEsc(reason)}</span>`;
+    }
+  }
+  return '';
 }
 
 function _renderBotMsgAttachmentsHtml(msg) {
@@ -4017,7 +4520,7 @@ function _botReplyIcoSvg(cls = 'bot-task-followup-icon') {
 }
 
 function _botFollowupDisplayTitle(item) {
-  const rawTitle = String(item?.title || item?.id || '').trim();
+  const rawTitle = _botMatterDisplayTitle(item, String(item?.title || item?.id || '').trim());
   if (!rawTitle) return '';
   if (!/(?:\.\.\.|…)+$/.test(rawTitle)) return rawTitle;
   const prefix = rawTitle.replace(/(?:\.\.\.|…)+$/, '').replace(/\s+/g, ' ').trim();
@@ -4237,7 +4740,34 @@ function _renderBotMsgCardsHtml(msg) {
   const wsArchived = Array.isArray(botState.workspace?.archived_matters) ? botState.workspace.archived_matters : [];
   const out = [];
   for (const card of cards) {
-    if (!card || (card.kind !== 'bot_task' && card.kind !== 'candidate' && card.kind !== 'task')) continue;
+    if (!card) continue;
+    if (card.type === 'a2ui' && card.component) {
+      if (card.component === 'veeco.task_status' && card.props?.id) {
+        const tId = String(card.props.id).trim();
+        const task = allTasks.find(x => x && x.id === tId);
+        const cand = !task ? allCands.find(x => x && x.id === tId) : null;
+        const linkedMat = wsMatters.find(m => m && (m.source_fingerprint === `task:${tId}` || m.source_fingerprint === `cand:${tId}`))
+          || wsArchived.find(m => m && (m.source_fingerprint === `task:${tId}` || m.source_fingerprint === `cand:${tId}`));
+        if (task || cand) {
+          out.push(_renderBotTaskFollowupHtml(task || cand, linkedMat, !task, { kind: card.props.kind || 'task', id: tId, note: card.props.note || '' }));
+          continue;
+        }
+      }
+      if (typeof renderA2uiSurface === 'function') {
+        const surfaceHtml = renderA2uiSurface(card);
+        if (surfaceHtml) out.push(surfaceHtml);
+      }
+      continue;
+    }
+    if (card.kind === 'light_qa_escalate' && card.prompt) {
+      const escP = String(card.prompt).trim();
+      const escLbl = String(card.label || '转为项目任务深入执行').trim();
+      if (escP) {
+        out.push(`<div class="bot-lqa-escalate-row"><button type="button" class="a2ui-pv-escalate" data-cmd="botpulseescalate" data-prompt="${_botEsc(escP)}"><span>${_botEsc(escLbl)}</span><span aria-hidden="true">↗</span></button></div>`);
+      }
+      continue;
+    }
+    if (card.kind !== 'bot_task' && card.kind !== 'candidate' && card.kind !== 'task' && card.kind !== 'deliverable') continue;
     const itemId = String(card.id || '').trim();
     if (!itemId) continue;
     const task = allTasks.find(x => x && x.id === itemId);
@@ -4249,17 +4779,37 @@ function _renderBotMsgCardsHtml(msg) {
   return out.join('');
 }
 
+function _botSparkleIcoSvg(cls = 'bot-tb-habits-ico') {
+  return `<svg class="${cls}" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 9.35 5.8 13 7.15 9.35 8.5 8 12.1 6.65 8.5 3 7.15 6.65 5.8 8 2.2Z"/><path d="M12.6 11.1 13.2 12.5 14.6 13.1 13.2 13.7 12.6 15.1 12 13.7 10.6 13.1 12 12.5 12.6 11.1Z"/></svg>`;
+}
+
+function _renderBotTopbarHabitsBtnHtml({ compact = false } = {}) {
+  const ws = botState.workspace || {};
+  const pendingProps = Number(
+    ws.pending_proposals_count
+    ?? (Array.isArray(ws.proposals) ? ws.proposals.filter(p => p && p.status === 'pending').length : 0)
+  );
+  const activeBot = _getActiveBotMember();
+  const bName = String(activeBot?.name || 'Bot').trim();
+  const isActive = botState.rightMode === 'rules';
+  const tip = pendingProps > 0
+    ? `${bName} 习惯与全局规则（${pendingProps} 项提案待确认）`
+    : `管理 ${bName} 习惯与全局规则`;
+  return `<button type="button" class="bot-tb-habits-btn${compact ? ' is-compact' : ''}${isActive ? ' is-active' : ''}" data-cmd="botopenrules" aria-label="${_botEsc(tip)}" data-tip="${_botEsc(tip)}" data-tip-pos="bottom">${_botSparkleIcoSvg()}<span class="bot-tb-habits-lbl">Bot 习惯</span>${pendingProps > 0 ? `<span class="bot-tb-habits-badge">${pendingProps}</span>` : ''}</button>`;
+}
+
 function _renderBotRightPanelToggleHtml() {
   const open = _isBotRightPanelOpen();
   const tip = open ? '收起任务与进度' : '展开任务与进度';
   return `<button type="button" class="tb-btn${open ? ' is-active' : ''}" data-cmd="botgrouptogglerightpanel" aria-label="任务与进度" data-tip="${tip}" data-tip-pos="bottom" aria-expanded="${open}" aria-controls="botTaskPanel">${ICONS.clipboardCheck || ICONS.list}</button>`;
 }
 
-function _applyBotDesktopTitlebar({ title = 'Veeco Bot', customCrumbHtml = '', actions = '' } = {}) {
+function _applyBotDesktopTitlebar({ title = 'Veeco Bot', customCrumbHtml = '', actions = '', hideHabitsBtn = false } = {}) {
   if (_botIsNarrow()) return;
   if (typeof _desktopTitlebarSlot !== 'undefined') {
+    const habitsBtn = hideHabitsBtn ? '' : _renderBotTopbarHabitsBtnHtml();
     const toggleBtn = _renderBotRightPanelToggleHtml();
-    const mergedActions = actions ? `${actions}${toggleBtn}` : toggleBtn;
+    const mergedActions = [actions, habitsBtn, toggleBtn].filter(Boolean).join('');
     _desktopTitlebarSlot = {
       isBotUnified: true,
       title,
@@ -4270,209 +4820,67 @@ function _applyBotDesktopTitlebar({ title = 'Veeco Bot', customCrumbHtml = '', a
   }
 }
 
-function _renderBotContextDrawerHtml(bot) {
-  if (!bot) return '';
-  const sharedMems = _getBotSharedMemories();
-  const scopedShared = bot.line
-    ? sharedMems.filter(m => !m.line || m.line === bot.line)
-    : sharedMems;
-  const p0Items = Array.isArray(bot.private_context) ? bot.private_context : [];
-  const policyText = bot.ctx_mode === 'rw' ? '每轮自动提炼回写' : '只读共享层';
-
-  const p0ListHtml = p0Items.length
-    ? p0Items.map(it => `<div class="bot-ctx-fact">
-        <div class="bot-ctx-fact-txt">${_botEsc(it.text)}</div>
-        <div class="bot-ctx-fact-meta">
-          <span>${it.kind === 'turn' ? '自动提炼' : (it.kind === 'role' || it.kind === 'system' ? '角色定位' : '手动置顶')}</span>
-          <button type="button" class="bot-ctx-del-btn" data-cmd="botgroupdelprivate" data-bot="${_botEsc(bot.id)}" data-key="${_botEsc(it.id)}" aria-label="移除该条 P0 记忆">×</button>
-        </div>
-      </div>`).join('')
-    : '<div class="bot-ctx-empty">暂无独占 P0 记忆；每轮对话后会自动提炼，也可手动补充。</div>';
-
-  const p1ListHtml = scopedShared.length
-    ? scopedShared.slice(0, 12).map(sm => `<div class="bot-ctx-fact">
-        <div class="bot-ctx-fact-txt">${_botEsc(sm.summary)}</div>
-        <div class="bot-ctx-fact-meta">
-          <button type="button" class="bot-ctx-src-btn" data-cmd="botselectmember" data-key="${_botEsc(sm.bot_id)}">
-            ${_renderBotColorDot(sm.bot_color || (sm.bot_id === 'master' ? 'berry' : 'mist'))}
-            <span>${_botEsc(sm.bot_name)}</span>
-            <span class="bot-ctx-src-line">${_botEsc(sm.line_name || '全部工作线')}</span>
-          </button>
-          <span class="bot-ctx-fact-right">
-            <span>${_botFmtClock(sm.created_at)}</span>
-            <button type="button" class="bot-ctx-del-btn" data-cmd="botgroupdelshared" data-key="${_botEsc(sm.id)}" aria-label="删除共享记忆">×</button>
-          </span>
-        </div>
-      </div>`).join('')
-    : '<div class="bot-ctx-empty">暂无全组共享记忆；开启自动回写的 Bot 每次完成对话会自动提炼一条结论到这里。</div>';
-
-  const policyToggleBtn = !bot.is_master
-    ? `<button type="button" class="bot-btn-ghost" data-cmd="botgrouptogglectxmode" data-key="${_botEsc(bot.id)}">切换为${bot.ctx_mode === 'rw' ? '仅只读共享' : '自动回写共享'}</button>`
-    : '';
-
-  return `<div id="botContextDrawer" class="bot-ctx-drawer is-in-modal" role="region" aria-label="双层上下文管理">
-    <div class="bot-ctx-drawer-grid">
-      <div class="bot-ctx-layer-card">
-        <div class="bot-ctx-layer-head">
-          <span class="bot-ctx-layer-title"><span class="bot-ctx-prio">P0</span>${_botEsc(bot.name)} 独占高优上下文</span>
-          <span class="bot-ctx-layer-cnt">${p0Items.length} 条</span>
-        </div>
-        <p class="bot-ctx-layer-desc">仅本 Bot 生效、优先级最高；每轮对话后自动提炼，也可手动补充规则或单线目标。</p>
-        <div class="bot-ctx-fact-list">${p0ListHtml}</div>
-        <div class="bot-ctx-add-row">
-          <input id="botPrivateCtxInput" type="text" value="${_botEsc(botState.privateCtxInput || '')}" placeholder="补充一条本 Bot 高优约束或单线目标…" aria-label="补充 P0 私有上下文">
-          <button type="button" class="bot-btn-ghost" data-cmd="botgroupaddprivate" data-key="${_botEsc(bot.id)}">加入 P0</button>
-        </div>
-      </div>
-      <div class="bot-ctx-layer-card">
-        <div class="bot-ctx-layer-head">
-          <span class="bot-ctx-layer-title"><span class="bot-ctx-prio is-shared">P1</span>全组共享上下文层</span>
-          <span class="bot-ctx-policy-tag">${_botEsc(policyText)}</span>
-        </div>
-        <p class="bot-ctx-layer-desc">同工作线内跨 Bot 共享实时进度与关键结论；开启自动回写的 Bot 每轮结束后自动写入。</p>
-        <div class="bot-ctx-fact-list">${p1ListHtml}</div>
-        <div class="bot-ctx-add-row">
-          <input id="botSharedCtxInput" type="text" value="${_botEsc(botState.sharedCtxInput || '')}" placeholder="手动置顶一条全组共享结论…" aria-label="写入全组共享上下文">
-          <button type="button" class="bot-btn-ghost" data-cmd="botgroupaddshared" data-key="${_botEsc(bot.id)}">写入共享</button>
-        </div>
-      </div>
-    </div>
-    <div class="bot-ctx-drawer-foot">
-      <span class="bot-ctx-foot-note">优先级顺序：P0 本 Bot 单线高优上下文 &gt; P1 全组共享进度层</span>
-      ${policyToggleBtn ? `<div class="bot-ctx-foot-acts">${policyToggleBtn}</div>` : ''}
-    </div>
-  </div>`;
-}
-
-function _bindBotContextInputs(root, botId) {
-  const scope = root || document;
-  const bid = String(botId || botState.activeBotId || 'master').trim() || 'master';
-  const pCtxInp = scope.querySelector('#botPrivateCtxInput');
-  if (pCtxInp && !pCtxInp.dataset.botBound) {
-    pCtxInp.dataset.botBound = '1';
-    pCtxInp.addEventListener('input', () => { botState.privateCtxInput = pCtxInp.value; });
-    pCtxInp.addEventListener('keydown', e => {
-      if (e.isComposing) return;
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        handleBotCommand('botgroupaddprivate', bid, null);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        if (typeof close === 'function') close();
-      }
-    });
-  }
-  const sCtxInp = scope.querySelector('#botSharedCtxInput');
-  if (sCtxInp && !sCtxInp.dataset.botBound) {
-    sCtxInp.dataset.botBound = '1';
-    sCtxInp.addEventListener('input', () => { botState.sharedCtxInput = sCtxInp.value; });
-    sCtxInp.addEventListener('keydown', e => {
-      if (e.isComposing) return;
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        handleBotCommand('botgroupaddshared', bid, null);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        if (typeof close === 'function') close();
-      }
-    });
-  }
-}
-
-function _openBotProfileModal(botId, opts = {}) {
-  const members = _getBotGroupMembers();
-  const bot = members.find(m => m.id === botId) || _getActiveBotMember();
+function _openBotProfileModal(botId) {
+  const bot = _getBotGroupMembers().find(member => member.id === botId);
   if (!bot || typeof show !== 'function') return;
+  const id = _botEsc(bot.id);
+  const name = _botEsc(bot.name || '');
+  const focusName = !_botIsNarrow();
   const bodyHtml = `<div class="bot-profile-modal">
-    <form id="renameform" class="bot-profile-rename-form" data-kind="bot" data-id="${_botEsc(bot.id)}">
-      <label class="bot-profile-field">
-        <span>Bot 名称与样式</span>
-        <div class="bot-profile-name-row">
-          <button type="button" class="bot-profile-avatar-btn" data-cmd="botgroupeditmodal" data-key="${_botEsc(bot.id)}" aria-label="编辑 Bot 头像与样式" title="编辑头像与样式">${_renderBotMascot(bot.shape, bot.color, 'bot-profile-mascot', bot.is_master)}</button>
-          <input name="title" type="text" maxlength="32" value="${_botEsc(bot.name || '')}" placeholder="输入 Bot 名称…" autocomplete="off">
-          <button type="submit" class="primary">保存名称</button>
-          <button type="button" class="btn-ghost" data-cmd="botgroupeditmodal" data-key="${_botEsc(bot.id)}">编辑样式</button>
+    <button type="button" class="bot-profile-avatar-btn" data-cmd="botgroupeditmodal" data-key="${id}" aria-label="编辑样式">
+      ${_renderBotMascot(bot.shape, bot.color, 'bot-profile-mascot', bot.is_master)}
+      <span class="bot-profile-style-label">${ICONS.palette}编辑样式</span>
+    </button>
+    <div class="bot-profile-controls">
+      <form id="renameform" class="bot-profile-name-row" data-kind="bot" data-id="${id}">
+        <div class="bot-profile-name-field">
+          <input id="botProfileName" aria-label="Bot 名称" name="title" type="text" maxlength="32" value="${name}" placeholder="输入 Bot 名称…" autocomplete="off"${focusName ? ' autofocus' : ''}>
+          <span class="bot-profile-count" aria-hidden="true"></span>
         </div>
-      </label>
-    </form>
-    <div class="bot-profile-sep" role="separator"></div>
-    <section class="bot-profile-ctx-sec" aria-label="Bot 上下文">
-      <div class="bot-profile-ctx-head">
-        <div class="bot-profile-ctx-title-row">
-          <span class="bot-profile-ctx-title">Bot 上下文</span>
-          <span class="bot-profile-ctx-badge">P0 优先 · P1 共享</span>
-        </div>
-        <p class="bot-profile-ctx-hint">每次向该 Bot 提问时自动带入：先遵守 P0 本 Bot 独占约束，再参考 P1 全组共享进度。</p>
-      </div>
-      <div id="botModalContextHost">${_renderBotContextDrawerHtml(bot)}</div>
-    </section>
+        <button type="submit" class="bot-profile-save">保存名称</button>
+      </form>
+      <button type="button" class="bot-profile-habits" data-cmd="botopenrules" data-key="bot" data-bot="${id}" aria-label="管理 ${name} 习惯">
+        ${_botSparkleIcoSvg('bot-profile-habits-icon')}
+        <span class="bot-profile-habits-copy"><strong>管理习惯</strong><small>定制这个 Bot 的回复风格与行为偏好</small></span>
+        <span class="bot-profile-habits-chevron" aria-hidden="true">${ICONS.chevronRight}</span>
+      </button>
+    </div>
   </div>`;
-  show('Bot 名称与上下文', bodyHtml, { botProfile: true, botProfileId: bot.id });
+  show('Bot 设置', bodyHtml, { botProfile: true });
   const dlg = document.getElementById('modal');
-  if (dlg) {
-    _syncBotMascotColors(dlg);
-    _bindBotContextInputs(dlg, bot.id);
-    const f = document.getElementById('renameform');
-    if (f) {
-      f.dataset.kind = 'bot';
-      f.dataset.id = bot.id;
-    }
-    const shouldAutoFocusModalField = () => {
-      if (!dlg.open) return false;
-      const ae = document.activeElement;
-      const closeBtn = dlg.querySelector('#close');
-      return !ae || !dlg.contains(ae) || ae === dlg || ae === closeBtn;
-    };
-    if (opts.focusContext) {
-      const ctxInp = dlg.querySelector('#botPrivateCtxInput');
-      setTimeout(() => {
-        if (!shouldAutoFocusModalField()) return;
-        ctxInp?.scrollIntoView({ block: 'nearest' });
-        ctxInp?.focus({ preventScroll: true });
-      }, 20);
-    } else {
-      const nameInp = f?.elements?.title;
-      if (nameInp) {
-        setTimeout(() => {
-          if (!shouldAutoFocusModalField()) return;
-          nameInp.focus({ preventScroll: true });
-          nameInp.select();
-        }, 20);
-      }
-    }
-  }
+  _syncBotMascotColors(dlg);
+  dlg.querySelector('#modalTitle').insertAdjacentHTML('afterbegin', _botSparkleIcoSvg('bot-profile-title-icon'));
+  const input = dlg.querySelector('#botProfileName');
+  const count = dlg.querySelector('.bot-profile-count');
+  const updateCount = () => { count.textContent = `${input.value.length}/${input.maxLength}`; };
+  updateCount();
+  input.addEventListener('input', updateCount);
+  if (focusName) input.select();
 }
 
-function _refreshBotProfileModalContext() {
-  const dlg = document.getElementById('modal');
-  if (!dlg || !dlg.open || !dlg.classList.contains('dialog-bot-profile')) return;
-  const host = dlg.querySelector('#botModalContextHost');
-  if (!host) return;
-  const bid = String(dlg.dataset.botProfileId || botState.activeBotId || 'master').trim() || 'master';
-  const bot = _getBotGroupMembers().find(m => m.id === bid) || _getActiveBotMember();
-  if (!bot) return;
-  const focusedId = document.activeElement?.id || '';
-  host.innerHTML = _renderBotContextDrawerHtml(bot);
-  _syncBotMascotColors(dlg);
-  _bindBotContextInputs(dlg, bot.id);
-  if (focusedId === 'botPrivateCtxInput' || focusedId === 'botSharedCtxInput') {
-    dlg.querySelector(`#${focusedId}`)?.focus({ preventScroll: true });
-  }
+function _botGripDotsSvg(cls = 'bot-drag-grip-svg') {
+  return `<svg class="${cls}" viewBox="0 0 12 16" aria-hidden="true"><circle cx="3.8" cy="3.5" r="1.15"/><circle cx="8.2" cy="3.5" r="1.15"/><circle cx="3.8" cy="8" r="1.15"/><circle cx="8.2" cy="8" r="1.15"/><circle cx="3.8" cy="12.5" r="1.15"/><circle cx="8.2" cy="12.5" r="1.15"/></svg>`;
 }
 
 function _renderBotGroupOverviewHtml() {
   const isNarrow = _botIsNarrow();
-  const members = _getBotGroupMembers();
+  const members = _getBotRailOrderedMembers();
+  const subCount = members.filter(m => !m.is_master).length;
+  const canSortSubs = subCount >= 2;
   const sharedMems = _getBotSharedMemories();
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开事项列表">${_botListIcoSvg()}<span>事项</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
   const crumbHtml = `<h2 class="bot-v4-top-title">全组 Bot 进度总览</h2><span class="bot-top-pill">${members.length} 个成员</span>`;
   const rightActionsHtml = `<button type="button" class="bot-btn-primary" data-cmd="botgroupopenmodal">+ 新建 Bot</button>`;
-  _applyBotDesktopTitlebar({ title: '全组 Bot 进度总览', customCrumbHtml: crumbHtml, actions: rightActionsHtml });
+  _applyBotDesktopTitlebar({ title: '全组 Bot 进度总览', customCrumbHtml: crumbHtml, actions: rightActionsHtml, hideHabitsBtn: true });
 
   const cardsHtml = members.map(b => {
     const tone = _botStatusTone(b.status);
     const syncLabel = b.ctx_mode === 'rw' ? '自动回写共享' : '仅只读共享';
-    return `<div class="bot-ov-card" role="button" tabindex="0" data-cmd="botselectmember" data-key="${_botEsc(b.id)}">
+    const isSortable = !b.is_master && canSortSubs;
+    const gripHtml = isSortable
+      ? `<span class="bot-ov-drag-grip" data-bot-ov-grip="1" title="拖动调整排布顺序" aria-hidden="true">${_botGripDotsSvg()}</span>`
+      : '';
+    return `<div class="bot-ov-card${isSortable ? ' is-sortable' : ''}" role="button" tabindex="0" data-bot-key="ov-card:${_botEsc(b.id)}" data-cmd="botselectmember" data-key="${_botEsc(b.id)}"${isSortable ? ' data-bot-sortable="1"' : ''}>
       <div class="bot-ov-card-top">
         <div class="bot-ov-card-id">
           ${_renderBotMascot(b.shape, b.color, 'bot-ov-mascot', b.is_master)}
@@ -4481,7 +4889,10 @@ function _renderBotGroupOverviewHtml() {
             <div class="bot-ov-card-role">${_botEsc(b.line_name || '全部工作线')} · ${_botEsc(b.role || '专项助手')}</div>
           </div>
         </div>
-        <span class="bot-ov-status is-${tone}">${_botEsc(b.progress_text || b.status_label || '就绪')}</span>
+        <div class="bot-ov-card-top-right">
+          <span class="bot-ov-status is-${tone}">${_botEsc(b.progress_text || b.status_label || '就绪')}</span>
+          ${gripHtml}
+        </div>
       </div>
       <div class="bot-ov-card-task">${_botEsc(b.focus_title || b.role || '待命中，点击进入单线高优会话')}</div>
       <div class="bot-ov-card-foot">
@@ -4533,11 +4944,12 @@ function _renderBotCreateModalHtml() {
   const d = botState.createDraft || { name: '', shape: BOT_CLOSEUP_SHAPES[0].id, color: BOT_CLOSEUP_SHAPES[0].color, ctxMode: 'rw', line: '', role: '' };
   const lines = Array.isArray(botState.workspace?.lines) ? botState.workspace.lines : [];
   const lineOpts = [
-    { value: '', label: '全部工作线（跨线可见）', shortLabel: '全部工作线', selected: !d.line },
+    { value: '', label: '全部工作线（跨线可见）', shortLabel: '全部工作线', icon: 'layers', selected: !d.line },
     ...lines.map(l => ({
       value: l.id,
       label: l.name,
       shortLabel: l.name,
+      icon: _botWorklineIconKey(l),
       selected: d.line === l.id,
     })),
   ];
@@ -4625,13 +5037,180 @@ function _botHighlightTermLine(text) {
     .replace(/(✓)/g, '<span class="bot-term-ok">$1</span>');
 }
 
-function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHistory = false }) {
+function _botMobileShortName(bot) {
+  if (!bot) return 'Vixi';
+  const raw = String(bot.name || '').trim();
+  if (bot.is_master && (!raw || raw === 'Veeco Bot')) return 'Vixi';
+  return raw || 'Vixi';
+}
+
+function _botFmtMobileDividerTime(ts) {
+  const sec = Number(ts || 0);
+  if (!sec || !Number.isFinite(sec)) return '';
+  const d = new Date(sec * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const nowD = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const clock = `${hh}:${mm}`;
+  const sameDay = d.getFullYear() === nowD.getFullYear() && d.getMonth() === nowD.getMonth() && d.getDate() === nowD.getDate();
+  if (sameDay) return `今天 ${clock}`;
+  const yest = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() - 1);
+  if (d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate()) {
+    return `昨天 ${clock}`;
+  }
+  const diffDays = Math.floor((nowD.getTime() - d.getTime()) / 86400000);
+  if (diffDays >= 0 && diffDays < 7) {
+    const wk = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.getDay()];
+    return `${wk} ${clock}`;
+  }
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${clock}`;
+}
+
+function _renderMobileGrokTopbarHtml({ activeBot, isSubMode = false } = {}) {
+  const bot = activeBot || _getActiveBotMember();
+  const isMaster = Boolean(bot?.is_master);
+  const shortName = _botMobileShortName(bot);
+  const pillColor = _resolveBotMascotHex(bot.shape, bot.color, isMaster);
+  const ordered = _getBotRailOrderedMembers();
+  const bCounts = (typeof data !== 'undefined' && data?.bot?.counts)
+    ? data.bot.counts
+    : (botState.workspace?.counts || {});
+  const actReq = Number(bCounts.action_required ?? bCounts.todo ?? 0);
+  let otherTone = '';
+  for (const m of ordered) {
+    if (!m || m.id === bot.id) continue;
+    const t = _botStatusTone(m.status);
+    if (t === 'urgent') { otherTone = 'urgent'; break; }
+    if (t === 'running' && !otherTone) otherTone = 'running';
+  }
+  if (!otherTone && actReq > 0) otherTone = 'urgent';
+  const heroPipHtml = otherTone ? `<i class="bot-grok-name-pip is-${otherTone}" aria-hidden="true"></i>` : '';
+  const rightPipHtml = actReq > 0 ? `<i class="bot-grok-btn-pip" aria-hidden="true"></i>` : '';
+  const backCmd = isSubMode ? 'botbacktochat' : 'mhome';
+  const backLbl = isSubMode ? '返回 Bot 对话' : '返回看板';
+  return `<header class="bot-v4-topbar bot-grok-topbar" data-bot-mascot-color="${pillColor}">
+    <button type="button" class="bot-grok-circle-btn" data-cmd="${backCmd}" aria-label="${backLbl}">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
+    </button>
+    <button type="button" class="bot-grok-hero-btn" data-cmd="botmobswitcher" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileSwitcherOpen)}" aria-label="切换或新建协同 Bot：当前 ${_botEsc(shortName)}">
+      <span class="bot-grok-avatar-ring">${_renderBotMascot(bot.shape, bot.color, 'bot-grok-avatar-svg', isMaster)}</span>
+      <span class="bot-grok-name-pill">
+        <span class="bot-grok-name-txt">${_botEsc(shortName)}</span>
+        ${heroPipHtml}
+        <svg class="bot-grok-name-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3"/></svg>
+      </span>
+    </button>
+    <button type="button" class="bot-grok-circle-btn" data-cmd="botmobmore" aria-haspopup="dialog" aria-expanded="${Boolean(botState.mobileMoreOpen)}" aria-label="更多操作与任务面板">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="10" r="1.45" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.45" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.45" fill="currentColor" stroke="none"/></svg>
+      ${rightPipHtml}
+    </button>
+  </header>`;
+}
+
+function _renderMobileBotSheetsHtml() {
+  if (!botState.mobileSwitcherOpen && !botState.mobileMoreOpen) return '';
+  const activeBot = _getActiveBotMember();
+  const ordered = _getBotRailOrderedMembers();
+  const bCounts = (typeof data !== 'undefined' && data?.bot?.counts)
+    ? data.bot.counts
+    : (botState.workspace?.counts || {});
+  const actReq = Number(bCounts.action_required ?? bCounts.todo ?? 0);
+
+  if (botState.mobileSwitcherOpen) {
+    const subCount = ordered.filter(m => !m.is_master).length;
+    const canSortSubs = subCount >= 2;
+    const rowsHtml = ordered.map(b => {
+      const isMaster = Boolean(b.is_master);
+      const isCur = (botState.activeBotId || 'master') === b.id && botState.rightMode === 'chat';
+      const tone = _botStatusTone(b.status);
+      const dispName = isMaster ? `${_botMobileShortName(b)} · 全局总秘书` : b.name;
+      const subTxt = b.focus_title || b.role || (isMaster ? '跨工作线统筹与自动分流' : '专职待命中');
+      const lineLbl = !isMaster && b.line_name ? b.line_name : '';
+      const statTxt = isCur ? '当前对话' : (b.progress_text || b.status_label || '就绪');
+      const isSortable = !isMaster && canSortSubs;
+      const gripHtml = isSortable
+        ? `<span class="bot-mob-sm-grip" data-bot-mob-grip="1" aria-hidden="true">${_botGripDotsSvg()}</span>`
+        : '';
+      return `<button type="button" class="bot-mob-sheet-member${isCur ? ' is-selected' : ''}${isSortable ? ' is-sortable' : ''}" data-cmd="botselectmember" data-key="${_botEsc(b.id)}"${isSortable ? ' data-bot-sortable="1"' : ''}>
+        <span class="bot-mob-sm-av">${_renderBotMascot(b.shape, b.color, 'bot-mob-sm-svg', isMaster)}</span>
+        <span class="bot-mob-sm-body">
+          <span class="bot-mob-sm-top"><strong class="truncate">${_botEsc(dispName)}</strong>${lineLbl ? `<em class="bot-mob-sm-line">${_botEsc(lineLbl)}</em>` : ''}</span>
+          <small class="truncate">${_botEsc(subTxt)}</small>
+        </span>
+        <span class="bot-mob-sm-stat${isCur ? ' is-cur' : ` is-${tone}`}">${_botEsc(statTxt)}</span>
+        ${gripHtml}
+      </button>`;
+    }).join('');
+    return `<div class="bot-mob-sheet-backdrop" data-cmd="botmobsheetclose" aria-hidden="true"></div>
+      <section class="bot-mob-sheet" role="dialog" aria-label="切换协同 Bot">
+        <div class="bot-mob-sheet-grab" aria-hidden="true"></div>
+        <div class="bot-mob-sheet-head"><strong>协同 Bot 群组</strong><span>${canSortSubs ? '点击切换 · 按住手柄拖动排序' : '点击即刻切换上下文'}</span></div>
+        <div class="bot-mob-sheet-list">${rowsHtml}</div>
+        <div class="bot-mob-sheet-foot">
+          <button type="button" class="bot-mob-sheet-btn is-primary" data-cmd="botgroupopenmodal">＋ 新建专职 Bot</button>
+          <button type="button" class="bot-mob-sheet-btn" data-cmd="botgrouptoggleoverview">全组进度总览</button>
+        </div>
+      </section>`;
+  }
+
+  const shortName = _botMobileShortName(activeBot);
+  return `<div class="bot-mob-sheet-backdrop" data-cmd="botmobsheetclose" aria-hidden="true"></div>
+    <section class="bot-mob-sheet" role="dialog" aria-label="当前 Bot 快捷菜单">
+      <div class="bot-mob-sheet-grab" aria-hidden="true"></div>
+      <div class="bot-mob-sheet-head"><strong>${_botEsc(shortName)} · 快捷操作</strong><span>${_botEsc(activeBot.role || '全局智能秘书')}</span></div>
+      <div class="bot-mob-action-list">
+        <button type="button" class="bot-mob-act-row" data-cmd="botnewchat">
+          <span>开启新会话（重置当前对话上下文）</span>
+          <span class="bot-mob-act-go">新建 ›</span>
+        </button>
+        <button type="button" class="bot-mob-act-row" data-cmd="botmobrail">
+          <span>当前关联任务与专项抽屉</span>
+          <span class="bot-mob-act-go">${actReq > 0 ? `${actReq} 待处理 ›` : '查看 ›'}</span>
+        </button>
+        <button type="button" class="bot-mob-act-row" data-cmd="botgrouprename" data-key="${_botEsc(activeBot.id)}">
+          <span>编辑 ${_botEsc(shortName)} 名称与样式</span>
+          <span class="bot-mob-act-go">配置 ›</span>
+        </button>
+        <button type="button" class="bot-mob-act-row" data-cmd="botopenrules">
+          <span>${_botEsc(shortName)} 习惯与全局规则</span>
+          <span class="bot-mob-act-go">管理 ›</span>
+        </button>
+        <button type="button" class="bot-mob-act-row" data-cmd="mhome">
+          <span>返回任务与专项主看板</span>
+          <span class="bot-mob-act-go">看板 ›</span>
+        </button>
+      </div>
+    </section>`;
+}
+
+function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHistory = false, prevCreated = 0, isMob = false }) {
   const chatMsgKey = `${keyPrefix}:${_botEsc(msg.id || idx)}`;
   const histCls = isHistory ? ' is-history-msg' : '';
+  let tsDivHtml = '';
+  if (isMob) {
+    const curTs = Number(msg?.created || 0);
+    const prevTs = Number(prevCreated || 0);
+    if (curTs > 0 && (idx === 0 || !prevTs || Math.abs(curTs - prevTs) >= 600)) {
+      const tsLbl = _botFmtMobileDividerTime(curTs);
+      if (tsLbl) {
+        tsDivHtml = `<div class="bot-grok-ts-divider" data-bot-key="${chatMsgKey}:ts"><span>${_botEsc(tsLbl)}</span></div>`;
+      }
+    }
+  }
   if (msg.role === 'user') {
-    return `<div class="bot-chat-msg is-user${histCls}" data-bot-key="${chatMsgKey}">${_renderBotMsgAttachmentsHtml(msg)}<div class="bot-user-bubble">${_botUserTextHtml(msg.content)}</div></div>`;
+    return `${tsDivHtml}<div class="bot-chat-msg is-user${isMob ? ' is-grok-user' : ''}${histCls}" data-bot-key="${chatMsgKey}">${_renderBotUserMsgInnerHtml(msg)}</div>`;
   }
   const cardsHtml = _renderBotMsgCardsHtml(msg);
+  if (isMob) {
+    return `${tsDivHtml}<div class="bot-chat-msg is-sec is-grok-card${histCls}" data-bot-key="${chatMsgKey}">
+      <div class="bot-grok-card-surface">
+        <div class="bot-msg-body cf-prose reading">${_botMd(msg.content)}</div>
+        ${renderBotReplyModel(msg)}
+        ${cardsHtml}
+      </div>
+    </div>`;
+  }
   return `<div class="bot-chat-msg is-sec${histCls}" data-bot-key="${chatMsgKey}">
       <div class="bot-msg-head">${botAvHtml}<span class="bot-sec-name">${_botEsc(activeBot.name)}</span><span class="bot-msg-ts">${_botFmtClock(msg.created)}</span></div>
       <div class="bot-msg-body cf-prose reading">${_botMd(msg.content)}</div>
@@ -4642,10 +5221,11 @@ function _renderBotChatMsgHtml(msg, idx, { activeBot, botAvHtml, keyPrefix, isHi
 
 function _renderFreeChatRightHtml() {
   const isNarrow = _botIsNarrow();
+  const isMob = typeof isMobileViewport === 'function' && isMobileViewport();
   const activeBot = _getActiveBotMember();
   const isMaster = Boolean(activeBot.is_master);
   const subBots = _getBotGroupMembers().filter(b => !b.is_master);
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开事项列表">${_botListIcoSvg()}<span>事项</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
   const activeTh = botState.memberThreads[activeBot.id] || ((botState.thread?._botMemberId || 'master') === activeBot.id ? botState.thread : null);
   const msgs = Array.isArray(activeTh?.messages) ? activeTh.messages : [];
   const sending = _isBotThinkingMatch({ botId: activeBot.id });
@@ -4668,7 +5248,7 @@ function _renderFreeChatRightHtml() {
   _syncBotWorkMotionTicker(workMotion.modes);
   const isCloseupPill = BOT_CLOSEUP_SHAPES.some(s => s.id === (activeBot.shape || 'closeup-rabbit'));
   const mascotWrapHtml = `<span class="bot-tb-mascot-wrap${isCloseupPill ? ' is-closeup' : ''}" aria-hidden="true">${_renderBotMascot(activeBot.shape, activeBot.color, 'bot-tb-pill-svg', isMaster)}<span class="bot-tb-work-fx"><i></i><i></i></span></span>`;
-  const crumbHtml = `<button type="button" class="bot-tb-pill" data-cmd="botgrouprename" data-key="${_botEsc(activeBot.id)}" data-bot-mascot-color="${pillColor}" data-bot-work-mode="${_botEsc(workMotion.mode)}" aria-label="编辑 Bot 名称与上下文：${_botEsc(activeBot.name)}">${mascotWrapHtml}<span class="bot-tb-pill-name">${_botEsc(activeBot.name)}</span><span class="bot-tb-rename-icon" aria-hidden="true">${editIco}</span></button>`;
+  const crumbHtml = `<button type="button" class="bot-tb-pill" data-cmd="botgrouprename" data-key="${_botEsc(activeBot.id)}" data-bot-mascot-color="${pillColor}" data-bot-work-mode="${_botEsc(workMotion.mode)}" aria-label="打开 Bot 设置：${_botEsc(activeBot.name)}">${mascotWrapHtml}<span class="bot-tb-pill-name">${_botEsc(activeBot.name)}</span><span class="bot-tb-rename-icon" aria-hidden="true">${editIco}</span></button>`;
   _applyBotDesktopTitlebar({ title: activeBot.name, customCrumbHtml: crumbHtml });
 
   const botAvHtml = _renderBotMascot(activeBot.shape, activeBot.color, 'bot-msg-mascot', isMaster);
@@ -4700,6 +5280,8 @@ function _renderFreeChatRightHtml() {
         botAvHtml,
         keyPrefix: `chat:${bidEsc}:h:${sidEsc}`,
         isHistory: true,
+        prevCreated: mIdx > 0 ? sess.messages[mIdx - 1]?.created : 0,
+        isMob,
       })).join('');
       return `${sDivHtml}${sMsgsHtml}`;
     }).join('');
@@ -4715,9 +5297,15 @@ function _renderFreeChatRightHtml() {
     currentDividerHtml = `<div class="bot-session-divider is-current" data-bot-key="chat:${bidEsc}:sdiv:current:${_botEsc(activeTh?.id || 'active')}"><span>${_botEsc(divLbl)}</span></div>`;
   }
 
+  const isObSim = Boolean(isMaster && botState.ob?.simMode);
+  const effectiveMsgs = isObSim ? [] : msgs;
+  const effectiveHistSessions = isObSim ? [] : histSessions;
+
   let welcomeHtml = '';
-  if (isMaster && !msgs.length) {
-    const crossBotHtml = subBots.length
+  if (isMaster && !effectiveMsgs.length) {
+    const obView = _resolveBotOnboardingViewState();
+    const isZeroEngine = obView.mode === 'empty';
+    const crossBotHtml = (!isObSim && subBots.length && !isZeroEngine)
       ? `<div class="bot-cross-card">${subBots.slice(0, 6).map(sb => {
           const tone = _botStatusTone(sb.status);
           return `<button type="button" class="bot-cross-row" data-cmd="botselectmember" data-key="${_botEsc(sb.id)}">
@@ -4730,21 +5318,47 @@ function _renderFreeChatRightHtml() {
           </button>`;
         }).join('')}</div>`
       : '';
-    welcomeHtml = `<div class="bot-chat-msg is-sec" data-bot-key="chat:${bidEsc}:welcome">
-      <div class="bot-msg-head">${botAvHtml}<span class="bot-sec-name">${_botEsc(activeBot.name)}</span></div>
-      <div class="bot-msg-body"><p>可以问我工作进度、待办事项，也可以交办新任务。</p></div>
-      ${crossBotHtml}
-    </div>`;
+    const quickPulseHtml = isZeroEngine
+      ? ''
+      : `<div class="bot-welcome-pulses" role="group" aria-label="即时状态速查">
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-pulse="我现在的专项进行什么情况了，今天需要做什么？">专项进展与今日待办</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-pulse="看看各个项目什么情况，尤其是未开始和进行中的项目和风险">各项目盘点</button>
+        <button type="button" class="bot-pulse-chip" data-cmd="botquickpulse" data-pulse="今天有哪些待验收和阻塞的任务？">待验收与阻塞</button>
+      </div>`;
+    const greetCopy = isZeroEngine
+      ? '你好，我是 Vixi。先连接一个 AI 引擎，我就能帮你跟进待办、查资料和执行任务。'
+      : (isMob
+        ? '可以问我工作进度、待办任务，也可以直接交办新任务。'
+        : '可以问我工作进度、待办任务，也可以交办新任务。');
+    const obInlineHtml = _renderBotInlineOnboardingHtml(obView);
+    welcomeHtml = isMob
+      ? `<div class="bot-chat-msg is-sec is-grok-card" data-bot-key="chat:${bidEsc}:welcome">
+          <div class="bot-grok-card-surface">
+            <div class="bot-msg-body"><p>${_botEsc(greetCopy)}</p></div>
+            ${obInlineHtml}
+            ${quickPulseHtml}
+            ${crossBotHtml}
+          </div>
+        </div>`
+      : `<div class="bot-chat-msg is-sec" data-bot-key="chat:${bidEsc}:welcome">
+          <div class="bot-msg-head">${botAvHtml}<span class="bot-sec-name">${_botEsc(activeBot.name)}</span></div>
+          <div class="bot-msg-body"><p>${_botEsc(greetCopy)}</p></div>
+          ${obInlineHtml}
+          ${quickPulseHtml}
+          ${crossBotHtml}
+        </div>`;
   }
 
-  const msgsHtml = msgs.map((msg, idx) => _renderBotChatMsgHtml(msg, idx, {
+  const msgsHtml = effectiveMsgs.map((msg, idx) => _renderBotChatMsgHtml(msg, idx, {
     activeBot,
     botAvHtml,
     keyPrefix: `chat:${bidEsc}`,
     isHistory: false,
+    prevCreated: idx > 0 ? effectiveMsgs[idx - 1]?.created : 0,
+    isMob,
   })).join('');
 
-  const thinkingHtml = sending
+  const thinkingHtml = (sending && !isObSim)
     ? _renderBotThinkingRowHtml({
         key: `chat:${activeBot.id}:thinking`,
         botName: activeBot.name,
@@ -4752,25 +5366,563 @@ function _renderFreeChatRightHtml() {
       })
     : '';
 
-  const hasHistorySessions = histSessions.length > 0;
+  const proposalCardHtml = (!isObSim && typeof renderBotGoalProposalCardHtml === 'function') ? renderBotGoalProposalCardHtml() : '';
+  const obSimBarHtml = isObSim ? _renderBotOnboardingSimBarHtml() : '';
+  const hasHistorySessions = effectiveHistSessions.length > 0;
   const currentSectionHtml = hasHistorySessions
-    ? `<div class="bot-session-current${isFreshEmpty ? ' is-fresh-empty' : ''}" data-bot-key="chat:${bidEsc}:current-wrap">${currentDividerHtml}${welcomeHtml}${msgsHtml}${thinkingHtml}</div>`
-    : `${welcomeHtml}${msgsHtml}${thinkingHtml}`;
+    ? `<div class="bot-session-current${isFreshEmpty ? ' is-fresh-empty' : ''}" data-bot-key="chat:${bidEsc}:current-wrap">${currentDividerHtml}${welcomeHtml}${msgsHtml}${proposalCardHtml}${thinkingHtml}</div>`
+    : `${obSimBarHtml}${welcomeHtml}${msgsHtml}${proposalCardHtml}${thinkingHtml}`;
 
-  const mobileTopbarHtml = isNarrow
-    ? `<header class="bot-v4-topbar is-bot-chat-topbar">
-        <div class="bot-v4-top-left" data-bot-mascot-color="${pillColor}">${crumbHtml}</div>
-        <div class="bot-v4-top-right">${mobileBtn}</div>
-      </header>`
-    : '';
+  const mobileTopbarHtml = isMob
+    ? _renderMobileGrokTopbarHtml({ activeBot, isSubMode: false })
+    : (isNarrow
+      ? `<header class="bot-v4-topbar is-bot-chat-topbar">
+          <div class="bot-v4-top-left" data-bot-mascot-color="${pillColor}">${crumbHtml}</div>
+          <div class="bot-v4-top-right">${_renderBotTopbarHabitsBtnHtml({ compact: true })}${mobileBtn}</div>
+        </header>`
+      : '');
 
-  return `<div class="bot-v4-main">
+  return `<div class="bot-v4-main${isMob ? ' is-grok-mobile' : ''}">
     ${mobileTopbarHtml}
     <div class="bot-v4-stream-scroll${hasHistorySessions ? ' has-bot-history' : ''}" data-chat-scroll="1" data-chat-scroll-key="bot:${bidEsc}" data-scroll-scope="bot:${bidEsc}">
-      <div class="bot-v4-stream-inner">${historyTopHtml}${historyHtml}${currentSectionHtml}</div>
+      <div class="bot-v4-stream-inner">${isObSim ? '' : historyTopHtml}${isObSim ? '' : historyHtml}${currentSectionHtml}</div>
     </div>
     ${_renderPillComposerDockHtml({ mode: 'global', activeBot })}
   </div>`;
+}
+
+// ── Progressive Inline Onboarding (Zero-Modal Vixi First-Run) ────────────────
+
+const _BOT_OB_PRESETS = [
+  {
+    key: 'deepseek',
+    label: 'DeepSeek',
+    builtinId: 'deepseek',
+    protocol: 'openai',
+    baseUrl: 'https://api.deepseek.com',
+    defaultModel: 'deepseek-chat',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI',
+    builtinId: 'openai',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4.1',
+    models: ['gpt-4.1', 'gpt-4o', 'o4-mini', 'gpt-4.1-mini'],
+  },
+  {
+    key: 'anthropic',
+    label: 'Anthropic',
+    builtinId: 'anthropic',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-sonnet-4-5',
+    models: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-3-5-haiku-latest'],
+  },
+  {
+    key: 'openrouter',
+    label: 'OpenRouter',
+    customSlug: 'openrouter',
+    protocol: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'anthropic/claude-sonnet-4',
+    models: ['anthropic/claude-sonnet-4', 'openai/gpt-4.1', 'deepseek/deepseek-chat-v3-0324', 'google/gemini-2.5-pro'],
+  },
+  {
+    key: 'siliconflow',
+    label: '硅基流动',
+    customSlug: 'siliconflow',
+    protocol: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    models: ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1', 'Qwen/Qwen3-235B-A22B'],
+  },
+  {
+    key: 'custom_api',
+    label: '自定义接口',
+    customSlug: 'gateway',
+    protocol: 'openai',
+    baseUrl: '',
+    defaultModel: 'gpt-4.1',
+    models: ['gpt-4.1', 'claude-sonnet-4-5', 'deepseek-chat'],
+    showBaseUrl: true,
+  },
+];
+
+function _botObCliDisplayName(rawId, fallback = '') {
+  const id = String(rawId || '').trim().toLowerCase();
+  if (id === 'codex') return 'Codex';
+  if (id === 'claude') return 'Claude Code';
+  if (id === 'antigravity') return 'Antigravity';
+  if (id === 'gemini' || id === 'gemini_cli') return 'Gemini';
+  if (id.startsWith('model:')) {
+    const pid = id.slice(6).split(':')[0];
+    const items = Array.isArray(data?.providers?.items) ? data.providers.items : [];
+    const hit = items.find(p => p && p.id === pid);
+    if (hit?.label) return hit.label;
+  }
+  if (id.startsWith('cli:')) {
+    const cList = Array.isArray(data?.providers?.custom_agents) ? data.providers.custom_agents : [];
+    const hit = cList.find(c => c && c.id === id);
+    if (hit?.name) return hit.name;
+  }
+  return fallback || rawId || '';
+}
+
+function _botObCollectReadyLabels() {
+  const prov = data?.providers || {};
+  const labels = [];
+  const pushUnique = lbl => {
+    const clean = String(lbl || '').trim();
+    if (clean && !labels.includes(clean)) labels.push(clean);
+  };
+  const enabledClis = Array.isArray(prov.enabled_cli_agents) ? prov.enabled_cli_agents : [];
+  enabledClis.forEach(cid => pushUnique(_botObCliDisplayName(cid)));
+  const customAgents = Array.isArray(prov.custom_agents) ? prov.custom_agents : [];
+  customAgents.filter(c => c && c.enabled).forEach(c => pushUnique(c.name || c.id));
+  const provItems = Array.isArray(prov.items) ? prov.items : [];
+  provItems.filter(p => p && p.ready && p.worker_enabled).forEach(p => pushUnique(p.label || p.id));
+  let defaultLabel = '';
+  const defAgent = String(prov.default_engine?.agent || '').trim();
+  if (defAgent) defaultLabel = _botObCliDisplayName(defAgent, prov.default_engine?.label || '');
+  if (!defaultLabel && labels.length) defaultLabel = labels[0];
+  return { labels, defaultLabel };
+}
+
+function _resolveBotOnboardingViewState() {
+  const obSt = botState.ob || {};
+  const prov = data?.providers || {};
+  const obMeta = data?.onboarding || {};
+  const { labels: realLabels, defaultLabel: realDef } = _botObCollectReadyLabels();
+
+  if (obSt.simMode === 'ready') {
+    const simLabels = realLabels.length ? realLabels : ['Codex', 'Claude Code'];
+    return {
+      mode: 'ready',
+      isSim: true,
+      readyLabels: simLabels,
+      defaultLabel: realDef || simLabels[0] || 'Codex',
+    };
+  }
+  if (obSt.simMode === 'empty') {
+    if (obSt.simConnectedLabel) {
+      return { mode: 'connected', isSim: true, connectedLabel: obSt.simConnectedLabel };
+    }
+    return { mode: 'empty', isSim: true };
+  }
+
+  const anyReady = Boolean(prov.any_ai_ready || realLabels.length);
+  if (!anyReady) {
+    const detectedClis = Array.isArray(prov.detected_cli_agents) ? prov.detected_cli_agents : [];
+    if (detectedClis.length > 0 && !obMeta.completed && !obMeta.dismissed && !obMeta.cli_bootstrapped) {
+      const optLabels = detectedClis.map(cid => _botObCliDisplayName(cid)).filter(Boolean);
+      return {
+        mode: 'ready',
+        isSim: false,
+        readyLabels: optLabels,
+        defaultLabel: optLabels[0] || 'Codex',
+      };
+    }
+    return { mode: 'empty', isSim: false };
+  }
+
+  if (obSt.justConnectedLabel) {
+    return { mode: 'connected', isSim: false, connectedLabel: obSt.justConnectedLabel };
+  }
+
+  const autoClis = Array.isArray(obMeta.auto_enabled_clis) ? obMeta.auto_enabled_clis : [];
+  if (!obMeta.inline_ready_dismissed && (obMeta.is_fresh || !obMeta.completed || autoClis.length > 0)) {
+    return {
+      mode: 'ready',
+      isSim: false,
+      readyLabels: realLabels,
+      defaultLabel: realDef || realLabels[0] || '',
+    };
+  }
+  return { mode: 'none', isSim: false };
+}
+
+function _renderBotOnboardingSimBarHtml() {
+  const curMode = botState.ob?.simMode || 'empty';
+  return `<div class="bot-ob-sim-bar" role="region" aria-label="新用户引导预览模式" data-bot-key="bot:ob-sim-bar">
+    <div class="bot-ob-sim-meta">
+      <span class="bot-ob-sim-tag">预览</span>
+      <span>新用户渐进式引导（不改动当前真实配置）</span>
+    </div>
+    <div class="bot-ob-sim-acts">
+      <div class="bot-ob-sim-seg" role="tablist" aria-label="切换新用户场景">
+        <button type="button" role="tab" aria-selected="${curMode === 'ready' ? 'true' : 'false'}" class="bot-ob-sim-tab${curMode === 'ready' ? ' is-active' : ''}" data-cmd="botobsimmode" data-key="ready">已装 CLI 就绪态</button>
+        <button type="button" role="tab" aria-selected="${curMode === 'empty' ? 'true' : 'false'}" class="bot-ob-sim-tab${curMode === 'empty' ? ' is-active' : ''}" data-cmd="botobsimmode" data-key="empty">零引擎接入卡态</button>
+      </div>
+      <button type="button" class="btn-sm subtle bot-ob-sim-exit" data-cmd="botobsimexit">退出预览</button>
+    </div>
+  </div>`;
+}
+
+const _BOT_OB_TAB_ICONS = {
+  local: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2.2"/><path d="M5 6.5L7.2 8.2L5 9.9"/><path d="M8.6 10H11"/></svg>',
+  api: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.8" cy="8.2" r="2.8"/><path d="M8.3 6.9L13.5 4.2"/><path d="M11.6 5.2L12.5 6.8"/><path d="M13.2 4.4L14.1 6"/></svg>',
+};
+
+function _renderBotObSkeletonTilesHtml(count = 4) {
+  const n = Math.max(1, Math.min(6, Number(count || 4)));
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    items.push(`<div class="bot-ob-tile-skel" aria-hidden="true">
+      <div class="bot-ob-skel-lead">
+        <span class="bot-ob-skel-ico"></span>
+        <span class="bot-ob-skel-line ${i % 2 === 1 ? 'is-short' : ''}"></span>
+      </div>
+      <span class="bot-ob-skel-pill"></span>
+    </div>`);
+  }
+  return items.join('');
+}
+
+function _maybeAutoProbeBotOnboarding(obView) {
+  if (!obView || obView.mode === 'none') return;
+  const obSt = botState.ob;
+  if (!obSt || obView.mode !== 'empty' || obSt.ecoProbed || obSt.ecoProbeBusy || obSt.detectBusy || typeof api !== 'function') return;
+  obSt.ecoProbed = true;
+  obSt.ecoProbeBusy = true;
+  setTimeout(() => {
+    Promise.all([
+      api('/api/providers/agents/custom', { action: 'scan' }).catch(() => null),
+      new Promise(r => setTimeout(r, 340)),
+    ])
+      .then(([res]) => {
+        if (res) {
+          const list = Array.isArray(res.local_models) ? res.local_models : [];
+          const eco = Array.isArray(res.agents) ? res.agents : [];
+          obSt.localModels = list;
+          obSt.localProbed = true;
+          obSt.ecoAgents = eco;
+          if (typeof onboardingUi !== 'undefined') {
+            onboardingUi.scanResult = res;
+            onboardingUi.agentsScanned = true;
+            onboardingUi.localModelsScanned = true;
+          }
+        }
+      })
+      .finally(() => {
+        obSt.ecoProbeBusy = false;
+        if (typeof render === 'function') render();
+      });
+  }, 0);
+}
+
+function _collectBotObLocalCandidates(obView) {
+  const obSt = botState.ob || {};
+  const isSim = Boolean(obView?.isSim);
+  const prov = data?.providers || {};
+  const allClis = Array.isArray(prov.cli_agents) ? prov.cli_agents : [];
+  const candidateClis = allClis.filter(c => c && c.installed && (isSim || !c.enabled));
+
+  const rawEco = Array.isArray(obSt.ecoAgents)
+    ? obSt.ecoAgents
+    : (Array.isArray(typeof onboardingUi !== 'undefined' ? onboardingUi.scanResult?.agents : null) ? onboardingUi.scanResult.agents : []);
+  const customById = Object.fromEntries(
+    (Array.isArray(prov.custom_agents) ? prov.custom_agents : []).map(c => [c.id, c])
+  );
+  const candidateEco = rawEco.filter(a => a && a.installed && customById[a.id]?.status !== 'pending' && (isSim || !customById[a.id]?.enabled));
+
+  const rawRuntimes = Array.isArray(obSt.localModels)
+    ? obSt.localModels
+    : (Array.isArray(typeof onboardingUi !== 'undefined' ? onboardingUi.scanResult?.local_models : null) ? onboardingUi.scanResult.local_models : []);
+  const detectedLocal = rawRuntimes.filter(lm => lm && (lm.installed || lm.running));
+  const readyCount = candidateClis.length + candidateEco.length + detectedLocal.filter(lm => lm.running).length;
+  return { candidateClis, candidateEco, detectedLocal, readyCount };
+}
+
+function _renderBotObSkillMigrationRowHtml(obView) {
+  const obSt = botState.ob || {};
+  if (obSt.skillRowDismissed) return '';
+  const mig = typeof skillsState !== 'undefined' ? skillsState.migration : null;
+  const busy = Boolean(typeof skillsState !== 'undefined' && skillsState.migrateBusy);
+
+  if (obView?.isSim && obSt.simSkillMigrated) {
+    const cnt = Number(obSt.syncedSkillCount || 0);
+    return `<div class="bot-ob-skill-row is-done" data-bot-key="bot:ob-skill-mig">
+      <span class="bot-ob-skill-txt"><span class="bot-ob-dot is-ok" aria-hidden="true"></span>${cnt > 0 ? `已扫描检出 <strong>${cnt}</strong> 个本机 Skills` : '已完成本机 Skills 扫描'}</span>
+    </div>`;
+  }
+  if (!obView?.isSim && Number(obSt.syncedSkillCount || 0) > 0) {
+    return `<div class="bot-ob-skill-row is-done" data-bot-key="bot:ob-skill-mig">
+      <span class="bot-ob-skill-txt"><span class="bot-ob-dot is-ok" aria-hidden="true"></span>已同步 <strong>${Number(obSt.syncedSkillCount)}</strong> 个本机 Skills</span>
+      <button type="button" class="bot-ob-link-btn" data-cmd="botobopensettings" data-key="set-sec-skills">查看</button>
+    </div>`;
+  }
+  if (!obView?.isSim && mig && Number(mig.migratable_count || 0) === 0) {
+    return '';
+  }
+
+  return `<div class="bot-ob-skill-row" data-bot-key="bot:ob-skill-mig">
+    <span class="bot-ob-skill-txt">同步本机已有 Skills，跨 CLI 免拷贝共享</span>
+    <button type="button" class="bot-ob-tile-btn" data-cmd="botobsyncskills" ${busy ? 'disabled' : ''}>${busy ? '同步中…' : '一键同步本机 Skill'}</button>
+  </div>`;
+}
+
+function botOnboardingCliChoices(candidateClis, candidateEco) {
+  return [
+    ...candidateClis.map(c => ({ id: c.id, name: _botObCliDisplayName(c.id, c.label), command: (c.executable || c.id).split('/').pop() })),
+    ...candidateEco.map(a => ({ id: a.id, slug: a.slug, name: a.name, command: a.command })),
+  ];
+}
+
+function _renderBotInlineOnboardingHtml(obView) {
+  if (!obView || obView.mode === 'none') return '';
+  _maybeAutoProbeBotOnboarding(obView);
+  const skillMigHtml = _renderBotObSkillMigrationRowHtml(obView);
+
+  if (obView.mode === 'connected') {
+    return `<div class="bot-ob-ready-strip is-connected" data-bot-key="bot:ob-connected" role="status" aria-live="polite">
+      <div class="bot-ob-ready-main">
+        <span class="bot-ob-dot is-ok" aria-hidden="true"></span>
+        <span class="bot-ob-ready-txt">已启用 <strong>${_botEsc(obView.connectedLabel || 'AI 引擎')}</strong>，现在可以直接发消息了</span>
+        <div class="bot-ob-ready-acts">
+          <button type="button" class="bot-ob-link-btn" data-cmd="botobopensettings" data-key="set-sec-models">管理模型</button>
+          <button type="button" class="bot-ob-close-btn" data-cmd="botobdismissconnected" aria-label="收起提示" title="收起">×</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (obView.mode === 'ready') {
+    const labels = Array.isArray(obView.readyLabels) ? obView.readyLabels : [];
+    if (!labels.length) return '';
+    const joined = labels.length > 4 ? `${labels.slice(0, 3).join('、')} 等 ${labels.length} 个引擎` : labels.join('、');
+    const defNote = (labels.length > 1 && obView.defaultLabel) ? `默认 ${obView.defaultLabel}` : '';
+    return `<div class="bot-ob-ready-strip" data-bot-key="bot:ob-ready" role="status">
+      <div class="bot-ob-ready-main">
+        <span class="bot-ob-dot is-ok" aria-hidden="true"></span>
+        <span class="bot-ob-ready-txt">已就绪：<strong>${_botEsc(joined)}</strong>${defNote ? `<span class="bot-ob-def-pill">${_botEsc(defNote)}</span>` : ''}</span>
+        <div class="bot-ob-ready-acts">
+          <button type="button" class="bot-ob-link-btn" data-cmd="botobopensettings" data-key="set-sec-ai">切换引擎</button>
+          <button type="button" class="bot-ob-close-btn" data-cmd="botobdismissready" aria-label="收起就绪提示" title="收起">×</button>
+        </div>
+      </div>
+      ${skillMigHtml}
+    </div>`;
+  }
+
+  // mode === 'empty' (Zero-Engine Inline Setup Card)
+  const obSt = botState.ob || {};
+  const isProbing = Boolean(obSt.ecoProbeBusy || obSt.detectBusy);
+  const { candidateClis, candidateEco, detectedLocal, readyCount } = _collectBotObLocalCandidates(obView);
+  const cliChoices = botOnboardingCliChoices(candidateClis, candidateEco);
+  const curTab = obSt.userPickedTab
+    ? (obSt.tab === 'local' ? 'local' : 'api')
+    : (readyCount > 0 ? 'local' : (obSt.tab === 'local' ? 'local' : 'api'));
+  const presetObj = _BOT_OB_PRESETS.find(p => p.key === obSt.preset) || _BOT_OB_PRESETS[0];
+  const pickerFn = typeof richPicker === 'function' ? richPicker : null;
+  const activeModel = presetObj.models.includes(obSt.model) ? obSt.model : presetObj.defaultModel;
+  const isCustomModel = Boolean(obSt.customModelOpen);
+  const autoSendTip = obSt.pendingAutoSend?.rawMsg
+    ? `<div class="bot-ob-autosend-tip" role="status">连接任意 AI 引擎后，会自动发出刚才这条消息</div>`
+    : '';
+
+  let tabBodyHtml = '';
+  if (curTab === 'api') {
+    const presetChipsHtml = _BOT_OB_PRESETS.map(p => {
+      const isAct = p.key === presetObj.key;
+      return `<button type="button" class="bot-ob-preset-chip${isAct ? ' is-active' : ''}" data-cmd="botobpreset" data-key="${_botEsc(p.key)}" aria-pressed="${isAct ? 'true' : 'false'}">${_botEsc(p.label)}</button>`;
+    }).join('');
+
+    const modelPickerOpts = [
+      ...presetObj.models.map(m => ({
+        value: m,
+        label: m,
+        shortLabel: m,
+        selected: !isCustomModel && m === activeModel,
+      })),
+      {
+        value: '__custom__',
+        label: '自定义模型 ID…',
+        shortLabel: isCustomModel && obSt.customModel ? obSt.customModel : '自定义模型',
+        icon: 'compose',
+        sepBefore: true,
+        selected: isCustomModel,
+      },
+    ];
+    const modelFieldCtrlHtml = pickerFn
+      ? pickerFn({
+          id: 'botObModelPicker',
+          title: '选择默认模型',
+          ariaLabel: '选择默认模型',
+          layout: 'compact',
+          extraClass: 'is-block select-pill-form bot-ob-model-picker',
+          btnClass: 'ap-form-picker-btn',
+          options: modelPickerOpts,
+        })
+      : `<input id="botObCustomModel" class="bot-ob-input" type="text" value="${_botEsc(obSt.customModel || activeModel)}" placeholder="输入模型 ID" autocomplete="off">`;
+
+    tabBodyHtml = `<div class="bot-ob-api-pane">
+      <div class="bot-ob-presets" role="group" aria-label="选择模型平台">${presetChipsHtml}</div>
+      ${presetObj.showBaseUrl ? `<label class="bot-ob-field">
+        <span class="bot-ob-lbl">接口地址 (Base URL)</span>
+        <input id="botObBaseUrl" class="bot-ob-input" type="url" value="${_botEsc(obSt.baseUrl || '')}" placeholder="https://api.openai.com/v1" autocomplete="off">
+      </label>` : ''}
+      <div class="bot-ob-grid">
+        <label class="bot-ob-field">
+          <span class="bot-ob-lbl">API Key</span>
+          <input id="botObApiKey" class="bot-ob-input" type="password" value="${_botEsc(obSt.apiKey || '')}" placeholder="粘贴 API Key（仅保存在本机）" autocomplete="new-password">
+        </label>
+        <div class="bot-ob-field">
+          <span class="bot-ob-lbl">默认模型</span>
+          ${modelFieldCtrlHtml}
+        </div>
+      </div>
+      ${isCustomModel && pickerFn ? `<label class="bot-ob-field">
+        <span class="bot-ob-lbl">自定义模型 ID</span>
+        <input id="botObCustomModel" class="bot-ob-input" type="text" value="${_botEsc(obSt.customModel || '')}" placeholder="例如 deepseek-chat / gpt-4.1 / qwen-max" autocomplete="off">
+      </label>` : ''}
+      ${obSt.error ? `<div class="bot-ob-err" role="alert">${_botEsc(obSt.error)}</div>` : ''}
+      <div class="bot-ob-foot">
+        <button type="button" class="btn-sm primary bot-ob-submit-btn" data-cmd="botobconnectapi" ${obSt.busy ? 'disabled' : ''}>${obSt.busy ? '正在连接验证…' : '连接并开始对话'}</button>
+        <button type="button" class="bot-ob-link-btn" data-cmd="botobmoreparams">更多参数…</button>
+      </div>
+    </div>`;
+  } else {
+    const cliIcoFn = typeof cliIcon === 'function' ? cliIcon : () => '';
+    const provIcoFn = typeof providerIcon === 'function' ? providerIcon : () => '';
+    const runningLocal = detectedLocal.filter(lm => lm && lm.running);
+    const stoppedLocal = detectedLocal.filter(lm => lm && !lm.running);
+
+    const tileItems = [];
+    cliChoices.forEach(c => {
+      const ico = cliIcoFn(c.slug || c.id, c.name);
+      const isPrimary = cliChoices.length === 1;
+      tileItems.push(`<div class="bot-ob-tool-tile bot-ob-local-row" title="${_botEsc(c.name + ' · ' + c.command)}">
+        <div class="bot-ob-tile-lead">
+          ${ico ? `<span class="bot-ob-tile-ico" aria-hidden="true">${ico}</span>` : ''}
+          <strong class="bot-ob-tile-name">${_botEsc(c.name)}</strong>
+          <code class="bot-ob-micro-tag">${_botEsc(c.command)}</code>
+        </div>
+        <button type="button" class="bot-ob-tile-btn${isPrimary ? ' is-primary' : ''}" data-cmd="botobenablecli" data-key="${_botEsc(c.id)}" ${obSt.busy ? 'disabled' : ''}>启用</button>
+      </div>`);
+    });
+
+    runningLocal.forEach((lm, idx) => {
+      const models = Array.isArray(lm.models) ? lm.models.filter(Boolean) : [];
+      const canQuick = Boolean(models.length > 0 && !lm.auth_required);
+      const cleanLmLabel = String(lm.label || lm.preset || '').replace(/^本机\s*/, '');
+      const ico = provIcoFn(lm.preset, models[0] || '', lm.base_url);
+      const isPrimary = candidateClis.length === 0 && candidateEco.length === 0 && idx === 0 && canQuick;
+      const modelHint = models[0] ? ` · ${models[0]}` : ' · 未加载模型';
+      const tip = `${cleanLmLabel}（运行中${modelHint}）`;
+      tileItems.push(`<div class="bot-ob-tool-tile bot-ob-local-row${isPrimary ? ' is-recommended' : ''}" title="${_botEsc(tip)}">
+        <div class="bot-ob-tile-lead">
+          ${ico ? `<span class="bot-ob-tile-ico" aria-hidden="true">${ico}</span>` : ''}
+          <strong class="bot-ob-tile-name">${_botEsc(cleanLmLabel)}</strong>
+          <span class="bot-ob-micro-tag">${_botEsc(models[0] ? '运行中' : '待载模型')}</span>
+        </div>
+        ${canQuick
+          ? `<button type="button" class="bot-ob-tile-btn${isPrimary ? ' is-primary' : ''}" data-cmd="botobconnectlocal" data-key="${_botEsc(lm.preset)}" ${obSt.busy ? 'disabled' : ''}>接入</button>`
+          : `<button type="button" class="bot-ob-tile-btn" data-cmd="botobmoreparams">配置</button>`}
+      </div>`);
+    });
+
+    const maxInitialTiles = 8;
+    const hiddenCount = (!obSt.localShowAll && tileItems.length > maxInitialTiles) ? (tileItems.length - maxInitialTiles) : 0;
+    const visibleTiles = hiddenCount > 0 ? tileItems.slice(0, maxInitialTiles) : tileItems;
+
+    let gridBodyHtml = '';
+    if (obSt.detectBusy) {
+      gridBodyHtml = `<div class="bot-ob-tool-grid is-two-col">${_renderBotObSkeletonTilesHtml(4)}</div>`;
+    } else if (obSt.ecoProbeBusy) {
+      const padCount = visibleTiles.length === 0 ? 4 : (visibleTiles.length % 2 === 1 ? 3 : 2);
+      gridBodyHtml = `<div class="bot-ob-tool-grid is-two-col">${visibleTiles.join('')}${_renderBotObSkeletonTilesHtml(padCount)}</div>`;
+    } else if (visibleTiles.length > 0) {
+      const gridCls = visibleTiles.length >= 2 ? 'bot-ob-tool-grid is-two-col' : 'bot-ob-tool-grid';
+      gridBodyHtml = `<div class="${gridCls}">${visibleTiles.join('')}</div>`;
+    }
+
+    const probeBannerHtml = isProbing
+      ? `<div class="bot-ob-probe-banner" role="status" aria-live="polite">
+          <span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>正在自动探测本机 CLI 与本地模型…</span>
+        </div>`
+      : '';
+
+    tabBodyHtml = `<div class="bot-ob-local-pane">
+      ${probeBannerHtml}
+      ${gridBodyHtml}
+      ${(!isProbing && !visibleTiles.length) ? `<p class="bot-ob-local-desc">暂未检测到已安装的 AI CLI 或运行中的本地模型，可安装启动后点下方重新检测，或切换右侧使用 API Key 直连。</p>` : ''}
+      ${obSt.error ? `<div class="bot-ob-err" role="alert">${_botEsc(obSt.error)}</div>` : ''}
+      <div class="bot-ob-foot is-compact">
+        <div class="bot-ob-foot-left">
+          <button type="button" class="bot-ob-link-btn" data-cmd="botobdetectlocal" ${isProbing ? 'disabled' : ''}>${isProbing ? '正在检测…' : '↻ 重新检测'}</button>
+          ${(!isProbing && hiddenCount > 0) ? `<button type="button" class="bot-ob-link-btn" data-cmd="botoblocalmore">展开其余 ${hiddenCount} 项 ▾</button>` : ''}
+        </div>
+        ${cliChoices.length > 1 && !obSt.detectBusy ? `<button type="button" class="btn-sm primary" data-cmd="botobenableallcli" ${isProbing || obSt.busy ? 'disabled' : ''}>全部启用 CLI（${cliChoices.length}）</button>` : ''}
+      </div>
+    </div>`;
+  }
+
+  const localTabBadge = readyCount > 0 ? ` (${readyCount})` : '';
+  return `<section class="bot-ob-card" data-bot-key="bot:ob-card" aria-label="连接第一个 AI 引擎">
+    ${autoSendTip}
+    <div class="bot-ob-head is-clean-single">
+      <strong class="bot-ob-title">连接第一个 AI 引擎</strong>
+      <div class="bot-ob-tabs" role="tablist" aria-label="接入方式">
+        <button type="button" role="tab" aria-selected="${curTab === 'local' ? 'true' : 'false'}" class="bot-ob-tab${curTab === 'local' ? ' is-active' : ''}" data-cmd="botobtab" data-key="local"><span class="bot-ob-tab-ico">${_BOT_OB_TAB_ICONS.local}</span><span>本机 CLI / 本地模型${_botEsc(localTabBadge)}</span></button>
+        <button type="button" role="tab" aria-selected="${curTab === 'api' ? 'true' : 'false'}" class="bot-ob-tab${curTab === 'api' ? ' is-active' : ''}" data-cmd="botobtab" data-key="api"><span class="bot-ob-tab-ico">${_BOT_OB_TAB_ICONS.api}</span><span>API Key 直连</span></button>
+      </div>
+    </div>
+    ${tabBodyHtml}
+    ${skillMigHtml}
+  </section>`;
+}
+
+function focusBotInlineOnboardingForDraft(rawMsg, opts = {}) {
+  if (typeof document === 'undefined') return false;
+  const activeBot = _getActiveBotMember();
+  if (!activeBot || !activeBot.is_master || botState.rightMode !== 'chat') return false;
+  const obView = _resolveBotOnboardingViewState();
+  if (obView.mode !== 'empty') return false;
+  const cleanMsg = String(rawMsg || '').trim();
+  if (cleanMsg) {
+    botState.ob.pendingAutoSend = {
+      rawMsg: cleanMsg,
+      scopeKey: String(opts?.scopeKey || ''),
+    };
+  }
+  const { readyCount } = _collectBotObLocalCandidates(obView);
+  botState.ob.tab = readyCount > 0 ? 'local' : 'api';
+  botState.ob.error = '';
+  if (typeof render === 'function') render();
+  setTimeout(() => {
+    const card = document.querySelector('.bot-ob-card');
+    if (card && typeof card.scrollIntoView === 'function') {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    const focusEl = document.getElementById('botObApiKey') || card?.querySelector('.bot-ob-tile-btn.is-primary, .bot-ob-tile-btn');
+    if (focusEl) focusEl.focus();
+  }, 20);
+  return true;
+}
+
+async function _flushBotOnboardingPendingAutoSend() {
+  const pending = botState.ob?.pendingAutoSend;
+  if (!pending || !pending.rawMsg) return false;
+  botState.ob.pendingAutoSend = null;
+  const form = typeof document !== 'undefined' ? document.getElementById('agentForm') : null;
+  const ta = typeof document !== 'undefined' ? document.getElementById('agentInput') : null;
+  if (form && ta && typeof form.requestSubmit === 'function') {
+    ta.value = pending.rawMsg;
+    if (typeof syncComposerTextareaHeight === 'function') {
+      syncComposerTextareaHeight(ta, { keepScrollPinned: false });
+    }
+    form.requestSubmit();
+    return true;
+  }
+  if (typeof dispatchNewSessionTask === 'function') {
+    await dispatchNewSessionTask(pending.rawMsg, { isBot: true, scopeKey: pending.scopeKey });
+    return true;
+  }
+  return false;
 }
 
 // ── Matter Action Bar Helpers (Refined 3-Tier Visual Hierarchy + Inline Ignore Note) ──
@@ -4789,7 +5941,7 @@ function _botActIcoSvg(actionId) {
   if (id === 'assign_research') {
     return '<svg class="bot-act-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h6.5M3 11.5h4.5"/><path d="M11 9.5l2.5 2.5L11 14.5"/><path d="M13.5 12H9.5"/></svg>';
   }
-  if (id === 'confirm_task' || id === 'accept') {
+  if (id === 'confirm_task' || id === 'accept' || id === 'mark_done') {
     return '<svg class="bot-act-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4l3.1 3.1L12.8 5"/></svg>';
   }
   if (id === 'snooze') {
@@ -4804,7 +5956,13 @@ function _botActIcoSvg(actionId) {
   if (id === 'mute_similar') {
     return '<svg class="bot-act-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 12.8a1.9 1.9 0 0 0 3.6 0"/><path d="M3.2 3.2l9.6 9.6"/><path d="M5.2 5.4A3.8 3.8 0 0 0 4.2 8v2.2L3 11.5h7.8"/><path d="M6.7 3.7A3.8 3.8 0 0 1 11.8 7.5V9"/></svg>';
   }
-  if (id === 'restore_matter' || id === 'reopen_verify' || id === 'rescue' || id === 'retry_task' || id === 'reject_rework') {
+  if (id === 'archive') {
+    return '<svg class="bot-act-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3.5 6v6.5h9V6M6.5 8.5h3"/></svg>';
+  }
+  if (id === 'reopen_verify') {
+    return '<svg class="bot-act-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="11" rx="1.5"/><path d="M6 2h4v2H6zM5.5 8.5l1.7 1.7 3.5-3.5"/></svg>';
+  }
+  if (id === 'restore_matter' || id === 'rescue' || id === 'retry_task' || id === 'reject_rework') {
     return '<svg class="bot-act-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6.5A5 5 0 1 1 4.2 11"/><path d="M3.5 3.3v3.2h3.2"/></svg>';
   }
   return '';
@@ -4824,6 +5982,7 @@ function _botActionTooltip(a) {
   const id = String(a?.id || '').trim();
   if (id === 'send_feishu') return '发送已拟定的飞书回复草稿';
   if (id === 'assign_research') return '转为待确认任务，交给 Agent 继续跟进';
+  if (id === 'mark_done') return '标记为已完成并归档（与忽略区分，支持随时恢复）';
   if (id === 'snooze') return '暂时挂起，移入信息摘要稍后查看';
   if (id === 'ignore') return '直接忽略并归档（不再提醒）';
   if (id === 'mute_similar') return '静默此类通知并沉淀过滤规则';
@@ -4835,11 +5994,18 @@ function _botActionTooltip(a) {
 function _renderBotDismissBannerHtml(mat) {
   if (!mat || mat.bucket !== 'archived') return '';
   const isIgnored = mat.verify_source === 'ignored';
+  const isManualDone = mat.verify_source === 'manual_done';
   const note = String(mat.dismiss_note || '').trim();
+  if (isManualDone) {
+    return `<div class="bot-dismiss-banner is-done" data-bot-key="dismiss-banner:${_botEsc(mat.id)}">
+    <span class="bot-dismiss-banner-ico" aria-hidden="true">${_botActIcoSvg('mark_done')}</span>
+    <span class="bot-dismiss-banner-text">${note ? `已标记完成 · 备注：${_botEsc(note)}` : '已标记完成，归档至「已完成」'}</span>
+  </div>`;
+  }
   if (!isIgnored && !note) return '';
   return `<div class="bot-dismiss-banner" data-bot-key="dismiss-banner:${_botEsc(mat.id)}">
     <span class="bot-dismiss-banner-ico" aria-hidden="true">${_botActIcoSvg('ignore')}</span>
-    <span class="bot-dismiss-banner-text">${note ? `已忽略 · 备注：${_botEsc(note)}` : '已忽略此事项，不再提醒'}</span>
+    <span class="bot-dismiss-banner-text">${note ? `已忽略 · 备注：${_botEsc(note)}` : '已忽略此任务，不再提醒'}</span>
   </div>`;
 }
 
@@ -4847,23 +6013,30 @@ function _renderBotMatterActionBarHtml(mat, rawActs, opts = {}) {
   if (!mat) return '';
   const isArchivedMat = mat.bucket === 'archived';
   const isIgnoredMat = isArchivedMat && mat.verify_source === 'ignored';
+  const isManualDoneMat = isArchivedMat && mat.verify_source === 'manual_done';
   const defaultTaskId = String(opts.taskId || '').trim();
   const extraCls = String(opts.extraClass || '').trim();
   const sourceActs = Array.isArray(rawActs) ? rawActs.filter(Boolean) : [];
 
   let acts = [];
   if (isArchivedMat) {
-    if (isIgnoredMat) {
+    if (isIgnoredMat || isManualDoneMat) {
       acts = [{ id: 'restore_matter', label: '恢复待处理', style: 'secondary' }];
     } else {
       acts = [
         { id: 'reopen_verify', label: '移回待验收', style: 'secondary', task_id: defaultTaskId },
-        ...sourceActs.filter(a => !['accept', 'archive', 'mark_read', 'reopen_verify', 'ignore', 'dismiss', 'restore_matter'].includes(a.id)),
+        ...sourceActs.filter(a => !['accept', 'archive', 'mark_read', 'mark_done', 'reopen_verify', 'ignore', 'dismiss', 'restore_matter'].includes(a.id)),
       ];
     }
   } else {
     acts = sourceActs.map(a => ({ ...a }));
     const hasTriageAction = acts.some(a => ['send_feishu', 'assign_research', 'snooze', 'confirm_task', 'rescue', 'mark_read'].includes(a.id));
+    if (hasTriageAction && !acts.some(a => a.id === 'mark_done' || a.id === 'accept')) {
+      const insIdx = acts.findIndex(a => ['snooze', 'ignore', 'dismiss', 'mute_similar'].includes(a.id));
+      const doneAct = { id: 'mark_done', label: '已完成', style: 'secondary' };
+      if (insIdx >= 0) acts.splice(insIdx, 0, doneAct);
+      else acts.push(doneAct);
+    }
     if (hasTriageAction && !acts.some(a => a.id === 'ignore' || a.id === 'dismiss')) {
       acts.push({ id: 'ignore', label: '忽略', style: 'ghost', supports_note: true });
     }
@@ -4872,10 +6045,13 @@ function _renderBotMatterActionBarHtml(mat, rawActs, opts = {}) {
   const dismissBannerHtml = opts.includeDismissBanner === false ? '' : _renderBotDismissBannerHtml(mat);
   if (!acts.length) return dismissBannerHtml;
 
+  const finalActionId = !isArchivedMat && ({ verify: 'accept', recent_done: 'archive' })[mat.sub_bucket];
+  const finalAction = acts.find(a => a.id === finalActionId);
   const utilityIds = new Set(['snooze', 'ignore', 'dismiss', 'mute_similar', 'mark_read']);
   const mainActs = [];
   const utilActs = [];
   for (const a of acts) {
+    if (a === finalAction) continue;
     if (utilityIds.has(a.id) || a.style === 'ghost') {
       utilActs.push(a);
     } else {
@@ -4891,7 +6067,16 @@ function _renderBotMatterActionBarHtml(mat, rawActs, opts = {}) {
     return `<button type="button" class="bot-act-btn ${tierCls}" data-cmd="botmatteract" data-matter="${_botEsc(mat.id)}" data-action="${_botEsc(a.id)}" data-rev="${mat.revision}" data-cand="${_botEsc(a.candidate_id || '')}" data-task="${_botEsc(a.task_id || defaultTaskId)}" data-ver="${_botEsc(a.version || '')}" data-draft="${_botEsc(a.draft_body || '')}"${tip ? ` title="${_botEsc(tip)}"` : ''}>${ico}<span>${_botEsc(label)}</span></button>`;
   };
 
-  const mainHtml = mainActs.map(a => renderBtn(a, a.style === 'primary' ? 'primary' : 'secondary')).join('');
+  const isRecentDelivery = !isArchivedMat && mat.sub_bucket === 'recent_done';
+  const researchPicker = mainActs.some(a => a.research_project) && !mat.line_root_path
+    ? richPicker({
+      id: 'botResearchProject_' + mat.id, name: 'research_line', title: '排查项目',
+      options: [{ value: '', label: '选择排查范围' }, { value: 'evidence-only', label: '仅分析告警原文',
+        selected: botState.researchProjectByMatter[mat.id] === 'evidence-only' }, ...(botState.workspace?.lines || [])
+        .filter(l => l.root_path)
+        .map(l => ({ value: l.id, label: l.name, selected: l.id === botState.researchProjectByMatter[mat.id] }))],
+    }) : '';
+  const mainHtml = researchPicker + mainActs.map(a => renderBtn(a, a.style === 'primary' ? 'primary' : 'secondary')).join('');
   const noteOpen = !isArchivedMat && botState.ignoreNoteMatterId === mat.id;
   const utilParts = [];
   for (const a of utilActs) {
@@ -4923,7 +6108,8 @@ function _renderBotMatterActionBarHtml(mat, rawActs, opts = {}) {
       </div>`
     : '';
 
-  return `${dismissBannerHtml}<div class="bot-action-row${extraCls ? ` ${extraCls}` : ''}" data-bot-key="act-row:${_botEsc(mat.id)}">${mainHtml}${sepHtml}${utilParts.join('')}</div>${noteBarHtml}`;
+  const finalHtml = finalAction ? renderBtn(finalAction, 'primary') : '';
+  return `${dismissBannerHtml}<div class="bot-action-row${finalAction ? ' is-delivery-review' : ''}${isRecentDelivery ? ' is-recent-delivery' : ''}${extraCls ? ` ${extraCls}` : ''}" data-bot-key="act-row:${_botEsc(mat.id)}">${mainHtml}${sepHtml}${utilParts.join('')}${finalHtml}</div>${noteBarHtml}`;
 }
 
 // ── Right View A: Matter Conversation ────────────────────────────────────────
@@ -4932,7 +6118,7 @@ function _renderMatterChatRightHtml() {
   const isNarrow = _botIsNarrow();
   const det = botState.activeDetail;
   const mat = det?.matter || null;
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开事项列表">${_botListIcoSvg()}<span>事项</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
 
   if (!mat) {
     return _renderFreeChatRightHtml();
@@ -4945,21 +6131,12 @@ function _renderMatterChatRightHtml() {
 
   const isArchivedMat = mat.bucket === 'archived';
   const isDanger = !isArchivedMat && (mat.sub_bucket === 'urgent' || mat.sub_bucket === 'blocked');
-  const metaParts = [
-    mat.line_name && mat.line_name !== '全局' ? mat.line_name : '',
-    mat.line_short_path || '',
-    mat.source_count > 1 ? `${mat.source_count} 条归并` : '',
-    _botFmtClock(mat.updated_at),
-  ].filter(Boolean).join(' · ');
 
-  const matVerifyTagHtml = isArchivedMat
-    ? `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || '已完成')}</span>`
-    : (mat.sub_bucket === 'recent_done'
-      ? '<span class="bot-verify-tag is-implicit">默许通过</span>'
-      : '');
+  const matVerifyTagHtml = _renderBotDetailVerifyBadgeHtml(mat);
   const backBtnHtml = _renderBotBackToChatBtnHtml();
-  const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-top-dot${isDanger ? ' is-danger' : ''}" aria-hidden="true"></span><h2 class="bot-v4-top-title">${_botEsc(mat.title)}</h2>${matVerifyTagHtml}${metaParts ? `<span class="bot-v4-top-meta">${_botEsc(metaParts)}</span>` : ''}`;
-  _applyBotDesktopTitlebar({ title: mat.title, customCrumbHtml: crumbHtml });
+  const matTitle = _botMatterDisplayTitle(mat);
+  const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-top-dot${isDanger ? ' is-danger' : ''}" aria-hidden="true"></span><h2 class="bot-v4-top-title" title="${_botEsc(matTitle)}">${_botEsc(matTitle)}</h2>${matVerifyTagHtml}`;
+  _applyBotDesktopTitlebar({ title: matTitle, customCrumbHtml: crumbHtml });
 
   // Evidence collapsible drawer (single-line)
   const evList = Array.isArray(mat.evidence) ? mat.evidence : [];
@@ -5000,7 +6177,7 @@ function _renderMatterChatRightHtml() {
       const msgKey = `msg:${_botEsc(mat.id)}:${_botEsc(msg.id || idx)}`;
       const isUser = msg.role === 'user';
       if (isUser) {
-        return `<div class="bot-chat-msg is-user" data-bot-key="${msgKey}">${_renderBotMsgAttachmentsHtml(msg)}<div class="bot-user-bubble">${_botUserTextHtml(msg.content)}</div></div>`;
+        return `<div class="bot-chat-msg is-user" data-bot-key="${msgKey}">${_renderBotUserMsgInnerHtml(msg)}</div>`;
       }
       const isBriefingCard = idx === 0;
       const isSecBriefing = isBriefingCard && Array.isArray(msg.cards) && msg.cards.some(c => c && c.kind === 'secretary_briefing');
@@ -5030,8 +6207,13 @@ function _renderMatterChatRightHtml() {
       </header>`
     : '';
 
+  const goalLinkBarHtml = typeof renderTaskGoalLinkBarHtml === 'function'
+    ? renderTaskGoalLinkBarHtml({ id: String(mat.source_fingerprint || '').replace(/^(?:task|cand):/, '') })
+    : '';
+
   return `<div class="bot-v4-main">
     ${mobileTopbarHtml}
+    ${goalLinkBarHtml}
     <div class="bot-v4-stream-scroll" data-chat-scroll="1" data-chat-scroll-key="matter:${_botEsc(mat.id)}" data-scroll-scope="matter:${_botEsc(mat.id)}">
       <div class="bot-v4-stream-inner">${streamHtml}${thinkingHtml}</div>
     </div>
@@ -5049,7 +6231,7 @@ function _renderBotEmbeddedCoreShellHtml({
 }) {
   const isNarrow = _botIsNarrow();
   const backBtnHtml = _renderBotBackToChatBtnHtml();
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开事项列表">${_botListIcoSvg()}<span>事项</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
   const skin = typeof currentBubbleSkin === 'function' ? currentBubbleSkin() : 'auto';
   const allTasks = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks : [];
   const allCands = (typeof data !== 'undefined' && Array.isArray(data?.candidates)) ? data.candidates : [];
@@ -5069,13 +6251,13 @@ function _renderBotEmbeddedCoreShellHtml({
         <div class="bot-v4-stream-scroll" data-scroll-scope="cand-empty:${_botEsc(taskId || '')}"><div class="bot-v4-stream-inner">${typeof empty === 'function' ? empty('该任务草案已更新或确认', '可返回 Bot 对话查看最新进度。') : '<p class="hint">该任务草案已更新或确认</p>'}</div></div>
       </div>`;
     }
-    const lineLbl = _botLineNameById(cand.line);
-    const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">${_botEsc(cand.title || '任务草案')}</h2>${lineLbl ? `<span class="bot-v4-top-meta">${_botEsc(lineLbl)} · 待确认</span>` : ''}`;
-    _applyBotDesktopTitlebar({ title: cand.title || '任务草案', customCrumbHtml: crumbHtml });
+    const candTitle = _botMatterDisplayTitle(cand, cand.title || '任务草案') || '任务草案';
+    const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title" title="${_botEsc(candTitle)}">${_botEsc(candTitle)}</h2>`;
+    _applyBotDesktopTitlebar({ title: candTitle, customCrumbHtml: crumbHtml });
     const atts = typeof renderOfficeAttachments === 'function' ? renderOfficeAttachments(cand.attachments) : '';
     const cardHtml = typeof focusCard === 'function' ? focusCard(cand) : '';
     return `<div class="bot-v4-main is-embedded-core skin-${_botEsc(skin)}">
-      ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${backBtnHtml}<h2 class="bot-v4-top-title">${_botEsc(cand.title || '任务草案')}</h2></div><div class="bot-v4-top-right">${mobileBtn}</div></header>` : ''}
+      ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${backBtnHtml}<h2 class="bot-v4-top-title">${_botEsc(candTitle)}</h2></div><div class="bot-v4-top-right">${mobileBtn}</div></header>` : ''}
       <div class="session-workspace is-bot-embedded">
         <div class="session-scroll" id="sessionScroll" data-task-id="cand:${_botEsc(cand.id)}">
           <div class="session-stream is-bot-embedded">
@@ -5150,20 +6332,12 @@ function _renderBotEmbeddedCoreShellHtml({
     : '';
   const topActionsHtml = `${retryBtnHtml}${upgradeBtnHtml}`;
 
-  const verifyBadgeHtml = isArchived
-    ? `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || '已完成')}</span>`
-    : (mat?.sub_bucket === 'recent_done'
-      ? '<span class="bot-verify-tag is-implicit">默许通过</span>'
-      : '');
-  const titleText = String(live.current_title || live.title || mat?.title || taskId);
-  const topMetaBits = [
-    tl.runner || '',
-    tl.elapsed_text || '',
-    lineLabel,
-  ].filter(Boolean).join(' · ');
+  const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat);
+  const rawLiveTitle = String(live.current_title || live.title || mat?.title || taskId);
+  const titleText = _botMatterDisplayTitle(live.goal ? live : (mat || live), rawLiveTitle) || rawLiveTitle;
   const crumbHtml = isNarrow
-    ? `${backBtnHtml}<span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}">${glyph}<span>${_botEsc(titleText)}</span></span>${verifyBadgeHtml}`
-    : `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}">${glyph}<span>${_botEsc(titleText)}</span></span>${verifyBadgeHtml}${topMetaBits ? `<span class="bot-v4-top-meta" title="${_botEsc(mat?.line_root_path || topMetaBits)}">${_botEsc(topMetaBits)}</span>` : ''}`;
+    ? `${backBtnHtml}<span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}" title="${_botEsc(titleText)}">${glyph}<span>${_botEsc(titleText)}</span></span>${verifyBadgeHtml}`
+    : `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}" title="${_botEsc(titleText)}">${glyph}<span>${_botEsc(titleText)}</span></span>${verifyBadgeHtml}`;
   _applyBotDesktopTitlebar({ title: titleText, customCrumbHtml: crumbHtml, actions: topActionsHtml });
 
   const diff = tl.diff_summary || { files: 0, additions: 0, deletions: 0 };
@@ -5219,8 +6393,13 @@ function _renderBotEmbeddedCoreShellHtml({
       </header>`
     : '';
 
+  const goalLinkBarHtml = typeof renderTaskGoalLinkBarHtml === 'function'
+    ? renderTaskGoalLinkBarHtml(liveForRender)
+    : '';
+
   return `<div class="bot-v4-main is-embedded-core skin-${_botEsc(skin)}">
     ${mobileTopbarHtml}
+    ${goalLinkBarHtml}
     <div class="session-workspace is-bot-embedded">
       <div class="session-scroll" id="sessionScroll" data-task-id="${_botEsc(rendered.t.id)}" data-task-status="${_botEsc(rendered.t.status)}" data-task-reason="${_botEsc(rendered.t.reason || '')}" data-tab="${rendered.hasDelivery ? 'result' : 'process'}">${rendered.streamBody}</div>
       ${typeof renderTurnDotRail === 'function' ? renderTurnDotRail(rendered.sessionTurnItems, 'sessionScroll') : ''}
@@ -5265,7 +6444,7 @@ function _renderTrackingRightHtml() {
   const mat = det?.matter;
   const graph = det?.graph;
   const backBtnHtml = _renderBotBackToChatBtnHtml();
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开事项列表">${_botListIcoSvg()}<span>事项</span></button>`;
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
 
   if (!mat) return _renderMatterChatRightHtml();
 
@@ -5287,13 +6466,7 @@ function _renderTrackingRightHtml() {
   const isPaused = focusNode.status === 'paused';
   const glyph = _botStatusGlyphHtml(isBlk ? 'blocked' : focusNode.status);
 
-  const stats = graph.stats || {};
   const elapsedLabel = focusNode.elapsed_text || '';
-  const topSubMeta = isPano
-    ? `全景拓扑 · ${stats.total || nodes.length} 节点 (${stats.done || 0} 完成 · ${stats.running || 0} 执行 · ${stats.blocked || 0} 卡住 · ${stats.waiting || 0} 等待)`
-    : (isBlk
-      ? (focusNode.error_summary || '执行受阻')
-      : [focusNode.runner || 'Agent', elapsedLabel || focusNode.progress_text || ''].filter(Boolean).join(' · '));
 
   const liveKey = `${mat.id}:${focusNode.id}`;
   const liveSnap = det.focused_node_live || {};
@@ -5309,11 +6482,7 @@ function _renderTrackingRightHtml() {
 
   const isArchivedMat = mat.bucket === 'archived';
   const isVerifyMat = mat.sub_bucket === 'verify';
-  const verifyBadgeHtml = isArchivedMat
-    ? `<span class="bot-verify-tag is-${_botVerifyTagClass(mat.verify_source)}">${_botEsc(mat.verify_label || '已完成')}</span>`
-    : (mat.sub_bucket === 'recent_done'
-      ? '<span class="bot-verify-tag is-implicit">默许通过</span>'
-      : '');
+  const verifyBadgeHtml = _renderBotDetailVerifyBadgeHtml(mat);
   const dagProjMeta = [mat.line_name && mat.line_name !== '全局' ? mat.line_name : '', mat.line_short_path || ''].filter(Boolean).join(' · ');
   const topCtrlOp = isBlk ? 'retry' : (isPaused ? 'resume' : (focusNode.status === 'running' ? 'pause' : 'retry'));
   const topCtrlLabel = isBlk
@@ -5323,8 +6492,9 @@ function _renderTrackingRightHtml() {
   const topActionsHtml = showTopNodeCtrl
     ? `<button type="button" class="bot-btn-ghost" data-cmd="botnodecontrol" data-matter="${_botEsc(mat.id)}" data-node="${_botEsc(focusNode.id)}" data-op="${topCtrlOp}">${topCtrlLabel}</button>`
     : '';
-  const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-v4-top-crumb">${_botEsc(mat.title)}</span><span class="bot-crumb-slash" aria-hidden="true">/</span><span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}">${glyph}<span>${_botEsc(focusNode.slug || focusNode.title)}</span></span>${verifyBadgeHtml}${topSubMeta ? `<span class="bot-v4-top-meta">${_botEsc(topSubMeta)}</span>` : ''}`;
-  _applyBotDesktopTitlebar({ title: `${mat.title} / ${focusNode.slug || focusNode.title}`, customCrumbHtml: crumbHtml, actions: topActionsHtml });
+  const matTitle = _botMatterDisplayTitle(mat);
+  const crumbHtml = `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bot-v4-top-crumb" title="${_botEsc(matTitle)}">${_botEsc(matTitle)}</span><span class="bot-crumb-slash" aria-hidden="true">/</span><span class="bot-v4-top-node${isBlk ? ' is-danger' : ''}" title="${_botEsc(focusNode.slug || focusNode.title)}">${glyph}<span>${_botEsc(focusNode.slug || focusNode.title)}</span></span>${verifyBadgeHtml}`;
+  _applyBotDesktopTitlebar({ title: `${matTitle} / ${focusNode.slug || focusNode.title}`, customCrumbHtml: crumbHtml, actions: topActionsHtml });
 
   const graphHtml = typeof renderBotGraphHtml === 'function'
     ? renderBotGraphHtml(mat.id, graph, focusNode.id, { isNarrow, tickerText })
@@ -5422,7 +6592,7 @@ function _renderTrackingRightHtml() {
       const nodeDirectPillHtml = `<div class="bot-dag-target-bar">
         <span class="bot-inline-node-pill${isBlk ? ' is-danger' : ''}">
           <span class="bot-inline-node-lbl">${glyph}<span>${isNarrow ? '' : '直连节点：'}${_botEsc(focusNode.slug || focusNode.title)}</span></span>
-          <button type="button" class="bot-chip-x" data-cmd="botdagswitchglobal" aria-label="切换为整条事项全局调度" title="点 × 切换为整条事项全局调度（Bot）">×</button>
+          <button type="button" class="bot-chip-x" data-cmd="botdagswitchglobal" aria-label="切换为整条任务全局调度" title="点 × 切换为整条任务全局调度（Bot）">×</button>
         </span>
         <span class="bot-dag-target-hint">续聊 / 插话 / 排队直达当前节点，点 × 切全局调度</span>
       </div>`;
@@ -5579,8 +6749,14 @@ function _renderTrackingRightHtml() {
       </header>`
     : '';
 
+  const trackGoalTaskId = linkedTid || String(mat.source_fingerprint || '').replace(/^(?:task|cand):/, '');
+  const trackGoalLinkBarHtml = typeof renderTaskGoalLinkBarHtml === 'function'
+    ? renderTaskGoalLinkBarHtml({ id: trackGoalTaskId })
+    : '';
+
   return `<div class="bot-v4-main${isPano ? ' is-panoramic-mode' : ''}${canEmbedNodeCore ? ` is-embedded-core skin-${_botEsc(skin)}` : ''}">
     ${mobileTopbarHtml}
+    ${trackGoalLinkBarHtml}
     ${graphHtml}
     ${liveStreamHtml}
     ${isPano ? '' : composerDockHtml}
@@ -5638,6 +6814,15 @@ function _botHabitActionLabel(act) {
   }[String(act || '')] || '折叠摘要';
 }
 
+function _botNameById(botId) {
+  const bid = String(botId || '').trim();
+  if (!bid) return '全组通用';
+  const members = _getBotGroupMembers();
+  const hit = members.find(m => m && m.id === bid);
+  if (hit) return String(hit.name || bid);
+  return bid === 'master' ? '主 Bot' : bid;
+}
+
 function _botSyncActiveHabitFormFromDom() {
   const form = botState.editingHabitId ? botState.editingHabitForm : (botState.newHabitOpen ? botState.newHabitForm : null);
   if (!form) return;
@@ -5647,27 +6832,58 @@ function _botSyncActiveHabitFormFromDom() {
   const rEl = document.getElementById('botHabitReasonInput');
   const pEl = document.getElementById('botHabitPreventChk');
   const lEl = document.getElementById('botHabitLinePicker');
+  const bEl = document.getElementById('botHabitBotScopePicker');
   if (tEl) form.title = tEl.value;
   if (iEl) form.instruction_text = iEl.value;
   if (kEl) form.keywords = kEl.value;
   if (rEl) form.reason = rEl.value;
   if (pEl) form.prevent_recurrence = Boolean(pEl.checked);
   if (lEl) form.line = String(lEl.value || '');
+  if (bEl) form.bot_id = String(bEl.value || '');
 }
 
 function _renderHabitEditorCardHtml(form, opts = {}) {
   const isEdit = Boolean(opts.isEdit);
   const hid = String(opts.habitId || '');
-  const kind = form.kind || 'filter';
+  const kind = form.kind || 'tone';
   const act = form.action || 'mute';
   const isSec = Boolean(form.isSecretaryLearned);
+  const curBotId = String(form.bot_id ?? '');
+  const members = _getBotGroupMembers();
+  const botScopeOpts = [
+    ...members.map(m => ({
+      value: m.id,
+      label: `仅 ${m.name} 专属`,
+      shortLabel: `仅 ${m.name}`,
+      selected: curBotId === m.id,
+    })),
+    {
+      value: '',
+      label: '全部 Bot 通用',
+      shortLabel: '全部 Bot 通用',
+      selected: !curBotId,
+    },
+  ];
+  const botScopePickerHtml = typeof richPicker === 'function'
+    ? richPicker({
+      id: 'botHabitBotScopePicker',
+      name: 'bot_habit_bot_id',
+      title: '适用 Bot',
+      ariaLabel: '选择习惯适用 Bot',
+      layout: 'compact',
+      extraClass: 'bot-habit-line-picker',
+      btnClass: 'bot-mini-btn',
+      options: botScopeOpts,
+    })
+    : '';
   const lines = Array.isArray(botState.workspace?.lines) ? botState.workspace.lines : [];
   const lineOpts = [
-    { value: '', label: '全部工作线', shortLabel: '全部工作线', selected: !form.line },
+    { value: '', label: '全部工作线', shortLabel: '全部工作线', icon: 'layers', selected: !form.line },
     ...lines.map(l => ({
       value: l.id,
       label: l.name,
       shortLabel: l.name,
+      icon: _botWorklineIconKey(l),
       selected: form.line === l.id,
     })),
   ];
@@ -5675,7 +6891,7 @@ function _renderHabitEditorCardHtml(form, opts = {}) {
     ? richPicker({
       id: 'botHabitLinePicker',
       name: 'bot_habit_line',
-      title: '生效范围',
+      title: '生效项目线',
       ariaLabel: '选择规则生效工作线',
       layout: 'compact',
       extraClass: 'bot-habit-line-picker',
@@ -5714,28 +6930,29 @@ function _renderHabitEditorCardHtml(form, opts = {}) {
       </div>`
     : '';
 
-  const saveLabel = isEdit ? (isSec ? '保存修正并沉淀' : '保存修改') : '保存新规则';
+  const saveLabel = isEdit ? (isSec ? '保存修正并沉淀' : '保存修改') : '保存';
   const saveCmd = isEdit ? 'bothabitsave' : 'bothabitnewsave';
 
   return `<div class="bot-habit-editor" data-habit-editor="${isEdit ? _botEsc(hid) : 'new'}">
     <div class="bot-habit-editor-top">
-      <div class="bot-seg-group" role="group" aria-label="规则类型">
-        <button type="button" class="bot-seg-btn${kind === 'filter' ? ' is-active' : ''}" data-cmd="bothabitformkind" data-key="filter">过滤</button>
-        <button type="button" class="bot-seg-btn${kind === 'tone' ? ' is-active' : ''}" data-cmd="bothabitformkind" data-key="tone">风格</button>
-        <button type="button" class="bot-seg-btn${kind === 'routing' ? ' is-active' : ''}" data-cmd="bothabitformkind" data-key="routing">路由</button>
+      <div class="bot-seg-group" role="group" aria-label="习惯与规则类型">
+        <button type="button" class="bot-seg-btn${kind === 'tone' ? ' is-active' : ''}" data-cmd="bothabitformkind" data-key="tone">表达习惯</button>
+        <button type="button" class="bot-seg-btn${kind === 'filter' ? ' is-active' : ''}" data-cmd="bothabitformkind" data-key="filter">消息过滤</button>
+        <button type="button" class="bot-seg-btn${kind === 'routing' ? ' is-active' : ''}" data-cmd="bothabitformkind" data-key="routing">项目路由</button>
       </div>
       <div class="bot-habit-editor-scope">
         <span class="bot-habit-scope-lbl">范围</span>
+        ${botScopePickerHtml}
         ${linePickerHtml}
       </div>
     </div>
     <div class="bot-habit-field">
-      <label class="bot-habit-label" for="botHabitTitleInput">规则标题</label>
-      <input id="botHabitTitleInput" class="bot-habit-input" type="text" value="${_botEsc(form.title || '')}" placeholder="${kind === 'filter' ? '留空将按关键词与动作自动生成，如：含「周报」→ 自动静默' : (kind === 'tone' ? '例如：对内部同事：结论先行、去客套' : '例如：客户退款反馈统一路由到客服线')}">
+      <label class="bot-habit-label" for="botHabitTitleInput">习惯 / 规则标题</label>
+      <input id="botHabitTitleInput" class="bot-habit-input" type="text" value="${_botEsc(form.title || '')}" placeholder="${kind === 'filter' ? '留空将按关键词与动作自动生成，如：含「周报」→ 自动静默' : (kind === 'tone' ? '例如：汇报结论先行、去客套' : '例如：客户退款反馈统一归入客服项目')}">
     </div>
     ${filterFieldsHtml}
     <div class="bot-habit-field">
-      <label class="bot-habit-label" for="botHabitInstructionInput">给 Bot 的详细指令（可选）</label>
+      <label class="bot-habit-label" for="botHabitInstructionInput">补充细节指令（可选）</label>
       <textarea id="botHabitInstructionInput" class="bot-habit-textarea" rows="2" placeholder="补充适用边界或例外条件，例如：仅针对内部日常同步，外部客户仍保持礼貌开场">${_botEsc(form.instruction_text || '')}</textarea>
     </div>
     ${reasonBlockHtml}
@@ -5776,13 +6993,14 @@ function _renderHabitRevisionsDrawerHtml(h) {
 }
 
 function _renderQuickConfirmStripHtml() {
-  const qd = botState.quickHabitDraft;
+  const qd = _botRulesQuickInput().draft;
   if (!qd || !qd.draft) return '';
   const d = qd.draft;
-  const kindLbl = d.kind === 'filter' ? '过滤' : (d.kind === 'tone' ? '风格' : '路由');
+  const kindLbl = d.kind === 'filter' ? '消息过滤' : (d.kind === 'tone' ? '表达习惯' : '项目路由');
   const isCorrect = qd.mode === 'correct' && qd.matched_existing;
   const kws = Array.isArray(d.match?.keywords) ? d.match.keywords : [];
-  const metaBits = [_botLineLabel(d.line)];
+  const scopeBotLbl = d.bot_id ? `${_botNameById(d.bot_id)} 专属` : '全部 Bot 通用';
+  const metaBits = [scopeBotLbl, _botLineLabel(d.line)];
   if (d.kind === 'filter' && kws.length) {
     metaBits.push(`关键词：${kws.join(' / ')}`);
     metaBits.push(_botHabitActionLabel(d.match?.action));
@@ -5790,9 +7008,9 @@ function _renderQuickConfirmStripHtml() {
     metaBits.push(d.instruction_text.slice(0, 48));
   }
   const matchDiffHtml = isCorrect
-    ? `<div class="bot-quick-match">将修正原规则「${_botEsc(qd.matched_existing.title)}」并沉淀防复发经验</div>`
+    ? `<div class="bot-quick-match">将修正原习惯「${_botEsc(qd.matched_existing.title)}」并沉淀防复发经验</div>`
     : '';
-  return `<div class="bot-quick-confirm-bar" role="region" aria-label="快捷录入规则确认">
+  return `<div class="bot-quick-confirm-bar" role="region" aria-label="快捷录入习惯确认">
     <div class="bot-quick-copy">
       <div class="bot-quick-head">
         <span class="bot-quick-badge">${isCorrect ? '修正确认' : '快录确认'}</span>
@@ -5803,7 +7021,7 @@ function _renderQuickConfirmStripHtml() {
       ${matchDiffHtml}
     </div>
     <div class="bot-quick-acts">
-      <button type="button" class="bot-mini-btn is-solid" data-cmd="botquickconfirm">${isCorrect ? '确认修正' : '确认保存'}</button>
+      <button type="button" class="bot-mini-btn is-solid" data-cmd="botquickconfirm"${qd.saving ? ' disabled' : ''}>${isCorrect ? '确认修正' : '确认保存'}</button>
       ${isCorrect ? '<button type="button" class="bot-mini-btn" data-cmd="botquicktogglecreate">改作新建</button>' : ''}
       <button type="button" class="bot-mini-btn" data-cmd="botquickrefine">改细节</button>
       <button type="button" class="bot-mini-btn" data-cmd="botquickcancel">取消</button>
@@ -5811,21 +7029,256 @@ function _renderQuickConfirmStripHtml() {
   </div>`;
 }
 
+function _renderHabitListItemsHtml(items, { emptyText = '' } = {}) {
+  if (!items.length) {
+    return emptyText ? `<div class="bot-rule-empty">${emptyText}</div>` : '';
+  }
+  return items.map(h => {
+    const kindLbl = h.kind === 'filter' ? '过滤' : (h.kind === 'tone' ? '风格' : '路由');
+    const originLbl = _BOT_ORIGIN_LABELS[h.origin] || '规则';
+    const scopeLbl = h.bot_id ? `${_botNameById(h.bot_id)} 专属` : '全组通用';
+    const isSecretary = h.origin === 'auto_learned' || h.origin === 'rescue_feedback';
+    const isEditing = botState.editingHabitId === h.id && botState.editingHabitForm;
+    const isRevoking = botState.revokingHabitId === h.id;
+    const revCnt = Number(h.revision_count || (Array.isArray(h.revisions) ? h.revisions.length : 0));
+    const revOpen = Boolean(botState.expandedHabitRevs[h.id]);
+
+    if (isEditing) {
+      return `<div class="bot-habit-item is-editing">
+        ${_renderHabitEditorCardHtml(botState.editingHabitForm, { isEdit: true, habitId: h.id })}
+      </div>`;
+    }
+
+    const subParts = [];
+    if (h.line) subParts.push(_botLineLabel(h.line));
+    if (h.kind === 'filter' && Array.isArray(h.match?.keywords) && h.match.keywords.length) {
+      subParts.push(`关键词：${h.match.keywords.join(' / ')}`);
+    } else if (h.instruction_text && h.instruction_text !== h.title) {
+      subParts.push(h.instruction_text.slice(0, 72));
+    }
+    if (Number(h.hit_count || 0) > 0) subParts.push(`命中 ${h.hit_count} 次`);
+    if (!h.enabled) subParts.push('已暂停');
+    const rowDetail = [h.title, scopeLbl, originLbl, ...subParts].join(' · ');
+
+    const revBtnHtml = revCnt > 0
+      ? `<button type="button" class="bot-mini-btn bot-rev-btn${revOpen ? ' is-open' : ''}" data-cmd="bothabitrevtoggle" data-id="${_botEsc(h.id)}" aria-expanded="${revOpen ? 'true' : 'false'}"><span>轨迹 ${revCnt}</span>${_botChevronDownSvg('bot-chev-ico is-xs')}</button>`
+      : '';
+
+    const revokeBarHtml = isRevoking
+      ? `<div class="bot-habit-revoke-bar">
+          <input id="botHabitRevokeReasonInput" class="bot-habit-input" type="text" placeholder="撤销原因（可选，用于沉淀避坑经验）">
+          <label class="bot-habit-chk-row">
+            <input id="botHabitRevokePreventChk" type="checkbox" checked>
+            <span>防复发</span>
+          </label>
+          <div class="bot-habit-acts">
+            <button type="button" class="bot-mini-btn is-danger-solid" data-cmd="bothabitdel" data-id="${_botEsc(h.id)}">确认撤销</button>
+            <button type="button" class="bot-mini-btn" data-cmd="bothabitrevokecancel">取消</button>
+          </div>
+        </div>`
+      : '';
+
+    const revDrawerHtml = revOpen ? _renderHabitRevisionsDrawerHtml(h) : '';
+
+    return `<div class="bot-habit-item${h.enabled ? '' : ' is-disabled'}">
+      <div class="bot-habit-row">
+        ${h.bot_id && h.kind !== 'tone' ? `<span class="bot-habit-tag">${kindLbl}</span>` : ''}
+        <div class="bot-habit-title bot-rules-ellip" title="${_botEsc(rowDetail)}">${_botEsc(h.title)}</div>
+        ${h.line ? `<span class="bot-rules-project" title="${_botEsc(_botLineLabel(h.line))}">${_botEsc(_botLineLabel(h.line))}</span>` : ''}
+        <span class="bot-rules-meta">${h.enabled ? '' : '已暂停'}</span>
+        <div class="bot-habit-acts bot-rules-row-actions">
+          ${revBtnHtml}
+          <button type="button" class="bot-mini-btn" data-cmd="bothabittoggle" data-id="${_botEsc(h.id)}">${h.enabled ? '暂停' : '启用'}</button>
+          <button type="button" class="bot-mini-btn" data-cmd="bothabitedit" data-id="${_botEsc(h.id)}">${isSecretary ? '修正' : '编辑'}</button>
+          <button type="button" class="bot-mini-btn" data-cmd="bothabitrevokestart" data-id="${_botEsc(h.id)}">撤销</button>
+        </div>
+      </div>
+      ${revokeBarHtml}
+      ${revDrawerHtml}
+    </div>`;
+  }).join('');
+}
+
+function _renderRulesCard(title, count, body = '', actions = '') {
+  return `<section class="bot-rules-sec">
+    <div class="bot-rules-sec-head">
+      <h3>${title}</h3>
+      ${count == null ? '' : `<span class="bot-sec-cnt">${count}</span>`}
+      ${actions ? `<div class="bot-rules-head-actions">${actions}</div>` : ''}
+    </div>
+    ${body}
+  </section>`;
+}
+
+function _botRulesQuickInput() {
+  const scope = botState.rulesTab === 'global' ? 'global' : _getActiveBotMember()?.id || 'master';
+  if (botState.rulesQuickInput?.scope !== scope) {
+    botState.rulesQuickInput = { scope, value: '', pending: false, draft: null };
+  }
+  return botState.rulesQuickInput;
+}
+
+function _renderRoutingCorrectionHtml(rc, lines) {
+  const form = botState.routingCorrectionForm?.id === rc.id ? botState.routingCorrectionForm : null;
+  const terms = rc.terms || [];
+  const id = _botEsc(rc.id);
+  const target = _botEsc(rc.to_name || rc.to_line);
+  const source = rc.from_name && rc.from_line !== rc.to_line ? ` · 原项目 ${rc.from_name}` : '';
+  const time = _botFmtRelTs(rc.at);
+  const row = `<div class="bot-habit-row bot-routing-row" data-bot-key="route-${id}">
+    <div class="bot-routing-terms" title="${_botEsc(terms.join(' / '))}">
+      ${terms.map(term => `<span>${_botEsc(term)}</span>`).join('')}
+    </div>
+    <span class="bot-routing-arrow" aria-hidden="true">→</span>
+    <span class="bot-rules-project" title="${target}">${target}</span>
+    <span class="bot-rules-meta" title="${_botEsc(`切换项目时学习${source} · ${time}`)}">${_botEsc(time)}</span>
+    <div class="bot-habit-acts bot-rules-row-actions">
+      <button type="button" class="bot-mini-btn" data-cmd="botroutecorredit" data-id="${id}" aria-label="编辑项目纠偏">编辑</button>
+      <button type="button" class="bot-mini-btn" data-cmd="botroutecorrdel" data-id="${id}" aria-label="移除项目纠偏" title="移除项目纠偏">×</button>
+    </div>
+  </div>`;
+  if (!form) return row;
+  const picker = richPicker({
+    id: 'botRouteCorrTarget', title: '目标项目', ariaLabel: '选择目标项目', layout: 'compact',
+    extraClass: 'bot-rules-picker', btnClass: 'bot-mini-btn',
+    options: lines.map(line => ({ value: line.id, label: line.name, selected: line.id === form.toLine })),
+  });
+  return `${row}<div class="bot-routing-editor" data-bot-key="route-editor-${id}">
+    <fieldset>
+      <legend>保留关键词</legend>
+      <div class="bot-routing-term-options">
+        ${form.originalTerms.map(term => `<label><input type="checkbox" data-route-term value="${_botEsc(term)}"${form.terms.includes(term) ? ' checked' : ''}><span>${_botEsc(term)}</span></label>`).join('')}
+      </div>
+    </fieldset>
+    <div class="bot-routing-editor-footer">
+      <div class="bot-routing-target"><span>目标项目</span>${picker}</div>
+      <button type="button" class="bot-mini-btn" data-cmd="botroutecorrcancel">取消</button>
+      <button type="button" class="bot-mini-btn is-solid" data-cmd="botroutecorrsave"${form.pending || !form.terms.length ? ' disabled' : ''}>保存</button>
+    </div>
+  </div>`;
+}
+
 function _renderRulesRightHtml() {
   const ws = botState.workspace || {};
   const cfg = ws.config || {};
+  const activeBot = _getActiveBotMember();
+  const activeBotId = String(activeBot?.id || 'master').trim() || 'master';
+  const activeBotName = String(activeBot?.name || 'Veeco Bot').trim();
+  const members = _getBotGroupMembers();
+  const curTab = botState.rulesTab === 'global' ? 'global' : 'bot';
+
   const proposals = Array.isArray(ws.proposals) ? ws.proposals : [];
-  const habits = Array.isArray(ws.habits) ? ws.habits : [];
-  const lessons = Array.isArray(ws.habit_lessons) ? ws.habit_lessons : [];
-  const activeLessonsCount = lessons.filter(l => l.lesson_enabled).length;
+  const allHabits = Array.isArray(ws.habits) ? ws.habits : [];
+  const allLessons = Array.isArray(ws.habit_lessons) ? ws.habit_lessons : [];
+  const routingCorrs = Array.isArray(ws.routing_corrections) ? ws.routing_corrections : [];
+  const taskTips = Array.isArray(ws.task_tips) ? ws.task_tips : [];
+  const lines = Array.isArray(ws.lines) ? ws.lines : [];
+
   const pendingProps = proposals.filter(p => p.status === 'pending');
   const activeProps = proposals.filter(p => p.status === 'approved' || p.status === 'paused');
-  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开事项列表">${_botListIcoSvg()}<span>事项</span></button>`;
+
+  // Per-Bot habits: habits explicitly bound to activeBot + inherited general tone habits
+  const botHabits = allHabits
+    .filter(h => {
+      if (!h) return false;
+      const hBid = String(h.bot_id || '').trim();
+      if (hBid === activeBotId) return true;
+      if (hBid && hBid !== activeBotId) return false;
+      // Inherited global habit: show tone habits (matching activeBot.line when bound)
+      if (activeBot?.line && h.line && h.line !== activeBot.line) return false;
+      return h.kind === 'tone';
+    })
+    .sort((a, b) => {
+      const aEx = String(a.bot_id || '') === activeBotId ? 0 : 1;
+      const bEx = String(b.bot_id || '') === activeBotId ? 0 : 1;
+      if (aEx !== bEx) return aEx - bEx;
+      const aTone = a.kind === 'tone' ? 0 : 1;
+      const bTone = b.kind === 'tone' ? 0 : 1;
+      return aTone - bTone;
+    });
+
+  const botScopedLessons = allLessons.filter(ls => {
+    const lBid = String(ls.bot_id || '').trim();
+    if (lBid === activeBotId) return true;
+    if (lBid) return false;
+    const lKind = String(ls.after?.kind || ls.before?.kind || '').trim();
+    return ls.target_kind !== 'proposal' && (!lKind || lKind === 'tone');
+  });
+  const globalScopedLessons = allLessons.filter(ls => {
+    const lBid = String(ls.bot_id || '').trim();
+    if (lBid) return false;
+    const lKind = String(ls.after?.kind || ls.before?.kind || '').trim();
+    return ls.target_kind === 'proposal' || lKind === 'filter' || lKind === 'routing';
+  });
+  const globalFilterHabits = allHabits.filter(h => h && h.kind === 'filter' && !h.bot_id);
+  const globalRoutingHabits = allHabits.filter(h => h && h.kind === 'routing' && !h.bot_id);
+
+  const renderLessonsSectionHtml = (lessonsList) => {
+    const activeCnt = lessonsList.filter(l => l.lesson_enabled).length;
+    const expanded = lessonsList.length > 0 && botState.lessonsSectionOpen;
+    const bodyHtml = expanded
+      ? `<div class="bot-lessons-body">
+          <div class="bot-lessons-list">${lessonsList.map(ls => {
+              const opLbl = _BOT_REV_OP_LABELS[ls.op] || ls.op || '修正';
+              const isEditLs = botState.editingLessonId === ls.id;
+              const canRestore = ls.op === 'revoke' && ls.target_kind === 'habit' && Boolean(ls.before?.title || ls.before?.instruction_text);
+              const preventBadge = (ls.prevent_pattern && ls.lesson_enabled)
+                ? '<span class="bot-prevent-badge">防复发</span>'
+                : '';
+              const metaParts = [];
+              if (ls.bot_id) metaParts.push(`${_botNameById(ls.bot_id)} 专属`);
+              if (ls.line) metaParts.push(_botLineLabel(ls.line));
+              if (ls.reason) metaParts.push(`原因：${ls.reason}`);
+              const relTs = _botFmtRelTs(ls.created_at);
+              if (relTs) metaParts.push(relTs);
+              if (isEditLs) {
+                return `<div class="bot-lesson-row is-editing">
+                  <input id="botLessonEditInput" class="bot-habit-input" type="text" value="${_botEsc(botState.editingLessonText)}" aria-label="编辑经验文本">
+                  <div class="bot-habit-acts">
+                    <button type="button" class="bot-mini-btn is-solid" data-cmd="botlessonsave" data-id="${_botEsc(ls.id)}">保存</button>
+                    <button type="button" class="bot-mini-btn" data-cmd="botlessoncancel">取消</button>
+                  </div>
+                </div>`;
+              }
+              return `<div class="bot-lesson-row${ls.lesson_enabled ? '' : ' is-disabled'}">
+                <div class="bot-lesson-copy">
+                  <div class="bot-lesson-head">
+                    <span class="bot-rev-op">${_botEsc(opLbl)}</span>
+                    ${preventBadge}
+                    <span class="bot-lesson-text" title="${_botEsc([ls.lesson_text || ls.before?.title, ...metaParts].filter(Boolean).join(' · '))}">${_botEsc(ls.lesson_text || ls.before?.title || '已记录防复发模式')}</span>
+                  </div>
+                </div>
+                <div class="bot-habit-acts">
+                  <button type="button" class="bot-mini-btn" data-cmd="botlessontoggle" data-id="${_botEsc(ls.id)}" data-enabled="${ls.lesson_enabled ? '1' : '0'}">${ls.lesson_enabled ? '停用' : '启用'}</button>
+                  <button type="button" class="bot-mini-btn" data-cmd="botlessonedit" data-id="${_botEsc(ls.id)}">编辑</button>
+                  ${canRestore ? `<button type="button" class="bot-mini-btn" data-cmd="botlessonrestore" data-id="${_botEsc(ls.id)}">恢复规则</button>` : ''}
+                  <button type="button" class="bot-mini-btn is-danger" data-cmd="botlessondel" data-id="${_botEsc(ls.id)}">删除</button>
+                </div>
+              </div>`;
+            }).join('')}</div>
+        </div>`
+      : '';
+    if (!lessonsList.length) return _renderRulesCard('修正与经验', 0);
+    return `<section class="bot-rules-sec bot-lessons-sec">
+      <button type="button" class="bot-rules-sec-head bot-lessons-toggle" data-cmd="botlessonsfold" aria-expanded="${botState.lessonsSectionOpen ? 'true' : 'false'}" title="${botState.lessonsSectionOpen ? '收起修正与经验' : '展开修正与经验'}">
+        <span class="bot-rules-sec-head-left">
+          <span>修正与经验</span>
+          <span class="bot-sec-cnt">${lessonsList.length}</span>
+          ${activeCnt > 0 ? `<span class="bot-sec-sub-pill">${activeCnt} 条生效中</span>` : ''}
+        </span>
+        <span class="bot-lessons-caret${botState.lessonsSectionOpen ? ' is-open' : ''}" aria-hidden="true">${_botChevronDownSvg('bot-chev-ico is-sm')}</span>
+      </button>
+      ${bodyHtml}
+    </section>`;
+  };
+
+  const mobileBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开任务列表">${_botListIcoSvg()}<span>任务</span></button>`;
 
   const curCd = Number(cfg.cooldown_seconds || 120);
   const vp = (cfg.verify_policy && typeof cfg.verify_policy === 'object') ? cfg.verify_policy : {};
   const curVpMode = String(vp.mode || 'tier_a');
-  const curVpHours = Number(vp.auto_archive_hours || 2);
+  const curVpHours = Number(vp.auto_archive_hours || 24);
+  const curVpMaxItems = Number(vp.max_recent_items || 20);
   const vpModePickerHtml = typeof richPicker === 'function'
     ? richPicker({
       id: 'botVerifyModePicker',
@@ -5836,8 +7289,8 @@ function _renderRulesRightHtml() {
       extraClass: 'bot-rules-picker',
       btnClass: 'bot-btn-ghost',
       options: [
-        { value: 'tier_a', label: '档位 A · 高风险 / 留尾核验 / 显式要求（默认）', shortLabel: '档位 A（稳妥）', selected: curVpMode === 'tier_a' },
-        { value: 'tier_b', label: '档位 B · 仅留尾待核验与显式要求', shortLabel: '档位 B（最清爽）', selected: curVpMode === 'tier_b' },
+        { value: 'tier_a', label: '档位 A · 高风险 / 留尾核验 / 显式要求（默认）', shortLabel: '按风险验收', selected: curVpMode === 'tier_a' },
+        { value: 'tier_b', label: '档位 B · 仅留尾待核验与显式要求', shortLabel: '按需验收', selected: curVpMode === 'tier_b' },
         { value: 'all', label: '全量待验收 · 每项交付手动签收', shortLabel: '全量待验收', selected: curVpMode === 'all' },
       ],
     })
@@ -5846,24 +7299,22 @@ function _renderRulesRightHtml() {
     ? richPicker({
       id: 'botVerifyWindowPicker',
       name: 'bot_verify_window',
-      title: '常规任务默许通过自动归档窗口',
+      title: '近期完成缓冲保留窗口',
       ariaLabel: '选择自动归档窗口',
       layout: 'compact',
       extraClass: 'bot-rules-picker',
       btnClass: 'bot-btn-ghost',
       options: [
-        { value: '1', label: '1 小时无追问自动归档', shortLabel: '1h 自动归档', selected: curVpHours === 1 },
-        { value: '2', label: '2 小时无追问自动归档（默认）', shortLabel: '2h 自动归档', selected: curVpHours === 2 },
-        { value: '4', label: '4 小时无追问自动归档', shortLabel: '4h 自动归档', selected: curVpHours === 4 },
-        { value: '24', label: '24 小时无追问自动归档', shortLabel: '24h 自动归档', selected: curVpHours === 24 },
+        { value: '1', label: '1 小时后自动沉入已完成', shortLabel: '1h 自动归档', selected: curVpHours === 1 },
+        { value: '2', label: '2 小时后自动沉入已完成', shortLabel: '2h 自动归档', selected: curVpHours === 2 },
+        { value: '4', label: '4 小时后自动沉入已完成', shortLabel: '4h 自动归档', selected: curVpHours === 4 },
+        { value: '24', label: `24 小时内最多保留 ${curVpMaxItems} 条（默认）`, shortLabel: '24h 自动归档', selected: curVpHours === 24 },
       ],
     })
     : '';
   const vpSummaryDesc = curVpMode === 'all'
-    ? '所有已完成任务均进入「待验收」并计入待处理，需你手动验收后归档。'
-    : (curVpMode === 'tier_b'
-      ? `纯问答直接归档；仅「留尾待人工核验」与「你显式要求验收」进强待验收；其余常规交付不计待处理，看过或 ${curVpHours}h 无追问自动归档。`
-      : `纯问答直接归档；仅「高风险 / 留尾待核验 / 显式要求验收」进强待验收；其余常规交付不计待处理，看过或 ${curVpHours}h 无追问自动归档。`);
+    ? '每项交付需手动验收'
+    : `近期完成最多保留 ${curVpMaxItems} 条`;
 
   const cdPickerHtml = typeof richPicker === 'function'
     ? richPicker({
@@ -5882,172 +7333,189 @@ function _renderRulesRightHtml() {
     })
     : '';
 
-  const pausedBtnHtml = `<button type="button" class="${cfg.auto_paused ? 'bot-btn-primary' : 'bot-btn-ghost'}" data-cmd="botcoolglobalpause" data-key="${cfg.auto_paused ? 'resume' : 'pause'}">${cfg.auto_paused ? '已暂停自动（点击恢复）' : '暂停自动'}</button>`;
+  const pausedBtnHtml = `<button type="button" class="${cfg.auto_paused ? 'bot-btn-primary' : 'bot-btn-ghost'}" data-cmd="botcoolglobalpause" data-key="${cfg.auto_paused ? 'resume' : 'pause'}">${cfg.auto_paused ? '恢复自动' : '暂停自动'}</button>`;
 
-  const pendingHtml = pendingProps.length
-    ? pendingProps.map(p => `<div class="bot-rule-row is-proposal">
-        <div class="bot-rule-copy">
-          <div class="bot-rule-title">${_botEsc(p.title)}</div>
-          <div class="bot-rule-sub">${_botEsc(p.scope_desc || p.action_kind)}</div>
-        </div>
-        <div class="bot-rule-acts">
-          <button type="button" class="bot-btn-primary" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="approve" data-rev="${p.revision}">批准</button>
-          <button type="button" class="bot-btn-ghost" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="ignore" data-rev="${p.revision}">忽略</button>
-        </div>
-      </div>`).join('')
-    : '<div class="bot-rule-empty">暂无待批准提案。Bot 会观察你的高频零改稿操作，累计达标后再向你提案升级。</div>';
+  const targetBotPickerHtml = (curTab === 'bot' && members.length > 1 && typeof richPicker === 'function')
+    ? richPicker({
+      id: 'botRulesTargetBotPicker',
+      name: 'bot_rules_target_bot',
+      title: '切换查看的 Bot',
+      ariaLabel: '切换查看习惯的 Bot',
+      layout: 'compact',
+      extraClass: 'bot-rules-picker',
+      btnClass: 'bot-mini-btn',
+      options: members.map(m => ({
+        value: m.id,
+        label: m.is_master ? `${m.name}（主 Bot）` : `${m.name}${m.line_name ? ` · ${m.line_name}` : ''}`,
+        shortLabel: m.name,
+        selected: m.id === activeBotId,
+      })),
+    })
+    : '';
 
-  const activeHtml = activeProps.length
-    ? activeProps.map(p => `<div class="bot-rule-row">
-        <div class="bot-rule-copy">
-          <div class="bot-rule-title">${_botEsc(p.title)}${p.status === 'paused' ? ' <span class="bot-tag-muted">已暂停</span>' : ''}</div>
-          <div class="bot-rule-sub">${_botEsc(p.scope_desc || p.action_kind)}</div>
-        </div>
-        <div class="bot-rule-acts">
-          <button type="button" class="bot-btn-ghost" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="${p.status === 'paused' ? 'approve' : 'pause'}" data-rev="${p.revision}">${p.status === 'paused' ? '恢复' : '暂停'}</button>
-          <button type="button" class="bot-btn-ghost is-danger" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="revoke" data-rev="${p.revision}">撤销</button>
-        </div>
-      </div>`).join('')
-    : '<div class="bot-rule-empty">暂未开启自动外发或自动执行，批准上方提案后生效。</div>';
+  const tabsBarHtml = `<div class="bot-rules-tabs-bar" data-bot-key="rules-tabs">
+    <div class="bot-rules-tabs" role="tablist" aria-label="Bot 习惯与全局规则视图切换">
+      <button type="button" class="bot-rules-tab${curTab === 'bot' ? ' is-active' : ''}" role="tab" aria-selected="${curTab === 'bot'}" data-cmd="botrulestab" data-key="bot">
+        ${_renderBotColorDot(activeBot?.color || (activeBot?.is_master ? 'berry' : 'mist'))}
+        <span>${_botEsc(activeBotName)} 习惯</span>
+        <span class="bot-rules-tab-cnt">${botHabits.length}</span>
+      </button>
+      <button type="button" class="bot-rules-tab${curTab === 'global' ? ' is-active' : ''}" role="tab" aria-selected="${curTab === 'global'}" data-cmd="botrulestab" data-key="global">
+        <span>全局规则</span>
+        ${pendingProps.length > 0
+          ? `<span class="bot-rules-tab-badge">${pendingProps.length}</span>`
+          : ''}
+      </button>
+    </div>
+    ${targetBotPickerHtml ? `<div class="bot-rules-tabs-right">${targetBotPickerHtml}</div>` : ''}
+  </div>`;
 
   const newEditorHtml = botState.newHabitOpen && botState.newHabitForm
     ? _renderHabitEditorCardHtml(botState.newHabitForm, { isEdit: false })
     : '';
 
-  const habitsHtml = habits.length
-    ? habits.map(h => {
-      const kindLbl = h.kind === 'filter' ? '过滤' : (h.kind === 'tone' ? '风格' : '路由');
-      const originLbl = _BOT_ORIGIN_LABELS[h.origin] || '规则';
-      const isSecretary = h.origin === 'auto_learned' || h.origin === 'rescue_feedback';
-      const isEditing = botState.editingHabitId === h.id && botState.editingHabitForm;
-      const isRevoking = botState.revokingHabitId === h.id;
-      const revCnt = Number(h.revision_count || (Array.isArray(h.revisions) ? h.revisions.length : 0));
-      const revOpen = Boolean(botState.expandedHabitRevs[h.id]);
+  let tabBodyHtml = '';
+  if (curTab === 'bot') {
+    const pendingBannerHtml = pendingProps.length > 0
+      ? `<div class="bot-rules-prop-banner">
+          <span>有 <strong>${pendingProps.length}</strong> 项自动外发提案待你审批</span>
+          <button type="button" class="bot-mini-btn" data-cmd="botrulestab" data-key="global">前往全局规则 ›</button>
+        </div>`
+      : '';
 
-      if (isEditing) {
-        return `<div class="bot-habit-item is-editing">
-          ${_renderHabitEditorCardHtml(botState.editingHabitForm, { isEdit: true, habitId: h.id })}
-        </div>`;
-      }
+    const p0Items = (Array.isArray(activeBot?.private_context) ? activeBot.private_context : [])
+      .filter(it => it && it.kind !== 'system' && String(it.text || '').trim());
+    const memBodyHtml = botState.botMemoryFoldOpen
+      ? `<div class="bot-weak-mem-body">
+          ${p0Items.length
+            ? `<div class="bot-weak-mem-list">${p0Items.slice(0, 6).map(it => `<div class="bot-weak-mem-row"><span>${_botEsc(it.text)}</span><button type="button" class="bot-mini-btn" data-cmd="botgroupdelprivate" data-bot="${_botEsc(activeBotId)}" data-key="${_botEsc(it.id)}">移除</button></div>`).join('')}</div>`
+            : '<div class="bot-rule-empty">暂无近期对话要点，日常对话后会自动提炼。</div>'}
+        </div>`
+      : '';
 
-      const subParts = [];
-      if (h.line) subParts.push(_botLineLabel(h.line));
-      if (h.kind === 'filter' && Array.isArray(h.match?.keywords) && h.match.keywords.length) {
-        subParts.push(`关键词：${h.match.keywords.join(' / ')}`);
-      } else if (h.instruction_text && h.instruction_text !== h.title) {
-        subParts.push(h.instruction_text.slice(0, 72));
-      }
-      if (Number(h.hit_count || 0) > 0) subParts.push(`命中 ${h.hit_count} 次`);
-      if (!h.enabled) subParts.push('已暂停');
-      const subHtml = subParts.length ? `<div class="bot-habit-sub">${_botEsc(subParts.join(' · '))}</div>` : '';
+    tabBodyHtml = `${pendingBannerHtml}
+      ${_renderRulesCard('专属习惯', botHabits.filter(h => h.bot_id).length,
+        `<div class="bot-habits-list">${_renderHabitListItemsHtml(botHabits.filter(h => h.bot_id))}</div>`)}
+      ${_renderRulesCard('通用习惯', botHabits.filter(h => !h.bot_id).length,
+        `<div class="bot-habits-list">${_renderHabitListItemsHtml(botHabits.filter(h => !h.bot_id))}</div>`)}
+      ${renderLessonsSectionHtml(botScopedLessons)}
+      <section class="bot-rules-sec bot-lessons-sec is-subtle-fold">
+        <button type="button" class="bot-rules-sec-head bot-lessons-toggle is-muted-head" data-cmd="botmemfold" aria-expanded="${botState.botMemoryFoldOpen ? 'true' : 'false'}">
+          <span class="bot-rules-sec-head-left">
+            <span>近期对话上下文</span>
+            <span class="bot-sec-cnt">${p0Items.length}</span>
+          </span>
+          <span class="bot-lessons-caret${botState.botMemoryFoldOpen ? ' is-open' : ''}" aria-hidden="true">${_botChevronDownSvg('bot-chev-ico is-sm')}</span>
+        </button>
+        ${memBodyHtml}
+      </section>`;
+  } else {
+    const proposalRows = [...pendingProps, ...activeProps].map(p => {
+      const pending = p.status === 'pending';
+      const paused = p.status === 'paused';
+      const mainOp = pending || paused ? 'approve' : 'pause';
+      const otherOp = pending ? 'ignore' : 'revoke';
+      const meta = p.scope_desc || p.action_kind || '';
+      return `<div class="bot-rule-row${pending ? ' is-proposal' : ''}">
+        <div class="bot-rule-title bot-rules-ellip" title="${_botEsc([p.title, meta].filter(Boolean).join(' · '))}">${_botEsc(p.title)}</div>
+        <span class="bot-rules-meta">${pending ? '待审批' : (paused ? '已暂停' : '已批准')}</span>
+        <div class="bot-rule-acts${pending ? '' : ' bot-rules-row-actions'}">
+          <button type="button" class="bot-mini-btn${pending ? ' is-solid' : ''}" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="${mainOp}" data-rev="${p.revision}">${pending ? '批准' : (paused ? '恢复' : '暂停')}</button>
+          <button type="button" class="bot-mini-btn" data-cmd="botpropop" data-id="${_botEsc(p.id)}" data-op="${otherOp}" data-rev="${p.revision}">${pending ? '忽略' : '撤销'}</button>
+        </div>
+      </div>`;
+    }).join('');
 
-      const revBtnHtml = revCnt > 0
-        ? `<button type="button" class="bot-mini-btn bot-rev-btn${revOpen ? ' is-open' : ''}" data-cmd="bothabitrevtoggle" data-id="${_botEsc(h.id)}" aria-expanded="${revOpen ? 'true' : 'false'}"><span>轨迹 ${revCnt}</span>${_botChevronDownSvg('bot-chev-ico is-xs')}</button>`
-        : '';
+    const routingCount = routingCorrs.length + globalRoutingHabits.length;
+    const routingExpanded = botState.routingRulesExpanded;
+    const visibleRouting = routingExpanded ? routingCorrs : routingCorrs.slice(0, Math.max(0, 7 - globalRoutingHabits.length));
+    const visibleManual = routingExpanded ? globalRoutingHabits : globalRoutingHabits.slice(0, 7);
+    const routingFooter = routingCount > 7 ? `<button type="button" class="bot-mini-btn bot-rules-show-tips" data-cmd="botroutingrulesfold" aria-expanded="${routingExpanded}">${routingExpanded ? '收起列表' : `查看全部 ${routingCount} 条`}</button>` : '';
+    const routing = _renderRulesCard('项目自动归属', routingCount,
+      `<div class="bot-habits-list">${_renderHabitListItemsHtml(visibleManual)}${visibleRouting.map(rc => _renderRoutingCorrectionHtml(rc, lines)).join('')}</div>${routingFooter}`);
+    const inbox = _renderRulesCard('信息箱降噪', globalFilterHabits.length,
+      `<div class="bot-habits-list">${_renderHabitListItemsHtml(globalFilterHabits)}</div>`);
 
-      const revokeBarHtml = isRevoking
-        ? `<div class="bot-habit-revoke-bar">
-            <input id="botHabitRevokeReasonInput" class="bot-habit-input" type="text" placeholder="撤销原因（可选，用于沉淀避坑经验）">
-            <label class="bot-habit-chk-row">
-              <input id="botHabitRevokePreventChk" type="checkbox" checked>
-              <span>防复发</span>
-            </label>
-            <div class="bot-habit-acts">
-              <button type="button" class="bot-mini-btn is-danger-solid" data-cmd="bothabitdel" data-id="${_botEsc(h.id)}">确认撤销</button>
-              <button type="button" class="bot-mini-btn" data-cmd="bothabitrevokecancel">取消</button>
-            </div>
-          </div>`
-        : '';
-
-      const revDrawerHtml = revOpen ? _renderHabitRevisionsDrawerHtml(h) : '';
-
-      return `<div class="bot-habit-item${h.enabled ? '' : ' is-disabled'}">
-        <div class="bot-habit-row">
-          <span class="bot-habit-tag">${kindLbl}</span>
-          <span class="bot-origin-tag is-${_botEsc(h.origin || 'user_explicit')}">${_botEsc(originLbl)}</span>
-          <div class="bot-habit-copy">
-            <div class="bot-habit-title">${_botEsc(h.title)}</div>
-            ${subHtml}
-          </div>
-          <div class="bot-habit-acts">
-            ${revBtnHtml}
-            <button type="button" class="bot-mini-btn" data-cmd="bothabittoggle" data-id="${_botEsc(h.id)}">${h.enabled ? '暂停' : '启用'}</button>
-            <button type="button" class="bot-mini-btn" data-cmd="bothabitedit" data-id="${_botEsc(h.id)}">${isSecretary ? '修正' : '编辑'}</button>
-            <button type="button" class="bot-mini-btn is-danger" data-cmd="bothabitrevokestart" data-id="${_botEsc(h.id)}">撤销</button>
+    const tipProjects = new Map(taskTips.map(tp => [tp.line || '', tp.line_name || tp.line || '通用检查项']));
+    const savedTipLine = botState.taskTipsLine;
+    const chosenLine = tipProjects.has(savedTipLine === '__generic__' ? '' : savedTipLine) ? savedTipLine : '';
+    const filteredTips = chosenLine ? taskTips.filter(tp => (tp.line || '__generic__') === chosenLine) : taskTips;
+    const tipPicker = tipProjects.size > 1 ? richPicker({
+      id: 'botTaskTipsProjectPicker', title: '按项目筛选', ariaLabel: '筛选返工检查项所属项目',
+      layout: 'compact', extraClass: 'bot-rules-picker', btnClass: 'bot-mini-btn',
+      options: [
+        { value: '', label: '全部项目', selected: !chosenLine },
+        ...Array.from(tipProjects, ([id, name]) => ({
+          value: id || '__generic__', label: name, selected: chosenLine === (id || '__generic__'),
+        })),
+      ],
+    }) : '';
+    const visibleTips = botState.taskTipsFoldOpen ? filteredTips : filteredTips.slice(0, 5);
+    const tipRows = visibleTips.map(tp => {
+      const expanded = botState.expandedTaskTipId === tp.id;
+      const id = _botEsc(tp.id);
+      const project = _botEsc(tp.line_name || tp.line || '通用');
+      return `<div class="bot-rules-tip">
+        <div class="bot-lesson-row">
+          <span class="bot-rules-project" title="${project}">${project}</span>
+          <button type="button" class="bot-rules-tip-text bot-rules-ellip" data-cmd="bottasktipdetail" data-id="${id}" aria-expanded="${expanded}" title="${_botEsc(tp.advice)}">${_botEsc(tp.advice)}</button>
+          <span class="bot-tip-status${tp.state === 'active' ? ' is-active' : ''}">${tp.state === 'active' ? '生效' : '试用'}</span>
+          <div class="bot-habit-acts bot-rules-row-actions">
+            <button type="button" class="bot-mini-btn" data-cmd="bottasktipdisable" data-id="${id}">停用</button>
           </div>
         </div>
-        ${revokeBarHtml}
-        ${revDrawerHtml}
+        ${expanded ? `<div class="bot-rules-tip-detail">${_botEsc(tp.advice)}</div>` : ''}
       </div>`;
-    }).join('')
-    : (!newEditorHtml
-      ? '<div class="bot-rule-empty">暂无已学习习惯。点击右上角「+ 新建习惯」，或直接在底部输入框说一句话（例如「以后把周报通知静默」或「回同事直接给结论」）。</div>'
-      : '');
+    }).join('');
+    const tipsFooter = filteredTips.length > 5 ? `<button type="button" class="bot-mini-btn bot-rules-show-tips" data-cmd="bottasktipsfold" aria-expanded="${botState.taskTipsFoldOpen}">${botState.taskTipsFoldOpen ? '收起列表' : `查看全部 ${filteredTips.length} 条`}</button>` : '';
+    const tips = _renderRulesCard('项目返工检查项', taskTips.length, tipRows + tipsFooter, tipPicker);
+    const approval = _renderRulesCard('自动外发审批', pendingProps.length + activeProps.length, proposalRows);
+    tabBodyHtml = `<section class="bot-rules-sec bot-rules-settings" aria-label="全局控制">
+        <div class="bot-rule-row bot-verify-policy-row">
+          <div class="bot-rule-title">交付与归档</div>
+          <span class="bot-rules-meta">${_botEsc(vpSummaryDesc)}</span>
+          <div class="bot-rule-acts">${vpModePickerHtml}${vpWindowPickerHtml}</div>
+        </div>
+        <div class="bot-rule-row">
+          <div class="bot-rule-title">自动外发</div>
+          <span class="bot-rules-meta">${cfg.auto_paused ? '已暂停' : (pendingProps.length ? `${pendingProps.length} 项待审批` : `${activeProps.filter(p => p.status === 'approved').length} 条已启用`)}</span>
+          <div class="bot-rule-acts">${cdPickerHtml}${pausedBtnHtml}</div>
+        </div>
+      </section>
+      ${pendingProps.length ? approval : ''}
+      ${routingCorrs.length || globalRoutingHabits.length ? routing : ''}
+      ${taskTips.length ? tips : ''}
+      ${globalFilterHabits.length ? inbox : ''}
+      ${!pendingProps.length ? approval : ''}
+      ${routingCorrs.length || globalRoutingHabits.length ? '' : routing}
+      ${taskTips.length ? '' : tips}
+      ${globalFilterHabits.length ? '' : inbox}
+      ${renderLessonsSectionHtml(globalScopedLessons)}`;
+  }
 
-  const lessonsBodyHtml = botState.lessonsSectionOpen
-    ? `<div class="bot-lessons-body">
-        <div class="bot-lessons-hint">修正或撤销 Bot 总结后会自动沉淀为经验：同类模式自动防复发，相关对话与拟稿按需注入反例（每轮上限 5 条）。</div>
-        ${lessons.length
-          ? `<div class="bot-lessons-list">${lessons.map(ls => {
-            const opLbl = _BOT_REV_OP_LABELS[ls.op] || ls.op || '修正';
-            const isEditLs = botState.editingLessonId === ls.id;
-            const canRestore = ls.op === 'revoke' && ls.target_kind === 'habit' && Boolean(ls.before?.title || ls.before?.instruction_text);
-            const preventBadge = (ls.prevent_pattern && ls.lesson_enabled)
-              ? '<span class="bot-prevent-badge">防复发</span>'
-              : '';
-            const metaParts = [];
-            if (ls.line) metaParts.push(_botLineLabel(ls.line));
-            if (ls.reason) metaParts.push(`原因：${ls.reason}`);
-            const relTs = _botFmtRelTs(ls.created_at);
-            if (relTs) metaParts.push(relTs);
-            if (isEditLs) {
-              return `<div class="bot-lesson-row is-editing">
-                <input id="botLessonEditInput" class="bot-habit-input" type="text" value="${_botEsc(botState.editingLessonText)}" aria-label="编辑经验文本">
-                <div class="bot-habit-acts">
-                  <button type="button" class="bot-mini-btn is-solid" data-cmd="botlessonsave" data-id="${_botEsc(ls.id)}">保存</button>
-                  <button type="button" class="bot-mini-btn" data-cmd="botlessoncancel">取消</button>
-                </div>
-              </div>`;
-            }
-            return `<div class="bot-lesson-row${ls.lesson_enabled ? '' : ' is-disabled'}">
-              <div class="bot-lesson-copy">
-                <div class="bot-lesson-head">
-                  <span class="bot-rev-op">${_botEsc(opLbl)}</span>
-                  ${preventBadge}
-                  <span class="bot-lesson-text">${_botEsc(ls.lesson_text || ls.before?.title || '已记录防复发模式')}</span>
-                </div>
-                ${metaParts.length ? `<div class="bot-lesson-meta">${_botEsc(metaParts.join(' · '))}</div>` : ''}
-              </div>
-              <div class="bot-habit-acts">
-                <button type="button" class="bot-mini-btn" data-cmd="botlessontoggle" data-id="${_botEsc(ls.id)}" data-enabled="${ls.lesson_enabled ? '1' : '0'}">${ls.lesson_enabled ? '停用' : '启用'}</button>
-                <button type="button" class="bot-mini-btn" data-cmd="botlessonedit" data-id="${_botEsc(ls.id)}">编辑</button>
-                ${canRestore ? `<button type="button" class="bot-mini-btn" data-cmd="botlessonrestore" data-id="${_botEsc(ls.id)}">恢复规则</button>` : ''}
-                <button type="button" class="bot-mini-btn is-danger" data-cmd="botlessondel" data-id="${_botEsc(ls.id)}">删除</button>
-              </div>
-            </div>`;
-          }).join('')}</div>`
-          : '<div class="bot-rule-empty">暂无修正与经验沉淀。当你修正或撤销 Bot 总结的规则后，这里会自动沉淀避坑经验与防复发记录。</div>'}
-      </div>`
-    : '';
+  const quickInput = _botRulesQuickInput();
+  const quickPlaceholder = curTab === 'global' ? '例如：以后把周报通知静默' : '例如：汇报先给结论';
+  const quickHtml = `<div class="bot-rules-quick" data-bot-key="rules-quick-${_botEsc(quickInput.scope)}">
+    <input type="text" id="botRulesQuickInput" value="${_botEsc(quickInput.value)}" maxlength="500"
+      placeholder="${quickPlaceholder}" aria-label="${curTab === 'global' ? '快录全局规则' : '快录当前 Bot 习惯'}" autocomplete="off">
+    <button type="button" class="bot-mini-btn is-solid" data-cmd="botquickparse"${!quickInput.value.trim() || quickInput.pending ? ' disabled' : ''}>预览</button>
+    <button type="button" class="bot-mini-btn" data-cmd="bothabitnew" aria-expanded="${botState.newHabitOpen}">${botState.newHabitOpen ? '收起表单' : '手动添加'}</button>
+  </div>`;
 
   const isNarrow = _botIsNarrow();
   const backBtnHtml = _renderBotBackToChatBtnHtml();
-  const rulesCtrlsHtml = `${cdPickerHtml}${pausedBtnHtml}`;
   _applyBotDesktopTitlebar({
-    title: '习惯与规则',
-    customCrumbHtml: `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">习惯与规则</h2>`,
-    actions: `<div class="bot-rules-top-ctrls">${rulesCtrlsHtml}</div>`,
+    title: 'Bot 习惯',
+    customCrumbHtml: `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><h2 class="bot-v4-top-title">Bot 习惯</h2>`,
+    hideHabitsBtn: true,
   });
   const mobileTopbarHtml = isNarrow
     ? `<header class="bot-v4-topbar is-rules-topbar">
       <div class="bot-v4-top-left">
         ${backBtnHtml}
-        <h2 class="bot-v4-top-title">习惯与规则</h2>
+        <h2 class="bot-v4-top-title">Bot 习惯</h2>
       </div>
-      <div class="bot-v4-top-right bot-rules-top-ctrls">
-        ${rulesCtrlsHtml}
-        ${mobileBtn}
-      </div>
+      <div class="bot-v4-top-right">${mobileBtn}</div>
     </header>`
     : '';
 
@@ -6055,49 +7523,13 @@ function _renderRulesRightHtml() {
     ${mobileTopbarHtml}
     <div class="bot-v4-stream-scroll" data-scroll-scope="rules">
       <div class="bot-rules-inner">
-        <section class="bot-rules-sec">
-          <div class="bot-rules-sec-head"><span>交付验收策略</span></div>
-          <div class="bot-rule-row bot-verify-policy-row">
-            <div class="bot-rule-copy">
-              <div class="bot-rule-title">按风险分级验收 · 默许通过免点疲劳</div>
-              <div class="bot-rule-sub">${_botEsc(vpSummaryDesc)}</div>
-            </div>
-            <div class="bot-rule-acts">${vpModePickerHtml}${vpWindowPickerHtml}</div>
-          </div>
-        </section>
-        <section class="bot-rules-sec">
-          <div class="bot-rules-sec-head"><span>待批准自动执行</span><span class="bot-sec-cnt">${pendingProps.length}</span></div>
-          ${pendingHtml}
-        </section>
-        <section class="bot-rules-sec">
-          <div class="bot-rules-sec-head"><span>已生效自动执行</span><span class="bot-sec-cnt">${activeProps.length}</span></div>
-          ${activeHtml}
-        </section>
-        <section class="bot-rules-sec">
-          <div class="bot-rules-sec-head is-split">
-            <div class="bot-rules-sec-head-left">
-              <span>已学习习惯</span>
-              <span class="bot-sec-cnt">${habits.length}</span>
-            </div>
-            <button type="button" class="bot-mini-btn${botState.newHabitOpen ? ' is-solid' : ''}" data-cmd="bothabitnew">${botState.newHabitOpen ? '收起新建' : '+ 新建习惯'}</button>
-          </div>
-          ${newEditorHtml}
-          <div class="bot-habits-list">${habitsHtml}</div>
-        </section>
-        <section class="bot-rules-sec bot-lessons-sec">
-          <button type="button" class="bot-rules-sec-head bot-lessons-toggle" data-cmd="botlessonsfold" aria-expanded="${botState.lessonsSectionOpen ? 'true' : 'false'}" title="${botState.lessonsSectionOpen ? '收起修正与经验' : '展开修正与经验'}">
-            <span class="bot-rules-sec-head-left">
-              <span>修正与经验</span>
-              <span class="bot-sec-cnt">${lessons.length}</span>
-              ${activeLessonsCount > 0 ? `<span class="bot-sec-sub-pill">${activeLessonsCount} 条生效中</span>` : ''}
-            </span>
-            <span class="bot-lessons-caret${botState.lessonsSectionOpen ? ' is-open' : ''}" aria-hidden="true">${_botChevronDownSvg('bot-chev-ico is-sm')}</span>
-          </button>
-          ${lessonsBodyHtml}
-        </section>
+        ${tabsBarHtml}
+        ${quickHtml}
+        ${_renderQuickConfirmStripHtml()}
+        ${newEditorHtml}
+        ${tabBodyHtml}
       </div>
     </div>
-    ${_renderPillComposerDockHtml({ mode: 'rules', quickConfirmHtml: _renderQuickConfirmStripHtml() })}
   </div>`;
 }
 
@@ -6258,27 +7690,36 @@ function cancelBotRouteChoice() {
     botState.thread = cur.prevBotThread;
     if (typeof activeThread !== 'undefined') activeThread = cur.prevBotThread;
   }
-  botState.draftInput = cur.rawText || cur.prevDraftText || '';
-  if (cur.agentScopeKey && (cur.agentScopeKey.startsWith('thread:') || cur.agentScopeKey.startsWith('bot:')) && cur.rawText && typeof saveAgentScopeDraft === 'function') {
-    saveAgentScopeDraft(cur.agentScopeKey, cur.rawText);
-  }
-  if (cur.prevAgentAtts.length && typeof getComposerAttBucket === 'function') {
-    const b = getComposerAttBucket('agent', cur.agentScopeKey);
-    b.items = [...cur.prevAgentAtts];
-    b.updatedAt = Date.now();
-    if (typeof persistComposerAttBuckets === 'function') persistComposerAttBuckets();
-  }
-  if (cur.prevCtxItems.length && typeof getComposerCtxBucket === 'function') {
-    const cb = getComposerCtxBucket('agent', cur.agentScopeKey);
-    cb.items = [...cur.prevCtxItems];
-    cb.updatedAt = Date.now();
-    if (typeof persistComposerCtxBuckets === 'function') persistComposerCtxBuckets();
+  const liveInp = typeof document !== 'undefined' ? document.getElementById('agentInput') : null;
+  const hasNewLiveDraft = Boolean(String(liveInp?.value || '').trim());
+  const restoredText = cur.rawText || cur.prevDraftText || '';
+  if (!hasNewLiveDraft) {
+    botState.draftInput = restoredText;
+    if (liveInp && restoredText) {
+      liveInp.value = restoredText;
+      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(liveInp, { keepScrollPinned: false });
+    }
+    if (cur.agentScopeKey && (cur.agentScopeKey.startsWith('thread:') || cur.agentScopeKey.startsWith('bot:')) && restoredText && typeof saveAgentScopeDraft === 'function') {
+      saveAgentScopeDraft(cur.agentScopeKey, restoredText);
+    }
+    if (cur.prevAgentAtts.length && typeof getComposerAttBucket === 'function') {
+      const b = getComposerAttBucket('agent', cur.agentScopeKey);
+      b.items = [...cur.prevAgentAtts];
+      b.updatedAt = Date.now();
+      if (typeof persistComposerAttBuckets === 'function') persistComposerAttBuckets();
+    }
+    if (cur.prevCtxItems.length && typeof getComposerCtxBucket === 'function') {
+      const cb = getComposerCtxBucket('agent', cur.agentScopeKey);
+      cb.items = [...cur.prevCtxItems];
+      cb.updatedAt = Date.now();
+      if (typeof persistComposerCtxBuckets === 'function') persistComposerCtxBuckets();
+    }
   }
   if (typeof render === 'function') render();
   requestAnimationFrame(() => {
     const inp = document.getElementById('agentInput');
     if (inp) {
-      if (!inp.value && cur.rawText) inp.value = cur.rawText;
+      if (!hasNewLiveDraft && !inp.value && restoredText) inp.value = restoredText;
       if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(inp, { keepScrollPinned: false });
       inp.focus();
     }
@@ -6335,9 +7776,12 @@ function _renderPillComposerDockHtml(ctx = {}) {
 
   let aboveFocusChipHtml = '';
   let inlineFocusChipHtml = '';
-  let placeholder = activeBot && !activeBot.is_master
-    ? `给 ${activeBot.name} 发消息…（P0 单线高优，${activeBot.ctx_mode === 'rw' ? '每轮自动提炼回写共享层' : '只读共享层'}）`
-    : `直接和 ${activeBot?.name || 'Veeco Bot'} 聊天，或交办任何新任务…`;
+  const isMobComposer = typeof isMobileViewport === 'function' && isMobileViewport();
+  let placeholder = isMobComposer
+    ? `向 ${_botMobileShortName(activeBot)} 提问…`
+    : (activeBot && !activeBot.is_master
+      ? `给 ${activeBot.name} 发消息…（P0 单线高优，${activeBot.ctx_mode === 'rw' ? '每轮自动提炼回写共享层' : '只读共享层'}）`
+      : `直接和 ${activeBot?.name || 'Veeco Bot'} 聊天，或交办任何新任务…`);
 
   let pinnedFollowupTask = null;
   if (mode === 'global' && botState.followupTaskId) {
@@ -6351,7 +7795,7 @@ function _renderPillComposerDockHtml(ctx = {}) {
   if (mode === 'node' && nd) {
     const isBlk = nd.status === 'blocked' || nd.status === 'failed';
     const glyph = _botStatusGlyphHtml(isBlk ? 'blocked' : nd.status);
-    inlineFocusChipHtml = `<span class="bot-inline-node-pill${isBlk ? ' is-danger' : ''}"><span class="bot-inline-node-lbl">${glyph}<span>${_botEsc(nd.slug || nd.title)}</span></span><button type="button" class="bot-chip-x" data-cmd="botdagswitchglobal" aria-label="切换为整条事项全局调度" title="点 × 切换为整条事项全局调度（Bot）">×</button></span>`;
+    inlineFocusChipHtml = `<span class="bot-inline-node-pill${isBlk ? ' is-danger' : ''}"><span class="bot-inline-node-lbl">${glyph}<span>${_botEsc(nd.slug || nd.title)}</span></span><button type="button" class="bot-chip-x" data-cmd="botdagswitchglobal" aria-label="切换为整条任务全局调度" title="点 × 切换为整条任务全局调度（Bot）">×</button></span>`;
     placeholder = isBlk
       ? '修改催办对象、补充说明，或说「先跳过白名单」…'
       : '直接插话，例如「第 4 条用例加测弱网 3G」…';
@@ -6359,15 +7803,13 @@ function _renderPillComposerDockHtml(ctx = {}) {
     const backNodeBtn = nd
       ? `<button type="button" class="bot-dag-back-node-btn" data-cmd="botdagswitchnode" data-node="${_botEsc(nd.id)}">切回直连「${_botEsc(nd.slug || nd.title)}」</button>`
       : '';
-    aboveFocusChipHtml = `<span class="bot-above-focus-chip is-dag-global">↳ 整条事项全局调度（Bot）${backNodeBtn}</span>`;
-    placeholder = '围绕整条事项发全局调度指令，例如调整分支、追加子任务或汇总整体进度…';
+    aboveFocusChipHtml = `<span class="bot-above-focus-chip is-dag-global">↳ 整条任务全局调度（Bot）${backNodeBtn}</span>`;
+    placeholder = '围绕整条任务发全局调度指令，例如调整分支、追加子任务或汇总整体进度…';
   } else if (mode === 'matter' && mat) {
-    aboveFocusChipHtml = `<span class="bot-above-focus-chip">↳ 聚焦：${_botEsc(mat.title)}<button type="button" class="bot-chip-x" data-cmd="botclearmatterfocus" aria-label="取消聚焦并回到自由对话">×</button></span>`;
-    placeholder = '围绕当前事项发消息，发截图或提问题会自动建任务…';
-  } else if (mode === 'rules') {
-    placeholder = '直接说新规则或修正意见，例如「以后把周报通知静默」或「回同事直接给结论」…';
+    aboveFocusChipHtml = `<span class="bot-above-focus-chip">↳ 聚焦：${_botEsc(_botMatterDisplayTitle(mat))}<button type="button" class="bot-chip-x" data-cmd="botclearmatterfocus" aria-label="取消聚焦并回到自由对话">×</button></span>`;
+    placeholder = '围绕当前任务发消息，发截图或提问题会自动建任务…';
   } else if (mode === 'global' && pinnedFollowupTask) {
-    const fTitle = String(pinnedFollowupTask.title || pinnedFollowupTask.id || '').trim();
+    const fTitle = _botMatterDisplayTitle(pinnedFollowupTask, String(pinnedFollowupTask.title || pinnedFollowupTask.id || '').trim());
     const fLineName = _botLineNameById(pinnedFollowupTask.line);
     const fBusy = pinnedFollowupTask.status === 'running' || pinnedFollowupTask.status === 'publishing' || pinnedFollowupTask.status === 'queued';
     const fModeTag = fBusy ? '<span class="bot-followup-target-badge">执行中 · 排入下轮</span>' : '';
@@ -6392,19 +7834,19 @@ function _renderPillComposerDockHtml(ctx = {}) {
     ? renderStandardAgentComposerHtml({
       isBot: true,
       variant: 'pill',
+      composerMode: mode,
+      botId: activeBot?.id || '',
       thread: th,
       matterId: mat?.id || '',
       targetLine: pinnedFollowupTask?.line || mat?.line || effGlobalLine,
       inputPlaceholder: placeholder,
       aboveFocusChipHtml,
       inlineFocusChipHtml,
-      botExecKey: mode === 'rules' ? '' : (mat ? 'matter:' + mat.id : 'thread:' + (activeBot?.id || th.id || 'active')),
+      botExecKey: mat ? 'matter:' + mat.id : 'thread:' + (activeBot?.id || 'master') + ':' + (th.id || 'new'),
     })
     : '';
 
-  const quickConfirmHtml = ctx.quickConfirmHtml || '';
-  const routeChoiceHtml = mode === 'rules' ? '' : _renderBotRouteChoiceDockHtml();
-  return `<div class="bot-v4-composer-dock"><div class="composer-inner">${routeChoiceHtml}${quickConfirmHtml}${composerHtml}</div></div>`;
+  return `<div class="bot-v4-composer-dock"><div class="composer-inner">${_renderBotRouteChoiceDockHtml()}${composerHtml}</div></div>`;
 }
 
 // ── Calm In-Place DOM Patcher for Veeco Bot v4 ───────────────────────────────
@@ -6412,21 +7854,21 @@ function _renderPillComposerDockHtml(ctx = {}) {
 // open pickers, scroll positions, and composer focus across polls & SSE updates.
 
 const _BOT_STRUCT_CLASSES = [
-  'bot-mob-backdrop', 'bot-group-rail', 'bot-group-pinned', 'bot-group-list', 'bot-group-foot', 'bot-status-pip', 'bot-shortcut-badge',
+  'bot-mob-backdrop', 'bot-mob-sheet-backdrop', 'bot-mob-sheet', 'bot-grok-topbar', 'bot-grok-card-surface', 'bot-grok-ts-divider',
+  'bot-group-rail', 'bot-group-pinned', 'bot-group-list', 'bot-group-foot', 'bot-status-pip', 'bot-shortcut-badge',
   'bot-v4-rail', 'bot-v4-rail-top', 'bot-v4-line-shell',
   'bot-v4-brand-badge', 'bot-v4-line-wrap', 'bot-v4-rail-tools',
-  'bot-rp-pulse-grp', 'bot-rp-pulse-list',
-  'bot-v4-search-row', 'bot-v4-search-box', 'bot-search-meta-bar', 'bot-search-filters', 'bot-search-results', 'bot-search-empty', 'bot-cd-bar', 'bot-v4-filter-bar', 'bot-v4-inbox-bar',
+  'bot-v4-search-row', 'bot-v4-search-box', 'bot-search-meta-bar', 'bot-search-filters', 'bot-search-results', 'bot-search-empty', 'bot-cd-bar', 'bot-v4-inbox-bar',
   'bot-v4-list-scroll', 'bot-v4-empty-list', 'bot-v4-rail-foot',
+  'bot-recent-list', 'bot-recent-sec', 'bot-recent-sec-head', 'bot-recent-rows',
   'bot-v4-grp-head', 'bot-v4-grp-right', 'bot-v4-grp-cnt', 'bot-v4-grp-list',
   'bot-completed-timeline', 'bot-completed-bucket', 'bot-completed-bucket-head', 'bot-completed-bucket-list',
   'bot-matter-row', 'bot-matter-main', 'bot-tree-children', 'bot-tree-stage-children',
-  'bot-row-glyph', 'bot-row-live-ico', 'bot-row-body', 'bot-row-top-line', 'bot-row-title', 'bot-row-meta', 'bot-row-proj', 'bot-tree-step',
+  'bot-row-glyph', 'bot-row-live-ico', 'bot-row-ok-slot', 'bot-row-ok-dot', 'bot-row-body', 'bot-row-top-line', 'bot-row-title', 'bot-row-meta', 'bot-row-proj', 'bot-tree-step',
   'bot-v4-main', 'bot-v4-topbar', 'bot-v4-top-left', 'bot-v4-top-right', 'bot-single-strategy-strip', 'bot-single-followups', 'bot-single-user-turn', 'bot-single-delivery-flow', 'bot-single-footer', 'bot-worked-fold', 'bot-worked-body',
-  'bot-ctx-panel', 'bot-ctx-drawer', 'bot-ctx-drawer-grid',
   'bot-ov-stage', 'bot-ov-grid', 'bot-cross-card',
   'bot-create-backdrop', 'bot-create-modal',
-  'bot-v4-stream-scroll', 'bot-v4-stream-inner', 'bot-v4-composer-dock',
+  'bot-v4-stream-scroll', 'bot-v4-stream-inner', 'bot-v4-composer-dock', 'bot-rules-inner', 'bot-rules-tabs-bar',
   'bot-history-top', 'bot-session-divider', 'bot-session-current',
   'bg-canvas-shell', 'bg-collapsed-strip', 'bg-left-rail', 'bg-legend-popover',
   'bg-topbar', 'bg-topbar-left', 'bg-filter-pills', 'bg-stage-viewport',
@@ -6442,7 +7884,7 @@ const _BOT_STRUCT_CLASSES = [
   'bot-node-term-head', 'bot-node-term-box', 'bot-unblock-bar', 'bot-live-cursor',
 ];
 
-const _BOT_PRESERVE_STYLE_SEL = '[data-graph-host], .bg-stage-world, .bg-swimlane, .bg-node, textarea, [data-bot-mascot-color]';
+const _BOT_PRESERVE_STYLE_SEL = '[data-graph-host], .bg-stage-world, .bg-swimlane, .bg-node, textarea, [data-bot-mascot-color], [data-bgt-width], [data-bgt-left], #bgtTreeBoard';
 const _BOT_RUNTIME_ATTRS = new Set(['data-pan-bound', 'data-bot-bound', 'data-bot-key-bound']);
 
 function _botElKey(el) {
@@ -6465,7 +7907,8 @@ function _botElKey(el) {
     if (sel?.id) return 'picker:' + sel.id;
   }
   if (el.tagName === 'BUTTON' && el.dataset?.cmd) {
-    return 'btn:' + el.dataset.cmd + ':' + (el.dataset.matter || '') + ':' + (el.dataset.action || el.dataset.node || el.dataset.key || el.dataset.stage || el.dataset.filter || el.dataset.mode || '');
+    const actPart = el.dataset.act ? (el.dataset.act + ':' + (el.dataset.key || '')) : '';
+    return 'btn:' + el.dataset.cmd + ':' + (el.dataset.matter || '') + ':' + (actPart || el.dataset.action || el.dataset.node || el.dataset.key || el.dataset.stage || el.dataset.filter || el.dataset.mode || '');
   }
   if (el.classList.contains('bot-v4-stream-scroll') && el.dataset?.scrollScope) {
     return 'botscroll:' + el.dataset.scrollScope;
@@ -6646,7 +8089,8 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
     const nextForm = nextEl.querySelector('#sessionFollowupForm, #officeComposerForm');
     const curTid = curForm?.dataset?.originTask || curForm?.dataset?.taskId || '';
     const nextTid = nextForm?.dataset?.originTask || nextForm?.dataset?.taskId || '';
-    const sameForm = Boolean(curForm && nextForm && curForm.id === nextForm.id && curTid === nextTid);
+    const sameTask = Boolean(curTid && nextTid && curTid === nextTid);
+    const sameForm = Boolean(curForm && nextForm && curForm.id === nextForm.id && sameTask);
     const curHasQa = Boolean(curEl.querySelector('.ap-qa-card'));
     const nextHasQa = Boolean(nextEl.querySelector('.ap-qa-card'));
     if (curEl._botDockTemplateHtml === nextHtml && curHasQa === nextHasQa) {
@@ -6657,9 +8101,49 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
       ctx.composerPreserved = true;
       return curEl;
     }
+    const curTa = curEl.querySelector('textarea');
+    const prevDraftVal = sameTask ? String(curTa?.value || '') : '';
+    const focusedTa = (dockFocused && curTa && activeEl === curTa)
+      ? {
+        start: typeof curTa.selectionStart === 'number' ? curTa.selectionStart : null,
+        end: typeof curTa.selectionEnd === 'number' ? curTa.selectionEnd : null,
+      }
+      : null;
     _botSyncAttrsCalm(curEl, nextEl);
     curEl._botDockTemplateHtml = nextHtml;
     curEl.innerHTML = nextHtml;
+    const nextTa = curEl.querySelector('textarea');
+    if (sameTask && nextTa && prevDraftVal && nextTa.value !== prevDraftVal) {
+      nextTa.value = prevDraftVal;
+      nextTa.closest('form')?.classList.add('has-draft');
+      if (typeof saveTaskComposerDraft === 'function') saveTaskComposerDraft(nextTid, prevDraftVal);
+      if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(nextTa, { keepScrollPinned: false });
+      if (typeof syncKbMentionBackdrop === 'function') syncKbMentionBackdrop(nextTa);
+      ctx.composerPreserved = true;
+    }
+    if (focusedTa && nextTa && !nextTa.disabled) {
+      try {
+        nextTa.focus({ preventScroll: true });
+        if (focusedTa.start !== null && focusedTa.end !== null && typeof nextTa.setSelectionRange === 'function') {
+          nextTa.setSelectionRange(focusedTa.start, focusedTa.end);
+        }
+      } catch {}
+    }
+    return curEl;
+  }
+  if (
+    (curEl.classList.contains('bot-ob-card') && nextEl.classList.contains('bot-ob-card'))
+    || (curEl.classList.contains('bot-ob-ready-strip') && nextEl.classList.contains('bot-ob-ready-strip'))
+  ) {
+    const activeEl = document.activeElement;
+    const cardFocused = Boolean(activeEl && curEl.contains(activeEl));
+    const obPopOpen = Boolean(document.getElementById('apPopover'));
+    if ((cardFocused || obPopOpen) && ctx.quietPoll) {
+      return curEl;
+    }
+    if (curEl.innerHTML !== nextEl.innerHTML) {
+      curEl.innerHTML = nextEl.innerHTML;
+    }
     return curEl;
   }
   if (curEl.classList.contains('bot-v4-composer-dock') && nextEl.classList.contains('bot-v4-composer-dock')) {
@@ -6687,6 +8171,125 @@ function _botPatchElInPlace(curEl, nextEl, ctx) {
     if ((dockFocused || hasOpenPop) && sameScope && sameRtState && ctx.quietPoll) {
       if (curTa.placeholder !== nextTa.placeholder) curTa.placeholder = nextTa.placeholder;
       if (curRtId) _syncBotRouteChoiceDom(curEl);
+      ctx.composerPreserved = true;
+      return curEl;
+    }
+    if (sameScope) {
+      const curInner = curEl.querySelector(':scope > .composer-inner');
+      const nextInner = nextEl.querySelector(':scope > .composer-inner');
+      const curShell = curInner?.querySelector(':scope > .composer-shell.is-pill-variant');
+      const nextShell = nextInner?.querySelector(':scope > .composer-shell.is-pill-variant');
+      const curForm = curShell?.querySelector(':scope > form#agentForm');
+      const nextForm = nextShell?.querySelector(':scope > form#agentForm');
+      const curRow = curForm?.querySelector(':scope > .bot-pill-row');
+      const nextRow = nextForm?.querySelector(':scope > .bot-pill-row');
+      const curWrap = curRow?.querySelector(':scope > .kb-mention-wrap');
+      const nextWrap = nextRow?.querySelector(':scope > .kb-mention-wrap');
+      if (curInner && nextInner && curShell && nextShell && curForm && nextForm && curRow && nextRow && curWrap && nextWrap && curWrap.contains(curTa)) {
+        const curRtEl = curInner.querySelector(':scope > .bot-route-choice-dock');
+        const nextRtEl = nextInner.querySelector(':scope > .bot-route-choice-dock');
+        const curQcEl = curInner.querySelector(':scope > .bot-habit-quick-card');
+        const nextQcEl = nextInner.querySelector(':scope > .bot-habit-quick-card');
+        if (curRtId && sameRtState && curRtEl) {
+          _syncBotRouteChoiceDom(curEl);
+        } else if (curRtEl && nextRtEl) {
+          curRtEl.replaceWith(nextRtEl.cloneNode(true));
+        } else if (nextRtEl) {
+          curInner.insertBefore(nextRtEl.cloneNode(true), curQcEl || curShell);
+        } else if (curRtEl) {
+          curRtEl.remove();
+        }
+        if (curQcEl && nextQcEl) {
+          if (curQcEl.outerHTML !== nextQcEl.outerHTML) curQcEl.replaceWith(nextQcEl.cloneNode(true));
+        } else if (nextQcEl) {
+          curInner.insertBefore(nextQcEl.cloneNode(true), curShell);
+        } else if (curQcEl) {
+          curQcEl.remove();
+        }
+        _botSyncAttrsCalm(curShell, nextShell);
+        const curAbove = curShell.querySelector(':scope > .bot-pill-above-row');
+        const nextAbove = nextShell.querySelector(':scope > .bot-pill-above-row');
+        if (curAbove && nextAbove) {
+          _botSyncAttrsCalm(curAbove, nextAbove);
+          if (curAbove.innerHTML !== nextAbove.innerHTML) curAbove.innerHTML = nextAbove.innerHTML;
+        } else if (nextAbove) {
+          curShell.insertBefore(nextAbove.cloneNode(true), curForm);
+        } else if (curAbove) {
+          curAbove.remove();
+        }
+        const keepMultiline = Boolean(curTa.value) && (curForm.classList.contains('is-multiline') || curTa.value.includes('\n'));
+        _botSyncAttrsCalm(curForm, nextForm);
+        if (keepMultiline) curForm.classList.add('is-multiline');
+        const curStrip = curForm.querySelector(':scope > [data-composer-att-strip]');
+        const nextStrip = nextForm.querySelector(':scope > [data-composer-att-strip]');
+        if (curStrip && nextStrip) {
+          if (curStrip.outerHTML !== nextStrip.outerHTML) curStrip.replaceWith(nextStrip.cloneNode(true));
+        } else if (nextStrip) {
+          curForm.insertBefore(nextStrip.cloneNode(true), curRow);
+        } else if (curStrip) {
+          curStrip.remove();
+        }
+        const curFileInp = curRow.querySelector(':scope > #agentImageFile');
+        const nextFileInp = nextRow.querySelector(':scope > #agentImageFile');
+        if (curFileInp && nextFileInp) _botSyncAttrsCalm(curFileInp, nextFileInp);
+        const curPlus = curRow.querySelector(':scope > .bot-pill-plus-btn');
+        const nextPlus = nextRow.querySelector(':scope > .bot-pill-plus-btn');
+        if (curPlus && nextPlus && !hasOpenPop) {
+          _botSyncAttrsCalm(curPlus, nextPlus);
+          if (curPlus.innerHTML !== nextPlus.innerHTML) curPlus.innerHTML = nextPlus.innerHTML;
+        }
+        const curInline = curRow.querySelector(':scope > .bot-inline-node-pill');
+        const nextInline = nextRow.querySelector(':scope > .bot-inline-node-pill');
+        if (curInline && nextInline) {
+          _botSyncAttrsCalm(curInline, nextInline);
+          if (curInline.innerHTML !== nextInline.innerHTML) curInline.innerHTML = nextInline.innerHTML;
+        } else if (nextInline) {
+          curRow.insertBefore(nextInline.cloneNode(true), curWrap);
+        } else if (curInline) {
+          curInline.remove();
+        }
+        if (curTa.placeholder !== nextTa.placeholder) curTa.placeholder = nextTa.placeholder;
+        const nextAria = nextTa.getAttribute('aria-label') || '';
+        if ((curTa.getAttribute('aria-label') || '') !== nextAria) curTa.setAttribute('aria-label', nextAria);
+        if (!curTa.value && nextTa.value && activeEl !== curTa) {
+          curTa.value = nextTa.value;
+          if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(curTa, { keepScrollPinned: false });
+          if (typeof syncKbMentionBackdrop === 'function') syncKbMentionBackdrop(curTa);
+        } else if (typeof syncKbMentionBackdrop === 'function') {
+          syncKbMentionBackdrop(curTa);
+        }
+        const curActions = curRow.querySelector(':scope > .bot-pill-actions');
+        const nextActions = nextRow.querySelector(':scope > .bot-pill-actions');
+        if (curActions && nextActions && !hasOpenPop) {
+          _botSyncAttrsCalm(curActions, nextActions);
+          _botPatchChildrenInPlace(curActions, nextActions, ctx);
+        }
+        curEl._botDockTemplateHtml = nextHtml;
+        ctx.composerPreserved = true;
+        return curEl;
+      }
+      const prevTaVal = String(curTa.value || '');
+      const focusedTa = activeEl === curTa
+        ? {
+          start: typeof curTa.selectionStart === 'number' ? curTa.selectionStart : null,
+          end: typeof curTa.selectionEnd === 'number' ? curTa.selectionEnd : null,
+        }
+        : null;
+      curEl._botDockTemplateHtml = nextHtml;
+      curEl.innerHTML = nextHtml;
+      const afterTa = curEl.querySelector('#agentInput');
+      if (afterTa && prevTaVal && afterTa.value !== prevTaVal) {
+        afterTa.value = prevTaVal;
+        if (typeof syncComposerTextareaHeight === 'function') syncComposerTextareaHeight(afterTa, { keepScrollPinned: false });
+      }
+      if (focusedTa && afterTa) {
+        try {
+          afterTa.focus({ preventScroll: true });
+          if (focusedTa.start !== null && focusedTa.end !== null && typeof afterTa.setSelectionRange === 'function') {
+            afterTa.setSelectionRange(focusedTa.start, focusedTa.end);
+          }
+        } catch {}
+      }
       ctx.composerPreserved = true;
       return curEl;
     }
@@ -6772,13 +8375,19 @@ function botView() {
   if (!botState.loaded && !botState.loading) {
     setTimeout(() => loadBotWorkspace(false), 0);
   }
-  const groupRailHtml = _renderBotGroupRailHtml();
-  const rightPanelHtml = _renderBotLeftRailHtml();
+  const isMob = typeof isMobileViewport === 'function' && isMobileViewport();
+  const groupRailHtml = '';
+  const isGoalMode = botState.rightMode === 'goal' && typeof renderBotGoalCenterHtml === 'function';
+  const rightPanelHtml = (isGoalMode && typeof renderBotGoalRightPanelHtml === 'function')
+    ? renderBotGoalRightPanelHtml()
+    : _renderBotLeftRailHtml();
   const backdropHtml = botState.mobileRailOpen
     ? '<div class="bot-mob-backdrop mobile-only" data-cmd="botmobrailclose" aria-hidden="true"></div>'
     : '';
   let centerHtml = '';
-  if (botState.rightMode === 'rules') {
+  if (isGoalMode) {
+    centerHtml = renderBotGoalCenterHtml();
+  } else if (botState.rightMode === 'rules') {
     centerHtml = _renderRulesRightHtml();
   } else if (botState.rightMode === 'overview') {
     centerHtml = _renderBotGroupOverviewHtml();
@@ -6791,8 +8400,10 @@ function botView() {
   } else {
     centerHtml = _renderMatterChatRightHtml();
   }
-  const modalHtml = botState.createModalOpen ? _renderBotCreateModalHtml() : '';
-  return `<div class="bot-workspace bot-v4-shell is-bot-group-layout" data-bot-v4="1">
+  const goalModalsHtml = typeof renderBotGoalModalsHtml === 'function' ? renderBotGoalModalsHtml() : '';
+  const mobSheetsHtml = isMob ? _renderMobileBotSheetsHtml() : '';
+  const modalHtml = (botState.createModalOpen ? _renderBotCreateModalHtml() : '') + goalModalsHtml + mobSheetsHtml;
+  return `<div class="bot-workspace bot-v4-shell is-bot-group-layout${isMob ? ' is-mobile-grok-shell' : ''}" data-bot-v4="1">
     ${backdropHtml}
     ${groupRailHtml}
     ${centerHtml}
@@ -6829,43 +8440,536 @@ function _syncBotMascotColors(root) {
   });
 }
 
-function postRenderBotWorkspace(rootEl, opts = {}) {
-  const scope = rootEl || document;
-  _syncBotMascotColors(scope);
-  const titlebar = document.getElementById('appTitlebar');
-  if (titlebar) _syncBotMascotColors(titlebar);
-  if (!opts?.patchedInPlace) {
-    const dock = scope.querySelector?.('.bot-v4-composer-dock');
-    if (dock && typeof dock._botDockTemplateHtml !== 'string') {
-      dock._botDockTemplateHtml = dock.innerHTML;
+const _botSortDragState = {
+  candidate: false,
+  dragging: false,
+  surface: '', // 'rail' | 'overview' | 'mobile'
+  mode: 'vertical', // 'vertical' | 'grid'
+  pointerId: null,
+  pointerType: '',
+  hostEl: null,
+  listEl: null,
+  scrollEl: null,
+  dragEl: null,
+  items: [],
+  ids: [],
+  slots: [],
+  fromIdx: -1,
+  toIdx: -1,
+  zoom: 1,
+  startClientX: 0,
+  startClientY: 0,
+  lastClientX: 0,
+  lastClientY: 0,
+  startScrollTop: 0,
+  startScrollLeft: 0,
+  autoScrollRaf: 0,
+  suppressClickUntil: 0,
+};
+
+function _isBotSortDragging() {
+  return Boolean(_botSortDragState.dragging);
+}
+
+function _botZoomFactor() {
+  if (typeof webZoomFactor === 'function') {
+    const z = Number(webZoomFactor());
+    if (Number.isFinite(z) && z > 0) return z;
+  }
+  return 1;
+}
+
+function _botZoomedRect(el, z = 1) {
+  const r = el.getBoundingClientRect();
+  if (z === 1) {
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+  }
+  return {
+    left: r.left / z,
+    right: r.right / z,
+    top: r.top / z,
+    bottom: r.bottom / z,
+    width: r.width / z,
+    height: r.height / z,
+  };
+}
+
+function _patchBotRailInSidebarDom() {
+  if (typeof document === 'undefined') return;
+  const sbEl = document.getElementById('sidebar');
+  if (sbEl && !sbEl.hidden && typeof _patchSidebarContainer === 'function' && typeof window?.renderUnifiedBotRailHtml === 'function') {
+    _patchSidebarContainer(sbEl, window.renderUnifiedBotRailHtml({ inSidebar: true }));
+    _syncBotMascotColors(sbEl);
+  }
+}
+
+async function _commitBotSubOrder(nextSubIds) {
+  if (!Array.isArray(nextSubIds) || nextSubIds.length < 2) return false;
+  const prevOrdered = _getBotRailOrderedMembers();
+  const prevSubIds = prevOrdered.filter(m => !m.is_master).map(m => String(m.id));
+  if (prevSubIds.length === nextSubIds.length && prevSubIds.every((id, i) => id === nextSubIds[i])) {
+    return false;
+  }
+
+  const prevMembersSnap = _getBotGroupMembers().map(m => ({ ...m }));
+  const nextMembers = _reorderBotMembersBySubIds(prevMembersSnap, nextSubIds);
+
+  _botReorderInflightCount += 1;
+  _botOptimisticSubOrder = nextSubIds.slice();
+  _botWsEtag = '';
+  _botWsLastFp = '';
+
+  if (botState.workspace) {
+    botState.workspace.bot_group = {
+      ...(botState.workspace.bot_group || {}),
+      members: nextMembers,
+    };
+  }
+  _writeBotRosterCache(nextMembers);
+  if (typeof data !== 'undefined' && data?.bot) {
+    data.bot.members = _sanitizeCachedRoster(nextMembers);
+  }
+
+  _patchBotRailInSidebarDom();
+  const onBotPage = typeof page === 'undefined' || page === 'bot' || page === 'today';
+  if (onBotPage && (botState.rightMode === 'overview' || botState.mobileSwitcherOpen) && typeof render === 'function') {
+    render({ quietPoll: true });
+  }
+
+  try {
+    const res = await api('/api/bot/group/reorder', { member_ids: nextSubIds });
+    _botReorderInflightCount = Math.max(0, _botReorderInflightCount - 1);
+    if (_botReorderInflightCount === 0) _botOptimisticSubOrder = null;
+    if (res?.bot_group) {
+      _applyBotGroupUpdate(res.bot_group);
+      _patchBotRailInSidebarDom();
+      if (onBotPage && (botState.rightMode === 'overview' || botState.mobileSwitcherOpen) && typeof render === 'function') {
+        render({ quietPoll: true });
+      }
+    }
+    return true;
+  } catch (err) {
+    _botReorderInflightCount = Math.max(0, _botReorderInflightCount - 1);
+    if (_botReorderInflightCount === 0) _botOptimisticSubOrder = null;
+    if (botState.workspace) {
+      botState.workspace.bot_group = {
+        ...(botState.workspace.bot_group || {}),
+        members: prevMembersSnap,
+      };
+    }
+    _writeBotRosterCache(prevMembersSnap);
+    if (typeof data !== 'undefined' && data?.bot) {
+      data.bot.members = _sanitizeCachedRoster(prevMembersSnap);
+    }
+    _patchBotRailInSidebarDom();
+    if (onBotPage && (botState.rightMode === 'overview' || botState.mobileSwitcherOpen) && typeof render === 'function') {
+      render({ quietPoll: true });
+    }
+    if (typeof toast === 'function') toast(err?.message || '保存 Bot 排布顺序失败');
+    return false;
+  }
+}
+
+function _clearBotSortDragDom(st) {
+  if (st.autoScrollRaf) {
+    cancelAnimationFrame(st.autoScrollRaf);
+    st.autoScrollRaf = 0;
+  }
+  if (st.dragEl && st.pointerId !== null) {
+    try { st.dragEl.releasePointerCapture?.(st.pointerId); } catch {}
+  }
+  if (st.hostEl) st.hostEl.classList.remove('is-reordering');
+  if (st.listEl) st.listEl.classList.remove('is-reordering');
+  for (const el of st.items) {
+    if (!el) continue;
+    el.classList.remove('is-dragging', 'is-drag-peer', 'is-drag-shifted');
+    el.style.removeProperty('--bot-drag-x');
+    el.style.removeProperty('--bot-drag-y');
+    el.style.removeProperty('--bot-shift-x');
+    el.style.removeProperty('--bot-shift-y');
+    if (!el.getAttribute('style')?.trim()) el.removeAttribute('style');
+  }
+}
+
+function _resetBotSortDragState({ suppressClick = false } = {}) {
+  const st = _botSortDragState;
+  _clearBotSortDragDom(st);
+  st.candidate = false;
+  st.dragging = false;
+  st.surface = '';
+  st.mode = 'vertical';
+  st.pointerId = null;
+  st.pointerType = '';
+  st.hostEl = null;
+  st.listEl = null;
+  st.scrollEl = null;
+  st.dragEl = null;
+  st.items = [];
+  st.ids = [];
+  st.slots = [];
+  st.fromIdx = -1;
+  st.toIdx = -1;
+  if (suppressClick) {
+    st.suppressClickUntil = Date.now() + 380;
+  }
+}
+
+function _enterBotSortDrag() {
+  const st = _botSortDragState;
+  if (st.dragging || !st.candidate || !st.dragEl) return;
+  st.dragging = true;
+  if (_botShortcutHintVisible || _botShortcutShowTimer) _setBotShortcutHintVisible(false);
+  hideBotHoverCard(true);
+  if (typeof hideApActionTooltip === 'function') hideApActionTooltip();
+  if (typeof hideApPreviewCard === 'function') hideApPreviewCard();
+  try { st.dragEl.setPointerCapture?.(st.pointerId); } catch {}
+  if (st.hostEl) st.hostEl.classList.add('is-reordering');
+  if (st.listEl) st.listEl.classList.add('is-reordering');
+  st.items.forEach((el, idx) => {
+    if (idx === st.fromIdx) el.classList.add('is-dragging');
+    else el.classList.add('is-drag-peer');
+  });
+}
+
+function _updateBotSortDragAtClient(clientX, clientY) {
+  const st = _botSortDragState;
+  if (!st.dragging || st.fromIdx < 0 || !st.slots.length) return;
+  st.lastClientX = clientX;
+  st.lastClientY = clientY;
+  const z = st.zoom || 1;
+  const curScrollTop = st.scrollEl ? st.scrollEl.scrollTop : 0;
+  const curScrollLeft = st.scrollEl ? st.scrollEl.scrollLeft : 0;
+  const scrollDeltaY = curScrollTop - st.startScrollTop;
+  const scrollDeltaX = curScrollLeft - st.startScrollLeft;
+
+  const rawDx = ((clientX - st.startClientX) / z) + scrollDeltaX;
+  const rawDy = ((clientY - st.startClientY) / z) + scrollDeltaY;
+  const fromSlot = st.slots[st.fromIdx];
+  const firstSlot = st.slots[0];
+  const lastSlot = st.slots[st.slots.length - 1];
+
+  let dx = 0;
+  let dy = rawDy;
+  let nextToIdx = st.fromIdx;
+
+  if (st.mode === 'vertical') {
+    const minDy = (firstSlot.top - 5) - fromSlot.top;
+    const maxDy = (lastSlot.bottom + 5) - fromSlot.bottom;
+    dy = Math.max(minDy, Math.min(maxDy, rawDy));
+    const dragCenterY = fromSlot.centerY + dy;
+    let bestDist = Infinity;
+    for (let i = 0; i < st.slots.length; i++) {
+      const dist = Math.abs(dragCenterY - st.slots[i].centerY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        nextToIdx = i;
+      }
+    }
+  } else {
+    dx = rawDx;
+    const ptrX = (clientX / z) + curScrollLeft;
+    const ptrY = (clientY / z) + curScrollTop;
+    let bestDist = Infinity;
+    for (let i = 0; i < st.slots.length; i++) {
+      const sl = st.slots[i];
+      if (ptrX >= sl.left && ptrX <= sl.right && ptrY >= sl.top && ptrY <= sl.bottom) {
+        nextToIdx = i;
+        bestDist = -1;
+        break;
+      }
+      const dist = Math.hypot(ptrX - sl.centerX, ptrY - sl.centerY);
+      if (dist < bestDist) {
+        bestDist = dist;
+        nextToIdx = i;
+      }
     }
   }
-  if (typeof syncAllApPickers === 'function') {
-    const tb = document.getElementById('appTitlebar');
-    if (tb) syncAllApPickers(tb);
-    syncAllApPickers(scope);
+
+  st.toIdx = nextToIdx;
+  if (st.dragEl) {
+    if (st.mode === 'grid') st.dragEl.style.setProperty('--bot-drag-x', `${dx.toFixed(1)}px`);
+    st.dragEl.style.setProperty('--bot-drag-y', `${dy.toFixed(1)}px`);
   }
-  const host = scope.querySelector?.('[data-graph-host]');
-  if (host && botState.activeDetail?.graph && typeof applyBotGraphGeometry === 'function') {
-    applyBotGraphGeometry(host, botState.activeDetail.graph, botState.selectedNodeId);
+
+  const perm = st.ids.map((_, i) => i);
+  const [movedOrig] = perm.splice(st.fromIdx, 1);
+  perm.splice(nextToIdx, 0, movedOrig);
+
+  for (let newSlotIdx = 0; newSlotIdx < perm.length; newSlotIdx++) {
+    const origIdx = perm[newSlotIdx];
+    if (origIdx === st.fromIdx) continue;
+    const peerEl = st.items[origIdx];
+    if (!peerEl) continue;
+    const origSlot = st.slots[origIdx];
+    const targetSlot = st.slots[newSlotIdx];
+    const shiftX = st.mode === 'grid' ? (targetSlot.left - origSlot.left) : 0;
+    const shiftY = targetSlot.top - origSlot.top;
+    const shifted = Math.abs(shiftX) > 0.5 || Math.abs(shiftY) > 0.5;
+    peerEl.classList.toggle('is-drag-shifted', shifted);
+    if (st.mode === 'grid') peerEl.style.setProperty('--bot-shift-x', `${shiftX.toFixed(1)}px`);
+    peerEl.style.setProperty('--bot-shift-y', `${shiftY.toFixed(1)}px`);
   }
-  const rtDock = scope.querySelector?.('.bot-route-choice-dock') || document.querySelector('.bot-route-choice-dock');
-  if (rtDock) {
-    _syncBotRouteChoiceDom(scope);
-    if (!rtDock.dataset.botRtBound) {
-      rtDock.dataset.botRtBound = '1';
-      rtDock.addEventListener('pointerenter', () => {
-        if (botState.pendingRouteChoice && !botState.pendingRouteChoice._manualPause) {
-          pauseBotRouteChoice(true);
+}
+
+function _tickBotSortAutoScroll() {
+  const st = _botSortDragState;
+  st.autoScrollRaf = 0;
+  if (!st.dragging || !st.scrollEl) return;
+  const sc = st.scrollEl;
+  if (sc.scrollHeight <= sc.clientHeight + 2) return;
+  const r = sc.getBoundingClientRect();
+  const edge = 28;
+  let step = 0;
+  if (st.lastClientY < r.top + edge) {
+    step = -Math.ceil(Math.min(10, Math.max(2, (r.top + edge - st.lastClientY) * 0.32)));
+  } else if (st.lastClientY > r.bottom - edge) {
+    step = Math.ceil(Math.min(10, Math.max(2, (st.lastClientY - (r.bottom - edge)) * 0.32)));
+  }
+  if (!step) return;
+  const prevTop = sc.scrollTop;
+  sc.scrollTop = Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, prevTop + step));
+  if (sc.scrollTop !== prevTop) {
+    _updateBotSortDragAtClient(st.lastClientX, st.lastClientY);
+    st.autoScrollRaf = requestAnimationFrame(_tickBotSortAutoScroll);
+  }
+}
+
+function _syncBotSortAutoScroll() {
+  const st = _botSortDragState;
+  if (!st.dragging || !st.scrollEl || st.scrollEl.scrollHeight <= st.scrollEl.clientHeight + 2) return;
+  if (!st.autoScrollRaf && typeof requestAnimationFrame === 'function') {
+    st.autoScrollRaf = requestAnimationFrame(_tickBotSortAutoScroll);
+  }
+}
+
+function _finishBotSortDrag({ cancel = false } = {}) {
+  const st = _botSortDragState;
+  if (!st.candidate) return;
+  const wasDragging = st.dragging;
+  const fromIdx = st.fromIdx;
+  const toIdx = st.toIdx;
+  const ids = st.ids.slice();
+  if (wasDragging && st.surface === 'rail' && st.dragEl) {
+    suppressBotHoverOnPointerDown(st.dragEl, { clientX: st.lastClientX, clientY: st.lastClientY });
+  }
+  _resetBotSortDragState({ suppressClick: wasDragging });
+  if (cancel || !wasDragging || fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+  const nextIds = ids.slice();
+  const [movedId] = nextIds.splice(fromIdx, 1);
+  if (!movedId) return;
+  nextIds.splice(toIdx, 0, movedId);
+  _commitBotSubOrder(nextIds);
+}
+
+function _bindBotSortDragDelegation() {
+  if (typeof document === 'undefined' || document.documentElement.dataset.botSortDragDelegated) return;
+  document.documentElement.dataset.botSortDragDelegated = '1';
+
+  document.addEventListener('dragstart', e => {
+    if (e.target?.closest?.('.bot-group-rail .bot-avatar-btn, .bot-ov-card[data-bot-sortable="1"], .bot-mob-sheet-member[data-bot-sortable="1"]')) {
+      e.preventDefault();
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (_botSortDragState.suppressClickUntil > Date.now()) {
+      const hit = e.target?.closest?.('.bot-group-rail .bot-avatar-btn, .bot-ov-card, .bot-mob-sheet-member, [data-bot-mob-grip="1"], [data-bot-ov-grip="1"]');
+      _botSortDragState.suppressClickUntil = 0;
+      if (hit) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+      }
+      return;
+    }
+    if (e.target?.closest?.('[data-bot-mob-grip="1"], [data-bot-ov-grip="1"]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+    }
+  }, true);
+
+  document.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.ctrlKey && _isBotShortcutMacPlatform()) return;
+    if (_hasBotShortcutBlockingModal()) return;
+
+    let surface = '';
+    let mode = 'vertical';
+    let dragEl = null;
+    let listEl = null;
+    let hostEl = null;
+    let scrollEl = null;
+    let immediateGrip = false;
+
+    const railBtn = e.target?.closest?.('.bot-group-rail .bot-group-list .bot-avatar-btn[data-bot-sortable="1"]');
+    if (railBtn && !railBtn.classList.contains('is-master')) {
+      surface = 'rail';
+      mode = 'vertical';
+      dragEl = railBtn;
+      listEl = railBtn.closest('.bot-group-list');
+      hostEl = railBtn.closest('.bot-group-rail') || listEl;
+      scrollEl = listEl;
+    } else {
+      const mobGrip = e.target?.closest?.('.bot-mob-sheet-list [data-bot-mob-grip="1"]');
+      if (mobGrip) {
+        const mobRow = mobGrip.closest('.bot-mob-sheet-member[data-bot-sortable="1"]');
+        if (mobRow) {
+          surface = 'mobile';
+          mode = 'vertical';
+          dragEl = mobRow;
+          listEl = mobRow.closest('.bot-mob-sheet-list');
+          hostEl = listEl;
+          scrollEl = listEl;
+          immediateGrip = true;
         }
-      });
-      rtDock.addEventListener('pointerleave', () => {
-        if (botState.pendingRouteChoice && !botState.pendingRouteChoice._manualPause) {
-          pauseBotRouteChoice(false);
+      } else {
+        const ovCard = e.target?.closest?.('.bot-ov-grid .bot-ov-card[data-bot-sortable="1"]');
+        if (ovCard && !e.target?.closest?.('.bot-ov-edit-btn, button, a, input, textarea, select')) {
+          surface = 'overview';
+          mode = 'grid';
+          dragEl = ovCard;
+          listEl = ovCard.closest('.bot-ov-grid');
+          hostEl = listEl;
+          scrollEl = ovCard.closest('.bot-v4-stream-scroll') || listEl;
+          immediateGrip = Boolean(e.target?.closest?.('[data-bot-ov-grip="1"]'));
         }
+      }
+    }
+
+    if (!dragEl || !listEl) return;
+    const itemSelector = surface === 'rail'
+      ? '.bot-avatar-btn[data-bot-sortable="1"]'
+      : (surface === 'mobile' ? '.bot-mob-sheet-member[data-bot-sortable="1"]' : '.bot-ov-card[data-bot-sortable="1"]');
+    const items = Array.from(listEl.querySelectorAll(itemSelector));
+    if (items.length < 2) return;
+    const fromIdx = items.indexOf(dragEl);
+    if (fromIdx < 0) return;
+
+    const z = _botZoomFactor();
+    const startScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+    const startScrollLeft = scrollEl ? scrollEl.scrollLeft : 0;
+    const slots = items.map(el => {
+      const r = _botZoomedRect(el, z);
+      const left = r.left + startScrollLeft;
+      const right = r.right + startScrollLeft;
+      const top = r.top + startScrollTop;
+      const bottom = r.bottom + startScrollTop;
+      return {
+        left,
+        right,
+        top,
+        bottom,
+        width: r.width,
+        height: r.height,
+        centerX: (left + right) / 2,
+        centerY: (top + bottom) / 2,
+      };
+    });
+
+    const st = _botSortDragState;
+    _resetBotSortDragState();
+    st.candidate = true;
+    st.dragging = false;
+    st.surface = surface;
+    st.mode = mode;
+    st.pointerId = e.pointerId;
+    st.pointerType = String(e.pointerType || '');
+    st.hostEl = hostEl;
+    st.listEl = listEl;
+    st.scrollEl = scrollEl;
+    st.dragEl = dragEl;
+    st.items = items;
+    st.ids = items.map(el => String(el.dataset.key || '').trim()).filter(Boolean);
+    st.slots = slots;
+    st.fromIdx = fromIdx;
+    st.toIdx = fromIdx;
+    st.zoom = z;
+    st.startClientX = e.clientX;
+    st.startClientY = e.clientY;
+    st.lastClientX = e.clientX;
+    st.lastClientY = e.clientY;
+    st.startScrollTop = startScrollTop;
+    st.startScrollLeft = startScrollLeft;
+
+    if (immediateGrip) {
+      e.preventDefault();
+      _enterBotSortDrag();
+      _updateBotSortDragAtClient(e.clientX, e.clientY);
+    }
+  });
+
+  document.addEventListener('pointermove', e => {
+    const st = _botSortDragState;
+    if (!st.candidate || e.pointerId !== st.pointerId) return;
+    const dx = e.clientX - st.startClientX;
+    const dy = e.clientY - st.startClientY;
+    if (!st.dragging) {
+      const dist = Math.hypot(dx, dy);
+      if (st.pointerType === 'touch' && st.surface !== 'mobile') {
+        if (Math.abs(dx) > Math.abs(dy) + 4 && dist > 6) {
+          _resetBotSortDragState();
+          return;
+        }
+      }
+      const threshold = st.mode === 'grid' ? 6 : 5;
+      if (dist < threshold) return;
+      _enterBotSortDrag();
+    }
+    if (e.cancelable) e.preventDefault();
+    _updateBotSortDragAtClient(e.clientX, e.clientY);
+    _syncBotSortAutoScroll();
+  }, { passive: false });
+
+  document.addEventListener('pointerup', e => {
+    const st = _botSortDragState;
+    if (!st.candidate || e.pointerId !== st.pointerId) return;
+    _finishBotSortDrag({ cancel: false });
+  });
+
+  document.addEventListener('pointercancel', e => {
+    const st = _botSortDragState;
+    if (!st.candidate || e.pointerId !== st.pointerId) return;
+    _finishBotSortDrag({ cancel: true });
+  });
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', () => {
+      if (_botSortDragState.candidate) _finishBotSortDrag({ cancel: true });
+    });
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && _botSortDragState.dragging) {
+      e.preventDefault();
+      e.stopPropagation();
+      _finishBotSortDrag({ cancel: true });
+      return;
+    }
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const focusedBtn = document.activeElement?.closest?.('.bot-group-rail .bot-group-list .bot-avatar-btn[data-bot-sortable="1"]');
+      if (!focusedBtn) return;
+      const bid = String(focusedBtn.dataset.key || '').trim();
+      const subs = _getBotRailOrderedMembers().filter(m => !m.is_master).map(m => String(m.id));
+      const idx = subs.indexOf(bid);
+      const targetIdx = e.key === 'ArrowUp' ? idx - 1 : idx + 1;
+      if (idx < 0 || targetIdx < 0 || targetIdx >= subs.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const nextSubs = subs.slice();
+      const [moved] = nextSubs.splice(idx, 1);
+      nextSubs.splice(targetIdx, 0, moved);
+      hideBotHoverCard(true);
+      _commitBotSubOrder(nextSubs).then(() => {
+        const selId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(bid) : bid;
+        document.querySelector(`.bot-group-rail .bot-group-list .bot-avatar-btn[data-key="${selId}"]`)?.focus({ preventScroll: true });
       });
     }
-  }
+  }, true);
+}
+
+function _ensureBotGlobalRailBindings() {
+  _bindBotSortDragDelegation();
   if (!_botRouteChoiceKeyBound && typeof document !== 'undefined') {
     _botRouteChoiceKeyBound = true;
     document.addEventListener('pointerdown', () => {
@@ -6887,10 +8991,7 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
       }
     });
     document.addEventListener('keydown', e => {
-      if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') {
-        if (_botShortcutHintVisible || _botShortcutShowTimer) _setBotShortcutHintVisible(false);
-        return;
-      }
+      const onBotPage = typeof page === 'undefined' || page === 'bot' || page === 'today';
       const isIme = Boolean(e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process' || window.isImeEnter?.(e));
       if (isIme) {
         if (_botShortcutHintVisible || _botShortcutShowTimer) _setBotShortcutHintVisible(false);
@@ -6917,9 +9018,10 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
           const ordered = _getBotRailOrderedMembers();
           const target = ordered[digit - 1];
           if (target) {
-            const keepComposerFocus = document.activeElement?.id === 'agentInput';
+            const ae = document.activeElement;
+            const keepComposerFocus = ae?.id === 'agentInput' || Boolean(ae?.classList?.contains('ctx-agent-input'));
             _dismissBotShortcutPopovers();
-            if (botState.rightMode !== 'chat' || (botState.activeBotId || 'master') !== target.id) {
+            if (!onBotPage || botState.rightMode !== 'chat' || (botState.activeBotId || 'master') !== target.id) {
               _selectBotMember(target.id, { focusInput: keepComposerFocus });
             }
           } else if (typeof toast === 'function') {
@@ -6934,6 +9036,10 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) {
+        if (_botShortcutHintVisible || _botShortcutShowTimer) _setBotShortcutHintVisible(false);
+        return;
+      }
+      if (!onBotPage) {
         if (_botShortcutHintVisible || _botShortcutShowTimer) _setBotShortcutHintVisible(false);
         return;
       }
@@ -6979,6 +9085,124 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
       }
     });
   }
+  if (typeof document !== 'undefined' && !document.documentElement.dataset.botRailCtxDelegated) {
+    document.documentElement.dataset.botRailCtxDelegated = '1';
+    document.addEventListener('contextmenu', e => {
+      const btn = e.target?.closest?.('.bot-group-rail .bot-avatar-btn[data-key]');
+      if (btn) {
+        e.preventDefault();
+        handleBotCommand('botgroupeditmodal', btn.dataset.key || '', btn);
+        return;
+      }
+      const recentRow = e.target?.closest?.('#botTaskPanel .bot-recent-row');
+      if (recentRow) {
+        const pinBtn = recentRow.querySelector('.bot-recent-pin-btn[data-key]');
+        const itemKey = String(pinBtn?.dataset?.key || '').trim();
+        if (itemKey && typeof openItemMenu === 'function') {
+          e.preventDefault();
+          openItemMenu(itemKey, pinBtn);
+        }
+        return;
+      }
+      const matterEl = e.target?.closest?.('#botTaskPanel .bot-matter-row[data-matter], #botTaskPanel .bot-search-item[data-key]');
+      if (matterEl) {
+        const mid = String(matterEl.dataset.matter || matterEl.dataset.key || '').trim();
+        const mat = _findBotMatterById(mid);
+        if (mat) {
+          e.preventDefault();
+          _openBotMatterContextMenu(mat, matterEl, e);
+        }
+      }
+    });
+  }
+}
+
+if (typeof document !== 'undefined') {
+  _ensureBotGlobalRailBindings();
+}
+
+function postRenderBotWorkspace(rootEl, opts = {}) {
+  const scope = rootEl || document;
+  _syncBotMascotColors(scope);
+  const titlebar = document.getElementById('appTitlebar');
+  if (titlebar) _syncBotMascotColors(titlebar);
+  if (!opts?.patchedInPlace) {
+    const dock = scope.querySelector?.('.bot-v4-composer-dock');
+    if (dock && typeof dock._botDockTemplateHtml !== 'string') {
+      dock._botDockTemplateHtml = dock.innerHTML;
+    }
+  }
+  if (typeof syncAllApPickers === 'function') {
+    const tb = document.getElementById('appTitlebar');
+    if (tb) syncAllApPickers(tb);
+    syncAllApPickers(scope);
+  }
+  const host = scope.querySelector?.('[data-graph-host]');
+  if (host && botState.activeDetail?.graph && typeof applyBotGraphGeometry === 'function') {
+    applyBotGraphGeometry(host, botState.activeDetail.graph, botState.selectedNodeId);
+  }
+  if (typeof syncBotGoalsDom === 'function') {
+    syncBotGoalsDom(scope);
+  }
+  const obCard = scope.querySelector?.('.bot-ob-card');
+  if (obCard && !obCard.dataset.botObBound) {
+    obCard.dataset.botObBound = '1';
+    obCard.addEventListener('input', e => {
+      const t = e.target;
+      if (!t || !botState.ob) return;
+      if (t.id === 'botObApiKey') {
+        botState.ob.apiKey = t.value;
+        if (botState.ob.error) botState.ob.error = '';
+      } else if (t.id === 'botObBaseUrl') {
+        botState.ob.baseUrl = t.value;
+        if (botState.ob.error) botState.ob.error = '';
+      } else if (t.id === 'botObCustomModel') {
+        botState.ob.customModel = t.value;
+        if (botState.ob.error) botState.ob.error = '';
+      }
+    });
+    obCard.addEventListener('keydown', e => {
+      const t = e.target;
+      if (!t || e.key !== 'Enter' || e.isComposing) return;
+      if (t.id === 'botObApiKey' || t.id === 'botObBaseUrl' || t.id === 'botObCustomModel') {
+        e.preventDefault();
+        handleBotCommand('botobconnectapi', '', t);
+      }
+    });
+    obCard.addEventListener('change', e => {
+      const t = e.target;
+      if (!t || !botState.ob) return;
+      if (t.id === 'botObModelPicker') {
+        const val = String(t.value || '').trim();
+        if (val === '__custom__') {
+          botState.ob.customModelOpen = true;
+          if (typeof render === 'function') render();
+          setTimeout(() => document.getElementById('botObCustomModel')?.focus(), 20);
+        } else {
+          botState.ob.customModelOpen = false;
+          botState.ob.model = val;
+        }
+      }
+    });
+  }
+  const rtDock = scope.querySelector?.('.bot-route-choice-dock') || document.querySelector('.bot-route-choice-dock');
+  if (rtDock) {
+    _syncBotRouteChoiceDom(scope);
+    if (!rtDock.dataset.botRtBound) {
+      rtDock.dataset.botRtBound = '1';
+      rtDock.addEventListener('pointerenter', () => {
+        if (botState.pendingRouteChoice && !botState.pendingRouteChoice._manualPause) {
+          pauseBotRouteChoice(true);
+        }
+      });
+      rtDock.addEventListener('pointerleave', () => {
+        if (botState.pendingRouteChoice && !botState.pendingRouteChoice._manualPause) {
+          pauseBotRouteChoice(false);
+        }
+      });
+    }
+  }
+  _ensureBotGlobalRailBindings();
   if (!_botResizeBound && typeof window !== 'undefined') {
     _botResizeBound = true;
     _botLastNarrow = _botIsNarrow();
@@ -7037,16 +9261,6 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
       if (!sc || sc.scrollTop > 160) return;
       maybeLoadOlder(sc);
     }, { passive: true });
-  }
-  const botRail = document.querySelector('.bot-group-rail');
-  if (botRail && !botRail.dataset.botCtxBound) {
-    botRail.dataset.botCtxBound = '1';
-    botRail.addEventListener('contextmenu', e => {
-      const btn = e.target.closest?.('.bot-avatar-btn[data-key]');
-      if (!btn) return;
-      e.preventDefault();
-      handleBotCommand('botgroupeditmodal', btn.dataset.key || '', btn);
-    });
   }
   // Bind inline ignore-with-note input
   const ignoreInp = document.getElementById('botIgnoreNoteInput');
@@ -7113,6 +9327,9 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
     cmLineSel.addEventListener('change', () => {
       botState.createDraft.line = String(cmLineSel.value || '');
     });
+  }
+  for (const sel of document.querySelectorAll('select[name="research_line"]')) {
+    sel.onchange = () => { botState.researchProjectByMatter[sel.id.slice('botResearchProject_'.length)] = sel.value; };
   }
   // Bind richPicker change events for v4 line / cooldown pickers
   const lineSel = document.getElementById('botV4LinePicker');
@@ -7187,6 +9404,65 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
       if (form) form.line = String(habLineSel.value || '');
     });
   }
+  const habBotSel = document.getElementById('botHabitBotScopePicker');
+  if (habBotSel && !habBotSel.dataset.botBound) {
+    habBotSel.dataset.botBound = '1';
+    habBotSel.addEventListener('change', () => {
+      _botSyncActiveHabitFormFromDom();
+      const form = botState.editingHabitId ? botState.editingHabitForm : botState.newHabitForm;
+      if (form) {
+        form.bot_id = String(habBotSel.value || '');
+        form._manualBotScope = true;
+      }
+    });
+  }
+  const rulesBotSel = document.getElementById('botRulesTargetBotPicker');
+  if (rulesBotSel && !rulesBotSel.dataset.botBound) {
+    rulesBotSel.dataset.botBound = '1';
+    rulesBotSel.addEventListener('change', async () => {
+      const nextBid = String(rulesBotSel.value || 'master').trim() || 'master';
+      if (nextBid && nextBid !== botState.activeBotId) {
+        botState.activeBotId = nextBid;
+        botState.newHabitOpen = false;
+        botState.newHabitForm = null;
+        botState.editingHabitId = '';
+        botState.editingHabitForm = null;
+        await ensureBotThread(false, nextBid);
+        if (typeof render === 'function') render();
+      }
+    });
+  }
+  const quickInput = document.getElementById('botRulesQuickInput');
+  if (quickInput && !quickInput.dataset.botBound) {
+    quickInput.dataset.botBound = '1';
+    quickInput.addEventListener('input', () => {
+      const state = _botRulesQuickInput();
+      state.value = quickInput.value;
+      const button = quickInput.parentElement.querySelector('[data-cmd="botquickparse"]');
+      button.disabled = state.pending || !state.value.trim();
+    });
+  }
+  const tipsProject = document.getElementById('botTaskTipsProjectPicker');
+  if (tipsProject && !tipsProject.dataset.botBound) {
+    tipsProject.dataset.botBound = '1';
+    tipsProject.addEventListener('change', () => {
+      botState.taskTipsLine = tipsProject.value;
+      botState.taskTipsFoldOpen = false;
+      botState.expandedTaskTipId = '';
+      render();
+    });
+  }
+  const routeEditor = document.querySelector('.bot-routing-editor');
+  if (routeEditor && !routeEditor.dataset.botBound) {
+    routeEditor.dataset.botBound = '1';
+    routeEditor.addEventListener('change', () => {
+      const form = botState.routingCorrectionForm;
+      if (!form) return;
+      form.toLine = routeEditor.querySelector('#botRouteCorrTarget').value;
+      form.terms = Array.from(routeEditor.querySelectorAll('[data-route-term]:checked'), input => input.value);
+      routeEditor.querySelector('[data-cmd="botroutecorrsave"]').disabled = form.pending || !form.terms.length;
+    });
+  }
   const bindRulesKeys = (id, onEnter, onEsc) => {
     const el = document.getElementById(id);
     if (!el || el.dataset.botKeyBound) return;
@@ -7207,6 +9483,7 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
     else if (botState.newHabitOpen) handleBotCommand('bothabitnewsave', '', null);
   };
   bindRulesKeys('botHabitTitleInput', submitActiveHabit, () => handleBotCommand('bothabitcancel', '', null));
+  bindRulesKeys('botRulesQuickInput', () => handleBotCommand('botquickparse', '', null), () => handleBotCommand('botquickcancel', '', null));
   bindRulesKeys('botHabitKeywordsInput', submitActiveHabit, () => handleBotCommand('bothabitcancel', '', null));
   bindRulesKeys('botHabitReasonInput', submitActiveHabit, () => handleBotCommand('bothabitcancel', '', null));
   bindRulesKeys('botHabitRevokeReasonInput', () => {
@@ -7272,7 +9549,23 @@ function postRenderBotWorkspace(rootEl, opts = {}) {
 
 // ── Command Dispatcher ───────────────────────────────────────────────────────
 
+function _ensureBotPageForRailAction() {
+  if (typeof closeSettingsQuickMenu === 'function') closeSettingsQuickMenu();
+  if (typeof settingsOpen !== 'undefined' && settingsOpen) settingsOpen = false;
+  if (typeof page !== 'undefined' && page !== 'bot' && page !== 'today') {
+    if (typeof flushActiveNewChatDraft === 'function') flushActiveNewChatDraft();
+    if (typeof setCtxMaximized === 'function') setCtxMaximized(false);
+    if (typeof officeState !== 'undefined') officeState.theaterOpen = false;
+    if (typeof sessionTarget !== 'undefined') sessionTarget = null;
+    if (typeof leaveDetail === 'function') leaveDetail();
+    if (typeof canvasTask !== 'undefined') canvasTask = null;
+    page = 'bot';
+  }
+}
+
 async function _selectBotMember(key, { focusInput = true } = {}) {
+  const wasOffBotPage = typeof page !== 'undefined' && page !== 'bot' && page !== 'today';
+  _ensureBotPageForRailAction();
   const bid = String(key || 'master').trim() || 'master';
   const members = _getBotGroupMembers();
   const target = members.find(m => m.id === bid) || members[0];
@@ -7306,7 +9599,9 @@ async function _selectBotMember(key, { focusInput = true } = {}) {
   if (typeof closeTaskEventStream === 'function') closeTaskEventStream();
   if (typeof render === 'function') render();
   const tasks = [ensureBotThread(false, botState.activeBotId)];
-  if (lineChanged) tasks.push(loadBotWorkspace(true, { keepSelection: true }));
+  if (lineChanged || (wasOffBotPage && !botState.loaded)) {
+    tasks.push(loadBotWorkspace(lineChanged, { keepSelection: true }));
+  }
   await Promise.all(tasks);
   if (typeof render === 'function') render();
   if (focusInput) {
@@ -7314,7 +9609,614 @@ async function _selectBotMember(key, { focusInput = true } = {}) {
   }
 }
 
+function _findBotMatterById(matterId) {
+  const mid = String(matterId || '').trim();
+  if (!mid) return null;
+  const ws = botState.workspace;
+  if (ws) {
+    const pools = [
+      Array.isArray(ws.matters) ? ws.matters : [],
+      Array.isArray(ws.archived_matters) ? ws.archived_matters : [],
+      Array.isArray(ws.search?.items) ? ws.search.items : [],
+    ];
+    for (const arr of pools) {
+      const hit = arr.find(m => m && m.id === mid);
+      if (hit) return hit;
+    }
+    for (const grp of (Array.isArray(ws.groups) ? ws.groups : [])) {
+      const hit = (Array.isArray(grp?.items) ? grp.items : []).find(m => m && m.id === mid);
+      if (hit) return hit;
+    }
+  }
+  if (botState.activeDetail?.matter?.id === mid) return botState.activeDetail.matter;
+  return null;
+}
+
+function _applyBotMatterPinnedAtLocal(matterId, pinnedAt) {
+  const mid = String(matterId || '').trim();
+  if (!mid) return;
+  const ts = Math.max(0, Number(pinnedAt || 0));
+  let fp = '';
+  const ws = botState.workspace;
+  const touch = m => {
+    if (m && m.id === mid) {
+      m.pinned_at = ts;
+      if (!fp && m.source_fingerprint) fp = String(m.source_fingerprint);
+    }
+  };
+  if (ws) {
+    for (const arr of [ws.matters, ws.archived_matters, ws.search?.items]) {
+      if (Array.isArray(arr)) arr.forEach(touch);
+    }
+    for (const grp of (Array.isArray(ws.groups) ? ws.groups : [])) {
+      if (Array.isArray(grp?.items)) grp.items.forEach(touch);
+    }
+  }
+  if (botState.activeDetail?.matter?.id === mid) {
+    botState.activeDetail.matter.pinned_at = ts;
+    if (!fp && botState.activeDetail.matter.source_fingerprint) {
+      fp = String(botState.activeDetail.matter.source_fingerprint);
+    }
+  }
+  if (fp && (fp.startsWith('task:') || fp.startsWith('cand:')) && typeof data !== 'undefined' && data) {
+    const srcId = fp.slice(5).trim();
+    if (srcId) {
+      const tHit = (Array.isArray(data.tasks) ? data.tasks : []).find(t => t && t.id === srcId);
+      if (tHit) tHit.pinned_at = ts;
+      const cHit = (Array.isArray(data.candidates) ? data.candidates : []).find(c => c && c.id === srcId);
+      if (cHit) cHit.pinned_at = ts;
+      if (typeof sessionTaskDetail !== 'undefined' && sessionTaskDetail?.id === srcId) {
+        sessionTaskDetail.pinned_at = ts;
+      }
+    }
+  }
+}
+
+function syncBotPinFromEntity(kind, entityId, pinnedAt) {
+  const cleanKind = String(kind || '').trim().toLowerCase();
+  const cleanId = String(entityId || '').trim();
+  if (!cleanId || (cleanKind !== 'task' && cleanKind !== 'candidate')) return;
+  const ts = Math.max(0, Number(pinnedAt || 0));
+  const targetFps = new Set([`task:${cleanId}`, `cand:${cleanId}`]);
+  let matched = false;
+  const ws = botState.workspace;
+  const touch = m => {
+    if (m && targetFps.has(String(m.source_fingerprint || ''))) {
+      m.pinned_at = ts;
+      matched = true;
+    }
+  };
+  if (ws) {
+    for (const arr of [ws.matters, ws.archived_matters, ws.search?.items]) {
+      if (Array.isArray(arr)) arr.forEach(touch);
+    }
+    for (const grp of (Array.isArray(ws.groups) ? ws.groups : [])) {
+      if (Array.isArray(grp?.items)) grp.items.forEach(touch);
+    }
+  }
+  if (botState.activeDetail?.matter && targetFps.has(String(botState.activeDetail.matter.source_fingerprint || ''))) {
+    botState.activeDetail.matter.pinned_at = ts;
+    matched = true;
+  }
+  if (ts > 0 && botState.collapsedGroups?.pinned) {
+    botState.collapsedGroups.pinned = false;
+  }
+  if (matched || ws) {
+    loadBotWorkspace(true, { quiet: true, keepSelection: true });
+  }
+}
+
+function _openBotMatterContextMenu(mat, triggerEl, ev) {
+  if (!mat || typeof document === 'undefined') return;
+  if (typeof closeItemMenu === 'function') closeItemMenu();
+  if (typeof closeOrgMenu === 'function') closeOrgMenu();
+  if (typeof closeSessionMenu === 'function') closeSessionMenu();
+  if (typeof closeAutopilotMenu === 'function') closeAutopilotMenu();
+  if (typeof closeBriefingMenu === 'function') closeBriefingMenu();
+  if (typeof closeMsgActionsMenu === 'function') closeMsgActionsMenu();
+  if (typeof closeAgentPlusMenu === 'function') closeAgentPlusMenu();
+  if (typeof closeOrgViewMenu === 'function') closeOrgViewMenu();
+  if (typeof closeOverviewPopover === 'function') closeOverviewPopover();
+  if (typeof closeApPicker === 'function') closeApPicker();
+  if (typeof hideApTooltip === 'function') hideApTooltip();
+  if (typeof hideApPreviewCard === 'function') hideApPreviewCard();
+
+  const isPinned = Number(mat.pinned_at || 0) > 0;
+  const pinIcon = (typeof ICONS !== 'undefined' && (isPinned ? ICONS.pinOff : ICONS.pin))
+    ? (isPinned ? ICONS.pinOff : ICONS.pin)
+    : _botPinIcoSvg(isPinned);
+  const copyIcon = (typeof ICONS !== 'undefined' && ICONS.copy) ? ICONS.copy : _botDocIcoSvg();
+  const fp = String(mat.source_fingerprint || '').trim();
+  const srcId = (fp.startsWith('task:') || fp.startsWith('cand:')) ? fp.slice(5).trim() : '';
+  const taskObj = (fp.startsWith('task:') && srcId && typeof data !== 'undefined')
+    ? (Array.isArray(data?.tasks) ? data.tasks : []).find(t => t && t.id === srcId)
+    : null;
+  const candObj = (fp.startsWith('cand:') && srcId && typeof data !== 'undefined')
+    ? (Array.isArray(data?.candidates) ? data.candidates : []).find(c => c && c.id === srcId)
+    : null;
+
+  const items = [
+    `<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="bottogglepin" data-key="${_botEsc(mat.id)}">${pinIcon}<span>${isPinned ? '取消置顶' : '置顶任务'}</span></button>`,
+  ];
+  if (taskObj && typeof ICONS !== 'undefined') {
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="task:${_botEsc(taskObj.id)}">${ICONS.compose}<span>重命名任务</span></button>`);
+  } else if (candObj && typeof ICONS !== 'undefined') {
+    items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="renameitem" data-key="candidate:${_botEsc(candObj.id)}">${ICONS.compose}<span>重命名待确认项</span></button>`);
+  }
+  items.push(`<button type="button" class="ap-org-menu-item" role="menuitem" data-cmd="botcopymattertitle" data-key="${_botEsc(mat.id)}">${copyIcon}<span>复制标题</span></button>`);
+  if (taskObj && ['running', 'queued', 'publishing', 'remote'].includes(taskObj.status) && typeof ICONS !== 'undefined') {
+    items.push(`<button type="button" class="ap-org-menu-item is-stop" role="menuitem" data-cmd="stoptask" data-key="${_botEsc(taskObj.id)}">${ICONS.stopCircle}<span>停止执行</span></button>`);
+  }
+
+  const menu = document.createElement('div');
+  menu.id = 'apItemMenu';
+  menu.className = 'ap-org-menu';
+  menu.setAttribute('role', 'menu');
+  menu.dataset.itemKey = `matter:${mat.id}`;
+  menu.innerHTML = items.join('');
+  document.body.appendChild(menu);
+
+  const zoom = typeof webZoomFactor === 'function' ? webZoomFactor() : 1;
+  const { w: vw, h: vh } = typeof zoomedViewport === 'function'
+    ? zoomedViewport()
+    : { w: window.innerWidth, h: window.innerHeight };
+  const rect = triggerEl ? (typeof zoomedRect === 'function' ? zoomedRect(triggerEl) : triggerEl.getBoundingClientRect()) : { left: 200, bottom: 160 };
+  const hasPtr = Boolean(ev && (ev.clientX || ev.clientY));
+  const rawX = hasPtr ? (ev.clientX / zoom) : rect.left;
+  const rawY = hasPtr ? (ev.clientY / zoom) : rect.bottom;
+  const mw = menu.offsetWidth || 176;
+  const mh = menu.offsetHeight || 112;
+  menu.style.left = `${Math.max(8, Math.min(vw - mw - 8, Math.round(rawX)))}px`;
+  menu.style.top = `${Math.max(8, Math.min(vh - mh - 8, Math.round(rawY)))}px`;
+}
+
 async function handleBotCommand(cmd, key, el) {
+  if (cmd && cmd.startsWith('botob')) {
+    const obSt = botState.ob;
+    if (cmd === 'botobsimstart') {
+      if (typeof closeSettingsModal === 'function') closeSettingsModal();
+      else if (typeof settingsOpen !== 'undefined') settingsOpen = false;
+      if (typeof closeSettingsQuickMenu === 'function') closeSettingsQuickMenu();
+      if (typeof modal !== 'undefined' && modal?.open && typeof close === 'function') close();
+      botState.activeBotId = 'master';
+      botState.rightMode = 'chat';
+      obSt.tab = 'api';
+      obSt.userPickedTab = false;
+      obSt.ecoProbed = false;
+      obSt.ecoProbeBusy = false;
+      obSt.simSkillMigrated = false;
+      obSt.syncedSkillCount = 0;
+      obSt.preset = 'deepseek';
+      obSt.model = 'deepseek-chat';
+      obSt.customModelOpen = false;
+      obSt.baseUrl = '';
+      obSt.apiKey = '';
+      obSt.simConnectedLabel = '';
+      obSt.error = '';
+      obSt.pendingAutoSend = null;
+      obSt.simMode = 'empty';
+      if (typeof page !== 'undefined') page = 'bot';
+      if (typeof ensureBotThread === 'function') ensureBotThread(false, 'master');
+      if (typeof render === 'function') render();
+      return;
+    }
+    if (cmd === 'botobsimmode') {
+      obSt.simMode = key === 'ready' ? 'ready' : 'empty';
+      obSt.simConnectedLabel = '';
+      obSt.error = '';
+      if (typeof render === 'function') render();
+      return;
+    }
+    if (cmd === 'botobsimexit') {
+      obSt.simMode = '';
+      obSt.simConnectedLabel = '';
+      obSt.simSkillMigrated = false;
+      obSt.userPickedTab = false;
+      obSt.error = '';
+      obSt.pendingAutoSend = null;
+      if (typeof render === 'function') render();
+      return;
+    }
+    if (cmd === 'botobdismissready') {
+      if (obSt.simMode) {
+        obSt.simMode = '';
+        if (typeof render === 'function') render();
+        return;
+      }
+      if (data?.onboarding) {
+        data.onboarding.inline_ready_dismissed = true;
+        data.onboarding.completed = true;
+      }
+      if (typeof render === 'function') render();
+      api('/api/onboarding', { completed: true, inline_ready_dismissed: true })
+        .then(r => { if (r?.onboarding && data) data.onboarding = r.onboarding; })
+        .catch(() => {});
+      return;
+    }
+    if (cmd === 'botobdismissconnected') {
+      obSt.justConnectedLabel = '';
+      obSt.simConnectedLabel = '';
+      if (typeof render === 'function') render();
+      return;
+    }
+    if (cmd === 'botobopensettings') {
+      const targetSec = key || 'set-sec-ai';
+      if (typeof command === 'function') await command('opensettings', targetSec);
+      return;
+    }
+    if (cmd === 'botobtab') {
+      obSt.tab = key === 'local' ? 'local' : 'api';
+      obSt.userPickedTab = true;
+      obSt.error = '';
+      if (typeof render === 'function') render();
+      if (obSt.tab === 'local' && !obSt.localProbed) {
+        handleBotCommand('botobdetectlocal', '', null);
+      }
+      return;
+    }
+    if (cmd === 'botobpreset') {
+      const hit = _BOT_OB_PRESETS.find(p => p.key === key) || _BOT_OB_PRESETS[0];
+      obSt.preset = hit.key;
+      obSt.model = hit.defaultModel;
+      obSt.customModelOpen = false;
+      obSt.error = '';
+      if (!hit.showBaseUrl) obSt.baseUrl = '';
+      if (typeof render === 'function') render();
+      setTimeout(() => document.getElementById(hit.showBaseUrl && !obSt.baseUrl ? 'botObBaseUrl' : 'botObApiKey')?.focus(), 20);
+      return;
+    }
+    if (cmd === 'botobmoreparams') {
+      const hit = _BOT_OB_PRESETS.find(p => p.key === obSt.preset) || _BOT_OB_PRESETS[0];
+      if (typeof onboardingUi !== 'undefined') {
+        onboardingUi.modelFormOpen = true;
+        if (hit.builtinId) {
+          onboardingUi.selectedProvider = hit.builtinId;
+          onboardingUi.newConnectionDraft = null;
+        } else {
+          onboardingUi.newConnectionDraft = {
+            id: hit.key,
+            slug: hit.customSlug || 'gateway',
+            label: hit.label,
+            protocol: hit.protocol || 'openai',
+            base_url: obSt.baseUrl || hit.baseUrl || '',
+            default_model: obSt.customModelOpen ? (obSt.customModel || hit.defaultModel) : (obSt.model || hit.defaultModel),
+            models: hit.models,
+            key_optional: false,
+          };
+        }
+      }
+      if (typeof command === 'function') await command('opensettings', 'set-sec-models');
+      return;
+    }
+    if (cmd === 'botoblocalmore') {
+      obSt.localShowAll = !obSt.localShowAll;
+      if (typeof render === 'function') render();
+      return;
+    }
+    if (cmd === 'botobcustomcli') {
+      if (typeof openAgentOnboardModal === 'function') openAgentOnboardModal('scan');
+      else if (typeof command === 'function') await command('opensettings', 'set-sec-ai');
+      return;
+    }
+    if (cmd === 'botobsyncskills' || cmd === 'botobmigrateskills') {
+      if (typeof runBlockingSkillSyncModal === 'function') {
+        const out = await runBlockingSkillSyncModal({ isSim: Boolean(obSt.simMode) });
+        if (out) {
+          obSt.syncedSkillCount = Number(out.syncedCount || 0);
+          if (obSt.simMode) obSt.simSkillMigrated = true;
+          if (typeof render === 'function') render();
+        }
+      }
+      return;
+    }
+    if (cmd === 'botobdetectlocal') {
+      if (obSt.detectBusy) return;
+      if (obSt.simMode) {
+        obSt.detectBusy = true;
+        if (typeof render === 'function') render();
+        try {
+          const [scanRes] = await Promise.all([
+            api('/api/providers/agents/custom', { action: 'scan' }).catch(() => null),
+            new Promise(r => setTimeout(r, 380)),
+          ]);
+          if (scanRes) {
+            obSt.localModels = Array.isArray(scanRes.local_models) ? scanRes.local_models : [];
+            obSt.ecoAgents = Array.isArray(scanRes.agents) ? scanRes.agents : [];
+            obSt.localProbed = true;
+            obSt.ecoProbed = true;
+          }
+          const { readyCount } = _collectBotObLocalCandidates({ isSim: true });
+          if (typeof toast === 'function') toast(readyCount > 0 ? `✓ 已自动检出 ${readyCount} 项可用本机工具` : '暂未检测到已安装的 CLI 或运行中的本地模型');
+        } finally {
+          obSt.detectBusy = false;
+          if (typeof render === 'function') render();
+        }
+        return;
+      }
+      obSt.detectBusy = true;
+      obSt.error = '';
+      if (typeof render === 'function') render();
+      try {
+        const [bootRes, scanRes] = await Promise.all([
+          api('/api/onboarding', { auto_bootstrap: true, probe_local_models: true }).catch(() => null),
+          api('/api/providers/agents/custom', { action: 'scan' }).catch(() => null),
+          new Promise(r => setTimeout(r, 380)),
+        ]);
+        if (bootRes?.state) data = bootRes.state;
+        else {
+          const fresh = await api('/api/state').catch(() => null);
+          if (fresh) data = fresh;
+        }
+        const list = Array.isArray(scanRes?.local_models)
+          ? scanRes.local_models
+          : (Array.isArray(bootRes?.local_models) ? bootRes.local_models : []);
+        const eco = Array.isArray(scanRes?.agents) ? scanRes.agents : [];
+        obSt.localModels = list;
+        obSt.ecoAgents = eco;
+        obSt.localProbed = true;
+        obSt.ecoProbed = true;
+        if (typeof onboardingUi !== 'undefined') {
+          onboardingUi.scanResult = scanRes || { agents: eco, local_models: list, env_hints: [] };
+          onboardingUi.agentsScanned = true;
+          onboardingUi.localModelsScanned = true;
+        }
+        const { labels } = _botObCollectReadyLabels();
+        if (labels.length > 0) {
+          obSt.justConnectedLabel = labels[0];
+          const sent = await _flushBotOnboardingPendingAutoSend();
+          if (!sent && typeof toast === 'function') toast(`✓ 已连接本机 ${labels.join('、')}`);
+        } else if (typeof toast === 'function') {
+          const candidates = _collectBotObLocalCandidates({ isSim: false });
+          toast(candidates.readyCount ? `已检测到 ${candidates.readyCount} 项本机工具` : '暂未检测到可用工具');
+        }
+      } catch (err) {
+        obSt.error = String(err?.message || '检测失败，请稍后重试');
+      } finally {
+        obSt.detectBusy = false;
+        if (typeof render === 'function') render();
+      }
+      return;
+    }
+    if (cmd === 'botobenablecli' || cmd === 'botobenableallcli') {
+      if (obSt.busy || obSt.detectBusy) return;
+      if (cmd === 'botobenableallcli' && obSt.ecoProbeBusy) return;
+      const { candidateClis, candidateEco } = _collectBotObLocalCandidates({ isSim: Boolean(obSt.simMode) });
+      const choices = botOnboardingCliChoices(candidateClis, candidateEco);
+      const targets = cmd === 'botobenableallcli' ? choices : choices.filter(c => c.id === key);
+      if (!targets.length) return;
+      const label = targets.map(c => c.name).join('、');
+      if (obSt.simMode) {
+        obSt.simConnectedLabel = label;
+        if (typeof render === 'function') render();
+        return;
+      }
+      obSt.busy = true;
+      obSt.error = '';
+      if (typeof render === 'function') render();
+      try {
+        const enabled_agents = Object.fromEntries(targets.filter(c => !c.slug).map(c => [c.id, true]));
+        const detected_presets = targets.filter(c => c.slug).map(c => c.slug);
+        const res = await api('/api/providers/cli', { enabled_agents, detected_presets });
+        const saved = res?.providers || res?.state?.providers || {};
+        const enabled = new Set([...(saved.enabled_cli_agents || []), ...(saved.enabled_custom_agents || [])]);
+        if (targets.some(c => !enabled.has(c.id))) throw new Error('部分 CLI 尚未启用，请重新检测');
+        if (res?.state) data = res.state;
+        const obRes = await api('/api/onboarding', { completed: true }).catch(() => null);
+        if (obRes?.onboarding && data) data.onboarding = obRes.onboarding;
+        obSt.justConnectedLabel = label;
+        const sent = await _flushBotOnboardingPendingAutoSend();
+        if (!sent && typeof toast === 'function') toast(`✓ 已启用 ${label}`);
+      } catch (err) {
+        obSt.error = String(err?.message || '启用失败');
+      } finally {
+        obSt.busy = false;
+        if (typeof render === 'function') render();
+      }
+      return;
+    }
+    if (cmd === 'botobconnectlocal') {
+      const preset = String(key || '').trim();
+      const list = Array.isArray(obSt.localModels) ? obSt.localModels : [];
+      const lm = list.find(x => x && x.preset === preset);
+      if (!lm || obSt.busy) return;
+      if (obSt.simMode) {
+        obSt.simConnectedLabel = lm.label || preset;
+        if (typeof render === 'function') render();
+        if (typeof toast === 'function') toast(`预览演示：已模拟接入 ${lm.label || preset}（未写入真实配置）`);
+        return;
+      }
+      const models = Array.isArray(lm.models) ? lm.models.filter(Boolean) : [];
+      const chosenModel = models[0] || 'local-model';
+      obSt.busy = true;
+      obSt.error = '';
+      if (typeof render === 'function') render();
+      try {
+        const saved = await api('/api/providers/save', {
+          create_custom: true,
+          slug: preset,
+          label: lm.label || preset,
+          protocol: 'openai',
+          base_url: lm.base_url,
+          model: chosenModel,
+          pinned_models: models.slice(1, 8),
+          key_optional: true,
+          enabled: true,
+          worker_enabled: true,
+          set_active: true,
+        });
+        if (saved?.state) data = saved.state;
+        const obRes = await api('/api/onboarding', { completed: true }).catch(() => null);
+        if (obRes?.onboarding && data) data.onboarding = obRes.onboarding;
+        obSt.justConnectedLabel = lm.label || preset;
+        const sent = await _flushBotOnboardingPendingAutoSend();
+        if (!sent && typeof toast === 'function') toast(`✓ 已连接 ${lm.label || preset}`);
+      } catch (err) {
+        obSt.error = String(err?.message || '接入本地模型失败');
+      } finally {
+        obSt.busy = false;
+        if (typeof render === 'function') render();
+      }
+      return;
+    }
+    if (cmd === 'botobconnectapi') {
+      if (obSt.busy) return;
+      const hit = _BOT_OB_PRESETS.find(p => p.key === obSt.preset) || _BOT_OB_PRESETS[0];
+      const keyInp = document.getElementById('botObApiKey');
+      const baseInp = document.getElementById('botObBaseUrl');
+      const customModInp = document.getElementById('botObCustomModel');
+      const selEl = document.getElementById('botObModelPicker');
+      const apiKey = String((keyInp ? keyInp.value : obSt.apiKey) || '').trim();
+      const baseUrl = String((hit.showBaseUrl ? (baseInp ? baseInp.value : obSt.baseUrl) : hit.baseUrl) || '').trim();
+      const rawSelVal = selEl ? String(selEl.value || '').trim() : '';
+      const chosenModel = (obSt.customModelOpen || rawSelVal === '__custom__')
+        ? String((customModInp ? customModInp.value : obSt.customModel) || '').trim()
+        : String(rawSelVal || obSt.model || hit.defaultModel || '').trim();
+      obSt.apiKey = apiKey;
+      if (hit.showBaseUrl) obSt.baseUrl = baseUrl;
+      if (obSt.customModelOpen) obSt.customModel = chosenModel;
+      else if (chosenModel) obSt.model = chosenModel;
+
+      if (hit.showBaseUrl && !baseUrl) {
+        obSt.error = '请填写自定义接口地址（Base URL）';
+        if (typeof render === 'function') render();
+        document.getElementById('botObBaseUrl')?.focus();
+        return;
+      }
+      if (!apiKey) {
+        obSt.error = `请粘贴 ${hit.label} 的 API Key`;
+        if (typeof render === 'function') render();
+        document.getElementById('botObApiKey')?.focus();
+        return;
+      }
+      if (!chosenModel) {
+        obSt.error = '请选择或输入默认模型 ID';
+        if (typeof render === 'function') render();
+        document.getElementById('botObCustomModel')?.focus();
+        return;
+      }
+      if (obSt.simMode) {
+        obSt.simConnectedLabel = hit.label;
+        obSt.apiKey = '';
+        obSt.error = '';
+        if (typeof render === 'function') render();
+        if (typeof toast === 'function') toast(`预览演示：已模拟连接 ${hit.label}（未写入真实配置）`);
+        return;
+      }
+
+      obSt.busy = true;
+      obSt.error = '';
+      if (typeof render === 'function') render();
+      let savedPid = '';
+      let wasCustomCreated = false;
+      try {
+        const savePayload = hit.builtinId
+          ? {
+              id: hit.builtinId,
+              base_url: baseUrl,
+              model: chosenModel,
+              api_key: apiKey,
+              enabled: true,
+              worker_enabled: true,
+              set_active: true,
+            }
+          : {
+              create_custom: true,
+              slug: hit.customSlug || 'gateway',
+              label: hit.label,
+              protocol: hit.protocol || 'openai',
+              base_url: baseUrl,
+              model: chosenModel,
+              api_key: apiKey,
+              key_optional: false,
+              enabled: true,
+              worker_enabled: true,
+              set_active: true,
+            };
+        const saved = await api('/api/providers/save', savePayload);
+        if (saved?.state) data = saved.state;
+        savedPid = hit.builtinId || saved?.providers?.saved_id || saved?.providers?.selected || '';
+        wasCustomCreated = !hit.builtinId && Boolean(savedPid);
+        if (savedPid) {
+          const tested = await api('/api/providers/test', { id: savedPid });
+          if (tested?.state) data = tested.state;
+        }
+        const obRes = await api('/api/onboarding', { completed: true, inline_ready_dismissed: true }).catch(() => null);
+        if (obRes?.onboarding && data) data.onboarding = obRes.onboarding;
+        obSt.apiKey = '';
+        obSt.error = '';
+        obSt.justConnectedLabel = hit.label;
+        const sent = await _flushBotOnboardingPendingAutoSend();
+        if (sent) {
+          obSt.justConnectedLabel = '';
+        } else if (typeof toast === 'function') {
+          toast(`✓ 已连接 ${hit.label}（${chosenModel}）`);
+        }
+      } catch (err) {
+        if (savedPid) {
+          try {
+            const rollback = wasCustomCreated
+              ? await api('/api/providers/delete', { id: savedPid })
+              : await api('/api/providers/save', { id: savedPid, enabled: false, worker_enabled: false, set_active: false });
+            if (rollback?.state) data = rollback.state;
+          } catch {}
+        }
+        obSt.error = String(err?.message || '连接验证失败，请检查 API Key 或网络');
+      } finally {
+        obSt.busy = false;
+        if (typeof render === 'function') render();
+      }
+      return;
+    }
+  }
+  if (cmd && cmd.startsWith('botgoal') && typeof handleBotGoalCommand === 'function') {
+    const handled = await handleBotGoalCommand(cmd, key, el);
+    if (handled) return;
+  }
+  if (cmd === 'botrailmode') {
+    if (typeof closeApPicker === 'function') closeApPicker();
+    if (typeof hideApPreviewCard === 'function') hideApPreviewCard();
+    if (key === 'recent') {
+      const wasRecent = Boolean(typeof taskHistoryOpen !== 'undefined' && taskHistoryOpen) && botState.tab !== 'goals';
+      const nextOpen = !wasRecent;
+      if (typeof setBotRecentSessionsOpen === 'function') setBotRecentSessionsOpen(nextOpen);
+      const needReload = (botState.tab === 'goals' && (!botState.workspace || !Array.isArray(botState.workspace.groups)))
+        || botState.tab !== 'all'
+        || (Boolean(botState.sub) && botState.sub !== 'all');
+      botState.tab = 'all';
+      botState.sub = 'all';
+      botState._prevMainTab = 'all';
+      botState._prevMainSub = 'all';
+      if (botState.searchOpen && botState.query) {
+        botState.searchOpen = false;
+        botState.query = '';
+        botState.searchFilter = 'all';
+        botState.searchCursor = -1;
+        botState.searchLoading = false;
+      }
+      if (needReload && !nextOpen) await loadBotWorkspace(true, { keepSelection: true });
+      else if (typeof render === 'function') render();
+      const listEl = document.getElementById('botTaskList');
+      if (listEl) listEl.scrollTop = 0;
+      return;
+    }
+    if (typeof setBotRecentSessionsOpen === 'function') setBotRecentSessionsOpen(false);
+    if (key === 'goals') {
+      botState.tab = 'goals';
+      botState.sub = 'all';
+      if (typeof render === 'function') render();
+    } else {
+      const needReload = botState.tab === 'goals' && (!botState.workspace || !Array.isArray(botState.workspace.groups));
+      botState.tab = 'all';
+      botState.sub = 'all';
+      botState._prevMainTab = 'all';
+      botState._prevMainSub = 'all';
+      if (needReload) await loadBotWorkspace(true, { keepSelection: true });
+      else if (typeof render === 'function') render();
+    }
+    const listEl = document.getElementById('botTaskList');
+    if (listEl) listEl.scrollTop = 0;
+    return;
+  }
   if (cmd === 'botbacktochat') {
     _botDetailSeq += 1;
     botState.rightMode = 'chat';
@@ -7439,9 +10341,6 @@ async function handleBotCommand(cmd, key, el) {
     if (found?.matter?.id) {
       const det = await loadBotMatterDetail(found.matter.id, found.nodeId || '', false);
       if (det && seq + 1 === _botDetailSeq) {
-        if (det.matter?.bucket === 'archived') {
-          botState.completedOpen = true;
-        }
         return;
       }
     }
@@ -7474,13 +10373,39 @@ async function handleBotCommand(cmd, key, el) {
     } catch {}
     return;
   }
+  if (cmd === 'botmobswitcher') {
+    botState.mobileMoreOpen = false;
+    botState.mobileRailOpen = false;
+    botState.mobileSwitcherOpen = !botState.mobileSwitcherOpen;
+    if (typeof render === 'function') render();
+    return;
+  }
+  if (cmd === 'botmobmore') {
+    botState.mobileSwitcherOpen = false;
+    botState.mobileRailOpen = false;
+    botState.mobileMoreOpen = !botState.mobileMoreOpen;
+    if (typeof render === 'function') render();
+    return;
+  }
+  if (cmd === 'botmobsheetclose') {
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
+    if (typeof render === 'function') render();
+    return;
+  }
   if (cmd === 'botselectmember') {
-    await _selectBotMember(key, { focusInput: true });
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
+    await _selectBotMember(key, { focusInput: !(_botIsNarrow()) });
     return;
   }
   if (cmd === 'botgrouptoggleoverview') {
+    const wasOffBotPage = typeof page !== 'undefined' && page !== 'bot' && page !== 'today';
+    _ensureBotPageForRailAction();
     botState.mobileRailOpen = false;
-    if (botState.rightMode === 'overview') {
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
+    if (!wasOffBotPage && botState.rightMode === 'overview') {
       botState.rightMode = 'chat';
       await ensureBotThread(false, botState.activeBotId || 'master');
     } else {
@@ -7515,6 +10440,9 @@ async function handleBotCommand(cmd, key, el) {
     return;
   }
   if (cmd === 'botgroupopenmodal') {
+    _ensureBotPageForRailAction();
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
     const usedCount = _getBotGroupMembers().filter(b => !b.is_master).length;
     const avatar = BOT_CLOSEUP_SHAPES[usedCount % BOT_CLOSEUP_SHAPES.length];
     botState.editingBotId = '';
@@ -7533,10 +10461,16 @@ async function handleBotCommand(cmd, key, el) {
   }
   if (cmd === 'botgrouprename') {
     const target = _getBotGroupMembers().find(member => member.id === key);
-    if (target) _openBotProfileModal(target.id);
+    if (!target) return;
+    const hadMobileSheet = botState.mobileSwitcherOpen || botState.mobileMoreOpen;
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
+    if (hadMobileSheet && typeof render === 'function') render();
+    _openBotProfileModal(target.id);
     return;
   }
   if (cmd === 'botgroupeditmodal') {
+    _ensureBotPageForRailAction();
     const bid = String(key || botState.activeBotId || '').trim();
     const target = _getBotGroupMembers().find(m => m.id === bid);
     if (!target) return;
@@ -7683,40 +10617,6 @@ async function handleBotCommand(cmd, key, el) {
     }
     return;
   }
-  if (cmd === 'botgrouptogglectxmode') {
-    const bid = String(key || botState.activeBotId || '').trim();
-    const target = _getBotGroupMembers().find(m => m.id === bid);
-    if (!target || target.is_master) return;
-    const nextMode = target.ctx_mode === 'rw' ? 'ro' : 'rw';
-    try {
-      const res = await api(`/api/bot/group/members/${encodeURIComponent(bid)}`, { ctx_mode: nextMode }, { method: 'PATCH' });
-      if (res?.bot_group) _applyBotGroupUpdate(res.bot_group);
-      if (typeof toast === 'function') toast(nextMode === 'rw' ? '已开启每轮自动提炼回写共享层' : '已切换为仅只读共享层');
-      _refreshBotProfileModalContext();
-      if (typeof render === 'function') render();
-    } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '切换同步策略失败');
-    }
-    return;
-  }
-  if (cmd === 'botgroupaddprivate') {
-    const bid = String(key || botState.activeBotId || 'master').trim() || 'master';
-    const inp = document.getElementById('botPrivateCtxInput');
-    const txt = String(inp ? inp.value : botState.privateCtxInput).trim();
-    if (!txt) return;
-    try {
-      const res = await api(`/api/bot/group/members/${encodeURIComponent(bid)}/private-context`, { text: txt, kind: 'manual', update_focus: bid !== 'master' });
-      if (res?.bot_group && botState.workspace) botState.workspace.bot_group = res.bot_group;
-      botState.privateCtxInput = '';
-      if (inp) inp.value = '';
-      if (typeof toast === 'function') toast('已加入本 Bot P0 高优上下文');
-      _refreshBotProfileModalContext();
-      if (typeof render === 'function') render();
-    } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '保存 P0 上下文失败');
-    }
-    return;
-  }
   if (cmd === 'botgroupdelprivate') {
     const bid = String(el?.dataset?.bot || botState.activeBotId || 'master').trim() || 'master';
     const eid = String(key || '').trim();
@@ -7724,51 +10624,20 @@ async function handleBotCommand(cmd, key, el) {
     try {
       const res = await api(`/api/bot/group/members/${encodeURIComponent(bid)}/private-context/${encodeURIComponent(eid)}`, undefined, { method: 'DELETE' });
       if (res?.bot_group && botState.workspace) botState.workspace.bot_group = res.bot_group;
-      _refreshBotProfileModalContext();
       if (typeof render === 'function') render();
     } catch (err) {
       if (typeof toast === 'function') toast(err?.message || '删除 P0 上下文失败');
     }
     return;
   }
-  if (cmd === 'botgroupaddshared') {
-    const bid = String(key || botState.activeBotId || 'master').trim() || 'master';
-    const inp = document.getElementById('botSharedCtxInput');
-    const txt = String(inp ? inp.value : botState.sharedCtxInput).trim();
-    if (!txt) return;
-    const bm = _getBotGroupMembers().find(m => m.id === bid);
-    try {
-      const res = await api('/api/bot/group/shared-memory', { bot_id: bid, line: bm?.line || '', summary: txt, pinned: true });
-      if (res?.bot_group && botState.workspace) botState.workspace.bot_group = res.bot_group;
-      botState.sharedCtxInput = '';
-      if (inp) inp.value = '';
-      if (typeof toast === 'function') toast('已写入全组共享上下文');
-      _refreshBotProfileModalContext();
-      if (typeof render === 'function') render();
-    } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '写入共享上下文失败');
-    }
-    return;
-  }
-  if (cmd === 'botgroupdelshared') {
-    const smId = String(key || '').trim();
-    if (!smId) return;
-    try {
-      const res = await api(`/api/bot/group/shared-memory/${encodeURIComponent(smId)}`, undefined, { method: 'DELETE' });
-      if (res?.bot_group && botState.workspace) botState.workspace.bot_group = res.bot_group;
-      _refreshBotProfileModalContext();
-      if (typeof render === 'function') render();
-    } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '删除共享记忆失败');
-    }
-    return;
-  }
+
   if (cmd === 'botv4tab') {
     const nextTab = String(key || 'all');
     if (nextTab === 'info' && botState.tab !== 'info') {
       botState._prevMainTab = botState.tab || 'all';
       botState._prevMainSub = botState.sub || 'all';
     } else if (nextTab !== 'info') {
+      if (typeof setBotRecentSessionsOpen === 'function') setBotRecentSessionsOpen(false);
       botState._prevMainTab = nextTab;
       botState._prevMainSub = 'all';
     }
@@ -7780,11 +10649,16 @@ async function handleBotCommand(cmd, key, el) {
   if (cmd === 'botv4filterreset') {
     if (typeof closeApPicker === 'function') closeApPicker();
     if (typeof hideApPreviewCard === 'function') hideApPreviewCard();
+    const wasRecent = Boolean(typeof taskHistoryOpen !== 'undefined' && taskHistoryOpen);
+    if (typeof setBotRecentSessionsOpen === 'function') setBotRecentSessionsOpen(false);
     botState.tab = 'all';
     botState.sub = 'all';
     botState._prevMainTab = 'all';
     botState._prevMainSub = 'all';
+    if (wasRecent && typeof render === 'function') render();
     await loadBotWorkspace(true, { keepSelection: true });
+    const listEl = document.getElementById('botTaskList');
+    if (listEl) listEl.scrollTop = 0;
     return;
   }
   if (cmd === 'botv4toggleinbox') {
@@ -7820,14 +10694,23 @@ async function handleBotCommand(cmd, key, el) {
     }
     if (typeof closeApPicker === 'function') closeApPicker();
     const counts = botState.workspace?.counts || {};
+    const isRecentOpen = Boolean(typeof taskHistoryOpen !== 'undefined' && taskHistoryOpen) && botState.tab !== 'info';
     const curTab = botState.tab === 'info' ? '' : String(botState.tab || 'all');
     const curSub = botState.tab === 'info' ? '' : String(botState.sub || 'all');
     const { primaryOpts, subCandidates } = _buildBotFilterMenuOptions(counts, curTab, curSub);
+    const activeBot = _getActiveBotMember();
+    const hasSubBots = _getBotGroupMembers().some(b => !b.is_master);
+    const filterByBotLine = hasSubBots && botState.rightScope === 'current' && activeBot && !activeBot.is_master && Boolean(activeBot.line);
+    const recentCount = typeof collectRecentSessionItems === 'function'
+      ? collectRecentSessionItems({ scopeLine: botState.line, botLine: filterByBotLine ? activeBot.line : '' }).all.length
+      : 0;
     const checkSvg = (typeof ICONS !== 'undefined' && ICONS.check) ? ICONS.check : '✓';
     const renderFilterOpt = opt => {
-      const isSel = opt.sub === 'all'
-        ? (curTab === opt.tab && (!curSub || curSub === 'all'))
-        : (curSub === opt.sub);
+      const isSel = opt.tab === 'recent'
+        ? isRecentOpen
+        : (!isRecentOpen && (opt.sub === 'all'
+          ? (curTab === opt.tab && (!curSub || curSub === 'all'))
+          : (curSub === opt.sub)));
       const toneCls = opt.tone ? ` tone-${opt.tone}` : '';
       return `<button type="button" class="ap-popover-opt${toneCls}${isSel ? ' is-selected is-highlighted' : ''}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-filter-tab="${_botEsc(opt.tab)}" data-filter-sub="${_botEsc(opt.sub)}">
         <span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${_botEsc(opt.label)}</span><span class="ap-opt-badge tone-neutral">${opt.count}</span></span></span>
@@ -7837,14 +10720,15 @@ async function handleBotCommand(cmd, key, el) {
     const subBlockHtml = subCandidates.length
       ? `<div class="ap-popover-sep" role="separator"></div>${subCandidates.map(renderFilterOpt).join('')}`
       : '';
+    const recentBlockHtml = `<div class="ap-popover-sep" role="separator"></div>${renderFilterOpt({ tab: 'recent', sub: 'all', label: '最近会话', count: recentCount, tone: '' })}`;
     const dark = typeof isPickerDarkContext === 'function' ? isPickerDarkContext(el) : true;
     const pop = document.createElement('div');
     pop.id = 'apPopover';
     pop.className = `ap-popover ${dark ? 'is-dark' : 'is-light'} is-dense bot-v4-filter-pop`;
     pop.setAttribute('role', 'listbox');
-    pop.setAttribute('aria-label', '筛选事项');
+    pop.setAttribute('aria-label', '筛选任务');
     pop.dataset.botV4Filter = '1';
-    pop.innerHTML = `<div class="ap-popover-head">筛选事项</div><div class="ap-popover-list">${primaryOpts.map(renderFilterOpt).join('')}${subBlockHtml}</div>`;
+    pop.innerHTML = `<div class="ap-popover-head">筛选任务</div><div class="ap-popover-list">${primaryOpts.map(renderFilterOpt).join('')}${subBlockHtml}${recentBlockHtml}</div>`;
     const mountHost = el.closest('dialog') || document.body;
     mountHost.appendChild(pop);
     el.setAttribute('aria-expanded', 'true');
@@ -7856,10 +10740,37 @@ async function handleBotCommand(cmd, key, el) {
       if (!opt) return;
       ev.preventDefault();
       ev.stopPropagation();
-      const nextTab = String(opt.dataset.filterTab || 'all');
-      const nextSub = String(opt.dataset.filterSub || 'all');
+      const wasSelected = opt.getAttribute('aria-selected') === 'true';
+      let nextTab = String(opt.dataset.filterTab || 'all');
+      let nextSub = String(opt.dataset.filterSub || 'all');
+      if (wasSelected && (nextTab !== 'all' || (nextSub && nextSub !== 'all'))) {
+        nextTab = 'all';
+        nextSub = 'all';
+      }
       if (typeof closeApPicker === 'function') closeApPicker();
       else pop.remove();
+      if (nextTab === 'recent') {
+        if (typeof setBotRecentSessionsOpen === 'function') setBotRecentSessionsOpen(true);
+        const needReload = botState.tab !== 'all' || (Boolean(botState.sub) && botState.sub !== 'all');
+        botState.tab = 'all';
+        botState.sub = 'all';
+        botState._prevMainTab = 'all';
+        botState._prevMainSub = 'all';
+        if (botState.searchOpen && botState.query) {
+          botState.searchOpen = false;
+          botState.query = '';
+          botState.searchFilter = 'all';
+          botState.searchCursor = -1;
+          botState.searchLoading = false;
+        }
+        if (needReload) await loadBotWorkspace(true, { keepSelection: true });
+        else if (typeof render === 'function') render();
+        const listEl = document.getElementById('botTaskList');
+        if (listEl) listEl.scrollTop = 0;
+        return;
+      }
+      const wasRecent = Boolean(typeof taskHistoryOpen !== 'undefined' && taskHistoryOpen);
+      if (typeof setBotRecentSessionsOpen === 'function') setBotRecentSessionsOpen(false);
       botState.tab = nextTab;
       botState.sub = nextSub;
       botState._prevMainTab = nextTab;
@@ -7871,6 +10782,7 @@ async function handleBotCommand(cmd, key, el) {
         botState.searchCursor = -1;
         botState.searchLoading = false;
       }
+      if (wasRecent && typeof render === 'function') render();
       await loadBotWorkspace(true, { keepSelection: true });
     });
     return;
@@ -7962,6 +10874,8 @@ async function handleBotCommand(cmd, key, el) {
       botState.pendingRouteChoice = null;
     }
     botState.mobileRailOpen = false;
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
     botState.rightMode = 'chat';
     botState.selectedMatterId = '';
     botState.selectedNodeId = '';
@@ -8044,11 +10958,17 @@ async function handleBotCommand(cmd, key, el) {
     setTimeout(() => document.getElementById('agentInput')?.focus({ preventScroll: true }), 20);
     return true;
   }
-  if (cmd === 'botackallverify') {
+  if (cmd === 'botackallverify' || cmd === 'botackallrecent') {
+    const verify = cmd === 'botackallverify';
     try {
-      const res = await api('/api/bot/v4/verify/ack-all', { line: botState.line || '', scope: 'verify' });
-      if (typeof toast === 'function') toast(`已一键验收通过 ${Number(res?.acked || 0)} 项交付`);
-      if (botState.activeDetail?.matter?.sub_bucket === 'verify') {
+      const revisions = JSON.parse(el?.dataset.revisions || '{}');
+      if (!Object.keys(revisions).length) return;
+      const res = await api('/api/bot/v4/verify/ack-all', {
+        line: botState.line || '', scope: verify ? 'verify' : 'recent_done', revisions,
+      });
+      const count = Number(res?.acked || 0);
+      if (typeof toast === 'function') toast(verify ? `已验收 ${count} 项交付` : `已归档 ${count} 项近期完成`);
+      if (res?.acked_ids?.includes(botState.activeDetail?.matter?.id)) {
         botState.selectedMatterId = '';
         botState.activeDetail = null;
         botState.rightMode = 'chat';
@@ -8056,27 +10976,13 @@ async function handleBotCommand(cmd, key, el) {
       await loadBotWorkspace(true);
       if (typeof refresh === 'function') await refresh(true);
     } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '批量验收失败');
-    }
-    return;
-  }
-  if (cmd === 'botackallrecent') {
-    try {
-      const res = await api('/api/bot/v4/verify/ack-all', { line: botState.line || '', scope: 'recent_done' });
-      if (typeof toast === 'function') toast(`已归档 ${Number(res?.acked || 0)} 项近期交付`);
-      if (botState.activeDetail?.matter?.sub_bucket === 'recent_done') {
-        botState.selectedMatterId = '';
-        botState.activeDetail = null;
-        botState.rightMode = 'chat';
-      }
-      await loadBotWorkspace(true);
-      if (typeof refresh === 'function') await refresh(true);
-    } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '批量归档失败');
+      if (typeof toast === 'function') toast(err?.message || (verify ? '批量验收失败' : '批量归档失败'));
     }
     return;
   }
   if (cmd === 'botmobrail') {
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
     botState.mobileRailOpen = !botState.mobileRailOpen;
     if (typeof render === 'function') render();
     return;
@@ -8088,23 +10994,145 @@ async function handleBotCommand(cmd, key, el) {
   }
   if (cmd === 'botopenrules') {
     if (typeof closeAgentPlusMenu === 'function') closeAgentPlusMenu();
+    const dlg = typeof document !== 'undefined' ? document.getElementById('modal') : null;
+    if (dlg?.open && typeof close === 'function') close();
+    const targetBid = String(el?.dataset?.bot || '').trim();
+    if (targetBid && targetBid !== botState.activeBotId) {
+      botState.activeBotId = targetBid;
+    }
+    const wantTab = String(key || '').trim();
+    if (botState.rightMode !== 'rules') {
+      botState.rulesQuickInput = null;
+      botState.routingCorrectionForm = null;
+    }
+    if (wantTab === 'bot' || wantTab === 'global') {
+      botState.rulesTab = wantTab;
+    } else if (botState.rightMode !== 'rules') {
+      botState.rulesTab = 'bot';
+    }
     botState.rightMode = 'rules';
     botState.mobileRailOpen = false;
+    botState.mobileSwitcherOpen = false;
+    botState.mobileMoreOpen = false;
     _botCloseStreams();
     await loadBotWorkspace(true);
     if (typeof render === 'function') render();
     return;
   }
+  if (cmd === 'botrulestab') {
+    const nextTab = String(key || '').trim() === 'global' ? 'global' : 'bot';
+    if (botState.rulesTab !== nextTab) {
+      botState.rulesTab = nextTab;
+      botState.newHabitOpen = false;
+      botState.newHabitForm = null;
+      botState.editingHabitId = '';
+      botState.editingHabitForm = null;
+      botState.revokingHabitId = '';
+      botState.routingCorrectionForm = null;
+      botState.rulesQuickInput = null;
+      if (typeof render === 'function') render();
+    }
+    return;
+  }
+  if (cmd === 'botmemfold') {
+    botState.botMemoryFoldOpen = !botState.botMemoryFoldOpen;
+    if (typeof render === 'function') render();
+    return;
+  }
+  if (cmd === 'bottasktipsfold') {
+    botState.taskTipsFoldOpen = !botState.taskTipsFoldOpen;
+    if (typeof render === 'function') render();
+    return;
+  }
+  if (cmd === 'botroutingrulesfold') {
+    botState.routingRulesExpanded = !botState.routingRulesExpanded;
+    if (!botState.routingRulesExpanded) botState.routingCorrectionForm = null;
+    render();
+    return;
+  }
+  if (cmd === 'bottasktipdetail') {
+    const id = el?.dataset?.id || '';
+    botState.expandedTaskTipId = botState.expandedTaskTipId === id ? '' : id;
+    render();
+    return;
+  }
+  if (cmd === 'botroutecorredit') {
+    const correction = botState.workspace?.routing_corrections?.find(rc => rc.id === el?.dataset?.id);
+    if (!correction) return;
+    const terms = [...new Set([...(correction.terms || []), ...(correction.editable_terms || [])])];
+    botState.routingCorrectionForm = {
+      id: correction.id, toLine: correction.to_line, revision: correction.revision ?? 0,
+      originalTerms: terms, terms, pending: false,
+    };
+    render();
+    document.querySelector('.bot-routing-editor [data-route-term]')?.focus();
+    return;
+  }
+  if (cmd === 'botroutecorrcancel') {
+    const id = botState.routingCorrectionForm?.id;
+    botState.routingCorrectionForm = null;
+    render();
+    Array.from(document.querySelectorAll('[data-cmd="botroutecorredit"]')).find(btn => btn.dataset.id === id)?.focus();
+    return;
+  }
+  if (cmd === 'botroutecorrsave') {
+    const form = botState.routingCorrectionForm;
+    if (!form || form.pending || !form.terms.length) return;
+    form.pending = true;
+    el.disabled = true;
+    try {
+      await api(`/api/bot/routing-corrections/${encodeURIComponent(form.id)}`, {
+        to_line: form.toLine, terms: form.terms, revision: form.revision,
+      }, { method: 'PATCH' });
+      if (botState.routingCorrectionForm === form) botState.routingCorrectionForm = null;
+      toast('已更新项目纠偏');
+      await loadBotWorkspace(true);
+    } catch (err) {
+      toast(err?.message || '保存项目纠偏失败');
+    } finally {
+      form.pending = false;
+      render();
+    }
+    return;
+  }
+  if (cmd === 'botroutecorrdel') {
+    const cid = String(el?.dataset?.id || key || '').trim();
+    if (!cid) return;
+    try {
+      const result = await api(`/api/bot/routing-corrections/${encodeURIComponent(cid)}`, undefined, { method: 'DELETE' });
+      if (botState.routingCorrectionForm?.id === cid) botState.routingCorrectionForm = null;
+      if (typeof toast === 'function') toast(result.deleted ? '已移除该条项目路由纠偏' : '该条项目路由纠偏已不存在');
+      await loadBotWorkspace(true);
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '移除路由纠偏失败');
+    }
+    return;
+  }
+  if (cmd === 'bottasktipdisable') {
+    const tid = String(el?.dataset?.id || key || '').trim();
+    if (!tid) return;
+    try {
+      await api(`/api/bot/task-tips/${encodeURIComponent(tid)}/disable`, {});
+      if (typeof toast === 'function') toast('已停用该条返工检查项');
+      await loadBotWorkspace(true);
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '停用检查项失败');
+    }
+    return;
+  }
   if (cmd === 'bottogglegrp') {
     const gid = String(key || '').trim();
     if (!gid || gid === 'digest') return;
-    botState.collapsedGroups[gid] = !botState.collapsedGroups[gid];
+    if (botState.collapsedGroups[gid]) delete botState.collapsedGroups[gid];
+    else botState.collapsedGroups[gid] = true;
+    _writeBotRailGroupPrefs();
     if (typeof render === 'function') render();
     return;
   }
   if (cmd === 'bottogglecompleted') {
     botState.completedOpen = !botState.completedOpen;
     if (!botState.completedOpen) botState.completedShowAll = false;
+    _writeBotRailGroupPrefs();
     if (typeof render === 'function') render();
     return;
   }
@@ -8231,7 +11259,12 @@ async function handleBotCommand(cmd, key, el) {
       const lid = String(ln.id || '');
       const lname = String(ln.name || lid);
       const isSel = lid === curLine;
+      const icoKey = _botWorklineIconKey(ln);
+      const leadHtml = (typeof apLeadHtml === 'function')
+        ? apLeadHtml(icoKey, '', '')
+        : ((typeof ICONS !== 'undefined' && ICONS[icoKey]) ? `<span class="ap-opt-lead">${ICONS[icoKey]}</span>` : '');
       return `<button type="button" class="ap-popover-opt${isSel ? ' is-selected is-highlighted' : ''}" role="option" aria-selected="${isSel ? 'true' : 'false'}" data-value="${_botEsc(lid)}">
+        ${leadHtml}
         <span class="ap-opt-main"><span class="ap-opt-top"><span class="ap-opt-title">${_botEsc(lname)}</span></span></span>
         <span class="ap-opt-check" aria-hidden="true">${isSel ? checkSvg : ''}</span>
       </button>`;
@@ -8333,14 +11366,14 @@ async function handleBotCommand(cmd, key, el) {
         if (!isCurrent() || seq !== _botDetailSeq) return;
       }
       if (!found || !found.matter) {
-        toast('当前工作线没有这项任务的事项，可打开完整会话');
+        toast('当前工作线未找到该任务卡片，可打开完整会话');
         return;
       }
       const detail = await loadBotMatterDetail(found.matter.id, found.nodeId || '', true, {
         acceptDetail: det => isCurrent() && ['todo', 'tracking', 'info', 'archived'].includes(det?.matter?.bucket),
       });
       if (!detail) {
-        if (isCurrent() && seq + 1 === _botDetailSeq) toast('事项暂不可用，可打开完整会话');
+        if (isCurrent() && seq + 1 === _botDetailSeq) toast('任务暂不可用，可打开完整会话');
         return;
       }
       if (detail.matter.bucket === 'archived') {
@@ -8366,15 +11399,46 @@ async function handleBotCommand(cmd, key, el) {
           botState.sub = 'all';
           botState._prevMainSub = 'all';
         }
-        botState.collapsedGroups[detail.matter.sub_bucket] = false;
+        botState.collapsedGroups[detail.matter.sub_bucket === 'verify' ? 'recent_done' : detail.matter.sub_bucket] = false;
       }
       botState.query = '';
       botState.searchOpen = false;
       botState.mobileRailOpen = false;
       await loadBotWorkspace(true, { keepSelection: true });
     } catch (err) {
-      if (isCurrent() && seq === _botDetailSeq) toast(err?.message || '加载事项失败');
+      if (isCurrent() && seq === _botDetailSeq) toast(err?.message || '加载任务失败');
     }
+    return;
+  }
+  if (cmd === 'botquickpulse') {
+    const pulseTxt = String(el?.dataset?.pulse || key || '').trim();
+    if (!pulseTxt || typeof sendAgentMessage !== 'function') return;
+    await sendAgentMessage(pulseTxt, { isBot: true, instantPulse: true });
+    return;
+  }
+  if (cmd === 'botpulseescalate') {
+    const escPrompt = String(el?.dataset?.prompt || '').trim();
+    if (!escPrompt || typeof dispatchNewSessionTask !== 'function') return;
+    await dispatchNewSessionTask(escPrompt, { isBot: true });
+    return;
+  }
+  if (cmd === 'botpulseline') {
+    const targetLid = String(el?.dataset?.line || key || '').trim();
+    if (!targetLid) return;
+    botState.line = targetLid;
+    botState.completedShowAll = false;
+    botState.softLinePrefDismissed = false;
+    const curActiveBot = _getActiveBotMember();
+    const curBoundLine = (curActiveBot && !curActiveBot.is_master && curActiveBot.line) ? String(curActiveBot.line).trim() : '';
+    botState.dispatchLine = curBoundLine || targetLid;
+    _botSaveMemberViewPref(botState.activeBotId);
+    const pickerEl = document.getElementById('botV4LinePicker');
+    if (pickerEl) {
+      pickerEl.value = targetLid;
+      if (typeof syncApPickerButton === 'function') syncApPickerButton(pickerEl);
+    }
+    await loadBotWorkspace(true, { keepSelection: true });
+    if (typeof toast === 'function') toast(`已聚焦项目「${_botLineNameById(targetLid) || targetLid}」`);
     return;
   }
   if (cmd === 'botselectmatter') {
@@ -8401,11 +11465,59 @@ async function handleBotCommand(cmd, key, el) {
     botState.mobileRailOpen = false;
     botState.selectedTaskId = '';
     botState.dagComposerTarget = 'node';
+    if (mat && mat.sub_bucket === 'recent_done') {
+      mat.is_seen = true;
+      const fpSel = String(mat.source_fingerprint || '');
+      if (fpSel.startsWith('task:')) {
+        const tidSel = fpSel.slice(5).trim();
+        if (tidSel && typeof autoAckDeliveredTask === 'function') {
+          autoAckDeliveredTask(tidSel);
+        }
+      }
+    }
     _freezeExpandedMatterBeforeSwitch(botState.selectedMatterId);
     if (hasTree) {
       botState.expandedMatterTrees[mid] = true;
     }
     await loadBotMatterDetail(mid, '', false);
+    return;
+  }
+  if (cmd === 'bottogglepin') {
+    if (typeof closeItemMenu === 'function') closeItemMenu();
+    if (typeof hideApTooltip === 'function') hideApTooltip();
+    if (typeof hideApPreviewCard === 'function') hideApPreviewCard();
+    const mid = String(key || el?.dataset?.matter || '').trim();
+    if (!mid) return;
+    const mat = _findBotMatterById(mid);
+    const willPin = !(Number(mat?.pinned_at || 0) > 0);
+    const optimisticTs = willPin ? Math.floor(Date.now() / 1000) : 0;
+    _applyBotMatterPinnedAtLocal(mid, optimisticTs);
+    if (willPin && botState.collapsedGroups?.pinned) {
+      botState.collapsedGroups.pinned = false;
+    }
+    if (typeof render === 'function') render();
+    try {
+      const res = await api('/api/pin', { kind: 'matter', id: mid, pinned: willPin });
+      if (res?.state && typeof data !== 'undefined') data = res.state;
+      _applyBotMatterPinnedAtLocal(mid, Number(res?.pinned_at || 0));
+      if (typeof render === 'function') render();
+      loadBotWorkspace(true, { quiet: true, keepSelection: true });
+      if (typeof toast === 'function') toast(willPin ? '已置顶任务' : '已取消置顶');
+    } catch (err) {
+      _applyBotMatterPinnedAtLocal(mid, willPin ? 0 : (Number(mat?.pinned_at || 0) || Math.floor(Date.now() / 1000)));
+      if (typeof render === 'function') render();
+      if (typeof toast === 'function') toast(err?.message || '置顶操作失败');
+    }
+    return;
+  }
+  if (cmd === 'botcopymattertitle') {
+    if (typeof closeItemMenu === 'function') closeItemMenu();
+    const mid = String(key || '').trim();
+    const mat = _findBotMatterById(mid);
+    const txt = String(mat ? _botMatterDisplayTitle(mat) : '').trim();
+    if (!txt) return;
+    try { await navigator.clipboard.writeText(txt); } catch (_) {}
+    if (typeof toast === 'function') toast('已复制标题');
     return;
   }
   if (cmd === 'botselectnode') {
@@ -8630,7 +11742,7 @@ async function handleBotCommand(cmd, key, el) {
     }
     return;
   }
-  if (cmd === 'botmatteract') {
+  if (cmd === 'botmatteract' || cmd === 'botrowquickverify') {
     const mid = el?.dataset?.matter || botState.selectedMatterId;
     const action = el?.dataset?.action || '';
     const rev = Number(el?.dataset?.rev || 0) || undefined;
@@ -8646,12 +11758,20 @@ async function handleBotCommand(cmd, key, el) {
     }
     try {
       const payload = { action, revision: rev };
+      if (action === 'assign_research') {
+        const picker = el.closest('.bot-action-row')?.querySelector('[name="research_line"]');
+        if (picker && !picker.value && picker.options.length > 1) {
+          picker.closest('.select-pill')?.querySelector('[data-picker-trigger]')?.click();
+          return;
+        }
+        if (picker && picker.value !== 'evidence-only') payload.research_line = picker.value;
+      }
       if (el?.dataset?.cand) payload.candidate_id = el.dataset.cand;
       if (el?.dataset?.task) payload.task_id = el.dataset.task;
       if (el?.dataset?.ver) payload.version = Number(el.dataset.ver);
       if (el?.dataset?.draft) payload.draft_body = el.dataset.draft;
       await api(`/api/bot/matters/${encodeURIComponent(mid)}/action`, payload);
-      if (action === 'ignore' || action === 'dismiss') {
+      if (action === 'ignore' || action === 'dismiss' || action === 'mark_done') {
         botState.ignoreNoteMatterId = '';
         botState.ignoreNoteText = '';
         botState.ignoreNotePreset = '';
@@ -8663,19 +11783,32 @@ async function handleBotCommand(cmd, key, el) {
             ? '已重新入队执行'
             : (action === 'accept'
               ? '已验收并移入「已完成」'
-              : (action === 'archive'
-                ? '已移入「已完成」'
-                : (action === 'ignore' || action === 'dismiss'
-                  ? '已忽略并归档'
-                  : (action === 'snooze'
-                    ? '已暂时挂起，移入信息摘要'
-                    : (action === 'restore_matter'
-                      ? '已恢复至「待处理」'
-                      : (action === 'reopen_verify' ? '已移入「待处理 → 待验收」' : '已处理')))))));
+              : (action === 'mark_done'
+                ? '已标记完成并移入「已完成」'
+                : (action === 'archive'
+                  ? '已移入「已完成」'
+                  : (action === 'ignore' || action === 'dismiss'
+                    ? '已忽略并归档'
+                    : (action === 'snooze'
+                      ? '已暂时挂起，移入信息摘要'
+                      : (action === 'restore_matter'
+                        ? '已恢复至「待处理」'
+                        : (action === 'reopen_verify' ? '已移入「待处理 → 待验收」' : '已处理'))))))));
         toast(msg);
       }
-      if (action === 'accept' || action === 'archive' || action === 'ignore' || action === 'dismiss' || action === 'snooze' || action === 'send_feishu') {
-        await loadBotWorkspace(true, { activeOnly: true });
+      const isInlineRowAct = String(el?.dataset?.inline || '') === '1';
+      if (action === 'accept' || action === 'archive' || action === 'mark_done' || action === 'ignore' || action === 'dismiss' || action === 'snooze' || action === 'send_feishu') {
+        const wasViewingMid = botState.selectedMatterId === mid;
+        await loadBotWorkspace(true, { activeOnly: true, keepSelection: isInlineRowAct && !wasViewingMid });
+        if (wasViewingMid && botState.rightMode === 'task') {
+          await loadBotMatterDetail(mid, '', true);
+        }
+        if (action === 'accept' || action === 'mark_done' || action === 'archive') {
+          if (typeof refresh === 'function') await refresh(true);
+          if (botState.rightMode === 'goal' && typeof botGoalsState !== 'undefined' && botGoalsState.activeGoalId && typeof loadBotGoalDetail === 'function') {
+            await loadBotGoalDetail(botGoalsState.activeGoalId, { silent: true });
+          }
+        }
       } else {
         if (action === 'reopen_verify' || action === 'restore_matter') {
           if (botState.tab !== 'all' && botState.tab !== 'todo') {
@@ -8684,8 +11817,9 @@ async function handleBotCommand(cmd, key, el) {
           }
           botState.sub = 'all';
           botState._prevMainSub = 'all';
-          if (action === 'reopen_verify') botState.collapsedGroups.verify = false;
-          if (action === 'restore_matter') botState.collapsedGroups.decision = false;
+          if (action === 'reopen_verify') delete botState.collapsedGroups.recent_done;
+          if (action === 'restore_matter') delete botState.collapsedGroups.decision;
+          _writeBotRailGroupPrefs();
         }
         await loadBotWorkspace(true, { keepSelection: true });
         if (botState.selectedMatterId === mid) {
@@ -8758,17 +11892,27 @@ async function handleBotCommand(cmd, key, el) {
     return;
   }
   if (cmd === 'bothabitnew') {
-    if (botState.newHabitOpen) {
+    const quickInput = _botRulesQuickInput();
+    if (quickInput.pending || quickInput.draft?.saving) return;
+    const reqKind = String(el?.dataset?.kind || '').trim();
+    const activeBot = _getActiveBotMember();
+    const activeBid = String(activeBot?.id || 'master').trim() || 'master';
+    const isGlobalTab = botState.rulesTab === 'global';
+    const defaultKind = reqKind || (isGlobalTab ? 'filter' : 'tone');
+    const isSameToggle = botState.newHabitOpen && (!reqKind || botState.newHabitForm?.kind === reqKind);
+    if (isSameToggle) {
       botState.newHabitOpen = false;
       botState.newHabitForm = null;
     } else {
+      quickInput.draft = null;
       botState.editingHabitId = '';
       botState.editingHabitForm = null;
       botState.revokingHabitId = '';
       botState.newHabitOpen = true;
       botState.newHabitForm = {
-        kind: 'filter',
-        line: botState.line || '',
+        kind: defaultKind,
+        bot_id: defaultKind === 'tone' && !isGlobalTab ? activeBid : '',
+        line: (!isGlobalTab && activeBot?.line) ? activeBot.line : (botState.line || ''),
         title: '',
         instruction_text: '',
         keywords: '',
@@ -8785,7 +11929,12 @@ async function handleBotCommand(cmd, key, el) {
     _botSyncActiveHabitFormFromDom();
     const form = botState.editingHabitId ? botState.editingHabitForm : botState.newHabitForm;
     if (!form) return;
-    form.kind = String(key || 'filter');
+    const nextKind = String(key || 'tone');
+    form.kind = nextKind;
+    if (!botState.editingHabitId && !form._manualBotScope) {
+      const activeBid = String(_getActiveBotMember()?.id || 'master').trim() || 'master';
+      form.bot_id = (nextKind === 'tone' && botState.rulesTab !== 'global') ? activeBid : '';
+    }
     if (typeof render === 'function') render();
     return;
   }
@@ -8818,6 +11967,7 @@ async function handleBotCommand(cmd, key, el) {
     const payload = {
       kind,
       line: String(form.line || ''),
+      bot_id: String(form.bot_id || ''),
       title: title || instr.slice(0, 60),
       instruction_text: instr || title,
       match: kind === 'filter' ? { keywords: kws, action: form.action || 'mute', source: '', sender_kind: '' } : {},
@@ -8829,7 +11979,14 @@ async function handleBotCommand(cmd, key, el) {
       await api('/api/bot/habits', payload);
       botState.newHabitOpen = false;
       botState.newHabitForm = null;
-      if (typeof toast === 'function') toast('已保存新习惯并生效');
+      const isGlobalKind = !payload.bot_id && (payload.kind === 'filter' || payload.kind === 'routing');
+      if (isGlobalKind && botState.rulesTab !== 'global') {
+        botState.rulesTab = 'global';
+      } else if (!isGlobalKind && botState.rulesTab === 'global') {
+        botState.rulesTab = 'bot';
+        if (payload.bot_id) botState.activeBotId = payload.bot_id;
+      }
+      if (typeof toast === 'function') toast(isGlobalKind ? '已保存到全局规则并生效' : '已保存新习惯并生效');
       await loadBotWorkspace(true);
     } catch (err) {
       if (typeof toast === 'function') toast(err?.message || '创建规则失败');
@@ -8849,6 +12006,7 @@ async function handleBotCommand(cmd, key, el) {
     botState.editingHabitForm = {
       kind: hab.kind || 'filter',
       line: hab.line || '',
+      bot_id: String(hab.bot_id || ''),
       title: hab.title || '',
       instruction_text: hab.instruction_text || '',
       keywords: Array.isArray(hab.match?.keywords) ? hab.match.keywords.join(', ') : '',
@@ -8897,6 +12055,7 @@ async function handleBotCommand(cmd, key, el) {
       await api(`/api/bot/habits/${encodeURIComponent(hid)}`, {
         kind,
         line: String(form.line || ''),
+        bot_id: String(form.bot_id || ''),
         title: title || instr.slice(0, 60),
         instruction_text: instr || title,
         match: nextMatch,
@@ -8969,15 +12128,23 @@ async function handleBotCommand(cmd, key, el) {
     if (typeof render === 'function') render();
     return;
   }
+  if (cmd === 'botquickparse') {
+    await _previewBotRulesQuickInput();
+    return;
+  }
   if (cmd === 'botquickconfirm') {
-    const qd = botState.quickHabitDraft;
-    if (!qd || !qd.draft) return;
+    const input = _botRulesQuickInput();
+    const qd = input.draft;
+    if (!qd?.draft || qd.saving) return;
     const d = qd.draft;
+    qd.saving = true;
+    render();
     try {
       if (qd.mode === 'correct' && qd.matched_existing?.id) {
         await api(`/api/bot/habits/${encodeURIComponent(qd.matched_existing.id)}`, {
           kind: d.kind,
           line: d.line || '',
+          bot_id: d.bot_id ?? qd.matched_existing.bot_id ?? '',
           title: d.title,
           instruction_text: d.instruction_text,
           match: d.match || {},
@@ -8988,22 +12155,35 @@ async function handleBotCommand(cmd, key, el) {
         if (typeof toast === 'function') toast('已修正习惯并沉淀经验');
       } else {
         await api('/api/bot/habits', { ...d, record_revision: true });
-        if (typeof toast === 'function') toast('已保存新规则并生效');
+        const isGlobalKind = !d.bot_id && (d.kind === 'filter' || d.kind === 'routing');
+        const stillOnRulesScope = botState.rightMode === 'rules' && botState.rulesQuickInput === input;
+        if (stillOnRulesScope && isGlobalKind && botState.rulesTab !== 'global') {
+          botState.rulesTab = 'global';
+        } else if (stillOnRulesScope && !isGlobalKind && botState.rulesTab === 'global') {
+          botState.rulesTab = 'bot';
+          if (d.bot_id) botState.activeBotId = d.bot_id;
+        }
+        if (typeof toast === 'function') toast(isGlobalKind ? '已保存到全局规则并生效' : '已保存新习惯并生效');
       }
-      botState.quickHabitDraft = null;
+      input.draft = null;
       await loadBotWorkspace(true);
     } catch (err) {
-      if (typeof toast === 'function') toast(err?.message || '保存失败');
+      toast(err?.message || '保存失败');
+    } finally {
+      qd.saving = false;
+      render();
     }
     return;
   }
   if (cmd === 'botquickrefine') {
-    const qd = botState.quickHabitDraft;
-    if (!qd || !qd.draft) return;
+    const input = _botRulesQuickInput();
+    const qd = input.draft;
+    if (!qd?.draft || qd.saving) return;
     const d = qd.draft;
     const formObj = {
-      kind: d.kind || 'filter',
+      kind: d.kind || 'tone',
       line: d.line || '',
+      bot_id: String(d.bot_id || ''),
       title: d.title || '',
       instruction_text: d.instruction_text || '',
       keywords: Array.isArray(d.match?.keywords) ? d.match.keywords.join(', ') : '',
@@ -9013,6 +12193,12 @@ async function handleBotCommand(cmd, key, el) {
       const m = qd.matched_existing;
       botState.newHabitOpen = false;
       botState.newHabitForm = null;
+      if (m.bot_id || m.kind === 'tone') {
+        botState.rulesTab = 'bot';
+        if (m.bot_id) botState.activeBotId = m.bot_id;
+      } else {
+        botState.rulesTab = 'global';
+      }
       botState.editingHabitId = m.id;
       botState.editingHabitForm = {
         ...formObj,
@@ -9026,21 +12212,26 @@ async function handleBotCommand(cmd, key, el) {
       botState.newHabitOpen = true;
       botState.newHabitForm = formObj;
     }
-    botState.quickHabitDraft = null;
-    if (typeof render === 'function') render();
-    setTimeout(() => document.getElementById('botHabitTitleInput')?.focus(), 20);
+    input.draft = null;
+    render();
+    document.getElementById('botHabitTitleInput')?.focus();
     return;
   }
   if (cmd === 'botquicktogglecreate') {
-    if (botState.quickHabitDraft) {
-      botState.quickHabitDraft = { ...botState.quickHabitDraft, mode: 'create', matched_existing: null };
-      if (typeof render === 'function') render();
+    const input = _botRulesQuickInput();
+    if (input.draft && !input.draft.saving) {
+      input.draft = { ...input.draft, mode: 'create', matched_existing: null };
+      render();
     }
     return;
   }
   if (cmd === 'botquickcancel') {
-    botState.quickHabitDraft = null;
-    if (typeof render === 'function') render();
+    const input = _botRulesQuickInput();
+    if (input.draft?.saving) return;
+    if (input.draft && !input.value) input.value = input.draft.rawText;
+    input.draft = null;
+    render();
+    document.getElementById('botRulesQuickInput')?.focus();
     return;
   }
   if (cmd === 'botlessonsfold') {
@@ -9119,24 +12310,43 @@ async function handleBotCommand(cmd, key, el) {
   }
 }
 
-async function handleBotRulesQuickInput(rawText, opts = {}) {
-  const txt = String(rawText || '').trim();
-  if (!txt) return;
+async function _previewBotRulesQuickInput() {
+  const input = _botRulesQuickInput();
+  const txt = input.value.trim();
+  if (!txt || input.pending || input.draft?.saving) return;
+  const activeBot = _getActiveBotMember();
+  const isGlobal = botState.rulesTab === 'global';
+  const botId = isGlobal ? '' : (activeBot?.id || 'master');
+  const line = isGlobal ? '' : (activeBot?.line || botState.line || '');
+  input.pending = true;
+  input.draft = null;
+  render();
   try {
-    const res = await api('/api/bot/habits/parse', { text: txt, line: botState.line || '' });
-    botState.quickHabitDraft = { rawText: txt, ...res };
-    if (opts.inputEl) {
-      opts.inputEl.value = '';
-      if (typeof syncComposerTextareaHeight === 'function') {
-        syncComposerTextareaHeight(opts.inputEl, { keepScrollPinned: false });
-      }
+    const res = await api('/api/bot/habits/parse', { text: txt, line, bot_id: botId });
+    if (botState.rightMode !== 'rules' || botState.rulesQuickInput !== input || input.value.trim() !== txt) return;
+    if (!res?.draft) {
+      toast('请输入一条习惯或规则');
+      return;
     }
-    if (opts.scopeKey && typeof clearAgentComposerDraft === 'function') {
-      clearAgentComposerDraft(opts.scopeKey);
+    if (res.matched_existing && (
+      res.matched_existing.kind !== res.draft.kind ||
+      (res.matched_existing.bot_id || '') !== (res.draft.bot_id || '') ||
+      (res.matched_existing.line || '') !== (res.draft.line || '')
+    )) {
+      res.mode = 'create';
+      res.matched_existing = null;
     }
-    if (typeof render === 'function') render();
+    botState.newHabitOpen = false;
+    botState.newHabitForm = null;
+    input.draft = { rawText: txt, ...res };
+    input.value = '';
+    const field = document.getElementById('botRulesQuickInput');
+    if (field) field.value = '';
   } catch (err) {
-    if (typeof toast === 'function') toast(err?.message || '解析规则失败');
+    toast(err?.message || '解析规则失败');
+  } finally {
+    input.pending = false;
+    if (botState.rightMode === 'rules' && botState.rulesQuickInput === input) render();
   }
 }
 
@@ -9151,7 +12361,6 @@ if (typeof window !== 'undefined') {
   window.ensureBotThread = ensureBotThread;
   window.buildBotFocusedContextPayload = buildBotFocusedContextPayload;
   window.handleBotCommand = handleBotCommand;
-  window.handleBotRulesQuickInput = handleBotRulesQuickInput;
   window.postRenderBotWorkspace = postRenderBotWorkspace;
   window.tryPatchBotViewInPlace = tryPatchBotViewInPlace;
   window.buildBotLinePickerFooterHtml = buildBotLinePickerFooterHtml;
@@ -9164,4 +12373,6 @@ if (typeof window !== 'undefined') {
   window.setBotThinkingPhase = setBotThinkingPhase;
   window.clearBotThinkingState = clearBotThinkingState;
   window.isBotThinkingForCurrentView = isBotThinkingForCurrentView;
+  window._applyBotGroupUpdate = _applyBotGroupUpdate;
+  window.focusBotInlineOnboardingForDraft = focusBotInlineOnboardingForDraft;
 }

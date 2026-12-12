@@ -2653,10 +2653,38 @@ def _is_configurable_cli_agent(aid: str) -> bool:
     return clean in ("codex", "claude", "antigravity", "gemini") or (clean.startswith("cli:") and len(clean) > 4)
 
 
-def save_cli_settings(db, store_root: Path | str | None, data: dict) -> dict:
+def save_cli_settings(db, store_root: Path | str | None, data: dict, *, discovered_presets: list[dict] | None = None) -> dict:
     if not isinstance(data, dict):
         raise Problem("参数格式无效")
     cfg = _load_config(db)
+    if "detected_presets" in data:
+        from . import custom_agents
+
+        slugs = data["detected_presets"]
+        if not isinstance(slugs, list) or not all(isinstance(slug, str) for slug in slugs):
+            raise Problem("CLI 列表格式无效")
+        if discovered_presets is None:
+            discovered_presets = custom_agents.discover_cli_presets()
+        presets = {p["slug"]: p for p in discovered_presets if p["installed"]}
+        configured = dict(cfg.get("custom_agents") or {})
+        pending = {p["id"] for p in custom_agents._read_dropin_manifests() if p["id"] not in configured}
+        for slug in slugs:
+            preset = presets.get(slug)
+            if not preset:
+                raise Problem(f"未检测到 CLI：{slug}，请重新检测")
+            aid = preset["id"]
+            existing = configured.get(aid)
+            if aid in pending or (existing and existing.get("status") == "pending"):
+                raise Problem("请先在本机 Agent 设置中确认注册请求")
+            if existing:
+                if not custom_agents._resolve_command(existing["command"]):
+                    raise Problem(f"已配置的命令不可用：{existing['command']}")
+                configured[aid] = {**existing, "enabled": True}
+            else:
+                configured[aid] = custom_agents.normalize_custom_agent(
+                    {**preset, "enabled": True, "status": "active", "source": "agent_scan"}, strict=True
+                )
+        cfg["custom_agents"] = configured
     overrides = dict(cfg.get("cli_overrides") or {})
     enabled_map = dict(overrides.get("enabled_agents") or {}) if isinstance(overrides.get("enabled_agents"), dict) else {}
     models_map = dict(overrides.get("models") or {}) if isinstance(overrides.get("models"), dict) else {}
@@ -4539,7 +4567,7 @@ def get_onboarding_state(
     prov = prov_state if isinstance(prov_state, dict) else list_providers(db, store_root)
     enabled_cli = prov.get("enabled_cli_agents") or []
     enabled_models = prov.get("enabled_model_agents") or []
-    any_ai = bool(enabled_cli or enabled_models)
+    any_ai = bool(enabled_cli or enabled_models or prov.get("enabled_custom_agents"))
     requires_agent_setup = not any_ai
     is_fresh = (cand_n == 0 and task_n == 0 and src_n == 0 and custom_lines_n == 0)
     auto_open = bool(
@@ -4553,6 +4581,8 @@ def get_onboarding_state(
         {"id": "ai", "label": "启用至少 1 个本机 Agent 或独立模型", "done": any_ai, "optional": False},
         {"id": "channels", "label": "按需连接消息渠道与手机", "done": bool(src_n > 0 or kb_n > 0), "optional": True},
     ]
+    raw_auto_clis = stored.get("auto_enabled_clis")
+    auto_enabled_clis = [str(x).strip().lower() for x in raw_auto_clis if str(x).strip()] if isinstance(raw_auto_clis, list) else []
     return {
         "completed": completed,
         "dismissed": dismissed,
@@ -4561,6 +4591,9 @@ def get_onboarding_state(
         "is_fresh": is_fresh,
         "requires_agent_setup": requires_agent_setup,
         "auto_open": auto_open,
+        "cli_bootstrapped": bool(stored.get("cli_bootstrapped")),
+        "auto_enabled_clis": auto_enabled_clis,
+        "inline_ready_dismissed": bool(stored.get("inline_ready_dismissed")),
         "checklist": checklist,
     }
 
@@ -4585,11 +4618,79 @@ def update_onboarding_state(db, store_root: Path | str | None, data: dict, *, lo
             pass
     if "dismissed" in data:
         cur["dismissed"] = bool(data["dismissed"])
+    if "inline_ready_dismissed" in data:
+        cur["inline_ready_dismissed"] = bool(data["inline_ready_dismissed"])
     if "completed" in data:
         cur["completed"] = bool(data["completed"])
         if cur["completed"]:
             cur["completed_at"] = now()
             cur["dismissed"] = False
+
+    if data.get("auto_bootstrap") and not cur.get("cli_bootstrapped") and not cur.get("completed"):
+        cur["cli_bootstrapped"] = True
+        cfg_before = _load_config(db)
+        explicit_map = (cfg_before.get("cli_overrides") or {}).get("enabled_agents")
+        explicit_disabled = {
+            str(k).strip().lower()
+            for k, v in (explicit_map.items() if isinstance(explicit_map, dict) else ())
+            if v is False
+        }
+        prov_now = list_providers(db, store_root)
+        auto_enabled: list[str] = []
+        if not prov_now.get("any_ai_ready"):
+            from . import custom_agents
+
+            builtin_ids = [c["id"] for c in prov_now["cli_agents"] if c["installed"] and c["id"] not in explicit_disabled]
+            existing_ids = {c["id"] for c in prov_now["custom_agents"]}
+            discovered = [p for p in custom_agents.discover_cli_presets() if p["installed"] and p["id"] not in existing_ids]
+            if builtin_ids or discovered:
+                batch = {"enabled_agents": dict.fromkeys(builtin_ids, True)}
+                if discovered:
+                    batch["detected_presets"] = [p["slug"] for p in discovered]
+                save_cli_settings(db, store_root, batch, discovered_presets=discovered)
+                auto_enabled.extend(builtin_ids)
+                auto_enabled.extend(p["id"] for p in discovered)
+            if not auto_enabled and (data.get("probe_local_models") or isinstance(data.get("probed_local_models"), list)):
+                if isinstance(data.get("probed_local_models"), list):
+                    runtimes = data["probed_local_models"]
+                else:
+                    from . import custom_agents
+
+                    runtimes = custom_agents.scan_local_model_runtimes_unlocked()
+                for lm in runtimes:
+                    if not isinstance(lm, dict) or not lm.get("running") or lm.get("auth_required"):
+                        continue
+                    models_list = [str(m).strip() for m in (lm.get("models") or []) if str(m).strip()]
+                    base_url = str(lm.get("base_url") or "").strip().rstrip("/")
+                    if not models_list or not base_url:
+                        continue
+                    preset = str(lm.get("preset") or "local").strip().lower()
+                    label = str(lm.get("label") or preset).strip()
+                    try:
+                        saved_prov = save_provider(
+                            db,
+                            store_root,
+                            {
+                                "create_custom": True,
+                                "slug": preset,
+                                "label": label,
+                                "protocol": "openai",
+                                "base_url": base_url,
+                                "model": models_list[0],
+                                "pinned_models": models_list[1:8],
+                                "key_optional": True,
+                                "enabled": True,
+                                "worker_enabled": True,
+                                "set_active": True,
+                            },
+                        )
+                        created_id = str(saved_prov.get("active") or f"conn_{preset}").strip()
+                        auto_enabled.append(f"model:{created_id}")
+                        break
+                    except Problem:
+                        continue
+        if auto_enabled:
+            cur["auto_enabled_clis"] = auto_enabled
 
     sample_id = ""
     if data.get("create_sample_candidate"):

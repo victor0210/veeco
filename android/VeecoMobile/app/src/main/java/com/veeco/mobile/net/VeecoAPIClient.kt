@@ -70,6 +70,7 @@ class VeecoAPIClient(
 
     companion object {
         const val MAX_VIDEO_BYTES = 120L * 1024L * 1024L
+        const val MAX_FILE_BYTES = 64L * 1024L * 1024L
         const val MAX_IMAGE_BYTES = 24 * 1024 * 1024
     }
 
@@ -429,6 +430,67 @@ class VeecoAPIClient(
                 }
         }
 
+    suspend fun uploadFile(line: String, filename: String, mime: String, file: File): UploadedAttachment =
+        withContext(Dispatchers.IO) {
+            val cleanName = filename.ifBlank { "attachment.bin" }
+            val fileSize = file.length()
+            if (fileSize <= 0L) throw VeecoAPIException.ServerError(400, "文件为空")
+            if (fileSize > MAX_FILE_BYTES) throw VeecoAPIException.ServerError(413, "文件超过 64MB 上限")
+            val base = baseURLProvider()?.trim()?.trimEnd('/') ?: throw VeecoAPIException.NotConnected()
+            if (base.isEmpty()) throw VeecoAPIException.NotConnected()
+            val cleanMime = mime.ifBlank { "application/octet-stream" }
+            val encodedName = URLEncoder.encode(cleanName, "UTF-8").replace("+", "%20")
+            val builder = Request.Builder()
+                .url("$base/api/office/upload")
+                .header("User-Agent", "Veeco-Android/1.0 (Android; Native Jetpack Compose)")
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("X-Veeco-Line", line)
+                .header("X-Veeco-Filename", encodedName)
+                .header("X-Veeco-Kind", "file")
+            val token = tokenProvider()
+            if (!token.isNullOrBlank()) builder.header("Cookie", "apliot=$token")
+            builder.post(file.asRequestBody(cleanMime.toMediaTypeOrNull()))
+            val client = apiClient.newBuilder()
+                .readTimeout(180, TimeUnit.SECONDS)
+                .writeTimeout(180, TimeUnit.SECONDS)
+                .build()
+            val resp = client.newCall(builder.build()).execute()
+            val bodyBytes = resp.body?.bytes() ?: ByteArray(0)
+            extractSessionCookie(resp.headers)?.let { onTokenCaptured(it) }
+            if (resp.code == 401) {
+                resp.close()
+                onUnauthorized()
+                throw VeecoAPIException.Unauthorized()
+            }
+            if (resp.code !in 200..399) {
+                val msg = runCatching {
+                    VeecoJson.parseToJsonElement(bodyBytes.decodeToString())
+                        .jsonObject["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                }.getOrDefault("")
+                val code = resp.code
+                resp.close()
+                throw VeecoAPIException.ServerError(code, msg)
+            }
+            resp.close()
+            val str = bodyBytes.decodeToString()
+            runCatching { VeecoJson.decodeFromString(UploadedAttachment.serializer(), str) }
+                .getOrNull()?.takeIf { it.id.isNotBlank() }
+                ?: run {
+                    val obj = VeecoJson.parseToJsonElement(str).jsonObject
+                    val aid = obj["id"]?.jsonPrimitive?.contentOrNull
+                        ?: throw VeecoAPIException.ServerError(500, "文件上传未返回附件 ID")
+                    UploadedAttachment(
+                        id = aid,
+                        filename = obj["filename"]?.jsonPrimitive?.contentOrNull ?: cleanName,
+                        mime = obj["mime"]?.jsonPrimitive?.contentOrNull ?: cleanMime,
+                        kind = obj["kind"]?.jsonPrimitive?.contentOrNull ?: "file",
+                        size = fileSize,
+                        url = obj["url"]?.jsonPrimitive?.contentOrNull ?: "/api/office/upload/$aid"
+                    )
+                }
+        }
+
     suspend fun downloadAuthenticatedFile(path: String, destFile: File): File = withContext(Dispatchers.IO) {
         destFile.parentFile?.mkdirs()
         val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
@@ -624,7 +686,85 @@ class VeecoAPIClient(
         performRaw("/api/my-workflows/run", "POST", body).second.close()
     }
 
-    // MARK: - Agent Chat
+    // MARK: - Agent Chat & Bot Group
+
+    private fun parseBotThreadPayload(rawJson: String): AgentThreadDetail? {
+        val elem = runCatching { VeecoJson.parseToJsonElement(rawJson) }.getOrNull() ?: return null
+        val obj = elem as? JsonObject ?: return null
+        val threadElem = obj["thread"]
+        if (threadElem is JsonObject) {
+            return runCatching { VeecoJson.decodeFromJsonElement(AgentThreadDetail.serializer(), threadElem) }.getOrNull()
+        }
+        val topThreadId = (obj["thread_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+        if (obj.containsKey("messages")) {
+            return runCatching { VeecoJson.decodeFromJsonElement(AgentThreadDetail.serializer(), obj) }.getOrNull()
+        }
+        if (topThreadId != null && threadElem == null) {
+            return AgentThreadDetail(id = topThreadId)
+        }
+        return null
+    }
+
+    suspend fun fetchBotGroup(line: String = ""): List<BotGroupMember> {
+        val path = if (line.isNotBlank()) "/api/bot/group?line=${android.net.Uri.encode(line)}" else "/api/bot/group"
+        val (bytes, resp) = performRaw(path, readTimeoutSeconds = 20)
+        resp.close()
+        val elem = runCatching { VeecoJson.parseToJsonElement(bytes.decodeToString()) }.getOrNull()
+        return BotGroupMember.parseListFromJson(elem)
+    }
+
+    suspend fun fetchBotMemberThread(memberId: String): AgentThreadDetail? {
+        val cleanId = memberId.trim().ifBlank { "master" }
+        val path = if (cleanId == "master") {
+            "/api/bot/thread"
+        } else {
+            "/api/bot/group/members/${android.net.Uri.encode(cleanId)}/thread"
+        }
+        val (bytes, resp) = performRaw(path, readTimeoutSeconds = 25)
+        resp.close()
+        return parseBotThreadPayload(bytes.decodeToString())
+    }
+
+    suspend fun startNewBotMemberThread(memberId: String): AgentThreadDetail? {
+        val cleanId = memberId.trim().ifBlank { "master" }
+        val path = if (cleanId == "master") {
+            "/api/bot/thread/new"
+        } else {
+            "/api/bot/group/members/${android.net.Uri.encode(cleanId)}/thread/new"
+        }
+        val (bytes, resp) = performRaw(path, "POST", "{}", readTimeoutSeconds = 25)
+        resp.close()
+        return parseBotThreadPayload(bytes.decodeToString())
+    }
+
+    suspend fun createBotGroupMember(
+        name: String,
+        role: String,
+        line: String,
+        shape: String = "closeup-fox",
+        color: String = "amber"
+    ): Pair<BotGroupMember?, List<BotGroupMember>> {
+        val payload = JsonObject(
+            mapOf(
+                "name" to JsonPrimitive(name.trim()),
+                "role" to JsonPrimitive(role.trim()),
+                "line" to JsonPrimitive(line),
+                "shape" to JsonPrimitive(shape.ifBlank { "closeup-fox" }),
+                "color" to JsonPrimitive(color.ifBlank { "amber" }),
+                "ctx_mode" to JsonPrimitive("rw")
+            )
+        ).toString()
+        val (bytes, resp) = performRaw("/api/bot/group/members", "POST", payload, readTimeoutSeconds = 25)
+        resp.close()
+        val elem = runCatching { VeecoJson.parseToJsonElement(bytes.decodeToString()) }.getOrNull()
+        val obj = elem as? JsonObject
+        val createdObj = (obj?.get("member") as? JsonObject)
+            ?: (obj?.get("item") as? JsonObject)
+            ?: (obj?.get("bot") as? JsonObject)
+        val created = createdObj?.let { BotGroupMember.fromJsonObject(it) }
+        val members = BotGroupMember.parseListFromJson(elem)
+        return created to members
+    }
 
     suspend fun fetchThread(id: String): AgentThreadDetail {
         val (bytes, resp) = performRaw("/api/agent/thread/$id")
@@ -652,21 +792,33 @@ class VeecoAPIClient(
         agent: String,
         createNew: Boolean,
         attachmentIDs: List<String> = emptyList(),
-        modelParams: ModelParams? = null
+        modelParams: ModelParams? = null,
+        pageContext: String? = null,
+        botMemberId: String? = null
     ): AgentChatResponse {
+        val effectiveContext = pageContext?.takeIf { it.isNotBlank() } ?: "agent"
+        val isBotContext = effectiveContext == "bot"
         val map = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
             "message" to JsonPrimitive(message),
             "line" to JsonPrimitive(line),
-            "page_context" to JsonPrimitive("agent"),
+            "page_context" to JsonPrimitive(effectiveContext),
             "create_new" to JsonPrimitive(createNew),
             "state_scope" to JsonPrimitive("mobile")
         )
+        if (isBotContext) {
+            map["remember_selection"] = JsonPrimitive(false)
+            if (!botMemberId.isNullOrBlank()) {
+                map["bot_member_id"] = JsonPrimitive(botMemberId)
+            }
+        }
         if (!threadId.isNullOrBlank()) map["thread_id"] = JsonPrimitive(threadId)
         if (agent == "local" || agent == "chat") {
             map["provider_id"] = JsonPrimitive("chat")
         } else if (agent.startsWith("model:")) {
             map["provider_id"] = JsonPrimitive(agent.removePrefix("model:"))
             map["runtime"] = JsonPrimitive("chat")
+        } else if (isBotContext && agent.isNotBlank() && agent != "auto") {
+            map["exec_agent"] = JsonPrimitive(agent)
         }
         modelParams?.toJsonObjectOrNull()?.let { mp ->
             map["model_params"] = mp

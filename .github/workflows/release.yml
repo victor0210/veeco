@@ -218,6 +218,21 @@ jobs:
       - name: Verify bundled Org Hub on Linux
         run: node --input-type=module -e 'await import(process.argv[2])' -- veeco-hub-check "./desktop/electron/dist/linux-unpacked/resources/backend/org-hub/server.mjs"
 
+      - name: Verify Debian package metadata and installed backend
+        run: |
+          set -eu
+          package="desktop/electron/dist/Veeco-$(cat VERSION)-amd64.deb"
+          deb_version="$(dpkg-deb --field "$package" Version)"
+          # electron-builder uses ~ for prereleases and can append a Debian revision.
+          test "${deb_version%%-*}" = "$(tr '-' '~' < VERSION)"
+          test "$(dpkg-deb --field "$package" Architecture)" = amd64
+          install_root="$(mktemp -d)"
+          dpkg-deb --extract "$package" "$install_root"
+          backend="$install_root/opt/Veeco/resources/backend"
+          cmp VERSION "$backend/VERSION"
+          test -f "$backend/app.py"
+          node --input-type=module -e 'await import(process.argv[2])' -- veeco-hub-check "$backend/org-hub/server.mjs"
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:

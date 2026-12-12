@@ -60,12 +60,12 @@ def _seed_store(store: Store) -> dict[str, str]:
             store_root=store.root,
         )
 
-        def add_task(tid: str, title: str, status: str, reason: str = "", offset: int = 0) -> None:
+        def add_task(tid: str, title: str, status: str, reason: str = "", offset: int = 0, flow: str = "直接回复") -> None:
             t_ts = ts - offset
             db.execute(
                 """INSERT INTO candidates(id, line, title, body, criteria, flow, target, agent, status, version, created)
-                   VALUES(?, 'veeco', ?, ?, '完成并验证', '直接回复', NULL, 'codex', 'confirmed', 1, ?)""",
-                (tid, title, title, t_ts),
+                   VALUES(?, 'veeco', ?, ?, '完成并验证', ?, NULL, 'codex', 'confirmed', 1, ?)""",
+                (tid, title, title, flow, t_ts),
             )
             db.execute(
                 """INSERT INTO tasks(id, line, status, revision, stage, tries, reason, created, updated)
@@ -74,9 +74,16 @@ def _seed_store(store: Store) -> dict[str, str]:
             )
 
         add_task(ids["attn"], "inbox里这一行是不是有点多余。。", "waiting", "agent_question", offset=120)
-        add_task(ids["done1"], "对话滚动自动回底问题已修复", "done", "", offset=30)
+        add_task(ids["done1"], "对话滚动自动回底问题已修复，桌面端长会话标题和顶部任务动态需要各自保留空间", "done", "", offset=30)
         add_task(ids["done2"], "胶囊样式去边框与对比度优化完成", "done", "", offset=90)
-        add_task(ids["run1"], "会话开多变卡渲染热路径排查", "running", "", offset=45)
+        add_task(
+            ids["run1"],
+            "关于veeco 0.3.0版本我这边想做的就是打通团队流程和消息渠道配置，我们可以探讨一下接下来可以怎么做",
+            "running",
+            "",
+            offset=45,
+            flow="quick",
+        )
         add_task(ids["run2"], "多窗口标题栏自适应间距优化", "running", "", offset=80)
     return ids
 
@@ -111,6 +118,22 @@ def _measure_island(page) -> dict:
     }""")
 
 
+def _check_session_island_spacing(page, *, centered: bool = True) -> None:
+    page.evaluate("""() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)))""")
+    layout = _measure_island(page)
+    crumb = layout["crumb"]
+    pill = layout["trigger"]
+    actions = layout["rightWrap"]
+    assert pill["left"] - crumb["right"] >= 10, (crumb, pill)
+    assert actions["left"] - pill["right"] >= 6, (pill, actions)
+    if centered:
+        assert abs((pill["left"] + pill["right"]) / 2 - layout["vw"] / 2) <= 1, pill
+    assert page.locator("#appTitlebar .tb-crumb-cur").evaluate(
+        "el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth"
+    )
+
+
 def run_verify(out_dir: Path | None = None) -> None:
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -142,8 +165,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 page.wait_for_timeout(150)
                 assert page.evaluate("() => document.documentElement.dataset.theme") == "dark", "Failed to enter dark theme"
 
-                # Switch to Bot workspace
-                bot_nav = page.locator('.sb-rail-nav [data-key="bot"]').first
+                # Switch to Bot workspace via unified 64px Bot rail
+                bot_nav = page.locator('#sidebar .bot-group-rail .bot-avatar-btn.is-master').first
                 if bot_nav.is_visible():
                     bot_nav.click()
                 expect(page.locator("#appTitlebar .tb-island-cluster")).to_be_visible(timeout=15000)
@@ -356,15 +379,145 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert density_check["hasCloseSvg"] is True, density_check
                 assert density_check["closeAlignDelta"] <= 2.0, density_check
                 assert "dark" in density_check["colorScheme"], density_check
+                assert page.locator("#apTaskIslandPopover .ti-foot-sync").inner_text().strip() == "实时同步中"
+
+                # Enable native desktop bridge -> footer switches from "实时同步中" to interactive switch control
+                page.evaluate("""() => {
+                  window.__notchPetCalls = [];
+                  window.apliotNative = {
+                    ...(window.apliotNative || {}),
+                    isNative: true,
+                    platform: 'darwin',
+                    setNotchPet: (enabled) => {
+                      window.__notchPetCalls.push(Boolean(enabled));
+                      return Promise.resolve({ ok: true });
+                    },
+                  };
+                  if (typeof refreshTaskIslandPopoverInPlace === 'function') refreshTaskIslandPopoverInPlace();
+                }""")
+                sw_btn = page.locator('#apTaskIslandPopover .ti-foot-toggle[role="switch"][data-cmd="togglenotchpet"]')
+                expect(sw_btn).to_be_visible(timeout=3000)
+                assert sw_btn.get_attribute("aria-checked") == "true"
+                assert sw_btn.locator(".ti-foot-toggle-lbl").inner_text().strip() == "物理灵动岛"
+                dark_sw_on = page.evaluate("""() => {
+                  const pop = document.querySelector('#apTaskIslandPopover');
+                  const btn = pop ? pop.querySelector('.ti-foot-toggle[role="switch"]') : null;
+                  const trk = btn ? btn.querySelector('.ti-foot-switch') : null;
+                  const thb = trk ? trk.querySelector('.ap-switch-thumb') : null;
+                  const secCnt = pop ? pop.querySelector('.ti-sec-cnt') : null;
+                  if (btn) btn.dataset.nodeToken = 'keep-alive-1';
+                  return {
+                    btnIsOn: btn ? btn.classList.contains('is-on') : false,
+                    trkIsOn: trk ? trk.classList.contains('is-on') : false,
+                    trkBg: trk ? getComputedStyle(trk).backgroundColor : '',
+                    thbBg: thb ? getComputedStyle(thb).backgroundColor : '',
+                    rightDelta: (trk && secCnt)
+                      ? Math.round(Math.abs(trk.getBoundingClientRect().right - secCnt.getBoundingClientRect().right) * 10) / 10
+                      : 99,
+                  };
+                }""")
+                assert dark_sw_on["btnIsOn"] is True and dark_sw_on["trkIsOn"] is True, dark_sw_on
+                assert dark_sw_on["trkBg"] == "rgb(236, 236, 239)", dark_sw_on
+                assert dark_sw_on["thbBg"] == "rgb(24, 24, 27)", dark_sw_on
+                assert dark_sw_on["rightDelta"] <= 2.5, f"Switch right grid misaligned: {dark_sw_on}"
                 if out_dir:
                     page.screenshot(path=str(out_dir / "island-bot-dark-popover.png"))
+                    page.locator("#apTaskIslandPopover").screenshot(path=str(out_dir / "island-popover-switch-dark-on.png"))
+
+                # Toggle OFF -> preserves switch DOM node in-place for smooth transition & syncs native bridge
+                with page.expect_response(lambda r: "/api/notch/config" in r.url and r.status == 200):
+                    sw_btn.click()
+                expect(sw_btn).to_have_attribute("aria-checked", "false")
+                page.mouse.move(10, 10)
+                page.wait_for_timeout(220)
+                dark_sw_off = page.evaluate("""() => {
+                  const btn = document.querySelector('#apTaskIslandPopover .ti-foot-toggle[role="switch"]');
+                  const trk = btn ? btn.querySelector('.ti-foot-switch') : null;
+                  const thb = trk ? trk.querySelector('.ap-switch-thumb') : null;
+                  return {
+                    preservedNode: btn ? btn.dataset.nodeToken === 'keep-alive-1' : false,
+                    btnIsOn: btn ? btn.classList.contains('is-on') : true,
+                    trkIsOn: trk ? trk.classList.contains('is-on') : true,
+                    trkBg: trk ? getComputedStyle(trk).backgroundColor : '',
+                    thbBg: thb ? getComputedStyle(thb).backgroundColor : '',
+                    calls: window.__notchPetCalls || [],
+                  };
+                }""")
+                assert dark_sw_off["preservedNode"] is True, f"Switch DOM node destroyed during toggle: {dark_sw_off}"
+                assert dark_sw_off["btnIsOn"] is False and dark_sw_off["trkIsOn"] is False, dark_sw_off
+                assert dark_sw_off["trkBg"].startswith("rgba(255, 255, 255, 0."), dark_sw_off
+                assert dark_sw_off["thbBg"] == "rgb(255, 255, 255)", dark_sw_off
+                assert dark_sw_off["calls"] == [False], dark_sw_off
+                if out_dir:
+                    page.locator("#apTaskIslandPopover").screenshot(path=str(out_dir / "island-popover-switch-dark-off.png"))
+
+                # Toggle back ON
+                with page.expect_response(lambda r: "/api/notch/config" in r.url and r.status == 200):
+                    sw_btn.click()
+                expect(sw_btn).to_have_attribute("aria-checked", "true")
+                assert page.evaluate("() => window.__notchPetCalls") == [False, True]
 
                 # Escape closes popover
                 page.keyboard.press("Escape")
                 expect(page.locator("#apTaskIslandPopover")).to_have_count(0)
 
+                # 2b. Bot single-task detail view: opening a long-titled running task from the right panel
+                #     must clear stale bot-center vars, keep >=10px clearance from #apTaskIslandTrigger across
+                #     live re-renders / widths / zoom, preserve full title tooltip, and omit noisy top-meta.
+                page.set_viewport_size({"width": 1600, "height": 900})
+                page.locator('.bot-matter-row', has_text="关于veeco 0.3.0").first.click()
+                expect(page.locator("#tbIslandCenter #apTaskIslandTrigger.tb-island-pill")).to_be_visible(timeout=8000)
+                expect(page.locator("#appTitlebar .bot-v4-top-node")).to_be_visible(timeout=8000)
+                page.mouse.move(10, 10)
+                for width, zoom in (
+                    (1600, 100),
+                    (1440, 100),
+                    (1440, 125),
+                    (1280, 100),
+                    (960, 100),
+                ):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    page.evaluate(
+                        """([z]) => {
+                          if (typeof applyWebZoom === 'function') applyWebZoom(z);
+                          if (typeof renderBotWorkspace === 'function') renderBotWorkspace();
+                          if (typeof renderAppTitlebar === 'function') renderAppTitlebar();
+                        }""",
+                        [zoom],
+                    )
+                    page.evaluate("""() => new Promise(resolve =>
+                      requestAnimationFrame(() => requestAnimationFrame(resolve)))""")
+                    bot_detail = page.evaluate("""() => {
+                      const r = el => el ? el.getBoundingClientRect() : null;
+                      const crumb = document.querySelector('#appTitlebar .tb-main-slot > .tb-crumb');
+                      const pill = document.querySelector('#apTaskIslandTrigger');
+                      const rightWrap = document.querySelector('#appTitlebar .tb-right-wrap');
+                      const node = document.querySelector('#appTitlebar .bot-v4-top-node');
+                      const meta = document.querySelector('#appTitlebar .bot-v4-top-meta');
+                      const cr = r(crumb), pr = r(pill), rr = r(rightWrap);
+                      return {
+                        crumbStyle: crumb ? (crumb.getAttribute('style') || '') : '',
+                        gapLeft: (cr && pr) ? (pr.left - cr.right) : -999,
+                        gapRight: (pr && rr) ? (rr.left - pr.right) : -999,
+                        nodeTitle: node ? (node.getAttribute('title') || '') : '',
+                        hasMeta: Boolean(meta),
+                      };
+                    }""")
+                    assert "--bot-titlebar-start" not in bot_detail["crumbStyle"], bot_detail
+                    assert "--bot-titlebar-end" not in bot_detail["crumbStyle"], bot_detail
+                    assert bot_detail["gapLeft"] >= 10, (width, zoom, bot_detail)
+                    assert bot_detail["gapRight"] >= 6, (width, zoom, bot_detail)
+                    assert "关于veeco 0.3.0" in bot_detail["nodeTitle"], bot_detail
+                    assert bot_detail["hasMeta"] is False, (width, zoom, bot_detail)
+                    if out_dir and width == 1600 and zoom == 100:
+                        page.screenshot(path=str(out_dir / "island-bot-detail-1600-dark.png"))
+                page.evaluate("() => { if (typeof applyWebZoom === 'function') applyWebZoom(100); }")
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.locator('#appTitlebar [data-cmd="botbacktochat"]').click()
+                expect(page.locator("#appTitlebar .tb-island-cluster")).to_be_visible(timeout=8000)
+
                 # 3. Click during ok delivery shimmer opens popover (user inspects deliveries themselves),
-                #    then clicking done1 inside popover jumps to task session & auto-acks done1
+                #    then clicking done1 inside popover stays in Veeco Bot (does NOT enter Agent workbench) & auto-acks done1
                 page.evaluate(
                     """(tid) => {
                       window.__veecoTaskIslandTest.triggerFlash({
@@ -381,6 +534,56 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(page.locator("#apTaskIslandPopover")).to_be_visible(timeout=5000)
                 page.locator(f'#apTaskIslandPopover [data-cmd="taskislandjump"][data-key="{ids["done1"]}"]').click()
                 page.wait_for_timeout(500)
+                expect(page.locator('#appTitlebar [data-cmd="botbacktochat"]')).to_be_visible(timeout=8000)
+                expect(page.locator("#tbIslandCenter #apTaskIslandTrigger.tb-island-pill")).to_be_visible(timeout=8000)
+                bot_jump_state = page.evaluate("""(tid) => ({
+                  page: typeof page !== 'undefined' ? page : '',
+                  rightMode: typeof botState !== 'undefined' ? botState.rightMode : '',
+                  selectedTaskId: typeof botState !== 'undefined' ? botState.selectedTaskId : '',
+                  embeddedTaskId: typeof getBotEmbeddedTaskId === 'function' ? getBotEmbeddedTaskId() : '',
+                  botRailActive: Boolean(document.querySelector('#sidebar .bot-group-rail')),
+                  agentRailActive: Boolean(document.querySelector('#nav [data-cmd="page"][data-key="agent"]')?.classList.contains('active')),
+                  hasBotWorkspace: Boolean(document.querySelector('#workspace .bot-workspace')),
+                  hasBackBtn: Boolean(document.querySelector('#appTitlebar [data-cmd="botbacktochat"]')),
+                  expectedTid: tid,
+                })""", ids["done1"])
+                assert bot_jump_state["page"] == "bot", f"In-app island click must stay in Bot, not Agent workbench: {bot_jump_state}"
+                assert bot_jump_state["botRailActive"] is True and bot_jump_state["agentRailActive"] is False, bot_jump_state
+                assert bot_jump_state["hasBotWorkspace"] is True and bot_jump_state["hasBackBtn"] is True, bot_jump_state
+                assert bot_jump_state["embeddedTaskId"] == ids["done1"], bot_jump_state
+                m_bot_jump = _measure_island(page)
+                assert m_bot_jump["snap"]["reviewCount"] == 1, f"Expected done1 auto-acked, got {m_bot_jump['snap']}"
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "island-jump-stays-in-bot-dark.png"))
+
+                # 3b. macOS Dynamic Island (__apliotNativeNavigateTask) click also opens inside Veeco Bot
+                #     even if the user was previously on Agent workbench (page === 'session')
+                page.evaluate("(tid) => openSession('task', tid)", ids["done1"])
+                page.wait_for_timeout(350)
+                assert page.evaluate("() => page") == "session"
+                page.evaluate("(tid) => window.__apliotNativeNavigateTask(tid, 'task')", ids["run1"])
+                page.wait_for_timeout(500)
+                expect(page.locator('#appTitlebar [data-cmd="botbacktochat"]')).to_be_visible(timeout=8000)
+                mac_jump_state = page.evaluate("""() => ({
+                  page: typeof page !== 'undefined' ? page : '',
+                  embeddedTaskId: typeof getBotEmbeddedTaskId === 'function' ? getBotEmbeddedTaskId() : '',
+                  botRailActive: Boolean(document.querySelector('#sidebar .bot-group-rail')),
+                  agentRailActive: Boolean(document.querySelector('#nav [data-cmd="page"][data-key="agent"]')?.classList.contains('active')),
+                  hasBotWorkspace: Boolean(document.querySelector('#workspace .bot-workspace')),
+                })""")
+                assert mac_jump_state["page"] == "bot", f"macOS notch click must open in Bot, not Agent workbench: {mac_jump_state}"
+                assert mac_jump_state["botRailActive"] is True and mac_jump_state["agentRailActive"] is False, mac_jump_state
+                assert mac_jump_state["hasBotWorkspace"] is True, mac_jump_state
+                assert mac_jump_state["embeddedTaskId"] == ids["run1"], mac_jump_state
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "mac-notch-jump-stays-in-bot-dark.png"))
+                # Clicking "返回 Bot 对话" returns cleanly to Vixi chat view
+                page.locator('#appTitlebar [data-cmd="botbacktochat"]').click()
+                expect(page.locator("#appTitlebar .tb-island-cluster")).to_be_visible(timeout=8000)
+
+                # Explicitly navigate to standalone session page to verify non-Bot titlebar spacing & popover contrast
+                page.evaluate("(tid) => openSession('task', tid)", ids["done1"])
+                page.wait_for_timeout(450)
                 # Now on session page (non-Bot): standalone centered pill #tbIslandCenter > #apTaskIslandTrigger.tb-island-pill
                 expect(page.locator("#tbIslandCenter #apTaskIslandTrigger.tb-island-pill")).to_be_visible(timeout=8000)
                 m_sess = _measure_island(page)
@@ -393,6 +596,30 @@ def run_verify(out_dir: Path | None = None) -> None:
                     f"Pill overlaps right actions: pill.right={m_sess['trigger']['right']}, rightWrap.left={m_sess['rightWrap']['left']}"
                 )
 
+                # A title update patches the existing DOM without changing the capsule width.
+                # The breadcrumb must keep its reserved width even when the geometry is unchanged.
+                title = "复核长会话标题和顶部任务动态在桌面端并排显示时的省略与对齐" * 3
+                page.evaluate("""([id, title]) => {
+                  data.tasks.find(task => task.id === id).title = title;
+                  renderAppTitlebar();
+                }""", [ids["done1"], title])
+                expect(page.locator("#appTitlebar .tb-crumb-cur")).to_have_attribute("data-tip", title)
+                for width in (1440, 960):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    _check_session_island_spacing(page)
+                    if out_dir and width == 960:
+                        page.screenshot(path=str(out_dir / "island-session-narrow-dark.png"))
+
+                page.locator('#appTitlebar [data-cmd="tbrightpanel"]').click()
+                expect(page.locator("#tbCtxSlot")).to_be_visible()
+                _check_session_island_spacing(page, centered=False)
+                page.evaluate("() => setCtxPanelOpen(false)")
+
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.evaluate("() => { document.documentElement.dataset.webZoom = '125'; }")
+                _check_session_island_spacing(page)
+                page.evaluate("() => { delete document.documentElement.dataset.webZoom; }")
+                _check_session_island_spacing(page)
                 if out_dir:
                     page.screenshot(path=str(out_dir / "island-session-dark-steady.png"))
 
@@ -406,16 +633,23 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const pop = document.querySelector('#apTaskIslandPopover');
                   const warnTag = pop ? pop.querySelector('.ti-tag.is-warn') : null;
                   const okTag = pop ? pop.querySelector('.ti-tag.is-ok') : null;
+                  const swTrk = pop ? pop.querySelector('.ti-foot-switch') : null;
+                  const swThb = swTrk ? swTrk.querySelector('.ap-switch-thumb') : null;
                   return {
                     warnTagColor: warnTag ? getComputedStyle(warnTag).color : '',
                     okTagColor: okTag ? getComputedStyle(okTag).color : '',
                     colorScheme: pop ? getComputedStyle(pop).colorScheme : '',
+                    swTrkBg: swTrk ? getComputedStyle(swTrk).backgroundColor : '',
+                    swThbBg: swThb ? getComputedStyle(swThb).backgroundColor : '',
                   };
                 }""")
                 assert light_pop_check["warnTagColor"] == "rgb(180, 83, 9)", f"Light warn tag color broken: {light_pop_check}"
                 assert light_pop_check["okTagColor"] == "rgb(4, 120, 87)", light_pop_check
+                assert light_pop_check["swTrkBg"] == "rgb(24, 24, 27)", light_pop_check
+                assert light_pop_check["swThbBg"] == "rgb(255, 255, 255)", light_pop_check
                 if out_dir:
                     page.screenshot(path=str(out_dir / "island-session-light-popover.png"))
+                    page.locator("#apTaskIslandPopover").screenshot(path=str(out_dir / "island-popover-switch-light-on.png"))
 
                 # Light theme + Codex skin contrast check (no dark-on-dark in pill or popover)
                 page.evaluate("""() => {
@@ -429,6 +663,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                   const pill = document.querySelector('#apTaskIslandTrigger');
                   const pop = document.querySelector('#apTaskIslandPopover');
                   const chipRun = pill ? pill.querySelector('.tb-island-chip.is-run') : null;
+                  const swTrk = pop ? pop.querySelector('.ti-foot-switch') : null;
+                  const swThb = swTrk ? swTrk.querySelector('.ap-switch-thumb') : null;
                   return {
                     tbDarkSurface: tb ? tb.classList.contains('is-dark-surface') : false,
                     pillBg: pill ? getComputedStyle(pill).backgroundColor : '',
@@ -438,8 +674,12 @@ def run_verify(out_dir: Path | None = None) -> None:
                     popColor: pop ? getComputedStyle(pop).color : '',
                     popColorScheme: pop ? getComputedStyle(pop).colorScheme : '',
                     popIsDark: pop ? pop.classList.contains('is-dark') : false,
+                    swTrkBg: swTrk ? getComputedStyle(swTrk).backgroundColor : '',
+                    swThbBg: swThb ? getComputedStyle(swThb).backgroundColor : '',
                   };
                 }""")
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "island-session-codex-popover.png"))
                 page.evaluate("""() => {
                   const shell = document.querySelector('#workspace .session-shell');
                   if (shell) shell.classList.remove('skin-codex');
@@ -454,6 +694,8 @@ def run_verify(out_dir: Path | None = None) -> None:
                 assert codex_colors["chipRunColor"] == "rgb(228, 228, 232)", codex_colors
                 assert codex_colors["popBg"] == "rgb(37, 37, 37)", codex_colors
                 assert codex_colors["popColor"] == "rgb(248, 248, 250)", codex_colors
+                assert codex_colors["swTrkBg"] == "rgb(236, 236, 239)", codex_colors
+                assert codex_colors["swThbBg"] == "rgb(24, 24, 27)", codex_colors
 
                 # Single-item ack inside popover
                 page.locator('#apTaskIslandPopover [data-cmd="taskislandackone"]').first.click()
@@ -517,7 +759,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                         )
                 page.set_viewport_size({"width": 1440, "height": 900})
                 page.evaluate("() => { if (typeof applyTheme === 'function') applyTheme('dark'); }")
-                page.locator('.sb-rail-nav [data-key="bot"]').first.click()
+                page.locator('#sidebar .bot-group-rail .bot-avatar-btn.is-master').first.click()
                 page.evaluate("() => typeof refresh === 'function' && refresh(true)")
                 page.wait_for_timeout(450)
                 page.evaluate("() => window.__veecoTaskIslandTest && window.__veecoTaskIslandTest.clearFlash()")
@@ -606,8 +848,11 @@ def run_verify(out_dir: Path | None = None) -> None:
                 # 7. Mobile viewport (390x844): titlebar hidden, zero horizontal overflow
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(260)
+                expect(page.locator("#appTitlebar")).to_be_hidden()
                 mob_overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
                 assert mob_overflow <= 1, f"Mobile horizontal overflow: {mob_overflow}px"
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "island-mobile.png"))
 
                 browser.close()
 

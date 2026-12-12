@@ -146,63 +146,42 @@ def _run_onboarding_blank(ctx: BranchRunnerContext, sb: IsolatedVeecoSandbox) ->
 
     def _s1():
         page.goto(sb.url + "/", wait_until="domcontentloaded")
-        page.locator('[data-cmd="wfobscan"]').wait_for(state="visible")
-        return "Blank machine auto-opened Workflow Onboarding overlay without pairing friction"
+        page.locator(".bot-ob-card").wait_for(state="visible")
+        assert page.locator("#workflowOnboardRoot").is_hidden()
+        return "Blank machine landed directly in Vixi with progressive inline setup card (zero blocking modal)"
 
-    ctx.step("blank-auto-open", "空白机器首次访问自动进入 Onboarding", page, _s1, allow_http_statuses=(401,))
+    ctx.step("blank-auto-open", "空白机器首次访问零弹窗直进 Vixi 内嵌接入卡", page, _s1, allow_http_statuses=(401,))
 
     def _s2():
-        with page.expect_response(lambda res: "/api/workflow/hub/discover" in res.url and res.status == 200):
-            page.locator('[data-cmd="wfobscan"]').click()
-        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').wait_for(state="visible")
-        return "Read-only environment scan finished cleanly on zero-CLI machine"
+        page.locator('.bot-ob-tab[data-key="local"]').click()
+        page.locator('.bot-ob-local-pane [data-cmd="botobdetectlocal"]').last.wait_for(state="visible")
+        page.locator('.bot-ob-tab[data-key="api"]').click()
+        return "Switched between inline API Key and local CLI tabs cleanly on zero-CLI machine"
 
-    ctx.step("blank-scan-empty", "空白环境一键扫描：零 CLI 提示与引导检查", page, _s2)
+    ctx.step("blank-scan-empty", "空白环境内嵌卡片切换：API Key 与本机工具标签", page, _s2)
 
     def _s3():
-        page.locator('[data-cmd="wfobmanualsetup"]').first.click()
-        page.locator("#launchWizardBody").wait_for(state="visible")
-        page.locator('[data-cmd="wizardtab"][data-key="model"]').click()
-        gate_disabled = page.locator('[data-cmd="wizardgatecontinue"]').is_disabled()
-        page.locator("#launchWizardBody").get_by_role("button", name="+ 自定义 OpenAI 兼容").first.click()
-        page.locator("#standaloneModelInput").wait_for(state="visible")
-        return f"Opened manual standalone OpenAI template; gate continue disabled before save={gate_disabled}"
+        page.locator('.bot-ob-preset-chip[data-key="custom_api"]').click()
+        page.locator("#botObBaseUrl").wait_for(state="visible")
+        page.locator('[data-picker-trigger="botObModelPicker"]').click()
+        page.locator('#apPopover [data-value="__custom__"]').click()
+        page.locator("#botObCustomModel").wait_for(state="visible")
+        return "Selected custom OpenAI-compatible preset and opened custom model input via richPicker"
 
-    ctx.step("launch-wizard-model-tab", "手动接入独立模型 API（门禁与表单校验）", page, _s3)
+    ctx.step("launch-wizard-model-tab", "内嵌接入卡选择自定义接口与模型", page, _s3)
 
     def _s4():
-        page.locator("#standaloneModelInput").fill("mock-gpt-5")
-        page.locator("#standaloneBaseUrl").fill(sb.mock_openai_base_url)
-        page.locator("#standaloneApiKey").fill("sk-blank-onboarding-demo-key")
-        with page.expect_response(lambda res: "/api/providers" in res.url and res.status == 200):
-            page.locator('[data-cmd="saveprovider"]').first.click()
-        page.wait_for_timeout(300)
-        cont_btn = page.locator('[data-cmd="wizardgatecontinue"]')
-        if cont_btn.count() and cont_btn.is_enabled():
-            cont_btn.click()
-            page.locator("dialog#modal").wait_for(state="hidden")
-        elif page.locator("dialog#modal").is_visible():
-            page.locator('dialog#modal [data-cmd="closemodal"]').first.click()
-            page.locator("dialog#modal").wait_for(state="hidden")
-        step2_btn = page.locator('#workflowOnboardRoot [data-cmd="wfobstep"][data-key="2"]').last
-        if step2_btn.count() and step2_btn.is_visible():
-            page.wait_for_function(
-                "() => { const bs = document.querySelectorAll('#workflowOnboardRoot [data-cmd=\"wfobstep\"][data-key=\"2\"]'); return bs.length && !bs[bs.length - 1].disabled; }",
-                timeout=8000,
-            )
-            step2_btn.click()
-        page.wait_for_function(
-            "() => { const b = document.querySelector('#workflowOnboardRoot [data-cmd=\"wfobcomplete\"]'); return b && !b.disabled; }",
-            timeout=8000,
-        )
-        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').click()
-        page.locator("#workflowOnboardRoot").wait_for(state="hidden")
-        page.locator('#officeNav').wait_for(state="visible")
-        page.locator('#officeNav').click()
+        page.locator("#botObBaseUrl").fill(sb.mock_openai_base_url)
+        page.locator("#botObApiKey").fill("sk-blank-onboarding-demo-key")
+        page.locator("#botObCustomModel").fill("mock-gpt-5")
+        with page.expect_response(lambda res: "/api/providers/test" in res.url and res.status == 200):
+            page.locator('[data-cmd="botobconnectapi"]').click()
+        page.locator(".bot-ob-ready-strip.is-connected").wait_for(state="visible")
+        page.evaluate("command('page', 'office')")
         page.locator("#officeCanvas").wait_for(state="visible")
-        return "Configured standalone model pointing to mock OpenAI server, unlocked gate, and entered Office"
+        return "Connected standalone model inline in Vixi, verified connectivity, and entered Office"
 
-    ctx.step("launch-wizard-complete-office", "保存独立模型、解锁门禁并落地工作台", page, _s4)
+    ctx.step("launch-wizard-complete-office", "内嵌接入独立模型验通并进入工作台", page, _s4)
 
     def _s5():
         # Immediately dispatch first real task from Office composer -> verify real model executes & delivers!
@@ -240,18 +219,12 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
 
     def _s1():
         page.goto(sb.url + "/", wait_until="domcontentloaded")
-        page.locator('[data-cmd="wfobscan"]').wait_for(state="visible")
-        page.locator('[data-cmd="wfobscan"]').click()
-        page.locator(".wf-skill-row").first.wait_for(state="visible")
-        skills_n = page.locator(".wf-skill-row").count()
-        step2_btn = page.locator('#workflowOnboardRoot [data-cmd="wfobstep"][data-key="2"]').last
-        if step2_btn.count() and step2_btn.is_visible():
-            step2_btn.click()
-        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').wait_for(state="visible")
-        page.locator('#workflowOnboardRoot [data-cmd="wfobcomplete"]').click()
-        page.locator("#workflowOnboardRoot").wait_for(state="hidden")
-        page.locator('#officeNav').wait_for(state="visible")
-        page.locator('#officeNav').click()
+        page.locator(".bot-ob-ready-strip").wait_for(state="visible")
+        assert page.locator("#workflowOnboardRoot").is_hidden()
+        page.wait_for_function("() => Array.isArray(data?.providers?.enabled_cli_agents) && data.providers.enabled_cli_agents.length > 0", timeout=5000)
+        page.locator('[data-cmd="botobdismissready"]').click()
+        page.locator(".bot-ob-ready-strip").wait_for(state="hidden")
+        page.evaluate("command('page', 'office')")
         page.locator("#officeCanvas").wait_for(state="visible")
         # Also register a ready standalone model pointing to local MockOpenAIServer for model-selection tests
         assert sb.store is not None
@@ -272,7 +245,7 @@ def _run_onboarding_ready_routing(ctx: BranchRunnerContext, sb: IsolatedVeecoSan
             )
             providers_mod.sync_runtime_overrides(db, sb.folder)
         page.evaluate("() => refresh()")
-        return f"Completed CLI-ready onboarding ({skills_n} skills) and landed on Office with CLI + standalone models ready"
+        return "Auto-enabled detected CLIs with zero modal in Vixi and landed on Office with CLI + standalone models ready"
 
     ctx.step("ready-onboarding-complete", "本地就绪环境 Onboarding 完成并进入工作台", page, _s1, allow_http_statuses=(401,))
 

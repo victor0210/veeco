@@ -2037,14 +2037,10 @@ function renderProviderHubSection(opts = {}) {
 
   if (scanning) {
     return `<div class="lw-hub ${compact ? 'is-compact' : ''}">
-      <div class="lw-scan-stage" role="status" aria-live="polite">
-        <div class="lw-scan-radar" aria-hidden="true">
-          <span class="lw-scan-ring"></span>
-          <span class="lw-scan-ring is-delay"></span>
-          <span class="lw-scan-core">${ICONS.spark}</span>
-        </div>
-        <strong>正在扫描本机已安装的 Agent…</strong>
-        <small>自动发现 Codex、Claude Code、Antigravity 与 Gemini</small>
+      <div class="lw-scan-stage is-calm-check" role="status" aria-live="polite">
+        <span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <strong>正在检查已装 AI 工具…</strong>
+        <small>仅检查常用 AI 命令行与本地服务端口，不扫描个人文件夹</small>
       </div>
     </div>`;
   }
@@ -2187,6 +2183,7 @@ function renderProviderHubSection(opts = {}) {
         <div class="lw-agent-lead">
           <span class="lw-agent-ico" aria-hidden="true">${cliIcoFn(c.id)}</span>
           <strong class="lw-agent-name">${esc(title)}</strong>
+          <code class="oa-tag">${esc((c.executable || c.id).split('/').pop())}</code>
           ${!compact ? renderHealthBadgeBtn(c.id, c) : ''}
         </div>
         <div class="lw-agent-right">
@@ -2216,7 +2213,7 @@ function renderProviderHubSection(opts = {}) {
             <div class="lw-agent-main-row">
               <div class="lw-agent-lead">
                 <span class="lw-agent-ico" aria-hidden="true">${typeof cliIcon === 'function' ? cliIcon(ca.id, ca.name) : ICONS.terminal}</span>
-                <strong class="lw-agent-name">${esc(ca.name)}</strong>
+                <strong class="lw-agent-name">${esc(ca.name)}</strong><code class="oa-tag">${esc(ca.command)}</code>
                 <span class="chip">${isOn ? '已开启' : (isPending ? '待确认' : '已接入')}</span>
               </div>
               <div class="lw-agent-right">
@@ -2240,7 +2237,7 @@ function renderProviderHubSection(opts = {}) {
           </div>
         </div>
         <div class="lw-agent-right">
-          <button type="button" class="btn-sm primary" data-cmd="addscannedagent" data-key="${esc(a.slug)}">接入并启用</button>
+          <button type="button" class="btn-sm primary" data-cmd="addscannedagent" data-key="${esc(a.slug)}">启用</button>
         </div>
       </div>
     </div>`).join('');
@@ -2248,7 +2245,7 @@ function renderProviderHubSection(opts = {}) {
     return `<div class="lw-eco-discover-box">
       <div class="lw-subsec-head">
         <strong>发现本机扩展 CLI Agent</strong>
-        <small>点击接入并启用后即可派工</small>
+        <small>检测到命令即可启用</small>
       </div>
       <div class="lw-agent-list">${existingEcoHtml}${newEcoHtml}</div>
     </div>`;
@@ -2331,7 +2328,7 @@ function renderProviderHubSection(opts = {}) {
       <div class="lw-agent-main-row">
         <div class="lw-agent-lead">
           <span class="lw-agent-ico" aria-hidden="true">${cliIcoFn(ca.id, ca.name)}</span>
-          <strong class="lw-agent-name">${esc(ca.name)}</strong>
+          <strong class="lw-agent-name">${esc(ca.name)}</strong><code class="oa-tag">${esc(ca.command)}</code>
           ${badgeHtml}
         </div>
         <div class="lw-agent-right">
@@ -2363,7 +2360,7 @@ function renderProviderHubSection(opts = {}) {
       leftItems.push(`<button type="button" class="btn-sm subtle" data-cmd="disableunhealthyagents">停用异常项 (${unhealthyEnabledCount})</button>`);
     }
     if (discoveredAgents.length) {
-      leftItems.push(...discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">+ 接入 ${esc(a.name)}</button>`));
+      leftItems.push(...discoveredAgents.map(a => `<button type="button" class="rc-preset-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}" title="${esc(a.resolved_bin || a.command)}">启用 ${esc(a.name)}</button>`));
     }
     const footBar = leftItems.length
       ? `<div class="lw-agent-foot-bar"><div class="lw-agent-foot-left">${leftItems.join('')}</div></div>`
@@ -2386,7 +2383,7 @@ function renderProviderHubSection(opts = {}) {
         </div>
         <div class="lw-cli-head-acts">
           <button type="button" class="btn-sm" data-cmd="rescanproviders">${ICONS.refresh}<span>重新扫描</span></button>
-          <button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="manual"><span>接入新 Agent +</span></button>
+          <button type="button" class="btn-sm primary" data-cmd="openagentonboard" data-key="scan"><span>接入新 Agent +</span></button>
         </div>
       </div>`}
       ${allRowsHtml
@@ -2397,171 +2394,274 @@ function renderProviderHubSection(opts = {}) {
   </div>`;
 }
 
+function _cleanShortCliVersion(rawVer) {
+  const s = String(rawVer || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') || s.startsWith('~')) return '';
+  const m = s.match(/v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?/);
+  return m ? m[0] : s.slice(0, 28);
+}
+
 function renderAgentOnboardModal() {
-  const tab = ['scan', 'external', 'manual'].includes(onboardingUi.onboardTab) ? onboardingUi.onboardTab : 'manual';
-  const tabsHtml = `<div class="lw-wizard-tabs" role="tablist" aria-label="新 Agent 接入方式">
-    <button type="button" role="tab" aria-selected="${tab === 'manual'}" class="lw-wizard-tab ${tab === 'manual' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="manual">快捷接入 CLI</button>
-    <button type="button" role="tab" aria-selected="${tab === 'scan'}" class="lw-wizard-tab ${tab === 'scan' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="scan">内置 Agent 扫描发现</button>
-    <button type="button" role="tab" aria-selected="${tab === 'external'}" class="lw-wizard-tab ${tab === 'external' ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="external">外部 Agent 自助接入</button>
+  const isExternal = onboardingUi.onboardTab === 'external';
+  const tabsHtml = `<div class="oa-seg-head">
+    <div class="lw-wizard-tabs oa-clean-tabs" role="tablist" aria-label="新 Agent 接入方式">
+      <button type="button" role="tab" aria-selected="${!isExternal}" class="lw-wizard-tab ${!isExternal ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="scan">本机 CLI 与模型</button>
+      <button type="button" role="tab" aria-selected="${isExternal}" class="lw-wizard-tab ${isExternal ? 'is-active' : ''}" data-cmd="agentonboardtab" data-key="external">外部 IDE / Agent 自助注册</button>
+    </div>
+    ${!isExternal ? `<button type="button" class="btn-sm subtle oa-rescan-btn" data-cmd="scanlocalagents" ${onboardingUi.scanBusy ? 'disabled' : ''} title="重新探测本机 CLI 与本地模型">${onboardingUi.scanBusy ? '检测中…' : '↻ 重新检测'}</button>` : ''}
   </div>`;
 
-  let bodyHtml = '';
-  if (tab === 'scan') {
-    const sr = onboardingUi.scanResult;
-    const found = Array.isArray(sr?.agents) ? sr.agents : [];
-    const localModels = Array.isArray(sr?.local_models) ? sr.local_models : [];
-    bodyHtml = `<div class="oa-pane">
-      <div class="oa-bar">
-        <span>先即时探测本机 PATH 常见 CLI 与本地 Ollama/LM Studio，也可一键派已启用 Agent 深度排查：</span>
-        <div class="oa-bar-acts">
-          <button type="button" class="btn-sm" data-cmd="scanlocalagents" ${onboardingUi.scanBusy ? 'disabled' : ''}>${onboardingUi.scanBusy ? '探测中…' : '立即探测本机'}</button>
-          <button type="button" class="btn-sm primary" data-cmd="dispatchagentscan">派内置 Agent 深度扫描</button>
-        </div>
-      </div>
-      ${sr ? `<div class="oa-scan-list">
-        ${found.map(a => `<div class="oa-scan-row ${a.installed ? 'is-found' : ''}">
-          <div>
-            <strong>${esc(a.name)}</strong> <code>${esc(a.command)}</code>
-            <small>${a.installed ? (a.version || a.resolved_bin || '已安装') : '未在本机 PATH 发现'}</small>
-          </div>
-          ${a.already_added
-            ? '<span class="chip">已加入列表</span>'
-            : (a.installed
-                ? `<button type="button" class="btn-sm primary" data-cmd="addscannedagent" data-key="${esc(a.slug)}">接入并启用</button>`
-                : '<span class="hint">未安装</span>')}
-        </div>`).join('')}
-        ${localModels.map(lm => `<div class="oa-scan-row is-found">
-          <div>
-            <strong>${esc(lm.label)}</strong> <code>${esc(lm.base_url)}</code>
-            <small>发现本地模型：${esc((lm.models || []).slice(0, 4).join(', '))}</small>
-          </div>
-          <button type="button" class="btn-sm primary" data-cmd="startnewmodelconn" data-key="${esc(lm.preset)}">一键导入模型池</button>
-        </div>`).join('')}
-      </div>` : '<div class="hint">点击「立即探测本机」查看本机可接入的 Aider / OpenCode / Goose / Kimi / Ollama 等工具。</div>'}
-    </div>`;
-  } else if (tab === 'external') {
+  if (isExternal) {
     const kit = onboardingUi.onboardingKit;
-    bodyHtml = `<div class="oa-pane">
-      <div class="oa-bar">
-        <span>把下面标准化 Prompt 或 Skill 交给外部 Agent（Cursor / Claude / 任意 CLI），它会自查参数并提交<strong>待确认注册草稿</strong>：</span>
-        <div class="oa-bar-acts">
-          <button type="button" class="btn-sm" data-cmd="refreshonboardkit">刷新 15 分钟令牌</button>
-          <button type="button" class="btn-sm primary" data-cmd="installconnectskill">安装 veeco-connect Skill</button>
+    const extBodyHtml = `<div class="oa-pane oa-ext-clean">
+      <p class="oa-lead-desc">复制下方接入指令发给 Cursor 或任意外部 Agent，对方会自动校验调用参数并提交<strong>待确认草稿</strong>（需你确认后才会启用）。</p>
+      ${kit ? `<div class="oa-kit-clean">
+        <textarea id="onboardPromptBox" class="oa-prompt-box" rows="5" readonly aria-label="外部 Agent 接入指令">${esc(kit.prompt_text)}</textarea>
+        <div class="oa-kit-clean-acts">
+          <div class="oa-kit-clean-left">
+            <button type="button" class="btn-sm primary" data-cmd="copyonboardprompt">复制接入指令</button>
+            <button type="button" class="btn-sm" data-cmd="installconnectskill">安装 veeco-connect Skill</button>
+          </div>
+          <button type="button" class="btn-sm subtle" data-cmd="refreshonboardkit">刷新 15 分钟令牌</button>
         </div>
-      </div>
-      ${kit ? `<div class="oa-kit-box">
-        <div class="oa-kit-meta">
-          <span>注册接口：<code>POST ${esc(kit.register_url)}</code></span>
-          <span>一次性令牌：<code>${esc(kit.token)}</code></span>
-          <span>Drop-in 目录：<code>${esc(kit.dropin_dir)}</code></span>
-        </div>
-        <label class="rc-field">
-          <span>一键复制给外部 Agent 的接入 Prompt</span>
-          <textarea id="onboardPromptBox" rows="6" readonly>${esc(kit.prompt_text)}</textarea>
-        </label>
-        <div class="oa-kit-foot">
-          <button type="button" class="btn-sm primary" data-cmd="copyonboardprompt">复制接入 Prompt</button>
-          <small class="hint">外部 Agent 提交后仍需你在本页面点击「确认启用」，不会绕过人工审批。</small>
-        </div>
+        <details class="oa-adv-fold oa-kit-meta-fold">
+          <summary>查看注册接口与一次性令牌明细</summary>
+          <div class="oa-kit-meta">
+            <span>注册接口：<code>POST ${esc(kit.register_url)}</code></span>
+            <span>一次性令牌：<code>${esc(kit.token)}</code></span>
+            <span>Drop-in 目录：<code>${esc(kit.dropin_dir)}</code></span>
+          </div>
+        </details>
       </div>` : '<div class="hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在生成一次性接入凭证…</span></div>'}
     </div>`;
-  } else {
-    const pickerFn = typeof richPicker === 'function' ? richPicker : null;
-    const inf = onboardingUi.inferResult;
-    const d = inf?.draft || null;
-    const caps = Array.isArray(onboardingUi.onboardCaps) ? onboardingUi.onboardCaps : ['code', 'analysis'];
-    const allCaps = [['code', '代码研发'], ['analysis', '方案长文'], ['quick', '快速问答'], ['browser', '网页'], ['vision', '读图']];
-    const modeVal = d?.prompt_mode || 'arg';
-    const argsStr = Array.isArray(d?.args) ? d.args.join(' ') : '-p {prompt}';
-    const srcLabelMap = {
-      preset: '内置模板',
-      help_parsed: '自动解析 --help',
-      fallback: '通用模板',
-      not_found: '未找到命令',
-    };
-    const previewCmd = d
-      ? [d.command, ...(Array.isArray(d.args) ? d.args : [])].filter(Boolean).join(' ') + (d.prompt_mode === 'stdin' ? '  (stdin 输入)' : '')
-      : '';
-    const cands = Array.isArray(inf?.candidates) ? inf.candidates : [];
-    const quickHints = ['aider', 'kimi', 'goose', 'cline', 'qwen'];
-    bodyHtml = `<div class="oa-pane">
-      <div class="oa-infer-bar">
-        <input id="onboardCliKeyword" type="text" value="${esc(onboardingUi.inferKeyword || '')}" placeholder="输入 CLI 关键字即可，如 aider / kimi / goose / 自研命令名" autocomplete="off" autofocus>
-        <button type="button" class="btn-sm primary" data-cmd="infercustomcli" ${onboardingUi.inferBusy ? 'disabled' : ''}>${onboardingUi.inferBusy ? '识别中…' : '智能识别'}</button>
-      </div>
-      ${!inf ? `<div class="oa-infer-examples">
-        <span>试试：</span>
-        ${quickHints.map(k => `<button type="button" class="oa-infer-chip" data-cmd="infercustomcli" data-key="${esc(k)}">${esc(k)}</button>`).join('')}
-      </div>` : ''}
-      ${inf && d ? `<div class="oa-infer-card ${inf.installed ? 'is-found' : 'is-missing'}">
-        <div class="oa-infer-head">
-          <div class="oa-infer-title">
-            <strong>${esc(d.name)}</strong>
-            <span class="pill-status ${inf.installed ? 'pill-ok' : 'pill-warn'}">${inf.installed ? '✓ 本机已找到' : '未在本机找到'}</span>
-            <span class="chip">${esc(srcLabelMap[inf.matched_source] || '自动识别')}</span>
-          </div>
-          ${inf.already_added ? '<span class="chip">已在列表中</span>' : ''}
-        </div>
-        <div class="oa-infer-meta">
-          <div class="oa-infer-line"><span>调用方式</span><code>${esc(previewCmd)}</code></div>
-          ${inf.resolved_bin ? `<div class="oa-infer-line"><span>本机路径</span><code>${esc(inf.resolved_bin)}</code>${inf.version ? `<small>${esc(inf.version)}</small>` : ''}</div>` : ''}
-        </div>
-        ${cands.length > 1 ? `<div class="oa-infer-examples">
-          <span>多个匹配：</span>
-          ${cands.map(c => `<button type="button" class="oa-infer-chip ${c.command === d.command ? 'is-active' : ''}" data-cmd="infercustomcli" data-key="${esc(c.command)}">${esc(c.command)}</button>`).join('')}
-        </div>` : ''}
-        <p class="hint oa-infer-hint">${esc(inf.hint || '')}</p>
-        <div class="oa-kit-foot">
-          ${inf.installed
-            ? `<button type="button" class="btn-sm primary" data-cmd="savemanualcustomagent">${inf.already_added ? '更新并启用' : '保存并启用'}</button>`
-            : `<button type="button" class="btn-sm primary" data-cmd="dispatchagentscan">派内置 Agent 帮我找</button><button type="button" class="btn-sm" data-cmd="savemanualcustomagent">仍要保存配置</button>`}
-        </div>
-      </div>` : ''}
-      <details class="oa-adv-fold" id="onboardAdvFold" ${onboardingUi.inferAdvOpen ? 'open' : ''}>
-        <summary>高级参数（可选微调）</summary>
-        <div class="oa-adv-body">
-          <div class="lw-model-form-grid">
-            <label class="lw-field"><span>显示名称</span><input id="onboardAgentName" type="text" value="${esc(d?.name || '')}" placeholder="如：Aider"></label>
-            <label class="lw-field"><span>Agent 标识 (slug)</span><input id="onboardAgentSlug" type="text" value="${esc(d?.slug || '')}" placeholder="纯英文，如 aider"></label>
-            <label class="lw-field"><span>可执行命令</span><input id="onboardAgentCmd" type="text" value="${esc(d?.command || '')}" placeholder="命令名或绝对路径，如 aider"></label>
-            <label class="lw-field"><span>Prompt 传参方式</span>
-              ${pickerFn ? pickerFn({
-                id: 'onboardAgentMode', title: 'Prompt 传参方式', ariaLabel: 'Prompt 传参方式', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
-                options: [
-                  { value: 'arg', label: '命令行参数 {prompt}', shortLabel: '参数 {prompt}', selected: modeVal === 'arg' },
-                  { value: 'file', label: '临时文件 {prompt_file}', shortLabel: '文件 {prompt_file}', selected: modeVal === 'file' },
-                  { value: 'stdin', label: '标准输入 stdin', shortLabel: '标准输入 stdin', selected: modeVal === 'stdin' },
-                ],
-              }) : ''}
-            </label>
-            <label class="lw-field lw-field-span"><span>参数模板（空格分隔，支持 {prompt} / {prompt_file} / {workspace}）</span><input id="onboardAgentArgs" type="text" value="${esc(argsStr)}" placeholder="-p {prompt}"></label>
-            <div class="lw-field lw-field-span">
-              <span>擅长领域标签</span>
-              <div class="oa-cap-row">
-                ${allCaps.map(([ck, cl]) => `<button type="button" class="rc-preset-btn ${caps.includes(ck) ? 'is-saved' : ''}" data-cmd="toggleonboardcap" data-key="${ck}">${esc(cl)}</button>`).join('')}
-              </div>
-            </div>
-            <label class="lw-field lw-field-span"><span>一句能力说明（可选）</span><input id="onboardAgentDesc" type="text" value="${esc(d?.description || '')}" placeholder="如：擅长仓库重构与单测修复"></label>
-          </div>
-          ${!inf ? `<div class="oa-kit-foot"><button type="button" class="btn-sm primary" data-cmd="savemanualcustomagent">保存并启用</button></div>` : ''}
-        </div>
-      </details>
-    </div>`;
+    return `<div id="agentOnboardBody" class="oa-modal-body">${tabsHtml}${extBodyHtml}</div>`;
   }
-  return `<div id="agentOnboardBody" class="oa-modal-body">${tabsHtml}${bodyHtml}</div>`;
+
+  const prov = getProvidersState();
+  const clis = Array.isArray(prov.cli_agents) ? prov.cli_agents : [];
+  const installedBuiltins = clis.filter(c => c && c.installed);
+  const customAgents = Array.isArray(prov.custom_agents) ? prov.custom_agents : [];
+  const customById = Object.fromEntries(customAgents.map(c => [c.id, c]));
+  const sr = onboardingUi.scanResult;
+  const scannedEco = Array.isArray(sr?.agents) ? sr.agents : [];
+  const installedEco = scannedEco.filter(a => a && a.installed);
+  const missingEcoNames = scannedEco.filter(a => a && !a.installed).map(a => a.name).filter(Boolean);
+  const localModels = (Array.isArray(sr?.local_models) ? sr.local_models : []).filter(lm => lm && (lm.installed || lm.running));
+  const configuredItems = (Array.isArray(prov.items) ? prov.items : []).filter(p => p && p.manually_configured);
+  const cliIcoFn = typeof cliIcon === 'function' ? cliIcon : () => ICONS.terminal;
+  const vIcon = typeof providerIcon === 'function' ? providerIcon : () => ICONS.server;
+
+  const totalDiscoveredRows = installedBuiltins.length + installedEco.length + localModels.length;
+  const isDense = totalDiscoveredRows >= 4;
+
+  const builtinRowsHtml = installedBuiltins.map(c => {
+    const title = cliDisplayName(c);
+    const isOn = Boolean(c.enabled);
+    const roleDesc = cliRoleShortDesc(c);
+    const tip = `${title} · ${roleDesc}${c.path ? ` (${c.path})` : ''}`;
+    return `<div class="oa-smart-row ${isOn ? 'is-on' : ''}" title="${esc(tip)}">
+      <div class="oa-smart-lead">
+        <span class="lw-agent-ico" aria-hidden="true">${cliIcoFn(c.id)}</span>
+        <div class="oa-smart-meta">
+          <div class="oa-smart-title">
+            <strong>${esc(title)}</strong>
+            <code class="oa-tag">${esc((c.executable || c.id).split('/').pop())}</code>
+          </div>
+          ${isDense ? '' : `<small>${esc(roleDesc)}</small>`}
+        </div>
+      </div>
+      <div class="oa-smart-act">
+        ${renderAgentSwitchControl(c.id, isOn, title)}
+      </div>
+    </div>`;
+  }).join('');
+
+  const ecoRowsHtml = installedEco.map(a => {
+    const existing = customById[a.id];
+    const ver = _cleanShortCliVersion(a.version);
+    const desc = a.description || `终端命令：${a.command}`;
+    const tip = `${a.name}${ver ? ` ${ver}` : ''} · ${desc}${a.resolved_bin ? ` (${a.resolved_bin})` : ''}`;
+    const isOn = Boolean(existing ? existing.enabled : false);
+    const isPending = existing?.status === 'pending';
+    let actHtml = '';
+    if (existing) {
+      actHtml = isPending
+        ? `<button type="button" class="btn-sm primary" data-cmd="approvecustomagent" data-key="${esc(existing.id)}">确认</button>`
+        : `<button type="button" role="switch" aria-checked="${isOn ? 'true' : 'false'}" class="ap-switch ${isOn ? 'is-on' : ''}" data-cmd="togglecustomagent" data-key="${esc(existing.id)}:${isOn ? '0' : '1'}" aria-label="启用 ${esc(a.name)}"><span class="ap-switch-thumb" aria-hidden="true"></span></button>`;
+    } else {
+      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="addscannedagent" data-key="${esc(a.slug)}">启用</button>`;
+    }
+    return `<div class="oa-smart-row ${isOn ? 'is-on' : ''}" title="${esc(tip)}">
+      <div class="oa-smart-lead">
+        <span class="lw-agent-ico" aria-hidden="true">${cliIcoFn(a.slug, a.name)}</span>
+        <div class="oa-smart-meta">
+          <div class="oa-smart-title">
+            <strong>${esc(a.name)}</strong>
+            <code class="oa-tag">${esc(a.command)}</code>
+          </div>
+          ${isDense ? '' : `<small>${esc(desc)}</small>`}
+        </div>
+      </div>
+      <div class="oa-smart-act">${actHtml}</div>
+    </div>`;
+  }).join('');
+
+  const localModelRowsHtml = localModels.map(lm => {
+    const models = Array.isArray(lm.models) ? lm.models.filter(Boolean) : [];
+    const matched = findConfiguredMatchForLocalRuntime(lm, configuredItems);
+    const isBusy = onboardingUi.quickConnectingPreset === lm.preset;
+    const cleanLabel = isDense ? String(lm.label || lm.preset || '').replace(/^本机\s*/, '') : lm.label;
+    const sub = lm.running
+      ? (models.length ? `运行中 · ${models.slice(0, 2).join('、')}${models.length > 2 ? ` 等 ${models.length} 个模型` : ''}` : '运行中 · 尚未加载模型')
+      : '已安装但未启动服务';
+    const tip = `${lm.label} · ${sub}${lm.base_url ? ` (${lm.base_url})` : ''}`;
+    let actHtml = '';
+    if (matched && matched.enabled && matched.worker_enabled) {
+      actHtml = '<span class="oa-tag is-ok">✓ 已启用</span>';
+    } else if (lm.running && models.length && !lm.auth_required) {
+      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="quickconnectlocalmodel" data-key="${esc(lm.preset)}" ${isBusy ? 'disabled' : ''}>${isBusy ? '接入中…' : '接入'}</button>`;
+    } else if (lm.running) {
+      actHtml = `<button type="button" class="oa-compact-btn" data-cmd="connectlocalruntime" data-key="${esc(lm.preset)}">配置</button>`;
+    } else {
+      actHtml = '<span class="oa-tag">未启动</span>';
+    }
+    return `<div class="oa-smart-row ${matched?.worker_enabled ? 'is-on' : ''}" title="${esc(tip)}">
+      <div class="oa-smart-lead">
+        <span class="lw-agent-ico" aria-hidden="true">${vIcon(lm.preset, models[0] || '', lm.base_url)}</span>
+        <div class="oa-smart-meta">
+          <div class="oa-smart-title">
+            <strong>${esc(cleanLabel)}</strong>
+            ${isDense ? '' : '<span class="oa-tag">本机模型</span>'}
+          </div>
+          ${isDense ? '' : `<small>${esc(sub)}</small>`}
+        </div>
+      </div>
+      <div class="oa-smart-act">${actHtml}</div>
+    </div>`;
+  }).join('');
+
+  let discoveredSectionHtml = '';
+  if (onboardingUi.scanBusy && !sr && !installedBuiltins.length) {
+    discoveredSectionHtml = `<div class="oa-loading-box" role="status"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在自动检测本机已安装的 CLI 与模型服务（无需文件权限）…</span></div>`;
+  } else if (totalDiscoveredRows > 0) {
+    discoveredSectionHtml = `<div class="oa-smart-sec">
+      <div class="oa-smart-sec-head">
+        <span>已自动检出 ${totalDiscoveredRows} 项可用工具</span>
+      </div>
+      <div class="oa-smart-list${isDense ? ' is-dense-grid' : ''}">${builtinRowsHtml}${ecoRowsHtml}${localModelRowsHtml}</div>
+      ${missingEcoNames.length ? `<p class="oa-missing-foot">未在本机 PATH 发现：${esc(missingEcoNames.slice(0, 8).join('、'))}</p>` : ''}
+    </div>`;
+  } else {
+    discoveredSectionHtml = `<div class="oa-empty-note">暂未在本机 PATH 检测到常见 AI CLI 或本地推理服务，可在下方输入自定义命令或切到「独立模型」配置 API Key。</div>`;
+  }
+
+  const pickerFn = typeof richPicker === 'function' ? richPicker : null;
+  const inf = onboardingUi.inferResult;
+  const d = inf?.draft || null;
+  const caps = Array.isArray(onboardingUi.onboardCaps) ? onboardingUi.onboardCaps : ['code', 'analysis'];
+  const allCaps = [['code', '代码研发'], ['analysis', '方案长文'], ['quick', '快速问答'], ['browser', '网页'], ['vision', '读图']];
+  const modeVal = d?.prompt_mode || 'arg';
+  const argsStr = Array.isArray(d?.args) ? d.args.join(' ') : '-p {prompt}';
+  const srcLabelMap = {
+    builtin_native: 'Veeco 原生内置',
+    preset: '内置适配模板',
+    help_parsed: '自动解析参数',
+    fallback: '通用模板',
+    not_found: '未找到命令',
+  };
+  const previewCmd = d && !inf?.is_builtin
+    ? [d.command, ...(Array.isArray(d.args) ? d.args : [])].filter(Boolean).join(' ') + (d.prompt_mode === 'stdin' ? '  (stdin 输入)' : '')
+    : '';
+  const cands = Array.isArray(inf?.candidates) ? inf.candidates : [];
+  const builtinMatchObj = inf?.is_builtin ? clis.find(c => c && c.id === inf.builtin_id) : null;
+
+  const inferCardHtml = (inf && d)
+    ? (inf.is_builtin
+      ? `<div class="oa-infer-card ${inf.installed ? 'is-found' : 'is-missing'}">
+          <div class="oa-infer-head">
+            <div class="oa-infer-title">
+              <strong>${esc(d.name)}</strong>
+              <span class="oa-tag is-native">原生内置引擎</span>
+              <span class="pill-status ${inf.installed ? 'pill-ok' : 'pill-warn'}">${inf.installed ? '✓ 本机已安装' : '未安装'}</span>
+            </div>
+          </div>
+          <p class="hint oa-infer-hint">${esc(inf.hint || '')}</p>
+          ${inf.installed ? `<div class="oa-kit-foot">
+            ${builtinMatchObj?.enabled
+              ? '<span class="oa-tag is-ok">✓ 已启用，可直接使用</span>'
+              : `<button type="button" class="btn-sm primary" data-cmd="togglecliagent" data-key="${esc(inf.builtin_id)}:1">直接开启 ${esc(d.name)}</button>`}
+          </div>` : ''}
+        </div>`
+      : `<div class="oa-infer-card ${inf.installed ? 'is-found' : 'is-missing'}">
+          <div class="oa-infer-head">
+            <div class="oa-infer-title">
+              <strong>${esc(d.name)}</strong>
+              <span class="pill-status ${inf.installed ? 'pill-ok' : 'pill-warn'}">${inf.installed ? '✓ 本机已找到' : '未在本机找到'}</span>
+              <span class="oa-tag">${esc(srcLabelMap[inf.matched_source] || '自动识别')}</span>
+            </div>
+          </div>
+          ${previewCmd ? `<div class="oa-infer-meta"><div class="oa-infer-line"><span>调用方式</span><code>${esc(previewCmd)}</code></div></div>` : ''}
+          ${cands.length > 1 ? `<div class="oa-infer-examples">
+            <span>匹配项：</span>
+            ${cands.map(c => `<button type="button" class="oa-infer-chip ${c.command === d.command ? 'is-active' : ''}" data-cmd="infercustomcli" data-key="${esc(c.command)}">${esc(c.command)}</button>`).join('')}
+          </div>` : ''}
+          <p class="hint oa-infer-hint">${esc(inf.hint || '')}</p>
+          <div class="oa-kit-foot">
+            <button type="button" class="btn-sm primary" data-cmd="savemanualcustomagent">${inf.already_added ? '更新并启用' : (inf.installed ? '保存并启用' : '仍要保存配置')}</button>
+          </div>
+        </div>`)
+    : '';
+
+  const customInputSecHtml = `<div class="oa-custom-sec">
+    <div class="oa-smart-sec-head"><span>接入其他自定义 CLI 或本机脚本</span></div>
+    <div class="oa-infer-bar">
+      <input id="onboardCliKeyword" type="text" value="${esc(onboardingUi.inferKeyword || '')}" placeholder="输入其他命令名或绝对路径（如 aider / /usr/local/bin/my-agent）" autocomplete="off">
+      <button type="button" class="btn-sm" data-cmd="infercustomcli" ${onboardingUi.inferBusy ? 'disabled' : ''}>${onboardingUi.inferBusy ? '识别中…' : '识别'}</button>
+    </div>
+    ${inferCardHtml}
+    ${(!inf?.is_builtin && (inf || onboardingUi.inferAdvOpen)) ? `<details class="oa-adv-fold" id="onboardAdvFold" ${onboardingUi.inferAdvOpen ? 'open' : ''}>
+      <summary>高级调用参数（可选微调）</summary>
+      <div class="oa-adv-body">
+        <div class="lw-model-form-grid">
+          <label class="lw-field"><span>显示名称</span><input id="onboardAgentName" type="text" value="${esc(d?.name || '')}" placeholder="如：Aider"></label>
+          <label class="lw-field"><span>Agent 标识 (slug)</span><input id="onboardAgentSlug" type="text" value="${esc(d?.slug || '')}" placeholder="纯英文，如 aider"></label>
+          <label class="lw-field"><span>可执行命令</span><input id="onboardAgentCmd" type="text" value="${esc(d?.command || '')}" placeholder="命令名或绝对路径"></label>
+          <label class="lw-field"><span>Prompt 传参方式</span>
+            ${pickerFn ? pickerFn({
+              id: 'onboardAgentMode', title: 'Prompt 传参方式', ariaLabel: 'Prompt 传参方式', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn',
+              options: [
+                { value: 'arg', label: '命令行参数 {prompt}', shortLabel: '参数 {prompt}', selected: modeVal === 'arg' },
+                { value: 'file', label: '临时文件 {prompt_file}', shortLabel: '文件 {prompt_file}', selected: modeVal === 'file' },
+                { value: 'stdin', label: '标准输入 stdin', shortLabel: '标准输入 stdin', selected: modeVal === 'stdin' },
+              ],
+            }) : ''}
+          </label>
+          <label class="lw-field lw-field-span"><span>参数模板（空格分隔，支持 {prompt} / {prompt_file} / {workspace}）</span><input id="onboardAgentArgs" type="text" value="${esc(argsStr)}" placeholder="-p {prompt}"></label>
+          <div class="lw-field lw-field-span">
+            <span>擅长领域标签</span>
+            <div class="oa-cap-row">
+              ${allCaps.map(([ck, cl]) => `<button type="button" class="rc-preset-btn ${caps.includes(ck) ? 'is-saved' : ''}" data-cmd="toggleonboardcap" data-key="${ck}">${esc(cl)}</button>`).join('')}
+            </div>
+          </div>
+          <label class="lw-field lw-field-span"><span>一句能力说明（可选）</span><input id="onboardAgentDesc" type="text" value="${esc(d?.description || '')}" placeholder="如：擅长仓库重构与单测修复"></label>
+        </div>
+      </div>
+    </details>` : ''}
+  </div>`;
+
+  return `<div id="agentOnboardBody" class="oa-modal-body is-smart-onboard">${tabsHtml}<div class="oa-pane">${discoveredSectionHtml}${customInputSecHtml}</div></div>`;
 }
 
 function openAgentOnboardModal(initialTab = 'scan') {
-  onboardingUi.onboardTab = ['scan', 'external', 'manual'].includes(initialTab) ? initialTab : 'scan';
+  onboardingUi.onboardTab = initialTab === 'external' ? 'external' : 'scan';
   onboardingUi.inferBusy = false;
   show('接入新 Agent', renderAgentOnboardModal());
   if (typeof syncAllApPickers === 'function') syncAllApPickers(modal);
-  if (onboardingUi.onboardTab === 'scan' && !onboardingUi.scanResult) {
+  if (onboardingUi.onboardTab === 'external') {
+    if (!onboardingUi.onboardingKit) command('refreshonboardkit', '');
+  } else if (!onboardingUi.agentsScanned && !onboardingUi.scanBusy) {
     command('scanlocalagents', '');
-  } else if (onboardingUi.onboardTab === 'external' && !onboardingUi.onboardingKit) {
-    command('refreshonboardkit', '');
-  } else if (onboardingUi.onboardTab === 'manual') {
-    requestAnimationFrame(() => document.getElementById('onboardCliKeyword')?.focus());
   }
 }
 

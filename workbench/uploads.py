@@ -622,6 +622,23 @@ def attachments_map(db) -> dict[str, list[dict]]:
     return out
 
 
+def task_attachments(db, cid: str) -> list[dict]:
+    """Return public attachment dicts for a single task or candidate ID."""
+    clean_id = str(cid or "").strip()
+    if not clean_id:
+        return []
+    row = db.execute("SELECT value FROM meta WHERE key=?", (f"cand_attachments:{clean_id}",)).fetchone()
+    if not row or not row["value"]:
+        return []
+    try:
+        items = json.loads(row["value"] or "[]")
+    except ValueError:
+        return []
+    if not isinstance(items, list):
+        return []
+    return [_strip_public(it) for it in items if isinstance(it, dict)]
+
+
 def resolved_attachments(
     db,
     cid: str,

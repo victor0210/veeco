@@ -125,6 +125,7 @@ def run_verify(out_dir: Path | None = None) -> None:
                 expect(act_row).to_be_visible()
                 expect(act_row.locator('.bot-act-btn.is-primary[data-action="send_feishu"]')).to_have_text("发送回复")
                 expect(act_row.locator('.bot-act-btn.is-secondary[data-action="assign_research"]')).to_have_text("转任务跟进")
+                expect(act_row.locator('.bot-act-btn.is-secondary[data-action="mark_done"]')).to_have_text("已完成")
                 expect(act_row.locator('.bot-act-sep')).to_have_count(1)
                 expect(act_row.locator('.bot-act-btn.is-ghost[data-action="snooze"]')).to_have_text("挂起")
                 expect(act_row.locator('.bot-act-btn.is-ghost[data-action="ignore"]')).to_have_text("忽略")
@@ -239,9 +240,27 @@ def run_verify(out_dir: Path | None = None) -> None:
                 restore_btn.click()
                 page.wait_for_function("() => botState.activeDetail?.matter?.bucket === 'todo'")
                 expect(page.locator(".bot-dismiss-banner")).to_have_count(0)
+                expect(page.locator('.bot-act-btn[data-action="mark_done"]')).to_be_visible()
                 expect(page.locator('.bot-act-btn[data-action="ignore"]')).to_be_visible()
 
-                # Test direct 1-click ignore (without note)
+                # Test independent 1-click «已完成» (distinct from «已忽略») and verify green done tag + banner + restore
+                page.locator('.bot-act-btn[data-action="mark_done"]').click()
+                page.wait_for_function("() => (botState.workspace?.matters || []).length === 1")
+                arch_done_zhou = page.locator('.bot-matter-row.is-completed-row', has_text="周夕航").first
+                expect(arch_done_zhou).to_be_visible()
+                expect(arch_done_zhou.locator('.bot-verify-tag.is-done')).to_have_text("已完成")
+                arch_done_zhou.click()
+                page.wait_for_function("() => botState.activeDetail?.matter?.verify_source === 'manual_done'")
+                done_banner = page.locator(".bot-dismiss-banner.is-done")
+                expect(done_banner).to_be_visible()
+                expect(done_banner).to_contain_text("已标记完成")
+                expect(page.locator('[data-cmd="botmatteract"][data-action="restore_matter"]')).to_have_text("恢复待处理")
+                if out_dir:
+                    page.screenshot(path=str(out_dir / "04b_dark_archived_mark_done.png"))
+
+                # Restore back to 待处理, then test direct 1-click ignore (without note)
+                page.locator('[data-cmd="botmatteract"][data-action="restore_matter"]').click()
+                page.wait_for_function("() => botState.activeDetail?.matter?.bucket === 'todo'")
                 page.locator('.bot-act-btn[data-action="ignore"]').click()
                 page.wait_for_function("() => (botState.workspace?.matters || []).length === 1")
 

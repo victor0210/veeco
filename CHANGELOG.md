@@ -4,6 +4,24 @@ All notable changes to **Veeco** are documented in this file.
 
 ---
 
+## [v0.3.0] - 2026-12-12
+
+### Highlights (English)
+
+- Reorder Bots by dragging them in the sidebar. Manage each Bot’s habits from its header, pin tasks, and review recent deliveries together.
+- Track weekly goals with dated check-ins. Identify goal-linked tasks in the sidebar and follow delegated work through Feishu cards.
+- Discover local CLI tools during onboarding and choose default models per scene. The composer shows which model a running task uses.
+- The mobile workbench adds a three-tab board and a full-screen Bot view. Lighter conversation responses, avatar caching and concurrent sync reduce repeat data loading.
+
+### 更新摘要（简体中文）
+
+- 支持拖动调整 Bot 顺序，从顶栏管理各自的习惯。任务可置顶，最近交付与待验收事项可集中查看。
+- 周目标支持按日期记录进展，侧栏标出关联目标的任务；团队委派可通过飞书卡片跟进。
+- 首次配置可探测本机 CLI，按使用场景设置默认模型，任务运行时可查看实际选用的模型。
+- 移动工作台提供三个标签页的看板与全屏 Bot 对话；精简会话响应、缓存头像并并行同步，减少重复加载。
+
+---
+
 ## [v0.2.0] - 2026-12-10
 
 ### Highlights (English)

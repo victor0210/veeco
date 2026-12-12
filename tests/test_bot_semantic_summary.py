@@ -41,8 +41,8 @@ def _http_json(url: str, *, method: str = "GET", payload: dict | None = None, he
 class BotSemanticSummaryTests(unittest.TestCase):
     def test_readonly_progress_queries_stay_quick_single_stage(self):
         light_cases = [
-            "帮我看看 demo live-translation的进展到哪里了",
-            "demo live-translation 现在什么进度",
+            "帮我看看 vmeg live-translation的进展到哪里了",
+            "vmeg live-translation 现在什么进度",
             "帮我总结一下今天的讨论要点",
             "帮我看看昨天做了什么",
             "把这段对话总结一下",
@@ -60,8 +60,8 @@ class BotSemanticSummaryTests(unittest.TestCase):
             ("修一下登录页报错并补充单测", False, ""),
             ("帮我做一份竞品对比调研报告", False, ""),
             ("帮我写一份本周周报", False, ""),
-            ("帮我看看 demo live-translation的进展到哪里了", True, ""),
-            ("帮我看看 demo live-translation的进展到哪里了", False, "feishu:chat_1"),
+            ("帮我看看 vmeg live-translation的进展到哪里了", True, ""),
+            ("帮我看看 vmeg live-translation的进展到哪里了", False, "feishu:chat_1"),
         ]
         for text, has_att, tgt in heavy_cases:
             self.assertFalse(
@@ -71,13 +71,13 @@ class BotSemanticSummaryTests(unittest.TestCase):
 
     def test_confirm_readonly_progress_task_uses_single_stage_not_3_stage(self):
         with tempfile.TemporaryDirectory() as folder, Store(folder).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
             cid = create_candidate(
                 db,
                 {
-                    "line": "demo-core",
-                    "title": "帮我看看 demo live-translation的进展到哪里了",
-                    "body": "帮我看看 demo live-translation的进展到哪里了",
+                    "line": "vmeg-core",
+                    "title": "帮我看看 vmeg live-translation的进展到哪里了",
+                    "body": "帮我看看 vmeg live-translation的进展到哪里了",
                     "flow": "auto",
                 },
             )
@@ -92,7 +92,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
         self.assertEqual(bot_hub.semantic_done_label("qa"), "已回复")
 
         self.assertEqual(
-            bot_hub.classify_task_semantic_kind("quick", title="帮我看看 demo live-translation的进展到哪里了"),
+            bot_hub.classify_task_semantic_kind("quick", title="帮我看看 vmeg live-translation的进展到哪里了"),
             "summary",
         )
         self.assertEqual(bot_hub.semantic_done_label("summary"), "已汇总")
@@ -134,14 +134,14 @@ class BotSemanticSummaryTests(unittest.TestCase):
 
     def test_bot_thread_inline_vs_scrolled_summary_echo_and_direct_qa_ack(self):
         with tempfile.TemporaryDirectory() as folder, Store(folder).tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
             th = bot_hub.ensure_bot_thread(db)
             tid_inline = create_candidate(
                 db,
                 {
-                    "line": "demo-core",
-                    "title": "帮我看看 demo live-translation的进展到哪里了",
-                    "body": "帮我看看 demo live-translation的进展到哪里了",
+                    "line": "vmeg-core",
+                    "title": "帮我看看 vmeg live-translation的进展到哪里了",
+                    "body": "帮我看看 vmeg live-translation的进展到哪里了",
                     "flow": "quick",
                 },
             )
@@ -149,9 +149,9 @@ class BotSemanticSummaryTests(unittest.TestCase):
             bot_hub.record_task_in_bot_thread(
                 db,
                 thread_id=th["id"],
-                user_text="帮我看看 demo live-translation的进展到哪里了",
+                user_text="帮我看看 vmeg live-translation的进展到哪里了",
                 task_id=tid_inline,
-                target_line="demo-core",
+                target_line="vmeg-core",
                 confirmed=True,
             )
             # Latest message is the original capsule -> should expand in-place (no duplicate message appended)
@@ -168,15 +168,19 @@ class BotSemanticSummaryTests(unittest.TestCase):
             after_cnt = db.execute("SELECT COUNT(*) AS c FROM agent_messages WHERE thread=?", (th["id"],)).fetchone()["c"]
             self.assertFalse(appended)
             self.assertEqual(before_cnt, after_cnt)
-            # Direct QA / progress lookup is auto-acked so it does not inflate pending-verify badges
-            ack_row = db.execute("SELECT value FROM meta WHERE key=?", (f"ack:done:{tid_inline}",)).fetchone()
-            self.assertIsNotNone(ack_row)
+            # Direct QA / progress lookup records `direct_qa` provenance without setting `ack:done:`,
+            # so it stays visible in right-rail «近期完成» without inflating actionable pending-verify badges.
+            src_row = db.execute("SELECT value FROM meta WHERE key=?", (f"verify:source:{tid_inline}",)).fetchone()
+            self.assertIsNotNone(src_row)
+            self.assertEqual(src_row["value"], "direct_qa")
+            ack_done_row = db.execute("SELECT value FROM meta WHERE key=?", (f"ack:done:{tid_inline}",)).fetchone()
+            self.assertIsNone(ack_done_row)
 
             # Now test a second task whose original capsule gets scrolled up by a newer chat message
             tid_scrolled = create_candidate(
                 db,
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "查一下发版版本号到哪了",
                     "body": "查一下发版版本号到哪了",
                     "flow": "quick",
@@ -188,7 +192,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
                 thread_id=th["id"],
                 user_text="查一下发版版本号到哪了",
                 task_id=tid_scrolled,
-                target_line="demo-core",
+                target_line="vmeg-core",
                 confirmed=True,
             )
             # Simulate a newer user turn arriving while tid_scrolled is running
@@ -215,7 +219,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
             tid_build = create_candidate(
                 db,
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "修复登录按钮样式",
                     "body": "改一下登录按钮间距",
                     "flow": "build",
@@ -227,7 +231,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
                 thread_id=th["id"],
                 user_text="修复登录按钮样式",
                 task_id=tid_build,
-                target_line="demo-core",
+                target_line="vmeg-core",
                 confirmed=True,
             )
             db.execute(
@@ -242,13 +246,13 @@ class BotSemanticSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(folder)
             with store.tx() as db:
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
                 t_sum = create_candidate(
                     db,
                     {
-                        "line": "demo-core",
-                        "title": "帮我看看 demo live-translation的进展到哪里了",
-                        "body": "帮我看看 demo live-translation的进展到哪里了",
+                        "line": "vmeg-core",
+                        "title": "帮我看看 vmeg live-translation的进展到哪里了",
+                        "body": "帮我看看 vmeg live-translation的进展到哪里了",
                         "flow": "quick",
                     },
                 )
@@ -259,7 +263,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
                 t_bld = create_candidate(
                     db,
                     {
-                        "line": "demo-core",
+                        "line": "vmeg-core",
                         "title": "重构字幕流重连逻辑",
                         "body": "修改重连退避策略并补单测",
                         "flow": "build",
@@ -268,7 +272,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
                 confirm(db, [{"id": t_bld, "version": 1}])
                 db.execute(
                     "INSERT INTO task_turn_changes(id, task, line, round, files_count, added, removed, summary_json, diff_json, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    ("tc_1", t_bld, "demo-core", 1, 3, 45, 12, "[]", "{}", now(), now()),
+                    ("tc_1", t_bld, "vmeg-core", 1, 3, 45, 12, "[]", "{}", now(), now()),
                 )
                 archive(db, t_bld, "已重构退避重连逻辑并跑通单测。", "通过", "工作台")
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (now(), t_bld))
@@ -287,7 +291,7 @@ class BotSemanticSummaryTests(unittest.TestCase):
 
                 # DAG helper returns semantic done labels instead of hardcoding 已交付
                 self.assertEqual(
-                    secretary_graph._task_done_progress_label(db, t_sum, {"flow": "quick", "title": "帮我看看 demo live-translation的进展到哪里了"}),
+                    secretary_graph._task_done_progress_label(db, t_sum, {"flow": "quick", "title": "帮我看看 vmeg live-translation的进展到哪里了"}),
                     "已汇总",
                 )
                 self.assertEqual(

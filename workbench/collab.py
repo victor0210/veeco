@@ -738,6 +738,7 @@ def analyze_routing(
     top_age = stamp - int(top["updated"] or 0)
     if (
         top["score"] >= 0.58
+        and not top["explicit_disjoint_files"]
         and (refinement_cue or (top["entity_score"] >= 0.55 and not top["conflicts"]))
         and (top["status"] in ("running", "queued", "blocked", "paused", "waiting") or (top["status"] == "done" and top_age <= 7200))
     ):
@@ -947,11 +948,9 @@ def decide_silent_routing(
         st_info = top.get("stage_info") or classify_task_stage(
             db, str(top["id"]), str(top.get("flow") or "brief"), int(top.get("stage") or 0), str(top.get("status") or "")
         )
-        phase_bucket = str(st_info.get("phase_bucket") or "executing")
 
         if not distinct_deliverable and b_is_write:
-            # Smart non-conflicting parallel branch: host already coding/reviewing AND incoming task explicitly edits disjoint files
-            if disjoint and conf_score < 0.40 and rel_score >= 0.48 and phase_bucket in ("executing", "reviewing"):
+            if disjoint and conf_score < 0.40 and rel_score >= 0.48:
                 return {
                     "action": "parallel_shared",
                     "integration_mode": "parallel_branch",
@@ -964,15 +963,10 @@ def decide_silent_routing(
                     "conflict_score": conf_score,
                     "reason": f"与进行中任务「{top['title']}」同主题但改动文件无交集（低写冲突），已开并行分支独立推进与自验收",
                 }
-            should_merge = False
-            if phase_bucket in ("not_started", "planning") and rel_score >= 0.52 and conf_score < 0.55 and disjoint:
-                # Host hasn't started coding yet -> co-design together even if files are disjoint!
-                should_merge = True
-            elif preview.get("decision") == "merge_into" and rel_score >= 0.58 and (conf_score >= 0.45 or not disjoint):
-                should_merge = True
-            elif rel_score >= 0.52 and conf_score >= 0.55:
-                should_merge = True
-            if should_merge:
+            if (
+                (preview.get("decision") == "merge_into" and rel_score >= 0.58 and (conf_score >= 0.45 or not disjoint))
+                or (rel_score >= 0.52 and conf_score >= 0.55)
+            ):
                 imode, st_meta, imode_reason = _stage_merge_mode(top)
                 return {
                     "action": "merge_into",
@@ -982,57 +976,6 @@ def decide_silent_routing(
                     "target": top,
                     "relevance_score": rel_score,
                     "conflict_score": conf_score,
-                    "reason": imode_reason,
-                }
-
-    # Strictly guarded elliptical deictic follow-up (e.g. screenshot + "这里主题色不对，顺手一起改一下")
-    # Never triggers if the prompt names an unrelated module, file, or page absent from the running task.
-    if (
-        b_is_write
-        and _DEICTIC_FOLLOWUP_RE.search(combined_text)
-        and not explicit_new_topic
-    ):
-        clean_line = str(line or "").strip() or "personal"
-        active_builds = rows(
-            db,
-            """SELECT t.id, t.status, t.stage, c.title, c.body, c.flow, c.agent
-               FROM tasks t JOIN candidates c ON c.id=t.id
-               WHERE t.line=? AND t.status IN ('running','publishing')
-                 AND c.flow = 'build'
-                 AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key='archive:task:'||t.id)
-                 AND t.updated >= ?
-               ORDER BY t.updated DESC LIMIT 2""",
-            (clean_line, now() - 1800),
-        )
-        if len(active_builds) == 1:
-            p0 = active_builds[0]
-            card0 = get_context_card(db, p0["id"])
-            peer_files0 = _norm_file_keys((card0.get("touched_files") if card0 else []) or [])
-            p0_text = "\n".join(x for x in (p0["title"], p0["body"], _recent_turn_snippets(db, p0["id"], limit=2), (card0.get("findings") if card0 else "")) if x)
-            p0_tok = extract_signals(p0["title"], p0_text, extra_files=list(peer_files0.values()))["tokens"]
-            if (
-                not _has_distinct_new_deliverable(clean_body, peer_files0)
-                and not _has_unrelated_scope_anchor(clean_title, clean_body, p0_text, p0_tok, peer_files0)
-            ):
-                p0_dict = {
-                    "id": p0["id"],
-                    "title": p0["title"],
-                    "status": p0["status"],
-                    "flow": p0["flow"],
-                    "agent": p0["agent"],
-                    "stage": int(p0.get("stage") or 0),
-                    "shared_entities": [],
-                    "conflicts": [],
-                }
-                imode, st_meta, imode_reason = _stage_merge_mode(p0_dict)
-                return {
-                    "action": "merge_into",
-                    "integration_mode": imode,
-                    "stage_info": st_meta,
-                    "preview": preview,
-                    "target": p0_dict,
-                    "relevance_score": 0.62,
-                    "conflict_score": 0.68,
                     "reason": imode_reason,
                 }
 
@@ -1399,6 +1342,324 @@ def build_peer_contexts(db, tid: str) -> list[dict]:
             "reason": (p.get("reason") or "")[:120],
         })
     return cards
+
+
+_TASK_REF_LINE_RE = re.compile(
+    r"(?:^|\n)\s*-\s*引用任务\s*(?:#(task\d+)\s*[：:]\s*)?(.+?)\s*\(task:([A-Za-z0-9_-]{4,80})\)\s*(?=\n|$)"
+)
+_TASK_REF_TAG_RE = re.compile(r"^#?task(\d+)$", re.I)
+_TASK_REF_FOOTER_STRIP_RE = re.compile(
+    r"(?:\n\n---\n(?:延续参考对话|延续参考任务|当前聚焦上下文)：[\s\S]*|\n\n\[附带上下文\]\n[\s\S]*)$"
+)
+TASK_REFS_META_PREFIX = "task_refs:"
+
+
+def _normalize_ref_tag(raw_tag: str, fallback_index: int) -> str:
+    m = _TASK_REF_TAG_RE.match(str(raw_tag or "").strip())
+    if m:
+        return f"#task{int(m.group(1))}"
+    return f"#task{max(1, int(fallback_index))}"
+
+
+def extract_task_ref_items(
+    text: str = "",
+    explicit_ids=None,
+    *,
+    exclude_task_id: str = "",
+    limit: int = 6,
+) -> list[dict]:
+    """Extract ordered, deduplicated task references from explicit payload items and [附带上下文] text markers."""
+    ex = str(exclude_task_id or "").strip()
+    out: list[dict] = []
+    seen: set[str] = set()
+    used_nums: set[int] = set()
+
+    def _next_num() -> int:
+        n = 1
+        while n in used_nums:
+            n += 1
+        return n
+
+    def _add(tid: str, raw_tag: str = "", title: str = "") -> None:
+        clean_id = str(tid or "").strip()
+        if not clean_id or clean_id == ex or clean_id in seen or len(clean_id) > 80:
+            return
+        if len(out) >= limit:
+            return
+        tag = _normalize_ref_tag(raw_tag, _next_num()) if raw_tag else f"#task{_next_num()}"
+        m = _TASK_REF_TAG_RE.match(tag)
+        if m:
+            num = int(m.group(1))
+            if num in used_nums:
+                num = _next_num()
+                tag = f"#task{num}"
+            used_nums.add(num)
+        seen.add(clean_id)
+        out.append({
+            "id": clean_id,
+            "tag": tag,
+            "title": str(title or "").replace("\n", " ").strip()[:140],
+        })
+
+    if isinstance(explicit_ids, (list, tuple)):
+        for item in explicit_ids:
+            if isinstance(item, dict):
+                _add(
+                    item.get("id") or item.get("task_id") or item.get("taskId") or "",
+                    item.get("tag") or item.get("ref_tag") or "",
+                    item.get("title") or "",
+                )
+            elif isinstance(item, str):
+                _add(item)
+
+    raw_text = str(text or "")
+    if raw_text and "(task:" in raw_text:
+        for m in _TASK_REF_LINE_RE.finditer(raw_text):
+            tag_part = f"#{m.group(1)}" if m.group(1) else ""
+            title_part = (m.group(2) or "").strip()
+            tid_part = (m.group(3) or "").strip()
+            _add(tid_part, tag_part, title_part)
+
+    return out
+
+
+def load_stored_task_references(db, src_task_id: str) -> list[dict]:
+    """Load persisted @-referenced tasks stored in meta for a candidate/task."""
+    clean_src = str(src_task_id or "").strip()
+    if not clean_src:
+        return []
+    row = db.execute("SELECT value FROM meta WHERE key=?", (TASK_REFS_META_PREFIX + clean_src,)).fetchone()
+    if not row or not row["value"]:
+        return []
+    try:
+        parsed = json.loads(row["value"])
+    except ValueError:
+        return []
+    return extract_task_ref_items("", parsed, exclude_task_id=clean_src)
+
+
+def bind_task_references(
+    db,
+    src_task_id: str,
+    line: str,
+    ref_items,
+    *,
+    reason: str = "用户 @ 引用任务，结合其上下文继续推进",
+) -> list[dict]:
+    """Persist explicit @-referenced tasks on a candidate/task and add same-line task_links when applicable."""
+    clean_src = str(src_task_id or "").strip()
+    if not clean_src:
+        return []
+    existing = load_stored_task_references(db, clean_src)
+    incoming = extract_task_ref_items("", ref_items, exclude_task_id=clean_src)
+    merged = extract_task_ref_items("", [*existing, *incoming], exclude_task_id=clean_src, limit=6)
+    valid: list[dict] = []
+    for item in merged:
+        dst_id = item["id"]
+        c_row = db.execute("SELECT id, line, title FROM candidates WHERE id=?", (dst_id,)).fetchone()
+        if not c_row:
+            continue
+        valid.append({
+            "id": dst_id,
+            "tag": item["tag"],
+            "title": item.get("title") or str(c_row["title"] or "")[:140],
+        })
+    if not valid:
+        return []
+    db.execute(
+        "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)",
+        (TASK_REFS_META_PREFIX + clean_src, pack(valid)),
+    )
+    src_task_row = db.execute("SELECT id, line FROM tasks WHERE id=?", (clean_src,)).fetchone()
+    if src_task_row:
+        src_line = str(src_task_row["line"] or line or "")
+        for item in valid:
+            dst_task_row = db.execute("SELECT id, line FROM tasks WHERE id=?", (item["id"],)).fetchone()
+            if dst_task_row and str(dst_task_row["line"] or "") == src_line:
+                try:
+                    create_link(
+                        db,
+                        src_line,
+                        clean_src,
+                        item["id"],
+                        "context_ref",
+                        score=0.95,
+                        reason=reason,
+                    )
+                except Exception:
+                    pass
+    return valid
+
+
+def build_referenced_task_contexts(
+    db,
+    ref_items,
+    *,
+    exclude_task_id: str = "",
+    current_line: str = "",
+    max_tasks: int = 5,
+) -> list[dict]:
+    """Build rich, bounded context packages for tasks explicitly @-referenced by the user."""
+    items = extract_task_ref_items("", ref_items, exclude_task_id=exclude_task_id, limit=max_tasks)
+    if not items:
+        return []
+    line_names = {
+        str(r["id"]): str(r["name"] or r["id"])
+        for r in rows(db, "SELECT id, name FROM lines")
+    }
+    deliv_cap = 2200 if len(items) <= 2 else 1200
+    body_cap = 700 if len(items) <= 2 else 450
+    turn_cap = 500 if len(items) <= 2 else 280
+    out: list[dict] = []
+    for item in items:
+        tid = item["id"]
+        c_row = db.execute(
+            "SELECT id, line, title, body, flow, agent, status, created FROM candidates WHERE id=?",
+            (tid,),
+        ).fetchone()
+        if not c_row:
+            continue
+        t_row = db.execute(
+            "SELECT id, line, status, stage, reason, updated FROM tasks WHERE id=?",
+            (tid,),
+        ).fetchone()
+        t_line = str((t_row["line"] if t_row else c_row["line"]) or "")
+        t_status = str((t_row["status"] if t_row else c_row["status"]) or "pending")
+        phase_name = ""
+        if t_row:
+            try:
+                phases = task_phases(db, tid, c_row["flow"])
+                st_idx = int(t_row["stage"] or 0)
+                if 0 <= st_idx < len(phases):
+                    phase_name = str(phases[st_idx] or "")
+            except Exception:
+                phase_name = ""
+        raw_body = _TASK_REF_FOOTER_STRIP_RE.sub("", str(c_row["body"] or "")).strip()
+        if len(raw_body) > body_cap:
+            raw_body = raw_body[:body_cap - 1].rstrip() + "…"
+
+        latest_delivery = ""
+        deliv_row = db.execute("SELECT body FROM deliveries WHERE task=?", (tid,)).fetchone()
+        if deliv_row and str(deliv_row["body"] or "").strip():
+            latest_delivery = str(deliv_row["body"]).strip()
+        else:
+            step_row = db.execute(
+                "SELECT output FROM steps WHERE task=? ORDER BY stage DESC LIMIT 1",
+                (tid,),
+            ).fetchone()
+            if step_row and str(step_row["output"] or "").strip():
+                latest_delivery = str(step_row["output"]).strip()
+        if len(latest_delivery) > deliv_cap:
+            latest_delivery = latest_delivery[:deliv_cap - 1].rstrip() + "…"
+
+        card = get_context_card(db, tid) if t_row else None
+        findings = str(card["findings"] or "").strip() if card else ""
+        if len(findings) > 500:
+            findings = findings[:499].rstrip() + "…"
+        open_q = str(card["open_questions"] or "").strip() if card else ""
+        if len(open_q) > 240:
+            open_q = open_q[:239].rstrip() + "…"
+
+        recent_turns: list[dict] = []
+        turn_rows = rows(
+            db,
+            "SELECT kind, body FROM events WHERE task=? AND kind IN ('turn_user','turn_assistant') ORDER BY id DESC LIMIT 6",
+            (tid,),
+        )
+        for tr in reversed(turn_rows):
+            try:
+                payload = json.loads(tr["body"] or "{}")
+            except ValueError:
+                payload = {}
+            role = "user" if tr["kind"] == "turn_user" else "assistant"
+            txt = str(payload.get("prompt") if role == "user" else payload.get("body") or "").strip()
+            if role == "user":
+                txt = _TASK_REF_FOOTER_STRIP_RE.sub("", txt).strip()
+            if not txt:
+                continue
+            if len(txt) > turn_cap:
+                txt = txt[:turn_cap - 1].rstrip() + "…"
+            recent_turns.append({
+                "round": int(payload.get("round") or 1),
+                "role": role,
+                "text": txt,
+            })
+
+        arts = [
+            {"name": str(r["name"] or ""), "rel_path": str(r["rel_path"] or ""), "kind": str(r["kind"] or "")}
+            for r in rows(
+                db,
+                "SELECT name, rel_path, kind FROM task_artifacts WHERE task=? ORDER BY updated DESC LIMIT 8",
+                (tid,),
+            )
+        ]
+
+        cross_line = bool(current_line and t_line and t_line != str(current_line))
+        entry = {
+            "ref_tag": item["tag"],
+            "task_id": tid,
+            "title": str(c_row["title"] or item.get("title") or tid),
+            "line": t_line,
+            "line_name": line_names.get(t_line, t_line),
+            "cross_line": cross_line,
+            "status": t_status,
+            "phase": phase_name,
+            "agent": str(c_row["agent"] or ""),
+            "request_body": raw_body,
+        }
+        if latest_delivery:
+            entry["latest_delivery"] = latest_delivery
+        if findings and findings not in latest_delivery:
+            entry["findings"] = findings
+        if open_q:
+            entry["open_questions"] = open_q
+        if recent_turns:
+            entry["recent_turns"] = recent_turns[-4:]
+        if arts:
+            entry["artifacts"] = arts
+        out.append(entry)
+    return out
+
+
+def format_referenced_tasks_prompt_block(ref_contexts: list[dict]) -> str:
+    """Format explicit @-referenced task contexts into a crisp prompt block for chat/direct-model LLMs."""
+    if not isinstance(ref_contexts, list) or not ref_contexts:
+        return ""
+    lines = [
+        "【用户显式 @ 引用的任务上下文（请结合这些任务既有上下文一起往后推进）】",
+        "说明：用户在消息中通过 #taskN 标签显式引用了以下关联任务，意图是基于这些任务已有的背景、讨论结论与产物继续往后推进当前工作；若标明跨项目只读参考，仅作背景参考，严禁越权修改其目录或扩展发布权限。",
+    ]
+    for rc in ref_contexts[:5]:
+        tag = str(rc.get("ref_tag") or "#task")
+        title = str(rc.get("title") or rc.get("task_id") or "")
+        ln = str(rc.get("line_name") or rc.get("line") or "")
+        st = str(rc.get("status") or "")
+        ph = str(rc.get("phase") or "")
+        cross = " · 跨项目只读参考" if rc.get("cross_line") else ""
+        head = f"\n### {tag} {title}（项目：{ln} · 状态：{st}{f' / {ph}' if ph else ''}{cross}）"
+        lines.append(head)
+        req_b = str(rc.get("request_body") or "").strip()
+        if req_b and req_b != title:
+            lines.append(f"- 原始需求：{req_b}")
+        deliv = str(rc.get("latest_delivery") or "").strip()
+        if deliv:
+            lines.append(f"- 最新交付与结论：\n{deliv}")
+        elif rc.get("findings"):
+            lines.append(f"- 已确认进展：{rc['findings']}")
+        if rc.get("open_questions"):
+            lines.append(f"- 未决问题：{rc['open_questions']}")
+        turns = rc.get("recent_turns") or []
+        if turns and not deliv:
+            lines.append("- 近期关键轮次：")
+            for tr in turns[-3:]:
+                role_lbl = "用户" if tr.get("role") == "user" else "助手"
+                lines.append(f"  - 第 {tr.get('round', 1)} 轮（{role_lbl}）：{tr.get('text', '')}")
+        arts = rc.get("artifacts") or []
+        if arts:
+            art_str = "、".join(a.get("rel_path") or a.get("name") or "" for a in arts[:6] if a.get("rel_path") or a.get("name"))
+            if art_str:
+                lines.append(f"- 关联产物：{art_str}")
+    return "\n".join(lines).strip() + "\n"
 
 
 def on_task_finished(db, tid: str) -> list[str]:

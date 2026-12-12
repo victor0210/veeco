@@ -427,6 +427,27 @@ class ScopedToolbox:
             {
                 "type": "function",
                 "function": {
+                    "name": "list_goals",
+                    "description": "只读查询当前作用域内的长期目标、进度与时间比、未开始/进行中/阻塞节点及风险卡点。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "include_done": {"type": "boolean", "description": "是否包含已达成的目标（默认 false，聚焦未开始/进行中/风险目标）"},
+                        },
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_today_focus",
+                    "description": "只读查询今日优先行动清单（按阻塞清障、待验收拍板、未开始待启动与运行中排序）。",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "list_candidates",
                     "description": "列出当前组织线作用域内所有等待人工确认的候选任务（含飞书周报线索摘要）。",
                     "parameters": {"type": "object", "properties": {}},
@@ -637,6 +658,10 @@ class ScopedToolbox:
         args = arguments if isinstance(arguments, dict) else {}
         if name == "get_workspace_briefing":
             return self._briefing()
+        if name == "list_goals":
+            return self._list_goals(bool(args.get("include_done")))
+        if name == "get_today_focus":
+            return self._get_today_focus()
         if name == "list_candidates":
             return self._list_candidates()
         if name == "inspect_candidate":
@@ -1018,6 +1043,41 @@ class ScopedToolbox:
                 params,
             )
         return {"scope_line": self.line or "all", "workflows": items}
+
+    def _list_goals(self, include_done: bool = False) -> dict:
+        from . import secretary_pulse
+        with self.store.read() as db:
+            all_goals = goals_plans.list_enriched_goals(db)
+        bundle = secretary_pulse._collect_goals_bundle(all_goals, self.line)
+        items = list(bundle["items"])
+        if include_done:
+            done_extra = [
+                {k: v for k, v in it.items() if not k.startswith("_")}
+                for it in bundle["all_classified"]
+                if it["state"] == "done"
+            ]
+            items.extend(done_extra[:6])
+        return {
+            "scope_line": self.line or "all",
+            "counts": bundle["counts"],
+            "goals": items,
+        }
+
+    def _get_today_focus(self) -> dict:
+        from . import secretary_pulse
+        with self.store.read() as db:
+            res = secretary_pulse.execute_workspace_pulse(
+                db,
+                text="/pulse",
+                line=self.line,
+                is_master_bot=not bool(self.line),
+                store_root=self.store.root,
+            )
+        return {
+            "scope_line": self.line or "all",
+            "summary": (res or {}).get("summary_md") or "",
+            "cards": (res or {}).get("cards") or [],
+        }
 
     def _draft_candidate(self, args: dict) -> dict:
         requested_line = str(args.get("line") or "").strip()

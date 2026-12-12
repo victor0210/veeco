@@ -59,6 +59,7 @@ ALLOWED_STATIC = frozenset(
         "/workflow_hub.js",
         "/team.js",
         "/bot_graph.js",
+        "/bot_goals.js",
         "/bot.js",
         "/debug_panel.js",
         "/app_update.js",

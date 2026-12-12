@@ -772,6 +772,8 @@ def run_native_agent_stage(
     on_progress: Callable[[str], None] | None = None,
     finalize: Callable[[str, bool], dict] | None = None,
     max_steps: int = 16,
+    session_messages: list[dict[str, Any]] | None = None,
+    delta_prompt: str = "",
 ) -> dict[str, Any]:
     """Run a streaming native Agent stage with local tools + MCP Hub + optional Cua."""
     tid = str(job.get("id") or "")
@@ -830,7 +832,12 @@ def run_native_agent_stage(
     elif flow == "quick":
         system_prompt = "你是 Veeco 内置高速助手，直接、自然、简洁地回答用户问题。"
 
-    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    used_session_resume = bool(isinstance(session_messages, list) and session_messages and delta_prompt)
+    if used_session_resume:
+        messages: list[dict[str, Any]] = [dict(m) for m in session_messages if isinstance(m, dict)]
+        messages.append({"role": "user", "content": delta_prompt})
+    else:
+        messages = [{"role": "user", "content": prompt}]
     usage_acc: dict[str, int] = {
         "input_tokens": 0,
         "output_tokens": 0,
@@ -979,6 +986,9 @@ def run_native_agent_stage(
             if step_idx == max_steps - 1 and not final_text:
                 final_text = str(turn_res.get("text") or "").strip() or "已完成工具步骤执行。"
 
+    if final_text:
+        messages.append({"role": "assistant", "content": final_text})
+
     wall_ms = int((time.monotonic() - t_start) * 1000)
     norm_usage: dict[str, Any] = {}
     if usage_acc["input_tokens"] or usage_acc["output_tokens"] or usage_acc["cache_read_tokens"]:
@@ -998,9 +1008,11 @@ def run_native_agent_stage(
             fin["usage"] = norm_usage
         if model_name:
             fin["model"] = model_name
+        fin["_session_messages"] = messages
+        fin["_session_resumed"] = used_session_resume
         fin["_perf"] = {
-            "transport": "native_stream",
-            "prompt_chars": len(prompt),
+            "transport": "native_stream_resumed" if used_session_resume else "native_stream",
+            "prompt_chars": len(delta_prompt if used_session_resume else prompt),
             "ttfo_ms": first_ttfo_ms,
             "runner_wall_ms": wall_ms,
             "model": model_name,
@@ -1039,6 +1051,13 @@ def _build_direct_messages(job: dict, prompt_atts: list[dict] | None = None) -> 
         if q_lines:
             extra_parts.append("\n\n".join(q_lines))
 
+    ref_tasks = job.get("referenced_tasks")
+    if isinstance(ref_tasks, list) and ref_tasks:
+        from . import collab
+        ref_block = collab.format_referenced_tasks_prompt_block(ref_tasks).strip()
+        if ref_block:
+            extra_parts.append(ref_block)
+
     atts = [a for a in (prompt_atts or []) if isinstance(a, dict)]
     if atts:
         att_lines = [
@@ -1061,6 +1080,24 @@ def _build_direct_messages(job: dict, prompt_atts: list[dict] | None = None) -> 
             missing_mats = [m for m in mats[-6:] if m not in existing_user_text]
             if missing_mats:
                 extra_parts.append("[补充说明]\n" + "\n".join(f"- {m}" for m in missing_mats))
+
+    prior_qa = job.get("prior_stage_progress")
+    if isinstance(prior_qa, dict):
+        qa_body = str(prior_qa.get("detail_body") or prior_qa.get("context") or "").strip()
+        qa_q = str(prior_qa.get("question") or "").strip()
+        qa_asst = "\n\n".join(p for p in (qa_body[:4000], f"【待确认问题】{qa_q}" if qa_q else "") if p).strip()
+        if qa_asst:
+            # Ensure prior Q&A assistant progress sits as an assistant turn before the user's answer
+            if not messages:
+                if body_txt:
+                    messages.append({"role": "user", "content": body_txt})
+            if messages and messages[-1]["role"] == "user":
+                messages.append({"role": "assistant", "content": qa_asst})
+                if extra_parts:
+                    messages.append({"role": "user", "content": "\n\n".join(extra_parts)})
+                    return messages
+            elif messages and messages[-1]["role"] == "assistant" and qa_asst not in messages[-1]["content"]:
+                messages[-1]["content"] = (messages[-1]["content"] + "\n\n" + qa_asst).strip()
 
     if messages and messages[-1]["role"] == "assistant":
         body_already_present = bool(body_txt) and any(body_txt in m["content"] for m in messages if m["role"] == "user")

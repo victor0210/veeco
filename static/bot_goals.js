@@ -1,0 +1,2243 @@
+'use strict';
+
+/**
+ * Veeco v0.3.0 — Goal Progress Tree & Serene Single-Focus Vixi PM Right Panel.
+ *
+ * Strictly aligned with Veeco Design System & v4 visual design:
+ * - Zero OKR / KR jargon: 2-layer structure (Goal -> Phase / Owner Branches -> Task DAG leaves)
+ * - 0% duplication between center tree canvas and right panel (Mode B: `推进` | `节点`)
+ * - Mode A right panel: compact 3-row Goal Directory + bidirectional task<->goal links
+ * - Vixi Chat Mini-Tree Proposal Card & Task Detail 38px Goal Link Bar
+ * - Strict CSP: zero inline `style="..."` attributes; all dynamic geometry & SVG curves via CSSOM
+ * - Zero bare `<select>`: uses `richPicker()` or clean popover triggers
+ */
+
+const botGoalsState = {
+  activeGoalId: '',
+  detailById: {},           // gid -> full goal detail from /api/goal/<gid>
+  loadingGoalId: '',
+  rpTab: 'feed',            // 'feed' | 'node'
+  groupBy: 'phase',         // 'phase' | 'owner'
+  highlightRisk: true,
+  selectedNodeId: '',
+  collapsedBranches: {},    // `${gid}:${branchId}` -> boolean
+  zoom: 1,
+  dirScope: 'all',          // legacy fallback
+  collapsedDirGroups: {},   // 'personal' | 'org' -> boolean
+  switcherOpen: false,
+  moreMenuOpen: false,
+  approvalsExpanded: false,
+  completedOpen: false,
+  pmDraft: '',
+  pmBusy: false,
+  inlineProposal: null,     // { proposal, line, scope, due, launching }
+  createModalOpen: false,
+  createLoading: false,
+  createDraft: { intent: '', line: '', scope: '', due: '' },
+  addNodeModalOpen: false,
+  addNodeBusy: false,
+  addNodeDraft: { title: '', phase_id: '', owner_type: 'agent', owner_label: '', owner_target: '', due: '', dep_id: '', launch_now: false },
+};
+
+function _bgtTeamContextForLine(lineId) {
+  const lid = String(lineId || '').trim();
+  const teamSnap = (typeof data !== 'undefined' && data?.team) ? data.team : null;
+  const binding = (lid && teamSnap?.line_bindings?.[lid]) ? teamSnap.line_bindings[lid] : null;
+  if (!binding || binding.share_scope !== 'org_shared' || !binding.org_id) {
+    return { bound: false, orgId: '', sharedLineId: '', members: [], capabilities: [] };
+  }
+  const dir = teamSnap?.directories?.[binding.org_id] || {};
+  return {
+    bound: true,
+    orgId: String(binding.org_id),
+    sharedLineId: String(binding.shared_line_id || ''),
+    members: Array.isArray(dir.members) ? dir.members : [],
+    capabilities: Array.isArray(dir.capabilities) ? dir.capabilities : [],
+  };
+}
+
+function _bgtDelegationStatusLabel(st) {
+  const map = {
+    draft_confirm: '待确认发出',
+    queued_outbox: '正在投递',
+    pending_accept: '待对方接单',
+    accepted: '对方已接单',
+    running: '对方推进中',
+    waiting_review: '已提交交付 · 待你验收',
+    completed: '已验收完成',
+    rejected: '对方已退回',
+    canceled: '已撤回',
+  };
+  return map[String(st || '').toLowerCase()] || '';
+}
+
+function _bgtEsc(v) {
+  if (typeof esc === 'function') return esc(v);
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+const _BGT_CHECK_SVG = '<svg class="bgt-chk-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.3 6.6 11.4 12.6 4.8"/></svg>';
+const _BGT_CHEVRON_SVG = '<svg class="bgt-chev-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>';
+const _BGT_CHEVRON_DOWN_SVG = '<svg class="bgt-chev-down-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.25 6.25 8 10l3.75-3.75"/></svg>';
+const _BGT_BACK_SVG = '<svg class="bgt-back-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 8H3.75"/><path d="M7.25 4.5 3.75 8l3.5 3.5"/></svg>';
+const _BGT_MORE_SVG = '<svg class="bgt-more-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.6" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.4" cy="8" r="1.15"/></svg>';
+const _BGT_SEND_UP_SVG = '<svg class="bgt-send-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.25V3.75"/><path d="M4.5 7.25 8 3.75l3.5 3.5"/></svg>';
+const _BGT_CLOSE_SVG = '<svg class="bgt-close-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.75 4.25 4.25 11.75"/><path d="m4.25 4.25 7.5 7.5"/></svg>';
+const _BGT_MINUS_SVG = '<svg class="bgt-zoom-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>';
+const _BGT_PLUS_SVG = '<svg class="bgt-zoom-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v8"/><path d="M4 8h8"/></svg>';
+const _BGT_GRP_CHEV_SM_SVG = '<svg class="bot-chev-ico is-sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4.2 10 8l-4 3.8"/></svg>';
+const _BGT_GRP_PERSONAL_SVG = '<svg class="bgt-grp-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.4" r="2.5"/><path d="M3.4 13.2c0-2.2 2.05-3.8 4.6-3.8s4.6 1.6 4.6 3.8"/></svg>';
+const _BGT_GRP_TEAM_SVG = '<svg class="bgt-grp-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.2" cy="5.6" r="2.2"/><path d="M2.4 12.8c0-2 1.7-3.4 3.8-3.4s3.8 1.4 3.8 3.4"/><circle cx="11.4" cy="6.1" r="1.7"/><path d="M11.6 9.7c1.4.2 2.4 1.2 2.4 2.7"/></svg>';
+
+function _bgtAllGoals() {
+  const raw = (typeof data !== 'undefined' && Array.isArray(data?.goals)) ? data.goals : [];
+  return raw.filter(g => g && g.id);
+}
+
+function _bgtActiveGoals(lineFilter = '') {
+  const lineId = String(lineFilter || '').trim();
+  return _bgtAllGoals().filter(g => {
+    if (g.status === 'archived' || g.status === 'done') return false;
+    if (lineId && g.line !== lineId) return false;
+    return true;
+  });
+}
+
+function _bgtCompletedGoals(lineFilter = '') {
+  const lineId = String(lineFilter || '').trim();
+  return _bgtAllGoals().filter(g => {
+    if (g.status !== 'done') return false;
+    if (lineId && g.line !== lineId) return false;
+    return true;
+  });
+}
+
+function _bgtGetGoal(gid) {
+  const id = String(gid || botGoalsState.activeGoalId || '').trim();
+  if (!id) return null;
+  const cached = botGoalsState.detailById[id];
+  const fromState = _bgtAllGoals().find(g => g.id === id) || null;
+  if (cached && fromState) {
+    if (fromState.weekly && cached.weekly?.today !== fromState.weekly.today) return fromState;
+    return Number(fromState.revision || 0) > Number(cached.revision || 0) ? fromState : cached;
+  }
+  return cached || fromState;
+}
+
+function _bgtStoreGoal(goal) {
+  if (!goal || !goal.id) return;
+  botGoalsState.detailById[goal.id] = goal;
+  if (typeof data !== 'undefined' && Array.isArray(data?.goals)) {
+    const idx = data.goals.findIndex(g => g && g.id === goal.id);
+    if (idx >= 0) data.goals[idx] = { ...data.goals[idx], ...goal };
+    else data.goals.unshift(goal);
+  }
+}
+
+async function loadBotGoalDetail(gid, { silent = false } = {}) {
+  const id = String(gid || '').trim();
+  if (!id || typeof api !== 'function') return null;
+  botGoalsState.loadingGoalId = id;
+  try {
+    const det = await api('/api/goal/' + encodeURIComponent(id));
+    if (det && det.id) {
+      _bgtStoreGoal(det);
+      if (botGoalsState.activeGoalId === id) {
+        const nodes = Array.isArray(det.nodes) ? det.nodes : [];
+        if (botGoalsState.selectedNodeId && !nodes.some(n => n.id === botGoalsState.selectedNodeId)) {
+          botGoalsState.selectedNodeId = '';
+        }
+        if (!botGoalsState.selectedNodeId && nodes.length) {
+          const preferred = nodes.find(n => n.status === 'blocked') || nodes.find(n => n.status === 'running') || nodes[0];
+          botGoalsState.selectedNodeId = preferred?.id || '';
+        }
+      }
+    }
+    return det;
+  } catch (err) {
+    if (!silent && typeof toast === 'function') toast(err?.message || '加载专项详情失败');
+    return null;
+  } finally {
+    if (botGoalsState.loadingGoalId === id) botGoalsState.loadingGoalId = '';
+    if (!silent && typeof render === 'function') render();
+  }
+}
+
+function openBotGoalTree(gid, { nodeId = '', rpTab = 'feed' } = {}) {
+  const id = String(gid || '').trim();
+  if (!id) return;
+  const g = _bgtGetGoal(id);
+  botGoalsState.activeGoalId = id;
+  botGoalsState.switcherOpen = false;
+  botGoalsState.moreMenuOpen = false;
+  botGoalsState.zoom = 1;
+  botGoalsState.rpTab = rpTab === 'node' ? 'node' : 'feed';
+  if (nodeId) {
+    botGoalsState.selectedNodeId = String(nodeId);
+  } else if (g && Array.isArray(g.nodes) && g.nodes.length) {
+    const pref = g.nodes.find(n => n.status === 'blocked') || g.nodes.find(n => n.status === 'running') || g.nodes[0];
+    botGoalsState.selectedNodeId = pref?.id || '';
+  } else {
+    botGoalsState.selectedNodeId = '';
+  }
+  const hasRisk = Boolean(g && Array.isArray(g.risk_chain_ids) && g.risk_chain_ids.length > 0);
+  botGoalsState.highlightRisk = hasRisk;
+  if (typeof botState !== 'undefined') {
+    botState.rightMode = 'goal';
+    botState.mobileRailOpen = false;
+  }
+  if (typeof render === 'function') render();
+  loadBotGoalDetail(id, { silent: false });
+}
+
+function getBotGoalsSummary(lineFilter = '') {
+  const list = _bgtActiveGoals(lineFilter);
+  let hasWarn = false;
+  let pendingTotal = 0;
+  for (const g of list) {
+    const pCnt = Number(g.pending_approvals_count || 0);
+    const bCnt = Number(g.blocked_count || 0);
+    pendingTotal += pCnt;
+    if (bCnt > 0 || pCnt > 0 || g.status === 'blocked') hasWarn = true;
+  }
+  return { count: list.length, hasWarn, pendingTotal, items: list };
+}
+
+function _bgtGoalTone(g) {
+  if (!g) return 'muted';
+  if (g.status === 'done') return 'ok';
+  if (g.status === 'paused' || g.status === 'archived') return 'muted';
+  if (Number(g.blocked_count || 0) > 0 || Number(g.pending_approvals_count || 0) > 0 || g.status === 'blocked') return 'warn';
+  if (g.status === 'review') return 'accent';
+  return 'active';
+}
+
+function _bgtGoalCardFootRight(g) {
+  const blk = Number(g.blocked_count || 0);
+  const pend = Number(g.pending_approvals_count || 0);
+  const pendVerify = Number(g.pending_verify_count || 0);
+  if (g.weekly) return {text: g.status === 'paused' ? '已暂停' : (g.weekly.count >= g.weekly.target ? '该周已达标' : '跟踪中'), cls: ''};
+  if (blk > 0) return { text: `${blk} 处卡点`, cls: 'is-warn' };
+  if (pend > 0) return { text: `${pend} 项待确认`, cls: 'is-warn' };
+  if (g.status === 'paused') return { text: '已暂停', cls: '' };
+  if (g.status === 'review') return { text: '待终验', cls: 'is-accent' };
+  if (g.status === 'done') return { text: '已达成', cls: 'is-ok' };
+  if (pendVerify > 0) return { text: `${pendVerify} 项待验收`, cls: 'is-accent' };
+  const pct = Number(g.pct || 0);
+  const tPct = g.time_pct;
+  if (typeof tPct === 'number' && pct >= tPct + 5) return { text: '节奏超前', cls: '' };
+  if (typeof tPct === 'number' && pct + 8 < tPct) return { text: '进度偏慢', cls: 'is-warn' };
+  if (pct >= 75) return { text: '收尾推进', cls: '' };
+  return { text: '推进中', cls: '' };
+}
+
+function _bgtResolveLineLabel(lineId) {
+  const lid = String(lineId || '').trim();
+  if (!lid || lid === 'personal') return '';
+  if (typeof _botLineNameById === 'function') return _botLineNameById(lid);
+  const lines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];
+  const hit = lines.find(l => l && String(l.id || '') === lid);
+  return hit ? String(hit.name || lid) : lid;
+}
+
+function _bgtGoalCardMetaParts(g, { lineFilter = '', inScopedGroup = false } = {}) {
+  const scopeShort = g.scope === 'org' ? '团队' : '个人';
+  const lineLbl = (!lineFilter && g.line && g.line !== 'personal') ? _bgtResolveLineLabel(g.line) : '';
+  const badgeText = inScopedGroup ? lineLbl : scopeShort;
+  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const total = nodes.length || Number(g.total_count || 0);
+  const done = nodes.length ? nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
+  if (g.weekly) return {scopeShort, badgeText, restText: `${g.weekly.last_day < g.weekly.today ? '截止当周' : '本周'} ${g.weekly.count}/${g.weekly.target} 次`};
+  const rest = [`${done}/${total}`];
+  if (typeof g.days_left === 'number' && g.status !== 'done') {
+    rest.push(g.days_left >= 0 ? `剩 ${g.days_left} 天` : `逾期 ${Math.abs(g.days_left)} 天`);
+  }
+  return { scopeShort, badgeText, restText: rest.join(' · ') };
+}
+
+function _bgtShouldShowTimeTick(g, pct, hasTime, timePct) {
+  if (!hasTime || g.weekly) return false;
+  if (!g || g.status === 'done' || g.status === 'review' || g.status === 'archived') return false;
+  if (pct >= 100) return false;
+  return timePct >= 5 && timePct <= 95;
+}
+
+// ── Mode A: Collapsible Dimension Goal Directory (Right Panel) ───────────────
+
+function renderBotGoalDirectoryHtml(lineFilter = '') {
+  const all = _bgtActiveGoals(lineFilter);
+  const completedAll = _bgtCompletedGoals(lineFilter);
+  const chevSvg = typeof _botChevronSvg === 'function' ? _botChevronSvg('bot-chev-ico is-sm') : _BGT_GRP_CHEV_SM_SVG;
+  const completedGlyphHtml = typeof _botGroupGlyphHtml === 'function'
+    ? _botGroupGlyphHtml('completed')
+    : `<span class="bot-grp-glyph is-muted" aria-hidden="true">${_BGT_CHECK_SVG}</span>`;
+
+  const renderCard = (g, { compactDone = false, inScopedGroup = false } = {}) => {
+    const tone = _bgtGoalTone(g);
+    const pct = Math.max(0, Math.min(100, Number(g.pct || 0)));
+    const hasTime = typeof g.time_pct === 'number' && !Number.isNaN(g.time_pct);
+    const timePct = hasTime ? Math.max(2, Math.min(98, Number(g.time_pct))) : 0;
+    const showTick = _bgtShouldShowTimeTick(g, pct, hasTime, timePct);
+    const footRight = _bgtGoalCardFootRight(g);
+    const meta = _bgtGoalCardMetaParts(g, { lineFilter, inScopedGroup: inScopedGroup && !compactDone });
+    const scopeBadgeHtml = meta.badgeText ? `<span class="bgt-dc-scope">${_bgtEsc(meta.badgeText)}</span>` : '';
+    const isReview = g.status === 'review';
+    const isCurrent = typeof botState !== 'undefined' && botState.rightMode === 'goal' && botGoalsState.activeGoalId === g.id;
+
+    if (compactDone) {
+      return `<article class="bgt-dir-card is-done-card${isCurrent ? ' is-active' : ''}" data-bot-key="goal-card:${_bgtEsc(g.id)}" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
+        <button type="button" class="bgt-dc-main" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
+          <div class="bgt-dc-row1">
+            <span class="bgt-dc-title-wrap">
+              <span class="bgt-dc-done-ico" aria-hidden="true">${_BGT_CHECK_SVG}</span>
+              <span class="bgt-dc-title">${_bgtEsc(g.title)}</span>
+            </span>
+            <span class="bgt-dc-pct is-ok">${pct}%</span>
+          </div>
+        </button>
+        <div class="bgt-dc-foot">
+          <span class="bgt-dc-meta">
+            ${scopeBadgeHtml}
+            <span>${_bgtEsc(meta.restText)}</span>
+          </span>
+          <span class="bgt-dc-right">
+            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="reactivate" title="恢复为进行中专项">恢复</button>
+            <button type="button" class="bgt-dc-mini-act" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="archive" title="归档此专项">归档</button>
+          </span>
+        </div>
+      </article>`;
+    }
+
+    const verifyBtnHtml = g.weekly ? '' : isReview
+      ? `<button type="button" class="bgt-dc-verify-btn is-review" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete" title="确认终验通过，标记专项达成">${_BGT_CHECK_SVG}<span>验收达成</span></button>`
+      : `<button type="button" class="bgt-dc-verify-btn" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete" title="直接验收达成（支持人机协作与跨阶段专项）">${_BGT_CHECK_SVG}<span>验收</span></button>`;
+
+    return `<article class="bgt-dir-card is-tone-${tone}${isReview ? ' is-review' : ''}${isCurrent ? ' is-active' : ''}" data-bot-key="goal-card:${_bgtEsc(g.id)}" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
+      <button type="button" class="bgt-dc-main" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}">
+        <div class="bgt-dc-row1">
+          <span class="bgt-dc-title-wrap">
+            <span class="bgt-dot is-${tone}" aria-hidden="true"></span>
+            <span class="bgt-dc-title">${_bgtEsc(g.title)}</span>
+          </span>
+          <span class="bgt-dc-pct is-${tone}">${pct}%</span>
+        </div>
+        <div class="bgt-time-bar">
+          <div class="bgt-time-fill is-${tone}" data-bgt-width="${pct}%"></div>
+          ${showTick ? `<div class="bgt-time-tick" data-bgt-left="${timePct}%" title="时间已过 ${timePct}%"></div>` : ''}
+        </div>
+      </button>
+      <div class="bgt-dc-foot">
+        <span class="bgt-dc-meta">
+          ${scopeBadgeHtml}
+          <span>${_bgtEsc(meta.restText)}</span>
+        </span>
+        <span class="bgt-dc-right">
+          ${!isReview ? `<span class="bgt-dc-status ${footRight.cls}">${_bgtEsc(footRight.text)}</span>` : ''}
+          ${verifyBtnHtml}
+        </span>
+      </div>
+    </article>`;
+  };
+
+  if (!all.length && !completedAll.length) {
+    const hasOtherLineGoal = Boolean(lineFilter) && (_bgtActiveGoals('').length + _bgtCompletedGoals('').length) > 0;
+    return `<div class="bgt-dir-empty" data-bot-key="goals-dir-empty">
+      <div class="bgt-dir-empty-title">${hasOtherLineGoal ? '当前工作线暂无专项' : '还没有发起专项'}</div>
+      <div class="bgt-dir-empty-sub">把跨阶段、需持续跟进与人工确认验收的工作立为专项，Vixi 帮你拆解推进树、盯紧卡点并把关终验。</div>
+      <button type="button" class="bgt-btn-primary" data-cmd="botgoalopencreate">${hasOtherLineGoal ? '+ 发起专项' : '+ 发起第一个专项'}</button>
+    </div>`;
+  }
+
+  const personalGoals = all.filter(g => g.scope !== 'org');
+  const orgGoals = all.filter(g => g.scope === 'org');
+  const activeDims = [
+    { id: 'personal', label: '个人', newTip: '发起个人专项', glyph: _BGT_GRP_PERSONAL_SVG, items: personalGoals },
+    { id: 'org', label: '团队', newTip: '发起团队专项', glyph: _BGT_GRP_TEAM_SVG, items: orgGoals },
+  ].filter(grp => grp.items.length > 0);
+
+  const collapsedMap = (botGoalsState.collapsedDirGroups && typeof botGoalsState.collapsedDirGroups === 'object')
+    ? botGoalsState.collapsedDirGroups
+    : {};
+
+  const activeSectionsHtml = activeDims.length
+    ? activeDims.map(grp => {
+        const grpCollapsed = Boolean(collapsedMap[grp.id]);
+        return `<section class="bot-v4-grp bgt-dir-grp${grpCollapsed ? ' is-collapsed' : ''}" data-bot-key="goals-grp:${grp.id}" data-goal-scope="${grp.id}">
+          <div class="bot-v4-grp-head bgt-dir-grp-head">
+            <button type="button" class="bot-v4-grp-lbl" data-cmd="botgoaldirgrptoggle" data-key="${grp.id}" aria-expanded="${!grpCollapsed}">
+              <span class="bot-grp-caret${grpCollapsed ? '' : ' is-open'}" aria-hidden="true">${chevSvg}</span>
+              <span class="bot-grp-glyph bgt-grp-glyph" aria-hidden="true">${grp.glyph}</span>
+              <span>${_bgtEsc(grp.label)}</span>
+            </button>
+            <span class="bot-v4-grp-right">
+              <button type="button" class="bot-grp-act-btn bgt-grp-new-btn" data-cmd="botgoalopencreate" data-scope="${grp.id}" aria-label="${_bgtEsc(grp.newTip)}" title="${_bgtEsc(grp.newTip)}">+ 新建</button>
+              <span class="bot-v4-grp-cnt">${grp.items.length}</span>
+            </span>
+          </div>
+          ${grpCollapsed ? '' : `<div class="bgt-dir-list" data-bot-key="goals-dir-list">${grp.items.map(g => renderCard(g, { inScopedGroup: true })).join('')}</div>`}
+        </section>`;
+      }).join('')
+    : `<div class="bgt-dir-all-done-row" data-bot-key="goals-dir-all-done">
+        <span class="bgt-dir-all-done-hint">暂无进行中专项</span>
+        <button type="button" class="bot-grp-act-btn bgt-grp-new-btn" data-cmd="botgoalopencreate" aria-label="发起专项" title="发起专项">+ 新建</button>
+      </div>`;
+
+  let completedSecHtml = '';
+  if (completedAll.length > 0) {
+    const isOpen = Boolean(botGoalsState.completedOpen);
+    completedSecHtml = `<section class="bot-v4-grp bot-completed-grp bgt-dir-grp bgt-dir-completed${isOpen ? ' is-open' : ' is-collapsed'}${activeDims.length ? '' : ' is-leading'}" data-bot-key="goals-dir-completed">
+      <button type="button" class="bot-v4-grp-head is-completed bgt-dir-completed-head" data-cmd="botgoalcompletedtoggle" aria-expanded="${isOpen}">
+        <span class="bot-v4-grp-lbl bgt-dir-completed-l">
+          <span class="bot-grp-caret bgt-dir-completed-caret${isOpen ? ' is-open' : ''}" aria-hidden="true">${chevSvg}</span>
+          ${completedGlyphHtml}
+          <span>已达成</span>
+        </span>
+        <span class="bot-v4-grp-right"><span class="bot-v4-grp-cnt bgt-dir-completed-cnt">${completedAll.length}</span></span>
+      </button>
+      ${isOpen ? `<div class="bgt-dir-list is-completed-list" data-bot-key="goals-completed-list">${completedAll.map(g => renderCard(g, { compactDone: true })).join('')}</div>` : ''}
+    </section>`;
+  }
+
+  return `${activeSectionsHtml}${completedSecHtml}`;
+}
+
+// ── Bidirectional Link: Compact Goal Strip on Goal-Linked Task/Matter Rows ───
+
+function findGoalForTaskId(taskId) {
+  const tid = String(taskId || '').trim();
+  if (!tid) return null;
+  const allTasks = (typeof data !== 'undefined' && Array.isArray(data?.tasks)) ? data.tasks : [];
+  const t = allTasks.find(x => x && x.id === tid);
+  const directGid = String(t?.goal || '').trim();
+  if (directGid) {
+    const g = _bgtGetGoal(directGid);
+    if (g) return g;
+  }
+  for (const g of _bgtAllGoals()) {
+    const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+    if (nodes.some(n => n.task_id === tid)) return g;
+    const ms = Array.isArray(g.milestones) ? g.milestones : [];
+    if (ms.some(m => m.task_id === tid)) return g;
+  }
+  return null;
+}
+
+const _BGT_ROW_GOAL_ICO_SVG = '<svg class="bgt-rgl-ico-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg>';
+const _BGT_ROW_ARROW_SVG = '<svg class="bgt-rgl-arrow-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 10.8 10.8 5.2"/><path d="M6.2 5.2h4.6v4.6"/></svg>';
+const _BGT_GOAL_PREFIX_SEP_RE = /^(?:\.\.\.|…)?\s*[·•\-—–/|：:›>]+\s*(.+)$/;
+const _BGT_GOAL_PREFIX_PAREN_RE = /^(?:\.\.\.|…)?\s*(?:（(.+?)(?:）|$)|\((.+?)(?:\)|$))\s*$/;
+
+function stripGoalTitlePrefix(rawTitle, goalTitle) {
+  const t = String(rawTitle || '').trim();
+  const g = String(goalTitle || '').trim();
+  if (!t || !g) return t;
+  const prefixes = [];
+  for (const cand of [g, g.slice(0, 22).trim()]) {
+    if (cand && !prefixes.includes(cand)) prefixes.push(cand);
+  }
+  for (const pref of prefixes) {
+    const minLen = pref === g ? 2 : 4;
+    if (pref.length < minLen || !t.startsWith(pref)) continue;
+    const rem = t.slice(pref.length);
+    if (!rem) continue;
+    const mSep = _BGT_GOAL_PREFIX_SEP_RE.exec(rem);
+    if (mSep) {
+      const rest = String(mSep[1] || '').trim();
+      if (rest.length >= 2) return rest;
+    }
+    const mPar = _BGT_GOAL_PREFIX_PAREN_RE.exec(rem);
+    if (mPar) {
+      const rest = String(mPar[1] || mPar[2] || '').trim();
+      if (rest.length >= 2) return rest;
+    }
+  }
+  return t;
+}
+
+function _bgtTaskIdFromItem(item) {
+  if (!item || typeof item !== 'object') return '';
+  const fp = String(item.source_fingerprint || '');
+  if (fp.startsWith('task:')) return fp.slice(5).trim();
+  if (fp.startsWith('cand:')) return fp.slice(5).trim();
+  if (item.linked_task_id) return String(item.linked_task_id).trim();
+  if (item.id && (item.goal || item.flow || item.status !== undefined)) return String(item.id).trim();
+  return '';
+}
+
+function findGoalTitleForItem(item) {
+  if (!item || typeof item !== 'object') return '';
+  const directTitle = String(item.goal_title || '').trim();
+  if (directTitle) return directTitle;
+  const directGid = String(item.goal_id || item.goal || '').trim();
+  if (directGid) {
+    const g = _bgtGetGoal(directGid);
+    if (g?.title) return String(g.title).trim();
+  }
+  const tid = _bgtTaskIdFromItem(item);
+  if (tid) {
+    const g = findGoalForTaskId(tid);
+    if (g?.title) return String(g.title).trim();
+  }
+  return '';
+}
+
+function resolveMatterDisplayTitle(item, fallbackRaw = '') {
+  const raw = String(fallbackRaw || item?.title || '').trim();
+  if (!raw) return '';
+  const gTitle = findGoalTitleForItem(item);
+  if (!gTitle) return raw;
+  const stripped = stripGoalTitlePrefix(raw, gTitle);
+  if (stripped && stripped !== raw) {
+    if (/(?:\.\.\.|…)+$/.test(stripped)) {
+      const tid = _bgtTaskIdFromItem(item);
+      const g = tid ? findGoalForTaskId(tid) : null;
+      const node = g && Array.isArray(g.nodes) ? g.nodes.find(n => n && n.task_id === tid) : null;
+      const nTitle = node ? stripGoalTitlePrefix(String(node.title || '').trim(), gTitle) : '';
+      const stem = stripped.replace(/(?:\.\.\.|…)+$/, '').trim();
+      if (nTitle && stem.length >= 2 && nTitle.startsWith(stem)) return nTitle;
+    }
+    return stripped;
+  }
+  return raw;
+}
+
+function renderMatterGoalCapsuleHtml(m) {
+  if (!m) return '';
+  let tid = '';
+  const fp = String(m.source_fingerprint || '');
+  if (fp.startsWith('task:')) tid = fp.slice(5);
+  else if (fp.startsWith('cand:')) tid = fp.slice(5);
+  else if (m.linked_task_id) tid = String(m.linked_task_id);
+  if (!tid) return '';
+  const g = findGoalForTaskId(tid);
+  if (!g) return '';
+  const blk = Number(g.blocked_count || 0);
+  const pct = Math.max(0, Math.min(100, Math.round(Number(g.pct || 0))));
+  const tail = blk > 0 ? `${blk} 卡点` : `${pct}%`;
+  const nodeMatch = (g.nodes || []).find(n => n.task_id === tid);
+  const stateCls = blk > 0 ? ' is-warn' : '';
+  return `<button type="button" class="bgt-row-goal-link${stateCls}" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}" data-node="${_bgtEsc(nodeMatch?.id || '')}" title="打开所属专项进度树图：${_bgtEsc(g.title)}">
+    <span class="bgt-rgl-ico" aria-hidden="true">${_BGT_ROW_GOAL_ICO_SVG}</span>
+    <span class="bgt-rgl-title">${_bgtEsc(g.title)}</span>
+    <span class="bgt-rgl-stat${stateCls}">${_bgtEsc(tail)}</span>
+    <span class="bgt-rgl-arrow" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span>
+  </button>`;
+}
+
+// ── Scene 3: 38px Task Detail Goal Link Bar ──────────────────────────────────
+
+function renderTaskGoalLinkBarHtml(task) {
+  if (!task || !task.id) return '';
+  const g = task.goal ? _bgtGetGoal(task.goal) : findGoalForTaskId(task.id);
+  if (!g) return '';
+  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const total = nodes.length || Number(g.total_count || 0);
+  const done = nodes.length ? nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
+  const pct = Math.max(0, Math.min(100, Number(g.pct || 0)));
+  const tone = _bgtGoalTone(g);
+  const curNode = nodes.find(n => n.task_id === task.id) || null;
+
+  let crumbsHtml = '';
+  if (curNode) {
+    const upTxt = curNode.upstream_text && curNode.upstream_text !== '无' ? `前置 ${curNode.upstream_text}` : '';
+    const downTxt = curNode.downstream_text && curNode.downstream_text !== '目标收口' && curNode.downstream_text !== '专项收口' ? `下游 ◷ ${curNode.downstream_text}` : '';
+    const bits = [];
+    if (upTxt) bits.push(`<span class="bgt-gl-crumb">${_bgtEsc(upTxt)}</span><span class="bgt-gl-sep" aria-hidden="true">→</span>`);
+    bits.push('<span class="bgt-gl-crumb is-cur">当前任务</span>');
+    if (downTxt) bits.push(`<span class="bgt-gl-sep" aria-hidden="true">→</span><span class="bgt-gl-crumb">${_bgtEsc(downTxt)}</span>`);
+    crumbsHtml = `<div class="bgt-gl-crumbs">${bits.join('')}</div>`;
+  }
+
+  const daysTxt = typeof g.days_left === 'number'
+    ? (g.days_left >= 0 ? ` · 剩 ${g.days_left} 天` : ` · 逾期 ${Math.abs(g.days_left)} 天`)
+    : '';
+
+  return `<div class="bgt-goal-link-bar" data-bot-key="task-goal-link:${_bgtEsc(g.id)}">
+    <div class="bgt-gl-left">
+      <span class="bgt-dot is-${tone}" aria-hidden="true"></span>
+      <span class="bgt-gl-title">${_bgtEsc(g.title)}</span>
+      <div class="bgt-prog-track is-mini"><div class="bgt-prog-fill is-${tone}" data-bgt-width="${pct}%"></div></div>
+      <span class="bgt-gl-stat">${done}/${total} (${pct}%)${_bgtEsc(daysTxt)}</span>
+    </div>
+    ${crumbsHtml}
+    <button type="button" class="bgt-gl-open-btn" data-cmd="botgoalopen" data-key="${_bgtEsc(g.id)}" data-node="${_bgtEsc(curNode?.id || '')}"><span>查看专项</span><span class="bgt-inline-ext-ico" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span></button>
+  </div>`;
+}
+
+// ── Scene 2: Vixi Chat Mini-Tree Proposal Card ───────────────────────────────
+
+function renderWeeklyGoalHtml(g) {
+  const w = g.weekly;
+  const gid = _bgtEsc(g.id);
+  const active = g.status === 'active';
+  const labels = {active: '跟踪中', paused: '已暂停', done: '目标已达成', archived: '已归档'};
+  const entries = Object.entries(w.records).sort(([a], [b]) => b.localeCompare(a));
+  const period = w.last_day < w.today ? '截止当周' : '本周';
+  return `<section class="bgt-proposal-card bgt-weekly" aria-label="个人打卡目标">
+    <div class="bgt-proposal-head"><strong>${_bgtEsc(g.title)}</strong><span class="bgt-badge">${labels[g.status] || '跟踪中'}</span></div>
+    <div class="bgt-weekly-body">
+      <strong>${period} ${w.count} / ${w.target} 次${w.count >= w.target ? ' · 已达标' : ''}</strong>
+      <span class="bgt-proposal-sub">${_bgtEsc(w.week)} 起 · 累计达标 ${w.weeks_met} 周${g.due ? ` · 截止 ${_bgtEsc(g.due)}` : ''}</span>
+      ${active ? `<div class="bgt-proposal-actions"><label>活动日期 <input type="date" class="bgt-input" min="${_bgtEsc(g.start_date)}" max="${w.last_day}" value="${w.last_day}"></label>
+        <button type="button" class="bgt-btn-primary" data-cmd="botgoalcheckin" data-key="${gid}" data-revision="${g.revision}">记录一次</button></div>` : ''}
+      ${entries.length ? `<details><summary>打卡记录（${entries.length} 天）</summary>${entries.map(([day, count]) =>
+        `<div class="bgt-proposal-actions"><span>${_bgtEsc(day)} · ${count} 次</span>${active ? `<button type="button" class="bgt-btn-text" data-cmd="botgoalundo" data-key="${gid}" data-day="${_bgtEsc(day)}" data-revision="${g.revision}">撤销一次</button>` : ''}</div>`).join('')}</details>` : '<span class="bgt-proposal-sub">暂无本人打卡记录</span>'}
+    </div>
+    <div class="bgt-proposal-foot">
+      ${active && w.can_complete ? `<button class="bgt-btn-primary" data-cmd="botgoalact" data-act="complete" data-key="${gid}">确认整个目标达成</button>` : ''}
+      ${active || g.status === 'paused' ? `<button class="bgt-btn-text" data-cmd="botgoalact" data-act="${active ? 'pause' : 'resume'}" data-key="${gid}">${active ? '暂停记录' : '恢复记录'}</button>` : ''}
+      <button class="bgt-btn-text" data-cmd="botgoalact" data-act="${g.status === 'archived' ? 'unarchive' : 'archive'}" data-key="${gid}">${g.status === 'archived' ? '恢复跟踪' : '归档目标'}</button>
+    </div></section>`;
+}
+
+function renderBotGoalProposalCardHtml() {
+  const wrap = botGoalsState.inlineProposal;
+  if (!wrap || !wrap.proposal) return '';
+  const p = wrap.proposal;
+  if (p.weekly_target) {
+    return `<div class="bot-chat-msg is-sec bgt-proposal-wrap" data-bot-key="goal-proposal-card"><section class="bgt-proposal-card">
+      <div class="bgt-proposal-head"><strong>${_bgtEsc(p.title)}</strong><span class="bgt-badge">待确认</span></div>
+      <div class="bgt-weekly-body"><span>每周 ${p.weekly_target} 次 · 本人打卡${p.due ? ` · 截止 ${_bgtEsc(p.due)}` : ''}</span>
+        <span class="bgt-proposal-sub">每周一重新计数，保留历次记录。${p.due ? '到截止日，每周均达标后可确认整个目标达成。' : ''}</span></div>
+      <div class="bgt-proposal-foot"><div class="bgt-proposal-actions">
+        <button class="bgt-btn-text" data-cmd="botgoalproposalcancel"${wrap.launching ? ' disabled' : ''}>暂不开始</button>
+        <button class="bgt-btn-primary" data-cmd="botgoalproposalconfirm"${wrap.launching ? ' disabled' : ''}>确认开始跟踪</button></div></div>
+    </section></div>`;
+  }
+  const phases = Array.isArray(p.phases) && p.phases.length
+    ? p.phases
+    : [{ id: 'p1', title: '阶段 1 · 核心推进', date_range: '' }];
+  const ms = Array.isArray(p.milestones) ? p.milestones.filter(m => m.enabled !== false) : [];
+  const scopeLabel = p.scope === 'org' ? `团队 · ${p.line_name || p.line}` : '个人';
+  const depsCount = ms.reduce((acc, m) => acc + (Array.isArray(m.deps) ? m.deps.length : 0), 0);
+  const subBits = [
+    p.due ? `截止 ${_bgtEsc(p.due)}` : '持续推进',
+    `${phases.length} 个阶段`,
+    `${ms.length} 项关联任务`,
+    depsCount ? `含 ${depsCount} 条跨任务依赖` : '',
+  ].filter(Boolean).join(' · ');
+
+  const phaseHtml = phases.map(ph => {
+    const pTasks = ms.filter(m => (m.phase_id || phases[0].id) === ph.id);
+    const hasExt = pTasks.some(m => m.owner_type === 'external');
+    return `<div class="bgt-mini-phase${hasExt ? ' is-warn' : ''}" id="bgt-mp-${_bgtEsc(ph.id)}" data-bgt-mp="${_bgtEsc(ph.id)}">
+      <div class="bgt-mini-phase-row">
+        <span class="bgt-mini-phase-name">${_bgtEsc(ph.title)}</span>
+        <span class="bgt-mini-phase-cnt">${pTasks.length} 项</span>
+      </div>
+      <div class="bgt-mini-bar"><span data-bgt-width="0%"></span></div>
+    </div>`;
+  }).join('');
+
+  const leafGroupsHtml = phases.map(ph => {
+    const pTasks = ms.filter(m => (m.phase_id || phases[0].id) === ph.id);
+    const items = pTasks.map(m => {
+      const tone = m.owner_type === 'external' ? 'warn' : (m.owner_type === 'me' ? 'ok' : 'accent');
+      const depHint = Array.isArray(m.deps) && m.deps.length ? `← 等 ${m.deps.length} 项` : '';
+      return `<div class="bgt-mini-leaf${m.owner_type === 'external' ? ' is-warn' : ''}" id="bgt-mt-${_bgtEsc(m.id)}" data-bgt-mp-parent="${_bgtEsc(ph.id)}">
+        <span class="bgt-mini-leaf-l">
+          <span class="bgt-dot is-${tone}" aria-hidden="true"></span>
+          <span class="bgt-mini-leaf-name">${_bgtEsc(m.title)}</span>
+        </span>
+        <span class="bgt-mini-leaf-r">
+          ${depHint ? `<span class="bgt-mini-dep-hint">${_bgtEsc(depHint)}</span>` : ''}
+          <span class="bgt-badge${m.owner_tone ? ` is-${_bgtEsc(m.owner_tone)}` : ''}">${_bgtEsc(m.owner_label || '本地 Agent')}</span>
+        </span>
+      </div>`;
+    }).join('');
+    return `<div class="bgt-mini-leaf-group">${items}</div>`;
+  }).join('');
+
+  return `<div class="bot-chat-msg is-sec bgt-proposal-wrap" data-bot-key="goal-proposal-card">
+    <div class="bgt-proposal-meta"><span>Vixi</span><span>·</span><span>已整理为 2 层进度树方案（专项 → ${phases.length} 阶段 → ${ms.length} 项任务）</span></div>
+    <div class="bgt-proposal-lead">${_bgtEsc(p.summary || '已按依赖顺序拆好结构。确认立项后汇报与预警全自动，外发催办与跨人委派均需你一键确认。')}</div>
+    <div class="bgt-proposal-card">
+      <div class="bgt-proposal-head">
+        <div class="bgt-proposal-head-l">
+          <div class="bgt-proposal-title">
+            <span class="bgt-proposal-title-main"><span class="bgt-proposal-goal-ico" aria-hidden="true">${_BGT_ROW_GOAL_ICO_SVG}</span><span>${_bgtEsc(p.title)}</span></span>
+            <span class="bgt-badge">${_bgtEsc(scopeLabel)}</span>
+          </div>
+          <div class="bgt-proposal-sub">${subBits}</div>
+        </div>
+        <span class="bgt-badge is-accent">待你确认立项</span>
+      </div>
+      <div class="bgt-mini-stage" id="bgtMiniTreeStage">
+        <div class="bgt-mini-cols">
+          <svg class="bgt-mini-svg" id="bgtMiniTreeSvg" aria-hidden="true"></svg>
+          <div class="bgt-mini-root" id="bgt-mr-root">
+            <div class="bgt-mini-root-top">
+              <svg class="bgt-mini-ring" viewBox="0 0 36 36" aria-hidden="true">
+                <circle cx="18" cy="18" r="14" fill="none" class="bgt-ring-track" stroke-width="3.2"/>
+                <circle cx="18" cy="18" r="14" fill="none" class="bgt-ring-prog is-accent" stroke-width="3.2" stroke-dasharray="88" stroke-dashoffset="88" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                <text x="18" y="21" text-anchor="middle" class="bgt-mini-ring-txt">0%</text>
+              </svg>
+              <div class="bgt-mini-root-info">
+                <div class="bgt-mini-root-name">${_bgtEsc(p.title)}</div>
+                <div class="bgt-mini-root-meta">0/${ms.length} · 待立项</div>
+              </div>
+            </div>
+          </div>
+          <div class="bgt-mini-phases">${phaseHtml}</div>
+          <div class="bgt-mini-leaf-groups">${leafGroupsHtml}</div>
+        </div>
+      </div>
+      <div class="bgt-proposal-foot">
+        <span class="bgt-boundary-note">自动：定期进度汇报与卡点预警 · 人工确认：立项、外发催办与跨人委派</span>
+        <div class="bgt-proposal-actions">
+          <button type="button" class="bgt-btn-text" data-cmd="botgoalproposalcancel"${wrap.launching ? ' disabled' : ''}>暂不立项</button>
+          <button type="button" class="bgt-btn-primary" data-cmd="botgoalproposalconfirm"${wrap.launching ? ' disabled' : ''}>${wrap.launching ? '立项中…' : '确认立项并启动首批'}</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ── Scene 1 Center Stage: 3-Column Goal Progress Tree ────────────────────────
+
+function renderBotGoalCenterHtml() {
+  const isNarrow = typeof _botIsNarrow === 'function' ? _botIsNarrow() : false;
+  const g = _bgtGetGoal(botGoalsState.activeGoalId);
+  const backBtnHtml = `<button type="button" class="bgt-head-back" data-cmd="botgoalback">${_BGT_BACK_SVG}<span>返回 Vixi</span></button>`;
+  const mobileRightBtn = `<button type="button" class="bot-mob-rail-btn mobile-only" data-cmd="botmobrail" aria-label="展开推进与节点面板"><span>推进 / 节点</span></button>`;
+
+  if (!g) {
+    if (typeof _applyBotDesktopTitlebar === 'function') {
+      _applyBotDesktopTitlebar({ title: '专项进度树图', customCrumbHtml: `${backBtnHtml}<span class="bot-crumb-sep" aria-hidden="true"></span><span class="bgt-head-title">专项进度树图</span>` });
+    }
+    return `<div class="bot-v4-main bgt-center-shell" data-bot-key="goal-center">
+      ${isNarrow ? `<header class="bot-v4-topbar"><div class="bot-v4-top-left">${backBtnHtml}</div><div class="bot-v4-top-right">${mobileRightBtn}</div></header>` : ''}
+      <div class="bgt-empty-stage">
+        <p class="hint">${botGoalsState.loadingGoalId ? '正在加载专项进度树图…' : '请选择或发起一个专项'}</p>
+        <button type="button" class="bgt-btn-primary" data-cmd="botgoalopencreate">+ 发起专项</button>
+      </div>
+    </div>`;
+  }
+
+  if (g.weekly) {
+    if (typeof _applyBotDesktopTitlebar === 'function') _applyBotDesktopTitlebar({title: g.title, customCrumbHtml: backBtnHtml});
+    return `<main class="bot-v4-main bgt-center-shell"><div class="bgt-weekly-page">${isNarrow ? backBtnHtml : ''}${renderWeeklyGoalHtml(g)}</div></main>`;
+  }
+  const groupBy = botGoalsState.groupBy === 'owner' ? 'owner' : 'phase';
+  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const branches = groupBy === 'owner' ? (g.owners || []) : (g.phases || []);
+  const keyField = groupBy === 'owner' ? 'owner_group' : 'phase_id';
+  const sc = g.status_counts || { done: 0, running: 0, blocked: 0, waiting: 0 };
+  const riskSet = new Set(Array.isArray(g.risk_chain_ids) ? g.risk_chain_ids : []);
+  const hasRiskChain = riskSet.size > 0;
+  const highlightRisk = Boolean(botGoalsState.highlightRisk && hasRiskChain);
+
+  const daysTxt = typeof g.days_left === 'number'
+    ? (g.days_left >= 0 ? `剩 ${g.days_left} 天` : `逾期 ${Math.abs(g.days_left)} 天`)
+    : '';
+  const dateMeta = [g.date_range_text || '', daysTxt].filter(Boolean).join(' · ');
+
+  const crumbHtml = `${backBtnHtml}
+    <span class="bgt-head-title" title="${_bgtEsc(g.title)}">${_bgtEsc(g.title)}</span>
+    <span class="bgt-badge">${_bgtEsc(g.scope_label || (g.scope === 'org' ? '团队' : '个人'))}</span>
+    ${dateMeta ? `<span class="bgt-head-meta">${_bgtEsc(dateMeta)}</span>` : ''}`;
+
+  const moreMenuHtml = botGoalsState.moreMenuOpen
+    ? `<div class="bgt-more-popover" id="bgtMorePopover" role="menu">
+        <button type="button" class="bgt-pop-item" data-cmd="botgoaltogglescope" data-key="${_bgtEsc(g.id)}">
+          <span>切换为${g.scope === 'org' ? '个人专项' : '团队专项'}</span>
+        </button>
+        <button type="button" class="bgt-pop-item" data-cmd="botgoaladdnodeopen" data-key="${_bgtEsc(g.id)}">
+          <span>+ 添加任务节点</span>
+        </button>
+        <div class="bgt-pop-sep"></div>
+        ${g.status === 'done'
+          ? `<button type="button" class="bgt-pop-item" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="reactivate"><span>恢复为推进中</span></button>`
+          : (g.status === 'paused'
+            ? `<button type="button" class="bgt-pop-item" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="resume"><span>恢复推进</span></button>`
+            : `<button type="button" class="bgt-pop-item" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="pause"><span>暂停推进</span></button>`)}
+        ${g.status !== 'done'
+          ? `<button type="button" class="bgt-pop-item" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete"><span>验收标记专项达成</span></button>`
+          : ''}
+        <button type="button" class="bgt-pop-item" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="archive"><span>归档专项</span></button>
+      </div>`
+    : '';
+
+  const topActionsHtml = `<div class="bgt-head-actions">
+    <div class="bgt-seg" role="tablist" aria-label="树图分组维度">
+      <button type="button" class="bgt-seg-btn${groupBy === 'phase' ? ' is-active' : ''}" data-cmd="botgoalgroupby" data-key="phase" aria-selected="${groupBy === 'phase'}">按阶段树</button>
+      <button type="button" class="bgt-seg-btn${groupBy === 'owner' ? ' is-active' : ''}" data-cmd="botgoalgroupby" data-key="owner" aria-selected="${groupBy === 'owner'}">按执行方树</button>
+    </div>
+    <button type="button" class="bgt-btn-ghost${highlightRisk ? ' is-risk-on' : ''}" data-cmd="botgoaltogglerisk" aria-pressed="${highlightRisk}" title="${hasRiskChain ? '高亮阻塞传递依赖链路' : '当前无阻塞卡点链路'}">
+      <span class="bgt-dot is-${hasRiskChain ? 'danger' : 'muted'}" aria-hidden="true"></span>
+      <span>高亮依赖与卡点</span>
+    </button>
+    <div class="bgt-more-wrap">
+      <button type="button" class="bgt-btn-ghost bgt-more-btn${botGoalsState.moreMenuOpen ? ' is-open' : ''}" data-cmd="botgoalmoretoggle" aria-haspopup="menu" aria-expanded="${botGoalsState.moreMenuOpen}" aria-label="专项设置" title="专项设置">${_BGT_MORE_SVG}</button>
+      ${moreMenuHtml}
+    </div>
+  </div>`;
+
+  if (typeof _applyBotDesktopTitlebar === 'function') {
+    _applyBotDesktopTitlebar({ title: g.title, customCrumbHtml: crumbHtml, actions: topActionsHtml });
+  }
+
+  // Root node
+  const pct = Math.max(0, Math.min(100, Number(g.pct || 0)));
+  const circ = 2 * Math.PI * 19;
+  const dashOffset = circ * (1 - pct / 100);
+  const rootTone = _bgtGoalTone(g);
+  const hasTime = typeof g.time_pct === 'number' && !Number.isNaN(g.time_pct);
+  const timePct = hasTime ? Math.max(2, Math.min(98, Number(g.time_pct))) : 0;
+  const showRootTick = _bgtShouldShowTimeTick(g, pct, hasTime, timePct);
+
+  const rootVerifyHtml = g.status === 'done'
+    ? `<span class="bgt-badge is-ok">已达成</span>`
+    : `<button type="button" class="bgt-root-verify-btn${g.status === 'review' ? ' is-review' : ''}" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete" title="验收并标记专项达成">${_BGT_CHECK_SVG}<span>验收达成</span></button>`;
+
+  const rootHtml = `<div class="bgt-node-root${botGoalsState.rpTab === 'feed' ? ' is-selected' : ''}" id="bgt-node-${_bgtEsc(g.id)}" data-cmd="botgoalrootclick" data-key="${_bgtEsc(g.id)}">
+    <div class="bgt-root-top">
+      <div class="bgt-ring-wrap">
+        <svg width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
+          <circle cx="23" cy="23" r="19" fill="none" class="bgt-ring-track" stroke-width="3.6"/>
+          <circle cx="23" cy="23" r="19" fill="none" class="bgt-ring-prog is-${rootTone}" stroke-width="3.6"
+            stroke-linecap="round" transform="rotate(-90 23 23)"
+            data-bgt-ring-circ="${circ.toFixed(1)}" data-bgt-ring-offset="${dashOffset.toFixed(1)}"/>
+        </svg>
+        <div class="bgt-ring-pct">${pct}%</div>
+      </div>
+      <div class="bgt-root-head-txt">
+        <div class="bgt-root-kicker">专项根节点 · ${_bgtEsc(g.scope_label || '个人')}</div>
+        <div class="bgt-root-title">${_bgtEsc(g.title)}</div>
+      </div>
+    </div>
+    <div class="bgt-root-stats">
+      <div class="bgt-root-stat-row">
+        <span>已完成 <strong>${sc.done}/${nodes.length}</strong> 项任务</span>
+        <span>${hasTime && g.status !== 'done' ? `时间已过 ${timePct}%` : (g.status === 'done' ? '已验收达成' : (g.report_schedule ? '自动汇报中' : ''))}</span>
+      </div>
+      <div class="bgt-time-bar">
+        <div class="bgt-time-fill is-${rootTone}" data-bgt-width="${pct}%"></div>
+        ${showRootTick ? `<div class="bgt-time-tick" data-bgt-left="${timePct}%" title="当前时间进度 ${timePct}%"></div>` : ''}
+      </div>
+      <div class="bgt-root-badges">
+        ${sc.blocked > 0 ? `<span class="bgt-badge is-warn">${sc.blocked} 处外部卡点</span>` : (g.status === 'review' ? '<span class="bgt-badge is-accent">待终验</span>' : '')}
+        ${daysTxt && g.status !== 'done' ? `<span class="bgt-badge">${_bgtEsc(daysTxt)}</span>` : ''}
+        ${rootVerifyHtml}
+      </div>
+    </div>
+  </div>`;
+
+  // Branch column
+  const branchHtml = `<div class="bgt-branch-col">${branches.map(b => {
+    const colKey = `${g.id}:${b.id}`;
+    const isCol = Boolean(botGoalsState.collapsedBranches[colKey]);
+    const dim = highlightRisk && !riskSet.has(b.id) ? ' is-dimmed' : '';
+    const toneCls = b.status === 'warn' ? ' is-warn' : (b.status === 'ok' ? ' is-ok' : '');
+    const fillCls = b.status === 'warn' ? 'is-warn' : (b.status === 'ok' ? 'is-ok' : (b.status === 'accent' ? 'is-active' : 'is-muted'));
+    return `<div class="bgt-node-branch${toneCls}${dim}${isCol ? ' is-collapsed' : ''}" id="bgt-node-${_bgtEsc(b.id)}" data-cmd="botgoaltogglebranch" data-key="${_bgtEsc(b.id)}" aria-expanded="${!isCol}">
+      <div class="bgt-branch-head">
+        <span class="bgt-branch-title">${_bgtEsc(b.title)}</span>
+        <span class="bgt-branch-toggle${isCol ? ' is-collapsed' : ''}" aria-hidden="true">${_BGT_CHEVRON_DOWN_SVG}</span>
+      </div>
+      <div class="bgt-branch-sub">
+        <span>${_bgtEsc(b.summary || '')}</span>
+        <span>${_bgtEsc(b.date || '')}</span>
+      </div>
+      <div class="bgt-branch-prog-row">
+        <div class="bgt-prog-track"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${Math.max(0, Math.min(100, Number(b.pct || 0)))}%"></div></div>
+        <span class="bgt-prog-pct">${Number(b.pct || 0)}%</span>
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+
+  // Leaf column
+  const leafHtml = `<div class="bgt-leaf-col">${branches.map(b => {
+    const colKey = `${g.id}:${b.id}`;
+    const isCol = Boolean(botGoalsState.collapsedBranches[colKey]);
+    const bTasks = nodes.filter(n => n[keyField] === b.id);
+    const itemsHtml = bTasks.map(t => {
+      const isSel = botGoalsState.selectedNodeId === t.id && botGoalsState.rpTab === 'node';
+      const isRisk = highlightRisk && riskSet.has(t.id);
+      const dim = highlightRisk && !riskSet.has(t.id) ? ' is-dimmed' : '';
+      const isPendingVerify = Boolean(t.pending_verify && t.verify_matter_id);
+      const dotCls = isPendingVerify ? 'is-accent' : (t.status === 'done' ? 'is-ok' : (t.status === 'running' ? 'is-accent' : (t.status === 'blocked' ? 'is-warn' : 'is-muted')));
+      const fillCls = dotCls;
+      const txtCls = t.status === 'blocked' ? 'is-warn' : (isPendingVerify ? 'is-accent' : (t.status === 'done' ? 'is-ok' : (t.status === 'running' ? 'is-accent' : '')));
+      const checkBtnState = isPendingVerify ? 'is-verify' : (t.status === 'done' ? 'is-done' : (t.status === 'blocked' ? 'is-warn' : (t.status === 'running' ? 'is-running' : '')));
+      const checkBtnTitle = isPendingVerify
+        ? '点击直接验收通过并归档'
+        : (t.status === 'done' ? '已完成（点击取消完成）' : '直接验收并标记该步骤完成');
+      const statusTextShow = isPendingVerify ? '待验收' : (t.status_text || '');
+      const cls = [
+        'bgt-node-task',
+        (t.status === 'done' && !isPendingVerify) ? 'is-done' : '',
+        t.status === 'blocked' ? 'is-blocked' : '',
+        isSel ? 'is-selected' : '',
+        isRisk && t.status !== 'blocked' ? 'is-risk-path' : '',
+        dim,
+      ].filter(Boolean).join(' ');
+      return `<div class="${cls}" id="bgt-node-${_bgtEsc(t.id)}" data-cmd="botgoalselectnode" data-key="${_bgtEsc(t.id)}">
+        <div class="bgt-task-row1">
+          <div class="bgt-task-name-wrap">
+            <button type="button" class="bgt-node-check-btn ${checkBtnState}" data-cmd="${isPendingVerify ? 'botgoalnodeverify' : 'botgoalnodetoggle'}" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(t.id)}" data-matter="${_bgtEsc(t.verify_matter_id || '')}" data-rev="${_bgtEsc(t.verify_matter_revision || '')}" data-next="${t.status === 'done' ? 'pending' : 'done'}" title="${_bgtEsc(checkBtnTitle)}" aria-label="${_bgtEsc(checkBtnTitle)}">${_BGT_CHECK_SVG}</button>
+            <span class="bgt-task-name">${_bgtEsc(t.title)}</span>
+          </div>
+          ${t.due ? `<span class="bgt-task-due">${_bgtEsc(t.due)}</span>` : ''}
+        </div>
+        <div class="bgt-task-row2">
+          <div class="bgt-task-prog-inline">
+            <div class="bgt-prog-track is-leaf"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${Math.max(0, Math.min(100, Number(t.pct || 0)))}%"></div></div>
+            <span class="bgt-task-status-txt ${txtCls}">${_bgtEsc(statusTextShow)}</span>
+          </div>
+          <span class="bgt-badge${t.owner_tone ? ` is-${_bgtEsc(t.owner_tone)}` : ''}">${_bgtEsc(t.owner_label || '本地 Agent')}</span>
+        </div>
+      </div>`;
+    }).join('');
+    return `<div class="bgt-leaf-group${isCol ? ' is-collapsed' : ''}" data-group="${_bgtEsc(b.id)}">${itemsHtml}</div>`;
+  }).join('')}</div>`;
+
+  const zoomPct = Math.round((botGoalsState.zoom || 1) * 100);
+  const mobileTopbarHtml = isNarrow
+    ? `<header class="bot-v4-topbar bgt-mob-topbar">
+        <div class="bot-v4-top-left">${backBtnHtml}<span class="bgt-head-title">${_bgtEsc(g.title)}</span></div>
+        <div class="bot-v4-top-right">${mobileRightBtn}</div>
+      </header>
+      <div class="bgt-mob-controls">${topActionsHtml}</div>`
+    : '';
+
+  return `<div class="bot-v4-main bgt-center-shell" data-bot-key="goal-center:${_bgtEsc(g.id)}">
+    ${mobileTopbarHtml}
+    <div class="bgt-toolbar">
+      <div class="bgt-toolbar-left">
+        <span class="bgt-badge is-ok">已完成 ${sc.done}</span>
+        <span class="bgt-badge is-accent">推进中 ${sc.running}</span>
+        ${sc.blocked > 0 ? `<span class="bgt-badge is-warn">外部卡点 ${sc.blocked}</span>` : ''}
+        <span class="bgt-badge">待前置解锁 ${sc.waiting}</span>
+      </div>
+      <div class="bgt-toolbar-right">
+        <span class="bgt-legend-item">
+          <svg width="20" height="8" aria-hidden="true"><line x1="0" y1="4" x2="20" y2="4" class="bgt-leg-solid" stroke-width="1.6"/></svg>
+          拆解层级
+        </span>
+        <span class="bgt-legend-item">
+          <svg width="22" height="8" aria-hidden="true"><line x1="0" y1="4" x2="18" y2="4" class="bgt-leg-risk" stroke-width="1.5" stroke-dasharray="3 2.5"/><path d="M16 1.5 L20.5 4 L16 6.5" fill="none" class="bgt-leg-risk" stroke-width="1.3"/></svg>
+          卡点传递依赖
+        </span>
+        <span class="bgt-legend-hint">点击阶段可折叠 · 点击任务查看节点详情</span>
+      </div>
+    </div>
+
+    <div class="bgt-viewport" id="bgtTreeViewport" data-bgt-goal="${_bgtEsc(g.id)}">
+      <div class="bgt-board" id="bgtTreeBoard" data-bgt-zoom="${botGoalsState.zoom || 1}">
+        <svg class="bgt-svg" id="bgtTreeSvg" aria-hidden="true"></svg>
+        <div class="bgt-cols" id="bgtTreeCols">
+          ${rootHtml}
+          ${branchHtml}
+          ${leafHtml}
+        </div>
+      </div>
+    </div>
+
+    <div class="bgt-footer-bar">
+      <div class="bgt-footer-left">
+        <span>专项进度树图 · 点击任意任务节点在右侧查看详情，平时保持极简 Vixi 推进流</span>
+        <button type="button" class="bgt-footer-add-btn" data-cmd="botgoaladdnodeopen" data-key="${_bgtEsc(g.id)}">+ 添加节点</button>
+      </div>
+      <div class="bgt-zoom-ctrl">
+        <button type="button" class="bgt-zoom-btn" data-cmd="botgoalzoom" data-key="out" aria-label="缩小" title="缩小">${_BGT_MINUS_SVG}</button>
+        <button type="button" class="bgt-zoom-pct" data-cmd="botgoalzoom" data-key="reset" title="重置缩放">缩放 ${zoomPct}%</button>
+        <button type="button" class="bgt-zoom-btn" data-cmd="botgoalzoom" data-key="in" aria-label="放大" title="放大">${_BGT_PLUS_SVG}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ── Scene 1 Right Panel (Mode B): Serene, Single-Focus v4 PM Stream / Node ───
+
+function renderBotGoalRightPanelHtml() {
+  const g = _bgtGetGoal(botGoalsState.activeGoalId);
+  const allGoals = _bgtActiveGoals('');
+  const isNarrow = typeof _botIsNarrow === 'function' ? _botIsNarrow() : false;
+  const panelOpen = typeof _isBotRightPanelOpen === 'function' ? _isBotRightPanelOpen() : true;
+  const railCls = [
+    'bot-v4-rail',
+    'is-right-panel',
+    'bgt-pm-panel',
+    (!isNarrow && !panelOpen) ? 'is-collapsed' : '',
+    (typeof botState !== 'undefined' && botState.mobileRailOpen) ? 'is-mobile-open' : '',
+  ].filter(Boolean).join(' ');
+
+  if (g?.weekly) return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项目录">${renderBotGoalDirectoryHtml(g.line)}</aside>`;
+
+  const allApprovals = Array.isArray(g?.pending_approvals) ? g.pending_approvals : [];
+  const pendingApprovals = allApprovals.filter(a => a.status === 'pending');
+  const pendingCount = pendingApprovals.length;
+  const rpTab = botGoalsState.rpTab === 'node' ? 'node' : 'feed';
+
+  // Goal Switcher Popover
+  const popoverHtml = botGoalsState.switcherOpen
+    ? `<div class="bgt-goal-popover is-open" id="bgtGoalPopover" role="listbox">
+        ${allGoals.map(it => {
+          const tTone = _bgtGoalTone(it);
+          const isCur = g && it.id === g.id;
+          return `<button type="button" class="bgt-pop-item${isCur ? ' is-active' : ''}" role="option" aria-selected="${Boolean(isCur)}" data-cmd="botgoalopen" data-key="${_bgtEsc(it.id)}">
+            <span class="bgt-pop-item-l"><span class="bgt-dot is-${tTone}" aria-hidden="true"></span><span class="bgt-pop-item-title">${_bgtEsc(it.title)}</span></span>
+            <span class="bgt-pop-item-r"><span class="bgt-pop-item-pct">${Number(it.pct || 0)}%</span>${isCur ? `<span class="bgt-pop-item-chk" aria-hidden="true">${_BGT_CHECK_SVG}</span>` : ''}</span>
+          </button>`;
+        }).join('')}
+        <div class="bgt-pop-sep"></div>
+        <button type="button" class="bgt-pop-item is-muted" data-cmd="botgoalalldir">
+          <span>查看全部专项目录</span>
+          <span class="bgt-pop-item-arr" aria-hidden="true">${_BGT_CHEVRON_SVG}</span>
+        </button>
+      </div>`
+    : '';
+
+  const headHtml = `<div class="bgt-rp-head">
+    <div class="bgt-rp-tabs" role="tablist">
+      <button type="button" class="bgt-rp-tab${rpTab === 'feed' ? ' is-active' : ''}" data-cmd="botgoalrptab" data-key="feed" aria-selected="${rpTab === 'feed'}">
+        <span>推进</span>
+        ${pendingCount > 0 ? `<span class="bgt-rp-tab-count">${pendingCount}</span>` : ''}
+      </button>
+      <button type="button" class="bgt-rp-tab${rpTab === 'node' ? ' is-active' : ''}" data-cmd="botgoalrptab" data-key="node" aria-selected="${rpTab === 'node'}">
+        <span>节点</span>
+      </button>
+    </div>
+    <div class="bgt-rp-head-r">
+      <button type="button" class="bgt-switch-trigger${botGoalsState.switcherOpen ? ' is-open' : ''}" data-cmd="botgoalswitchertoggle" aria-haspopup="listbox" aria-expanded="${botGoalsState.switcherOpen}">
+        <span>切换专项</span>
+        <span class="bgt-switch-caret" aria-hidden="true">${_BGT_CHEVRON_DOWN_SVG}</span>
+      </button>
+      <button type="button" class="bot-icon-btn mobile-only" data-cmd="botmobrailclose" aria-label="收起面板">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    ${popoverHtml}
+  </div>`;
+
+  // TAB 1: Borderless Vixi Stream (AT MOST 1 bordered approval card expanded!)
+  let bodyHtml = '';
+  if (rpTab === 'feed') {
+    let reviewCardHtml = '';
+    if (g && g.status === 'review') {
+      reviewCardHtml = `<div class="bgt-v4-approval is-review-card" data-bot-key="goal-review-card:${_bgtEsc(g.id)}">
+        <div class="bgt-app-top">
+          <span class="bgt-app-title">
+            <span class="bgt-dot is-accent" aria-hidden="true"></span>
+            <span>待终验 · 确认专项达成</span>
+          </span>
+          <span class="bgt-app-time">${Number(g.pct || 0)}%</span>
+        </div>
+        <div class="bgt-app-desc">所有里程碑已完成，可直接在此验收达成，无需逐条进入任务详情。</div>
+        <div class="bgt-app-foot">
+          ${g.final_review_task_id ? `<button type="button" class="bgt-btn-text" data-cmd="botopentaskdetail" data-key="${_bgtEsc(g.final_review_task_id)}" data-kind="task">查看终验报告</button>` : ''}
+          <button type="button" class="bgt-btn-primary" data-cmd="botgoalact" data-key="${_bgtEsc(g.id)}" data-act="complete">验收达成</button>
+        </div>
+      </div><div class="bgt-v4-divider"></div>`;
+    }
+    let approvalHtml = '';
+    if (pendingApprovals.length > 0) {
+      const shownList = botGoalsState.approvalsExpanded ? pendingApprovals : pendingApprovals.slice(0, 1);
+      const hiddenCnt = pendingApprovals.length - shownList.length;
+      approvalHtml = shownList.map(ap => {
+        const primaryLabel = ap.kind === 'verify_delegation'
+          ? '验收通过并解锁'
+          : (ap.kind === 'delegate' ? '确认委派' : '发送飞书提醒');
+        const secondaryLabel = ap.kind === 'verify_delegation' ? '退回修改' : '我自己聊';
+        return `<div class="bgt-v4-approval" data-bot-key="goal-ap:${_bgtEsc(ap.id)}">
+          <div class="bgt-app-top">
+            <span class="bgt-app-title">
+              <span class="bgt-dot is-warn" aria-hidden="true"></span>
+              <span>${_bgtEsc(ap.title)}</span>
+            </span>
+            ${ap.wait_text ? `<span class="bgt-app-time">${_bgtEsc(ap.wait_text)}</span>` : ''}
+          </div>
+          ${ap.desc ? `<div class="bgt-app-desc">${_bgtEsc(ap.desc)}</div>` : ''}
+          ${ap.preview_text ? `<div class="bgt-app-quote">“${_bgtEsc(ap.preview_text)}”</div>` : ''}
+          <div class="bgt-app-foot">
+            <button type="button" class="bgt-btn-text" data-cmd="botgoalapproval" data-goal="${_bgtEsc(g.id)}" data-ap="${_bgtEsc(ap.id)}" data-op="manual">${secondaryLabel}</button>
+            <button type="button" class="bgt-btn-primary" data-cmd="botgoalapproval" data-goal="${_bgtEsc(g.id)}" data-ap="${_bgtEsc(ap.id)}" data-op="confirm">${primaryLabel}</button>
+          </div>
+        </div>`;
+      }).join('');
+      if (hiddenCnt > 0) {
+        approvalHtml += `<button type="button" class="bgt-more-approvals" data-cmd="botgoalexpandapprovals">另有 ${hiddenCnt} 项待确认 ›</button>`;
+      }
+      approvalHtml += '<div class="bgt-v4-divider"></div>';
+    }
+
+    const rawBriefing = g?.auto_briefing || '当前专项推进正常，Vixi 将按周期自动汇报进度并在遇到外部卡点时提前预警。';
+    const briefingHtml = _bgtEsc(rawBriefing)
+      .replace(/(\d+\/\d+（\d+%）)/g, '<strong>$1</strong>')
+      .replace(/至\s+(\d+%)/g, '至 <strong>$1</strong>');
+    const nextHint = g?.next_hint || '';
+    const pmFeed = Array.isArray(g?.pm_feed) ? g.pm_feed : [];
+    const feedItemsHtml = pmFeed.map(entry => {
+      if (entry.role === 'user') {
+        return `<div class="bgt-v4-user-msg" data-bot-key="pm:${_bgtEsc(entry.id)}">${_bgtEsc(entry.body)}</div>`;
+      }
+      const kindLabel = entry.kind === 'briefing' ? 'Vixi 自动简报' : (entry.kind === 'action' ? 'Vixi 推进记录' : 'Vixi');
+      return `<div class="bgt-v4-entry" data-bot-key="pm:${_bgtEsc(entry.id)}">
+        <div class="bgt-v4-entry-meta"><span>${_bgtEsc(entry.time_label || '刚刚')}</span><span>·</span><span>${kindLabel}</span></div>
+        <div class="bgt-v4-entry-body">${_bgtEsc(entry.body)}</div>
+      </div>`;
+    }).join('');
+
+    bodyHtml = `<div class="bgt-rp-stream" id="bgtRpFeedView">
+      ${reviewCardHtml}
+      ${approvalHtml}
+      <div class="bgt-v4-entry">
+        <div class="bgt-v4-entry-meta"><span>实时</span><span>·</span><span>Vixi 自动简报</span></div>
+        <div class="bgt-v4-entry-body">${briefingHtml}</div>
+      </div>
+      ${nextHint ? `<div class="bgt-v4-next-hint">${_bgtEsc(nextHint)}</div>` : ''}
+      ${feedItemsHtml}
+    </div>`;
+  } else {
+    // TAB 2: Clean Typographic Node Inspector (Zero card-stacking!)
+    const nodes = Array.isArray(g?.nodes) ? g.nodes : [];
+    const node = nodes.find(n => n.id === botGoalsState.selectedNodeId) || nodes[0] || null;
+    if (!node) {
+      bodyHtml = `<div class="bgt-rp-inspector" id="bgtRpNodeView"><p class="hint">点击左侧树图中的任意任务节点查看属性</p></div>`;
+    } else {
+      const phase = (g.phases || []).find(p => p.id === node.phase_id);
+      const fillCls = node.status === 'done' ? 'is-ok' : (node.status === 'running' ? 'is-accent' : (node.status === 'blocked' ? 'is-warn' : 'is-muted'));
+      const txtCls = node.status === 'blocked' ? 'is-warn' : (node.status === 'done' ? 'is-ok' : (node.status === 'running' ? 'is-accent' : ''));
+      const nodeAp = pendingApprovals.find(a => a.node_id === node.id) || null;
+      const canOpenTask = Boolean(node.task_id);
+      const teamCtx = _bgtTeamContextForLine(g.line);
+      const delegId = String(node.delegation_id || '');
+      const delegStatus = String(node.delegation_status || '');
+      const delegStatusTxt = _bgtDelegationStatusLabel(delegStatus);
+      const canVerifyDeleg = Boolean(delegId && delegStatus === 'waiting_review');
+      const canVerifyMatter = Boolean(node.pending_verify && node.verify_matter_id);
+      const canNudgeDeleg = Boolean(delegId && !['completed', 'canceled', 'waiting_review'].includes(delegStatus));
+      const canDelegateNow = Boolean(
+        !canOpenTask && !delegId && node.owner_type === 'external' && node.status !== 'done' && teamCtx.bound
+      );
+      const canMarkDone = node.status !== 'done';
+      const canUndoDone = node.status === 'done' && !canVerifyMatter && g.status !== 'archived';
+      const canLaunchLocal = !canOpenTask && node.owner_type === 'agent' && node.status === 'waiting';
+
+      bodyHtml = `<div class="bgt-rp-inspector" id="bgtRpNodeView">
+        <div>
+          <div class="bgt-ins-eyebrow">${_bgtEsc(phase?.title || '关联任务')}</div>
+          <div class="bgt-ins-title">${_bgtEsc(node.title)}</div>
+          <div class="bgt-ins-prog">
+            <div class="bgt-prog-track"><div class="bgt-prog-fill ${fillCls}" data-bgt-width="${Math.max(0, Math.min(100, Number(node.pct || 0)))}%"></div></div>
+            <span class="bgt-ins-prog-txt ${txtCls}">${_bgtEsc(node.status_text || '')}</span>
+          </div>
+        </div>
+
+        <div class="bgt-ins-props">
+          <div class="bgt-ins-prop-row">
+            <span class="bgt-ins-prop-k">执行方</span>
+            <span class="bgt-ins-prop-v">${_bgtEsc(node.owner_label || '本地 Agent')}</span>
+          </div>
+          ${(node.owner_type === 'external' || delegId) ? `<div class="bgt-ins-prop-row">
+            <span class="bgt-ins-prop-k">团队委派</span>
+            <span class="bgt-ins-prop-v${delegStatus === 'waiting_review' || delegStatus === 'rejected' ? ' is-warn' : ''}">${_bgtEsc(delegStatusTxt || (teamCtx.bound ? '待发起委派' : '当前线未绑定团队共享线'))}</span>
+          </div>` : ''}
+          <div class="bgt-ins-prop-row">
+            <span class="bgt-ins-prop-k">截止时间</span>
+            <span class="bgt-ins-prop-v is-num">${_bgtEsc(node.due || '未指定')}</span>
+          </div>
+          <div class="bgt-ins-prop-row">
+            <span class="bgt-ins-prop-k">前置依赖</span>
+            <span class="bgt-ins-prop-v">${_bgtEsc(node.upstream_text || '无')}</span>
+          </div>
+          <div class="bgt-ins-prop-row">
+            <span class="bgt-ins-prop-k">影响下游</span>
+            <span class="bgt-ins-prop-v${node.status === 'blocked' ? ' is-warn' : ''}">${_bgtEsc(node.downstream_text === '目标收口' ? '专项收口' : (node.downstream_text || '专项收口'))}</span>
+          </div>
+        </div>
+
+        ${node.excerpt ? `<div class="bgt-app-quote">${_bgtEsc(node.excerpt)}</div>` : ''}
+
+        ${nodeAp ? `<button type="button" class="bgt-ins-nudge-link" data-cmd="botgoalrptab" data-key="feed">
+          <span class="bgt-ins-nudge-l"><span class="bgt-dot is-warn" aria-hidden="true"></span><span>有 1 条待确认的${nodeAp.kind === 'verify_delegation' ? '交付验收' : (nodeAp.kind === 'delegate' ? '跨人委派' : '催办')}</span></span>
+          <span class="bgt-ins-nudge-r"><span>去确认</span>${_BGT_CHEVRON_SVG}</span>
+        </button>` : ''}
+
+        <div class="bgt-ins-actions">
+          ${canVerifyDeleg
+            ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoaldelegverify" data-goal="${_bgtEsc(g.id)}" data-deleg="${_bgtEsc(delegId)}" data-dec="complete">验收通过并解锁</button>
+               <button type="button" class="bgt-btn-text" data-cmd="botgoaldelegverify" data-goal="${_bgtEsc(g.id)}" data-deleg="${_bgtEsc(delegId)}" data-dec="revision">退回修改</button>`
+            : (canVerifyMatter
+              ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoalnodeverify" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}" data-matter="${_bgtEsc(node.verify_matter_id)}" data-rev="${_bgtEsc(node.verify_matter_revision || '')}">验收通过</button>
+                 ${canOpenTask ? `<button type="button" class="bgt-btn-subtle" data-cmd="botopentaskdetail" data-key="${_bgtEsc(node.task_id)}" data-kind="task"><span>任务详情</span><span class="bgt-inline-ext-ico" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span></button>` : ''}`
+              : (canOpenTask
+                ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botopentaskdetail" data-key="${_bgtEsc(node.task_id)}" data-kind="task"><span>打开任务详情</span><span class="bgt-inline-ext-ico" aria-hidden="true">${_BGT_ROW_ARROW_SVG}</span></button>
+                   ${canMarkDone ? `<button type="button" class="bgt-btn-subtle" data-cmd="botgoalnodedone" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">验收完成</button>` : (canUndoDone ? `<button type="button" class="bgt-btn-text" data-cmd="botgoalnodeundo" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">取消完成</button>` : '')}`
+                : (canDelegateNow
+                  ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoalnodedelegate" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">发起团队委派</button>
+                     <button type="button" class="bgt-btn-subtle" data-cmd="botgoalnodedone" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">标记完成</button>`
+                  : (canNudgeDeleg
+                    ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoalnodenudge" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">发送飞书/团队催办</button>
+                       <button type="button" class="bgt-btn-subtle" data-cmd="botgoalnodedone" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">验收完成</button>`
+                    : (canLaunchLocal
+                      ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoalnodelaunch" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">启动本地任务</button>
+                         <button type="button" class="bgt-btn-subtle" data-cmd="botgoalnodedone" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">直接完成</button>`
+                      : (canMarkDone
+                        ? `<button type="button" class="bgt-btn-primary is-grow" data-cmd="botgoalnodedone" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">验收并标记完成</button>`
+                        : `${canUndoDone ? `<button type="button" class="bgt-btn-subtle is-grow" data-cmd="botgoalnodeundo" data-goal="${_bgtEsc(g.id)}" data-node="${_bgtEsc(node.id)}">取消完成</button>` : '<button type="button" class="bgt-btn-subtle is-grow" data-cmd="botgoalrptab" data-key="feed">返回推进流</button>'}`))))))}
+          <button type="button" class="bgt-btn-text" data-cmd="botgoalasknode" data-key="${_bgtEsc(node.title)}">问 Vixi</button>
+        </div>
+      </div>`;
+    }
+  }
+
+  // Sleek single-row bottom composer
+  const compHtml = `<div class="bgt-rp-composer">
+    <div class="bgt-rp-comp-box">
+      <input type="text" class="bgt-rp-comp-input" id="bgtRpGoalInput" value="${_bgtEsc(botGoalsState.pmDraft || '')}" placeholder="让 Vixi 调整树图、加任务或出周报…" autocomplete="off"${botGoalsState.pmBusy ? ' disabled' : ''}>
+      <button type="button" class="bgt-send-circle" data-cmd="botgoalpmsend" title="发送" aria-label="发送"${botGoalsState.pmBusy ? ' disabled' : ''}>${_BGT_SEND_UP_SVG}</button>
+    </div>
+  </div>`;
+
+  return `<aside id="botTaskPanel" class="${railCls}" aria-label="专项推进与节点详情">
+    <div id="botTaskResizeHandle" class="ap-resize-handle is-right" data-bot-key="bot-task-resize-handle" data-resize-pane="botTask" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧面板宽度，双击重置" tabindex="0"></div>
+    ${headHtml}
+    ${bodyHtml}
+    ${compHtml}
+  </aside>`;
+}
+
+// ── Modals: Create Goal (Propose -> Mini-Tree) & Add Node ────────────────────
+
+function renderBotGoalModalsHtml() {
+  let out = '';
+  if (botGoalsState.createModalOpen) {
+    const lines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [{ id: 'personal', name: '个人工作' }];
+    const d = botGoalsState.createDraft;
+    const curLine = d.line || (typeof botState !== 'undefined' && botState.line) || lines[0]?.id || 'personal';
+    const lineTeamCtx = _bgtTeamContextForLine(curLine);
+    const curScope = d.scope || ((curLine === 'personal' && !lineTeamCtx.bound) ? 'personal' : 'org');
+    const linePickerHtml = typeof richPicker === 'function'
+      ? richPicker({
+        id: 'bgtCreateLinePicker',
+        name: 'bgt_create_line',
+        title: '所属工作线',
+        ariaLabel: '所属工作线',
+        layout: 'compact',
+        align: 'left',
+        extraClass: 'is-block',
+        options: lines.map(l => ({ value: l.id, label: l.name, shortLabel: l.name, selected: l.id === curLine })),
+      })
+      : '';
+    const duePickerHtml = typeof richDatePicker === 'function'
+      ? richDatePicker({
+        id: 'bgtCreateDueInput',
+        name: 'bgt_create_due',
+        title: '专项截止日期',
+        ariaLabel: '专项截止日期',
+        value: d.due || '',
+        placeholder: '选择日期',
+        align: 'right',
+        extraClass: 'is-block',
+      })
+      : `<input id="bgtCreateDueInput" type="date" class="bgt-input" value="${_bgtEsc(d.due || '')}">`;
+    out += `<div class="bgt-modal-backdrop" data-bgt-backdrop="create">
+      <div class="bgt-modal" role="dialog" aria-modal="true" aria-label="发起专项">
+        <div class="bgt-modal-head">
+          <h3>发起专项</h3>
+          <button type="button" class="bgt-icon-close" data-cmd="botgoalclosecreate" aria-label="关闭">${_BGT_CLOSE_SVG}</button>
+        </div>
+        <div class="bgt-modal-body">
+          <div class="bgt-field">
+            <label for="bgtCreateIntentInput">专项描述</label>
+            <textarea id="bgtCreateIntentInput" class="bgt-textarea" rows="3" placeholder="描述需持续跟进与人工确认验收的专项，例如：月底前完成 v0.3 联调与发版验收，或跟进新客户迁移收口">${_bgtEsc(d.intent || '')}</textarea>
+          </div>
+          ${curScope === 'personal' ? `<label class="bgt-field">每周打卡次数（选填）
+            <input id="bgtWeeklyTarget" class="bgt-input" type="number" min="1" max="99" placeholder="按次跟踪时填写" value="${_bgtEsc(d.weeklyTarget || '')}"></label>` : ''}
+          <div class="bgt-field-row bgt-field-row-3">
+            <div class="bgt-field">
+              <label>归属类型</label>
+              <div class="bgt-seg">
+                <button type="button" class="bgt-seg-btn${curScope === 'personal' ? ' is-active' : ''}" data-cmd="botgoalcreatescope" data-key="personal">个人专项</button>
+                <button type="button" class="bgt-seg-btn${curScope === 'org' ? ' is-active' : ''}" data-cmd="botgoalcreatescope" data-key="org">团队专项</button>
+              </div>
+            </div>
+            <div class="bgt-field">
+              <label>工作线</label>
+              ${linePickerHtml}
+            </div>
+            <div class="bgt-field">
+              <label for="bgtCreateDueInput">专项截止日期（可选）</label>
+              ${duePickerHtml}
+            </div>
+          </div>
+        </div>
+        <div class="bgt-modal-foot">
+          ${lineTeamCtx.bound ? `<span class="bgt-modal-hint">已关联团队共享线（${lineTeamCtx.members.length} 位成员），拆解与委派将自动对接团队与飞书</span>` : ''}
+          <div class="bgt-modal-acts">
+            <button type="button" class="bgt-btn-text" data-cmd="botgoalclosecreate">取消</button>
+            <button type="button" class="bgt-btn-primary" data-cmd="botgoalproposesubmit"${botGoalsState.createLoading ? ' disabled' : ''}>${botGoalsState.createLoading ? '发起中…' : '发起专项'}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (botGoalsState.addNodeModalOpen) {
+    const g = _bgtGetGoal(botGoalsState.activeGoalId);
+    if (g) {
+      const d = botGoalsState.addNodeDraft;
+      const phases = Array.isArray(g.phases) && g.phases.length ? g.phases : [{ id: 'p1', title: '阶段 1 · 核心推进' }];
+      const curPhase = d.phase_id || phases[phases.length - 1].id;
+      const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+      const phasePickerHtml = typeof richPicker === 'function'
+        ? richPicker({
+          id: 'bgtAddNodePhasePicker',
+          name: 'bgt_node_phase',
+          title: '所属阶段',
+          ariaLabel: '所属阶段',
+          layout: 'compact',
+          align: 'left',
+          extraClass: 'is-block',
+          options: phases.map(p => ({ value: p.id, label: p.title, shortLabel: p.title, selected: p.id === curPhase })),
+        })
+        : '';
+      const depPickerHtml = typeof richPicker === 'function'
+        ? richPicker({
+          id: 'bgtAddNodeDepPicker',
+          name: 'bgt_node_dep',
+          title: '前置依赖（可选）',
+          ariaLabel: '前置依赖',
+          layout: 'compact',
+          align: 'left',
+          extraClass: 'is-block',
+          options: [
+            { value: '', label: '无前置依赖', shortLabel: '无前置依赖', selected: !d.dep_id },
+            ...nodes.map(n => ({ value: n.id, label: n.title, shortLabel: n.title, selected: n.id === d.dep_id })),
+          ],
+        })
+        : '';
+      const nodeDuePickerHtml = typeof richDatePicker === 'function'
+        ? richDatePicker({
+          id: 'bgtAddNodeDueInput',
+          name: 'bgt_node_due',
+          title: '截止日期',
+          ariaLabel: '截止日期',
+          value: d.due || '',
+          placeholder: '选择日期',
+          align: 'right',
+          extraClass: 'is-block',
+        })
+        : `<input id="bgtAddNodeDueInput" type="date" class="bgt-input" value="${_bgtEsc(d.due || '')}">`;
+      const nodeTeamCtx = _bgtTeamContextForLine(g.line);
+      const memberOptions = [
+        { value: '', label: '手动填写协作方名称', shortLabel: '手动填写', selected: !d.owner_target },
+        ...nodeTeamCtx.members.map(m => {
+          const kindTag = m.member_kind === 'feishu_virtual' ? '飞书轻节点' : 'Veeco 节点';
+          const name = m.display_name || m.title || m.user_handle || m.id;
+          const val = `member:${m.id}`;
+          return { value: val, label: `${name} · ${kindTag}`, shortLabel: name, selected: d.owner_target === val };
+        }),
+        ...nodeTeamCtx.capabilities.map(c => {
+          const val = `cap:${c.slug}`;
+          return { value: val, label: `按职能路由 · #${c.title || c.slug}`, shortLabel: `#${c.title || c.slug}`, selected: d.owner_target === val };
+        }),
+      ];
+      const memberPickerHtml = (d.owner_type === 'external' && nodeTeamCtx.bound && typeof richPicker === 'function')
+        ? richPicker({
+          id: 'bgtAddNodeMemberPicker',
+          name: 'bgt_node_member',
+          title: '选择团队成员或职能',
+          ariaLabel: '选择团队成员或职能',
+          layout: 'compact',
+          align: 'right',
+          extraClass: 'is-block',
+          options: memberOptions,
+        })
+        : '';
+      out += `<div class="bgt-modal-backdrop" data-bgt-backdrop="addnode">
+        <div class="bgt-modal" role="dialog" aria-modal="true" aria-label="添加任务节点">
+          <div class="bgt-modal-head">
+            <h3>添加任务节点</h3>
+            <button type="button" class="bgt-icon-close" data-cmd="botgoaladdnodeclose" aria-label="关闭">${_BGT_CLOSE_SVG}</button>
+          </div>
+          <div class="bgt-modal-body">
+            <div class="bgt-field">
+              <label for="bgtAddNodeTitleInput">任务名称</label>
+              <input id="bgtAddNodeTitleInput" type="text" class="bgt-input" value="${_bgtEsc(d.title || '')}" placeholder="例如：双机 Org Hub 联调验收">
+            </div>
+            <div class="bgt-field-row bgt-field-row-2">
+              <div class="bgt-field">
+                <label>执行方类型</label>
+                <div class="bgt-seg">
+                  <button type="button" class="bgt-seg-btn${d.owner_type === 'agent' ? ' is-active' : ''}" data-cmd="botgoalnodeowner" data-key="agent">本地 Agent</button>
+                  <button type="button" class="bgt-seg-btn${d.owner_type === 'me' ? ' is-active' : ''}" data-cmd="botgoalnodeowner" data-key="me">我自己</button>
+                  <button type="button" class="bgt-seg-btn${d.owner_type === 'external' ? ' is-active' : ''}" data-cmd="botgoalnodeowner" data-key="external">外部协作</button>
+                </div>
+              </div>
+              <div class="bgt-field">
+                <label for="bgtAddNodeOwnerInput">${memberPickerHtml ? '指派团队成员 / 职能' : '执行方称呼（可选）'}</label>
+                ${memberPickerHtml || `<input id="bgtAddNodeOwnerInput" type="text" class="bgt-input" value="${_bgtEsc(d.owner_label || '')}" placeholder="${d.owner_type === 'external' ? '如 林川·飞书 / 陈默·Agent' : (d.owner_type === 'me' ? '我' : 'Antigravity')}">`}
+              </div>
+            </div>
+            ${memberPickerHtml ? `<div class="bgt-field">
+              <label for="bgtAddNodeOwnerInput">备注称呼（可选，留空自动使用成员名）</label>
+              <input id="bgtAddNodeOwnerInput" type="text" class="bgt-input" value="${_bgtEsc(d.owner_label || '')}" placeholder="如 林川·飞书">
+            </div>` : ''}
+            <div class="bgt-field-row bgt-field-row-3">
+              <div class="bgt-field"><label>所属阶段</label>${phasePickerHtml}</div>
+              <div class="bgt-field"><label>前置依赖</label>${depPickerHtml}</div>
+              <div class="bgt-field"><label for="bgtAddNodeDueInput">截止日期</label>${nodeDuePickerHtml}</div>
+            </div>
+          </div>
+          <div class="bgt-modal-foot">
+            <span class="bgt-modal-hint">${nodeTeamCtx.bound ? '已关联团队共享线：外部协作节点可在树图一键委派并推送飞书卡片' : '外部协作节点默认等待人工确认，不会自动外发'}</span>
+            <div class="bgt-modal-acts">
+              <button type="button" class="bgt-btn-text" data-cmd="botgoaladdnodeclose">取消</button>
+              <button type="button" class="bgt-btn-primary" data-cmd="botgoaladdnodesubmit"${botGoalsState.addNodeBusy ? ' disabled' : ''}>${botGoalsState.addNodeBusy ? '添加中…' : '添加到树图'}</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    }
+  }
+  return out;
+}
+
+// ── Strict CSP Post-Render CSSOM & SVG Curve Engine ──────────────────────────
+
+function _bgtDrawFullTreeEdges(scope) {
+  const board = (scope || document).querySelector?.('#bgtTreeBoard') || document.getElementById('bgtTreeBoard');
+  const svg = (scope || document).querySelector?.('#bgtTreeSvg') || document.getElementById('bgtTreeSvg');
+  if (!board || !svg || board.offsetParent === null) return;
+  const g = _bgtGetGoal(botGoalsState.activeGoalId);
+  if (!g) return;
+
+  const zoom = Number(botGoalsState.zoom || 1) || 1;
+  const br = board.getBoundingClientRect();
+  const bw = br.width / zoom;
+  const bh = br.height / zoom;
+  svg.setAttribute('width', String(Math.ceil(bw)));
+  svg.setAttribute('height', String(Math.ceil(bh)));
+  svg.setAttribute('viewBox', `0 0 ${bw.toFixed(1)} ${bh.toFixed(1)}`);
+
+  const getAnchor = (id, side) => {
+    const el = document.getElementById('bgt-node-' + id);
+    if (!el || el.offsetParent === null) return null;
+    const r = el.getBoundingClientRect();
+    const x = (side === 'right' ? (r.right - br.left) : (r.left - br.left)) / zoom;
+    const y = ((r.top + r.bottom) / 2 - br.top) / zoom;
+    return { x, y, right: (r.right - br.left) / zoom, left: (r.left - br.left) / zoom };
+  };
+
+  const groupBy = botGoalsState.groupBy === 'owner' ? 'owner' : 'phase';
+  const branches = groupBy === 'owner' ? (g.owners || []) : (g.phases || []);
+  const keyField = groupBy === 'owner' ? 'owner_group' : 'phase_id';
+  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const riskSet = new Set(Array.isArray(g.risk_chain_ids) ? g.risk_chain_ids : []);
+  const riskEdges = new Set(Array.isArray(g.risk_dep_edges) ? g.risk_dep_edges : []);
+  const highlightRisk = Boolean(botGoalsState.highlightRisk && riskSet.size > 0);
+
+  let paths = `<defs>
+    <marker id="bgt-arr-risk" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="var(--danger)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="bgt-arr-dep" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="var(--bgt-dep-edge)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>`;
+
+  const rootPt = getAnchor(g.id, 'right');
+  if (rootPt) {
+    for (const b of branches) {
+      const bPt = getAnchor(b.id, 'left');
+      if (!bPt) continue;
+      const dx = (bPt.x - rootPt.x) * 0.52;
+      const dimmed = highlightRisk && !riskSet.has(b.id);
+      const stroke = b.status === 'warn'
+        ? 'var(--bgt-edge-warn)'
+        : (b.status === 'ok' ? 'var(--bgt-edge-ok)' : 'var(--bgt-edge-active)');
+      paths += `<path d="M ${rootPt.x.toFixed(1)} ${rootPt.y.toFixed(1)} C ${(rootPt.x + dx).toFixed(1)} ${rootPt.y.toFixed(1)}, ${(bPt.x - dx).toFixed(1)} ${bPt.y.toFixed(1)}, ${bPt.x.toFixed(1)} ${bPt.y.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${dimmed ? 1.2 : 1.8}" opacity="${dimmed ? 0.22 : 1}"/>`;
+    }
+  }
+
+  for (const b of branches) {
+    if (botGoalsState.collapsedBranches[`${g.id}:${b.id}`]) continue;
+    const bOut = getAnchor(b.id, 'right');
+    if (!bOut) continue;
+    const bTasks = nodes.filter(t => t[keyField] === b.id);
+    for (const t of bTasks) {
+      const tIn = getAnchor(t.id, 'left');
+      if (!tIn) continue;
+      const dx = (tIn.x - bOut.x) * 0.52;
+      const dimmed = highlightRisk && !riskSet.has(t.id);
+      const stroke = t.status === 'blocked'
+        ? 'var(--bgt-edge-warn)'
+        : (t.status === 'done' ? 'var(--bgt-edge-ok)' : 'var(--bgt-edge)');
+      paths += `<path d="M ${bOut.x.toFixed(1)} ${bOut.y.toFixed(1)} C ${(bOut.x + dx).toFixed(1)} ${bOut.y.toFixed(1)}, ${(tIn.x - dx).toFixed(1)} ${tIn.y.toFixed(1)}, ${tIn.x.toFixed(1)} ${tIn.y.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${dimmed ? 1.1 : 1.6}" opacity="${dimmed ? 0.22 : 1}"/>`;
+    }
+  }
+
+  // External right-side dashed dependency arcs
+  let arcIdx = 0;
+  for (const t of nodes) {
+    const deps = Array.isArray(t.deps) ? t.deps : [];
+    if (!deps.length) continue;
+    const dst = getAnchor(t.id, 'right');
+    if (!dst) continue;
+    for (const depId of deps) {
+      const src = getAnchor(depId, 'right');
+      if (!src) continue;
+      const key = `${depId}->${t.id}`;
+      const isRiskEdge = riskEdges.has(key);
+      if (highlightRisk && !isRiskEdge) continue;
+      const bulge = Math.max(src.right, dst.right) + 20 + (arcIdx % 4) * 11;
+      arcIdx += 1;
+      const stroke = isRiskEdge ? 'var(--danger)' : 'var(--bgt-dep-edge)';
+      const marker = isRiskEdge ? 'url(#bgt-arr-risk)' : 'url(#bgt-arr-dep)';
+      const y1 = src.y + 4;
+      const y2 = dst.y - 3;
+      paths += `<path d="M ${(src.right + 2).toFixed(1)} ${y1.toFixed(1)} C ${bulge.toFixed(1)} ${y1.toFixed(1)}, ${bulge.toFixed(1)} ${y2.toFixed(1)}, ${(dst.right + 4).toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${isRiskEdge ? 1.8 : 1.3}" stroke-dasharray="4 3" marker-end="${marker}"/>`;
+    }
+  }
+
+  svg.innerHTML = paths;
+}
+
+function _bgtDrawMiniTreeEdges(scope) {
+  const stage = (scope || document).querySelector?.('#bgtMiniTreeStage') || document.getElementById('bgtMiniTreeStage');
+  const svg = (scope || document).querySelector?.('#bgtMiniTreeSvg') || document.getElementById('bgtMiniTreeSvg');
+  if (!stage || !svg || stage.offsetParent === null) return;
+  const sr = svg.getBoundingClientRect();
+  const pt = (el, side) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: side === 'right' ? r.right - sr.left : r.left - sr.left, y: (r.top + r.bottom) / 2 - sr.top };
+  };
+  const rootEl = stage.querySelector('#bgt-mr-root');
+  const pRoot = pt(rootEl, 'right');
+  let out = '';
+  stage.querySelectorAll('[data-bgt-mp]').forEach(phEl => {
+    const pid = phEl.dataset.bgtMp;
+    const pIn = pt(phEl, 'left');
+    const pOut = pt(phEl, 'right');
+    if (pRoot && pIn) {
+      const dx = (pIn.x - pRoot.x) * 0.5;
+      const stroke = phEl.classList.contains('is-warn') ? 'var(--bgt-edge-warn)' : 'var(--bgt-edge-active)';
+      out += `<path d="M ${pRoot.x.toFixed(1)} ${pRoot.y.toFixed(1)} C ${(pRoot.x + dx).toFixed(1)} ${pRoot.y.toFixed(1)}, ${(pIn.x - dx).toFixed(1)} ${pIn.y.toFixed(1)}, ${pIn.x.toFixed(1)} ${pIn.y.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="1.4"/>`;
+    }
+    if (pOut) {
+      stage.querySelectorAll(`[data-bgt-mp-parent="${CSS.escape(pid)}"]`).forEach(leafEl => {
+        const lIn = pt(leafEl, 'left');
+        if (!lIn) return;
+        const dx = (lIn.x - pOut.x) * 0.5;
+        const stroke = leafEl.classList.contains('is-warn') ? 'var(--bgt-edge-warn)' : 'var(--bgt-edge)';
+        out += `<path d="M ${pOut.x.toFixed(1)} ${pOut.y.toFixed(1)} C ${(pOut.x + dx).toFixed(1)} ${pOut.y.toFixed(1)}, ${(lIn.x - dx).toFixed(1)} ${lIn.y.toFixed(1)}, ${lIn.x.toFixed(1)} ${lIn.y.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="1.4"/>`;
+      });
+    }
+  });
+  svg.innerHTML = out;
+}
+
+let _bgtGlobalListenersBound = false;
+
+function syncBotGoalsDom(scope) {
+  const root = scope || document;
+  root.querySelectorAll('[data-bgt-width]').forEach(el => {
+    const w = el.dataset.bgtWidth || '0%';
+    if (el.style.width !== w) el.style.width = w;
+  });
+  root.querySelectorAll('[data-bgt-left]').forEach(el => {
+    const l = el.dataset.bgtLeft || '0%';
+    if (el.style.left !== l) el.style.left = l;
+  });
+  root.querySelectorAll('[data-bgt-ring-circ]').forEach(el => {
+    el.setAttribute('stroke-dasharray', el.dataset.bgtRingCirc || '119.4');
+    el.setAttribute('stroke-dashoffset', el.dataset.bgtRingOffset || '119.4');
+  });
+  const board = root.querySelector?.('#bgtTreeBoard') || document.getElementById('bgtTreeBoard');
+  if (board) {
+    const z = Number(botGoalsState.zoom || 1) || 1;
+    board.style.transform = z === 1 ? '' : `scale(${z})`;
+    board.style.transformOrigin = 'left center';
+  }
+
+  // Close modal only when clicking directly on the backdrop (never block inner [data-cmd] delegation!)
+  root.querySelectorAll('[data-bgt-backdrop]').forEach(el => {
+    if (el.dataset.bgtBackdropBound) return;
+    el.dataset.bgtBackdropBound = '1';
+    el.addEventListener('click', e => {
+      if (e.target !== el) return;
+      const which = el.dataset.bgtBackdrop;
+      handleBotGoalCommand(which === 'addnode' ? 'botgoaladdnodeclose' : 'botgoalclosecreate', '', el);
+    });
+  });
+
+  // Keep date drafts synced across background re-renders
+  const createDueEl = document.getElementById('bgtCreateDueInput');
+  if (createDueEl && !createDueEl.dataset.bgtDueBound) {
+    createDueEl.dataset.bgtDueBound = '1';
+    createDueEl.addEventListener('change', () => {
+      botGoalsState.createDraft.due = createDueEl.value;
+    });
+  }
+  const addNodeDueEl = document.getElementById('bgtAddNodeDueInput');
+  if (addNodeDueEl && !addNodeDueEl.dataset.bgtDueBound) {
+    addNodeDueEl.dataset.bgtDueBound = '1';
+    addNodeDueEl.addEventListener('change', () => {
+      botGoalsState.addNodeDraft.due = addNodeDueEl.value;
+    });
+  }
+
+  // Bind sleek right-panel PM input Enter + live draft sync
+  const pmInp = document.getElementById('bgtRpGoalInput');
+  if (pmInp && !pmInp.dataset.bgtBound) {
+    pmInp.dataset.bgtBound = '1';
+    pmInp.addEventListener('input', () => {
+      botGoalsState.pmDraft = pmInp.value;
+    });
+    pmInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        handleBotGoalCommand('botgoalpmsend', '', pmInp);
+      }
+    });
+  }
+
+  // Bind Ctrl/Cmd + wheel zoom on tree viewport
+  const vp = document.getElementById('bgtTreeViewport');
+  if (vp && !vp.dataset.bgtWheelBound) {
+    vp.dataset.bgtWheelBound = '1';
+    vp.addEventListener('wheel', e => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const delta = e.deltaY > 0 ? -0.1 : 0.1;
+      botGoalsState.zoom = Math.max(0.6, Math.min(1.4, Number(((botGoalsState.zoom || 1) + delta).toFixed(2))));
+      if (typeof render === 'function') render();
+    }, { passive: false });
+  }
+
+  if (!_bgtGlobalListenersBound && typeof document !== 'undefined') {
+    _bgtGlobalListenersBound = true;
+    document.addEventListener('click', e => {
+      if (!botGoalsState.switcherOpen && !botGoalsState.moreMenuOpen) return;
+      const t = e.target;
+      if (t && typeof t.closest === 'function') {
+        if (t.closest('#bgtGoalPopover') || t.closest('[data-cmd="botgoalswitchertoggle"]')) return;
+        if (t.closest('#bgtMorePopover') || t.closest('[data-cmd="botgoalmoretoggle"]')) return;
+      }
+      botGoalsState.switcherOpen = false;
+      botGoalsState.moreMenuOpen = false;
+      if (typeof render === 'function') render();
+    });
+    window.addEventListener('resize', () => {
+      requestAnimationFrame(() => {
+        _bgtDrawFullTreeEdges(document);
+        _bgtDrawMiniTreeEdges(document);
+      });
+    }, { passive: true });
+  }
+
+  requestAnimationFrame(() => {
+    _bgtDrawFullTreeEdges(root);
+    _bgtDrawMiniTreeEdges(root);
+  });
+}
+
+// ── Command Router (`botgoal*`) ──────────────────────────────────────────────
+
+async function handleBotGoalCommand(cmd, key, el) {
+  if (!cmd || !cmd.startsWith('botgoal')) return false;
+
+  if (cmd === 'botgoalcheckin' || cmd === 'botgoalundo') {
+    try {
+      const day = el.dataset.day || el.closest('.bgt-weekly')?.querySelector('input[type=date]')?.value;
+      const res = await api('/api/goal/action', {id: key, action: cmd === 'botgoalundo' ? 'undo_checkin' : 'checkin',
+        day, revision: Number(el.dataset.revision)});
+      _bgtStoreGoal(res.goal);
+    } catch (err) {
+      if (typeof toast === 'function') toast(err.message);
+      await loadBotGoalDetail(key, {silent: true});
+    } finally {
+      if (typeof render === 'function') render();
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalopen') {
+    const gid = String(key || el?.dataset?.key || '').trim();
+    const nid = String(el?.dataset?.node || '').trim();
+    openBotGoalTree(gid, { nodeId: nid, rpTab: 'feed' });
+    return true;
+  }
+
+  if (cmd === 'botgoalback') {
+    botGoalsState.switcherOpen = false;
+    botGoalsState.moreMenuOpen = false;
+    if (typeof botState !== 'undefined') {
+      botState.rightMode = 'chat';
+      botState.tab = 'goals';
+    }
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalalldir') {
+    botGoalsState.switcherOpen = false;
+    botGoalsState.moreMenuOpen = false;
+    if (typeof botState !== 'undefined') {
+      botState.rightMode = 'chat';
+      botState.tab = 'goals';
+    }
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoaldirscope') {
+    botGoalsState.dirScope = ['all', 'personal', 'org'].includes(key) ? key : 'all';
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoaldirgrptoggle') {
+    const gk = String(key || '').trim();
+    if (gk) {
+      if (!botGoalsState.collapsedDirGroups || typeof botGoalsState.collapsedDirGroups !== 'object') {
+        botGoalsState.collapsedDirGroups = {};
+      }
+      botGoalsState.collapsedDirGroups[gk] = !botGoalsState.collapsedDirGroups[gk];
+      if (typeof render === 'function') render();
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalgroupby') {
+    botGoalsState.groupBy = key === 'owner' ? 'owner' : 'phase';
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoaltogglerisk') {
+    botGoalsState.highlightRisk = !botGoalsState.highlightRisk;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoaltogglebranch') {
+    const gid = botGoalsState.activeGoalId;
+    if (!gid || !key) return true;
+    const ck = `${gid}:${key}`;
+    botGoalsState.collapsedBranches[ck] = !botGoalsState.collapsedBranches[ck];
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalselectnode') {
+    botGoalsState.selectedNodeId = String(key || '');
+    botGoalsState.rpTab = 'node';
+    if (typeof botState !== 'undefined' && typeof _botIsNarrow === 'function' && _botIsNarrow()) {
+      botState.mobileRailOpen = true;
+    }
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalrootclick') {
+    botGoalsState.rpTab = 'feed';
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalrptab') {
+    botGoalsState.rpTab = key === 'node' ? 'node' : 'feed';
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalswitchertoggle') {
+    botGoalsState.switcherOpen = !botGoalsState.switcherOpen;
+    botGoalsState.moreMenuOpen = false;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalmoretoggle') {
+    botGoalsState.moreMenuOpen = !botGoalsState.moreMenuOpen;
+    botGoalsState.switcherOpen = false;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalexpandapprovals') {
+    botGoalsState.approvalsExpanded = !botGoalsState.approvalsExpanded;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalzoom') {
+    if (key === 'in') botGoalsState.zoom = Math.min(1.4, Number(((botGoalsState.zoom || 1) + 0.1).toFixed(2)));
+    else if (key === 'out') botGoalsState.zoom = Math.max(0.6, Number(((botGoalsState.zoom || 1) - 0.1).toFixed(2)));
+    else botGoalsState.zoom = 1;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalasknode') {
+    const title = String(key || '').trim();
+    botGoalsState.rpTab = 'feed';
+    botGoalsState.pmDraft = title ? `帮我看下「${title}」怎么推进最快` : '';
+    if (typeof render === 'function') render();
+    setTimeout(() => {
+      const inp = document.getElementById('bgtRpGoalInput');
+      if (inp) {
+        inp.value = botGoalsState.pmDraft;
+        inp.focus();
+      }
+    }, 20);
+    return true;
+  }
+
+  if (cmd === 'botgoalapproval') {
+    const gid = String(el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const apId = String(el?.dataset?.ap || '').trim();
+    const op = String(el?.dataset?.op || 'confirm').trim();
+    if (!gid || !apId) return true;
+    const g = _bgtGetGoal(gid);
+    try {
+      const res = await api('/api/goal/approval', {
+        goal_id: gid,
+        approval_id: apId,
+        action: op,
+        revision: g?.revision,
+      });
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (typeof toast === 'function') {
+        const ch = res?.delivery_channel || '';
+        const fOk = res?.feishu_delivery?.delivered;
+        const fCh = res?.feishu_delivery?.channel || '';
+        const msg = op === 'confirm'
+          ? (ch === 'team' ? '已通过团队通道确认并同步' : (ch === 'team_feishu' ? '已发出团队与飞书进度催办' : (fOk ? (fCh === 'lark_cli_user' ? '已通过个人飞书（lark-cli）发送提醒' : '已发送飞书催办提醒') : '已确认执行并记录到推进流')))
+          : (op === 'manual' ? '已按你的选择处理' : '已处理');
+        toast(msg);
+      }
+      if (typeof refresh === 'function') await refresh();
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '操作失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalpmsend') {
+    const gid = botGoalsState.activeGoalId;
+    const inp = document.getElementById('bgtRpGoalInput');
+    const text = String(inp ? inp.value : botGoalsState.pmDraft || '').trim();
+    if (!gid || !text || botGoalsState.pmBusy) return true;
+    botGoalsState.pmBusy = true;
+    botGoalsState.pmDraft = '';
+    if (inp) inp.value = '';
+    botGoalsState.rpTab = 'feed';
+    if (typeof render === 'function') render();
+    try {
+      const res = await api('/api/goal/pm-chat', { goal_id: gid, text });
+      if (res?.goal) _bgtStoreGoal(res.goal);
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '发送失败');
+    } finally {
+      botGoalsState.pmBusy = false;
+      if (typeof render === 'function') render();
+      setTimeout(() => {
+        const sc = document.getElementById('bgtRpFeedView');
+        if (sc) sc.scrollTop = sc.scrollHeight;
+      }, 20);
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoaltogglescope') {
+    const gid = String(key || botGoalsState.activeGoalId || '').trim();
+    const g = _bgtGetGoal(gid);
+    if (!g) return true;
+    botGoalsState.moreMenuOpen = false;
+    const nextScope = g.scope === 'org' ? 'personal' : 'org';
+    try {
+      const res = await api('/api/goal/update', { id: gid, scope: nextScope, revision: g.revision });
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (typeof toast === 'function') toast(`已切换为${nextScope === 'org' ? '团队专项' : '个人专项'}`);
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '更新归属失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalcompletedtoggle') {
+    botGoalsState.completedOpen = !botGoalsState.completedOpen;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalact') {
+    const gid = String(key || botGoalsState.activeGoalId || '').trim();
+    const act = String(el?.dataset?.act || '').trim();
+    const g = _bgtGetGoal(gid);
+    if (!g || !act) return true;
+    botGoalsState.moreMenuOpen = false;
+    try {
+      const res = await api('/api/goal/action', { id: gid, action: act, revision: g.revision });
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (act === 'archive' || act === 'delete') {
+        if (typeof botState !== 'undefined' && botState.rightMode === 'goal' && botGoalsState.activeGoalId === gid) {
+          botState.rightMode = 'chat';
+          botState.tab = 'goals';
+        }
+      }
+      if (act === 'complete' || act === 'reactivate' || act === 'archive' || act === 'delete') {
+        if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
+        if (typeof refresh === 'function') await refresh(true);
+      }
+      const labels = {
+        pause: '已暂停专项推进',
+        resume: '已恢复专项推进',
+        complete: '已验收达成，已移入「已达成」并归档关联待验收',
+        reactivate: '已恢复为推进中专项',
+        archive: '已归档专项',
+      };
+      if (typeof toast === 'function') toast(labels[act] || '已更新');
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '专项操作失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalnodeverify') {
+    const gid = String(el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const mid = String(el?.dataset?.matter || '').trim();
+    const rev = Number(el?.dataset?.rev || 0) || undefined;
+    if (!mid) return true;
+    try {
+      await api(`/api/bot/matters/${encodeURIComponent(mid)}/action`, { action: 'accept', revision: rev });
+      if (gid) await loadBotGoalDetail(gid, { silent: true });
+      if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
+      if (typeof refresh === 'function') await refresh(true);
+      if (typeof toast === 'function') toast('已验收通过并归档');
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '验收操作失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalnodetoggle' || cmd === 'botgoalnodeundo' || cmd === 'botgoalnodedone' || cmd === 'botgoalnodelaunch' || cmd === 'botgoalnodedelegate' || cmd === 'botgoalnodenudge') {
+    const gid = String(el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const nid = String(el?.dataset?.node || botGoalsState.selectedNodeId || '').trim();
+    const g = _bgtGetGoal(gid);
+    if (!g || !nid) return true;
+    try {
+      const nextSt = cmd === 'botgoalnodeundo'
+        ? 'pending'
+        : (cmd === 'botgoalnodetoggle'
+          ? (String(el?.dataset?.next || 'done') === 'pending' ? 'pending' : 'done')
+          : 'done');
+      const payload = (cmd === 'botgoalnodedone' || cmd === 'botgoalnodeundo' || cmd === 'botgoalnodetoggle')
+        ? { goal_id: gid, node_id: nid, status: nextSt, progress: nextSt === 'done' ? 100 : 0, revision: g.revision }
+        : (cmd === 'botgoalnodedelegate'
+          ? { goal_id: gid, node_id: nid, delegate_now: true, revision: g.revision }
+          : (cmd === 'botgoalnodenudge'
+            ? { goal_id: gid, node_id: nid, nudge_now: true, revision: g.revision }
+            : { goal_id: gid, node_id: nid, launch_task: true, revision: g.revision }));
+      const res = await api('/api/goal/node/update', payload);
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (typeof toast === 'function') {
+        const labels = {
+          botgoalnodedone: '已验收完成该节点',
+          botgoalnodeundo: '已取消该节点完成状态',
+          botgoalnodetoggle: nextSt === 'done' ? '已验收完成该节点' : '已取消该节点完成状态',
+          botgoalnodelaunch: '已启动本地任务',
+          botgoalnodedelegate: '已发起跨人委派并同步至团队/飞书',
+          botgoalnodenudge: res?.feishu_delivery?.delivered
+            ? (res?.feishu_delivery?.channel === 'lark_cli_user' ? '已通过个人飞书（lark-cli）发送提醒' : '已发送飞书催办提醒')
+            : '已通过团队通道发送催办提醒',
+        };
+        toast(labels[cmd] || '已更新节点');
+      }
+      if (typeof loadBotWorkspace === 'function') await loadBotWorkspace(true, { activeOnly: true });
+      if (typeof refresh === 'function') await refresh(true);
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '更新节点失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoaldelegverify') {
+    const gid = String(el?.dataset?.goal || botGoalsState.activeGoalId || '').trim();
+    const delegId = String(el?.dataset?.deleg || '').trim();
+    const decision = String(el?.dataset?.dec || 'complete').trim();
+    if (!delegId) return true;
+    try {
+      await api('/api/team/delegations/verify', { id: delegId, decision });
+      if (gid) await loadBotGoalDetail(gid, { silent: true });
+      if (typeof refresh === 'function') await refresh();
+      if (typeof toast === 'function') toast(decision === 'complete' ? '已验收通过，节点完成并自动解锁下游' : '已退回修改并通知对方');
+      if (typeof render === 'function') render();
+    } catch (err) {
+      if (typeof toast === 'function') toast(err?.message || '验收操作失败');
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalopencreate') {
+    const requestedScope = String(el?.dataset?.scope || '').trim();
+    const curRailLine = (typeof botState !== 'undefined' && String(botState.line || '').trim()) || '';
+    const allLines = (typeof data !== 'undefined' && Array.isArray(data?.lines)) ? data.lines : [];
+    let defaultLine = curRailLine || 'personal';
+    if (!curRailLine && requestedScope === 'org') {
+      const firstProjectLine = allLines.find(l => l && l.id && l.id !== 'personal');
+      if (firstProjectLine) defaultLine = String(firstProjectLine.id);
+    }
+    const defaultScope = (requestedScope === 'personal' || requestedScope === 'org')
+      ? requestedScope
+      : (defaultLine === 'personal' ? 'personal' : 'org');
+    botGoalsState.createDraft = {
+      intent: '',
+      line: defaultLine,
+      scope: defaultScope,
+      due: '',
+    };
+    botGoalsState.createModalOpen = true;
+    if (typeof render === 'function') render();
+    setTimeout(() => document.getElementById('bgtCreateIntentInput')?.focus(), 20);
+    return true;
+  }
+
+  if (cmd === 'botgoalclosecreate') {
+    botGoalsState.createModalOpen = false;
+    botGoalsState.createLoading = false;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalcreatescope') {
+    const intentEl = document.getElementById('bgtCreateIntentInput');
+    const dueEl = document.getElementById('bgtCreateDueInput');
+    const lineEl = document.getElementById('bgtCreateLinePicker');
+    if (intentEl) botGoalsState.createDraft.intent = intentEl.value;
+    if (dueEl) botGoalsState.createDraft.due = dueEl.value;
+    if (lineEl) botGoalsState.createDraft.line = lineEl.value;
+    if (document.getElementById('bgtWeeklyTarget')) botGoalsState.createDraft.weeklyTarget = document.getElementById('bgtWeeklyTarget').value;
+    botGoalsState.createDraft.scope = key === 'org' ? 'org' : 'personal';
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalproposesubmit') {
+    const intentEl = document.getElementById('bgtCreateIntentInput');
+    const dueEl = document.getElementById('bgtCreateDueInput');
+    const lineEl = document.getElementById('bgtCreateLinePicker');
+    const intent = String(intentEl ? intentEl.value : botGoalsState.createDraft.intent || '').trim();
+    const targetLine = String(lineEl ? lineEl.value : botGoalsState.createDraft.line || 'personal').trim() || 'personal';
+    const due = String(dueEl ? dueEl.value : botGoalsState.createDraft.due || '').trim();
+    const scope = botGoalsState.createDraft.scope || (targetLine === 'personal' ? 'personal' : 'org');
+    if (!intent) {
+      if (typeof toast === 'function') toast('请先输入专项描述');
+      intentEl?.focus();
+      return true;
+    }
+    const countInput = document.getElementById('bgtWeeklyTarget');
+    if (countInput && !countInput.reportValidity()) return true;
+    const weeklyTarget = countInput?.value ? Number(countInput.value) : undefined;
+    botGoalsState.createLoading = true;
+    if (typeof render === 'function') render();
+    try {
+      const proposal = await api('/api/goal/propose', { line: targetLine, intent, due, scope, weekly_target: weeklyTarget });
+      botGoalsState.createModalOpen = false;
+      botGoalsState.createLoading = false;
+      botGoalsState.inlineProposal = { proposal, line: targetLine, scope, due, launching: false };
+      if (typeof botState !== 'undefined') {
+        botState.rightMode = 'chat';
+        botState.tab = 'goals';
+      }
+      if (typeof render === 'function') render();
+      setTimeout(() => {
+        const sc = document.querySelector('.bot-v4-stream-scroll');
+        if (sc) sc.scrollTop = sc.scrollHeight;
+      }, 40);
+    } catch (err) {
+      botGoalsState.createLoading = false;
+      if (typeof toast === 'function') toast(err?.message || '发起专项失败');
+      if (typeof render === 'function') render();
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoalproposalcancel') {
+    botGoalsState.inlineProposal = null;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalproposalconfirm') {
+    const wrap = botGoalsState.inlineProposal;
+    if (!wrap || !wrap.proposal || wrap.launching) return true;
+    wrap.launching = true;
+    if (typeof render === 'function') render();
+    const p = wrap.proposal;
+    try {
+      const res = await api('/api/goal/launch', {
+        line: p.line || wrap.line || 'personal',
+        title: p.title,
+        weekly_target: p.weekly_target,
+        scope: p.scope || wrap.scope || 'personal',
+        summary: p.summary,
+        phases: p.phases,
+        report_schedule: p.report_schedule,
+        criteria: p.criteria,
+        boundaries: p.boundaries,
+        questions: p.questions,
+        milestones: p.milestones,
+        due: p.due || wrap.due || '',
+        autonomy: 'auto',
+        request_id: wrap.requestId || (wrap.requestId = crypto.randomUUID()),
+      });
+      botGoalsState.inlineProposal = null;
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (typeof refresh === 'function') await refresh();
+      if (typeof toast === 'function') toast(res.goal?.weekly ? '已开始跟踪，完成后可记录一次' : '专项已立项并启动首批本地任务');
+      if (res?.id) openBotGoalTree(res.id, { rpTab: 'feed' });
+    } catch (err) {
+      wrap.launching = false;
+      if (typeof toast === 'function') toast(err?.message || '专项立项失败');
+      if (typeof render === 'function') render();
+    }
+    return true;
+  }
+
+  if (cmd === 'botgoaladdnodeopen') {
+    const g = _bgtGetGoal(key || botGoalsState.activeGoalId);
+    botGoalsState.moreMenuOpen = false;
+    const phases = Array.isArray(g?.phases) && g.phases.length ? g.phases : [{ id: 'p1', title: '阶段 1 · 核心推进' }];
+    botGoalsState.addNodeDraft = {
+      title: '',
+      phase_id: phases[phases.length - 1].id,
+      owner_type: 'agent',
+      owner_label: '',
+      owner_target: '',
+      due: '',
+      dep_id: '',
+      launch_now: false,
+    };
+    botGoalsState.addNodeModalOpen = true;
+    if (typeof render === 'function') render();
+    setTimeout(() => document.getElementById('bgtAddNodeTitleInput')?.focus(), 20);
+    return true;
+  }
+
+  if (cmd === 'botgoaladdnodeclose') {
+    botGoalsState.addNodeModalOpen = false;
+    botGoalsState.addNodeBusy = false;
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoalnodeowner') {
+    const titleEl = document.getElementById('bgtAddNodeTitleInput');
+    const ownerEl = document.getElementById('bgtAddNodeOwnerInput');
+    const dueEl = document.getElementById('bgtAddNodeDueInput');
+    const phEl = document.getElementById('bgtAddNodePhasePicker');
+    const depEl = document.getElementById('bgtAddNodeDepPicker');
+    if (titleEl) botGoalsState.addNodeDraft.title = titleEl.value;
+    if (ownerEl) botGoalsState.addNodeDraft.owner_label = ownerEl.value;
+    if (dueEl) botGoalsState.addNodeDraft.due = dueEl.value;
+    if (phEl) botGoalsState.addNodeDraft.phase_id = phEl.value;
+    if (depEl) botGoalsState.addNodeDraft.dep_id = depEl.value;
+    botGoalsState.addNodeDraft.owner_type = ['agent', 'me', 'external'].includes(key) ? key : 'agent';
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  if (cmd === 'botgoaladdnodesubmit') {
+    const gid = botGoalsState.activeGoalId;
+    const g = _bgtGetGoal(gid);
+    if (!g) return true;
+    const titleEl = document.getElementById('bgtAddNodeTitleInput');
+    const ownerEl = document.getElementById('bgtAddNodeOwnerInput');
+    const memberEl = document.getElementById('bgtAddNodeMemberPicker');
+    const dueEl = document.getElementById('bgtAddNodeDueInput');
+    const phEl = document.getElementById('bgtAddNodePhasePicker');
+    const depEl = document.getElementById('bgtAddNodeDepPicker');
+    const title = String(titleEl ? titleEl.value : botGoalsState.addNodeDraft.title || '').trim();
+    if (!title) {
+      if (typeof toast === 'function') toast('请输入任务名称');
+      titleEl?.focus();
+      return true;
+    }
+    const depId = String(depEl ? depEl.value : botGoalsState.addNodeDraft.dep_id || '').trim();
+    const targetVal = String(memberEl ? memberEl.value : botGoalsState.addNodeDraft.owner_target || '').trim();
+    let ownerMemberId = '';
+    let ownerCapability = '';
+    let ownerFeishuOpenId = '';
+    let ownerLabel = String(ownerEl ? ownerEl.value : botGoalsState.addNodeDraft.owner_label || '').trim();
+    const nodeTeamCtx = _bgtTeamContextForLine(g.line);
+    if (targetVal.startsWith('member:')) {
+      ownerMemberId = targetVal.slice('member:'.length);
+      const matched = nodeTeamCtx.members.find(m => m.id === ownerMemberId);
+      if (matched) {
+        if (!ownerLabel) {
+          const suffix = matched.member_kind === 'feishu_virtual' ? '·飞书' : '·团队';
+          ownerLabel = `${matched.display_name || matched.title || ''}${suffix}`;
+        }
+        ownerFeishuOpenId = String(matched.external_identity?.feishu_open_id || '');
+      }
+    } else if (targetVal.startsWith('cap:')) {
+      ownerCapability = targetVal.slice('cap:'.length);
+      const cap = nodeTeamCtx.capabilities.find(c => c.slug === ownerCapability);
+      if (!ownerLabel && cap) ownerLabel = `#${cap.title || cap.slug}`;
+    }
+    botGoalsState.addNodeBusy = true;
+    if (typeof render === 'function') render();
+    try {
+      const res = await api('/api/goal/node/create', {
+        goal_id: gid,
+        title,
+        phase_id: String(phEl ? phEl.value : botGoalsState.addNodeDraft.phase_id || '').trim(),
+        owner_type: botGoalsState.addNodeDraft.owner_type || 'agent',
+        owner_label: ownerLabel,
+        owner_member_id: ownerMemberId,
+        owner_capability: ownerCapability,
+        owner_feishu_open_id: ownerFeishuOpenId,
+        due: String(dueEl ? dueEl.value : botGoalsState.addNodeDraft.due || '').trim(),
+        deps: depId ? [depId] : [],
+        revision: g.revision,
+      });
+      botGoalsState.addNodeModalOpen = false;
+      botGoalsState.addNodeBusy = false;
+      if (res?.goal) _bgtStoreGoal(res.goal);
+      if (res?.node_id) {
+        botGoalsState.selectedNodeId = res.node_id;
+        botGoalsState.rpTab = 'node';
+      }
+      if (typeof toast === 'function') toast('已添加任务节点到树图');
+      if (typeof render === 'function') render();
+    } catch (err) {
+      botGoalsState.addNodeBusy = false;
+      if (typeof toast === 'function') toast(err?.message || '添加节点失败');
+      if (typeof render === 'function') render();
+    }
+    return true;
+  }
+
+  return false;
+}
+
+if (typeof window !== 'undefined') {
+  window.botGoalsState = botGoalsState;
+  window.openBotGoalTree = openBotGoalTree;
+  window.loadBotGoalDetail = loadBotGoalDetail;
+  window.getBotGoalsSummary = getBotGoalsSummary;
+  window.renderBotGoalDirectoryHtml = renderBotGoalDirectoryHtml;
+  window.stripGoalTitlePrefix = stripGoalTitlePrefix;
+  window.findGoalTitleForItem = findGoalTitleForItem;
+  window.resolveMatterDisplayTitle = resolveMatterDisplayTitle;
+  window.renderMatterGoalCapsuleHtml = renderMatterGoalCapsuleHtml;
+  window.renderTaskGoalLinkBarHtml = renderTaskGoalLinkBarHtml;
+  window.renderBotGoalProposalCardHtml = renderBotGoalProposalCardHtml;
+  window.renderBotGoalCenterHtml = renderBotGoalCenterHtml;
+  window.renderBotGoalRightPanelHtml = renderBotGoalRightPanelHtml;
+  window.renderBotGoalModalsHtml = renderBotGoalModalsHtml;
+  window.syncBotGoalsDom = syncBotGoalsDom;
+  window.handleBotGoalCommand = handleBotGoalCommand;
+}

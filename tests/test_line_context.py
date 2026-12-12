@@ -274,8 +274,8 @@ class LineContextTests(unittest.TestCase):
         # Read-only Wiki/docs/inventory queries & appended system context footers must NOT trigger 4-stage 'build'
         self.assertEqual(
             infer_flow(
-                "@Demo Workspace Wiki 看看今年做了哪些需求",
-                "@Demo Workspace Wiki 看看今年做了哪些需求\n\n---\n延续参考对话：接入知识库\n前序上下文：已检测到 lark-cli，只读",
+                "@PixRipple Wiki 看看今年做了哪些需求",
+                "@PixRipple Wiki 看看今年做了哪些需求\n\n---\n延续参考对话：接入知识库\n前序上下文：已检测到 lark-cli，只读",
             ),
             "brief",
         )

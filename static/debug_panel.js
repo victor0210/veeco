@@ -192,13 +192,17 @@ function _dbgRenderDetailPane(rep) {
           <div class="dbg-wf-rows">${rStages.map(s => {
             const runnerLbl = names[s.runner] || s.runner || '未知';
             const transportMap = {
+              acp_resumed: 'ACP 会话续接',
               acp_warm: 'ACP 热连接',
               acp_cold: 'ACP 首次初始化',
+              codex_app_resumed: 'Codex 会话续接',
               codex_app_warm: 'Codex 常驻热连接',
               codex_app_cold: 'Codex 常驻初始化',
+              native_stream_resumed: 'Veeco 原生续接',
               native_stream: 'Veeco 原生流式',
               claude_stream: 'Claude 流式',
               claude_stream_warm: 'Claude 热会话',
+              claude_stream_resumed: 'Claude 会话续接',
             };
             const transportLbl = transportMap[s.transport] || '';
             const metaBadges = [

@@ -692,6 +692,37 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             ["agent", "--thinking", "medium", "--message", "{prompt}"],
         )
 
+    def test_cli_discovery_needs_only_an_executable_and_identifies_cursor_alias(self):
+        branded = self.root / "cursor-agent" / "agent"
+        branded.parent.mkdir()
+        branded.touch(mode=0o755)
+        alias = self.root / "agent"
+        alias.symlink_to(branded)
+        commands = {"agent": str(alias), "kiro-cli": "/fixture/kiro-cli"}
+        with patch.object(custom_agents, "_resolve_command", side_effect=lambda cmd: commands.get(cmd, "")), patch(
+            "workbench.custom_agents.subprocess.run", side_effect=AssertionError("Discovery ran a command")
+        ):
+            found = {p["slug"]: p["command"] for p in custom_agents.discover_cli_presets() if p["installed"]}
+            self.assertEqual(found, {"cursor_agent": "agent", "kiro": "kiro-cli"})
+            commands["agent"] = "/fixture/unrelated/agent"
+            self.assertFalse(next(p for p in custom_agents.discover_cli_presets() if p["slug"] == "cursor_agent")["installed"])
+
+    def test_auto_discovery_preserves_disabled_and_pending_presets(self):
+        from workbench.store import Problem
+
+        with patch.object(providers, "_find_cli_binary", return_value=None), patch.object(
+            custom_agents, "_resolve_command", side_effect=lambda c: f"/fixture/{c}" if c in {"pi", "hermes", "amp"} else ""
+        ), self.store.tx() as db:
+            custom_agents.save_custom_agent(db, {"slug": "hermes", "command": "hermes", "enabled": False})
+            custom_agents.save_custom_agent(db, {"slug": "pi", "command": "pi"}, force_pending=True)
+            state = providers.update_onboarding_state(db, self.store.root, {"auto_bootstrap": True})
+            self.assertEqual(state["auto_enabled_clis"], ["cli:amp"])
+            self.assertFalse(state["requires_agent_setup"])
+            with self.assertRaises(Problem):
+                providers.save_cli_settings(db, self.store.root, {"detected_presets": ["hermes", "pi"]})
+            enabled = providers.list_providers(db, self.store.root)["enabled_custom_agents"]
+            self.assertEqual(enabled, ["cli:amp"])
+
     def test_clean_agent_names_and_legacy_suffix_normalization(self):
         from workbench import custom_agents
 
@@ -857,6 +888,20 @@ class CustomAgentsAndModelsTests(unittest.TestCase):
             )
             self.assertEqual(resolved_override["model"], "Qwen3.6-35B-A3B-4bit")
             self.assertEqual(resolved_override["effort"], "high")
+
+    def test_infer_custom_cli_recognizes_builtin_engines_without_help_scraping(self):
+        with patch("workbench.providers._find_cli_binary", side_effect=lambda c: f"/opt/homebrew/bin/{c}" if c in ("codex", "claude") else None):
+            res_codex = custom_agents.infer_custom_cli_unlocked("codex")
+            self.assertTrue(res_codex["is_builtin"])
+            self.assertEqual(res_codex["builtin_id"], "codex")
+            self.assertEqual(res_codex["matched_source"], "builtin_native")
+            self.assertTrue(res_codex["installed"])
+            self.assertEqual(res_codex["draft"]["args"], [])
+
+            res_claude = custom_agents.infer_custom_cli_unlocked("/opt/homebrew/bin/claude")
+            self.assertTrue(res_claude["is_builtin"])
+            self.assertEqual(res_claude["builtin_id"], "claude")
+            self.assertEqual(res_claude["matched_source"], "builtin_native")
 
 
 if __name__ == "__main__":

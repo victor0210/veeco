@@ -56,7 +56,7 @@ def run_verify(out_dir: Path | None = None) -> None:
             providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
             providers.update_onboarding_state(db, store.root, {"completed": True, "line": "veeco"}, local_desktop=True)
             db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
-            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+            db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-attn-ui"), now() + 3600))
 
             tid_q = create_candidate(

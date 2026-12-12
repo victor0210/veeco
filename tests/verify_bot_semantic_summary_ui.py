@@ -33,17 +33,17 @@ def _assert_ui_invariants(page) -> None:
 def run_verify() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        proj_dir = root / "workspace" / "demo-core"
+        proj_dir = root / "workspace" / "vmeg-core"
         proj_dir.mkdir(parents=True)
         store = Store(root / "data")
         with patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe in ("codex", "claude") else None):
             with store.tx() as db:
                 providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("sem-ui"), now() + 1800))
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo-core', 'demo-core')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg-core', 'vmeg-core')")
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('veeco', 'veeco')")
-                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "demo-core"}, local_desktop=True)
-                line_context.save_line_context(db, {"line": "demo-core", "root_path": str(proj_dir), "name": "demo-core"})
+                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "vmeg-core"}, local_desktop=True)
+                line_context.save_line_context(db, {"line": "vmeg-core", "root_path": str(proj_dir), "name": "vmeg-core"})
 
                 th = bot_hub.ensure_bot_thread(db)
                 stamp = now()
@@ -69,7 +69,7 @@ def run_verify() -> None:
 
                 # 2. Formal artifact delivery task (should show 已交付 + outcome strip 产出 2 项文件 · 查看产物)
                 t_deliv = create_candidate(db, {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "导出本周用户留存分析表",
                     "body": "导出本周用户留存 CSV 交付物",
                     "flow": "brief",
@@ -77,7 +77,7 @@ def run_verify() -> None:
                 confirm(db, [{"id": t_deliv, "version": 1}])
                 bot_hub.record_task_in_bot_thread(
                     db, thread_id=th["id"], user_text="导出本周用户留存分析表",
-                    task_id=t_deliv, target_line="demo-core", confirmed=True,
+                    task_id=t_deliv, target_line="vmeg-core", confirmed=True,
                 )
                 art_dir = root / "arts"
                 art_dir.mkdir(parents=True, exist_ok=True)
@@ -86,22 +86,22 @@ def run_verify() -> None:
                     fp.write_text("day,rate\n1,0.42\n", encoding="utf-8")
                     db.execute(
                         "INSERT INTO task_artifacts(id, task, line, rel_path, name, mime, kind, size, sha256, stage, round, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (f"art_{idx}", t_deliv, "demo-core", fp.name, fp.name, "text/csv", "file", fp.stat().st_size, digest("x"), 0, 1, stamp, stamp),
+                        (f"art_{idx}", t_deliv, "vmeg-core", fp.name, fp.name, "text/csv", "file", fp.stat().st_size, digest("x"), 0, 1, stamp, stamp),
                     )
                 archive(db, t_deliv, "已生成本周用户留存 CSV 报表与趋势摘要。", "通过", "工作台")
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp + 1, t_deliv))
 
                 # 3. Read-only progress query as the latest message (should show 已汇总 + inline summary card, NO 已交付!)
                 t_sum = create_candidate(db, {
-                    "line": "demo-core",
-                    "title": "帮我看看 demo live-translation的进展到哪里了",
-                    "body": "帮我看看 demo live-translation的进展到哪里了",
+                    "line": "vmeg-core",
+                    "title": "帮我看看 vmeg live-translation的进展到哪里了",
+                    "body": "帮我看看 vmeg live-translation的进展到哪里了",
                     "flow": "auto",
                 })
                 confirm(db, [{"id": t_sum, "version": 1}])
                 bot_hub.record_task_in_bot_thread(
-                    db, thread_id=th["id"], user_text="帮我看看 demo live-translation的进展到哪里了",
-                    task_id=t_sum, target_line="demo-core", confirmed=True,
+                    db, thread_id=th["id"], user_text="帮我看看 vmeg live-translation的进展到哪里了",
+                    task_id=t_sum, target_line="vmeg-core", confirmed=True,
                 )
                 deliv_sum = (
                     "## 核心结论\n"
@@ -119,7 +119,7 @@ def run_verify() -> None:
                 # 4. Scrolled-away read-only query: original capsule is followed by newer chat, so Vixi appends ONE concise recap
                 #    at the bottom, and the recap's linked capsule must stay compact (no duplicate inline summary block).
                 t_scrolled = create_candidate(db, {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "查一下发版版本号到哪了",
                     "body": "查一下发版版本号到哪了",
                     "flow": "auto",
@@ -127,7 +127,7 @@ def run_verify() -> None:
                 confirm(db, [{"id": t_scrolled, "version": 1}])
                 bot_hub.record_task_in_bot_thread(
                     db, thread_id=th["id"], user_text="查一下发版版本号到哪了",
-                    task_id=t_scrolled, target_line="demo-core", confirmed=True,
+                    task_id=t_scrolled, target_line="vmeg-core", confirmed=True,
                 )
                 db.execute(
                     "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",

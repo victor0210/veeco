@@ -84,7 +84,7 @@ def main() -> None:
         for i in range(110):
             (unborn_dir / "outputs" / f"out_{i:03d}.txt").write_text("a\nb\n", encoding="utf-8")
 
-        # Multi-repo worktree container workspace (unborn root + nested worktrees/, like demo-core)
+        # Multi-repo worktree container workspace (unborn root + nested worktrees/, like vmeg-core)
         nested_ws = Path(folder) / "multi-wt-ws"
         nested_ws.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-b", "master"], cwd=str(nested_ws), check=True, capture_output=True)

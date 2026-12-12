@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from workbench import acp_client, agents, perf_trace, server, task_queue
-from workbench.store import Store, claim, confirm, create_candidate, digest, finish, infer_flow, now, task_action, task_phases
+from workbench.store import Store, archive, claim, confirm, create_candidate, digest, finish, infer_flow, now, task_action, task_phases
 from tests.test_acp_client import FAKE_ACP_SCRIPT
 
 
@@ -411,6 +411,290 @@ class SpeedAndSchedulingTests(unittest.TestCase):
                 finally:
                     conn.close()
             finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_mobile_lite_snapshot_bot_group_and_bot_thread_etags(self):
+        import http.client
+        from workbench import bot_group
+
+        with tempfile.TemporaryDirectory() as folder:
+            s = Store(folder)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(s, local_desktop=True))
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                with s.tx() as db:
+                    db.execute("INSERT INTO meta VALUES(?,?)", ("pair:" + digest("p2"), now() + 900))
+                    bot_group.ensure_master_member(db, store_root=s.root)
+                    bot_group.create_member(
+                        db,
+                        {"name": "Tiki", "line": "personal", "shape": "closeup-otter", "color": "#8eb36e"},
+                        store_root=s.root,
+                    )
+                    arch_cid = create_candidate(
+                        db,
+                        {
+                            "line": "personal",
+                            "title": "已归档测试任务",
+                            "body": "B" * 180,
+                            "flow": "quick",
+                            "agent": "local",
+                        },
+                    )
+                    confirm(db, [{"id": arch_cid, "version": 1}])
+                    archive(db, arch_cid, "归档交付正文 " * 20, "", "工作台")
+                    db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (now(), arch_cid))
+                    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"archive:task:{arch_cid}", str(now())))
+
+                    active_cid = create_candidate(
+                        db,
+                        {
+                            "line": "personal",
+                            "title": "活跃交付测试任务",
+                            "body": "活跃正文",
+                            "flow": "quick",
+                            "agent": "local",
+                        },
+                    )
+                    confirm(db, [{"id": active_cid, "version": 1}])
+                    archive(db, active_cid, "重点结论：\n- 第一项验证通过", "", "工作台")
+                    db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (now(), active_cid))
+                    db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"task_params:{active_cid}", json.dumps({"model": "gpt-5.4"})))
+                    db.execute(
+                        "INSERT INTO tips(id, line, flow, origin, advice, state, created) VALUES(?,?,?,?,?,?,?)",
+                        ("tip_active_1", "personal", "quick", active_cid, "保持增量兼容", "active", now()),
+                    )
+                    db.execute(
+                        "INSERT INTO tips(id, line, flow, origin, advice, state, created) VALUES(?,?,?,?,?,?,?)",
+                        ("tip_retired_1", "personal", "quick", active_cid, "已淘汰经验", "retired", now() - 10),
+                    )
+
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=10)
+                try:
+                    conn.request(
+                        "POST",
+                        "/api/pair",
+                        body=json.dumps({"code": "p2"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    r_pair = conn.getresponse()
+                    self.assertEqual(r_pair.status, 200)
+                    cookie = r_pair.getheader("Set-Cookie").split(";", 1)[0]
+                    r_pair.read()
+
+                    conn.request("GET", "/api/state?scope=mobile", headers={"Cookie": cookie})
+                    r_full = conn.getresponse()
+                    self.assertEqual(r_full.status, 200)
+                    full_raw = r_full.read()
+                    full_mob = json.loads(full_raw.decode("utf-8"))
+
+                    conn.request(
+                        "GET",
+                        "/api/state?scope=mobile&lite=1",
+                        headers={"Cookie": cookie, "Accept-Encoding": "gzip"},
+                    )
+                    r_lite = conn.getresponse()
+                    self.assertEqual(r_lite.status, 200)
+                    lite_etag = r_lite.getheader("ETag")
+                    self.assertTrue(lite_etag)
+                    lite_raw = r_lite.read()
+                    if r_lite.getheader("Content-Encoding") == "gzip":
+                        lite_raw = gzip.decompress(lite_raw)
+                    self.assertLess(len(lite_raw), len(full_raw))
+                    lite_mob = json.loads(lite_raw.decode("utf-8"))
+
+                    self.assertEqual(lite_mob.get("_scope"), "mobile")
+                    self.assertIn("bot_group", lite_mob)
+                    members = lite_mob["bot_group"]["members"]
+                    self.assertGreaterEqual(len(members), 2)
+                    tiki = next(m for m in members if m["name"] == "Tiki")
+                    self.assertEqual(tiki["shape"], "closeup-otter")
+                    self.assertEqual(tiki["color"], "#8eb36e")
+                    self.assertIn("thread_id", tiki)
+                    self.assertIn("status", tiki)
+                    self.assertNotIn("private_context", tiki)
+                    self.assertNotIn("summary_panel", tiki)
+                    self.assertNotIn("project_model_rules", lite_mob)
+                    self.assertNotIn("work_tracks_radar", lite_mob)
+
+                    by_id = {t["id"]: t for t in lite_mob["tasks"]}
+                    self.assertNotIn("delivery_summary", by_id[active_cid])
+                    self.assertNotIn("changed_files_count", by_id[active_cid])
+                    self.assertNotIn("semantic_kind", by_id[active_cid])
+                    self.assertNotIn("live_seq", by_id[active_cid])
+                    self.assertNotIn("current_title", by_id[active_cid])
+                    self.assertNotIn("model_params", by_id[active_cid])
+                    self.assertEqual(by_id[arch_cid]["delivery_excerpt"], "")
+                    self.assertEqual(by_id[arch_cid]["body_excerpt"], "")
+                    self.assertIsNone(by_id[arch_cid]["track"])
+
+                    tips_lite = lite_mob.get("tips", [])
+                    self.assertEqual(len(tips_lite), 1)
+                    self.assertEqual(tips_lite[0]["body"], "保持增量兼容")
+                    self.assertEqual(tips_lite[0]["enabled"], 1)
+                    self.assertNotIn("advice", tips_lite[0])
+
+                    # /api/task/<id> supports ETag + 304 and invalidates on mutation
+                    conn.request("GET", f"/api/task/{active_cid}", headers={"Cookie": cookie})
+                    r_td = conn.getresponse()
+                    self.assertEqual(r_td.status, 200)
+                    td_etag = r_td.getheader("ETag")
+                    self.assertTrue(td_etag)
+                    td_obj = json.loads(r_td.read().decode("utf-8"))
+                    self.assertEqual(td_obj["id"], active_cid)
+
+                    conn.request(
+                        "GET",
+                        f"/api/task/{active_cid}",
+                        headers={"Cookie": cookie, "If-None-Match": td_etag},
+                    )
+                    r_td_304 = conn.getresponse()
+                    self.assertEqual(r_td_304.status, 304)
+                    r_td_304.read()
+
+                    with s.tx() as db:
+                        from workbench.store import event as add_event
+                        add_event(db, active_cid, "note", "触发详情 ETag 变更")
+                    conn.request(
+                        "GET",
+                        f"/api/task/{active_cid}",
+                        headers={"Cookie": cookie, "If-None-Match": td_etag},
+                    )
+                    r_td_200 = conn.getresponse()
+                    self.assertEqual(r_td_200.status, 200)
+                    self.assertNotEqual(r_td_200.getheader("ETag"), td_etag)
+                    r_td_200.read()
+
+                    # 304 on repeat lite poll
+                    conn.request(
+                        "GET",
+                        "/api/state?scope=mobile&lite=1",
+                        headers={"Cookie": cookie, "If-None-Match": lite_etag},
+                    )
+                    r_lite_304 = conn.getresponse()
+                    self.assertEqual(r_lite_304.status, 304)
+                    r_lite_304.read()
+
+                    # DB mutation invalidates cached ETag immediately
+                    with s.tx() as db:
+                        create_candidate(
+                            db,
+                            {"line": "personal", "title": "新触发变更", "body": "触发缓存失效", "flow": "quick", "agent": "local"},
+                        )
+                    conn.request(
+                        "GET",
+                        "/api/state?scope=mobile&lite=1",
+                        headers={"Cookie": cookie, "If-None-Match": lite_etag},
+                    )
+                    r_after_mut = conn.getresponse()
+                    self.assertEqual(r_after_mut.status, 200)
+                    self.assertNotEqual(r_after_mut.getheader("ETag"), lite_etag)
+                    r_after_mut.read()
+
+                    # /api/bot/thread?lite=1 omits overview and supports ETag 304
+                    conn.request("GET", "/api/bot/thread?lite=1", headers={"Cookie": cookie})
+                    r_bt = conn.getresponse()
+                    self.assertEqual(r_bt.status, 200)
+                    bt_etag = r_bt.getheader("ETag")
+                    self.assertTrue(bt_etag)
+                    bt_obj = json.loads(r_bt.read().decode("utf-8"))
+                    self.assertIn("thread", bt_obj)
+                    self.assertNotIn("overview", bt_obj)
+
+                    conn.request(
+                        "GET",
+                        "/api/bot/thread?lite=1",
+                        headers={"Cookie": cookie, "If-None-Match": bt_etag},
+                    )
+                    r_bt_304 = conn.getresponse()
+                    self.assertEqual(r_bt_304.status, 304)
+                    r_bt_304.read()
+
+                    # /api/bot/group supports ETag 304
+                    conn.request("GET", "/api/bot/group", headers={"Cookie": cookie})
+                    r_bg = conn.getresponse()
+                    self.assertEqual(r_bg.status, 200)
+                    bg_etag = r_bg.getheader("ETag")
+                    self.assertTrue(bg_etag)
+                    r_bg.read()
+
+                    conn.request("GET", "/api/bot/group", headers={"Cookie": cookie, "If-None-Match": bg_etag})
+                    r_bg_304 = conn.getresponse()
+                    self.assertEqual(r_bg_304.status, 304)
+                    r_bg_304.read()
+
+                    # /api/bot/group/members/<id>/thread?lite=1 omits member and supports ETag 304
+                    tiki_id = tiki["id"]
+                    conn.request("GET", f"/api/bot/group/members/{tiki_id}/thread?lite=1", headers={"Cookie": cookie})
+                    r_mt_lite = conn.getresponse()
+                    self.assertEqual(r_mt_lite.status, 200)
+                    mt_lite_etag = r_mt_lite.getheader("ETag")
+                    self.assertTrue(mt_lite_etag)
+                    mt_lite_obj = json.loads(r_mt_lite.read().decode("utf-8"))
+                    self.assertIn("thread", mt_lite_obj)
+                    self.assertIn("history_meta", mt_lite_obj)
+                    self.assertNotIn("member", mt_lite_obj)
+
+                    conn.request(
+                        "GET",
+                        f"/api/bot/group/members/{tiki_id}/thread?lite=1",
+                        headers={"Cookie": cookie, "If-None-Match": mt_lite_etag},
+                    )
+                    r_mt_304 = conn.getresponse()
+                    self.assertEqual(r_mt_304.status, 304)
+                    r_mt_304.read()
+
+                    # Non-lite specialist thread preserves member for legacy callers
+                    conn.request("GET", f"/api/bot/group/members/{tiki_id}/thread", headers={"Cookie": cookie})
+                    r_mt_full = conn.getresponse()
+                    self.assertEqual(r_mt_full.status, 200)
+                    mt_full_obj = json.loads(r_mt_full.read().decode("utf-8"))
+                    self.assertIn("member", mt_full_obj)
+                    self.assertEqual(mt_full_obj["member"]["id"], tiki_id)
+                finally:
+                    conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_lan_tls_nonblocking_handshake_survives_stalled_peer(self):
+        import http.client
+        import socket
+        import ssl
+        from workbench import lan_tls
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            s = Store(root / "data")
+            ctx, _fp, cert, _key = lan_tls.ensure_lan_cert(root / "certs", "192.168.1.50")
+            srv = lan_tls._ReuseThreadingHTTPServer(("127.0.0.1", 0), server.handler(s, secure=True))
+            srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            stalled = None
+            try:
+                # Open a TCP socket that deliberately stalls before sending ClientHello.
+                stalled = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+
+                client_ctx = ssl.create_default_context(cafile=str(cert))
+                client_ctx.check_hostname = False
+                conn = http.client.HTTPSConnection("127.0.0.1", port, context=client_ctx, timeout=3.0)
+                try:
+                    conn.request("GET", "/health")
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(payload.get("ok"))
+                finally:
+                    conn.close()
+            finally:
+                if stalled is not None:
+                    try:
+                        stalled.close()
+                    except OSError:
+                        pass
                 srv.shutdown()
                 srv.server_close()
 

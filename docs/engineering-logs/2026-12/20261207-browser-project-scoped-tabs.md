@@ -4,7 +4,7 @@
 
 - Veeco 右栏内置 Chromium（`shared`，CDP `:9304`）由所有项目共享，并通过 `apliot-browser group-open` 彩色标签组隔离多 Agent 并发任务。
 - 此前右栏标签栏直接平铺全部标签页，且 `browser_pool.assign_tab_group` 会将 `antigravity:<24位line_id>` 截断到 32 字符，同时 Electron `WebContentsView` 标签条目未记录所属项目 `line`，导致：
-  1. 切换到其他项目（如从 `demo-core` 切回 `veeco`）时，右栏仍展示前一个项目后台自动化测试的页面（串台）；
+  1. 切换到其他项目（如从 `vmeg-core` 切回 `veeco`）时，右栏仍展示前一个项目后台自动化测试的页面（串台）；
   2. 在无标签页的项目内打开/输入网址时，可能复用或覆盖其他项目正在执行的标签页。
 
 ## 改动摘要

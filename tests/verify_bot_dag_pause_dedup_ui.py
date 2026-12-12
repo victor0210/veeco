@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from workbench import providers, secretary_graph as sg, secretary_store as ss
 from workbench.server import handler
@@ -187,6 +187,21 @@ def run_verify(out_dir: Path | None = None) -> None:
                 if out_dir:
                     page.screenshot(path=str(out_dir / "dag_after_stop_dark.png"))
 
+                # With the only task paused, the detail still provides a neutral, operable island.
+                page.evaluate("() => refresh(true)")
+                island = page.locator("#tbIslandCenter #apTaskIslandTrigger")
+                expect(island).to_have_text("任务动态")
+                if out_dir:
+                    page.locator("#appTitlebar").screenshot(path=str(out_dir / "dag-idle-titlebar.png"))
+                island.press("Enter")
+                popover = page.get_by_role("dialog", name="任务动态中心")
+                expect(popover.locator(".ti-empty")).to_be_visible()
+                if out_dir:
+                    expect(page.locator("#toast:popover-open")).to_have_count(0, timeout=6000)
+                    page.screenshot(path=str(out_dir / "dag-idle-island-open.png"), animations="disabled")
+                page.keyboard.press("Escape")
+                expect(popover).to_have_count(0)
+
                 # 4. Resume via bottom embedded composer (empty submit) -> DAG node clears paused state immediately
                 page.locator('#officeComposerForm .composer-send-btn').click()
                 page.wait_for_function(
@@ -198,6 +213,9 @@ def run_verify(out_dir: Path | None = None) -> None:
                 )
                 assert page.locator('#appTitlebar [data-cmd="botnodecontrol"]').count() == 0, "Topbar should stay clean after resuming via bottom composer"
 
+                page.evaluate("() => refresh(true)")
+                expect(island).to_be_visible()
+                expect(island).not_to_have_text("任务动态")
                 assert not console_errors, f"Console errors: {console_errors}"
                 assert not page_errors, f"Page errors: {page_errors}"
                 browser.close()

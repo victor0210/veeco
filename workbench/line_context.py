@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import urllib.parse
 
+from . import composer_models
 from .store import AGENTS, FLOWS, Problem, is_valid_agent_spec, now, one, rows
 
 SCHEMA = """
@@ -23,6 +24,8 @@ CREATE TABLE IF NOT EXISTS line_contexts (
  updated INTEGER NOT NULL DEFAULT 0
 );
 """
+
+SCHEMA += composer_models.SCHEMA
 
 GIT_MODES = ("serial", "readonly", "direct")
 DOC_FILENAMES = ("AGENTS.md", "CLAUDE.md", ".cursorrules", "README.md")

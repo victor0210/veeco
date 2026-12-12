@@ -412,6 +412,54 @@ class SkillsServerApiTests(unittest.TestCase):
         st, listed_after = self._req("/api/skills")
         self.assertEqual([x["slug"] for x in listed_after["recent"]], ["beta-skill"])
 
+    def test_skill_migration_inspect_and_nondestructive_symlink_share(self):
+        # External Cursor skill + external Hermes skill + unsynced Claude-only skill + conflicting Codex real dir
+        cursor_dir = self.home / ".cursor" / "skills" / "cursor-review"
+        cursor_dir.mkdir(parents=True)
+        (cursor_dir / "SKILL.md").write_text("---\nname: Cursor Review\ndescription: Review from Cursor\n---\nBody", encoding="utf-8")
+
+        hermes_dir = self.home / ".hermes" / "skills" / "hermes-research"
+        hermes_dir.mkdir(parents=True)
+        (hermes_dir / "SKILL.md").write_text("---\nname: Hermes Research\ndescription: Research helper\n---\nBody", encoding="utf-8")
+
+        claude_only = self.home / ".claude" / "skills" / "claude-only-tip"
+        claude_only.mkdir(parents=True)
+        (claude_only / "SKILL.md").write_text("---\nname: Claude Tip\ndescription: Unsynced skill\n---\nBody", encoding="utf-8")
+
+        # Pre-existing real directory in ~/.codex/skills/cursor-review must NOT be overwritten
+        codex_conflict = self.home / ".codex" / "skills" / "cursor-review"
+        codex_conflict.mkdir(parents=True)
+        (codex_conflict / "SKILL.md").write_text("---\nname: Local Codex Copy\ndescription: Keep intact\n---\nCustom", encoding="utf-8")
+
+        st, mig0 = self._req("/api/skills/migration")
+        self.assertEqual(st, 200)
+        self.assertEqual(mig0["migratable_count"], 3)
+        self.assertEqual(mig0["external_only_count"], 1)
+        src_map = {s["source"]: s for s in mig0["sources"]}
+        self.assertIn("cursor", src_map)
+        self.assertIn("hermes", src_map)
+        self.assertIn("claude", src_map)
+
+        st_m, res = self._req("/api/skills/migrate", {"targets": ["agents", "codex", "claude"]})
+        self.assertEqual(st_m, 200)
+        self.assertEqual(res["imported_count"], 2)
+        self.assertGreaterEqual(res["linked_count"], 4)
+
+        # Original external files remain intact and ~/.agents/skills holds symlinks to them
+        agents_cursor = self.home / ".agents" / "skills" / "cursor-review"
+        self.assertTrue(agents_cursor.is_symlink())
+        self.assertEqual(agents_cursor.resolve(), cursor_dir.resolve())
+        self.assertTrue((cursor_dir / "SKILL.md").is_file())
+
+        # Conflicting real directory in ~/.codex/skills/cursor-review was preserved untouched
+        self.assertFalse(codex_conflict.is_symlink())
+        self.assertIn("Keep intact", (codex_conflict / "SKILL.md").read_text(encoding="utf-8"))
+
+        # Running migration again is idempotent (0 new imports)
+        st_m2, res2 = self._req("/api/skills/migrate", {"targets": ["agents", "codex", "claude"]})
+        self.assertEqual(st_m2, 200)
+        self.assertEqual(res2["imported_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -537,14 +537,18 @@ def learn_tone_from_edit(
     return learned
 
 
-def get_active_tone_instructions(db, *, line: str = "", limit: int = 5) -> list[str]:
-    """Return at most 5 enabled tone habits for prompt injection (strict budget)."""
-    habits = ss.list_habits(db, line=line, kind="tone", enabled_only=True)
+def get_active_tone_instructions(db, *, line: str = "", bot_id: str = "", limit: int = 5) -> list[str]:
+    """Return at most 5 enabled tone habits for prompt injection (per-Bot habits prioritized, then global)."""
+    habits = ss.list_habits(db, line=line, bot_id=bot_id, include_global_bot=True, kind="tone", enabled_only=True)
     out: list[str] = []
-    for h in habits[: max(1, min(limit, 5))]:
+    seen: set[str] = set()
+    for h in habits:
         txt = str(h.get("instruction_text") or h.get("title") or "").strip()
-        if txt:
+        if txt and txt not in seen:
+            seen.add(txt)
             out.append(txt)
+            if len(out) >= max(1, min(limit, 5)):
+                break
     return out
 
 
@@ -575,6 +579,7 @@ def get_active_lesson_instructions(
     db,
     *,
     line: str = "",
+    bot_id: str = "",
     query_text: str = "",
     limit: int = 5,
     max_chars: int = 600,
@@ -582,7 +587,8 @@ def get_active_lesson_instructions(
     """Return at most `limit` enabled counter-example lessons ranked by on-demand relevance."""
     max_n = max(1, min(int(limit or 5), 5))
     char_budget = max(160, int(max_chars or 600))
-    lessons = ss.list_habit_lessons(db, line=line, enabled_only=True, limit=40)
+    clean_bot_id = str(bot_id or "").strip()
+    lessons = ss.list_habit_lessons(db, line=line, bot_id=clean_bot_id, include_global_bot=True, enabled_only=True, limit=40)
     if not lessons:
         return []
     q_low = str(query_text or "").strip().lower()
@@ -595,6 +601,8 @@ def get_active_lesson_instructions(
             continue
         op = str(item.get("op") or "")
         op_bonus = 3 if op in ("correct", "revoke", "proposal_revoke") else (1 if op in ("edit", "proposal_ignore") else 0)
+        if clean_bot_id and str(item.get("bot_id") or "") == clean_bot_id:
+            op_bonus += 2
         b = item.get("before") if isinstance(item.get("before"), dict) else {}
         a = item.get("after") if isinstance(item.get("after"), dict) else {}
         lesson_kind = str(a.get("kind") or b.get("kind") or "").strip().lower()
@@ -642,13 +650,14 @@ def get_active_lesson_instructions(
     return out
 
 
-def parse_natural_habit_input(db, text: str, *, line: str = "") -> dict[str, Any]:
+def parse_natural_habit_input(db, text: str, *, line: str = "", bot_id: str = "") -> dict[str, Any]:
     """Parse natural-language rule / correction input into a preview draft without writing DB."""
     raw = " ".join(str(text or "").split()).strip()
     if not raw:
-        raise Problem("请输入规则内容")
+        raise Problem("请输入习惯或规则内容")
     clean_line = str(line or "").strip()[:80]
-    existing_habits = ss.list_habits(db, line=clean_line)
+    clean_bot_id = str(bot_id or "").strip()[:64]
+    existing_habits = ss.list_habits(db, line=clean_line, bot_id=clean_bot_id, include_global_bot=True)
 
     # Check if user is explicitly correcting an existing habit (e.g. "别把 Staging 静默，改折叠摘要")
     matched_existing: dict[str, Any] | None = None
@@ -759,13 +768,18 @@ def parse_natural_habit_input(db, text: str, *, line: str = "") -> dict[str, Any
         raw,
         re.I,
     )
-    if m_tone:
-        target = m_tone.group(1).strip(" ：:，,") or "同事"
-        style_rule = m_tone.group(2).strip(" 。！")
+    report_style = re.fullmatch(
+        r"(?:以后|之后|默认)?汇报\s*(先给.{2,36}|直接给.{2,36}|结论先行|不要客套|简洁一点)[。！]?",
+        raw,
+    )
+    if report_style or m_tone:
+        target = "汇报" if report_style else (m_tone.group(1).strip(" ：:，,") or "同事")
+        style_rule = (report_style.group(1) if report_style else m_tone.group(2)).strip(" 。！")
         draft = {
             "kind": "tone",
             "line": clean_line,
-            "title": f"对{target}：{style_rule[:42]}",
+            "bot_id": clean_bot_id,
+            "title": f"汇报{style_rule[:42]}" if report_style else f"对{target}：{style_rule[:42]}",
             "instruction_text": raw,
             "match": {"target": target},
             "origin": "user_explicit",
@@ -795,9 +809,11 @@ def parse_natural_habit_input(db, text: str, *, line: str = "") -> dict[str, Any
         }
 
     # 4. Graceful freeform fallback -> tone / general instruction
+    fb_kind = matched_existing["kind"] if matched_existing else "tone"
     draft = {
-        "kind": matched_existing["kind"] if matched_existing else "tone",
+        "kind": fb_kind,
         "line": clean_line,
+        "bot_id": clean_bot_id if fb_kind == "tone" else "",
         "title": raw[:56],
         "instruction_text": raw,
         "match": dict(matched_existing.get("match") or {}) if matched_existing else {},
@@ -811,11 +827,12 @@ def parse_natural_habit_input(db, text: str, *, line: str = "") -> dict[str, Any
     }
 
 
-def try_parse_secretary_instruction(db, text: str, *, line: str = "") -> dict[str, Any] | None:
+def try_parse_secretary_instruction(db, text: str, *, line: str = "", bot_id: str = "") -> dict[str, Any] | None:
     """Detect natural-language habit instructions in Secretary chat and apply immediately."""
     raw = str(text or "").strip()
     if not raw or len(raw) > 180:
         return None
+    clean_bot_id = str(bot_id or "").strip()[:64]
     # Filter rule: 以后把 XXX 静默/折叠/置顶急件
     m_flt = re.search(
         r"(?:以后|之后|默认|请)?(?:帮我)?(?:把|将)\s*([^\s，。！？,!?]{2,32}?)\s*(?:的)?(?:应用|机器人|飞书|告警|监控)?(?:通知|提醒|消息|告警|推送)?\s*(?:都|全部|统一|直接)?\s*(静默|屏蔽|忽略|过滤掉|折叠(?:到|进)?摘要|归入摘要|放进摘要|置顶急件|强制置顶|升格(?:为)?急件|升格(?:到)?待处理)",
@@ -835,12 +852,12 @@ def try_parse_secretary_instruction(db, text: str, *, line: str = "") -> dict[st
             hab = learn_filter_habit(db, line=line, keywords=[kw], action=act, origin="user_explicit")
             return {
                 "habit": hab,
-                "reply": f"已记住：**含「{kw}」→ {lbl}**。左侧列表已按新规则重算，随时可在「习惯与规则」撤销或编辑。",
+                "reply": f"已记住：**含「{kw}」→ {lbl}**。左侧列表已按新规则重算，随时可在顶栏「Bot 习惯 → 全局规则」撤销或编辑。",
             }
 
     # Tone rule: 回同事直接给结论 / 汇报故障必附影响订单占比
     m_tone = re.search(
-        r"(?:以后|之后|记住|默认)?(?:回复?|对|汇报)(.{1,16}?)(?:时|都|统一|请)?[：:，,\s]*(直接给结论|结论先行|不要客套|少用?感叹号|简洁一点|控制[在到].{1,8}字|必附.{2,24}|先提炼.{2,24})",
+        r"(?:以后|之后|记住|默认)?(?:回复?|对|汇报)(.{1,16}?)(?:时|都|统一|请)?[：:，,\s]*(直接给结论|结论先行|不要客套|去掉客套(?:话)?|去掉寒暄|少用?感叹号|简洁一点|控制[在到].{1,8}字|必[附带].{2,24}|先(?:提炼|给|列).{2,24})",
         raw,
         re.I,
     )
@@ -848,12 +865,13 @@ def try_parse_secretary_instruction(db, text: str, *, line: str = "") -> dict[st
         target = m_tone.group(1).strip(" ：:，,") or "同事"
         style_rule = m_tone.group(2).strip(" 。！")
         title = f"对{target}：{style_rule}"
-        fp = hashlib.sha256(f"{line}|{title}".encode("utf-8")).hexdigest()[:10]
+        fp = hashlib.sha256(f"{clean_bot_id}|{line}|{title}".encode("utf-8")).hexdigest()[:10]
         hab = ss.create_habit(
             db,
             {
                 "id": f"hab_tone_{fp}",
                 "line": line,
+                "bot_id": clean_bot_id,
                 "kind": "tone",
                 "title": title,
                 "match": {"target": target},
@@ -865,7 +883,7 @@ def try_parse_secretary_instruction(db, text: str, *, line: str = "") -> dict[st
         )
         return {
             "habit": hab,
-            "reply": f"已记住风格习惯：**{hab['title']}**。后续拟稿与汇报将自动生效，可在「习惯与规则」随时编辑或撤销。",
+            "reply": f"已记住风格习惯：**{hab['title']}**。后续对话与汇报将自动生效，可在顶栏「Bot 习惯」随时编辑或撤销。",
         }
     return None
 

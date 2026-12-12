@@ -163,6 +163,8 @@ def run_claude_stream_turn(
     mcp_cfg_file: str = "",
     external_provider_cfg: dict | None = None,
     resume_session: bool = True,
+    resume_session_id: str = "",
+    fallback_prompt: str = "",
     still_owned: Callable[[], bool] | None = None,
     idle_timeout: float = 0.0,
     max_wall: float = 0.0,
@@ -172,7 +174,9 @@ def run_claude_stream_turn(
     """Execute one Claude Code turn in streaming NDJSON mode (`stream-json`)."""
     t0 = time.monotonic()
     first_mono = 0.0
-    prev_sid = get_task_session(tid) if resume_session else ""
+    prev_sid = str(resume_session_id or "").strip() if resume_session else ""
+    if not prev_sid and resume_session:
+        prev_sid = get_task_session(tid)
 
     args: list[str] = [
         claude_bin,
@@ -484,8 +488,30 @@ def run_claude_stream_turn(
     final_text = ("".join(final_chunks).strip() or "".join(text_chunks).strip() or fallback_text.strip())
     if rc != 0 and not final_text:
         err_msg = error_detail or " | ".join(list(err_tail)[-4:])
-        if prev_sid and ("session" in err_msg.lower() or "resume" in err_msg.lower()):
+        if prev_sid and ("session" in err_msg.lower() or "resume" in err_msg.lower() or "not found" in err_msg.lower()):
             clear_task_session(tid)
+            if fallback_prompt:
+                return run_claude_stream_turn(
+                    claude_bin=claude_bin,
+                    tid=tid,
+                    prompt=fallback_prompt,
+                    work_dir=work_dir,
+                    full_local=full_local,
+                    env=env,
+                    model=model,
+                    effort=effort,
+                    context_window=context_window,
+                    mcp_cfg_file=mcp_cfg_file,
+                    external_provider_cfg=external_provider_cfg,
+                    resume_session=False,
+                    resume_session_id="",
+                    fallback_prompt="",
+                    still_owned=still_owned,
+                    idle_timeout=idle_timeout,
+                    max_wall=max_wall,
+                    on_live_update=on_live_update,
+                    on_stream_event=on_stream_event,
+                )
         if "unknown option" in err_msg.lower() or "stream-json" in err_msg.lower():
             raise ClaudeStreamUnavailableError(err_msg)
         raise Problem(f"Claude 执行失败（exit {rc}）：{err_msg[:240]}", 502)

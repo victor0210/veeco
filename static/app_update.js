@@ -117,8 +117,64 @@
   function isOwnUpdateNode(node) {
     if (!node || node.nodeType !== 1) return false;
     const id = node.id || '';
-    if (id === 'vuTitlebarPill' || id === 'vuSettingsCard' || id === 'vuToastCard' || id === 'veecoUpdateModal') return true;
-    return Boolean(node.closest?.('#vuTitlebarPill, #vuSettingsCard, #vuToastCard, #veecoUpdateModal'));
+    if (id === 'vuTitlebarPill' || id === 'vuRailUpdateBtn' || id === 'vuSettingsCard' || id === 'vuToastCard' || id === 'veecoUpdateModal') return true;
+    return Boolean(node.closest?.('#vuTitlebarPill, #vuRailUpdateBtn, #vuSettingsCard, #vuToastCard, #veecoUpdateModal'));
+  }
+
+  function renderRailUpdateBtn() {
+    const rail = document.querySelector('#sidebar .bot-group-rail, .bot-group-rail');
+    const railFoot = (rail && rail.querySelector('.bot-group-foot'))
+      || document.querySelector('#sidebar .bot-group-foot, #sidebar .sb-rail-foot, .bot-group-rail .bot-group-foot');
+    if (!rail && !railFoot) return;
+    let btn = document.getElementById('vuRailUpdateBtn');
+    const st = state.status;
+    const dl = st?.download || {};
+    const isDlBusy = ['probing', 'downloading', 'verifying'].includes(dl.status);
+    const isDlReady = dl.status === 'ready' && Boolean(dl.file_path);
+    // Keep the quiet left-rail update CTA docked right above the fixed bottom tool divider
+    // whenever an update exists, even after the user skipped the floating banner ("跳过此版本").
+    const visible = Boolean(st && (st.has_update || isDlBusy || isDlReady) && !isLoggedOut());
+    if (!visible) {
+      if (btn && !btn.hidden) btn.hidden = true;
+      return;
+    }
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'vuRailUpdateBtn';
+      btn.type = 'button';
+      btn.className = (rail || railFoot?.classList.contains('bot-group-foot')) ? 'bot-group-action vu-rail-btn' : 'sb-rail-btn vu-rail-btn';
+      btn.setAttribute('data-vu-action', 'open-modal');
+      btn.setAttribute('data-tip-pos', 'right');
+      if (rail && railFoot && railFoot.parentElement === rail) rail.insertBefore(btn, railFoot);
+      else if (rail) rail.appendChild(btn);
+      else railFoot.prepend(btn);
+    } else if (rail && railFoot && railFoot.parentElement === rail && btn.parentElement !== rail) {
+      rail.insertBefore(btn, railFoot);
+    }
+    const verLabel = String(st.latest_tag || (st.latest_version ? `v${st.latest_version}` : ''));
+    const pct = Number(dl.percent || 0);
+    let tip = verLabel
+      ? txt(`发现新版本 ${verLabel}`, `Update available · ${verLabel}`)
+      : txt('发现新版本', 'Update available');
+    if (isDlReady) {
+      tip = txt(`新版本 ${verLabel} 已下载，点击安装`, `Update ${verLabel} ready to install`);
+    } else if (isDlBusy) {
+      tip = dl.status === 'downloading'
+        ? txt(`正在下载 ${verLabel} (${pct}%)`, `Downloading ${verLabel} (${pct}%)`)
+        : txt(`正在准备更新 ${verLabel}…`, `Preparing ${verLabel}…`);
+    }
+    const renderKey = `${verLabel}|${isDlReady ? 'r' : (isDlBusy ? `b${pct}` : 'u')}|${st.dismissed ? 'd' : 'a'}|${isEn() ? 'en' : 'zh'}`;
+    if (btn.hidden) btn.hidden = false;
+    if (btn.dataset.vuKey === renderKey) return;
+    btn.dataset.vuKey = renderKey;
+    btn.classList.toggle('is-ready', isDlReady);
+    btn.classList.toggle('is-busy', isDlBusy);
+    btn.classList.toggle('is-dismissed', Boolean(st.dismissed));
+    btn.dataset.tip = tip;
+    btn.dataset.tipPos = 'right';
+    if (btn.hasAttribute('title')) btn.removeAttribute('title');
+    btn.setAttribute('aria-label', tip);
+    btn.innerHTML = `<span class="vu-rail-circle" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2.4v7.1M4.85 6.85 8 10l3.15-3.15M3 11.4v1.1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1.1" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
   }
 
   function renderTitlebarPill() {
@@ -145,6 +201,123 @@
     pill.dataset.vuKey = renderKey;
     pill.setAttribute('aria-label', txt(`发现新版本 ${verLabel}，点击查看更新与高速下载`, `Update available ${verLabel}`));
     pill.innerHTML = `<span class="vu-dot" aria-hidden="true"></span><span>${escapeHtml(verLabel)}</span>`;
+  }
+
+  function stripMarkdownInline(raw) {
+    return String(raw || '')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function isBoilerplateNoteLine(line) {
+    const s = String(line || '').trim();
+    if (!s) return true;
+    if (/^#{1,6}\s/.test(s)) return true;
+    if (/^\|/.test(s) || /\|\s*:?-{2,}:?\s*\|/.test(s)) return true;
+    if (/^([-*_])\1{2,}\s*$/.test(s)) return true;
+    if (/^<!--/.test(s) || /^<[a-z!/]/i.test(s)) return true;
+    if (/^!\[/.test(s)) return true;
+    if (/(?:SHA256SUMS\.txt|latest\.json|prerelease\.json|Verify downloads with|Machine-readable update manifest)/i.test(s)) return true;
+    return false;
+  }
+
+  function extractToastSummary(rawNotes, en) {
+    const fallback = en
+      ? 'Includes mirror speed probe and SHA-256 verified installer download.'
+      : '支持镜像测速优选、一键高速下载与 SHA-256 自动校验。';
+    const raw = String(rawNotes || '').trim();
+    if (!raw) return fallback;
+
+    const lines = raw.split(/\r?\n/);
+    let currentSection = '';
+    const skipSectionRe = /(?:fast download mirrors|高速下载通道|checksums?\s*&\s*manifest|校验与清单)/i;
+    const zhSectionRe = /(?:更新摘要|简体中文|中文|更新内容|更新说明|新特性|主要变更)/i;
+    const enSectionRe = /(?:highlights|what'?s changed|features|summary|english)/i;
+
+    const preferred = [];
+    const others = [];
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      if (/^#{1,6}\s+/.test(trimmed)) {
+        currentSection = trimmed.replace(/^#{1,6}\s+/, '').trim();
+        continue;
+      }
+      if (skipSectionRe.test(currentSection)) continue;
+      if (isBoilerplateNoteLine(trimmed)) continue;
+
+      const cleaned = stripMarkdownInline(
+        trimmed.replace(/^[-*+•]\s+/, '').replace(/^\d+\.\s+/, '')
+      );
+      if (!cleaned || cleaned.length < 4) continue;
+      if (/^https?:\/\/\S+$/.test(cleaned)) continue;
+
+      const isPrefSec = en ? enSectionRe.test(currentSection) : zhSectionRe.test(currentSection);
+      if (isPrefSec) preferred.push(cleaned);
+      else others.push(cleaned);
+    }
+
+    let pool = preferred;
+    if (!pool.length) {
+      const localeMatched = others.filter(l => (en ? !/[\u4e00-\u9fff]/.test(l) : /[\u4e00-\u9fff]/.test(l)));
+      pool = localeMatched.length ? localeMatched : others;
+    }
+    if (!pool.length) return fallback;
+    if (pool.length > 1 && pool[0].length < 44) return `${pool[0]} · ${pool[1]}`;
+    return pool[0];
+  }
+
+  function formatModalReleaseNotes(rawNotes, en) {
+    const fallback = en
+      ? 'Click Check for Updates to fetch release notes, or probe mirrors for fastest download.'
+      : '点击「检查更新」获取最新 Release 说明，或点击「测速优选节点」挑选最快国内/直连加速链路。';
+    const raw = String(rawNotes || '').trim();
+    if (!raw) return fallback;
+
+    const skipSectionRe = /(?:fast download mirrors|高速下载通道|checksums?\s*&\s*manifest|校验与清单)/i;
+    const zhSectionRe = /(?:更新摘要|简体中文|中文|更新内容|更新说明|新特性|主要变更)/i;
+    const enSectionRe = /(?:highlights|what'?s changed|features|summary|english)/i;
+
+    const sections = [];
+    let cur = { title: '', lines: [] };
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (/^#{1,6}\s+/.test(trimmed)) {
+        if (cur.title || cur.lines.length) sections.push(cur);
+        cur = { title: trimmed.replace(/^#{1,6}\s+/, '').trim(), lines: [] };
+        continue;
+      }
+      if (skipSectionRe.test(cur.title)) continue;
+      if (isBoilerplateNoteLine(trimmed)) continue;
+      const isBullet = /^[-*+•]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed);
+      const cleaned = stripMarkdownInline(
+        trimmed.replace(/^[-*+•]\s+/, '').replace(/^\d+\.\s+/, '')
+      );
+      if (!cleaned) continue;
+      cur.lines.push(isBullet ? `• ${cleaned}` : cleaned);
+    }
+    if (cur.title || cur.lines.length) sections.push(cur);
+
+    const useful = sections.filter(s => s.lines.length > 0 && !skipSectionRe.test(s.title));
+    if (!useful.length) return fallback;
+
+    const prefRe = en ? enSectionRe : zhSectionRe;
+    const prefSecs = useful.filter(s => prefRe.test(s.title));
+    const ordered = prefSecs.length
+      ? [...prefSecs, ...useful.filter(s => !prefRe.test(s.title))]
+      : useful;
+
+    return ordered
+      .map(s => (s.title && ordered.length > 1 ? `${s.title}\n${s.lines.join('\n')}` : s.lines.join('\n')))
+      .join('\n\n')
+      .trim() || fallback;
   }
 
   function renderPushBanner() {
@@ -179,26 +352,47 @@
     }
 
     const ver = String(st.latest_tag || `v${st.latest_version}`);
-    const noteFirstLine = String(st.release_notes || '').split(/\r?\n/).find(l => l.trim() && !l.startsWith('#')) || '';
-    const desc = noteFirstLine
-      ? noteFirstLine.replace(/^[-*]\s*/, '')
-      : txt('支持镜像测速优选、一键高速下载与 SHA-256 自动校验。', 'Includes mirror speed probe and SHA-256 verified installer download.');
-    const renderKey = `${ver}|${desc}|${isEn() ? 'en' : 'zh'}`;
+    const curRaw = String(st.current_version || '').trim();
+    const curTag = curRaw ? (curRaw.startsWith('v') ? curRaw : `v${curRaw}`) : '';
+    const assetSize = st.recommended_asset?.size ? formatSize(st.recommended_asset.size) : '';
+    const metaParts = [];
+    if (curTag) metaParts.push(txt(`当前 ${curTag}`, `Current ${curTag}`));
+    metaParts.push(assetSize || txt('镜像高速下载', 'Fast mirror'));
+    const metaLine = metaParts.join(' · ');
+    const desc = extractToastSummary(st.release_notes, isEn());
+    const renderKey = `${ver}|${metaLine}|${desc}|${isEn() ? 'en' : 'zh'}`;
     if (card.hidden) card.hidden = false;
     if (card.dataset.vuKey === renderKey) return;
     card.dataset.vuKey = renderKey;
     card.innerHTML = `
       <div class="vu-toast-head">
-        <div class="vu-toast-title-row">
-          <span class="vu-dot" aria-hidden="true"></span>
-          <span>${escapeHtml(txt(`发现 Veeco 新版本 ${ver}`, `Veeco ${ver} Available`))}</span>
+        <div class="vu-toast-lead">
+          <span class="vu-toast-badge-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M8 12.2V3.6M4.4 7.1 8 3.5l3.6 3.6M3.2 13.4h9.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <div class="vu-toast-heading">
+            <div class="vu-toast-title-row">
+              <span>${escapeHtml(txt('发现 Veeco 新版本', 'Veeco Update Ready'))}</span>
+              <span class="vu-version-pill is-new">${escapeHtml(ver)}</span>
+            </div>
+            <div class="vu-toast-meta">${escapeHtml(metaLine)}</div>
+          </div>
         </div>
         <button type="button" class="vu-icon-close" data-vu-action="dismiss-banner" aria-label="${escapeHtml(txt('关闭提示', 'Dismiss'))}">×</button>
       </div>
-      <p class="vu-toast-desc">${escapeHtml(desc)}</p>
+      <div class="vu-toast-summary">
+        <p class="vu-toast-desc">${escapeHtml(desc)}</p>
+      </div>
       <div class="vu-toast-actions">
         <button type="button" class="vu-btn-ghost" data-vu-action="dismiss-persist">${escapeHtml(txt('跳过此版本', 'Skip'))}</button>
-        <button type="button" class="vu-btn-primary" data-vu-action="open-modal">${escapeHtml(txt('更新与高速下载', 'Download Update'))}</button>
+        <button type="button" class="vu-btn-primary" data-vu-action="open-modal">
+          <span>${escapeHtml(txt('更新与高速下载', 'Download Update'))}</span>
+          <svg class="vu-btn-arrow" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 8h9M8.75 4.25 12.5 8l-3.75 3.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
       </div>`;
   }
 
@@ -297,8 +491,7 @@
       : txt('Veeco 版本与高速下载', 'Veeco Updates & Mirrors');
 
     const badgeTxt = hasUpd ? `v${curVer} → v${latestVer}` : `v${curVer} (${txt('当前版本', 'Current')})`;
-    const notesTxt = String(st.release_notes || '').trim()
-      || txt('点击「检查更新」获取最新 Release 说明，或点击「测速优选节点」挑选最快国内/直连加速链路。', 'Click Check for Updates to fetch release notes, or probe mirrors for fastest download.');
+    const notesTxt = formatModalReleaseNotes(st.release_notes, isEn());
 
     let progressHtml = '';
     if (dl.status && dl.status !== 'idle') {
@@ -443,8 +636,12 @@
 
   function renderAll() {
     renderTitlebarPill();
+    renderRailUpdateBtn();
     renderPushBanner();
     renderSettingsCard();
+    if (typeof globalScope.refreshSettingsQuickMenuInPlace === 'function' && document.getElementById('apSettingsQuickMenu')) {
+      globalScope.refreshSettingsQuickMenuInPlace();
+    }
     const dlg = document.getElementById('veecoUpdateModal');
     if (dlg && dlg.open) renderUpdateModal();
   }
@@ -461,6 +658,7 @@
         refreshStatus().catch(() => {});
       }
       renderTitlebarPill();
+      renderRailUpdateBtn();
       renderPushBanner();
       renderSettingsCard();
     });
@@ -600,11 +798,16 @@
       return;
     }
     if (act === 'dismiss-persist') {
+      const skippedTag = state.status?.latest_tag || (state.status?.latest_version ? `v${state.status.latest_version}` : '');
       try {
         const res = await reqJson('/api/update/dismiss', { version: state.status?.latest_version || '' });
         state.status = res;
       } catch {}
       renderAll();
+      showHint(txt(
+        `已跳过${skippedTag ? ` ${skippedTag}` : ''} 弹窗，后续可点左下角更新图标或「设置」随时更新`,
+        `Skipped${skippedTag ? ` ${skippedTag}` : ''} banner — click the bottom-left update button or Settings anytime`
+      ));
       return;
     }
     if (act === 'check-now') {

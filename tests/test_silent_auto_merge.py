@@ -5,7 +5,7 @@ from pathlib import Path
 
 from workbench import bot_hub, collab, task_queue, uploads
 from workbench.server import mutate
-from workbench.store import Store, claim, confirm, create_candidate, event, finish, now, one, rows
+from workbench.store import Store, claim, confirm, create_candidate, event, finish, now, one, rows, task_phases
 
 _PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -18,10 +18,10 @@ class SilentAutoMergeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.store = Store(self.root / "data")
-        self.proj_dir = self.root / "demo-core"
+        self.proj_dir = self.root / "vmeg-core"
         self.proj_dir.mkdir(parents=True, exist_ok=True)
 
-    def _seed_running_live_translation(self, db, *, line_id: str = "demo-core") -> str:
+    def _seed_running_live_translation(self, db, *, line_id: str = "vmeg-core") -> str:
         db.execute(
             "INSERT OR IGNORE INTO lines(id,name,share,learn) VALUES(?,?,0,1)",
             (line_id, line_id),
@@ -58,10 +58,10 @@ class SilentAutoMergeTests(unittest.TestCase):
     def test_running_task_silent_merge_queues_with_attachments_idempotent_and_continues_on_finish(self):
         with self.store.tx() as db:
             running_id = self._seed_running_live_translation(db)
-            img = uploads.save_upload_bytes(db, self.store.root, "demo-core", _PNG_1X1, "theme_diff.png")
+            img = uploads.save_upload_bytes(db, self.store.root, "vmeg-core", _PNG_1X1, "theme_diff.png")
 
             payload = {
-                "line": "demo-core",
+                "line": "vmeg-core",
                 "title": "live translation 把麦克风下拉的主题色统一改成 #7b4dff",
                 "body": "live translation 把麦克风下拉的主题色统一改成 #7b4dff\n\n---\n当前聚焦上下文：不相关事项",
                 "flow": "auto",
@@ -104,7 +104,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 {
                     "id": running_id,
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "flow": "build",
                     "stage": last_stage,
                     "runner": "codex",
@@ -124,15 +124,15 @@ class SilentAutoMergeTests(unittest.TestCase):
     def test_readonly_acceptance_question_runs_independently_with_context_ref(self):
         with self.store.tx() as db:
             running_id = self._seed_running_live_translation(db)
-            img = uploads.save_upload_bytes(db, self.store.root, "demo-core", _PNG_1X1, "check_color.png")
+            img = uploads.save_upload_bytes(db, self.store.root, "vmeg-core", _PNG_1X1, "check_color.png")
 
             res = mutate(
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
-                    "title": "demo-core live translation 这里的主题色是不是不一样？",
-                    "body": "demo-core live translation 这里的主题色是不是不一样？",
+                    "line": "vmeg-core",
+                    "title": "vmeg-core live translation 这里的主题色是不是不一样？",
+                    "body": "vmeg-core live translation 这里的主题色是不是不一样？",
                     "flow": "auto",
                     "agent": "antigravity",
                     "reviewer": "antigravity",
@@ -150,17 +150,74 @@ class SilentAutoMergeTests(unittest.TestCase):
             self.assertTrue(any(l["peer_id"] == running_id and l["kind"] == "context_ref" for l in links))
             self.assertEqual(task_queue.list_queue(db, running_id), [])
 
-    def test_single_active_build_deictic_followup_merges_while_unrelated_task_stays_independent(self):
+    def test_unrelated_screenshot_requests_can_be_claimed_while_original_build_runs(self):
+        with self.store.tx() as db:
+            line = "veeco"
+            db.execute("INSERT INTO lines(id,name,share,learn) VALUES(?,?,0,1)", (line, line))
+            mutate(db, "/api/line/context", {"line": line, "root_path": str(self.proj_dir), "git_mode": "direct"})
+            original = "这里有两个问题：1. 我从邮箱里接收到了系统报错以后派agent排查，但是看起来好像在查veeco的问题，明明是vmeg的啊？2. 下面这里模型的展示不太对呢？"
+            payload = {"line": line, "flow": "build", "agent": "codex", "reviewer": "codex", "collab_strategy": "auto"}
+            host = mutate(db, "/api/candidate/run", {**payload, "title": original, "body": original, "request_id": "email-model"})["id"]
+            self.assertEqual(claim(db, {"codex"}, line=line)["id"], host)
+            db.execute("UPDATE tasks SET stage=2 WHERE id=?", (host,))
+            requests = [
+                "这里可以不要滚动条吗，看着也没超出啊",
+                "所以这个个人目标是已经做完了？？？你要不好好想一下这里应该怎么实现？？",
+            ]
+            expected = {}
+            for index, prompt in enumerate(requests):
+                attachment_ids = []
+                if index == 0:
+                    img = uploads.save_upload_bytes(db, self.store.root, line, _PNG_1X1, "goal-card.png")
+                    attachment_ids.append(img["id"])
+                incoming = {**payload, "title": prompt, "body": prompt, "attachments": attachment_ids, "request_id": f"goal-{index}"}
+                result = mutate(db, "/api/candidate/run", incoming)
+                self.assertFalse(result.get("merged"), prompt)
+                self.assertFalse(result.get("sequenced"), prompt)
+                self.assertEqual(mutate(db, "/api/candidate/run", incoming)["id"], result["id"])
+                expected[result["id"]] = attachment_ids
+            self.assertEqual(len({host, *expected}), 3)
+            self.assertEqual(task_queue.list_queue(db, host), [])
+            jobs = [claim(db, {"codex"}, line=line) for _ in requests]
+            self.assertEqual({job["id"] for job in jobs}, set(expected))
+            for job in jobs:
+                self.assertEqual([a["id"] for a in job["attachments"]], expected[job["id"]])
+            leases = rows(db, "SELECT lease FROM tasks WHERE line=? AND status='running'", (line,))
+            self.assertEqual(len({r["lease"] for r in leases}), 3)
+
+            for first_stage in jobs:
+                job = first_stage
+                phases = task_phases(db, job["id"], job["flow"])
+                for stage in range(len(phases)):
+                    if stage:
+                        job = claim(db, {"codex"}, line=line)
+                    self.assertEqual((job["id"], job["stage"]), (first_stage["id"], stage))
+                    finish(db, job, {"output": "回放阶段通过", "pass": True})
+                self.assertEqual(one(db, "SELECT status FROM tasks WHERE id=?", (job["id"],))["status"], "done")
+                self.assertEqual(one(db, "SELECT status FROM tasks WHERE id=?", (host,))["status"], "running")
+
+    def test_planning_task_and_related_disjoint_file_can_run_in_parallel(self):
+        with self.store.tx() as db:
+            host = self._seed_running_live_translation(db)
+            db.execute("UPDATE tasks SET stage=0 WHERE id=?", (host,))
+            plan = collab.decide_silent_routing(
+                db, "vmeg-core", "live translation 修改 SubtitlePanel.vue", "live translation 修改 SubtitlePanel.vue", flow="build",
+            )
+            self.assertEqual(plan.get("integration_mode"), "parallel_branch")
+            self.assertEqual(plan["target"]["id"], host)
+            self.assertEqual(plan["preview"]["decision"], "parallel_shared")
+
+    def test_single_active_build_does_not_absorb_unanchored_ui_or_unrelated_work(self):
         with self.store.tx() as db:
             running_id = self._seed_running_live_translation(db)
-            img = uploads.save_upload_bytes(db, self.store.root, "demo-core", _PNG_1X1, "ui_issue.png")
+            img = uploads.save_upload_bytes(db, self.store.root, "vmeg-core", _PNG_1X1, "ui_issue.png")
 
-            # Deictic UI fix without repeating "live translation" merges into sole running build task
+            # A screenshot and casual follow-up wording do not establish a shared task.
             res_deictic = mutate(
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "这里主题色不对，顺手一起改一下",
                     "body": "这里主题色不对，顺手一起改一下",
                     "flow": "auto",
@@ -171,16 +228,16 @@ class SilentAutoMergeTests(unittest.TestCase):
                     "request_id": "req-deictic-1",
                 },
             )
-            self.assertEqual(res_deictic["id"], running_id)
-            self.assertTrue(res_deictic["merged"])
-            self.assertEqual(res_deictic["mode"], "queued")
+            self.assertNotEqual(res_deictic["id"], running_id)
+            self.assertFalse(res_deictic.get("merged"))
+            self.assertEqual(task_queue.list_queue(db, running_id), [])
 
             # Unrelated new module in direct mode stays independent
             res_unrel = mutate(
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "新增账单导出模块",
                     "body": "实现季度账单 CSV 导出接口与页面按钮",
                     "flow": "auto",
@@ -199,7 +256,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "顺手把设置页的账单导出按钮加一下",
                     "body": "顺手把设置页的账单导出按钮加一下",
                     "flow": "auto",
@@ -219,7 +276,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "顺手把 footer.css 边距调一下",
                     "body": "顺手把 footer.css 边距调一下",
                     "flow": "auto",
@@ -241,7 +298,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "给 LiveSelect.vue 补无障碍键盘快捷键支持",
                     "body": "另开一个任务给 LiveSelect.vue 补无障碍键盘快捷键与 ARIA 属性支持",
                     "flow": "auto",
@@ -271,7 +328,7 @@ class SilentAutoMergeTests(unittest.TestCase):
             collab.upsert_context_card(db, running_id)
             plan_r28 = collab.decide_silent_routing(
                 db,
-                "demo-core",
+                "vmeg-core",
                 "SubtitleBar.vue 字幕条字体颜色改成白色",
                 "把 SubtitleBar.vue 字幕条字体颜色改成白色",
                 flow="build",
@@ -283,9 +340,9 @@ class SilentAutoMergeTests(unittest.TestCase):
 
     def test_distinct_new_deliverable_and_cross_line_isolation_do_not_auto_merge(self):
         with self.store.tx() as db:
-            running_id = self._seed_running_live_translation(db, line_id="demo-core")
+            running_id = self._seed_running_live_translation(db, line_id="vmeg-core")
 
-            # Cross-line isolation: personal line must NOT merge into demo-core
+            # Cross-line isolation: personal line must NOT merge into vmeg-core
             res_cross = mutate(
                 db,
                 "/api/candidate/run",
@@ -421,7 +478,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "live translation 补充暗色主题变量",
                     "body": "live translation 把麦克风下拉暗色主题 token 一起设计好",
                     "flow": "auto",
@@ -451,7 +508,7 @@ class SilentAutoMergeTests(unittest.TestCase):
             # Finish stage 0 (调研) -> immediately consumes co_design into stage 1 (设计), NOT waiting for Round 2!
             finish(
                 db,
-                {"id": tid_plan, "line": "demo-core", "flow": "build", "stage": 0, "runner": "codex", "lease": "L-LIVE"},
+                {"id": tid_plan, "line": "vmeg-core", "flow": "build", "stage": 0, "runner": "codex", "lease": "L-LIVE"},
                 {"pass": True, "output": "调研已完成"},
             )
             self.assertEqual(task_queue.list_queue(db, tid_plan), [])
@@ -466,7 +523,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "live translation 麦克风下拉圆角改成 10px",
                     "body": "live translation 顺便把 LiveMicrophoneSelect.vue 下拉圆角改成 10px",
                     "flow": "auto",
@@ -483,7 +540,7 @@ class SilentAutoMergeTests(unittest.TestCase):
             # Finish stage 2 (研发) -> instead of pushing unimplemented code to review (stage 3), stays at stage 2 once!
             finish(
                 db,
-                {"id": tid_plan, "line": "demo-core", "flow": "build", "stage": 2, "runner": "codex", "lease": "L-CODE"},
+                {"id": tid_plan, "line": "vmeg-core", "flow": "build", "stage": 2, "runner": "codex", "lease": "L-CODE"},
                 {"pass": True, "output": "初版研发完成"},
             )
             t_mid_sup = one(db, "SELECT status, stage FROM tasks WHERE id=?", (tid_plan,))
@@ -498,7 +555,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "live translation 下拉加个快捷搜索框",
                     "body": "live translation 给 LiveMicrophoneSelect.vue 下拉补一个快捷搜索框",
                     "flow": "auto",
@@ -531,7 +588,7 @@ class SilentAutoMergeTests(unittest.TestCase):
                 db,
                 "/api/candidate/run",
                 {
-                    "line": "demo-core",
+                    "line": "vmeg-core",
                     "title": "live translation 给 TranscriptExportModal.vue 加导出按钮",
                     "body": "live translation 在 TranscriptExportModal.vue 增加 SRT/TXT 导出按钮并自测验收",
                     "flow": "build",
@@ -575,7 +632,7 @@ class SilentAutoMergeTests(unittest.TestCase):
             th_par = bot_hub.record_task_in_bot_thread(
                 db,
                 user_text="live translation 给 TranscriptExportModal.vue 加导出按钮",
-                target_line="demo-core",
+                target_line="vmeg-core",
                 task_id=res_par["id"],
                 confirmed=True,
                 parallel_info={"parallel_branch": True, "peer_id": host_id, "peer_title": "live translation"},

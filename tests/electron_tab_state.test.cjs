@@ -309,8 +309,8 @@ test('Electron main, preload, native_bridge, app, and browser_live wire Cmd+W ri
 });
 
 test('inferLineFromTab, findReusableBlankTab, and buildBrowserStateSnapshot isolate tabs by project line', () => {
-  assert.equal(inferLineFromTab({ line: 'aaaaaaaaaaaaaaaaaaaaaaaa' }), 'aaaaaaaaaaaaaaaaaaaaaaaa');
-  assert.equal(inferLineFromTab({ group_name: 'antigravity:bbbbbbbbbbbbbbbbbbbb' }), 'bbbbbbbbbbbbbbbbbbbb');
+  assert.equal(inferLineFromTab({ line: '70edacb010c5205a47ab99a3' }), '70edacb010c5205a47ab99a3');
+  assert.equal(inferLineFromTab({ group_name: 'antigravity:73ab2236585a577df86e' }), '73ab2236585a577df86e');
   assert.equal(inferLineFromTab({ group_name: 'codex:personal' }), 'personal');
   assert.equal(inferLineFromTab({ group_name: 'project:veeco-line' }), 'veeco-line');
   assert.equal(inferLineFromTab({ group_name: 'antigravity:apple-enroll' }), '');
@@ -318,21 +318,21 @@ test('inferLineFromTab, findReusableBlankTab, and buildBrowserStateSnapshot isol
   const tabs = new Map();
   tabs.set('etab-other', makeLiveTab('etab-other', {
     url: 'about:blank',
-    group_id: 'grp_antigravity_bbbbbbbbbbbbbbbb',
-    group_name: 'antigravity:bbbbbbbbbbbbbbbbbbbb',
+    group_id: 'grp_antigravity_73ab2236585a577d',
+    group_name: 'antigravity:73ab2236585a577df86e',
   }));
-  // Requesting a blank tab for project veeco must NOT reuse demo-core's blank tab
-  const reusedWrong = findReusableBlankTab(tabs, 'etab-other', { line: 'aaaaaaaaaaaaaaaaaaaaaaaa' });
+  // Requesting a blank tab for project veeco must NOT reuse vmeg-core's blank tab
+  const reusedWrong = findReusableBlankTab(tabs, 'etab-other', { line: '70edacb010c5205a47ab99a3' });
   assert.equal(reusedWrong, null);
 
   // Adding an untagged blank tab allows project veeco to reuse it
   tabs.set('etab-free', makeLiveTab('etab-free', { url: 'about:blank' }));
-  const reusedFree = findReusableBlankTab(tabs, 'etab-other', { line: 'aaaaaaaaaaaaaaaaaaaaaaaa' });
+  const reusedFree = findReusableBlankTab(tabs, 'etab-other', { line: '70edacb010c5205a47ab99a3' });
   assert.equal(reusedFree?.id, 'etab-free');
 
   const snap = buildBrowserStateSnapshot({ tabsMap: tabs, activeTabId: 'etab-other', cdpPort: 9304 });
   const otherSnap = snap.state.tabs.find(t => t.id === 'etab-other');
-  assert.equal(otherSnap?.line, 'bbbbbbbbbbbbbbbbbbbb');
+  assert.equal(otherSnap?.line, '73ab2236585a577df86e');
 });
 
 test('selectIdleTabsToReclaim evicts stale blank, idle TTL, and LRU over-cap tabs while protecting active/audible/hot tabs', () => {

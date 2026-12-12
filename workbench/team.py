@@ -20,7 +20,7 @@ import tempfile
 from typing import Any
 
 from . import team_sanitizer
-from .store import Problem, event, now, one, pack, rows, uid
+from .store import Problem, confirm, create_candidate, event, now, one, pack, rows, uid
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS team_orgs (
@@ -82,12 +82,49 @@ CREATE TABLE IF NOT EXISTS team_inquiries (
   status TEXT NOT NULL DEFAULT 'draft_confirm',
   revision INTEGER NOT NULL DEFAULT 1,
   deadline_at INTEGER NOT NULL DEFAULT 0,
+  feishu_chat_id TEXT NOT NULL DEFAULT '',
+  feishu_message_id TEXT NOT NULL DEFAULT '',
+  feishu_peer_open_id TEXT NOT NULL DEFAULT '',
+  feishu_last_reply_id TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_team_inq_dir_status ON team_inquiries(direction, status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_team_inq_source_task ON team_inquiries(source_task_id, status);
 CREATE INDEX IF NOT EXISTS idx_team_inq_org_line ON team_inquiries(org_id, local_line_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS team_delegations (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL REFERENCES team_orgs(org_id) ON DELETE CASCADE,
+  direction TEXT NOT NULL,
+  local_line_id TEXT NOT NULL DEFAULT '',
+  shared_line_id TEXT NOT NULL DEFAULT '',
+  goal_id TEXT NOT NULL DEFAULT '',
+  goal_node_id TEXT NOT NULL DEFAULT '',
+  local_task_id TEXT NOT NULL DEFAULT '',
+  source_task_id TEXT NOT NULL DEFAULT '',
+  peer_member_id TEXT NOT NULL DEFAULT '',
+  peer_display_name TEXT NOT NULL DEFAULT '',
+  target_capability_slug TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  brief TEXT NOT NULL DEFAULT '',
+  criteria TEXT NOT NULL DEFAULT '',
+  due TEXT NOT NULL DEFAULT '',
+  delivery_summary TEXT NOT NULL DEFAULT '',
+  reject_reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'draft_confirm',
+  revision INTEGER NOT NULL DEFAULT 1,
+  deadline_at INTEGER NOT NULL DEFAULT 0,
+  feishu_chat_id TEXT NOT NULL DEFAULT '',
+  feishu_message_id TEXT NOT NULL DEFAULT '',
+  feishu_peer_open_id TEXT NOT NULL DEFAULT '',
+  feishu_last_reply_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_team_deleg_dir_status ON team_delegations(direction, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_team_deleg_goal ON team_delegations(goal_id, goal_node_id);
+CREATE INDEX IF NOT EXISTS idx_team_deleg_local_task ON team_delegations(local_task_id);
 
 CREATE TABLE IF NOT EXISTS team_outbox (
   id TEXT PRIMARY KEY,
@@ -106,6 +143,7 @@ CREATE INDEX IF NOT EXISTS idx_team_outbox_pending ON team_outbox(state, next_re
 """
 
 TERMINAL_INQUIRY_STATUSES = frozenset({"closed", "answered", "rejected", "expired", "canceled", "failed_fallback"})
+TERMINAL_DELEGATION_STATUSES = frozenset({"completed", "rejected", "canceled"})
 
 _PEER_INQUIRY_RE = re.compile(
     r"\[VEECO_PEER_INQUIRY\]\s*(\{.*?\})\s*\[/VEECO_PEER_INQUIRY\]",
@@ -123,6 +161,21 @@ def _json_loads(raw: Any, fallback: Any) -> Any:
         return fallback
 
 
+def ensure_team_delegation_columns(db) -> None:
+    """Idempotently add backward-compatible Feishu anchor columns to `team_delegations`."""
+    cols = {r[1] for r in db.execute("PRAGMA table_info(team_delegations)").fetchall()}
+    if not cols:
+        return
+    for col_name, col_def in (
+        ("feishu_chat_id", "TEXT NOT NULL DEFAULT ''"),
+        ("feishu_message_id", "TEXT NOT NULL DEFAULT ''"),
+        ("feishu_peer_open_id", "TEXT NOT NULL DEFAULT ''"),
+        ("feishu_last_reply_id", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col_name not in cols:
+            db.execute(f"ALTER TABLE team_delegations ADD COLUMN {col_name} {col_def}")
+
+
 def ensure_line_team_columns(db) -> None:
     """Idempotently add backward-compatible team columns to `lines` (stays user_version=5)."""
     cols = {r[1] for r in db.execute("PRAGMA table_info(lines)").fetchall()}
@@ -132,6 +185,7 @@ def ensure_line_team_columns(db) -> None:
         db.execute("ALTER TABLE lines ADD COLUMN shared_line_id TEXT DEFAULT ''")
     if "share_scope" not in cols:
         db.execute("ALTER TABLE lines ADD COLUMN share_scope TEXT DEFAULT 'personal'")
+    ensure_team_delegation_columns(db)
 
 
 def _key_file_path(store_root: Path) -> Path:
@@ -389,15 +443,24 @@ def detect_peer_inquiry(output: str) -> dict[str, Any] | None:
     txt = str(output or "").strip()
     if not txt:
         return None
-    m = _PEER_INQUIRY_RE.search(txt)
-    if not m:
+    from . import turn_distill
+
+    spans = turn_distill.find_protocol_block_spans(txt, "PEER_INQUIRY")
+    if not spans:
         return None
-    try:
-        obj = json.loads(m.group(1))
-    except (ValueError, TypeError):
-        return None
+    obj = None
+    raw_inner = ""
+    for _, _, _, i_start, i_end in reversed(spans):
+        raw_inner = txt[i_start:i_end]
+        cand = turn_distill.parse_loose_protocol_json(raw_inner)
+        if isinstance(cand, dict):
+            obj = cand
+            break
     if not isinstance(obj, dict):
-        return None
+        clean_q = turn_distill.strip_md_inline(raw_inner).strip()
+        if not clean_q:
+            return None
+        obj = {"question": clean_q}
     question = str(obj.get("question") or "").strip()
     if not question:
         return None
@@ -414,7 +477,9 @@ def detect_peer_inquiry(output: str) -> dict[str, Any] | None:
 
 
 def strip_peer_inquiry_block(output: str) -> str:
-    return _PEER_INQUIRY_RE.sub("", str(output or "")).strip()
+    from . import turn_distill
+
+    return turn_distill.strip_protocol_blocks(str(output or "")).strip()
 
 
 def build_prompt_directory_hint(db, line_id: str) -> str:
@@ -1240,6 +1305,534 @@ def on_inquiry_timeout(db, tid: str, inquiry_id: str) -> None:
     cancel_outbound_inquiry(db, inquiry_id, reason="timeout_local")
 
 
+def _hydrate_delegation_row(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    out["revision"] = int(out.get("revision") or 1)
+    return out
+
+
+def _resolve_local_peer_hint(db, org_id: str, member_id: str = "", label_hint: str = "") -> tuple[str, str]:
+    """Match a member_id or display_name/handle against cached org directory."""
+    clean_id = str(member_id or "").strip()
+    if clean_id:
+        mrow = db.execute(
+            "SELECT item_id, title FROM team_directory_cache WHERE org_id=? AND kind='member' AND item_id=?",
+            (org_id, clean_id),
+        ).fetchone()
+        if mrow:
+            return str(mrow["item_id"]), str(mrow["title"] or "")
+        return clean_id, str(label_hint or "")
+    hint = str(label_hint or "").strip()
+    if not hint:
+        return "", ""
+    # Strip suffixes like `林川·飞书` or `陈默·Agent`
+    base_hint = re.split(r"[·•\-/（(]", hint, maxsplit=1)[0].strip().lower()
+    for m in rows(db, "SELECT item_id, slug, title FROM team_directory_cache WHERE org_id=? AND kind='member'", (org_id,)):
+        title_l = str(m.get("title") or "").strip().lower()
+        slug_l = str(m.get("slug") or "").strip().lower()
+        if base_hint and (base_hint == title_l or base_hint == slug_l or (len(base_hint) >= 2 and base_hint in title_l)):
+            return str(m["item_id"]), str(m["title"] or "")
+    return "", hint
+
+
+def create_outbound_delegation(
+    db,
+    *,
+    line_id: str,
+    title: str,
+    brief: str = "",
+    criteria: str = "",
+    due: str = "",
+    target_member_id: str = "",
+    target_capability_slug: str = "",
+    peer_label_hint: str = "",
+    goal_id: str = "",
+    goal_node_id: str = "",
+    source_task_id: str = "",
+    auto_send: bool = False,
+) -> dict[str, Any]:
+    binding = get_line_team_binding(db, line_id)
+    if binding.get("share_scope") != "org_shared" or not binding.get("org_id") or not binding.get("shared_line_id"):
+        raise Problem("个人私有工作线严禁发起跨人任务委派，请先将该工作线绑定至组织共享线", 403)
+    if binding.get("org_status") != "active":
+        raise Problem("该工作线所属组织当前未连接或已停用", 409)
+
+    org_id = str(binding["org_id"])
+    shared_line_id = str(binding["shared_line_id"])
+    clean_cap = str(target_capability_slug or "").strip()[:64]
+    resolved_mem_id, resolved_mem_name = _resolve_local_peer_hint(db, org_id, target_member_id, peer_label_hint)
+    if not resolved_mem_id and not clean_cap:
+        raise Problem("请先选择要委派的团队成员或职能角色", 400)
+
+    clean_title, _, sec_t = team_sanitizer.sanitize_text(title, limit=160)
+    clean_brief, _, sec_b = team_sanitizer.sanitize_text(brief or title, limit=2400)
+    clean_criteria, _, sec_c = team_sanitizer.sanitize_text(criteria, limit=800)
+    if not clean_title:
+        raise Problem("委派任务标题不能为空", 400)
+
+    stamp = now()
+    deleg_id = f"dlg_{uid()}"
+    # If sensitive secret matched in raw text, force draft_confirm unless already explicitly sanitized & confirmed
+    should_send = bool(auto_send) and not (sec_t or sec_b or sec_c)
+    status = "queued_outbox" if should_send else "draft_confirm"
+
+    db.execute(
+        """INSERT INTO team_delegations(
+             id, org_id, direction, local_line_id, shared_line_id, goal_id, goal_node_id,
+             local_task_id, source_task_id, peer_member_id, peer_display_name, target_capability_slug,
+             title, brief, criteria, due, delivery_summary, reject_reason, status, revision, deadline_at, created_at, updated_at
+           ) VALUES(?, ?, 'outbound', ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, 1, 0, ?, ?)""",
+        (
+            deleg_id,
+            org_id,
+            line_id,
+            shared_line_id,
+            str(goal_id or "")[:64],
+            str(goal_node_id or "")[:64],
+            str(source_task_id or "")[:64],
+            resolved_mem_id,
+            resolved_mem_name or str(peer_label_hint or "")[:80],
+            clean_cap,
+            clean_title,
+            clean_brief,
+            clean_criteria,
+            str(due or "")[:32],
+            status,
+            stamp,
+            stamp,
+        ),
+    )
+
+    if should_send:
+        _enqueue_outbox(
+            db,
+            org_id,
+            deleg_id,
+            "a2a.delegation.create",
+            {
+                "delegation_id": deleg_id,
+                "shared_line_id": shared_line_id,
+                "goal_id": str(goal_id or "")[:64],
+                "goal_node_id": str(goal_node_id or "")[:64],
+                "target_member_id": resolved_mem_id,
+                "target_capability_slug": clean_cap,
+                "title": clean_title,
+                "brief": clean_brief,
+                "criteria": clean_criteria,
+                "due": str(due or "")[:32],
+            },
+        )
+    return _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (deleg_id,))))
+
+
+def confirm_send_delegation(db, delegation_id: str, *, revision: int | None = None) -> dict[str, Any]:
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='outbound'", (delegation_id,)))
+    if revision is not None and int(revision) != int(row["revision"]):
+        raise Problem("该委派已在其他终端更新，请刷新后重试", 409)
+    if row["status"] != "draft_confirm":
+        return _hydrate_delegation_row(row)
+    stamp = now()
+    db.execute(
+        "UPDATE team_delegations SET status='queued_outbox', revision=revision+1, updated_at=? WHERE id=?",
+        (stamp, delegation_id),
+    )
+    _enqueue_outbox(
+        db,
+        row["org_id"],
+        delegation_id,
+        "a2a.delegation.create",
+        {
+            "delegation_id": delegation_id,
+            "shared_line_id": row["shared_line_id"],
+            "goal_id": row["goal_id"],
+            "goal_node_id": row["goal_node_id"],
+            "target_member_id": row["peer_member_id"],
+            "target_capability_slug": row["target_capability_slug"],
+            "title": row["title"],
+            "brief": row["brief"],
+            "criteria": row["criteria"],
+            "due": row["due"],
+        },
+    )
+    return _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (delegation_id,))))
+
+
+def receive_inbound_delegation(db, org_id: str, envelope: dict[str, Any]) -> dict[str, Any] | None:
+    """Persist an inbound delegation in `pending_accept` (NEVER auto-creates local task)."""
+    payload = envelope.get("payload") if isinstance(envelope.get("payload"), dict) else {}
+    deleg_id = str(payload.get("delegation_id") or "").strip()
+    if not deleg_id:
+        return None
+    existing = db.execute("SELECT * FROM team_delegations WHERE id=?", (deleg_id,)).fetchone()
+    if existing:
+        return _hydrate_delegation_row(dict(existing))
+
+    shared_line_id = str(payload.get("shared_line_id") or "").strip()
+    bound_line = db.execute(
+        "SELECT id FROM lines WHERE org_id=? AND shared_line_id=? AND share_scope='org_shared' LIMIT 1",
+        (org_id, shared_line_id),
+    ).fetchone()
+    local_line_id = str(bound_line["id"]) if bound_line else ""
+    stamp = now()
+    db.execute(
+        """INSERT INTO team_delegations(
+             id, org_id, direction, local_line_id, shared_line_id, goal_id, goal_node_id,
+             local_task_id, source_task_id, peer_member_id, peer_display_name, target_capability_slug,
+             title, brief, criteria, due, delivery_summary, reject_reason, status, revision, deadline_at, created_at, updated_at
+           ) VALUES(?, ?, 'inbound', ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, '', '', 'pending_accept', 1, ?, ?, ?)""",
+        (
+            deleg_id,
+            org_id,
+            local_line_id,
+            shared_line_id,
+            str(payload.get("goal_id") or "")[:64],
+            str(payload.get("goal_node_id") or "")[:64],
+            str(payload.get("from_member_id") or "")[:64],
+            str(payload.get("from_member_name") or "同事")[:80],
+            str(payload.get("target_capability_slug") or "")[:64],
+            str(payload.get("title") or "跨人委派任务")[:160],
+            str(payload.get("brief") or "")[:2400],
+            str(payload.get("criteria") or "")[:800],
+            str(payload.get("due") or "")[:32],
+            int(payload.get("deadline_at") or 0),
+            stamp,
+            stamp,
+        ),
+    )
+    return _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (deleg_id,))))
+
+
+def accept_inbound_delegation(
+    db,
+    delegation_id: str,
+    *,
+    revision: int | None = None,
+    local_line_id: str = "",
+) -> dict[str, Any]:
+    """Human-confirmed acceptance of an inbound delegation -> idempotently creates local task."""
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='inbound'", (delegation_id,)))
+    if revision is not None and int(revision) != int(row["revision"]):
+        raise Problem("该委派已在其他终端更新，请刷新后重试", 409)
+    if row["status"] in ("accepted", "running", "waiting_review", "completed") and row.get("local_task_id"):
+        return _hydrate_delegation_row(row)
+    if row["status"] in TERMINAL_DELEGATION_STATUSES:
+        raise Problem("该委派已结束，无法接单", 409)
+
+    target_line = str(local_line_id or row.get("local_line_id") or "").strip()
+    if not target_line:
+        bound = db.execute(
+            "SELECT id FROM lines WHERE org_id=? AND shared_line_id=? AND share_scope='org_shared' LIMIT 1",
+            (row["org_id"], row["shared_line_id"]),
+        ).fetchone()
+        target_line = str(bound["id"]) if bound else "personal"
+    if not db.execute("SELECT 1 FROM lines WHERE id=?", (target_line,)).fetchone():
+        target_line = "personal"
+
+    ext_key = f"deleg:{delegation_id}"
+    existing_cand = db.execute(
+        "SELECT id FROM candidates WHERE source=? AND external=?",
+        (f"团队委派:{row['peer_display_name'] or '同事'}", ext_key),
+    ).fetchone()
+    if existing_cand:
+        local_tid = str(existing_cand["id"])
+    else:
+        body_parts = [
+            f"【来自同事的跨人任务委派】发起人：{row['peer_display_name'] or '同事'}",
+            f"【任务要求】\n{row['brief'] or row['title']}",
+        ]
+        if row.get("criteria"):
+            body_parts.append(f"【验收口径】\n{row['criteria']}")
+        if row.get("due"):
+            body_parts.append(f"【期望截止】{row['due']}")
+        local_tid = create_candidate(
+            db,
+            {
+                "line": target_line,
+                "title": row["title"][:120],
+                "body": "\n\n".join(body_parts),
+                "criteria": row["criteria"] or "完成委派交付并给出脱敏摘要",
+                "flow": "auto",
+                "agent": "auto",
+                "reviewer": "auto",
+            },
+            source=f"团队委派:{row['peer_display_name'] or '同事'}",
+            external=ext_key,
+        )
+        confirm(db, [{"id": local_tid, "version": 1}])
+
+    stamp = now()
+    db.execute(
+        """UPDATE team_delegations
+           SET status='accepted', local_line_id=?, local_task_id=?, revision=revision+1, updated_at=?
+           WHERE id=?""",
+        (target_line, local_tid, stamp, delegation_id),
+    )
+    _enqueue_outbox(
+        db,
+        row["org_id"],
+        delegation_id,
+        "a2a.delegation.respond",
+        {"action": "accept", "via": "veeco"},
+    )
+    return _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (delegation_id,))))
+
+
+def reject_inbound_delegation(
+    db,
+    delegation_id: str,
+    *,
+    reason: str = "",
+    revision: int | None = None,
+) -> dict[str, Any]:
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='inbound'", (delegation_id,)))
+    if revision is not None and int(revision) != int(row["revision"]):
+        raise Problem("该委派已在其他终端更新，请刷新后重试", 409)
+    if row["status"] in TERMINAL_DELEGATION_STATUSES:
+        return _hydrate_delegation_row(row)
+    clean_reason, _, _ = team_sanitizer.sanitize_text(reason or "暂无法承接该委派，建议改派或沟通", limit=600)
+    stamp = now()
+    db.execute(
+        "UPDATE team_delegations SET status='rejected', reject_reason=?, revision=revision+1, updated_at=? WHERE id=?",
+        (clean_reason, stamp, delegation_id),
+    )
+    _enqueue_outbox(
+        db,
+        row["org_id"],
+        delegation_id,
+        "a2a.delegation.respond",
+        {"action": "reject", "reason": clean_reason, "via": "veeco"},
+    )
+    return _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (delegation_id,))))
+
+
+def deliver_inbound_delegation(
+    db,
+    delegation_id: str,
+    *,
+    delivery_summary: str = "",
+    revision: int | None = None,
+) -> dict[str, Any]:
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='inbound'", (delegation_id,)))
+    if revision is not None and int(revision) != int(row["revision"]):
+        raise Problem("该委派已在其他终端更新，请刷新后重试", 409)
+    if row["status"] in TERMINAL_DELEGATION_STATUSES:
+        return _hydrate_delegation_row(row)
+    summary_raw = str(delivery_summary or row.get("delivery_summary") or "").strip()
+    if not summary_raw and row.get("local_task_id"):
+        deliv = db.execute("SELECT body FROM deliveries WHERE task=?", (row["local_task_id"],)).fetchone()
+        if deliv and deliv["body"]:
+            summary_raw = str(deliv["body"])[:1200]
+    clean_summary, _, _ = team_sanitizer.sanitize_text(summary_raw or "已完成委派任务并提交脱敏交付摘要", limit=1800)
+    stamp = now()
+    db.execute(
+        "UPDATE team_delegations SET status='waiting_review', delivery_summary=?, revision=revision+1, updated_at=? WHERE id=?",
+        (clean_summary, stamp, delegation_id),
+    )
+    _enqueue_outbox(
+        db,
+        row["org_id"],
+        delegation_id,
+        "a2a.delegation.respond",
+        {"action": "deliver", "delivery_summary": clean_summary, "via": "veeco"},
+    )
+    return _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (delegation_id,))))
+
+
+def verify_outbound_delegation(
+    db,
+    delegation_id: str,
+    *,
+    decision: str = "complete",
+    note: str = "",
+    revision: int | None = None,
+) -> dict[str, Any]:
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='outbound'", (delegation_id,)))
+    if revision is not None and int(revision) != int(row["revision"]):
+        raise Problem("该委派已在其他终端更新，请刷新后重试", 409)
+    clean_dec = "revision" if str(decision or "").strip().lower() in ("revision", "reject", "rework") else "complete"
+    if row["status"] in TERMINAL_DELEGATION_STATUSES:
+        return _hydrate_delegation_row(row)
+    stamp = now()
+    if clean_dec == "complete":
+        summary = str(note or row.get("delivery_summary") or "已验收通过").strip()[:1800]
+        db.execute(
+            "UPDATE team_delegations SET status='completed', delivery_summary=?, revision=revision+1, updated_at=? WHERE id=?",
+            (summary, stamp, delegation_id),
+        )
+        _enqueue_outbox(
+            db,
+            row["org_id"],
+            delegation_id,
+            "a2a.delegation.respond",
+            {"action": "complete", "delivery_summary": summary, "via": "veeco"},
+        )
+    else:
+        clean_note, _, _ = team_sanitizer.sanitize_text(note or "请按验收口径补充完善后再提交", limit=600)
+        db.execute(
+            "UPDATE team_delegations SET status='running', reject_reason=?, revision=revision+1, updated_at=? WHERE id=?",
+            (clean_note, stamp, delegation_id),
+        )
+        _enqueue_outbox(
+            db,
+            row["org_id"],
+            delegation_id,
+            "a2a.delegation.respond",
+            {"action": "revision", "note": clean_note, "via": "veeco"},
+        )
+    updated = _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (delegation_id,))))
+    if updated.get("goal_id"):
+        try:
+            from . import goals_plans
+            goals_plans.on_goal_delegation_updated(db, updated)
+        except Exception:
+            pass
+    return updated
+
+
+def cancel_outbound_delegation(db, delegation_id: str, *, reason: str = "", revision: int | None = None) -> dict[str, Any]:
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='outbound'", (delegation_id,)))
+    if revision is not None and int(revision) != int(row["revision"]):
+        raise Problem("该委派已在其他终端更新，请刷新后重试", 409)
+    if row["status"] in TERMINAL_DELEGATION_STATUSES:
+        return _hydrate_delegation_row(row)
+    clean_reason = str(reason or "发起方已撤回委派").strip()[:400]
+    stamp = now()
+    was_sent = row["status"] != "draft_confirm"
+    db.execute(
+        "UPDATE team_delegations SET status='canceled', reject_reason=?, revision=revision+1, updated_at=? WHERE id=?",
+        (clean_reason, stamp, delegation_id),
+    )
+    if was_sent:
+        _enqueue_outbox(
+            db,
+            row["org_id"],
+            delegation_id,
+            "a2a.delegation.respond",
+            {"action": "cancel", "reason": clean_reason, "via": "veeco"},
+        )
+    updated = _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (delegation_id,))))
+    if updated.get("goal_id"):
+        try:
+            from . import goals_plans
+            goals_plans.on_goal_delegation_updated(db, updated)
+        except Exception:
+            pass
+    return updated
+
+
+def nudge_outbound_delegation(db, delegation_id: str, *, message: str = "") -> dict[str, Any]:
+    row = dict(one(db, "SELECT * FROM team_delegations WHERE id=? AND direction='outbound'", (delegation_id,)))
+    if row["status"] in TERMINAL_DELEGATION_STATUSES:
+        raise Problem("该委派已结束，无需催办", 409)
+    clean_msg, _, _ = team_sanitizer.sanitize_text(message or f"辛苦看下「{row['title']}」的最新进展～", limit=600)
+    _enqueue_outbox(
+        db,
+        row["org_id"],
+        delegation_id,
+        "a2a.delegation.nudge",
+        {"message": clean_msg},
+    )
+    return _hydrate_delegation_row(row)
+
+
+def on_delegated_task_finished(db, tid: str) -> None:
+    """When a locally accepted inbound delegation task finishes, prepare a sanitized delivery draft."""
+    row = db.execute(
+        "SELECT * FROM team_delegations WHERE direction='inbound' AND local_task_id=? AND status IN ('accepted','running') LIMIT 1",
+        (tid,),
+    ).fetchone()
+    if not row:
+        return
+    deliv = db.execute("SELECT body FROM deliveries WHERE task=?", (tid,)).fetchone()
+    raw_excerpt = str(deliv["body"] if deliv else "")[:1200]
+    clean_summary, _, _ = team_sanitizer.sanitize_text(raw_excerpt or "本地任务已完成，待确认提交交付摘要", limit=1200)
+    stamp = now()
+    db.execute(
+        "UPDATE team_delegations SET status='running', delivery_summary=?, revision=revision+1, updated_at=? WHERE id=?",
+        (clean_summary, stamp, row["id"]),
+    )
+    _enqueue_outbox(
+        db,
+        row["org_id"],
+        row["id"],
+        "a2a.delegation.respond",
+        {"action": "progress", "progress": 80, "note": "本地执行已完成，正在整理脱敏交付摘要", "via": "veeco"},
+    )
+
+
+def apply_remote_delegation_event(db, org_id: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    deleg_id = str(payload.get("delegation_id") or "").strip()
+    if not deleg_id:
+        return {"applied": False}
+    row = db.execute("SELECT * FROM team_delegations WHERE id=? AND org_id=?", (deleg_id, org_id)).fetchone()
+    if not row:
+        return {"applied": False}
+    cur = dict(row)
+    stamp = now()
+
+    if event_type == "a2a.delegation.nudge":
+        if cur.get("local_task_id"):
+            try:
+                event(db, cur["local_task_id"], "material", f"【来自发起方 {payload.get('from_member_name') or '同事'} 的进度提醒】{payload.get('message') or ''}")
+            except Exception:
+                pass
+        return {"applied": True, "delegation": _hydrate_delegation_row(cur)}
+
+    next_status = str(payload.get("status") or cur["status"]).strip().lower()
+    delivery_summary = str(payload.get("delivery_summary") or cur.get("delivery_summary") or "")[:2000]
+    reject_reason = str(payload.get("reject_reason") or cur.get("reject_reason") or "")[:800]
+    db.execute(
+        """UPDATE team_delegations
+           SET status=?, delivery_summary=?, reject_reason=?, revision=revision+1, updated_at=?
+           WHERE id=?""",
+        (next_status, delivery_summary, reject_reason, stamp, deleg_id),
+    )
+    updated = _hydrate_delegation_row(dict(one(db, "SELECT * FROM team_delegations WHERE id=?", (deleg_id,))))
+    woke_task = False
+    if cur["direction"] == "outbound" and updated.get("goal_id"):
+        try:
+            from . import goals_plans
+            res = goals_plans.on_goal_delegation_updated(
+                db,
+                updated,
+                actor_name=str(payload.get("actor_name") or cur.get("peer_display_name") or "协作方"),
+                via=str(payload.get("via") or "veeco"),
+                note=str(payload.get("note") or ""),
+            )
+            woke_task = bool(res and res.get("dispatched_task_id"))
+        except Exception:
+            pass
+    return {"applied": True, "delegation": updated, "woke_task": woke_task}
+
+
+def list_pending_inbound_delegations(db, *, limit: int = 30) -> list[dict[str, Any]]:
+    items = rows(
+        db,
+        """SELECT d.*, o.name AS org_name
+           FROM team_delegations d
+           JOIN team_orgs o ON o.org_id = d.org_id
+           WHERE d.direction='inbound' AND d.status IN ('pending_accept', 'accepted', 'running')
+           ORDER BY CASE d.status WHEN 'pending_accept' THEN 0 ELSE 1 END, d.updated_at DESC
+           LIMIT ?""",
+        (limit,),
+    )
+    return [_hydrate_delegation_row(r) for r in items]
+
+
+def list_outbound_delegations(db, *, limit: int = 40) -> list[dict[str, Any]]:
+    items = rows(
+        db,
+        """SELECT d.*, o.name AS org_name
+           FROM team_delegations d
+           JOIN team_orgs o ON o.org_id = d.org_id
+           WHERE d.direction='outbound'
+           ORDER BY d.updated_at DESC
+           LIMIT ?""",
+        (limit,),
+    )
+    return [_hydrate_delegation_row(r) for r in items]
+
+
 def list_pending_inbound(db, *, limit: int = 30) -> list[dict[str, Any]]:
     items = rows(
         db,
@@ -1297,8 +1890,11 @@ def snapshot_summary(db) -> dict[str, Any]:
             "orgs": [],
             "pending_inbound": [],
             "pending_drafts": [],
+            "pending_delegations": [],
+            "outbound_delegations": [],
             "pending_count": 0,
             "line_bindings": {},
+            "directories": {},
         }
     inbound = list_pending_inbound(db, limit=25)
     drafts = [
@@ -1312,6 +1908,11 @@ def snapshot_summary(db) -> dict[str, Any]:
                ORDER BY i.created_at DESC LIMIT 20""",
         )
     ]
+    pending_delegations = list_pending_inbound_delegations(db, limit=25)
+    outbound_delegations = list_outbound_delegations(db, limit=30)
+    directories: dict[str, dict[str, Any]] = {}
+    for o in orgs:
+        directories[o["org_id"]] = list_directory(db, o["org_id"])
     line_bindings: dict[str, dict[str, Any]] = {}
     for lr in rows(db, "SELECT id, org_id, shared_line_id, share_scope FROM lines WHERE share_scope='org_shared'"):
         line_bindings[lr["id"]] = {
@@ -1319,13 +1920,18 @@ def snapshot_summary(db) -> dict[str, Any]:
             "shared_line_id": lr["shared_line_id"],
             "share_scope": lr["share_scope"],
         }
+    waiting_verify_cnt = sum(1 for d in outbound_delegations if d.get("status") == "waiting_review")
+    pending_accept_cnt = sum(1 for d in pending_delegations if d.get("status") == "pending_accept")
     return {
         "enabled": True,
         "orgs": orgs,
         "pending_inbound": inbound,
         "pending_drafts": drafts,
-        "pending_count": len(inbound) + len(drafts),
+        "pending_delegations": pending_delegations,
+        "outbound_delegations": outbound_delegations,
+        "pending_count": len(inbound) + len(drafts) + pending_accept_cnt + waiting_verify_cnt,
         "line_bindings": line_bindings,
+        "directories": directories,
     }
 
 
@@ -1364,5 +1970,7 @@ def overview(db, store_root: Path | None = None) -> dict[str, Any]:
             )
         ],
         "outbound": list_outbound_inquiries(db, limit=40),
+        "inbound_delegations": list_pending_inbound_delegations(db, limit=40),
+        "outbound_delegations": list_outbound_delegations(db, limit=40),
         "outbox_pending": int(outbox_pending or 0),
     }

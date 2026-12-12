@@ -103,15 +103,22 @@ def main() -> None:
                         "label": "Antigravity",
                         "kind": "cli",
                         "supported": True,
-                        "status": "ok",
+                        "status": "exhausted",
                         "plan": "",
-                        "summary_text": "54%",
-                        "min_remaining_pct": 54,
+                        "summary_text": "0%",
+                        "min_remaining_pct": 0,
                         "groups": [
                             {
-                                "name": "Gemini Models",
-                                "windows": [{"id": "agy:weekly", "label": "周限额", "remaining_pct": 54, "used_pct": 46}],
+                                "name": name,
+                                "windows": [
+                                    {"label": "周限额", "short_label": "周", "remaining_pct": week},
+                                    {"label": "5h 限额", "short_label": "5h", "remaining_pct": short},
+                                ],
                             }
+                            for name, week, short in [
+                                ("Claude and GPT models", 35, 0),
+                                ("Gemini Models", 39, 93),
+                            ]
                         ],
                         "credits": None,
                         "manage_url": "",
@@ -132,6 +139,8 @@ def main() -> None:
                 {"id": "gemini-4-neon-xhigh", "label": "Gemini 4 Neon (XHigh)"},
                 {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
                 {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
+                {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
+                {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
                 {"id": "gemini-4-carbon-high", "label": "Gemini 4 Carbon (High)"},
                 {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
                 {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
@@ -168,7 +177,7 @@ def main() -> None:
                   }
                   document.documentElement.dataset.theme = 'dark';
                 }""")
-                page.locator('.sb-newchat[data-cmd="newthread"]').click()
+                page.evaluate("() => command('newthread')")
                 page.locator('[data-picker-trigger="agentExecAgent"]').wait_for(state="visible")
 
                 # 1. Open cascade BEFORE selecting Antigravity -> select Antigravity / Gemini 4 Neon / 高
@@ -221,6 +230,21 @@ def main() -> None:
                     codexQuotaGapToDrill: (cr && cdr) ? (cdr.left - cr.right) : -1,
                   };
                 }""")
+                assert pop.locator('[data-value="antigravity"] .ap-opt-quota').inner_text() == "39%"
+                assert pop.locator('.ap-cascade-usage-btn .ap-opt-quota').inner_text() == "周 39% · 5h 93%"
+                assert not page.locator('[data-picker-trigger="agentExecAgent"] .ap-quota-alert-dot').count()
+                for model, summary in [
+                    ("gemini-pro-orchestrator-neon", "39%"),
+                    ("orchestrator-neon-high-preview", "39%"),
+                    ("claude-opus-5-5-high", "0%"),
+                    ("gpt-5", "0%"),
+                    ("unknown", ""),
+                ]:
+                    quota = page.evaluate("""model => {
+                      const view = effectiveQuotaView(getAgentQuota('antigravity'), model);
+                      return [view.summary, quotaLowAlertFor('antigravity', model)?.level || ''];
+                    }""", model)
+                    assert quota == [summary, "exhausted" if summary == "0%" else ""], (model, quota)
                 assert agy_row_info and agy_row_info["selected"], agy_row_info
                 assert agy_row_info["titleText"] == "Antigravity", agy_row_info
                 assert agy_row_info["badges"] == [], agy_row_info
@@ -254,6 +278,27 @@ def main() -> None:
                 assert l2_l3_info["checkCount"] == 0, l2_l3_info
                 assert l2_l3_info["effortLabels"] == ["低", "中", "高", "超高"], l2_l3_info
                 assert l2_l3_info["l3PanelCount"] == 0, l2_l3_info
+
+                # Switch groups with the menu open. Both badges and the trigger must update.
+                for model_label, badge, detail, exhausted in [
+                    ("Claude Opus 5.5", "0%", "周 35% · 5h 0%", True),
+                    ("Orchestrator (Neon)", "39%", "周 39% · 5h 93%", False),
+                ]:
+                    pop.get_by_role("menuitemradio", name=model_label, exact=True).click()
+                    left = pop.locator('[data-value="antigravity"] .ap-opt-quota')
+                    right = pop.locator('.ap-cascade-usage-btn .ap-opt-quota')
+                    assert left.inner_text() == badge and right.inner_text() == detail
+                    assert ("is-exhausted" in left.get_attribute("class")) == exhausted
+                    assert bool(page.locator('[data-picker-trigger="agentExecAgent"] .ap-quota-alert-dot').count()) == exhausted
+                panels = pop.locator(".ap-cascade-panel").all()
+                boxes = [panel.bounding_box() for panel in panels]
+                left = min(box["x"] for box in boxes)
+                top = min(box["y"] for box in boxes)
+                page.screenshot(path=str(out_dir / "antigravity-quota.png"), clip={
+                    "x": left, "y": top,
+                    "width": max(box["x"] + box["width"] for box in boxes) - left,
+                    "height": max(box["y"] + box["height"] for box in boxes) - top,
+                })
 
                 # Hover Codex while Antigravity stays selected -> verify selected vs hover/expanded distinction!
                 pop.locator('.ap-cascade-l1-opt[data-value="codex"]').hover()
@@ -329,6 +374,7 @@ def main() -> None:
                 mpop.wait_for(state="visible")
                 mob.wait_for_timeout(160)
                 mob_agy_title = mpop.locator('.ap-cascade-l1-opt[data-value="antigravity"] .ap-opt-title').inner_text().strip()
+                assert mpop.locator('[data-value="antigravity"] .ap-opt-quota').inner_text() == "39%"
                 assert mob_agy_title == "Antigravity", mob_agy_title
                 assert mpop.locator('.ap-opt-check').count() == 0
                 assert mob.evaluate("() => document.documentElement.scrollWidth - window.innerWidth") <= 0

@@ -50,11 +50,11 @@ def main() -> None:
             # Seed an older unassociated agent thread (exact repro of the bug!)
             db.execute(
                 "INSERT INTO agent_threads(id,line,title,model,created,updated) VALUES(?,?,?,?,?,?)",
-                ("th-old-unlinked", "", "我希望接入这个下面的所有文档 https://example.feishu.cn/wiki/demo", "deepseek-chat", ts - 86400 * 3, ts - 86400 * 3),
+                ("th-old-unlinked", "", "我希望接入这个下面的所有文档 https://pixripple.feishu.cn/wiki/demo", "deepseek-chat", ts - 86400 * 3, ts - 86400 * 3),
             )
             db.execute(
                 "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
-                (uid(), "th-old-unlinked", "user", "我希望接入这个下面的所有文档 https://example.feishu.cn/wiki/demo", "user", "", "[]", "[]", ts - 86400 * 3),
+                (uid(), "th-old-unlinked", "user", "我希望接入这个下面的所有文档 https://pixripple.feishu.cn/wiki/demo", "user", "", "[]", "[]", ts - 86400 * 3),
             )
             db.execute(
                 "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",

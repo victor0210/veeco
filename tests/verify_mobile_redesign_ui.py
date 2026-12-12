@@ -170,13 +170,14 @@ def main():
                     assert metrics["scrollWidth"] <= metrics["innerWidth"] + 1, f"{label} overflow: {metrics}"
                     assert metrics["visibleBareSelects"] == 0, f"{label} bare select: {metrics}"
 
-                # Verify 4-tab bar + legacy #mobileNav hidden
+                # Verify Scheme A 3-tab bar (看板 / Bot / 工作台) + legacy #mobileNav hidden
                 assert not page.locator("#mobileNav").is_visible()
                 assert page.locator("#mobileTabbarHost.mc-tabbar").is_visible()
-                assert page.locator("#mobileTabbarHost .mc-tab-btn").count() == 4
+                assert page.locator("#mobileTabbarHost .mc-tab-btn").count() == 3
                 assert page.locator("#mobileTabbarHost .mc-tab-badge").inner_text().strip() == "4"
 
-                # Verify Action Deck includes workflow gate, agent_question, blocked, candidate
+                # Verify 4-segment Board (待拍板 / 推进中 / 新交付 / 目标树) & Action Deck
+                assert page.locator(".mc-board-segs .mc-filter-pill").count() == 4
                 assert page.locator(".mc-action-deck").is_visible()
                 assert page.locator(".mc-action-card", has_text="外发日报审批流").is_visible()
                 assert page.locator(".mc-action-card", has_text="确认海外落地页首屏主标").is_visible()
@@ -184,52 +185,69 @@ def main():
                 assert_mobile_invariants("mhome-light")
                 page.screenshot(path=str(shot_dir / "mobile_home_light.png"))
 
-                # Test attention filter includes workflow gate in feed rows
+                # Test attention filter includes workflow gate in feed rows & approve gate from Action Deck
                 page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="attention"]').click()
                 assert page.locator('.mc-feed-row', has_text="外发日报审批流").is_visible()
-
-                # Switch back to all, approve workflow gate right from Action Deck
-                page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="all"]').click()
                 page.locator('.mc-action-card', has_text="外发日报审批流").locator('[data-cmd="todowfgateapprove"]').click()
                 page.locator('.mc-action-card', has_text="外发日报审批流").wait_for(state="detached", timeout=6000)
 
-                # Tab 3: Deliveries
-                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="mdeliveries"]').click()
-                page.locator(".mc-deliveries-page").wait_for(state="visible")
-                assert page.locator(".mc-deliv-card", has_text="Q4 竞品调研与功能矩阵报告").is_visible()
+                # Board Segment 3: Inline Deliveries & Quick Ack
+                page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="deliveries"]').click()
+                page.locator(".mc-deliv-card", has_text="Q4 竞品调研与功能矩阵报告").wait_for(state="visible")
                 assert_mobile_invariants("mdeliveries-light")
                 page.screenshot(path=str(shot_dir / "mobile_deliveries_light.png"))
 
-                # Quick ack delivery
                 page.locator('.mc-deliv-card [data-cmd="mackdelivery"]').first.click()
-                page.locator('.mc-deliv-card', has_text="已验收").first.wait_for(state="visible", timeout=6000)
+                page.locator('.mc-deliv-card .mc-deliv-foot').first.wait_for(state="detached", timeout=6000)
+                page.locator('.mc-deliv-card .mc-row-tag').first.wait_for(state="visible", timeout=6000)
 
-                # Tab 4: Terminal & Tools (Light)
+                # Board Segment 4: Goal Tree
+                page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="goals"]').click()
+                assert_mobile_invariants("mgoals-light")
+
+                # Tab 3: Workbench & Embedded Quick Settings (Light -> Dark)
                 page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="mterminal"]').click()
                 page.locator(".mc-terminal-page").wait_for(state="visible")
                 assert page.locator(".mc-term-hero", has_text="veeco-demo.tail1234.ts.net").is_visible()
                 assert page.locator(".mc-term-hero", has_text=fp[:16]).is_visible()
-                assert page.locator(".mc-tool-grid .mc-tool-tile").count() == 10
+                assert page.locator(".mc-tool-grid .mc-tool-tile").count() == 4
+                assert page.locator(".mc-quick-settings-card").is_visible()
                 assert_mobile_invariants("mterminal-light")
                 page.screenshot(path=str(shot_dir / "mobile_terminal_light.png"))
 
-                # Toggle Dark theme on Terminal tab & check Home dark
-                page.locator('.mc-terminal-page [data-cmd="toggletheme"]').click()
+                # Toggle Dark theme via embedded Quick Settings segmented switcher
+                page.locator('.mc-quick-settings-card [data-cmd="settheme"][data-key="dark"]').click()
                 assert page.evaluate("document.documentElement.dataset.theme") == "dark"
                 assert_mobile_invariants("mterminal-dark")
                 page.screenshot(path=str(shot_dir / "mobile_terminal_dark.png"))
 
                 page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="mhome"]').click()
                 page.locator(".mc-home-page").wait_for(state="visible")
+                page.locator('.mc-filter-pill[data-cmd="mhomefilter"][data-key="attention"]').click()
                 assert_mobile_invariants("mhome-dark")
                 page.screenshot(path=str(shot_dir / "mobile_home_dark.png"))
 
-                # Tab 2: Agent Chat
-                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="page"][data-key="agent"]').click()
-                page.locator(".agent-workspace").wait_for(state="visible")
+                # Tab 2: Grok Full-Screen Bot (Zero Left Rail, Auto-Hidden Bottom Tabbar, >=220px Input, '+' Engine Menu)
+                page.locator('#mobileTabbarHost .mc-tab-btn[data-cmd="page"][data-key="bot"]').click()
+                page.locator(".bot-grok-topbar").wait_for(state="visible")
+                assert not page.locator("#mobileTabbarHost").is_visible(), "Bottom Tabbar must auto-hide in full-screen Grok Bot mode"
+                assert page.locator(".bot-group-rail").count() == 0, "Mobile Bot must have zero left rail"
+                inp_w = page.evaluate("Math.round(document.getElementById('agentInput').getBoundingClientRect().width)")
+                assert inp_w >= 220, f"Expected spacious Grok composer input width >= 220px, got {inp_w}px"
+                assert_mobile_invariants("bot-grok-dark")
+                page.screenshot(path=str(shot_dir / "mobile_bot_grok_dark.png"))
+
+                # Open Multi-Bot Switcher Sheet & '+' Menu, then tap '<' back to Board
+                page.locator(".bot-grok-hero-btn").click()
+                page.locator(".bot-mob-sheet").wait_for(state="visible")
+                page.locator(".bot-mob-sheet-backdrop").click(position={"x": 20, "y": 40})
+                page.locator(".bot-mob-sheet").wait_for(state="detached")
+                page.locator("#agentForm .bot-pill-plus-btn").click()
+                page.locator('#apAgentPlusMenu [data-cmd="botmobexecpicker"]').wait_for(state="visible")
+                page.evaluate("() => closeAgentPlusMenu()")
+                page.locator('.bot-grok-topbar [data-cmd="mhome"]').click()
+                page.locator(".mc-home-page").wait_for(state="visible")
                 assert page.locator("#mobileTabbarHost.mc-tabbar").is_visible()
-                assert_mobile_invariants("agent-dark")
-                page.screenshot(path=str(shot_dir / "mobile_agent_dark.png"))
 
                 # Test QR encoder for long dual-channel URI (Version 9-12)
                 qr_ok = page.evaluate(
@@ -246,6 +264,8 @@ def main():
                 dctx, dpage = open_paired_page(1440, 900, "desk-connect-test")
                 d_errs = []
                 dpage.on("pageerror", lambda e: d_errs.append(str(e)))
+                dpage.locator("#settingsTriggerBtn").wait_for(state="visible", timeout=10000)
+                dpage.locator("#settingsTriggerBtn").click()
                 dpage.locator('[data-cmd="connectmobile"]:visible').first.wait_for(state="visible", timeout=10000)
                 dpage.locator('[data-cmd="connectmobile"]:visible').first.click()
                 dpage.locator('#mobilePairQrCanvas').wait_for(state="visible", timeout=8000)

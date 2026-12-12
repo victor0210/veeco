@@ -81,6 +81,13 @@
         else if (Array.isArray(data.candidates) && data.candidates.some(c => c && c.id === cleanId)) resolvedKind = 'candidate';
       }
       resolvedKind = resolvedKind || 'task';
+      if (typeof clearTaskIslandFlash === 'function') {
+        clearTaskIslandFlash(false);
+      }
+      if (typeof openTaskInBotWorkspace === 'function') {
+        const openedInBot = await openTaskInBotWorkspace(resolvedKind, cleanId, { traceReason: 'nativeNavigateTask' });
+        if (openedInBot) return;
+      }
       if (typeof markNotchAttentionSeen === 'function') {
         markNotchAttentionSeen([{ kind: resolvedKind, id: cleanId }], { force: true });
       }

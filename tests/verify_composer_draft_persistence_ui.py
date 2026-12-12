@@ -76,7 +76,7 @@ def run() -> None:
                 providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
                 providers.update_onboarding_state(db, store.root, {"completed": True, "line": "personal"}, local_desktop=True)
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('personal', 'veeco')")
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('proj-b', 'demo-core')")
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('proj-b', 'vmeg-core')")
 
                 ts0 = now() - 600
                 # 1. Running task A in project 'personal'

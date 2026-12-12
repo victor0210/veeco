@@ -24,4 +24,4 @@
   - `PYTHONPATH=. python3 tests/verify_work_tracks_ui.py`：Playwright 桌面亮/暗与 `390×844` 移动端真图验证通过（零裸 `<select>`、零内联 `style`、无横向溢出）。
   - `bash scripts/verify.sh --ci`：全仓卫生/白名单/语法检查、5 组 Node 测试（35 项）与 376 项 Python 单元测试全绿通过。
 - **真机 / 常驻服务实测**：
-  - `127.0.0.1:8765/health` 返回 `{"ok":true,...}`，静态文件直接提供最新磁盘版本；只读 `PRAGMA integrity_check = ok`；SQLite 现场未关闭 `work_tracks` 跨 `veeco`、`demo-ops`、`demo-core` 三线与左侧栏口径一致。
+  - `127.0.0.1:8765/health` 返回 `{"ok":true,...}`，静态文件直接提供最新磁盘版本；只读 `PRAGMA integrity_check = ok`；SQLite 现场未关闭 `work_tracks` 跨 `veeco`、`vmeg-tkp`、`vmeg-core` 三线与左侧栏口径一致。

@@ -274,6 +274,7 @@ class _CodexAppServerClient:
         self._req_id = 0
         self._initialized = False
         self._last_used = time.monotonic()
+        self._loaded_threads: set[str] = set()
 
     def is_alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None and self._initialized
@@ -283,6 +284,7 @@ class _CodexAppServerClient:
 
     def close(self) -> None:
         self._initialized = False
+        self._loaded_threads.clear()
         proc = self.proc
         self.proc = None
         if proc is None:
@@ -497,6 +499,16 @@ class _CodexAppServerClient:
             pass
 
 
+def clear_task_thread(tid: str) -> None:
+    """Drop any cached in-memory thread reference for a task (called on delete/compact)."""
+    clean = str(tid or "").strip()
+    if not clean:
+        return
+    with _POOL_LOCK:
+        for c in _POOL.values():
+            c._loaded_threads.discard(clean)
+
+
 def _checkout_client(
     *,
     codex_bin: str,
@@ -505,6 +517,7 @@ def _checkout_client(
     env: dict[str, str],
     tid: str,
     prefer_quick: bool,
+    preferred_thread_id: str = "",
     still_owned: Callable[[], bool] | None = None,
 ) -> tuple[_CodexAppServerClient, str]:
     base_lane = "quick" if prefer_quick else "main"
@@ -519,6 +532,14 @@ def _checkout_client(
             victim = _POOL.pop(k, None)
             if victim is not None:
                 victim.close()
+
+        # Prefer a warm idle client that already holds preferred_thread_id in memory
+        if preferred_thread_id:
+            for k, cand in _POOL.items():
+                if k[0] == codex_bin and k[1] == codex_home and k[3] == full_local:
+                    if preferred_thread_id in cand._loaded_threads and cand.is_alive() and not cand.is_expired():
+                        if cand._turn_lock.acquire(blocking=False):
+                            return cand, cand.lane
 
         client = _POOL.get(primary_key)
         if client is None:
@@ -802,7 +823,11 @@ def run_codex_app_server_turn(
     effort: str = "",
     service_tier: str = "",
     image_paths: list[str] | None = None,
+    fallback_image_paths: list[str] | None = None,
     prefer_quick: bool = False,
+    resume_thread_id: str = "",
+    fallback_prompt: str = "",
+    persist_thread: bool = False,
     still_owned: Callable[[], bool] | None = None,
     idle_timeout: float = 0.0,
     max_wall: float = 0.0,
@@ -816,6 +841,7 @@ def run_codex_app_server_turn(
     t0 = time.monotonic()
     first_mono = 0.0
     abort_ev = threading.Event()
+    clean_resume_tid = str(resume_thread_id or "").strip()
     client, _lane = _checkout_client(
         codex_bin=codex_bin,
         codex_home=codex_home,
@@ -823,6 +849,7 @@ def run_codex_app_server_turn(
         env=env,
         tid=tid,
         prefer_quick=prefer_quick,
+        preferred_thread_id=clean_resume_tid,
         still_owned=still_owned,
     )
     thread_id = ""
@@ -996,60 +1023,106 @@ def run_codex_app_server_turn(
                 if isinstance(it, dict) and it.get("type") == "agentMessage" and it.get("text"):
                     fallback_msg_text = str(it["text"])
 
+    session_resumed = False
     try:
         was_warm, init_ms = client.ensure_started(init_timeout=18.0)
         client._drain_queue()
         # Inject task-specific env vars via shell_environment_policy / cwd context when needed
         t_sess0 = time.monotonic()
-        thread_params: dict[str, Any] = {
-            "cwd": work_dir,
-            "approvalPolicy": "never",
-            "sandbox": "danger-full-access" if full_local else "read-only",
-            "ephemeral": True,
-        }
-        if model:
-            thread_params["model"] = model
-        if service_tier:
-            thread_params["serviceTier"] = service_tier
+        eff_prompt = prompt
+        eff_image_paths = image_paths
 
-        rid_th = client._next_id()
-        client._send({"jsonrpc": "2.0", "id": rid_th, "method": "thread/start", "params": thread_params})
-        resp_th = client._wait_response(rid_th, timeout=15.0, abort_ev=abort_ev, still_owned=still_owned)
-        if "error" in resp_th:
-            err_msg = str((resp_th.get("error") or {}).get("message") or resp_th.get("error"))
-            raise Problem(f"Codex 创建会话失败：{err_msg[:220]}", 502)
-        th_res = resp_th.get("result") if isinstance(resp_th.get("result"), dict) else {}
-        if th_res.get("model"):
-            effective_model = str(th_res["model"])
-        th_obj = th_res.get("thread") if isinstance(th_res.get("thread"), dict) else {}
-        thread_id = str(th_obj.get("id") or "")
+        def _start_fresh_thread() -> str:
+            nonlocal effective_model
+            th_p: dict[str, Any] = {
+                "cwd": work_dir,
+                "approvalPolicy": "never",
+                "sandbox": "danger-full-access" if full_local else "read-only",
+                "ephemeral": not persist_thread,
+            }
+            if model:
+                th_p["model"] = model
+            if service_tier:
+                th_p["serviceTier"] = service_tier
+            rid_s = client._next_id()
+            client._send({"jsonrpc": "2.0", "id": rid_s, "method": "thread/start", "params": th_p})
+            resp_s = client._wait_response(rid_s, timeout=15.0, abort_ev=abort_ev, still_owned=still_owned)
+            if "error" in resp_s:
+                err_m = str((resp_s.get("error") or {}).get("message") or resp_s.get("error"))
+                raise Problem(f"Codex 创建会话失败：{err_m[:220]}", 502)
+            s_res = resp_s.get("result") if isinstance(resp_s.get("result"), dict) else {}
+            if s_res.get("model"):
+                effective_model = str(s_res["model"])
+            s_obj = s_res.get("thread") if isinstance(s_res.get("thread"), dict) else {}
+            new_tid = str(s_obj.get("id") or "")
+            if not new_tid:
+                raise CodexAppServerUnavailableError("thread/start 未返回 thread.id")
+            if persist_thread:
+                client._loaded_threads.add(new_tid)
+            return new_tid
+
+        if clean_resume_tid:
+            if was_warm and clean_resume_tid in client._loaded_threads:
+                thread_id = clean_resume_tid
+                session_resumed = True
+            else:
+                res_p: dict[str, Any] = {
+                    "threadId": clean_resume_tid,
+                    "cwd": work_dir,
+                    "approvalPolicy": "never",
+                    "sandbox": "danger-full-access" if full_local else "read-only",
+                }
+                if model:
+                    res_p["model"] = model
+                if service_tier:
+                    res_p["serviceTier"] = service_tier
+                rid_r = client._next_id()
+                client._send({"jsonrpc": "2.0", "id": rid_r, "method": "thread/resume", "params": res_p})
+                resp_r = client._wait_response(rid_r, timeout=15.0, abort_ev=abort_ev, still_owned=still_owned)
+                if "error" not in resp_r:
+                    r_res = resp_r.get("result") if isinstance(resp_r.get("result"), dict) else {}
+                    if r_res.get("model"):
+                        effective_model = str(r_res["model"])
+                    r_obj = r_res.get("thread") if isinstance(r_res.get("thread"), dict) else {}
+                    thread_id = str(r_obj.get("id") or clean_resume_tid)
+                    client._loaded_threads.add(thread_id)
+                    session_resumed = True
+                else:
+                    client._loaded_threads.discard(clean_resume_tid)
+                    eff_prompt = fallback_prompt or prompt
+                    if fallback_image_paths is not None:
+                        eff_image_paths = fallback_image_paths
+
         if not thread_id:
-            raise CodexAppServerUnavailableError("thread/start 未返回 thread.id")
+            thread_id = _start_fresh_thread()
+            session_resumed = False
         session_new_ms = int((time.monotonic() - t_sess0) * 1000)
 
-        input_items: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        for img_p in image_paths or []:
-            if img_p:
-                input_items.append({"type": "localImage", "path": str(img_p)})
+        def _build_turn_params(active_tid: str, text_prompt: str, img_list: list[str] | None = None) -> dict[str, Any]:
+            in_items: list[dict[str, Any]] = [{"type": "text", "text": text_prompt}]
+            for img_p in img_list or []:
+                if img_p:
+                    in_items.append({"type": "localImage", "path": str(img_p)})
+            tp: dict[str, Any] = {
+                "threadId": active_tid,
+                "cwd": work_dir,
+                "approvalPolicy": "never",
+                "sandboxPolicy": (
+                    {"type": "dangerFullAccess"}
+                    if full_local
+                    else {"type": "readOnly", "networkAccess": False}
+                ),
+                "input": in_items,
+            }
+            if model:
+                tp["model"] = model
+            if effort in ("minimal", "low", "medium", "high", "xhigh"):
+                tp["effort"] = effort
+            if service_tier:
+                tp["serviceTier"] = service_tier
+            return tp
 
-        turn_params: dict[str, Any] = {
-            "threadId": thread_id,
-            "cwd": work_dir,
-            "approvalPolicy": "never",
-            "sandboxPolicy": (
-                {"type": "dangerFullAccess"}
-                if full_local
-                else {"type": "readOnly", "networkAccess": False}
-            ),
-            "input": input_items,
-        }
-        if model:
-            turn_params["model"] = model
-        if effort in ("minimal", "low", "medium", "high", "xhigh"):
-            turn_params["effort"] = effort
-        if service_tier:
-            turn_params["serviceTier"] = service_tier
-
+        turn_params = _build_turn_params(thread_id, eff_prompt, eff_image_paths)
         rid_turn = client._next_id()
         client._send({"jsonrpc": "2.0", "id": rid_turn, "method": "turn/start", "params": turn_params})
         resp_turn = client._wait_response(
@@ -1059,6 +1132,24 @@ def run_codex_app_server_turn(
             still_owned=still_owned,
             on_notification=_on_notif,
         )
+        if "error" in resp_turn and session_resumed:
+            # Transparent fallback if in-memory/persisted thread was evicted server-side
+            client._loaded_threads.discard(thread_id)
+            thread_id = _start_fresh_thread()
+            session_resumed = False
+            eff_prompt = fallback_prompt or prompt
+            if fallback_image_paths is not None:
+                eff_image_paths = fallback_image_paths
+            turn_params = _build_turn_params(thread_id, eff_prompt, eff_image_paths)
+            rid_turn = client._next_id()
+            client._send({"jsonrpc": "2.0", "id": rid_turn, "method": "turn/start", "params": turn_params})
+            resp_turn = client._wait_response(
+                rid_turn,
+                timeout=20.0,
+                abort_ev=abort_ev,
+                still_owned=still_owned,
+                on_notification=_on_notif,
+            )
         if "error" in resp_turn:
             err_msg = str((resp_turn.get("error") or {}).get("message") or resp_turn.get("error"))
             raise Problem(f"Codex 启动回合失败：{err_msg[:220]}", 502)
@@ -1143,6 +1234,8 @@ def run_codex_app_server_turn(
         "text": final_text,
         "model": effective_model,
         "usage": usage_norm,
+        "session_id": thread_id,
+        "session_resumed": session_resumed,
         "ttfo_ms": max(0, ttfo_ms),
         "session_new_ms": session_new_ms,
         "app_server_init_ms": init_ms,

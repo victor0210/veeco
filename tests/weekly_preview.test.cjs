@@ -57,7 +57,7 @@ test('markdown renders local file references as semantic quick-link chips and pr
     '[配置](</Volumes/Work Drive/app.toml>)',
     '[日志](file:///tmp/run.log)',
     '[源码](/workspace/app.py:12:4)',
-    '[server.py](file:///Users/demo/Documents/ChatGPT/apliot/workbench/server.py#L2922-L2929)',
+    '[server.py](file:///Users/humengtao/Documents/ChatGPT/apliot/workbench/server.py#L2922-L2929)',
     '相对路径 `workbench/handoff.py#L10-L40` 与 [设计规范](docs/设计规范.md)',
     '[报告](/api/artifact/demo/preview)',
     '[说明](https://example.com/docs)',
@@ -69,7 +69,7 @@ test('markdown renders local file references as semantic quick-link chips and pr
   assert.match(out,/data-src-path="\/tmp\/run\.log"/);
   assert.match(out,/data-src-path="\/workspace\/app\.py" data-line-start="12" data-line-end="12"/);
   // Deduplicated filename chip with line range
-  assert.match(out,/data-src-path="\/Users\/demo\/Documents\/ChatGPT\/apliot\/workbench\/server\.py" data-line-start="2922" data-line-end="2929"/);
+  assert.match(out,/data-src-path="\/Users\/humengtao\/Documents\/ChatGPT\/apliot\/workbench\/server\.py" data-line-start="2922" data-line-end="2929"/);
   assert.match(out,/<span class="ft-ico is-py"[^>]*>PY<\/span>.*<span class="md-file-ref-name">server\.py<\/span><span class="md-file-ref-loc">:2922-2929<\/span>/);
   assert.doesNotMatch(out,/server\.py <code class="md-inline-code">file:\/\//);
   // Backtick relative path with dir & relative markdown link become quick-link chips
@@ -175,7 +175,7 @@ test('extractResultDigest preserves long headline without truncation and keeps u
     URL,
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/office.js'),'utf8'),officeBox);
-  const longText='**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、Demo）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`。';
+  const longText='**核心结论**：2026-11-30 00:43–00:44 EST 实测 Google 搜索 video translator 前两页共返回 19 条自然结果（0 条 Sponsored 广告），其中第 1 页 9 条、第 2 页 10 条；去重后为 18 个唯一页面/域名（Vidnoz AI 跨页重复），按品类可分为 AI 视频配音/唇形同步（HeyGen、Elai、VMEG）与在线字幕/音轨翻译（HappyScribe、Clideo），完整表已存 `video_translator_google_top2.csv`。';
   const digest=officeBox.extractResultDigest(longText);
   assert.match(digest.headline,/按品类可分为 AI 视频配音/);
   assert.match(digest.headline,/video_translator_google_top2\.csv。$/);
@@ -467,7 +467,7 @@ test('markdown parses CommonMark double-backtick inline code without breaking bo
 
 test('stabilizeStreamingMarkdown suppresses unclosed URL/backtick/bold/table/fence reflow flashes',()=>{
   // 1) Unclosed markdown link URL must not dump raw `(file:///...)`
-  const unclosedLink='已追加至 [产品工程记录.md:2497-2500](file:///Users/demo/Documents/ChatGPT/apliot/docs/产品工程';
+  const unclosedLink='已追加至 [产品工程记录.md:2497-2500](file:///Users/humengtao/Documents/ChatGPT/apliot/docs/产品工程';
   const linkHtml=box.markdown(box.stabilizeStreamingMarkdown(unclosedLink));
   assert.doesNotMatch(linkHtml,/file:\/\/\//);
   assert.match(linkHtml,/产品工程记录\.md:2497-2500/);
@@ -504,7 +504,7 @@ test('markdown renders macOS bundles and launcher scripts as native-open quick c
     '工程：`ios/VeecoMobile/VeecoMobile.xcodeproj`',
     '脚本：`打开iOS工程.command`',
     '应用：`desktop/electron/dist/mac-arm64/Veeco.app`',
-    '绝对链接：[VeecoMobile.xcodeproj](file:///Users/demo/Documents/ChatGPT/apliot/ios/VeecoMobile/VeecoMobile.xcodeproj)',
+    '绝对链接：[VeecoMobile.xcodeproj](file:///Users/humengtao/Documents/ChatGPT/apliot/ios/VeecoMobile/VeecoMobile.xcodeproj)',
     '普通词：`Python.app` 与 `VeecoMobile.xcodeproj`',
   ].join('\n'));
   assert.match(out,/class="md-file-ref is-native-open" data-cmd="ctxpreviewsrc" data-src-path="ios\/VeecoMobile\/VeecoMobile\.xcodeproj" data-native-open="1"/);
@@ -512,7 +512,7 @@ test('markdown renders macOS bundles and launcher scripts as native-open quick c
   assert.match(out,/class="md-file-ref is-native-open" data-cmd="ctxpreviewsrc" data-src-path="打开iOS工程\.command" data-native-open="1"/);
   assert.match(out,/class="md-file-ref is-native-open" data-cmd="ctxpreviewsrc" data-src-path="desktop\/electron\/dist\/mac-arm64\/Veeco\.app" data-native-open="1"/);
   assert.match(out,/<span class="ft-ico is-app"[^>]*>APP<\/span>/);
-  assert.match(out,/data-src-path="\/Users\/demo\/Documents\/ChatGPT\/apliot\/ios\/VeecoMobile\/VeecoMobile\.xcodeproj" data-native-open="1"/);
+  assert.match(out,/data-src-path="\/Users\/humengtao\/Documents\/ChatGPT\/apliot\/ios\/VeecoMobile\/VeecoMobile\.xcodeproj" data-native-open="1"/);
   // Bare Python.app or directory-less .xcodeproj stays inline code (not false link)
   assert.match(out,/<code class="md-inline-code">Python\.app<\/code>/);
   assert.match(out,/<code class="md-inline-code">VeecoMobile\.xcodeproj<\/code>/);

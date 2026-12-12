@@ -1297,18 +1297,18 @@ function extractFn(src, name) {
 
 const ctx = {
   data: {
-    lines: [{ id: 'aaaaaaaaaaaaaaaaaaaaaaaa', name: 'apliot' }],
+    lines: [{ id: '70edacb010c5205a47ab99a3', name: 'apliot' }],
     browser_pool: {
       slot_scope: 'shared',
       slots: [
         { slot: 'shared', port: 9304, running: true, mode: 'embedded_electron', tabs_count: 0, tabs: [] },
-        { slot: 'line_aaaaaaaaaaaaaaaaaaaaaaaa', port: 9306, label: 'apliot 浏览器', running: true, mode: 'headless', tabs_count: 1, tabs: [{ id: 't1', url: 'https://example.com' }] },
+        { slot: 'line_70edacb010c5205a47ab99a3', port: 9306, label: 'apliot 浏览器', running: true, mode: 'headless', tabs_count: 1, tabs: [{ id: 't1', url: 'https://example.com' }] },
       ],
     },
   },
   _apLiveMeta: { slot_scope: 'shared', shared_slot: 'shared', slots: [], line_slots: {} },
   _apLiveTaskCtx: null,
-  line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+  line: '70edacb010c5205a47ab99a3',
   resolveActiveProjectLine: () => ctx.line,
 };
 const bundle = [
@@ -1329,7 +1329,7 @@ const falsePos = ctx.detectBrowserTakeover(
     status: 'blocked',
     reason: '验收结果格式错误，保留上一阶段产物',
     agent: 'antigravity',
-    line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+    line: '70edacb010c5205a47ab99a3',
     steps: [{ output: '调研 chrome headless apliot-browser visible 实时接管方案' }],
   },
   '验收结果格式错误，保留上一阶段产物',
@@ -1342,13 +1342,13 @@ const structured = ctx.detectBrowserTakeover(
   {
     status: 'blocked',
     reason: 'blocked',
-    line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
-    takeover: { slot: 'line_aaaaaaaaaaaaaaaaaaaaaaaa', blocked_url: 'https://www.google.com/sorry/index' },
+    line: '70edacb010c5205a47ab99a3',
+    takeover: { slot: 'line_70edacb010c5205a47ab99a3', blocked_url: 'https://www.google.com/sorry/index' },
   },
   'blocked',
   'antigravity'
 );
-if (!structured || structured.slot !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
+if (!structured || structured.slot !== 'line_70edacb010c5205a47ab99a3') {
   throw new Error('Expected structured line slot, got ' + JSON.stringify(structured));
 }
 
@@ -1356,20 +1356,20 @@ if (!structured || structured.slot !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
 const parsedLine = ctx.detectBrowserTakeover(
   {
     status: 'blocked',
-    reason: '在 line_aaaaaaaaaaaaaaaaaaaaaaaa 触发 reCAPTCHA 人机验证，已立即停止，请完成验证。',
+    reason: '在 line_70edacb010c5205a47ab99a3 触发 reCAPTCHA 人机验证，已立即停止，请完成验证。',
     agent: 'antigravity',
-    line: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+    line: '70edacb010c5205a47ab99a3',
   },
   '',
   'antigravity'
 );
-if (!parsedLine || parsedLine.slot !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
+if (!parsedLine || parsedLine.slot !== 'line_70edacb010c5205a47ab99a3') {
   throw new Error('Expected parsed line slot, got ' + JSON.stringify(parsedLine));
 }
 
 // 4. Right-panel default slot focus: when shared has 0 tabs but active project line slot has real tabs, focus line slot; when shared has real tabs, focus shared
 const pickedLine = ctx.resolveDefaultBrowserSlot();
-if (pickedLine !== 'line_aaaaaaaaaaaaaaaaaaaaaaaa') {
+if (pickedLine !== 'line_70edacb010c5205a47ab99a3') {
   throw new Error('Expected active project line slot focus, got ' + pickedLine);
 }
 ctx.data.browser_pool.slots[0].tabs = [{ id: 's1', url: 'https://github.com' }];
@@ -1387,18 +1387,18 @@ console.log('JS_BROWSER_ASSERTIONS_OK');
     def test_tab_group_preserves_full_line_and_infers_project_line_on_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            full_line = "bbbbbbbbbbbbbbbbbbbbbbbb"
+            full_line = "73ab2236585a577df86e04e8"
             gname = f"antigravity:{full_line}"
-            rec = browser_pool.assign_tab_group("shared", "T-Demo-1", gname, agent="antigravity", root=root)
+            rec = browser_pool.assign_tab_group("shared", "T-VMEG-1", gname, agent="antigravity", root=root)
             self.assertEqual(rec["name"], gname)
             self.assertEqual(rec["line"], full_line)
             self.assertEqual(browser_pool._infer_line_from_group("codex:personal"), "personal")
-            self.assertEqual(browser_pool._infer_line_from_group("antigravity:bbbbbbbbbbbbbbbbbbbb"), "bbbbbbbbbbbbbbbbbbbb")
-            self.assertEqual(browser_pool._infer_line_from_group("antigravity:apple-enroll", "aaaaaaaaaaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaaaaaaaaaa")
+            self.assertEqual(browser_pool._infer_line_from_group("antigravity:73ab2236585a577df86e"), "73ab2236585a577df86e")
+            self.assertEqual(browser_pool._infer_line_from_group("antigravity:apple-enroll", "70edacb010c5205a47ab99a3"), "70edacb010c5205a47ab99a3")
 
             spec = browser_pool.slot_spec("shared", root=root)
             fake_tabs = [
-                {"id": "T-Demo-1", "title": "Demo | Live Translation", "url": "http://localhost:3000/tools/live-translator/", "ws_url": "ws://127.0.0.1:9304/devtools/page/T-Demo-1"},
+                {"id": "T-VMEG-1", "title": "VMEG | Live Translation", "url": "http://localhost:3000/tools/live-translator/", "ws_url": "ws://127.0.0.1:9304/devtools/page/T-VMEG-1"},
             ]
             with patch.dict(os.environ, {"APLIOT_BROWSER_POOL_DIR": str(root)}, clear=False), \
                  patch.object(browser_pool, "_port_open", return_value=True), \

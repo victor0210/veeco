@@ -512,17 +512,19 @@ class Store:
             from .code_changes import SCHEMA as code_changes_schema
             from .collab import SCHEMA as collab_schema
             from .line_context import SCHEMA as line_context_schema
-            from .goals_plans import SCHEMA as goals_plans_schema
+            from .goals_plans import SCHEMA as goals_plans_schema, ensure_schema_columns as ensure_goals_plans_columns
             from .work_tracks import SCHEMA as work_tracks_schema, ensure_schema_columns as ensure_work_tracks_columns
             from .team import SCHEMA as team_schema, ensure_line_team_columns
             from .feishu_kb import SCHEMA as feishu_kb_schema
             from .feishu_proxy import SCHEMA as feishu_proxy_schema
-            from .secretary_store import SCHEMA as secretary_schema
+            from .secretary_store import SCHEMA as secretary_schema, ensure_schema_columns as ensure_secretary_columns
             from .bot_group import SCHEMA as bot_group_schema
             from .my_workflows import SCHEMA as my_workflows_schema
             db.executescript("BEGIN IMMEDIATE;\n"+SCHEMA+knowledge_schema+workflow_schema+my_workflows_schema+schedules_schema+weekly_schema+agent_schema+artifacts_schema+code_changes_schema+collab_schema+line_context_schema+goals_plans_schema+work_tracks_schema+team_schema+feishu_kb_schema+feishu_proxy_schema+secretary_schema+bot_group_schema+"\nPRAGMA user_version=5; COMMIT;")
+            ensure_goals_plans_columns(db)
             ensure_work_tracks_columns(db)
             ensure_line_team_columns(db)
+            ensure_secretary_columns(db)
             # Backward-compatible additive columns on usage_records (stays v5-compatible)
             usage_cols = {r[1] for r in db.execute("PRAGMA table_info(usage_records)").fetchall()}
             if "context_tokens" not in usage_cols:
@@ -745,12 +747,15 @@ def _strip_node_prompt_prefix(text: str) -> str:
     lines = [_NODE_PROMPT_PREFIX_RE.sub("", ln).strip() for ln in raw.splitlines()]
     return "\n".join(ln for ln in lines if ln).strip()
 _BUILD_ACTION_RE = re.compile(
-    r"写代码|改代码|实际做修改|做修改|修改一下|改一下|改下|修一下|修下|修\s*bug|修复|重构|开发|实现|编码|写脚本|改样式|加单测|补单测|写单测|编译|构建|部署上线|迁移数据库|改造|调试|排查|定位问题|解决报错|新增接口|改接口|联调|跑测|跑一下测试|初步验收|提交\s*pr|"
-    r"\b(?:fix|bugfix|refactor|implement|commit|deploy|migrate|debug)\b",
+    r"写代码|改代码|实际做修改|做修改|修改一下|改一下|改下|修一下|修下|修\s*bug|修复|重构|开发|实现|编码|写脚本|改样式|加单测|补单测|写单测|编译|构建|部署上线|"
+    r"(?:发(?:布)?|推(?:送)?|部署|切|同步)到?(?:线上|生产|预发|测试环境|远端|\bprod\b|\bstaging\b)|"
+    r"正式发版|发个?版|发起发布|执行发布|部署(?:一下|吧|上去)|合入(?:主干|分支|master|main)|合并分支|回滚(?:一下|版本|线上)|"
+    r"迁移数据库|改造|调试|排查|定位问题|解决报错|新增接口|改接口|联调|跑测|跑一下测试|初步验收|提交\s*pr|"
+    r"\b(?:fix|bugfix|refactor|implement|commit|deploy|release|migrate|debug|rollback)\b",
     re.I,
 )
 _BUILD_FLOW_RE = re.compile(
-    r"写代码|改代码|实际做修改|修\s*bug|修复|重构|开发|实现|接口|单测|单元测试|集成测试|脚本|编译|构建|部署|样式|前端|后端|数据库|迁移|联调|跑测|"
+    r"写代码|改代码|实际做修改|修\s*bug|修复|重构|开发|实现|接口|单测|单元测试|集成测试|脚本|编译|构建|部署|发版|预发|回滚|样式|前端|后端|数据库|迁移|联调|跑测|"
     r"\b(?:git|pr|commit|diff|sql|css|html|python|typescript|javascript|swift|react|vue|api|cli|bug|fix|refactor)\b",
     re.I,
 )
@@ -857,9 +862,14 @@ _TITLE_DSML_RE = re.compile(
 def derive_task_title(raw_text: str, limit: int = 36) -> str:
     """Extract a clean single-line title from user prompt text."""
     cleaned = _SYSTEM_CONTEXT_FOOTER_RE.sub("", str(raw_text or "")).strip()
+    cleaned = re.sub(r"(?:^|\n\n)\[附带上下文\]\n(?:[^\n]+(?:\n- [^\n]+)*)(?=\n\n|$)", "", cleaned).strip()
     cleaned = _TITLE_DSML_RE.sub("", cleaned).strip()
     if not cleaned:
-        return ""
+        m_ref = re.search(r"-\s*引用任务\s*(?:#task\d+\s*[：:]\s*)?(.+?)\s*\(task:[A-Za-z0-9_-]{4,80}\)", str(raw_text or ""))
+        if m_ref and m_ref.group(1).strip():
+            cleaned = f"结合「{m_ref.group(1).strip()}」继续推进"
+        else:
+            return ""
     picked = ""
     for ln in cleaned.splitlines():
         s = ln.strip()
@@ -1268,6 +1278,22 @@ def maybe_escalate_task_to_build(db, tid: str, prompt: str, *, source: str = "in
         cur_todo["items"] = kept_items[:task_todolist.MAX_ITEMS]
         cur_todo["summary"] = f"已动态升档为研发流程（{' → '.join(new_phases)}）"
         task_todolist.save_todolist(db, tid, cur_todo, bump_version=True)
+    elif old_flow == "quick" and not is_direct_model and str(c["agent"] or "") != "local":
+        rnd_cnt = db.execute("SELECT COUNT(*) AS c FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()
+        cur_rnd = max(1, int((rnd_cnt["c"] if rnd_cnt else 1) or 1))
+        task_todolist.seed_heuristic_todolist(
+            db,
+            tid,
+            title=str(c["title"] or "").strip() or derive_task_title(clean_prompt, limit=36) or "未命名任务",
+            body=clean_prompt,
+            flow="build",
+            agent=str(c["agent"] or "auto"),
+            round_no=cur_rnd,
+            line=str(c["line"] or ""),
+            has_attachments=bool(cur_atts),
+            task_mode=task_mode,
+            is_direct_model=is_direct_model,
+        )
 
     event(
         db,
@@ -1282,6 +1308,132 @@ def maybe_escalate_task_to_build(db, tid: str, prompt: str, *, source: str = "in
         "old_phases": cur_phases,
         "phases": new_phases,
         "tier": new_tier,
+    }
+
+
+_SUPPLEMENT_WRAPPER_PREFIXES = (
+    "运行中追加指令：\n",
+    "研发中段追加要求（请顺手合并改完后再统一进入验收）：\n",
+)
+
+
+def _clean_supplement_directive(raw_text: str) -> str:
+    txt = str(raw_text or "").strip()
+    for pref in _SUPPLEMENT_WRAPPER_PREFIXES:
+        if txt.startswith(pref):
+            txt = txt[len(pref):].strip()
+            break
+    return _strip_node_prompt_prefix(txt)
+
+
+def _promote_supplement_and_escalate(db, tid: str, prompt: str, *, source: str = "interject") -> dict | None:
+    """Promote substantive supplement over a trivial ack/ping round body and escalate `quick` when needed."""
+    clean_sup = _clean_supplement_directive(prompt)
+    if not clean_sup:
+        return None
+    c = db.execute("SELECT * FROM candidates WHERE id=?", (tid,)).fetchone()
+    t = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    if not c or not t or str(t["status"] or "").strip().lower() == "done":
+        return None
+
+    # 1. If current round body was just a short ack/ping (e.g. "ok" / "好的" / "收到") and supplement is
+    #    a real instruction (e.g. "发到线上吧"), merge into candidates.body so routing/prompting treat
+    #    the combined intent as primary (UI turns still read turn_user + material events separately).
+    cur_body = str(c["body"] or "").strip()
+    if not is_minor_followup_prompt(clean_sup) and is_minor_followup_prompt(cur_body):
+        merged_body = f"{cur_body}\n{clean_sup}".strip() if cur_body else clean_sup
+        next_title = str(c["title"] or "").strip() or "未命名任务"
+        sup_headline = derive_task_title(clean_sup, limit=36)
+        if sup_headline and not is_manual_title(db, "task", tid) and is_trivial_title(next_title):
+            next_title = sup_headline
+        db.execute(
+            "UPDATE candidates SET title=?, body=?, version=version+1 WHERE id=?",
+            (next_title, merged_body[:40000], tid),
+        )
+        c = db.execute("SELECT * FROM candidates WHERE id=?", (tid,)).fetchone()
+
+    # 2. First attempt full `build` escalation (handles code/fix/deploy/release supplements).
+    esc = maybe_escalate_task_to_build(db, tid, clean_sup, source=source)
+    if esc:
+        return esc
+
+    # 3. If task was only `quick` because initial turn was "ok" / short ping, upgrade `quick -> brief|research`
+    #    when a non-quick substantive supplement arrives before stage completion.
+    old_flow = str(c["flow"] or "").strip().lower()
+    t_status = str(t["status"] or "").strip().lower()
+    if (
+        old_flow != "quick"
+        or str(c["agent"] or "").strip().lower() == "local"
+        or t_status == "running"
+        or int(t["stage"] or 0) != 0
+        or db.execute("SELECT 1 FROM task_plans WHERE task=?", (tid,)).fetchone()
+    ):
+        return None
+
+    from . import line_context, providers, smart_routing, task_todolist, uploads
+
+    saved_params = task_params_map(db).get(tid, {}) if str(c["agent"] or "").startswith("model:") else {}
+    is_direct_model = bool(
+        str(c["agent"] or "").startswith("model:")
+        and providers.is_direct_model_agent(db, str(c["agent"] or ""), saved_params)
+    )
+    if is_direct_model:
+        return None
+
+    lctx = line_context.get_line_context(db, str(c["line"] or ""))
+    mode_row = db.execute("SELECT value FROM meta WHERE key=?", ("task_mode:" + tid,)).fetchone()
+    task_mode = mode_row[0] if mode_row else "full"
+    all_atts = uploads.resolved_attachments(db, tid)
+    cur_atts, _ = _current_round_attachments_and_materials(db, tid, all_atts, include_materials=False)
+    inferred = infer_flow(
+        "",
+        clean_sup,
+        agent=str(c["agent"] or "auto"),
+        line_ctx=lctx,
+        has_attachments=bool(cur_atts),
+        exec_mode=task_mode,
+        target=str(c["target"] or ""),
+    )
+    if inferred in ("quick", "archive"):
+        return None
+
+    next_criteria = str(c["criteria"] or "").strip() or "完整回应交办内容，注明依据和待验证事项"
+    db.execute(
+        "UPDATE candidates SET flow=?, criteria=?, version=version+1 WHERE id=?",
+        (inferred, next_criteria, tid),
+    )
+    db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + tid, "1"))
+    _sync_task_phases_for_confirm(db, tid, inferred, str(c["agent"] or "auto"), dispatch_text=clean_sup)
+    new_phases = task_phases(db, tid, inferred)
+    rnd_cnt = db.execute("SELECT COUNT(*) AS c FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()
+    cur_rnd = max(1, int((rnd_cnt["c"] if rnd_cnt else 1) or 1))
+    task_todolist.seed_heuristic_todolist(
+        db,
+        tid,
+        title=str(c["title"] or "").strip() or derive_task_title(clean_sup, limit=36) or "未命名任务",
+        body=str(c["body"] or clean_sup),
+        flow=inferred,
+        agent=str(c["agent"] or "auto"),
+        round_no=cur_rnd,
+        line=str(c["line"] or ""),
+        has_attachments=bool(cur_atts),
+        task_mode=task_mode,
+        is_direct_model=False,
+    )
+    disp = smart_routing.get_task_dispatch(db, tid)
+    event(
+        db,
+        tid,
+        "config",
+        f"{'补充说明' if source == 'interject' else '运行中追加指令'}触发流程升档：quick → {inferred}（阶段：{' → '.join(new_phases)}）",
+    )
+    return {
+        "upgraded": True,
+        "old_flow": "quick",
+        "new_flow": inferred,
+        "old_phases": ["直接回复"],
+        "phases": new_phases,
+        "tier": str((disp or {}).get("tier") or "L1"),
     }
 
 
@@ -1337,10 +1489,21 @@ def create_candidate(db, data, source="手动", external=None):
     cid = uid()
     db.execute("""INSERT INTO candidates(id,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,created)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(cid,line,goal,title,body,criteria,flow,agent,reviewer,target,source,external,now()))
+    if flow != "archive":
+        from . import composer_models
+        composer_models.inherit(db, cid, line, execution=agent == "auto",
+                                review=not data.get("reviewer") or reviewer == "auto")
     if raw_flow in ("", "auto") or bool(data.get("_auto_flow_inferred")):
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("auto_flow_inferred:" + cid, "1"))
-    from . import knowledge
+    from . import collab, knowledge
     knowledge.record_mentions_from_text(db, f"{title} {body}", line=line, task_id=cid, share_to_line=False)
+    ref_items = collab.extract_task_ref_items(
+        body,
+        data.get("referenced_task_ids"),
+        exclude_task_id=cid,
+    )
+    if ref_items:
+        collab.bind_task_references(db, cid, line, ref_items)
     return cid
 
 
@@ -1391,17 +1554,24 @@ def pin_map(db):
 
 
 def set_pinned(db, kind, item_id, pinned=True):
-    """Pin or unpin a project line, task, candidate, or chat thread."""
+    """Pin or unpin a project line, task, candidate, chat thread, or bot matter."""
     clean_kind = str(kind or "").strip().lower()
     clean_id = str(item_id or "").strip()
-    if clean_kind not in ("line", "task", "candidate", "thread") or not clean_id or len(clean_id) > 120:
+    if clean_kind not in ("line", "task", "candidate", "thread", "matter") or not clean_id or len(clean_id) > 120:
         raise Problem("无效的置顶对象", 400)
+    matter_fp = ""
     if clean_kind == "line":
         one(db, "SELECT id FROM lines WHERE id=?", (clean_id,))
     elif clean_kind == "task":
         one(db, "SELECT id FROM tasks WHERE id=?", (clean_id,))
     elif clean_kind == "candidate":
         one(db, "SELECT id FROM candidates WHERE id=?", (clean_id,))
+    elif clean_kind == "matter":
+        has_bm = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_matters'").fetchone()
+        if not has_bm:
+            raise Problem("未找到对应事项", 404)
+        m_row = one(db, "SELECT id, source_fingerprint FROM bot_matters WHERE id=?", (clean_id,))
+        matter_fp = str(m_row["source_fingerprint"] or "").strip()
     else:
         one(db, "SELECT id FROM agent_threads WHERE id=?", (clean_id,))
     key = f"pin:{clean_kind}:{clean_id}"
@@ -1411,6 +1581,37 @@ def set_pinned(db, kind, item_id, pinned=True):
     else:
         db.execute("DELETE FROM meta WHERE key=?", (key,))
         stored = 0
+
+    # Keep bot_matters <-> tasks/candidates pin state bidirectionally synchronized
+    if clean_kind == "matter" and matter_fp.startswith(("task:", "cand:")):
+        src_id = matter_fp[5:].strip()
+        if src_id:
+            if pinned:
+                if matter_fp.startswith("task:") and db.execute("SELECT 1 FROM tasks WHERE id=?", (src_id,)).fetchone():
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"pin:task:{src_id}", str(stored)))
+                elif matter_fp.startswith("cand:") and db.execute("SELECT 1 FROM candidates WHERE id=?", (src_id,)).fetchone():
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"pin:candidate:{src_id}", str(stored)))
+            else:
+                db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"pin:task:{src_id}", f"pin:candidate:{src_id}"))
+    elif clean_kind in ("task", "candidate"):
+        if not pinned:
+            db.execute("DELETE FROM meta WHERE key IN (?,?)", (f"pin:task:{clean_id}", f"pin:candidate:{clean_id}"))
+        has_bm = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_matters'").fetchone()
+        if has_bm:
+            linked_matters = rows(
+                db,
+                "SELECT id FROM bot_matters WHERE source_fingerprint IN (?,?)",
+                (f"task:{clean_id}", f"cand:{clean_id}"),
+            )
+            for mr in linked_matters:
+                mid = str(mr["id"] or "").strip()
+                if not mid:
+                    continue
+                if pinned:
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"pin:matter:{mid}", str(stored)))
+                else:
+                    db.execute("DELETE FROM meta WHERE key=?", (f"pin:matter:{mid}",))
+
     return {"ok": True, "kind": clean_kind, "id": clean_id, "pinned": bool(pinned), "pinned_at": stored}
 
 
@@ -1531,32 +1732,40 @@ def delete_item(db, kind: str, item_id: str) -> dict:
     db.execute("DELETE FROM task_links WHERE src_task=? OR dst_task=?", (clean_id, clean_id))
     db.execute("DELETE FROM triage WHERE candidate=?", (clean_id,))
     db.execute("UPDATE weekly_packets SET candidate=NULL WHERE candidate=?", (clean_id,))
+    _meta_del_keys = (
+        f"task_mode:{clean_id}",
+        f"task_phases:{clean_id}",
+        f"task_stage_specs:{clean_id}",
+        f"task_params:{clean_id}",
+        f"task_todolist:{clean_id}",
+        f"task_dispatch:{clean_id}",
+        f"task_trace:{clean_id}",
+        f"task_question:{clean_id}",
+        f"task_queue:{clean_id}",
+        f"task_refs:{clean_id}",
+        f"task_session:{clean_id}",
+        f"followup_hint:{clean_id}",
+        f"takeover:{clean_id}",
+        f"ack:task:{clean_id}",
+        f"ack:done:{clean_id}",
+        f"verify:source:{clean_id}",
+        f"auto_flow_inferred:{clean_id}",
+        f"archive:task:{clean_id}",
+        f"archive:candidate:{clean_id}",
+        f"pin:task:{clean_id}",
+        f"pin:candidate:{clean_id}",
+        _manual_title_key("task", clean_id),
+    )
     db.execute(
-        "DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            f"task_mode:{clean_id}",
-            f"task_phases:{clean_id}",
-            f"task_stage_specs:{clean_id}",
-            f"task_params:{clean_id}",
-            f"task_todolist:{clean_id}",
-            f"task_dispatch:{clean_id}",
-            f"task_trace:{clean_id}",
-            f"task_question:{clean_id}",
-            f"task_queue:{clean_id}",
-            f"followup_hint:{clean_id}",
-            f"takeover:{clean_id}",
-            f"ack:task:{clean_id}",
-            f"ack:done:{clean_id}",
-            f"verify:source:{clean_id}",
-            f"auto_flow_inferred:{clean_id}",
-            f"archive:task:{clean_id}",
-            f"archive:candidate:{clean_id}",
-            f"pin:task:{clean_id}",
-            f"pin:candidate:{clean_id}",
-            _manual_title_key("task", clean_id),
-        ),
+        f"DELETE FROM meta WHERE key IN ({','.join('?' for _ in _meta_del_keys)})",
+        _meta_del_keys,
     )
     delete_meta_prefix(db, f"stage_blocks:{clean_id}:")
+    try:
+        from . import task_sessions
+        task_sessions.clear_task_sessions(db, clean_id)
+    except Exception:
+        pass
     db.execute("DELETE FROM tasks WHERE id=?", (clean_id,))
     db.execute("DELETE FROM candidates WHERE id=?", (clean_id,))
     from . import work_tracks
@@ -1677,6 +1886,10 @@ def confirm(db, ids):
         if c["flow"] != "quick":
             from . import collab
             collab.upsert_context_card(db, c["id"])
+        from . import collab as _collab_ref
+        stored_refs = _collab_ref.load_stored_task_references(db, c["id"])
+        if stored_refs:
+            _collab_ref.bind_task_references(db, c["id"], line, stored_refs)
 
 
 def ingest(db, src, data):
@@ -1723,6 +1936,9 @@ def task_action(db, tid, action, data):
         if task_mode == "computer_use" and not _is_routing_agent(next_agent):
             from .agents import validate_computer_use_assignment
             validate_computer_use_assignment(next_agent, c["flow"])
+        db.execute("DELETE FROM composer_task_models WHERE candidate=?", (tid,))
+        if data.get("remember_selection") is False:
+            db.execute("INSERT OR IGNORE INTO meta VALUES(?,?)", ("candidate:skip_last_exec:" + tid, "1"))
         next_reviewer = next_agent
         db.execute("UPDATE candidates SET agent=?,reviewer=?,version=version+1 WHERE id=?", (next_agent, next_reviewer, tid))
         saved_params = {}
@@ -1736,10 +1952,12 @@ def task_action(db, tid, action, data):
         if is_dir_next or next_agent == "local" or c["flow"] in ("archive", "quick"):
             from . import task_todolist
             task_todolist.delete_todolist(db, tid)
-        if t["status"] != "done" and int(t["stage"] or 0) == 0 and is_dir_next and c["flow"] != "archive":
+        rebuild_stages = (t["status"] != "done" and int(t["stage"] or 0) == 0
+                          and data.get("preserve_phases") is not True)
+        if rebuild_stages and is_dir_next and c["flow"] != "archive":
             db.execute("DELETE FROM meta WHERE key=?", ("task_stage_specs:" + tid,))
             db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("task_phases:" + tid, json.dumps(["直接回复"], ensure_ascii=False)))
-        elif t["status"] != "done" and int(t["stage"] or 0) == 0:
+        elif rebuild_stages:
             _sync_task_phases_for_confirm(db, tid, c["flow"], next_agent)
         stamp = now()
         db.execute("UPDATE tasks SET revision=revision+1,updated=? WHERE id=?", (stamp, tid))
@@ -1770,6 +1988,14 @@ def task_action(db, tid, action, data):
         if not raw_body and added_atts:
             raw_body = "结合附带图片补充处理"
         clean_body = field({"body": raw_body}, "body", 40000)
+        from . import collab as _collab_mat
+        mat_ref_items = _collab_mat.extract_task_ref_items(
+            clean_body,
+            data.get("referenced_task_ids"),
+            exclude_task_id=tid,
+        )
+        if mat_ref_items:
+            _collab_mat.bind_task_references(db, tid, t["line"], mat_ref_items)
         stamp = now()
         ev_id = event(db, tid, action, clean_body)
         if added_atts and ev_id:
@@ -1818,7 +2044,7 @@ def task_action(db, tid, action, data):
                    revision=revision+1,updated=? WHERE id=?""",
                 (stamp, tid),
             )
-            maybe_escalate_task_to_build(db, tid, clean_body, source="interject")
+            _promote_supplement_and_escalate(db, tid, clean_body, source="interject")
             try:
                 from . import perf_trace
                 perf_trace.mark_running_interrupted(db, tid, status="interrupted", reason="运行中补充指令重跑")
@@ -1826,7 +2052,7 @@ def task_action(db, tid, action, data):
                 pass
             _auto_sync_track(db, "task", tid)
             return {"interrupted": True, "cancel_ids": [tid]}
-        maybe_escalate_task_to_build(db, tid, clean_body, source="interject")
+        _promote_supplement_and_escalate(db, tid, clean_body, source="interject")
         db.execute("UPDATE tasks SET updated=? WHERE id=?", (stamp, tid))
     elif action in ("pause","stop","resume","wait"):
         state = {"pause":"paused","stop":"paused","resume":"queued","wait":"waiting"}[action]
@@ -1976,6 +2202,54 @@ def _current_round_attachments_and_materials(db, tid: str, all_atts: list[dict],
     cur_atts = [a for a in all_atts if str(a.get("id") or "") in cur_att_ids] if cur_att_ids else []
     mats = [{"body": r["body"]} for r in reversed(mat_rows)] if include_materials else []
     return cur_atts, mats
+
+
+def _current_round_qa_context(db, tid: str) -> dict | None:
+    """Return latest in-round pre-question progress (`agent_question` detail_body/context) for lossless fallback/handoff."""
+    last_u = db.execute(
+        "SELECT id FROM events WHERE task=? AND kind='turn_user' ORDER BY id DESC LIMIT 1",
+        (tid,),
+    ).fetchone()
+    min_id = int(last_u["id"]) if last_u else 0
+    q_rows = rows(
+        db,
+        "SELECT id, body, created FROM events WHERE task=? AND kind='agent_question' AND id>? ORDER BY id DESC LIMIT 3",
+        (tid, min_id),
+    )
+    if not q_rows:
+        return None
+    latest_q = _parse_json_obj(q_rows[0]["body"])
+    if not isinstance(latest_q, dict):
+        return None
+    detail = str(latest_q.get("detail_body") or "").strip()
+    ctx = str(latest_q.get("context") or "").strip()
+    question = str(latest_q.get("question") or "").strip()
+    if not (detail or ctx or question):
+        return None
+    if len(detail) > 8000:
+        detail = detail[:8000] + "\n…（提问前阶段进展过长，已截断）"
+    ans_rows = rows(
+        db,
+        "SELECT body FROM events WHERE task=? AND kind='agent_answer' AND id>? ORDER BY id ASC LIMIT 3",
+        (tid, int(q_rows[0]["id"] or 0)),
+    )
+    answers = []
+    for ar in ans_rows:
+        parsed_a = _parse_json_obj(ar["body"])
+        a_txt = str(parsed_a.get("answer") or "").strip()
+        if a_txt:
+            answers.append(a_txt[:1500])
+    out = {
+        "stage": int(latest_q.get("stage") or 0),
+        "asked_by": str(latest_q.get("asked_by") or ""),
+        "question": question[:600],
+        "context": ctx[:400],
+        "bullets": [str(b)[:160] for b in (latest_q.get("bullets") or [])[:4] if str(b or "").strip()],
+        "detail_body": detail,
+    }
+    if answers:
+        out["user_answers"] = answers
+    return out
 
 
 def _initial_turn_attachments(db, tid):
@@ -2179,6 +2453,7 @@ def task_turns(db, tid, *, task_row=None, candidate_row=None):
             "exec_mode": str(data.get("exec_mode") or "") if role == "user" else "",
             "attachments": data.get("attachments") if (role == "user" and isinstance(data.get("attachments"), list)) else [],
             "quotes": _normalize_turn_quotes(data.get("quotes")) if role == "user" else [],
+            "referenced_task_ids": list(data.get("referenced_task_ids") or []) if (role == "user" and isinstance(data.get("referenced_task_ids"), list)) else [],
             "at": int(data.get("at") or ev["created"] or 0),
             "_eid": ev["id"],
         })
@@ -2268,6 +2543,8 @@ def continue_task(db, tid, data):
     agent = providers.normalize_agent_spec(c["agent"] if raw_agent is None or str(raw_agent).strip() == "" else str(raw_agent))
     if not is_valid_agent_spec(agent):
         raise Problem("未知执行者")
+    if raw_agent and (agent != c["agent"] or "model_params" in data):
+        db.execute("DELETE FROM composer_task_models WHERE candidate=? AND scene='execute'", (tid,))
     next_flow = c["flow"]
     next_criteria = c["criteria"]
     if _is_routing_agent(agent):
@@ -2399,6 +2676,15 @@ def continue_task(db, tid, data):
     elif agent != c["agent"]:
         save_task_params(db, tid, {}, strict=True)
     clean_quotes = _normalize_turn_quotes(data.get("quotes"))
+    from . import collab as _collab_fu
+    fu_ref_items = _collab_fu.extract_task_ref_items(
+        prompt,
+        data.get("referenced_task_ids"),
+        exclude_task_id=tid,
+    )
+    fu_ref_ids = [r["id"] for r in fu_ref_items]
+    if fu_ref_items:
+        _collab_fu.bind_task_references(db, tid, c["line"], fu_ref_items)
     event(db, tid, "turn_user", pack({
         "round": next_round,
         "prompt": prompt,
@@ -2406,6 +2692,7 @@ def continue_task(db, tid, data):
         "exec_mode": mode,
         "attachments": new_atts,
         **({"quotes": clean_quotes} if clean_quotes else {}),
+        **({"referenced_task_ids": fu_ref_ids} if fu_ref_ids else {}),
         "at": stamp,
     }))
     db.execute("DELETE FROM steps WHERE task=?", (tid,))
@@ -2728,9 +3015,13 @@ def claim(db, available, line=None, *, remote=False):
                 continue
         if remote and c["flow"]=="build" and c["target"] and one(db,"SELECT kind FROM targets WHERE id=?",(c["target"],))["kind"]=="project":
             continue
-        if remote and c["flow"] != "archive" and (c["reviewer"] if is_review else c["agent"]) != "grokbot":
-            continue
         agent = "local" if c["flow"] == "archive" else (c["reviewer"] if is_review else c["agent"])
+        from . import composer_models
+        scene_config = composer_models.task_rules(db, c["id"]).get("review" if is_review else "execute")
+        if scene_config and c["flow"] != "archive":
+            agent = scene_config["agent"]
+        if remote and c["flow"] != "archive" and agent != "grokbot":
+            continue
         from . import collab
         peer_contexts = collab.build_peer_contexts(db, c["id"]) if c["flow"] not in ("archive", "quick") else []
         stage_key = (stage_spec.get("id") if stage_spec else "") or ("plan" if is_plan else ("review" if is_review else "execute"))
@@ -2803,6 +3094,11 @@ def claim(db, available, line=None, *, remote=False):
             prev_row = db.execute("SELECT agent FROM steps WHERE task=? AND stage=?", (c["id"], stage - 1)).fetchone()
             if prev_row and prev_row["agent"]:
                 prev_runner = str(prev_row["agent"])
+        conflicting_rule = bool(scene_config and indep_guard and prev_runner == agent)
+        if conflicting_rule:
+            # Keep the independent-review requirement when a saved preference conflicts.
+            scene_config = None
+            agent = "auto"
         route_agent = str(dispatch_eval.get("selected_agent") or "").strip()
         route_meta: dict = {}
         if task_mode == "computer_use":
@@ -2837,6 +3133,9 @@ def claim(db, available, line=None, *, remote=False):
                     is_plan=is_plan, is_review=is_review, task_mode=task_mode, remote=remote, stage_spec=stage_spec, agent_spec=agent,
                     exclude_runner=prev_runner, route_meta_out=route_meta,
                 )
+        if conflicting_rule and agent == prev_runner:
+            db.execute("UPDATE tasks SET reason=? WHERE id=?", ("等待独立验收执行者", c["id"]))
+            continue
         if agent not in available:
             if remote:
                 continue
@@ -2861,7 +3160,7 @@ def claim(db, available, line=None, *, remote=False):
             except (ValueError, TypeError):
                 raw_task_params = {}
         dispatch_profile = None
-        if _is_routing_agent(c["agent"]) and c["flow"] != "archive":
+        if not scene_config and _is_routing_agent(c["agent"]) and c["flow"] != "archive":
             from . import providers, smart_routing
             stage_params = {}
             eff_pol = providers.resolve_effective_routing_policy(
@@ -2951,6 +3250,8 @@ def claim(db, available, line=None, *, remote=False):
                     except (ValueError, TypeError):
                         user_params = {}
                 raw_task_params = {**raw_task_params, **dp, **user_params}
+        if scene_config:
+            raw_task_params = scene_config["params"]
         from . import providers as _prov_mod
         is_direct_model_claim = _prov_mod.is_direct_model_agent(db, agent, raw_task_params)
         if c["flow"] == "quick" or is_direct_model_claim:
@@ -3042,6 +3343,7 @@ def claim(db, available, line=None, *, remote=False):
         from . import line_context
         proj_ctx = line_context.build_prompt_context(db, c["line"], include_excerpts=not is_direct_model_claim)
         raw_turns = task_turns(db, c["id"], candidate_row=c)
+        prior_qa = _current_round_qa_context(db, c["id"]) if c["flow"] != "archive" else None
         handoff_ctx = None
         if c["flow"] not in ("archive", "quick") and not is_direct_model_claim:
             try:
@@ -3051,6 +3353,7 @@ def claim(db, available, line=None, *, remote=False):
                     c["id"],
                     target_agent=agent,
                     turns=raw_turns,
+                    prior_qa=prior_qa,
                 )
             except Exception:
                 handoff_ctx = None
@@ -3199,6 +3502,40 @@ def claim(db, available, line=None, *, remote=False):
                     "user_prompt": u_txt,
                     "assistant_reply": a_txt,
                 })
+        referenced_tasks = []
+        try:
+            ref_explicit = list(collab.load_stored_task_references(db, c["id"]))
+            if latest_user_turn and latest_user_turn.get("referenced_task_ids"):
+                ref_explicit.extend(latest_user_turn["referenced_task_ids"])
+            ref_text_parts = [str(c["body"] or "")]
+            if latest_user_turn and latest_user_turn.get("text"):
+                ref_text_parts.append(str(latest_user_turn["text"]))
+            for m_row in material:
+                if isinstance(m_row, dict) and m_row.get("body"):
+                    ref_text_parts.append(str(m_row["body"]))
+            ref_items_all = collab.extract_task_ref_items(
+                "\n\n".join(ref_text_parts),
+                ref_explicit,
+                exclude_task_id=c["id"],
+            )
+            if ref_items_all:
+                referenced_tasks = collab.build_referenced_task_contexts(
+                    db,
+                    ref_items_all,
+                    exclude_task_id=c["id"],
+                    current_line=c["line"],
+                )
+                if referenced_tasks:
+                    event(
+                        db,
+                        c["id"],
+                        "context_ref",
+                        "已加载 @ 引用任务上下文：" + "、".join(
+                            f"{r['ref_tag']} {str(r.get('title') or '')[:22]}" for r in referenced_tasks
+                        ),
+                    )
+        except Exception:
+            referenced_tasks = []
         try:
             from . import stream_bus
             stream_bus.start_stage(c["id"], phase=phases[stage], runner=agent)
@@ -3251,8 +3588,38 @@ def claim(db, available, line=None, *, remote=False):
                 team_dir_hint = team.build_prompt_directory_hint(db, c["line"])
             except Exception:
                 team_dir_hint = ""
+        session_plan = None
+        try:
+            from . import task_sessions
+            _cur_round_no = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (c["id"],)).fetchone()[0])
+            _known_wd = ""
+            if (
+                isinstance(proj_ctx, dict)
+                and proj_ctx.get("path_exists")
+                and proj_ctx.get("root_path")
+                and proj_ctx.get("git_mode") in ("serial", "direct")
+                and task_mode in ("full", "computer_use")
+                and phases[stage] != PLAN_CONFIRM_PHASE
+            ):
+                _known_wd = str(proj_ctx["root_path"])
+            session_plan = task_sessions.resolve_session_plan(
+                db,
+                c["id"],
+                runner=agent,
+                flow=c["flow"],
+                is_review=is_review,
+                exec_mode=task_mode,
+                plan_readonly=(phases[stage] == PLAN_CONFIRM_PHASE),
+                work_dir=_known_wd,
+                current_round=_cur_round_no,
+                current_stage=stage,
+                current_phase=phases[stage],
+                current_att_ids=[str(a.get("id") or "") for a in current_turn_atts if isinstance(a, dict) and a.get("id")],
+            )
+        except Exception:
+            session_plan = None
         return {**c,"phase":phases[stage],"stage_role":stage_spec["role"] if stage_spec else "","stage_role_label":stage_spec.get("role_label","") if stage_spec else "","stage_duty":stage_spec["duty"] if stage_spec else "","plan_readonly":(phases[stage]==PLAN_CONFIRM_PHASE),"runner":agent,"browser_slot":browser_slot,"browser_pool_root":browser_pool_root,"lease":lease,"notes":notes,"attachments":atts,"current_turn_attachments":current_turn_atts,
-                "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"team_directory_hint":team_dir_hint,
+                "exec_mode":task_mode,"model_params":raw_task_params,"dispatch_profile":dispatch_profile,"conversation":conv,"quoted_turns":quoted_turns,"referenced_tasks":referenced_tasks,"peer_contexts":peer_contexts,"project_context":proj_ctx,"todolist":cur_todo,"handoff_context":handoff_ctx,"prior_stage_progress":prior_qa,"session_plan":session_plan,"team_directory_hint":team_dir_hint,
                 "shared":[CATALOG[k["key"].split(":")[-1]] for k in shared],
                 "materials":material,"previous":rows(db,"SELECT stage,output FROM steps WHERE task=? AND stage<? ORDER BY stage",(c["id"],stage))}
     return None
@@ -3419,6 +3786,33 @@ def finish(db, job, result=None, error=None):
                 engine=str(job.get("runner") or ""),
                 model=model_name,
                 usage_data=result.get("usage"),
+            )
+        except Exception:
+            pass
+    if isinstance(result, dict) and isinstance(result.get("_session"), dict):
+        try:
+            from . import task_sessions
+            sess_meta = result.get("_session") or {}
+            sp = job.get("session_plan") if isinstance(job.get("session_plan"), dict) else {}
+            _cur_rno = max(1, db.execute("SELECT count(*) FROM events WHERE task=? AND kind='turn_user'", (tid,)).fetchone()[0])
+            task_sessions.record_session_turn(
+                db,
+                tid,
+                lane=str(sess_meta.get("lane") or sp.get("lane") or ("review" if is_review else "exec")),
+                runner=str(sess_meta.get("runner") or job.get("runner") or ""),
+                exec_mode=str(sess_meta.get("exec_mode") or job.get("exec_mode") or "full"),
+                plan_readonly=bool(sess_meta.get("plan_readonly") if "plan_readonly" in sess_meta else job.get("plan_readonly")),
+                work_dir=str(sess_meta.get("work_dir") or sp.get("work_dir") or ""),
+                session_id=str(sess_meta.get("session_id") or ""),
+                model=str(result.get("model") or sess_meta.get("model") or ""),
+                round_no=_cur_rno,
+                stage=stage,
+                phase=phases[stage] if 0 <= stage < len(phases) else str(job.get("phase") or ""),
+                watermark_event_id=int(sp.get("claim_event_id") or 0),
+                sent_att_ids=list(sess_meta.get("sent_att_ids") or []),
+                usage=result.get("usage") if isinstance(result.get("usage"), dict) else None,
+                messages_snapshot=sess_meta.get("messages_snapshot") if isinstance(sess_meta.get("messages_snapshot"), list) else None,
+                resumed=bool(sess_meta.get("resumed")),
             )
         except Exception:
             pass
@@ -3693,6 +4087,62 @@ def finish(db, job, result=None, error=None):
         except Exception:
             pass
     from . import collab, turn_distill
+    skipped_final_review = False
+    if (
+        not last
+        and not is_review
+        and isinstance(result, dict)
+        and result.get("_turn_had_code_changes") is False
+        and not result.get("_turn_had_new_artifacts")
+        and not c["target"]
+        and (stage + 1) == (len(phases) - 1)
+    ):
+        next_stage_idx = stage + 1
+        next_spec = specs[next_stage_idx] if 0 <= next_stage_idx < len(specs) else None
+        next_is_rev = (next_spec.get("role") == "review") if isinstance(next_spec, dict) else (phases[next_stage_idx] in REVIEW_PHASES)
+        if next_is_rev:
+            auto_inf_row = db.execute("SELECT value FROM meta WHERE key=?", ("auto_flow_inferred:" + tid,)).fetchone()
+            is_auto_flow_fin = bool(auto_inf_row and auto_inf_row["value"] == "1")
+            same_eng_fin = c["reviewer"] in ("auto", c["agent"])
+            distinct_next_spec = bool(
+                isinstance(next_spec, dict)
+                and str(next_spec.get("agent") or "auto") not in ("", "auto", str(job.get("runner") or ""), str(c["agent"] or ""))
+            )
+            indep_rev_fin = False
+            if c["flow"] != "archive":
+                try:
+                    from . import workflow_hub as _wh_skip
+                    rev_key_skip = (next_spec.get("id") if isinstance(next_spec, dict) else "") or "review"
+                    rev_rt = _wh_skip.get_stage_runtime(db, rev_key_skip) or {}
+                    rev_g = rev_rt.get("guardrails") if isinstance(rev_rt, dict) and isinstance(rev_rt.get("guardrails"), dict) else {}
+                    indep_rev_fin = bool(rev_g.get("independent_reviewer"))
+                except Exception:
+                    indep_rev_fin = False
+            if is_auto_flow_fin and same_eng_fin and not distinct_next_spec and not indep_rev_fin:
+                from . import task_queue as _tq_skip
+                has_pending_q = bool(_tq_skip.list_queue(db, tid))
+                last_u_row = db.execute("SELECT id, created FROM events WHERE task=? AND kind='turn_user' ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+                min_u_id = int(last_u_row["id"]) if last_u_row else 0
+                min_u_ts = int(last_u_row["created"]) if last_u_row else 0
+                v_exp_row = db.execute("SELECT value FROM meta WHERE key=?", ("verify:explicit:" + tid,)).fetchone()
+                has_explicit_verify = bool(v_exp_row and str(v_exp_row["value"] or "").isdigit() and int(v_exp_row["value"]) >= min_u_ts)
+                ans_ev = db.execute(
+                    "SELECT body FROM events WHERE task=? AND kind='agent_answer' AND id>? ORDER BY id DESC LIMIT 1",
+                    (tid, min_u_id),
+                ).fetchone()
+                if not has_pending_q and not has_explicit_verify and ans_ev:
+                    ans_parsed = _parse_json_obj(ans_ev["body"])
+                    ans_text = str(ans_parsed.get("answer") or "")
+                    # Skip redundant same-engine review only when user's Q&A reply did NOT ask to edit/fix code or run formal review
+                    asks_code_or_review = bool(re.search(
+                        r"(?:继续修复|修改代码|改一下代码|重新实现|补写|补单测|补齐测试|重新验收|做独立验收|帮我验收|验收一下|上线发布|发\s*prod|发布生产)",
+                        ans_text,
+                        re.I,
+                    ))
+                    if not asks_code_or_review:
+                        event(db, tid, "stage_skip", "本轮问答续办未产生代码改动，已跳过同引擎冗余复核并直接交付")
+                        last = True
+                        skipped_final_review = True
     if last:
         try:
             from . import tab_bridge
@@ -3797,8 +4247,9 @@ def finish(db, job, result=None, error=None):
             emit_stream_signal(tid, "stage_done", {"tid": tid, "stage": stage, "status": "publishing"})
             return
         archive(db,tid,body,verdict,"工作台", draft_agent=draft_agent, blocks=round_blocks, distill_meta=distill_meta)
-    db.execute("UPDATE tasks SET status=?,stage=stage+1,tries=0,lease='',reason='',wake=0,updated=? WHERE id=?",
-               ("done" if last else "queued",now(),tid))
+    next_stage_val = len(phases) if (last and skipped_final_review) else (stage + 1)
+    db.execute("UPDATE tasks SET status=?,stage=?,tries=0,lease='',reason='',wake=0,updated=? WHERE id=?",
+               ("done" if last else "queued", next_stage_val, now(), tid))
     if last:
         db.execute("DELETE FROM meta WHERE key IN (?, ?)", ("task_question:" + tid, "takeover:" + tid))
     emit_stream_signal(tid, "done" if last else "stage_done", {"tid": tid, "stage": stage, "status": "done" if last else "queued"})
@@ -3871,7 +4322,7 @@ def finish(db, job, result=None, error=None):
                     if added_q_atts and ev_id:
                         from . import uploads
                         uploads.bind_message_attachments(db, "event_attachments", ev_id, added_q_atts)
-                    maybe_escalate_task_to_build(db, tid, eff_q_text, source="queued_followup")
+                    _promote_supplement_and_escalate(db, tid, eff_q_text, source="queued_followup")
                     tq_mod.mark_merged_items_by_queue_ids(db, tid, q_ids, "running", stage_idx=next_stage)
         else:
             # Execute -> Review boundary:
@@ -3931,7 +4382,7 @@ def finish(db, job, result=None, error=None):
                     if added_q_atts and ev_id:
                         from . import uploads
                         uploads.bind_message_attachments(db, "event_attachments", ev_id, added_q_atts)
-                    maybe_escalate_task_to_build(db, tid, eff_q_text, source="queued_followup")
+                    _promote_supplement_and_escalate(db, tid, eff_q_text, source="queued_followup")
                     tq_mod.mark_merged_items_by_queue_ids(db, tid, q_ids, "running", stage_idx=next_stage)
     if c["flow"] != "quick":
         if last:
@@ -3942,6 +4393,11 @@ def finish(db, job, result=None, error=None):
         from . import goals_plans
         goals_plans.on_goal_task_finished(db, tid)
     if last:
+        try:
+            from . import team
+            team.on_delegated_task_finished(db, tid)
+        except Exception:
+            pass
         _auto_sync_track(db, "task", tid)
 
 

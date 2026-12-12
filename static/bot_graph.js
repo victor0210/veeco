@@ -475,8 +475,9 @@ function renderBotGraphHtml(matterId, graph, focusNodeId, opts = {}) {
       ? `${stats.total} 项并行`
       : (parallelStageCount >= 1 ? `${stages.length} 阶段 · ${stats.total} 节点` : `${stages.length} 个阶段`);
     // Root virtual card on left
+    const rootGlyph = (typeof ICONS !== 'undefined' && (ICONS.pet || ICONS.logo)) || '';
     nodesHtmlParts.push(`<div class="bg-node bg-node-root" data-node-id="__root__" data-col="0" data-row="0">
-      <div class="bg-node-row1"><span class="bg-root-badge">V</span><span class="bg-node-title">主 Bot</span></div>
+      <div class="bg-node-row1"><span class="bg-root-badge" aria-hidden="true">${rootGlyph}</span><span class="bg-node-title">主 Bot</span></div>
       <div class="bg-node-row2"><span class="bg-node-sub">${rootSubLabel}</span></div>
     </div>`);
 

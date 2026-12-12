@@ -342,11 +342,6 @@ def pop_selected_queued(db, tid: str, predicate) -> tuple[list[dict], list[dict]
 
 # --- Subagent Interactive Q&A Cards ---
 
-_QUESTION_BLOCK_RE = re.compile(
-    r"\[VEECO_QUESTION\]\s*(\{.*?\})\s*\[/VEECO_QUESTION\]",
-    re.S | re.I,
-)
-
 
 def _normalize_question_options(raw_opts: Any) -> list[dict]:
     options: list[dict] = []
@@ -448,30 +443,31 @@ def detect_agent_question(output: str, *, asked_by: str = "", stage: int = 0) ->
     txt = str(output or "").strip()
     if not txt:
         return None
-    m = _QUESTION_BLOCK_RE.search(txt)
-    if m:
-        try:
-            obj = json.loads(m.group(1))
-            before = txt[:m.start()].strip()
-            fb_ctx = ""
-            fb_bullets: list[str] = []
-            fb_detail = ""
-            if before:
-                dist = turn_distill.distill_turn_output(before)
-                fb_ctx = str(dist.get("headline") or "")
-                fb_bullets = list(dist.get("bullets") or [])[:3]
-                fb_detail = turn_distill.strip_protocol_blocks(before)
-            return _normalize_question_obj(
-                obj,
-                asked_by=asked_by,
-                stage=stage,
-                fallback_context=fb_ctx,
-                fallback_bullets=fb_bullets,
-                fallback_detail=fb_detail,
-                source="structured",
-            )
-        except (ValueError, TypeError):
-            pass
+    extracted = turn_distill.extract_question_block(txt)
+    if extracted is not None:
+        obj, b_start, b_end = extracted
+        before = txt[:b_start].strip()
+        after = turn_distill.strip_protocol_blocks(txt[b_end:]).strip()
+        surrounding = "\n\n".join(part for part in (before, after) if part)
+        fb_ctx = ""
+        fb_bullets: list[str] = []
+        fb_detail = ""
+        if surrounding:
+            dist = turn_distill.distill_turn_output(surrounding)
+            fb_ctx = str(dist.get("headline") or "")
+            fb_bullets = list(dist.get("bullets") or [])[:3]
+            fb_detail = turn_distill.strip_protocol_blocks(surrounding)
+        norm = _normalize_question_obj(
+            obj,
+            asked_by=asked_by,
+            stage=stage,
+            fallback_context=fb_ctx,
+            fallback_bullets=fb_bullets,
+            fallback_detail=fb_detail,
+            source="structured",
+        )
+        if norm is not None:
+            return norm
     if txt.startswith("{") and ("need_user_answer" in txt or '"question"' in txt):
         try:
             obj = json.loads(txt)
@@ -565,15 +561,42 @@ def set_pending_question(db, tid: str, question_obj: dict) -> dict:
     return question_obj
 
 
-def get_pending_question(db, tid: str) -> dict | None:
-    row = db.execute("SELECT value FROM meta WHERE key=?", (_question_key(tid),)).fetchone()
-    if not row or not row["value"]:
-        return None
+def _decode_pending_question(value: str) -> dict | None:
+    from . import turn_distill
+
     try:
-        parsed = json.loads(row["value"])
-        return parsed if isinstance(parsed, dict) and parsed.get("question") else None
+        card = json.loads(value)
     except (ValueError, TypeError):
         return None
+    if not isinstance(card, dict) or not card.get("question"):
+        return None
+    # Older versions persisted unparsed protocol JSON as one optionless question title.
+    title = card["question"]
+    if (
+        card.get("kind", "question") != "question"
+        or card.get("options")
+        or not isinstance(title, str)
+        or not re.match(r'^\s*\{\s*"(?:questions?|prompt)"\s*:', title)
+    ):
+        return card
+    items = card.get("questions")
+    if items and not (
+        isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict)
+        and items[0].get("question") == title and not items[0].get("options")
+    ):
+        return card
+    payload = turn_distill.parse_veeco_question_payload(title)
+    recovered = _normalize_question_obj(payload, fallback_context=card.get("context", ""))
+    if recovered:
+        for key in ("question", "questions", "options", "context", "category", "risk", "cost", "triage"):
+            if key in recovered:
+                card[key] = recovered[key]
+    return card
+
+
+def get_pending_question(db, tid: str) -> dict | None:
+    row = db.execute("SELECT value FROM meta WHERE key=?", (_question_key(tid),)).fetchone()
+    return _decode_pending_question(row["value"]) if row and row["value"] else None
 
 
 _REVIEW_REASON_HINT_RE = re.compile(
@@ -631,12 +654,9 @@ def pending_questions_map(db) -> dict[str, dict]:
         tid = key[len(QUESTION_META_PREFIX):].strip()
         if not tid or not row["value"]:
             continue
-        try:
-            parsed = json.loads(row["value"])
-            if isinstance(parsed, dict) and parsed.get("question"):
-                out[tid] = parsed
-        except (ValueError, TypeError):
-            continue
+        card = _decode_pending_question(row["value"])
+        if card:
+            out[tid] = card
     return out
 
 
@@ -762,6 +782,6 @@ def answer_pending_question(
     if not dismissed and q_kind != "guard_block":
         answer_for_esc = "\n".join(av for _, av in formatted_pairs) if formatted_pairs else chosen
         from . import store as _store
-        _store.maybe_escalate_task_to_build(db, tid, answer_for_esc, source="interject")
+        _store._promote_supplement_and_escalate(db, tid, answer_for_esc, source="interject")
     _sync_work_track(db, tid)
     return one(db, "SELECT * FROM tasks WHERE id=?", (tid,))

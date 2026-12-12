@@ -19,5 +19,5 @@
     - Bot 任务跟进条新增项目标签按钮（`.bot-task-followup-line`，兜底态带琥珀圆点提示），点击复用全站 `#apPopover` 展示按预判得分排序的项目列表与依据，选择后调用 `/api/task/reassign-line` 即时切换并学习偏好。
 - **验证结果**：
   - **离线/合成回归**：`tests/test_line_routing.py`（10 项单测/HTTP 测试，含附件键 `cand_attachments:<id>` 改派联动与 `auto_line` 静默并入前附件归属前置对齐回归）与 `tests/test_bot_hub.py`、`tests/test_secretary_v4.py`、`tests/test_agent_core.py` 共 47/47 通过；Playwright 无头 E2E 真图复核暗色模式、暗色改派弹窗、浅色改派后文案重写及 `390×844` 移动端零溢出与零控制台报错。
-  - **真实本机库只读抽样核验**：对本机六条工作线运行 `analyze_line_routing`，覆盖指代、领域词和无项目上下文三类输入。抽样中未发现跨项目误派。
+  - **真实本机库只读抽样核验**：对本机 6 条工作线执行只读 `analyze_line_routing` 验证，口语/领域提示（「实际使用 bot + 任务管理...」→ `veeco` high 0.87、「智能调度策略...」→ `veeco` medium 0.74、「tkp 原申请待核实...」→ `vmeg-tkp` high 0.98、「live translation 延迟...」→ `vmeg-core` medium 0.78、纯泛指/天气 → `个人工作` low 0.35）均准确命中且无跨项目劫持。
   - **CI 门禁与服务生效**：修复 `tests/test_line_routing.py` 环境变量隔离及改派/自动并入附件归属同步（`cand_attachments:<id>` 键修正 + `server.py` 前置对齐并守住跨组织线隔离）后，全量 `bash scripts/verify.sh --ci`（529 项 Python 单测 + 全部 Node/卫生/CSP 检查）通过；已按 `VEECO-OPS-004` 安排脱离父进程的延迟重启以加载最新后端修复并核验 `/health` 与 `PRAGMA integrity_check`。

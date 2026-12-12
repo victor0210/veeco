@@ -482,6 +482,7 @@
     const cur = String(el.value || '');
     if (!cur.startsWith('/')) {
       el.value = '/' + cur.replace(/^\/+/, '');
+      if (typeof syncKbMentionBackdrop === 'function') syncKbMentionBackdrop(el);
     }
     el.focus();
     try { el.setSelectionRange(1, 1); } catch {}
@@ -607,7 +608,7 @@
   function parseSlashInput(rawText) {
     const trimmed = String(rawText || '').trim();
     if (!trimmed.startsWith('/')) return null;
-    const m = trimmed.match(/^\/([a-zA-Z_-]+)(?:\s+([\s\S]*))?$/);
+    const m = trimmed.match(/^\/([a-zA-Z_-]+)(?:(?:\s+|(?=[\u4e00-\u9fa5]))([\s\S]*))?$/);
     if (!m) return null;
     const cmd = m[1].toLowerCase();
     if (!AP_SLASH_COMMANDS.some(c => c.name === cmd)) return null;
@@ -618,6 +619,7 @@
     const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
     if (el) {
       el.value = '';
+      if (typeof syncKbMentionBackdrop === 'function') syncKbMentionBackdrop(el);
       if (typeof syncComposerTextareaHeight === 'function') {
         syncComposerTextareaHeight(el, { keepScrollPinned: false });
       } else {
@@ -653,6 +655,7 @@
     const el = ctx?.inputId ? document.getElementById(ctx.inputId) : null;
     if (el) {
       el.value = '/plan ';
+      if (typeof syncKbMentionBackdrop === 'function') syncKbMentionBackdrop(el);
       el.focus();
       el.setSelectionRange?.(el.value.length, el.value.length);
       if (typeof syncComposerTextareaHeight === 'function') {
@@ -768,9 +771,17 @@
       const qTask = qTid ? (data?.tasks || []).find(t => t.id === qTid) : null;
       if (qTid && qTask && ['running', 'queued', 'publishing', 'remote'].includes(qTask.status)) {
         try {
-          await api('/api/task/queue/add', { id: qTid, text: arg });
+          const qScope = ctx.source === 'officeBriefing' ? 'briefing' : (ctx.source === 'sessionSupplement' ? 'supplement' : 'agent');
+          const qScopeKey = qScope === 'agent'
+            ? String(document.getElementById('agentInput')?.dataset?.draftScope || '')
+            : qTid;
+          const qText = typeof appendComposerCtxToText === 'function' ? appendComposerCtxToText(arg, qScope, qScopeKey) : arg;
+          const qAttIds = Array.isArray(ctx.attachments) ? ctx.attachments.map(a => a?.id).filter(Boolean) : [];
+          await api('/api/task/queue/add', { id: qTid, text: qText, ...(qAttIds.length ? { attachment_ids: qAttIds } : {}) });
           _apQueueCollapsedTasks.delete(qTid);
           _clearComposerInput(ctx);
+          if (typeof clearComposerCtxItems === 'function') clearComposerCtxItems(qScope, qScopeKey);
+          if (qAttIds.length && typeof clearComposerAttachments === 'function') clearComposerAttachments(qScope, qScopeKey);
           data = await api('/api/state');
           const fresh = await api('/api/task/' + qTid);
           if (typeof sessionTaskDetail !== 'undefined' && (sessionTarget?.id === qTid || sessionTaskDetail?.id === qTid || (typeof getBotEmbeddedTaskId === 'function' && getBotEmbeddedTaskId() === qTid))) sessionTaskDetail = fresh;
@@ -1378,7 +1389,7 @@
     return {
       active: { label: '推进中', tone: 'run' },
       blocked: { label: '待拍板', tone: 'warn' },
-      review: { label: '待终验', tone: 'ok' },
+      review: { label: '待终验', tone: 'run' },
       paused: { label: '已暂停', tone: 'muted' },
       done: { label: '已达成', tone: 'ok' },
       archived: { label: '已归档', tone: 'muted' },
@@ -1416,6 +1427,7 @@
     </div>`;
 
     const cardsHtml = filtered.map(g => {
+      if (g.weekly) return renderWeeklyGoalHtml(g);
       const st = _goalStatusMeta(g.status);
       const total = Math.max(1, Number(g.total_count || 0));
       const done = Math.min(total, Number(g.done_count || 0));
@@ -1426,16 +1438,21 @@
           ? `<button type="button" class="goal-live-chip" data-cmd="session" data-key="task:${_esc(g.active_task_id)}">推进中：${_esc(g.active_task_title || '查看子任务')}</button>`
           : '');
       const mainBtn = g.status === 'review'
-        ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">确认达成</button>
+        ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
            <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>
            <button type="button" class="btn-ghost btn-sm" data-cmd="goalreopen" data-key="${_esc(g.id)}">补充返工</button>`
         : (g.status === 'blocked' && g.blocked_task_id
           ? `<button type="button" class="primary btn-sm" data-cmd="session" data-key="task:${_esc(g.blocked_task_id)}">处理卡点</button>
+             <button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
              <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
           : (g.status === 'paused'
             ? `<button type="button" class="primary btn-sm" data-cmd="goalaction" data-key="resume:${_esc(g.id)}">恢复推进</button>
                <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
-            : `<button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`));
+            : (g.status === 'done'
+              ? `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>
+                 <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`
+              : `<button type="button" class="btn-ghost btn-sm" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>
+                 <button type="button" class="btn-ghost btn-sm" data-cmd="goaldetail" data-key="${_esc(g.id)}">查看详情</button>`)));
 
       return `<article class="block goal-card is-${_esc(g.status)}" data-goal-id="${_esc(g.id)}">
         <div class="goal-card-top">
@@ -1487,7 +1504,9 @@
         <textarea name="intent" rows="3" placeholder="用一句话说明期望结果即可，例如：在本周完成移动端任务验收体验优化并补齐回归测试" required maxlength="2000"></textarea>
       </label>
       <div class="goal-due-row">
-        <label>复盘日期（可选）<input type="date" name="due"></label>
+        <label>复盘日期（可选）${typeof richDatePicker === 'function'
+          ? richDatePicker({ id: 'goalNewDue', name: 'due', title: '复盘日期', ariaLabel: '复盘日期', placeholder: '选择日期', extraClass: 'is-block', btnClass: 'ap-form-date-btn' })
+          : '<input type="date" name="due">'}</label>
         <label class="goal-chk-inline"><input type="checkbox" name="auto_schedule_review" checked><span>到复盘日自动出进度复盘摘要</span></label>
       </div>
       <div class="modal-actions goal-intent-actions">
@@ -1495,7 +1514,7 @@
         <button type="submit" class="primary">AI 生成标准与里程碑</button>
       </div>
     </form>`;
-    show('新建长期目标', html, { compact: true });
+    show('发起专项', html, { compact: true });
     if (typeof setVal === 'function') setVal('line', chosenLine);
   }
 
@@ -1537,6 +1556,15 @@
     };
     window._apGoalProposalDraft = draft;
 
+    if (proposal.weekly_target) {
+      draft.weekly_target = proposal.weekly_target;
+      show('确认开始跟踪', `<form id="goalLaunchForm"><strong>${_esc(draft.title)}</strong>
+        <p>每周本人打卡 ${proposal.weekly_target} 次${draft.due ? ` · 截止 ${_esc(draft.due)}` : ''}</p>
+        <input type="hidden" name="due" value="${_esc(draft.due)}">
+        <div class="modal-actions"><button type="button" data-cmd="closemodal">取消</button>
+        <button type="submit" class="primary">确认开始跟踪</button></div></form>`);
+      return;
+    }
     const flowNames = { research: '调研', build: '研发', brief: '文稿', auto: '自动' };
     const html = `<form id="goalLaunchForm" class="goal-propose-form">
       <div class="goal-propose-meta">
@@ -1605,7 +1633,9 @@
       </div>
 
       <div class="goal-due-row">
-        <label>复盘日期<input type="date" name="due" value="${_esc(draft.due)}"></label>
+        <label>复盘日期${typeof richDatePicker === 'function'
+          ? richDatePicker({ id: 'goalLaunchDue', name: 'due', title: '复盘日期', ariaLabel: '复盘日期', value: draft.due || '', placeholder: '选择日期', extraClass: 'is-block', btnClass: 'ap-form-date-btn' })
+          : `<input type="date" name="due" value="${_esc(draft.due)}">`}</label>
         <label class="goal-chk-inline"><input type="checkbox" name="auto_schedule_review" ${draft.auto_schedule_review ? 'checked' : ''}><span>到复盘日自动出复盘摘要</span></label>
       </div>
 
@@ -1646,7 +1676,11 @@
         </div>` : ''}
         <div class="modal-actions">
           <button type="button" class="btn-ghost" data-cmd="goaledit" data-key="${_esc(g.id)}">编辑目标</button>
-          ${g.status === 'review' ? `<button type="button" class="primary" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">确认达成</button>` : ''}
+          ${g.status === 'done'
+            ? `<button type="button" class="btn-ghost" data-cmd="goalaction" data-key="reactivate:${_esc(g.id)}">恢复推进</button>`
+            : (g.status !== 'archived'
+              ? `<button type="button" class="${g.status === 'review' ? 'primary' : 'btn-ghost'}" data-cmd="goalaction" data-key="complete:${_esc(g.id)}">验收达成</button>`
+              : '')}
         </div>
       </div>`;
       show('目标详情', html);
@@ -1664,7 +1698,9 @@
         <label>成功标准（每行一条）<textarea name="metric" rows="4" required>${_esc(metricText)}</textarea></label>
         ${select('推进方式', 'autonomy', [['auto', '全自动连续推进'], ['checkpoint', '每段里程碑停下确认']])}
         <div class="goal-due-row">
-          <label>复盘日期<input type="date" name="due" value="${_esc(g.due || '')}"></label>
+          <label>复盘日期${typeof richDatePicker === 'function'
+            ? richDatePicker({ id: 'goalEditDue', name: 'due', title: '复盘日期', ariaLabel: '复盘日期', value: g.due || '', placeholder: '选择日期', extraClass: 'is-block', btnClass: 'ap-form-date-btn' })
+            : `<input type="date" name="due" value="${_esc(g.due || '')}">`}</label>
           <label class="goal-chk-inline"><input type="checkbox" name="auto_schedule_review" ${g.schedule_id ? 'checked' : ''}><span>自动创建复盘任务</span></label>
         </div>
         <div class="modal-actions">
@@ -1672,10 +1708,10 @@
           <button type="submit" class="primary">保存修改</button>
         </div>
       </form>`;
-      show('编辑长期目标', html, { compact: true });
+      show('编辑专项', html, { compact: true });
       if (typeof setVal === 'function') setVal('autonomy', g.autonomy || 'auto');
     } catch (err) {
-      toast(err?.message || '读取目标失败');
+      toast(err?.message || '读取专项失败');
     }
   }
 
@@ -1743,12 +1779,16 @@
     try {
       await api('/api/goal/action', { id: gid, action, revision: g?.revision, note });
       data = await api('/api/state');
+      if (typeof loadBotWorkspace === 'function' && typeof botState !== 'undefined' && botState.loaded) {
+        loadBotWorkspace(true, { quiet: true });
+      }
       if (typeof modal !== 'undefined' && modal?.open) close();
       if (typeof render === 'function') render();
       toast({
         pause: '目标已暂停推进',
         resume: '目标已恢复推进',
-        complete: '已确认目标达成',
+        complete: '已验收达成并归档关联待验收',
+        reactivate: '已恢复为推进中目标',
         reopen: '已追加返工里程碑继续推进',
         archive: '目标已归档',
         unarchive: '目标已恢复显示',
@@ -1808,8 +1848,19 @@
         ${items.map((it) => {
           const attCnt = Array.isArray(it.attachment_ids) ? it.attachment_ids.length : 0;
           const attBadge = attCnt > 0 ? `<span class="ap-queue-att-badge" title="附带 ${attCnt} 个附件">${attCnt} 附件</span>` : '';
+          const parsedQ = typeof parseComposerCtxFromText === 'function' ? parseComposerCtxFromText(it.text || '') : { cleanText: it.text || '', taskRefs: [] };
+          const qRefs = Array.isArray(parsedQ.taskRefs) ? parsedQ.taskRefs : [];
+          const qRefHtml = qRefs.length
+            ? `<span class="ap-queue-refs">${qRefs.map((r, rIdx) => {
+              const rTag = String(r.tag || `#task${rIdx + 1}`).trim();
+              const rMeta = typeof _resolveLiveTaskRefMeta === 'function' ? _resolveLiveTaskRefMeta(r.taskId, { title: r.title || '' }) : { title: r.title || rTag, lineName: '', status: '', statusLabel: '', summary: '', dotTone: 'info' };
+              return `<button type="button" class="cf-task-ref-tag is-compact" data-cmd="opentaskref" data-key="${_esc(r.taskId)}" data-task-ref-id="${_esc(r.taskId)}" data-task-ref-tag="${_esc(rTag)}" data-task-ref-title="${_esc(rMeta.title)}" data-task-ref-line="${_esc(rMeta.lineName)}" data-task-ref-status="${_esc(rMeta.status)}" data-task-ref-status-label="${_esc(rMeta.statusLabel)}" data-task-ref-summary="${_esc(rMeta.summary)}" aria-label="引用任务 ${_esc(rTag)}：${_esc(rMeta.title)}"><span class="task-ref-dot is-${_esc(rMeta.dotTone)}" aria-hidden="true"></span><span>${_esc(rTag)}</span></button>`;
+            }).join('')}</span>`
+            : '';
+          const cleanQ = String(parsedQ.cleanText || '').trim() || (qRefs.length ? '结合引用任务上下文继续推进' : String(it.text || ''));
           return `<div class="ap-queue-item" data-queue-id="${_esc(it.id)}">
-          <span class="ap-queue-txt" title="${_esc(it.text)}">${_esc(it.text)}</span>
+          ${qRefHtml}
+          <span class="ap-queue-txt" title="${_esc(cleanQ)}">${_esc(cleanQ)}</span>
           ${attBadge}
           <div class="ap-queue-acts">
             <button type="button" class="ap-queue-steer-btn" data-cmd="queuesteer" data-key="${_esc(t.id)}:${_esc(it.id)}" title="立即插话执行，不再排队等待">立即插话</button>
@@ -1855,6 +1906,7 @@
       st = {
         key,
         index: 0,
+        collapsed: false,
         items: items.map(it => ({
           question: it.question,
           answer: '',
@@ -1898,6 +1950,36 @@
     return { rawLabel, cleanLabel, detail, isRec };
   }
 
+  function _qaCollapsedMetaText(st) {
+    if (!st || !Array.isArray(st.items) || !st.items.length) return '';
+    const total = st.items.length;
+    const answered = st.items.filter(it => Boolean(String(it.custom || it.answer || '').trim())).length;
+    if (total > 1) return answered > 0 ? `已答 ${answered}/${total}` : `${st.index + 1}/${total}`;
+    return answered > 0 ? '已选待发送' : '';
+  }
+
+  function _setQaCardCollapsed(card, collapsed) {
+    if (!card) return;
+    const key = card.dataset.qaKey || '';
+    const st = _qaWizardStore.get(key);
+    const next = Boolean(collapsed);
+    if (st) st.collapsed = next;
+    card.classList.toggle('is-collapsed', next);
+    card.dataset.qaCollapsed = next ? '1' : '0';
+    const metaEl = card.querySelector('.ap-qa-collapsed-meta');
+    if (metaEl && st) metaEl.textContent = _qaCollapsedMetaText(st);
+    const btn = card.querySelector('[data-qa-toggle]');
+    if (btn) {
+      btn.setAttribute('aria-expanded', next ? 'false' : 'true');
+      btn.setAttribute('aria-label', next ? '展开提问卡' : '收起提问卡');
+      btn.setAttribute('title', next ? '展开提问卡继续回答' : '收起提问卡，先查看上下文');
+    }
+    const footer = card.closest('.session-composer');
+    if (footer && '_botDockTemplateHtml' in footer) {
+      footer._botDockTemplateHtml = '';
+    }
+  }
+
   function renderAgentQuestionCard(t, detail) {
     if (t && t.status === 'waiting' && String(t.reason || '').startsWith('peer_inquiry:') && typeof window.renderTaskPeerInquiryCard === 'function') {
       return window.renderTaskPeerInquiryCard(detail?.peer_inquiry ? { ...t, peer_inquiry: detail.peer_inquiry } : t);
@@ -1926,7 +2008,10 @@
     const pencilIco = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
     const chevL = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>';
     const chevR = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>';
+    const chevDown = '<svg class="icon ap-qa-ico ap-qa-toggle-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
     const closeIco = '<svg class="icon ap-qa-ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    const isCollapsed = Boolean(st.collapsed);
+    const collapsedMeta = _qaCollapsedMetaText(st);
     const isLast = curIdx >= total - 1;
     const subCtx = (curQ.context && curQ.context !== String(q.detail_body || '').trim())
       ? curQ.context
@@ -1944,7 +2029,7 @@
     const riskBadgeHtml = isHighRisk
       ? `<span class="ap-qa-risk-tag">${_esc(triage.badge || (q.kind === 'guard_block' ? '安全确认' : '高风险确认'))}</span>`
       : '';
-    return `<section class="ap-qa-card ap-qa-dock${cardTone}" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}">
+    return `<section class="ap-qa-card ap-qa-dock${cardTone}${isCollapsed ? ' is-collapsed' : ''}" data-qa-task="${_esc(t.id)}" data-qa-rev="${_esc(rev)}" data-qa-key="${_esc(st.key)}" data-qa-idx="${curIdx}" data-qa-total="${total}" data-qa-collapsed="${isCollapsed ? '1' : '0'}">
       <header class="ap-qa-dock-head">
         <div class="ap-qa-dock-head-l">
           <span class="ap-qa-dock-ico-wrap" aria-hidden="true">${qMarkIco}</span>
@@ -1952,6 +2037,8 @@
         </div>
         <div class="ap-qa-dock-head-r">
           ${pagerHtml}
+          <span class="ap-qa-collapsed-meta">${_esc(collapsedMeta)}</span>
+          <button type="button" class="ap-qa-toggle-btn" data-qa-toggle="1" aria-expanded="${isCollapsed ? 'false' : 'true'}" title="${isCollapsed ? '展开提问卡继续回答' : '收起提问卡，先查看上下文'}" aria-label="${isCollapsed ? '展开提问卡' : '收起提问卡'}"><span class="ap-qa-toggle-lbl">展开</span>${chevDown}</button>
           <button type="button" class="ap-qa-close-btn" data-qa-dismiss="1" title="跳过并按推荐继续" aria-label="关闭提问卡">${closeIco}</button>
         </div>
       </header>
@@ -2158,6 +2245,15 @@
         }
         return;
       }
+      const qaToggleBtn = e.target.closest?.('[data-qa-toggle]');
+      if (qaToggleBtn) {
+        const card = qaToggleBtn.closest('.ap-qa-card');
+        if (card) {
+          const cur = card.classList.contains('is-collapsed');
+          _setQaCardCollapsed(card, !cur);
+        }
+        return;
+      }
       const qaDismissBtn = e.target.closest?.('[data-qa-dismiss]');
       if (qaDismissBtn) {
         const card = qaDismissBtn.closest('.ap-qa-card');
@@ -2166,6 +2262,58 @@
           form.dataset.qaDismissed = '1';
           form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
         }
+        return;
+      }
+      const qaCollapsedHead = e.target.closest?.('.ap-qa-card.is-collapsed .ap-qa-dock-head');
+      if (qaCollapsedHead && !e.target.closest?.('button, a')) {
+        const card = qaCollapsedHead.closest('.ap-qa-card');
+        if (card) _setQaCardCollapsed(card, false);
+        return;
+      }
+      const resolveQaInlineReplyInput = (btnEl) => {
+        const selectors = [
+          '.ap-qa-dock .ap-qa-custom-inp',
+          '#sessionFollowupInput',
+          '#officeBriefingReplyInput',
+          '#officeComposerInput',
+          '.session-composer textarea[name="body"]',
+          '#agentInput',
+        ];
+        const isVisible = (el) => Boolean(el && !el.disabled && (el.offsetParent !== null || el.getClientRects?.().length));
+        const scope = btnEl?.closest?.('.session-workspace, #officeBriefingBubble, .bot-v4-main, #main');
+        if (scope) {
+          for (const sel of selectors) {
+            const cand = scope.querySelector(sel);
+            if (isVisible(cand)) return cand;
+          }
+        }
+        for (const sel of selectors) {
+          const cand = document.querySelector(sel);
+          if (isVisible(cand)) return cand;
+        }
+        for (const sel of selectors) {
+          const cand = (scope && scope.querySelector(sel)) || document.querySelector(sel);
+          if (cand && !cand.disabled) return cand;
+        }
+        return null;
+      };
+      const qaInlineFillBtn = e.target.closest?.('[data-qa-inline-fill]');
+      if (qaInlineFillBtn) {
+        const fillVal = String(qaInlineFillBtn.dataset.qaInlineFill || '').trim();
+        const targetInp = resolveQaInlineReplyInput(qaInlineFillBtn);
+        if (targetInp) {
+          if (fillVal) {
+            targetInp.value = fillVal;
+            targetInp.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          targetInp.focus();
+        }
+        return;
+      }
+      const qaInlineFocusBtn = e.target.closest?.('[data-qa-inline-focus]');
+      if (qaInlineFocusBtn) {
+        const targetInp = resolveQaInlineReplyInput(qaInlineFocusBtn);
+        if (targetInp) targetInp.focus();
         return;
       }
       const qaOptBtn = e.target.closest?.('[data-qa-opt]');
@@ -2376,6 +2524,7 @@
         try {
           const res = await api('/api/goal/launch', {
             line: d.line,
+            weekly_target: d.weekly_target,
             title,
             summary: d.summary,
             criteria: d.criteria,

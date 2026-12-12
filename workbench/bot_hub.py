@@ -106,9 +106,11 @@ DEFAULT_POLICY_SLOT: dict[str, Any] = {
 
 VERIFY_POLICY_MODES = ("tier_a", "tier_b", "all")
 VERIFY_AUTO_ARCHIVE_HOURS = (1, 2, 4, 24)
+RECENT_DONE_MAX_ITEMS = 20
 DEFAULT_VERIFY_POLICY: dict[str, Any] = {
     "mode": "tier_a",
-    "auto_archive_hours": 2,
+    "auto_archive_hours": 24,
+    "max_recent_items": RECENT_DONE_MAX_ITEMS,
 }
 
 DEFAULT_BOT_CONFIG: dict[str, Any] = {
@@ -437,16 +439,29 @@ def _normalize_verify_policy(raw: Any) -> dict[str, Any]:
     mode = str(src.get("mode") or DEFAULT_VERIFY_POLICY["mode"]).strip().lower()
     if mode not in VERIFY_POLICY_MODES:
         mode = DEFAULT_VERIFY_POLICY["mode"]
+    user_set_hours = bool(src.get("user_set_hours"))
+    if user_set_hours:
+        try:
+            hours = int(src.get("auto_archive_hours") or DEFAULT_VERIFY_POLICY["auto_archive_hours"])
+        except (TypeError, ValueError):
+            hours = DEFAULT_VERIFY_POLICY["auto_archive_hours"]
+        if hours not in VERIFY_AUTO_ARCHIVE_HOURS:
+            hours = DEFAULT_VERIFY_POLICY["auto_archive_hours"]
+    else:
+        hours = DEFAULT_VERIFY_POLICY["auto_archive_hours"]
     try:
-        hours = int(src.get("auto_archive_hours") or DEFAULT_VERIFY_POLICY["auto_archive_hours"])
+        max_recent = int(src.get("max_recent_items") or RECENT_DONE_MAX_ITEMS)
     except (TypeError, ValueError):
-        hours = DEFAULT_VERIFY_POLICY["auto_archive_hours"]
-    if hours not in VERIFY_AUTO_ARCHIVE_HOURS:
-        hours = DEFAULT_VERIFY_POLICY["auto_archive_hours"]
-    return {
+        max_recent = RECENT_DONE_MAX_ITEMS
+    max_recent = max(1, min(50, max_recent))
+    out: dict[str, Any] = {
         "mode": mode,
         "auto_archive_hours": hours,
+        "max_recent_items": max_recent,
     }
+    if user_set_hours:
+        out["user_set_hours"] = True
+    return out
 
 
 def get_config(db) -> dict[str, Any]:
@@ -496,6 +511,8 @@ def get_config(db) -> dict[str, Any]:
                     pass
             if "auto_paused" in saved:
                 cfg["auto_paused"] = bool(saved.get("auto_paused"))
+    from . import composer_models
+    cfg["quick_models"] = composer_models.bot_rules(db)
     cfg["autonomy_meta"] = AUTONOMY_META[cfg["autonomy_level"]]
     cfg["policy_presets"] = [
         {"id": v["id"], "label": v["label"], "short": v["short"], "desc": v["desc"],
@@ -533,6 +550,10 @@ def _persist_config(db, next_cfg: dict[str, Any]) -> dict[str, Any]:
 
 def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
     """Persist additive Veeco Bot configuration patch into `meta`."""
+    if "quick_model_member" in patch:
+        from . import composer_models
+        composer_models.save_bot(db, str(patch["quick_model_member"]), patch["quick_model"])
+        return get_config(db)
     cur = get_config(db)
     next_cfg = {
         "autonomy_level": cur["autonomy_level"],
@@ -616,12 +637,19 @@ def update_config(db, patch: dict[str, Any]) -> dict[str, Any]:
             merged_vp["mode"] = vp_mode
         if "auto_archive_hours" in vp_patch:
             try:
-                vp_hours = int(vp_patch.get("auto_archive_hours") or 2)
+                vp_hours = int(vp_patch.get("auto_archive_hours") or 24)
             except (TypeError, ValueError):
                 raise Problem("自动归档窗口小时数无效")
             if vp_hours not in VERIFY_AUTO_ARCHIVE_HOURS:
                 raise Problem("自动归档窗口仅支持 1 / 2 / 4 / 24 小时")
             merged_vp["auto_archive_hours"] = vp_hours
+            merged_vp["user_set_hours"] = True
+        if "max_recent_items" in vp_patch:
+            try:
+                vp_cap = int(vp_patch.get("max_recent_items") or RECENT_DONE_MAX_ITEMS)
+            except (TypeError, ValueError):
+                raise Problem("近期完成保留上限无效")
+            merged_vp["max_recent_items"] = max(1, min(50, vp_cap))
         next_cfg["verify_policy"] = _normalize_verify_policy(merged_vp)
     return _persist_config(db, next_cfg)
 
@@ -1759,6 +1787,31 @@ def _build_buckets(
     }
 
 
+def _align_master_roster_status(roster_members: list[dict[str, Any]], counts: dict[str, Any]) -> list[dict[str, Any]]:
+    if not roster_members:
+        return roster_members
+    urgent_n = int(counts.get("todo_urgent") or 0) + int(counts.get("tracking_blocked") or 0)
+    trk_n = int(counts.get("in_progress") or counts.get("tracking") or 0)
+    todo_n = int(counts.get("action_required") or counts.get("todo") or 0)
+    for m in roster_members:
+        if not (m.get("is_master") or m.get("id") == "master"):
+            continue
+        if urgent_n > 0:
+            m["status"] = "urgent"
+            m["status_label"] = f"待关注 · {urgent_n}"
+        elif trk_n > 0:
+            m["status"] = "running"
+            m["status_label"] = f"推进中 · {trk_n}"
+        elif todo_n > 0:
+            m["status"] = "running"
+            m["status_label"] = f"待处理 · {todo_n}"
+        else:
+            m["status"] = "done"
+            m["status_label"] = "主 Bot 在线"
+        m["progress_text"] = m["status_label"]
+    return roster_members
+
+
 def snapshot_summary(db) -> dict[str, Any]:
     """Compact summary attached to `/api/state` (read-only, fast, v4-aligned)."""
     from . import bot_group
@@ -1808,6 +1861,22 @@ def snapshot_summary(db) -> dict[str, Any]:
         if trk_tot:
             parts.append(f"推进中 {trk_tot}")
         top_preview = " · ".join(parts[:2]) if parts else "一切井然有序 · 直接发消息"
+        counts_payload = {
+            "todo": todo_tot,
+            "todo_urgent": todo_u,
+            "todo_decision": todo_d,
+            "todo_verify": todo_v,
+            "todo_recent_done": todo_rd,
+            "tracking": trk_tot,
+            "tracking_blocked": trk_b,
+            "info": info_n,
+            "action_required": todo_tot,
+            "in_progress": trk_tot,
+            "inbox_digest": info_n,
+            "completed": todo_v,
+            "unacked_done": todo_v,
+            "attention_total": todo_tot,
+        }
         return {
             "autonomy_level": cfg["autonomy_level"],
             "autonomy_short": cfg["autonomy_meta"]["short"],
@@ -1816,25 +1885,10 @@ def snapshot_summary(db) -> dict[str, Any]:
             "policy_preset_short": ps["preset_meta"]["short"],
             "policy_rules_count": len(ps.get("rules") or []),
             "active_thread_id": str(active_tid_row["value"] or "") if active_tid_row else "",
-            "counts": {
-                "todo": todo_tot,
-                "todo_urgent": todo_u,
-                "todo_decision": todo_d,
-                "todo_verify": todo_v,
-                "todo_recent_done": todo_rd,
-                "tracking": trk_tot,
-                "tracking_blocked": trk_b,
-                "info": info_n,
-                "action_required": todo_tot,
-                "in_progress": trk_tot,
-                "inbox_digest": info_n,
-                "completed": todo_v,
-                "unacked_done": todo_v,
-                "attention_total": todo_tot,
-            },
+            "counts": counts_payload,
             "by_source": {},
             "top_preview": top_preview,
-            "members": roster_members,
+            "members": _align_master_roster_status(roster_members, counts_payload),
         }
 
     ov = _build_buckets(db, store_root=None, include_feishu_status=False)
@@ -1849,7 +1903,7 @@ def snapshot_summary(db) -> dict[str, Any]:
         "counts": ov["counts"],
         "by_source": ov["by_source"],
         "top_preview": ov["top_preview"],
-        "members": roster_members,
+        "members": _align_master_roster_status(roster_members, ov["counts"]),
     }
 
 
@@ -2503,9 +2557,6 @@ def notify_bot_thread_task_attention(
                 changed_files_count=int(row["changed_files_count"] or 0),
             )
             if disposition == "direct_qa":
-                stamp_ack = now()
-                db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"ack:done:{clean_tid}", str(stamp_ack)))
-                db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"ack:task:{clean_tid}", str(stamp_ack)))
                 db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (f"verify:source:{clean_tid}", secretary_prep.VERIFY_SOURCE_DIRECT_QA))
         except Exception:
             pass
@@ -2757,13 +2808,22 @@ def build_bot_prompt_summary(
     c = ov["counts"]
     ps = ov["config"]["policy_slot"]
     group_prefix = ""
+    active_bot_id = str((focused_context or {}).get("bot_id") or "").strip() if isinstance(focused_context, dict) else ""
     try:
         from . import bot_group
+        if not active_bot_id and thread_id:
+            m_hit = bot_group.find_member_by_thread(db, thread_id)
+            if m_hit and m_hit.get("id"):
+                active_bot_id = str(m_hit["id"])
+        if not active_bot_id:
+            active_bot_id = "master"
         group_prefix = bot_group.build_group_prompt_block(
-            db, thread_id=thread_id, line=line, focused_context=focused_context
+            db, thread_id=thread_id, bot_id=active_bot_id, line=line, focused_context=focused_context
         )
     except Exception:
         group_prefix = ""
+        if not active_bot_id:
+            active_bot_id = "master"
     focused_prefix = format_focused_context_block(focused_context)
     lines_out = [
         f"Veeco Bot 全局状态（策略预设：{ps['preset_meta']['short']} · 自定义规则 {len(ps['rules'])} 条 · 自治等级：{ov['config']['autonomy_level']}）：",
@@ -2771,7 +2831,7 @@ def build_bot_prompt_summary(
     ]
     try:
         from . import secretary_autonomy
-        tone_rules = secretary_autonomy.get_active_tone_instructions(db, line=line, limit=5)
+        tone_rules = secretary_autonomy.get_active_tone_instructions(db, line=line, bot_id=active_bot_id, limit=5)
         if tone_rules:
             lines_out.append("- 用户已学习的表达与汇报习惯（请严格遵循）：")
             for tr in tone_rules:
@@ -2783,7 +2843,7 @@ def build_bot_prompt_summary(
             str(user_text or ""),
         ]).strip()
         lesson_rules = secretary_autonomy.get_active_lesson_instructions(
-            db, line=line, query_text=fc_q, limit=5
+            db, line=line, bot_id=active_bot_id, query_text=fc_q, limit=5
         )
         if lesson_rules:
             lines_out.append("- 历史修正与避坑经验（严禁复发）：")
@@ -2803,11 +2863,28 @@ def build_bot_prompt_summary(
     return group_prefix + focused_prefix + "\n".join(lines_out) + "\n"
 
 
-def try_apply_nl_policy_command(db, text: str) -> dict[str, Any] | None:
+def try_apply_nl_policy_command(
+    db,
+    text: str,
+    *,
+    line: str = "",
+    thread_id: str = "",
+    bot_id: str = "",
+) -> dict[str, Any] | None:
     """Parse natural-language Policy Slot & Secretary habit commands in Bot chat."""
     raw = str(text or "").strip()
     if not raw or len(raw) > 180:
         return None
+    eff_line = str(line or "").strip()
+    eff_bot_id = str(bot_id or "").strip()
+    if not eff_bot_id and thread_id:
+        try:
+            from . import bot_group
+            m_hit = bot_group.find_member_by_thread(db, thread_id)
+            if m_hit and m_hit.get("id"):
+                eff_bot_id = str(m_hit["id"])
+        except Exception:
+            eff_bot_id = ""
     # 1. Preset switch
     preset_map = [
         ("focus_deep", r"(?:深度专注|极简|零打扰|免打扰模式)"),
@@ -2821,7 +2898,7 @@ def try_apply_nl_policy_command(db, text: str) -> dict[str, Any] | None:
                 cfg = update_config(db, {"policy_slot": {"preset": pid}})
                 pm = cfg["policy_slot"]["preset_meta"]
                 return {
-                    "reply": f"已将 Veeco Bot 关注策略切换为 **{pm['label']}**：{pm['desc']}\n\n列表已按新策略重新分桶，随时可在「习惯与规则」微调。",
+                    "reply": f"已将 Veeco Bot 关注策略切换为 **{pm['label']}**：{pm['desc']}\n\n列表已按新策略重新分桶，随时可在顶栏「Bot 习惯 → 全局规则」微调。",
                     "config": cfg,
                 }
 
@@ -2864,14 +2941,14 @@ def try_apply_nl_policy_command(db, text: str) -> dict[str, Any] | None:
             except Exception:
                 pass
             return {
-                "reply": f"已记住并生效：**命中「{kw}」→ {act_lbl}**。列表已按新规则重算，随时可在「习惯与规则」编辑或撤销。",
+                "reply": f"已记住并生效：**命中「{kw}」→ {act_lbl}**。列表已按新规则重算，随时可在顶栏「Bot 习惯 → 全局规则」编辑或撤销。",
                 "config": cfg,
             }
 
     # 3. Tone / habit instructions (v4)
     try:
         from . import secretary_autonomy
-        sec_res = secretary_autonomy.try_parse_secretary_instruction(db, raw)
+        sec_res = secretary_autonomy.try_parse_secretary_instruction(db, raw, line=eff_line, bot_id=eff_bot_id)
         if sec_res:
             return sec_res
     except Exception:

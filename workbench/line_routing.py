@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 from typing import Any
+from uuid import uuid4
 
 from . import line_context
 from .store import Problem, event, now, one, pack, rows
@@ -587,16 +588,169 @@ def record_routing_correction(
     recent = state.get("recent")
     if not isinstance(recent, list):
         recent = []
+    _stabilize_routing_correction_ids(recent)
     recent.append({
+        "id": f"rc_{uuid4().hex}",
         "item_id": str(item_id or ""),
         "from": clean_old,
         "to": clean_new,
-        "terms": terms[:8],
+        "terms": terms,
         "at": now(),
     })
     state["recent"] = recent[-60:]
     _save_corrections(db, state)
     return {"recorded": True, "terms": terms[:8]}
+
+
+def _dedup_readable_terms(raw_terms: list[Any], *, limit: int = 5) -> list[str]:
+    """Collapse overlapping CJK n-gram substrings so routing hints read naturally."""
+    cleaned: list[str] = []
+    for t in raw_terms or []:
+        s = str(t or "").strip()
+        if len(s) >= 2 and s not in cleaned:
+            cleaned.append(s)
+    # Prefer longer composite phrases when a 2-char bigram is strictly inside a longer term
+    by_len = sorted(cleaned, key=len, reverse=True)
+    kept: list[str] = []
+    for cand in by_len:
+        if any(cand != longer and cand in longer for longer in kept):
+            continue
+        kept.append(cand)
+    # Preserve original appearance order
+    kept_set = set(kept)
+    ordered = [t for t in cleaned if t in kept_set]
+    return ordered[: max(1, int(limit or 5))]
+
+
+def _routing_correction_id(entry: dict[str, Any], index: int) -> str:
+    return str(entry.get("id") or f"rc_{int(entry.get('at') or 0)}_{index}")
+
+
+def _stabilize_routing_correction_ids(recent: list) -> None:
+    for idx, entry in enumerate(recent):
+        if isinstance(entry, dict) and not entry.get("id"):
+            entry["id"] = _routing_correction_id(entry, idx)
+
+
+def list_routing_corrections(db, *, line: str = "", limit: int = 20) -> list[dict[str, Any]]:
+    """Return human-readable project reassignment rules learned from user manual switches."""
+    state = _load_corrections(db)
+    recent = state.get("recent")
+    if not isinstance(recent, list) or not recent:
+        return []
+    line_names = {
+        str(r["id"]): str(r["name"] or r["id"])
+        for r in rows(db, "SELECT id, name FROM lines")
+    }
+    clean_line = str(line or "").strip()
+    out: list[dict[str, Any]] = []
+    for idx in range(len(recent) - 1, -1, -1):
+        entry = recent[idx]
+        if not isinstance(entry, dict):
+            continue
+        to_line = str(entry.get("to") or "").strip()
+        from_line = str(entry.get("from") or "").strip()
+        if not to_line:
+            continue
+        if clean_line and to_line != clean_line and from_line != clean_line:
+            continue
+        terms = _dedup_readable_terms(entry.get("terms") or [], limit=5)
+        if not terms:
+            continue
+        at_ts = int(entry.get("at") or 0)
+        out.append({
+            "id": _routing_correction_id(entry, idx),
+            "revision": int(entry.get("revision") or 0),
+            "index": idx,
+            "at": at_ts,
+            "item_id": str(entry.get("item_id") or ""),
+            "from_line": from_line,
+            "from_name": line_names.get(from_line, from_line),
+            "to_line": to_line,
+            "to_name": line_names.get(to_line, to_line),
+            "terms": terms,
+            "editable_terms": entry.get("terms") or [],
+        })
+        if len(out) >= max(1, min(int(limit or 20), 60)):
+            break
+    return out
+
+
+def _find_routing_correction(recent: list, corr_id: str) -> int:
+    for idx, entry in enumerate(recent):
+        if isinstance(entry, dict) and _routing_correction_id(entry, idx) == corr_id:
+            return idx
+    return -1
+
+
+def _remove_correction_boost(weights: dict, term: str, line: str) -> float:
+    bucket = weights.get(term)
+    if not isinstance(bucket, dict) or line not in bucket:
+        return 0.0
+    weight = float(bucket[line])
+    remaining = round(max(0.0, weight - 1.4), 2)
+    if remaining <= 0.05:
+        bucket.pop(line)
+    else:
+        bucket[line] = remaining
+    if not bucket:
+        weights.pop(term)
+    return weight - remaining
+
+
+def update_routing_correction(db, corr_id: str, *, to_line: str, terms: Any, revision: Any) -> None:
+    """Retain selected learned terms and move their weight with the target project."""
+    state = _load_corrections(db)
+    recent = state.get("recent") or []
+    index = _find_routing_correction(recent, corr_id)
+    if index < 0:
+        raise Problem("项目路由纠偏已不存在", 404)
+    entry = recent[index]
+    current_revision = int(entry.get("revision") or 0)
+    if revision != current_revision:
+        raise Problem("项目路由纠偏已变更，请刷新后重试", 409)
+    if not to_line or not one(db, "SELECT id FROM lines WHERE id=?", (to_line,)):
+        raise Problem("请选择有效的目标项目", 400)
+    previous_terms = entry.get("terms") or []
+    if not isinstance(terms, list) or not terms or any(
+        not isinstance(term, str) or term not in previous_terms for term in terms
+    ):
+        raise Problem("请至少保留一个已有关键词", 400)
+    retained = [term for term in previous_terms if term in terms]
+    previous_line = str(entry.get("to") or "")
+    if previous_line == to_line and retained == previous_terms:
+        return
+    weights = state.setdefault("token_weights", {})
+    for term in previous_terms:
+        if term in retained and previous_line == to_line:
+            continue
+        removed = _remove_correction_boost(weights, term, previous_line)
+        if removed and term in retained:
+            bucket = weights.setdefault(term, {})
+            bucket[to_line] = round(min(6.0, float(bucket.get(to_line) or 0.0) + removed), 2)
+    entry.update(to=to_line, terms=retained, revision=current_revision + 1)
+    _save_corrections(db, state)
+
+
+def delete_routing_correction(db, corr_id: str) -> dict[str, Any]:
+    """Remove a learned routing correction and roll back its token weight boost."""
+    raw_id = str(corr_id or "").strip()
+    state = _load_corrections(db)
+    recent = state.get("recent") or []
+    target_idx = _find_routing_correction(recent, raw_id)
+    if target_idx < 0:
+        return {"deleted": False}
+    # Preserve legacy identifiers when removing an entry shifts the list.
+    _stabilize_routing_correction_ids(recent)
+    removed = recent.pop(target_idx)
+    tw = state.get("token_weights")
+    if isinstance(tw, dict):
+        to_line = str(removed.get("to") or "").strip()
+        for term in removed.get("terms") or []:
+            _remove_correction_boost(tw, term, to_line)
+    state["recent"] = recent
+    _save_corrections(db, state)
+    return {"deleted": True, "id": raw_id}
 
 
 def _build_project_profiles(db) -> dict[str, Any]:
@@ -2540,6 +2694,63 @@ def _score_bundle_and_decide(
                 "is_default": True,
             }],
         }
+
+    # Fast-path 0b: Read-only workspace introspection queries (goals/projects/today pulse) never belong to a
+    # heavy code task and must never spawn a cold CLI subprocess to guess a project line.
+    if (
+        not has_attachments
+        and not image_paths
+        and not mentioned_paths
+        and not mentioned_files
+        and not clean_exp
+        and not str(focused_line or "").strip()
+    ):
+        from . import secretary_pulse
+        pulse_chk = secretary_pulse.classify_workspace_pulse_intent(combined)
+        if pulse_chk.get("is_pulse"):
+            hard_named = [
+                lid for lid in line_ids
+                if lid != "personal" and any(str(e.get("kind") or "") == "explicit_name" for e in evidences[lid])
+            ]
+            target_lid = hard_named[0] if len(hard_named) == 1 else _default_fallback_line(line_ids, line_names)[0]
+            target_lname = line_names.get(target_lid, target_lid)
+            return {
+                "line": target_lid,
+                "line_name": target_lname,
+                "confidence": 0.95,
+                "level": "high",
+                "auto_assigned": bool(hard_named),
+                "matched_specifically": True,
+                "needs_confirmation": False,
+                "auto_confirm_sec": 0,
+                "default_line": target_lid,
+                "default_line_name": target_lname,
+                "confirm_reason": "",
+                "ocr_used": False,
+                "ocr_engine": "none",
+                "ocr_snippet": "",
+                "vision_used": False,
+                "semantic_used": False,
+                "dispatch_mode": "workspace_pulse",
+                "suggested_flow": "quick",
+                "suggested_tier": "L0",
+                "suggested_domain": "quick",
+                "flow_reason": "工作台状态秒查直出",
+                "router_engine": "",
+                "router_model": "",
+                "router_effort": "",
+                "router_ms": 0,
+                "reason": "工作台内省速查直出",
+                "signals": [{"kind": "workspace_pulse", "label": "工作台内省速查直出", "score": 9.0}],
+                "candidates": [{
+                    "line": target_lid,
+                    "line_name": target_lname,
+                    "score": 9.0,
+                    "confidence": 0.95,
+                    "reason": "工作台内省速查直出",
+                    "is_default": True,
+                }],
+            }
 
     def _current_top2() -> tuple[str, float, float]:
         r = sorted(

@@ -27,4 +27,4 @@
   - `bash scripts/verify.sh --ci` 静态卫生、白名单一致性、版本同步、全仓 Python/JS 语法及 41/41 Node 测试全部通过；Python 全量单测 523/529 通过（6 项失败/错误均为 `test_browser_pool` / `test_relay_tunnel` / `test_custom_agents_and_models` / `test_streaming_and_native_agent` 无关既有项）。
 - **真机 / 常驻服务实测**：
   - 本机常驻服务 `http://127.0.0.1:8765/health` 返回 `ok: true`（全部 16 个子系统正常），`PRAGMA integrity_check` 返回 `ok`。
-  - 只读核验本机 `.runtime/workbench.sqlite3`：历史泄漏的 `示例记录`（智能调度策略双胞胎）与 `示例记录`（Veeco Bot 主会话）均已自动自愈为 `done` 且对应 `track:*` 卡片归档，当前「推进中 → Agent 执行中」仅保留真实运行中任务。
+  - 只读核验本机 `.runtime/workbench.sqlite3`：历史泄漏的 `trk_e9b1eab650b7`（智能调度策略双胞胎）与 `trk_4c075533ac3b`（Veeco Bot 主会话）均已自动自愈为 `done` 且对应 `track:*` 卡片归档，当前「推进中 → Agent 执行中」仅保留真实运行中任务。

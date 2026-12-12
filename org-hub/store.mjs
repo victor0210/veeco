@@ -24,6 +24,12 @@ export const TERMINAL_STATES = new Set([
   'failed_fallback',
 ]);
 
+export const DELEGATION_TERMINAL_STATES = new Set([
+  'completed',
+  'rejected',
+  'canceled',
+]);
+
 export const DEFAULT_POLICY = Object.freeze({
   max_hops: 1,
   allow_l0_auto: false,
@@ -268,6 +274,32 @@ CREATE TABLE IF NOT EXISTS a2a_mailbox_events (
 );
 CREATE INDEX IF NOT EXISTS idx_mailbox_recipient_seq ON a2a_mailbox_events(recipient_member_id, seq);
 CREATE INDEX IF NOT EXISTS idx_mailbox_unacked ON a2a_mailbox_events(recipient_member_id, acked_at, seq);
+
+CREATE TABLE IF NOT EXISTS a2a_delegations (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  shared_line_id TEXT NOT NULL REFERENCES org_shared_lines(id),
+  goal_id TEXT NOT NULL DEFAULT '',
+  goal_node_id TEXT NOT NULL DEFAULT '',
+  from_member_id TEXT NOT NULL REFERENCES org_members(id),
+  from_node_id TEXT NOT NULL,
+  target_member_id TEXT NOT NULL REFERENCES org_members(id),
+  target_capability_slug TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  brief TEXT NOT NULL DEFAULT '',
+  criteria TEXT NOT NULL DEFAULT '',
+  due TEXT NOT NULL DEFAULT '',
+  delivery_summary TEXT NOT NULL DEFAULT '',
+  reject_reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending_accept',
+  revision INTEGER NOT NULL DEFAULT 1,
+  feishu_message_id TEXT NOT NULL DEFAULT '',
+  deadline_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_a2a_deleg_org_target ON a2a_delegations(org_id, target_member_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_a2a_deleg_org_from ON a2a_delegations(org_id, from_member_id, status, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS org_audit_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1512,9 +1544,43 @@ export class OrgHubStore {
         envelope.payload.cursor = seq;
         notifyEvents.push({ seq, recipient_member_id: inq.from_member_id, event_type: 'a2a.inquiry.reject', envelope });
       }
+      // Cancel in-flight delegations assigned to this revoked member & notify senders
+      const inflightDelegs = this.db
+        .prepare(
+          `SELECT * FROM a2a_delegations
+           WHERE org_id = ? AND target_member_id = ? AND status NOT IN ('completed','rejected','canceled')`,
+        )
+        .all(orgId, targetMemberId);
+      for (const del of inflightDelegs) {
+        this.db
+          .prepare("UPDATE a2a_delegations SET status = 'rejected', reject_reason = '目标成员权限已回收', revision = revision + 1, updated_at = ? WHERE id = ?")
+          .run(ts, del.id);
+        const dEnv = {
+          v: 1,
+          type: 'a2a.delegation.status',
+          msg_id: uid('msg'),
+          ts,
+          org_id: orgId,
+          payload: {
+            delegation_id: del.id,
+            org_id: orgId,
+            goal_id: del.goal_id,
+            goal_node_id: del.goal_node_id,
+            status: 'rejected',
+            reject_reason: '目标成员权限已回收，委派已自动退回',
+            actor_member_id: actorMember.id,
+            actor_name: actorMember.display_name,
+            updated_at: ts,
+          },
+        };
+        const dSeq = this._enqueueMailbox(orgId, del.from_member_id, del.id, 'a2a.delegation.status', dEnv);
+        dEnv.payload.cursor = dSeq;
+        notifyEvents.push({ seq: dSeq, recipient_member_id: del.from_member_id, event_type: 'a2a.delegation.status', envelope: dEnv });
+      }
       this._bumpDirectoryVersion(orgId);
       this.audit(orgId, actorMember.id, actorNodeId, 'member.revoke', targetMemberId, {
         canceled_inquiries: inflight.length,
+        canceled_delegations: inflightDelegs.length,
       });
       return {
         revoked_member_id: targetMemberId,
@@ -1613,6 +1679,296 @@ export class OrgHubStore {
       }
     }
     return { path: destPath, filename, kept: files.length };
+  }
+
+  createDelegation(orgId, actorMember, actorNodeId, body) {
+    const org = this.getOrg(orgId);
+    if (!org || org.status !== 'active') throw new HubError('组织不可用', { status: 404, code: 'ORG_NOT_FOUND' });
+
+    const delegationId = String(body.delegation_id || body.id || '').trim() || uid('dlg');
+    const existing = this.db
+      .prepare('SELECT * FROM a2a_delegations WHERE id = ? AND org_id = ?')
+      .get(delegationId, orgId);
+    if (existing) {
+      const target = existing.target_member_id ? this.getMember(orgId, existing.target_member_id) : null;
+      return {
+        delegation: this._hydrateDelegation(existing),
+        target_member: target,
+        mailbox_event: null,
+        idempotent: true,
+      };
+    }
+
+    const sharedLineId = String(body.shared_line_id || '').trim();
+    const sharedLine = this.db
+      .prepare("SELECT * FROM org_shared_lines WHERE org_id = ? AND id = ? AND status = 'active'")
+      .get(orgId, sharedLineId);
+    if (!sharedLine) {
+      throw new HubError('共享线不存在或已归档', { status: 404, code: 'SHARED_LINE_NOT_FOUND' });
+    }
+    if (!this._canAccessSharedLine(orgId, sharedLine, actorMember, 'inquire')) {
+      throw new HubError('当前成员无权在该共享线发起跨人委派', { status: 403, code: 'SHARED_LINE_FORBIDDEN' });
+    }
+
+    const { target } = this._resolveTargetMember(orgId, sharedLine, actorMember.id, {
+      targetMemberId: String(body.target_member_id || '').trim(),
+      targetCapabilitySlug: String(body.target_capability || body.target_capability_slug || '').trim(),
+    });
+    if (target.id === actorMember.id) {
+      throw new HubError('无需向本人发起跨人委派', { status: 400, code: 'SELF_DELEGATION' });
+    }
+
+    const title = String(body.title || '').trim().slice(0, 160);
+    if (!title) throw new HubError('委派任务标题不能为空', { status: 400, code: 'EMPTY_TITLE' });
+    const brief = String(body.brief || title).trim().slice(0, 2400);
+    const criteria = String(body.criteria || '').trim().slice(0, 800);
+    const due = String(body.due || '').trim().slice(0, 32);
+    const goalId = String(body.goal_id || '').trim().slice(0, 64);
+    const goalNodeId = String(body.goal_node_id || '').trim().slice(0, 64);
+    const capSlug = String(body.target_capability || body.target_capability_slug || '').trim().slice(0, 64);
+    const ts = nowSec();
+    const deadlineAt = Number(body.deadline_at) > ts ? Number(body.deadline_at) : 0;
+
+    return this.tx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO a2a_delegations(
+            id, org_id, shared_line_id, goal_id, goal_node_id, from_member_id, from_node_id,
+            target_member_id, target_capability_slug, title, brief, criteria, due,
+            delivery_summary, reject_reason, status, revision, feishu_message_id, deadline_at, created_at, updated_at
+          ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'pending_accept', 1, '', ?, ?, ?)`,
+        )
+        .run(
+          delegationId,
+          orgId,
+          sharedLine.id,
+          goalId,
+          goalNodeId,
+          actorMember.id,
+          String(actorNodeId || ''),
+          target.id,
+          capSlug,
+          title,
+          brief,
+          criteria,
+          due,
+          deadlineAt,
+          ts,
+          ts,
+        );
+
+      const deliverPayload = {
+        delegation_id: delegationId,
+        org_id: orgId,
+        shared_line_id: sharedLine.id,
+        shared_line_name: sharedLine.name,
+        goal_id: goalId,
+        goal_node_id: goalNodeId,
+        from_member_id: actorMember.id,
+        from_member_name: actorMember.display_name,
+        target_member_id: target.id,
+        target_member_name: target.display_name,
+        target_capability_slug: capSlug,
+        title,
+        brief,
+        criteria,
+        due,
+        deadline_at: deadlineAt,
+        created_at: ts,
+      };
+      const envelope = {
+        v: 1,
+        type: 'a2a.delegation.deliver',
+        msg_id: uid('msg'),
+        ts,
+        org_id: orgId,
+        payload: deliverPayload,
+      };
+      const seq = this._enqueueMailbox(orgId, target.id, delegationId, 'a2a.delegation.deliver', envelope);
+      envelope.payload.cursor = seq;
+
+      this.audit(orgId, actorMember.id, actorNodeId, 'delegation.create', delegationId, {
+        target_member_id: target.id,
+        target_member_kind: target.member_kind,
+        goal_id: goalId,
+        goal_node_id: goalNodeId,
+      });
+
+      return {
+        delegation: this._hydrateDelegation(this.db.prepare('SELECT * FROM a2a_delegations WHERE id = ?').get(delegationId)),
+        target_member: target,
+        peer_online: this.isMemberOnline(orgId, target.id),
+        mailbox_event: { seq, recipient_member_id: target.id, event_type: 'a2a.delegation.deliver', envelope },
+        idempotent: false,
+      };
+    });
+  }
+
+  setDelegationFeishuMessage(orgId, delegationId, messageId) {
+    const clean = String(messageId || '').trim().slice(0, 128);
+    if (!clean) return;
+    this.db
+      .prepare('UPDATE a2a_delegations SET feishu_message_id = ?, updated_at = ? WHERE org_id = ? AND id = ?')
+      .run(clean, nowSec(), orgId, delegationId);
+  }
+
+  respondDelegation(orgId, actorMember, actorNodeId, delegationId, body) {
+    const ts = nowSec();
+    const action = String(body.action || '').trim().toLowerCase();
+    const validActions = new Set(['accept', 'reject', 'progress', 'deliver', 'complete', 'revision', 'cancel']);
+    if (!validActions.has(action)) {
+      throw new HubError('不支持的委派操作类型', { status: 400, code: 'INVALID_ACTION' });
+    }
+
+    return this.tx(() => {
+      const del = this.db
+        .prepare('SELECT * FROM a2a_delegations WHERE id = ? AND org_id = ?')
+        .get(delegationId, orgId);
+      if (!del) throw new HubError('委派记录不存在', { status: 404, code: 'DELEGATION_NOT_FOUND' });
+
+      const isTarget = del.target_member_id === actorMember.id;
+      const isSender = del.from_member_id === actorMember.id || ['owner', 'admin'].includes(actorMember.role);
+
+      if (['accept', 'reject', 'progress', 'deliver'].includes(action) && !isTarget) {
+        throw new HubError('仅受托成员可执行该操作', { status: 403, code: 'FORBIDDEN' });
+      }
+      if (['revision', 'cancel'].includes(action) && !isSender) {
+        throw new HubError('仅发起方或管理员可执行该操作', { status: 403, code: 'FORBIDDEN' });
+      }
+      if (action === 'complete' && !isSender && !isTarget) {
+        throw new HubError('无权完成该委派', { status: 403, code: 'FORBIDDEN' });
+      }
+
+      if (DELEGATION_TERMINAL_STATES.has(del.status)) {
+        return { delegation: this._hydrateDelegation(del), mailbox_event: null, ignored: true };
+      }
+
+      let nextStatus = del.status;
+      let deliverySummary = del.delivery_summary;
+      let rejectReason = del.reject_reason;
+      let recipientMemberId = isTarget ? del.from_member_id : del.target_member_id;
+
+      if (action === 'accept') {
+        nextStatus = 'accepted';
+      } else if (action === 'progress') {
+        nextStatus = 'running';
+      } else if (action === 'deliver') {
+        nextStatus = 'waiting_review';
+        deliverySummary = String(body.delivery_summary || body.summary || '已完成并提交交付').trim().slice(0, 2000);
+      } else if (action === 'complete') {
+        nextStatus = 'completed';
+        if (body.delivery_summary || body.summary) {
+          deliverySummary = String(body.delivery_summary || body.summary).trim().slice(0, 2000);
+        } else if (!deliverySummary) {
+          deliverySummary = '已确认完成交付';
+        }
+      } else if (action === 'revision') {
+        nextStatus = 'running';
+        rejectReason = String(body.note || body.reason || '发起方请求补充修改').trim().slice(0, 800);
+      } else if (action === 'reject') {
+        nextStatus = 'rejected';
+        rejectReason = String(body.reason || body.reject_reason || '受托方暂无法承接').trim().slice(0, 800);
+      } else if (action === 'cancel') {
+        nextStatus = 'canceled';
+        rejectReason = String(body.reason || '发起方已撤回委派').trim().slice(0, 800);
+      }
+
+      this.db
+        .prepare(
+          `UPDATE a2a_delegations
+           SET status = ?, delivery_summary = ?, reject_reason = ?, revision = revision + 1, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nextStatus, deliverySummary, rejectReason, ts, delegationId);
+
+      const updated = this.db.prepare('SELECT * FROM a2a_delegations WHERE id = ?').get(delegationId);
+      const statusPayload = {
+        delegation_id: delegationId,
+        org_id: orgId,
+        shared_line_id: del.shared_line_id,
+        goal_id: del.goal_id,
+        goal_node_id: del.goal_node_id,
+        action,
+        status: nextStatus,
+        delivery_summary: deliverySummary,
+        reject_reason: rejectReason,
+        note: String(body.note || '').trim().slice(0, 600),
+        progress: body.progress !== undefined && body.progress !== null ? Number(body.progress) : null,
+        actor_member_id: actorMember.id,
+        actor_name: actorMember.display_name,
+        via: String(body.via || 'veeco').slice(0, 32),
+        updated_at: ts,
+      };
+      const envelope = {
+        v: 1,
+        type: 'a2a.delegation.status',
+        msg_id: uid('msg'),
+        ts,
+        org_id: orgId,
+        payload: statusPayload,
+      };
+      const seq = this._enqueueMailbox(orgId, recipientMemberId, delegationId, 'a2a.delegation.status', envelope);
+      envelope.payload.cursor = seq;
+
+      this.audit(orgId, actorMember.id, actorNodeId, `delegation.${action}`, delegationId, {
+        next_status: nextStatus,
+        via: statusPayload.via,
+      });
+
+      return {
+        delegation: this._hydrateDelegation(updated),
+        mailbox_event: { seq, recipient_member_id: recipientMemberId, event_type: 'a2a.delegation.status', envelope },
+        ignored: false,
+      };
+    });
+  }
+
+  nudgeDelegation(orgId, actorMember, actorNodeId, delegationId, body = {}) {
+    const ts = nowSec();
+    const del = this.db
+      .prepare('SELECT * FROM a2a_delegations WHERE id = ? AND org_id = ?')
+      .get(delegationId, orgId);
+    if (!del) throw new HubError('委派记录不存在', { status: 404, code: 'DELEGATION_NOT_FOUND' });
+    if (del.from_member_id !== actorMember.id && !['owner', 'admin'].includes(actorMember.role)) {
+      throw new HubError('仅委派发起方或管理员可催办', { status: 403, code: 'FORBIDDEN' });
+    }
+    const target = this.getMember(orgId, del.target_member_id);
+    if (!target || target.status !== 'active') {
+      throw new HubError('目标成员不可用', { status: 404, code: 'TARGET_MEMBER_NOT_FOUND' });
+    }
+    const message = String(body.message || body.preview_text || `辛苦跟进「${del.title}」的最新进展～`).trim().slice(0, 600);
+    const envelope = {
+      v: 1,
+      type: 'a2a.delegation.nudge',
+      msg_id: uid('msg'),
+      ts,
+      org_id: orgId,
+      payload: {
+        delegation_id: delegationId,
+        org_id: orgId,
+        goal_id: del.goal_id,
+        goal_node_id: del.goal_node_id,
+        title: del.title,
+        from_member_id: actorMember.id,
+        from_member_name: actorMember.display_name,
+        message,
+        ts,
+      },
+    };
+    const seq = this._enqueueMailbox(orgId, target.id, delegationId, 'a2a.delegation.nudge', envelope);
+    envelope.payload.cursor = seq;
+    this.audit(orgId, actorMember.id, actorNodeId, 'delegation.nudge', delegationId, { target_member_id: target.id });
+    return {
+      delegation: this._hydrateDelegation(del),
+      target_member: target,
+      message,
+      mailbox_event: { seq, recipient_member_id: target.id, event_type: 'a2a.delegation.nudge', envelope },
+    };
+  }
+
+  _hydrateDelegation(row) {
+    if (!row) return null;
+    return { ...row };
   }
 
   _hydrateInquiry(row) {

@@ -20,7 +20,7 @@ class SecretaryThreadIsolationTests(unittest.TestCase):
 
     def test_matter_thread_marked_and_hidden_from_sidebar_search_and_tracks(self) -> None:
         with self.store.tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('line_tkp','demo-ops')")
+            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('line_tkp','vmeg-tkp')")
             cid = create_candidate(
                 db,
                 {
@@ -76,7 +76,7 @@ class SecretaryThreadIsolationTests(unittest.TestCase):
 
     def test_legacy_unmarked_matter_thread_hidden_and_backfilled_on_store_open(self) -> None:
         with self.store.tx() as db:
-            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('line_core','demo-core')")
+            db.execute("INSERT OR IGNORE INTO lines(id,name) VALUES('line_core','vmeg-core')")
             matter = secretary_store.upsert_matter(
                 db,
                 line="line_core",

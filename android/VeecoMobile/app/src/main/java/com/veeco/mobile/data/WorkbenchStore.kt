@@ -30,8 +30,23 @@ data class WorkbenchUiState(
     val activeThreadID: String? = null,
     val activeThread: AgentThreadDetail? = null,
     val isLoadingThread: Boolean = false,
-    val isSendingChat: Boolean = false
+    val isSendingChat: Boolean = false,
+    val botMembers: List<BotGroupMember> = listOf(BotGroupMember.DEFAULT_MASTER),
+    val activeBotId: String = "master",
+    val botThreads: Map<String, AgentThreadDetail> = emptyMap(),
+    val isLoadingBotThread: Boolean = false
 ) {
+    val activeBot: BotGroupMember
+        get() = botMembers.firstOrNull { it.id == activeBotId }
+            ?: botMembers.firstOrNull { it.isMaster || it.id == "master" }
+            ?: BotGroupMember.DEFAULT_MASTER
+
+    val activeBotThread: AgentThreadDetail?
+        get() = botThreads[activeBot.id]
+
+    val otherBotsHaveActiveOrUrgent: Boolean
+        get() = botMembers.any { it.id != activeBot.id && it.isBusyOrUrgent }
+
     fun lineName(id: String): String {
         if (id.isEmpty()) return "全部项目"
         return state.lines.firstOrNull { it.id == id }?.name ?: if (id == "personal") "个人工作" else id
@@ -54,6 +69,28 @@ data class WorkbenchUiState(
     val scopedThreads: List<AgentThreadSummary>
         get() = state.agentThreads.filter {
             it.archivedAt == 0L && (selectedLineID.isEmpty() || it.line.isEmpty() || it.line == selectedLineID)
+        }
+
+    val scopedGoals: List<GoalItem>
+        get() = state.goals.filter {
+            selectedLineID.isEmpty() || it.line.isEmpty() || it.line == selectedLineID
+        }
+
+    val readyEnginesCount: Int
+        get() {
+            val p = state.providers
+            val raw = if (p != null) {
+                (p.enabledCliAgents + p.enabledCustomAgents + p.enabledModelAgents)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it !in setOf("auto", "local", "chat") }
+                    .distinct()
+            } else {
+                (state.terminal?.agents?.takeIf { it.isNotEmpty() } ?: state.agents)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it !in setOf("auto", "local", "chat") }
+                    .distinct()
+            }
+            return raw.size
         }
 
     val decisionCount: Int
@@ -212,6 +249,31 @@ class WorkbenchStore(
         _ui.update { it.copy(selectedLineID = id) }
     }
 
+    private fun normalizeBotMembers(raw: List<BotGroupMember>): List<BotGroupMember> {
+        if (raw.isEmpty()) return listOf(BotGroupMember.DEFAULT_MASTER)
+        val masters = raw.filter { it.isMaster || it.id == "master" }
+        val specialists = raw.filterNot { it.isMaster || it.id == "master" }
+        return if (masters.isNotEmpty()) {
+            masters + specialists
+        } else {
+            listOf(BotGroupMember.DEFAULT_MASTER) + specialists
+        }
+    }
+
+    private suspend fun refreshBotGroupNonFatal() {
+        runCatching { api.fetchBotGroup() }.getOrNull()?.let { fetched ->
+            val normalized = normalizeBotMembers(fetched)
+            _ui.update { cur ->
+                val nextActive = if (normalized.any { it.id == cur.activeBotId }) {
+                    cur.activeBotId
+                } else {
+                    normalized.first().id
+                }
+                cur.copy(botMembers = normalized, activeBotId = nextActive)
+            }
+        }
+    }
+
     suspend fun refresh(force: Boolean = false) {
         if (!connection.state.value.isConnectedAndPaired) return
         if (force) lastETag = null
@@ -222,9 +284,13 @@ class WorkbenchStore(
             if (!res.notModified && res.state != null) {
                 consecutiveRefreshFailures = 0
                 _ui.update { it.copy(state = res.state, hasLoadedOnce = true, lastError = "") }
+                refreshBotGroupNonFatal()
             } else if (res.notModified) {
                 consecutiveRefreshFailures = 0
                 _ui.update { it.copy(hasLoadedOnce = true, lastError = "") }
+                if (force || _ui.value.botMembers.size <= 1) {
+                    refreshBotGroupNonFatal()
+                }
             }
         } catch (_: VeecoAPIException.Unauthorized) {
             _ui.update { it.copy(lastError = "会话已过期，请重新配对") }
@@ -400,6 +466,157 @@ class WorkbenchStore(
         }
     }
 
+    fun selectBotMember(id: String) {
+        val cleanId = id.trim().ifBlank { "master" }
+        _ui.update { it.copy(activeBotId = cleanId) }
+        scope.launch { loadActiveBotThread() }
+    }
+
+    suspend fun loadActiveBotThread() {
+        if (!connection.state.value.isConnectedAndPaired) return
+        val botId = _ui.value.activeBot.id
+        _ui.update { it.copy(isLoadingBotThread = true) }
+        try {
+            val detail = runCatching { api.fetchBotMemberThread(botId) }.getOrNull()
+            if (detail != null) {
+                _ui.update { cur -> cur.copy(botThreads = cur.botThreads + (botId to detail)) }
+            }
+        } finally {
+            _ui.update { it.copy(isLoadingBotThread = false) }
+        }
+    }
+
+    suspend fun resetActiveBotThread() {
+        val botId = _ui.value.activeBot.id
+        _ui.update { it.copy(isLoadingBotThread = true) }
+        try {
+            val res = runCatching { api.startNewBotMemberThread(botId) }
+            val nextDetail = res.getOrNull()
+            _ui.update { cur ->
+                val updatedMap = if (nextDetail != null) {
+                    cur.botThreads + (botId to nextDetail)
+                } else {
+                    cur.botThreads - botId
+                }
+                cur.copy(botThreads = updatedMap)
+            }
+            refreshBotGroupNonFatal()
+            showToast("已开启新会话")
+        } finally {
+            _ui.update { it.copy(isLoadingBotThread = false) }
+        }
+    }
+
+    suspend fun createSpecialistBot(
+        name: String,
+        role: String,
+        line: String,
+        shape: String = "closeup-fox",
+        color: String = "amber"
+    ): BotGroupMember? {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            showToast("请输入专职 Bot 名称", isError = true)
+            return null
+        }
+        return runCatching {
+            api.createBotGroupMember(
+                name = cleanName,
+                role = role.trim().ifBlank { "项目专职协作与执行" },
+                line = line.ifBlank { _ui.value.defaultLineID },
+                shape = shape,
+                color = color
+            )
+        }.fold(
+            onSuccess = { (created, members) ->
+                val merged = when {
+                    members.isNotEmpty() -> normalizeBotMembers(members)
+                    created != null -> normalizeBotMembers(_ui.value.botMembers + created)
+                    else -> _ui.value.botMembers
+                }
+                val targetId = created?.id ?: merged.lastOrNull()?.id ?: _ui.value.activeBotId
+                _ui.update { it.copy(botMembers = merged, activeBotId = targetId) }
+                loadActiveBotThread()
+                showToast("已创建 ${created?.name ?: cleanName}")
+                created ?: merged.firstOrNull { it.id == targetId }
+            },
+            onFailure = { err ->
+                showToast(err.message ?: "创建专职 Bot 失败", isError = true)
+                null
+            }
+        )
+    }
+
+    suspend fun sendBotMessage(
+        text: String,
+        agent: String = "auto",
+        attachments: List<UploadedAttachment> = emptyList(),
+        modelParams: ModelParams? = null
+    ) {
+        val trimmed = text.trim()
+        if ((trimmed.isEmpty() && attachments.isEmpty()) || _ui.value.isSendingChat) return
+        val bot = _ui.value.activeBot
+        val botId = bot.id
+        val effectiveLine = bot.line.ifBlank { _ui.value.defaultLineID }
+        val effectiveMsg = trimmed.ifEmpty { TextClean.defaultAttachmentPrompt(attachments) }
+        val prevThread = _ui.value.botThreads[botId]
+        val existingThreadId = prevThread?.id?.takeIf { it.isNotBlank() }
+            ?: bot.threadId.takeIf { it.isNotBlank() }
+        val optimistic = AgentMessage(role = "user", content = effectiveMsg, attachments = attachments)
+        val optimisticThread = (prevThread ?: AgentThreadDetail(
+            id = existingThreadId.orEmpty(),
+            line = effectiveLine,
+            title = bot.name
+        )).copy(messages = prevThread?.messages.orEmpty() + optimistic)
+
+        _ui.update { cur ->
+            cur.copy(
+                isSendingChat = true,
+                botThreads = cur.botThreads + (botId to optimisticThread)
+            )
+        }
+        try {
+            val resolvedThreadId = existingThreadId
+                ?: runCatching { api.fetchBotMemberThread(botId)?.id?.takeIf { it.isNotBlank() } }.getOrNull()
+            val resp = api.sendAgentChat(
+                threadId = resolvedThreadId,
+                line = effectiveLine,
+                message = effectiveMsg,
+                agent = agent,
+                createNew = resolvedThreadId == null,
+                attachmentIDs = attachments.map { it.id },
+                modelParams = modelParams,
+                pageContext = "bot",
+                botMemberId = botId
+            )
+            val finalThread = when {
+                resp.thread != null -> resp.thread
+                !resp.threadID.isNullOrBlank() -> runCatching { api.fetchThread(resp.threadID) }.getOrNull()
+                else -> runCatching { api.fetchBotMemberThread(botId) }.getOrNull()
+            }
+            if (finalThread != null) {
+                _ui.update { cur -> cur.copy(botThreads = cur.botThreads + (botId to finalThread)) }
+            }
+            if (resp.state != null) {
+                lastETag = null
+                _ui.update { it.copy(state = resp.state, hasLoadedOnce = true, lastError = "") }
+                refreshBotGroupNonFatal()
+            } else {
+                refresh(force = true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _ui.update { cur ->
+                val reverted = if (prevThread != null) cur.botThreads + (botId to prevThread) else cur.botThreads - botId
+                cur.copy(botThreads = reverted)
+            }
+            showToast(e.message ?: "发送失败", isError = true)
+        } finally {
+            _ui.update { it.copy(isSendingChat = false) }
+        }
+    }
+
     suspend fun confirmProposal(id: String) {
         runCatching { api.confirmProposal(id) }
             .onSuccess { inlineState ->
@@ -413,6 +630,12 @@ class WorkbenchStore(
                 _ui.value.activeThreadID?.let { tid ->
                     runCatching { api.fetchThread(tid) }.getOrNull()?.let { th ->
                         _ui.update { it.copy(activeThread = th) }
+                    }
+                }
+                val botId = _ui.value.activeBot.id
+                _ui.value.botThreads[botId]?.id?.takeIf { it.isNotBlank() }?.let { tid ->
+                    runCatching { api.fetchThread(tid) }.getOrNull()?.let { th ->
+                        _ui.update { cur -> cur.copy(botThreads = cur.botThreads + (botId to th)) }
                     }
                 }
             }
@@ -432,6 +655,12 @@ class WorkbenchStore(
                 _ui.value.activeThreadID?.let { tid ->
                     runCatching { api.fetchThread(tid) }.getOrNull()?.let { th ->
                         _ui.update { it.copy(activeThread = th) }
+                    }
+                }
+                val botId = _ui.value.activeBot.id
+                _ui.value.botThreads[botId]?.id?.takeIf { it.isNotBlank() }?.let { tid ->
+                    runCatching { api.fetchThread(tid) }.getOrNull()?.let { th ->
+                        _ui.update { cur -> cur.copy(botThreads = cur.botThreads + (botId to th)) }
                     }
                 }
             }

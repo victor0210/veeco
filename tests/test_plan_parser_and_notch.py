@@ -542,6 +542,10 @@ class PlanParserAndNotchTests(unittest.TestCase):
         # Navigation trace ring buffer records programmatic session/native jumps
         self.assertIn("window.__veecoNavTrace=_veecoNavTrace;", app_js)
         self.assertIn("window.__veecoRecordNavTrace?.('nativeNavigateTask'", native_bridge_js)
+        # In-app Dynamic Island and macOS Dynamic Island clicks prefer Bot workspace instead of entering Agent workbench
+        self.assertIn("async function openTaskInBotWorkspace(", app_js)
+        self.assertIn("openTaskInBotWorkspace(resolvedKind,cleanId,{traceReason:'inAppTaskIsland'})", app_js)
+        self.assertIn("openTaskInBotWorkspace(resolvedKind, cleanId, { traceReason: 'nativeNavigateTask' })", native_bridge_js)
 
 
 if __name__ == "__main__":

@@ -16,12 +16,13 @@ struct InboxView: View {
     @State private var busyGateIDs: Set<String> = []
     @State private var busyCandidateIDs: Set<String> = []
     @State private var busyAckIDs: Set<String> = []
+    @State private var visibleDeliveredLimit: Int = 30
 
     enum TasksSegment: String, CaseIterable, Identifiable {
-        case pending = "待处理"
-        case active = "进行中"
-        case delivered = "已交付"
-        case all = "全部"
+        case pending = "待拍板"
+        case active = "推进中"
+        case delivered = "新交付"
+        case goals = "专项"
         var id: String { rawValue }
     }
 
@@ -36,26 +37,38 @@ struct InboxView: View {
 
     private var activeCandidates: [CandidateItem] {
         store.scopedCandidates
-            .filter { $0.archivedAt == 0 && matchesSearch($0.title, $0.body) }
+            .filter { $0.archivedAt == 0 && matchesSearch($0.title, $0.body, store.lineName(for: $0.line)) }
             .sorted { $0.created > $1.created }
     }
 
     private var pendingGates: [WorkflowGateItem] {
         store.scopedWorkflowGates
-            .filter { matchesSearch($0.workflowName, $0.gatePrompt) }
+            .filter { matchesSearch($0.workflowName, $0.gatePrompt, store.lineName(for: $0.line)) }
             .sorted { $0.startedAt > $1.startedAt }
     }
 
     private var decisionTasks: [TaskSummary] {
         store.scopedTasks
-            .filter { $0.needsDecision && matchesSearch($0.title, $0.bodyExcerpt) }
+            .filter { $0.needsDecision && matchesSearch($0.title, $0.bodyExcerpt, store.lineName(for: $0.line)) }
             .sorted { $0.sortTimestamp > $1.sortTimestamp }
     }
 
     private var doneTasks: [TaskSummary] {
         store.scopedTasks
-            .filter { !$0.isArchived && $0.status == "done" && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt) }
-            .sorted { $0.sortTimestamp > $1.sortTimestamp }
+            .filter {
+                !$0.isArchived
+                    && $0.status == "done"
+                    && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt, store.lineName(for: $0.line))
+            }
+            .sorted { lhs, rhs in
+                if lhs.isUnackedDelivery != rhs.isUnackedDelivery {
+                    return lhs.isUnackedDelivery
+                }
+                if lhs.isPinned != rhs.isPinned {
+                    return lhs.isPinned
+                }
+                return lhs.sortTimestamp > rhs.sortTimestamp
+            }
     }
 
     private var unackedDeliveries: [TaskSummary] {
@@ -76,19 +89,40 @@ struct InboxView: View {
 
     private var runningTasks: [TaskSummary] {
         store.scopedTasks
-            .filter { !$0.isArchived && $0.isRunning && matchesSearch($0.title, $0.liveSummary) }
+            .filter {
+                !$0.isArchived
+                    && $0.isRunning
+                    && matchesSearch($0.title, $0.currentTitle, $0.liveSummary, store.lineName(for: $0.line))
+            }
+            .sorted { lhs, rhs in
+                if lhs.isExecutingNow != rhs.isExecutingNow {
+                    return lhs.isExecutingNow
+                }
+                if lhs.isPinned != rhs.isPinned {
+                    return lhs.isPinned
+                }
+                return lhs.sortTimestamp > rhs.sortTimestamp
+            }
+    }
+
+    private var pausedTasks: [TaskSummary] {
+        store.scopedTasks
+            .filter {
+                !$0.isArchived
+                    && $0.status == "paused"
+                    && matchesSearch($0.title, $0.bodyExcerpt, store.lineName(for: $0.line))
+            }
             .sorted { $0.sortTimestamp > $1.sortTimestamp }
     }
 
-    /// Deduplicated activity list: excludes items already shown in Action Deck when in `.all` mode.
-    private var recentTasks: [TaskSummary] {
-        let decisionIDs = Set(decisionTasks.map(\.id))
-        return store.scopedTasks
-            .filter { !$0.isArchived && matchesSearch($0.title, $0.deliveryExcerpt, $0.bodyExcerpt) }
-            .filter { segment == .all ? !decisionIDs.contains($0.id) : true }
+    private var filteredGoals: [GoalItem] {
+        store.scopedGoals
+            .filter { matchesSearch($0.title, $0.summary, store.lineName(for: $0.line)) }
             .sorted { lhs, rhs in
-                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-                return lhs.sortTimestamp > rhs.sortTimestamp
+                let lhsDone = lhs.status.lowercased() == "done"
+                let rhsDone = rhs.status.lowercased() == "done"
+                if lhsDone != rhsDone { return !lhsDone }
+                return lhs.updated > rhs.updated
             }
     }
 
@@ -106,17 +140,13 @@ struct InboxView: View {
         !pendingGates.isEmpty || !decisionTasks.isEmpty || !activeCandidates.isEmpty
     }
 
-    private var hasAnyPendingAction: Bool {
-        hasAnyDecision || !unackedDeliveries.isEmpty
-    }
-
     // MARK: - Body
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    VeecoSearchBar(text: $searchText, prompt: "搜索任务、审批或交付")
+                    VeecoSearchBar(text: $searchText, prompt: "搜索待拍板、任务、交付或专项")
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
 
@@ -130,16 +160,17 @@ struct InboxView: View {
                         runningContent
                     case .delivered:
                         deliveredContent
-                    case .all:
-                        allContent
+                    case .goals:
+                        goalsContent
                     }
                 }
                 .padding(.bottom, 28)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(VeecoPalette.canvas)
-            .navigationTitle("任务")
+            .navigationTitle("看板")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .tabBar)
             .veecoRefreshable {
                 await store.pullToRefresh()
             }
@@ -192,11 +223,20 @@ struct InboxView: View {
                     case "pending": segment = .pending
                     case "active": segment = .active
                     case "delivered": segment = .delivered
-                    case "all": segment = .all
+                    case "goals", "all": segment = .goals
                     default: break
                     }
                 }
                 #endif
+            }
+            .onChange(of: deliveryFilter) { _, _ in
+                visibleDeliveredLimit = 30
+            }
+            .onChange(of: searchText) { _, _ in
+                visibleDeliveredLimit = 30
+            }
+            .onChange(of: store.selectedLineID) { _, _ in
+                visibleDeliveredLimit = 30
             }
         }
     }
@@ -246,6 +286,15 @@ struct InboxView: View {
         Menu {
             Button {
                 Haptics.light()
+                store.requestedTab = .chat
+            } label: {
+                Label("唤醒 Bot 协助调度", systemImage: "sparkles")
+            }
+
+            Divider()
+
+            Button {
+                Haptics.light()
                 showArtifacts = true
             } label: {
                 Label("产物文件库", systemImage: "folder")
@@ -268,7 +317,7 @@ struct InboxView: View {
     }
 
     private var segmentControl: some View {
-        Picker("视图筛选", selection: $segment) {
+        Picker("看板视图", selection: $segment) {
             ForEach(TasksSegment.allCases) { item in
                 Text(segmentLabel(item)).tag(item)
             }
@@ -282,50 +331,53 @@ struct InboxView: View {
     private func segmentLabel(_ item: TasksSegment) -> String {
         switch item {
         case .pending:
-            let n = store.actionableTasksCount
-            return n > 0 ? "待处理 \(n)" : "待处理"
+            let n = store.decisionCount
+            return n > 0 ? "待拍板 \(n)" : "待拍板"
         case .active:
             let n = store.runningTasksCount
-            return n > 0 ? "进行中 \(n)" : "进行中"
+            return n > 0 ? "推进中 \(n)" : "推进中"
         case .delivered:
-            return "已交付"
-        case .all:
-            return "全部"
+            let n = store.unackedDeliveryCount
+            return n > 0 ? "新交付 \(n)" : "新交付"
+        case .goals:
+            let n = store.scopedGoals.count
+            return n > 0 ? "专项 \(n)" : "专项"
         }
     }
 
-    // MARK: - 1. Pending (待处理: 待拍板 + 待验收交付 + 正在推进)
+    // MARK: - 1. Pending (待拍板: Action Deck — candidates, questions, plan/blocked, workflow gates)
 
     @ViewBuilder
     private var pendingContent: some View {
         if hasAnyDecision {
             decisionDeckSection
-        }
-
-        if !unackedDeliveries.isEmpty {
-            unackedDeliveriesSection
-        }
-
-        if !hasAnyPendingAction {
+        } else {
             ContentUnavailableView {
-                Label("暂无待处理事项", systemImage: "checkmark.circle")
+                Label("暂无待拍板任务", systemImage: "checkmark.circle")
             } description: {
-                Text("需要人工拍板的任务、审批门禁与待验收交付都会汇总在这里。")
+                Text("新任务手动确认、Agent 提问与流程审批门禁都会实时汇总在这里。")
             } actions: {
-                PrimaryCapsuleButton(title: "新建任务", systemImage: "plus") {
-                    showCompose = true
+                HStack(spacing: 10) {
+                    if !unackedDeliveries.isEmpty {
+                        SecondaryCapsuleButton(
+                            title: "查看 \(unackedDeliveries.count) 项新交付",
+                            systemImage: "checkmark.seal"
+                        ) {
+                            Haptics.selection()
+                            segment = .delivered
+                        }
+                    }
+                    PrimaryCapsuleButton(title: "新建任务", systemImage: "plus") {
+                        showCompose = true
+                    }
                 }
             }
-            .padding(.top, runningTasks.isEmpty ? 48 : 20)
-        }
-
-        if !runningTasks.isEmpty {
-            activitySection(title: "正在推进 (\(runningTasks.count))", tasks: runningTasks, isRunningGroup: true)
+            .padding(.top, 44)
         }
     }
 
     private var decisionDeckSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        LazyVStack(alignment: .leading, spacing: 12) {
             sectionHeader(
                 title: "待你拍板",
                 count: pendingGates.count + decisionTasks.count + activeCandidates.count,
@@ -347,69 +399,218 @@ struct InboxView: View {
         .padding(.horizontal, 16)
     }
 
-    private var unackedDeliveriesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(
-                title: "待验收交付",
-                count: unackedDeliveries.count,
-                dotColor: VeecoPalette.ok
-            )
-
-            ForEach(unackedDeliveries) { task in
-                DeliveryTaskCardView(
-                    task: task,
-                    isBusyAck: busyAckIDs.contains(task.id)
-                ) {
-                    ackDelivery(task)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-
-    // MARK: - 2. Running (进行中)
+    // MARK: - 2. Active (推进中: running/queued tasks with live step summary)
 
     @ViewBuilder
     private var runningContent: some View {
-        if runningTasks.isEmpty {
+        if runningTasks.isEmpty && pausedTasks.isEmpty {
             ContentUnavailableView {
-                Label("当前无执行中任务", systemImage: "bolt.horizontal.circle")
+                Label("当前无推进中任务", systemImage: "bolt.horizontal.circle")
             } description: {
-                Text("确认待办或新建任务后，Mac 上的执行进度会实时同步在这里。")
+                Text("确认拍板或交办新任务后，Mac 上的实时步骤与进度会同步展示在这里。")
+            } actions: {
+                SecondaryCapsuleButton(title: "向 Bot 交办任务", systemImage: "sparkles") {
+                    store.requestedTab = .chat
+                }
             }
-            .padding(.top, 48)
+            .padding(.top, 44)
         } else {
-            activitySection(title: "进行中", tasks: runningTasks, isRunningGroup: true)
+            if !runningTasks.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    sectionHeader(
+                        title: "实时推进中",
+                        count: runningTasks.count,
+                        dotColor: VeecoPalette.info,
+                        isLiveDot: true
+                    )
+
+                    ForEach(runningTasks) { task in
+                        runningTaskCard(task)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if !pausedTasks.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    sectionHeader(
+                        title: "已暂停",
+                        count: pausedTasks.count,
+                        dotColor: nil
+                    )
+
+                    ForEach(pausedTasks) { task in
+                        runningTaskCard(task)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
         }
     }
 
-    // MARK: - 3. Delivered (已交付)
+    private func runningTaskCard(_ task: TaskSummary) -> some View {
+        let displayTitle = task.currentTitle.isEmpty ? task.title : task.currentTitle
+        let liveStepText: String = {
+            let live = TextClean.markdownPreview(task.liveSummary, maxLength: 120)
+            if !live.isEmpty { return live }
+            if let trackPreview = task.track?.shortPreview, !trackPreview.isEmpty {
+                return trackPreview
+            }
+            if task.status == "queued" {
+                return "已入队，等待 Mac 执行引擎接手…"
+            }
+            if task.status == "publishing" {
+                return "执行完毕，正在整理交付摘要与产物…"
+            }
+            if task.status == "paused" {
+                return "任务当前处于暂停状态，点按进入可继续推进。"
+            }
+            return "Mac 工作台正在执行当前步骤…"
+        }()
+
+        return NavigationLink(value: InboxDestination.task(task.id)) {
+            VeecoCard(borderColor: task.isRunning ? VeecoPalette.info.opacity(0.28) : VeecoPalette.separator) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            text: task.statusDisplayText,
+                            tone: task.statusTone,
+                            showDot: !task.isRunning,
+                            isLive: task.isRunning
+                        )
+
+                        Text(store.lineName(for: task.line))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        if task.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        if task.sortTimestamp > 0 {
+                            Text(TextClean.relativeTime(from: task.sortTimestamp))
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(displayTitle)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+
+                        Text(liveStepText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(2)
+                    }
+
+                    HStack(spacing: 8) {
+                        AgentVendorIcon(
+                            agent: task.agent,
+                            hint: TextClean.agentDisplayName(task.agent),
+                            size: 12.5,
+                            monochromeTint: .secondary
+                        )
+                        Text(TextClean.agentDisplayName(task.agent))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if let tr = task.track, tr.subtasksTotal > 0 {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.quaternary)
+                            Text("步骤 \(tr.subtasksDone)/\(tr.subtasksTotal)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if !task.queuedMessages.isEmpty {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.quaternary)
+                            Text("\(task.queuedMessages.count) 条待续指令")
+                                .font(.caption)
+                                .foregroundStyle(VeecoPalette.info)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
+            } label: {
+                Label(task.isPinned ? "取消置顶" : "置顶", systemImage: task.isPinned ? "pin.slash" : "pin")
+            }
+            Button {
+                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: task.isArchived) }
+            } label: {
+                Label("归档", systemImage: "archivebox")
+            }
+        }
+    }
+
+    // MARK: - 3. Delivered (新交付: unacked & completed deliveries with one-tap 验收通过 + artifact badge)
 
     @ViewBuilder
     private var deliveredContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !doneTasks.isEmpty {
-                deliveredFilterPills
+        let allDone = doneTasks
+        let unackedCount = allDone.reduce(0) { $0 + ($1.ackedAt == 0 ? 1 : 0) }
+        let artifactCount = allDone.reduce(0) { $0 + ($1.artifactsCount > 0 ? 1 : 0) }
+        let displayed: [TaskSummary] = {
+            switch deliveryFilter {
+            case .all: return allDone
+            case .unacked: return allDone.filter { $0.ackedAt == 0 }
+            case .artifacts: return allDone.filter { $0.artifactsCount > 0 }
+            }
+        }()
+        let visibleSlice = Array(displayed.prefix(visibleDeliveredLimit))
+        let remainingCount = max(0, displayed.count - visibleSlice.count)
+
+        LazyVStack(alignment: .leading, spacing: 12) {
+            if !allDone.isEmpty {
+                deliveredFilterPills(
+                    allCount: allDone.count,
+                    unackedCount: unackedCount,
+                    artifactCount: artifactCount
+                )
             }
 
-            if filteredDeliveredTasks.isEmpty {
+            if displayed.isEmpty {
                 ContentUnavailableView {
                     Label(
                         deliveryFilter == .unacked
                             ? "所有交付均已验收"
-                            : (deliveryFilter == .artifacts ? "暂无含产物的交付" : "还没有已交付成果"),
+                            : (deliveryFilter == .artifacts ? "暂无含产物的交付" : "还没有新交付成果"),
                         systemImage: "doc.text.magnifyingglass"
                     )
                 } description: {
-                    Text("桌面端完成任务后，报告正文与产物文件会自动汇总在这里。")
+                    Text("Mac 工作台完成任务后，交付摘要与产物文件会自动汇总在这里。")
                 } actions: {
-                    SecondaryCapsuleButton(title: "浏览产物库", systemImage: "folder") {
+                    SecondaryCapsuleButton(title: "浏览产物文件库", systemImage: "folder") {
                         showArtifacts = true
                     }
                 }
                 .padding(.top, 36)
             } else {
-                ForEach(filteredDeliveredTasks) { task in
+                ForEach(visibleSlice) { task in
                     DeliveryTaskCardView(
                         task: task,
                         isBusyAck: busyAckIDs.contains(task.id)
@@ -417,17 +618,37 @@ struct InboxView: View {
                         ackDelivery(task)
                     }
                 }
+
+                if remainingCount > 0 {
+                    Button {
+                        Haptics.light()
+                        visibleDeliveredLimit += 30
+                    } label: {
+                        Text("加载更多交付（还有 \(remainingCount) 条）")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
             }
         }
         .padding(.horizontal, 16)
     }
 
-    private var deliveredFilterPills: some View {
+    private func deliveredFilterPills(allCount: Int, unackedCount: Int, artifactCount: Int) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                deliveryFilterChip(.all, label: "全部 \(doneTasks.count)")
-                deliveryFilterChip(.unacked, label: unackedDeliveries.isEmpty ? "待验收" : "待验收 \(unackedDeliveries.count)")
-                deliveryFilterChip(.artifacts, label: "仅看含产物 \(artifactDeliveries.count)")
+                deliveryFilterChip(.all, label: "全部 \(allCount)")
+                deliveryFilterChip(.unacked, label: unackedCount == 0 ? "待验收" : "待验收 \(unackedCount)")
+                deliveryFilterChip(.artifacts, label: "含产物 \(artifactCount)")
             }
             .padding(.vertical, 1)
         }
@@ -452,14 +673,47 @@ struct InboxView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 4. All (全部)
+    // MARK: - 4. Goals (目标树: scopedGoals cards with progress bar, status pill, summary & empty state)
 
     @ViewBuilder
-    private var allContent: some View {
-        if hasAnyDecision {
-            decisionDeckSection
+    private var goalsContent: some View {
+        if filteredGoals.isEmpty {
+            ContentUnavailableView {
+                Label(
+                    searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "暂无专项" : "没有匹配的专项",
+                    systemImage: "flag"
+                )
+            } description: {
+                Text(
+                    searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "在工作台或向 Bot 发起跨阶段专项后，里程碑进度与子任务完成度会实时展示在这里。"
+                        : "换个关键词或切换左上角项目筛选再试试。"
+                )
+            } actions: {
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    SecondaryCapsuleButton(title: "向 Bot 发起专项", systemImage: "sparkles") {
+                        store.requestedTab = .chat
+                    }
+                }
+            }
+            .padding(.top, 44)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                sectionHeader(
+                    title: "专项与里程碑",
+                    count: filteredGoals.count,
+                    dotColor: nil
+                )
+
+                ForEach(filteredGoals) { goal in
+                    GoalTreeCardView(
+                        goal: goal,
+                        lineName: store.lineName(for: goal.line)
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
         }
-        activitySection(title: "近期任务", tasks: recentTasks)
     }
 
     // MARK: - Decision Cards
@@ -632,107 +886,6 @@ struct InboxView: View {
         }
     }
 
-    // MARK: - Grouped Activity List
-
-    private func activitySection(title: String, tasks: [TaskSummary], isRunningGroup: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !tasks.isEmpty {
-                sectionHeader(
-                    title: title,
-                    count: nil,
-                    dotColor: isRunningGroup ? VeecoPalette.info : nil,
-                    isLiveDot: isRunningGroup
-                )
-                VStack(spacing: 0) {
-                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
-                        NavigationLink(value: InboxDestination.task(task.id)) {
-                            taskListRow(task)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if task.isUnackedDelivery {
-                                Button {
-                                    ackDelivery(task)
-                                } label: {
-                                    Label("验收通过", systemImage: "checkmark.circle")
-                                }
-                            }
-                            Button {
-                                Task { await store.togglePin(kind: "task", id: task.id, currentlyPinned: task.isPinned) }
-                            } label: {
-                                Label(task.isPinned ? "取消置顶" : "置顶", systemImage: task.isPinned ? "pin.slash" : "pin")
-                            }
-                            Button {
-                                Task { await store.toggleArchive(kind: "task", id: task.id, currentlyArchived: task.isArchived) }
-                            } label: {
-                                Label(task.isArchived ? "恢复显示" : "归档", systemImage: task.isArchived ? "arrow.uturn.backward" : "archivebox")
-                            }
-                        }
-
-                        if idx < tasks.count - 1 {
-                            Divider()
-                                .padding(.leading, 46)
-                        }
-                    }
-                }
-                .background(VeecoPalette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(VeecoPalette.separator, lineWidth: 0.75)
-                )
-            } else if segment == .all && !hasAnyDecision {
-                ContentUnavailableView {
-                    Label("工作台暂无记录", systemImage: "tray")
-                } description: {
-                    Text("点击右上角新建任务，或在「对话」中让 Veeco 协助起草。")
-                }
-                .padding(.top, 48)
-            }
-        }
-        .padding(.horizontal, 16)
-    }
-
-    private func taskListRow(_ task: TaskSummary) -> some View {
-        HStack(spacing: 12) {
-            TaskStatusIconView(task: task, style: .plain(size: 24, iconSize: 17))
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    if task.isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(task.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 6) {
-                    Text(store.lineName(for: task.line))
-                    if !task.liveSummary.isEmpty && task.isRunning {
-                        Text("·")
-                        Text(task.liveSummary)
-                            .lineLimit(1)
-                    } else if task.sortTimestamp > 0 {
-                        Text("·")
-                        Text(TextClean.relativeTime(from: task.sortTimestamp))
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
-            StatusPill(text: task.statusDisplayText, tone: task.statusTone, isLive: task.isRunning)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
-    }
-
     private func sectionHeader(title: String, count: Int?, dotColor: Color?, isLiveDot: Bool = false) -> some View {
         HStack(spacing: 6) {
             if let dotColor {
@@ -757,6 +910,99 @@ struct InboxView: View {
             busyAckIDs.insert(task.id)
             await store.ackTask(task)
             busyAckIDs.remove(task.id)
+        }
+    }
+}
+
+// MARK: - Shared Goal Tree Card (Used in Kanban "目标树" & Workbench "目标与里程碑")
+
+struct GoalTreeCardView: View {
+    let goal: GoalItem
+    let lineName: String
+
+    var body: some View {
+        let pct = goal.effectiveProgress
+        let isCompleted = pct >= 100 || goal.status.lowercased() == "done"
+
+        VeecoCard(borderColor: goal.status.lowercased() == "blocked" ? VeecoPalette.danger.opacity(0.32) : VeecoPalette.separator) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(goal.title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 6)
+
+                    StatusPill(
+                        text: goal.statusDisplayLabel,
+                        tone: goal.statusTone,
+                        showDot: goal.status.lowercased() == "blocked" || goal.status.lowercased() == "active" || goal.status.lowercased() == "running"
+                    )
+                }
+
+                if !goal.summary.isEmpty {
+                    Text(TextClean.markdownPreview(goal.summary, maxLength: 160))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        if goal.totalTasks > 0 {
+                            Text("已完成 \(goal.doneTasks) / \(goal.totalTasks) 项子任务")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(isCompleted ? "目标已达成" : "整体推进度")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        Text("\(pct)%")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(isCompleted ? VeecoPalette.ok : .primary)
+                    }
+
+                    GeometryReader { geo in
+                        let width = max(0, geo.size.width)
+                        let fillWidth = width * CGFloat(pct) / 100.0
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(height: 6)
+                            if fillWidth > 0 {
+                                Capsule()
+                                    .fill(isCompleted ? VeecoPalette.ok : Color.primary)
+                                    .frame(width: max(6, fillWidth), height: 6)
+                            }
+                        }
+                    }
+                    .frame(height: 6)
+                }
+                .padding(.top, 2)
+
+                HStack(spacing: 6) {
+                    Text(lineName)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.primary.opacity(0.055), in: Capsule())
+
+                    Spacer()
+
+                    if goal.updated > 0 {
+                        Text("更新于 \(TextClean.relativeTime(from: goal.updated))")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
         }
     }
 }

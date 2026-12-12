@@ -1240,7 +1240,7 @@ function collectCampusHangoutSpots(layout) {
     { id: 'read-1', x: 64, y: 368, zoneId: 'main', zoneLabel: '阅读讨论角', activity: '翻阅参考资料', facing: 1, activeMood: 'read' },
     { id: 'read-2', x: 142, y: 428, zoneId: 'main', zoneLabel: '阅读讨论角', activity: '讨论新方案', facing: -1, activeMood: 'brainstorm' },
     { id: 'ceo-sofa', x: 144, y: -136, zoneId: 'north', zoneLabel: 'CEO 办公室 · 会客沙发', activity: '沙发区汇报交流', facing: 1, activeMood: 'chat' },
-    { id: 'ceo-table', x: 748, y: -158, zoneId: 'north', zoneLabel: 'CEO 办公室 · 战略桌', activity: '核对长期目标', facing: -1, activeMood: 'brainstorm' },
+    { id: 'ceo-table', x: 748, y: -158, zoneId: 'north', zoneLabel: 'CEO 办公室 · 战略桌', activity: '核对推进专项', facing: -1, activeMood: 'brainstorm' },
   );
   return spots;
 }
@@ -3164,7 +3164,7 @@ function drawWallTelemetry(ctx, layout, pal, g, avail, hitRegions, hoveredKey, t
   ctx.fillRect(670, 14, 96, 60);
   ctx.fillStyle = '#334155';
   ctx.font = 'bold 10px "PingFang SC", sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(`长期目标 · ${goals.length}`, 718, 27);
+  ctx.fillText(`专项推进 · ${goals.length}`, 718, 27);
   const pinCols = ['#FEF08A', '#BFDBFE', '#BBF7D0'];
   for (let i = 0; i < 3; i++) {
     ctx.fillStyle = pinCols[i];
@@ -3179,12 +3179,12 @@ function drawWallTelemetry(ctx, layout, pal, g, avail, hitRegions, hoveredKey, t
   roundRectPath(ctx, 676, 56, 84, 14, 3); ctx.fill();
   ctx.fillStyle = '#78350F';
   ctx.font = '600 8.5px "PingFang SC", sans-serif';
-  ctx.fillText('管理目标 →', 718, 66);
+  ctx.fillText('管理专项 →', 718, 66);
   hitRegions.push({
     key: 'wall-goals',
     x: 666, y: 10, w: 104, h: 68,
     action: 'openGoals',
-    tip: `长期目标 (${goals.length}) · 点击前往目标页`,
+    tip: `专项 (${goals.length}) · 点击前往专项页`,
   });
 
   const rackSel = officeState.selected?.kind === 'rack';
@@ -3721,7 +3721,7 @@ function drawNorthCeoWing(ctx, layout, pal, lightMode, g, hitRegions, hoveredKey
   }
   ctx.fillStyle = darkSurface ? '#F8FAFC' : '#78350F';
   ctx.font = 'bold 9.5px "PingFang SC", sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(`🎯 长期目标 · ${goals.length}`, 668, -229);
+  ctx.fillText(`🎯 专项 · ${goals.length}`, 668, -229);
 
   ctx.fillStyle = '#090F1E';
   roundRectPath(ctx, 728, -282, 112, 64, 6); ctx.fill();
@@ -3748,7 +3748,7 @@ function drawNorthCeoWing(ctx, layout, pal, lightMode, g, hitRegions, hoveredKey
     itemKind: 'ceo',
     itemId: 'ceo',
     ceoTab: 'goals',
-    tip: `🎯 目标墙 & 共享汇报 · 长期目标 ${goals.length} · 可写共享文档 ${writableDocs}`,
+    tip: `🎯 专项墙 & 共享汇报 · 专项 ${goals.length} · 可写共享文档 ${writableDocs}`,
     card: {
       kind: 'ceo',
       agentId: 'ceo',
@@ -3756,12 +3756,12 @@ function drawNorthCeoWing(ctx, layout, pal, lightMode, g, hitRegions, hoveredKey
       accessory: ceoProf.accessory || 'crown',
       variant: ceoProf.style_idx || 0,
       mood: 'idle',
-      title: '🎯 目标墙 & 共享汇报出口',
-      badge: `目标 ${goals.length}`,
+      title: '🎯 专项墙 & 共享汇报出口',
+      badge: `专项 ${goals.length}`,
       badgeTone: 'ok',
-      subtitle: '主动定目标 · 本地 / 飞书共享汇报同步',
-      statusLine: `长期目标 ${goals.length} 个 · 可写共享汇报 ${writableDocs} 个`,
-      footer: '点击管理目标拆解与团队共享上报通道',
+      subtitle: '发起专项 · 本地 / 飞书共享汇报同步',
+      statusLine: `专项 ${goals.length} 个 · 可写共享汇报 ${writableDocs} 个`,
+      footer: '点击管理专项拆解与团队共享上报通道',
     },
   });
 
@@ -6439,6 +6439,7 @@ function formatTraceEvent(e) {
     preflight_decision: '预检',
     takeover: '接管',
     collab: '协同',
+    context_ref: '引用任务',
     reference: '引用',
   };
   const label = kindMap[kind] || kind || '事件';
@@ -7366,7 +7367,10 @@ function renderOfficeTheater(g, avail) {
             </div>`
           : `<form id="officeComposerForm" class="theater-composer-form" data-task-id="${esc(t.id)}" data-task-line="${esc(t.line)}">
               ${typeof renderComposerAttStrip === 'function' ? renderComposerAttStrip('supplement', { taskId: t.id }) : ''}
-              <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${canResume ? '补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…' : '直接补充参数、城市、背景材料或粘贴截图 (⌘V)…'}"></textarea>
+              <div class="kb-mention-wrap">
+                <div class="kb-mention-backdrop" aria-hidden="true"></div>
+                <textarea id="officeComposerInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="${canResume ? '补充说明后发送，或留空直接点发送 / 按 Enter 恢复执行…' : '直接补充参数、城市、背景材料或粘贴截图 (⌘V)…'}"></textarea>
+              </div>
               <div class="theater-composer-bar">
                 <div class="actions">
                   <input id="sessionSupplementFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
@@ -7462,7 +7466,7 @@ function renderCeoDesk(g, avail) {
 
       <form id="ceoDispatchForm" class="ceo-dispatch-box">
         <div class="ceo-sec-head"><strong>快速收集与下发</strong><small class="hint">Cmd/Ctrl+Enter 下发 · Agent 自动判定执行方式</small></div>
-        <textarea id="ceoDispatchInput" name="body" rows="2" data-slash-input="1" placeholder="输入需求、随想或待办，输入 / 选用模式或 Skill…"></textarea>
+        <div class="kb-mention-wrap"><div class="kb-mention-backdrop" aria-hidden="true"></div><textarea id="ceoDispatchInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="输入需求、随想或待办，输入 / 选用模式或 Skill…"></textarea></div>
         <div class="ceo-dispatch-meta">
           ${richPicker({ id: 'ceoDispatchAgent', name: 'agent', title: '承接引擎', ariaLabel: '承接引擎', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn', options: engineOpts.map(([v, lbl]) => ({ value: v, label: lbl, dot: v === 'auto' ? '' : 'ok', icon: v === 'auto' ? 'spark' : '', selected: v === 'auto' })) })}
           ${!line && lineOpts.length > 1 ? richPicker({ id: 'ceoDispatchLine', name: 'line', title: '所属组织线', ariaLabel: '所属组织线', layout: 'compact', extraClass: 'is-block select-pill-form ceo-dispatch-line', btnClass: 'ap-form-picker-btn', options: lineOpts.map(([v, lbl]) => ({ value: v, label: lbl, dot: orgDotClass(v), selected: v === targetLine })) }) : `<input type="hidden" name="line" value="${esc(targetLine)}">`}
@@ -7506,7 +7510,7 @@ function renderCeoDesk(g, avail) {
     const fReady = Boolean(fAuth?.ready);
     const pendingOAuth = officeState.feishuPendingOAuth;
     const plan = officeState.ceoChannelPlan;
-    const kindLabels = { im_source: 'IM 通道', doc_source: '只读文档', report_share: '共享汇报', goal: '长期目标', task_draft: '待确认任务' };
+    const kindLabels = { im_source: 'IM 通道', doc_source: '只读文档', report_share: '共享汇报', goal: '专项', task_draft: '待确认任务' };
     bodyHtml = `
       <div class="ceo-auth-card">
         <div class="ceo-auth-head">
@@ -7594,18 +7598,18 @@ function renderCeoDesk(g, avail) {
   } else {
     bodyHtml = `
       <form id="ceoGoalForm" class="ceo-dispatch-box">
-        <div class="ceo-sec-head"><strong>🎯 主动设定目标</strong></div>
-        <input id="ceoGoalTitle" name="title" type="text" maxlength="180" placeholder="输入本阶段或长期目标（例：Q4 自动化覆盖率达到 85%）" required>
+        <div class="ceo-sec-head"><strong>🎯 发起专项</strong></div>
+        <input id="ceoGoalTitle" name="title" type="text" maxlength="180" placeholder="输入需持续跟进与验收的专项（例：月底前完成 v0.3 联调与发版验收）" required>
         <input id="ceoGoalMetric" name="metric" type="text" maxlength="400" placeholder="验收衡量标准（留空默认同标题）">
         <input type="hidden" name="line" value="${esc(targetLine)}">
         <div class="ceo-dispatch-btns">
-          <button type="submit" class="primary btn-sm">＋ 新建长期目标</button>
+          <button type="submit" class="primary btn-sm">＋ 发起专项</button>
           <button type="button" class="btn-sm" data-cmd="goal">✨ AI 生成立项卡</button>
         </div>
       </form>
 
       <div>
-        <div class="ceo-sec-head"><strong>当前长期目标 (${goals.length})</strong></div>
+        <div class="ceo-sec-head"><strong>当前专项 (${goals.length})</strong></div>
         ${goals.length ? `<div class="ceo-goal-list">${goals.map(gl => {
           const gTasks = data.tasks.filter(t => t.goal === gl.id);
           const doneN = gTasks.filter(t => t.status === 'done').length;
@@ -7614,9 +7618,9 @@ function renderCeoDesk(g, avail) {
             <div class="marks">${org(gl.line)}<span class="chip">${esc(stLabel)}</span><span class="chip">${doneN}/${gTasks.length} 已交付</span></div>
             <strong>${esc(gl.title)}</strong>
             <small>${esc(gl.summary || gl.metric)}</small>
-            <div class="ceo-ch-acts">${button('目标详情', 'goaldetail', gl.id, 'btn-sm')}${button('拆解为候选', 'ceogoalplan', gl.id, 'btn-sm')}</div>
+            <div class="ceo-ch-acts">${button('专项详情', 'goaldetail', gl.id, 'btn-sm')}${button('拆解为候选', 'ceogoalplan', gl.id, 'btn-sm')}</div>
           </div>`;
-        }).join('')}</div>` : '<p class="hint">尚无长期目标，可在上方直接录入或通过「信息通道」对话生成。</p>'}
+        }).join('')}</div>` : '<p class="hint">尚无专项，可在上方直接发起或通过「信息通道」对话生成。</p>'}
       </div>
 
       <div>
@@ -7711,7 +7715,7 @@ function renderOfficeInspector(g, avail) {
       <div class="office-drawer-body">
         <form id="stationQuickForm" class="station-quick-form ceo-dispatch-box" data-station-id="${esc(st.id)}" data-slot-idx="${slotIdx}">
           <div class="ceo-sec-head"><strong>在此工位直接派活</strong><small class="hint">确认即入席</small></div>
-          <textarea id="stationQuickInput" name="body" rows="2" data-slash-input="1" placeholder="输入想交办的任务或 / 选用模式与 Skill，确认后员工直接坐上「${esc(st.label)}」…"></textarea>
+          <div class="kb-mention-wrap"><div class="kb-mention-backdrop" aria-hidden="true"></div><textarea id="stationQuickInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="输入想交办的任务或 / 选用模式与 Skill，确认后员工直接坐上「${esc(st.label)}」…"></textarea></div>
           <div class="ceo-dispatch-meta">
             ${richPicker({ id: 'stationQuickAgent', name: 'agent', title: '承接引擎', ariaLabel: '承接引擎', layout: 'compact', extraClass: 'is-block select-pill-form', btnClass: 'ap-form-picker-btn', options: engineOpts.map(([v, lbl]) => ({ value: v, label: lbl, dot: v === 'auto' ? '' : 'ok', icon: v === 'auto' ? 'spark' : '', selected: v === 'auto' })) })}
           </div>
@@ -7900,15 +7904,15 @@ function renderOfficeInspector(g, avail) {
       </div>
       ${renderOfficeAttachments(t.attachments)}
       ${verdict && (triage.hasMore || verdict.length > 90) ? `<details class="drawer-fold">
-        <summary><span>查看完整卡点与核验依据</span><small>点击展开 ▾</small></summary>
+        <summary><span>查看完整卡点与核验依据</span><small>点击展开</small></summary>
         <div class="drawer-fold-body"><div class="office-drawer-md reading">${renderOfficeRichText('brief', verdict, 1600)}</div></div>
       </details>` : ''}
       ${latestDraft ? `<details class="drawer-fold">
-        <summary><span>${esc(steps[latestDraft.stage] || '阶段草稿')}预览</span><small>${esc(draftSummary || '展开查看 ▾')}</small></summary>
+        <summary><span>${esc(steps[latestDraft.stage] || '阶段草稿')}预览</span><small>${esc(draftSummary || '展开查看')}</small></summary>
         <div class="drawer-fold-body"><div class="office-drawer-md reading">${renderOfficeRichText(t.flow, latestDraft.output, 1200)}</div></div>
       </details>` : ''}
       <details class="drawer-fold">
-        <summary><span>步骤留痕、材料与验收条件</span><small>点击展开 ▾</small></summary>
+        <summary><span>步骤留痕、材料与验收条件</span><small>点击展开</small></summary>
         <div class="drawer-fold-body">
           ${t.criteria ? `<p class="drawer-criteria"><strong>验收条件：</strong>${esc(t.criteria)}</p>` : ''}
           ${detail ? auditDetails(detail) : '<p class="hint ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>正在加载最新执行轨迹…</span></p>'}
@@ -8056,7 +8060,10 @@ function renderOfficeOmniDock(avail) {
               : ''}
           </div>`;
         })()}
-        <textarea id="officeOmniInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="描述你想交办的任务、输入 / 选用模式或 Skill，或粘贴截图 (⌘V)…">${esc(officeState.omniDraft)}</textarea>
+        <div class="kb-mention-wrap">
+          <div class="kb-mention-backdrop" aria-hidden="true">${typeof formatKbMentionsHtml === 'function' ? formatKbMentionsHtml(officeState.omniDraft || '', { mode: 'backdrop', lineId: selectedOmniLine() }) : ''}</div>
+          <textarea id="officeOmniInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="描述你想交办的任务、输入 / 选用模式或 Skill，或粘贴截图 (⌘V)…">${esc(officeState.omniDraft)}</textarea>
+        </div>
         <div class="composer-bar omni-bar">
           <div class="composer-meta omni-left">
             <input id="officeOmniFile" type="file" accept="${esc(typeof CHAT_FILE_ACCEPT === 'string' ? CHAT_FILE_ACCEPT : 'image/*')}" multiple hidden>
@@ -8156,7 +8163,7 @@ function renderOfficeBriefingBubble(g, avail) {
         ? partitionTurnBlocks(a.blocks, a.text || '', { keyPrefix: `br-p-${t.id}-${rno}`, flow: t.flow, separateFinalText: true, renderRichText: true, workedSec: pDurSec })
         : { leadHtml: '', finalText: a?.text || '', tailCardsHtml: '' };
       return `<div class="turn-pair cf-round"${aid ? ` data-turn-anchor="${esc(aid)}"` : ''}>
-        ${u ? renderCfUserTurn(u.text, u.attachments) : ''}
+        ${u ? renderCfUserTurn(u.text, u.attachments, '', u.quotes || [], u.referenced_task_ids || []) : ''}
         ${a ? `<div class="cf-agent is-prior a2ui-turn-flow">
           ${priorPart.leadHtml}
           <div class="cf-prose reading">${typeof renderDistilledProseBlock === 'function' ? renderDistilledProseBlock(priorPart.finalText, t.flow, { distill: a.distill, proseKey: `br-p-${t.id}-${rno}`, taskId: t.id, allowQuickFollowup: false }) : renderOfficeRichText(t.flow, priorPart.finalText)}</div>
@@ -8286,7 +8293,7 @@ function renderOfficeBriefingBubble(g, avail) {
   const supplementBeforeHtml = materialMsgs.map(renderSupItem).join('');
   const supplementAfterHtml = '';
 
-  const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts)}</div>`;
+  const curUserHtml = `<div class="cf-round-cur" data-cf-latest="1" data-turn-anchor="${esc(curAnchorId)}">${renderCfUserTurn(latestUserText, latestUserAtts, '', latestUser?.quotes || [], latestUser?.referenced_task_ids || [])}</div>`;
   const hasInlineDoneArt = t.status === 'done' && Boolean(detail?.delivery);
   const artStripHtml = (!hasInlineDoneArt && typeof renderArtifactStrip === 'function') ? renderArtifactStrip(t, detail, curArtOpts) : '';
   const turnChgHtml = (!hasInlineDoneArt && typeof renderTurnChangesCard === 'function') ? renderTurnChangesCard(t, detail, curArtOpts) : '';
@@ -8402,7 +8409,7 @@ function renderOfficeBriefingBubble(g, avail) {
           const brHint = (t.status === 'done' && typeof resolveFollowupPlaceholder === 'function')
             ? resolveFollowupPlaceholder(t, detail, { isMobile: false, defaultPlaceholder: defaultBrPh })
             : { placeholder: defaultBrPh, suggestion: '', fp: '' };
-          return `<textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1"${brHint.suggestion ? ` data-tab-suggestion="${esc(brHint.suggestion)}" data-tab-hint-fp="${esc(brHint.fp)}"` : ''} placeholder="${esc(brHint.placeholder || defaultBrPh)}">${esc(officeState.briefingReplyDraft || '')}</textarea>`;
+          return `<div class="kb-mention-wrap"><div class="kb-mention-backdrop" aria-hidden="true">${typeof formatKbMentionsHtml === 'function' ? formatKbMentionsHtml(officeState.briefingReplyDraft || '', { mode: 'backdrop', lineId: t.line || '' }) : ''}</div><textarea id="officeBriefingReplyInput" name="body" rows="1" data-slash-input="1" data-kb-mention="1"${brHint.suggestion ? ` data-tab-suggestion="${esc(brHint.suggestion)}" data-tab-hint-fp="${esc(brHint.fp)}"` : ''} placeholder="${esc(brHint.placeholder || defaultBrPh)}">${esc(officeState.briefingReplyDraft || '')}</textarea></div>`;
         })()}
         <div class="briefing-composer-bar">
           <div class="briefing-composer-left">${composerLeft}</div>

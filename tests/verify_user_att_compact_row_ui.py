@@ -20,11 +20,17 @@ from workbench.store import Store, confirm, create_candidate, digest, now, uid
 def _make_wide_shot(width: int, height: int, bg: tuple[int, int, int], accent: tuple[int, int, int], label: str) -> bytes:
     img = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(img)
-    draw.rectangle([18, 18, width - 18, 72], fill=accent)
-    draw.rectangle([18, 92, width - 18, height - 22], outline=(180, 190, 208), width=3)
-    draw.rectangle([42, 124, width // 2 - 18, height - 48], fill=(238, 241, 246))
-    draw.rectangle([width // 2 + 18, 124, width - 42, height - 48], fill=(226, 232, 240))
-    draw.text((34, 36), label, fill=(255, 255, 255))
+    pad = max(6, min(18, width // 10, height // 10))
+    header_h = max(18, min(54, height // 4))
+    draw.rectangle([pad, pad, max(pad + 1, width - pad), pad + header_h], fill=accent)
+    body_top = pad + header_h + pad
+    if height - pad > body_top + 12:
+        draw.rectangle([pad, body_top, max(pad + 1, width - pad), height - pad], outline=(180, 190, 208), width=3)
+        mid = width // 2
+        if mid - pad > pad + 12:
+            draw.rectangle([pad + 8, body_top + 10, mid - 8, height - pad - 10], fill=(238, 241, 246))
+            draw.rectangle([mid + 8, body_top + 10, width - pad - 8, height - pad - 10], fill=(226, 232, 240))
+    draw.text((pad + 8, pad + 6), label, fill=(255, 255, 255))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -38,7 +44,23 @@ def _measure_att_strip(page, selector: str) -> dict:
           const items = Array.from(strip.querySelectorAll('.cf-user-att'));
           const rects = items.map(el => {
             const r = el.getBoundingClientRect();
-            return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right) };
+            const img = el.querySelector('img');
+            const ir = img ? img.getBoundingClientRect() : null;
+            const wrap = el.closest('.image-copy-wrap');
+            const wr = wrap ? wrap.getBoundingClientRect() : r;
+            const cs = getComputedStyle(el);
+            const borderX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+            return {
+              x: Math.round(r.left),
+              y: Math.round(r.top),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+              right: Math.round(r.right),
+              wrapW: Math.round(wr.width),
+              imgW: ir ? Math.round(ir.width) : 0,
+              imgH: ir ? Math.round(ir.height) : 0,
+              gapX: ir ? Math.round((r.width - borderX - ir.width) * 10) / 10 : 0,
+            };
           });
           const rowTops = [];
           for (const r of rects) {
@@ -104,22 +126,35 @@ def main() -> None:
                 saved = uploads.save_upload_bytes(db, Path(st.root), "personal", raw, f"shot_{idx}.png")
                 uploaded.append(saved)
 
-            def add_bot_user_msg(label: str, count: int, offset_sec: int) -> None:
+            ultra_wide_raw = _make_wide_shot(1800, 200, (248, 250, 252), (59, 130, 246), "Ultra-wide 9:1 strip")
+            ultra_wide = uploads.save_upload_bytes(db, Path(st.root), "personal", ultra_wide_raw, "ultra_wide.png")
+            ultra_tall_raw = _make_wide_shot(160, 1280, (249, 250, 251), (16, 185, 129), "Tall 1:8")
+            ultra_tall = uploads.save_upload_bytes(db, Path(st.root), "personal", ultra_tall_raw, "ultra_tall.png")
+
+            def add_bot_user_msg_ids(label: str, att_ids: list[str], offset_sec: int) -> None:
                 mid = uid()
                 db.execute(
                     "INSERT INTO agent_messages(id,thread,role,content,runtime,model,tools,cards,created) VALUES(?,?,?,?,?,?,?,?,?)",
                     (mid, tid, "user", label, "", "", "[]", "[]", now() - offset_sec),
                 )
                 pub_atts, _ = uploads.resolve_chat_attachments(
-                    db, "", [uploaded[i]["id"] for i in range(count)], Path(st.root)
+                    db, "", att_ids, Path(st.root)
                 )
                 uploads.bind_message_attachments(db, "agent_msg_attachments", mid, pub_atts)
 
-            add_bot_user_msg("这是 2 张截图的消息示例", 2, 50)
-            add_bot_user_msg("这是 4 张截图的消息示例，应该完整排在一行里", 4, 40)
-            add_bot_user_msg("这是 6 张截图的消息示例（高密度自动收紧），也尽量一排放完", 6, 30)
-            add_bot_user_msg("这是 8 张截图的消息示例（超高密度自动收紧），尽量一排放完", 8, 20)
-            add_bot_user_msg("这是 10 张截图的消息示例（极高密度自动收紧），尽量一排放完", 10, 10)
+            def add_bot_user_msg(label: str, count: int, offset_sec: int) -> None:
+                add_bot_user_msg_ids(label, [uploaded[i]["id"] for i in range(count)], offset_sec)
+
+            add_bot_user_msg("这是 2 张截图的消息示例", 2, 60)
+            add_bot_user_msg("这是 4 张截图的消息示例，应该完整排在一行里", 4, 50)
+            add_bot_user_msg("这是 6 张截图的消息示例（高密度自动收紧），也尽量一排放完", 6, 40)
+            add_bot_user_msg("这是 8 张截图的消息示例（超高密度自动收紧），尽量一排放完", 8, 30)
+            add_bot_user_msg("这是 10 张截图的消息示例（极高密度自动收紧），尽量一排放完", 10, 20)
+            add_bot_user_msg_ids(
+                "这是超宽长条(9:1)与超窄竖图(1:8)的极端比例示例，不应出现右侧黑框空白或压扁",
+                [ultra_wide["id"], ultra_tall["id"]],
+                10,
+            )
 
             # Also seed a task session with 4 attachments to verify sessionView .cf-user
             task_id = create_candidate(
@@ -154,23 +189,28 @@ def main() -> None:
                   else location.hash = '#bot';
                 }"""
             )
-            page.locator(".bot-chat-msg.is-user .cf-user-atts").nth(4).wait_for(state="visible", timeout=15000)
+            page.locator(".bot-chat-msg.is-user .cf-user-atts").nth(5).wait_for(state="visible", timeout=15000)
             page.wait_for_function(
                 """() => {
                   const imgs = Array.from(document.querySelectorAll('.bot-chat-msg.is-user .cf-user-att img'));
-                  return imgs.length >= 30 && imgs.every(img => img.complete && img.naturalWidth > 0);
+                  return imgs.length >= 32 && imgs.every(img => img.complete && img.naturalWidth > 0);
                 }"""
             )
             page.wait_for_timeout(200)
 
-            for idx, (expected_cnt, expected_max_h) in enumerate([(2, 72), (4, 72), (6, 64), (8, 56), (10, 52)]):
+            for idx, (expected_cnt, expected_max_h, expected_max_w) in enumerate(
+                [(2, 72, 114), (4, 72, 114), (6, 64, 98), (8, 56, 86), (10, 52, 70), (2, 72, 114)]
+            ):
                 m = _measure_att_strip(page, f".bot-chat-msg.is-user:nth-of-type({idx + 1}) .cf-user-atts")
                 assert m is not None, f"Missing strip #{idx + 1}"
                 assert m["count"] == expected_cnt, m
                 assert m["rows"] == 1, f"Expected 1 row for {expected_cnt} images on desktop, got {m}"
                 assert m["overflow"] <= 1, m
                 for r in m["rects"]:
-                    assert r["h"] <= expected_max_h, f"Thumb too tall for {expected_cnt} images: {r}"
+                    assert r["h"] <= expected_max_h, f"Thumb too tall for strip #{idx + 1}: {r}"
+                    assert r["w"] <= expected_max_w and r["wrapW"] <= expected_max_w, f"Thumb wrapper stretched for strip #{idx + 1}: {r}"
+                    assert abs(r["gapX"]) <= 2, f"Empty horizontal void inside thumb button for strip #{idx + 1}: {r}"
+                    assert r["imgW"] >= 34, f"Thumb collapsed too narrow for strip #{idx + 1}: {r}"
 
             # Hover check: copy button fits inside thumbnail
             first_wrap = page.locator(".bot-chat-msg.is-user .cf-user-atts .image-copy-wrap").first
@@ -233,11 +273,11 @@ def main() -> None:
                   else if (typeof switchMainMode === 'function') await switchMainMode('bot');
                 }"""
             )
-            mob.locator(".bot-chat-msg.is-user .cf-user-atts").nth(4).wait_for(state="visible", timeout=15000)
+            mob.locator(".bot-chat-msg.is-user .cf-user-atts").nth(5).wait_for(state="visible", timeout=15000)
             mob.wait_for_function(
                 """() => {
                   const imgs = Array.from(document.querySelectorAll('.bot-chat-msg.is-user .cf-user-att img'));
-                  return imgs.length >= 30 && imgs.every(img => img.complete && img.naturalWidth > 0);
+                  return imgs.length >= 32 && imgs.every(img => img.complete && img.naturalWidth > 0);
                 }"""
             )
             mob.wait_for_timeout(200)
@@ -245,9 +285,15 @@ def main() -> None:
             mob_2 = _measure_att_strip(mob, ".bot-chat-msg.is-user:nth-of-type(1) .cf-user-atts")
             mob_4 = _measure_att_strip(mob, ".bot-chat-msg.is-user:nth-of-type(2) .cf-user-atts")
             mob_6 = _measure_att_strip(mob, ".bot-chat-msg.is-user:nth-of-type(3) .cf-user-atts")
+            mob_ext = _measure_att_strip(mob, ".bot-chat-msg.is-user:nth-of-type(6) .cf-user-atts")
             assert mob_2 and mob_2["rows"] == 1 and mob_2["overflow"] <= 1, mob_2
             assert mob_4 and mob_4["rows"] == 1 and mob_4["overflow"] <= 1, mob_4
             assert mob_6 and mob_6["overflow"] <= 1, mob_6
+            assert mob_ext and mob_ext["rows"] == 1 and mob_ext["overflow"] <= 1, mob_ext
+            for r in mob_ext["rects"]:
+                assert r["w"] <= 94 and r["wrapW"] <= 94, f"Mobile extreme thumb stretched: {r}"
+                assert abs(r["gapX"]) <= 2, f"Mobile empty void inside thumb: {r}"
+                assert r["imgW"] >= 42, f"Mobile portrait thumb collapsed: {r}"
             mob.screenshot(path=str(out_dir / "03_bot_dark_mobile_390.png"))
 
             assert not errors, errors

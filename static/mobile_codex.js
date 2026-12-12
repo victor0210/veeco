@@ -272,7 +272,7 @@ window.__encodeQrMatrix = encodeQrMatrix;
 
 const mobileCodexState = {
   drawerOpen: false,
-  filter: 'all', // 'all' | 'terminal' | 'attention'
+  filter: 'attention', // 'attention' | 'active' | 'deliveries' | 'goals' | 'all' | 'terminal'
   deliveryFilter: 'unacked', // 'unacked' | 'all' | 'artifacts'
   actionDeckExpanded: false,
   sortMode: 'time', // 'time' | 'priority' | 'org'
@@ -494,6 +494,8 @@ function mobileFeedItems() {
   let filtered = out;
   if (mobileCodexState.filter === 'attention') {
     filtered = out.filter(x => x.needsAttention);
+  } else if (mobileCodexState.filter === 'active') {
+    filtered = out.filter(x => x.isRunning);
   }
   filtered.sort((a, b) => (b.ts - a.ts));
   return filtered;
@@ -681,80 +683,195 @@ function renderMobileActionDeckHtml() {
   `</section>`;
 }
 
+function _renderMobileInlineDeliveriesHtml() {
+  const allDone = scoped(data?.tasks || [])
+    .filter(t => !t.archived_at && t.status === 'done')
+    .sort((a, b) => Number(b.delivered_at || b.updated || 0) - Number(a.delivered_at || a.updated || 0));
+  const unacked = allDone.filter(t => !t.acked_at);
+  const withArts = allDone.filter(t => Number(t.artifacts_count || 0) > 0);
+  let curFilter = mobileCodexState.deliveryFilter || 'unacked';
+  if (curFilter === 'unacked' && !unacked.length && allDone.length) curFilter = 'all';
+  const items = curFilter === 'unacked' ? unacked : (curFilter === 'artifacts' ? withArts : allDone);
+
+  const subFilterHtml = `<div class="mc-subfilter-row" role="tablist" aria-label="交付子筛选">`+
+    `<button type="button" class="mc-subfilter-chip ${curFilter === 'unacked' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="unacked">待验收${unacked.length ? ` (${unacked.length})` : ''}</button>`+
+    `<button type="button" class="mc-subfilter-chip ${curFilter === 'all' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="all">全部 (${allDone.length})</button>`+
+    `<button type="button" class="mc-subfilter-chip ${curFilter === 'artifacts' ? 'is-active' : ''}" data-cmd="mdelivfilter" data-key="artifacts">含产物 (${withArts.length})</button>`+
+  `</div>`;
+
+  const cardsHtml = items.length
+    ? items.map(t => {
+        const isNew = !t.acked_at;
+        const rawSum = (t.delivery_summary && typeof t.delivery_summary === 'object')
+          ? [t.delivery_summary.headline, ...(Array.isArray(t.delivery_summary.bullets) ? t.delivery_summary.bullets : [])].filter(Boolean).join(' · ')
+          : (t.delivery_summary || t.delivery_excerpt || t.summary || t.body || '');
+        const snippet = String(rawSum).replace(/\s+/g, ' ').trim().slice(0, 110);
+        const tsTxt = typeof relativeTime === 'function' ? relativeTime(t.delivered_at || t.updated) : '';
+        const artCount = Number(t.artifacts_count || 0);
+        const isInfo = typeof isInfoSummaryTask === 'function' && isInfoSummaryTask(t);
+        const doneSemLbl = typeof getTaskStatusLabel === 'function' ? getTaskStatusLabel(t, 'done') : '已交付';
+        const newBadgeLbl = isInfo ? doneSemLbl : '新交付';
+        const ackedBadgeLbl = isInfo ? doneSemLbl : '已验收';
+        return `<article class="mc-deliv-card ${isNew ? 'is-new' : ''}">`+
+          `<button type="button" class="mc-deliv-body" data-cmd="session" data-key="task:${esc(t.id)}">`+
+            `<div class="mc-deliv-meta">`+
+              `<span class="mc-deliv-org truncate">${esc(lineName(t.line))}</span>`+
+              `<span class="mc-deliv-right">`+
+                (artCount > 0 ? `<span class="mc-row-badge">${artCount} 个产物</span>` : '')+
+                (isNew ? `<span class="mc-row-badge is-ok">${esc(newBadgeLbl)}</span>` : `<span class="mc-row-tag">${esc(ackedBadgeLbl)}</span>`)+
+              `</span>`+
+            `</div>`+
+            `<strong class="mc-deliv-title">${esc(t.title)}</strong>`+
+            (snippet ? `<p class="mc-deliv-excerpt">${esc(snippet)}</p>` : '')+
+            (tsTxt ? `<span class="mc-deliv-time">${esc(tsTxt)}</span>` : '')+
+          `</button>`+
+          (isNew ? `<div class="mc-deliv-foot">`+
+            `<button type="button" class="mc-action-btn is-secondary" data-cmd="session" data-key="task:${esc(t.id)}">${isInfo ? '查看结果' : '阅读交付'}</button>`+
+            `<button type="button" class="mc-action-btn is-primary" data-cmd="mackdelivery" data-key="${esc(t.id)}">${ICONS.check} ${isInfo ? '标为已读' : '验收通过'}</button>`+
+          `</div>` : '')+
+        `</article>`;
+      }).join('')
+    : `<div class="mc-empty">`+
+        `<strong>${curFilter === 'unacked' ? '所有交付均已验收' : (curFilter === 'artifacts' ? '暂无带产物的交付' : '还没有完成的交付')}</strong>`+
+        `<p>任务完成后，交付摘要与可点开的原型产物会自动汇总在这里。</p>`+
+        `<button type="button" class="mc-empty-btn" data-cmd="artifacts">打开产物文件库</button>`+
+      `</div>`;
+  return subFilterHtml + `<div class="mc-inline-deliv-list">${cardsHtml}</div>`;
+}
+
+function _renderMobileInlineGoalsHtml() {
+  const rawGoals = Array.isArray(data?.goals) ? data.goals : [];
+  const goals = rawGoals.filter(g => g && g.id && g.status !== 'archived' && (!line || !g.line || g.line === line));
+  if (!goals.length) {
+    return `<div class="mc-empty">`+
+      `<strong>当前工作线还没有专项</strong>`+
+      `<p>切到 Bot 对话直接描述跨阶段工作，Vixi 会自动拆解里程碑与任务推进树。</p>`+
+      `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">找 Vixi 发起专项</button>`+
+    `</div>`;
+  }
+  return `<div class="mc-goal-list">` + goals.map(g => {
+    const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+    const total = nodes.length || Number(g.total_count || 0);
+    const done = nodes.length ? nodes.filter(n => n.status === 'done').length : Number(g.done_count || 0);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(g.pct ?? g.progress ?? (total > 0 ? (done * 100) / total : 0)))));
+    const blk = Number(g.blocked_count || 0);
+    const pend = Number(g.pending_approvals_count || 0);
+    let badgeTxt = '推进中';
+    let badgeCls = '';
+    if (g.status === 'done') { badgeTxt = '已达成'; badgeCls = 'is-ok'; }
+    else if (blk > 0) { badgeTxt = `${blk} 处卡点`; badgeCls = 'is-warn'; }
+    else if (pend > 0) { badgeTxt = `${pend} 项待确认`; badgeCls = 'is-warn'; }
+    else if (g.status === 'paused') { badgeTxt = '已暂停'; badgeCls = 'is-muted'; }
+    const lineLbl = g.line ? lineName(g.line) : (g.scope === 'org' ? '团队专项' : '个人专项');
+    const daysTxt = (typeof g.days_left === 'number' && g.status !== 'done')
+      ? (g.days_left >= 0 ? ` · 剩 ${g.days_left} 天` : ` · 逾期 ${Math.abs(g.days_left)} 天`)
+      : '';
+    return `<button type="button" class="mc-goal-card" data-cmd="mgoalopen" data-key="${esc(g.id)}">`+
+      `<div class="mc-goal-top">`+
+        `<span class="mc-deliv-org truncate">${esc(lineLbl)}${esc(daysTxt)}</span>`+
+        `<span class="mc-row-badge ${badgeCls}">${esc(badgeTxt)}</span>`+
+      `</div>`+
+      `<strong class="mc-goal-title">${esc(g.title || '未命名专项')}</strong>`+
+      (g.summary ? `<p class="mc-deliv-excerpt">${esc(String(g.summary).slice(0, 96))}</p>` : '')+
+      `<div class="mc-goal-prog-row">`+
+        `<progress class="mc-goal-prog ${badgeCls}" max="100" value="${pct}"></progress>`+
+        `<span class="mc-goal-pct">${done}/${total} · ${pct}%</span>`+
+      `</div>`+
+    `</button>`;
+  }).join('') + `</div>`;
+}
+
 function mobileHomeView() {
   const term = terminalInfo();
-  const items = mobileFeedItems();
-  const grouped = groupMobileItems(items);
   const pendingGates = (data?.pending_workflow_gates || []).filter(x => !line || !x.line || x.line === line);
   const attentionCount = (data?.candidates || []).filter(c => !c.archived_at && (!line || c.line === line)).length
     + pendingGates.length
     + (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && (t.status === 'blocked' || (t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')))).length;
-  const activeRunCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
-  const filterVal = mobileCodexState.filter;
+  const activeRunCount = scoped(data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
+  const unackedCount = scoped(data?.tasks || []).filter(t => !t.archived_at && t.status === 'done' && !t.acked_at).length;
+  const activeGoalsCount = (Array.isArray(data?.goals) ? data.goals : []).filter(g => g && g.id && g.status !== 'archived' && g.status !== 'done' && (!line || !g.line || g.line === line)).length;
+  const filterVal = mobileCodexState.filter || 'attention';
 
-  const listHtml = grouped.length
-    ? grouped.map(grp => {
-        const collapsed = mobileCodexState.collapsedGroups.has(grp.id);
-        const rowsHtml = collapsed ? '' : grp.items.map(it => {
-          const actCmd = it.archivedAt ? 'unarchive' : (it.kind === 'workflow_gate' ? 'mwopengate' : 'session');
-          const actKey = it.kind === 'workflow_gate' ? String(it.id || '') : `${it.kind}:${it.id}`;
-          return `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
-            `<span class="mc-row-left"><span class="mc-row-title truncate">${esc(it.title)}</span></span>`+
-            `${renderMobileRowRight(it)}`+
-          `</button>`;
-        }).join('');
-        return `<section class="mc-group">`+
-          `<button type="button" class="mc-group-head" data-cmd="mgroup" data-key="${esc(grp.id)}" aria-expanded="${!collapsed}">`+
-            `<span>${esc(grp.label)}</span>${collapsed ? ICONS.chevronRight : ICONS.chevronDown}`+
-          `</button>`+
-          (collapsed ? '' : `<div class="mc-group-list">${rowsHtml}</div>`)+
-        `</section>`;
-      }).join('')
-    : `<div class="mc-empty">`+
-        `<strong>${mobileCodexState.showArchived ? '没有已归档任务' : (filterVal === 'attention' ? '暂无待拍板或停靠事项' : '当前工作台还没有任务')}</strong>`+
-        `<p>连接 ${esc(term.display_addr)} 后，点下方输入框即可直接派活或交办。</p>`+
-        `<button type="button" class="mc-empty-btn" data-cmd="mopencompose">新建任务</button>`+
-      `</div>`;
+  let bodyHtml = '';
+  if (filterVal === 'deliveries') {
+    bodyHtml = _renderMobileInlineDeliveriesHtml();
+  } else if (filterVal === 'goals') {
+    bodyHtml = _renderMobileInlineGoalsHtml();
+  } else {
+    const items = mobileFeedItems();
+    let grouped = groupMobileItems(items);
+    let calmBannerHtml = '';
+    if (filterVal === 'attention' && !attentionCount && !mobileCodexState.showArchived) {
+      const prevFilter = mobileCodexState.filter;
+      mobileCodexState.filter = 'all';
+      const fallbackItems = mobileFeedItems().filter(x => x.kind !== 'thread').slice(0, 12);
+      mobileCodexState.filter = prevFilter;
+      grouped = groupMobileItems(fallbackItems);
+      if (fallbackItems.length) {
+        calmBannerHtml = `<div class="mc-calm-note">${ICONS.check}<span>当前暂无待拍板急件，以下为最近任务动态</span></div>`;
+      }
+    }
+    const listHtml = grouped.length
+      ? grouped.map(grp => {
+          const collapsed = mobileCodexState.collapsedGroups.has(grp.id);
+          const rowsHtml = collapsed ? '' : grp.items.map(it => {
+            const actCmd = it.archivedAt ? 'unarchive' : (it.kind === 'workflow_gate' ? 'mwopengate' : 'session');
+            const actKey = it.kind === 'workflow_gate' ? String(it.id || '') : `${it.kind}:${it.id}`;
+            return `<button type="button" class="mc-feed-row" data-cmd="${actCmd}" data-key="${esc(actKey)}">`+
+              `<span class="mc-row-left"><span class="mc-row-title truncate">${esc(it.title)}</span></span>`+
+              `${renderMobileRowRight(it)}`+
+            `</button>`;
+          }).join('');
+          return `<section class="mc-group">`+
+            `<button type="button" class="mc-group-head" data-cmd="mgroup" data-key="${esc(grp.id)}" aria-expanded="${!collapsed}">`+
+              `<span>${esc(grp.label)}</span>${collapsed ? ICONS.chevronRight : ICONS.chevronDown}`+
+            `</button>`+
+            (collapsed ? '' : `<div class="mc-group-list">${rowsHtml}</div>`)+
+          `</section>`;
+        }).join('')
+      : `<div class="mc-empty">`+
+          `<strong>${mobileCodexState.showArchived ? '没有已归档任务' : (filterVal === 'active' ? '当前没有正在执行的任务' : '暂无待拍板或进行中任务')}</strong>`+
+          `<p>可切到中间 Bot 对话随时提问，或直接新建一项工作台任务。</p>`+
+          `<div class="mc-empty-actions">`+
+            `<button type="button" class="mc-empty-btn" data-cmd="page" data-key="bot">进入 Bot 对话</button>`+
+            `<button type="button" class="mc-empty-btn is-ghost" data-cmd="mopencompose">新建任务</button>`+
+          `</div>`+
+        `</div>`;
 
-  const termBarHtml = filterVal === 'terminal'
-    ? `<div class="mc-term-card">`+
-        `<div class="mc-term-card-main">`+
-          `<span class="mc-term-card-title">${ICONS.laptop}<span>${esc(term.display_addr)}</span><i class="mc-term-pulse ${activeRunCount ? 'is-live' : ''}" aria-hidden="true"></i></span>`+
-          `<small>${esc(term.hostname)} · ${esc(term.channel?.label || '本机')} · 引擎 ${esc((term.agents || []).map(a => names[a] || a).join(' / ') || '本机')}${term.computer_use_enabled ? ' · Cua 就绪' : ''}</small>`+
-        `</div>`+
-        `<button type="button" class="mc-ghost-pill" data-cmd="mpairsheet">连接与配对</button>`+
-      `</div>`
-    : '';
-
-  const deckHtml = renderMobileActionDeckHtml();
+    const deckHtml = (filterVal === 'attention' || filterVal === 'all') && !mobileCodexState.showArchived
+      ? renderMobileActionDeckHtml()
+      : '';
+    bodyHtml = `${deckHtml}${calmBannerHtml}${listHtml}`;
+  }
 
   return `<div class="mc-page mc-home-page">`+
-    `<header class="mc-topbar">`+
-      `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
-      `<button type="button" class="mc-title-btn ${mobileCodexState.activePopover === 'homemenu' ? 'is-open' : ''}" data-cmd="mhomemenu" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">`+
+    `<header class="mc-topbar is-board-topbar">`+
+      `<button type="button" class="mc-title-btn is-line-pill ${mobileCodexState.activePopover === 'homemenu' ? 'is-open' : ''}" data-cmd="mhomemenu" aria-haspopup="menu" aria-expanded="${mobileCodexState.activePopover === 'homemenu'}">`+
         `<i class="mc-ch-dot is-${term.channel?.tone || 'muted'}" aria-hidden="true"></i>`+
-        `<span>${mobileCodexState.showArchived ? '已归档' : (line ? esc(lineName(line)) : 'Veeco')}</span>`+
+        `<span>${mobileCodexState.showArchived ? '已归档' : (line ? esc(lineName(line)) : '全部工作线')}</span>`+
         `${ICONS.chevronDown}`+
       `</button>`+
-      `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="搜索任务与页面">${ICONS.search}</button>`+
-    `</header>`+
-    `<div class="mc-filter-bar" role="tablist" aria-label="任务筛选">`+
-      `<button type="button" class="mc-filter-pill ${filterVal === 'all' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="all">全部</button>`+
-      `<button type="button" class="mc-filter-pill ${filterVal === 'terminal' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="terminal">`+
-        `<i class="mc-term-pulse ${activeRunCount ? 'is-live' : ''}" aria-hidden="true"></i>`+
-        `${ICONS.laptop}<span>${esc(term.display_addr)}</span>`+
-      `</button>`+
-      (attentionCount ? `<button type="button" class="mc-filter-pill ${filterVal === 'attention' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="attention"><i class="mc-att-dot" aria-hidden="true"></i><span>待拍板 (${attentionCount})</span></button>` : '')+
-      `<button type="button" class="mc-filter-pill" data-cmd="mode" data-key="office">${ICONS.office}<span>办公室${activeRunCount ? ` (${activeRunCount})` : ''}</span></button>`+
-    `</div>`+
-    `<div class="mc-feed-scroll">${termBarHtml}${deckHtml}${listHtml}</div>`+
-    `<div class="mc-home-dock-wrap">`+
-      `<div class="mc-home-dock">`+
-        `<button type="button" class="mc-dock-plus" data-cmd="mattachmenu" data-key="home" aria-label="添加或快捷交办">${ICONS.plus}</button>`+
-        `<button type="button" class="mc-dock-prompt" data-cmd="mopencompose">向 Veeco 提问或派活</button>`+
-        `<button type="button" class="mc-dock-right" data-cmd="page" data-key="agent" title="打开对话助手" aria-label="对话助手">${ICONS.chat}</button>`+
+      `<div class="mc-topbar-actions">`+
+        `<button type="button" class="mc-circle-btn" data-cmd="jump" aria-label="搜索任务与页面">${ICONS.search}</button>`+
+        `<button type="button" class="mc-circle-btn" data-cmd="mopencompose" aria-label="新建任务">${ICONS.plus}</button>`+
       `</div>`+
+    `</header>`+
+    `<div class="mc-filter-bar mc-board-segs" role="tablist" aria-label="看板视图">`+
+      `<button type="button" class="mc-filter-pill ${(filterVal === 'attention' || filterVal === 'all') ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="attention">`+
+        (attentionCount ? `<i class="mc-att-dot" aria-hidden="true"></i>` : '')+
+        `<span>待拍板${attentionCount ? ` ${attentionCount}` : ''}</span>`+
+      `</button>`+
+      `<button type="button" class="mc-filter-pill ${filterVal === 'active' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="active">`+
+        `<span>推进中${activeRunCount ? ` ${activeRunCount}` : ''}</span>`+
+      `</button>`+
+      `<button type="button" class="mc-filter-pill ${filterVal === 'deliveries' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="deliveries">`+
+        `<span>新交付${unackedCount ? ` ${unackedCount}` : ''}</span>`+
+      `</button>`+
+      `<button type="button" class="mc-filter-pill ${filterVal === 'goals' ? 'is-active' : ''}" data-cmd="mhomefilter" data-key="goals">`+
+        `<span>专项${activeGoalsCount ? ` ${activeGoalsCount}` : ''}</span>`+
+      `</button>`+
     `</div>`+
+    `<div class="mc-feed-scroll">${bodyHtml}</div>`+
   `</div>`;
 }
 
@@ -826,17 +943,23 @@ function mobileTerminalView() {
   const nc = mobileNativeConn();
   const isIosApp = Boolean(typeof window !== 'undefined' && window.apliotNative?.isNative && window.apliotNative?.platform === 'ios');
   const activeRunCount = (data?.tasks || []).filter(t => !t.archived_at && ['queued', 'running', 'publishing'].includes(t.status)).length;
-  const enginesTxt = (term.agents || []).length ? term.agents.map(a => names[a] || a).join(' · ') : '本机默认';
+  const enginesList = Array.isArray(term.agents) ? term.agents : [];
+  const enginesTxt = enginesList.length ? enginesList.map(a => names[a] || a).join(' · ') : '本机默认';
   const isDark = currentTheme() === 'dark';
+  const activeSchedCount = scoped(data?.schedules || []).filter(s => s.status === 'active').length;
+  const kbCount = scoped(data?.knowledge_sources || []).length;
+  const teamConnected = Boolean(data?.team?.connected || (Array.isArray(data?.team?.orgs) && data.team.orgs.length > 0));
+  const totalTokens = Number(data?.usage_summary?.totals?.total_tokens || 0);
+  const tokensTxt = totalTokens >= 1000000
+    ? `${(totalTokens / 1000000).toFixed(1)}M tokens`
+    : (totalTokens >= 1000 ? `${(totalTokens / 1000).toFixed(1)}k tokens` : `${totalTokens} tokens`);
+  const appVer = String(data?.terminal?.version || window.apliotAppUpdate?.state?.currentVersion || '0.1.2').replace(/^v/i, '');
+
   const tools = [
-    { label: '像素办公室', desc: activeRunCount ? `${activeRunCount} 项进行中` : '查看工位实时状态', cmd: 'page', key: 'office', icon: ICONS.office },
-    { label: 'Veeco Bot', desc: '统一消息总代理与 4 桶状态台', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.inbox },
-    { label: '定时任务', desc: '周期巡检与提醒', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
-    { label: 'Skills 技能', desc: '已装技能与模板', cmd: 'page', key: 'skills', icon: ICONS.skills },
-    { label: '知识库', desc: '组织线资料与同步', cmd: 'page', key: 'knowledge', icon: ICONS.book },
+    { label: '定时任务', desc: activeSchedCount ? `${activeSchedCount} 项运行中` : '周期巡检与提醒', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck },
+    { label: '团队与飞书', desc: teamConnected ? '协同已连接' : '飞书连接与共享线', cmd: 'page', key: 'team', icon: ICONS.users },
     { label: '产物文件库', desc: '浏览交付与原型', cmd: 'artifacts', key: '', icon: ICONS.folder },
-    { label: '皮肤市场', desc: '工位外观与主题', cmd: 'page', key: 'skins', icon: ICONS.palette },
-    { label: '接入与设置', desc: '模型、渠道与用量', cmd: 'page', key: 'settings', icon: ICONS.settings },
+    { label: 'Skills 技能', desc: '已装技能与模板', cmd: 'page', key: 'skills', icon: ICONS.skills },
   ];
 
   const nativeControlsHtml = isIosApp
@@ -849,7 +972,7 @@ function mobileTerminalView() {
   return `<div class="mc-page mc-terminal-page">`+
     `<header class="mc-topbar">`+
       `<button type="button" class="mc-circle-btn" data-cmd="mopendrawer" aria-label="打开菜单">${ICONS.mcMenu}</button>`+
-      `<span class="mc-topbar-label">终端与工具</span>`+
+      `<span class="mc-topbar-label">工作台</span>`+
       `<button type="button" class="mc-circle-btn" data-cmd="toggletheme" aria-label="${isDark ? '切换浅色模式' : '切换暗色模式'}">${isDark ? ICONS.sun : ICONS.moon}</button>`+
     `</header>`+
     `<div class="mc-sub-scroll">`+
@@ -883,13 +1006,35 @@ function mobileTerminalView() {
         nativeControlsHtml+
         `<p class="mc-term-note">数据与执行均保留在你的 Mac 本机；外出 4G/5G 回连需保持 Mac 开机联网不休眠。</p>`+
       `</section>`+
-      `<div class="mc-sec-heading">更多工作台模块</div>`+
+      `<div class="mc-sec-heading">工作台模块</div>`+
       `<div class="mc-tool-grid">`+
         tools.map(tl => `<button type="button" class="mc-tool-tile" data-cmd="${tl.cmd}" data-key="${esc(tl.key)}">`+
           `<span class="mc-tool-tile-ico">${tl.icon}</span>`+
           `<span class="mc-tool-tile-txt"><strong>${esc(tl.label)}</strong><small>${esc(tl.desc)}</small></span>`+
         `</button>`).join('')+
       `</div>`+
+      `<div class="mc-sec-heading">快捷设置</div>`+
+      `<section class="mc-quick-settings-card" aria-label="快捷设置">`+
+        `<div class="mc-qs-row">`+
+          `<span class="mc-qs-lead">${isDark ? ICONS.moon : ICONS.sun}<span>外观主题</span></span>`+
+          `<div class="mc-qs-seg" role="group" aria-label="切换外观主题">`+
+            `<button type="button" class="mc-qs-seg-btn ${!isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="light">浅色</button>`+
+            `<button type="button" class="mc-qs-seg-btn ${isDark ? 'is-active' : ''}" data-cmd="settheme" data-key="dark">暗色</button>`+
+          `</div>`+
+        `</div>`+
+        `<button type="button" class="mc-qs-row is-link" data-cmd="mopensettingssec" data-key="set-sec-usage">`+
+          `<span class="mc-qs-lead">${ICONS.activity || ICONS.cpu}<span>近 30 天用量与额度</span></span>`+
+          `<span class="mc-qs-val">${esc(tokensTxt)} · ${enginesList.length || 1} 引擎 ${ICONS.chevronRight}</span>`+
+        `</button>`+
+        `<button type="button" class="mc-qs-row is-link" data-cmd="mopensettingssec" data-key="set-sec-knowledge">`+
+          `<span class="mc-qs-lead">${ICONS.book}<span>上下文与知识库</span></span>`+
+          `<span class="mc-qs-val">${kbCount ? `${kbCount} 个源` : '配置'} ${ICONS.chevronRight}</span>`+
+        `</button>`+
+        `<button type="button" class="mc-qs-row is-link" data-cmd="page" data-key="settings">`+
+          `<span class="mc-qs-lead">${ICONS.settings}<span>全部设置…</span></span>`+
+          `<span class="mc-qs-val mono">v${esc(appVer)} ${ICONS.chevronRight}</span>`+
+        `</button>`+
+      `</section>`+
     `</div>`+
   `</div>`;
 }
@@ -898,7 +1043,7 @@ function renderMobileTabbar() {
   if (typeof document === 'undefined') return;
   let host = document.getElementById('mobileTabbarHost');
   const isMob = isMobileViewport();
-  const hideOnPage = page === 'session' || page === 'mcompose' || Boolean(typeof detailId !== 'undefined' && detailId);
+  const hideOnPage = page === 'bot' || page === 'today' || page === 'session' || page === 'mcompose' || Boolean(typeof detailId !== 'undefined' && detailId);
   const showBar = Boolean(data && isMob && !hideOnPage);
   document.body.classList.toggle('mc-has-tabbar', showBar);
   if (!showBar) {
@@ -921,22 +1066,19 @@ function renderMobileTabbar() {
     + pendingGates.length
     + (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && (t.status === 'blocked' || (t.status === 'waiting' && (t.reason === 'plan_confirm' || t.reason === 'agent_question')))).length;
   const unackedCount = (data?.tasks || []).filter(t => !t.archived_at && (!line || t.line === line) && t.status === 'done' && !t.acked_at).length;
-  const activeTab = page === 'mhome' ? 'mhome'
-    : (page === 'agent' ? 'agent'
-    : (page === 'mdeliveries' ? 'mdeliveries'
-    : (page === 'mterminal' ? 'mterminal' : 'mterminal')));
+  const activeTab = (page === 'mhome' || page === 'mdeliveries') ? 'mhome'
+    : ((page === 'bot' || page === 'today' || page === 'agent') ? 'bot' : 'mterminal');
   const tabs = [
-    { id: 'mhome', label: '待拍板', cmd: 'mhome', key: '', icon: ICONS.inbox, badge: attentionCount },
-    { id: 'agent', label: '对话', cmd: 'page', key: 'agent', icon: ICONS.chat, badge: 0 },
-    { id: 'mdeliveries', label: '交付', cmd: 'mdeliveries', key: '', icon: ICONS.fileText, badge: unackedCount, dotOnly: true },
-    { id: 'mterminal', label: '终端', cmd: 'mterminal', key: '', icon: ICONS.laptop, channelTone: term.channel?.tone || 'muted' },
+    { id: 'mhome', label: '看板', cmd: 'mhome', key: '', icon: ICONS.inbox, badge: attentionCount, subDot: !attentionCount && unackedCount > 0 },
+    { id: 'bot', label: 'Bot', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.spark || ICONS.chat, badge: 0 },
+    { id: 'mterminal', label: '工作台', cmd: 'mterminal', key: '', icon: ICONS.sliders || ICONS.laptop, channelTone: term.channel?.tone || 'muted' },
   ];
   host.hidden = false;
   host.innerHTML = tabs.map(tb => {
     const isAct = activeTab === tb.id;
     let ind = '';
-    if (tb.badge > 0 && !tb.dotOnly) ind = `<span class="mc-tab-badge">${tb.badge > 99 ? '99+' : tb.badge}</span>`;
-    else if (tb.badge > 0 && tb.dotOnly) ind = `<i class="mc-tab-dot is-ok" aria-hidden="true"></i>`;
+    if (tb.badge > 0) ind = `<span class="mc-tab-badge">${tb.badge > 99 ? '99+' : tb.badge}</span>`;
+    else if (tb.subDot) ind = `<i class="mc-tab-dot is-ok" aria-hidden="true"></i>`;
     else if (tb.channelTone) ind = `<i class="mc-tab-dot is-${tb.channelTone}" aria-hidden="true"></i>`;
     return `<button type="button" class="mc-tab-btn ${isAct ? 'is-active' : ''}" data-cmd="${tb.cmd}" data-key="${esc(tb.key)}" aria-current="${isAct ? 'page' : 'false'}">`+
       `<span class="mc-tab-ico">${tb.icon}${ind}</span>`+
@@ -1065,7 +1207,7 @@ function mobileComposeView() {
           }).join('')+
           (cmp.uploading ? '<span class="mc-att-loading ap-loading-inline"><span class="lw-health-spin" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>上传中…</span></span>' : '')+
         `</div>` : '')+
-        `<textarea id="mcComposeInput" name="body" rows="2" data-slash-input="1" placeholder="向 ${esc(term.display_addr)} 提问、输入 / 用快捷模式，或下达任务…" ${cmp.busy ? 'disabled' : ''}>${esc(cmp.body)}</textarea>`+
+        `<div class="kb-mention-wrap"><div class="kb-mention-backdrop" aria-hidden="true">${typeof formatKbMentionsHtml === 'function' ? formatKbMentionsHtml(cmp.body || '', { mode: 'backdrop', lineId: cmp.line || '' }) : ''}</div><textarea id="mcComposeInput" name="body" rows="2" data-slash-input="1" data-kb-mention="1" placeholder="向 ${esc(term.display_addr)} 提问、输入 / 用快捷模式，或下达任务…" ${cmp.busy ? 'disabled' : ''}>${esc(cmp.body)}</textarea></div>`+
         `<div class="mc-compose-bar">`+
           `<div class="mc-compose-tools">`+
             `<button type="button" class="mc-tool-btn" data-cmd="mattachmenu" data-key="compose" aria-label="添加附件">${ICONS.plus}</button>`+
@@ -1090,16 +1232,14 @@ function renderMobileDrawerHtml() {
   const todoCount = g.candidates.length + pendingGates.length + g.blocked.length + waitingAppr.length + teamPending;
   const isDark = currentTheme() === 'dark';
   const navItems = [
-    { label: '任务列表', cmd: 'mhome', key: '', icon: ICONS.list, active: page === 'mhome' && !mobileCodexState.showArchived },
-    { label: '像素办公室', cmd: 'page', key: 'office', icon: ICONS.office, active: page === 'office', dot: activeCount > 0 },
-    { label: '皮肤市场', cmd: 'page', key: 'skins', icon: ICONS.palette, active: page === 'skins' },
-    { label: '对话助手', cmd: 'page', key: 'agent', icon: ICONS.chat, active: page === 'agent' },
-    { label: 'Veeco Bot', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.inbox, active: page === 'bot' || page === 'today', count: Number(data?.bot?.counts?.action_required ?? todoCount) },
-    { label: '团队配置', cmd: 'page', key: 'team', icon: ICONS.users, active: page === 'team', count: 0 },
-    { label: '产物文件库', cmd: 'artifacts', key: '', icon: ICONS.folder, active: false },
+    { label: '任务看板', cmd: 'mhome', key: '', icon: ICONS.inbox, active: (page === 'mhome' || page === 'mdeliveries') && !mobileCodexState.showArchived, count: Number(data?.bot?.counts?.action_required ?? todoCount) },
+    { label: 'Veeco Bot', cmd: 'page', key: 'bot', icon: ICONS.botNav || ICONS.spark || ICONS.chat, active: page === 'bot' || page === 'today' },
+    { label: '工作台', cmd: 'mterminal', key: '', icon: ICONS.sliders || ICONS.laptop, active: page === 'mterminal' },
     { label: '定时任务', cmd: 'page', key: 'schedules', icon: ICONS.calendarCheck, active: page === 'schedules' },
-    { label: '知识库', cmd: 'page', key: 'knowledge', icon: ICONS.book, active: page === 'knowledge' },
-    { label: '接入与终端', cmd: 'page', key: 'settings', icon: ICONS.settings, active: page === 'settings' },
+    { label: '团队与飞书', cmd: 'page', key: 'team', icon: ICONS.users, active: page === 'team', count: 0 },
+    { label: '产物文件库', cmd: 'artifacts', key: '', icon: ICONS.folder, active: false },
+    { label: '上下文与知识库', cmd: 'mopensettingssec', key: 'set-sec-knowledge', icon: ICONS.book, active: page === 'settings' && typeof settingsSection !== 'undefined' && settingsSection === 'set-sec-knowledge' },
+    { label: '全部设置', cmd: 'page', key: 'settings', icon: ICONS.settings, active: page === 'settings' && (typeof settingsSection === 'undefined' || settingsSection !== 'set-sec-knowledge') },
   ];
 
   const pinnedEntries = [
@@ -1158,18 +1298,23 @@ function renderMobilePopMenuHtml() {
   let posCls = 'is-top-center';
 
   if (kind === 'homemenu') {
-    posCls = 'is-top-center';
+    posCls = 'is-top-left';
     const sm = mobileCodexState.sortMode;
     const archCount = (data?.tasks || []).filter(t => t.archived_at).length + (data?.candidates || []).filter(c => c.archived_at).length;
+    const lines = Array.isArray(data?.lines) ? data.lines : [];
+    const lineItemsHtml = `<div class="mc-pop-sec-label">工作线筛选</div>`+
+      `<button type="button" class="mc-pop-item ${!line ? 'is-selected' : ''}" data-cmd="msetline" data-key="">${ICONS.inbox}<span>全部工作线</span><span class="mc-pop-check">${!line ? ICONS.check : ''}</span></button>`+
+      lines.map(l => `<button type="button" class="mc-pop-item ${line === l.id ? 'is-selected' : ''}" data-cmd="msetline" data-key="${esc(l.id)}">${ICONS.folder}<span>${esc(l.name)}</span><span class="mc-pop-check">${line === l.id ? ICONS.check : ''}</span></button>`).join('')+
+      `<div class="mc-pop-sep"></div>`;
     content =
-      `<button type="button" class="mc-pop-item ${sm === 'priority' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="priority">${ICONS.alert}<span>优先级</span><span class="mc-pop-check">${sm === 'priority' ? ICONS.check : ''}</span></button>`+
-      `<button type="button" class="mc-pop-item ${sm === 'org' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="org">${ICONS.folder}<span>按组织线</span><span class="mc-pop-check">${sm === 'org' ? ICONS.check : ''}</span></button>`+
+      lineItemsHtml+
+      `<div class="mc-pop-sec-label">视图与排序</div>`+
+      `<button type="button" class="mc-pop-item ${mobileCodexState.filter === 'all' ? 'is-selected' : ''}" data-cmd="mhomefilter" data-key="all">${ICONS.list}<span>显示全部历史任务</span><span class="mc-pop-check">${mobileCodexState.filter === 'all' ? ICONS.check : ''}</span></button>`+
+      `<button type="button" class="mc-pop-item ${sm === 'priority' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="priority">${ICONS.alert}<span>按优先级分组</span><span class="mc-pop-check">${sm === 'priority' ? ICONS.check : ''}</span></button>`+
+      `<button type="button" class="mc-pop-item ${sm === 'org' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="org">${ICONS.folder}<span>按组织线分组</span><span class="mc-pop-check">${sm === 'org' ? ICONS.check : ''}</span></button>`+
       `<button type="button" class="mc-pop-item ${sm === 'time' ? 'is-selected' : ''}" data-cmd="mhomesort" data-key="time">${ICONS.clock}<span>按时间倒序排列</span><span class="mc-pop-check">${sm === 'time' ? ICONS.check : ''}</span></button>`+
       `<div class="mc-pop-sep"></div>`+
-      `<div class="mc-pop-sec-label">管理</div>`+
-      `<button type="button" class="mc-pop-item ${mobileCodexState.showArchived ? 'is-selected' : ''}" data-cmd="mtogglearch">${ICONS.archive}<span>已归档任务${archCount ? ` (${archCount})` : ''}</span><span class="mc-pop-check">${mobileCodexState.showArchived ? ICONS.check : ''}</span></button>`+
-      `<button type="button" class="mc-pop-item" data-cmd="mpairsheet">${ICONS.link}<span>添加连接 / 终端</span></button>`+
-      `<button type="button" class="mc-pop-item" data-cmd="page" data-key="settings">${ICONS.settings}<span>设置</span></button>`;
+      `<button type="button" class="mc-pop-item ${mobileCodexState.showArchived ? 'is-selected' : ''}" data-cmd="mtogglearch">${ICONS.archive}<span>已归档任务${archCount ? ` (${archCount})` : ''}</span><span class="mc-pop-check">${mobileCodexState.showArchived ? ICONS.check : ''}</span></button>`;
   } else if (kind === 'attachmenu') {
     posCls = 'is-bottom-left';
     const isTaskSess = page === 'session' && sessionTarget?.kind === 'task' && sessionTarget?.id;
@@ -1192,7 +1337,6 @@ function renderMobilePopMenuHtml() {
         const isPinnedObj = Boolean(targetObj.pinned_at);
         items.push(`<button type="button" class="mc-pop-item" data-cmd="togglepin" data-key="${esc(kindItem + ':' + tid)}">${isPinnedObj ? ICONS.pinOff : ICONS.pin}<span>${isPinnedObj ? '取消置顶' : '置顶'}</span></button>`);
       }
-      items.push(`<button type="button" class="mc-pop-item" data-cmd="mviewoffice" data-key="${esc(kindItem + ':' + tid)}">${ICONS.office}<span>在像素办公室查看</span></button>`);
     }
     items.push(`<button type="button" class="mc-pop-item" data-cmd="artifacts">${ICONS.folder}<span>产物文件与原型</span></button>`);
     items.push(`<button type="button" class="mc-pop-item" data-cmd="mremotetakeover">${ICONS.eye}<span>浏览器与远程接管</span></button>`);
@@ -1512,11 +1656,40 @@ async function handleMobileCommand(cmd, key) {
       return true;
     case 'mdeliveries':
       closeMobileOverlays(true);
-      page = 'mdeliveries';
+      page = 'mhome';
+      mobileCodexState.filter = 'deliveries';
       window.apliotNative?.haptic?.('selection')?.catch?.(() => {});
       render();
       if (typeof resetPageScroll === 'function') resetPageScroll();
       return true;
+    case 'msetline':
+      line = String(key || '');
+      mobileCodexState.activePopover = '';
+      render();
+      return true;
+    case 'mgoalopen':
+      closeMobileOverlays(true);
+      page = 'bot';
+      if (typeof openBotGoalTree === 'function' && key) {
+        openBotGoalTree(key);
+      } else {
+        render();
+      }
+      return true;
+    case 'mopensettingssec': {
+      closeMobileOverlays(true);
+      const sec = String(key || 'set-sec-ai');
+      if (typeof settingsSection !== 'undefined') settingsSection = sec;
+      page = 'settings';
+      render();
+      if (sec === 'set-sec-usage' && typeof loadUsageSummary === 'function' && typeof usageViewState !== 'undefined') {
+        loadUsageSummary(usageViewState.days, usageViewState.line);
+      } else if (sec === 'set-sec-skills' && typeof loadSkills === 'function') {
+        loadSkills(false);
+      }
+      if (typeof resetPageScroll === 'function') resetPageScroll();
+      return true;
+    }
     case 'mterminal':
       closeMobileOverlays(true);
       page = 'mterminal';
@@ -1582,7 +1755,9 @@ async function handleMobileCommand(cmd, key) {
       render();
       return true;
     case 'mhomefilter':
-      mobileCodexState.filter = key || 'all';
+      mobileCodexState.filter = key || 'attention';
+      mobileCodexState.showArchived = false;
+      mobileCodexState.activePopover = '';
       render();
       return true;
     case 'mhomesort':
@@ -1764,6 +1939,11 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
             taskId: sessionTarget.id,
             focusId: isDone ? 'sessionFollowupInput' : 'officeComposerInput',
           });
+        } else if ((page === 'bot' || page === 'today' || page === 'agent') && typeof uploadComposerImageFiles === 'function') {
+          uploadComposerImageFiles(t.files, 'agent', {
+            line: line || (typeof defaultFallbackLine === 'function' ? defaultFallbackLine() : 'personal'),
+            focusId: 'agentInput',
+          });
         } else {
           uploadMobileComposeImages(t.files);
         }
@@ -1855,17 +2035,11 @@ if (typeof document !== 'undefined' && !globalThis.__apMobileCodexBound) {
       mobileCodexState.drawerOpen = false;
       mobileCodexState.activePopover = '';
       if (isMobPage) {
-        page = 'agent';
-        if (typeof ensureActiveThread === 'function') {
-          ensureActiveThread(false, false).then(() => {
-            if (!activeThread && typeof makeDraftThread === 'function') activeThread = makeDraftThread(line);
-            if (typeof render === 'function' && data) render();
-          });
-        }
+        page = 'bot';
       }
       if (typeof renderMobileTabbar === 'function') renderMobileTabbar();
       if (typeof render === 'function' && data) render();
-    } else if (crossedBreakpoint && typeof render === 'function' && typeof data !== 'undefined' && data && (page === 'session' || page === 'agent')) {
+    } else if (crossedBreakpoint && typeof render === 'function' && typeof data !== 'undefined' && data && (page === 'session' || page === 'agent' || page === 'bot' || page === 'today')) {
       if (typeof renderMobileTabbar === 'function') renderMobileTabbar();
       render();
     } else if (typeof renderMobileTabbar === 'function' && typeof data !== 'undefined' && data) {

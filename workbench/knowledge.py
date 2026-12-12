@@ -120,7 +120,7 @@ def extract_mentions(db, text: str, *, line: str = "") -> list[dict]:
         cands = rows(db, "SELECT id,line,name,provider,locator FROM knowledge_sources WHERE enabled=1 AND line=?", (line,))
     else:
         cands = rows(db, "SELECT id,line,name,provider,locator FROM knowledge_sources WHERE enabled=1")
-    # Match longest name first so names with spaces (e.g. @Demo Workspace Wiki) resolve accurately
+    # Match longest name first so names with spaces (e.g. @PixRipple Wiki) resolve accurately
     cands.sort(key=lambda s: len(str(s.get("name") or "")), reverse=True)
     matched: list[dict] = []
     seen: set[str] = set()

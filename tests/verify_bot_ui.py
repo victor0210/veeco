@@ -239,7 +239,7 @@ def _assert_live_input_stability(page, matter_id: str, *, menu: bool = True, com
             cdp.detach()
 
 
-def _seed_20_nodes(db, matter_id: str, line: str = "demo", focus_task_id: str = "") -> None:
+def _seed_20_nodes(db, matter_id: str, line: str = "vmeg", focus_task_id: str = "") -> None:
     nodes = [
         {"id": "n01", "stage_idx": 0, "stage_label": "01 调研与契约", "slug": "mx-funnel-audit", "status": "done", "runner": "Claude"},
         {"id": "n02", "stage_idx": 0, "stage_label": "01 调研与契约", "slug": "legal-copy-check", "status": "done", "runner": "Claude"},
@@ -289,8 +289,8 @@ def run() -> None:
         with patch("workbench.providers._find_cli_binary", side_effect=lambda exe: f"/usr/local/bin/{exe}" if exe == "codex" else None):
             with store.tx() as db:
                 providers.save_cli_settings(db, store.root, {"agent": "codex", "enabled": True})
-                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "demo"}, local_desktop=True)
-                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('demo', 'Demo')")
+                providers.update_onboarding_state(db, store.root, {"completed": True, "line": "vmeg"}, local_desktop=True)
+                db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('vmeg', 'VMEG')")
                 db.execute("INSERT OR IGNORE INTO lines(id, name) VALUES('growth', '增长实验')")
                 stamp = now()
 
@@ -302,7 +302,7 @@ def run() -> None:
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     [
                         (
-                            f"fp_500_{i}", "chat_pay_alert", "支付监控", "demo", "muted_digest", "pending",
+                            f"fp_500_{i}", "chat_pay_alert", "支付监控", "vmeg", "muted_digest", "pending",
                             "支付回调接口 500 报错 · 疑关联 PR #418", "",
                             "08:20 起 /v2/pay/callback 连续报 500，影响约 3.1% 订单，集中在墨西哥与美区 webhook 超时二次重试",
                             "{}", "[]", stamp - i, stamp - i,
@@ -311,8 +311,8 @@ def run() -> None:
                     ],
                 )
                 # 2. Seed decision & verify matters
-                create_candidate(db, {"line": "demo", "title": "达人 lauv1427 归属转给马天雪", "body": "请确认调整达人归属关系", "priority": "normal"})
-                t_done = create_candidate(db, {"line": "demo", "title": "支付接口单测补齐 · 24/24 通过", "body": "单测补齐"})
+                create_candidate(db, {"line": "vmeg", "title": "达人 lauv1427 归属转给马天雪", "body": "请确认调整达人归属关系", "priority": "normal"})
+                t_done = create_candidate(db, {"line": "vmeg", "title": "支付接口单测补齐 · 24/24 通过", "body": "单测补齐"})
                 confirm(db, [{"id": t_done, "version": 1}])
                 db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (stamp - 60, t_done))
                 db.execute("INSERT INTO deliveries(task, body, hash, created) VALUES(?, ?, '', ?)", (t_done, "已补齐 24 条支付回调单测并全绿通过。", stamp - 60))
@@ -321,7 +321,7 @@ def run() -> None:
                 t_e2e = create_candidate(
                     db,
                     {
-                        "line": "demo",
+                        "line": "vmeg",
                         "title": "cancel-modal-e2e",
                         "body": "已基于上游 `refund_offer_accepted` 补齐墨西哥站取消弹窗埋点与 4 条回归用例，正在跑 Playwright 校验：",
                         "flow": "build",
@@ -333,7 +333,7 @@ def run() -> None:
                 db.execute(
                     """INSERT INTO task_turn_changes(id, task, line, round, files_count, added, removed, summary_json, diff_json, created, updated)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    ("tc_e2e_1", t_e2e, "demo", 1, 2, 110, 6, '{"headline":"cancel-modal-e2e"}', "[]", stamp - 30, stamp - 30),
+                    ("tc_e2e_1", t_e2e, "vmeg", 1, 2, 110, 6, '{"headline":"cancel-modal-e2e"}', "[]", stamp - 30, stamp - 30),
                 )
                 task_todolist.save_todolist(
                     db,
@@ -364,7 +364,7 @@ def run() -> None:
                 )
                 m_track = ss.upsert_matter(
                     db,
-                    line="demo",
+                    line="vmeg",
                     bucket="tracking",
                     sub_bucket="blocked",
                     title="墨西哥站退款挽留全链路重构",
@@ -372,13 +372,13 @@ def run() -> None:
                     digest_md="20 节点并行推进中，当前 2 个节点受阻待放行。",
                     priority_score=92,
                 )
-                _seed_20_nodes(db, m_track["id"], line="demo", focus_task_id=t_e2e)
+                _seed_20_nodes(db, m_track["id"], line="vmeg", focus_task_id=t_e2e)
                 ss.upsert_matter(db, line="growth", bucket="tracking", sub_bucket="running", title="Veeco 桌面冷启动耗时剖析", one_line_meta="单任务", priority_score=70)
-                ss.upsert_matter(db, line="demo", bucket="tracking", sub_bucket="waiting_ext", title="等漆鑫回传 6 个页面口径修订版", one_line_meta="2h前催", priority_score=65)
+                ss.upsert_matter(db, line="vmeg", bucket="tracking", sub_bucket="waiting_ext", title="等漆鑫回传 6 个页面口径修订版", one_line_meta="2h前催", priority_score=65)
                 # 3b. Seed low-priority info items (tucked into Inbox, hidden from default unified 'all' view)
                 ss.upsert_matter(
                     db,
-                    line="demo",
+                    line="vmeg",
                     bucket="info",
                     sub_bucket="digest",
                     title="周报汇总机器人：本周发布记录 6 条",
@@ -388,7 +388,7 @@ def run() -> None:
                 )
                 ss.upsert_matter(
                     db,
-                    line="demo",
+                    line="vmeg",
                     bucket="info",
                     sub_bucket="muted",
                     title="Staging 定时压测常规完成播报",
@@ -401,7 +401,7 @@ def run() -> None:
                 ss.create_proposal(
                     db,
                     {
-                        "line": "demo",
+                        "line": "vmeg",
                         "action_kind": "feishu_reply",
                         "title": "常规排期与会议询问 → 按空闲时段自动回复",
                         "scope_desc": "飞书私聊 · 仅内部同事 · 过去 14 天 9/9 零改稿",
@@ -411,7 +411,7 @@ def run() -> None:
                 ss.create_proposal(
                     db,
                     {
-                        "line": "demo",
+                        "line": "vmeg",
                         "action_kind": "readonly_research",
                         "title": "低风险只读查询（达人归属 / 埋点核对）→ 自动派 Agent 预查",
                         "scope_desc": "站内只读 · 查完归入待验收 · 近 7 天 6/6 直接放行",
@@ -422,7 +422,7 @@ def run() -> None:
                 cd_prop = ss.create_proposal(
                     db,
                     {
-                        "line": "demo",
+                        "line": "vmeg",
                         "action_kind": "feishu_reply",
                         "title": "内部排期快捷确认",
                         "scope_desc": "飞书私聊 · 已启用 2 分钟冷静期",
@@ -432,7 +432,7 @@ def run() -> None:
                 sa.enqueue_cooldown(
                     db,
                     matter_id="mat_cd_demo",
-                    line="demo",
+                    line="vmeg",
                     proposal_id=cd_prop["id"],
                     action_kind="feishu_reply",
                     target_ref="chat_demo",
@@ -440,10 +440,10 @@ def run() -> None:
                     payload={"chat_id": "chat_demo", "reply_text": "下午 3 点可以过方案"},
                     cooldown_seconds=118,
                 )
-                sa.learn_filter_habit(db, line="demo", keywords=["Staging"], action="mute", title="Staging 定时压测告警 → 自动静默", origin="auto_learned")
-                sa.learn_filter_habit(db, line="demo", keywords=["支付", "500"], action="urgent", title="含「支付 / 500 / 线上阻断」→ 强制置顶急件", origin="user_explicit")
-                ss.create_habit(db, {"line": "demo", "kind": "tone", "title": "对内部同事：结论先行、去客套、少感叹号", "instruction_text": "对内部同事直接给结论", "origin": "auto_learned"})
-                ss.create_habit(db, {"line": "demo", "kind": "tone", "title": "收到 PDF / Wiki：先提炼 3 条核心变动", "instruction_text": "先提炼 3 条核心变动", "origin": "user_explicit"})
+                sa.learn_filter_habit(db, line="vmeg", keywords=["Staging"], action="mute", title="Staging 定时压测告警 → 自动静默", origin="auto_learned")
+                sa.learn_filter_habit(db, line="vmeg", keywords=["支付", "500"], action="urgent", title="含「支付 / 500 / 线上阻断」→ 强制置顶急件", origin="user_explicit")
+                ss.create_habit(db, {"line": "vmeg", "kind": "tone", "title": "对内部同事：结论先行、去客套、少感叹号", "instruction_text": "对内部同事直接给结论", "origin": "auto_learned"})
+                ss.create_habit(db, {"line": "vmeg", "kind": "tone", "title": "收到 PDF / Wiki：先提炼 3 条核心变动", "instruction_text": "先提炼 3 条核心变动", "origin": "user_explicit"})
 
                 db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", ("pair:" + digest("bot-v4-ui"), stamp + 1800))
 
@@ -527,18 +527,18 @@ def run() -> None:
                         };
                     }""")
                     assert dedup_check["screenshotCase"] == {
-                        "primary": ["全部事项:12", "仅待处理:2"],
+                        "primary": ["全部任务:12", "仅待处理:2"],
                         "subs": ["急件:1", "待拍板:1", "执行中:10"],
                     }, f"Filter dedup failed for single-sub tracking case: {dedup_check['screenshotCase']}"
                     assert dedup_check["bothSingleSub"] == {
-                        "primary": ["全部事项:12"],
+                        "primary": ["全部任务:12"],
                         "subs": ["待验收:1", "执行中:11"],
                     }, f"Filter dedup failed for single-sub both buckets: {dedup_check['bothSingleSub']}"
                     assert dedup_check["sameAsAll"] == {
-                        "primary": ["全部事项:10"],
+                        "primary": ["全部任务:10"],
                         "subs": ["卡住 / 超时:2", "执行中:8"],
                     }, f"Filter dedup failed when aggregate equals all: {dedup_check['sameAsAll']}"
-                    assert dedup_check["selectedKeep"]["primary"] == ["全部事项:12", "仅待处理:2", "仅进行中:10"], (
+                    assert dedup_check["selectedKeep"]["primary"] == ["全部任务:12", "仅待处理:2", "仅进行中:10"], (
                         f"Selected aggregate must stay visible: {dedup_check['selectedKeep']}"
                     )
 
@@ -554,15 +554,18 @@ def run() -> None:
                     }""")
                     assert load_check["highVal"] == "high", f"Expected data-running-load=high at >=3 running sessions: {load_check}"
 
-                    # Filter popover + Inbox toggle from free chat must NEVER hijack center chat view
+                    # Filter popover + Inbox toggle from free chat must NEVER hijack center chat view or enter a secondary filter bar
                     page.locator('.bot-v4-filter-btn').click()
                     fpop = page.locator('#apPopover.bot-v4-filter-pop')
                     fpop.wait_for(state="visible", timeout=5000)
                     page.screenshot(path=str(OUT_DIR / "00b-bot-v4-filter-popover-light.png"))
                     fpop.locator('[data-filter-tab="tracking"][data-filter-sub="all"]').click()
-                    page.wait_for_selector('.bot-v4-filter-bar', timeout=8000)
                     page.wait_for_function("() => botState.tab === 'tracking' && botState.workspace?.tab === 'tracking' && !_botWsPromise", timeout=8000)
-                    assert page.locator('.bot-v4-filter-bar').count() == 1, "Filtered view must show slim filter strip"
+                    assert page.locator('.bot-v4-filter-bar').count() == 0, "Filtered view must stay flat in-place without a level-2 filter bar"
+                    assert page.locator('.bot-rp-pulse-grp').count() == 0, "Filtered tracking view must not inject a secondary Bot pulse section"
+                    assert page.locator('.bot-completed-grp').count() == 0, "Filtered tracking view must hide archived completed group"
+                    assert page.locator('.bot-v4-filter-btn .bot-tool-dot').count() == 1, "Filtered view must highlight topbar filter button"
+                    assert page.locator('.bot-v4-filter-btn').get_attribute('data-active-filter') == "仅进行中"
                     assert page.evaluate("() => botState.rightMode === 'chat' && !botState.selectedMatterId"), "Filtering to 进行中 from chat must not hijack center view"
                     assert page.locator('[data-graph-host="compact"]').count() == 0, "DAG must not auto-open when filtering to 进行中"
 
@@ -589,9 +592,12 @@ def run() -> None:
                     page.locator('.bot-v4-inbox-btn').click()
                     page.wait_for_function("() => botState.tab === 'tracking' && botState.workspace?.tab === 'tracking' && !_botWsPromise", timeout=8000)
                     assert page.locator('.bot-v4-inbox-btn .bot-tool-badge').inner_text().strip() == "2"
-                    page.locator('[data-cmd="botv4filterreset"]').click()
+                    page.locator('.bot-v4-filter-btn').click()
+                    fpop.wait_for(state="visible", timeout=5000)
+                    fpop.locator('[data-filter-tab="all"][data-filter-sub="all"]').click()
                     page.wait_for_function("() => botState.tab === 'all' && botState.workspace?.tab === 'all' && !_botWsPromise", timeout=8000)
                     assert page.locator('.bot-v4-filter-bar').count() == 0, "Resetting filter must return cleanly to default 'all' view"
+                    assert page.locator('.bot-v4-filter-btn .bot-tool-dot').count() == 0, "Resetting filter must clear topbar filter dot"
                     assert page.evaluate("() => botState.rightMode === 'chat' && !botState.selectedMatterId"), "Resetting filter must stay in chat"
 
                     # Keyboard navigation inside filter popover (ArrowDown + Enter -> 仅待处理, then reset)
@@ -600,8 +606,11 @@ def run() -> None:
                     page.keyboard.press("ArrowDown")
                     page.keyboard.press("Enter")
                     page.wait_for_function("() => botState.tab === 'todo' && botState.workspace?.tab === 'todo' && !_botWsPromise", timeout=8000)
-                    assert page.locator('.bot-v4-filter-bar').count() == 1, "Keyboard Enter in filter popover must apply selected filter"
-                    page.locator('[data-cmd="botv4filterreset"]').click()
+                    assert page.locator('.bot-v4-filter-bar').count() == 0, "Keyboard filter selection must stay flat without level-2 bar"
+                    assert page.locator('.bot-v4-filter-btn').get_attribute('data-active-filter') == "仅待处理"
+                    page.locator('.bot-v4-filter-btn').click()
+                    fpop.wait_for(state="visible", timeout=5000)
+                    fpop.locator('[data-filter-tab="all"][data-filter-sub="all"]').click()
                     page.wait_for_function("() => botState.tab === 'all' && botState.workspace?.tab === 'all' && !_botWsPromise", timeout=8000)
 
                     _assert_v4_invariants(page, check_alignment=True)
@@ -988,24 +997,28 @@ def run() -> None:
                     _assert_v4_invariants(page, check_alignment=True)
                     page.screenshot(path=str(OUT_DIR / "05-bot-v4-collapsed-blocked.png"))
 
-                    # Shot 6: Habits & Rules page — active entry, secretary correction, trajectory, quick confirm & lessons
-                    page.locator('[data-cmd="botopenrules"]').click()
+                    # Shot 6: Topbar Bot Habits & Global Rules dual-tab page — per-Bot tone habit, Global Rules filter correction, trajectory, quick confirm & lessons
+                    page.locator('[data-cmd="botopenrules"]').first.click()
                     page.wait_for_selector('.bot-rules-inner', timeout=8000)
                     page.wait_for_timeout(300)
                     _assert_v4_invariants(page, check_alignment=False)
-                    # Check rules inner aligns with composer dock <= 1.5px
+                    # Check the inline quick entry aligns with the rules cards.
                     rules_align = page.evaluate("""() => {
                       const inner = document.querySelector('.bot-rules-inner');
-                      const comp = document.querySelector('.bot-v4-composer-dock .composer-inner');
+                      const comp = document.querySelector('.bot-rules-quick');
                       if (!inner || !comp) return null;
                       const ir = inner.getBoundingClientRect();
                       const fr = comp.getBoundingClientRect();
                       return { left: Math.abs(ir.left - fr.left), right: Math.abs(ir.right - fr.right) };
                     }""")
-                    assert rules_align is not None and rules_align["left"] <= 1.5 and rules_align["right"] <= 1.5, f"Rules/composer misalignment: {rules_align}"
+                    assert rules_align is not None and rules_align["left"] <= 1.5 and rules_align["right"] <= 1.5, f"Rules/quick entry misalignment: {rules_align}"
 
-                    # 6a. Inline "+ 新建习惯" create flow (zero bare <select>, richPicker scope)
-                    page.locator('[data-cmd="bothabitnew"]').click()
+                    # Switch to Global Rules tab for filter create + secretary filter correction
+                    page.locator('[data-cmd="botrulestab"][data-key="global"]').click()
+                    page.wait_for_selector('.bot-verify-policy-row', timeout=5000)
+
+                    # 6a. Manual filter create flow (zero bare <select>, richPicker scope)
+                    page.locator('.bot-rules-quick [data-cmd="bothabitnew"]').click()
                     page.wait_for_selector('.bot-habit-editor[data-habit-editor="new"]', timeout=5000)
                     _assert_v4_invariants(page, check_alignment=False)
                     page.locator('#botHabitKeywordsInput').fill('周报, 月度汇总')
@@ -1021,30 +1034,33 @@ def run() -> None:
                     page.locator('#botHabitTitleInput').fill('Staging 压测告警 → 折叠摘要')
                     page.locator('#botHabitReasonInput').fill('偶发线上压测误报需保留摘要回看')
                     page.locator('[data-cmd="bothabitsave"]').click()
-                    page.wait_for_selector('.bot-origin-tag.is-user_corrected', timeout=5000)
+                    page.wait_for_selector('.bot-habit-title[title*="已修正"]', timeout=5000)
                     staging_item = page.locator('.bot-habit-item', has_text='Staging').first
                     staging_item.locator('[data-cmd="bothabitrevtoggle"]').click()
                     page.wait_for_selector('.bot-habit-rev-drawer .bot-rev-item', timeout=5000)
 
-                    # 6c. Bottom quick-input bar -> confirm strip -> save
-                    page.locator('#agentInput').fill('回老板的消息先给结论和数据')
-                    page.locator('#agentForm button[type="submit"]').click()
+                    # Expand Global Rules "修正与经验" section -> verify anti-recurrence badge & lesson
+                    page.locator('[data-cmd="botlessonsfold"]').click()
+                    page.wait_for_selector('.bot-lessons-list .bot-lesson-row', timeout=5000)
+                    assert page.locator('.bot-prevent-badge').count() >= 1, "Missing 防复发 badge in 修正与经验 section"
+
+                    # 6c. Switch to per-Bot Habits tab and save from the inline preview.
+                    page.locator('[data-cmd="botrulestab"][data-key="bot"]').click()
+                    page.locator('#botRulesQuickInput').fill('回老板的消息先给结论和数据')
+                    page.locator('#botRulesQuickInput').press('Enter')
                     page.wait_for_selector('.bot-quick-confirm-bar', timeout=5000)
                     assert page.locator('.bot-quick-title:has-text("对老板")').count() >= 1, "Quick confirm strip did not parse tone rule cleanly"
                     page.screenshot(path=str(OUT_DIR / "06a-bot-v4-rules-quick-confirm.png"))
                     page.locator('[data-cmd="botquickconfirm"]').click()
                     page.wait_for_selector('.bot-habit-title:has-text("对老板")', timeout=5000)
 
-                    # 6d. Expand bottom collapsible "修正与经验" section -> verify anti-recurrence badge & lesson
-                    page.locator('[data-cmd="botlessonsfold"]').click()
-                    page.wait_for_selector('.bot-lessons-list .bot-lesson-row', timeout=5000)
-                    assert page.locator('.bot-prevent-badge').count() >= 1, "Missing 防复发 badge in 修正与经验 section"
                     assert page.locator('.bot-turn-model-chip').count() == 0, "Turn model chip should not appear in rules quick-entry mode"
                     page.evaluate("() => { const t = document.getElementById('toast'); if (t) { t.classList.remove('show'); t.textContent = ''; } }")
                     page.wait_for_timeout(200)
                     _assert_v4_invariants(page, check_alignment=False)
                     page.screenshot(path=str(OUT_DIR / "06-bot-v4-rules-habits.png"))
-                    page.locator('.bot-lessons-sec').scroll_into_view_if_needed()
+                    page.locator('[data-cmd="botrulestab"][data-key="global"]').click()
+                    page.locator('.bot-lessons-sec').first.scroll_into_view_if_needed()
                     page.wait_for_timeout(150)
                     page.screenshot(path=str(OUT_DIR / "06d-bot-v4-rules-lessons-expanded.png"))
 
@@ -1082,7 +1098,8 @@ def run() -> None:
                         page.locator('#agentForm button[type="submit"]').click()
                     page.wait_for_function("() => !isChatSending && !_botWsPromise", timeout=8000)
                     assert page.evaluate("() => botState.tab === 'todo'"), "Dispatch should preserve current filter instead of hijacking focus"
-                    page.locator('[data-cmd="botv4filterreset"]').click()
+                    page.locator('.bot-v4-filter-btn').click()
+                    page.locator('#apPopover.bot-v4-filter-pop [data-filter-tab="all"][data-filter-sub="all"]').click()
                     page.wait_for_function("() => botState.tab === 'all' && botState.workspace?.tab === 'all' && !_botWsPromise", timeout=8000)
                     dispatched_row = page.locator('.bot-matter-row', has_text='排查 Bot 直接提交').first
                     dispatched_row.wait_for(state="visible", timeout=8000)
